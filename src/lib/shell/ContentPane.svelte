@@ -87,7 +87,7 @@ let { fullscreen, mapEditorActive, children, element = $bindable(null), onScroll
   width: 100%;
   align-self: center;
 }
-@media (max-width: 760px) {
+@container workbench (max-width: 760px) {
   .editor-panel {
     width: 100%;
     min-height: auto;

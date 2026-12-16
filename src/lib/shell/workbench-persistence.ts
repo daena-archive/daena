@@ -102,6 +102,7 @@ export function loadCollectionQuery(sec: WorkspaceSection): CollectionQuery {
   return {
     ...DEFAULT_COLLECTION_QUERY,
     section: sec,
+    excludedTypes: [],
     viewMode: sec === "language" ? "flat" : DEFAULT_COLLECTION_QUERY.viewMode,
   };
 }

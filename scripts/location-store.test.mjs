@@ -114,7 +114,7 @@ const DEFINITIONS = [
  * `calls` collects the context callbacks the store made, in order.
  */
 function createFixture(overrides = {}) {
-  storage.clear();
+  if (!overrides.keepStorage) storage.clear();
   const calls = [];
   const record =
     (name) =>
@@ -1219,6 +1219,117 @@ async function openEntry(fixture, id = "a") {
   state.section = "lore";
   flushSync();
   assert.equal(store.collectionQuery.section, "timeline");
+}
+
+// Two live locations share storage defaults, including for sections they have yet to visit.
+{
+  const left = createFixture().store;
+  const right = createFixture({ keepStorage: true }).store;
+  left.projectHomeOpen = right.projectHomeOpen = false;
+  left.setPanelWidth(910);
+  right.setPanelWidth(750);
+  left.collectionQuery.textSearch = "river";
+  left.collectionQuery.excludedTypes.push("place");
+  left.toggleGroup("person");
+  left.queueCollectionScroll("lore", 125);
+  left.resizeWorkbenchPane("collection", 30);
+  await left.toggleWorkbenchPane("inspector");
+  assert.deepEqual(plain(right.collectionQuery.excludedTypes), []);
+  assert.equal(right.workbenchPaneVisibility.inspector, true);
+  assert.equal(right.workbenchPaneWidths.collection, collectionPaneDefault);
+  left.collectionQuery.page = 3;
+  const initial = plain(left.currentShellLocation());
+
+  right.collectionQuery.textSearch = "hill";
+  right.toggleGroup("place");
+  right.queueCollectionScroll("lore", 72);
+  right.resizeWorkbenchPane("collection", -20);
+  flushSync();
+  const other = plain(right.currentShellLocation());
+  const fresh = createFixture({ keepStorage: true }).store;
+  assert.equal(fresh.collectionQuery.textSearch, "hill");
+  assert.equal(fresh.workbenchPaneWidths.collection, collectionPaneDefault - 20);
+  assert.equal(fresh.expandedGroups.size, 0);
+  assert.deepEqual(plain(fresh.collectionScrollBySection), {});
+  fresh.destroy();
+
+  await left.switchSection("timeline");
+  left.collectionQuery.textSearch = "winter";
+  left.resizeWorkbenchPane("inspector", 40);
+  await right.switchSection("timeline");
+  assert.equal(right.collectionQuery.textSearch, "winter", "first entry reads the latest default");
+  assert.equal(right.workbenchPaneWidths.inspector, inspectorPaneDefault + 40);
+  right.collectionQuery.textSearch = "summer";
+  await left.switchSection("lore");
+  await right.switchSection("lore");
+  assert.deepEqual(plain(left.currentShellLocation()), initial);
+  assert.equal(left.workbenchPaneVisibility.inspector, false);
+  assert.deepEqual(plain(right.currentShellLocation()), other);
+  assert.equal(right.workbenchPaneVisibility.inspector, true);
+
+  left.collectionQuery.textSearch = "newer";
+  left.toggleGroup("person");
+  left.queueCollectionScroll("lore", 99);
+  left.resizeWorkbenchPane("collection", 20);
+  await left.switchSection("timeline");
+  assert.equal(left.collectionQuery.textSearch, "winter");
+  assert.equal(await left.restoreShellLocation(initial), true);
+  assert.deepEqual(plain(left.currentShellLocation()), initial, "explicit history wins over local and shared values");
+  await left.switchSection("timeline");
+  await left.switchSection("lore");
+  assert.deepEqual(plain(left.currentShellLocation()), initial);
+  assert.deepEqual(plain(right.currentShellLocation()), other);
+
+  await right.switchSection("timeline");
+  assert.equal(right.collectionQuery.textSearch, "summer");
+  await right.switchSection("lore");
+  left.specializedSurfaceScrollByKey["workspace:lore:wiki"] = 35;
+  left.resetProjectWorkbench();
+  assert.equal(left.expandedGroups.size, 0);
+  assert.deepEqual(plain(left.collectionScrollBySection), {});
+  assert.deepEqual(plain(left.specializedSurfaceScrollByKey), {});
+  assert.equal(left.restoredWorkspacePaneDimensions, null);
+  await left.switchSection("timeline");
+  assert.equal(left.collectionQuery.textSearch, "summer", "project reset discards inactive section state");
+  assert.deepEqual(plain(right.currentShellLocation()), other);
+  left.destroy();
+  right.destroy();
+}
+
+// A divider can resize or fold a panel without changing the window.
+{
+  const { store } = createFixture();
+  store.setPanelWidth(850.3);
+  const panes = { collectionWidth: 250, contentWidth: 550, inspectorWidth: 300, viewportWidth: 850 };
+  await store.restoreWorkspacePaneDimensions(panes);
+  assert.deepEqual(plain(store.currentWorkspacePaneDimensions()), panes);
+  store.setPanelWidth(620);
+  store.setPanelWidth(0);
+  assert.equal(store.activePaneDimensions().viewportWidth, 620);
+  assert.deepEqual(plain(store.currentWorkspacePaneDimensions()), { ...panes, viewportWidth: 620 });
+  assert.equal(panes.viewportWidth, 850, "resizing leaves history untouched");
+  await store.restoreWorkspacePaneDimensions(panes);
+  assert.equal(store.restoredWorkspacePaneDimensions, null);
+  store.setPanelWidth(852);
+  await store.restoreWorkspacePaneDimensions(panes);
+  assert.equal(store.activePaneDimensions().collectionWidth, 250);
+
+  // An untouched layout has no history override to supply its widths when display:none zeros the DOM.
+  store.restoredWorkspacePaneDimensions = null;
+  let visible = true;
+  const pane = (width) => ({ getBoundingClientRect: () => ({ width: visible ? width : 0 }) });
+  store.collectionPaneElement = pane(220);
+  store.contentPaneElement = pane(471);
+  store.inspectorPaneElement = pane(703);
+  store.setPanelWidth(780);
+  const measured = store.currentWorkspacePaneDimensions();
+  visible = false;
+  store.setPanelWidth(0);
+  assert.deepEqual(store.currentWorkspacePaneDimensions(), measured);
+  visible = true;
+  store.setPanelWidth(900);
+  assert.equal(store.currentWorkspacePaneDimensions().viewportWidth, 900);
+  store.destroy();
 }
 
 // ---- Effects: the scope reset and the collection fetch --------------------------------------------------------

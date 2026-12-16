@@ -450,7 +450,6 @@ let quickOpenOpen = $state(false);
 let quickOpenSearchLoading = $state(false);
 let railCollapsed = $state(localStorage.getItem("daena:rail-collapsed") === "true");
 
-let workbenchViewportWidth = $state(window.innerWidth);
 let name = $state("");
 let selectedCreateKey = $state("");
 let createFieldValues = $state<Record<string, unknown>>({});
@@ -1650,17 +1649,15 @@ function workspaceGridStyle() {
   const contentVisible = loc.workbenchPaneVisibility.content;
   const inspectorVisible = loc.workbenchPaneVisibility.inspector && workbenchSupportsInspector();
   const columns: string[] = [];
-  if (workbenchViewportWidth <= 1180) {
-    if (collectionVisible && contentVisible) return "grid-template-columns: 220px minmax(320px, 1fr)";
-    if (collectionVisible && !contentVisible && inspectorVisible) return "grid-template-columns: 220px minmax(0, 1fr)";
-    return "grid-template-columns: minmax(0, 1fr)";
-  }
+  let compact = "minmax(0, 1fr)";
+  if (collectionVisible && contentVisible) compact = "220px minmax(320px, 1fr)";
+  else if (collectionVisible && inspectorVisible) compact = "220px minmax(0, 1fr)";
   if (collectionVisible) columns.push(`${Math.round(panes.collectionWidth)}px`);
   if (collectionVisible && contentVisible) columns.push("10px");
   if (contentVisible) columns.push("minmax(360px, 1fr)");
   if (contentVisible && inspectorVisible) columns.push("10px");
   if (inspectorVisible) columns.push(`${Math.round(panes.inspectorWidth)}px`);
-  return `grid-template-columns: ${columns.length ? columns.join(" ") : "minmax(0, 1fr)"}`;
+  return `--wide-columns: ${columns.join(" ") || "minmax(0, 1fr)"}; --compact-columns: ${compact}`;
 }
 
 function recordCurrentShellLocation() {
@@ -4785,9 +4782,7 @@ function resetProjectSessionState() {
   loc.languageMountRetained = [];
   languageCreatedState.clear();
   shellNavigationBusy = false;
-  loc.collectionScrollBySection = {};
-  loc.pendingCollectionScroll = null;
-  loc.collectionQueryRestoring = false;
+  loc.resetProjectWorkbench();
   loc.projectHomeOpen = true;
   showExternalImport = false;
   projectInfo = null;
@@ -4803,7 +4798,6 @@ function resetProjectSessionState() {
   globalQuery = "";
   quickOpenOpen = false;
   quickOpenSearchLoading = false;
-  loc.collectionQuery.textSearch = "";
   loc.showSettings = false;
   loc.settingsSurface = "application";
   loc.settingsSection = "general";
@@ -4981,20 +4975,11 @@ onMount(() => {
     // Escape with focus in the shell. Inside the webview, its editor reports the change itself.
     if (event.key === "Escape") loc.exitWritingFullscreen();
   };
-  const handleWorkbenchResize = () => {
-    workbenchViewportWidth = window.innerWidth;
-    if (loc.restoredWorkspacePaneDimensions)
-      loc.restoredWorkspacePaneDimensions = {
-        ...loc.restoredWorkspacePaneDimensions,
-        viewportWidth: window.innerWidth,
-      };
-  };
   window.addEventListener("beforeunload", handleBeforeUnload);
   window.addEventListener("keydown", handleHistoryKey);
   window.addEventListener("keydown", handleQuickOpenKey);
   window.addEventListener("keydown", handleTabKey);
   window.addEventListener("keydown", handleWritingFullscreenKey);
-  window.addEventListener("resize", handleWorkbenchResize);
   let closeListenerDisposed = false;
   let unlistenWindowClose: (() => void) | undefined;
   // Close handshake with the native side (src-tauri/src/app_close.rs). Checked against tauri 2.11.6 and
@@ -5135,7 +5120,6 @@ onMount(() => {
     window.removeEventListener("keydown", handleQuickOpenKey);
     window.removeEventListener("keydown", handleTabKey);
     window.removeEventListener("keydown", handleWritingFullscreenKey);
-    window.removeEventListener("resize", handleWorkbenchResize);
     loc.cancelAutoSave();
     loc.destroy();
     if (aiModelsMessageTimer !== null) window.clearTimeout(aiModelsMessageTimer);
@@ -6047,6 +6031,8 @@ const locationPanelId = $derived(`shell-tabpanel-${activeGroup(shellTabs).id}`);
   font: inherit;
 }
 .studio-shell {
+  /* A single full-width workbench keeps the original shell breakpoints, including the rail. */
+  container: workbench / inline-size;
   --shell-topbar-height: 44px;
   min-height: 100vh;
   display: flex;

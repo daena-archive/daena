@@ -310,6 +310,14 @@ export function specializedSurfaceKeyForLocation(location: ShellLocation): strin
   return null;
 }
 
+type SectionWorkbench = {
+  query: CollectionQuery;
+  expandedGroups: Set<string>;
+  visibility: Record<WorkbenchPane, boolean>;
+  widths: { collection: number; inspector: number };
+  restoredPanes: WorkspacePaneDimensions | null;
+};
+
 export class LocationStore {
   readonly ctx: LocationContext;
   private readonly stopEffects: () => void;
@@ -444,6 +452,11 @@ export class LocationStore {
   writingAppearanceLabels = $state<Record<string, string>>({});
 
   // Panes and scroll.
+  private readonly inactiveWorkbenches = new Map<WorkspaceSection, SectionWorkbench>();
+  private lastVisiblePanes: WorkspacePaneDimensions | null = null;
+  private panelFolded = false;
+  // Use the legacy viewport width only until the panel mounts.
+  private panelWidth = $state(typeof window === "undefined" ? 0 : window.innerWidth);
   collectionListElement = $state<HTMLDivElement | null>(null);
   collectionPaneElement = $state<HTMLElement | null>(null);
   contentPaneElement = $state<HTMLElement | null>(null);
@@ -616,25 +629,10 @@ export class LocationStore {
         } catch {}
       });
 
-      // Reloads the stored query for the section whenever it changes.
+      // Only section changes swap workbenches. Editing a filter or resizing a column must not re-seed it.
       $effect(() => {
-        this.collectionQueryRestoring = true;
-        this.collectionQuery = loadCollectionQuery(this.section);
-        this.expandedGroups = new Set();
-        void tick().then(() => {
-          this.collectionQueryRestoring = false;
-        });
-      });
-
-      // Reloads the section's pane layout whenever the section changes.
-      $effect(() => {
-        const layout = loadWorkbenchLayout(this.section);
-        this.workbenchPaneVisibility = layout.visibility;
-        this.workbenchPaneWidths = {
-          collection: layout.collectionWidth,
-          inspector: layout.inspectorWidth,
-        };
-        this.restoredWorkspacePaneDimensions = null;
+        const section = this.section;
+        untrack(() => this.activateWorkbench(section));
       });
 
       // Resets the page when the collection's scope (section, types, search, sort, size) changes.
@@ -1775,6 +1773,50 @@ export class LocationStore {
     }
   }
 
+  private activateWorkbench(section: WorkspaceSection) {
+    const previous = this.collectionQuery.section;
+    if (section === previous) return;
+    this.lastVisiblePanes = null;
+    this.inactiveWorkbenches.set(previous, {
+      query: this.collectionQuery,
+      expandedGroups: this.expandedGroups,
+      visibility: this.workbenchPaneVisibility,
+      widths: this.workbenchPaneWidths,
+      restoredPanes: this.restoredWorkspacePaneDimensions,
+    });
+
+    this.collectionQueryRestoring = true;
+    const saved = this.inactiveWorkbenches.get(section);
+    this.inactiveWorkbenches.delete(section);
+    this.collectionQuery = saved?.query ?? loadCollectionQuery(section);
+    this.expandedGroups = saved?.expandedGroups ?? new Set();
+    this.restoredWorkspacePaneDimensions = saved?.restoredPanes ?? null;
+    if (saved) {
+      this.workbenchPaneVisibility = saved.visibility;
+      this.workbenchPaneWidths = saved.widths;
+    } else {
+      const layout = loadWorkbenchLayout(section);
+      this.workbenchPaneVisibility = layout.visibility;
+      this.workbenchPaneWidths = { collection: layout.collectionWidth, inspector: layout.inspectorWidth };
+    }
+    void tick().then(() => {
+      this.collectionQueryRestoring = false;
+    });
+  }
+
+  resetProjectWorkbench() {
+    this.inactiveWorkbenches.clear();
+    this.lastVisiblePanes = null;
+    this.collectionScrollBySection = {};
+    this.pendingCollectionScroll = null;
+    this.specializedSurfaceScrollByKey = {};
+    this.pendingSpecializedSurfaceScroll = null;
+    this.expandedGroups = new Set();
+    this.collectionQueryRestoring = false;
+    this.collectionQuery.textSearch = "";
+    this.restoredWorkspacePaneDimensions = null;
+  }
+
   toggleGroup(type: string) {
     const next = new Set(this.expandedGroups);
     if (next.has(type)) next.delete(type);
@@ -1825,18 +1867,31 @@ export class LocationStore {
     this.pendingCollectionScroll = { section: target, scrollTop };
   }
 
+  setPanelWidth(width: number) {
+    const next = Math.round(width);
+    if (!Number.isFinite(next) || next < 0) return;
+    // Folding zeros every child rect. Keep the last visible tracks for history without changing preferences.
+    this.panelFolded = next === 0;
+    if (this.panelFolded) return;
+    this.panelWidth = next;
+    if (this.restoredWorkspacePaneDimensions) this.restoredWorkspacePaneDimensions.viewportWidth = next;
+    this.lastVisiblePanes = this.currentWorkspacePaneDimensions();
+  }
+
   currentWorkspacePaneDimensions(): WorkspacePaneDimensions {
+    if (this.panelFolded && this.lastVisiblePanes) return { ...this.lastVisiblePanes };
     const fallback = this.restoredWorkspacePaneDimensions;
     return {
       collectionWidth: measuredPaneWidth(this.collectionPaneElement, fallback?.collectionWidth ?? 0),
       contentWidth: measuredPaneWidth(this.contentPaneElement, fallback?.contentWidth ?? 0),
       inspectorWidth: measuredPaneWidth(this.inspectorPaneElement, fallback?.inspectorWidth ?? 0),
-      viewportWidth: typeof window === "undefined" ? (fallback?.viewportWidth ?? 0) : window.innerWidth,
+      viewportWidth: this.panelWidth,
     };
   }
 
   async restoreWorkspacePaneDimensions(panes: WorkspacePaneDimensions) {
-    const viewportWidth = typeof window === "undefined" ? panes.viewportWidth : window.innerWidth;
+    this.lastVisiblePanes = null;
+    const viewportWidth = this.panelWidth || panes.viewportWidth;
     this.restoredWorkspacePaneDimensions =
       panes.viewportWidth > 0 && Math.abs(panes.viewportWidth - viewportWidth) <= 2 ? { ...panes } : null;
     await tick();
@@ -1855,7 +1910,7 @@ export class LocationStore {
       collectionWidth: this.restoredWorkspacePaneDimensions?.collectionWidth || this.workbenchPaneWidths.collection,
       contentWidth: this.restoredWorkspacePaneDimensions?.contentWidth || 640,
       inspectorWidth: this.restoredWorkspacePaneDimensions?.inspectorWidth || this.workbenchPaneWidths.inspector,
-      viewportWidth: typeof window === "undefined" ? 0 : window.innerWidth,
+      viewportWidth: this.panelWidth,
     };
   }
 
@@ -2251,11 +2306,11 @@ export class LocationStore {
     const departure = this.currentShellLocation();
     if (!(await this.leavePluginView())) return;
     this.ctx.recordShellDeparture(departure);
+    if (this.section === nextSection) this.collectionQuery.textSearch = "";
     this.section = nextSection;
     this.applyCollectionTabForEntityType(entity.entity_type);
     this.projectHomeOpen = false;
     this.ctx.clearGlobalQuery();
-    this.collectionQuery.textSearch = "";
     await this.selectEntity(entity, false);
   }
 
@@ -2277,10 +2332,7 @@ export class LocationStore {
     this.section = next;
     this.queueCollectionScroll(next, this.collectionScrollBySection[next] ?? 0);
     this.projectHomeOpen = false;
-    if (sectionChanged) {
-      this.clearSelection();
-      this.collectionQuery.textSearch = "";
-    }
+    if (sectionChanged) this.clearSelection();
   }
 
   openProjectHome = async () => {
@@ -2301,7 +2353,6 @@ export class LocationStore {
     if (!(await this.leavePluginView())) return;
     this.section = this.ctx.enabledWorkspaceSections()[0] ?? "lore";
     this.clearSelection();
-    this.collectionQuery.textSearch = "";
     this.editorFullscreen = false;
   }
 

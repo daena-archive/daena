@@ -158,7 +158,7 @@ function workspaceStyle() {
     /writingFullscreenMessage\(false\), instance\)/,
     "the instance that was fullscreen is told, not the tab that is shown by then",
   );
-  const escape = between("const handleWritingFullscreenKey", 'window.addEventListener("resize"');
+  const escape = between("const handleWritingFullscreenKey", 'window.addEventListener("beforeunload"');
   assert.match(escape, /event\.key === "Escape"\)\s*loc\.exitWritingFullscreen\(\)/);
   const mount = betweenIn(store, "trackWritingMount = () => {", "return () => {");
   assert.match(mount, /endWritingFullscreen\(\);/, "unmounting and switching instances end the full screen");
@@ -206,7 +206,10 @@ function workspaceStyle() {
   }
   assert.match(run, /navigateShellHistory\("back"\)/);
   assert.match(run, /openCreationMenu\(\)/);
-  const onMount = between("const handleHistoryKey = (event: KeyboardEvent) => {", "const handleWorkbenchResize");
+  const onMount = between(
+    "const handleHistoryKey = (event: KeyboardEvent) => {",
+    'window.addEventListener("beforeunload"',
+  );
   assert.match(onMount, /runShellShortcut\(event\.key === "ArrowLeft" \? "history-back" : "history-forward"\)/);
   assert.match(onMount, /runShellShortcut\("quick-open"\)/);
   assert.match(onMount, /runShellShortcut\("create"\)/);

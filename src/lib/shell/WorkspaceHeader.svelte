@@ -127,13 +127,13 @@ const descriptionId = "workspace-heading-description";
   border: 0;
 }
 
-@media (max-width: 1040px) {
+@container workbench (max-width: 1040px) {
   .workspace-heading {
     padding-inline: 28px;
   }
 }
 
-@media (max-width: 760px) {
+@container workbench (max-width: 760px) {
   .workspace-heading {
     padding-inline: 17px;
   }

@@ -71,13 +71,13 @@ let {
   cursor: pointer;
   font: 700 10px var(--font-body);
 }
-@media (max-width: 1180px) {
+@container workbench (max-width: 1180px) {
   .inspector-panel {
     min-height: auto;
     grid-column: 1 / -1;
   }
 }
-@media (max-width: 760px) {
+@container workbench (max-width: 760px) {
   .inspector-panel {
     width: 100%;
     min-height: auto;

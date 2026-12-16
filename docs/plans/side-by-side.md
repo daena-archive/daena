@@ -6,11 +6,11 @@ on workspace tabs (`docs/plans/tabs.md`) and on keep-alive webviews
 (`docs/plans/keep-alive-webviews.md`). The state inventory behind this plan is
 in `docs/plans/side-by-side-inventory.md`.
 
-Slices 1 and 2 are implemented. The page creates one `LocationStore` and
+Slices 1 through 3 are implemented. The page creates one `LocationStore` and
 renders one `LocationView` under the toolbar. The view owns its tab panel,
 workspace markup and scoped styles. The shell owns the tab strip, project
-state, shared dialogs and webview pool. Next is slice 3, isolating section
-defaults and measuring the workbench within its pane.
+state, shared dialogs and webview pool. Next is 5.4a, the two-group reducer,
+entry guard and persistence migration.
 Layout A chosen (the two strips split inside the topbar). The decisions for
 the open questions at the end are in the walkthrough, section 2.
 
@@ -101,10 +101,10 @@ page functions: `currentShellLocation`, `restoreShellLocation`,
 switches. Shell-global state stays on the page: project, entity cache,
 modules, settings, theme, rail, dialogs, Quick Open, create dialog, toasts.
 
-The section-keyed effects (collection query and workbench layout reload)
-move into the store and key off its own section. Their localStorage keys
-stay per section for the last-used defaults, but a store only reads them
-when it first enters a section, so a second store cannot reset the first.
+Each store reads the shared collection query and layout defaults on first
+entry to a section. Returning restores that store's query, expanded groups,
+scroll position, visibility and widths. An explicit history entry takes
+precedence. Project reset clears the inactive sections and scroll maps.
 
 ### Location view
 
@@ -114,6 +114,12 @@ a `role="tabpanel"` labelled by the group's active tab. The strip points to
 the same panel ID, which also prefixes the sort and page-size radio groups
 and the AI rewrite title. The collection list, specialized surface and
 pane elements bind to the store.
+
+The panel reports its width through a `ResizeObserver`. History compares
+that width with the saved `viewportWidth` and keeps the last visible
+measurements while folded. A full-width location keeps the shell's
+breakpoints, including the rail. A constrained location becomes the
+nearest `workbench` container so the same rules respond to its own width.
 
 ### Groups in the shell
 

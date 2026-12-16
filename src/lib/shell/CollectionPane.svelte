@@ -139,7 +139,7 @@ let {
 .collection-list:has(:global(.entity-empty)) {
   overflow: visible;
 }
-@media (max-width: 760px) {
+@container workbench (max-width: 760px) {
   .collection-panel {
     width: 100%;
     min-height: auto;

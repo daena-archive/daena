@@ -6,8 +6,9 @@ checkpoint should leave the app building and the checks green.
 Read this whole file before you start. Where it disagrees with an older plan
 document, this file wins. Update the older document to match what you build.
 
-**Resume at 5.3.** Keep-alive and the location store (5.1a–e) are merged.
-The location view (5.2) is implemented in the `tabs-remaining` worktree.
+**Resume at 5.4a.** Keep-alive and the location store (5.1a–e) are merged.
+The location view (5.2) and store-local workbench state (5.3) are
+implemented in the `tabs-remaining` worktree.
 On 2026-12-16, `tabs-remaining` fast-forwarded from `e4fc8b5` to `9aa1a9f`,
 matching `main` and `origin/main`. The branch report below records the
 previous work and its outstanding desktop checks.
@@ -532,14 +533,13 @@ workbench, from the first workspace branch to the end of the workbench
 slot, so a second store cannot reset the first.
 
 - Step 5.1b already moved the query, expanded groups, scroll maps, panes
-  and reload effects into `LocationStore`. Its constructor still reloads
-  shared defaults and clears expanded groups on section changes.
+  and reload effects into `LocationStore`. Before 5.3 the constructor
+  reloaded shared defaults and cleared expanded groups on section changes.
 - Seed each store's section state from `daena:collection-query:<section>`
   and `daena:workbench-layout:<section>` on first entry. Keep last-used
   defaults for new stores. On return prefer that store's own values, with
   explicit `ShellLocation` snapshots taking precedence during restore.
-- Measure the panel for pane sizing and breakpoints. The dimension helpers
-  currently compare against `window.innerWidth`. A divider drag changes
+- Measure the panel for pane sizing and breakpoints. A divider drag changes
   available space without resizing the window. Preserve the last usable
   measurement when a pane folds.
 
@@ -1039,3 +1039,35 @@ of measured layout bounds matched. Mocked plugin mount and resize calls
 matched the rendered slots after settling, including a reused Writing view.
 The fixture used a timer for offscreen animation frames. Verify actual
 child webview placement, focus, editor retention and quit in Tauri.
+
+### 2026-12-16 · 5.3 store-local workbench state and sizing
+
+Each location reads the shared query and layout defaults on first entry
+to a section. Returning brings back its filters, page, expanded groups,
+scroll, visibility and widths. An explicit history snapshot overrides the
+local values when restored. Pane dimensions still require a width match
+within two pixels. The storage keys and snapshot format are unchanged.
+
+The two-store tests in `scripts/location-store.test.mjs` cover independent
+Lore state, first entry to Timeline, history precedence, project reset
+and folded measurements. The Writing guard tests use the first window
+listener as their end marker because the resize handler moved out of the
+page. Their keyboard and fullscreen assertions are unchanged.
+
+An offscreen WKWebView compared 5.2 and 5.3 across the same ten surfaces
+and three widths as above. With CSS transitions disabled in both fixtures,
+all 30 layouts matched, including the narrow welcome screen. Mocked native
+bounds matched all 15 rendered plugin slots. With the window fixed at
+1440 px, narrowing the panel hid the handles and moved the inspector at
+1180 px, then stacked the columns at 760 px. Folding kept the last visible
+measurements, including after resizing the collection from 245 to 282 px.
+Widening restored the original grid.
+
+The app still renders one location. The fixture simulated a narrower panel
+and used mock plugin calls. Verify the real divider and folding in 5.4c
+and native child webview placement, focus and retention in Tauri.
+
+All ten checks in section 0 passed. Svelte reported zero errors and
+warnings. Rust reported 295 passed and 3 ignored. The production build
+reported the two existing OpenLayers unused imports. Prettier and
+`git diff --check` passed.

@@ -1,4 +1,5 @@
 <script lang="ts">
+import { untrack } from "svelte";
 import type { LocationStore } from "$lib/location/location-store.svelte";
 import { PROJECTION_SANDBOXES, type ProjectionSandboxKey } from "$lib/location/projection-sandboxes";
 import {
@@ -582,10 +583,34 @@ function emptyEditorKicker() {
   if (tab.id === "reference") return "REFERENCE PAGE";
   return tab.label.toUpperCase();
 }
+
+let constrained = $state(false);
+
+function observePanel(panel: HTMLElement) {
+  const main = panel.closest(".app-main");
+  const measure = () => {
+    const width = panel.getBoundingClientRect().width;
+    loc.setPanelWidth(width);
+    if (width <= 0) return;
+    // A narrower panel supplies its own breakpoints, even if the window hasn't resized.
+    constrained = !main || width < main.getBoundingClientRect().width;
+  };
+  untrack(measure);
+  const observer = new ResizeObserver(measure);
+  observer.observe(panel);
+  if (main) observer.observe(main);
+  // Handles and visibility toggles can resize the columns without resizing the panel.
+  for (const pane of [loc.collectionPaneElement, loc.contentPaneElement, loc.inspectorPaneElement]) {
+    if (pane) observer.observe(pane);
+  }
+  return () => observer.disconnect();
+}
 </script>
 
 <div
   class="location-view"
+  class:constrained
+  {@attach observePanel}
   role="tabpanel"
   id={panelId}
   aria-labelledby={`shell-tab-${activeTabId}`}
@@ -1351,9 +1376,7 @@ function emptyEditorKicker() {
             : "Show guide"} />
     {/if}
     <section
-      class:maps-workspace={loc.section === "maps" && loc.sandboxView?.renderer === "maps"}
       class:map-surface-expanded={loc.mapSurfaceOpen}
-      class:workspace-grid-no-inspector={loc.section === "language"}
       class:language-surface={languagePaneShown}
       class:writing-surface={writingWebviewShown}
       class="workspace-grid"
@@ -2554,6 +2577,9 @@ function emptyEditorKicker() {
 .location-view {
   min-width: 0;
 }
+.location-view.constrained {
+  container: workbench / inline-size;
+}
 /* Continue the app-main flex column through the panel so plugin bounds follow the available height. */
 .location-view.fill-surface {
   display: flex;
@@ -2866,15 +2892,9 @@ function emptyEditorKicker() {
 }
 .workspace-grid {
   display: grid;
-  grid-template-columns: var(--collection-pane-width, 245px) minmax(360px, 1fr) var(--inspector-pane-width, 270px);
+  grid-template-columns: var(--wide-columns);
   gap: 4px;
   padding: 0 40px 40px;
-}
-.workspace-grid-no-inspector {
-  grid-template-columns: var(--collection-pane-width, 245px) minmax(360px, 1fr);
-}
-.maps-workspace {
-  grid-template-columns: var(--collection-pane-width, 245px) minmax(0, 1fr);
 }
 .workspace-grid.map-surface-expanded {
   display: grid;
@@ -2890,14 +2910,14 @@ function emptyEditorKicker() {
   min-height: 0;
   height: 100%;
 }
-@media (max-width: 1180px) {
+@container workbench (max-width: 1180px) {
   .workspace-grid.map-surface-expanded {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
     padding: 8px 10px 10px;
   }
 }
-@media (max-width: 760px) {
+@container workbench (max-width: 760px) {
   .workspace-grid.map-surface-expanded {
     padding: 6px 8px 8px;
   }
@@ -3146,7 +3166,7 @@ function emptyEditorKicker() {
   color: var(--ink);
   font: 12px/1.45 var(--font-body);
 }
-@media (max-width: 620px) {
+@container workbench (max-width: 620px) {
   .ai-rewrite-modal-backdrop {
     align-items: end;
     padding: 10px;
@@ -3155,7 +3175,7 @@ function emptyEditorKicker() {
     max-height: 90vh;
   }
 }
-@media (max-width: 760px) {
+@container workbench (max-width: 760px) {
   .map-conflict-banner {
     align-items: flex-start;
     flex-direction: column;
@@ -3364,7 +3384,7 @@ function emptyEditorKicker() {
   line-height: 1.6;
   text-align: center;
 }
-@media (max-width: 640px) {
+@container workbench (max-width: 640px) {
   .fields-tab {
     max-width: none;
   }
@@ -3719,12 +3739,12 @@ function emptyEditorKicker() {
   font-size: 13px;
   line-height: 1.6;
 }
-@media (max-width: 1180px) {
+@container workbench (max-width: 1180px) {
   .workspace-grid {
-    grid-template-columns: 220px minmax(320px, 1fr);
+    grid-template-columns: var(--compact-columns);
   }
 }
-@media (max-width: 760px) {
+@container workbench (max-width: 760px) {
   .welcome {
     min-height: 720px;
     align-items: flex-start;
@@ -4148,14 +4168,13 @@ function emptyEditorKicker() {
     opacity 0.16s ease,
     transform 0.16s ease;
 }
-@media (max-width: 1040px) {
+@container workbench (max-width: 1040px) {
   .workspace-grid {
-    grid-template-columns: 215px minmax(280px, 1fr);
     padding-inline: 28px;
   }
 }
 
-@media (max-width: 760px) {
+@container workbench (max-width: 760px) {
   .welcome {
     min-height: 680px;
     padding-top: 42px;
@@ -4187,7 +4206,7 @@ function emptyEditorKicker() {
   }
 }
 
-@media (max-width: 430px) {
+@container workbench (max-width: 430px) {
   .welcome {
     min-height: 650px;
     padding: 38px 18px;
@@ -4788,7 +4807,7 @@ li.granted .cap-mark {
   color: var(--theme-success-text, #6fa276);
 }
 
-@media (max-width: 600px) {
+@container workbench (max-width: 600px) {
   .version-row {
     align-items: flex-start;
     flex-direction: column;

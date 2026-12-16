@@ -95,7 +95,7 @@ function handleDoubleClick(event: MouseEvent) {
   outline: 2px solid color-mix(in srgb, var(--accent-soft) 45%, transparent);
   outline-offset: -2px;
 }
-@media (max-width: 1180px) {
+@container workbench (max-width: 1180px) {
   .pane-resize-handle {
     display: none;
   }

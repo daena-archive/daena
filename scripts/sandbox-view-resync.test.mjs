@@ -63,6 +63,7 @@ assert.match(mounting, /lastBoundsKey = boundsKey\(bounds\);/, "the bounds sent 
 assert.match(mounting, /lastBoundsKey = null;/, "a mount starts with no bounds recorded");
 
 const shell = await read("src/routes/+page.svelte");
+const locationView = await read("src/lib/location/LocationView.svelte");
 const store = await read("src/lib/location/location-store.svelte.ts");
 const projections = await read("src/lib/location/projection-sandboxes.ts");
 for (const pluginId of ["daena.lore", "daena.timeline"]) {
@@ -139,7 +140,7 @@ assert.match(
   "a string instanceId for another tab is dropped; null is not",
 );
 assert.equal(
-  (shell.match(/\{#key shownWebviewInstance\}/g) ?? []).length,
+  (locationView.match(/\{#key shownWebviewInstance\}/g) ?? []).length,
   4,
   "each embedded view remounts on the tab id",
 );
@@ -152,7 +153,7 @@ assert.ok(
   "the mount waits for holdMount before it touches the webview",
 );
 assert.equal(
-  shell.match(/holdMount=\{shellNavigationBusy\}/g)?.length,
+  locationView.match(/holdMount=\{shellNavigationBusy\}/g)?.length,
   4,
   "each embedded view holds its mount while a tab switch restores",
 );

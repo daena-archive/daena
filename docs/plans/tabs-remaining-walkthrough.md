@@ -1,41 +1,52 @@
 # Tabs: walkthrough for the remaining work
 
-A self-contained brief for an agent to finish the workspace-tabs feature on
-its own: keep-alive webviews (slices 3 and 4) and side-by-side tabs (slices 1
-to 6). The owner reviews and merges the branch afterwards, so the work must be
-reviewable one commit at a time, and every commit must leave the app building
-and the checks green.
+This walkthrough covers keep-alive webviews and side-by-side tabs. Each
+checkpoint should leave the app building and the checks green.
 
 Read this whole file before you start. Where it disagrees with an older plan
 document, this file wins. Update the older document to match what you build.
 
-**Progress:** keep-alive slices 3 and 4 and side-by-side sub-steps 5.1a to
-5.1e (so all of step 5.1) are done and merged into `main`. Resume at 5.2. The "Branch report" at
-the end of this file says what was built, what changed from this plan, and
-what to watch for.
+**Resume at 5.3.** Keep-alive and the location store (5.1a–e) are merged.
+The location view (5.2) is implemented in the `tabs-remaining` worktree.
+On 2026-12-16, `tabs-remaining` fast-forwarded from `e4fc8b5` to `9aa1a9f`,
+matching `main` and `origin/main`. The branch report below records the
+previous work and its outstanding desktop checks.
+
+## Completion plan
+
+Use section 5 for the detailed requirements. Work through these checkpoints
+in order. Keep the app usable with one group through 5.4b.
+
+| Step | Deliverable | Proof before moving on |
+| --- | --- | --- |
+| 5.2 | Extract one accessible `LocationView` and its scoped styles. | Render the existing surfaces at wide and narrow sizes. The strip controls the panel and stays outside it. |
+| 5.3 | Isolate section defaults and measure the workbench within its pane. | Two stores in Lore retain different filters, scroll and widths across section changes and history restores. |
+| 5.4a | Add the two-group reducer, entry guard and v1 → v2 persistence. | Migrate v1, round-trip v2 and test moves, pinning, close, reopen, pruning and conflicting active entries. |
+| 5.4b | Bind callbacks, map sessions, navigation and close guards to their owning group. | With two stores, cancel a leave on either side and verify both drafts and histories survive. |
+| 5.4c | Enable the split toolbar, divider, folded layout, menus and drag targets. Keep the one-webview limit for this step. | Split, resize, fold, switch, widen and restart. Verify focus, both histories, saved edits and the divider. |
+| 5.5 | Route native focus, events, visibility, retention and teardown per instance. | Edit two manuscripts in the desktop app. Switching or hiding one leaves the other editor and its undo history intact. |
+| 5.6 | Finish shortcuts, native menus, plugin bundles and user docs. | Check each chord from both shell and plugin focus, run the full suite and record the desktop results. |
+
+Run the branch report's high-risk checks for quit, conflicts and hidden
+keyboard focus before enabling the split. Compare memory with three live
+webviews against the five-instance cap in 5.5. Check whether Language shares
+storage across instances. Keep the current unsent-text hold behaviour while
+the recovery-copy decision remains open.
 
 ## 0. Ground rules
 
-- **Branch.** Start from `main` at or after `125dfb4` ("Plugin instance labels
-  and routing for embedded webviews"). Create `tabs-remaining`:
-
-  ```bash
-  rtk git switch -c tabs-remaining
-  ```
-
-  Commit there, one commit per step below, with messages in the style of the
-  history (`Keep-alive webviews, slice 3: pool Writing webviews.`). Never
-  commit to `main`, never push, never merge, never rebase `main`.
+- **Branch.** Use the existing `tabs-remaining` worktree. Check
+  `rtk git worktree list` and `rtk git status --short --branch` first.
+  Keep each checkpoint independently reviewable. Follow `AGENTS.md` for
+  staging, commits and pushes. Leave `main` unchanged.
 - **Leave alone:** the World engine commits and files (`9db8aa3` and its
   parents), and the untracked `docs/plans/world-engine-handoff.md`. Never stage
   that file. Stage paths explicitly (`git add <paths>`), not `git add -A`.
-- **First commit:** this walkthrough file itself, unchanged, so the review can
-  diff your report against it.
 - **Repo rules** (`AGENTS.md`): prefix every shell command with `rtk`. Prefer
   the codebase-memory graph tools (`search_graph`, `trace_path`,
   `get_code_snippet`) for code discovery, and `rg` for literals.
-  `src/routes/+page.svelte` is about 14,000 lines: never read it whole; find
-  functions with `rg -n` or the graph and read those ranges.
+  For `src/routes/+page.svelte`, locate functions with the graph and read
+  the relevant ranges.
 - **Formatting:** run `rtk npx prettier --write` on every changed TS, JS and
   Svelte file. Docs (`.md`) are not prettier-governed. `rtk cargo fmt --all`
   also reformats files you did not touch (for example
@@ -47,10 +58,9 @@ what to watch for.
   (`rtk npm run build:writing-ui`, `build:language-ui`, `build:lore-ui`,
   `build:timeline-ui`, `build:plugin-sdk`) and commit the rebuilt bundles in
   the same commit. Drift checks fail otherwise.
-- **You cannot run the desktop app.** It is a Tauri app; browser automation
-  cannot drive it. Prove what you can with unit, source and Rust tests. List
-  everything that needs a person in the app in the report (section 6), per
-  step.
+- **Desktop checks.** Use rendered checks for layout and the Tauri app for
+  native focus, bounds, lifecycle and quit behaviour. Record unverified
+  cases in the report (section 6) per step.
 - **When stuck, stop.** If a step needs a decision this file does not settle,
   or touches the plugin security boundary in a way not described here, do not
   guess: write the question in the report, leave the step uncommitted or on a
@@ -129,7 +139,10 @@ In this order:
    line 117, the message switch near line 292),
    `packages/modules/language/src/plugin-main.ts`.
 
-### Where things stand
+### Historical baseline before keep-alive slice 3
+
+This section describes the original starting point. See the branch report
+for the pooling and store changes already in place.
 
 - Tabs: one group of tabs in the topbar; only the active tab is live. Switching
   runs `flushAutoSave`, then `canLeaveLanguageSection`, then makes the target
@@ -495,7 +508,9 @@ workbench, from the first workspace branch to the end of the workbench
   every CSS rule that targets `.app-main >` children: the old attempt broke
   the flex column in the `sandbox-active`, `language-surface`,
   `writing-surface` and `map-surface-open` modes. Give the root the same
-  flex column there, and never `display: contents`.
+  flex column there, and never `display: contents`. Move Svelte-scoped rules
+  for the extracted markup with it. Check the native plugin bounds after
+  resizing, including after a pooled editor returns.
 - `scripts/writing-shell-guards.test.mjs` matches template branch markers at
   a fixed indent (`/^ {8}\{(?:#|:else )if/`). Re-point it at the new file and
   make it indent-agnostic.
@@ -516,14 +531,17 @@ workbench, from the first workspace branch to the end of the workbench
 **Goal.** Nothing a store keeps is shared through a section-keyed global
 slot, so a second store cannot reset the first.
 
-- `collectionQuery` and `expandedGroups`, the collection scroll
-  (`collectionScrollBySection`), the specialized-surface scroll, and pane
-  visibility and widths become store fields.
-- The section-keyed localStorage records (`daena:collection-query:<section>`,
-  `daena:workbench-layout:<section>`) become defaults: a store reads them
-  only when it enters a section, and writes them as the last-used value.
-- The effects that reload them on every `section` change move into the store
-  and key off its own section.
+- Step 5.1b already moved the query, expanded groups, scroll maps, panes
+  and reload effects into `LocationStore`. Its constructor still reloads
+  shared defaults and clears expanded groups on section changes.
+- Seed each store's section state from `daena:collection-query:<section>`
+  and `daena:workbench-layout:<section>` on first entry. Keep last-used
+  defaults for new stores. On return prefer that store's own values, with
+  explicit `ShellLocation` snapshots taking precedence during restore.
+- Measure the panel for pane sizing and breakpoints. The dimension helpers
+  currently compare against `window.innerWidth`. A divider drag changes
+  available space without resizing the window. Preserve the last usable
+  measurement when a pane folds.
 
 **Exit criteria.**
 
@@ -554,14 +572,30 @@ short notice with a button to move that tab to the focused side.
 - Storage version 2 adds `splitRatio` and keeps `activeGroupId` as the
   focused group. `parseTabsState` reads v1 as one group.
 - The "same entry live on both sides" rule (decision 5) is a pure function
-  over the state plus each group's active tab identity, and is tested.
+  over the proposed active locations. Compare non-null entity IDs across
+  views. `tabIdentity` includes the view or plugin key and can miss a
+  collision. Test direct navigation, history, a move exposing a neighbour,
+  close, reopen, pruning and startup restore as well as explicit tab opens.
 
 **Shell.**
 
-- One `LocationStore` per visible group (at most two), keyed by group id.
+- One `LocationStore` per group (at most two), keyed by group id.
   Creating the right group creates a second store and restores the moved
   tab's location into it. Removing a group destroys its store, after
-  flushing it.
+  flushing it. Folding keeps both stores alive and hides the inactive
+  group's native surface without dropping its draft.
+- Bind each `LocationContext` to its group. Dialog completions, history,
+  delayed saves and restore callbacks keep their initiating owner across
+  focus changes. Scope `registerNativeVectorSession` and its cleanup to
+  the owning editor. Test saving one map after the other editor unmounts.
+- Compare both groups before applying a transition. The current
+  `applyTabsChange` fast path checks only the focused tab ID and can skip a
+  departing background editor. Run affected guards before changing groups
+  or destroying views. A focus-only change leaves both editors mounted.
+- Limit `leavePluginView` cleanup to its instance before enabling the
+  split. Today a full-surface view can call `closeAllPluginWebviews` even
+  when the only webview belongs to the opposite group. Reserve global
+  teardown for shell-wide operations.
 - `shownWebviewInstance` becomes per store: that group's active tab id.
 - Focus. `pointerdown` (capture) inside a `LocationView` focuses its group.
   The focused group's active tab gets the accent outline in its strip, as in
@@ -592,11 +626,12 @@ short notice with a button to move that tab to the focused side.
   - `openInNewTab` gains `{ group: "same" | "other" }`.
 - Every mutation fans out. `refreshAfterEntityMutation` runs per store whose
   selection the mutation touches. Rename refreshes both strips' titles.
-- Close and unload:
-  - `closeProject`, the window-close handshake and `persistShellTabs`
-    iterate the stores: flush each, run each leave guard, stop on the first
-    refusal;
-  - `beforeunload` blocks if any store is dirty.
+- Close and unload
+  - On project switch, project close and window close, flush and run leave
+    guards serially for both stores, including a folded one. Stop on the
+    first refusal. Defer teardown until all guards succeed.
+  - `persistShellTabs` snapshots both stores without prompting on routine
+    saves. `beforeunload` blocks if either store is dirty.
 
   Update `scripts/window-close.test.mjs`.
 - Popover overlap. `measureAnchoredPopovers` measures every
@@ -630,9 +665,18 @@ two different manuscripts, Writing beside Language.
 - Each store owns at most one shown instance. The pool's `retainSet` keeps
   every store's shown instance plus the most recent hidden ones. N becomes 3
   hidden plus the shown ones, with a hard cap of 5.
+- Exercise simultaneous pooled and unpooled mounts, late ready events and
+  eviction while both sides are live. Keep both active instances protected
+  from eviction during a narrow-window fold.
 - Routing. Plugin events go to the store whose shown instance matches
   `instanceId`. Events with a `null` `instanceId` go to the focused store.
   Each store has its own Writing and Language bridge state (moved in 5.1).
+- Verify focus inside native child webviews. DOM pointer capture alone
+  cannot establish which child has focus. `hide_embedded_webview` currently
+  focuses `main` unconditionally, and Lore and Timeline forward
+  `shell-shortcut` as a bare string. Test clicking either child and invoking
+  a shortcut immediately, then hiding its neighbour while typing. Preserve
+  host-derived identity and publisher checks for any routing changes.
 - Overlays. `modalOverlayOpen` hides every shown instance. Anchored popovers
   hide only the instances they overlap (5.4).
 - The same document never shows on both sides (decision 5), so two Writing
@@ -655,6 +699,9 @@ two different manuscripts, Writing beside Language.
 
 ### 5.6 Shortcuts and polish (slice 6)
 
+- Resolve the “Duplicate tab” menu item listed in `tabs.md` before marking
+  that plan complete. The proposed behaviour is to copy the location into
+  the same group with its own history, subject to the same live-entry guard.
 - Shortcuts (decision 8): `⌘\`, `⌘⌥←` / `⌘⌥→`, `⌥`-click and `⌥↵`.
   - Add them to `src/lib/navigation/tab-shortcuts.ts` and its checked copies
     in the Writing, Language, Lore and Timeline packages, and to
@@ -678,8 +725,8 @@ two different manuscripts, Writing beside Language.
 
 ## 6. Report
 
-When you finish, or stop, append a section `## Branch report` to the end of
-this file and commit it as the last commit. Include:
+When work finishes or pauses, append a dated update to the branch report.
+Include the following items.
 
 - each commit, with one line on what it did;
 - deviations from this walkthrough, and why;
@@ -715,7 +762,7 @@ moved code on the page). The suite used then did not run `test:unit`;
 `e60f503` fixes the test, and section 0 now lists `test:unit` and
 `test:maps`.
 
-### Where to resume
+### Resume point at the November merge
 
 Next is **5.2** (Location view), then 5.3 to 5.6 as written above. Step 5.1
 is complete.
@@ -965,3 +1012,30 @@ ignored; svelte-check 0 errors and 0 warnings).
 14. Leave Lore with the wiki open; open the World graph and Chronology.
 15. Keyboard focus never stays in a hidden webview (open question 2).
 16. Activity Monitor with three live webviews (open question 1).
+
+### 2026-12-16 · 5.2 location view
+
+The page renders one `LocationView` after `GlobalToolbar`. The extraction
+removed 1,912 template lines from the route. The store still owns the live
+location. The page passes reactive project data and groups its callbacks by
+responsibility. Map cache updates and schema revision changes go through
+page callbacks. The view keeps the four native surface layouts in a flex
+column and scopes control names and the AI dialog title to its panel.
+
+The shell UI tests now check panel ownership, tab linkage and scoped IDs.
+Source assertions for plugin isolation, the webview pool, overlay visibility,
+mounts, editors, collection, inspector, maps, Houses and guides follow the
+moved markup. The Writing guard checks the same branch order at any indent.
+
+All ten checks in section 0 passed. Svelte reported zero errors and warnings.
+The build emitted the two existing OpenLayers unused-import warnings. Rust
+reported 295 passed and 3 ignored. The plugin packaging tests needed access
+to the npm cache and the Rust image generation test needed a local socket.
+
+An offscreen WKWebView fixture compared the original and extracted shell
+at 700, 1190 and 1440 px across welcome, home, settings, Lore, graph,
+chronology, Writing, Language, a return to Writing and Maps. All 30 sets
+of measured layout bounds matched. Mocked plugin mount and resize calls
+matched the rendered slots after settling, including a reused Writing view.
+The fixture used a timer for offscreen animation frames. Verify actual
+child webview placement, focus, editor retention and quit in Tauri.

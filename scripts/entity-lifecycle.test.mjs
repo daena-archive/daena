@@ -26,6 +26,7 @@ for (const path of componentPaths) {
 }
 
 const shell = await read("src/routes/+page.svelte");
+const locationView = await read("src/lib/location/LocationView.svelte");
 // The mutation controller (rename, archive) moved into the location store; the page reads it as `loc.entityMutation`.
 const locationStore = await read("src/lib/location/location-store.svelte.ts");
 const overview = await read("packages/modules/language/src/panes/Overview.svelte");
@@ -87,15 +88,15 @@ for (const needle of [
   "reloadEntityEditFromServer",
   "lifecycleToast",
 ]) {
-  assert.match(shell, new RegExp(needle), `shell wires ${needle}`);
+  assert.match(shell + locationView, new RegExp(needle), `shell wires ${needle}`);
 }
 
 assert.match(locationStore, /createMutationController/, "the location store wires createMutationController");
 assert.match(shell, /loc\.entityMutation\./, "the shell reads the store's mutation controller");
 assert.match(shell, /openCreationMenu\(\)/);
-assert.match(shell, /onclick=\{openContextualCreate\}/);
-assert.match(shell, /entityMutation\.phase !== "idle"/);
-assert.match(shell, /ENTITY_ACTIONS\.newHouse/);
+assert.match(locationView, /onclick=\{navigation\.openContextualCreate\}/);
+assert.match(locationView, /entityMutation\.phase !== "idle"/);
+assert.match(locationView, /ENTITY_ACTIONS\.newHouse/);
 
 assert.match(identity, /ENTITY_ACTIONS\.editIdentity/);
 assert.match(rowActions, /ENTITY_ACTIONS\.open/);
@@ -112,7 +113,7 @@ assert.match(mutationStatus, /conflictReload/);
 assert.match(sidebar, />New</);
 assert.doesNotMatch(sidebar, />New entry</);
 assert.match(shell, /scheduleClearSavedMutation/);
-assert.match(shell, /entityMutation\.reset\(\)/);
+assert.match(locationView, /entityMutation\.reset\(\)/);
 
 assert.match(landing, /ENTITY_ACTIONS\.newPerson/);
 assert.match(landing, /ENTITY_ACTIONS\.newHouse/);
@@ -129,7 +130,7 @@ assert.doesNotMatch(overview, /Archive language/);
 
 assert.match(archivePanel, /Delete permanently/);
 assert.match(archivePanel, /Restore/);
-assert.doesNotMatch(shell, /Delete permanently/);
+assert.doesNotMatch(shell + locationView, /Delete permanently/);
 
 const openIdx = rowActions.indexOf("ENTITY_ACTIONS.open}");
 const editIdx = rowActions.indexOf("ENTITY_ACTIONS.editIdentity}");

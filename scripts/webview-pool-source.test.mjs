@@ -18,6 +18,7 @@ const between = (source, start, end) => {
 };
 
 const page = await read("src/routes/+page.svelte");
+const locationView = await read("src/lib/location/LocationView.svelte");
 const store = await read("src/lib/location/location-store.svelte.ts");
 const sandbox = await read("src/lib/plugins/SandboxView.svelte");
 const client = await read("src/lib/project/client.ts");
@@ -25,7 +26,8 @@ const lib = await read("src-tauri/src/lib.rs");
 const webview = await read("src-tauri/src/plugin_webview.rs");
 
 // Every SandboxView in the shell; only the Writing and Language ones are pooled.
-const usages = [...page.matchAll(/<SandboxView\b[\s\S]*?\/>/g)].map((match) => match[0]);
+assert.doesNotMatch(page, /<SandboxView\b/);
+const usages = [...locationView.matchAll(/<SandboxView\b[\s\S]*?\/>/g)].map((match) => match[0]);
 assert.equal(usages.length, 4, "the shell has four SandboxView usages");
 const pooled = usages.filter((usage) => /\bpooled\b/.test(usage));
 assert.equal(pooled.length, 2, "exactly two SandboxViews are pooled");
@@ -34,26 +36,30 @@ const pooledLanguage = pooled.find((usage) => /pluginId="daena\.language"/.test(
 assert.ok(pooledWriting && pooledLanguage, "the pooled SandboxViews are the Writing and Language ones");
 assert.match(
   pooledWriting,
-  /prepareMount=\{beginPooledWritingMount\}/,
+  /prepareMount=\{webviews\.beginPooledWritingMount\}/,
   "Writing's retain list and reuse come from the pool",
 );
-assert.match(pooledWriting, /onmounted=\{writingMounted\}/, "Writing's mount outcome reaches the shell");
+assert.match(pooledWriting, /onmounted=\{webviews\.writingMounted\}/, "Writing's mount outcome reaches the shell");
 assert.match(
   pooledLanguage,
-  /prepareMount=\{beginPooledLanguageMount\}/,
+  /prepareMount=\{webviews\.beginPooledLanguageMount\}/,
   "Language's retain list and reuse come from the pool",
 );
-assert.match(pooledLanguage, /onmounted=\{languageMounted\}/, "Language's mount outcome reaches the shell");
+assert.match(pooledLanguage, /onmounted=\{webviews\.languageMounted\}/, "Language's mount outcome reaches the shell");
 assert.match(
   pooledLanguage,
-  /moduleState=\{languageMountState\(shownWebviewInstance\)\}/,
+  /moduleState=\{webviews\.languageMountState\(shownWebviewInstance\)\}/,
   "Language's mount state does not follow the pane the user moved to",
 );
 for (const usage of usages.filter((candidate) => !/\bpooled\b/.test(candidate))) {
   assert.doesNotMatch(usage, /\bonmounted=/, "an unpooled SandboxView takes no mount outcome");
   // Unpooled embedded views retain the pooled instances that fit beside them, or visiting Lore would close every
   // hidden Writing webview.
-  assert.match(usage, /prepareMount=\{prepareUnpooledMount\}/, "an unpooled SandboxView keeps the pool alive");
+  assert.match(
+    usage,
+    /prepareMount=\{webviews\.prepareUnpooledMount\}/,
+    "an unpooled SandboxView keeps the pool alive",
+  );
 }
 const sandboxViews = usages.filter((usage) => /pluginId=\{/.test(usage));
 assert.equal(sandboxViews.length, 2, "the graph, Chronology and sandbox views use the two plugin-id-driven usages");

@@ -56,6 +56,7 @@ const between = (source, start, end) => {
 };
 
 const shell = await read("src/routes/+page.svelte");
+const locationView = await read("src/lib/location/LocationView.svelte");
 compile(shell, { filename: resolve(import.meta.dirname, "../src/routes/+page.svelte"), css: "injected" });
 
 const projectSwitcher = await read("src/lib/shell/ProjectSwitcher.svelte");
@@ -99,7 +100,7 @@ assert.match(statusCenter, /class="status-popover"\s+data-shell-popover="status-
 // The overlap check treats every .sandbox-view-container as covering every embedded webview. That is only sound
 // while the Language pane, the Writing pane and the sandbox views are exclusive branches; a new mount must re-check
 // this assumption. The Writing pane requires `!sandboxView` and sits in the same `{#if}` chain as the Language pane.
-const sandboxMounts = shell.match(/<SandboxView[\s>]/g) ?? [];
+const sandboxMounts = locationView.match(/<SandboxView[\s>]/g) ?? [];
 assert.equal(sandboxMounts.length, 4, "four SandboxView mounts; re-check measureAnchoredPopovers if this changes");
 
 console.log("shell overlay visibility: ok");

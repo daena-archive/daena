@@ -60,10 +60,11 @@ const mapsTextKeys = mapsManifest.schemas[0].fields
 assert.deepEqual(mapsTextKeys, [...MAPS_PROVIDER_FIELD_KEYS].sort());
 
 const shell = readFileSync(join(root, "src/routes/+page.svelte"), "utf8");
+const locationView = readFileSync(join(root, "src/lib/location/LocationView.svelte"), "utf8");
 assert.match(shell, /isMapsProviderField/);
 assert.match(shell, /propertyDefinitions\(\)\.length > 0/);
 assert.match(shell, /hasDetailsSection/);
-assert.match(shell, /\{#if hasDetailsSection\(\)\}/);
+assert.match(locationView, /\{#if inspector\.hasDetailsSection\(\)\}/);
 assert.match(
   shell,
   /function emptyInspectorDefinitions\(\)[\s\S]*?isMapsProviderField\(definition\)/,

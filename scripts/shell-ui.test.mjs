@@ -8,6 +8,7 @@ const root = resolve(import.meta.dirname, "..");
 const read = (path) => readFile(resolve(root, path), "utf8");
 
 const componentPaths = [
+  "src/lib/location/LocationView.svelte",
   "src/lib/ProjectCenter.svelte",
   "src/lib/SettingsView.svelte",
   "src/lib/GitSettingsPanel.svelte",
@@ -39,15 +40,44 @@ for (const path of componentPaths) {
 const shell = await read("src/routes/+page.svelte");
 compile(shell, { filename: resolve(root, "src/routes/+page.svelte"), css: "injected" });
 
-for (const component of [
-  "AppSidebar",
-  "GlobalToolbar",
-  "ProjectCenter",
-  "QuickOpen",
-  "StatusCenter",
-  "WorkspaceViewNav",
-]) {
+for (const component of ["AppSidebar", "GlobalToolbar", "LocationView", "QuickOpen", "StatusCenter"]) {
   assert.match(shell, new RegExp(`<${component}`), `the shell mounts ${component}`);
+}
+
+const locationView = components.get("src/lib/location/LocationView.svelte");
+for (const component of [
+  "SettingsView",
+  "ProjectCenter",
+  "ProjectHome",
+  "WorkspaceViewNav",
+  "CollectionPane",
+  "ContentPane",
+  "InspectorPane",
+]) {
+  assert.match(locationView, new RegExp(`<${component}\\b`), `LocationView mounts ${component}`);
+}
+
+// The toolbar and the selected tab's panel are siblings. Switching tabs preserves the panel ID.
+assert.equal(shell.match(/<LocationView\b/g)?.length, 1);
+assert.ok(shell.indexOf("<GlobalToolbar") < shell.indexOf("<LocationView"));
+assert.doesNotMatch(shell, /role="tabpanel"/);
+assert.doesNotMatch(locationView, /<(?:GlobalToolbar|TabStrip|QuickOpen|DialogHost|HostGuide|EntityHoverCard)\b/);
+assert.equal(locationView.match(/role="tabpanel"/g)?.length, 1);
+assert.match(shell, /locationPanelId = \$derived\(`shell-tabpanel-\$\{activeGroup\(shellTabs\)\.id\}`\)/);
+const stripMarkup = shell.slice(shell.indexOf("<TabStrip"), shell.indexOf("/>", shell.indexOf("<TabStrip")));
+assert.match(stripMarkup, /panelId=\{locationPanelId\}/);
+assert.match(
+  shell,
+  /<LocationView\s+\{loc\}\s+panelId=\{locationPanelId\}\s+activeTabId=\{activeTab\(shellTabs\)\.id\}/,
+);
+assert.match(
+  locationView,
+  /<\/script>\s*<div[^>]*role="tabpanel"[^>]*id=\{panelId\}[^>]*aria-labelledby=\{`shell-tab-\$\{activeTabId\}`\}/,
+);
+assert.equal(locationView.match(/name=\{`\$\{panelId\}-sortField`\}/g)?.length, 3);
+assert.match(locationView, /name=\{`\$\{panelId\}-pageSize`\}/);
+for (const attribute of ["id", "aria-labelledby"]) {
+  assert.ok(locationView.includes(`${attribute}={\`\${panelId}-ai-rewrite-title\`}`));
 }
 
 const settings = components.get("src/lib/SettingsView.svelte");
@@ -100,6 +130,7 @@ const tabStrip = components.get("src/lib/shell/TabStrip.svelte");
 assert.match(tabStrip, /role="tablist"/);
 assert.match(tabStrip, /role="tab"/);
 assert.match(tabStrip, /aria-selected/);
+assert.match(tabStrip, /aria-controls=\{panelId\}/);
 assert.match(tabStrip, /onClose/, "TabStrip closes a tab");
 assert.match(tabStrip, /onNew/, "TabStrip opens a new tab");
 assert.match(tabStrip, /"Close all tabs"/, "the tab menu closes every unpinned tab");
@@ -153,7 +184,7 @@ assert.match(vocabulary, /openInNewTab: "Open in new tab"/);
 const rowActions = components.get("src/lib/entity-lifecycle/EntityRowActions.svelte");
 assert.match(rowActions, /ENTITY_ACTIONS\.openInNewTab/, "the row menu offers Open in new tab");
 assert.match(rowActions, /addEventListener\("contextmenu"/, "a right-click on the row opens the row menu");
-const rowActionUses = shell.match(/<EntityRowActions[\s\S]*?\/>/g) ?? [];
+const rowActionUses = locationView.match(/<EntityRowActions[\s\S]*?\/>/g) ?? [];
 assert.equal(rowActionUses.length, 3, "the shell has three collection row menus");
 for (const use of rowActionUses) {
   assert.match(use, /onOpenInNewTab=\{/, "every collection row menu passes onOpenInNewTab");
@@ -198,9 +229,9 @@ assert.match(
 );
 assert.match(shell, /groupedInspectorRelationships/);
 assert.match(shell, /sortByPopulated: false/);
-assert.match(shell, /sticky/);
-assert.match(shell, /InspectorOverview/);
-assert.match(shell, /EntityFieldsDialog/);
+assert.match(locationView, /sticky/);
+assert.match(locationView, /InspectorOverview/);
+assert.match(locationView, /EntityFieldsDialog/);
 assert.match(shell, /openFieldsDialog/);
 assert.match(inspector, /sticky\?: boolean/);
 
@@ -234,7 +265,10 @@ assert.equal(
   2,
   "both WikiSidebar lists open a new tab on middle-click",
 );
-const wikiTag = shell.slice(shell.indexOf("<WikiView"), shell.indexOf("/>", shell.indexOf("<WikiView")));
-assert.match(wikiTag, /isMac=\{isMac\(\)\}/, "the shell passes the platform to WikiView");
+const wikiTag = locationView.slice(
+  locationView.indexOf("<WikiView"),
+  locationView.indexOf("/>", locationView.indexOf("<WikiView")),
+);
+assert.match(wikiTag, /isMac=\{workspace\.isMac\(\)\}/, "the shell passes the platform to WikiView");
 
 console.log(`shell UI boundary checks passed (${componentPaths.length + 1} Svelte files compiled)`);

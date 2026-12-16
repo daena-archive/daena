@@ -508,6 +508,7 @@ assert.deepEqual(writingConflictMessage("e1", { diagnostics: ["Portable files ch
 // Route wiring: the shell stays the only writer and every leave path goes through the one flush.
 {
   const page = fs.readFileSync("src/routes/+page.svelte", "utf8");
+  const locationView = fs.readFileSync("src/lib/location/LocationView.svelte", "utf8");
   // The save path (flushAutoSave, persistDocumentSnapshot) moved into the location store.
   const store = fs.readFileSync("src/lib/location/location-store.svelte.ts", "utf8");
   const betweenIn = (source, from, to) => {
@@ -568,7 +569,7 @@ assert.deepEqual(writingConflictMessage("e1", { diagnostics: ["Portable files ch
   // The webview's dialog is its own: nothing in the overlay logic reads it, and the shell's dialog stays for the old editor.
   const overlay = between("const modalOverlayOpen = $derived(", "const anchoredPopoverOpen");
   assert.doesNotMatch(overlay, /writingAi|aiDialog|ai-state/);
-  assert.match(page, /\{#if loc\.aiRewriteOpen\}/, "the shell's own dialog is still there for the old editor");
+  assert.match(locationView, /\{#if loc\.aiRewriteOpen\}/, "the shell's own dialog is still there for the old editor");
   // Closing the window flushes through the same path.
   const closeRequested = between(".onCloseRequested(async (event) => {", ".then((cleanup) => {");
   assert.match(closeRequested, /await loc\.flushAutoSave\(\)/);

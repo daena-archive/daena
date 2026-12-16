@@ -37,6 +37,7 @@ const canvas = await read("src/lib/houses/TreeCanvas.svelte");
 const personPanel = await read("src/lib/houses/FamilyPersonPanel.svelte");
 const relationshipPanel = await read("src/lib/houses/FamilyRelationshipPanel.svelte");
 const shell = await read("src/routes/+page.svelte");
+const locationView = await read("src/lib/location/LocationView.svelte");
 // updateRelationshipField (which bumps the kinship tree on kinship links) moved into the location store.
 const locationStore = await read("src/lib/location/location-store.svelte.ts");
 
@@ -108,9 +109,9 @@ assert.match(landing, /role="combobox"/);
 assert.match(TREE_KEYBOARD.helpText, /R opens a relationship|Tab moves to branch/);
 assert.equal(TREE_KEYBOARD.keys.openRelationship, "r");
 
-assert.match(shell, /onEditPersonIdentity=/);
-assert.match(shell, /onArchivePerson=/);
-assert.match(shell, /kinshipRefreshEpoch/);
+assert.match(locationView, /onEditPersonIdentity=/);
+assert.match(locationView, /onArchivePerson=/);
+assert.match(locationView, /kinshipRefreshEpoch/);
 assert.match(shell, /bumpKinshipRefresh/);
 assert.match(locationStore, /isKinshipRelationshipType/);
 assert.match(shell, /ENTITY_ACTIONS/);

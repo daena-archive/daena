@@ -301,8 +301,9 @@ const vocabulary = await read("src/lib/entity-lifecycle/vocabulary.ts");
 assert.match(vocabulary, /conflictCompare|conflictReapply/);
 
 const page = await read("src/routes/+page.svelte");
+const locationView = await read("src/lib/location/LocationView.svelte");
 assert.match(page, /SchemaFieldInput|schema-workbench\/SchemaFieldInput/);
-assert.match(page, /\.property-field select/);
+assert.match(locationView, /\.property-field select/);
 assert.doesNotMatch(page, /<\/select>\s*>/);
 assert.match(page, /managedSchemaPlugins/);
 assert.match(page, /managedSchemaPluginReason/);

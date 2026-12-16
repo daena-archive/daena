@@ -76,10 +76,11 @@ assert.equal(timelineGuideSteps({ hasCollection: false, view: "calendars", mode:
 assert.equal(timelineGuideSteps({ hasCollection: true, view: "calendars", mode: "hint" })[0].id, "calendars");
 
 const page = await readFile(new URL("../src/routes/+page.svelte", import.meta.url), "utf8");
-assert.match(page, /data-guide="workspace-new"/, "New is a coach target");
+const locationView = await readFile(new URL("../src/lib/location/LocationView.svelte", import.meta.url), "utf8");
+assert.match(locationView, /data-guide="workspace-new"/, "New is a coach target");
 assert.match(page, /HostGuide/, "host mounts lore and timeline coaches");
-assert.match(page, /Show lore guide/, "lore header reopens the guide");
-assert.match(page, /Show timeline guide/, "timeline header reopens the guide");
+assert.match(locationView, /Show lore guide/, "lore header reopens the guide");
+assert.match(locationView, /Show timeline guide/, "timeline header reopens the guide");
 
 const coach = await readFile(new URL("../src/lib/guides/WorkspaceGuide.svelte", import.meta.url), "utf8");
 assert.match(

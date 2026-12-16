@@ -2,8 +2,9 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 
 // Source checks for the shell side of the isolated Writing webview (docs/plans/writing-isolation.md, slice 3b).
-// The guarded paths are not exported from the route, so these read src/routes/+page.svelte and check its order.
+// The guarded paths are not exported from the route, so these check the route, its location view and the store.
 const page = fs.readFileSync("src/routes/+page.svelte", "utf8");
+const locationView = fs.readFileSync("src/lib/location/LocationView.svelte", "utf8");
 // The per-location functions (selection, save, autosave) live in the location store; the page reaches them as `loc.<name>`.
 const store = fs.readFileSync("src/lib/location/location-store.svelte.ts", "utf8");
 
@@ -214,12 +215,13 @@ function workspaceStyle() {
 // The webview's notices sit above its slot in normal flow, and the shell's own copies are left out while it shows.
 {
   assert.match(
-    page,
+    locationView,
     /\{#if projectDiagnostics\.length && !writingWebviewShown\}/,
     "the top banner is left to the webview",
   );
   assert.match(page, /\{#if error && !writingWebviewShown\}/, "the toast is left to the webview");
-  const slot = between(
+  const slot = betweenIn(
+    locationView,
     "{:else if writingWebviewShown}",
     "{:else if loc.workbenchPaneVisibility.content && !loc.writingEntrySelected}",
   );
@@ -258,32 +260,41 @@ function workspaceStyle() {
   ]) {
     assert.ok(shown.includes(gate), `the webview needs ${gate}`);
   }
-  assert.doesNotMatch(page, /daena:writing-webview|writingWebviewEnabled/, "no flag chooses between two editors");
+  assert.doesNotMatch(
+    page + locationView,
+    /daena:writing-webview|writingWebviewEnabled/,
+    "no flag chooses between two editors",
+  );
 
   // The content column chooses between the Language slot, the Writing slot and the shell editor (the chain starts
   // at `{#if languagePaneShown}`; its `{:else if}` branches are checked here).
-  const chain = between("{#if languagePaneShown}", "{#snippet contentPaneBody()}");
-  const branches = [...chain.matchAll(/^ {8}\{(?:#|:else )if ([^}]+)\}/gm)].map((match) => match[1]);
+  const chain = betweenIn(locationView, "{#if languagePaneShown}", "{#snippet contentPaneBody()}");
+  const branches = [...chain.matchAll(/\{:else if ([^}]+)\}/g)].map((match) => match[1]);
   assert.deepEqual(
     branches,
     ["writingWebviewShown", "loc.workbenchPaneVisibility.content && !loc.writingEntrySelected"],
     "the shell editor branch excludes webview-handled Writing entries",
   );
   // The shell editor (RichTextEditor and the content pane body) renders only inside that last branch.
-  assert.equal(page.match(/<RichTextEditor\b/g)?.length, 1, "one shell RichTextEditor");
+  assert.doesNotMatch(page, /<RichTextEditor\b/);
+  assert.equal(locationView.match(/<RichTextEditor\b/g)?.length, 1, "one shell RichTextEditor");
   assert.ok(
-    page.indexOf("<RichTextEditor") >
-      page.indexOf("{:else if loc.workbenchPaneVisibility.content && !loc.writingEntrySelected}"),
+    locationView.indexOf("<RichTextEditor") >
+      locationView.indexOf("{:else if loc.workbenchPaneVisibility.content && !loc.writingEntrySelected}"),
     "the shell RichTextEditor sits behind the guard",
   );
-  assert.equal(page.match(/\{#snippet contentPaneBody\(\)\}/g)?.length, 1);
-  assert.equal(page.match(/children=\{contentPaneBody\}/g)?.length, 1, "the content pane body is rendered once");
+  assert.equal(locationView.match(/\{#snippet contentPaneBody\(\)\}/g)?.length, 1);
+  assert.equal(
+    locationView.match(/children=\{contentPaneBody\}/g)?.length,
+    1,
+    "the content pane body is rendered once",
+  );
   // Lore, Maps and the Writing types the webview does not handle keep the shell editor.
   assert.match(
-    page,
-    /placeholder=\{loc\.section === "writing"\s*\? `Write this \$\{createLabel\(\)\}…`\s*: loc\.section === "maps"/,
+    locationView,
+    /placeholder=\{loc\.section === "writing"\s*\? `Write this \$\{workspace\.createLabel\(\)\}…`\s*: loc\.section === "maps"/,
   );
-  assert.match(page, /Write the canonical story of this entry…/);
+  assert.match(locationView, /Write the canonical story of this entry…/);
 }
 
 // Writing does not declare `document.write`. A module that does (Lore, Language) still creates the entry

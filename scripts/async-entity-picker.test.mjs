@@ -130,6 +130,7 @@ assert.equal(calls, 2);
 assert.deepEqual(emptyAsyncEntityPage(25).limit, 25);
 
 const shell = await read("src/routes/+page.svelte");
+const locationView = await read("src/lib/location/LocationView.svelte");
 // Relationship writes (updateRelationshipField) moved into the location store.
 const locationStore = await read("src/lib/location/location-store.svelte.ts");
 const relationship = await read("src/lib/RelationshipPicker.svelte");
@@ -159,7 +160,7 @@ assert.doesNotMatch(referenceDialog, /entities\.filter/);
 assert.match(richText, /searchEntities/);
 assert.match(shell, /manuscriptStructureMode/);
 assert.match(shell, /openNewManuscriptInSelected/);
-assert.match(shell, /newInManuscript/);
+assert.match(locationView, /newInManuscript/);
 assert.match(shell, /toShellSortField/);
 assert.match(shell, /resolveSelectedEntities/);
 assert.match(shell, /Promise\.all/);
@@ -182,8 +183,8 @@ assert.doesNotMatch(
 );
 assert.match(shell, /bumpCollectionRefresh/);
 assert.match(locationStore, /queueCollectionScroll/);
-assert.match(shell, /searchEntities=\{searchEntitiesPaged\(\)\}/);
-assert.doesNotMatch(shell, /RelationshipPicker[\s\S]{0,120}\{entities\}/);
+assert.match(locationView, /searchEntities=\{inspector\.searchEntitiesPaged\(\)\}/);
+assert.doesNotMatch(locationView, /RelationshipPicker[\s\S]{0,120}\{entities\}/);
 
 const mutationFn = shell.slice(
   shell.indexOf("async function refreshAfterEntityMutation"),

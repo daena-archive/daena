@@ -6,13 +6,11 @@ on workspace tabs (`docs/plans/tabs.md`) and on keep-alive webviews
 (`docs/plans/keep-alive-webviews.md`). The state inventory behind this plan is
 in `docs/plans/side-by-side-inventory.md`.
 
-Status: slice 1 done. `LocationStore`
-(`src/lib/location/location-store.svelte.ts`) holds all per-location state:
-the selection, document and autosave, the collection and panes, the open
-surface with location capture and restore, the Writing and Language
-bridges, the map editor session and the selection AI (sub-steps 5.1a to
-5.1e of `tabs-remaining-walkthrough.md`). The page builds one store. Next is
-slice 2, the location view.
+Slices 1 and 2 are implemented. The page creates one `LocationStore` and
+renders one `LocationView` under the toolbar. The view owns its tab panel,
+workspace markup and scoped styles. The shell owns the tab strip, project
+state, shared dialogs and webview pool. Next is slice 3, isolating section
+defaults and measuring the workbench within its pane.
 Layout A chosen (the two strips split inside the topbar). The decisions for
 the open questions at the end are in the walkthrough, section 2.
 
@@ -86,11 +84,9 @@ forward the tab chords today (`tab-shortcuts.ts` and its checked copies).
 
 ## Approach
 
-Today one live location fills `+page.svelte`. The inventory counts what that
-means: about 300 lines of per-location state, about 2,900 lines of functions
-and effects that load, save, navigate and tear it down, and about 1,950
-lines of template. Side-by-side needs two of them. The order below keeps the
-app working after every step, and the first steps change no behaviour.
+The inventory describes the page before extraction. The first two slices
+separate the live location from the shell so a second group can have its
+own store and view.
 
 ### Location store
 
@@ -112,14 +108,12 @@ when it first enters a section, so a second store cannot reset the first.
 
 ### Location view
 
-The template chain under the topbar (settings, project center, home, host
-view, wiki, tree, sandbox views, workbench) moves into a `LocationView`
-component that takes a store. Each view is its own `role="tabpanel"`,
-labelled by its group's active tab, which also fixes the tab panel that
-today contains the topbar. Document-level ids and radio-group names inside
-it (`sortField`, `pageSize`, `ai-rewrite-title`, the collection list) get a
-per-view prefix. `specializedSurfaceElement` and the pane element binds
-become store fields.
+`src/lib/location/LocationView.svelte` renders settings, project center,
+home, host view, wiki, tree, sandbox views and the workbench. Its root is
+a `role="tabpanel"` labelled by the group's active tab. The strip points to
+the same panel ID, which also prefixes the sort and page-size radio groups
+and the AI rewrite title. The collection list, specialized surface and
+pane elements bind to the store.
 
 ### Groups in the shell
 

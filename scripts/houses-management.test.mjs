@@ -21,6 +21,7 @@ for (const path of componentPaths) {
 }
 
 const shell = await read("src/routes/+page.svelte");
+const locationView = await read("src/lib/location/LocationView.svelte");
 const surface = await read("src/lib/houses/TreeSurface.svelte");
 const housePanel = await read("src/lib/houses/FamilyHousePanel.svelte");
 const membershipDialog = await read("src/lib/houses/FamilyMembershipDialog.svelte");
@@ -63,11 +64,11 @@ assert.equal(TREE_LEGEND.disconnectedGroups(3), "3 family groups");
 
 assert.match(ENTITY_ACTION_CONFIRM.removeMembershipMessage, /remains in Lore/);
 
-assert.match(shell, /formatHouseMemberSummary\(loc\.houseCollectionSummaries/);
-assert.match(shell, /ENTITY_ACTIONS\.openTree/);
-assert.match(shell, /onOpenHouseEntry=/);
-assert.match(shell, /onArchiveHouse=/);
-assert.match(shell, /onRenameHouse=/);
+assert.match(locationView, /formatHouseMemberSummary\(loc\.houseCollectionSummaries/);
+assert.match(locationView, /ENTITY_ACTIONS\.openTree/);
+assert.match(locationView, /onOpenHouseEntry=/);
+assert.match(locationView, /onArchiveHouse=/);
+assert.match(locationView, /onRenameHouse=/);
 assert.doesNotMatch(shell, /createHouseFromToolbar/);
 
 assert.match(surface, /FamilyHousePanel/);
@@ -113,11 +114,11 @@ assert.equal(fields[0]?.key, "role");
 assert.deepEqual(defaultMembershipDraft({ role: "heir" }).role, "heir");
 
 assert.equal(formatHouseMemberSummary(null, { pending: true }), "Loading…");
-assert.match(shell, /onMembershipChanged=\{\(\) => loc\.bumpCollectionRefresh\(\)\}/);
-assert.match(shell, /onBack=\{/);
+assert.match(locationView, /onMembershipChanged=\{\(\) => loc\.bumpCollectionRefresh\(\)\}/);
+assert.match(locationView, /onBack=\{/);
 assert.match(shell, /fromTree/);
-assert.match(shell, /houseSummariesPending/);
-assert.doesNotMatch(shell, /InspectorSection title="House"/);
+assert.match(locationView, /houseSummariesPending/);
+assert.doesNotMatch(locationView, /InspectorSection title="House"/);
 assert.match(surface, /onMembershipChanged/);
 assert.match(surface, /onBack/);
 assert.doesNotMatch(landing, /createMinimalPerson/);

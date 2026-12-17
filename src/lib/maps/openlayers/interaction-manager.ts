@@ -1,9 +1,9 @@
 import Feature from "ol/Feature.js";
 import LineString from "ol/geom/LineString.js";
 import MultiLineString from "ol/geom/MultiLineString.js";
-import MultiPolygon from "ol/geom/MultiPolygon.js";
+import type MultiPolygon from "ol/geom/MultiPolygon.js";
 import Point from "ol/geom/Point.js";
-import Polygon from "ol/geom/Polygon.js";
+import type Polygon from "ol/geom/Polygon.js";
 import type Geometry from "ol/geom/Geometry.js";
 import Draw from "ol/interaction/Draw.js";
 import { createBox } from "ol/interaction/Draw.js";
@@ -362,7 +362,7 @@ export function createInteractionManager(options: {
       return;
     }
     if (type === "Polygon") {
-      const polygon = geometry as import("ol/geom/Polygon.js").default;
+      const polygon = geometry as Polygon;
       const ring =
         polygon
           .getLinearRing(0)

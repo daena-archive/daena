@@ -67,12 +67,14 @@ import {
   activeGroup,
   activeTab,
   activateTab,
+  canDuplicateTab,
   closeAllTabs,
   closeOtherTabs,
   closeTab,
   closeTabsToRight,
   createTabsState,
   discardTab,
+  duplicateTab,
   findTab,
   findTabByIdentity,
   mostRecentTabForSection,
@@ -2260,6 +2262,28 @@ async function applyTabsChange(change: (state: ShellTabsState) => ShellTabsState
 
 async function closeShellTab(tabId: string): Promise<void> {
   await applyTabsChange((state) => closeTab(state, tabId, Date.now(), homeNewTab()));
+}
+
+async function duplicateShellTab(sourceId: string) {
+  const originalGroup = shellTabs.activeGroupId;
+  const id = crypto.randomUUID();
+  const changed = await applyTabsChange((state) => {
+    const source = findTab(state, sourceId);
+    if (!source) return state;
+    if (!shellLocationAvailable(source.tab.location)) {
+      error = "That tab's workspace is no longer available.";
+      return state;
+    }
+    return duplicateTab(state, sourceId, id, Date.now());
+  });
+  // A peer can acquire the entry during the save. That redirects focus
+  // even though the tab change itself was cancelled.
+  if (!changed && shellTabs.activeGroupId === originalGroup) return;
+  await tick();
+  // The menu restores focus to its source. Follow the copy or the live
+  // entry in the other group unless the user already moved focus.
+  if (document.activeElement?.id === `shell-tab-${sourceId}`)
+    document.getElementById(`shell-tab-${activeTab(shellTabs).id}`)?.focus({ preventScroll: true });
 }
 
 async function pinShellTab(id: string, pinned: boolean) {
@@ -5741,6 +5765,14 @@ function panelId(group: ShellTabGroup) {
             focusShellGroup(group.id);
             void openInNewTab(loc.openProjectHome, { position: "end", dedupe: false });
           }}
+          canDuplicate={(id) => {
+            const location =
+              id === group.activeTabId
+                ? locations.get(group.id).currentShellLocation()
+                : group.tabs.find((tab) => tab.id === id)?.location;
+            return !!location && shellLocationAvailable(location) && canDuplicateTab(location, group.tabs.length);
+          }}
+          onDuplicate={(id) => void duplicateShellTab(id)}
           onPin={(id, pinned) => void pinShellTab(id, pinned)}
           onMove={(id, toIndex) => void moveShellTab(id, toIndex)}
           onCloseOthers={(id) => void closeOtherShellTabs(id)}

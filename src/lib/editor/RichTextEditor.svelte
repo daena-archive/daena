@@ -2228,7 +2228,9 @@ $: if (editor && entities) {
   });
 }
 $: if (editor && editor.isEditable !== editable) {
-  editor.setEditable(editable);
+  // Tiptap otherwise emits an update when a reload makes the editor read-only.
+  // Writing would mistake the previous revision for an unsent edit.
+  editor.setEditable(editable, false);
   if (editable) clearAiRequest();
 }
 $: inTable = editorState?.isActive("table") ?? false;

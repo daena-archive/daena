@@ -49,8 +49,9 @@ breadcrumb would repeat the tab title. So the restyle is part of this work.
   chevron opens a list of all tabs.
 - The `+` button and `⌘T` open a new tab on Home, at the far right. Tabs
   opened from a tab (`⌘`-click, middle-click, `⌘↵`) go right after it.
-- Context menu: Pin / Unpin, Move left, Move right, Close, Close others, Close
-  to the right, Close all tabs (keeps pinned tabs), Reopen closed tab.
+- The context menu includes Pin / Unpin, Duplicate tab, Move left, Move right,
+  Close, Close others, Close to the right, Close all tabs (keeps pinned tabs)
+  and Reopen closed tab.
   Move to other side uses the same guards as the move shortcut.
 - No unsaved-changes dot on inactive tabs: switching away flushes or asks, so
   only the active tab can be dirty, and it already shows the shell's save
@@ -60,6 +61,11 @@ breadcrumb would repeat the tab title. So the restyle is part of this work.
 
 - **A tab is a location plus its own history.** Back / Forward move within the
   active tab. Each tab keeps its own back and forward stacks.
+- **Duplicate tab** copies the chosen tab's location and both history stacks.
+  The unpinned copy opens in the same group immediately after the source,
+  or after the pinned tabs if the source is pinned. If the other group is
+  editing that entry, focus goes there. The command is disabled for Settings,
+  the project center and groups at the 100-tab limit.
 - **Navigation stays in the current tab** (browser model). A new tab opens only
   when asked:
   - `⌘`-click (Ctrl-click elsewhere) or middle-click on rail items, collection
@@ -295,7 +301,7 @@ The World graph and Chronology webviews forward the same chords as a
   sessions are per origin.
 - **Side-by-side.** The split layout, group stores and simultaneous native
   views are in place through 5.5. Step 5.6 adds move and focus shortcuts
-  and the macOS Window menu items. Duplicate Tab remains separate.
+  and the macOS Window menu items. Duplicate tab is available from the tab menu.
 
 ## Verification
 

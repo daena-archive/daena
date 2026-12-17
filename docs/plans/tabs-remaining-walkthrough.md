@@ -6,7 +6,7 @@ checkpoint should leave the app building and the checks green.
 Read this whole file before you start. Where it disagrees with an older plan
 document, this file wins. Update the older document to match what you build.
 
-**5.6 shortcuts implemented.** Duplicate Tab is deferred. Keep-alive,
+**5.6 shortcuts and Duplicate tab implemented.** Keep-alive,
 the location store, the location view and
 store-local workbench state are on `main` through `5069c42`. Steps 5.4a
 and 5.4b landed on `tabs-remaining` in `80a34b9`, followed by the split
@@ -112,8 +112,6 @@ rtk npm run build
 rtk cargo test -p daena-plugin-host -p daena --locked --offline
 ```
 
-`npm run build` prints warnings about unused OpenLayers imports in
-`src/lib/maps/openlayers/interaction-manager.ts`; they predate this work.
 Add every new `scripts/*.test.mjs` to the matching `package.json` script
 (`test:shell` for shell code, `test:plugins` or `test:plugin-transport` for
 plugin code), so the suite runs it.
@@ -699,9 +697,9 @@ two different manuscripts, Writing beside Language.
 
 ### 5.6 Shortcuts and polish (slice 6)
 
-- Resolve the “Duplicate tab” menu item listed in `tabs.md` before marking
-  that plan complete. The proposed behaviour is to copy the location into
-  the same group with its own history, subject to the same live-entry guard.
+- Duplicate tab copies the location and navigation history into the same
+  group, subject to the same live-entry guard. See `tabs.md` for placement,
+  singleton tabs and group limits.
 - Shortcuts (decision 8): `⌘\`, `⌘⌥←` / `⌘⌥→`, `⌥`-click and `⌥↵`.
   - Add them to `src/lib/navigation/tab-shortcuts.ts` and its checked copies
     in the Writing, Language, Lore and Timeline packages, and to
@@ -1556,3 +1554,40 @@ Rebuilt all four bundles and verified drift, formatting and the diff.
 The two existing OpenLayers warnings remain. Native Windows and Linux
 and the physical macOS keyboard check above remain unverified.
 Duplicate Tab remains deferred. No commit was made.
+
+### 2026-12-17 · Duplicate tab
+
+The 5.6 shortcuts landed in `99254e6`. Duplicate tab is a separate,
+uncommitted menu action. It opens an unpinned copy in the same group
+with independent Back and Forward stacks. Settings and the project
+center keep their singleton behaviour.
+
+Reducer, store and menu tests cover placement, nested state, persistence,
+capacity, cancelled saves and entry ownership. The macOS Tauri fixture
+verified a pinned Writing tab with a pending edit, duplication from an
+inactive tab, Back in the copy, and keyboard focus when the other pane
+already owned the entry or acquired it during a save. A 720 px test
+window exercised the narrow menu and the disabled Settings action.
+
+During review, returning to the original Writing tab after an edit in
+the copy triggered a false conflict. Tiptap now changes editability
+without reporting a document edit. Rendered tests cover saved edits in
+both directions and protection of a genuine unsent draft. The macOS
+Tauri fixture confirmed that both tabs showed each other's saved edits
+after switching. Rebuilt the Writing and Language bundles.
+
+The macOS fixture also verified Back and Forward in a copy of an
+inactive Lore tab after switching Writing to Reference. History now
+compares collection choices only for the workspace being restored.
+Returning to the Wiki homepage releases the article and keeps it in
+Back history. Both the original and the duplicate stayed on the
+homepage, and Back and Forward restored the article and homepage.
+Store tests cover a refused save, a delayed Home request, persisted
+copies and the other pane opening the released article.
+
+All ten section 0 checks passed. Svelte reported zero errors and warnings.
+The desktop and plugin host suites passed 299 tests with 3 ignored.
+Formatting and diff checks passed. After changing the OpenLayers polygon
+imports to type-only imports, the production build completed without
+warnings. The native vector map checks and Svelte checks passed again.
+Native Windows and Linux checks remain open.

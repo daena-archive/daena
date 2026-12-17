@@ -2413,9 +2413,11 @@ async function openEntry(fixture, id = "a") {
 // Two live groups, including a folded/background group, participate in the same transition.
 {
   const { LocationGroups } = await import("../src/lib/location/location-groups.ts");
+  const { shellHistoryBack, shellHistoryForward } = await import("../src/lib/navigation/history.ts");
   const {
     createTabsState,
     activateTab,
+    duplicateTab,
     openTab,
     focusGroup,
     moveTabToGroup,
@@ -2452,6 +2454,132 @@ async function openEntry(fixture, id = "a") {
     canLeaveSettings: (store) => canLeaveSettings(store),
     hideWebviews: async () => true,
   });
+  // Duplicate must snapshot the live editor before the debounce, respect a
+  // cancelled leave and restore the copy without disturbing the other side.
+  {
+    const initial = tabs;
+    const [source, peer] = groups.all();
+    const main = fixtures.get("main");
+    source.projectHomeOpen = false;
+    await openEntry(main);
+    groups.setHistory(source, { back: [{ kind: "home" }], forward: [{ kind: "settings", section: "general" }] });
+    const before = tabs;
+    const history = plain(groups.tab(source).history);
+    const copy = (state) => duplicateTab(state, "a", "copied", 100);
+    const save = source.flushAutoSave;
+    const savePeer = peer.flushAutoSave;
+    source.flushAutoSave = async () => false;
+    peer.flushAutoSave = async () => assert.fail("duplicating on the left must not leave the right editor");
+    assert.equal(await groups.apply(copy), false);
+    assert.equal(tabs, before);
+    assert.equal(source.selected.id, "a");
+    source.flushAutoSave = save;
+    assert.equal(await groups.apply(copy), true);
+    assert.equal(activeTab(tabs).id, "copied");
+    assert.equal(groups.tab(peer).id, "b");
+    assert.equal(findTab(tabs, "a").tab.location.entityId, "a");
+    assert.equal(activeTab(tabs).location.entityId, "a");
+    assert.deepEqual(plain(activeTab(tabs).history), history);
+    groups.setHistory(source, { back: [], forward: [] });
+    assert.deepEqual(plain(findTab(tabs, "a").tab.history), history);
+
+    // A peer can take the inactive source's entry while the current tab saves.
+    peer.flushAutoSave = savePeer;
+    assert.equal(await groups.apply((state) => openTab(state, home("other"), 101)), true);
+    peer.projectHomeOpen = false;
+    source.flushAutoSave = async () => {
+      await openEntry(fixtures.get("right"));
+      return true;
+    };
+    assert.equal(await groups.apply((state) => duplicateTab(state, "a", "blocked", 102)), false);
+    assert.equal(findTab(tabs, "blocked"), null);
+    assert.equal(groups.tab(source).id, "other");
+    assert.equal(groups.get(tabs.activeGroupId), peer);
+    groups.destroy();
+    groups.install(initial);
+  }
+
+  // Back and Forward only advance when the store confirms the target was restored.
+  // An inactive Lore tab can predate a change to another workspace's collection.
+  {
+    const initial = tabs;
+    const [source] = groups.all();
+    const main = fixtures.get("main");
+    await source.switchSection("lore");
+    await openEntry(main, "a");
+    await openEntry(main, "b");
+    const history = plain(groups.tab(source).history);
+    await groups.apply((state) => openTab(focusGroup(state, "main"), home("other"), 101));
+    await source.switchSection("writing");
+    await source.switchWritingView("reference");
+    assert.equal(await groups.apply((state) => duplicateTab(state, "a", "copy", 102)), true);
+    assert.equal(source.selected.id, "b");
+    for (const [navigate, id] of [
+      [shellHistoryBack, "a"],
+      [shellHistoryForward, "b"],
+    ]) {
+      const transition = navigate(groups.tab(source).history, source.currentShellLocation());
+      assert.equal(await source.restoreShellLocation(transition.target), true, "accept the restored Lore entry");
+      groups.setHistory(source, transition.history);
+      assert.equal(source.selected.id, id);
+      assert.equal(source.writingView, "reference", "Lore keeps the current Writing preference");
+    }
+    assert.deepEqual(plain(findTab(tabs, "a").tab.history), history);
+    groups.destroy();
+    groups.install(initial);
+  }
+
+  // The Wiki homepage must survive duplication and a switch back to the original.
+  {
+    const initial = tabs;
+    const [source, peer] = groups.all();
+    window.requestAnimationFrame = (callback) => callback();
+    await source.switchSection("lore");
+    await source.openLoreWiki("a");
+    const save = source.flushAutoSave;
+    const before = tabs;
+    source.flushAutoSave = async () => false;
+    assert.equal(await source.showLoreWikiHome(), false);
+    assert.equal(tabs, before, "a refused save leaves history alone");
+    assert.equal(source.loreWikiEntityId, "a");
+    assert.equal(source.selected.id, "a");
+
+    const pending = deferred();
+    source.flushAutoSave = () => pending.promise;
+    const goingHome = source.showLoreWikiHome();
+    source.flushAutoSave = save;
+    await groups.apply((state) => duplicateTab(state, "a", "article-copy", 101));
+    pending.resolve(true);
+    assert.equal(await goingHome, false, "a delayed Home request cannot clear another tab's article");
+    assert.equal(source.currentShellLocation().entityId, "a");
+    await groups.apply((state) => activateTab(state, "a", 102));
+
+    assert.equal(await source.showLoreWikiHome(), true);
+    assert.equal(source.loreWikiEntityId, null);
+    assert.equal(source.currentShellLocation().entityId, null);
+    const article = groups.tab(source).history.back.at(-1);
+    assert.equal(article.view, "wiki");
+    assert.equal(article.entityId, "a");
+    await peer.switchSection("lore");
+    await openEntry(fixtures.get("right"), "a");
+    assert.equal(peer.selected.id, "a", "Wiki home releases the article for the other pane");
+    assert.equal(await groups.apply((state) => duplicateTab(state, "a", "copy", 103)), true);
+    assert.equal(activeTab(tabs).id, "copy");
+    assert.equal(await groups.apply((state) => activateTab(state, "a", 104)), true);
+    const saved = parseTabsState(serializeTabsState(groups.snapshot()));
+    for (const id of ["a", "copy"]) {
+      const { location } = findTab(saved, id).tab;
+      assert.equal(location.view, "wiki");
+      assert.equal(location.entityId, null);
+    }
+    assert.equal(source.loreWikiOpen, true);
+    assert.equal(source.loreWikiEntityId, null);
+    assert.equal(source.selected, null);
+    delete window.requestAnimationFrame;
+    groups.destroy();
+    groups.install(initial);
+  }
+
   // Disabling from Extensions must drain the peer after its ordinary save,
   // and keep it frozen until the disable IPC has completed.
   for (const fail of [false, true]) {

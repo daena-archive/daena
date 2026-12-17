@@ -59,6 +59,7 @@ let {
   imageProvider,
   textProvider,
   promptTemplates,
+  onHome,
   onClose = () => {},
   onSelectEntity = (_id: string) => {},
   onOpenEntityInNewTab,
@@ -74,6 +75,7 @@ let {
   imageProvider: ImageProviderSettings;
   textProvider: AiProviderSettings;
   promptTemplates?: PromptTemplate[];
+  onHome: () => Promise<boolean>;
   onClose?: () => void;
   onSelectEntity?: (id: string) => void;
   redirectEntry?: (id: string) => boolean;
@@ -615,7 +617,8 @@ function goForward() {
   onSelectEntity(currentId);
 }
 
-function goToMain() {
+async function goToMain() {
+  if (!currentId || !(await onHome())) return;
   entityLoadRequest += 1;
   loading = false;
   currentId = null;

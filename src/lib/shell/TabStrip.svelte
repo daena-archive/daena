@@ -34,6 +34,8 @@ let {
   onActivate,
   onClose,
   onNew,
+  onDuplicate,
+  canDuplicate,
   busy = false,
   icon,
   canReopen,
@@ -57,6 +59,8 @@ let {
   onActivate: (id: string) => void;
   onClose: (id: string) => void;
   onNew: () => void;
+  onDuplicate: (id: string) => void;
+  canDuplicate: (id: string) => boolean;
   busy?: boolean;
   icon: Snippet<[TabIcon]>;
   canReopen: boolean;
@@ -746,6 +750,7 @@ onDestroy(() => cancelDrag());
     style={menuStyle}
     oncontextmenu={(event) => event.preventDefault()}>
     {@render actionItem(menuTab.pinned ? "Unpin tab" : "Pin tab", false, () => onPin(menuTab.id, !menuTab.pinned))}
+    {@render actionItem("Duplicate tab", !canDuplicate(menuTab.id), () => onDuplicate(menuTab.id))}
     {@render actionItem("Move left", moveDisabled(-1), () => onMove(menuTab.id, menuIndex - 1))}
     {@render actionItem("Move right", moveDisabled(1), () => onMove(menuTab.id, menuIndex + 1))}
     {@render actionItem("Move to other side", !hasSide && tabs.length === 1, () => onMoveToSide(menuTab.id))}
@@ -771,6 +776,7 @@ onDestroy(() => cancelDrag());
     oncontextmenu={(event) => event.preventDefault()}>
     {#if narrow}
       {@render actionItem("New tab", false, onNew)}
+      {@render actionItem("Duplicate tab", !canDuplicate(activeTabId), () => onDuplicate(activeTabId))}
       {@render actionItem("Move to other side", !hasSide && tabs.length === 1, () => onMoveToSide(activeTabId))}
       {#if hasSide}{@render actionItem("Close other side", !canCloseSide, onCloseSide)}{/if}
       <div role="separator"></div>
@@ -960,6 +966,8 @@ onDestroy(() => cancelDrag());
   position: fixed;
   z-index: 400;
   min-width: 188px;
+  max-height: calc(100vh - 16px);
+  overflow-y: auto;
   padding: 4px;
   border: 1px solid var(--line-strong);
   border-radius: 13px;
@@ -968,7 +976,6 @@ onDestroy(() => cancelDrag());
 }
 .tab-popover-list {
   max-height: 60vh;
-  overflow-y: auto;
 }
 .tab-popover button {
   display: flex;

@@ -232,6 +232,27 @@ export function openTab(
   });
 }
 
+export function canDuplicateTab(location: ShellLocation, tabCount: number): boolean {
+  return tabCount < TAB_GROUP_LIMIT && location.kind !== "settings" && location.kind !== "project";
+}
+
+/** Duplicate the menu target, which need not be the group's active tab. */
+export function duplicateTab(state: ShellTabsState, sourceId: string, id: string, now: number): ShellTabsState {
+  const source = findTab(state, sourceId);
+  if (!source || !canDuplicateTab(source.tab.location, source.group.tabs.length) || findTab(state, id)) return state;
+  const { group, tab, index } = source;
+  const owner = conflictingEntryGroup(state, group.id, tab.location);
+  if (owner) return focusGroup(state, owner.id, now);
+
+  // Tabs are JSON snapshots. Detach nested module state and both history
+  // stacks too, including when the source is a Svelte state proxy.
+  const copy: ShellTab = JSON.parse(JSON.stringify(tab));
+  const tabs = [...group.tabs];
+  const insertAt = tab.pinned ? countPinned(tabs) : index + 1;
+  tabs.splice(insertAt, 0, { ...copy, id, pinned: false, lastActiveAt: now });
+  return { ...replaceGroup(state, { ...group, tabs, activeTabId: id }), activeGroupId: group.id };
+}
+
 export function activateTab(state: ShellTabsState, tabId: string, now: number): ShellTabsState {
   const found = findTab(state, tabId);
   if (!found) return state;

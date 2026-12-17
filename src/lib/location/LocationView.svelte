@@ -1086,6 +1086,7 @@ function observePanel(panel: HTMLElement) {
         imageProvider={aiSettings.imageProvider}
         textProvider={aiProvider}
         promptTemplates={aiPromptTemplates}
+        onHome={() => loc.showLoreWikiHome()}
         onClose={() => void loc.closeLoreWiki()}
         onSelectEntity={(id) => {
           const ent = entities.find((e) => e.id === id);

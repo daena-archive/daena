@@ -15,6 +15,7 @@ import {
   conflictingEntryGroup,
   createTabsState,
   discardTab,
+  duplicateTab,
   findTab,
   findTabByIdentity,
   focusGroup,
@@ -293,6 +294,70 @@ const twoGroups = deepFreeze({
   activeGroupId: "main",
   closed: [],
 });
+// Duplicate the menu target rather than the active tab. A restored tree or
+// collection can mutate nested view state, so the copy owns those objects too.
+{
+  const location = { ...loreAria, moduleState: { expansions: ["root"] } };
+  const history = { back: [home, loreBran], forward: [plugin] };
+  const original = shellTab("source", location, { title: "Aria", icon: loreIcon, history });
+  const before = deepFreeze(stripOf([original, shellTab("next", home), shellTab("active", loreAria)], "active"));
+  const after = check(duplicateTab(before, "source", "copy", 90));
+  const copy = activeTab(after);
+  assert.deepEqual(tabIds(after), ["source", "copy", "next", "active"]);
+  assert.deepEqual(copy, { ...original, id: "copy", lastActiveAt: 90 });
+  assert.deepEqual(parseTabsState(serializeTabsState(after)), after);
+  assert.notEqual(copy.history.forward, history.forward);
+  assert.notEqual(copy.history.back, history.back);
+  copy.location.moduleState.expansions.push("child");
+  copy.history.back[1].collection.expandedGroups.push("changed");
+  copy.history.forward[0].surfaceScrollTop = 99;
+  assert.deepEqual(original.location.moduleState.expansions, ["root"]);
+  assert.deepEqual(history.back[1].collection.expandedGroups, []);
+  assert.equal(history.forward[0].surfaceScrollTop, 0);
+  assert.equal(duplicateTab(before, "missing", "new", 91), before);
+  assert.equal(duplicateTab(before, "source", "active", 91), before);
+}
+{
+  const pinned = deepFreeze(
+    stripOf(
+      [
+        shellTab("first", home, { pinned: true }),
+        shellTab("second", writing, { pinned: true }),
+        shellTab("other", home),
+      ],
+      "first",
+    ),
+  );
+  const after = check(duplicateTab(pinned, "first", "copy", 100));
+  assert.deepEqual(tabIds(after), ["first", "second", "copy", "other"]);
+  assert.equal(activeTab(after).pinned, false);
+  assert.equal(findTab(after, "first").tab.pinned, true);
+
+  const side = check(duplicateTab(twoGroups, "c", "new", 110));
+  assert.equal(side.activeGroupId, "side");
+  assert.deepEqual(tabIds(side), ["c", "new"]);
+  assert.equal(side.groups[0], twoGroups.groups[0]);
+  const conflict = check(updateTab(twoGroups, "b", { location: { ...plugin, entityId: loreAria.entityId } }));
+  const focused = focusGroup(conflict, "side");
+  const copyOwner = check(duplicateTab(focused, "b", "copy", 120));
+  assert.equal(activeTab(copyOwner).id, "copy", "another tab in the same group may show the entry");
+  const peer = check(updateTab(twoGroups, "c", { location: { ...plugin, entityId: loreBran.entityId } }));
+  const redirected = check(duplicateTab(peer, "b", "copy", 130));
+  assert.equal(activeTab(redirected).id, "c", "the live entry in the peer wins across views");
+  assert.equal(findTab(redirected, "copy"), null);
+  assert.equal(redirected.closed, peer.closed);
+
+  for (const location of [settingsGeneral, project]) {
+    const singleton = stripOf([shellTab("only", location)], "only");
+    assert.equal(duplicateTab(singleton, "only", "copy", 140), singleton);
+  }
+  const full = stripOf(
+    Array.from({ length: TAB_GROUP_LIMIT }, (_, i) => shellTab(String(i), home)),
+    "0",
+  );
+  assert.equal(duplicateTab(full, "0", "extra", 150), full);
+}
+
 const sideRemoved = check(closeTab(twoGroups, "c", 1000, replacement));
 assert.deepEqual(
   sideRemoved.groups.map((group) => group.id),

@@ -2610,6 +2610,27 @@ export class LocationStore {
     this.loreWikiOpen = true;
   }
 
+  async showLoreWikiHome() {
+    const instance = this.ctx.shownWebviewInstance;
+    const article = this.selected?.id;
+    if (!(await this.flushAutoSave())) return false;
+    const departure = this.currentShellLocation();
+    if (
+      this.restoring ||
+      instance !== this.ctx.shownWebviewInstance ||
+      departure.kind !== "workspace" ||
+      departure.view !== "wiki" ||
+      this.selected?.id !== article
+    )
+      return false;
+
+    // The homepage owns no entry. Keep the article reachable through Back.
+    if (article) this.ctx.recordShellDeparture(departure);
+    this.loreWikiEntityId = null;
+    this.clearSelection();
+    return true;
+  }
+
   async closeLoreWiki() {
     if (!(await this.flushAutoSave())) return;
     const departure = this.currentShellLocation();

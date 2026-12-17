@@ -237,7 +237,7 @@ group has its own workspace header and tab panel.
 - **Topbar** (`GlobalToolbar`, `--shell-topbar-height`, 44px): Back and
   Forward (within the active tab), the tab strip (`TabStrip`: each tab's
   title and icon, the full location trail as its tooltip; a context menu to
-  pin, move, close, close others or to the right, and reopen; drag to
+  pin, duplicate, move, close, close others or to the right, and reopen; drag to
   reorder; an All tabs list when tabs overflow, and a single tabs button
   in narrow windows; `⌘T`, `⌘W`, `⇧⌘T`, `⌃Tab`, `⌘1`–`⌘9`, with Close Window
   on `⇧⌘W`), a compact Quick Open (icon and shortcut; the name is in
@@ -251,6 +251,13 @@ group has its own workspace header and tab panel.
   header's accessible description.
 - **Specialized surfaces** (Wiki, World graph, Chronology, Tree) carry the
   same view switcher in their own bar, beside the title.
+
+Right-click a tab or press Shift+F10 on it and choose **Duplicate tab**.
+In narrow windows, open the tabs menu to duplicate the active tab.
+The copy has its own Back and Forward history and opens the same entry.
+It opens beside the original, or after the pinned tabs if the original
+is pinned. If the entry is already open in the other pane, that pane
+receives focus.
 
 ### Side-by-side tabs
 

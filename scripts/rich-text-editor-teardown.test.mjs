@@ -552,45 +552,131 @@ await scenario(
 
 harness.setDefaultEditorHost(null);
 
-await scenario("Writing focuses an untouched manuscript after a group shortcut", async () => {
+// Each tab keeps its own mounted editor. The shell gives it a fresh token
+// on activation and both tabs read the same saved manuscript.
+function mountWritingTab(manuscript) {
   const target = document.createElement("div");
   document.body.appendChild(target);
+  const messages = [];
   let send;
   const bridge = {
     onHostMessage(handler) {
       send = handler;
       return () => {};
     },
-    publish: async () => {},
+    async publish(message) {
+      messages.push(message);
+      return true;
+    },
   };
-  const rpc = { call: async (method) => (method === "entity.get" ? { id: "a", name: "Alpha" } : []) };
+  const rpc = {
+    async call(method) {
+      if (method === "entity.get") return { id: "a", name: "Alpha" };
+      if (method === "document.list") return manuscript ? [{ ...manuscript, format: "markdown" }] : [];
+      throw new Error(`Unexpected Writing RPC ${method}`);
+    },
+  };
   const workspace = harness.mount(harness.WritingWorkspace, { target, props: { bridge, rpc } });
+  harness.flushSync();
+  return {
+    target,
+    send,
+    editor: () => target.querySelector(".ProseMirror").editor,
+    async load(token) {
+      send({
+        type: "writing.load",
+        entityId: "a",
+        token,
+        revision: manuscript?.revision ?? "",
+        editable: true,
+        mode: "edit",
+        placeholder: "",
+      });
+      // Render the read-only state while the document request is in flight.
+      harness.flushSync();
+      await wait(0);
+      harness.flushSync();
+    },
+    async flush() {
+      send({ type: "writing.flush", requestId: "flush" });
+      await wait(0);
+      const reply = messages.shift();
+      assert.equal(reply?.kind, "flush-reply");
+      return reply.draft;
+    },
+    async destroy() {
+      await harness.unmount(workspace);
+      target.remove();
+    },
+  };
+}
+
+await scenario("duplicated Writing tabs reload each other's saved edits in both directions", async () => {
+  const manuscript = { body: "First\n", revision: "r1" };
+  const original = mountWritingTab(manuscript);
+  const copy = mountWritingTab(manuscript);
   try {
-    harness.flushSync();
+    await original.load("original-1");
+    await copy.load("copy-1");
+    for (const [writer, reader, token, nextToken, addition, revision] of [
+      [copy, original, "copy-1", "original-2", " second", "r2"],
+      [original, copy, "original-2", "copy-2", " third", "r3"],
+    ]) {
+      const expected = manuscript.body.trimEnd() + addition;
+      const editor = writer.editor();
+      editor.commands.insertContentAt(editor.state.doc.content.size - 1, addition);
+      const draft = await writer.flush();
+      assert.deepEqual(draft, { entityId: "a", token, text: expected + "\n" });
+      manuscript.body = draft.text;
+      manuscript.revision = revision;
+      writer.send({ type: "writing.saved", entityId: "a", revision });
+
+      await reader.load(nextToken);
+      assert.equal(reader.target.querySelector(".writing-save-error")?.textContent, undefined);
+      assert.equal(reader.editor().getText(), expected);
+      assert.equal(await reader.flush(), null, "reloading a revision must not create a draft");
+    }
+  } finally {
+    await original.destroy();
+    await copy.destroy();
+  }
+});
+
+await scenario("Writing preserves a genuine unsent edit when a newer revision arrives", async () => {
+  const manuscript = { body: "First\n", revision: "r1" };
+  const tab = mountWritingTab(manuscript);
+  try {
+    await tab.load("original");
+    const editor = tab.editor();
+    editor.commands.insertContentAt(editor.state.doc.content.size - 1, " local");
+    manuscript.body = "Changed in copy\n";
+    manuscript.revision = "r2";
+    await tab.load("replacement");
+    assert.match(tab.target.querySelector(".writing-save-error").textContent, /unsaved changes/);
+    assert.equal(tab.editor().getText(), "First local");
+    assert.deepEqual(await tab.flush(), { entityId: "a", token: "original", text: "First local\n" });
+  } finally {
+    await tab.destroy();
+  }
+});
+
+await scenario("Writing focuses an untouched manuscript after a group shortcut", async () => {
+  const tab = mountWritingTab();
+  try {
     document.activeElement?.blur();
-    send({
-      type: "writing.load",
-      entityId: "a",
-      token: "t",
-      revision: "",
-      editable: true,
-      mode: "edit",
-      placeholder: "",
-    });
-    send({ type: "writing.focus" });
-    await wait(20);
-    harness.flushSync();
-    const editor = target.querySelector(".ProseMirror");
+    const loading = tab.load("t");
+    tab.send({ type: "writing.focus" });
+    await loading;
+    const editor = tab.target.querySelector(".ProseMirror");
     assert.ok(editor);
     assert.ok(document.activeElement === editor, "first focus must reach the editable surface");
-    const control = target.querySelector("button");
+    const control = tab.target.querySelector("button");
     control.focus();
-    send({ type: "writing.focus" });
+    tab.send({ type: "writing.focus" });
     harness.flushSync();
     assert.ok(document.activeElement === control, "a focused control keeps keyboard focus");
   } finally {
-    await harness.unmount(workspace);
-    target.remove();
+    await tab.destroy();
   }
 });
 

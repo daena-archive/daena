@@ -39,6 +39,13 @@ const lore = {
   surfaceScrollTop: 0,
 };
 const graph = { ...lore, view: "graph" };
+const writing = { ...lore, section: "writing", view: "manuscripts" };
+const chronology = { ...lore, section: "timeline", view: "timeline" };
+assert.ok(sameShellLocation(lore, { ...lore, writingView: "reference", timelineView: "calendars" }));
+assert.ok(sameShellLocation(writing, { ...writing, timelineView: "calendars" }));
+assert.ok(sameShellLocation(chronology, { ...chronology, writingView: "reference" }));
+assert.ok(!sameShellLocation(writing, { ...writing, writingView: "reference" }));
+assert.ok(!sameShellLocation(chronology, { ...chronology, timelineView: "calendars" }));
 const settings = { kind: "settings", section: "general" };
 const project = { kind: "project", section: "snapshots" };
 assert.equal(sameShellLocation(settings, project), false, "application Settings and Project are distinct locations");

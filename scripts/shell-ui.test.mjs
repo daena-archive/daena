@@ -193,6 +193,9 @@ assert.match(tabStrip, /aria-selected/);
 assert.match(tabStrip, /aria-controls=\{panelId\}/);
 assert.match(tabStrip, /onClose/, "TabStrip closes a tab");
 assert.match(tabStrip, /onNew/, "TabStrip opens a new tab");
+assert.match(tabStrip, /"Duplicate tab", !canDuplicate\(menuTab.id\), \(\) => onDuplicate\(menuTab.id\)/);
+assert.match(tabStrip, /"Duplicate tab", !canDuplicate\(activeTabId\), \(\) => onDuplicate\(activeTabId\)/);
+assert.match(shell, /onDuplicate=\{\(id\) => void duplicateShellTab\(id\)\}/);
 assert.match(tabStrip, /"Close all tabs"/, "the tab menu closes every unpinned tab");
 assert.match(tabStrip, /onCloseAll/, "TabStrip reports Close all tabs to the shell");
 assert.match(tabStrip, /aria-label=\{`Close \$\{/, "a tab's close button names the tab");
@@ -335,5 +338,7 @@ const wikiTag = locationView.slice(
   locationView.indexOf("/>", locationView.indexOf("<WikiView")),
 );
 assert.match(wikiTag, /isMac=\{workspace\.isMac\(\)\}/, "the shell passes the platform to WikiView");
+assert.match(wikiTag, /onHome=\{\(\) => loc\.showLoreWikiHome\(\)\}/, "Wiki Home updates the owning store");
+assert.match(wikiView, /await onHome\(\)[^}]*currentId = null/, "Wiki waits for the shell before leaving the article");
 
 console.log(`shell UI boundary checks passed (${componentPaths.length + 1} Svelte files compiled)`);

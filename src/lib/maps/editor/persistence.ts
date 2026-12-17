@@ -26,7 +26,12 @@ export type MapEditDraftPackage = {
 };
 
 export function encodeLayersField(document: MapDocument) {
-  return layersFieldValue(document.layers.map(canonicalizeLayerForSave));
+  // The physical editor adds these locked raster controls on load. They have
+  // no stored layer definition and would fail UUID validation on overlay save.
+  const layers = document.layers.filter(
+    (layer) => !layer.locked || (layer.id !== "earthquake-hazard" && layer.id !== "volcanic-hazard"),
+  );
+  return layersFieldValue(layers.map(canonicalizeLayerForSave));
 }
 
 export function encodeGeoJsonBytes(collection: VectorFeatureCollection): Uint8Array {

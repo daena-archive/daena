@@ -252,6 +252,22 @@ const physicalParsed = parseVectorLayers({
 });
 assert.deepEqual(physicalParsed[0].style, physicalBaseStyle);
 assert.equal("overlayFamily" in physicalParsed[0], false);
+const physicalWithOverlay = {
+  descriptor: { provider: { id: "daena-physical" } },
+  layers: [
+    physicalParsed[0],
+    { ...physicalParsed[0], id: "earthquake-hazard" },
+    { ...physicalParsed[0], id: "volcanic-hazard" },
+    vectorLayer,
+  ],
+  collection: { type: "FeatureCollection", features: [] },
+};
+assert.deepEqual(
+  encodeLayersField(physicalWithOverlay).layers.map((layer) => layer.id),
+  ["base", vectorLayer.id],
+  "editor-only hazard switches must not invalidate an authored overlay save",
+);
+assert.equal(physicalWithOverlay.layers.length, 4);
 assert.deepEqual(
   encodeLayersField({
     descriptor,

@@ -576,12 +576,18 @@ export interface AtlasLayerChoice {
   role: string;
   defaultVisible: boolean;
 }
+export interface AtlasTerrainStyle {
+  styleId: string;
+  maxZoom: number;
+  layers: AtlasLayerChoice[];
+}
 export interface AtlasRenderCapabilities {
   supported: boolean;
   timeModes: string[];
   projections: string[];
   formats: string[];
   styles: string[];
+  terrainStyles: AtlasTerrainStyle[];
   layers: AtlasLayerChoice[];
   maxWidthPx: number;
   maxHeightPx: number;

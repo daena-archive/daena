@@ -11,10 +11,6 @@ export const TERRAIN_RELIEF_STYLE_ID = "daena-atlas-relief";
 export const TERRAIN_VECTOR_LAYERS = ["rivers", "streams", "coastline", "lakes", "contours"] as const;
 export type TerrainVectorLayerId = (typeof TERRAIN_VECTOR_LAYERS)[number];
 
-export function isTerrainStyle(styleId: string): boolean {
-  return styleId === TERRAIN_IMAGERY_STYLE_ID || styleId === TERRAIN_RELIEF_STYLE_ID;
-}
-
 /** Highest Strahler order the engine produces on Earthlike worlds. */
 const MAX_RIVER_ORDER = 5;
 

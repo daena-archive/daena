@@ -12,22 +12,34 @@ import {
 import type { MapLayerDefinition } from "../native-vector/types";
 import MapLayerVisibilityList from "../MapLayerVisibilityList.svelte";
 import { ATLAS_DETAIL_ALGORITHM_VERSION, atlasStyleLabel, isAtlasLayerEnabledByDefault } from "./constants.ts";
+import {
+  type ExportSelection,
+  layerSelection,
+  presetSelection,
+  terrainLayers,
+  toggleLayer,
+  TERRAIN_SELECTION_VERSION,
+  type LayerRow,
+} from "./layer-selection.ts";
+import { TERRAIN_IMAGERY_STYLE_ID } from "./terrain-vectors.ts";
 
 let {
   mapId,
   epochOffsetYears = 0,
   seed = null,
   viewerLayers = [],
-  lastExportLayerIds = null,
+  lastExportSelection = null,
   onlayerschange,
+  onpresetssaved,
   onclose,
 }: {
   mapId: string;
   epochOffsetYears?: number;
   seed?: AtlasRenderRequest | null;
   viewerLayers?: Pick<MapLayerDefinition, "id" | "name" | "defaultVisible">[];
-  lastExportLayerIds?: string[] | null;
-  onlayerschange?: (activeLayerIds: string[]) => void;
+  lastExportSelection?: ExportSelection | null;
+  onpresetssaved?: (presets: AtlasRenderCapabilities["presets"]) => void;
+  onlayerschange?: (selection: ExportSelection) => void;
   onclose?: () => void;
 } = $props();
 
@@ -82,12 +94,16 @@ let heightPx = $state(1024);
 let dpi = $state(300);
 let offsetYears = $state(0);
 $effect(() => {
-  offsetYears = epochOffsetYears;
+  if (!seed) offsetYears = epochOffsetYears;
 });
 let timeKind = $state<"physical-offset-year" | "calendar-year">("physical-offset-year");
 let authoredYear = $state(1);
 let presetName = $state("Atlas preset");
-let layers = $state<Array<{ id: string; name: string; enabled: boolean }>>([]);
+let layers = $state<LayerRow[]>([]);
+let useTerrain = $state(false);
+const terrainStyle = $derived(capabilities?.terrainStyles.find((style) => style.styleId === styleId));
+const selection = $derived(layerSelection(layers, [], useTerrain));
+const streamsRequested = $derived(selection.activeLayerIds.includes("streams"));
 let previewJob = $state<AtlasJobStatus | null>(null);
 let exportJob = $state<AtlasJobStatus | null>(null);
 let previewUrl = $state("");
@@ -98,6 +114,11 @@ let previewTimer: ReturnType<typeof setTimeout> | undefined;
 let pollTimer: ReturnType<typeof setInterval> | undefined;
 let previewRequestId = "";
 let exportRequestId = crypto.randomUUID();
+let startingExport = $state(false);
+let renderedRequest = $state("");
+const exportChanged = $derived(
+  exportJob?.state === "ready-to-save" && renderedRequest !== JSON.stringify(request(widthPx, heightPx)),
+);
 let seedProjection = $state<"equirectangular" | "web-mercator">("equirectangular");
 let seedExtent = $state<AtlasRenderRequest["extent"] | null>(null);
 let seedUnlock = $state(false);
@@ -111,29 +132,44 @@ function applySeed(next: AtlasRenderRequest | null) {
   offsetYears = next.offsetYears;
   timeKind = next.timeKind;
   if (typeof next.authoredYear === "number") authoredYear = next.authoredYear;
-  if (layers.length > 0 && next.activeLayerIds != null) {
-    const ids = new Set(next.activeLayerIds);
-    layers = layers.map((layer) => ({ ...layer, enabled: ids.has(layer.id) }));
-  }
+  configureLayers(next.schemaVersion === TERRAIN_SELECTION_VERSION, next.activeLayerIds);
   seedProjection = next.projection;
   seedExtent = next.extent;
   seedUnlock = next.unlockAspect;
 }
 
-function notifyLayerSelection() {
-  onlayerschange?.(layers.filter((layer) => layer.enabled).map((layer) => layer.id));
+function configureLayers(terrain: boolean, ids?: string[]) {
+  if (!capabilities) return;
+  useTerrain = terrain && Boolean(terrainStyle);
+  const choices = capabilities.layers
+    .filter((layer) => !useTerrain || layer.role === "vector")
+    .map((layer) => ({
+      id: layer.id,
+      name: viewerLayerName(layer.id) ?? layer.name,
+      enabled: ids
+        ? ids.includes(layer.id)
+        : (viewerLayerEnabled(layer.id) ?? (layer.defaultVisible || isAtlasLayerEnabledByDefault(layer.id))),
+    }));
+  layers = useTerrain && terrainStyle ? [...terrainLayers(terrainStyle, ids), ...choices] : choices;
 }
 
-function initialLayerEnabled(layerId: string, capabilityDefault: boolean): boolean {
-  if (seed?.activeLayerIds != null) {
-    return seed.activeLayerIds.includes(layerId);
+function changeStyle(id: string, terrain = true) {
+  const previous = selection.activeLayerIds;
+  styleId = id;
+  // Across renderer changes keep authored overlays, and start new roles at their defaults.
+  if (terrainStyle || useTerrain) {
+    configureLayers(terrain);
+    const authored = new Set(
+      capabilities?.layers.filter((choice) => choice.role === "vector").map((choice) => choice.id),
+    );
+    layers = layers.map((row) => (authored.has(row.id) ? { ...row, enabled: previous.includes(row.id) } : row));
   }
-  if (lastExportLayerIds != null) {
-    return lastExportLayerIds.includes(layerId);
-  }
-  const fromViewer = viewerLayerEnabled(layerId);
-  if (fromViewer !== null) return fromViewer;
-  return capabilityDefault || isAtlasLayerEnabledByDefault(layerId);
+  notifyLayerSelection();
+  schedulePreview();
+}
+
+function notifyLayerSelection() {
+  onlayerschange?.({ ...selection, styleId });
 }
 
 function parseEpochYears(raw: string) {
@@ -191,7 +227,7 @@ function previewDimensions(): { width: number; height: number } {
 
 function request(width: number, height: number): AtlasRenderRequest {
   return {
-    schemaVersion: 1,
+    ...selection,
     offsetYears,
     algorithmVersion: ATLAS_DETAIL_ALGORITHM_VERSION,
     level: "detailed",
@@ -209,7 +245,6 @@ function request(width: number, height: number): AtlasRenderRequest {
       northLatMicro: seedProjection === "web-mercator" ? 85_051_129 : 90_000_000,
     },
     unlockAspect: seedUnlock,
-    activeLayerIds: layers.filter((layer) => layer.enabled).map((layer) => layer.id),
     timeKind,
     authoredYear: timeKind === "calendar-year" ? authoredYear : null,
     bindingRevision: null,
@@ -219,7 +254,7 @@ function request(width: number, height: number): AtlasRenderRequest {
 function applyStatus(status: AtlasJobStatus) {
   if (status.mapEntityId !== mapId) return;
   if (status.kind === "preview") {
-    if (status.requestId !== previewRequestId && status.state !== "cancelled") return;
+    if (status.requestId !== previewRequestId) return;
     previewJob = status;
     busyPreview = status.state !== "ready-to-save" && status.state !== "failed" && status.state !== "cancelled";
     if (status.previewToken && status.state === "ready-to-save") {
@@ -227,7 +262,7 @@ function applyStatus(status: AtlasJobStatus) {
     }
     if (status.error && status.state === "failed") notice = status.error;
   } else {
-    if (status.requestId !== exportRequestId && status.state !== "cancelled") return;
+    if (status.requestId !== exportRequestId) return;
     exportJob = status;
     if (status.error && status.state === "failed") notice = status.error;
   }
@@ -251,12 +286,14 @@ async function loadCapabilities() {
   if (capabilities.calendarBinding) {
     authoredYear = capabilities.calendarBinding.calendarReferenceYear;
   }
-  layers = capabilities.layers.map((layer) => ({
-    id: layer.id,
-    name: viewerLayerName(layer.id) ?? layer.name,
-    enabled: initialLayerEnabled(layer.id, layer.defaultVisible),
-  }));
-  applySeed(seed);
+  if (seed) applySeed(seed);
+  else if (lastExportSelection && capabilities.styles.includes(lastExportSelection.styleId)) {
+    styleId = lastExportSelection.styleId;
+    configureLayers(
+      lastExportSelection.schemaVersion === TERRAIN_SELECTION_VERSION,
+      lastExportSelection.activeLayerIds,
+    );
+  } else configureLayers(Boolean(terrainStyle));
   notifyLayerSelection();
   schedulePreview();
 }
@@ -290,20 +327,24 @@ async function runPreview() {
 }
 
 async function runExport() {
-  if (exportBusy()) return;
+  if (startingExport || exportBusy()) return;
+  const snapshot = request(widthPx, heightPx);
+  startingExport = true;
   notice = "";
   exportRequestId = crypto.randomUUID();
+  exportJob = null;
+  renderedRequest = JSON.stringify(snapshot);
   try {
-    const status = await project.atlasRenderBegin(mapId, request(widthPx, heightPx), exportRequestId);
-    applyStatus(status);
-    if (status.requestId !== exportRequestId) exportJob = null;
+    applyStatus(await project.atlasRenderBegin(mapId, snapshot, exportRequestId));
   } catch (error) {
     notice = error instanceof Error ? error.message : String(error);
+  } finally {
+    startingExport = false;
   }
 }
 
 async function saveExport() {
-  if (!exportJob) return;
+  if (exportJob?.state !== "ready-to-save" || exportChanged) return;
   try {
     const status = await project.atlasArtifactSave(exportJob.jobId);
     applyStatus(status);
@@ -316,12 +357,7 @@ async function saveExport() {
 async function savePreset() {
   notice = "";
   try {
-    const fields = await project.listFields(mapId);
-    const current = fields.find((field) => field.namespace === "maps" && field.key === "atlasPresets");
-    const presets = Array.isArray((current?.value as { presets?: unknown[] } | undefined)?.presets)
-      ? ([...(current?.value as { presets: unknown[] }).presets] as Record<string, unknown>[])
-      : [];
-    presets.push({
+    const preset = {
       id: crypto.randomUUID(),
       name: presetName.trim() || "Atlas preset",
       time:
@@ -330,10 +366,16 @@ async function savePreset() {
           : { kind: "physical-offset-year", offsetYears },
       detail: { algorithmVersion: ATLAS_DETAIL_ALGORITHM_VERSION, level: "detailed", variant: 0 },
       style: { id: styleId, version: 1 },
-      activeLayerIds: layers.filter((layer) => layer.enabled).map((layer) => layer.id),
+      ...presetSelection(selection),
       viewport: { kind: "world", projection: "equirectangular" },
       output: { widthPx, heightPx, dpi, format: "png" },
-    });
+    };
+    const fields = await project.listFields(mapId);
+    const current = fields.find((field) => field.namespace === "maps" && field.key === "atlasPresets");
+    const presets = Array.isArray((current?.value as { presets?: unknown[] } | undefined)?.presets)
+      ? ([...(current?.value as { presets: unknown[] }).presets] as Record<string, unknown>[])
+      : [];
+    presets.push(preset);
     await project.setField({
       entity_id: mapId,
       namespace: "maps",
@@ -342,6 +384,7 @@ async function savePreset() {
       revision: current?.revision ?? "",
     });
     capabilities = await project.atlasCapabilities(mapId);
+    onpresetssaved?.(capabilities.presets);
     notice = "Saved atlas preset.";
   } catch (error) {
     notice = error instanceof Error ? error.message : String(error);
@@ -368,8 +411,10 @@ async function applyPreset(id: string) {
   if (typeof output?.widthPx === "number") widthPx = output.widthPx;
   if (typeof output?.heightPx === "number") heightPx = output.heightPx;
   if (typeof output?.dpi === "number") dpi = output.dpi;
-  const ids = new Set((preset.activeLayerIds as string[] | undefined) ?? []);
-  layers = layers.map((layer) => ({ ...layer, enabled: ids.has(layer.id) }));
+  configureLayers(
+    preset.layerSelectionVersion === TERRAIN_SELECTION_VERSION,
+    preset.activeLayerIds as string[] | undefined,
+  );
   notifyLayerSelection();
   schedulePreview();
 }
@@ -380,7 +425,6 @@ async function cancel(job: AtlasJobStatus | null) {
 }
 
 onMount(() => {
-  applySeed(seed);
   void loadCapabilities();
   const onKey = (event: KeyboardEvent) => {
     if (event.key === "Escape") onclose?.();
@@ -436,10 +480,19 @@ onDestroy(() => {
         </div>
       {/if}
     </div>
-    <p class="preview-note">
-      Rivers include atlas-only minor tributaries. They are not canonical geography and are never promoted
-      automatically.
-    </p>
+    {#if terrainStyle}
+      <div class="preview-note">
+        Preview and export use the older terrain renderer.
+        {#if styleId === TERRAIN_IMAGERY_STYLE_ID}Imagery prints in Elevation colours.{/if}
+        {#if streamsRequested}Studio streams are saved in presets but omitted from the image.{/if}
+        {#if useTerrain && selection.activeLayerIds.includes("rivers")}Rivers include the older renderer’s tributaries.{/if}
+        {#if useTerrain && selection.activeLayerIds.includes("contours")}Contours show underwater depths only.{/if}
+        River paths, shorelines and detail can differ from Studio.
+        <button type="button" onclick={() => changeStyle(styleId, !useTerrain)}>
+          {useTerrain ? "Use legacy export layers" : "Use Studio layer defaults"}
+        </button>
+      </div>
+    {/if}
     <div class="epoch-control" aria-label="World epoch">
       <input
         type="range"
@@ -478,7 +531,11 @@ onDestroy(() => {
     {#if (capabilities?.presets.length ?? 0) > 0}
       <label>
         Preset
-        <select onchange={(event) => void applyPreset(event.currentTarget.value)}>
+        <select
+          onchange={(event) => {
+            void applyPreset(event.currentTarget.value);
+            event.currentTarget.value = "";
+          }}>
           <option value="">Apply a saved preset</option>
           {#each capabilities?.presets ?? [] as preset}
             <option value={preset.id}>{preset.name}</option>
@@ -489,21 +546,21 @@ onDestroy(() => {
     <div class="style-row">
       <label>
         Style
-        <select bind:value={styleId} onchange={() => schedulePreview()}>
+        <select value={styleId} onchange={(event) => changeStyle(event.currentTarget.value)}>
           {#each capabilities?.styles ?? [] as id}
             <option value={id}>{styleLabel(id)}</option>
           {/each}
         </select>
       </label>
       <input bind:value={presetName} aria-label="Preset name" placeholder="Preset name" />
-      <button type="button" onclick={() => void savePreset()}>Save preset</button>
+      <button type="button" disabled={!capabilities?.supported} onclick={() => void savePreset()}>Save preset</button>
     </div>
     <MapLayerVisibilityList
       variant="studio"
       defaultCollapsed
       {layers}
       onToggle={(id) => {
-        layers = layers.map((layer) => (layer.id === id ? { ...layer, enabled: !layer.enabled } : layer));
+        layers = toggleLayer(layers, id);
         notifyLayerSelection();
         schedulePreview();
       }} />
@@ -532,12 +589,21 @@ onDestroy(() => {
     {#if exportJob}
       <p class="status" role="status">Export · {exportJob.state} · {exportJob.stage}</p>
     {/if}
+    {#if exportChanged}
+      <p class="notice" role="status">Export settings changed. Render again to save this view.</p>
+    {/if}
     {#if notice}<p class="notice">{notice}</p>{/if}
     <div class="actions">
-      <button type="button" class="primary" disabled={exportBusy()} onclick={() => void runExport()}>Render</button>
+      <button
+        type="button"
+        class="primary"
+        disabled={!capabilities?.supported || startingExport || exportBusy()}
+        onclick={() => void runExport()}>Render</button>
       <button type="button" onclick={() => void cancel(exportJob ?? previewJob)}>Cancel render</button>
-      <button type="button" disabled={exportJob?.state !== "ready-to-save"} onclick={() => void saveExport()}
-        >Save</button>
+      <button
+        type="button"
+        disabled={exportJob?.state !== "ready-to-save" || exportChanged}
+        onclick={() => void saveExport()}>Save</button>
     </div>
   </section>
 </div>

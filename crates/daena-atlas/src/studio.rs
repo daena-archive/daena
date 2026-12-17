@@ -15,7 +15,7 @@ use crate::projection::{
 use crate::render::{pixel_rgba, pixel_rgba_with_options};
 use crate::render::{pixel_rgba_with_shade, studio_shade_ppm, RasterOptions};
 use crate::request::ATLAS_DEFAULT_VISIBLE_LAYER_IDS;
-use crate::request::{AtlasFormat, AtlasRenderRequest, DetailLevel};
+use crate::request::{AtlasFormat, AtlasRenderRequest, DetailLevel, TERRAIN_SELECTION_VERSION};
 use crate::{
     AtlasError, AtlasPhase, AtlasPreparedScene, AtlasProgress, ATLAS_DETAIL_ALGORITHM_VERSION,
     ATLAS_REQUEST_SCHEMA_VERSION,
@@ -172,7 +172,10 @@ impl AtlasStudioSceneRequestV1 {
     }
 
     pub fn normalize(self) -> Result<Self, AtlasError> {
-        if self.schema_version != ATLAS_STUDIO_SESSION_SCHEMA_VERSION {
+        if !matches!(
+            self.schema_version,
+            ATLAS_STUDIO_SESSION_SCHEMA_VERSION | TERRAIN_SELECTION_VERSION
+        ) {
             return Err(studio_invalid("unsupported atlas studio session schema"));
         }
         if self.algorithm_version != ATLAS_DETAIL_ALGORITHM_VERSION {
@@ -184,7 +187,7 @@ impl AtlasStudioSceneRequestV1 {
         let mut request = self.as_render_request(STUDIO_TILE_SIZE)?;
         request = request.normalize().map_err(map_studio_error)?;
         Ok(Self {
-            schema_version: ATLAS_STUDIO_SESSION_SCHEMA_VERSION,
+            schema_version: self.schema_version,
             offset_years: request.offset_years,
             algorithm_version: request.algorithm_version,
             level: request.level,
@@ -196,17 +199,23 @@ impl AtlasStudioSceneRequestV1 {
 
     pub fn as_render_request(&self, output_px: u32) -> Result<AtlasRenderRequest, AtlasError> {
         let mut layers = self.active_layer_ids.clone();
-        if layers.is_empty() {
+        if self.schema_version == ATLAS_STUDIO_SESSION_SCHEMA_VERSION && layers.is_empty() {
             layers = ATLAS_DEFAULT_VISIBLE_LAYER_IDS
                 .iter()
                 .map(|id| (*id).to_string())
                 .collect();
         }
-        layers.retain(|id| id != "frame");
+        if self.schema_version == ATLAS_STUDIO_SESSION_SCHEMA_VERSION {
+            layers.retain(|id| id != "frame");
+        }
         layers.sort();
         layers.dedup();
         Ok(AtlasRenderRequest {
-            schema_version: ATLAS_REQUEST_SCHEMA_VERSION,
+            schema_version: if self.schema_version == TERRAIN_SELECTION_VERSION {
+                TERRAIN_SELECTION_VERSION
+            } else {
+                ATLAS_REQUEST_SCHEMA_VERSION
+            },
             offset_years: self.offset_years,
             algorithm_version: self.algorithm_version,
             level: self.level,

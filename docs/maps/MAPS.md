@@ -394,6 +394,16 @@ the map-relative render choices needed to reproduce a request, but never a
 destination filesystem path, session token, temporary file, or generated image
 bytes.
 
+Imagery and Elevation use request schema 2 for Studio layer selections.
+The `atlasPresets` container stays at schema 1. Each new terrain recipe
+marks `layerSelectionVersion: 2` and stores explicit `activeLayerIds`.
+An empty array keeps only the base map. The allowed roles are `rivers`,
+`streams`, `coastlines`, `lakes`, `contours` and `graticule`. Authored
+overlays use UUIDs. Only tile URLs use the singular `coastline`.
+Older recipes retain legacy export controls and use terrain style defaults
+in Studio. Until export shares the terrain renderer, the panel warns that
+Imagery uses Elevation colours and Studio streams are omitted.
+
 Styles are declarative, versioned, offline resources. They control palette,
 strokes, symbols, labels, relief, and decorations without changing geographic
 identity. Missing or unavailable styles are reported explicitly rather than

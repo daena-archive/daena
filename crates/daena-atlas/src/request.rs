@@ -12,6 +12,34 @@ pub const MAX_PIXEL_COUNT: u64 = 33_554_432;
 pub const TILE_SIZE: u32 = 512;
 pub const TILE_HALO: u32 = 0;
 
+/// V2 lists only visible optional terrain roles and authored layer UUIDs.
+/// The base terrain is always present, even with an explicit empty list.
+pub const TERRAIN_SELECTION_VERSION: u32 = 2;
+pub const TERRAIN_LAYER_ROLES: [&str; 6] = [
+    "rivers",
+    "streams",
+    "coastlines",
+    "lakes",
+    "contours",
+    "graticule",
+];
+
+pub fn validate_terrain_layers(style_id: &str, ids: &[String]) -> Result<(), AtlasError> {
+    if crate::terrain::terrain_style_for(style_id).is_none() {
+        return Err(AtlasError::invalid(
+            "terrain selection requires a terrain style",
+        ));
+    }
+    for id in ids {
+        if !TERRAIN_LAYER_ROLES.contains(&id.as_str()) && !looks_like_uuid(id) {
+            return Err(AtlasError::invalid(format!(
+                "unsupported terrain layer: {id}"
+            )));
+        }
+    }
+    Ok(())
+}
+
 pub const ATLAS_LAYER_ROLES: [&str; 23] = [
     "ocean",
     "relief",
@@ -193,7 +221,9 @@ impl AtlasRenderRequest {
 
     #[must_use]
     pub fn layer_enabled(&self, role: &str) -> bool {
-        self.active_layer_ids.iter().any(|id| id == role)
+        (self.schema_version == TERRAIN_SELECTION_VERSION
+            && matches!(role, "ocean" | "relief" | "ice"))
+            || self.active_layer_ids.iter().any(|id| id == role)
     }
 
     #[must_use]
@@ -208,7 +238,10 @@ impl AtlasRenderRequest {
     }
 
     pub fn normalize(mut self) -> Result<Self, AtlasError> {
-        if self.schema_version != ATLAS_REQUEST_SCHEMA_VERSION {
+        if !matches!(
+            self.schema_version,
+            ATLAS_REQUEST_SCHEMA_VERSION | TERRAIN_SELECTION_VERSION
+        ) {
             return Err(AtlasError::invalid("unsupported atlas request schema"));
         }
         if self.algorithm_version != ATLAS_DETAIL_ALGORITHM_VERSION {
@@ -217,26 +250,24 @@ impl AtlasRenderRequest {
         let canonical = resolve_style_id(&self.style_id)?;
         self.style_id = canonical.to_string();
         let (style, _) = load_style(&self.style_id)?;
-        if self.active_layer_ids.is_empty() {
-            self.active_layer_ids = style.default_layer_ids.clone();
+        if self.schema_version == TERRAIN_SELECTION_VERSION {
+            validate_terrain_layers(&self.style_id, &self.active_layer_ids)?;
+        } else {
+            if self.active_layer_ids.is_empty() {
+                self.active_layer_ids = style.default_layer_ids.clone();
+            }
+            for id in &mut self.active_layer_ids {
+                if !looks_like_uuid(id) {
+                    *id = physical_layer_role(id)
+                        .ok_or_else(|| {
+                            AtlasError::invalid(format!("unsupported atlas layer role: {id}"))
+                        })?
+                        .to_string();
+                }
+            }
         }
         self.active_layer_ids.sort();
         self.active_layer_ids.dedup();
-        let mut mapped = Vec::with_capacity(self.active_layer_ids.len());
-        for id in &self.active_layer_ids {
-            if looks_like_uuid(id) || ATLAS_LAYER_ROLES.contains(&id.as_str()) {
-                mapped.push(id.clone());
-            } else if let Some(role) = physical_layer_role(id) {
-                mapped.push(role.to_string());
-            } else {
-                return Err(AtlasError::invalid(format!(
-                    "unsupported atlas layer role: {id}"
-                )));
-            }
-        }
-        mapped.sort();
-        mapped.dedup();
-        self.active_layer_ids = mapped;
         if self.constraints.len() > crate::constraint::MAX_CONSTRAINTS {
             return Err(AtlasError::limit("atlas constraint count exceeded budget"));
         }

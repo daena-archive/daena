@@ -1,0 +1,278 @@
+import assert from "node:assert/strict";
+import { layerSelection, presetSelection, terrainLayers, toggleLayer } from "../src/lib/maps/atlas/layer-selection.ts";
+
+import { resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+import { Window } from "happy-dom";
+import { build } from "vite";
+import { svelte } from "@sveltejs/vite-plugin-svelte";
+
+const imagery = {
+  styleId: "daena-atlas-imagery",
+  maxZoom: 12,
+  layers: ["rivers", "streams", "coastlines", "lakes", "contours", "graticule"].map((id) => ({
+    id,
+    name: id,
+    role: id,
+    defaultVisible: ["rivers", "streams"].includes(id),
+  })),
+};
+const elevation = {
+  ...imagery,
+  styleId: "daena-atlas-relief",
+  layers: imagery.layers.map((layer) => ({ ...layer, defaultVisible: layer.id !== "graticule" })),
+};
+const overlay = "00000000-0000-4000-8000-000000000002";
+const initial = terrainLayers(imagery);
+const mixed = toggleLayer(toggleLayer(initial, "streams"), "contours");
+const off = terrainLayers(imagery, []);
+for (const [rows, overlays, expected] of [
+  [mixed, [overlay], ["contours", "rivers", overlay].sort()],
+  [off, [], []],
+  [off, [overlay], [overlay]],
+]) {
+  const selection = layerSelection(rows, overlays, true);
+  assert.deepEqual(selection, { schemaVersion: 2, activeLayerIds: expected });
+  const saved = JSON.parse(JSON.stringify(presetSelection(selection)));
+  assert.equal(saved.layerSelectionVersion, 2);
+  const restored = terrainLayers(imagery, saved.activeLayerIds);
+  assert.deepEqual(restored, rows);
+  assert.deepEqual(layerSelection(restored, overlays, true), selection);
+}
+assert.deepEqual(
+  initial.filter((layer) => layer.enabled).map((layer) => layer.id),
+  ["rivers", "streams"],
+);
+assert.equal(terrainLayers(elevation).filter((layer) => layer.enabled).length, 5);
+assert.deepEqual(layerSelection([], [], false), { schemaVersion: 1, activeLayerIds: [] });
+assert.deepEqual(presetSelection(layerSelection([], [], false)), { activeLayerIds: [] });
+console.log("Atlas terrain selections round-trip with independent overlays and explicit empty layers");
+
+// Exercise the mounted components and real OpenLayers visibility. Skip tile painting and native IPC.
+const root = resolve(import.meta.dirname, "..");
+const outDir = resolve(root, "node_modules/.cache/atlas-layers");
+await build({
+  configFile: false,
+  publicDir: false,
+  logLevel: "warn",
+  plugins: [svelte({ configFile: false })],
+  resolve: { alias: { $lib: resolve(root, "src/lib") } },
+  build: {
+    outDir,
+    minify: false,
+    lib: { entry: resolve(root, "scripts/maps-atlas-entry.ts"), formats: ["es"], fileName: () => "atlas.js" },
+  },
+});
+const window = new Window();
+const { document } = window;
+Object.assign(globalThis, { window, document });
+Object.defineProperty(globalThis, "localStorage", { configurable: true, value: window.localStorage });
+for (const key of Object.getOwnPropertyNames(window)) {
+  if (!(key in globalThis)) Object.defineProperty(globalThis, key, { configurable: true, get: () => window[key] });
+}
+const { mount, unmount, tick, Studio, Panel, project, OlMap, mockIPC } = await import(
+  pathToFileURL(resolve(outDir, "atlas.js")).href
+);
+mockIPC(() => 1);
+const maps = new Set();
+OlMap.prototype.render = function () {
+  maps.add(this);
+};
+OlMap.prototype.updateSize = function () {
+  this.setSize([512, 256]);
+};
+const overlayLayer = { id: overlay, name: "Borders", role: "vector", defaultVisible: true };
+// Capture each panel's poll callback, so stale-session races need no wall-clock sleeps.
+const polls = [];
+const interval = globalThis.setInterval;
+globalThis.setInterval = (callback, ms, ...args) => {
+  if (ms !== 2000) return interval(callback, ms, ...args);
+  polls.push(callback);
+  return undefined;
+};
+const opens = [];
+const renders = [];
+let presets = [];
+Object.assign(project, {
+  atlasCapabilities: async () => ({
+    supported: true,
+    timeModes: ["physical-offset-year"],
+    styles: [imagery.styleId, elevation.styleId],
+    terrainStyles: [imagery, elevation],
+    layers: [overlayLayer],
+    presets: presets.map(({ id, name }) => ({ id, name })),
+  }),
+  atlasStudioOpen: async (request) => {
+    opens.push(request);
+    return {
+      ...request,
+      kind: "terrain",
+      sessionToken: crypto.randomUUID(),
+      maxZoom: 12,
+      tileSize: 256,
+      tileUrlTemplate: "",
+      vectorUrlTemplate: "",
+    };
+  },
+  atlasStudioClose: async () => {},
+  atlasStudioStatus: async () => ({}),
+  listMapPins: async () => [],
+  listFields: async () => [{ namespace: "maps", key: "atlasPresets", value: { presets } }],
+  setField: async (field) => {
+    presets = JSON.parse(JSON.stringify(field.value.presets));
+  },
+  atlasRenderBegin: async (mapEntityId, request, requestId) => {
+    renders.push(request);
+    return { mapEntityId, requestId, jobId: crypto.randomUUID(), kind: "export", state: "ready-to-save" };
+  },
+  atlasArtifactDiscard: async () => {},
+  atlasJobCancel: async () => {},
+});
+const settle = async () => {
+  await new Promise((done) => setTimeout(done, 0));
+  await tick();
+};
+const attach = async (Component, props) => {
+  const target = document.body.appendChild(document.createElement("div"));
+  const component = mount(Component, { target, props });
+  await settle();
+  return { target, component };
+};
+const choose = async (select, id) => {
+  select.value = id;
+  select.dispatchEvent(new window.Event("change", { bubbles: true }));
+  await settle();
+};
+const openStudio = async (mapId) => {
+  let api;
+  const view = await attach(Studio, {
+    mapId,
+    onready: (next) => {
+      api = next;
+    },
+    overlayAuthoring: {
+      layers: [overlayLayer],
+      features: [],
+      routeFeatures: [],
+      setVisible: () => assert.fail("map changed"),
+    },
+  });
+  view.target.querySelector("#atlas-tab-layers").click();
+  await tick();
+  return { ...view, api, map: [...maps].at(-1) };
+};
+const left = await openStudio("left");
+const right = await openStudio("right");
+const toggle = async (label) => {
+  const button = left.target.querySelector('[aria-label="' + label + '"]');
+  assert.ok(button, label);
+  button.click();
+  await tick();
+};
+await toggle("Hide streams");
+await toggle("Show contours");
+assert.equal(opens.length, 2);
+let finishStatus;
+project.atlasStudioStatus = () => new Promise((resolve) => (finishStatus = resolve));
+polls[0]();
+left.api.refresh();
+await settle();
+finishStatus({ errorCode: "atlas.studio.stale" });
+await settle();
+assert.ok(!left.target.querySelector(".stale"), "late status cannot invalidate a newer session");
+const epoch = left.target.querySelector('input[type="range"]');
+epoch.value = "-8000";
+epoch.dispatchEvent(new window.Event("input", { bubbles: true }));
+await tick();
+assert.equal(left.api.exportView().offsetYears, -8000);
+assert.equal(right.api.exportView().offsetYears, 0);
+assert.deepEqual(right.api.exportView().activeLayerIds, [overlay, "rivers", "streams"]);
+for (const expected of [[overlay, "contours", "rivers"], [overlay], []]) {
+  if (expected.length === 1) {
+    await toggle("Hide rivers");
+    await toggle("Hide contours");
+  } else if (!expected.length) {
+    await toggle("Hide Borders");
+  }
+  left.map.getView().setZoom(0);
+  assert.equal(left.api.exportView().projection, "equirectangular");
+  assert.deepEqual(left.api.exportView().activeLayerIds, expected);
+  left.map.getView().setZoom(10);
+  const seed = left.api.exportView();
+  assert.equal(seed.projection, "web-mercator");
+  assert.deepEqual(seed.activeLayerIds, expected);
+  const panel = await attach(Panel, { mapId: "left", seed, onpresetssaved: left.api.updatePresets });
+  assert.match(panel.target.textContent, /Imagery prints in Elevation/);
+  const click = async (text) => {
+    [...panel.target.querySelectorAll("button")].find((el) => el.textContent.trim() === text).click();
+    await settle();
+  };
+  await click("Save preset");
+  const preset = presets.at(-1);
+  assert.equal(preset.time.offsetYears, -8000);
+  assert.equal(preset.layerSelectionVersion, 2);
+  assert.deepEqual(preset.activeLayerIds, expected);
+  await click("Use legacy export layers");
+  await choose(panel.target.querySelector(".atlas-panel label select"), preset.id);
+  assert.ok(panel.target.querySelector('[aria-label="Show streams"]'));
+  await click("Render");
+  assert.equal(renders.at(-1).schemaVersion, 2);
+  assert.deepEqual(renders.at(-1).activeLayerIds, expected);
+  const save = [...panel.target.querySelectorAll("button")].find((button) => button.textContent.trim() === "Save");
+  assert.ok(!save.disabled);
+  panel.target.querySelector('[aria-label="Show streams"]').click();
+  await tick();
+  assert.ok(save.disabled, "a changed selection cannot save the previous image");
+  assert.match(panel.target.textContent, /Render again/);
+  panel.target.querySelector('[aria-label="Hide streams"]').click();
+  await tick();
+  assert.ok(!save.disabled);
+  await unmount(panel.component);
+  const [style, presetChooser] = left.target.querySelectorAll(".style-field select");
+  await choose(style, elevation.styleId);
+  assert.equal(left.api.exportView().styleId, elevation.styleId);
+  await choose(presetChooser, preset.id);
+  assert.equal(opens.at(-1).styleId, imagery.styleId);
+  assert.deepEqual(opens.at(-1).activeLayerIds, expected);
+  left.api.refresh();
+  await settle();
+  assert.deepEqual(left.api.exportView().activeLayerIds, expected);
+  // OpenLayers draw order, from the base raster through the graticule.
+  const visibility = left.map
+    .getLayers()
+    .getArray()
+    .slice(0, 7)
+    .map((layer) => layer.getVisible());
+  assert.deepEqual(visibility, [
+    true,
+    expected.includes("contours"),
+    false,
+    false,
+    false,
+    expected.includes("rivers"),
+    false,
+  ]);
+  assert.deepEqual(right.api.exportView().activeLayerIds, [overlay, "rivers", "streams"]);
+  left.map.getView().setZoom(0);
+  const world = await attach(Panel, { mapId: "left", seed: left.api.exportView() });
+  const render = [...world.target.querySelectorAll("button")].find((button) => button.textContent.trim() === "Render");
+  render.click();
+  await settle();
+  assert.equal(renders.at(-1).projection, "equirectangular");
+  assert.equal(renders.at(-1).schemaVersion, 2);
+  assert.deepEqual(renders.at(-1).activeLayerIds, expected);
+  await unmount(world.component);
+}
+// Legacy presets did not record terrain switches. Studio uses that style's defaults.
+const legacy = { ...presets[0], id: crypto.randomUUID(), activeLayerIds: ["ocean", "relief"] };
+delete legacy.layerSelectionVersion;
+presets.push(legacy);
+left.api.updatePresets(presets);
+await tick();
+await choose(left.target.querySelectorAll(".style-field select")[1], legacy.id);
+assert.deepEqual(left.api.exportView().activeLayerIds, [overlay, "rivers", "streams"]);
+await unmount(left.component);
+await unmount(right.component);
+globalThis.setInterval = interval;
+await window.happyDOM.close();
+console.log("Mounted Atlas Studio and export selections passed");

@@ -8605,20 +8605,36 @@ fn physical_detach_survives_clean_checkpoint_rebuild() {
     let canonical =
         crate::maps::vector::canonicalize_committed(&detached_bytes, &known_layers).unwrap();
 
-    store
-        .apply_map_edit(
+    // A webview round trip through JavaScript Number can change the decimal
+    // representation of this u64 while retaining the same binary64 value.
+    let save_overlay = |inventory: u64| {
+        let mut submitted = map_field.value.clone();
+        submitted["generation"]["settings"]["referenceWaterInventoryM3"] =
+            serde_json::json!(inventory);
+        store.apply_map_edit(
             accepted.entity.id.clone(),
-            map_field.value.clone(),
-            layers_next,
-            detached_bytes,
-            upload_hash,
+            submitted,
+            layers_next.clone(),
+            detached_bytes.clone(),
+            upload_hash.clone(),
             &map_field.revision,
             &layers_field.revision,
             &authored_revision,
             Vec::new(),
             None,
         )
+    };
+    let exact = map_field.value["generation"]["settings"]["referenceWaterInventoryM3"]
+        .as_u64()
         .unwrap();
+    let rounded = (exact as f64).to_string().parse::<u64>().unwrap();
+    assert_ne!(rounded, exact);
+    assert!(save_overlay(1)
+        .unwrap_err()
+        .to_string()
+        .contains("referenceWaterInventoryM3"));
+    let saved = save_overlay(rounded).unwrap();
+    assert_eq!(saved.map.value["generation"], map_field.value["generation"]);
 
     store
         .flush_checkpoint("physical detach checkpoint test")

@@ -3,8 +3,7 @@ use serde::{Deserialize, Serialize};
 use crate::request::AtlasRenderRequest;
 use crate::{
     ATLAS_DERIVED_DRAINAGE_VERSION, ATLAS_DETAIL_ALGORITHM_VERSION,
-    ATLAS_PROVENANCE_SCHEMA_VERSION, ATLAS_RENDERER_VERSION, ATLAS_REQUEST_SCHEMA_VERSION,
-    ATLAS_SEED_POLICY_VERSION,
+    ATLAS_PROVENANCE_SCHEMA_VERSION, ATLAS_RENDERER_VERSION, ATLAS_SEED_POLICY_VERSION,
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -49,7 +48,7 @@ impl AtlasRenderProvenanceV1 {
         Self {
             schema_version: ATLAS_PROVENANCE_SCHEMA_VERSION,
             renderer_version: ATLAS_RENDERER_VERSION,
-            request_schema_version: ATLAS_REQUEST_SCHEMA_VERSION,
+            request_schema_version: request.schema_version,
             detail_algorithm_version: ATLAS_DETAIL_ALGORITHM_VERSION,
             seed_policy_version: ATLAS_SEED_POLICY_VERSION,
             derived_drainage_version: ATLAS_DERIVED_DRAINAGE_VERSION,

@@ -11,11 +11,9 @@ work spans presentation, authored history and physical modelling.
 
 ### Recommended order
 
-1. **Keep Atlas layer choices across presets and export requests.** Start
-   with [Atlas 3c](atlas-redesign.md#3c-preserve-the-visible-layers).
-   Switching off Streams changes the view, but the export request does
-   not record that choice. Give Studio, presets and export one way to
-   describe the visible layers before adding more switches.
+1. **Layer selection implemented.** [Atlas 3c](atlas-redesign.md#3c-preserve-the-visible-layers)
+   carries Studio layer choices through presets and export requests.
+   Static rendering still uses the legacy pipeline.
 2. **Render the same geography in Studio and export.** Prove regional
    Imagery PNG first, then extend to other styles, projections and formats.
    [Atlas delivery order](atlas-redesign.md#delivery-order) also covers the

@@ -885,7 +885,7 @@ impl ProjectStore {
     pub fn apply_map_edit(
         &self,
         map_entity_id: String,
-        descriptor: serde_json::Value,
+        mut descriptor: serde_json::Value,
         layers_value: serde_json::Value,
         upload_bytes: Vec<u8>,
         upload_content_hash: String,
@@ -932,6 +932,30 @@ impl ProjectStore {
             map_field.revision.clone(),
             "field",
         )?;
+        // An overlay edit round-trips the descriptor through JavaScript Number.
+        // Preserve the exact source integers from the revision we just checked.
+        if map_field
+            .value
+            .pointer("/provider/id")
+            .and_then(serde_json::Value::as_str)
+            == Some(crate::maps::PHYSICAL_PROVIDER)
+        {
+            for path in [
+                "/generation/seed",
+                "/generation/settings/referenceWaterInventoryM3",
+            ] {
+                if let (Some(original), Some(submitted)) =
+                    (map_field.value.pointer(path), descriptor.pointer_mut(path))
+                {
+                    if original.as_f64() != submitted.as_f64() {
+                        return Err(CoreError::Validation(format!(
+                            "maps: an authored edit cannot change physical source {path}"
+                        )));
+                    }
+                    *submitted = original.clone();
+                }
+            }
+        }
         let mut layers_field = self.layers_field(&map_entity_id)?;
         Self::ensure_expected_revision(
             Some(expected_layers_revision),

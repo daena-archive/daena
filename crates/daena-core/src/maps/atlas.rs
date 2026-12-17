@@ -1,8 +1,9 @@
 //! Atlas capability reporting and immutable snapshot capture.
 
 use daena_atlas::request::{
-    atlas_layer_default_visible, physical_layer_role, AtlasRenderRequest, DetailLevel,
-    ResourceEstimate, ATLAS_DEFAULT_VISIBLE_LAYER_IDS, ATLAS_LAYER_ROLES,
+    atlas_layer_default_visible, physical_layer_role, validate_terrain_layers, AtlasRenderRequest,
+    DetailLevel, ResourceEstimate, ATLAS_DEFAULT_VISIBLE_LAYER_IDS, ATLAS_LAYER_ROLES,
+    TERRAIN_LAYER_ROLES, TERRAIN_SELECTION_VERSION,
 };
 use daena_atlas::studio::{
     AtlasStudioSceneRequestV1, ATLAS_STUDIO_SESSION_SCHEMA_VERSION, CODE_STUDIO_REQUEST_INVALID,
@@ -53,6 +54,7 @@ pub struct AtlasRenderCapabilities {
     pub projections: Vec<String>,
     pub formats: Vec<String>,
     pub styles: Vec<String>,
+    pub terrain_styles: Vec<TerrainStyleCapability>,
     pub layers: Vec<AtlasLayerChoice>,
     pub max_width_px: u32,
     pub max_height_px: u32,
@@ -103,7 +105,10 @@ impl AtlasStudioSessionRequestV1 {
     }
 
     pub fn normalize(self) -> Result<Self, CoreError> {
-        if self.schema_version != ATLAS_STUDIO_SESSION_SCHEMA_VERSION {
+        if !matches!(
+            self.schema_version,
+            ATLAS_STUDIO_SESSION_SCHEMA_VERSION | TERRAIN_SELECTION_VERSION
+        ) {
             return Err(studio_invalid("unsupported atlas studio session schema"));
         }
         if self.algorithm_version != daena_atlas::ATLAS_DETAIL_ALGORITHM_VERSION {
@@ -152,7 +157,10 @@ impl AtlasStudioSessionRequestV1 {
             _ => return Err(studio_invalid("unsupported atlas studio time kind")),
         }
         let mut layers = self.active_layer_ids.clone();
-        if layers.is_empty() {
+        if self.schema_version == TERRAIN_SELECTION_VERSION {
+            validate_terrain_layers(&self.style_id, &layers)
+                .map_err(|err| studio_invalid(err.message))?;
+        } else if layers.is_empty() {
             layers = ATLAS_DEFAULT_VISIBLE_LAYER_IDS
                 .iter()
                 .map(|id| (*id).to_string())
@@ -161,7 +169,7 @@ impl AtlasStudioSessionRequestV1 {
         layers.sort();
         layers.dedup();
         Ok(Self {
-            schema_version: ATLAS_STUDIO_SESSION_SCHEMA_VERSION,
+            schema_version: self.schema_version,
             map_entity_id: self.map_entity_id,
             offset_years: self.offset_years,
             algorithm_version: daena_atlas::ATLAS_DETAIL_ALGORITHM_VERSION,
@@ -190,7 +198,7 @@ impl AtlasStudioSessionRequestV1 {
     #[must_use]
     pub fn scene_request(&self) -> AtlasStudioSceneRequestV1 {
         AtlasStudioSceneRequestV1 {
-            schema_version: ATLAS_STUDIO_SESSION_SCHEMA_VERSION,
+            schema_version: self.schema_version,
             offset_years: self.offset_years,
             algorithm_version: self.algorithm_version,
             level: self.level,
@@ -260,6 +268,39 @@ pub struct AtlasRenderSnapshot {
     pub binding_revision: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TerrainStyleCapability {
+    pub style_id: String,
+    pub max_zoom: u32,
+    pub layers: Vec<AtlasLayerChoice>,
+}
+
+fn terrain_capability(style_id: &str) -> Option<TerrainStyleCapability> {
+    use daena_atlas::terrain::{terrain_style_for, TerrainStyle, TERRAIN_MAX_ZOOM};
+    let style = terrain_style_for(style_id)?;
+    let layers = TERRAIN_LAYER_ROLES
+        .into_iter()
+        .map(|role| AtlasLayerChoice {
+            id: role.into(),
+            role: role.into(),
+            name: match role {
+                "streams" => "Streams".into(),
+                "coastlines" => "Coastline".into(),
+                "contours" => "Contours".into(),
+                _ => role_name(role),
+            },
+            default_visible: matches!(role, "rivers" | "streams")
+                || (style == TerrainStyle::Relief && role != "graticule"),
+        })
+        .collect();
+    Some(TerrainStyleCapability {
+        style_id: style_id.into(),
+        max_zoom: TERRAIN_MAX_ZOOM,
+        layers,
+    })
+}
+
 pub fn capabilities_for_descriptor(descriptor: &Value, layers: &Value) -> AtlasRenderCapabilities {
     let supported = descriptor
         .get("provider")
@@ -322,6 +363,14 @@ pub fn capabilities_for_descriptor(descriptor: &Value, layers: &Value) -> AtlasR
             bundled_style_ids()
                 .iter()
                 .map(|id| (*id).to_string())
+                .collect()
+        } else {
+            Vec::new()
+        },
+        terrain_styles: if supported {
+            bundled_style_ids()
+                .iter()
+                .filter_map(|id| terrain_capability(id))
                 .collect()
         } else {
             Vec::new()
@@ -453,6 +502,23 @@ pub fn validate_presets(value: &Value) -> Result<(), CoreError> {
                 ));
             }
         }
+        if let Some(version) = object.get("layerSelectionVersion") {
+            if version.as_u64() != Some(u64::from(TERRAIN_SELECTION_VERSION)) {
+                return Err(CoreError::Validation(
+                    "unsupported atlas layer selection version".into(),
+                ));
+            }
+            let style = preset
+                .pointer("/style/id")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let roles: Vec<String> = serde_json::from_value(preset["activeLayerIds"].clone())
+                .map_err(|_| {
+                    CoreError::Validation("terrain presets require activeLayerIds".into())
+                })?;
+            validate_terrain_layers(style, &roles)
+                .map_err(|err| CoreError::Validation(err.message))?;
+        }
         let output = object
             .get("output")
             .and_then(Value::as_object)
@@ -512,7 +578,7 @@ pub fn capabilities_for_map(
             let Some(id) = layer.get("id").and_then(Value::as_str) else {
                 continue;
             };
-            if physical_layer_role(id).is_some() {
+            if super::physical::is_reserved_layer_id(id) || physical_layer_role(id).is_some() {
                 continue;
             }
             let kind = layer
@@ -590,6 +656,11 @@ pub fn capture_snapshot(
         .map(|layer| layer.id)
         .collect::<std::collections::BTreeSet<_>>();
     for id in &request.active_layer_ids {
+        if request.schema_version == TERRAIN_SELECTION_VERSION
+            && TERRAIN_LAYER_ROLES.contains(&id.as_str())
+        {
+            continue;
+        }
         if !known_ids.contains(id) {
             diagnostics.push(format!("missing layer {id}"));
         }
@@ -1353,6 +1424,24 @@ mod tests {
         assert!(supported.styles.contains(&"daena-atlas-hydrology".into()));
         assert!(supported.supports_studio);
         assert_eq!(supported.studio_max_zoom, 8);
+        assert_eq!(supported.terrain_styles.len(), 2);
+        for style in &supported.terrain_styles {
+            assert_eq!(style.max_zoom, 12);
+            let defaults = style
+                .layers
+                .iter()
+                .filter(|l| l.default_visible)
+                .map(|l| l.id.as_str())
+                .collect::<Vec<_>>();
+            if style.style_id == RELIEF_STYLE_ID {
+                assert_eq!(
+                    defaults,
+                    ["rivers", "streams", "coastlines", "lakes", "contours"]
+                );
+            } else {
+                assert_eq!(defaults, ["rivers", "streams"]);
+            }
+        }
         assert_eq!(supported.studio_tile_size, 256);
         assert!(!capabilities.supports_studio);
     }
@@ -1459,6 +1548,131 @@ mod tests {
         assert!(!cache.join("index.json").exists());
         assert!(cache.join("keep-me.txt").exists());
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn terrain_selection_presets_survive_checkpoint_rebuild() {
+        let settings = daena_physical::engine::Settings::from_parts(
+            831_429,
+            daena_physical::engine::WorldPreset::Earthlike,
+            32,
+            daena_physical::DEFAULT_RADIUS_METRES,
+            290_000,
+            daena_physical::planetary::PlanetaryConfiguration::earth_like(),
+        );
+        let products =
+            daena_physical::engine::generate(settings, &mut daena_physical::NoopProgress).unwrap();
+        let root = std::env::temp_dir().join(format!("daena-terrain-presets-{}", Uuid::new_v4()));
+        let store = ProjectStore::open_directory(&root).unwrap();
+        let accepted = store
+            .accept_physical_map(
+                "Terrain presets".into(),
+                products.source().to_vec(),
+                products.generation().unwrap().clone(),
+                None,
+            )
+            .unwrap();
+        let map_id = accepted.entity.id;
+        let capabilities = capabilities_for_map(&store, &map_id).unwrap();
+        assert!(!capabilities
+            .layers
+            .iter()
+            .any(|choice| choice.id == "currents"));
+        let preset = |layers: Vec<&str>| {
+            serde_json::json!({
+                "id": Uuid::new_v4().to_string(), "name": "Terrain",
+                "style": {"id": "daena-atlas-imagery", "version": 1},
+                "time": {"kind": "physical-offset-year", "offsetYears": 0},
+                "layerSelectionVersion": 2, "activeLayerIds": layers,
+                "output": {"format": "png"}
+            })
+        };
+        let value = serde_json::json!({"schemaVersion": 1, "presets": [
+            preset(vec![]), preset(vec!["contours", "rivers", "00000000-0000-4000-8000-000000000002"]),
+        ]});
+        let mut invalid = value.clone();
+        for id in ["coastline", "winds", "../overlay"] {
+            invalid["presets"][0]["activeLayerIds"] = serde_json::json!([id]);
+            assert!(validate_presets(&invalid).is_err());
+        }
+        invalid["presets"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("activeLayerIds");
+        assert!(validate_presets(&invalid).is_err());
+        store
+            .set_field(crate::FieldValue {
+                entity_id: map_id.clone(),
+                namespace: "maps".into(),
+                key: ATLAS_PRESETS_KEY.into(),
+                value: value.clone(),
+                revision: String::new(),
+            })
+            .unwrap();
+        store
+            .flush_checkpoint("Atlas terrain layer selections")
+            .unwrap();
+        drop(store);
+        std::fs::remove_dir_all(root.join(".daena")).unwrap();
+        let rebuilt = ProjectStore::open_directory(&root).unwrap();
+        assert_eq!(
+            capabilities_for_map(&rebuilt, &map_id)
+                .unwrap()
+                .presets
+                .len(),
+            2
+        );
+        assert_eq!(
+            field_value(&rebuilt.list_fields(map_id).unwrap(), ATLAS_PRESETS_KEY),
+            Some(value)
+        );
+        drop(rebuilt);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn terrain_selection_round_trips_through_studio_and_render() {
+        let overlay = "00000000-0000-4000-8000-000000000002";
+        let mut session =
+            AtlasStudioSessionRequestV1::iteration_1("00000000-0000-4000-8000-000000000001");
+        session.style_id = "daena-atlas-imagery".into();
+        session.active_layer_ids.clear();
+        assert!(!session
+            .clone()
+            .normalize()
+            .unwrap()
+            .active_layer_ids
+            .is_empty());
+        session.schema_version = 2;
+        for roles in [
+            vec!["contours", "rivers", overlay],
+            vec![],
+            vec!["streams", "coastlines", "graticule"],
+        ] {
+            session.active_layer_ids = roles.iter().map(|id| id.to_string()).collect();
+            let normalized = session.clone().normalize().unwrap();
+            let render = normalized.as_render_request().unwrap();
+            assert_eq!(render.active_layer_ids, normalized.active_layer_ids);
+            assert_eq!(render.active_layer_ids.len(), roles.len());
+            assert!(render.layer_enabled("relief"));
+            for role in [
+                "lakes",
+                "streams",
+                "contours",
+                "rivers",
+                "coastlines",
+                "graticule",
+                overlay,
+            ] {
+                assert_eq!(render.layer_enabled(role), roles.contains(&role));
+            }
+            assert_eq!(render.clone().normalize().unwrap(), render);
+        }
+        session.active_layer_ids = vec!["winds".into()];
+        assert!(session.clone().normalize().is_err());
+        session.style_id = "daena-atlas-biome".into();
+        session.active_layer_ids.clear();
+        assert!(session.normalize().is_err());
     }
 
     #[test]

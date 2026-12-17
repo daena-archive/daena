@@ -1525,6 +1525,37 @@ mod tests {
     }
 
     #[test]
+    fn terrain_selection_empty_keeps_the_base_and_records_the_request_version() {
+        let world = golden_world();
+        let mut request = AtlasRenderRequest::spike_png(128, 64).unwrap();
+        request.style_id = style::IMAGERY_STYLE_ID.into();
+        let render = |request: &AtlasRenderRequest| {
+            render_from_source(
+                &world.source,
+                &world.identity,
+                request,
+                None,
+                None,
+                &[],
+                &mut NoopProgress,
+            )
+            .unwrap()
+        };
+        request.active_layer_ids = vec!["ocean".into(), "relief".into(), "ice".into()];
+        let base = render(&request);
+        request.schema_version = request::TERRAIN_SELECTION_VERSION;
+        request.active_layer_ids.clear();
+        let empty = render(&request);
+        assert_eq!(empty.rgba, base.rgba);
+        assert!(empty.provenance.active_layer_ids.is_empty());
+        assert_eq!(empty.provenance.request_schema_version, 2);
+        request.active_layer_ids = vec!["graticule".into(), "streams".into()];
+        let lines = render(&request);
+        assert_ne!(empty.rgba, lines.rgba);
+        assert_eq!(lines.provenance.active_layer_ids, request.active_layer_ids);
+    }
+
+    #[test]
     fn style_and_layer_toggles_change_only_declared_stages() {
         let world = golden_world();
         let identity = world.identity.clone();

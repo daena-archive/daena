@@ -106,6 +106,7 @@ import {
 import { EPOCH_MAX, EPOCH_MIN, EPOCH_STEP, clampEpoch, formatEpoch, parseEpochYears } from "./epoch-utils";
 import { wrapGeographicGeometry } from "../editor/coordinate-space";
 import { paintPhysicalSurface, type PhysicalRasterPaintOptions } from "../physical/raster";
+import type { ExportSelection } from "../atlas/layer-selection.ts";
 import AtlasRenderPanel from "../atlas/AtlasRenderPanel.svelte";
 import AtlasStudioView from "../atlas/AtlasStudioView.svelte";
 import {
@@ -308,9 +309,10 @@ let atlasSupported = $state(false);
 let studioOpen = $state(false);
 let studioSupported = $state(false);
 let studioExport = $state<AtlasRenderRequest | null>(null);
-let lastExportLayerIds = $state<string[] | null>(null);
+let lastExportSelection = $state<ExportSelection | null>(null);
 let studioStage = $state("");
 let studioApi = $state<{
+  updatePresets: (presets: Array<{ id: string; name: string }>) => void;
   refresh: () => void;
   requestRegenerate: () => void;
   toggleHelp: () => void;
@@ -1509,6 +1511,7 @@ async function load() {
     physicalMap = descriptor?.provider?.id === "daena-physical";
     atlasSupported = false;
     atlasOpen = false;
+    lastExportSelection = null;
     studioSupported = false;
     try {
       const capabilities = await project.atlasCapabilities(mapId);
@@ -2852,9 +2855,10 @@ onMount(() => {
         {epochOffsetYears}
         viewerLayers={layers}
         seed={studioExport}
-        {lastExportLayerIds}
-        onlayerschange={(ids) => {
-          lastExportLayerIds = ids;
+        {lastExportSelection}
+        onpresetssaved={(presets) => studioApi?.updatePresets(presets)}
+        onlayerschange={(selection) => {
+          lastExportSelection = selection;
         }}
         onclose={() => (atlasOpen = false)} />
     {/if}

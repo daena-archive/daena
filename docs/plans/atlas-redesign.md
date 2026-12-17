@@ -1,6 +1,6 @@
 # Atlas redesign: layered maps on the world engine
 
-Status on 2026-12-17 at `ba243ab`. Phases 1, 2a–2b and 3a–3b are in
+Status on 2026-12-17. Phases 1, 2a–2b and 3a–3c are in
 Studio. Imagery and Elevation use canonical terrain through zoom 12.
 Thematic styles still use the older renderer through zoom 8. Static export
 still uses that renderer, including the relief palette for Imagery.
@@ -24,41 +24,29 @@ makes geography, not who owns it.
 
 ### 3c. Preserve the visible layers
 
-**Reproduction to automate.** Open Imagery at zoom 10, turn Streams off,
-turn Contours on and leave one authored overlay visible. Save a preset,
-switch styles, reload it and open Export. Repeat with all six terrain
-switches off. Verify the visible layers and both regional and whole-world
-requests. The all-off case must still show the base map.
+**Implemented.** Studio, the export panel and saved presets share the
+[terrain layer selection](../../src/lib/maps/atlas/layer-selection.ts).
+Rust supplies zoom limits, layer names and defaults per terrain style.
+Visibility changes stay in each view. Saving a preset updates the list
+in the originating Studio without changing the map's overlay defaults.
 
-The gap crosses three boundaries.
+The [mounted component check](../../scripts/maps-atlas-layers.test.mjs)
+exercises two views, an epoch change, style switching, preset reload and a
+late status response after refresh. It checks regional and world requests
+for Imagery with Streams off, Contours on and an overlay visible, then
+with all six switches off, both with and without the overlay. It uses real
+OpenLayers visibility with mocked IPC and skips canvas painting. Focused
+Rust tests check base rendering, provenance and checkpoint recovery.
 
-- In [AtlasStudioView.svelte](../../src/lib/maps/atlas/AtlasStudioView.svelte),
-  the six switches drive OpenLayers directly. `atlasLayerIds()` reads the
-  other layer list and authored overlays. Applying a preset updates that
-  list while `applyTerrainDefaults` can reset the switches.
-- [Studio request normalization](../../crates/daena-core/src/maps/atlas.rs)
-  treats an empty list as defaults. Preserve old preset semantics and
-  distinguish an omitted choice from an explicit empty selection in the
-  new contract.
-- [Render requests](../../crates/daena-atlas/src/request.rs) recognise
-  `coastlines`, while [vector tiles](../../crates/daena-atlas/src/terrain/vectors.rs)
-  use `coastline`. Streams have a tile but no render role. Graticule is
-  drawn by the client. Keep authored layer IDs separate from these roles.
-
-First add failing round-trip fixtures for both cases. Define a versioned
-selection shared by the style defaults, controls, preset reader and writer,
-and export request. Validate supported roles in Rust and expose style-specific
-zoom and layer capabilities to the UI. Keep ordinary vector toggles local
-without reopening the session. Until a renderer supports a requested layer
-or style, explain the limitation before export instead of silently substituting
-another result.
-
-**Acceptance.** Old presets still load, new presets survive a clean checkpoint
-rebuild and both export requests carry the visible choices. Verify in Tauri
-with different maps in two panes. Change the epoch and layers in one pane,
-then refresh a stale session, fold and restore the split, and cancel leaving
-a dirty overlay. The other pane keeps its own view and draft. Respect the
-single-editor rule when opening the same map twice.
+**Desktop verification.** An isolated Tauri run mounted two native map
+editors on different worlds. It recovered a preset from a clean checkpoint,
+saved an authored layer, rendered a PNG at −8,000 years and verified that
+changing layers disabled Save for the previous render. It also checked
+preset reload, an empty selection and stale refresh. The editors kept
+their separate views and the unsaved overlay survived a fold and a
+cancelled leave. The harness scripted pane visibility and dialog responses
+and exercised duplicate-map redirection through the location controller.
+Full shell gestures and the native file picker were outside this check.
 
 ### After 3c
 

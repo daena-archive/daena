@@ -81,7 +81,6 @@ import { ATLAS_DETAIL_ALGORITHM_VERSION, atlasStyleLabel, isAtlasLayerEnabledByD
 import {
   coastVectorStyle,
   contourVectorStyle,
-  isTerrainStyle,
   lakeVectorStyle,
   riverVectorStyle,
   streamVectorStyle,
@@ -89,6 +88,13 @@ import {
   TERRAIN_RELIEF_STYLE_ID,
   type TerrainVectorLayerId,
 } from "./terrain-vectors.ts";
+import {
+  layerSelection,
+  terrainLayers,
+  toggleLayer,
+  TERRAIN_SELECTION_VERSION,
+  type LayerRow,
+} from "./layer-selection.ts";
 import AtlasOverlayPanel from "./AtlasOverlayPanel.svelte";
 import { simplifyFreehandGeometry } from "../native-vector/geometry.ts";
 import { daenaProperties, featureName, type VectorFeature } from "../native-vector/types.ts";
@@ -138,7 +144,7 @@ const VIEWER_ROLE_ALIASES: Record<string, string[]> = {
 let {
   mapId,
   viewerLayers = [],
-  overlayAuthoring = null,
+  overlayAuthoring: editorOverlays = null,
   stage = $bindable("Opening Atlas Studio…"),
   onexport,
   onready,
@@ -149,6 +155,7 @@ let {
   stage?: string;
   onexport?: (request: AtlasRenderRequest) => void;
   onready?: (api: {
+    updatePresets: (presets: AtlasRenderCapabilities["presets"]) => void;
     refresh: () => void;
     requestRegenerate: () => void;
     toggleHelp: () => void;
@@ -164,12 +171,25 @@ let stale = $state("");
 let cursor = $state("—");
 let loading = $state(true);
 let styleId = $state(TERRAIN_IMAGERY_STYLE_ID);
-let coastOn = $state(false);
-let riversOn = $state(true);
-let streamsOn = $state(true);
-let lakesOn = $state(false);
-let contoursOn = $state(false);
-let graticuleOn = $state(false);
+let terrainRows = $state<LayerRow[]>([]);
+const terrainStyle = $derived(capabilities?.terrainStyles.find((style) => style.styleId === styleId));
+const visibleRoles = $derived(new Set(terrainRows.filter((row) => row.enabled).map((row) => row.id)));
+
+// Preset visibility belongs to this view. Never dispatch map edits just to apply a preset.
+let visibility = $state<Record<string, boolean>>({});
+const overlayAuthoring = $derived.by((): AtlasOverlayAuthoring | null => {
+  if (!editorOverlays) return null;
+  return {
+    ...editorOverlays,
+    layers: editorOverlays.layers.map((layer) => ({
+      ...layer,
+      defaultVisible: visibility[layer.id] ?? layer.defaultVisible,
+    })),
+    setVisible: (id, visible) => {
+      visibility[id] = visible;
+    },
+  };
+});
 let offsetYears = $state(0);
 let timeKind = $state<"physical-offset-year" | "calendar-year">("physical-offset-year");
 let authoredYear = $state(1);
@@ -322,7 +342,7 @@ let inspectHover: ReturnType<typeof setTimeout> | undefined;
 let inspectSeq = 0;
 let statusTimer: ReturnType<typeof setInterval> | undefined;
 let prefetchTimer: ReturnType<typeof setTimeout> | undefined;
-let mountedControls = false;
+let mounted = false;
 const renderCompletion = createAtlasRenderCompletionTracker();
 const overlayGeoJson = new GeoJSON({
   dataProjection: "EPSG:4326",
@@ -502,10 +522,11 @@ function styleLabel(id: string) {
   return atlasStyleLabel(id);
 }
 
-const terrainStyleChoices = $derived((capabilities?.styles ?? []).filter((id) => isTerrainStyle(id)));
-const legacyStyleChoices = $derived((capabilities?.styles ?? []).filter((id) => !isTerrainStyle(id)));
+const legacyStyleChoices = $derived(
+  capabilities?.styles.filter((id) => !capabilities?.terrainStyles.some((style) => style.styleId === id)) ?? [],
+);
 const studioLayerBook = $derived.by(() => {
-  const terrain = session?.kind === "terrain";
+  const terrain = Boolean(terrainStyle);
   type StudioLayer = {
     id: string;
     name: string;
@@ -534,37 +555,31 @@ const studioLayerBook = $derived.by(() => {
     },
   ];
   if (terrain) {
-    const vectors: StudioLayer[] = [
-      { id: "terrain:rivers", name: "Rivers", enabled: riversOn },
-      { id: "terrain:streams", name: "Streams", enabled: streamsOn },
-      { id: "terrain:coast", name: "Coastline", enabled: coastOn },
-      { id: "terrain:lakes", name: "Lakes", enabled: lakesOn },
-      { id: "terrain:contours", name: "Contours", enabled: contoursOn },
-      { id: "terrain:graticule", name: "Graticule", enabled: graticuleOn },
-    ];
-    groups.push({ id: "terrain", label: "Terrain · zoom 12", layers: vectors });
+    groups.push({ id: "terrain", label: `Terrain · zoom ${terrainStyle?.maxZoom}`, layers: terrainRows });
   }
   if (physical.length > 0) groups.push({ id: "physical", label: "Physical", layers: physical });
   return groups;
 });
 
-function atlasLayerIds() {
-  return [
-    ...layers.filter((layer) => layer.enabled).map((layer) => layer.id),
-    ...(overlayAuthoring?.layers.filter((layer) => layer.defaultVisible).map((layer) => layer.id) ?? []),
-  ];
+function selectedLayers() {
+  const overlays = overlayAuthoring?.layers.filter((layer) => layer.defaultVisible).map((layer) => layer.id) ?? [];
+  return layerSelection(terrainStyle ? terrainRows : layers, overlays, Boolean(terrainStyle));
+}
+
+function selectStyle(id: string, explicitIds?: string[]) {
+  styleId = id;
+  terrainRows = terrainStyle ? terrainLayers(terrainStyle, explicitIds) : [];
 }
 
 function studioRequest() {
   return {
-    schemaVersion: 1,
     mapEntityId: mapId,
     offsetYears,
     algorithmVersion: ATLAS_DETAIL_ALGORITHM_VERSION,
     level: "standard" as const,
     variant: 0,
     styleId,
-    activeLayerIds: atlasLayerIds(),
+    ...selectedLayers(),
     projection: "web-mercator",
     timeKind,
     authoredYear: timeKind === "calendar-year" ? authoredYear : null,
@@ -584,11 +599,13 @@ function toMicro(value: number) {
 
 async function loadCapabilities() {
   capabilities = await project.atlasCapabilities(mapId);
-  styleId = capabilities.styles.includes(TERRAIN_IMAGERY_STYLE_ID)
-    ? TERRAIN_IMAGERY_STYLE_ID
-    : capabilities.styles.includes(TERRAIN_RELIEF_STYLE_ID)
-      ? TERRAIN_RELIEF_STYLE_ID
-      : (capabilities.styles[0] ?? TERRAIN_IMAGERY_STYLE_ID);
+  selectStyle(
+    capabilities.styles.includes(TERRAIN_IMAGERY_STYLE_ID)
+      ? TERRAIN_IMAGERY_STYLE_ID
+      : capabilities.styles.includes(TERRAIN_RELIEF_STYLE_ID)
+        ? TERRAIN_RELIEF_STYLE_ID
+        : (capabilities.styles[0] ?? TERRAIN_IMAGERY_STYLE_ID),
+  );
   if (capabilities.calendarBinding) {
     authoredYear = capabilities.calendarBinding.calendarReferenceYear;
   }
@@ -615,14 +632,18 @@ async function openSession() {
   stage = "Snapshotting…";
   try {
     if (!capabilities) await loadCapabilities();
+    if (!mounted) return;
     const previous = session;
     const keepCenter = map ? mapCenterLonLat() : null;
     const keepZoom = map?.getView().getZoom();
-    const next = await project.atlasStudioOpen(studioRequest(), deviceScale());
+    const request = studioRequest();
+    const next = await project.atlasStudioOpen(request, deviceScale());
+    if (!mounted || reopenPending || request.styleId !== styleId) {
+      void project.atlasStudioClose(next.sessionToken).catch(() => undefined);
+      return;
+    }
     session = next;
-    styleId = next.styleId;
-    offsetYears = next.offsetYears;
-    applyTerrainDefaults(previous, next);
+    if (request.offsetYears === offsetYears) offsetYears = next.offsetYears;
     if (map && tileSource) {
       stage = "Updating map…";
       applySessionView(next);
@@ -635,12 +656,15 @@ async function openSession() {
       map = null;
       tileSource = null;
       riverSource?.dispose();
+      streamSource?.dispose();
       coastSource?.dispose();
       lakeSource?.dispose();
       contourSource?.dispose();
       coastSource = null;
       coastLayer = null;
       riverSource = null;
+      streamSource = null;
+      streamLayer = null;
       riverLayer = null;
       lakeSource = null;
       lakeLayer = null;
@@ -667,36 +691,24 @@ async function openSession() {
     loading = false;
   } finally {
     opening = false;
-    if (reopenPending) queueMicrotask(() => void openSession());
+    if (mounted && reopenPending) queueMicrotask(() => void openSession());
   }
 }
 
 function scheduleSession() {
-  if (!mountedControls) return;
+  if (!mounted || !capabilities) return;
   if (debounce) clearTimeout(debounce);
   debounce = setTimeout(() => void openSession(), 300);
 }
 
-function applyTerrainDefaults(previous: AtlasStudioSessionStatus | null, next: AtlasStudioSessionStatus) {
-  if (next.kind !== "terrain") return;
-  if (previous?.kind === "terrain" && previous.styleId === next.styleId) return;
-  const relief = next.styleId === TERRAIN_RELIEF_STYLE_ID;
-  riversOn = true;
-  streamsOn = true;
-  coastOn = relief;
-  lakesOn = relief;
-  contoursOn = relief;
-  graticuleOn = false;
-}
-
 function syncTerrainVisibility() {
   const terrain = session?.kind === "terrain";
-  coastLayer?.setVisible(Boolean(terrain && coastOn));
-  riverLayer?.setVisible(Boolean(terrain && riversOn));
-  streamLayer?.setVisible(Boolean(terrain && streamsOn));
-  lakeLayer?.setVisible(Boolean(terrain && lakesOn));
-  contourLayer?.setVisible(Boolean(terrain && contoursOn));
-  graticuleLayer?.setVisible(Boolean(terrain && graticuleOn));
+  coastLayer?.setVisible(Boolean(terrain && visibleRoles.has("coastlines")));
+  riverLayer?.setVisible(Boolean(terrain && visibleRoles.has("rivers")));
+  streamLayer?.setVisible(Boolean(terrain && visibleRoles.has("streams")));
+  lakeLayer?.setVisible(Boolean(terrain && visibleRoles.has("lakes")));
+  contourLayer?.setVisible(Boolean(terrain && visibleRoles.has("contours")));
+  graticuleLayer?.setVisible(Boolean(terrain && visibleRoles.has("graticule")));
 }
 
 function zoomForResolution(resolution: number) {
@@ -857,36 +869,36 @@ function mountMap(status: AtlasStudioSessionStatus, initial?: { center: [number,
   const terrain = status.kind === "terrain";
   riverLayer = new VectorTileLayer({
     source: rivers,
-    visible: terrain && riversOn,
+    visible: terrain && visibleRoles.has("rivers"),
     zIndex: 5,
   });
   streamLayer = new VectorTileLayer({
     source: streams,
-    visible: terrain && streamsOn,
+    visible: terrain && visibleRoles.has("streams"),
     // OpenLayers `minZoom` is exclusive; streams start at zoom 8.
     minZoom: 7.99,
     zIndex: 4.5,
   });
   coastLayer = new VectorTileLayer({
     source: coasts,
-    visible: terrain && coastOn,
+    visible: terrain && visibleRoles.has("coastlines"),
     zIndex: 4,
   });
   lakeLayer = new VectorTileLayer({
     source: lakes,
-    visible: terrain && lakesOn,
+    visible: terrain && visibleRoles.has("lakes"),
     zIndex: 3,
   });
   contourLayer = new VectorTileLayer({
     source: contours,
-    visible: terrain && contoursOn,
+    visible: terrain && visibleRoles.has("contours"),
     zIndex: 2,
   });
   syncTerrainStyles();
   graticuleLayer = new Graticule({
     strokeStyle: new Stroke({ color: "rgba(80, 88, 96, 0.55)", width: 1 }),
     showLabels: false,
-    visible: false,
+    visible: terrain && visibleRoles.has("graticule"),
     wrapX: true,
     zIndex: 6,
   });
@@ -1052,11 +1064,11 @@ function prefetchVectorRing(
   const template = status.vectorUrlTemplate;
   if (!template || status.kind !== "terrain") return;
   const layers = [
-    riversOn ? "rivers" : "",
-    streamsOn ? "streams" : "",
-    coastOn ? "coastline" : "",
-    lakesOn ? "lakes" : "",
-    contoursOn ? "contours" : "",
+    visibleRoles.has("rivers") ? "rivers" : "",
+    visibleRoles.has("streams") ? "streams" : "",
+    visibleRoles.has("coastlines") ? "coastline" : "",
+    visibleRoles.has("lakes") ? "lakes" : "",
+    visibleRoles.has("contours") ? "contours" : "",
   ].filter((layer) => layer.length > 0);
   let requested = 0;
   for (const layer of layers) {
@@ -1092,7 +1104,6 @@ function isWorldOverviewView() {
 
 function worldExportRequest(): AtlasRenderRequest {
   return {
-    schemaVersion: 1,
     offsetYears,
     algorithmVersion: ATLAS_DETAIL_ALGORITHM_VERSION,
     level: "detailed",
@@ -1110,7 +1121,7 @@ function worldExportRequest(): AtlasRenderRequest {
       northLatMicro: 90_000_000,
     },
     unlockAspect: false,
-    activeLayerIds: atlasLayerIds(),
+    ...selectedLayers(),
     timeKind,
     authoredYear: timeKind === "calendar-year" ? authoredYear : null,
     bindingRevision: null,
@@ -1128,7 +1139,6 @@ function currentViewExport(): AtlasRenderRequest | null {
   const widthPx = 2048;
   const heightPx = currentViewExportHeight(west, south, east, north, widthPx);
   return {
-    schemaVersion: 1,
     offsetYears,
     algorithmVersion: ATLAS_DETAIL_ALGORITHM_VERSION,
     level: "detailed",
@@ -1146,7 +1156,7 @@ function currentViewExport(): AtlasRenderRequest | null {
       northLatMicro: north,
     },
     unlockAspect: true,
-    activeLayerIds: atlasLayerIds(),
+    ...selectedLayers(),
     timeKind,
     authoredYear: timeKind === "calendar-year" ? authoredYear : null,
     bindingRevision: null,
@@ -2262,7 +2272,9 @@ function routeOverlayLayer() {
 function syncRouteOverlay() {
   routeSource?.clear();
   if (!routeSource) return;
+  const hidden = new Set(overlayAuthoring?.layers.filter((layer) => !layer.defaultVisible).map((layer) => layer.id));
   for (const feature of overlayAuthoring?.routeFeatures ?? []) {
+    if (hidden.has(feature.properties.daena.layerId)) continue;
     const geometry = feature.geometry;
     const line = routeLineGeometry(geometry);
     if (!line) continue;
@@ -2388,20 +2400,27 @@ async function applyPreset(id: string) {
     offsetYears = time.offsetYears;
   }
   const style = preset.style as { id?: string } | undefined;
-  if (style?.id) styleId = style.id;
-  const ids = new Set((preset.activeLayerIds as string[] | undefined) ?? []);
-  layers = layers.map((layer) => ({ ...layer, enabled: ids.has(layer.id) }));
+  const ids = (preset.activeLayerIds as string[] | undefined) ?? [];
+  const explicit = preset.layerSelectionVersion === TERRAIN_SELECTION_VERSION;
+  selectStyle(style?.id ?? styleId, explicit ? ids : undefined);
+  if (!terrainStyle) layers = layers.map((layer) => ({ ...layer, enabled: ids.includes(layer.id) }));
+  visibility = explicit
+    ? Object.fromEntries((editorOverlays?.layers ?? []).map(({ id }) => [id, ids.includes(id)]))
+    : {};
+  if (debounce) clearTimeout(debounce);
   clearFindPlace();
   clearRouting();
   await openSession();
 }
 
 onMount(() => {
+  mounted = true;
   void listen<AtlasStudioProgress>(ATLAS_STUDIO_PROGRESS_EVENT, (event) => {
     if (event.payload.mapEntityId !== mapId) return;
     stage = `${event.payload.stage} · ${event.payload.completed}/${event.payload.total}`;
   }).then((fn) => {
-    unlisten = fn;
+    if (mounted) unlisten = fn;
+    else fn();
   });
   statusTimer = setInterval(() => {
     const token = session?.sessionToken;
@@ -2409,13 +2428,16 @@ onMount(() => {
     void project
       .atlasStudioStatus(token)
       .then((next) => {
-        if (next.errorCode === "atlas.studio.stale") {
+        if (mounted && !opening && session?.sessionToken === token && next.errorCode === "atlas.studio.stale") {
           stale = next.error ?? "The project changed after this Atlas session.";
         }
       })
       .catch(() => undefined);
   }, 2000);
   onready?.({
+    updatePresets: (presets) => {
+      if (capabilities) capabilities.presets = presets;
+    },
     refresh: () => void openSession(),
     requestRegenerate: () => {
       confirmCache = true;
@@ -2425,8 +2447,7 @@ onMount(() => {
   });
   void loadCapabilities()
     .then(() => {
-      mountedControls = true;
-      return openSession();
+      if (mounted) return openSession();
     })
     .catch((cause) => {
       error = cause instanceof Error ? cause.message : String(cause);
@@ -2493,6 +2514,7 @@ $effect(() => {
 
 $effect(() => {
   overlayTool;
+  overlayAuthoring?.layers;
   overlayAuthoring?.activeLayerId;
   untrack(() => {
     if (overlayTool !== "landmass") clearLandmassHover();
@@ -2512,6 +2534,7 @@ $effect(() => {
 });
 
 onDestroy(() => {
+  mounted = false;
   renderCompletion.invalidate();
   unlisten?.();
   if (debounce) clearTimeout(debounce);
@@ -2521,6 +2544,9 @@ onDestroy(() => {
   mapLifecycle?.dispose();
   mapLifecycle = undefined;
   clearOverlayDraw();
+  streamSource?.dispose();
+  streamSource = null;
+  streamLayer = null;
   riverSource?.dispose();
   coastSource?.dispose();
   lakeSource?.dispose();
@@ -2682,19 +2708,28 @@ onDestroy(() => {
         </div>
         <label class="style-field">
           Style
-          <select bind:value={styleId} onchange={() => scheduleSession()}>
-            {#each terrainStyleChoices as id}
-              <option value={id}>{styleLabel(id)} · zoom 12</option>
+          <select
+            value={styleId}
+            onchange={(event) => {
+              selectStyle(event.currentTarget.value);
+              scheduleSession();
+            }}>
+            {#each capabilities?.terrainStyles ?? [] as style}
+              <option value={style.styleId}>{styleLabel(style.styleId)} · zoom {style.maxZoom}</option>
             {/each}
             {#each legacyStyleChoices as id}
-              <option value={id}>{styleLabel(id)}</option>
+              <option value={id}>{styleLabel(id)} · zoom {capabilities?.studioMaxZoom}</option>
             {/each}
           </select>
         </label>
         {#if (capabilities?.presets.length ?? 0) > 0}
           <label class="style-field">
             Preset
-            <select onchange={(event) => void applyPreset(event.currentTarget.value)}>
+            <select
+              onchange={(event) => {
+                void applyPreset(event.currentTarget.value);
+                event.currentTarget.value = "";
+              }}>
               <option value="">Saved presets</option>
               {#each capabilities?.presets ?? [] as preset}
                 <option value={preset.id}>{preset.name}</option>
@@ -2790,33 +2825,8 @@ onDestroy(() => {
                 sidebarPane = "draw";
               }}
               onToggle={(id) => {
-                if (id === "terrain:coast") {
-                  coastOn = !coastOn;
-                  syncTerrainVisibility();
-                  return;
-                }
-                if (id === "terrain:rivers") {
-                  riversOn = !riversOn;
-                  syncTerrainVisibility();
-                  return;
-                }
-                if (id === "terrain:streams") {
-                  streamsOn = !streamsOn;
-                  syncTerrainVisibility();
-                  return;
-                }
-                if (id === "terrain:lakes") {
-                  lakesOn = !lakesOn;
-                  syncTerrainVisibility();
-                  return;
-                }
-                if (id === "terrain:contours") {
-                  contoursOn = !contoursOn;
-                  syncTerrainVisibility();
-                  return;
-                }
-                if (id === "terrain:graticule") {
-                  graticuleOn = !graticuleOn;
+                if (terrainRows.some((row) => row.id === id)) {
+                  terrainRows = toggleLayer(terrainRows, id);
                   syncTerrainVisibility();
                   return;
                 }

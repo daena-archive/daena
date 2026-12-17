@@ -6706,6 +6706,14 @@ fn atlas_studio_parses_vector_tiles_and_legacy_rejects_them() {
         streams.layer,
         Some(daena_atlas::terrain::TerrainVectorLayer::Streams)
     );
+    let ice = crate::atlas_studio::parse_studio_tile_request(&atlas_studio_get(&format!(
+        "atlas-studio://localhost/{token}/8/5/6.ice-edge.json"
+    )))
+    .unwrap();
+    assert_eq!(
+        ice.layer,
+        Some(daena_atlas::terrain::TerrainVectorLayer::IceEdge)
+    );
     assert!(contours.prefetch);
     let foo = crate::atlas_studio::parse_studio_tile_request(&atlas_studio_get(&format!(
         "atlas-studio://localhost/{token}/1/0/0.foo.json"

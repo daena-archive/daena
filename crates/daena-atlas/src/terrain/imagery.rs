@@ -31,12 +31,6 @@ const SNOW_SKIP_C: f64 = 2.2;
 /// Domain-warp displacement per octave, as a share of that octave's wavelength.
 const WARP_PER_WAVELENGTH: f64 = 0.12;
 
-#[derive(Clone, Copy)]
-struct Sample {
-    height: f64,
-    cover: u8,
-}
-
 /// RGBA pixels for the imagery style. Geometry matches [`super::render_pixels`].
 #[allow(clippy::too_many_arguments)]
 #[must_use]
@@ -87,13 +81,9 @@ pub(super) fn render_window(
     let gy0_f = f64::from(gy0);
     let scale_f = scale as f64;
 
-    let mut samples = vec![
-        Sample {
-            height: 0.0,
-            cover: 0,
-        };
-        buf_w * buf_h
-    ];
+    // Only elevation needs a halo. Classify each centre with the stencil
+    // already used for its colour instead of buffering full terrain samples.
+    let mut samples = vec![0.; buf_w * buf_h];
     samples
         .par_chunks_mut(buf_w)
         .enumerate()
@@ -104,12 +94,7 @@ pub(super) fn render_window(
             for (col, sample) in row_samples.iter_mut().enumerate() {
                 let gx = gx0_f + (col as f64 - halo as f64 + 0.5) / scale_f;
                 let lon = mercator_longitude(gx, world);
-                let (height, cover, _) =
-                    terrain.sample_pixel(direction_from_lon_lat(lon, lat), ground);
-                *sample = Sample {
-                    height,
-                    cover: cover_byte(cover),
-                };
+                *sample = terrain.detailed_elevation(direction_from_lon_lat(lon, lat), ground);
             }
         });
 
@@ -123,19 +108,25 @@ pub(super) fn render_window(
             let ground = ground_or_zero(z, lat, radius).max(1e-6);
             for x in 0..out_w {
                 let col = x + halo;
-                let centre = samples[buf_row * buf_w + col];
-                let east = samples[buf_row * buf_w + col + halo].height;
-                let west = samples[buf_row * buf_w + col - halo].height;
-                let north = samples[(buf_row - halo) * buf_w + col].height;
-                let south = samples[(buf_row + halo) * buf_w + col].height;
+                let height = samples[buf_row * buf_w + col];
+                let east = samples[buf_row * buf_w + col + halo];
+                let west = samples[buf_row * buf_w + col - halo];
+                let north = samples[(buf_row - halo) * buf_w + col];
+                let south = samples[(buf_row + halo) * buf_w + col];
                 let gx = gx0_f + (x as f64 + 0.5) / scale_f;
                 let lon = mercator_longitude(gx, world);
-                let direction = direction_from_lon_lat(lon, lat);
+                let direction = unit(direction_from_lon_lat(lon, lat));
+                let (cells, weights) = terrain.surface().bilinear_stencil(direction);
+                let centre = terrain.classify_weights(direction, height, cells, weights, ground);
                 let rgb = shade_pixel(
                     terrain,
+                    cells,
+                    weights,
                     Shade {
-                        height: centre.height,
-                        cover: cover_from_byte(centre.cover),
+                        height,
+                        cover: centre.cover,
+                        ice: centre.ice,
+                        lake: centre.lake,
                         east,
                         west,
                         north,
@@ -160,6 +151,8 @@ pub(super) fn render_window(
 }
 
 struct Shade {
+    ice: super::IceSample,
+    lake: Option<super::LakeSample>,
     height: f64,
     cover: TerrainCover,
     east: f64,
@@ -175,14 +168,18 @@ struct Shade {
     sea_m: f64,
 }
 
-fn shade_pixel(terrain: &AtlasTerrain, shade: Shade) -> [u8; 3] {
+fn shade_pixel(
+    terrain: &AtlasTerrain,
+    cells: [u32; 4],
+    weights: [f64; 4],
+    shade: Shade,
+) -> [u8; 3] {
     let dzdx = (shade.east - shade.west) / (2.0 * shade.ground);
     let dzdy = (shade.north - shade.south) / (2.0 * shade.ground);
     let slope = (dzdx * dzdx + dzdy * dzdy).sqrt();
     let bowl = (shade.east + shade.west + shade.north + shade.south - 4.0 * shade.height)
         / (4.0 * shade.ground);
-    let p = unit(shade.direction);
-    let (cells, weights) = terrain.surface().bilinear_stencil(p);
+    let p = shade.direction;
     let ice_w = super::ice_weight_of(terrain, cells, weights);
     // Valley occlusion reads as a dark ring on the ice edge. Drop it there.
     let ao_scale = 1.0 - smoothstep(0.04, 0.40, ice_w);
@@ -190,7 +187,7 @@ fn shade_pixel(terrain: &AtlasTerrain, shade: Shade) -> [u8; 3] {
     let depth = shade.sea_m - shade.height;
     if shade.cover == TerrainCover::Ocean && depth > slope * shade.ground + 0.5 {
         let colour = haze_colour(
-            ocean_linear(terrain, &shade, cells, weights, light, p),
+            ocean_linear(terrain, &shade, cells, weights, light),
             shade.z,
         );
         return encode(colour);
@@ -198,7 +195,11 @@ fn shade_pixel(terrain: &AtlasTerrain, shade: Shade) -> [u8; 3] {
     let mut albedo = land_albedo(terrain, &shade, p, slope, bowl, ice_w);
     let climate = bilinear_climate(terrain, cells, weights);
     let summer = summer_temperature(climate.temp_c, shade.lat, climate.elevation_m, shade.height);
-    let extent = ice_extent(terrain, p, shade.ground, ice_w, bowl);
+    let extent = if shade.cover == TerrainCover::Land {
+        shade.ice.extent
+    } else {
+        0.
+    };
     let ice_cover = smoothstep(0.47, 0.53, extent);
     // Warmer than the dithered snow line, or already accumulation ice. Skip the samples.
     let snow = if summer > SNOW_SKIP_C || ice_cover > 0.85 {
@@ -236,7 +237,7 @@ fn shade_pixel(terrain: &AtlasTerrain, shade: Shade) -> [u8; 3] {
         albedo = lerp3(albedo, ice_alb, ice_cover);
     }
     let mut colour = mul_light(albedo, light);
-    colour = blend_water(terrain, colour, &shade, cells, weights, slope, light, p);
+    colour = blend_water(terrain, colour, &shade, cells, weights, slope, light);
     encode(haze_colour(colour, shade.z))
 }
 
@@ -494,7 +495,6 @@ fn apply_beach(
     lerp3(albedo, srgb_to_linear(BEACH_SRGB), near * gentle)
 }
 
-#[allow(clippy::too_many_arguments)]
 fn blend_water(
     terrain: &AtlasTerrain,
     land: [f64; 3],
@@ -503,35 +503,28 @@ fn blend_water(
     weights: [f64; 4],
     slope: f64,
     light: [f64; 3],
-    p: [f64; 3],
 ) -> [f64; 3] {
-    let ocean_w = parent_weight(terrain, cells, weights, true);
-    let (lake_w, lake_level, salt) = lake_parent(terrain, cells, weights);
-    let (water_level, water) =
-        if shade.cover == TerrainCover::Ocean || (ocean_w > 0.0 && lake_w == 0.0) {
-            (
-                shade.sea_m,
-                ocean_linear(terrain, shade, cells, weights, light, p),
-            )
-        } else if shade.cover == TerrainCover::Lake || lake_w > 0.0 {
-            let level = if lake_w > 0.0 {
-                lake_level
-            } else {
-                f64::from(terrain.lake_level_m[terrain.surface().cell_at_direction(p) as usize])
-            };
-            let colour = if salt {
-                salt_lake_colour(level - shade.height, light)
-            } else {
-                lake_colour(level - shade.height, light)
-            };
-            (level, colour)
+    let ocean =
+        (0..4).any(|i| weights[i] > super::WEIGHT_EPS && terrain.ocean[cells[i] as usize] != 0);
+    let (alpha, water) = if shade.cover == TerrainCover::Ocean || (ocean && shade.lake.is_none()) {
+        (
+            land_coverage(shade.height, shade.sea_m, slope, shade.ground),
+            ocean_linear(terrain, shade, cells, weights, light),
+        )
+    } else if let Some(lake) = shade.lake {
+        let biome = Biome::from_u8(terrain.biome[lake.cell]);
+        let colour = if matches!(biome, Some(Biome::SaltLake | Biome::SaltFlat)) {
+            salt_lake_colour(lake.depth, light)
         } else {
-            return land;
+            lake_colour(lake.depth, light)
         };
-    if shade.cover == TerrainCover::Land && ocean_w == 0.0 && lake_w == 0.0 {
+        (
+            lake_land_coverage(lake, slope, shade.ground, terrain.cell_size_m()),
+            colour,
+        )
+    } else {
         return land;
-    }
-    let alpha = land_coverage(shade.height, water_level, slope, shade.ground);
+    };
     lerp3(water, land, alpha)
 }
 
@@ -541,11 +534,10 @@ fn ocean_linear(
     cells: [u32; 4],
     weights: [f64; 4],
     light: [f64; 3],
-    p: [f64; 3],
 ) -> [f64; 3] {
     let (shelf, reef) = shelf_reef_weight(terrain, cells, weights);
     let water = ocean_colour(shade.sea_m - shade.height, light, shelf, reef);
-    apply_sea_ice(terrain, shade, cells, weights, p, water, light)
+    apply_sea_ice(shade, water, light)
 }
 
 fn ocean_colour(depth: f64, light: [f64; 3], shelf_w: f64, reef_w: f64) -> [f64; 3] {
@@ -587,26 +579,13 @@ fn shelf_reef_weight(terrain: &AtlasTerrain, cells: [u32; 4], weights: [f64; 4])
     (shelf, reef)
 }
 
-fn apply_sea_ice(
+pub(super) fn pack_ice(
     terrain: &AtlasTerrain,
-    shade: &Shade,
+    p: [f64; 3],
+    ground: f64,
     cells: [u32; 4],
     weights: [f64; 4],
-    p: [f64; 3],
-    water: [f64; 3],
-    light: [f64; 3],
-) -> [f64; 3] {
-    if shade.cover != TerrainCover::Ocean {
-        return water;
-    }
-    // A latitude cutoff is a straight band at world scale. Shift the lookup
-    // north–south by up to ±140 km where that octave still resolves.
-    let (cells, weights) = if let Some(shifted) = sea_ice_shift(terrain, p, shade.ground, shade.lat)
-    {
-        terrain.surface().bilinear_stencil(shifted)
-    } else {
-        (cells, weights)
-    };
+) -> super::IceSample {
     // Summer view: seasonal sea ice has melted. Only perennial ice paints.
     let mut perennial = 0.0;
     for (slot, cell) in cells.iter().enumerate() {
@@ -620,9 +599,21 @@ fn apply_sea_ice(
         }
     }
     if perennial <= 0.0 {
+        return Default::default();
+    }
+    let (extent, lead, floe) = pack_structure(terrain, p, ground, perennial);
+    super::IceSample { extent, lead, floe }
+}
+
+fn apply_sea_ice(shade: &Shade, water: [f64; 3], light: [f64; 3]) -> [f64; 3] {
+    if shade.cover != TerrainCover::Ocean {
         return water;
     }
-    let (cover, lead, floe_n) = pack_structure(terrain, p, shade.ground, perennial);
+    let super::IceSample {
+        extent: cover,
+        lead,
+        floe: floe_n,
+    } = shade.ice;
     if cover <= 0.0 {
         return water;
     }
@@ -632,26 +623,6 @@ fn apply_sea_ice(
     let lum = 0.2126 * light[0] + 0.7152 * light[1] + 0.0722 * light[2];
     pack = scale3(pack, 1.0 + 0.04 * (lum - 1.0));
     lerp3(water, pack, cover)
-}
-
-/// `None` when the pixel is too far south, or the 280 km octave has faded.
-fn sea_ice_shift(terrain: &AtlasTerrain, p: [f64; 3], ground: f64, lat: f64) -> Option<[f64; 3]> {
-    if lat.abs() < 0.70 {
-        return None;
-    }
-    const LAMBDA: f64 = 280_000.0;
-    let fade = octave_fade(LAMBDA, ground);
-    if fade == 0.0 {
-        return None;
-    }
-    let noise = sample_octave(&terrain.sea_ice_octaves[0], p, terrain.radius_m() / LAMBDA);
-    let (_, north) = super::tangent_axes(p);
-    let ang = 140_000.0 * fade * noise / terrain.radius_m();
-    Some(unit([
-        p[0] + north[0] * ang,
-        p[1] + north[1] * ang,
-        p[2] + north[2] * ang,
-    ]))
 }
 
 fn lake_colour(depth: f64, light: [f64; 3]) -> [f64; 3] {
@@ -689,41 +660,12 @@ fn shade_water(colour: [f64; 3], depth: f64, light: [f64; 3]) -> [f64; 3] {
     out
 }
 
-fn parent_weight(terrain: &AtlasTerrain, cells: [u32; 4], weights: [f64; 4], ocean: bool) -> f64 {
-    let mut weight = 0.0;
-    for (slot, cell) in cells.iter().enumerate() {
-        let index = *cell as usize;
-        let hit = if ocean {
-            terrain.ocean[index] != 0
-        } else {
-            terrain.wet[index] != 0
-        };
-        if hit {
-            weight += weights[slot];
-        }
-    }
-    weight
-}
-
-fn lake_parent(terrain: &AtlasTerrain, cells: [u32; 4], weights: [f64; 4]) -> (f64, f64, bool) {
-    let mut weight = 0.0;
-    let mut level = 0.0;
-    let mut salt = false;
-    let mut best = 0.0;
-    for (slot, cell) in cells.iter().enumerate() {
-        let index = *cell as usize;
-        if terrain.wet[index] == 0 {
-            continue;
-        }
-        weight += weights[slot];
-        if weights[slot] >= best {
-            best = weights[slot];
-            level = f64::from(terrain.lake_level_m[index]);
-            let biome = Biome::from_u8(terrain.biome[index]);
-            salt = matches!(biome, Some(Biome::SaltLake | Biome::SaltFlat));
-        }
-    }
-    (weight, level, salt)
+// A steep hillside should soften the height contour only. Using its
+// slope for both boundaries painted water across unsupported dry cells.
+fn lake_land_coverage(lake: super::LakeSample, slope: f64, pixel_m: f64, cell_m: f64) -> f64 {
+    let bank_width = pixel_m.min(2. * super::LAKE_SUPPORT * cell_m);
+    let bank = land_coverage(-lake.bank, 0., super::LAKE_BANK_GRADE, bank_width);
+    bank.max(land_coverage(-lake.depth, 0., slope, pixel_m))
 }
 
 /// Land coverage across one pixel. `1` is land, `0` is water.
@@ -839,60 +781,6 @@ fn faded_noise(
         }
         let weight = fade * 0.5f64.powi(index as i32);
         acc += weight * sample_octave(octave, p, radius / lambda);
-        weight_sum += weight;
-    }
-    if weight_sum == 0.0 {
-        0.0
-    } else {
-        (acc / weight_sum).clamp(-1.0, 1.0)
-    }
-}
-
-/// Bilinear ice weight plus a valley/ridge term and multi-scale noise, compared
-/// with 0.5 by the caller. No ice parent means no ice: the terrain term only
-/// moves a margin that already exists.
-fn ice_extent(terrain: &AtlasTerrain, p: [f64; 3], ground: f64, ice_w: f64, bowl: f64) -> f64 {
-    if ice_w <= 0.0 {
-        return 0.0;
-    }
-    // Curvature is per pixel. Once a pixel is a sizeable part of a cell, a
-    // one-pixel valley spikes it and ice runs out along every small valley as
-    // a thin bar, so the terrain term fades out at low zoom.
-    let resolved = 1.0 - smoothstep(0.1, 0.25, ground / terrain.cell_size_m());
-    let terrain_term = resolved
-        * if bowl > 0.0 {
-            (bowl * 2.6).min(0.55)
-        } else {
-            (bowl * 1.2).max(-0.22)
-        };
-    // Interior ice cannot fall through 0.5 even at the worst noise and ridge.
-    if ice_w >= 0.94 {
-        return ice_w + terrain_term;
-    }
-    ice_w + terrain_term + 0.18 * ice_margin_noise(terrain, p, ground)
-}
-
-fn ice_margin_noise(terrain: &AtlasTerrain, p: [f64; 3], ground: f64) -> f64 {
-    let cell = terrain.cell_size_m();
-    let lambdas = [4.0 * cell, 1.5 * cell];
-    let coeffs = [0.65, 0.35];
-    if octave_fade(lambdas[0], ground) == 0.0 {
-        return 0.0;
-    }
-    let mut acc = 0.0;
-    let mut weight_sum = 0.0;
-    for index in 0..lambdas.len() {
-        let fade = octave_fade(lambdas[index], ground);
-        if fade == 0.0 {
-            break;
-        }
-        let weight = coeffs[index] * fade;
-        acc += weight
-            * sample_octave(
-                &terrain.ice_octaves[index],
-                p,
-                terrain.radius_m() / lambdas[index],
-            );
         weight_sum += weight;
     }
     if weight_sum == 0.0 {
@@ -1041,13 +929,19 @@ fn pack_structure(
     ground: f64,
     perennial: f64,
 ) -> (f64, f64, f64) {
-    let coarse = sea_noise(terrain, 0, p, ground, 32_000.0);
-    let mid = sea_noise(terrain, 0, p, ground, 10_000.0);
-    let thresh = if coarse.is_none() && mid.is_none() {
-        0.35
-    } else {
-        (0.30 + 0.28 * coarse.unwrap_or(0.0) + 0.12 * mid.unwrap_or(0.0)).clamp(0.15, 0.72)
-    };
+    // Ground resolution changes with latitude. Fade the whole perturbation,
+    // including the baseline shift, so no row switches thresholds abruptly.
+    let coarse = octave_fade(32_000., ground);
+    let mid = octave_fade(10_000., ground);
+    let noise = |lambda| sample_octave(&terrain.sea_ice_octaves[0], p, terrain.radius_m() / lambda);
+    let mut thresh = 0.35;
+    if coarse > 0. {
+        thresh += coarse * (0.28 * noise(32_000.) - 0.05);
+    }
+    if mid > 0. {
+        thresh += mid * 0.12 * noise(10_000.);
+    }
+    let thresh = thresh.clamp(0.15, 0.72);
     let solid = smoothstep(thresh, (thresh + 0.20).min(0.92), perennial);
     let floe_lambda = 2_500.0;
     let floe_fade = octave_fade(floe_lambda, ground);
@@ -1066,7 +960,7 @@ fn pack_structure(
         let edge = 1.0 - smoothstep(thresh + 0.04, thresh + 0.42, perennial);
         let cut = 0.05 + 0.50 * edge;
         let pieces = smoothstep(cut, cut + 0.22, floe * 0.5 + 0.5);
-        solid * ((1.0 - edge) + edge * pieces)
+        solid * (1.0 - floe_fade * edge * (1.0 - pieces))
     };
     let lead = if cover < 0.2 {
         0.0
@@ -1083,22 +977,6 @@ fn pack_structure(
         lead.clamp(0.0, 1.0),
         floe_n.clamp(-1.0, 1.0),
     )
-}
-
-/// `None` when the octave is smaller than the pixel.
-fn sea_noise(
-    terrain: &AtlasTerrain,
-    index: usize,
-    p: [f64; 3],
-    ground: f64,
-    lambda: f64,
-) -> Option<f64> {
-    let fade = octave_fade(lambda, ground);
-    if fade == 0.0 {
-        return None;
-    }
-    let octave = terrain.sea_ice_octaves.get(index)?;
-    Some((fade * sample_octave(octave, p, terrain.radius_m() / lambda)).clamp(-1.0, 1.0))
 }
 
 fn sea_leads(terrain: &AtlasTerrain, p: [f64; 3], ground: f64) -> f64 {
@@ -1319,22 +1197,6 @@ fn ground_or_zero(z: u32, lat: f64, radius: f64) -> f64 {
     super::ground_metres_per_pixel(z, lat, radius)
 }
 
-fn cover_byte(cover: TerrainCover) -> u8 {
-    match cover {
-        TerrainCover::Land => 0,
-        TerrainCover::Ocean => 1,
-        TerrainCover::Lake => 2,
-    }
-}
-
-fn cover_from_byte(byte: u8) -> TerrainCover {
-    match byte {
-        1 => TerrainCover::Ocean,
-        2 => TerrainCover::Lake,
-        _ => TerrainCover::Land,
-    }
-}
-
 fn lerp3(a: [f64; 3], b: [f64; 3], t: f64) -> [f64; 3] {
     [
         a[0] + (b[0] - a[0]) * t,
@@ -1350,6 +1212,37 @@ fn scale3(rgb: [f64; 3], factor: f64) -> [f64; 3] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn steep_slopes_do_not_extend_lakes_beyond_the_bank() {
+        let coverage = |bank| {
+            lake_land_coverage(
+                super::super::LakeSample {
+                    cell: 0,
+                    depth: 200.,
+                    bank,
+                },
+                0.5,
+                500.,
+                10_000.,
+            )
+        };
+        assert_eq!(coverage(-10.), 1.);
+        assert_eq!(coverage(0.), 0.5);
+        assert_eq!(coverage(10.), 0.);
+    }
+
+    #[test]
+    fn sea_ice_cover_is_continuous_at_detail_cutoffs() {
+        let terrain = super::super::terrain_fixture();
+        for lambda in [32_000., 10_000., 2_500.] {
+            let cutoff = lambda / 1.5;
+            for support in [0.35, 0.45, 0.55, 0.65] {
+                let cover = |ground| pack_structure(terrain, [0., 0.6, 0.8], ground, support).0;
+                assert!((cover(cutoff - 0.01) - cover(cutoff + 0.01)).abs() < 1e-5);
+            }
+        }
+    }
 
     #[test]
     fn flat_ground_with_no_detail_lights_to_its_albedo() {

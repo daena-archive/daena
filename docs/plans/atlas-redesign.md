@@ -1,6 +1,6 @@
 # Atlas redesign: layered maps on the world engine
 
-Status on 2026-12-17. Phases 1, 2a–2b and 3a–3c are in
+Status on 2026-12-17. Phases 1, 2a–2c and 3a–3c are in
 Studio. Imagery and Elevation use canonical terrain through zoom 12.
 Thematic styles still use the older renderer through zoom 8. Phase 5a
 brings Studio terrain to regional Web Mercator Imagery PNGs. Other
@@ -73,11 +73,59 @@ A separate visual check used a 1024×768 export over 12 tiles around
 8/215/116 at `n = 512`.
 The wider performance matrix below remains a release check.
 
-### After 5a
+### 2c. Water and ice
+
+**Implemented.** [Stream routing](../../crates/daena-atlas/src/terrain/streams.rs)
+checks nine positions on the central half of a shared edge. Both cells
+pick the same low crossing. The tree keeps downhill paths to outlets,
+uses downhill bypasses where available and connects the next pit by
+the least additional ascent. Neighbouring pits can drain through the
+same breach. Equal costs favour fewer climbs, then fewer steps.
+A bend keyed to each grid link precedes smoothing. Joins stay fixed.
+Very flat cells (maximum neighbour relief below 0.5 m/km) use the same
+doubled threshold as dry cells. Streams remain display-only.
+
+A lake reaches only as far as its level and the quarter-weight contour
+of its own wet cells allow. This rounds isolated lakes without changing
+the canonical water level. The raster uses the actual water depth for
+colour and smooths the bank separately from the terrain slope. Inspect
+uses the raster class, including for dry basins below sea level.
+Ice follows interpolated cover and local elevation relative to nearby
+cells. Sea-ice detail fades with ground resolution. The `ice-edge` vector tile traces the same 50% mask
+used for raster and inspect. Its visibility control belongs to 3d.
+Elevation and detail amplitude blend adjoining cube faces in a narrow
+band that excludes cell centres. These changes affect derived tiles
+and regional Imagery PNGs. They leave physical sources unchanged.
+
+**Evidence.** Seed 831429, `n = 64`, every 500th cell as in 2b. The 13
+eligible cells yielded the following counts before curve subdivision.
+
+| Rising steps | 2b | 2c |
+| --- | --- | --- |
+| Drawn at zoom 12 | 47 / 254 (18.51%) | 23 / 218 (10.55%) |
+| Entire routed tree | 57 / 2833 (2.01%) | 53 / 2832 (1.87%) |
+
+Pit escapes can still rise. Sharing breaches lowered total ascent from
+1,002.5 m in the first 2c implementation to 837.8 m, including 697.4 m
+on drawn links. The smaller drawn network omits 102 low-flow links at
+zoom 10 across a separate sample of 12 wet plains. Checks cover 5,669
+neighbouring stream-cell pairs, exact crossing coordinates wherever
+flow is shared, drainage to outlets, cell-centre classes, horizontal
+and vertical ice joins and the antimeridian.
+
+Across the 12 cube edges the largest sampled base-height
+difference fell from 465 m to 0.051 m at the same small offset. The
+detailed difference stayed below 1 m at zooms 2, 5 and 12. Zoom-5
+Imagery and Elevation checks used the ice margin at 5/1/20 and an
+isolated lake at 5/31/13. On the optimized test build, single scale-1
+samples took 9.7–11.6 ms for Imagery PNGs, 5.7–7.0 ms for Elevation PNGs
+and 1.91–2.04 ms for the corresponding shore and ice vectors. The wider
+release measurements remain open.
+
+### After 2c
 
 | Order | Work | Acceptance |
 | --- | --- | --- |
-| 2c | Finish water and ice. Check pit breaches, straight tributaries and dense flatland trees, single-cell lakes, ice bars and cube-face creases. Derive the ice edge from the same mask as the raster. | Compare the [2b measurements](#status) with the same fixture, including the 18.5% rising steps drawn at zoom 12. Reduce climbs while preserving joins, cell-centre classes and seam continuity. Keep tributaries display-only. |
 | 3d | Add stable labels, authored point and line composition, hillshade and ice controls. Handle queue saturation with bounded retry for visible tiles and cancel obsolete requests. | No duplicate labels or overlays at tile edges. Fast pans recover without holes. An expired session cannot paint into a new one. |
 | 4 | Move biome first, then seasonal climate, hydrology, bathymetry, storms and hazards. Match legends and inspect values to the captured epoch. Inventory winds, tectonics, volcanoes, political and antique styling and debug views before removing any fallback. | Check each bundled style at both resolutions against source samples and rendered references. Explicitly document any retired diagnostic. |
 | 5b | Extend 5a to all supported styles, projections and extents. Add SVG and PDF with vector paths, labels and provenance. | Review a full world and a regional print across PNG, SVG and PDF. Check matching anchors, layer order, epoch, cache rebuild and native save or cancel. |
@@ -239,9 +287,8 @@ Water is the hard part, and it is prototyped first in phase 2:
   valley at every zoom.
 - **Tributaries below engine resolution.** Each canonical cell gets a
   deterministic dendritic stream tree that drains toward the cell's receiver
-  edge. Its branches are refined by zoom, the same way as the noise octaves.
-  These streams are carved too. They are presentation-grade detail: they
-  appear from zoom 8 and carry no hydrology claims.
+  edge. Its branches are refined by zoom. Streams appear from zoom 8,
+  leave the raster untouched and carry no hydrology claims.
 - **Coastlines and lake shores.** They are contours of `h(p)`: the coast at
   sea level, and lake shores at the engine's lake level inside the lake's
   cells. Coves, headlands and islets come from the elevation detail, with no
@@ -372,22 +419,9 @@ Lessons from 1b and 1c:
 Imagery uses almost the whole tile budget: about 49 ms of 50 at zoom 12,
 n=512. Phase 3 needs headroom before it adds vector layers.
 
-Known artifacts, deferred:
-
-- **Ice-sheet edges** at zoom 5–8 are sharp cut-outs. The ice flag is per
-  cell.
-- **Thin horizontal bars of ice** at zoom 5, in both styles. The cause is not
-  found yet.
-- **One-cell lakes** along rivers draw as staircases at zoom 5.
-- **A faint crease along cube-face edges** shows on smooth ice and at zoom 2.
-- **The tundra review site** is a 3 km plateau at −21 °C, so it stays snow.
-- **Streams at zoom 12 are straight** between 1.2 km grid nodes. Each link
-  is smoothed on its own, and a two-point link cannot curve. Subdividing
-  links with a small sideways wiggle would fix it.
-- **Streams climb out of pits.** 18.5% of the steps drawn at zoom 12 rise,
-  where a pit breaches over a rise. That is 2% of the whole routed tree.
-- **Very flat plains** get a dense, maze-like stream net at zoom 10. Stream
-  heads end close to other streams.
+The original ice bars, sharp ice margins, staircase lakes, cube-face
+creases and tributary defects are tracked in [2c](#2c-water-and-ice).
+The tundra review site is a 3 km plateau at −21 °C, so it stays snow.
 
 **Phase 3a (Studio base map).** Imagery (new, the default) and Elevation are
 served by the terrain renderer up to zoom 12. A Studio session is either
@@ -419,10 +453,10 @@ served by the terrain renderer up to zoom 12. A Studio session is either
     session's `max_zoom` instead.
 
 **Phase 3b (vector tiles).** Terrain sessions serve
-`/{z}/{x}/{y}.{layer}.json` for `coastline`, `lakes`, `rivers`, `contours`
-and, since phase 2b, `streams`.
-Each tile is a GeoJSON `FeatureCollection` in lon/lat. Coast, lakes and
-contours are marching squares on a lattice of one node every two scale-1
+`/{z}/{x}/{y}.{layer}.json` for `coastline`, `lakes`, `rivers`, `contours`,
+`streams` and `ice-edge`.
+Each tile is a GeoJSON `FeatureCollection` in lon/lat. Coast, lakes, ice
+edges and contours are marching squares on a lattice of one node every two scale-1
 pixels, with a one-node halo, sampled the same way as the raster. Rivers are
 the displaced centre-line from phase 2a, the same curve carved into `h(p)`.
 Rivers end on the centre of the first ocean or lake cell, so they reach the

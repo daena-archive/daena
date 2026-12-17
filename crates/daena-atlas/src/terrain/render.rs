@@ -146,6 +146,7 @@ fn paint(
     sea_mm: i32,
 ) -> [u8; 3] {
     match cover {
+        TerrainCover::Ocean if ice => style.ice,
         TerrainCover::Ocean => hypsometric(style, metres_to_mm(height_m), sea_mm),
         TerrainCover::Lake => style.lake,
         TerrainCover::Land if ice => style.ice,

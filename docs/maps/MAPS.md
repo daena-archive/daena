@@ -403,6 +403,13 @@ overlays use UUIDs. Only tile URLs use the singular `coastline`.
 Older recipes retain legacy export controls and use terrain style defaults
 in Studio.
 
+Terrain sessions also serve `ice-edge` GeoJSON from the same 50% cover
+threshold used by the raster and inspect. The tile endpoint adds no
+selectable role to existing recipes. Lake shores combine the canonical
+lake level with interpolated support from cells of the same basin.
+Streams follow the displayed terrain, with fewer small branches in very
+flat or dry cells. These tributaries carry no physical or authored claims.
+
 Regional Web Mercator Imagery PNGs with schema 2 share Studio's terrain,
 vector geometry and layer order. The panel preserves the projected aspect
 ratio when changing output width. Regional presets record the geographic

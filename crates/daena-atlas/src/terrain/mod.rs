@@ -50,7 +50,7 @@ pub struct AtlasTerrain {
     ice: Vec<u8>,
     wet: Vec<u8>,
     lake_id: Vec<u32>,
-    lake_level_m: Vec<f32>,
+    lake_level_mm: Vec<i32>,
     /// Annual temperature, °C. Four bytes per cell.
     temp_c: Vec<f32>,
     /// `P / PET`, clamped to `0..4`. Four bytes per cell.
@@ -110,6 +110,38 @@ pub struct AtlasTerrain {
     stream_cache: Mutex<streams::StreamCache>,
 }
 
+const LAKE_SUPPORT: f64 = 0.25;
+const LAKE_BANK_GRADE: f64 = 0.01;
+
+#[derive(Clone, Copy)]
+struct LakeSample {
+    cell: usize,
+    depth: f64,
+    bank: f64,
+}
+
+impl LakeSample {
+    // Positive only below the lake level and inside its footprint.
+    fn shore(self) -> f64 {
+        self.depth.min(self.bank)
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct IceSample {
+    extent: f64,
+    lead: f64,
+    floe: f64,
+}
+
+#[derive(Clone, Copy)]
+struct TerrainSample {
+    height: f64,
+    cover: TerrainCover,
+    ice: IceSample,
+    lake: Option<LakeSample>,
+}
+
 impl AtlasTerrain {
     /// Snapshot `surface` and seed the terrain domain from `identity` bytes.
     #[must_use]
@@ -121,7 +153,7 @@ impl AtlasTerrain {
         let mut ice = Vec::with_capacity(count);
         let mut wet = Vec::with_capacity(count);
         let mut lake_id = Vec::with_capacity(count);
-        let mut lake_level_m = Vec::with_capacity(count);
+        let mut lake_level_mm = Vec::with_capacity(count);
         let mut temp_c = Vec::with_capacity(count);
         let mut moisture = Vec::with_capacity(count);
         let mut biome = Vec::with_capacity(count);
@@ -146,10 +178,10 @@ impl AtlasTerrain {
                 let id = surface.lake_id(cell);
                 let level_mm = surface.lake(id).map(|lake| lake.level_mm).unwrap_or(mm);
                 lake_id.push(id);
-                lake_level_m.push(level_mm as f32 / 1000.0);
+                lake_level_mm.push(level_mm);
             } else {
                 lake_id.push(TOOL_SURFACE_NONE);
-                lake_level_m.push(0.0);
+                lake_level_mm.push(0);
             }
             let index = cell as usize;
             temp_c.push(surface.temperature_centi_c[index] as f32 / 100.0);
@@ -236,7 +268,7 @@ impl AtlasTerrain {
             ice,
             wet,
             lake_id,
-            lake_level_m,
+            lake_level_mm,
             temp_c,
             moisture,
             biome,
@@ -340,40 +372,36 @@ impl AtlasTerrain {
         self.radius_m
     }
 
-    /// Lake level, metres, of the wet lake `classify` consults first.
-    ///
-    /// `None` when no wet-lake cell in the bilinear stencil clears [`WEIGHT_EPS`].
-    /// The metres value is the same `f32` the raster compares against.
-    pub(super) fn dominant_lake_level_m(&self, direction: [f64; 3]) -> Option<f64> {
-        let p = unit(direction);
-        let nearest = self.surface.cell_at_direction(p) as usize;
-        let nearest_id = if self.wet.get(nearest).copied().unwrap_or(0) != 0 {
-            Some(self.lake_id[nearest])
-        } else {
-            None
-        };
-        let (cells, weights) = self.surface.bilinear_stencil(p);
-        let mut best: Option<(u8, u32, f64)> = None;
-        for slot in 0..4 {
-            if weights[slot] <= WEIGHT_EPS {
+    fn lake_support(&self, cell: usize, cells: [u32; 4], weights: [f64; 4]) -> f64 {
+        (0..4)
+            .filter(|&i| self.lake_id[cells[i] as usize] == self.lake_id[cell])
+            .map(|i| weights[i])
+            .sum()
+    }
+
+    /// Intersect the level contour with the interpolated footprint of each
+    /// distinct basin. A single wet tap used to flood the entire quad, right
+    /// up to a square edge. Only cells of the same lake contribute support.
+    fn lake_at(&self, height: f64, cells: [u32; 4], weights: [f64; 4]) -> Option<LakeSample> {
+        let mut best: Option<LakeSample> = None;
+        for (slot, &id) in cells.iter().enumerate() {
+            let cell = id as usize;
+            if self.wet[cell] == 0 || weights[slot] <= WEIGHT_EPS {
                 continue;
             }
-            let cell = cells[slot] as usize;
-            if self.wet.get(cell).copied().unwrap_or(0) == 0 {
-                continue;
-            }
-            let id = self.lake_id[cell];
-            let priority = u8::from(Some(id) != nearest_id);
-            let level = f64::from(self.lake_level_m[cell]);
-            let replace = match best {
-                None => true,
-                Some((best_priority, best_id, _)) => (priority, id) < (best_priority, best_id),
+            let support = self.lake_support(cell, cells, weights);
+            let sample = LakeSample {
+                cell,
+                depth: f64::from(self.lake_level_mm[cell]) / 1000. - height,
+                bank: (support - LAKE_SUPPORT) * self.cell_size_m * LAKE_BANK_GRADE,
             };
-            if replace {
-                best = Some((priority, id, level));
+            if best.is_none_or(|b| {
+                sample.shore() > b.shore() || (sample.shore() == b.shore() && cell < b.cell)
+            }) {
+                best = Some(sample);
             }
         }
-        best.map(|(_, _, level)| level)
+        best
     }
 
     /// Detailed elevation in metres at unit direction `p`.
@@ -381,7 +409,7 @@ impl AtlasTerrain {
     /// `ground_m` is the scale-1 ground pixel. Device scale does not enter.
     #[must_use]
     pub fn detailed_elevation(&self, direction: [f64; 3], ground_m: f64) -> f64 {
-        self.sample_pixel(direction, ground_m).0
+        self.elevation_parts(unit(direction), ground_m, true).height
     }
 
     /// Detail and class pull without river carving.
@@ -390,7 +418,8 @@ impl AtlasTerrain {
     /// not bias them. Rendered pixels go through [`Self::sample_pixel`].
     #[cfg(test)]
     pub(super) fn detailed_elevation_uncarved(&self, direction: [f64; 3], ground_m: f64) -> f64 {
-        self.sample_pixel_with(direction, ground_m, false).0
+        self.elevation_parts(unit(direction), ground_m, false)
+            .height
     }
 
     /// Bytes of the river centre-lines and the per-cell index, including spare capacity.
@@ -418,16 +447,17 @@ impl AtlasTerrain {
     /// Bicubic, bilinear, and the class pull share one pair of stencils.
     #[must_use]
     pub fn sample_pixel(&self, direction: [f64; 3], ground_m: f64) -> (f64, TerrainCover, bool) {
-        self.sample_pixel_with(direction, ground_m, true)
+        let sample = self.sample_fields(direction, ground_m);
+        (sample.height, sample.cover, sample.ice.extent >= 0.5)
     }
 
-    fn sample_pixel_with(
-        &self,
-        direction: [f64; 3],
-        ground_m: f64,
-        carve: bool,
-    ) -> (f64, TerrainCover, bool) {
+    fn sample_fields(&self, direction: [f64; 3], ground_m: f64) -> TerrainSample {
         let p = unit(direction);
+        let parts = self.elevation_parts(p, ground_m, true);
+        self.classify_weights(p, parts.height, parts.cells, parts.weights, ground_m)
+    }
+
+    fn elevation_parts(&self, p: [f64; 3], ground_m: f64, carve: bool) -> SampleParts {
         let mut parts = self.sample_parts(p, ground_m);
         if carve {
             parts.height = self.rivers.carve(
@@ -442,9 +472,7 @@ impl AtlasTerrain {
             );
         }
         self.apply_class_pull(&mut parts.height, p, parts.cells, parts.weights);
-        let (cover, ice) =
-            self.classify_weights(p, parts.height, parts.cells, parts.weights, ground_m);
-        (parts.height, cover, ice)
+        parts
     }
 
     /// Height before and after the river carve, both before the class pull.
@@ -466,12 +494,7 @@ impl AtlasTerrain {
     }
 
     fn sample_parts(&self, p: [f64; 3], ground_m: f64) -> SampleParts {
-        let (bicubic_cells, bicubic_weights) = self.surface.bicubic_stencil(p);
-        let mut canon = 0.0;
-        for slot in 0..16 {
-            canon +=
-                bicubic_weights[slot] * f64::from(self.elevation_m[bicubic_cells[slot] as usize]);
-        }
+        let (canon, amplitude) = self.base_fields(p);
         let (cells, weights) = self.surface.bilinear_stencil(p);
         let mut relief = 0.0;
         let mut nearest = cells[0];
@@ -485,7 +508,6 @@ impl AtlasTerrain {
             }
         }
         let wet = self.wet.get(nearest as usize).copied().unwrap_or(0);
-        let amplitude = self.amplitude_from(bicubic_cells, bicubic_weights);
         let height =
             canon + amplitude * self.detail(p, ground_m, relief, cells, weights, amplitude);
         SampleParts {
@@ -511,7 +533,8 @@ impl AtlasTerrain {
     pub fn classify(&self, direction: [f64; 3], height: f64) -> (TerrainCover, bool) {
         let p = unit(direction);
         let (cells, weights) = self.surface.bilinear_stencil(p);
-        self.classify_weights(p, height, cells, weights, 0.0)
+        let sample = self.classify_weights(p, height, cells, weights, 0.0);
+        (sample.cover, sample.ice.extent >= 0.5)
     }
 
     fn classify_weights(
@@ -521,56 +544,50 @@ impl AtlasTerrain {
         cells: [u32; 4],
         weights: [f64; 4],
         ground_m: f64,
-    ) -> (TerrainCover, bool) {
-        let nearest = self.surface.cell_at_direction(p) as usize;
-        let nearest_lake = if self.wet[nearest] != 0 {
-            Some(self.lake_id[nearest])
-        } else {
-            None
-        };
-        let mut ice_weight = 0.0;
-        let mut ocean = false;
-        let mut lakes = [(0u8, 0u32, 0.0f64); 4];
-        let mut lake_count = 0usize;
-        for slot in 0..4 {
-            let weight = weights[slot];
-            if weight <= WEIGHT_EPS {
-                continue;
-            }
-            let cell = cells[slot] as usize;
-            if self.ice[cell] != 0 {
-                ice_weight += weight;
-            }
-            if height < self.sea_m && self.ocean[cell] != 0 {
-                ocean = true;
-            }
-            if self.wet[cell] != 0 {
-                let id = self.lake_id[cell];
-                if (0..lake_count).all(|index| lakes[index].1 != id) {
-                    let priority = u8::from(Some(id) != nearest_lake);
-                    lakes[lake_count] = (priority, id, f64::from(self.lake_level_m[cell]));
-                    lake_count += 1;
-                }
-            }
-        }
-        for index in 0..lake_count {
-            let mut best = index;
-            for other in index + 1..lake_count {
-                if (lakes[other].0, lakes[other].1) < (lakes[best].0, lakes[best].1) {
-                    best = other;
-                }
-            }
-            lakes.swap(index, best);
-        }
-        let lake = (0..lake_count).any(|index| height < lakes[index].2);
+    ) -> TerrainSample {
+        let lake = self.lake_at(height, cells, weights);
+        let ocean = height < self.sea_m
+            && (0..4).any(|i| weights[i] > WEIGHT_EPS && self.ocean[cells[i] as usize] != 0);
         let cover = if ocean {
             TerrainCover::Ocean
-        } else if lake {
+        } else if lake.is_some_and(|b| b.shore() > 0.) {
             TerrainCover::Lake
         } else {
             TerrainCover::Land
         };
-        (cover, ice_weight >= self.ice_threshold(p, ground_m))
+        let ice = match cover {
+            TerrainCover::Ocean => imagery::pack_ice(self, p, ground_m, cells, weights),
+            TerrainCover::Lake => IceSample::default(),
+            TerrainCover::Land => {
+                let weight = ice_weight_of(self, cells, weights);
+                let extent = if weight <= WEIGHT_EPS || weight >= 1. - WEIGHT_EPS {
+                    weight
+                } else {
+                    // The residual follows valleys at a fixed world position.
+                    // Pixel-space curvature used to push a one-row depression
+                    // across the ice threshold and leave bars in the margin.
+                    let mut mean = 0.;
+                    let mut relief = 0.;
+                    for slot in 0..4 {
+                        mean += weights[slot] * f64::from(self.elevation_m[cells[slot] as usize]);
+                        relief += weights[slot] * f64::from(self.relief_m[cells[slot] as usize]);
+                    }
+                    let valley = ((mean - height) / relief.max(20.)).clamp(-0.12, 0.18);
+                    let offset = valley + 0.5 - self.ice_threshold(p, ground_m);
+                    (weight + 4. * weight * (1. - weight) * offset).clamp(0., 1.)
+                };
+                IceSample {
+                    extent,
+                    ..Default::default()
+                }
+            }
+        };
+        TerrainSample {
+            height,
+            cover,
+            ice,
+            lake,
+        }
     }
 
     /// Ice paints where the bilinear ice weight passes this threshold. Noise
@@ -734,17 +751,24 @@ impl AtlasTerrain {
     }
 
     fn canon_and_relief(&self, p: [f64; 3]) -> (f64, f64) {
-        let (cells, weights) = self.surface.bicubic_stencil(p);
-        let mut canon = 0.0;
-        for slot in 0..16 {
-            canon += weights[slot] * f64::from(self.elevation_m[cells[slot] as usize]);
-        }
+        let (canon, _) = self.base_fields(p);
         let (cells, weights) = self.surface.bilinear_stencil(p);
         let mut relief = 0.0;
         for slot in 0..4 {
             relief += weights[slot] * f64::from(self.relief_m[cells[slot] as usize]);
         }
         (canon, relief)
+    }
+
+    fn base_fields(&self, p: [f64; 3]) -> (f64, f64) {
+        blend_face_samples(&self.surface, p, |q| {
+            let (cells, weights) = self.surface.bicubic_stencil(q);
+            let mut height = 0.;
+            for slot in 0..16 {
+                height += weights[slot] * f64::from(self.elevation_m[cells[slot] as usize]);
+            }
+            (height, self.amplitude_from(cells, weights))
+        })
     }
 
     /// Detail amplitude from the per-cell field on the bicubic stencil.
@@ -762,8 +786,7 @@ impl AtlasTerrain {
 
     #[cfg(test)]
     fn amplitude_at(&self, p: [f64; 3]) -> f64 {
-        let (cells, weights) = self.surface.bicubic_stencil(p);
-        self.amplitude_from(cells, weights)
+        self.base_fields(p).1
     }
 
     fn detail(
@@ -841,8 +864,7 @@ impl AtlasTerrain {
     #[cfg(test)]
     fn terrain_detail_pair(&self, direction: [f64; 3], ground_m: f64) -> (f64, f64) {
         let p = unit(direction);
-        let (bicubic_cells, bicubic_weights) = self.surface.bicubic_stencil(p);
-        let amplitude = self.amplitude_from(bicubic_cells, bicubic_weights);
+        let amplitude = self.base_fields(p).1;
         let (cells, weights) = self.surface.bilinear_stencil(p);
         let mut relief = 0.0;
         for slot in 0..4 {
@@ -992,25 +1014,33 @@ impl AtlasTerrain {
         let target = if self.ocean[index] != 0 {
             smooth_min(*height, self.sea_m - CLASS_MARGIN_M, CLASS_SOFTNESS_M)
         } else if self.wet[index] != 0 {
-            let level = f64::from(self.lake_level_m[index]);
+            let level = f64::from(self.lake_level_mm[index]) / 1000.;
             smooth_min(*height, level - CLASS_MARGIN_M, CLASS_SOFTNESS_M)
         } else {
-            let mut floor = f64::NEG_INFINITY;
+            let mut target = *height;
             for slot in 0..4 {
                 if stencil_weights[slot] <= WEIGHT_EPS {
                     continue;
                 }
                 let parent = stencil_cells[slot] as usize;
                 if self.ocean[parent] != 0 {
-                    floor = floor.max(self.sea_m);
+                    target = target.max(smooth_max(
+                        *height,
+                        self.sea_m + CLASS_MARGIN_M,
+                        CLASS_SOFTNESS_M,
+                    ));
                 } else if self.wet[parent] != 0 {
-                    floor = floor.max(f64::from(self.lake_level_m[parent]));
+                    // A trace of a high lake must not lift a dry neighbour
+                    // across the whole interpolation quad. Fade the pull in
+                    // before the bank, reaching full strength at the shore.
+                    let support = self.lake_support(parent, stencil_cells, stencil_weights);
+                    let pull = smoothstep(0., LAKE_SUPPORT, support);
+                    let level = f64::from(self.lake_level_mm[parent]) / 1000.;
+                    let raised = smooth_max(*height, level + CLASS_MARGIN_M, CLASS_SOFTNESS_M);
+                    target = target.max(*height + (raised - *height) * pull);
                 }
             }
-            if floor == f64::NEG_INFINITY {
-                return;
-            }
-            smooth_max(*height, floor + CLASS_MARGIN_M, CLASS_SOFTNESS_M)
+            target
         };
         *height += blend * (target - *height);
     }
@@ -1120,13 +1150,59 @@ fn quantized_uphill(
     q
 }
 
-fn canonical_height(surface: &ToolSurface, elevation_m: &[f32], p: [f64; 3]) -> f64 {
-    let (cells, weights) = surface.bicubic_stencil(p);
-    let mut canon = 0.0;
-    for slot in 0..16 {
-        canon += weights[slot] * f64::from(elevation_m[cells[slot] as usize]);
+/// Bicubic taps extrapolated across an edge differ between cube charts.
+/// Blend samples just inside each contributing face, including all three
+/// at a corner. The band ends before the first row of cell centres.
+fn blend_face_samples(
+    surface: &ToolSurface,
+    p: [f64; 3],
+    sample: impl Fn([f64; 3]) -> (f64, f64),
+) -> (f64, f64) {
+    let a = p.map(f64::abs);
+    let band = 0.65 / f64::from(surface.resolution());
+    let largest = a[0].max(a[1]).max(a[2]);
+    let second = a[0].min(a[1]).max(a[0].max(a[1]).min(a[2]));
+    if largest - second >= band {
+        return sample(p);
     }
-    canon
+    let mut sum = (0., 0.);
+    let mut total = 0.;
+    for i in 0..3 {
+        if largest - a[i] >= band {
+            continue;
+        }
+        let mut q = p;
+        let mut weight = 1.;
+        for j in 0..3 {
+            let gap = a[i] - a[j];
+            if i == j || gap >= band {
+                continue;
+            }
+            weight *= smoothstep(-band, band, gap);
+            // Smooth positive part of the gap. Its value and derivative
+            // coincide with the original chart at the outer band limit.
+            let shift = (band - gap).powi(2) / (8. * band);
+            q[i] += shift.copysign(p[i]);
+            q[j] -= shift.copysign(p[j]);
+        }
+        let (height, amplitude) = sample(unit(q));
+        sum.0 += weight * height;
+        sum.1 += weight * amplitude;
+        total += weight;
+    }
+    (sum.0 / total, sum.1 / total)
+}
+
+fn canonical_height(surface: &ToolSurface, elevation_m: &[f32], p: [f64; 3]) -> f64 {
+    blend_face_samples(surface, p, |q| {
+        let (cells, weights) = surface.bicubic_stencil(q);
+        let mut canon = 0.;
+        for slot in 0..16 {
+            canon += weights[slot] * f64::from(elevation_m[cells[slot] as usize]);
+        }
+        (canon, 0.)
+    })
+    .0
 }
 
 /// Each cell's vegetation targets, 40% its own and 60% the mean of its land
@@ -1644,6 +1720,89 @@ mod tests {
     }
 
     #[test]
+    fn isolated_lake_tapers_inside_the_stencil() {
+        let terrain = fixture();
+        let surface = terrain.surface();
+        let lake = (0..surface.cell_count() as u32)
+            .find(|&c| {
+                surface.wet_lake(c)
+                    && surface
+                        .neighbors(c)
+                        .into_iter()
+                        .all(|n| n == TOOL_SURFACE_NONE || !surface.wet_lake(n))
+            })
+            .unwrap();
+        let dry = surface
+            .neighbors(lake)
+            .into_iter()
+            .find(|&n| n != TOOL_SURFACE_NONE && !surface.ocean(n))
+            .unwrap();
+        let level = f64::from(terrain.lake_level_mm[lake as usize]) / 1000.;
+        let sample = |w: f64, h| {
+            terrain
+                .lake_at(h, [lake, dry, dry, dry], [w, 1. - w, 0., 0.])
+                .unwrap()
+        };
+        assert!(sample(0.01, level - 10.).shore() < 0.);
+        assert_eq!(sample(0.25, level - 10.).shore(), 0.);
+        assert!(sample(0.5, level - 10.).shore() > 0.);
+        assert!(sample(1., level + 1.).shore() < 0.);
+
+        // A trace of a neighbouring lake must not lift an entire dry quad.
+        let mut dry_height = level - 100.;
+        terrain.apply_class_pull(
+            &mut dry_height,
+            surface.direction_of(dry),
+            [lake, dry, dry, dry],
+            [0.0001, 0.9999, 0., 0.],
+        );
+        assert!((dry_height - (level - 100.)).abs() < 0.001);
+    }
+
+    #[test]
+    fn cube_face_height_and_slope_join() {
+        let terrain = fixture();
+        let mut worst = 0.0f64;
+        let mut jump = 0.0f64;
+        let mut rendered_jump = 0.0f64;
+        for axis in 0..3 {
+            for sign in [-1., 1.] {
+                for side in [-1., 1.] {
+                    for j in -64..=64 {
+                        let direction = |delta: f64| {
+                            let mut p =
+                                [sign * (1. + delta), side * (1. - delta), f64::from(j) / 64.];
+                            p.rotate_left(axis);
+                            unit(p)
+                        };
+                        let at = |d| terrain.canonical_elevation(direction(d));
+                        let eps = 1e-7;
+                        jump = jump.max((at(-eps) - at(eps)).abs());
+                        for z in [2, 5, 12] {
+                            let rendered = |delta: f64| {
+                                let p = direction(delta);
+                                terrain.detailed_elevation(
+                                    p,
+                                    ground_metres_per_pixel(z, p[2].asin(), terrain.radius_m()),
+                                )
+                            };
+                            rendered_jump =
+                                rendered_jump.max((rendered(-eps) - rendered(eps)).abs());
+                        }
+                        let a = at(-eps) - at(-2. * eps);
+                        let b = at(2. * eps) - at(eps);
+                        worst = worst.max((a - b).abs() / eps / 64.);
+                    }
+                }
+            }
+        }
+        println!("cube-face jump {jump} m, slope mismatch {worst} m/cell");
+        println!("detailed jump {rendered_jump}");
+        assert!(jump < 0.2 && worst < 2.);
+        assert!(rendered_jump < 1.5);
+    }
+
+    #[test]
     fn canonical_class_holds_at_cell_centres() {
         let terrain = fixture();
         let surface = terrain.surface();
@@ -1865,8 +2024,13 @@ mod tests {
                 let direction = surface.direction_of(cell);
                 let (lat, _) = surface.cell_lat_lon_degrees(cell);
                 let ground = ground_metres_per_pixel(z, lat.to_radians(), terrain.radius_m());
-                let height = terrain.detailed_elevation(direction, ground);
-                let (cover, _) = terrain.classify(direction, height);
+                let (height, cover, ice) = terrain.sample_pixel(direction, ground);
+                let expected_ice = if surface.ocean(cell) {
+                    is_pack_ice(terrain, cell)
+                } else {
+                    surface.ice(cell) && !surface.wet_lake(cell)
+                };
+                assert_eq!(ice, expected_ice, "ice at cell {cell} zoom {z}");
                 let index = cell as usize;
                 let expected = if terrain.ocean[index] != 0 {
                     TerrainCover::Ocean

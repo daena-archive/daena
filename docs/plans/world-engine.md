@@ -16,9 +16,10 @@ work spans presentation, authored history and physical modelling.
 2. **Extend Studio rendering to the remaining exports.** [Atlas 5a](atlas-redesign.md#5a-regional-imagery-png)
    covers regional Web Mercator Imagery PNGs. World views, legacy recipes,
    other styles and vector formats still use the older renderer.
-   [Atlas delivery order](atlas-redesign.md#delivery-order) also covers the
-   outstanding water and ice defects, labels, thematic fields, inspector,
-   resource limits and retirement of the old renderer.
+   [Atlas 2c](atlas-redesign.md#2c-water-and-ice) improves tributary routing,
+   lakes, ice margins and cube-face joins. The remaining work includes
+   labels, thematic fields, inspector coverage, resource measurements
+   and retirement of the old renderer.
 3. **Show accepted history on the map (L5).** Start with a materialized
    earthquake. Select its epicentre, open the existing event and return to
    the same map and epoch. Filter by recorded time and distinguish the event

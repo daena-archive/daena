@@ -1,4 +1,4 @@
-//! Per-tile GeoJSON for coastline, lakes, rivers, streams, and contours.
+//! Per-tile GeoJSON for coastline, ice edge, lakes, rivers, streams, and contours.
 //!
 //! The lattice sits on the zoom's scale-1 pixel grid, one node every two
 //! pixels, with one node of halo. Shared tile edges therefore sample `h(p)`
@@ -31,6 +31,7 @@ const COORD_SCALE: f64 = 1_000_000.0;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum TerrainVectorLayer {
     Coastline,
+    IceEdge,
     Lakes,
     Rivers,
     Contours,
@@ -38,10 +39,11 @@ pub enum TerrainVectorLayer {
 }
 
 impl TerrainVectorLayer {
-    /// Parse a tile suffix: `coastline`, `lakes`, `rivers`, `streams`, or `contours`.
+    /// Parse a tile suffix: `coastline`, `ice-edge`, `lakes`, `rivers`, `streams`, or `contours`.
     #[must_use]
     pub fn from_id(id: &str) -> Option<Self> {
         match id {
+            "ice-edge" => Some(Self::IceEdge),
             "coastline" => Some(Self::Coastline),
             "lakes" => Some(Self::Lakes),
             "rivers" => Some(Self::Rivers),
@@ -55,6 +57,7 @@ impl TerrainVectorLayer {
     #[must_use]
     pub fn id(self) -> &'static str {
         match self {
+            Self::IceEdge => "ice-edge",
             Self::Coastline => "coastline",
             Self::Lakes => "lakes",
             Self::Rivers => "rivers",
@@ -145,7 +148,8 @@ struct Node {
     px: [f64; 2],
     height: f64,
     cover: TerrainCover,
-    lake_level: Option<f64>,
+    lake_shore: Option<f64>,
+    ice: f64,
 }
 
 pub(super) enum Props {
@@ -198,6 +202,7 @@ pub(super) fn draw_tile(
 ) -> Result<Vec<Drawn>, AtlasError> {
     validate_tile(z, x, y)?;
     let drawn = match layer {
+        TerrainVectorLayer::IceEdge => ice_edge(terrain, z, x, y),
         TerrainVectorLayer::Coastline => coastline(terrain, z, x, y),
         TerrainVectorLayer::Lakes => lakes(terrain, z, x, y),
         TerrainVectorLayer::Rivers => rivers(terrain, vectors, z, x, y),
@@ -262,7 +267,8 @@ fn sample_nodes(terrain: &AtlasTerrain, z: u32, x: u32, y: u32) -> Vec<Node> {
         px: [0.0, 0.0],
         height: 0.0,
         cover: TerrainCover::Land,
-        lake_level: None,
+        lake_shore: None,
+        ice: 0.,
     });
     nodes
         .par_chunks_mut(NODE_SPAN)
@@ -275,13 +281,13 @@ fn sample_nodes(terrain: &AtlasTerrain, z: u32, x: u32, y: u32) -> Vec<Node> {
                 let gx = node_gx(x, col);
                 let lon = mercator_longitude(gx, world);
                 let direction = direction_from_lon_lat(lon, lat);
-                let (height, cover, _) = terrain.sample_pixel(direction, ground);
-                let lake_level = terrain.dominant_lake_level_m(direction);
+                let sample = terrain.sample_fields(direction, ground);
                 *node = Node {
                     px: [gx, gy],
-                    height,
-                    cover,
-                    lake_level,
+                    height: sample.height,
+                    cover: sample.cover,
+                    lake_shore: sample.lake.map(|b| b.shore()),
+                    ice: sample.ice.extent,
                 };
             }
         });
@@ -297,7 +303,13 @@ fn any_lake_in_stencils(terrain: &AtlasTerrain, z: u32, x: u32, y: u32) -> bool 
             let gx = node_gx(x, col);
             let lon = mercator_longitude(gx, world);
             let direction = direction_from_lon_lat(lon, lat);
-            if terrain.dominant_lake_level_m(direction).is_some() {
+            if terrain
+                .surface()
+                .bilinear_stencil(direction)
+                .0
+                .iter()
+                .any(|&id| terrain.wet[id as usize] != 0)
+            {
                 return true;
             }
         }
@@ -338,6 +350,22 @@ fn coastline(terrain: &AtlasTerrain, z: u32, x: u32, y: u32) -> Vec<Drawn> {
     finish_lattice(z, x, y, &march(&nodes, &fields), Props::Empty)
 }
 
+fn ice_edge(terrain: &AtlasTerrain, z: u32, x: u32, y: u32) -> Vec<Drawn> {
+    let nodes = sample_nodes(terrain, z, x, y);
+    // March treats negative values as inside. The raster includes exact ties.
+    let fields: Vec<_> = nodes
+        .iter()
+        .map(|node| {
+            if node.ice == 0.5 {
+                -f64::EPSILON
+            } else {
+                0.5 - node.ice
+            }
+        })
+        .collect();
+    finish_lattice(z, x, y, &march(&nodes, &fields), Props::Empty)
+}
+
 fn lakes(terrain: &AtlasTerrain, z: u32, x: u32, y: u32) -> Vec<Drawn> {
     if !any_lake_in_stencils(terrain, z, x, y) {
         return Vec::new();
@@ -353,8 +381,10 @@ fn lakes(terrain: &AtlasTerrain, z: u32, x: u32, y: u32) -> Vec<Drawn> {
         } else {
             saw_other = true;
         }
-        let level = node.lake_level.unwrap_or(node.height);
-        fields.push(signed_magnitude(node.height, level, inside));
+        let depth = node
+            .lake_shore
+            .unwrap_or(-super::LAKE_SUPPORT * terrain.cell_size_m() * super::LAKE_BANK_GRADE);
+        fields.push(signed_magnitude(depth, 0., inside));
     }
     if !saw_lake || !saw_other {
         return Vec::new();
@@ -1412,6 +1442,7 @@ mod tests {
         let (x, y) = (1u32, 1u32);
         for layer in [
             TerrainVectorLayer::Coastline,
+            TerrainVectorLayer::IceEdge,
             TerrainVectorLayer::Lakes,
             TerrainVectorLayer::Rivers,
             TerrainVectorLayer::Contours,
@@ -1468,53 +1499,120 @@ mod tests {
 
     #[test]
     fn coastline_endpoints_meet_across_horizontal_seams() {
+        check_edge_joins(TerrainVectorLayer::Coastline);
+    }
+
+    #[test]
+    fn ice_edge_endpoints_meet_across_tile_seams() {
+        check_edge_joins(TerrainVectorLayer::IceEdge);
+    }
+
+    fn check_edge_joins(layer: TerrainVectorLayer) {
         let terrain = fixture();
         let vectors = vectors();
         let z = 2u32;
         let n = 1u32 << z;
-        let mut matched = 0usize;
+        // Reuse each tile for all four joins, including the wrap at ±180°.
+        let tiles: Vec<_> = (0..n * n)
+            .map(|i| render_terrain_vector_tile(terrain, &vectors, layer, z, i % n, i / n).unwrap())
+            .collect();
+        let tile = |x: u32, y: u32| &tiles[(y * n + x) as usize];
+        let check = |a: Vec<[f64; 2]>, b: Vec<[f64; 2]>| {
+            assert_eq!(a.len(), b.len(), "{layer:?} endpoint counts");
+            for (ends, other) in [(&a, &b), (&b, &a)] {
+                for end in ends {
+                    assert!(
+                        other
+                            .iter()
+                            .any(|p| lon_close(end[0], p[0]) && (end[1] - p[1]).abs() <= 1e-6),
+                        "{layer:?} unmatched endpoint {end:?}"
+                    );
+                }
+            }
+            a.len()
+        };
+        let (mut vertical, mut dateline, mut horizontal) = (0, 0, 0);
         for y in 0..n {
             for x in 0..n {
-                let east = (x + 1) % n;
-                let left = render_terrain_vector_tile(
-                    terrain,
-                    &vectors,
-                    TerrainVectorLayer::Coastline,
-                    z,
-                    x,
-                    y,
-                )
-                .unwrap();
-                let right = render_terrain_vector_tile(
-                    terrain,
-                    &vectors,
-                    TerrainVectorLayer::Coastline,
-                    z,
-                    east,
-                    y,
-                )
-                .unwrap();
                 let edge = shared_edge_lon(z, x);
-                let left_ends = endpoints_on_edge(&left, edge);
-                let right_ends = endpoints_on_edge(&right, edge);
-                for end in &left_ends {
-                    assert!(
-                        right_ends.iter().any(|other| lon_close(end[0], other[0])
-                            && (end[1] - other[1]).abs() <= 1e-6),
-                        "z{z} {x}/{y} endpoint {end:?} missing from the eastern tile"
-                    );
-                    matched += 1;
+                let joins = check(
+                    endpoints_on_edge(tile(x, y), edge),
+                    endpoints_on_edge(tile((x + 1) % n, y), edge),
+                );
+                if x + 1 == n {
+                    dateline += joins;
+                } else {
+                    horizontal += joins;
                 }
-                for end in &right_ends {
-                    assert!(
-                        left_ends.iter().any(|other| lon_close(end[0], other[0])
-                            && (end[1] - other[1]).abs() <= 1e-6),
-                        "z{z} {east}/{y} endpoint {end:?} missing from the western tile"
+                if y + 1 < n {
+                    let lat = shared_edge_lat(z, y);
+                    vertical += check(
+                        endpoints_on_lat(tile(x, y), lat),
+                        endpoints_on_lat(tile(x, y + 1), lat),
                     );
                 }
             }
         }
-        assert!(matched > 0, "no coastline endpoint landed on a shared edge");
+        assert!(
+            vertical > 0 && horizontal > 0 && dateline > 0,
+            "{layer:?}: vertical {vertical}, horizontal {horizontal}, dateline {dateline}"
+        );
+    }
+
+    #[test]
+    fn ice_and_lake_vectors_follow_raster_transitions() {
+        let terrain = fixture();
+        let vectors = vectors();
+        let z = 5;
+        let world = mercator_world_px(z);
+        for (layer, x, y) in [
+            (TerrainVectorLayer::IceEdge, 1, 20),
+            (TerrainVectorLayer::Lakes, 31, 13),
+        ] {
+            let bytes = render_terrain_vector_tile(terrain, &vectors, layer, z, x, y).unwrap();
+            let inside = |col, row| {
+                let lat = mercator_latitude(node_gy(y, row), world);
+                let lon = mercator_longitude(node_gx(x, col), world);
+                let ground = ground_metres_per_pixel(z, lat, terrain.radius_m());
+                let (_, cover, ice) =
+                    terrain.sample_pixel(direction_from_lon_lat(lon, lat), ground);
+                if layer == TerrainVectorLayer::IceEdge {
+                    ice
+                } else {
+                    cover == TerrainCover::Lake
+                }
+            };
+            let mut checked = 0;
+            for feature in feature_list(&bytes) {
+                let points: Vec<_> = feature["geometry"]["coordinates"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|p| lonlat_to_px(p[0].as_f64().unwrap(), p[1].as_f64().unwrap(), z, x))
+                    .collect();
+                for pair in points.windows(2) {
+                    let mid = [
+                        (pair[0][0] + pair[1][0]) / 2.,
+                        (pair[0][1] + pair[1][1]) / 2.,
+                    ];
+                    if let Some((col, row)) = cell_of(x, y, mid) {
+                        let a = inside(col, row);
+                        assert!(
+                            [
+                                inside(col + 1, row),
+                                inside(col, row + 1),
+                                inside(col + 1, row + 1)
+                            ]
+                            .iter()
+                            .any(|&b| a != b),
+                            "{layer:?} in uniform cell {col},{row}"
+                        );
+                        checked += 1;
+                    }
+                }
+            }
+            assert!(checked > 0, "{layer:?}");
+        }
     }
 
     #[test]
@@ -1834,6 +1932,7 @@ mod tests {
     fn layer_ids_round_trip() {
         for layer in [
             TerrainVectorLayer::Coastline,
+            TerrainVectorLayer::IceEdge,
             TerrainVectorLayer::Lakes,
             TerrainVectorLayer::Rivers,
             TerrainVectorLayer::Contours,

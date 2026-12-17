@@ -1,7 +1,5 @@
 //! Point readout for Studio inspect on terrain sessions.
 
-use daena_physical::engine::TOOL_SURFACE_NONE;
-
 use super::render::{direction_from_lon_lat, ground_metres_per_pixel};
 use super::{AtlasTerrain, TerrainCover};
 use crate::control;
@@ -19,20 +17,24 @@ impl AtlasTerrain {
         let lat = (f64::from(lat_micro) / 1_000_000.0).to_radians();
         let direction = direction_from_lon_lat(lon, lat);
         let ground_m = ground_metres_per_pixel(z, lat, self.radius_m);
-        let (height_m, cover, ice) = self.sample_pixel(direction, ground_m);
+        let sample = self.sample_fields(direction, ground_m);
+        let ice = sample.ice.extent >= 0.5;
         let surface = self.surface();
         let cell = surface.cell_at_direction(direction) as usize;
         let sea_level_mm = self.sea_level_mm;
-        let elevation_mm = (height_m * 1000.0).round() as i32;
-        let lake = cover == TerrainCover::Lake;
-        let water_surface_mm = if lake {
-            let (cells, weights) = surface.bilinear_stencil(super::unit(direction));
-            (0..4)
-                .filter(|&slot| self.lake_id[cells[slot] as usize] != TOOL_SURFACE_NONE)
-                .max_by(|&a, &b| weights[a].total_cmp(&weights[b]))
-                .map_or(sea_level_mm, |slot| {
-                    (f64::from(self.lake_level_m[cells[slot] as usize]) * 1000.0).round() as i32
-                })
+        let elevation_mm = (sample.height * 1000.0).round() as i32;
+        // Dry basins can lie below sea level. Keep the exact class used
+        // by the raster even when rounding the height to millimetres.
+        let kind = match sample.cover {
+            _ if ice => "ice",
+            TerrainCover::Land => "land",
+            TerrainCover::Lake => "lake",
+            TerrainCover::Ocean => "ocean",
+        };
+        let water_surface_mm = if sample.cover == TerrainCover::Lake {
+            sample
+                .lake
+                .map_or(sea_level_mm, |b| self.lake_level_mm[b.cell])
         } else {
             sea_level_mm
         };
@@ -85,7 +87,7 @@ impl AtlasTerrain {
             storm_track_ppm: 0,
             storm_intensity_ppm: 0,
             storm_reason: String::new(),
-            surface: control::surface_kind(ice, lake, elevation_mm, sea_level_mm).to_string(),
+            surface: kind.into(),
         }
     }
 }
@@ -101,6 +103,34 @@ mod tests {
             (lon * 1_000_000.0).round() as i32,
             (lat * 1_000_000.0).round() as i32,
         )
+    }
+
+    #[test]
+    fn inspect_matches_dry_basins_and_lake_levels() {
+        let terrain = fixture();
+        let surface = terrain.surface();
+        let mut dry = 0;
+        let mut wet = 0;
+        for cell in 0..surface.cell_count() as u32 {
+            if surface.ocean(cell) || surface.ice(cell) {
+                continue;
+            }
+            let (lon, lat) = micro(surface.direction_of(cell));
+            if surface.wet_lake(cell) {
+                let sample = terrain.inspect_sample(lon, lat, 5);
+                assert_eq!(sample.surface, "lake");
+                let level = surface.lake(surface.lake_id(cell)).unwrap().level_mm;
+                assert_eq!(sample.water_surface_mm, level);
+                wet += 1;
+            } else if surface.elevation_mm[cell as usize] < surface.sea_level_mm {
+                let sample = terrain.inspect_sample(lon, lat, 5);
+                if sample.elevation_mm < surface.sea_level_mm {
+                    assert_eq!(sample.surface, "land", "dry basin cell {cell}");
+                    dry += 1;
+                }
+            }
+        }
+        assert!(dry > 0 && wet > 0, "dry {dry}, wet {wet}");
     }
 
     #[test]

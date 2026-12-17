@@ -4,10 +4,10 @@
 //! not ice). Nodes sit on a jittered `k × k` grid in the tangent frame at the
 //! cell centre, `k = clamp(round(cell_m / 1200), 4, 16)`. Heights come from
 //! [`AtlasTerrain::sample_pixel`] at `ground_m = spacing / 2`, so the tree does
-//! not depend on zoom. Each grid node drains by steepest descent. A pit, which
-//! has no lower neighbour, breaches to the receiver edge, an engine river within
-//! `A + w`, or detailed water by a priority flood: minimum spill, then fewest
-//! steps, then node index. Pure inflow nodes are not targets of that routing.
+//! not depend on zoom. Keep steepest descent where it drains, then
+//! find downhill bypasses and least-ascent breaches to a low receiver
+//! crossing, an engine river or detailed water. Grid nodes never target
+//! a pure inflow.
 //! An inflow carries the upstream cell's flow, two cells deep, and drains by
 //! its own steepest step into the grid or an outlet. The raster is not carved.
 //!
@@ -63,7 +63,7 @@ pub(super) struct StreamNode {
     /// `R0` of `source`. Boundary accumulation uses this, not `weight`,
     /// so the exit stays two cells deep.
     r0_source: u32,
-    source_arid: bool,
+    source_sparse: bool,
 }
 
 impl StreamNode {
@@ -91,13 +91,13 @@ pub(super) struct StreamTree {
     /// emit from `acc` instead, so the package cannot cross `P` on its own.
     pub draw: Vec<u32>,
     pub k: u32,
-    pub arid: bool,
+    pub sparse: bool,
     /// Grid nodes that drain to this cell's receiver under grid-only routing.
     pub r0: u32,
     /// `R0(self) + Σ R0(u)` for inflow neighbours whose node reaches the
     /// receiver. This is the weight the downstream cell starts with.
     pub exit_w: u32,
-    pub receiver_arid: Option<bool>,
+    pub receiver_sparse: Option<bool>,
     /// Nodes the flood could not reach, then tied to the nearest outlet.
     #[cfg_attr(not(test), allow(dead_code))]
     pub fallback: u32,
@@ -110,8 +110,8 @@ struct GridCore {
     r0: u32,
     fallback: u32,
     k: u32,
-    arid: bool,
-    receiver_arid: Option<bool>,
+    sparse: bool,
+    receiver_sparse: Option<bool>,
 }
 
 struct InflowSpec {
@@ -119,7 +119,7 @@ struct InflowSpec {
     dir: [f64; 3],
     weight: u32,
     r0: u32,
-    arid: bool,
+    sparse: bool,
 }
 
 pub(super) struct StreamLine {
@@ -255,19 +255,18 @@ pub(super) fn is_stream_cell(terrain: &AtlasTerrain, cell: u32) -> bool {
         && !surface.ice(cell)
 }
 
-/// `None` below zoom 8. Arid cells (`P/PET < 0.3`) double the threshold.
+/// `None` below zoom 8. Dry (`P/PET < 0.3`) or very flat cells double the threshold.
 ///
 /// z8–9 keep the main stem (`k²/2`). z10 and up use `k`. A lower z12
 /// threshold drew two-node links as straight spikes and star junctions on
-/// the 1.2 km grid, so z12 shows the z10 network. Arid cells double each
-/// value.
-pub(super) fn stream_threshold(z: u32, k: u32, arid: bool) -> Option<u32> {
+/// the 1.2 km grid, so z12 shows the z10 network.
+pub(super) fn stream_threshold(z: u32, k: u32, sparse: bool) -> Option<u32> {
     let base = match z {
         0..=7 => return None,
         8 | 9 => k.saturating_mul(k) / 2,
         _ => k.max(4),
     };
-    Some(if arid { base.saturating_mul(2) } else { base })
+    Some(if sparse { base.saturating_mul(2) } else { base })
 }
 
 pub(super) fn tree(terrain: &AtlasTerrain, cell: u32) -> Option<Arc<StreamTree>> {
@@ -287,11 +286,12 @@ pub(super) fn tree(terrain: &AtlasTerrain, cell: u32) -> Option<Arc<StreamTree>>
     Some(built)
 }
 
-fn arid_of(terrain: &AtlasTerrain, cell: u32) -> bool {
-    terrain
-        .moisture
-        .get(cell as usize)
-        .is_some_and(|moisture| f64::from(*moisture) < ARID_MOISTURE)
+fn sparse_of(terrain: &AtlasTerrain, cell: u32) -> bool {
+    let index = cell as usize;
+    // Where even the steepest neighbour changes by less than 0.5 m/km,
+    // small pits dominate the grid. Keep the larger branches on these plains.
+    f64::from(terrain.moisture[index]) < ARID_MOISTURE
+        || f64::from(terrain.relief_m[index]) < 0.0005 * terrain.cell_size_m
 }
 
 fn is_pure_inflow(node: &StreamNode) -> bool {
@@ -308,7 +308,7 @@ fn blank_node(dir: [f64; 3], flags: u8, grid: Option<(u16, u16)>) -> StreamNode 
         source: None,
         weight: if flags & FLAG_RECEIVER != 0 { 0 } else { 1 },
         r0_source: 0,
-        source_arid: false,
+        source_sparse: false,
     }
 }
 
@@ -318,9 +318,9 @@ fn receiver_index(nodes: &[StreamNode]) -> Option<usize> {
         .position(|node| node.flags & FLAG_RECEIVER != 0)
 }
 
-fn agreed(k: u32, arid_a: bool, arid_b: bool, z: u32) -> Option<u32> {
-    let left = stream_threshold(z, k, arid_a)?;
-    let right = stream_threshold(z, k, arid_b)?;
+fn agreed(k: u32, sparse_a: bool, sparse_b: bool, z: u32) -> Option<u32> {
+    let left = stream_threshold(z, k, sparse_a)?;
+    let right = stream_threshold(z, k, sparse_b)?;
     Some(left.max(right))
 }
 
@@ -418,7 +418,7 @@ fn inflow_specs(terrain: &AtlasTerrain, cell: u32, package: bool) -> Vec<InflowS
                 dir: shared_edge_direction(terrain, *neighbor, cell),
                 weight: if package { weight } else { 0 },
                 r0,
-                arid: arid_of(terrain, *neighbor),
+                sparse: sparse_of(terrain, *neighbor),
             }
         })
         .filter(|spec| {
@@ -457,10 +457,10 @@ fn assemble(terrain: &AtlasTerrain, cell: u32, package: bool) -> StreamTree {
         acc,
         draw,
         k: core.k,
-        arid: core.arid,
+        sparse: core.sparse,
         r0: core.r0,
         exit_w,
-        receiver_arid: core.receiver_arid,
+        receiver_sparse: core.receiver_sparse,
         fallback,
     }
 }
@@ -569,13 +569,13 @@ fn build_core(terrain: &AtlasTerrain, cell: u32) -> GridCore {
     }
     let adj = adjacency(&nodes, k);
     let (down, fallback) = route(&nodes, &adj);
-    let arid = arid_of(terrain, cell);
+    let sparse = sparse_of(terrain, cell);
     let r0 = count_r0(&nodes, &down, receiver_index(&nodes));
-    let receiver_arid = if receiver != TOOL_SURFACE_NONE
+    let receiver_sparse = if receiver != TOOL_SURFACE_NONE
         && receiver != cell
         && (receiver as usize) < surface.cell_count()
     {
-        Some(arid_of(terrain, receiver))
+        Some(sparse_of(terrain, receiver))
     } else {
         None
     };
@@ -585,8 +585,8 @@ fn build_core(terrain: &AtlasTerrain, cell: u32) -> GridCore {
         r0,
         fallback,
         k,
-        arid,
-        receiver_arid,
+        sparse,
+        receiver_sparse,
     }
 }
 
@@ -630,14 +630,14 @@ fn push_inflow(nodes: &mut Vec<StreamNode>, spec: &InflowSpec) {
         existing.source = Some(spec.source);
         existing.weight = spec.weight;
         existing.r0_source = 0;
-        existing.source_arid = spec.arid;
+        existing.source_sparse = spec.sparse;
         return;
     }
     if let Some(index) = prior {
         let existing = &mut nodes[index];
         existing.weight = existing.weight.saturating_add(spec.weight);
         existing.r0_source = existing.r0_source.saturating_add(spec.r0);
-        existing.source_arid |= spec.arid;
+        existing.source_sparse |= spec.sparse;
         return;
     }
     nodes.push(StreamNode {
@@ -649,7 +649,7 @@ fn push_inflow(nodes: &mut Vec<StreamNode>, spec: &InflowSpec) {
         source: Some(spec.source),
         weight: spec.weight,
         r0_source: spec.r0,
-        source_arid: spec.arid,
+        source_sparse: spec.sparse,
     });
 }
 
@@ -675,10 +675,8 @@ fn paint_heights(terrain: &AtlasTerrain, nodes: &mut [StreamNode], ground: f64, 
     }
 }
 
-/// Great-circle midpoint of the two centres, slid along the shared edge.
-///
-/// The slide is a hash of the unordered pair, at most a quarter of the
-/// centre-to-centre distance. Both cells therefore use the same point.
+/// Both cells sample the same central half of the edge, in canonical
+/// order. Prefer a low crossing rather than forcing a breach up a ridge.
 pub(super) fn shared_edge_direction(terrain: &AtlasTerrain, a: u32, b: u32) -> [f64; 3] {
     let surface = terrain.surface();
     let (lo, hi) = if a < b { (a, b) } else { (b, a) };
@@ -693,10 +691,17 @@ pub(super) fn shared_edge_direction(terrain: &AtlasTerrain, a: u32, b: u32) -> [
     }
     tangent = scale(tangent, 1.0 / tlen);
     let edge = angle(p_lo, p_hi) * terrain.radius_m();
-    let domain = domain_seed(terrain.seed, "streams");
-    let unit = hash01(domain, lo, hi, 0x000A_11CE);
-    let slide = (unit * 2.0 - 1.0) * EDGE_SLIDE * edge;
-    normalize(add(mid, scale(tangent, slide / terrain.radius_m())))
+    let ground = ground_m(terrain, grid_k(terrain.cell_size_m));
+    let mut best = (f64::INFINITY, mid);
+    for step in [0, -1, 1, -2, 2, -3, 3, -4, 4] {
+        let slide = f64::from(step) * 0.25 * EDGE_SLIDE * edge;
+        let p = normalize(add(mid, scale(tangent, slide / terrain.radius_m())));
+        let height = terrain.detailed_elevation(p, ground);
+        if height < best.0 {
+            best = (height, p);
+        }
+    }
+    best.1
 }
 
 fn adjacency(nodes: &[StreamNode], k: u32) -> Vec<Vec<u32>> {
@@ -770,18 +775,30 @@ fn link(adj: &mut [Vec<u32>], a: u32, b: u32) {
 
 #[derive(Clone, Copy, Eq, PartialEq, Ord, PartialOrd)]
 struct FloodKey {
-    spill: u64,
+    ascent: u64,
+    climbs: u32,
     hop: u32,
     via: u32,
     node: u32,
 }
 
+impl FloodKey {
+    fn drain(node: usize) -> Self {
+        Self {
+            ascent: 0,
+            climbs: 0,
+            hop: 0,
+            via: STREAM_NONE,
+            node: node as u32,
+        }
+    }
+}
+
 /// Downstream neighbour of every node.
 ///
-/// Steepest descent keeps streams in valleys. A pure flood from a high
-/// outlet assigns one spill to the whole depression and the index tie-break
-/// then walks uphill, so pits breach instead: one minimum-spill path climbs
-/// out, and the rest of the basin keeps its downhill edges.
+/// Keep steepest descent except on pit escape paths. Flood backwards
+/// from already draining nodes, minimizing the sum of positive rises.
+/// Equal costs prefer fewer climbs, then fewer steps and a stable index.
 fn route(nodes: &[StreamNode], adj: &[Vec<u32>]) -> (Vec<u32>, u32) {
     let n = nodes.len();
     let mut down = vec![STREAM_NONE; n];
@@ -802,87 +819,72 @@ fn route(nodes: &[StreamNode], adj: &[Vec<u32>]) -> (Vec<u32>, u32) {
         }
     }
 
-    let reach = reaches_outlet(nodes, &down);
-    let mut cost = vec![u64::MAX; n];
-    let mut cost_h = vec![f64::INFINITY; n];
-    let mut hop = vec![u32::MAX; n];
-    let mut parent = vec![STREAM_NONE; n];
+    let mut reach = reaches_outlet(nodes, &down);
+    let mut best = vec![None; n];
     let mut heap = BinaryHeap::new();
     for i in 0..n {
-        if !reach[i] && !nodes[i].is_outlet() {
-            continue;
+        if reach[i] || nodes[i].is_outlet() {
+            let key = FloodKey::drain(i);
+            best[i] = Some(key);
+            heap.push(Reverse(key));
         }
-        let spill = ordered_bits(nodes[i].height);
-        cost[i] = spill;
-        cost_h[i] = nodes[i].height;
-        hop[i] = 0;
-        heap.push(Reverse(FloodKey {
-            spill,
-            hop: 0,
-            via: STREAM_NONE,
-            node: i as u32,
-        }));
     }
-    let mut settled = vec![false; n];
     while let Some(Reverse(key)) = heap.pop() {
         let u = key.node as usize;
-        if settled[u] || cost[u] != key.spill || hop[u] != key.hop || parent[u] != key.via {
+        if best[u] != Some(key) {
             continue;
         }
-        settled[u] = true;
+        if !reach[u] && !nodes[u].is_outlet() {
+            if key.ascent == 0 {
+                reach[u] = true;
+                down[u] = key.via;
+            } else if down[u] == STREAM_NONE {
+                // The cheapest remaining pit now has a drain. Freeze its
+                // whole path and seed it at zero cost so adjacent pits
+                // can share the breach instead of climbing in parallel.
+                // Every predecessor has strictly fewer hops, and frozen
+                // nodes are never redirected through an unresolved pit.
+                let mut cursor = u;
+                while !reach[cursor] && !nodes[cursor].is_outlet() {
+                    let parent = best[cursor].expect("settled escape path").via;
+                    down[cursor] = parent;
+                    reach[cursor] = true;
+                    let seed = FloodKey::drain(cursor);
+                    best[cursor] = Some(seed);
+                    heap.push(Reverse(seed));
+                    cursor = parent as usize;
+                }
+                continue;
+            }
+        }
         for &next in &adj[u] {
             let v = next as usize;
             if reach[v] || nodes[v].is_outlet() {
                 continue;
             }
-            let spill_h = higher(nodes[v].height, cost_h[u]);
-            let spill = ordered_bits(spill_h);
-            let hop_v = hop[u].saturating_add(1);
-            let via = u as u32;
-            let better = spill < cost[v]
-                || (spill == cost[v] && (hop_v < hop[v] || (hop_v == hop[v] && via < parent[v])));
-            if !better {
-                continue;
-            }
-            cost[v] = spill;
-            cost_h[v] = spill_h;
-            hop[v] = hop_v;
-            parent[v] = via;
-            heap.push(Reverse(FloodKey {
-                spill,
-                hop: hop_v,
-                via,
+            let rise = (nodes[u].height - nodes[v].height).max(0.);
+            let candidate = FloodKey {
+                // Finite, non-negative costs have the same bit and numeric order.
+                ascent: (f64::from_bits(key.ascent) + rise).to_bits(),
+                climbs: key.climbs + u32::from(rise > 0.),
+                hop: key.hop + 1,
+                via: key.node,
                 node: next,
-            }));
+            };
+            if best[v].is_none_or(|old| candidate < old) {
+                best[v] = Some(candidate);
+                heap.push(Reverse(candidate));
+            }
         }
     }
 
-    let mut fallback = 0u32;
+    let mut fallback = 0;
     for i in 0..n {
-        if reach[i] || nodes[i].is_outlet() || down[i] != STREAM_NONE {
-            continue;
-        }
-        let mut cursor = i;
-        let mut seen = vec![false; n];
-        for _ in 0..n {
-            if seen[cursor] {
-                break;
+        if !nodes[i].pinned() && down[i] == STREAM_NONE {
+            if let Some(outlet) = nearest_outlet(nodes, i) {
+                down[i] = outlet;
             }
-            seen[cursor] = true;
-            let next = parent[cursor];
-            if next == STREAM_NONE {
-                if let Some(outlet) = nearest_outlet(nodes, cursor) {
-                    down[cursor] = outlet;
-                }
-                fallback += 1;
-                break;
-            }
-            down[cursor] = next;
-            let next_i = next as usize;
-            if reach[next_i] || nodes[next_i].is_outlet() {
-                break;
-            }
-            cursor = next_i;
+            fallback += 1;
         }
     }
     (down, fallback)
@@ -1126,19 +1128,20 @@ fn emitted_at(tree: &StreamTree, index: usize, z: u32) -> bool {
     // The edge into the receiver uses the boundary sum and the stricter
     // of the two cells, including when that node is itself an inflow.
     if next_node.flags & FLAG_RECEIVER != 0 {
-        let other = tree.receiver_arid.unwrap_or(tree.arid);
-        let Some(threshold) = agreed(tree.k, tree.arid, other, z) else {
+        let other = tree.receiver_sparse.unwrap_or(tree.sparse);
+        let Some(threshold) = agreed(tree.k, tree.sparse, other, z) else {
             return false;
         };
         return tree.acc[index] >= threshold;
     }
     if tree.nodes[index].is_inflow() {
-        let Some(threshold) = agreed(tree.k, tree.arid, tree.nodes[index].source_arid, z) else {
+        let Some(threshold) = agreed(tree.k, tree.sparse, tree.nodes[index].source_sparse, z)
+        else {
             return false;
         };
         return tree.nodes[index].weight >= threshold;
     }
-    let Some(threshold) = stream_threshold(z, tree.k, tree.arid) else {
+    let Some(threshold) = stream_threshold(z, tree.k, tree.sparse) else {
         return false;
     };
     tree.draw[index] >= threshold
@@ -1185,16 +1188,16 @@ impl StreamTree {
             let mut marked = Vec::with_capacity(path.len() + 1);
             for &index in &path {
                 let node = &self.nodes[index];
-                marked.push((node.dir, node.pinned()));
+                marked.push((node.dir, node.pinned(), index as u32));
             }
             if let Some(node) = path.last().map(|index| &self.nodes[*index]) {
                 if node.flags & FLAG_RIVER != 0 {
                     if let Some(at) = node.river_at {
-                        marked.push((at, true));
+                        marked.push((at, true, STREAM_NONE));
                     }
                 }
             }
-            let smoothed = smooth_pinned(&marked);
+            let smoothed = smooth_pinned(&marked, cell);
             let mut lonlat = Vec::with_capacity(smoothed.len());
             for dir in smoothed {
                 let next = lonlat_of(dir);
@@ -1283,22 +1286,31 @@ fn strahler(tree: &StreamTree, emitted: &[bool], incoming: &[Vec<u32>]) -> Vec<u
     order
 }
 
-fn smooth_pinned(points: &[([f64; 3], bool)]) -> Vec<[f64; 3]> {
+fn smooth_pinned(points: &[([f64; 3], bool, u32)], cell: u32) -> Vec<[f64; 3]> {
     if points.len() < 2 {
-        return points.iter().map(|(point, _)| *point).collect();
+        return points.iter().map(|(point, ..)| *point).collect();
     }
     let mut cuts = vec![0usize];
-    for (index, (_, pin)) in points.iter().enumerate().skip(1) {
+    for (index, (_, pin, _)) in points.iter().enumerate().skip(1) {
         if *pin || index + 1 == points.len() {
             cuts.push(index);
         }
     }
     let mut out = Vec::new();
     for pair in cuts.windows(2) {
-        let sub: Vec<[f64; 3]> = points[pair[0]..=pair[1]]
-            .iter()
-            .map(|(point, _)| *point)
-            .collect();
+        // Chaikin alone leaves two-point links straight. Bend in the
+        // spherical tangent plane before smoothing, with a displacement
+        // bounded by 8% of the chord. Never move a junction or join.
+        let mut sub = vec![points[pair[0]].0];
+        for i in pair[0]..pair[1] {
+            let (a, b) = (points[i].0, points[i + 1].0);
+            // A zoom change can split a chain at a newly visible tributary.
+            // Key the bend to the original nodes on either side of the link.
+            let t = hash01(0x6265_6e64, cell, points[i].2, points[i + 1].2);
+            let offset = if t < 0.5 { -0.04 - 0.08 * t } else { 0.08 * t };
+            sub.push(normalize(add(mix(a, b, 0.5), scale(cross(a, b), offset))));
+            sub.push(b);
+        }
         let smoothed = chaikin_once(&sub);
         if out.is_empty() {
             out = smoothed;
@@ -1433,11 +1445,11 @@ fn mix(a: [f64; 3], b: [f64; 3], t: f64) -> [f64; 3] {
 #[cfg(test)]
 pub(super) fn same_tree(left: &StreamTree, right: &StreamTree) -> bool {
     if left.k != right.k
-        || left.arid != right.arid
+        || left.sparse != right.sparse
         || left.fallback != right.fallback
         || left.r0 != right.r0
         || left.exit_w != right.exit_w
-        || left.receiver_arid != right.receiver_arid
+        || left.receiver_sparse != right.receiver_sparse
         || left.nodes.len() != right.nodes.len()
     {
         return false;
@@ -1448,7 +1460,7 @@ pub(super) fn same_tree(left: &StreamTree, right: &StreamTree) -> bool {
             || a.source != b.source
             || a.weight != b.weight
             || a.r0_source != b.r0_source
-            || a.source_arid != b.source_arid
+            || a.source_sparse != b.source_sparse
         {
             return false;
         }
@@ -1519,6 +1531,77 @@ mod tests {
             }
             Some((cell, receiver))
         })
+    }
+
+    #[test]
+    fn adjacent_pits_share_a_breach_without_cycles() {
+        // The second pit can climb directly to the outlet, but once the
+        // first pit drains through the saddle only the saddle needs reaching.
+        let nodes = [0., -1., 3., 4.]
+            .into_iter()
+            .enumerate()
+            .map(|(i, height)| {
+                let mut node =
+                    blank_node([1., 0., 0.], if i == 3 { FLAG_RECEIVER } else { 0 }, None);
+                node.height = height;
+                node
+            })
+            .collect::<Vec<_>>();
+        let adj = [vec![2], vec![2, 3], vec![0, 1, 3], vec![1, 2]];
+        let (down, fallback) = route(&nodes, &adj);
+        assert_eq!(down, [2, 2, 3, STREAM_NONE]);
+        assert_eq!(fallback, 0);
+        assert!((0..3).all(|i| flows_to_outlet(&nodes, &down, i)));
+    }
+
+    #[test]
+    fn two_point_links_bend_without_moving_joins() {
+        let a = [1., 0., 0.];
+        let b = normalize([1., 0.001, 0.]);
+        let c = normalize([1., 0.002, 0.]);
+        let links = [(a, true, 17), (b, true, 23), (c, true, 42)];
+        let points = smooth_pinned(&links, 42);
+        assert_eq!(points, smooth_pinned(&links, 42));
+        assert_eq!(points.first(), Some(&a));
+        assert_eq!(points.last(), Some(&c));
+        let join = points.iter().position(|p| *p == b).unwrap();
+        assert_eq!(points[join..], smooth_pinned(&links[1..], 42));
+        for section in [&points[..=join], &points[join..]] {
+            let bend = section.iter().map(|p| p[2].abs()).fold(0., f64::max);
+            assert!((0.00002..0.00008).contains(&bend));
+        }
+    }
+
+    #[test]
+    fn flat_wet_plains_keep_only_larger_branches() {
+        let terrain = terrain();
+        let mut checked = 0;
+        let mut removed = 0;
+        for cell in 0..terrain.surface().cell_count() as u32 {
+            if !is_stream_cell(terrain, cell)
+                || terrain.moisture[cell as usize] < 0.3
+                || f64::from(terrain.relief_m[cell as usize]) >= 0.0005 * terrain.cell_size_m
+            {
+                continue;
+            }
+            let tree = tree(terrain, cell).unwrap();
+            assert!(tree.sparse);
+            for (index, node) in tree.nodes.iter().enumerate() {
+                if node.pinned() || tree.down[index] == STREAM_NONE {
+                    continue;
+                }
+                if tree.draw[index] >= tree.k && tree.draw[index] < 2 * tree.k {
+                    assert!(!emitted_at(&tree, index, 10));
+                    removed += 1;
+                }
+            }
+            checked += 1;
+            if checked == 12 {
+                break;
+            }
+        }
+        assert!(removed > 0);
+        println!("flatland low-flow links omitted {removed} in {checked} cells");
     }
 
     #[test]
@@ -1651,7 +1734,8 @@ mod tests {
                 downstream.down[index], STREAM_NONE,
                 "inflow has no downstream"
             );
-            let threshold = agreed(downstream.k, downstream.arid, upstream.arid, 8).expect("z8");
+            let threshold =
+                agreed(downstream.k, downstream.sparse, upstream.sparse, 8).expect("z8");
             if inflow.weight >= threshold {
                 let lines = downstream.lines(receiver, 8);
                 assert!(
@@ -1683,6 +1767,16 @@ mod tests {
             }
             let built = tree(terrain, cell).expect("tree");
             assert_grid_route(&built, cell);
+            if built.nodes.iter().any(StreamNode::is_outlet) {
+                assert!(
+                    built.nodes.iter().enumerate().all(|(i, _)| flows_to_outlet(
+                        &built.nodes,
+                        &built.down,
+                        i
+                    )),
+                    "undrained node in cell {cell}"
+                );
+            }
             let receiver = surface.receiver(cell);
             if !is_stream_cell(terrain, receiver) {
                 continue;
@@ -1690,7 +1784,7 @@ mod tests {
             let downstream = tree(terrain, receiver).expect("downstream");
             let outlet = receiver_index(&built.nodes).expect("receiver");
             assert_eq!(built.acc[outlet], built.exit_w, "cell {cell} exit");
-            assert_eq!(built.receiver_arid, Some(downstream.arid));
+            assert_eq!(built.receiver_sparse, Some(downstream.sparse));
             let owned: Vec<_> = downstream
                 .nodes
                 .iter()
@@ -1701,6 +1795,10 @@ mod tests {
             } else {
                 assert_eq!(owned.len(), 1, "cell {cell} inflow count");
                 assert_eq!(owned[0].weight, built.exit_w);
+                assert_eq!(
+                    owned[0].dir, built.nodes[outlet].dir,
+                    "shared crossing {cell}"
+                );
             }
             pairs += 1;
             let terminal = owned.first().is_some_and(|node| node.is_outlet());
@@ -1709,7 +1807,7 @@ mod tests {
                 continue;
             }
             for (slot, z) in [8u32, 10, 12].into_iter().enumerate() {
-                let threshold = agreed(built.k, built.arid, downstream.arid, z).expect("zoom");
+                let threshold = agreed(built.k, built.sparse, downstream.sparse, z).expect("zoom");
                 let mut preds = 0u32;
                 let mut links = 0u32;
                 for (index, next) in built.down.iter().enumerate() {
@@ -1804,12 +1902,10 @@ mod tests {
         )
     }
 
-    /// A pit outlet has to climb, so at z12 the threshold `k` leaves that
-    /// climb as a large share of a short trunk. The gate is every routed
-    /// step. An uphill spanning tree still fails it. Drawn steps are counted
-    /// beside it.
+    /// Same stride and fixture as 2b. Count original grid links before
+    /// subdivision so adding geometry cannot dilute the climb rate.
     #[test]
-    fn emitted_steps_rise_on_less_than_five_percent() {
+    fn rising_steps_improve_on_phase_2b() {
         let terrain = terrain();
         let surface = terrain.surface();
         clear_cache(terrain);
@@ -1818,6 +1914,8 @@ mod tests {
         let mut all_rise = 0usize;
         let mut all_steps = 0usize;
         let mut cells = 0usize;
+        let mut ascent = 0.;
+        let mut drawn_ascent = 0.;
         for cell in (0..surface.cell_count() as u32).step_by(500) {
             if !is_stream_cell(terrain, cell) {
                 continue;
@@ -1834,21 +1932,30 @@ mod tests {
                 all_steps += 1;
                 if built.nodes[next as usize].height > node.height {
                     all_rise += 1;
+                    let d = built.nodes[next as usize].height - node.height;
+                    ascent += d;
+                    if emitted_at(&built, index, 12) {
+                        drawn_ascent += d;
+                    }
                 }
             }
             cells += 1;
         }
+        println!("Total ascent {ascent:.1} m, drawn ascent {drawn_ascent:.1} m");
         assert!(steps > 0 && all_steps > 0, "no routed steps");
         let share = rise as f64 / steps as f64;
         let all_share = all_rise as f64 / all_steps as f64;
         let line = format!(
             "rising emitted {rise}/{steps} ({share:.4}) routed {all_rise}/{all_steps} ({all_share:.4}) over {cells} cells"
         );
-        std::fs::write("/tmp/atlas-p2b-round2-rising.txt", &line).expect("stats");
         println!("{line}");
+        // Keep most of the 2b network and improve on both measured rates.
+        // Also guard against replacing several small rises with taller ones.
+        assert!(cells == 13 && steps >= 190 && all_steps >= 2800, "{line}");
+        assert!(share < 0.15 && all_share < 57. / 2833., "{line}");
         assert!(
-            all_share < 0.05,
-            "routed rising steps {all_rise}/{all_steps} ({all_share:.4}) over {cells} cells"
+            ascent < 1003. && drawn_ascent < 765.,
+            "ascent {ascent}, drawn {drawn_ascent}"
         );
     }
 

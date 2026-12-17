@@ -1625,6 +1625,8 @@ pub(super) fn shell_event_for_plugin_event(
         Some("language-state")
     } else if event_type.starts_with("daena.writing/state@") {
         Some("writing-state")
+    } else if event_type == "daena.lore/open-entity@1" {
+        Some("lore-open-entity")
     } else if event_type.starts_with("daena.lore/shortcut@")
         || event_type.starts_with("daena.timeline/shortcut@")
     {
@@ -1657,11 +1659,14 @@ const TAB_SHORTCUT_IDS: &[&str] = &[
     "tab-last",
 ];
 
-/// Shortcut id to emit on `shell-shortcut`, or `None` when `payload.shortcut`
-/// is missing, not a string, or not a known tab shortcut id.
+/// Only tab and history shortcuts may be forwarded by projection webviews.
 pub(super) fn shell_shortcut_id(payload: &serde_json::Value) -> Option<&'static str> {
     let shortcut = payload.get("shortcut")?.as_str()?;
-    TAB_SHORTCUT_IDS.iter().copied().find(|id| *id == shortcut)
+    TAB_SHORTCUT_IDS
+        .iter()
+        .copied()
+        .chain(["history-back", "history-forward"])
+        .find(|id| *id == shortcut)
 }
 
 /// `instanceId` stamped on a forwarded shell event. Taken from the session
@@ -1705,6 +1710,21 @@ pub(super) fn forwarded_shell_event(
             "instanceId": instance_id_from_origin(origin_label),
         }),
         "language-state" | "writing-state" => state_with_instance_id(state, origin_label),
+        "lore-open-entity" => {
+            let id = state.get("entityId")?.as_str()?;
+            if id.is_empty()
+                || id.trim() != id
+                || id.len() > 128
+                || !state.get("newTab")?.as_bool()?
+            {
+                return None;
+            }
+            serde_json::json!({
+                "entityId": id,
+                "pluginId": publisher_plugin_id,
+                "instanceId": instance_id_from_origin(origin_label),
+            })
+        }
         "shell-shortcut" => {
             let shortcut = shell_shortcut_id(&state)?;
             serde_json::json!({
@@ -1739,7 +1759,7 @@ pub(super) fn forward_plugin_state_event(
     let Some(app) = APP_HANDLE.get() else {
         return;
     };
-    if shell_event == "shell-shortcut" {
+    if matches!(shell_event, "shell-shortcut" | "lore-open-entity") {
         let _ = app.emit_to("main", shell_event, body);
         return;
     }

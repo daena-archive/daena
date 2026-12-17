@@ -193,6 +193,8 @@ assert.match(tabStrip, /aria-selected/);
 assert.match(tabStrip, /aria-controls=\{panelId\}/);
 assert.match(tabStrip, /onClose/, "TabStrip closes a tab");
 assert.match(tabStrip, /onNew/, "TabStrip opens a new tab");
+assert.match(tabStrip, /class="tab-new"[\s\S]*?disabled=\{tabs.length >= TAB_GROUP_LIMIT\}/);
+assert.match(tabStrip, /actionItem\("New tab", tabs.length >= TAB_GROUP_LIMIT, onNew\)/);
 assert.match(tabStrip, /"Duplicate tab", !canDuplicate\(menuTab.id\), \(\) => onDuplicate\(menuTab.id\)/);
 assert.match(tabStrip, /"Duplicate tab", !canDuplicate\(activeTabId\), \(\) => onDuplicate\(activeTabId\)/);
 assert.match(shell, /onDuplicate=\{\(id\) => void duplicateShellTab\(id\)\}/);
@@ -238,12 +240,13 @@ for (const name of [
   "snapshotActiveTab",
   "applyTabsChange",
   "pruneUnavailableShellTabs",
-  "closeTabsForEntity",
   "reopenShellTab",
 ]) {
   assert.match(shell, new RegExp(`function ${name}\\(`), `the shell defines ${name}`);
 }
 
+assert.match(shell, /await locations\.entryRemoved\(/);
+assert.match(shell, /canReopen=\{locations\.canReopen\(group\)\}/);
 const vocabulary = await read("src/lib/entity-lifecycle/vocabulary.ts");
 assert.match(vocabulary, /openInNewTab: "Open in new tab"/);
 

@@ -149,7 +149,8 @@ import {
   type WebviewPool,
 } from "$lib/plugins/webview-pool";
 import { capabilityDescription, capabilityLabel, shortDigest } from "$lib/plugins/labels";
-import { LocationGroups } from "$lib/location/location-groups";
+import { LocationGroups, type NewTabOptions } from "$lib/location/location-groups";
+import { isHistoryShortcut } from "../../packages/modules/history-shortcuts";
 import {
   emptyAiProvider,
   mergePromptTemplates,
@@ -258,7 +259,12 @@ installShellEditorHost();
 setShellEntityOpener((entityId, options) => {
   const loc = focusedLocation();
   if (locations.redirectEntry(loc, entityId)) return;
-  if (options?.newTab) void openInNewTab(() => openEntityById(entityId, loc), { entityId }, loc);
+  if (options?.newTab)
+    void openInNewTab(
+      () => openEntityById(entityId, loc),
+      { entityId, destination: loc.section === "language" ? "search" : undefined },
+      loc,
+    );
   else void openEntityById(entityId);
 });
 
@@ -447,7 +453,13 @@ function createLocation(groupId: string): LocationStore {
         availableServices: enabledServices(),
       }),
     upsertEntityInCache: (entity) => upsertEntityInCache(entity),
-    refreshAfterEntityMutation: (options) => refreshAfterEntityMutation(options),
+    refreshAfterEntityMutation: (options) => {
+      if (options?.removed && options.entityId) {
+        pendingPluginRemovals = [...pendingPluginRemovals, { id: options.entityId, root: projectInfo?.root }];
+        return Promise.resolve();
+      }
+      return refreshAfterEntityMutation(options);
+    },
     loadEraContexts: (eraIds) => loadEraContexts(eraIds),
     notifyProfileTimelineChanged: (eventId) => notifyProfileTimelineChanged(eventId),
     loadProjectStatus: (includeGit) => loadProjectStatus(includeGit),
@@ -478,7 +490,12 @@ function createLocation(groupId: string): LocationStore {
       }
       if (store !== focusedLocation() || locations.redirectEntry(store, entityId)) return;
       const open = () => openEntityById(entityId, store, external);
-      if (newTab) void openInNewTab(open, { entityId }, store);
+      if (newTab)
+        void openInNewTab(
+          open,
+          { entityId, destination: external || store.section === "language" ? "search" : undefined },
+          store,
+        );
       else void open();
     },
     runShellShortcut: (shortcut) => {
@@ -1819,7 +1836,10 @@ function openSidebarNavigationItem(key: string, intent: OpenIntent = "current") 
 
 function openHomeWithIntent(intent: OpenIntent) {
   if (intent !== "current") {
-    void openInNewTab((store) => store.openProjectHome(), { group: intent === "side" ? "other" : "same" });
+    void openInNewTab((store) => store.openProjectHome(), {
+      destination: "home",
+      group: intent === "side" ? "other" : "same",
+    });
     return;
   }
   const state = snapshotActiveTab();
@@ -2108,7 +2128,7 @@ function shellLocationAvailable(target: ShellLocation) {
 }
 
 async function navigateShellHistory(direction: "back" | "forward", loc: LocationStore = focusedLocation()) {
-  if (shellNavigationBusy) return;
+  if (modalOverlayOpen || shellNavigationBusy) return;
   if (dismissTransientMenus()) return;
   const current = loc.currentShellLocation();
   const tab = locations.tab(loc);
@@ -2198,7 +2218,7 @@ async function switchToTab(tabId: string): Promise<boolean> {
  */
 async function openInNewTab(
   navigate: (store: LocationStore) => Promise<unknown>,
-  options: { group?: "same" | "other"; position?: "after-active" | "end"; dedupe?: boolean; entityId?: string } = {},
+  options: NewTabOptions & { group?: "same" | "other" } = {},
   loc: LocationStore = focusedLocation(),
 ): Promise<void> {
   if (!ready || shellNavigationBusy) return;
@@ -2319,24 +2339,6 @@ function pruneUnavailableShellTabs() {
       Date.now(),
     ),
   );
-}
-
-function closeTabsForEntity(entityId: string) {
-  const activeIds = new Set(shellTabs.groups.map((group) => group.activeTabId));
-  const ids = shellTabs.groups.flatMap((group) =>
-    group.tabs
-      .filter((tab) => {
-        if (activeIds.has(tab.id)) return false;
-        const location = tab.location;
-        return (location.kind === "workspace" || location.kind === "plugin") && location.entityId === entityId;
-      })
-      .map((tab) => tab.id),
-  );
-  if (ids.length === 0) return;
-  const now = Date.now();
-  let next = shellTabs;
-  for (const id of ids) next = closeTab(next, id, now, homeNewTab());
-  publishTabs(next);
 }
 
 async function openSettingsTab(nextSection?: SettingsSection) {
@@ -2804,13 +2806,26 @@ function removeEntityFromCache(id: string) {
   entities = entities.filter((entity) => entity.id !== id);
 }
 
+// Language may report a committed deletion while a tab is changing. Let that
+// operation finish before taking the snapshot used to close the entry's tabs.
+let pendingPluginRemovals = $state.raw<{ id: string; root?: string }[]>([]);
+$effect(() => {
+  if (!ready || shellNavigationBusy || projectTransitionBusy || !pendingPluginRemovals.length) return;
+  const [next, ...rest] = pendingPluginRemovals;
+  pendingPluginRemovals = rest;
+  if (next.root !== projectInfo?.root) return;
+  shellNavigationBusy = true;
+  void untrack(() => refreshAfterEntityMutation({ entityId: next.id, removed: true }))
+    .catch((cause) => (error = friendlyError(cause)))
+    .finally(() => (shellNavigationBusy = false));
+});
+
 /** Patch one entity (or drop it) and re-query the current collection page/counts. */
 async function refreshAfterEntityMutation(options?: { entityId?: string; removed?: boolean }) {
   let affectedEntity = options?.entityId ? entities.find((entity) => entity.id === options.entityId) : undefined;
   if (options?.removed && options.entityId) {
-    locations.entryRemoved(options.entityId);
-    closeTabsForEntity(options.entityId);
     removeEntityFromCache(options.entityId);
+    await locations.entryRemoved(options.entityId, homeNewTab());
   } else if (options?.entityId) {
     try {
       const loaded = await project.getEntity(options.entityId);
@@ -3367,6 +3382,43 @@ async function openEntityById(entityId: string, loc: LocationStore = focusedLoca
   await loc.selectEntity(target);
 }
 
+async function openGraphEntity(payload: unknown) {
+  const { pluginId, instanceId, entityId } = (payload ?? {}) as {
+    pluginId?: unknown;
+    instanceId?: unknown;
+    entityId?: unknown;
+  };
+  if (pluginId !== "daena.lore" || (instanceId !== null && typeof instanceId !== "string")) return;
+  if (typeof entityId !== "string" || !entityId || entityId.length > 128 || entityId.trim() !== entityId) return;
+  const blocked = () => !ready || modalOverlayOpen || shellNavigationBusy || projectTransitionBusy || closingWebviews;
+  if (blocked()) return;
+  const ref = instanceId === null ? null : { pluginId, instanceId };
+  const owner = () => (ref ? visibleWebviewOwner(ref) : focusedLocation());
+  const store = owner();
+  if (!store || (ref && !store.projectionSandboxOpen("lore")) || !focusWebviewOwner(store)) return;
+  // Reopening the graph creates a new view under the same tab and webview IDs.
+  const graphView = store.sandboxView;
+  const tabId = locations.tab(store)?.id;
+  const root = projectInfo?.root;
+  // The graph is a snapshot. Check both the entry and its source again before creating a tab.
+  const current = () =>
+    !blocked() &&
+    root === projectInfo?.root &&
+    locations.tab(store)?.id === tabId &&
+    store === focusedLocation() &&
+    owner() === store &&
+    (!ref || (store.sandboxView === graphView && store.projectionSandboxOpen("lore")));
+  try {
+    const entity = await project.getEntity(entityId);
+    if (!current() || !entity || entity.deleted || sectionForEntityType(entity.entity_type) !== "lore") return;
+    if (locations.redirectEntry(store, entityId)) return;
+    if (!entities.some((candidate) => candidate.id === entityId)) entities = [...entities, entity];
+    await openInNewTab((target) => target.selectSearchResult(entity), { entityId, destination: "search" }, store);
+  } catch (cause) {
+    if (current()) error = friendlyError(cause);
+  }
+}
+
 function handlePortableFilesChanged(paths: string[]) {
   if (paths.length === 0) return;
   projectDiagnostics = [
@@ -3846,10 +3898,18 @@ async function selectQuickOpenItem(item: QuickOpenItem, intent: OpenIntent = "cu
     return;
   }
   const workspaceDestination = action.kind === "destination" && action.destination.startsWith("navigation:");
+  const destination =
+    action.kind === "entity"
+      ? "search"
+      : action.kind === "map-feature"
+        ? "map"
+        : action.kind === "destination" && action.destination === "home"
+          ? "home"
+          : undefined;
   if (intent !== "current")
     await openInNewTab(
       run,
-      { dedupe: !workspaceDestination, entityId, group: intent === "side" ? "other" : "same" },
+      { dedupe: !workspaceDestination, entityId, destination, group: intent === "side" ? "other" : "same" },
       loc,
     );
   else await run(loc);
@@ -3859,20 +3919,28 @@ async function openEntityEditDialog(
   target: Entity | null = focusedLocation().selected,
   loc: LocationStore = focusedLocation(),
 ) {
-  if (projectDiagnostics.length > 0) return;
+  if (shellNavigationBusy || projectTransitionBusy || projectDiagnostics.length > 0) return;
   if (!target || locations.redirectEntry(loc, target.id)) return;
+  const tabId = locations.tab(loc)?.id;
+  const canOpen = () =>
+    !shellNavigationBusy &&
+    !projectTransitionBusy &&
+    locations.tab(loc)?.id === tabId &&
+    loc.selected?.id === target.id;
   if (loc.selected?.id === target.id) {
     if (!(await loc.flushAutoSave())) return;
   } else {
     await loc.selectEntity(target);
     if (!(await loc.flushAutoSave())) return;
   }
+  if (!canOpen()) return;
   try {
     const loaded = await project.getEntity(target.id);
+    if (!canOpen()) return;
     if (loaded && !loaded.deleted) upsertEntityInCache(loaded);
   } catch {}
   const current = entities.find((entity) => entity.id === target.id) ?? loc.selected ?? target;
-  if (!locations.owner(loc) || loc.selected?.id !== target.id) return;
+  if (!canOpen()) return;
   entityEditDialog = { owner: loc, entity: current, name: current.name, entityType: current.entity_type, busy: false };
   loc.entityMutation.reset();
   setTimeout(() => document.getElementById("entity-edit-name")?.focus(), 0);
@@ -3886,66 +3954,76 @@ function closeEntityEditDialog() {
 }
 
 async function saveEntityEditDialog() {
-  if (!entityEditDialog) return;
-  const loc = entityEditDialog.owner;
-  const trimmed = entityEditDialog.name.trim();
+  const dialog = entityEditDialog;
+  if (!dialog || dialog.busy) return;
+  const loc = dialog.owner;
+  const trimmed = dialog.name.trim();
   if (!trimmed) {
     error = "Name cannot be empty.";
     return;
   }
-  const current = entityEditDialog.entity;
+  const current = dialog.entity;
   const fresh = entities.find((e) => e.id === current.id) ?? current;
   const nameChanged = trimmed !== fresh.name;
-  const typeChanged = (entityEditDialog.entityType ?? null) !== (fresh.entity_type ?? null);
+  const typeChanged = (dialog.entityType ?? null) !== (fresh.entity_type ?? null);
   if (!nameChanged && !typeChanged) {
     closeEntityEditDialog();
     return;
   }
-  if (!fresh.revision) {
-    try {
-      const loaded = await project.getEntity(current.id);
-      if (loaded && !loaded.deleted) {
-        upsertEntityInCache(loaded);
-        entityEditDialog.entity = loaded;
+  dialog.busy = true;
+  try {
+    if (!fresh.revision) {
+      try {
+        const loaded = await project.getEntity(current.id);
+        if (loaded && !loaded.deleted) {
+          upsertEntityInCache(loaded);
+          dialog.entity = loaded;
+        }
+      } catch {}
+      if (entityEditDialog !== dialog) return;
+      const refreshed = entities.find((e) => e.id === current.id) ?? dialog.entity;
+      if (!refreshed?.revision) {
+        error = "The entity revision is unavailable. Reload the project and try again.";
+        return;
       }
-    } catch {}
-    const refreshed = entities.find((e) => e.id === current.id) ?? entityEditDialog.entity;
-    if (!refreshed?.revision) {
-      error = "The entity revision is unavailable. Reload the project and try again.";
+      dialog.entity = refreshed;
+    }
+    const target = entities.find((e) => e.id === current.id) ?? dialog.entity;
+    const result = await loc.entityMutation.run(async () => {
+      return project.updateEntity(
+        target.id,
+        nameChanged ? trimmed : null,
+        typeChanged ? (dialog.entityType ?? null) : null,
+        { expectedRevision: target.revision },
+      );
+    }, trimmed);
+    if (!result.ok) {
+      error = friendlyError(result.error);
       return;
     }
-    entityEditDialog.entity = refreshed;
+    const updated = result.value;
+    if (loc.selected?.id === updated.id) loc.selected = updated;
+    await refreshAfterEntityMutation({ entityId: updated.id });
+    if (entityEditDialog !== dialog) return;
+    if (!locations.owner(loc) || loc.selected?.id !== updated.id) {
+      closeEntityEditDialog();
+      return;
+    }
+    if (typeChanged) {
+      const newSection = sectionForEntityType(updated.entity_type);
+      if (newSection && newSection !== loc.section) loc.section = newSection;
+      loc.applyCollectionTabForEntityType(updated.entity_type);
+      await loc.loadSelectedState(updated);
+    } else {
+      await loc.loadSelectedState(updated).catch(() => {});
+    }
+    // Keep Saved chrome in the editor footer briefly; cancel path still resets via closeEntityEditDialog.
+    if (entityEditDialog !== dialog) return;
+    entityEditDialog = null;
+    loc.scheduleClearSavedMutation();
+  } finally {
+    dialog.busy = false;
   }
-  const target = entities.find((e) => e.id === current.id) ?? entityEditDialog.entity;
-  entityEditDialog.busy = true;
-  const result = await loc.entityMutation.run(async () => {
-    return project.updateEntity(
-      target.id,
-      nameChanged ? trimmed : null,
-      typeChanged ? (entityEditDialog!.entityType ?? null) : null,
-      { expectedRevision: target.revision },
-    );
-  }, trimmed);
-  if (!result.ok) {
-    error = friendlyError(result.error);
-    if (entityEditDialog) entityEditDialog.busy = false;
-    return;
-  }
-  const updated = result.value;
-  if (loc.selected?.id === updated.id) loc.selected = updated;
-  await refreshAfterEntityMutation({ entityId: updated.id });
-  if (loc.selected?.id !== updated.id || entityEditDialog?.owner !== loc) return;
-  if (typeChanged) {
-    const newSection = sectionForEntityType(updated.entity_type);
-    if (newSection && newSection !== loc.section) loc.section = newSection;
-    loc.applyCollectionTabForEntityType(updated.entity_type);
-    await loc.loadSelectedState(updated);
-  } else {
-    await loc.loadSelectedState(updated).catch(() => {});
-  }
-  // Keep Saved chrome in the editor footer briefly; cancel path still resets via closeEntityEditDialog.
-  entityEditDialog = null;
-  loc.scheduleClearSavedMutation();
 }
 async function renameSelected() {
   return openEntityEditDialog();
@@ -3956,20 +4034,38 @@ async function archiveEntity(
   options?: { skipConfirm?: boolean; returnFocus?: HTMLElement | null },
   loc: LocationStore = focusedLocation(),
 ) {
-  if (projectDiagnostics.length > 0 || locations.redirectEntry(loc, target.id)) return;
-  if (loc.selected?.id === target.id && !(await loc.flushAutoSave())) return;
+  if (shellNavigationBusy || projectTransitionBusy || projectDiagnostics.length > 0) return;
+  shellNavigationBusy = true;
+  try {
+    const archived = await locations.withArchiveGuard(loc, target.id, () => commitArchive(target, loc));
+    await tick();
+    if (options?.returnFocus && document.contains(options.returnFocus)) options.returnFocus.focus();
+    else if (archived) {
+      const destination = focusedLocation();
+      const nextFocus =
+        destination.collectionListElement?.querySelector<HTMLElement>(".collection-item-main, .row-actions-trigger") ??
+        destination.collectionPaneElement?.querySelector<HTMLElement>("button, [href], input");
+      nextFocus?.focus();
+    }
+  } finally {
+    shellNavigationBusy = false;
+  }
+}
+
+async function commitArchive(target: Entity, loc: LocationStore) {
   const owning = contextOwningEntityType(target.entity_type ?? "", loc);
   const result = await loc.entityMutation.run(async () => {
     const loaded = await project.getEntity(target.id);
     const current = loaded && !loaded.deleted ? loaded : (entities.find((entity) => entity.id === target.id) ?? target);
     if (!current.revision) throw new Error("The entity revision is unavailable. Reload the project and try again.");
+    if (loc.selected?.id === target.id && !locations.draftsClean([loc]))
+      throw new Error("The entry changed while archiving. Save your edits and try again.");
     await owning.entities.delete(current.id as UUID, { expectedRevision: current.revision });
     return current.name;
   }, target.name);
   if (!result.ok) {
     error = friendlyError(result.error);
-    queueMicrotask(() => options?.returnFocus?.focus());
-    return;
+    return false;
   }
   // Toast is the success signal for archive; do not leave a lingering Saved chrome.
   loc.entityMutation.reset();
@@ -3983,14 +4079,7 @@ async function archiveEntity(
       void openProjectCenterTab("archive");
     },
   });
-  await tick();
-  const nextFocus =
-    options?.returnFocus && document.contains(options.returnFocus)
-      ? options.returnFocus
-      : (loc.collectionListElement?.querySelector<HTMLElement>(".collection-item-main, .row-actions-trigger") ??
-        loc.collectionPaneElement?.querySelector<HTMLElement>("button, [href], input") ??
-        null);
-  nextFocus?.focus();
+  return true;
 }
 
 async function archiveSelected(loc: LocationStore = focusedLocation()) {
@@ -4992,7 +5081,7 @@ onMount(() => {
     event.returnValue = "";
   };
   const handleHistoryKey = (event: KeyboardEvent) => {
-    if (!ready || !event.altKey || event.metaKey || event.ctrlKey || event.shiftKey) return;
+    if (!ready || modalOverlayOpen || !event.altKey || event.metaKey || event.ctrlKey || event.shiftKey) return;
     if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
     // In a text field or editor, Alt+arrows move the caret by word.
     if (
@@ -5165,11 +5254,21 @@ onMount(() => {
       unlistenWebviewShown = cleanup;
     })
     .catch(() => {});
+  let unlistenGraphEntity: (() => void) | undefined;
+  void listen<unknown>("lore-open-entity", (event) => void openGraphEntity(event.payload))
+    .then((cleanup) => {
+      unlistenGraphEntity = cleanup;
+    })
+    .catch(() => {});
   let unlistenShellShortcut: (() => void) | undefined;
   void listen<unknown>("shell-shortcut", (event) => {
     if (isTabShortcut(event.payload)) return runShellShortcut(event.payload);
     const { shortcut, instanceId } = (event.payload ?? {}) as { shortcut?: unknown; instanceId?: unknown };
-    if (isTabShortcut(shortcut) && (instanceId === null || focusWebview(event.payload))) runShellShortcut(shortcut);
+    if (
+      (isTabShortcut(shortcut) || isHistoryShortcut(shortcut)) &&
+      (instanceId === null || focusWebview(event.payload))
+    )
+      runShellShortcut(shortcut);
   })
     .then((cleanup) => {
       unlistenShellShortcut = cleanup;
@@ -5212,6 +5311,7 @@ onMount(() => {
     unlistenWebviewFocus?.();
     unlistenWebviewShown?.();
     unlistenShellShortcut?.();
+    unlistenGraphEntity?.();
     unlistenWritingState?.();
   };
 });
@@ -5745,7 +5845,7 @@ function panelId(group: ShellTabGroup) {
           })}
           panelId={panelId(group)}
           busy={shellNavigationBusy}
-          canReopen={shellTabs.closed.length > 0}
+          canReopen={locations.canReopen(group)}
           bind:popoverOpen={
             () => popoverGroup === group.id,
             (open) => {

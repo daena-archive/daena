@@ -4,17 +4,31 @@ import type { ShellLocation, ShellNavigationHistory } from "../navigation/histor
 import { recordShellLocation } from "../navigation/history.ts";
 import {
   activeTab,
+  activateTab,
+  canReopenClosedTab,
+  closeTabsForEntity,
   conflictingEntryGroup,
+  findTabByIdentity,
   focusGroup,
   groupActiveTab,
   liveEntryId,
   openTab,
-  moveTabToGroup,
+  openTabToSide,
   TAB_GROUP_LIMIT,
+  tabIdentity,
+  type NewTab,
   updateTab,
   type ShellTab,
+  type ShellTabGroup,
   type ShellTabsState,
 } from "../navigation/tabs.ts";
+
+export type NewTabOptions = {
+  position?: "after-active" | "end";
+  entityId?: string;
+  dedupe?: boolean;
+  destination?: "home" | "search" | "map" | "wiki";
+};
 
 type GroupHost = {
   read(): ShellTabsState;
@@ -85,8 +99,29 @@ export class LocationGroups {
 
   /** Direct navigation may be ahead of the last debounced snapshot. */
   redirectEntry(store: LocationStore, entityId: string): boolean {
+    if (this.all().some((candidate) => candidate.archivingEntityId === entityId)) return true;
     const owner = this.owner(store);
     return !owner || this.redirectConflict(owner.id, entityId);
+  }
+
+  /** Freeze the shell editor before draining debounced input. A native
+   * editor still needs to answer its leave prompt before it can be hidden. */
+  async withArchiveGuard(store: LocationStore, entityId: string, commit: () => Promise<boolean>) {
+    if (store.archivingEntityId !== null || this.redirectEntry(store, entityId)) return false;
+    store.archivingEntityId = entityId;
+    try {
+      const active = liveEntryId(store.currentShellLocation()) === entityId;
+      if (active && (await this.guard([store]))) return false;
+      if (!active && store.selected?.id === entityId && !(await store.flushAutoSave())) return false;
+      const native = active && (store.writingWebview.mounted || store.languageWebview.mounted) ? [store] : [];
+      return await this.withConfirmedWebviews(
+        native,
+        "The entry stayed open because the last edits could not be confirmed.",
+        commit,
+      );
+    } finally {
+      store.archivingEntityId = null;
+    }
   }
 
   /** Home, settings and Tree can uncover a selection without restoring a tab. */
@@ -101,8 +136,12 @@ export class LocationGroups {
     }
   }
 
-  /** A covered selection can be revealed again without a lookup or tab restore. */
-  entryRemoved(entityId: string) {
+  /** The deletion has succeeded. Snapshot both editors before clearing any
+   * selection, including those covered by Home, settings or a Tree. */
+  async entryRemoved(entityId: string, replacement: NewTab) {
+    const initial = this.host.read();
+    const before = this.snapshot();
+    const next = closeTabsForEntity(before, entityId, Date.now(), replacement);
     for (const store of this.all()) {
       if (store.selected?.id === entityId) store.clearSelection();
       if (store.loreWikiEntityId === entityId) store.loreWikiEntityId = null;
@@ -112,6 +151,26 @@ export class LocationGroups {
         store.treeRestoreNonce += 1;
       }
     }
+    if (next === before) return;
+    // Only one editor can own the archived entry. Other groups can lose
+    // inactive copies without saving, releasing or reloading their editors.
+    const owner = before.groups.find((group) => liveEntryId(groupActiveTab(group).location) === entityId);
+    if (!owner) {
+      this.host.write(next);
+      return;
+    }
+    const arrival = next.groups.find((group) => group.id === owner.id);
+    const target = arrival && liveEntryId(groupActiveTab(arrival).location);
+    const targets = new Map<string, string>();
+    if (target) targets.set(target, owner.id);
+    await this.withTargets(targets, async () => {
+      await this.release(this.get(owner.id));
+      this.installWithCurrentHistory(initial, next);
+      if (arrival) {
+        await this.restore(owner.id);
+        this.host.write(this.snapshot());
+      }
+    });
   }
 
   private redirectConflict(groupId: string, entityId: string, departing: LocationStore[] = []) {
@@ -263,6 +322,11 @@ export class LocationGroups {
       return false;
     }
 
+    this.installWithCurrentHistory(initial, next);
+    return true;
+  }
+
+  private installWithCurrentHistory(initial: ShellTabsState, next: ShellTabsState) {
     // Keep history callbacks received during a save, prompt or native teardown.
     // Follow moved or closed tabs by id across groups and the closed stack.
     const current = this.host.read();
@@ -281,7 +345,6 @@ export class LocationGroups {
       };
     }
     this.install(next);
-    return true;
   }
 
   /** Opening to the side leaves the source editor in place. Only the destination can need a save. */
@@ -308,9 +371,7 @@ export class LocationGroups {
     const before = this.snapshot();
     const now = Date.now();
     const home = { id, location: { kind: "home" }, title: "Home", icon: { kind: "home" } } as const;
-    const next = other
-      ? openTab(focusGroup(before, other.id), home, now)
-      : moveTabToGroup(openTab(before, home, now, { activate: false }), id, "new-right", now);
+    const next = openTabToSide(before, home, now);
     if (activeTab(next).id !== id) return false;
     const targets = new Map<string, string>();
     if (entityId !== undefined) targets.set(entityId, next.activeGroupId);
@@ -329,13 +390,46 @@ export class LocationGroups {
     });
   }
 
+  canReopen(group: ShellTabGroup) {
+    const state = this.host.read();
+    if (!state.closed.length || group.tabs.length < TAB_GROUP_LIMIT) return state.closed.length > 0;
+    return canReopenClosedTab(this.snapshot(), group);
+  }
+
+  private destinationIdentity(store: LocationStore, { destination, entityId }: NewTabOptions) {
+    if (destination === "home") return "home";
+    if (!entityId) return null;
+    if (destination === "wiki") return tabIdentity({ kind: "workspace", section: "lore", view: "wiki", entityId });
+    if (destination === "map") {
+      const item = store.ctx.mapsNavigationItem();
+      return item && tabIdentity({ kind: "plugin", key: item.key, entityId });
+    }
+    return store.entryTabIdentity(entityId, destination === "search");
+  }
+
   /** Open a copy for navigation only after checking the target and guarding the origin. */
   async openNewTab(
     store: LocationStore,
     id: string,
-    options: { position?: "after-active" | "end"; entityId?: string },
+    options: NewTabOptions,
     navigate: () => Promise<void>,
   ): Promise<ShellTab | null> {
+    const group = this.owner(store);
+    if (!group || group.id !== this.host.read().activeGroupId) return null;
+    if (group.tabs.length >= TAB_GROUP_LIMIT) {
+      if (options.entityId !== undefined && this.redirectEntry(store, options.entityId)) return null;
+      const identity = options.dedupe !== false && this.destinationIdentity(store, options);
+      if (identity) {
+        const state = this.snapshot();
+        const existing = identity !== tabIdentity(activeTab(state).location) && findTabByIdentity(state, identity);
+        if (existing) {
+          await this.apply((before) => activateTab(before, existing.id, Date.now()));
+          return null;
+        }
+      }
+      store.ctx.setError(`This group has reached the limit of ${TAB_GROUP_LIMIT} tabs. Close a tab to open another.`);
+      return null;
+    }
     return this.navigate(store, options.entityId, async () => {
       const initial = this.host.read();
       const before = this.snapshot();

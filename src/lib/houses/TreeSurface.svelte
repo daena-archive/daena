@@ -1439,10 +1439,11 @@ function applyRelationshipDelete(id: string) {
                 onEditIdentity={onEditPersonIdentity}
                 onArchive={onArchivePerson
                   ? async (id) => {
+                      // Archiving the root closes this tab. Let the shell choose its successor.
+                      if (rootId === id) return onArchivePerson(id);
                       await onArchivePerson(id);
                       selectedPersonId = null;
                       if (houseId) void reloadActiveHouse(true);
-                      else if (rootId === id) goToLanding();
                       else if (rootId) void loadRoot(rootId, true);
                     }
                   : undefined}

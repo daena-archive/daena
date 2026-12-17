@@ -259,6 +259,14 @@ It opens beside the original, or after the pinned tabs if the original
 is pinned. If the entry is already open in the other pane, that pane
 receives focus.
 
+In the World graph, click a node to inspect its connections. Command-click
+on macOS, Ctrl-click on Windows or Linux, or middle-click to open the
+entry in a Library tab. If the entry is already open, its tab gets focus.
+
+In Language, World graph and Chronology, use Option+Left and Option+Right
+on macOS or Alt+Left and Alt+Right on Windows and Linux to move through
+the tab's history. Text fields and editors keep their usual arrow keys.
+
 ### Side-by-side tabs
 
 Choose **Open to the side** from a rail or collection row menu, Alt-click a

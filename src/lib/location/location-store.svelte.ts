@@ -139,6 +139,7 @@ import { classifyMutationError } from "$lib/houses/mutations";
 import { isKinshipRelationshipType } from "$lib/houses/model";
 import { createMutationController } from "$lib/entity-lifecycle/mutationState";
 import type { MutationSnapshot } from "$lib/entity-lifecycle/mutationState";
+import { tabIdentity } from "$lib/navigation/tabs";
 
 /** A plugin view the sidebar offers: a host surface, a sandboxed webview or the maps editor. */
 export type PluginNavigationItem = {
@@ -506,6 +507,8 @@ export class LocationStore {
   languageLeavePending = $state(false);
   /** The outgoing child stays attached while the shell confirms its last edits. */
   webviewFrozen = $state(false);
+  /** Block new input until archive either changes the tab or returns its editor. */
+  archivingEntityId = $state<string | null>(null);
   /** A pane the shell asked the mounted Language webview to show and has not yet seen confirmed. */
   languagePaneRequest: LanguagePane | null = null;
   /** Mount state of the Writing webview: `mounted` while its content pane element exists, `ready` after it reports ready. */
@@ -2399,15 +2402,34 @@ export class LocationStore {
     this.projectHomeOpen = false;
   }
 
-  async selectSearchResult(entity: Entity) {
-    if (this.ctx.redirectEntry(entity.id)) return;
-    if (!(await this.flushAutoSave())) return;
+  private searchResultSection(entity: Entity): WorkspaceSection {
     const owner = this.ctx.workspaceSectionOrder.find((target) =>
       this.ctx
         .manifestForWorkspaceSection(target)
         ?.schemas.some((schema) => schemaEntityTypeIds(schema).includes(entity.entity_type ?? "")),
     );
-    const nextSection: WorkspaceSection = owner && owner !== "maps" ? owner : "lore";
+    return owner && owner !== "maps" ? owner : "lore";
+  }
+
+  /** Resolve the same view as selectEntity or selectSearchResult without
+   * mounting a temporary editor in a full group. */
+  entryTabIdentity(entityId: string, search: boolean) {
+    const entity = this.ctx.entities.find((entry) => entry.id === entityId);
+    const section = search && entity ? this.searchResultSection(entity) : this.section;
+    let view = "default";
+    if (section === "lore") view = !search && this.loreWikiOpen ? "wiki" : "library";
+    if (section === "houses") view = search ? "houses" : this.housesView;
+    if (section === "writing" || section === "timeline") {
+      const tab = entity && collectionTabForEntityType(this.ctx.collectionTabsFor(section), entity.entity_type);
+      view = tab?.id ?? (section === "writing" ? this.writingView : this.timelineView);
+    }
+    return tabIdentity({ kind: "workspace", section, view, entityId });
+  }
+
+  async selectSearchResult(entity: Entity) {
+    if (this.ctx.redirectEntry(entity.id)) return;
+    if (!(await this.flushAutoSave())) return;
+    const nextSection = this.searchResultSection(entity);
     if (this.section === "language" && nextSection !== "language" && !(await this.canLeaveLanguageSection())) return;
     const departure = this.currentShellLocation();
     if (this.showSettings && !(await this.ctx.dismissSettings())) return;
@@ -2667,23 +2689,24 @@ export class LocationStore {
     if (this.section === "houses") return this.switchHousesView(view);
   }
 
-  async restoreShellEntity(entityId: string | null) {
-    if (!entityId) {
-      if (this.selected) this.clearSelection();
-      return null;
-    }
+  private async resolveShellEntity(entityId: string) {
     let entity = this.ctx.entities.find((candidate) => candidate.id === entityId) ?? null;
     if (!entity) {
       try {
         const loaded = await this.ctx.project.getEntity(entityId);
         entity = loaded;
-        if (loaded && !this.ctx.entities.some((candidate) => candidate.id === loaded.id))
+        if (loaded && !loaded.deleted && !this.ctx.entities.some((candidate) => candidate.id === loaded.id))
           this.ctx.appendEntityToCache(loaded);
       } catch {
         entity = null;
       }
     }
-    if (!entity || entity.deleted) {
+    return entity && !entity.deleted ? entity : null;
+  }
+
+  async restoreShellEntity(entityId: string | null) {
+    const entity = entityId && (await this.resolveShellEntity(entityId));
+    if (!entity) {
       if (this.selected) this.clearSelection();
       return null;
     }
@@ -2717,6 +2740,10 @@ export class LocationStore {
           await this.switchWritingView(target.writingView);
         } else if (target.section === "houses") {
           if (target.view === "tree") {
+            // A tree root is not the editor selection, but it can also have
+            // been archived while this tab was on the closed stack.
+            if (target.entityId && !(await this.resolveShellEntity(target.entityId)))
+              target = { ...target, entityId: null, moduleState: null };
             this.treeRootId = target.entityId;
             this.treeRestoreNonce += 1;
           }
@@ -2865,7 +2892,6 @@ export class LocationStore {
         return;
       case "entity-changed":
         if (event.deleted) {
-          if (this.selected?.id === event.entityId) this.clearSelection();
           void this.ctx.refreshAfterEntityMutation({ entityId: event.entityId, removed: true });
         } else {
           void this.ctx.refreshAfterEntityMutation({ entityId: event.entityId });

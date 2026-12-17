@@ -201,7 +201,7 @@ interface Props {
     navigateShellHistory: (direction: "back" | "forward") => Promise<void>;
     openInNewTab: (
       navigate: (store: LocationStore) => Promise<unknown>,
-      options: { entityId: string; group?: "same" | "other" },
+      options: { entityId: string; destination: "wiki"; group?: "same" | "other" },
       owner: LocationStore,
     ) => Promise<void>;
     openProjectCenterTab: (nextSection?: ProjectSection) => Promise<void>;
@@ -605,6 +605,7 @@ function observePanel(panel: HTMLElement) {
 
 <div
   class="location-view"
+  inert={loc.archivingEntityId !== null}
   class:constrained
   {@attach observePanel}
   onpointerdowncapture={onFocusGroup}
@@ -1098,7 +1099,7 @@ function observePanel(panel: HTMLElement) {
               if (intent === "side") await store.switchSection("lore");
               await store.openLoreWiki(id);
             },
-            { entityId: id, group: intent === "side" ? "other" : "same" },
+            { entityId: id, destination: "wiki", group: intent === "side" ? "other" : "same" },
             loc,
           )}
         nav={workspaceViewNavShown ? workspaceViewSwitcher : undefined} />
@@ -1138,14 +1139,9 @@ function observePanel(panel: HTMLElement) {
             await loc.selectEntity(entity);
           })();
         }}
-        onArchiveHouse={(houseId) => {
-          void (async () => {
-            const entity = entities.find((item) => item.id === houseId) ?? (await project.getEntity(houseId));
-            if (!entity) return;
-            await entityActions.archiveEntity(entity, { skipConfirm: true });
-            loc.treeRootId = null;
-            loc.treeSession = null;
-          })();
+        onArchiveHouse={async (houseId) => {
+          const entity = entities.find((item) => item.id === houseId) ?? (await project.getEntity(houseId));
+          if (entity) await entityActions.archiveEntity(entity, { skipConfirm: true });
         }}
         onRenameHouse={async (houseId, name) => {
           const entity = entities.find((item) => item.id === houseId) ?? (await project.getEntity(houseId));
@@ -1181,12 +1177,9 @@ function observePanel(panel: HTMLElement) {
             await entityActions.openEntityEditDialog(entity);
           })();
         }}
-        onArchivePerson={(personId) => {
-          void (async () => {
-            const entity = entities.find((item) => item.id === personId) ?? (await project.getEntity(personId));
-            if (!entity) return;
-            await entityActions.archiveEntity(entity, { skipConfirm: true });
-          })();
+        onArchivePerson={async (personId) => {
+          const entity = entities.find((item) => item.id === personId) ?? (await project.getEntity(personId));
+          if (entity) await entityActions.archiveEntity(entity, { skipConfirm: true });
         }}
         onBack={() => {
           const current = loc.currentShellLocation();
@@ -2124,7 +2117,8 @@ function observePanel(panel: HTMLElement) {
                         entityType: loc.selected?.entity_type,
                         fallback: workspace.activeModuleId(),
                       })}
-                      editable={!loc.selectedLoading &&
+                      editable={loc.archivingEntityId === null &&
+                        !loc.selectedLoading &&
                         !loc.selectedLoadError &&
                         projectDiagnostics.length === 0 &&
                         !loc.aiBusy &&

@@ -210,6 +210,8 @@ function onLanguageArchived(languageId: string) {
 }
 
 function roveTabs(event: KeyboardEvent, index: number) {
+  // Leave history chords for the webview's window keydown listener.
+  if (event.altKey && (event.key === "ArrowLeft" || event.key === "ArrowRight")) return;
   if (event.key !== "ArrowLeft" && event.key !== "ArrowRight" && event.key !== "Home" && event.key !== "End") {
     return;
   }

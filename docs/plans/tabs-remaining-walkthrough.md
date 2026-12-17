@@ -6,7 +6,7 @@ checkpoint should leave the app building and the checks green.
 Read this whole file before you start. Where it disagrees with an older plan
 document, this file wins. Update the older document to match what you build.
 
-**5.6 shortcuts and Duplicate tab implemented.** Keep-alive,
+**5.7b navigation implemented on `tabs-remaining`.** Keep-alive,
 the location store, the location view and
 store-local workbench state are on `main` through `5069c42`. Steps 5.4a
 and 5.4b landed on `tabs-remaining` in `80a34b9`, followed by the split
@@ -27,6 +27,8 @@ in order. Keep the app usable with one group through 5.4b.
 | 5.4c | Enable the split toolbar, divider, folded layout, menus and drag targets. Keep the one-webview limit for this step. | Split, resize, fold, switch, widen and restart. Verify focus, both histories, saved edits and the divider. |
 | 5.5 | Route native focus, events, visibility, retention and teardown per instance. | Edit two manuscripts in the desktop app. Switching or hiding one leaves the other editor and its undo history intact. |
 | 5.6 | Finish shortcuts, native menus, plugin bundles and user docs. | Check each chord from both shell and plugin focus, run the full suite and record the desktop results. |
+| 5.7a | Fix fallback Home IDs, modal history, group capacity and archive handling. | Open Writing from a fallback tab, save an identity edit after Alt+Left, round-trip a full group and archive duplicate entries. |
+| 5.7b | Open graph entries in tabs and forward plugin history shortcuts. | Inspect and open nodes, reuse open entries and exercise Back and Forward in Language, World graph and Chronology. |
 
 Run the branch report's high-risk checks for quit, conflicts and hidden
 keyboard focus before enabling the split. Compare memory with three live
@@ -1591,3 +1593,65 @@ Formatting and diff checks passed. After changing the OpenLayers polygon
 imports to type-only imports, the production build completed without
 warnings. The native vector map checks and Svelte checks passed again.
 Native Windows and Linux checks remain open.
+
+### 2026-12-17 · 5.7a tab fixes
+
+The macOS Tauri fixture opened Writing from a Home tab created when a
+close exposed another copy of the other pane's entry. The parser also
+repairs old `home` and `home-N` IDs in open and closed tabs. With Edit
+identity open, Alt+Left and a forwarded Back command kept the original
+entry selected. Saving the new name dismissed the dialog.
+
+At 100 tabs, Reopen focused an existing copy when possible. When it
+needed another slot, the active tab and closed stack survived a save
+and reload. Opening to the side produced groups of 100 and 1.
+
+Archiving a Lore entry closed both copies and restored the neighbour.
+Reopening showed the workspace without the archived entry. Archiving
+the last entry left Home. The fixture also verified Writing teardown.
+Store and reducer tests cover pinned tabs, covered selections, removal
+of an empty group and reopening a missing tree root.
+
+The follow-up checks delayed project reads during archive and Back.
+The pane stopped accepting edits during archive, and restoring the
+entry recovered the text typed immediately before archive. Edit
+identity stayed closed during Back and worked again after navigation.
+Tests also cover a save completing after the selection changes.
+
+With 100 tabs, opening an existing inactive entry now switches to its
+tab. The macOS fixture verified that Reopen uses the live location
+after navigation within a tab. When loading an oversized legacy group,
+the active tab stays open and displaced tabs go on the existing
+ten-entry closed stack. Migration tests verify pins and history across
+save, reload and reopen.
+
+The section 0 checks passed. Svelte reported zero errors and warnings.
+The desktop and plugin host suites passed 299 tests with 3 ignored.
+Atlas initially exceeded its five-second amplification budget. The
+Maps suite passed with `RUST_TEST_THREADS=3` and the original budget.
+Native Windows and Linux checks remain open.
+
+### 2026-12-17 · 5.7b navigation
+
+The macOS Tauri fixture dispatched mouse and keyboard events inside the
+native child webviews. A plain click selected the World graph node.
+Command-click opened its Library entry in a new tab. Middle-click reused
+that tab. Opening an entry already visible in the other group kept one
+tab per group. Leaving the graph during a delayed lookup cancelled the
+open. A subsequent event from that graph was ignored.
+
+Back and Forward worked in Language, World graph and Chronology.
+Option+Left in an input stayed in the field. In a split, Back from the
+graph acted on its own tab while the other group held focus.
+
+After review, the macOS fixture also verified Back and Forward with
+focus on the Language pane tabs. Plain Left still wrapped from Overview
+to Samples. Both history keys left Sound charts open when focus stayed
+on View charts. Reopening the graph in the same tab invalidated a
+pending lookup. Middle-click ignored the empty corner of a rounded
+node and opened the entry from its centre.
+
+The section 0 checks passed with 0 Svelte errors or warnings, 300 Rust
+tests passed and 3 ignored. Maps ran with `RUST_TEST_THREADS=3`. The
+Ctrl-click mapping has automated coverage. Native Windows and Linux
+checks remain open.

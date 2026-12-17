@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import { stripTypeScriptTypes } from "node:module";
+import vm from "node:vm";
+import { historyShortcutForKey } from "../packages/modules/history-shortcuts.ts";
 import {
   DEFAULT_LANGUAGE_PANE,
   LANGUAGE_STATE_EVENT_TYPE,
@@ -47,6 +50,33 @@ for (const pane of ["overview", "lexicon", "sounds", "writing", "grammar", "form
 }
 assert.equal(isLanguagePane("guides"), false);
 assert.equal(isLanguagePane(undefined), false);
+
+// The pane tab's key handler runs before the webview's bubbling history listener.
+{
+  const workspace = fs.readFileSync("packages/modules/language/src/LanguageWorkspace.svelte", "utf8");
+  const handler = workspace.match(/function roveTabs\([\s\S]*?\n\}/)[0];
+  const clicks = [];
+  const buttons = [0, 1, 2].map((i) => ({ focus() {}, click: () => clicks.push(i) }));
+  const context = { paneListEl: { querySelectorAll: () => buttons } };
+  vm.runInNewContext(stripTypeScriptTypes(handler), context);
+  const press = (key, altKey) => {
+    const event = {
+      key,
+      altKey,
+      defaultPrevented: false,
+      preventDefault() {
+        this.defaultPrevented = true;
+      },
+    };
+    context.roveTabs(event, 0);
+    return historyShortcutForKey(event);
+  };
+  assert.equal(press("ArrowLeft", true), "history-back");
+  assert.equal(press("ArrowRight", true), "history-forward");
+  assert.deepEqual(clicks, []);
+  for (const key of ["ArrowLeft", "ArrowRight", "Home", "End"]) assert.equal(press(key, false), null);
+  assert.deepEqual(clicks, [2, 1, 0, 2]);
+}
 
 // Final checks are silent only for an explicit flag.
 const finalCheck = { type: "language.can-leave", requestId: "r-final", finalCheck: true };

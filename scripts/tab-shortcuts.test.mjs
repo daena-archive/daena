@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import assert from "node:assert/strict";
+import { historyShortcutForKey } from "../packages/modules/history-shortcuts.ts";
 import {
   TAB_SHORTCUTS as shellShortcuts,
   isTabShortcut,
@@ -29,6 +30,67 @@ import {
 
 const base = { metaKey: false, ctrlKey: false, altKey: false, shiftKey: false, repeat: false };
 const press = (key, mods = {}) => ({ ...base, key, ...mods });
+
+for (const [key, shortcut] of [
+  ["ArrowLeft", "history-back"],
+  ["ArrowRight", "history-forward"],
+]) {
+  const event = press(key, { altKey: true });
+  assert.equal(historyShortcutForKey(event), shortcut);
+  assert.equal(historyShortcutForKey({ ...event, repeat: true }), shortcut);
+  for (const extra of ["defaultPrevented", "isComposing", "metaKey", "ctrlKey", "shiftKey"])
+    assert.equal(historyShortcutForKey({ ...event, [extra]: true }), null);
+  assert.equal(historyShortcutForKey(press(key)), null);
+}
+assert.equal(historyShortcutForKey(press("ArrowUp", { altKey: true })), null);
+const previousElement = globalThis.Element;
+const previousDocument = globalThis.document;
+globalThis.Element = class {
+  constructor(ancestor) {
+    this.ancestor = ancestor;
+  }
+  closest(selector) {
+    return selector.split(", ").includes(this.ancestor) ? this : null;
+  }
+};
+try {
+  for (const ancestor of [
+    "input",
+    "textarea",
+    "select",
+    '[contenteditable]:not([contenteditable="false"])',
+    "dialog[open]",
+    '[aria-modal="true"]',
+  ]) {
+    const target = new Element(ancestor);
+    assert.equal(historyShortcutForKey(press("ArrowLeft", { altKey: true, target })), null, ancestor);
+  }
+  assert.equal(
+    historyShortcutForKey(press("ArrowRight", { altKey: true, target: new Element("canvas") })),
+    "history-forward",
+  );
+  // Sound charts and Add from Sounds leave focus on the button behind the dialog.
+  const target = new Element("button");
+  for (const selector of ['[aria-modal="true"]', "dialog[open]"]) {
+    let visible = true;
+    globalThis.document = {
+      querySelectorAll: (query) => (query.includes(selector) ? [{ getClientRects: () => (visible ? [{}] : []) }] : []),
+    };
+    for (const key of ["ArrowLeft", "ArrowRight"]) {
+      assert.equal(historyShortcutForKey(press(key, { altKey: true, target })), null, selector);
+    }
+    visible = false;
+    assert.equal(
+      historyShortcutForKey(press("ArrowLeft", { altKey: true, target })),
+      "history-back",
+      "a hidden pane's dialog must not block navigation",
+    );
+  }
+} finally {
+  globalThis.Element = previousElement;
+  if (previousDocument === undefined) delete globalThis.document;
+  else globalThis.document = previousDocument;
+}
 
 /** [press, macOS result, Windows/Linux result]. Null means the keydown path does not handle it. */
 const rows = [

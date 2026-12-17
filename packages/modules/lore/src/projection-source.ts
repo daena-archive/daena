@@ -17,6 +17,7 @@ export interface LoreGraphSource {
   listRelationships(entityId: string): Promise<LoreRelationshipRef[]>;
   mapsNavigationEnabled(): boolean;
   focusEntity(entityId: string): Promise<LoreFocusResult>;
+  openEntityInNewTab(entityId: string): Promise<void>;
   openMap(input: { mapEntityId: string; linkId?: string }): Promise<void>;
   reportSurfaceMeta?(meta: { subtitle: string }): void;
 }
@@ -109,6 +110,12 @@ export async function createLoreGraphSource(
         name: MAPS_NAVIGATION,
         major: 1,
         payload: { operation: "focusEntity", entityId },
+      });
+    },
+    async openEntityInNewTab(entityId) {
+      await client.call("event.publish", {
+        type: "daena.lore/open-entity@1",
+        payload: { entityId, newTab: true },
       });
     },
     async openMap(input) {

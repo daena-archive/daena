@@ -6,6 +6,7 @@
  */
 
 import { isTabShortcut, type TabShortcut } from "../navigation/tab-shortcuts.ts";
+import { isHistoryShortcut, type HistoryShortcut } from "../../../packages/modules/history-shortcuts.ts";
 import { PLUGIN_LEAVE_PENDING_TIMEOUT_MS, PluginLeaveTracker, type PluginLeaveTimers } from "./plugin-leave.ts";
 
 export const LANGUAGE_PLUGIN_ID = "daena.language";
@@ -32,7 +33,7 @@ export type LanguageStateEvent =
   | { kind: "entity-changed"; entityId: string; deleted: boolean }
   | { kind: "open-link"; href: string }
   | { kind: "open-entity"; entityId: string; newTab?: boolean }
-  | { kind: "shortcut"; shortcut: TabShortcut };
+  | { kind: "shortcut"; shortcut: TabShortcut | HistoryShortcut };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -85,7 +86,9 @@ export function parseLanguageStateEvent(payload: unknown): LanguageStateEvent | 
         : { kind: "open-entity", entityId };
     }
     case "shortcut":
-      return isTabShortcut(payload.shortcut) ? { kind: "shortcut", shortcut: payload.shortcut } : null;
+      return isTabShortcut(payload.shortcut) || isHistoryShortcut(payload.shortcut)
+        ? { kind: "shortcut", shortcut: payload.shortcut }
+        : null;
     default:
       return null;
   }

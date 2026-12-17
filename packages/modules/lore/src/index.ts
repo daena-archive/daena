@@ -1,4 +1,5 @@
 import type { Core, ElementDefinition, NodeSingular } from "cytoscape";
+import { bindGraphNavigation } from "./graph-navigation.ts";
 import { defaultHiddenGraphRelations, relationTypeLabel } from "./graphFilters.ts";
 import type { LoreEntityRef, LoreGraphSource, LoreRelationshipRef } from "./projection-source.ts";
 
@@ -430,8 +431,8 @@ export function mountLoreGraph(element: HTMLElement, source: LoreGraphSource) {
     const details = document.createElement("div");
     details.className = "lore-graph-details";
     const hint = document.createElement("small");
-    hint.textContent =
-      "Hover or select an entity to inspect its connections. Click a type to show or hide it. Use Relations to filter connection types.";
+    const mac = /Mac|iPhone|iPad/.test(navigator.platform);
+    hint.textContent = `Hover or select an entity to inspect its connections. ${mac ? "⌘" : "Ctrl"}-click or middle-click to open it in a new tab. Click a type to show or hide it. Use Relations to filter connection types.`;
     details.append(hint);
     shell.append(details);
     element.append(shell);
@@ -634,15 +635,24 @@ export function mountLoreGraph(element: HTMLElement, source: LoreGraphSource) {
       const selected = graph!.nodes("node.selected").not(".type-hidden");
       applyNeighborhoodHighlight(graph!, selected.length > 0 ? selected[0] : null);
     });
-    graph.on("tap", "node", (event) => {
-      const node = event.target;
-      if (node.hasClass("type-hidden")) return;
-      graph!.elements().removeClass("selected");
-      node.addClass("selected");
-      node.connectedEdges().not(".type-hidden").addClass("selected");
-      renderSelection(details, node, entityMap, relationships, source, hiddenRelationTypes);
-      applyNeighborhoodHighlight(graph!, node);
-    });
+    bindGraphNavigation(
+      canvas,
+      graph,
+      mac,
+      listeners.signal,
+      (node) => {
+        graph!.elements().removeClass("selected");
+        node.addClass("selected");
+        node.connectedEdges().not(".type-hidden").addClass("selected");
+        renderSelection(details, node, entityMap, relationships, source, hiddenRelationTypes);
+        applyNeighborhoodHighlight(graph!, node);
+      },
+      (entityId) => {
+        void source.openEntityInNewTab(entityId).catch((cause) => {
+          console.warn("World graph entry could not be opened", cause);
+        });
+      },
+    );
     graph.on("tap", (event) => {
       if (event.target !== graph) return;
       graph!.elements().removeClass("selected");

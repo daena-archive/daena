@@ -8,9 +8,11 @@ import {
   activeGroup,
   activeTab,
   assertTabsInvariants,
+  canReopenClosedTab,
   closeAllTabs,
   closeOtherTabs,
   closeTab,
+  closeTabsForEntity,
   closeTabsToRight,
   conflictingEntryGroup,
   createTabsState,
@@ -23,6 +25,7 @@ import {
   moveTab,
   moveTabToGroup,
   openTab,
+  openTabToSide,
   parseTabsState,
   pruneTabs,
   reopenClosedTab,
@@ -356,6 +359,55 @@ const twoGroups = deepFreeze({
     "0",
   );
   assert.equal(duplicateTab(full, "0", "extra", 150), full);
+  const capped = deepFreeze({ ...full, closed: [shellTab("old", loreBran)] });
+  assert.equal(openTab(capped, tabFor("extra", writing), 151), capped);
+  assert.equal(openTab(capped, tabFor("extra", writing), 151, { activate: false }), capped);
+  assert.equal(canReopenClosedTab(capped, activeGroup(capped)), false);
+  assert.equal(reopenClosedTab(capped, 152), capped, "a full group keeps the closed stack intact");
+  assert.deepEqual(parseTabsState(serializeTabsState(capped)), capped);
+  const sameGroup = { ...full, closed: [shellTab("old", home)] };
+  assert.equal(canReopenClosedTab(sameGroup, activeGroup(sameGroup)), true);
+  const reused = check(reopenClosedTab(sameGroup, 153));
+  assert.equal(activeGroup(reused).tabs.length, TAB_GROUP_LIMIT);
+  assert.deepEqual(reused.closed, []);
+  const split = check(openTabToSide(capped, tabFor("new", loreBran), 153));
+  assert.equal(split.groups[0].tabs.length, TAB_GROUP_LIMIT);
+  assert.equal(activeTab(split).id, "new");
+  assert.equal(openTabToSide(split, tabFor("extra", home), 154), split);
+  const left = focusGroup(split, "main");
+  assert.equal(canReopenClosedTab(left, activeGroup(left)), true);
+  assert.equal(activeTab(reopenClosedTab(left, 155)).id, "new", "focus-only reopen needs no slot");
+  assert.equal(activeTab(openTab(left, tabFor("copy", loreBran), 156)).id, "new");
+  assert.deepEqual(parseTabsState(serializeTabsState(split)), split);
+}
+
+{
+  const archived = loreAria.entityId;
+  const pinned = shellTab("pinned", { ...plugin, entityId: archived }, { pinned: true });
+  const current = shellTab("active", loreAria, { history: { back: [home], forward: [] } });
+  const before = deepFreeze(
+    stripOf([pinned, current, shellTab("copy", loreAria), shellTab("next", writing)], "active"),
+  );
+  const after = check(closeTabsForEntity(before, archived, 200, replacement));
+  assert.deepEqual(tabIds(after), ["next"]);
+  assert.deepEqual(
+    after.closed.map((tab) => tab.id),
+    ["pinned", "copy", "active"],
+  );
+  assert.deepEqual(after.closed.at(-1), current);
+  assert.equal(closeTabsForEntity(after, archived, 201, replacement), after);
+  const last = check(closeTabsForEntity(stripOf([pinned, current], "active"), archived, 202, replacement));
+  assert.equal(activeTab(last).id, replacement.id);
+  assert.deepEqual(last.closed, [pinned, current]);
+  const across = openTabToSide(before, tabFor("other", loreBran), 203);
+  const withCopy = openTab(across, tabFor("right-copy", loreAria), 204, { activate: false });
+  const both = check(closeTabsForEntity(withCopy, archived, 205, replacement));
+  assert.deepEqual(
+    both.groups.map((group) => group.tabs.map((tab) => tab.id)),
+    [["next"], ["other"]],
+  );
+  assert.equal(activeTab(both).id, "other");
+  assert.deepEqual(parseTabsState(serializeTabsState(both)), both);
 }
 
 const sideRemoved = check(closeTab(twoGroups, "c", 1000, replacement));
@@ -1196,6 +1248,33 @@ assert.equal(
   TAB_GROUP_LIMIT,
   "a group keeps at most TAB_GROUP_LIMIT tabs",
 );
+const overflow = { ...bigGroup, version: 2, splitRatio: 0.5 };
+overflow.groups[0].activeTabId = `t${TAB_GROUP_LIMIT + 4}`;
+assert.throws(() => assertTabsInvariants(overflow), /limit/);
+assert.equal(activeTab(check(parseTabsState(overflow))).id, overflow.groups[0].activeTabId);
+assert.deepEqual(
+  check(parseTabsState(overflow)).closed.map((tab) => tab.id),
+  ["t100", "t101", "t102", "t103", "t99"],
+);
+for (const version of [1, 2]) {
+  const displaced = shellTab("last-pin", loreAria, { pinned: true, history: { back: [writing], forward: [project] } });
+  const old = shellTab("old", loreBran);
+  const tabs = Array.from({ length: TAB_GROUP_LIMIT - 1 }, (_, i) => shellTab(String(i), home, { pinned: true }));
+  const legacy = deepFreeze({
+    ...bigGroup,
+    version,
+    closed: [old, displaced],
+    groups: [{ id: "main", tabs: [...tabs, displaced, shellTab("active", writing)], activeTabId: "active" }],
+  });
+  const restored = check(parseTabsState(legacy));
+  assert.equal(activeTab(restored).id, "active");
+  assert.deepEqual(restored.closed, [old, displaced], "the displaced pin is recoverable exactly once");
+  assert.deepEqual(parseTabsState(serializeTabsState(restored)), restored);
+  const reopened = check(reopenClosedTab(discardTab(restored, "1"), 99));
+  assert.equal(activeTab(reopened).id, displaced.id);
+  assert.equal(activeTab(reopened).pinned, true);
+  assert.deepEqual(activeTab(reopened).history, displaced.history);
+}
 
 assert.equal(
   parseTabsState({
@@ -1397,6 +1476,7 @@ assert.deepEqual(
   assert.equal(activeTab(check(pruneTabs(before, (tab) => tab.id !== "current", replacement, 51))).id, "safe");
   const onlyCopy = check(pruneTabs(before, (tab) => tab.id === "copy" || tab.id === "owner", replacement, 52));
   assert.equal(activeTab(onlyCopy).location.kind, "home");
+  assert.match(activeTab(onlyCopy).id, /^[0-9a-f-]{1,64}$/);
   assert.equal(onlyCopy.groups[1].activeTabId, "owner");
   assert.deepEqual(findTab(onlyCopy, "copy").tab.location, wiki);
   const pinnedCopy = check(setTabPinned(before, "copy", true));
@@ -1442,6 +1522,22 @@ assert.deepEqual(
   assert.equal(activeTab(noAlternative).id, "copy");
   assert.equal(noAlternative.groups[1].tabs.at(-1).location.kind, "home");
   assert.notEqual(noAlternative.groups[1].activeTabId, "home");
+  assert.match(noAlternative.groups[1].activeTabId, /^[0-9a-f-]{1,64}$/);
+  assert.match(noAlternative.closed[0].id, /^[0-9a-f-]{1,64}$/);
+  assert.notEqual(noAlternative.groups[1].activeTabId, noAlternative.closed[0].id);
+  const legacy = check(parseTabsState(stripOf([shellTab("home-2", plugin), shellTab("daea-0", home)], "home-2")));
+  assert.match(activeTab(legacy).id, /^[0-9a-f-]{1,64}$/);
+  assert.deepEqual(activeTab(legacy).location, plugin);
+  const copies = Array.from({ length: TAB_GROUP_LIMIT }, (_, i) => shellTab(`conflict-${i}`, wiki));
+  const recovered = check(
+    parseTabsState({
+      ...collision,
+      groups: [{ ...collision.groups[0], tabs: copies, activeTabId: copies[0].id }, collision.groups[1]],
+    }),
+  );
+  assert.equal(recovered.groups[0].tabs.length, TAB_GROUP_LIMIT);
+  assert.equal(recovered.groups[0].tabs.at(-1).location.kind, "home");
+  assert.deepEqual(recovered.closed, [copies.at(-1)]);
   assert.deepEqual(check(parseTabsState(serializeTabsState(noAlternative))), noAlternative);
 }
 

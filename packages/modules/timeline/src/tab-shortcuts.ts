@@ -1,7 +1,6 @@
 /**
  * Copy of `src/lib/navigation/tab-shortcuts.ts`. Plugin packages cannot import the shell.
  * `scripts/tab-shortcuts.test.mjs` checks this copy against the shell.
- * Chronology forwards only these tab shortcuts.
  */
 export const TAB_SHORTCUTS = [
   "tab-new",

@@ -1535,6 +1535,22 @@ async function openEntry(fixture, id = "a") {
   store.destroy();
 }
 
+// Language history uses the owning store's shortcut dispatcher only while mounted.
+{
+  const { store, calls } = createFixture();
+  for (const shortcut of ["history-back", "history-forward"]) {
+    const message = { kind: "shortcut", shortcut };
+    store.languageWebview.mounted = true;
+    store.handleLanguageStateEvent(message);
+    assert.deepEqual(calls.at(-1), ["runShellShortcut", shortcut]);
+    store.languageWebview.mounted = false;
+    const before = calls.length;
+    store.handleLanguageStateEvent(message);
+    assert.equal(calls.length, before);
+  }
+  store.destroy();
+}
+
 // ---- Which surface is open: derived gates and the surface key ---------------------------------------------------------
 {
   const { store } = createFixture();
@@ -1786,6 +1802,10 @@ async function openEntry(fixture, id = "a") {
   assert.equal(store.selected, null, "a tree location selects no entry");
   assert.deepEqual(plain(store.currentShellLocation().moduleState), { rootId: "tree-root", nonsense: 1 });
   assert.equal(store.specializedSurfaceKey(), "workspace:houses:tree");
+  state.entities = state.entities.filter((candidate) => candidate.id !== "tree-root");
+  assert.equal(await store.restoreShellLocation(tree), true);
+  assert.equal(store.treeRootId, null, "an archived tree root reopens on the tree landing page");
+  assert.equal(store.treeSession, null);
 
   // Language: the pane goes to the Language bridge, which answers by setting the pane.
   const language = {
@@ -2416,6 +2436,8 @@ async function openEntry(fixture, id = "a") {
   const { shellHistoryBack, shellHistoryForward } = await import("../src/lib/navigation/history.ts");
   const {
     createTabsState,
+    TAB_GROUP_LIMIT,
+    reopenClosedTab,
     activateTab,
     duplicateTab,
     openTab,
@@ -2942,6 +2964,37 @@ async function openEntry(fixture, id = "a") {
     groups.install(initial);
   }
 
+  // A graph gesture opens the Library in its own group and leaves the saved graph and history intact.
+  {
+    const initial = tabs;
+    const [left, right] = groups.all();
+    const source = fixtures.get("right");
+    await right.switchSection("lore");
+    await openEntry(source, "b");
+    right.sandboxView = { plugin: { id: "daena.lore" }, view: { id: "graph" }, renderer: "webview" };
+    const ref = { pluginId: "daena.lore", instanceId: "b" };
+    assert.equal(groups.forWebview([ref], ref.pluginId, ref), right);
+    const before = plain(groups.tab(right).history);
+    const target = source.state.entities.find((entry) => entry.id === "a");
+    const origin = await groups.openNewTab(
+      right,
+      "from-graph",
+      { entityId: target.id, destination: "search" },
+      async () => {
+        await right.selectSearchResult(target);
+      },
+    );
+    assert.equal(origin.location.view, "graph");
+    assert.deepEqual(plain(findTab(tabs, "b").tab.history), before);
+    assert.equal(groups.tab(right).id, "from-graph");
+    assert.equal(right.currentWorkspaceLocationView(), "library");
+    assert.equal(right.selected.id, target.id);
+    assert.equal(groups.tab(left).id, "a");
+    assert.equal(groups.forWebview([ref], ref.pluginId, ref), undefined, "the old graph can no longer navigate");
+    groups.destroy();
+    groups.install(initial);
+  }
+
   // The sole source editor can still receive input while the destination graph unmounts.
   {
     const initial = tabs;
@@ -3051,6 +3104,168 @@ async function openEntry(fixture, id = "a") {
     groups.install(initial);
   }
 
+  // A full strip must not prompt, save or leave its editor to reject New.
+  // Opening in a new group must still work without temporarily exceeding the cap.
+  {
+    const initial = tabs;
+    let full = createTabsState(home("first"), "main", 1);
+    for (let i = 1; i < TAB_GROUP_LIMIT; i++) full = openTab(full, home(String(i)), i);
+    groups.install(full);
+    const left = groups.get("main");
+    left.projectHomeOpen = true;
+    left.flushAutoSave = async () => assert.fail("the full strip must not leave");
+    assert.equal(await groups.openNewTab(left, "extra", {}, async () => assert.fail("no slot")), null);
+    assert.equal(tabs, full);
+    assert.equal(await groups.openToSide(left, "split", undefined, async () => {}), true);
+    assert.equal(activeTab(tabs).id, "split");
+    assert.equal(tabs.groups[0].tabs.length, TAB_GROUP_LIMIT);
+    assert.deepEqual(parseTabsState(serializeTabsState(tabs)), tabs);
+    groups.destroy();
+    groups.install(initial);
+  }
+
+  // Full groups may reuse an exact destination without inserting a
+  // temporary tab. The current entry itself still requests a real copy.
+  {
+    const initial = tabs;
+    groups.install(createTabsState(home("first"), "main", 1));
+    const main = fixtures.get("main");
+    const left = main.store;
+    await left.switchSection("lore");
+    await openEntry(main, "a");
+    let full = groups.snapshot();
+    const article = activeTab(full);
+    full = openTab(full, { ...article, id: "wiki", location: { ...article.location, view: "wiki" } }, 2);
+    for (let i = 2; i < TAB_GROUP_LIMIT; i++) full = openTab(full, home(String(i)), i);
+    groups.install(full);
+    await openEntry(main, "b");
+    full = tabs;
+    const navigate = () => assert.fail("a full strip never runs the new-tab callback");
+    const save = left.flushAutoSave;
+    left.flushAutoSave = async () => false;
+    await groups.openNewTab(left, "extra", { entityId: "a" }, navigate);
+    assert.equal(tabs, full, "a refused save must keep the source active");
+    left.flushAutoSave = save;
+    await groups.openNewTab(left, "extra", { entityId: "a", dedupe: false }, navigate);
+    assert.equal(tabs, full);
+    await groups.openNewTab(left, "extra", { entityId: "a" }, navigate);
+    assert.equal(activeTab(tabs).id, "first");
+    assert.equal(left.selected.id, "a");
+    assert.equal(tabs.groups[0].tabs.length, TAB_GROUP_LIMIT);
+    window.requestAnimationFrame = (callback) => callback();
+    await groups.openNewTab(left, "extra", { entityId: "a", destination: "wiki" }, navigate);
+    delete window.requestAnimationFrame;
+    assert.equal(activeTab(tabs).id, "wiki");
+    await groups.openNewTab(left, "extra", { entityId: "a", destination: "search" }, navigate);
+    assert.equal(activeTab(tabs).id, "first");
+    groups.install({ ...tabs, closed: [{ ...article, id: "closed" }] });
+    const group = tabs.groups[0];
+    await openEntry(main, "b");
+    assert.equal(groups.canReopen(group), false, "the saved active location still points to a");
+    groups.install(groups.snapshot());
+    await openEntry(main, "a");
+    assert.equal(groups.canReopen(tabs.groups[0]), true, "a live match enables Reopen before persistence");
+    assert.equal(await groups.apply((state) => reopenClosedTab(state, 101)), true);
+    assert.equal(tabs.closed.length, 0);
+    assert.equal(tabs.groups[0].tabs.length, TAB_GROUP_LIMIT);
+    groups.destroy();
+    groups.install(initial);
+  }
+
+  // Freeze before the save, hold through deletion, and always thaw after
+  // cancellation or failure. Only the initiating pane is blocked.
+  {
+    const initial = tabs;
+    const [left, right] = groups.all();
+    const main = fixtures.get("main");
+    await left.switchSection("lore");
+    await openEntry(main);
+    const save = left.flushAutoSave;
+    left.flushAutoSave = async () => {
+      assert.equal(left.archivingEntityId, "a");
+      return false;
+    };
+    assert.equal(await groups.withArchiveGuard(left, "a", () => assert.fail("save was refused")), false);
+    assert.equal(left.archivingEntityId, null);
+    left.flushAutoSave = save;
+    left.updateDocumentBody("final edit");
+    const started = deferred();
+    const commit = deferred();
+    const pending = groups.withArchiveGuard(left, "a", async () => {
+      started.resolve();
+      return commit.promise;
+    });
+    await started.promise;
+    assert.equal(main.state.storedDocuments.a, "final edit");
+    assert.equal(left.archivingEntityId, "a");
+    assert.equal(right.archivingEntityId, null);
+    assert.equal(groups.redirectEntry(right, "a"), true);
+    assert.equal(groups.redirectEntry(right, "b"), false);
+    commit.reject(new Error("archive failed"));
+    await assert.rejects(pending, /archive failed/);
+    assert.equal(left.archivingEntityId, null);
+    assert.equal(left.selected.id, "a");
+    assert.equal(
+      await groups.withArchiveGuard(left, "a", async () => {
+        await groups.entryRemoved("a", home("new"));
+        return true;
+      }),
+      true,
+    );
+    assert.equal(left.archivingEntityId, null);
+    assert.deepEqual(groups.all(), [right]);
+    groups.destroy();
+    groups.install(initial);
+  }
+
+  // Archive before the live editor has been snapshotted. Restore the
+  // neighbour once, and fall back to the workspace when reopening the entry.
+  {
+    const initial = tabs;
+    groups.install(createTabsState(home("first"), "main", 1));
+    const main = fixtures.get("main");
+    const left = main.store;
+    await left.switchSection("lore");
+    await openEntry(main, "b");
+    assert.equal(await groups.apply((state) => openTab(state, home("current"), 2)), true);
+    await left.switchSection("lore");
+    await openEntry(main, "a");
+    assert.equal(await groups.apply((state) => duplicateTab(state, "current", "copy", 3)), true);
+    main.state.entities = main.state.entities.filter((entity) => entity.id !== "a");
+    await groups.entryRemoved("a", home("replacement"));
+    assert.equal(left.selected.id, "b");
+    assert.equal(activeTab(tabs).id, "first");
+    assert.deepEqual(
+      tabs.closed.map((tab) => tab.id),
+      ["current", "copy"],
+    );
+    assert.equal(await groups.apply((state) => reopenClosedTab(state, 4)), true);
+    assert.equal(activeTab(tabs).id, "copy");
+    assert.equal(left.selected, null);
+    assert.equal(activeTab(tabs).location.section, "lore");
+    assert.equal(activeTab(tabs).location.entityId, null);
+    // A plugin's committed deletion must reach the coordinator before it
+    // clears the live selection, even if the tab's last snapshot is empty.
+    await openEntry(main, "b");
+    let removal;
+    main.ctx.refreshAfterEntityMutation = ({ entityId, removed }) => {
+      assert.equal(removed, true);
+      assert.equal(left.selected.id, entityId);
+      return (removal = groups.entryRemoved(entityId, home("replacement")));
+    };
+    left.handleLanguageStateEvent({ kind: "entity-changed", entityId: "b", deleted: true });
+    assert.ok(removal);
+    await removal;
+    assert.equal(activeTab(tabs).id, "replacement");
+    assert.equal(left.projectHomeOpen, true);
+    assert.deepEqual(
+      tabs.closed.map((tab) => tab.id),
+      ["current", "first", "copy"],
+    );
+    groups.destroy();
+    groups.install(initial);
+  }
+
   // Archiving on the right also invalidates selections covered by Home on the left.
   {
     const initial = tabs;
@@ -3061,11 +3276,13 @@ async function openEntry(fixture, id = "a") {
     await left.openProjectHome();
     await right.switchSection("lore");
     await openEntry(fixtures.get("right"));
-    groups.entryRemoved("a");
+    await groups.entryRemoved("a", home("fresh"));
     assert.equal(right.selected, null);
     assert.equal(left.projectHomeOpen, true);
     assert.equal(left.loreWikiEntityId, null);
-    await groups.apply((state) => closeTab(state, "b", 4, home("fresh")));
+    assert.deepEqual(groups.all(), [left]);
+    assert.equal(tabs.closed.at(-1).id, "b");
+    assert.equal(tabs.closed.at(-1).location.entityId, "a");
     await left.switchSection("lore");
     assert.equal(left.currentShellLocation().entityId, null);
     assert.equal(left.selected, null);
@@ -3073,7 +3290,7 @@ async function openEntry(fixture, id = "a") {
     await openEntry(fixtures.get("main"), "b");
     left.treeRootId = "a";
     left.treeSession = { houseId: "a", expansions: [] };
-    groups.entryRemoved("a");
+    await groups.entryRemoved("a", home("fresh"));
     assert.equal(left.treeRootId, null);
     assert.equal(left.treeSession, null);
     assert.equal(left.selected.id, "b", "unrelated selections survive");

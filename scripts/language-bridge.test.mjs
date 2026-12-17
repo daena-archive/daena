@@ -172,6 +172,10 @@ assert.deepEqual(parseLanguageStateEvent({ kind: "open-entity", entityId: "e-1",
 assert.equal(parseLanguageStateEvent({ kind: "open-entity", entityId: "", newTab: true }), null);
 assert.equal(parseLanguageStateEvent({ kind: "shortcut" }), null);
 assert.equal(parseLanguageStateEvent({ kind: "shortcut", shortcut: "quick-open" }), null);
+for (const shortcut of ["history-back", "history-forward"]) {
+  const event = { kind: "shortcut", shortcut };
+  assert.deepEqual(parseLanguageStateEvent(event), event);
+}
 assert.equal(parseLanguageStateEvent({ kind: "shortcut", shortcut: "tab-9" }), null);
 assert.equal(parseLanguageStateEvent({ kind: "shortcut", shortcut: 1 }), null);
 assert.deepEqual(parseLanguageStateEvent({ kind: "shortcut", shortcut: "tab-next" }), {

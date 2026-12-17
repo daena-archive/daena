@@ -234,6 +234,10 @@ inactive tab can hold the same entry as either editor.
   `open-entity` state messages, `EditorHost.openEntity`) get an optional
   `newTab` flag. This changes the plugin protocol, so the plugin contract and
   its drift checks need regenerating.
+- The World graph publishes `daena.lore/open-entity@1` with the node's
+  `entityId` and `newTab: true`. The host supplies the sending instance.
+  The shell checks the live entry and the source tab before opening the
+  Library. Ordinary clicks keep the graph selection and highlighting.
 - The tab context menu and overflow list are anchored popovers under the
   topbar, over the content area. They register with the popover-overlap
   hiding (`popover-overlap.ts`), so they hide a plugin webview only when they
@@ -251,7 +255,9 @@ main webview. The Writing and Language webviews forward the keydown chords
 move and group focus commands) as a
 `shortcut` state message, which the shell runs through `runShellShortcut`.
 The World graph and Chronology webviews forward the same chords as a
-`shortcut` event.
+`shortcut` event. Language, the World graph and Chronology also forward
+Back and Forward outside editable controls and dialogs. The shell uses
+the sending instance to choose the tab history.
 
 ### Accessibility
 

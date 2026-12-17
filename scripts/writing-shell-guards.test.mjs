@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import { stripTypeScriptTypes } from "node:module";
+import vm from "node:vm";
 
 // Source checks for the shell side of the isolated Writing webview (docs/plans/writing-isolation.md, slice 3b).
 // The guarded paths are not exported from the route, so these check the route, its location view and the store.
@@ -71,7 +73,6 @@ const flushesBeforeNavigating = [
   ["openProjection", /leavePluginView\(\)/, "store"],
   ["createMap", /leavePluginView\(\)/, "store"],
   ["ensureMapEditorOpen", /this\.selected = map;/, "store"],
-  ["archiveEntity", /clearSelection\(\)|entities\.delete\(/],
   ["openExternalImport", /showExternalImport = true/],
   ["seedExample", /clearSelection\(\)/],
   ["openEntityEditDialog", /selectEntity\(target\)|getEntity\(target\.id\)/],
@@ -96,7 +97,7 @@ for (const [name, navigates, owner] of flushesBeforeNavigating) {
       );
       assert.match(
         locationView,
-        /onOpenEntityInNewTab=[\s\S]*?navigation\.openInNewTab\([\s\S]*?store\.openLoreWiki\(id\);[\s\S]*?\{ entityId: id, group: intent === "side" \? "other" : "same" \},\s*loc/,
+        /onOpenEntityInNewTab=[\s\S]*?navigation\.openInNewTab\([\s\S]*?store\.openLoreWiki\(id\);[\s\S]*?\{ entityId: id, destination: "wiki", group: intent === "side" \? "other" : "same" \},\s*loc/,
       );
       assert.match(
         functionBody("openEntityWithIntent"),
@@ -105,7 +106,7 @@ for (const [name, navigates, owner] of flushesBeforeNavigating) {
       );
       assert.match(
         functionBody("selectQuickOpenItem"),
-        /openInNewTab\(\s*run,\s*\{ dedupe: !workspaceDestination, entityId, group: intent === "side" \? "other" : "same" \},\s*loc,?\s*\)/,
+        /openInNewTab\(\s*run,\s*\{ dedupe: !workspaceDestination, entityId, destination, group: intent === "side" \? "other" : "same" \},\s*loc,?\s*\)/,
       );
     }
     continue;
@@ -129,11 +130,77 @@ for (const [name, navigates, owner] of flushesBeforeNavigating) {
   );
   assert.match(
     betweenIn(groups, "private async installAfterRelease(", "\n  }\n"),
-    /await this\.release\(store\)[\s\S]*?!this\.draftsClean\(departing\)[\s\S]*?this\.install\(next\)/,
+    /await this\.release\(store\)[\s\S]*?!this\.draftsClean\(departing\)[\s\S]*?this\.installWithCurrentHistory\(initial, next\)/,
   );
+  assert.match(betweenIn(groups, "private installWithCurrentHistory(", "\n  }\n"), /this\.install\(next\)/);
   assert.match(groups, /if \(!\(await store\.flushAutoSave\(\)\)\) return "save"/);
 }
 
+assert.match(functionBody("archiveEntity"), /await locations\.withArchiveGuard\([\s\S]*commitArchive\(/);
+assert.match(locationView, /inert=\{loc\.archivingEntityId !== null\}/);
+assert.match(locationView, /editable=\{loc\.archivingEntityId === null/);
+assert.match(
+  functionBody("commitArchive"),
+  /locations\.draftsClean\(\[loc\]\)[\s\S]*entities\.delete\([\s\S]*refreshAfterEntityMutation\(/,
+);
+
+// Run the route callbacks with controlled IPC completion. A request that
+// started before Back must also recheck ownership when its read resolves.
+{
+  const entity = { id: "a", name: "Alpha", revision: "1", entity_type: "person" };
+  const read = Promise.withResolvers();
+  const started = Promise.withResolvers();
+  const save = Promise.withResolvers();
+  const loc = {
+    selected: entity,
+    flushAutoSave: async () => true,
+    entityMutation: { reset() {}, run: () => save.promise },
+    clearSavedMutationTimer() {},
+    loadSelectedState: () => assert.fail("a stale save cannot reload the new selection"),
+  };
+  const context = {
+    projectDiagnostics: [],
+    shellNavigationBusy: true,
+    projectTransitionBusy: false,
+    entityEditDialog: null,
+    locations: { tab: () => ({ id: "tab" }), owner: () => ({}), redirectEntry: () => false },
+    project: {
+      getEntity: () => {
+        started.resolve();
+        return read.promise;
+      },
+    },
+    entities: [entity],
+    setTimeout() {},
+    upsertEntityInCache() {},
+    refreshAfterEntityMutation: async () => {},
+  };
+  const source = ["openEntityEditDialog", "saveEntityEditDialog", "closeEntityEditDialog"]
+    .map((name) => functionBody(name) + "\n}")
+    .join("\n");
+  vm.runInNewContext(stripTypeScriptTypes(source), context);
+  await context.openEntityEditDialog(entity, loc);
+  assert.equal(context.entityEditDialog, null, "Back already in progress");
+  context.shellNavigationBusy = false;
+  const opening = context.openEntityEditDialog(entity, loc);
+  await started.promise;
+  context.shellNavigationBusy = true;
+  read.resolve(entity);
+  await opening;
+  assert.equal(context.entityEditDialog, null, "Back started during the lookup");
+  context.shellNavigationBusy = false;
+  await context.openEntityEditDialog(entity, loc);
+  const original = context.entityEditDialog;
+  original.name = "Renamed";
+  const saving = context.saveEntityEditDialog();
+  assert.equal(original.busy, true);
+  loc.selected = { ...entity, id: "b" };
+  save.resolve({ ok: true, value: { ...entity, name: "Renamed" } });
+  await saving;
+  assert.equal(original.busy, false);
+  assert.equal(context.entityEditDialog, null);
+  assert.equal(loc.selected.id, "b");
+}
 assert.match(functionBody("toggleModule"), /await disableModule\(id\)/);
 assert.match(functionBody("togglePluginEnabled"), /await disableModule\(plugin\.id\)/);
 assert.match(
@@ -251,12 +318,18 @@ function workspaceStyle() {
     assert.match(run, new RegExp(`"${shortcut}"`), `${shortcut} is mapped`);
   }
   assert.match(run, /navigateShellHistory\("back"\)/);
+  assert.match(
+    functionBody("navigateShellHistory"),
+    /if \(modalOverlayOpen \|\| shellNavigationBusy\) return;[\s\S]*shellHistoryBack/,
+    "forwarded history cannot navigate underneath a modal",
+  );
   assert.match(run, /openCreationMenu\(\)/);
   const onMount = between(
     "const handleHistoryKey = (event: KeyboardEvent) => {",
     'window.addEventListener("beforeunload"',
   );
   assert.match(onMount, /runShellShortcut\(event\.key === "ArrowLeft" \? "history-back" : "history-forward"\)/);
+  assert.match(onMount, /if \(!ready \|\| modalOverlayOpen \|\| !event\.altKey/, "modal controls keep Alt+Arrow keys");
   assert.match(onMount, /runShellShortcut\("quick-open"\)/);
   assert.match(onMount, /runShellShortcut\("create"\)/);
 }

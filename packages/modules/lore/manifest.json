@@ -26,7 +26,8 @@
     "record.write:self",
     "ai.text.generate-structured",
     "service.call:daena.maps/navigation",
-    "event.publish:daena.lore/shortcut@1"
+    "event.publish:daena.lore/shortcut@1",
+    "event.publish:daena.lore/open-entity@1"
   ],
   "dependencies": {
     "daena.language": {
@@ -429,7 +430,13 @@
     }
   ],
   "services": { "provides": [], "consumes": [{ "name": "daena.maps/navigation", "major": 1 }] },
-  "events": { "publishes": [{ "name": "daena.lore/shortcut", "version": 1 }], "subscribes": [] },
+  "events": {
+    "publishes": [
+      { "name": "daena.lore/shortcut", "version": 1 },
+      { "name": "daena.lore/open-entity", "version": 1 }
+    ],
+    "subscribes": []
+  },
   "migrations": [
     {
       "id": "lore-v1",

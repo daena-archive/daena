@@ -2,7 +2,7 @@
 import type { Snippet } from "svelte";
 import { onDestroy, tick } from "svelte";
 import { ChevronDown, Plus, X } from "@lucide/svelte";
-import type { TabIcon } from "$lib/navigation/tabs";
+import { TAB_GROUP_LIMIT, type TabIcon } from "$lib/navigation/tabs";
 import { tabDropIndex, tabDropTarget, type TabDropTarget } from "$lib/shell/tab-drag";
 
 type TabModel = {
@@ -710,7 +710,13 @@ onDestroy(() => cancelDrag());
       </div>
     {/each}
   </div>
-  <button type="button" class="tab-new" aria-label="New tab" title="New tab" onclick={newTab}>
+  <button
+    type="button"
+    class="tab-new"
+    aria-label="New tab"
+    title="New tab"
+    disabled={tabs.length >= TAB_GROUP_LIMIT}
+    onclick={newTab}>
     <Plus size={14} strokeWidth={1.8} aria-hidden="true" />
   </button>
   {#if overflows}<button
@@ -775,7 +781,7 @@ onDestroy(() => cancelDrag());
     style={menuStyle}
     oncontextmenu={(event) => event.preventDefault()}>
     {#if narrow}
-      {@render actionItem("New tab", false, onNew)}
+      {@render actionItem("New tab", tabs.length >= TAB_GROUP_LIMIT, onNew)}
       {@render actionItem("Duplicate tab", !canDuplicate(activeTabId), () => onDuplicate(activeTabId))}
       {@render actionItem("Move to other side", !hasSide && tabs.length === 1, () => onMoveToSide(activeTabId))}
       {#if hasSide}{@render actionItem("Close other side", !canCloseSide, onCloseSide)}{/if}

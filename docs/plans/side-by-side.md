@@ -17,7 +17,7 @@ walkthrough records the layout decisions.
 
 ## Layout
 
-- **Two groups, side by side, never more.** No vertical splits, no grids.
+- **At most two groups, side by side.** Grids are out of scope.
   Each group is a pane with its own live location: workspace header,
   collection, content and inspector, or a plugin surface.
 - **One topbar, split at the divider.** Back / Forward stay at the far left.
@@ -34,6 +34,14 @@ walkthrough records the layout decisions.
 - **Workbench inside a pane.** Each pane lays out its workbench as today but
   in half the width, so the inspector and collection collapse sooner. The
   existing workbench breakpoints decide that per pane, not per window.
+
+## Intentionally deferred
+
+**Top-bottom tab groups.** A future layout could stack the same two groups
+and place the lower group's tab strip above its content. This would require
+a horizontal divider, minimum pane heights, folding for short windows and
+direction-aware drag targets and focus shortcuts. Switching layouts should
+preserve both live editors and remember each layout's divider position.
 
 ## Behaviour
 

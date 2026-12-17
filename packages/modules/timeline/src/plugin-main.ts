@@ -11,6 +11,7 @@ import type { ModuleManifest } from "../../../module-api/src/index";
 import { mountTimeline } from "./index";
 import { createTimelineProjectionSource } from "./projection-source";
 import { captureTabGroupShortcut, tabShortcutForKey } from "./tab-shortcuts";
+import { historyShortcutForKey } from "../../history-shortcuts";
 
 const TIMELINE_SHORTCUT_EVENT_TYPE = "daena.timeline/shortcut@1";
 
@@ -34,9 +35,9 @@ function forwardTimelineTabShortcut(client: PluginRpcClient, event: KeyboardEven
   if (event.isComposing) return;
   if (isTextInput(event.target) && isPlainEditingKey(event)) return;
   const mac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
-  let shortcut = captureTabGroupShortcut(event, mac);
-  if (!shortcut) {
-    shortcut = tabShortcutForKey(event, mac);
+  const group = captureTabGroupShortcut(event, mac);
+  const shortcut = group ?? tabShortcutForKey(event, mac) ?? historyShortcutForKey(event);
+  if (!group) {
     if (!shortcut) return;
     event.preventDefault();
     event.stopPropagation();
@@ -57,7 +58,7 @@ async function start() {
   const client = createPluginRpcClient(createBrowserPluginRpcTransport());
   const bootstrap = await client.bootstrap();
   applyPluginAppearance(bootstrap.appearance, document.documentElement);
-  // Key events in this webview never reach the shell. Forward only the tab chords.
+  // Key events in this webview never reach the shell.
   window.addEventListener("keydown", (event) => forwardTimelineTabShortcut(client, event), true);
   const source = await createTimelineProjectionSource(client, manifest);
   source.reportSurfaceMeta = (meta) => {

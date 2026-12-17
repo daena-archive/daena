@@ -106,7 +106,7 @@ assert.match(rowActions, /ENTITY_ACTIONS\.openTree/);
 assert.match(rowActions, /archiveConfirmOptions/);
 assert.match(
   shell,
-  /if \(options\?\.removed && options\.entityId\) \{\s*locations\.entryRemoved\(options\.entityId\);/,
+  /if \(options\?\.removed && options\.entityId\) \{\s*removeEntityFromCache\(options\.entityId\);\s*await locations\.entryRemoved\(options\.entityId, homeNewTab\(\)\);/,
 );
 assert.match(
   shell,

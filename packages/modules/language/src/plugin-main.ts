@@ -1,4 +1,5 @@
 import "./plugin.css";
+import { historyShortcutForKey } from "../../history-shortcuts";
 import { flushSync, mount } from "svelte";
 import manifestJson from "../manifest.json";
 import {
@@ -50,7 +51,7 @@ async function start(target: HTMLElement): Promise<void> {
   const publish = createLanguageStatePublisher(client, (cause) => {
     console.warn("Language state could not be published", cause);
   });
-  // Key events in this webview never reach the shell. Forward only the tab chords.
+  // Key events in this webview never reach the shell.
   const mac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
   window.addEventListener(
     "keydown",
@@ -62,7 +63,7 @@ async function start(target: HTMLElement): Promise<void> {
     true,
   );
   window.addEventListener("keydown", (event) => {
-    const shortcut = tabShortcutForKey(event, mac);
+    const shortcut = tabShortcutForKey(event, mac) ?? historyShortcutForKey(event);
     if (shortcut === null) return;
     event.preventDefault();
     void publish({ kind: "shortcut", shortcut });

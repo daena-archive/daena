@@ -2308,7 +2308,63 @@ fn plugin_state_events_forward_only_for_their_owner() {
 }
 
 #[test]
-fn shell_shortcut_payload_keeps_only_known_tab_ids() {
+fn graph_open_requires_lore_and_uses_the_sending_instance() {
+    let instance = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+    let label = plugin_instance_label("daena.lore", instance).unwrap();
+    let publish =
+        |payload| serde_json::json!({"type":"daena.lore/open-entity@1", "payload":payload});
+    let event = publish(serde_json::json!({
+        "entityId":"person-1", "newTab":true, "pluginId":"daena.timeline", "instanceId":"spoofed"
+    }));
+    assert_eq!(
+        forwarded_shell_event("daena.lore", &event, &label),
+        Some((
+            "lore-open-entity",
+            serde_json::json!({
+                "pluginId":"daena.lore","instanceId":instance,"entityId":"person-1"
+            })
+        ))
+    );
+    assert!(forwarded_shell_event("daena.timeline", &event, &label).is_none());
+    let (_, bare) =
+        forwarded_shell_event("daena.lore", &event, &plugin_window_label("daena.lore")).unwrap();
+    assert!(bare["instanceId"].is_null());
+    for payload in [
+        serde_json::json!({"entityId":"entry"}),
+        serde_json::json!({"entityId":"entry","newTab":false}),
+        serde_json::json!({"entityId":" ","newTab":true}),
+        serde_json::json!({"entityId":"x".repeat(129),"newTab":true}),
+        serde_json::json!({"entityId":1,"newTab":true}),
+    ] {
+        assert!(forwarded_shell_event("daena.lore", &publish(payload), &label).is_none());
+    }
+}
+
+#[test]
+fn shell_shortcut_payload_keeps_only_known_tab_and_history_ids() {
+    for plugin in ["daena.lore", "daena.timeline"] {
+        let instance = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+        let origin = plugin_instance_label(plugin, instance).unwrap();
+        for shortcut in ["history-back", "history-forward"] {
+            let event = serde_json::json!({
+                "type": format!("{plugin}/shortcut@1"),
+                "payload": {"shortcut": shortcut, "instanceId": "spoofed"}
+            });
+            assert_eq!(
+                forwarded_shell_event(plugin, &event, &origin),
+                Some((
+                    "shell-shortcut",
+                    serde_json::json!({
+                        "shortcut": shortcut, "pluginId": plugin, "instanceId": instance,
+                    })
+                ))
+            );
+        }
+    }
+    assert_eq!(
+        shell_shortcut_id(&serde_json::json!({"shortcut": "quick-open"})),
+        None
+    );
     assert_eq!(
         shell_shortcut_id(&serde_json::json!({"shortcut": "tab-next"})),
         Some("tab-next")

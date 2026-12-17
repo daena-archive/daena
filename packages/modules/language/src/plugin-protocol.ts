@@ -4,6 +4,8 @@
  * here is node-testable and free of DOM or Tauri dependencies.
  */
 
+import type { HistoryShortcut } from "../../history-shortcuts";
+
 export const LANGUAGE_PLUGIN_ID = "daena.language";
 export const LANGUAGE_STATE_EVENT_TYPE = "daena.language/state@1";
 /**
@@ -100,7 +102,6 @@ export function parseLanguageHostMessage(value: unknown): LanguageHostMessage | 
 /**
  * Copy of `src/lib/navigation/tab-shortcuts.ts`. Plugin packages cannot import the shell.
  * `scripts/tab-shortcuts.test.mjs` checks this copy against the shell.
- * Language forwards only these tab shortcuts.
  */
 export const TAB_SHORTCUTS = [
   "tab-new",
@@ -222,7 +223,7 @@ export type LanguageStatePayload =
   | { kind: "entity-changed"; entityId: string; deleted: boolean }
   | { kind: "open-link"; href: string }
   | { kind: "open-entity"; entityId: string; newTab?: boolean }
-  | { kind: "shortcut"; shortcut: TabShortcut };
+  | { kind: "shortcut"; shortcut: TabShortcut | HistoryShortcut };
 
 export type LeaveStatePayload = Extract<LanguageStatePayload, { kind: "leave-pending" | "leave-reply" }>;
 

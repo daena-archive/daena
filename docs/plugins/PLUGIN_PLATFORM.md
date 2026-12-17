@@ -793,7 +793,7 @@ appearance.get  schema.list
 - **Shell-forwarded plugin events are bound to their publisher.** The host
   forwards `daena.maps/state@1`, `daena.maps/selection@1`,
   `daena.language/state@1`, `daena.writing/state@1`, `daena.lore/shortcut@1`,
-  and `daena.timeline/shortcut@1` to the shell only when the event name's namespace
+  `daena.lore/open-entity@1`, and `daena.timeline/shortcut@1` to the shell only when the event name's namespace
   equals the publishing plugin's ID. Declaring another plugin's event name in
   a manifest is not enough to reach the shell.
 - **`service.provide` is vestigial as a method.** Providers register at

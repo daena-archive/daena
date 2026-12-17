@@ -63,7 +63,7 @@ assert.doesNotMatch(guard, /releasePluginView|destroy\(|closeNativePluginWebview
 assert.match(handler, /await prepareProjectClose\(\)[\s\S]*?await project\.appCloseConfirm\(\)/);
 assert.match(page, /if \(!locations\.hasPendingChanges\(\)\) return;\s*event\.preventDefault\(\);/);
 assert.match(groups, /!this\.draftsClean\(stores\) \|\| stores\.some\(\(store\) => store\.hasDirtyMap\(\)\)/);
-assert.match(groups, /stores\.every\(\(store\) => !store\.hasUnsavedChanges\)/);
+assert.match(groups, /stores\.every\(\(store\) => !store\.hasUnsavedChanges && !store\.hasPendingWritingDraft\)/);
 assert.doesNotMatch(store, /closeAllPluginWebviews|closeNativePluginWebviews/);
 assert.match(store, /this\.ctx\.closePluginWebview\(pluginId, instanceId\)/);
 assert.match(page, /project\.unmountPluginWebview\(pluginId, instanceId\)/);
@@ -90,8 +90,17 @@ assert.match(
   "flush debounced edits after the last asynchronous step before allowing a reset or exit",
 );
 assert.match(prepare, /if \(!approved\) closingWebviews = false;/);
-assert.match(page, /inert=\{closingWebviews\}/);
-assert.match(page, /closingWebview=\{closingWebviews && store === webviewOwner\}/);
+assert.match(page, /inert=\{finalizingClose \|\| closingWebviews\}/);
+assert.match(
+  prepare,
+  /await locations.guard\(\)[\s\S]*finalizingClose = true;[\s\S]*await locations.finishNativeEdits\(\)[\s\S]*closingWebviews = true;/,
+);
+assert.match(
+  between(page, "async function hideWebviews(", "\n}\n"),
+  /await tick\(\);[\s\S]*await project.setPluginWebviewVisible\(ref.pluginId, ref.instanceId, false\);/,
+);
+assert.match(prepare, /finally \{\s*finalizingClose = false;/);
+assert.match(page, /closingWebview=\{closingWebviews && !!shownWebviewFor\(store\)\}/);
 for (const name of [
   "pickAndOpenProject",
   "openRecentProject",

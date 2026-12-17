@@ -69,11 +69,8 @@ for (const usage of sandboxViews)
 // SandboxView: unpooled behaves as before; pooled adopts and suspends.
 assert.match(sandbox, /pooled = false/, "pooled defaults to false");
 const mount = between(sandbox, "const mount = async () => {", "void mount().catch");
-assert.match(
-  mount,
-  /if \(!isPooled\) \{[\s\S]*?await project\.unmountPluginWebview\(mountedPluginId, mountedInstanceId\)/,
-  "only an unpooled mount drops its own label first",
-);
+assert.match(mount, /await runWebviewOperation/);
+assert.ok(mount.indexOf("if (!alive || holdMount)") < mount.indexOf("prepareMount?.("));
 assert.match(mount, /const reuse = isPooled && \(plan\?\.reuse \?\? false\);/, "only a pooled mount can ask for reuse");
 assert.match(
   mount,
@@ -87,40 +84,26 @@ assert.match(
   /const known = Boolean\(before && before\.mountKey === mountKey\);[\s\S]*reuse: known/,
   "reuse only for an instance the pool already knew with the same mount key",
 );
-for (const name of ["Writing", "Language"]) {
-  assert.match(
-    between(page, `function beginPooled${name}Mount(`, "\n}\n"),
-    /const plan = beginPooledMount\(self, mountKey\);[\s\S]*return \{ retain: plan\.retain, reuse: plan\.reuse \};/,
-    `${name} takes its retain list and reuse from the shared pool step`,
-  );
-}
+assert.match(page, /beginPooledWritingMount: beginPooledMount/);
+assert.match(between(page, "function beginPooledLanguageMount(", "\n}\n"), /beginPooledMount\(self, mountKey\)/);
 const unpooled = between(page, "function prepareUnpooledMount(", "\n}\n");
-assert.match(
-  unpooled,
-  /retainSet\(webviewPool, self, WEBVIEW_POOL_LIMIT\)/,
-  "the unpooled view counts toward the limit",
-);
-assert.match(
-  unpooled,
-  /removeWebviews\(webviewPool, evicted\(webviewPool, retain\)\)/,
-  "evicted entries leave the pool",
-);
+for (const body of [begin, unpooled]) assert.match(body, /retain: retainForMount\(self\)/);
+const plan = between(page, "function retainForMount(", "\n}\n");
+assert.match(plan, /retainSet\(webviewPool, \[self, \.\.\.shownWebviews\]\)/);
+assert.match(plan, /removeWebviews\(webviewPool, dropped\)/);
+assert.match(plan, /languageCreatedState.delete/);
 assert.match(unpooled, /reuse: false/);
 assert.match(
   mount,
   /if \(isPooled\) onmounted\?\.\(outcome, self, mountKey\)/,
   "only a pooled view reports the outcome",
 );
-assert.match(
-  mount,
-  /if \(!alive\) \{[\s\S]*?suspendPluginWebview/,
-  "a pooled view torn down mid-mount suspends what the host just created",
-);
+assert.match(mount, /await mountWithPlan\(plan,[\s\S]*?if \(!alive\) return;/);
+assert.match(begin, /restoreReady\(\)[\s\S]*known && before\?\.ready[\s\S]*markReady\(webviewPool, self, true\)/);
 const teardown = sandbox.slice(sandbox.lastIndexOf("return () => {"), sandbox.indexOf("</script>"));
 assert.match(
   teardown,
-  /if \(isPooled\) void project\.suspendPluginWebview\(mountedPluginId, mountedInstanceId\)[^;]*;\s*else void project\.unmountPluginWebview\(mountedPluginId, mountedInstanceId\);/,
-  "pooled teardown suspends; unpooled teardown unmounts",
+  /runWebviewOperation\([\s\S]*isPooled\s*\? project\.suspendPluginWebview\(mountedPluginId, mountedInstanceId\)\s*: project\.unmountPluginWebview\(mountedPluginId, mountedInstanceId\)/,
 );
 assert.doesNotMatch(sandbox, /closePluginWebview/, "teardown never closes every instance of the plugin");
 
@@ -137,21 +120,22 @@ assert.match(prune, /\bliveTabIdKey\b/, "the effect depends on the open tab ids"
 const reset = between(page, "function resetProjectSessionState() {", "shellNavigationBusy = false");
 assert.match(reset, /webviewPool = emptyWebviewPool;/, "a project switch clears the pool");
 
-// Only the shown instance is ever shown by the visibility effect, and a suspended Writing or Language one waits
-// for its own mount.
-const visibility = between(page, "void loc.writingHostedInstance;", "});\n\n");
+// Mount readiness alone cannot reveal an editor that still has its previous load token.
 assert.match(
-  visibility,
-  /visible && pluginId === WRITING_PLUGIN_ID && loc\.writingHostedInstance !== shownWebviewInstance/,
-  "the visibility effect does not show a Writing instance that is not mounted yet",
+  between(page, "function webviewVisibleFor(", "function visibleWebviewOwner("),
+  /ref\.pluginId !== WRITING_PLUGIN_ID \|\| \(store\.writingLoadStatus === "sent" && !store\.selectedLoading\)/,
 );
-assert.match(visibility, /void loc\.languageHostedInstance;/, "the effect reruns when a Language mount finishes");
+assert.match(teardown, /runWebviewOperation\(\(\) =>\s*teardownWebview\(/);
+
+// A pooled label cannot be shown before the new attachment reports its own bounds.
 assert.match(
-  visibility,
-  /visible && pluginId === LANGUAGE_PLUGIN_ID && loc\.languageHostedInstance !== shownWebviewInstance/,
-  "the visibility effect does not show a Language instance that is not mounted yet",
+  sandbox,
+  /createWebviewVisibility\([\s\S]*project.setPluginWebviewVisible\(pluginId, instanceId, reveal\)[\s\S]*if \(hostMounted\) visibility.update\(visible\)/,
 );
-assert.match(page, /async function setPluginWebviewVisibleQuietly[\s\S]*?const instanceId = shownWebviewInstance;/);
+assert.match(webview, /state.hidden = true;/);
+assert.match(webview, /hidden: true,/);
+assert.match(webview, /\.focused\(false\)/);
+assert.match(prune, /pruneHidden\(next, previousShown, shown, Date.now\(\)\)/);
 
 // Full screen ends on the instance that reported it, not on whichever tab is current by then.
 const fullscreen = between(store, "endWritingFullscreen() {", "\n  }\n");
@@ -159,20 +143,30 @@ assert.match(fullscreen, /postWritingMessage\(writingFullscreenMessage\(false\),
 assert.match(store, /writingFullscreenInstance = event\.on \? this\.ctx\.shownWebviewInstance : null/);
 
 // A ready report from a hidden instance still reaches the pool, and is read before the parser of the shown path.
-const writingState = between(page, 'listen<unknown>("writing-state"', "return () => {");
+const writingState = between(page, 'listen<WebviewStatePayload>("writing-state"', "return () => {");
 assert.ok(
-  writingState.indexOf("foreignWebviewInstance(event.payload)") <
-    writingState.indexOf("noteHiddenWebviewReady(WRITING_PLUGIN_ID"),
+  writingState.includes("locations.forWebview(shownWebviews, WRITING_PLUGIN_ID, event.payload)") &&
+    writingState.indexOf("if (!store)") < writingState.indexOf("noteHiddenWebviewReady(WRITING_PLUGIN_ID"),
   "a foreign Writing event is noted for the pool, not handled",
 );
-const languageState = between(page, 'listen<unknown>("language-state"', ".then((cleanup)");
+const languageState = between(page, 'listen<WebviewStatePayload>("language-state"', ".then((cleanup)");
 assert.ok(
-  languageState.indexOf("foreignWebviewInstance(event.payload)") <
-    languageState.indexOf("noteHiddenWebviewReady(LANGUAGE_PLUGIN_ID") &&
+  languageState.includes("locations.forWebview(shownWebviews, LANGUAGE_PLUGIN_ID, event.payload)") &&
+    languageState.indexOf("if (!store)") < languageState.indexOf("noteHiddenWebviewReady(LANGUAGE_PLUGIN_ID") &&
     languageState.indexOf("noteHiddenWebviewReady(LANGUAGE_PLUGIN_ID") <
       languageState.indexOf("parseLanguageStateEvent"),
   "a foreign Language event is noted for the pool, not handled",
 );
+for (const [state, plugin] of [
+  [writingState, "Writing"],
+  [languageState, "Language"],
+]) {
+  assert.ok(state.includes(`handle${plugin}StateEvent(message, event.payload.instanceId ?? null)`));
+}
+const openEntity = between(page, "openEntityFromWebview: (", "runShellShortcut:");
+assert.match(openEntity, /if \(!external\)[\s\S]*!webviewVisibleFor\(store\)/);
+assert.match(openEntity, /store !== focusedLocation\(\) \|\| locations.redirectEntry/);
+assert.match(page, /if \(external \|\| loc.section === "language"\) \{\s*await loc.selectSearchResult\(target\)/);
 // The shown instance's own ready report reaches the pool too, for either plugin.
 assert.match(
   between(store, "handleLanguageStateEvent(", 'case "pane":'),
@@ -187,21 +181,23 @@ assert.match(
 
 // Language: a reused, ready instance is marked ready from the pool and resumed; it does not wait for an event that
 // already came. A created or still-loading one reports ready itself.
-const settle = between(page, "function settlePooledMount(", "\n}\n");
-assert.match(settle, /outcome === "reused" && priorReady/, "readiness is restored only for a reused webview");
+assert.match(begin, /known && before\?\.ready && findWebviewEntry\(webviewPool, self\)\?\.mountKey === mountKey/);
 const languageMountedSource = between(page, "function languageMounted(", "\n}\n");
-assert.match(languageMountedSource, /if \(!settled\.ready\) return;/, "only a ready, reused instance is resumed");
+assert.match(
+  languageMountedSource,
+  /outcome !== "reused" \|\| !findWebviewEntry\(webviewPool, self\)\?\.ready/,
+  "only a ready, reused instance is resumed",
+);
 assert.match(languageMountedSource, /languageWebview\.ready = true;/);
 assert.match(
   languageMountedSource,
   /postLanguageMessage\(languageResumeMessage\(entityId, loc\.languagePane\), self\.instanceId\)/,
   "language.resume carries the selected language and the shell's pane",
 );
-assert.match(languageMountedSource, /languageHostedInstance = self\.instanceId;/);
 // The mount generation guard: the old placeholder's cleanup must not clear what the new one set.
 const trackLanguage = between(store, "trackLanguageMount = () => {", "\n  };\n");
 assert.match(trackLanguage, /generation !== this\.languageMountGeneration\) return;/);
-assert.equal(trackLanguage.split("languageHostedInstance = null;").length, 3, "set on attach, cleared on cleanup");
+assert.equal(trackLanguage.split("languageWebview.ready = false;").length, 3);
 // The pane is not part of a pooled instance's identity, or every pane change would recreate the webview.
 const mountState = between(page, "function languageMountState(", "\n}\n");
 assert.match(
@@ -222,7 +218,7 @@ assert.match(
 // Leaving a Language tab still runs the guard first: the switch is refused when the webview says so.
 assert.match(
   between(store, "async canLeaveLanguageSection(", "return await decision;"),
-  /languageLeave\.begin\(requestId\);\s*const sent = await this\.postLanguageMessage\(\{ type: "language\.can-leave", requestId \}, instanceId\);/,
+  /languageLeave\.begin\(requestId, finalCheck\);\s*const sent = await this\.postLanguageMessage\(\{ type: "language\.can-leave", requestId, finalCheck \}, instanceId\);/,
 );
 
 // Full screen does not follow to the next tab: attaching the next Writing instance ends the outgoing one's.
@@ -238,7 +234,21 @@ assert.match(suspend, /cancel_plugin_webview_ai\(&app, &label\)/, "suspend cance
 assert.match(suspend, /hide_embedded_webview/, "suspend hides the webview");
 assert.doesNotMatch(suspend, /\.close\(\)/, "suspend never closes");
 const hide = between(webview, "fn hide_embedded_webview(", "\n}\n");
-assert.ok(hide.indexOf('get_webview("main")') < hide.indexOf(".hide()"), "main takes focus before the webview hides");
+assert.match(hide, /if focused \{\s*if let Some\(main\)/);
+assert.match(
+  page,
+  /listen<unknown>\("plugin-webview-focus"[\s\S]*?webviewFocus.handle\(event.payload, shellNavigationBusy\)/,
+);
+assert.match(page, /if \(!shellNavigationBusy\) untrack\(webviewFocus.resume\)/);
+const dismiss = between(page, "const webviewFocus = createWebviewFocusRouter", "});");
+for (const reset of [
+  "popoverGroup = null",
+  "showProjectMenu = false",
+  "railMenuOpen = false",
+  "statusCenterOpen = false",
+])
+  assert.ok(dismiss.includes(reset));
+assert.match(page, /instanceId === null \|\| focusWebview\(event.payload\)/);
 assert.match(
   webview,
   /embedded_labels_to_close\(&existing, &label, &retained\)/,

@@ -274,7 +274,7 @@ assert.match(locationView, /<WorkspaceTopbar/);
 assert.match(locationView, /\{:else if loc\.projectionSandboxKey\(\)\}/);
 assert.match(
   locationView,
-  /<SandboxView\s+pluginId=\{projection\.pluginId\}\s+instanceId=\{shownWebviewInstance\}\s+holdMount=\{shellNavigationBusy\}\s+title=\{projection\.title\}\s+prepareMount=\{webviews\.prepareUnpooledMount\}\s*\/>/,
+  /<SandboxView\s+pluginId=\{projection\.pluginId\}\s+instanceId=\{shownWebviewInstance\}\s+holdMount=\{shellNavigationBusy\}\s+visible=\{webviewVisible\}\s+title=\{projection\.title\}\s+prepareMount=\{webviews\.prepareUnpooledMount\}\s*\/>/,
   "the World graph and Chronology mount one SandboxView with their table entry",
 );
 assert.match(
@@ -307,13 +307,13 @@ assert.doesNotMatch(
 // shell no longer carries a Language projection or a window-global leave guard.
 assert.match(
   locationView,
-  /<SandboxView\s+pluginId="daena\.language"\s+instanceId=\{shownWebviewInstance\}\s+holdMount=\{shellNavigationBusy\}\s+viewId="language-workspace"/,
+  /<SandboxView\s+pluginId="daena\.language"\s+instanceId=\{shownWebviewInstance\}\s+holdMount=\{shellNavigationBusy\}\s+visible=\{webviewVisible\}\s+viewId="language-workspace"/,
   "the Languages content pane must mount the isolated daena.language webview",
 );
 // Language is pooled like Writing: it hides on leave, and its mount reports back so a reused instance is resumed.
 assert.match(
   locationView,
-  /<SandboxView\s+pluginId="daena\.language"\s+instanceId=\{shownWebviewInstance\}\s+holdMount=\{shellNavigationBusy\}\s+viewId="language-workspace"\s+title="Language"\s+entityId=\{loc\.selected\?\.id\}\s+moduleState=\{webviews\.languageMountState\(shownWebviewInstance\)\}\s+pooled\s+prepareMount=\{webviews\.beginPooledLanguageMount\}\s+onmounted=\{webviews\.languageMounted\}\s*\/>/,
+  /<SandboxView\s+pluginId="daena\.language"\s+instanceId=\{shownWebviewInstance\}\s+holdMount=\{shellNavigationBusy\}\s+visible=\{webviewVisible\}\s+viewId="language-workspace"\s+title="Language"\s+entityId=\{loc\.selected\?\.id\}\s+moduleState=\{webviews\.languageMountState\(shownWebviewInstance\)\}\s+pooled\s+prepareMount=\{webviews\.beginPooledLanguageMount\}\s+onmounted=\{webviews\.languageMounted\}\s*\/>/,
   "the Language content pane must be a pooled SandboxView with its own mount hooks",
 );
 assert.doesNotMatch(
@@ -326,7 +326,11 @@ assert.doesNotMatch(
   /projectionModule\("language"\)/,
   "Language must not be a trusted projection",
 );
-assert.match(route, /listen<unknown>\(\s*"language-state"/, "the shell must listen for the Language webview state");
+assert.match(
+  route,
+  /listen<WebviewStatePayload>\(\s*"language-state"/,
+  "the shell must listen for the Language webview state",
+);
 const canLeaveGlobal = [...listSourceFiles("src"), ...listSourceFiles("packages")].filter((file) =>
   fs.readFileSync(file, "utf8").includes("__daena_canLeaveLanguage"),
 );
@@ -354,7 +358,7 @@ assert.match(tauriSource, /\("daena\.writing", "\/dist\/ui\/writing\.css"\)/);
 // kept mounted across selections. It is the only editor for them; there is no flag for the old path.
 assert.match(
   locationView,
-  /<SandboxView\s+pluginId="daena\.writing"\s+instanceId=\{shownWebviewInstance\}\s+holdMount=\{shellNavigationBusy\}\s+viewId="writing-workspace"\s+title="Writing"\s+pooled\s+prepareMount=\{webviews\.beginPooledWritingMount\}\s+onmounted=\{webviews\.writingMounted\}\s*\/>/,
+  /<SandboxView\s+pluginId="daena\.writing"\s+instanceId=\{shownWebviewInstance\}\s+holdMount=\{shellNavigationBusy\}\s+visible=\{webviewVisible\}\s+viewId="writing-workspace"\s+title="Writing"\s+pooled\s+prepareMount=\{webviews\.beginPooledWritingMount\}\s+onmounted=\{webviews\.writingMounted\}\s*\/>/,
   "the Writing content pane must mount the isolated daena.writing webview",
 );
 assert.doesNotMatch(
@@ -377,10 +381,14 @@ assert.deepEqual(
   [],
   "the daena:writing-webview developer flag is gone; the webview is the only Writing editor",
 );
-assert.match(route, /listen<unknown>\("writing-state"/, "the shell must listen for the Writing webview state");
 assert.match(
   route,
-  /if \(loc\.writingWebview\.mounted\) ids\.add\(WRITING_PLUGIN_ID\)/,
+  /listen<WebviewStatePayload>\(\s*"writing-state"/,
+  "the shell must listen for the Writing webview state",
+);
+assert.match(
+  route,
+  /if \(writingShownFor\(store\)\) return \{ pluginId: WRITING_PLUGIN_ID, instanceId \}/,
   "overlays must hide the Writing webview",
 );
 

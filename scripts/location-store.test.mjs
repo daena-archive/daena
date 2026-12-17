@@ -2092,11 +2092,88 @@ async function openEntry(fixture, id = "a") {
 {
   const fixture = createFixture();
   const { store } = fixture;
+  await openEntry(fixture);
+  fixture.ctx.writingWebviewShown = true;
+  const loads = [];
+  fixture.project.postPluginWebviewMessage = async (_, instance, message) => {
+    if (message.type === "writing.load") {
+      loads.push(message);
+      if (loads.length === 1) throw Error("lost IPC");
+    } else if (message.type === "writing.flush") {
+      store.handleWritingStateEvent({ kind: "flush-reply", requestId: message.requestId, draft: null });
+    }
+  };
+  const detach = store.trackWritingMount();
+  store.handleWritingStateEvent({ kind: "ready" });
+  flushSync();
+  await tick();
+  assert.equal(loads.length, 1);
+  assert.equal(store.writingLoadStatus, "retry");
+  assert.equal(await store.confirmWritingEdits(), false, "a disconnected ready child cannot authorize close");
+  assert.equal(await store.flushAutoSave(), false, "direct navigation also waits for reconnection");
+  fireTimers();
+  await tick();
+  assert.equal(loads.length, 2);
+  assert.equal(store.writingLoadStatus, "sent");
+  assert.equal(store.writingLoad.token, loads[1].token);
+  assert.equal(await store.enqueueWritingDraft({ ...store.writingLoad, text: "after retry" }), true);
+  assert.equal(await store.confirmWritingEdits(), true);
+  assert.equal(fixture.state.storedDocuments.a, "after retry");
+  loads.length = 0;
+  store.handleWritingStateEvent({ kind: "ready" });
+  flushSync();
+  await tick();
+  assert.equal(store.writingLoadStatus, "retry");
+  detach();
+  fireTimers();
+  await tick();
+  assert.equal(loads.length, 1, "a detached editor cannot retry into its replacement");
+
+  // The same selection key can be adopted again before the old IPC settles.
+  const delayed = deferred();
+  fixture.project.postPluginWebviewMessage = async (_, instance, message) => {
+    if (message.type !== "writing.load") return;
+    loads.push(message);
+    if (loads.length === 2) await delayed.promise;
+  };
+  const release = store.trackWritingMount();
+  store.handleWritingStateEvent({ kind: "ready" });
+  flushSync();
+  assert.equal(store.writingLoadStatus, "posting");
+  assert.equal(await store.confirmWritingEdits(), false);
+  release();
+  const replacement = store.trackWritingMount();
+  store.handleWritingStateEvent({ kind: "ready" });
+  flushSync();
+  await tick();
+  delayed.reject(Error("old attachment"));
+  await tick();
+  fireTimers();
+  assert.equal(loads.length, 3);
+  assert.equal(store.writingLoadStatus, "sent");
+  assert.equal(store.writingLoad.token, loads[2].token);
+  const oldFlush = deferred();
+  store.flushWritingWebview = () => oldFlush.promise;
+  const reload = store.postWritingLoad("a", store.writingLoadKey);
+  replacement();
+  const finalMount = store.trackWritingMount();
+  store.handleWritingStateEvent({ kind: "ready" });
+  flushSync();
+  await tick();
+  oldFlush.resolve(false);
+  await reload;
+  assert.equal(loads.length, 4, "a late flush cannot post a load to the replacement");
+  assert.equal(store.writingLoad.token, loads[3].token);
+  finalMount();
+  store.destroy();
+}
+{
+  const fixture = createFixture();
+  const { store } = fixture;
   const firstWriting = store.trackWritingMount();
   const secondWriting = store.trackWritingMount();
   assert.equal(store.writingWebview.mounted, true);
   assert.equal(store.writingWebview.ready, false);
-  assert.equal(store.writingHostedInstance, null);
   firstWriting();
   assert.equal(store.writingWebview.mounted, true, "a stale Writing cleanup leaves the new mount mounted");
   assert.equal(store.writingWebview.ready, false, "a stale Writing cleanup leaves the new mount's ready flag");
@@ -2112,7 +2189,6 @@ async function openEntry(fixture, id = "a") {
   firstLanguage();
   assert.equal(store.languageWebview.mounted, true, "a stale Language cleanup leaves the new mount mounted");
   assert.equal(store.languageWebview.ready, false, "a stale Language cleanup leaves the new mount's ready flag");
-  assert.equal(store.languageHostedInstance, null);
   secondLanguage();
   assert.equal(store.languageWebview.mounted, false, "the current Language cleanup still clears the mount");
   store.destroy();
@@ -2374,7 +2450,321 @@ async function openEntry(fixture, id = "a") {
     },
     presentation: (store) => ({ title: store.selected?.name ?? "Home", icon: { kind: "home" } }),
     canLeaveSettings: (store) => canLeaveSettings(store),
+    hideWebviews: async () => true,
   });
+  // Disabling from Extensions must drain the peer after its ordinary save,
+  // and keep it frozen until the disable IPC has completed.
+  for (const fail of [false, true]) {
+    const initial = tabs;
+    const [left, right] = groups.all();
+    const main = fixtures.get("main");
+    await openEntry(main);
+    const detach = left.trackWritingMount();
+    left.writingWebview.ready = true;
+    left.writingLoad = { entityId: "a", token: "current" };
+    let disabled = false;
+    main.project.postPluginWebviewMessage = async (_, instance, message) => {
+      if (message.type !== "writing.flush") return;
+      if (left.webviewFrozen && fail) throw Error("disconnected");
+      left.handleWritingStateEvent({
+        kind: "flush-reply",
+        requestId: message.requestId,
+        draft: { ...left.writingLoad, text: left.webviewFrozen ? "aabb" : "aa" },
+      });
+    };
+    assert.equal(await left.flushAutoSave(), true);
+    const result = await groups.withConfirmedWebviews([left], "could not disable", async () => {
+      await tick();
+      assert.equal(left.webviewFrozen, true);
+      assert.equal(right.webviewFrozen, false);
+      assert.equal(main.state.storedDocuments.a, "aabb");
+      disabled = true;
+      return true;
+    });
+    assert.equal(result, !fail);
+    assert.equal(disabled, !fail);
+    assert.equal(left.webviewFrozen, false);
+    detach();
+    groups.destroy();
+    groups.install(initial);
+  }
+
+  // Moving the right tab to the left replaces both editors. Nothing may be
+  // detached until the destination's last draft is on disk.
+  for (const fail of [false, true]) {
+    const initial = tabs;
+    const [left, right] = groups.all();
+    const main = fixtures.get("main");
+    await openEntry(main);
+    const detach = left.trackWritingMount();
+    left.writingWebview.ready = true;
+    left.writingLoad = { entityId: "a", token: "loaded" };
+    let late = false;
+    main.project.postPluginWebviewMessage = async (plugin, instance, message) => {
+      if (message.type !== "writing.flush") return;
+      assert.equal(instance, "a");
+      assert.equal(left.webviewFrozen, late);
+      if (late && fail) throw new Error("missing reply");
+      left.handleWritingStateEvent({
+        kind: "flush-reply",
+        requestId: message.requestId,
+        draft: late ? { ...left.writingLoad, text: "last edit" } : null,
+      });
+    };
+    right.flushAutoSave = async () => {
+      late = true;
+      return true;
+    };
+    const release = left.releasePluginView.bind(left);
+    left.releasePluginView = async () => {
+      assert.equal(main.state.storedDocuments.a, "last edit");
+      detach();
+      await release();
+    };
+    assert.equal(await groups.apply((state) => moveTabToGroup(state, "b", "main", 5)), !fail);
+    assert.equal(left.webviewFrozen, false);
+    assert.equal(main.state.storedDocuments.a, fail ? "body a" : "last edit");
+    assert.equal(tabs.groups.length, fail ? 2 : 1);
+    if (fail) assert.equal(left.writingWebview.mounted, true);
+    groups.destroy();
+    groups.install(initial);
+  }
+
+  // Language's first approval can predate typing during its neighbour's save.
+  {
+    const initial = tabs;
+    const [left, right] = groups.all();
+    const main = fixtures.get("main");
+    left.section = "language";
+    const detach = left.trackLanguageMount();
+    left.languageWebview.ready = true;
+    let changed = false;
+    let allow = false;
+    const checks = [];
+    main.project.postPluginWebviewMessage = async (plugin, instance, message) => {
+      checks.push([instance, message.finalCheck]);
+      left.handleLanguageStateEvent({ kind: "leave-reply", requestId: message.requestId, allowed: !changed || allow });
+    };
+    right.flushAutoSave = async () => {
+      changed = true;
+      return true;
+    };
+    assert.equal(await groups.guard(), null);
+    assert.equal(await groups.finishNativeEdits(), false);
+    assert.deepEqual(checks, [
+      ["a", false],
+      ["a", true],
+    ]);
+    assert.equal(left.languageWebview.mounted, true);
+    allow = true;
+    assert.equal(await groups.finishNativeEdits(), true);
+    main.project.postPluginWebviewMessage = async () => {
+      throw new Error("unreachable");
+    };
+    assert.equal(await groups.finishNativeEdits(), false);
+    detach();
+    groups.destroy();
+    groups.install(initial);
+  }
+
+  // A Writing edit can still be in the child's debounce while the other group saves.
+  {
+    const initial = tabs;
+    const [left, right] = groups.all();
+    const main = fixtures.get("main");
+    await openEntry(main);
+    const detach = left.trackWritingMount();
+    left.writingWebview.ready = true;
+    left.writingLoad = { entityId: "a", token: "loaded" };
+    let draft = null;
+    main.project.postPluginWebviewMessage = async (plugin, instance, message) => {
+      assert.equal(instance, "a");
+      if (message.type === "writing.flush")
+        left.handleWritingStateEvent({ kind: "flush-reply", requestId: message.requestId, draft });
+    };
+    right.flushAutoSave = async () => {
+      draft = { ...left.writingLoad, text: "typed during the other save" };
+      return true;
+    };
+    assert.equal(await groups.guard(), null);
+    assert.equal(main.state.storedDocuments.a, "body a");
+    assert.equal(await groups.finishNativeEdits(), true);
+    assert.equal(main.state.storedDocuments.a, draft.text);
+    assert.equal(await groups.finishNativeEdits(), true, "an identical reply is clean");
+    assert.equal(main.concurrency.saves.length, 1);
+    draft = { ...draft, token: "previous" };
+    assert.equal(await groups.finishNativeEdits(), false, "a stale reply cannot approve close");
+    const save = main.project.saveEntry;
+    draft = { ...left.writingLoad, text: "still editable after cancellation" };
+    main.project.saveEntry = async () => {
+      throw new Error("offline");
+    };
+    assert.equal(await groups.finishNativeEdits(), false);
+    assert.equal(left.hasUnsavedChanges, true);
+    assert.equal(left.documentBody, draft.text);
+    main.project.saveEntry = save;
+    draft = null;
+    assert.equal(await groups.finishNativeEdits(), true, "retry saves the retained draft");
+    assert.equal(main.state.storedDocuments.a, left.documentBody);
+    main.project.postPluginWebviewMessage = async () => {
+      throw new Error("unreachable");
+    };
+    assert.equal(await groups.finishNativeEdits(), false, "an unreachable child blocks close");
+    assert.equal(left.writingWebview.mounted, true);
+    detach();
+    groups.destroy();
+    groups.install(initial);
+  }
+
+  // A delivered draft is gone from the child, even if the shell could not
+  // apply it while the project was blocked. A transfer can only be claimed once.
+  for (const chunked of [false, true]) {
+    const initial = tabs;
+    const [left] = groups.all();
+    const main = fixtures.get("main");
+    await openEntry(main);
+    const detach = left.trackWritingMount();
+    left.writingWebview.ready = true;
+    left.writingLoad = { entityId: "a", token: "current" };
+    main.state.projectDiagnostics = ["external edit"];
+    let claims = 0;
+    main.project.takePluginTextTransfer = async () => {
+      claims++;
+      return "held";
+    };
+    main.project.postPluginWebviewMessage = async (plugin, instance, msg) => {
+      if (msg.type === "writing.flush")
+        left.handleWritingStateEvent({ kind: "flush-reply", requestId: msg.requestId, draft: null });
+    };
+    left.handleWritingStateEvent({
+      kind: "draft",
+      draft: { ...left.writingLoad, ...(chunked ? { transfer: "t" } : { text: "held" }) },
+    });
+    await left.writingDraftQueue;
+    assert.equal(groups.hasPendingChanges(), true);
+    assert.equal(await groups.guard(), "save");
+    assert.equal(await groups.finishNativeEdits(), false);
+    assert.equal(main.state.storedDocuments.a, "body a");
+    main.state.projectDiagnostics = [];
+    assert.equal(await groups.finishNativeEdits(), true);
+    assert.equal(main.state.storedDocuments.a, "held");
+    assert.equal(claims, chunked ? 1 : 0);
+    assert.equal(groups.hasPendingChanges(), false);
+    detach();
+    groups.destroy();
+    groups.install(initial);
+  }
+
+  // A recovery copy is an explicit escape from the blocked import path.
+  // Only the version actually written may be released.
+  {
+    const initial = tabs;
+    const [left] = groups.all();
+    const main = fixtures.get("main");
+    await openEntry(main);
+    const detach = left.trackWritingMount();
+    left.writingWebview.ready = true;
+    left.writingLoad = { entityId: "a", token: "current" };
+    main.state.projectDiagnostics = ["external edit"];
+    main.project.postPluginWebviewMessage = async (plugin, instance, msg) => {
+      if (msg.type === "writing.flush")
+        left.handleWritingStateEvent({ kind: "flush-reply", requestId: msg.requestId, draft: null });
+    };
+    const type = (text) => left.enqueueWritingDraft({ ...left.writingLoad, text });
+    await type(main.state.storedDocuments.a);
+    assert.equal(left.hasPendingWritingDraft, false, "entering read-only mode can republish unchanged text");
+    assert.equal(await groups.guard(), null);
+    await type("first");
+    main.project.saveRecoveryCopy = async () => {
+      throw new Error("offline");
+    };
+    await left.savePendingWritingCopy();
+    assert.equal(left.canRecoverWritingDraft, true);
+    const copy = deferred();
+    main.project.saveRecoveryCopy = () => copy.promise;
+    const writing = left.savePendingWritingCopy();
+    await type("second");
+    copy.resolve("first.md");
+    await writing;
+    assert.equal(await groups.guard(), "save", "the newer draft is still blocked");
+    main.project.saveRecoveryCopy = async (id, text) => {
+      assert.equal(id, "a");
+      assert.equal(text, "second");
+      return "second.md";
+    };
+    await left.savePendingWritingCopy();
+    await type("second");
+    assert.equal(await groups.guard(), null, "duplicate delivery of recovered text is safe");
+    assert.equal(await groups.finishNativeEdits(), true);
+    assert.equal(main.state.storedDocuments.a, "body a", "the checkpoint was never overwritten");
+    await type("third");
+    assert.equal(await groups.guard(), "save");
+    detach();
+    groups.destroy();
+    groups.install(initial);
+  }
+
+  // Diagnostics can arrive between the shell's autosave and the next
+  // native publication. Recover the newest text without accepting unrelated fields.
+  for (const scenario of ["shell", "both", "field", "newer"]) {
+    const initial = tabs;
+    const [left] = groups.all();
+    const main = fixtures.get("main");
+    await openEntry(main);
+    const detach = left.trackWritingMount();
+    left.writingWebview.ready = true;
+    left.writingLoad = { entityId: "a", token: "current" };
+    main.project.postPluginWebviewMessage = async (_, instance, msg) => {
+      if (msg.type === "writing.flush")
+        left.handleWritingStateEvent({ kind: "flush-reply", requestId: msg.requestId, draft: null });
+    };
+    await left.enqueueWritingDraft({ ...left.writingLoad, text: "aa" });
+    if (scenario === "field") left.markEntryDirty({ fieldKey: "title" });
+    main.state.projectDiagnostics = ["external edit"];
+    const text = scenario === "shell" ? "aa" : "aabb";
+    await left.enqueueWritingDraft({ ...left.writingLoad, text });
+    assert.equal(await groups.guard(), "save");
+    assert.equal(left.canRecoverWritingDraft, true);
+    const copy = deferred();
+    main.project.saveRecoveryCopy = async (id, body) => {
+      assert.equal(id, "a");
+      assert.equal(body, text);
+      return copy.promise;
+    };
+    const copying = left.savePendingWritingCopy();
+    if (scenario === "newer") await left.enqueueWritingDraft({ ...left.writingLoad, text: "aabbcc" });
+    copy.resolve("saved.md");
+    await copying;
+    const blocked = scenario === "field" || scenario === "newer";
+    assert.equal(left.canRecoverWritingDraft, scenario === "newer");
+    assert.equal(left.hasUnsavedChanges, blocked);
+    assert.equal(left.dirtyFieldKeys.has("title"), scenario === "field");
+    assert.equal(await groups.guard(), blocked ? "save" : null);
+    assert.equal(await groups.finishNativeEdits(), !blocked);
+    assert.equal(main.state.storedDocuments.a, "body a");
+    detach();
+    groups.destroy();
+    groups.install(initial);
+  }
+
+  // A hidden Language check cannot ask a question the user cannot see.
+  {
+    const { checkWithoutPrompt, confirm, confirmState, resolveConfirm } =
+      await import("../packages/modules/language/src/confirm.svelte.ts");
+    assert.equal(await checkWithoutPrompt(() => confirm("Unsaved", "Discard?")), false);
+    assert.equal(confirmState.open, false);
+    await assert.rejects(
+      checkWithoutPrompt(async () => {
+        throw new Error("guard error");
+      }),
+      /guard error/,
+    );
+    const visible = confirm("Unsaved", "Discard?");
+    assert.equal(confirmState.open, true);
+    resolveConfirm(false);
+    assert.equal(await visible, false);
+  }
+
   // Home can cover the old selection while the other group creates its first document.
   for (const returnVia of ["move", "sidebar"]) {
     const initial = tabs;
@@ -2825,6 +3215,34 @@ async function openEntry(fixture, id = "a") {
 
   assert.equal(groups.forInstance("a"), left);
   assert.equal(groups.forInstance("b"), right);
+  const pluginId = "daena.writing";
+  const shown = ["a", "b"].map((instanceId) => ({ instanceId, pluginId }));
+  assert.equal(groups.forWebview(shown, pluginId, { instanceId: "a" }), left);
+  assert.equal(groups.forWebview(shown, pluginId, { instanceId: "b" }), right);
+  assert.equal(groups.forWebview(shown, pluginId, { instanceId: null }), right, "external windows route to focus");
+  for (const [plugin, handler] of [
+    ["daena.writing", "handleWritingStateEvent"],
+    ["daena.language", "handleLanguageStateEvent"],
+  ]) {
+    const external = groups.forWebview([], plugin, { instanceId: null });
+    assert.equal(external, right);
+    external[handler]({ kind: "open-entity", entityId: "external", newTab: true }, null);
+    assert.deepEqual(rightFixture.calls.at(-1), ["openEntityFromWebview", "external", true, null]);
+    left[handler]({ kind: "open-entity", entityId: "embedded" }, "a");
+    assert.deepEqual(leftFixture.calls.at(-1), ["openEntityFromWebview", "embedded", false, "a"]);
+  }
+  assert.equal(groups.forWebview(shown, pluginId, { instanceId: "hidden" }), undefined);
+  assert.equal(groups.forWebview(shown, pluginId, { instanceId: 12 }), undefined);
+  assert.equal(
+    groups.forWebview(shown, "daena.language", { instanceId: "a" }),
+    undefined,
+    "a prior plugin on the active tab is stale",
+  );
+  assert.equal(
+    groups.forWebview([shown[1]], pluginId, { instanceId: "a" }),
+    undefined,
+    "a shell surface cannot receive a hidden editor's event",
+  );
   // Both locations can change before the debounce fires. Neither should
   // redirect focus based on the previous occupant of the other pane.
   const original = [left.selected, right.selected];

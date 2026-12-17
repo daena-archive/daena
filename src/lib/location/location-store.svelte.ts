@@ -81,7 +81,6 @@ import {
   type WritingStateEvent,
 } from "$lib/modules/writing-bridge";
 import type { TabShortcut } from "$lib/navigation/tab-shortcuts";
-import type { WebviewInstanceRef } from "$lib/plugins/webview-pool";
 import { PROJECTION_SANDBOXES, type ProjectionSandboxKey } from "$lib/location/projection-sandboxes";
 import {
   collectionPaneDefault,
@@ -254,7 +253,7 @@ export interface LocationContext {
   /** Opens a link a Writing or Language webview named. */
   openExternal(href: string): void;
   /** Opens an entity a Writing or Language webview named, in this tab or a new one. */
-  openEntityFromWebview(entityId: string, newTab: boolean): void;
+  openEntityFromWebview(entityId: string, newTab: boolean, instanceId: string | null): void;
   /** Runs a shell shortcut a Writing or Language webview forwarded. */
   runShellShortcut(shortcut: WritingBridgeShortcut | TabShortcut): void;
   /** Opens the rename dialog for the entry the Writing webview named. */
@@ -388,6 +387,7 @@ export class LocationStore {
   savedAt = $state("");
   saveError = $state("");
   hasUnsavedChanges = $state(false);
+  private dirtyDocument = $state(false);
   autoSaveTimer: number | null = null;
   dateFieldDirtyTimers: Record<string, number> = {};
   saveInFlight: Promise<boolean> | null = null;
@@ -504,6 +504,8 @@ export class LocationStore {
   readonly languageLeave = new LanguageLeaveTracker();
   // A leave dialog in a folded native pane must remain reachable until the user answers.
   languageLeavePending = $state(false);
+  /** The outgoing child stays attached while the shell confirms its last edits. */
+  webviewFrozen = $state(false);
   /** A pane the shell asked the mounted Language webview to show and has not yet seen confirmed. */
   languagePaneRequest: LanguagePane | null = null;
   /** Mount state of the Writing webview: `mounted` while its content pane element exists, `ready` after it reports ready. */
@@ -517,14 +519,6 @@ export class LocationStore {
   writingFullscreen = $state(false);
   /** The instance that reported `writingFullscreen`, so ending it reaches that instance even after the tab changed. */
   writingFullscreenInstance: string | null = null;
-  /** The Writing instance whose host mount finished. The visibility effect shows no other Writing instance. */
-  writingHostedInstance = $state<string | null>(null);
-  /** The same for Language: the instance whose host mount finished. */
-  languageHostedInstance = $state<string | null>(null);
-  /** Whether the mounting Language instance was ready before its mount began. See `beginPooledMount` on the page. */
-  languageMountPriorReady = false;
-  /** What the Language mount in progress keeps, so only those the host actually closed leave the pool. */
-  languageMountRetained: WebviewInstanceRef[] = [];
   /**
    * `{#key}` creates the next attachment before it destroys the previous one
    * (`BranchManager.ensure` mounts the new branch, then `#commit` destroys the
@@ -533,26 +527,39 @@ export class LocationStore {
   languageMountGeneration = 0;
   /** See `languageMountGeneration`. Same `{#key}` setup-before-cleanup order. */
   writingMountGeneration = 0;
-  /** Whether the mounting instance was ready before its mount began. See `beginPooledWritingMount` on the page. */
-  writingMountPriorReady = false;
-  /** What the mount in progress keeps, so only those the host actually closed leave the pool. */
-  writingMountRetained: WebviewInstanceRef[] = [];
   /**
    * What the last `writing.load` was for (entity id and the shell's load counter), so an unchanged selection is
    * not reposted. Saving does not change it; a new entity or a reload from disk does.
    */
   writingLoadKey: string | null = null;
+  /** A ready pooled child can still hold its previous token until the host accepts the new load. */
+  writingLoadStatus = $state<"idle" | "posting" | "retry" | "sent">("idle");
   /** The `writing.load` the shell last posted. Only its entity and token are accepted on drafts and conflict actions. */
   writingLoad: WritingLoad | null = null;
   /** Asks the mounted Writing webview for text it has not published yet. */
   readonly writingFlush = createWritingFlushBroker({
     post: (message) => this.postWritingMessage(message),
     newRequestId: () => crypto.randomUUID(),
-    onTimeout: (requestId) =>
-      console.warn(`The Writing webview did not answer flush ${requestId}; continuing without its unsent text.`),
+    onTimeout: (requestId) => console.warn(`The Writing webview did not answer flush ${requestId}.`),
   });
   /** Drafts are applied one at a time, in arrival order, so a slow chunked draft cannot land after a newer one. */
   writingDraftQueue: Promise<unknown> = Promise.resolve();
+  /** Publishing removes the text from the child's queue. Keep a rejected current
+   * draft here until it can be applied or a newer draft supersedes it. */
+  private pendingWritingDraft = $state.raw<WritingBridgeDraft | null>(null);
+  private recoveredWritingDraft: Extract<WritingBridgeDraft, { text: string }> | null = null;
+  private get recoverableWritingDraft() {
+    const pending = this.pendingWritingDraft;
+    if (pending) return "text" in pending ? pending : null;
+    if (!this.dirtyDocument || !this.writingLoad || this.writingLoad.entityId !== this.selected?.id) return null;
+    return { ...this.writingLoad, text: this.documentBody };
+  }
+  get canRecoverWritingDraft() {
+    return this.recoverableWritingDraft !== null;
+  }
+  get hasPendingWritingDraft() {
+    return this.pendingWritingDraft !== null;
+  }
   /** The last `writing.editable` value the webview was told, so only changes are posted. */
   writingEditablePosted: boolean | null = null;
 
@@ -945,6 +952,7 @@ export class LocationStore {
       $effect(() => {
         // The webview stays mounted across entities, so the shell tells it which one to show: once it is ready, and
         // again whenever the selection or a reload from disk replaces what the shell holds.
+        void this.writingReadyCount;
         if (!this.ctx.writingWebviewShown || !this.writingWebview.ready) return;
         const entityId = this.selected?.id;
         if (!entityId || this.selectedLoading) return;
@@ -953,6 +961,20 @@ export class LocationStore {
         this.writingLoadKey = key;
         // Only the selection and the load counter decide when to post; what the message reads is not tracked.
         void untrack(() => this.postWritingLoad(entityId, key));
+      });
+
+      // Retries belong to this attachment and selection. Tearing down the
+      // effect cancels its timer before another editor can adopt the label.
+      $effect(() => {
+        if (this.writingLoadStatus !== "retry" || !this.writingWebview.ready || !this.ctx.writingWebviewShown) return;
+        const entityId = this.selected?.id;
+        const key = this.writingLoadKey;
+        if (!entityId || !key || this.selectedLoading) return;
+        const retry = window.setTimeout(() => {
+          if (this.writingLoadStatus === "retry" && this.writingLoadKey === key)
+            void this.postWritingLoad(entityId, key);
+        }, 500);
+        return () => window.clearTimeout(retry);
       });
 
       $effect(() => {
@@ -1140,6 +1162,7 @@ export class LocationStore {
     }, delay);
   }
   clearDirtyTracking() {
+    this.dirtyDocument = false;
     this.dirtyFieldKeys.clear();
   }
   markEntryDirty(opts?: { fieldKey?: string; document?: boolean }) {
@@ -1147,6 +1170,7 @@ export class LocationStore {
     this.hasUnsavedChanges = true;
     this.savedAt = "";
     this.autoSaveFailureCount = 0;
+    if (opts?.document) this.dirtyDocument = true;
     if (opts?.fieldKey) this.dirtyFieldKeys.add(opts.fieldKey);
     this.scheduleAutoSave();
   }
@@ -1184,12 +1208,18 @@ export class LocationStore {
   flushAutoSave = async () => {
     // The Writing webview holds the editor while it is shown, so its unsent text comes first.
     await this.flushWritingWebview();
+    return this.savePendingEdits();
+  };
+
+  private savePendingEdits() {
+    if (this.hasPendingWritingDraft || this.writingLoadStatus === "posting" || this.writingLoadStatus === "retry")
+      return false;
     this.editorRef?.flushPendingChanges();
     this.flushDateFieldDirty();
     this.cancelAutoSave();
     if (!this.hasUnsavedChanges) return true;
     return this.saveDocument();
-  };
+  }
 
   // ---- Saving ------------------------------------------------------------------------------------------------
 
@@ -1560,6 +1590,37 @@ export class LocationStore {
         this.documentConflict = { paths: [], diagnostics: ["The draft could not be written as a new revision."] };
     } catch (cause) {
       this.documentConflict = { paths: [], diagnostics: [friendlyError(cause)] };
+    }
+  };
+
+  /** Import also runs the leave guards. Let the user preserve a blocked
+   * draft outside the checkpoint before retrying that import. */
+  savePendingWritingCopy = async () => {
+    const draft = this.recoverableWritingDraft;
+    if (!draft || !writingMessageCurrent(draft, this.selected?.id, this.writingLoad)) return;
+    const pending = this.pendingWritingDraft;
+    const revision = this.documentRevision;
+    try {
+      const path = await this.ctx.project.saveRecoveryCopy(draft.entityId, draft.text);
+      if (
+        this.pendingWritingDraft === pending &&
+        this.documentRevision === revision &&
+        writingMessageCurrent(draft, this.selected?.id, this.writingLoad)
+      ) {
+        this.recoveredWritingDraft = draft;
+        this.pendingWritingDraft = null;
+        // The native snapshot includes the older body waiting for autosave.
+        // A Markdown copy does not cover independently edited fields.
+        if (this.dirtyDocument) {
+          this.cancelAutoSave();
+          this.documentBody = draft.text;
+          this.dirtyDocument = false;
+          this.hasUnsavedChanges = this.dirtyFieldKeys.size > 0;
+        }
+      }
+      this.ctx.setError(`Draft saved as ${path}`);
+    } catch (cause) {
+      this.ctx.setError(friendlyError(cause));
     }
   };
 
@@ -2690,14 +2751,12 @@ export class LocationStore {
     const generation = ++this.languageMountGeneration;
     this.languageWebview.mounted = true;
     this.languageWebview.ready = false;
-    this.languageHostedInstance = null;
     this.languagePaneRequest = null;
     this.languageLeave.releaseAll();
     return () => {
       if (generation !== this.languageMountGeneration) return;
       this.languageWebview.mounted = false;
       this.languageWebview.ready = false;
-      this.languageHostedInstance = null;
       this.languagePaneRequest = null;
       this.languageLeave.releaseAll();
     };
@@ -2731,15 +2790,15 @@ export class LocationStore {
   }
 
   /** Asks the Language webview whether it may be torn down. Resolves true when it is not mounted or ready. */
-  async canLeaveLanguageSection(): Promise<boolean> {
+  async canLeaveLanguageSection(finalCheck = false): Promise<boolean> {
     if (this.section !== "language" || !this.languageWebview.mounted || !this.languageWebview.ready) return true;
     // Captured before the await. `switchToTab` and `applyTabsChange` call this
     // before they change `shellTabs`, so this is the outgoing tab.
     const instanceId = this.ctx.shownWebviewInstance;
     const requestId = crypto.randomUUID();
-    const decision = this.languageLeave.begin(requestId);
-    const sent = await this.postLanguageMessage({ type: "language.can-leave", requestId }, instanceId);
-    if (!sent) this.languageLeave.reply(requestId, true);
+    const decision = this.languageLeave.begin(requestId, finalCheck);
+    const sent = await this.postLanguageMessage({ type: "language.can-leave", requestId, finalCheck }, instanceId);
+    if (!sent) this.languageLeave.reply(requestId, !finalCheck);
     try {
       return await decision;
     } finally {
@@ -2747,7 +2806,7 @@ export class LocationStore {
     }
   }
 
-  handleLanguageStateEvent(event: LanguageStateEvent) {
+  handleLanguageStateEvent(event: LanguageStateEvent, instanceId: string | null = this.ctx.shownWebviewInstance) {
     switch (event.kind) {
       case "ready": {
         if (!this.languageWebview.mounted) return;
@@ -2797,8 +2856,7 @@ export class LocationStore {
         return;
       }
       case "open-entity":
-        if (event.newTab) void this.ctx.openEntityFromWebview(event.entityId, true);
-        else void this.ctx.openEntityFromWebview(event.entityId, false);
+        this.ctx.openEntityFromWebview(event.entityId, !!event.newTab, instanceId);
         return;
       case "shortcut":
         if (this.languageWebview.mounted) this.ctx.runShellShortcut(event.shortcut);
@@ -2818,7 +2876,7 @@ export class LocationStore {
     this.endWritingFullscreen();
     this.writingWebview.mounted = true;
     this.writingWebview.ready = false;
-    this.writingHostedInstance = null;
+    this.writingLoadStatus = "idle";
     this.writingLoadKey = null;
     this.writingLoad = null;
     this.writingEditablePosted = null;
@@ -2828,7 +2886,8 @@ export class LocationStore {
       this.endWritingFullscreen();
       this.writingWebview.mounted = false;
       this.writingWebview.ready = false;
-      this.writingHostedInstance = null;
+      this.recoveredWritingDraft = null;
+      this.writingLoadStatus = "idle";
       this.writingLoadKey = null;
       this.writingLoad = null;
       this.writingEditablePosted = null;
@@ -2856,20 +2915,47 @@ export class LocationStore {
    * autosave timer saves the document and field edits in one `saveEntry`, and conflicts stay in the shell. The
    * webview cannot write anything itself. Resolves true when the text was taken.
    */
-  async applyWritingDraft(draft: WritingBridgeDraft): Promise<boolean> {
-    // A transfer is claimed first so a rejected draft does not leave its text waiting.
+  async applyWritingDraft(draft: WritingBridgeDraft, acceptUnchanged = false): Promise<boolean> {
+    const current = () => writingMessageCurrent(draft, this.selected?.id, this.writingLoad);
+    // Keep the transfer id on failure, and the actual text once the single-use transfer is claimed.
+    if (current()) this.pendingWritingDraft = draft;
     const text =
       "text" in draft ? draft.text : await this.ctx.project.takePluginTextTransfer(WRITING_PLUGIN_ID, draft.transfer);
-    if (!writingMessageCurrent(draft, this.selected?.id, this.writingLoad)) return false;
-    if (this.selectedLoading || this.selectedLoadError || this.ctx.projectDiagnostics.length > 0) return false;
-    if (text === this.documentBody) return false;
+    if (!current()) {
+      if (this.pendingWritingDraft === draft) this.pendingWritingDraft = null;
+      return false;
+    }
+    // Toggling editability can publish the same text again. Only the exact
+    // text already copied for this load can pass without another recovery.
+    const copied = this.recoveredWritingDraft;
+    const unchanged = !this.selectedLoading && !this.selectedLoadError && text === this.documentBody;
+    if (
+      unchanged ||
+      (copied && copied.entityId === draft.entityId && copied.token === draft.token && copied.text === text)
+    ) {
+      this.pendingWritingDraft = null;
+      return acceptUnchanged;
+    }
+    this.recoveredWritingDraft = null;
+    if (this.selectedLoading || this.selectedLoadError || this.ctx.projectDiagnostics.length > 0) {
+      this.pendingWritingDraft = { entityId: draft.entityId, token: draft.token, text };
+      return false;
+    }
+    this.pendingWritingDraft = null;
     this.updateDocumentBody(text);
     return true;
   }
 
-  enqueueWritingDraft(draft: WritingBridgeDraft): Promise<boolean> {
+  /** A clean reply describes the child's queue. Retry any rejected draft
+   * inside the same queue, so it can never overtake a newer edit. */
+  enqueueWritingDraft(draft: WritingBridgeDraft | null, acceptUnchanged = false): Promise<boolean> {
     const applied = this.writingDraftQueue
-      .then(() => this.applyWritingDraft(draft))
+      .then(() => {
+        if (draft) return this.applyWritingDraft(draft, acceptUnchanged);
+        const pending = this.pendingWritingDraft;
+        if (!pending || !writingMessageCurrent(pending, this.selected?.id, this.writingLoad)) return false;
+        return this.applyWritingDraft(pending, acceptUnchanged);
+      })
       .catch((cause) => {
         console.warn("A Writing draft could not be applied", cause);
         return false;
@@ -2889,13 +2975,28 @@ export class LocationStore {
     // via `switchToTab` / `applyTabsChange`) run that before `shellTabs` changes,
     // so the post addresses the outgoing tab. The default instance is read then.
     const draft = await this.writingFlush.request();
-    const applied = draft ? await this.enqueueWritingDraft(draft) : false;
+    const applied = await this.enqueueWritingDraft(draft);
     await this.writingDraftQueue;
     return applied;
   }
 
+  /** After input stops, require a reply from the same document before destroying the child. */
+  async confirmWritingEdits(): Promise<boolean> {
+    const load = this.writingLoad;
+    if (!this.writingWebview.mounted || !this.writingWebview.ready) return !this.hasPendingWritingDraft;
+    if (!load || this.writingLoadStatus === "posting") return false;
+    const draft = await this.writingFlush.requestConfirmed();
+    if (draft === undefined) return false;
+    const accepted = await this.enqueueWritingDraft(draft, true);
+    if (draft && !accepted) return false;
+    await this.writingDraftQueue;
+    if (this.writingLoad !== load) return false;
+    return this.savePendingEdits();
+  }
+
   async postWritingLoad(entityId: string, key: string) {
     const instanceId = this.ctx.shownWebviewInstance;
+    const previous = this.writingLoad;
     // Reloading the entry the webview already shows: its unsent text reaches the shell before the editor is
     // replaced, and if there was any it wins, so the webview keeps its editor and the shell saves that text.
     if (this.writingLoad?.entityId === entityId && (await this.flushWritingWebview())) {
@@ -2904,8 +3005,10 @@ export class LocationStore {
         void this.postWritingMessage(writingTitleMessage(entityId, this.selected.name), instanceId);
       return;
     }
-    if (this.writingLoadKey !== key) return;
+    // A replacement attachment can select the same key while the old flush is in flight.
+    if (this.writingLoad !== previous || this.writingLoadKey !== key || this.hasPendingWritingDraft) return;
     const load: WritingLoad = { entityId, token: crypto.randomUUID() };
+    this.writingLoadStatus = "posting";
     this.writingLoad = load;
     this.writingEditablePosted = this.writingEditable;
     const sent = await this.postWritingMessage(
@@ -2916,9 +3019,9 @@ export class LocationStore {
       }),
       instanceId,
     );
-    if (sent) return;
-    if (this.writingLoadKey === key) this.writingLoadKey = null;
-    if (this.writingLoad === load) this.writingLoad = null;
+    if (this.writingLoad !== load || this.writingLoadKey !== key) return;
+    if (!sent) this.writingLoad = null;
+    this.writingLoadStatus = sent ? "sent" : "retry";
   }
 
   /** Tells the webview its entry was saved; the revision is informational and does not change its token. */
@@ -2965,11 +3068,12 @@ export class LocationStore {
    * Writing state from the webview. Each entry-scoped message is checked against the selection, the way the shell's
    * own actions are; drafts and conflict actions also carry the load token (see writingMessageCurrent).
    */
-  handleWritingStateEvent(event: WritingStateEvent) {
+  handleWritingStateEvent(event: WritingStateEvent, instanceId: string | null = this.ctx.shownWebviewInstance) {
     switch (event.kind) {
       case "ready":
         if (!this.writingWebview.mounted) return;
         // A webview that (re)started has shown nothing yet, so the effect above posts the selection again.
+        this.writingLoadStatus = "idle";
         this.writingLoadKey = null;
         this.writingLoad = null;
         this.writingEditablePosted = null;
@@ -2998,8 +3102,7 @@ export class LocationStore {
         return;
       }
       case "open-entity":
-        if (event.newTab) void this.ctx.openEntityFromWebview(event.entityId, true);
-        else void this.ctx.openEntityFromWebview(event.entityId, false);
+        this.ctx.openEntityFromWebview(event.entityId, !!event.newTab, instanceId);
         return;
       case "fullscreen":
         // Only the entry on screen can change the full screen; a message for any other entry is stale.

@@ -1517,6 +1517,52 @@ fn event_bus_is_at_most_once_and_bounded_for_slow_subscribers() {
 }
 
 #[test]
+fn service_return_address_comes_from_the_calling_session() {
+    let mut host = host();
+    let entry = host.catalog.get("com.example.one").unwrap().clone();
+    let mut services = ServiceRegistry::new(1024);
+    services
+        .register(
+            "provider",
+            "com.example.provider/nav",
+            1,
+            Arc::new(|request| Ok(serde_json::json!(request.caller_origin))),
+        )
+        .unwrap();
+    let payload = serde_json::json!({"callerOrigin":"forged", "instanceId":"other"});
+    for instance in [WRITING_INSTANCE_A, WRITING_INSTANCE_B] {
+        let label = plugin_instance_label("com.example.one", instance).unwrap();
+        let session = host.sessions.issue(
+            &entry,
+            "project",
+            &label,
+            BTreeSet::new(),
+            Duration::from_secs(60),
+        );
+        let result = services
+            .call_from_session(
+                &session,
+                "com.example.provider/nav",
+                1,
+                payload.clone(),
+                Duration::from_secs(1),
+            )
+            .unwrap();
+        assert_eq!(result, label);
+    }
+    assert!(services
+        .call(
+            "consumer",
+            "com.example.provider/nav",
+            1,
+            payload,
+            Duration::from_secs(1)
+        )
+        .unwrap()
+        .is_null());
+}
+
+#[test]
 fn services_enforce_provider_loss_deadlines_and_reentrancy() {
     let mut services = ServiceRegistry::new(1024);
     services

@@ -18,6 +18,7 @@ const browserTimers: PluginLeaveTimers = {
 };
 
 interface LeaveEntry {
+  requireReply: boolean;
   phase: "awaiting-pending" | "pending";
   resolve: (allowed: boolean) => void;
   timer: unknown;
@@ -30,7 +31,8 @@ interface LeaveEntry {
  *   webview is treated as gone and the request resolves true.
  * - After `leave-pending`, the request waits for `leave-reply` with no timeout.
  * - `releaseAll` (the webview re-sent `ready`, or unmounted) resolves every open
- *   request true.
+ *   interactive request true.
+ * - Final checks run hidden. A timeout or detach cannot approve teardown.
  */
 export class PluginLeaveTracker {
   readonly #timers: PluginLeaveTimers;
@@ -46,17 +48,17 @@ export class PluginLeaveTracker {
     return this.#entries.size;
   }
 
-  begin(requestId: string): Promise<boolean> {
-    this.#settle(requestId, true);
+  begin(requestId: string, requireReply = false): Promise<boolean> {
+    this.#settle(requestId, !this.#entries.get(requestId)?.requireReply);
     return new Promise<boolean>((resolve) => {
-      const timer = this.#timers.set(() => this.#settle(requestId, true), this.#timeoutMs);
-      this.#entries.set(requestId, { phase: "awaiting-pending", resolve, timer });
+      const timer = this.#timers.set(() => this.#settle(requestId, !requireReply), this.#timeoutMs);
+      this.#entries.set(requestId, { requireReply, phase: "awaiting-pending", resolve, timer });
     });
   }
 
   pending(requestId: string): void {
     const entry = this.#entries.get(requestId);
-    if (!entry || entry.phase === "pending") return;
+    if (!entry || entry.requireReply || entry.phase === "pending") return;
     this.#timers.clear(entry.timer);
     entry.timer = null;
     entry.phase = "pending";
@@ -67,7 +69,7 @@ export class PluginLeaveTracker {
   }
 
   releaseAll(): void {
-    for (const requestId of [...this.#entries.keys()]) this.#settle(requestId, true);
+    for (const [requestId, entry] of this.#entries) this.#settle(requestId, !entry.requireReply);
   }
 
   #settle(requestId: string, allowed: boolean): void {

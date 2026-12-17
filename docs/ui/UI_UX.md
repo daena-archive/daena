@@ -269,8 +269,10 @@ Widening restores both panes and the saved divider position.
 The outlined tab marks the focused group for history, rail navigation,
 Quick Open and tab shortcuts. Each tab keeps its own history. Opening an
 entry already active on the other side focuses its editor. The project
-remembers both groups and focus. For now, when two tabs need embedded
-plugin views, the second offers to move to the side hosting the plugin.
+remembers both groups and focus. Both groups can show plugin views,
+including two different manuscripts. Clicking inside an editor focuses
+its group. A modal hides both views until it closes. A tab menu hides only
+the views it overlaps.
 
 Size full-height surfaces from `--shell-topbar-height`, not a fixed number.
 

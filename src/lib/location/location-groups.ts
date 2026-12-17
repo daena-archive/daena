@@ -1,3 +1,4 @@
+import type { WebviewInstanceRef } from "../plugins/webview-pool.ts";
 import type { LocationStore } from "./location-store.svelte";
 import type { ShellLocation, ShellNavigationHistory } from "../navigation/history.ts";
 import { recordShellLocation } from "../navigation/history.ts";
@@ -21,6 +22,7 @@ type GroupHost = {
   create(groupId: string): LocationStore;
   presentation(store: LocationStore): Pick<ShellTab, "title" | "icon">;
   canLeaveSettings(store: LocationStore): Promise<boolean>;
+  hideWebviews(stores: LocationStore[]): Promise<boolean>;
 };
 
 /** Group membership, not focus or visibility, determines the lifetime of an editor. */
@@ -47,6 +49,19 @@ export class LocationGroups {
   forInstance(instanceId: string) {
     const group = this.host.read().groups.find((group) => group.activeTabId === instanceId);
     return group && this.stores.get(group.id);
+  }
+
+  /** External windows have no instance. Embedded publishers must match both the active tab and its current plugin. */
+  forWebview(shown: readonly WebviewInstanceRef[], pluginId: string, payload: unknown) {
+    if (typeof payload !== "object" || payload === null) return;
+    const { instanceId } = payload as { instanceId?: unknown };
+    if (instanceId == null) return this.get(this.host.read().activeGroupId);
+    if (
+      typeof instanceId !== "string" ||
+      !shown.some((ref) => ref.pluginId === pluginId && ref.instanceId === instanceId)
+    )
+      return;
+    return this.forInstance(instanceId);
   }
 
   owner(store: LocationStore) {
@@ -160,7 +175,20 @@ export class LocationGroups {
       store.editorRef?.flushPendingChanges();
       store.flushDateFieldDirty();
     }
-    return stores.every((store) => !store.hasUnsavedChanges);
+    return stores.every((store) => !store.hasUnsavedChanges && !store.hasPendingWritingDraft);
+  }
+
+  /** Keep both bridges connected until the host has stopped input and each
+   * departing editor has confirmed edits made during the other group's guard. */
+  async finishNativeEdits(stores = this.all()) {
+    if (!(await this.host.hideWebviews(stores))) return false;
+    const saved = await Promise.all(
+      stores.map(async (store) => {
+        if (store.languageWebview.mounted && !(await store.canLeaveLanguageSection(true))) return false;
+        return store.confirmWritingEdits();
+      }),
+    );
+    return saved.every(Boolean) && this.draftsClean(stores);
   }
 
   /** Project exports need saved drafts from both groups without running leave prompts. */
@@ -196,6 +224,29 @@ export class LocationGroups {
   }
 
   private async commit(initial: ShellTabsState, next: ShellTabsState, departing: LocationStore[]) {
+    const native = departing.filter((store) => store.writingWebview.mounted || store.languageWebview.mounted);
+    return this.withConfirmedWebviews(
+      native,
+      "The tab stayed open because the last edits could not be confirmed.",
+      () => this.installAfterRelease(initial, next, departing),
+    );
+  }
+
+  /** Keep input stopped through the destructive operation, including its IPC. */
+  async withConfirmedWebviews(native: LocationStore[], failure: string, run: () => Promise<boolean>) {
+    for (const store of native) store.webviewFrozen = true;
+    try {
+      if (native.length && !(await this.finishNativeEdits(native))) {
+        native[0].ctx.setError(failure);
+        return false;
+      }
+      return await run();
+    } finally {
+      for (const store of native) store.webviewFrozen = false;
+    }
+  }
+
+  private async installAfterRelease(initial: ShellTabsState, next: ShellTabsState, departing: LocationStore[]) {
     const surfaces = departing.map(({ showSettings, editorFullscreen, hostView, sandboxView }) => ({
       showSettings,
       editorFullscreen,

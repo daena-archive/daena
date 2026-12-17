@@ -6,11 +6,10 @@ on workspace tabs (`docs/plans/tabs.md`) and on keep-alive webviews
 (`docs/plans/keep-alive-webviews.md`). The state inventory behind this plan is
 in `docs/plans/side-by-side-inventory.md`.
 
-Steps through 5.4c are implemented. Each group has a `LocationStore`,
-a `LocationView` and its own tab strip. The shell owns focus, the divider,
-project state, shared dialogs and the webview pool. When both groups need
-a native plugin view, the first stays mounted and the second offers to move
-its tab. Step 5.5 enables simultaneous native plugin views.
+Steps through 5.5 are implemented. Each group has a `LocationStore`,
+a `LocationView`, a tab strip and at most one active plugin webview.
+The shell owns focus, the divider, project state, shared dialogs and
+the webview pool.
 
 Layout A splits the two strips inside the topbar. Section 2 of the
 walkthrough records the layout decisions.
@@ -153,14 +152,17 @@ store through the existing reload-from-disk path.
 
 ### Plugin webviews
 
-Through 5.4c, one active tab hosts a native plugin view. A folded view
-keeps its instance hidden. When Language reports a pending leave dialog,
-the shell temporarily reveals it. Modals hide the child and anchored
-popovers hide it only on overlap. The shell uses plugin and instance IDs
-on each container to check that overlap.
+Each active tab can host its own native child, including two Writing
+documents under the entry guard. Folding hides one child and keeps both
+active instances protected from eviction. The shell temporarily reveals
+a folded Language pane when it needs a leave decision. Modals hide both
+children. Anchored popovers hide the children their rectangles overlap.
 
-Step 5.5 extends ownership to one hosted instance per group. Two Writing
-documents will be able to run together under the same entry guard.
+The host identifies a child by plugin and tab. Focus follows native clicks.
+State and shortcuts return to the originating group even when the other
+group has focus. External windows have no tab and use the focused group.
+The shared pool keeps up to three additional hidden Writing or Language
+documents. Graph and Chronology still close when their tabs leave.
 
 ### Close and unload
 

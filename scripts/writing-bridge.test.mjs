@@ -317,6 +317,20 @@ assert.deepEqual(writingConflictMessage("e1", { diagnostics: ["Portable files ch
     assert.equal(clock.active(), 0);
     assert.equal(broker.reply("f-1", inline), false, "a request is answered once");
   }
+  // A close requires a positive reply, even if the reply contains no draft.
+  {
+    const { broker, clock } = make();
+    const clean = broker.requestConfirmed();
+    broker.reply("f-1", null);
+    assert.equal(await clean, null);
+    const pending = broker.requestConfirmed();
+    clock.fireAll();
+    assert.equal(await pending, undefined);
+    const detached = broker.requestConfirmed();
+    broker.releaseAll();
+    assert.equal(await detached, undefined);
+    assert.equal(await make(async () => false).broker.requestConfirmed(), undefined);
+  }
   // Nothing unsent resolves with null.
   {
     const { broker } = make();
@@ -522,7 +536,7 @@ assert.deepEqual(writingConflictMessage("e1", { diagnostics: ["Portable files ch
   const flush = betweenIn(store, "flushAutoSave = async () => {", "// ---- Saving");
   assert.match(
     flush,
-    /await this\.flushWritingWebview\(\);\s*this\.editorRef\?\.flushPendingChanges\(\)/,
+    /await this\.flushWritingWebview\(\);\s*return this\.savePendingEdits\(\);[\s\S]*this\.editorRef\?\.flushPendingChanges\(\)/,
     "the webview is asked first",
   );
   const apply = betweenIn(store, "async applyWritingDraft", "enqueueWritingDraft");

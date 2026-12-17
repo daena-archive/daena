@@ -330,9 +330,11 @@ export interface WritingFlushBroker {
    * reached, did not answer in time, or went away.
    */
   request(): Promise<WritingBridgeDraft | null>;
+  /** A close needs an explicit reply. Undefined means the editor did not confirm its state. */
+  requestConfirmed(): Promise<WritingBridgeDraft | null | undefined>;
   /** Routes a `flush-reply` to its request. False for an unknown or already answered request id. */
   reply(requestId: string, draft: WritingBridgeDraft | null): boolean;
-  /** Settles every waiting request with null; the webview is gone. */
+  /** Settles every waiting request without a reply; the webview is gone. */
   releaseAll(): void;
 }
 
@@ -340,29 +342,35 @@ export function createWritingFlushBroker(options: WritingFlushBrokerOptions): Wr
   const timeoutMs = options.timeoutMs ?? WRITING_FLUSH_TIMEOUT_MS;
   const setTimer = options.setTimer ?? ((callback, ms) => setTimeout(callback, ms));
   const clearTimer = options.clearTimer ?? ((handle) => clearTimeout(handle as ReturnType<typeof setTimeout>));
-  const waiting = new Map<string, { settle: (draft: WritingBridgeDraft | null) => void; timer: unknown }>();
+  type Reply = WritingBridgeDraft | null | undefined;
+  const waiting = new Map<string, { settle: (draft: Reply) => void; timer: unknown }>();
+  function requestConfirmed() {
+    const requestId = options.newRequestId();
+    return new Promise<Reply>((resolve) => {
+      const settle = (draft: Reply) => {
+        const entry = waiting.get(requestId);
+        if (!entry) return;
+        waiting.delete(requestId);
+        clearTimer(entry.timer);
+        resolve(draft);
+      };
+      const timer = setTimer(() => {
+        if (!waiting.has(requestId)) return;
+        options.onTimeout?.(requestId);
+        settle(undefined);
+      }, timeoutMs);
+      waiting.set(requestId, { settle, timer });
+      void options.post({ type: "writing.flush", requestId }).then(
+        (sent) => {
+          if (!sent) settle(undefined);
+        },
+        () => settle(undefined),
+      );
+    });
+  }
   return {
-    request() {
-      const requestId = options.newRequestId();
-      return new Promise<WritingBridgeDraft | null>((resolve) => {
-        const settle = (draft: WritingBridgeDraft | null) => {
-          const entry = waiting.get(requestId);
-          if (!entry) return;
-          waiting.delete(requestId);
-          clearTimer(entry.timer);
-          resolve(draft);
-        };
-        const timer = setTimer(() => {
-          if (!waiting.has(requestId)) return;
-          options.onTimeout?.(requestId);
-          settle(null);
-        }, timeoutMs);
-        waiting.set(requestId, { settle, timer });
-        void options.post({ type: "writing.flush", requestId }).then((sent) => {
-          if (!sent) settle(null);
-        });
-      });
-    },
+    requestConfirmed,
+    request: async () => (await requestConfirmed()) ?? null,
     reply(requestId, draft) {
       const entry = waiting.get(requestId);
       if (!entry) return false;
@@ -370,7 +378,7 @@ export function createWritingFlushBroker(options: WritingFlushBrokerOptions): Wr
       return true;
     },
     releaseAll() {
-      for (const entry of [...waiting.values()]) entry.settle(null);
+      for (const entry of [...waiting.values()]) entry.settle(undefined);
     },
   };
 }

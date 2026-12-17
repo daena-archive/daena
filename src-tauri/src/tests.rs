@@ -2093,6 +2093,56 @@ fn mount_retain_list_becomes_labels_and_rejects_bad_instances() {
         instance_id: a.into(),
     }];
     assert!(retain_labels(&bad_plugin).is_err());
+    let five: Vec<_> = (0..5)
+        .map(|_| WebviewInstanceRef {
+            plugin_id: "daena.writing".into(),
+            instance_id: uuid::Uuid::new_v4().to_string(),
+        })
+        .collect();
+    let already_present = plugin_instance_label("daena.writing", &five[0].instance_id).unwrap();
+    let extra = plugin_instance_label("daena.lore", a).unwrap();
+    assert_eq!(mount_retention(&five, &already_present).unwrap().len(), 5);
+    assert!(mount_retention(&five, &extra).is_err());
+}
+
+#[test]
+fn embedded_focus_belongs_to_one_visible_document() {
+    let child = || EmbeddedPluginWebviewState {
+        bounds: PluginWebviewBounds {
+            x: 0.,
+            y: 0.,
+            width: 1.,
+            height: 1.,
+            viewport_width: 1.,
+            viewport_height: 1.,
+        },
+        ready: true,
+        hidden: false,
+        mount_key: String::new(),
+        focused: false,
+        focus_token: uuid::Uuid::new_v4(),
+    };
+    let mut states = BTreeMap::from([("a".to_string(), child()), ("b".to_string(), child())]);
+    let a = states["a"].focus_token;
+    let b = states["b"].focus_token;
+    let mut report = |label: &str, token, value| {
+        record_embedded_focus(&mut states, label, format!("{token}:{value}").as_bytes())
+    };
+    use EmbeddedFocusEvent::*;
+    assert_eq!(report("a", a, "focus"), Some(Focus));
+    assert_eq!(report("b", a, "pointerdown"), None);
+    assert_eq!(report("b", b, "click"), None);
+    assert_eq!(report("b", b, "pointerdown"), Some(PointerDown));
+    assert_eq!(serde_json::to_value(PointerDown).unwrap(), "pointerdown");
+    assert_eq!(report("a", a, "blur"), Some(Blur));
+    assert!(!states["a"].focused);
+    assert!(states["b"].focused);
+    states.get_mut("a").unwrap().hidden = true;
+    assert_eq!(
+        record_embedded_focus(&mut states, "a", format!("{a}:pointerdown").as_bytes()),
+        None
+    );
+    assert!(states["b"].focused);
 }
 
 #[test]
@@ -2271,7 +2321,25 @@ fn forwarded_instance_id_comes_from_the_label_not_the_payload() {
     )
     .unwrap();
     assert_eq!(shortcut_event, "shell-shortcut");
-    assert_eq!(shortcut_body, "tab-next");
+    assert_eq!(
+        shortcut_body,
+        serde_json::json!({
+            "shortcut": "tab-next","pluginId": "daena.lore","instanceId": lore_instance,
+        })
+    );
+    let (_, bare_shortcut) = forwarded_shell_event(
+        "daena.timeline",
+        &serde_json::json!({
+            "type":"daena.timeline/shortcut@1",
+            "payload":{"shortcut":"tab-close","pluginId":"daena.writing","instanceId":lore_instance}
+        }),
+        &plugin_window_label("daena.timeline"),
+    )
+    .unwrap();
+    assert_eq!(
+        bare_shortcut,
+        serde_json::json!({"shortcut":"tab-close","pluginId":"daena.timeline","instanceId":null})
+    );
 
     let (language_event, language_body) = forwarded_shell_event(
         "daena.language",

@@ -1,16 +1,13 @@
 # Keep-alive plugin webviews
 
-Keeps the last few plugin webviews hidden, so returning to a tab that showed
-one is instant and keeps its in-editor state. Side-by-side tabs come later.
-This plan gives each webview its own label and session so two of the same
-plugin can exist, and it does not build side-by-side.
+The pool keeps up to three hidden Writing and Language views in addition
+to the active view in each group. Each child has a label and a session
+for its plugin and tab (`plugin:daena/writing:<tab id>`). External windows
+still use the bare label from `plugin_window_label`.
 
-Status: slice 1 done (SDK renews an expired, revoked, or stale session once). Slice 2 done (instance labels and routing; pool size stays 1, so leaving a tab still destroys the webview). Slice 3 done (pool for Writing). Slice 4 done (the Writing editor is kept when a load names the entity and revision it shows; Language joins the pool and re-reads its data with `language.resume`). All slices are done. The graph, Chronology and Maps still close on leave. Questions 1 to 3 below are open for the owner to check in the app. Workspace tabs are in place
-(`docs/plans/tabs.md`). An inactive tab is a saved `ShellLocation`. Up to three
-embedded Writing and Language webviews stay alive, one per tab and plugin; their
-label names the plugin and the tab (`plugin:daena/writing:<tab id>`). Leaving a
-tab hides its webview instead of destroying it. An external
-plugin window still uses the bare label from `plugin_window_label`.
+All four keep-alive slices are complete. Step 5.5 of
+`tabs-remaining-walkthrough.md` extends the pool to two active groups.
+The graph and Chronology still close on leave. Maps runs in the shell.
 
 Found while planning: a plugin session expires after 15 minutes. Slice 1
 renews an expired, revoked, or stale session once and retries the call.
@@ -35,11 +32,10 @@ closing or switching the project destroys that tab's webview.
   own instance. The pool is keyed by (tab id, plugin id).
 - The pool holds Writing and Language only. World graph, Chronology, and the
   map editor stay as they are (see Sandbox views).
-- At most 3 embedded webviews are alive, including the one on screen. A
-  hidden instance that was used longest ago is closed when a fourth would be
-  created. Closing it flushes first, the same way leaving a tab does.
-- Only the active tab's instance is shown. Overlays hide that instance.
-  Hidden instances stay hidden.
+- Up to five embedded webviews can coexist. Protect both active labels
+  even during a fold. Keep the three most recently used hidden documents.
+  The shell flushes pending changes before leaving an editor.
+- A modal hides every child. A popover hides each child it overlaps.
 - Showing an instance sets its bounds, then shows it. A new instance stays
   at 1×1 until its first document has painted, as `plugin_mount_webview`
   does today.
@@ -50,14 +46,13 @@ closing or switching the project destroys that tab's webview.
 - A Language instance, on show, re-reads the language it was opened on.
   Lists and records another tab edited are not left on screen.
 - Plugin state events carry the instance id taken from the broker session's
-  origin. The shell drops events from any instance that is not the one it
-  is showing. A plugin cannot name an instance in the payload.
-- The macOS menu `shell-shortcut` event stays a main-window event. It has
-  no instance. Tab chords that a Writing or Language webview forwards still
-  arrive as `writing-state` or `language-state`, and those do carry the
-  instance.
-- Window close, project close, and project switch still flush the active
-  editor, then destroy every pooled webview.
+  origin. The shell routes to the active tab matching both plugin and
+  instance. A hidden document can still report readiness to the pool.
+- The macOS menu targets the focused group. Lore and Timeline shortcuts
+  carry the publisher and instance. Writing and Language shortcuts still
+  arrive through their state events.
+- Window close, project close and project switch flush every editor and
+  destroy every pooled webview.
 
 ## Approach
 
@@ -149,11 +144,10 @@ and `plugin_unmount_webview` take `pluginId` and `instanceId`. The shell
 (`src/lib/project/client.ts` around lines 700–722) passes the tab id.
 `SandboxView` mounts and resizes that instance.
 
-State listeners in `+page.svelte` (`writing-state` around line 8202,
-`language-state` around 8185, `maps-state` around 8112, `maps-selection`
-around 8177) ignore a payload whose `instanceId` is not the shown instance.
-`handleLanguageStateEvent` (line 1773) and the writing handler must not run
-shortcuts, pane changes, or drafts from a hidden instance.
+State listeners in `+page.svelte` call `LocationGroups.forWebview` before
+parsing a message. A null instance targets the focused store. A stale
+plugin or tab cannot send drafts or shortcuts to the current editor.
+A late ready event can update an existing pool entry.
 `writingMessageCurrent` (`writing-bridge.ts:286`) stays as a second check
 for entity and load token. It is not the instance check.
 
@@ -178,9 +172,9 @@ pieces make that work (`src-tauri/src/plugin_webview.rs`):
 
 - `plugin_mount_webview(..., reuse, retain)` returns `"reused"` or
   `"created"`. With `reuse` true, a live label whose stored `mount_key`
-  equals the new one is adopted: bounds set, shown, document untouched
-  (a document still loading is positioned and shown by its page-load
-  handler). Any other case recreates the webview, because query params are
+  equals the new one is adopted with its bounds updated. Both new and
+  reused views wait for their own attachment to request visibility.
+  Any other case recreates the webview, because query params are
   read only at document load. `mount_key` is a JSON array of the plugin, the
   view id and every mount param (`embedded_mount_key`).
 - `retain` is a list of `{ pluginId, instanceId }`. The mount closes every
@@ -188,34 +182,24 @@ pieces make that work (`src-tauri/src/plugin_webview.rs`):
   cancelling each closed label's AI. The mounting label is never closed by
   that loop. A bad instance id in `retain` fails the whole mount instead of
   being skipped, so a malformed list cannot silently keep or close the wrong
-  webviews. The shell computes `retain` with `retainSet(pool, shown, 3)`: the
-  shown instance plus the most recently used others. A fourth Writing tab
-  therefore closes the least recently used hidden one on the next mount, and
-  the host never leaks a webview the shell forgot.
-- `plugin_suspend_webview(plugin_id, instance_id)` hides the instance after
-  moving focus to `main`, cancels that label's AI requests, and keeps it
-  alive (its session stays valid). `plugin_set_webview_visible(false)` also
-  focuses `main` first. The host remembers that the shell hid a webview, so
-  a document that finishes loading while hidden stays hidden.
+  webviews. `retainSet(pool, shown)` includes both active labels and
+  up to three additional hidden ones. The host checks the five-label cap
+  including the child being mounted.
+- `plugin_suspend_webview(plugin_id, instance_id)` hides the instance and
+  cancels that label's AI requests. Its session stays valid. Hiding for an
+  overlay leaves AI alone. Only hiding the focused child returns keyboard
+  focus to the shell.
 
-`SandboxView` takes `pooled`, `prepareMount` and `onmounted`.
-`prepareMount(self, mountKey)` runs right before the host mount and returns
-`{ retain, reuse }`. Unpooled views (the graph, Chronology, other
-sandbox views) unmount their own label first, mount with `reuse` false, and
-unmount on teardown; their `retain` is the mounting view plus the most
-recently used pooled instances that fit beside it (`retainSet` with the
-mounting view as the shown one), so visiting Lore keeps hidden Writing
-webviews alive within the limit. A pooled view skips the unmount, mounts
-with the current retain list, reports the outcome, and on teardown suspends
-instead of unmounting. It asks for `reuse` only when the pool already knew
-that instance with the same mount key: a closed tab's entry is pruned at
-once while its unmount may still be in flight, and adopting that label for a
-reopened tab (same id) would show a document whose `ready` report the shell
-never recorded. A pooled view torn down while the host is still mounting
-suspends what the host just created.
+`SandboxView` queues native mounts and teardown in order. Each mount
+prepares its retain list immediately before calling the host. A later
+reply cannot prune a newer entry. An adopted document recovers its prior
+ready flag even if its placeholder has already gone. Graph and Chronology
+mount with `reuse` false and close on teardown. Pooled views suspend.
+A reopened tab that lost its pool entry requests a fresh document.
 
-The shell removes pool entries in one place, an effect over the open tab ids
-(and the enabled plugins). It unmounts every entry it drops. That covers a
+A shell effect watches open tabs, enabled plugins and active views. It
+records recency on departure and trims excess hidden views even if no
+new mount follows. It unmounts every entry it drops. That covers a
 closed tab (shown or hidden), close others, close to the right, close all,
 archive (`closeTabsForEntity`), a disabled plugin
 (`pruneUnavailableShellTabs`, and `prunePlugins`), and a project switch.
@@ -226,20 +210,9 @@ effect whichever of the two arrives first, and a suspend can never bring it
 back. Reopening a closed tab reuses its id, but its entry and label are gone,
 so the mount creates a fresh webview.
 
-The visibility effect addresses the shown instance only; hidden members are
-never shown by it, so closing an overlay cannot reveal one. It also does not
-show a pooled Writing instance until that instance's own mount finished,
-because a tab switch changes the shown instance before the mount sets its
-bounds. A `ready` report from a hidden instance still marks its pool entry
-ready, so a later reuse knows its document loaded.
-
-N is 3. This repo has no measurement of a Daena webview. Public write-ups
-put a non-trivial WKWebView around 50–150 MB of private memory, and a
-WebView2 view adds a renderer of tens of MB plus the page on top of a
-shared browser process. Those are not numbers for this app. A Writing view
-is the heavy one (the TipTap editor). Cap the pool at 3 until Writing and
-Language are measured in Activity Monitor and Task Manager. Evict the least
-recently used hidden instance. Never evict the one on screen.
+A hidden window does not consume an additional slot when a narrow layout
+folds its group. The 5.5 branch report records the three-view and five-view
+measurements on macOS.
 
 Destroy an instance when:
 
@@ -248,11 +221,10 @@ Destroy an instance when:
 - its plugin is disabled or uninstalled (the tab closes too, per the tabs plan);
 - the project closes or another project opens (`close_plugin_webview` on every plugin, after the shell flush).
 
-Hidden instances call `hide` and are never given focus. `open_plugin_webview`
-is the only `set_focus` on a plugin view today, and it is the external
-window. Do not add `set_focus` for a hidden embedded view. Before hiding
-an embedded view, the host moves focus back to `main`. Confirm on macOS that
-a hidden WKWebView is not left as first responder (open question).
+A host-installed listener reports trusted clicks and focus changes with
+a per-child token. The host verifies the origin and label, ignores hidden
+children, and uses the label to identify the group. Hiding a neighbour
+leaves the active editor's first responder alone.
 
 ### Writing
 
@@ -387,9 +359,9 @@ clean Language view dirty. Resume on show is what fixes staleness.
 
 Language stores IPA recents and a grammar hint in `localStorage`
 (`IpaPicker.svelte`, `Grammar.svelte`). Instances share `plugin://daena.language`
-as the document origin. If WebKit uses one data store per origin, those keys
-are shared. That is preferences, not document text. Do not put per-tab
-editor state in `localStorage`.
+as the document origin. The macOS 5.5 fixture confirmed that a value
+written by one Language view is readable by the other. Keep per-tab
+editor state out of `localStorage`.
 
 ### Sandbox views
 
@@ -414,23 +386,12 @@ Pooling them now would show a stale graph.
 
 ### Visibility and bounds
 
-`embeddedPluginWebviewIds` (`+page.svelte:1669`) is the Language id, the
-Writing id, or the open sandbox plugin. One is on screen. The effect at
-`:1717` shows those ids unless a modal overlay is open or
-`measureAnchoredPopovers` (`:1691`) finds an anchored popover over
-`.sandbox-view-container`. `setPluginWebviewVisibleQuietly` calls
-`plugin_set_webview_visible` with a plugin id.
-
-With a pool, that effect talks to the shown instance only. Hidden instances
-are not in the list, so closing an overlay does not show them. A resize
-observer in `SandboxView` runs only while its placeholder is mounted, so a
-hidden instance does not follow layout. On show: read the placeholder,
-`plugin_resize_webview` to those bounds, then `plugin_set_webview_visible`
-true. For a document that is not ready yet, keep today's rule: stay 1×1 and
-hidden until `PageLoadEvent::Finished`, then apply the stored bounds and
-show (`plugin_mount_webview` around line 333). Re-showing a ready instance
-does not wait for another load. Set bounds before `show` so the old
-rectangle does not flash.
+The shell derives `shownWebviews` from both stores. It measures anchored
+popovers against each placeholder and passes visibility to that
+`SandboxView`. The attachment synchronizes bounds before revealing the
+child. The host keeps a new document at 1×1 until page load finishes and
+respects visibility changes during loading. A suspended child has no
+attachment, so closing a modal cannot reveal it.
 
 ### Leave and close
 
@@ -557,12 +518,12 @@ Do not add a plugin-published event for the instance id.
    Open an external plugin window if one is still reachable. Overlay hide
    and show still line up.
 
-3. **Pool, for Writing and Language. Done: Writing in slice 3, Language in slice 4.** Hide instead of close. N is 3.
-   LRU eviction, tab close, archive, disable, and project close destroy the
-   right labels. Only the shown instance is visible. Bounds are set before
-   show. Suspend on hide (draft timers, AI cancel, focus back to `main`).
-   Shell drops other instances' events. Graph, chronology, and the map
-   editor still remount.
+3. **Pool, for Writing and Language.** Writing joined in slice 3 and
+   Language in slice 4. Step 5.5 keeps three hidden documents alongside
+   the active children. Eviction, tab close, archive, disable and project
+   close destroy the affected labels. Set bounds before showing a child.
+   Suspend on leave and hand focus back only if the departing child had
+   focus. Graph, Chronology and the map editor still remount.
    Files: `plugin_webview.rs` (stop closing the pool; close by plugin id
    across instance labels), `SandboxView.svelte`, `+page.svelte` (pool map,
    visibility effect, tab close, `switchToTab`), `project_commands.rs` and
@@ -618,24 +579,21 @@ it, and slice 1 is worth landing on its own. Do not turn slice 3 on for users an
   - bounds after the topbar and after a window resize while the tab was hidden;
   - `⌘W` in the Writing editor closes the tab and its instance, not the window;
   - quit flushes and leaves no plugin webview;
-  - a third hidden Writing or Language tab causes the least recently used
+  - a fourth hidden Writing or Language tab causes the least recently used
     hidden one to reload next time.
 - Windows and Linux, after slice 4: the same tab switch with focus inside
   Writing, and WebView2 memory for three views.
 
 ## Open questions
 
-1. N stays 3 until someone measures a live Writing view and a live Language
-   view on macOS and on WebView2. Raise it only with those numbers.
-2. On macOS, does `webview.hide()` clear first responder, or can a hidden
-   WKWebView keep typing? Slice 3 moves focus to `main` either way. Confirm
-   in the app.
-3. Do two `plugin://daena.language` webviews share one WebKit data store?
-   If they do, `localStorage` keys are shared. Confirm before any per-tab
-   state is written there.
-4. Answered: no new message. Hide is the leave flush, the host cancelling the
-   instance's AI requests, and focus back to `main`. The webview needs nothing
-   else, because a hidden editor cannot type and the shell drops its events.
+1. Compare the three-hidden, five-total limit on WebView2 and with larger
+   documents. The 5.5 report has macOS results for small Writing documents.
+2. On macOS the host returns focus to the shell when hiding a focused
+   child. The 5.5 desktop check verified that typing continues when hiding
+   the neighbour.
+3. The two Language children shared local storage in the macOS check.
+4. Suspending an editor needs no new plugin message. The shell flushes on
+   leave and the host cancels that instance's AI requests.
 5. Open by choice: graph and chronology join the pool only after they accept a
    refresh message and re-query. Until then they remount. The map editor is the
    main-window `NativeVectorMapEditor`, and warming it is out of this plan.

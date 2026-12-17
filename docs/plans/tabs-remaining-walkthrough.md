@@ -6,11 +6,11 @@ checkpoint should leave the app building and the checks green.
 Read this whole file before you start. Where it disagrees with an older plan
 document, this file wins. Update the older document to match what you build.
 
-**Resume at 5.5.** Keep-alive, the location store, the location view and
+**Resume at 5.6.** Keep-alive, the location store, the location view and
 store-local workbench state are on `main` through `5069c42`. Steps 5.4a
-and 5.4b landed on `tabs-remaining` in `80a34b9`. Step 5.4c renders both
-groups and retains one hosted plugin view. See the branch report for
-native checks and remaining desktop coverage.
+and 5.4b landed on `tabs-remaining` in `80a34b9`, followed by the split
+layout in `c2589a2`. Step 5.5 gives each group its own native child.
+See the branch report for desktop checks and remaining coverage.
 
 ## Completion plan
 
@@ -1314,3 +1314,157 @@ read-only through a side open.
 All ten section 0 checks passed. Svelte reported zero errors and warnings.
 Rust reported 295 passed and 3 ignored. The build retained the two existing
 OpenLayers warnings. Prettier and `git diff --check` passed.
+
+### 2026-12-17 · 5.5 · Native plugin instances
+
+- `c2589a2` completed 5.4c with the split layout, folded groups and group navigation.
+- The 5.5 changes are uncommitted on `tabs-remaining`. The next checkpoint is 5.6.
+
+Each active group can host one native child. The host derives the plugin and
+tab from the child label or authorized session. Lore and Timeline shortcuts
+and map navigation now carry their source. The service worker receives
+origin metadata separately from the service payload. Bare windows still
+target the focused group. The host captures trusted child focus events
+without giving plugins Tauri permissions.
+
+The shell orders native mount and teardown requests, protects both active
+labels across folds and keeps three more hidden documents. Recency includes
+the time a document leaves the screen. A long-lived neighbour therefore
+keeps its undo history when it finally becomes hidden. Each attachment
+sets its own bounds before showing. Late ready messages update only
+existing pool entries when their tabs are hidden.
+
+Desktop testing exposed two related issues. In stacked Writing layouts the
+collection and inspector could use all the available height, leaving a
+zero-height editor. The two panels now each use at most 23% of the stacked
+workspace. New Tab and the plus button now always open Home in the target
+group, even if Home is open across the divider.
+
+**Verification.** All ten section 0 checks passed. Svelte reported zero
+errors and warnings. Rust reported 297 passed and 3 ignored. The build
+retained the two existing unused OpenLayers imports. The offline desktop
+build, scoped rustfmt, Prettier and `git diff --check` passed. Tests cover
+routing across two stores, stale and external senders, host-derived
+shortcut and service identity, focus ownership, hidden readiness, eviction,
+ordering across failed teardown, and both sides of the native cap. Updated
+shell and isolation checks cover per-instance visibility and stacked sizing.
+
+A temporary macOS Tauri fixture used AppKit clicks and key events in isolated
+test projects. Both Writing editors saved separate text. Hiding the left
+child left the right one typing and able to undo. Switching the left tab
+past the five-view cap, folding and widening preserved the right editor's
+undo history. Clicking each editor and sending ⌘T opened Home in its own
+group. Returning to the right manuscript reused the native child. In one
+typing sequence the first click away accepted macOS capitalization in the
+previous editor. The next click focused the target, and the fixture checked
+the native focus and saved bodies.
+
+The fixture started Lore and Writing together, displayed Lore beside
+Chronology, then opened two Languages and switched both to Writing. A
+left tab menu hid only Lore. Quick Open hid both manuscripts and restored
+only those two. Both Language instances read a shared localStorage test
+value. Current uses are IPA recents and grammar hint preferences.
+
+Summed resident sizes of the Writing WebContent processes were about
+257 MiB for three children and 423 MiB for five with small test documents.
+These snapshots exclude the shell renderer and can count shared pages more
+than once. They do not measure private memory.
+
+**Owner checks, in risk order.** Keep the earlier storage, recovery, tab
+and split checks. Include the following in the next desktop pass.
+
+1. Quit with edits in both groups, cancel a folded Language leave prompt,
+   then retry and reopen. Check conflict handling and unsent Writing input.
+2. Repeat typing and undo with input methods and autocorrection enabled.
+   Follow a Lore or Timeline map link while changing focus. The host tests
+   cover service identity. The real map link was not exercised end to end.
+3. Repeat the fold, overlap and keyboard checks in macOS fullscreen,
+   on Windows and on Linux. Compare memory on larger documents and WebView2.
+4. Complete the new chords, menu items and Duplicate Tab work in 5.6.
+
+### 2026-12-17 · 5.5 review fixes
+
+Project close now waits for leave prompts, stops shell and native input,
+then asks both loaded Writing editors for a final draft before detaching
+either one. A missing reply or failed save keeps the project open. A failed
+pooled mount preserves readiness for the next adoption of the same document.
+
+The host reports trusted pointer down, focus and blur separately. Clicking a
+visible child dismisses anchored menus. Focus received during navigation is
+applied once navigation ends if the child is still visible and has not lost
+focus. Entity links from external Writing and Language windows can reach
+the focused group from Home. Embedded links still require a visible owner.
+
+**Desktop verification.** A temporary macOS Tauri fixture delayed the
+right group's save while AppKit typed into the left manuscript. The shell
+still had an empty body immediately before the final flush. Reading back
+the saved document after close preparation returned the new text.
+Suppressing one final reply canceled close and restored both native views.
+The same editor then accepted more input and saved it on retry.
+
+After a deliberately rejected mount, the next adoption connected to the
+live editor and persisted new typing. A click during navigation directed
+the next ⌘T to the clicked group. Clicking Writing dismissed a menu over
+Lore and restored the covered graph. The fixture sent null-instance events
+through Tauri for both plugins and checked same-tab and new-tab navigation
+from Home. It did not launch separate external plugin windows.
+
+### 2026-12-17 · 5.5 follow-up review
+
+Tab moves and project close now stop input in departing native editors
+and wait for a final check before detaching them. Language runs its usual
+interactive guard first. The hidden check can save new edits but cannot
+approve a discard, a timeout or a disconnected editor. A refusal restores
+the panes. The bundled Language UI was rebuilt.
+
+Writing retains a rejected current draft, including text already claimed
+from a single-use transfer. A later empty reply cannot silently release it.
+When external changes block checkpoint import, the user can save the held
+draft as a separate Markdown recovery copy. Only a successful copy of that
+version clears the block. The existing rule for an editor holding text for
+a different load is unchanged.
+
+Visibility and bounds use the native operation queue. Failed commands
+retry with increasing delays up to one second. A child waiting for a
+successful resize stays hidden. A new visibility request supersedes the
+old retry, and teardown cancels it.
+
+**Verification.** Regression tests and all ten section 0 checks passed.
+Svelte reported no errors or warnings. Rust reported 297 passed and
+3 ignored. The production build still reports the two unused OpenLayers
+imports. The offline desktop build, formatting and diff checks passed.
+
+The macOS Tauri fixture verified the late manuscript edit on disk after
+moving a tab across groups. A Language name changed during the peer save
+persisted on close. An invalid name instead canceled close and both
+editors returned. A portable-file change blocked repeated close attempts
+until the draft was recovered. The fixture verified the Markdown file
+and the original document. With injected IPC failures, both children
+hid under Quick Open and the delayed child reappeared at x=977 after its
+resize succeeded. Windows and Linux still need desktop checks.
+
+### 2026-12-17 · 5.5 · Recovery and teardown checks
+
+Both plugin disable actions now run the final edit check on affected
+groups and keep their native children hidden through deactivation. A
+reused Writing editor stays hidden until the host accepts its current
+load. A rejected load retries while the attachment is current. Recovery
+copies cover the pending native text and the preceding unsaved body.
+Newer edits and independently changed fields still block departure.
+
+A failed suspension now hides the child and retries before the lifecycle
+queue allows another adoption. If release fails again, the shell requests
+unmount of that instance. An already visible child whose resize fails
+stays hidden until its bounds are synchronized.
+
+The macOS Tauri fixture injected IPC delays and failures in a temporary
+project. It verified the last edit on disk after plugin disable, blocked
+close during a failed reload, saved typing after reconnection, and
+verified the recovery file and completed checkpoint import. Native
+visibility checks covered a failed suspension on Home and a failed resize
+of a visible split. Windows and Linux remain unverified.
+
+The frontend checks, plugin tests, production build, formatting and diff
+checks passed. Svelte reported zero errors and warnings. The build still
+reports two unused OpenLayers imports. The offline Rust workspace suite
+passed with 984 tests and 25 ignored.

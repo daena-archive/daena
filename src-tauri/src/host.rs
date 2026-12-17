@@ -296,10 +296,16 @@ pub(super) fn dispatch_host_rpc(
             .unwrap_or(5_000)
             .clamp(1, 30_000);
         let services = host.services.clone();
+        let session = host
+            .sessions
+            .get(&context.session_id)
+            .filter(|session| session.plugin_id == plugin_id && session.project_id == project_id)
+            .cloned()
+            .ok_or_else(|| "service caller session unavailable".to_string())?;
         drop(host);
         return services
-            .call(
-                plugin_id,
+            .call_from_session(
+                &session,
                 &name,
                 major,
                 payload

@@ -55,6 +55,7 @@ let overviewSaving = $state(false);
 let overviewSavingAutomatically = $state(false);
 let overviewDeleting = $state(false);
 let overviewDirty = $state(false);
+let notesEditor: ReturnType<typeof RichTextEditor> | undefined = $state();
 let overviewError = $state("");
 let overviewRequest = $state(0);
 let overviewAutosaveTimer = $state<number | null>(null);
@@ -104,6 +105,7 @@ function clearOverviewAutosave() {
 }
 
 async function tryLeaveOverview(confirmLeave: (message: string) => Promise<boolean> | boolean) {
+  notesEditor?.flushPendingChanges();
   if (!overviewDirty) {
     clearOverviewAutosave();
     return true;
@@ -435,6 +437,7 @@ let status = $derived.by(() => {
       </div>
       <div class="language-overview-editor">
         <RichTextEditor
+          bind:this={notesEditor}
           value={overviewDocument}
           onChange={onOverviewDocumentInput}
           entityId={selectedLanguage?.id ?? null}

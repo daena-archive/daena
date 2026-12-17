@@ -59,7 +59,7 @@ import CalendarEditor from "../../../packages/modules/timeline/src/CalendarEdito
 import { type CalendarDefinition } from "../../../packages/modules/timeline/src/calendar";
 import HostView from "$lib/plugins/HostView.svelte";
 import SandboxView from "$lib/plugins/SandboxView.svelte";
-import { type WebviewInstanceRef } from "$lib/plugins/webview-pool";
+import { type WebviewInstanceRef, type WebviewMountPlan } from "$lib/plugins/webview-pool";
 import { capabilityLabel, installedAtLabel, shortDigest } from "$lib/plugins/labels";
 import NativeVectorMapEditor from "$lib/maps/native-vector/NativeVectorMapEditor.svelte";
 import PhysicalMapEditor from "$lib/maps/physical/PhysicalMapEditor.svelte";
@@ -139,8 +139,7 @@ interface Props {
   constrained: boolean;
   focused: boolean;
   closingWebview: boolean;
-  blockedWebview: boolean;
-  onMoveToOtherSide: () => void;
+  webviewVisible: boolean;
   onFocusGroup: () => void;
   panelId: string;
   activeTabId: string;
@@ -215,17 +214,11 @@ interface Props {
     openHouseTree: (entity: Entity) => Promise<void>;
   };
   webviews: {
-    beginPooledWritingMount: (
-      self: WebviewInstanceRef,
-      mountKey: string,
-    ) => { retain: WebviewInstanceRef[]; reuse: boolean };
-    prepareUnpooledMount: (self: WebviewInstanceRef) => { retain: WebviewInstanceRef[]; reuse: boolean };
+    beginPooledWritingMount: (self: WebviewInstanceRef, mountKey: string) => WebviewMountPlan;
+    prepareUnpooledMount: (self: WebviewInstanceRef) => WebviewMountPlan;
     writingMounted: (outcome: "reused" | "created", self: WebviewInstanceRef) => void;
     languageMountState: (instanceId: string) => { pane: LanguagePane };
-    beginPooledLanguageMount: (
-      self: WebviewInstanceRef,
-      mountKey: string,
-    ) => { retain: WebviewInstanceRef[]; reuse: boolean };
+    beginPooledLanguageMount: (self: WebviewInstanceRef, mountKey: string) => WebviewMountPlan;
     languageMounted: (outcome: "reused" | "created", self: WebviewInstanceRef) => void;
   };
   inspector: {
@@ -402,8 +395,7 @@ let {
   constrained,
   focused,
   closingWebview,
-  blockedWebview,
-  onMoveToOtherSide,
+  webviewVisible,
   onFocusGroup,
   panelId,
   activeTabId,
@@ -631,11 +623,6 @@ function observePanel(panel: HTMLElement) {
   {/snippet}
   {#if closingWebview}
     <div role="status">Closing plugin view…</div>
-  {:else if blockedWebview}
-    <div class="webview-notice">
-      <p>Only one plugin view can be open at a time.</p>
-      <button class="quiet-button" type="button" onclick={onMoveToOtherSide}>Move tab to other side</button>
-    </div>
   {:else if loc.showSettings && loc.settingsSurface === "application"}
     <SettingsView
       bind:section={loc.settingsSection}
@@ -1231,6 +1218,7 @@ function observePanel(panel: HTMLElement) {
               pluginId={projection.pluginId}
               instanceId={shownWebviewInstance}
               holdMount={shellNavigationBusy}
+              visible={webviewVisible}
               title={projection.title}
               prepareMount={webviews.prepareUnpooledMount} />
           {/key}
@@ -1249,6 +1237,7 @@ function observePanel(panel: HTMLElement) {
             pluginId={loc.sandboxView.plugin.id}
             instanceId={shownWebviewInstance}
             holdMount={shellNavigationBusy}
+            visible={webviewVisible}
             viewId={loc.sandboxView.view?.id}
             title={loc.sandboxView.plugin.name}
             prepareMount={webviews.prepareUnpooledMount} />
@@ -1773,6 +1762,7 @@ function observePanel(panel: HTMLElement) {
                 pluginId="daena.language"
                 instanceId={shownWebviewInstance}
                 holdMount={shellNavigationBusy}
+                visible={webviewVisible}
                 viewId="language-workspace"
                 title="Language"
                 entityId={loc.selected?.id}
@@ -1789,9 +1779,13 @@ function observePanel(panel: HTMLElement) {
           {#if !loc.writingFullscreen && (error || projectDiagnostics.length > 0)}
             <div class="writing-notices">
               {#if projectDiagnostics.length > 0}<div class="project-diagnostics" role="alert">
-                  <span>{projectDiagnostics[0]}</span><button
-                    class="quiet-button"
-                    onclick={() => void administration.importPortableCheckpoint()}>Import checkpoint</button>
+                  <span>{projectDiagnostics[0]}</span>
+                  {#if loc.canRecoverWritingDraft}
+                    <button class="quiet-button" onclick={loc.savePendingWritingCopy}
+                      >Save draft as recovery copy</button>
+                  {/if}
+                  <button class="quiet-button" onclick={() => void administration.importPortableCheckpoint()}
+                    >Import checkpoint</button>
                 </div>{/if}
               {#if error}<div class="writing-notice" role="alert" aria-live="assertive">
                   <span>{error}</span><button aria-label="Dismiss" onclick={() => (error = "")}
@@ -1799,12 +1793,16 @@ function observePanel(panel: HTMLElement) {
                 </div>{/if}
             </div>
           {/if}
+          {#if loc.writingLoadStatus === "retry"}
+            <div class="writing-notice" role="status">Reconnecting to the Writing editor…</div>
+          {/if}
           {#key shownWebviewInstance}
             <div class="writing-mount" {@attach loc.trackWritingMount}>
               <SandboxView
                 pluginId="daena.writing"
                 instanceId={shownWebviewInstance}
                 holdMount={shellNavigationBusy}
+                visible={webviewVisible}
                 viewId="writing-workspace"
                 title="Writing"
                 pooled
@@ -2607,11 +2605,6 @@ function observePanel(panel: HTMLElement) {
 </div>
 
 <style>
-.webview-notice {
-  padding: 48px 20px;
-  text-align: center;
-  color: var(--ink-soft);
-}
 .location-view {
   min-width: 0;
 }
@@ -3781,6 +3774,10 @@ function observePanel(panel: HTMLElement) {
   .workspace-grid {
     grid-template-columns: var(--compact-columns);
   }
+  /* The inspector moves below the editor at compact widths. Its content must scroll inside its row. */
+  .workspace-grid.writing-surface :global(.inspector-panel) {
+    max-height: 22vh;
+  }
 }
 @container workbench (max-width: 760px) {
   .welcome {
@@ -3843,6 +3840,11 @@ function observePanel(panel: HTMLElement) {
     max-height: 40vh;
     border-bottom: 1px solid var(--line);
     border-radius: 11px;
+  }
+  /* Leave room for the native editor between two independently scrolling panes. */
+  .workspace-grid.writing-surface :global(.collection-panel),
+  .workspace-grid.writing-surface :global(.inspector-panel) {
+    max-height: 23%;
   }
   .workspace-grid.writing-surface :global(.inspector-panel) {
     border-bottom: 1px solid var(--line);

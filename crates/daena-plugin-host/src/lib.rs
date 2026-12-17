@@ -1018,6 +1018,8 @@ impl Default for CancellationToken {
 }
 
 pub struct ServiceRequest {
+    /// Native routing metadata from the authorized session. Never read from or added to the service payload.
+    pub caller_origin: Option<String>,
     pub payload: serde_json::Value,
     pub cancellation: CancellationToken,
 }
@@ -1281,6 +1283,27 @@ impl ServiceRegistry {
         self.call_with_stack(&[consumer_id.to_string()], name, major, payload, deadline)
     }
 
+    /// Dispatch an already authorized RPC without losing its native return address on the worker thread.
+    pub fn call_from_session(
+        &self,
+        session: &Session,
+        name: &str,
+        major: u32,
+        payload: serde_json::Value,
+        deadline: Duration,
+    ) -> Result<serde_json::Value, HostError> {
+        self.dispatch(
+            std::slice::from_ref(&session.plugin_id),
+            name,
+            major,
+            payload,
+            deadline,
+            self.payload_limit,
+            None,
+            Some(session.origin.clone()),
+        )
+    }
+
     pub fn call_with_stack(
         &self,
         stack: &[String],
@@ -1296,6 +1319,7 @@ impl ServiceRegistry {
             payload,
             deadline,
             self.payload_limit,
+            None,
             None,
         )
     }
@@ -1317,6 +1341,7 @@ impl ServiceRegistry {
             deadline,
             payload_limit,
             Some(plugin_id),
+            None,
         )
     }
 
@@ -1330,6 +1355,7 @@ impl ServiceRegistry {
         deadline: Duration,
         payload_limit: usize,
         expected_plugin: Option<&str>,
+        caller_origin: Option<String>,
     ) -> Result<serde_json::Value, HostError> {
         let size = serde_json::to_vec(&payload)
             .map_err(|error| HostError(format!("service payload is not serializable: {error}")))?
@@ -1385,6 +1411,7 @@ impl ServiceRegistry {
         let (sender, receiver) = mpsc::channel();
         thread::spawn(move || {
             let result = handler(ServiceRequest {
+                caller_origin,
                 payload,
                 cancellation: worker_token,
             });

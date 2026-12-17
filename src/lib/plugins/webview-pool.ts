@@ -1,7 +1,7 @@
 /**
  * The shell's record of the embedded plugin webviews it keeps alive (see docs/plans/keep-alive-webviews.md).
  *
- * Pure and immutable, like `navigation/tabs.ts`: every function returns a new pool, or the same pool when nothing
+ * The pool updates are pure and immutable. They return a new pool, or the same pool when nothing
  * changed, so a `$state` holding it does not invalidate for a no-op. The host stays the authority on which webviews
  * exist. This record decides which instances the shell asks the host to keep (`retainSet`) and which it unmounts
  * (`pruneTabs`, `prunePlugins`, `evicted`).
@@ -23,13 +23,178 @@ export interface WebviewPoolEntry extends WebviewInstanceRef {
 
 export type WebviewPool = readonly WebviewPoolEntry[];
 
-/** Embedded webviews kept alive at once, including the one on screen. */
-export const WEBVIEW_POOL_LIMIT = 3;
+/** Up to two active groups, including a folded group, and three suspended documents. */
+export const WEBVIEW_POOL_LIMIT = 5;
+const HIDDEN_LIMIT = 3;
+
+export interface WebviewMountPlan {
+  retain: WebviewInstanceRef[];
+  reuse: boolean;
+  restoreReady?: () => void;
+}
+
+/** A rejected adoption can leave a live, already ready child behind for the next attempt. */
+export async function mountWithPlan(plan: WebviewMountPlan | undefined, mount: () => Promise<"reused" | "created">) {
+  let outcome: "reused" | "created" | undefined;
+  try {
+    outcome = await mount();
+    return outcome;
+  } finally {
+    if (outcome !== "created") plan?.restoreReady?.();
+  }
+}
+
+/** Each native mount sweeps other labels. Order it with teardown, including when a tab is quickly reopened. */
+let pending = Promise.resolve();
+export function runWebviewOperation(operation: () => Promise<void>): Promise<void> {
+  const result = pending.then(operation);
+  pending = result.catch(() => undefined);
+  return result;
+}
+
+/** Run inside a single lifecycle operation. Even the fallback must finish
+ * before another attachment can adopt the same native label. */
+export async function teardownWebview(
+  release: () => Promise<void>,
+  hide: () => Promise<void>,
+  unmount: () => Promise<void>,
+) {
+  try {
+    await release();
+  } catch {
+    // A failed suspend can leave an interactive child over the next surface.
+    await hide().catch(() => undefined);
+    try {
+      await release();
+    } catch {
+      await unmount();
+    }
+  }
+}
+
+/** Reconcile one attachment with the host. Resize and visibility share the
+ * lifecycle queue so a reveal cannot overtake a resize, suspend or teardown. */
+export function createWebviewVisibility(
+  syncBounds: () => Promise<void>,
+  setVisible: (visible: boolean) => Promise<void>,
+  reportError: (message: string) => void,
+  scheduleRetry: (run: () => void, delay: number) => () => void = (run, delay) => {
+    const timer = setTimeout(run, delay);
+    return () => clearTimeout(timer);
+  },
+) {
+  let desired: boolean | undefined;
+  let applied: boolean | undefined;
+  let cancelRetry: (() => void) | undefined;
+  let delay = 50;
+  let queued = false;
+
+  function resetRetry() {
+    cancelRetry?.();
+    cancelRetry = undefined;
+    delay = 50;
+  }
+
+  function sync() {
+    if (queued || cancelRetry || desired === undefined) return;
+    queued = true;
+    void runWebviewOperation(async () => {
+      queued = false;
+      const reveal = desired;
+      if (reveal === undefined) return;
+      let measuring = reveal;
+      try {
+        if (reveal) await syncBounds();
+        measuring = false;
+        // If another resize arrived while awaiting IPC, let the queued
+        // measurement finish before exposing the child.
+        if (desired !== reveal || (reveal && queued)) return;
+        if (applied !== reveal) {
+          await setVisible(reveal);
+          applied = reveal;
+        }
+        resetRetry();
+        reportError("");
+      } catch (cause) {
+        // A failed command may have partially applied. Reassert the current
+        // state on retry, unless a new visibility request already superseded it.
+        if (!measuring) {
+          applied = undefined;
+        } else if (applied !== false) {
+          // An already visible child can now overlap its neighbour. Retry
+          // the hide too if the host cannot confirm it.
+          try {
+            await setVisible(false);
+            applied = false;
+          } catch {
+            applied = undefined;
+          }
+        }
+        if (desired !== reveal || queued) return;
+        reportError(cause instanceof Error ? cause.message : String(cause));
+        cancelRetry = scheduleRetry(() => {
+          cancelRetry = undefined;
+          sync();
+        }, delay);
+        delay = Math.min(1000, delay * 2);
+      }
+    });
+  }
+
+  return {
+    update(visible: boolean) {
+      if (desired === visible) return;
+      desired = visible;
+      resetRetry();
+      sync();
+    },
+    resize() {
+      if (desired) sync();
+    },
+    dispose() {
+      desired = undefined;
+      resetRetry();
+    },
+  };
+}
 
 export const emptyWebviewPool: WebviewPool = [];
 
 export function sameWebviewInstance(a: WebviewInstanceRef, b: WebviewInstanceRef): boolean {
   return a.instanceId === b.instanceId && a.pluginId === b.pluginId;
+}
+
+/** A child can gain keyboard focus while another group is still saving. Resolve
+ * its owner again after navigation, since the tab may have moved or disappeared. */
+export function createWebviewFocusRouter<T>(
+  visibleOwner: (ref: WebviewInstanceRef) => T | undefined,
+  focus: (owner: T) => void,
+  dismissPopovers: () => void,
+) {
+  let pending: WebviewInstanceRef | undefined;
+  return {
+    handle(payload: unknown, busy: boolean) {
+      const { pluginId, instanceId, kind } = (payload ?? {}) as Partial<WebviewInstanceRef> & { kind?: unknown };
+      if (typeof pluginId !== "string" || typeof instanceId !== "string") return;
+      const ref = { pluginId, instanceId };
+      if (kind === "blur") {
+        if (pending && sameWebviewInstance(pending, ref)) pending = undefined;
+        return;
+      }
+      if (kind !== "pointerdown" && kind !== "focus") return;
+      const owner = visibleOwner(ref);
+      if (!owner) return;
+      if (kind === "pointerdown") dismissPopovers();
+      pending = busy ? ref : undefined;
+      if (!busy) focus(owner);
+    },
+    resume() {
+      if (!pending) return;
+      const owner = visibleOwner(pending);
+      pending = undefined;
+      if (owner) focus(owner);
+    },
+  };
 }
 
 /**
@@ -87,18 +252,32 @@ export function markReady(pool: WebviewPool, ref: WebviewInstanceRef, ready: boo
   return pool.map((entry) => (entry === existing ? { ...entry, ready } : entry));
 }
 
-/**
- * The instances the host keeps through the next mount: the shown one first (always, even when the pool does not
- * know it yet), then the most recently used others, `limit` in all. Ties go to the entry added later.
- */
-export function retainSet(pool: WebviewPool, shown: WebviewInstanceRef, limit: number): WebviewInstanceRef[] {
+/** Protect both groups before filling the hidden slots. Later insertions win ties. */
+export function retainSet(pool: WebviewPool, shown: readonly WebviewInstanceRef[]): WebviewInstanceRef[] {
+  const active = shown.filter((ref, i) => shown.findIndex((item) => sameWebviewInstance(item, ref)) === i);
   const others = pool
     .map((entry, index) => ({ entry, index }))
-    .filter(({ entry }) => !sameWebviewInstance(entry, shown))
+    .filter(({ entry }) => !active.some((ref) => sameWebviewInstance(entry, ref)))
     .sort((a, b) => b.entry.lastUsedAt - a.entry.lastUsedAt || b.index - a.index)
-    .slice(0, Math.max(0, Math.floor(limit) - 1))
+    .slice(0, HIDDEN_LIMIT)
     .map(({ entry }) => ({ pluginId: entry.pluginId, instanceId: entry.instanceId }));
-  return [{ pluginId: shown.pluginId, instanceId: shown.instanceId }, ...others];
+  return [...active, ...others].slice(0, WEBVIEW_POOL_LIMIT);
+}
+
+/** An editor used throughout several tab switches on its neighbour becomes the newest hidden document on departure. */
+export function pruneHidden(
+  pool: WebviewPool,
+  previous: readonly WebviewInstanceRef[],
+  shown: readonly WebviewInstanceRef[],
+  now: number,
+) {
+  let next = pool;
+  for (const ref of previous) {
+    if (shown.some((current) => sameWebviewInstance(current, ref))) continue;
+    const entry = findWebviewEntry(next, ref);
+    if (entry) next = touch(next, ref, entry.mountKey, now);
+  }
+  return removeWebviews(next, evicted(next, retainSet(next, shown)));
 }
 
 /** Entries the host closes when only `retain` survives. */

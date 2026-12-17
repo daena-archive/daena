@@ -2,6 +2,7 @@
 import { onMount, tick } from "svelte";
 import type { EntitySummary, ModuleContext, UUID } from "../../../module-api/src/index";
 import ConfirmModal from "./ConfirmModal.svelte";
+import { checkWithoutPrompt } from "./confirm.svelte";
 import WorkspaceGuide from "../../../../src/lib/guides/WorkspaceGuide.svelte";
 import { dismissGuide, isGuideDismissed } from "../../../../src/lib/guides/persist.ts";
 import type { GuideMode } from "../../../../src/lib/guides/types.ts";
@@ -109,15 +110,15 @@ async function resumeFromHost(entityId: string, next: Pane) {
 }
 
 /**
- * The host asks whether Language may be torn down. Pending is reported before
- * any guard runs, so the host knows a reply is coming. A throwing guard blocks
- * the teardown rather than leaving the host waiting for a reply forever.
+ * Only interactive checks can wait for the user. A final check runs hidden and must
+ * reply explicitly, including when a new edit would require a discard prompt.
  */
-async function answerLeaveRequest(requestId: string) {
-  bridge?.reportLeave({ kind: "leave-pending", requestId });
+async function answerLeaveRequest(requestId: string, finalCheck: boolean) {
+  if (!finalCheck) bridge?.reportLeave({ kind: "leave-pending", requestId });
   let allowed = false;
   try {
-    allowed = await canLeave();
+    if (finalCheck && document.activeElement instanceof HTMLElement) document.activeElement.blur();
+    allowed = finalCheck ? await checkWithoutPrompt(canLeave) : await canLeave();
   } catch (cause) {
     console.error("Language leave guard failed", cause);
   }
@@ -136,7 +137,9 @@ function isMutating() {
 
 onMount(() => {
   const unsubscribePane = bridge?.onPaneRequest((next) => void showHostPane(next));
-  const unsubscribeLeave = bridge?.onLeaveRequest((requestId) => void answerLeaveRequest(requestId));
+  const unsubscribeLeave = bridge?.onLeaveRequest(
+    (requestId, finalCheck) => void answerLeaveRequest(requestId, finalCheck),
+  );
   const unsubscribeResume = bridge?.onResume((entityId, next) => void resumeFromHost(entityId, next));
 
   // Load language entity if focusEntityId is provided

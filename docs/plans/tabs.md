@@ -148,13 +148,11 @@ scroll, pane widths, surface scroll and module state, and
 `restoreShellLocation` already rebuilds from it. Tabs reuse both; restore is
 not rewritten.
 
-Cost: returning to a graph or chronology tab reloads its webview, as
-navigation does today. Writing and Language webviews are kept alive in a pool
-of up to three (`docs/plans/keep-alive-webviews.md`): returning to a Writing
-tab keeps the editor and its undo history when the document has not changed
-meanwhile, and a Language tab reads its data again on return. Only a Writing or
-Language webview pushed out of the pool, or whose document changed elsewhere,
-reloads. Drafts are never lost, because leaving flushes them.
+Returning to a graph or chronology tab reloads its webview. The pool keeps
+both active views and up to three hidden Writing or Language views
+(`docs/plans/keep-alive-webviews.md`). Writing keeps undo history on return
+when the document is unchanged. Language reads its data again on return.
+Leaving flushes pending edits before the shell can evict a document.
 
 ### Data model
 
@@ -293,9 +291,9 @@ The World graph and Chronology webviews forward the same chords as a
   history. Per-instance labels (`plugin:<id>:<instance>`), host messages
   addressed to an instance, and an LRU pool that suspends on hide. Broker
   sessions are per origin.
-- **Side-by-side.** The shell layout and per-group stores are in place
-  through 5.4c. Simultaneous native plugin views follow in 5.5. Duplicate
-  tab, native menu items and the remaining shortcuts follow in 5.6.
+- **Side-by-side.** The split layout, group stores and simultaneous native
+  views are in place through 5.5. Duplicate tab, native menu items and the
+  remaining shortcuts follow in 5.6.
 
 ## Verification
 

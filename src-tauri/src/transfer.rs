@@ -1269,6 +1269,10 @@ pub(super) fn plugin_protocol_response(
             &plugin_origin,
         );
     }
+    if request.uri().path() == "/__focus" && request.method() == tauri::http::Method::POST {
+        embedded_focus_changed(webview_label, request.body());
+        return json_response_with_origin(serde_json::Value::Null, 200, &plugin_origin);
+    }
     if request.uri().path() != "/__rpc" {
         if let Some(response) = binary_asset_response(plugin_id, request, transfers) {
             return response;
@@ -1674,7 +1678,7 @@ fn state_with_instance_id(mut state: serde_json::Value, origin_label: &str) -> s
 }
 
 /// Shell event name and body for one plugin publish. `None` when the event
-/// is not forwarded. `shell-shortcut` stays a string and carries no instance.
+/// is not forwarded. Shortcut publishers are identified by their authorized session.
 /// Every other forwarded body gets `instanceId` from `origin_label`, replacing
 /// one the plugin put in its payload.
 pub(super) fn forwarded_shell_event(
@@ -1700,7 +1704,11 @@ pub(super) fn forwarded_shell_event(
         "language-state" | "writing-state" => state_with_instance_id(state, origin_label),
         "shell-shortcut" => {
             let shortcut = shell_shortcut_id(&state)?;
-            return Some((shell_event, serde_json::Value::String(shortcut.to_string())));
+            serde_json::json!({
+                "shortcut": shortcut,
+                "pluginId": publisher_plugin_id,
+                "instanceId": instance_id_from_origin(origin_label),
+            })
         }
         _ => return None,
     };
@@ -1729,9 +1737,7 @@ pub(super) fn forward_plugin_state_event(
         return;
     };
     if shell_event == "shell-shortcut" {
-        if let Some(shortcut) = body.as_str() {
-            let _ = app.emit_to("main", shell_event, shortcut);
-        }
+        let _ = app.emit_to("main", shell_event, body);
         return;
     }
     let _ = app.emit(shell_event, body);

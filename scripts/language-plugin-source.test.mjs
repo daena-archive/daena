@@ -48,7 +48,11 @@ for (const pane of ["overview", "lexicon", "sounds", "writing", "grammar", "form
 assert.equal(isLanguagePane("guides"), false);
 assert.equal(isLanguagePane(undefined), false);
 
-// Host messages: only the two documented shapes are accepted.
+// Final checks are silent only for an explicit flag.
+const finalCheck = { type: "language.can-leave", requestId: "r-final", finalCheck: true };
+assert.deepEqual(parseLanguageHostMessage(finalCheck), finalCheck);
+assert.equal(parseLanguageHostMessage({ ...finalCheck, finalCheck: "yes" }).finalCheck, undefined);
+
 assert.deepEqual(parseLanguageHostMessage({ type: "language.pane", pane: "sounds" }), {
   type: "language.pane",
   pane: "sounds",

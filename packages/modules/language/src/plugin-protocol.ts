@@ -64,7 +64,7 @@ export function parseLanguageMountParams(search: string): LanguageMountParams {
 /** Messages the shell posts into the webview (`plugin_webview_post`). */
 export type LanguageHostMessage =
   | { type: "language.pane"; pane: LanguagePane }
-  | { type: "language.can-leave"; requestId: string }
+  | { type: "language.can-leave"; requestId: string; finalCheck?: boolean }
   /**
    * The shell shows a kept webview again. The webview reads the language and the pane's data again, because
    * another tab may have edited them while it was hidden. `entityId` is the language the tab shows.
@@ -79,7 +79,11 @@ export function parseLanguageHostMessage(value: unknown): LanguageHostMessage | 
     return { type: "language.pane", pane: value.pane };
   }
   if (value.type === "language.can-leave" && typeof value.requestId === "string" && value.requestId.length > 0) {
-    return { type: "language.can-leave", requestId: value.requestId };
+    return {
+      type: "language.can-leave",
+      requestId: value.requestId,
+      ...(value.finalCheck === true ? { finalCheck: true } : {}),
+    };
   }
   if (
     value.type === "language.resume" &&
@@ -208,7 +212,7 @@ export interface LanguageWorkspaceBridge {
   /** Subscribes to `language.pane` requests. Returns an unsubscribe function. */
   onPaneRequest(handler: (pane: LanguagePane) => void): () => void;
   /** Subscribes to `language.can-leave` requests. Returns an unsubscribe function. */
-  onLeaveRequest(handler: (requestId: string) => void): () => void;
+  onLeaveRequest(handler: (requestId: string, finalCheck: boolean) => void): () => void;
   /** Subscribes to `language.resume`, sent when a kept webview is shown again. Returns an unsubscribe function. */
   onResume(handler: (entityId: string, pane: LanguagePane) => void): () => void;
   /** Publishes leave progress to the shell. */

@@ -97,7 +97,7 @@ async function start(target: HTMLElement): Promise<void> {
     onLeaveRequest: (handler) =>
       onHostMessage((message) => {
         const parsed = parseLanguageHostMessage(message);
-        if (parsed?.type === "language.can-leave") handler(parsed.requestId);
+        if (parsed?.type === "language.can-leave") handler(parsed.requestId, parsed.finalCheck === true);
       }),
     onResume: (handler) =>
       onHostMessage((message) => {

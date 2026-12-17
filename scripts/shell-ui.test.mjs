@@ -79,7 +79,19 @@ assert.match(shell, /focusGroup\(shellTabs, id, Date\.now\(\)\)/);
 assert.match(shell, /const tabs = activeGroup\(shellTabs\)\.tabs/);
 assert.match(shell, /function selectQuickOpenItem[\s\S]*?const loc = focusedLocation\(\)/);
 assert.match(shell, /class:folded=\{hidden\} inert=\{hidden\}/);
-assert.match(shell, /blockedWebview=\{needsWebview\(store\) && webviewOwner !== store\}/);
+assert.equal(
+  shell.match(/openInNewTab\(loc\.openProjectHome, \{ position: "end", dedupe: false \}\)/g)?.length,
+  2,
+  "New Tab stays in the clicked group even if the neighbour is on Home",
+);
+assert.doesNotMatch(shell + locationView, /blockedWebview|webviewOwner|Only one plugin view/);
+assert.match(shell, /webviewVisible=\{webviewVisibleFor\(store\)\}/);
+const stacked = locationView.slice(locationView.indexOf("@container workbench (max-width: 760px)"));
+assert.match(
+  stacked,
+  /\.workspace-grid\.writing-surface :global\(\.collection-panel\),\s*\.workspace-grid\.writing-surface :global\(\.inspector-panel\) \{\s*max-height: 23%;/,
+  "stacked panes must leave room for the native editor",
+);
 assert.match(locationView, /onpointerdowncapture=\{onFocusGroup\}/);
 assert.match(locationView, /onfocusin=\{onFocusGroup\}/);
 assert.match(locationView, /onOpenToSide=/);

@@ -33,7 +33,21 @@ export const confirmState: ConfirmState = $state({
   queue: [],
 });
 
+// A final guard runs after the host has hidden this document. Anything that
+// would need a new decision must leave the editor intact for an interactive retry.
+let silentChecks = 0;
+export async function checkWithoutPrompt(check: () => Promise<boolean>) {
+  if (confirmState.open) return false;
+  silentChecks++;
+  try {
+    return await check();
+  } finally {
+    silentChecks--;
+  }
+}
+
 export function confirm(title: string, message: string, options: ConfirmOptions = {}): Promise<boolean> {
+  if (silentChecks) return Promise.resolve(false);
   return new Promise<boolean>((resolve: (value: boolean) => void) => {
     const request: PendingConfirm = {
       title,

@@ -185,6 +185,22 @@ assert.deepEqual(parseLanguageStateEvent({ kind: "shortcut", shortcut: "tab-last
 
 assert.equal(LANGUAGE_LEAVE_PENDING_TIMEOUT_MS, 1500);
 
+// The hidden final check needs an explicit reply. Neither timeout nor detach grants consent.
+{
+  const clock = fakeTimers();
+  const tracker = new LanguageLeaveTracker({ timers: clock.timers });
+  const timeout = tracker.begin("quiet", true);
+  tracker.pending("quiet");
+  clock.advance(LANGUAGE_LEAVE_PENDING_TIMEOUT_MS);
+  assert.equal(await timeout, false);
+  const gone = tracker.begin("gone", true);
+  tracker.releaseAll();
+  assert.equal(await gone, false);
+  const confirmed = tracker.begin("ok", true);
+  tracker.reply("ok", true);
+  assert.equal(await confirmed, true);
+}
+
 // Can-leave: no leave-pending within the timeout means the webview is gone, so allow.
 {
   const clock = fakeTimers();

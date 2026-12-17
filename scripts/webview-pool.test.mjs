@@ -1,14 +1,20 @@
 import assert from "node:assert/strict";
 import {
   WEBVIEW_POOL_LIMIT,
+  createWebviewFocusRouter,
+  createWebviewVisibility,
+  mountWithPlan,
   emptyWebviewPool,
   evicted,
   findWebviewEntry,
   markReady,
+  pruneHidden,
   prunePlugins,
   pruneTabs,
   removeWebviews,
   retainSet,
+  runWebviewOperation,
+  teardownWebview,
   touch,
   webviewMountKey,
   webviewRefs,
@@ -27,7 +33,7 @@ const L = "daena.language";
 const ref = (instanceId, pluginId = W) => ({ pluginId, instanceId });
 const ids = (refs) => refs.map((item) => `${item.pluginId}:${item.instanceId}`);
 
-assert.equal(WEBVIEW_POOL_LIMIT, 3, "the pool holds three webviews, including the one on screen");
+assert.equal(WEBVIEW_POOL_LIMIT, 5);
 
 // touch: adds, refreshes, and resets readiness only when the mount key changes.
 {
@@ -68,28 +74,64 @@ assert.equal(WEBVIEW_POOL_LIMIT, 3, "the pool holds three webviews, including th
   assert.equal(markReady(pool, ref("a"), false), pool);
 }
 
-// retainSet: the shown entry first, then the most recently used others, `limit` in all.
+// A folded neighbour is still active. Reserve both labels even when neither has mounted yet.
 {
   let pool = emptyWebviewPool;
-  pool = touch(pool, ref("a"), "k", 10);
-  pool = touch(pool, ref("b"), "k", 20);
-  pool = touch(pool, ref("c"), "k", 30);
-  pool = touch(pool, ref("d"), "k", 40);
+  for (const [i, id] of ["a", "b", "c", "d", "e", "f"].entries()) pool = touch(pool, ref(id), "k", i);
   deepFreeze(pool);
-  assert.deepEqual(ids(retainSet(pool, ref("d"), 3)), [`${W}:d`, `${W}:c`, `${W}:b`]);
-  assert.deepEqual(ids(retainSet(pool, ref("a"), 3)), [`${W}:a`, `${W}:d`, `${W}:c`], "the shown one is never evicted");
-  assert.deepEqual(ids(retainSet(pool, ref("a"), 1)), [`${W}:a`]);
-  assert.deepEqual(ids(retainSet(pool, ref("a"), 0)), [`${W}:a`], "the shown one stays at limit 0");
-  assert.deepEqual(ids(retainSet(pool, ref("a"), 10)), [`${W}:a`, `${W}:d`, `${W}:c`, `${W}:b`]);
-  // A shown instance the pool does not know yet is still retained, and counts toward the limit.
-  assert.deepEqual(ids(retainSet(pool, ref("new"), 3)), [`${W}:new`, `${W}:d`, `${W}:c`]);
-  assert.deepEqual(ids(retainSet(emptyWebviewPool, ref("new"), 3)), [`${W}:new`]);
-  // Equal use time: the entry added later is kept.
-  const tied = touch(touch(touch(emptyWebviewPool, ref("a"), "k", 5), ref("b"), "k", 5), ref("c"), "k", 5);
-  assert.deepEqual(ids(retainSet(tied, ref("c"), 2)), [`${W}:c`, `${W}:b`]);
-  // Another plugin's instance with the same id is another instance.
-  const mixed = touch(touch(emptyWebviewPool, ref("a", L), "k", 1), ref("a", W), "k", 2);
-  assert.deepEqual(ids(retainSet(mixed, ref("a", W), 3)), [`${W}:a`, `${L}:a`]);
+  assert.deepEqual(ids(retainSet(pool, [])), [W + ":f", W + ":e", W + ":d"]);
+  assert.deepEqual(ids(retainSet(pool, [ref("a")])), [W + ":a", W + ":f", W + ":e", W + ":d"]);
+  const both = [ref("a"), ref("b")];
+  assert.deepEqual(ids(retainSet(pool, both)), ids([...both, ref("f"), ref("e"), ref("d")]));
+  assert.deepEqual(evicted(pool, retainSet(pool, both)), [ref("c")]);
+  const live = [ref("new", L), ref("graph", "daena.lore")];
+  assert.deepEqual(retainSet(emptyWebviewPool, live), live);
+  assert.deepEqual(retainSet(pool, [live[0], ...live]), [...live, ref("f"), ref("e"), ref("d")]);
+  assert.deepEqual(retainSet(pool, [ref("a", L), ref("a")]).slice(0, 2), [ref("a", L), ref("a")]);
+  let tied = emptyWebviewPool;
+  for (const id of ["a", "b", "c", "d"]) tied = touch(tied, ref(id), "k", 1);
+  assert.deepEqual(retainSet(tied, []), [ref("d"), ref("c"), ref("b")]);
+}
+
+// The oldest mount may be the last editor used. Closing to Home must keep it and its late ready report.
+{
+  let pool = emptyWebviewPool;
+  for (const [i, id] of ["right", "b", "c", "d", "left"].entries()) pool = touch(pool, ref(id), "k", i);
+  const both = [ref("left"), ref("right")];
+  assert.equal(pruneHidden(pool, both, both, 8), pool, "a fold changes no active label");
+  pool = pruneHidden(pool, both, [ref("left")], 10);
+  assert.deepEqual(retainSet(pool, [ref("left")]), [ref("left"), ref("right"), ref("d"), ref("c")]);
+  pool = markReady(pool, ref("right"), true);
+  assert.equal(findWebviewEntry(pool, ref("right")).ready, true);
+  assert.equal(markReady(pool, ref("b"), true), pool, "a late ready cannot revive an evicted instance");
+  assert.equal(
+    pruneHidden(emptyWebviewPool, both, [], 11),
+    emptyWebviewPool,
+    "closing a tab never recreates a dropped label",
+  );
+}
+
+// A detached mount finishes before its queued teardown and successor, even across a failed close.
+{
+  const order = [];
+  const gate = Promise.withResolvers();
+  const mounting = runWebviewOperation(async () => {
+    order.push("mount");
+    await gate.promise;
+    order.push("adopted");
+  });
+  const closing = runWebviewOperation(async () => {
+    order.push("close");
+    throw Error("closed");
+  });
+  const remounting = runWebviewOperation(async () => {
+    order.push("remount");
+  });
+  await Promise.resolve();
+  assert.deepEqual(order, ["mount"]);
+  gate.resolve();
+  await Promise.all([mounting, assert.rejects(closing, /closed/), remounting]);
+  assert.deepEqual(order, ["mount", "adopted", "close", "remount"]);
 }
 
 // evicted: what the host closes when only `retain` survives.
@@ -97,7 +139,7 @@ assert.equal(WEBVIEW_POOL_LIMIT, 3, "the pool holds three webviews, including th
   let pool = emptyWebviewPool;
   for (const [i, id] of ["a", "b", "c", "d"].entries()) pool = touch(pool, ref(id), "k", i);
   deepFreeze(pool);
-  const retain = retainSet(pool, ref("d"), 3);
+  const retain = retainSet(pool, []);
   assert.deepEqual(ids(evicted(pool, retain)), [`${W}:a`], "the least recently used hidden entry goes");
   assert.deepEqual(evicted(pool, webviewRefs(pool)), []);
   assert.deepEqual(ids(evicted(pool, [])), ids(webviewRefs(pool)));
@@ -155,6 +197,233 @@ assert.equal(WEBVIEW_POOL_LIMIT, 3, "the pool holds three webviews, including th
     webviewMountKey(W, { viewId: "ab" }),
     "values do not run together",
   );
+}
+
+// The host can reject bounds before touching an already ready, suspended child.
+for (const pluginId of [W, L]) {
+  const self = ref("a", pluginId);
+  let pool = markReady(touch([], self, "key", 1), self, true);
+  const attempt = (mount) => {
+    const before = findWebviewEntry(pool, self);
+    pool = markReady(pool, self, false);
+    return mountWithPlan(
+      {
+        retain: [self],
+        reuse: true,
+        restoreReady() {
+          if (before.ready) pool = markReady(pool, self, true);
+        },
+      },
+      mount,
+    );
+  };
+  await assert.rejects(
+    attempt(async () => {
+      throw new Error("bounds");
+    }),
+    /bounds/,
+  );
+  assert.equal(findWebviewEntry(pool, self).ready, true);
+  assert.equal(await attempt(async () => "reused"), "reused");
+  assert.equal(findWebviewEntry(pool, self).ready, true, "reuse issues no second ready event");
+  await attempt(async () => "created");
+  assert.equal(findWebviewEntry(pool, self).ready, false, "a replacement waits for its own ready event");
+}
+
+// The host can reject one visibility update and leave a native child above a modal.
+// Drive retries manually so their ordering and cancellation are deterministic.
+{
+  const calls = [];
+  const errors = [];
+  let rejectHide = true;
+  let rejectResize = false;
+  let retry;
+  const drain = () => runWebviewOperation(async () => {});
+  const visibility = createWebviewVisibility(
+    async () => {
+      calls.push("resize");
+      if (rejectResize) throw Error("bounds");
+    },
+    async (show) => {
+      calls.push(show ? "show" : "hide");
+      if (!show && rejectHide) throw Error("hide");
+    },
+    (error) => errors.push(error),
+    (run) => {
+      retry = run;
+      return () => {
+        retry = undefined;
+      };
+    },
+  );
+  visibility.update(true);
+  await drain();
+  visibility.update(false);
+  await drain();
+  assert.deepEqual(calls, ["resize", "show", "hide"]);
+  assert.equal(errors.at(-1), "hide");
+  rejectHide = false;
+  retry();
+  await drain();
+  assert.equal(calls.at(-1), "hide", "failed hide retries without another prop change");
+  assert.equal(errors.at(-1), "");
+  calls.length = 0;
+  rejectResize = true;
+  visibility.update(true);
+  await drain();
+  retry();
+  await drain();
+  assert.deepEqual(calls, ["resize", "resize"], "no reveal with stale bounds");
+  rejectResize = false;
+  retry();
+  await drain();
+  assert.deepEqual(calls, ["resize", "resize", "resize", "show"]);
+  assert.equal(errors.at(-1), "");
+  visibility.update(false);
+  await drain();
+  rejectResize = true;
+  visibility.update(true);
+  await drain();
+  assert.equal(typeof retry, "function");
+  visibility.update(false);
+  await drain();
+  assert.equal(retry, undefined, "a superseded reveal cannot retry");
+  visibility.update(true);
+  await drain();
+  visibility.dispose();
+  assert.equal(retry, undefined, "no retry survives teardown");
+}
+
+// Losing bounds on a visible split must hide the old rectangle, even when the first hide fails.
+{
+  for (const failHide of [false, true]) {
+    const calls = [];
+    let failResize = false;
+    let rejectHide = failHide;
+    let retry;
+    const drain = () => runWebviewOperation(async () => {});
+    const visibility = createWebviewVisibility(
+      async () => {
+        if (failResize) throw Error("resize");
+      },
+      async (show) => {
+        calls.push(show);
+        if (!show && rejectHide) {
+          rejectHide = false;
+          throw Error("hide");
+        }
+      },
+      () => {},
+      (run) => {
+        retry = run;
+        return () => {
+          retry = undefined;
+        };
+      },
+    );
+    visibility.update(true);
+    await drain();
+    failResize = true;
+    visibility.resize();
+    await drain();
+    assert.deepEqual(calls, [true, false]);
+    retry();
+    await drain();
+    assert.deepEqual(calls, failHide ? [true, false, false] : [true, false]);
+    failResize = false;
+    retry();
+    await drain();
+    assert.equal(calls.at(-1), true);
+    visibility.dispose();
+  }
+}
+
+// A failed suspension on Home cannot leave an orphan or hide the next adoption.
+for (const persistent of [false, true]) {
+  const calls = [];
+  const teardown = runWebviewOperation(() =>
+    teardownWebview(
+      async () => {
+        calls.push("suspend");
+        if (persistent || calls.length === 1) throw Error("failed suspension");
+      },
+      async () => {
+        calls.push("hide");
+      },
+      async () => {
+        calls.push("unmount");
+      },
+    ),
+  );
+  const remount = runWebviewOperation(async () => {
+    calls.push("adopt");
+  });
+  await Promise.all([teardown, remount]);
+  assert.deepEqual(
+    calls,
+    persistent ? ["suspend", "hide", "suspend", "unmount", "adopt"] : ["suspend", "hide", "suspend", "adopt"],
+  );
+}
+
+// A resize that starts with the old rectangle must finish before a reveal.
+{
+  let release;
+  const pending = new Promise((resolve) => {
+    release = resolve;
+  });
+  const calls = [];
+  const visibility = createWebviewVisibility(
+    async () => {
+      calls.push("resize");
+      await pending;
+    },
+    async (show) => calls.push(show ? "show" : "hide"),
+    () => {},
+  );
+  visibility.update(true);
+  await Promise.resolve();
+  visibility.resize();
+  release();
+  await runWebviewOperation(async () => {});
+  assert.deepEqual(calls, ["resize", "resize", "show"]);
+  visibility.dispose();
+}
+
+// Native events cannot bubble to shell menus. Only visible, trusted pointer reports count as outside clicks.
+{
+  const owners = new Map([
+    ["a", "left"],
+    ["b", "right"],
+  ]);
+  const focused = [];
+  let dismissed = 0;
+  const router = createWebviewFocusRouter(
+    ({ pluginId, instanceId }) => pluginId === W && owners.get(instanceId),
+    (group) => focused.push(group),
+    () => dismissed++,
+  );
+  const report = (id, kind, busy = true, plugin = W) => router.handle({ ...ref(id, plugin), kind }, busy);
+  report("a", "focus");
+  report("hidden", "pointerdown");
+  report("a", "pointerdown", true, L);
+  assert.equal(dismissed, 0);
+  report("b", "pointerdown");
+  report("a", "blur");
+  assert.equal(dismissed, 1);
+  assert.deepEqual(focused, []);
+  router.resume();
+  router.resume();
+  assert.deepEqual(focused, ["right"], "only the last still-focused child wins after a save");
+  report("a", "focus");
+  report("a", "blur");
+  router.resume();
+  report("b", "focus");
+  owners.delete("b");
+  router.resume();
+  assert.deepEqual(focused, ["right"], "blurred or removed children cannot steal focus");
+  report("a", "pointerdown", false);
+  assert.deepEqual(focused, ["right", "left"]);
+  assert.equal(dismissed, 2);
 }
 
 console.log("webview pool: ok");

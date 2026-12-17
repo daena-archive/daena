@@ -89,7 +89,7 @@ assert.match(
 );
 assert.match(
   shell,
-  /const visible =\s*!modalOverlayOpen && !popoverOverlapsWebview && !splitDrop && \(!folded \|\| loc === foldedStore\)/,
+  /!modalOverlayOpen &&\s*!splitDrop &&\s*\(!folded \|\| store === foldedStore\) &&\s*!coveredWebviews\.some/,
   "a webview is hidden by a modal, or by a popover that overlaps it",
 );
 
@@ -100,8 +100,12 @@ assert.match(statusCenter, /class="status-popover"\s+data-shell-popover="status-
 assert.match(sandboxView, /data-plugin-id=\{pluginId\}/);
 assert.match(sandboxView, /data-instance-id=\{instanceId\}/);
 assert.match(measuring, /covered.push\(\{ pluginId, instanceId \}\)/);
-assert.match(shell, /ref.pluginId === pluginId && ref.instanceId === shownWebviewInstance/);
-assert.match(shell, /const loc = webviewOwner;/);
+assert.match(shell, /sameWebviewInstance\(covered, ref\)/);
+assert.equal(locationView.match(/visible=\{webviewVisible\}/g)?.length, 4);
+assert.match(
+  sandboxView,
+  /createWebviewVisibility\([\s\S]*project.setPluginWebviewVisible\(pluginId, instanceId, reveal\)[\s\S]*if \(hostMounted\) visibility.update\(visible\)/,
+);
 const sandboxMounts = locationView.match(/<SandboxView[\s>]/g) ?? [];
 assert.equal(sandboxMounts.length, 4, "four SandboxView mounts; re-check measureAnchoredPopovers if this changes");
 

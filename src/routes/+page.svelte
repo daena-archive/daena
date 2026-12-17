@@ -122,11 +122,15 @@ import * as eraContextCache from "$lib/chronology/eraContextCache";
 import { formatWithCalendar, type CalendarDefinition } from "../../packages/modules/timeline/src/calendar";
 import { anyRectOverlaps } from "$lib/plugins/popover-overlap";
 import {
-  WEBVIEW_POOL_LIMIT,
+  createWebviewFocusRouter,
+  runWebviewOperation,
+  sameWebviewInstance,
+  type WebviewMountPlan,
   emptyWebviewPool,
   evicted,
   findWebviewEntry,
   markReady,
+  pruneHidden,
   prunePlugins,
   pruneTabs as pruneWebviewPoolTabs,
   removeWebviews,
@@ -308,11 +312,12 @@ $effect(() => {
   return () => window.clearTimeout(timer);
 });
 let shellNavigationBusy = $state(false);
+let finalizingClose = $state(false);
 let closingWebviews = $state(false);
 /**
  * Embedded webviews the shell keeps alive (Writing and Language). The host owns what exists; this record decides which
  * instances the next mount keeps (`retainSet`) and which are unmounted when their tab or plugin goes. Shell-global:
- * one pool for every location. The per-location mount hooks live on the location store.
+ * one pool for every location. Each SandboxView owns visibility after its native mount.
  */
 let webviewPool = $state<WebviewPool>(emptyWebviewPool);
 /**
@@ -338,6 +343,7 @@ const locations = new LocationGroups({
   read: () => shellTabs,
   write: publishTabs,
   create: createLocation,
+  hideWebviews,
   presentation: (store) => currentTabPresentation(store),
   canLeaveSettings: async (store) =>
     store.settingsSurface !== "project" || store.projectSection !== "fields" || allowLeaveSchemaEditor(),
@@ -398,7 +404,7 @@ function createLocation(groupId: string): LocationStore {
     redirectEntry: (id) => locations.redirectEntry(store, id),
     entrySaved: (id) => locations.entrySaved(store, id),
     closePluginWebview: async (pluginId, instanceId) => {
-      await project.unmountPluginWebview(pluginId, instanceId).catch(() => {});
+      await runWebviewOperation(() => project.unmountPluginWebview(pluginId, instanceId)).catch(() => {});
     },
     dismissSettings: () => dismissSettings(store),
     openSettings: (nextSection) => openSettings(nextSection, store),
@@ -455,14 +461,21 @@ function createLocation(groupId: string): LocationStore {
     openExternal: (href) => {
       void shellEditorHost.openExternal(href);
     },
-    openEntityFromWebview: (entityId, newTab) => {
-      if (webviewOwner === store && !folded) focusShellGroup(groupId);
-      if (locations.redirectEntry(store, entityId)) return;
-      if (newTab) void openInNewTab(() => openEntityById(entityId, store), { entityId }, store);
-      else void openEntityById(entityId, store);
+    openEntityFromWebview: (entityId, newTab, instanceId) => {
+      if (shellNavigationBusy || projectTransitionBusy || closingWebviews) return;
+      const external = instanceId === null;
+      if (!external) {
+        if (store.ctx.shownWebviewInstance !== instanceId || !webviewVisibleFor(store)) return;
+        focusShellGroup(groupId);
+      }
+      if (store !== focusedLocation() || locations.redirectEntry(store, entityId)) return;
+      const open = () => openEntityById(entityId, store, external);
+      if (newTab) void openInNewTab(open, { entityId }, store);
+      else void open();
     },
     runShellShortcut: (shortcut) => {
-      if (webviewOwner === store && !folded) focusShellGroup(groupId);
+      if (!webviewVisibleFor(store)) return;
+      focusShellGroup(groupId);
       if (focusedLocation() === store) runShellShortcut(shortcut);
     },
     openEntityEditDialog: (entity) => {
@@ -1220,7 +1233,7 @@ function sectionEnabled(loc: LocationStore = focusedLocation()) {
 
 async function closeNativePluginWebviews() {
   try {
-    await project.closeAllPluginWebviews();
+    await runWebviewOperation(() => project.closeAllPluginWebviews());
   } catch {
     // The webview cleanup is best effort so browser previews remain usable.
   }
@@ -1318,72 +1331,73 @@ const modalOverlayOpen = $derived(
 const anchoredPopoverOpen = $derived(showProjectMenu || statusCenterOpen || tabStripPopoverOpen || railMenuOpen);
 let coveredWebviews = $state<WebviewInstanceRef[]>([]);
 
-function needsWebview(store: LocationStore) {
+function shownWebviewFor(store: LocationStore): WebviewInstanceRef | undefined {
+  const instanceId = store.ctx.shownWebviewInstance;
+  if (writingShownFor(store)) return { pluginId: WRITING_PLUGIN_ID, instanceId };
+  if (languageShownFor(store)) return { pluginId: LANGUAGE_PLUGIN_ID, instanceId };
+  if (
+    ready &&
+    !store.showSettings &&
+    !store.projectHomeOpen &&
+    !store.hostView &&
+    !store.loreWikiOpen &&
+    store.sandboxView?.renderer === "webview"
+  )
+    return { pluginId: store.sandboxView.plugin.id, instanceId };
+}
+
+// Ownership survives overlays and folds. Visibility and focus are separate decisions.
+const shownWebviews = $derived(
+  locations
+    .all()
+    .map(shownWebviewFor)
+    .filter((ref) => ref !== undefined),
+);
+
+function webviewVisibleFor(store: LocationStore): boolean {
+  const ref = shownWebviewFor(store);
   return (
-    writingShownFor(store) ||
-    languageShownFor(store) ||
-    (ready &&
-      !store.showSettings &&
-      !store.projectHomeOpen &&
-      !store.hostView &&
-      !store.loreWikiOpen &&
-      store.sandboxView?.renderer === "webview")
+    !!ref &&
+    (ref.pluginId !== WRITING_PLUGIN_ID || (store.writingLoadStatus === "sent" && !store.selectedLoading)) &&
+    !store.webviewFrozen &&
+    !finalizingClose &&
+    !closingWebviews &&
+    !modalOverlayOpen &&
+    !splitDrop &&
+    (!folded || store === foldedStore) &&
+    !coveredWebviews.some((covered) => sameWebviewInstance(covered, ref))
   );
 }
 
-// Keep the incumbent child (and its draft) through focus changes and folds.
-// Until two native views are supported the other tab gets a move action.
-let retainedInstance = $state<string | null>(null);
-const webviewOwner = $derived.by(() => {
-  const candidates = locations.all().filter(needsWebview);
-  return (
-    candidates.find((store) => store.ctx.shownWebviewInstance === retainedInstance) ??
-    candidates.find((store) => store === loc) ??
-    candidates[0]
-  );
+function visibleWebviewOwner(ref: WebviewInstanceRef) {
+  const store = locations.forWebview(shownWebviews, ref.pluginId, ref);
+  if (store && webviewVisibleFor(store)) return store;
+}
+
+function focusWebviewOwner(store: LocationStore) {
+  const group = locations.owner(store);
+  if (group) focusShellGroup(group.id);
+  if (store === focusedLocation()) return store;
+}
+
+function focusWebview(payload: unknown) {
+  const { pluginId, instanceId } = (payload ?? {}) as Partial<WebviewInstanceRef>;
+  if (typeof pluginId !== "string" || typeof instanceId !== "string") return;
+  const store = visibleWebviewOwner({ pluginId, instanceId });
+  if (store) return focusWebviewOwner(store);
+}
+
+const webviewFocus = createWebviewFocusRouter(visibleWebviewOwner, focusWebviewOwner, () => {
+  // Native pointer events never reach the shell's outside-click handlers.
+  popoverGroup = null;
+  showProjectMenu = false;
+  railMenuOpen = false;
+  statusCenterOpen = false;
 });
-const shownWebviewInstance = $derived(webviewOwner?.ctx.shownWebviewInstance ?? "");
+
 $effect(() => {
-  if (!shellNavigationBusy) retainedInstance = shownWebviewInstance;
+  if (!shellNavigationBusy) untrack(webviewFocus.resume);
 });
-
-function eventLocation(payload: unknown) {
-  return typeof (payload as { instanceId?: unknown } | null)?.instanceId === "string" && webviewOwner
-    ? webviewOwner
-    : focusedLocation();
-}
-
-/**
- * Drops a forwarded event whose `instanceId` names some other tab.
- * `null` or a missing field is a bare external window and is still handled.
- * Read this before the state parsers; those parsers ignore the field.
- */
-function foreignWebviewInstance(payload: unknown): boolean {
-  if (typeof payload !== "object" || payload === null) return false;
-  const instanceId = (payload as { instanceId?: unknown }).instanceId;
-  return typeof instanceId === "string" && instanceId !== shownWebviewInstance;
-}
-
-/** Embedded plugin webviews the shell is currently drawing (the Language or Writing pane, or a webview sandbox view). */
-const embeddedPluginWebviewIds = $derived.by(() => {
-  const loc = webviewOwner;
-  if (!loc) return [];
-  const ids = new Set<string>();
-  if (loc.languageWebview.mounted) ids.add(LANGUAGE_PLUGIN_ID);
-  if (loc.writingWebview.mounted) ids.add(WRITING_PLUGIN_ID);
-  const sandboxShown = ready && !loc.showSettings && !loc.projectHomeOpen && !loc.hostView && !loc.loreWikiOpen;
-  if (sandboxShown && loc.sandboxView?.renderer === "webview") ids.add(loc.sandboxView.plugin.id);
-  return [...ids];
-});
-
-async function setPluginWebviewVisibleQuietly(pluginId: string, visible: boolean) {
-  const instanceId = shownWebviewInstance;
-  try {
-    await project.setPluginWebviewVisible(pluginId, instanceId, visible);
-  } catch {
-    // Visibility is best effort; a webview that is not mounted yet has nothing to hide.
-  }
-}
 
 async function measureAnchoredPopovers() {
   await tick();
@@ -1402,48 +1416,31 @@ $effect(() => {
   void anchoredPopoverOpen;
   void popoverGroup;
   void splitAt;
-  void shownWebviewInstance;
+  void shownWebviews;
+  void foldedStore;
   void railCollapsed;
   void languagePaneShown;
   void writingWebviewShown;
-  void embeddedPluginWebviewIds;
   void measureAnchoredPopovers();
 });
 
 $effect(() => {
-  // The flyout and the status popover move with the window, so an open popover is measured again on resize.
+  // Watch both the overlay and its targets while open. Either pane can change size independently.
   if (!anchoredPopoverOpen) return;
   const onResize = () => void measureAnchoredPopovers();
   window.addEventListener("resize", onResize);
-  return () => window.removeEventListener("resize", onResize);
+  void shownWebviews;
+  void popoverGroup;
+  const observer = new ResizeObserver(onResize);
+  for (const el of document.querySelectorAll("[data-shell-popover], .sandbox-view-container")) observer.observe(el);
+  return () => {
+    observer.disconnect();
+    window.removeEventListener("resize", onResize);
+  };
 });
 
-$effect(() => {
-  // Re-applied when an embedded webview reports ready, in case an overlay opened during its mount,
-  // and when the shown tab changes, so visibility addresses that tab's instance.
-  const loc = webviewOwner;
-  if (!loc) return;
-  void loc.languageWebview.ready;
-  void loc.writingWebview.ready;
-  void shownWebviewInstance;
-  void loc.writingHostedInstance;
-  void loc.languageHostedInstance;
-  for (const pluginId of embeddedPluginWebviewIds) {
-    const popoverOverlapsWebview = coveredWebviews.some(
-      (ref) => ref.pluginId === pluginId && ref.instanceId === shownWebviewInstance,
-    );
-    const visible = !modalOverlayOpen && !popoverOverlapsWebview && !splitDrop && (!folded || loc === foldedStore);
-    // A pooled Writing instance that a tab switch just made current may still be suspended. Its own mount sets
-    // its bounds and shows it; showing it earlier would draw its old rectangle over the tab being restored.
-    // Hiding is always allowed.
-    if (visible && pluginId === WRITING_PLUGIN_ID && loc.writingHostedInstance !== shownWebviewInstance) continue;
-    // The same for a pooled Language instance, whose old rectangle would show over the tab being restored.
-    if (visible && pluginId === LANGUAGE_PLUGIN_ID && loc.languageHostedInstance !== shownWebviewInstance) continue;
-    void setPluginWebviewVisibleQuietly(pluginId, visible);
-  }
-});
-
-/** Ids of every open tab, joined. A string, so the prune effect reruns only when a tab opens or closes. */
+let previousShown: readonly WebviewInstanceRef[] = [];
+/** Stable across focus changes. */
 const liveTabIdKey = $derived(shellTabs.groups.flatMap((group) => group.tabs.map((tab) => tab.id)).join(","));
 
 $effect(() => {
@@ -1454,102 +1451,65 @@ $effect(() => {
   const live = new Set(liveTabIdKey === "" ? [] : liveTabIdKey.split(","));
   const enabled = new Set(modules.filter((module) => module.enabled).map((module) => module.id));
   const modulesKnown = modules.length > 0;
+  const shown = shellNavigationBusy ? null : shownWebviews;
   untrack(() => {
     let next = pruneWebviewPoolTabs(webviewPool, live);
     // A project that is still loading has no module list; that is not "every plugin is disabled".
     if (modulesKnown) next = prunePlugins(next, enabled);
+    // Leaving for a native shell surface may add a fourth hidden editor without another mount.
+    if (shown) {
+      next = pruneHidden(next, previousShown, shown, Date.now());
+      previousShown = shown;
+    }
     if (next === webviewPool) return;
     const dropped = evicted(webviewPool, webviewRefs(next));
     webviewPool = next;
     for (const instance of dropped) {
       if (instance.pluginId === LANGUAGE_PLUGIN_ID) languageCreatedState.delete(instance.instanceId);
-      void project.unmountPluginWebview(instance.pluginId, instance.instanceId).catch(() => undefined);
+      void runWebviewOperation(() => project.unmountPluginWebview(instance.pluginId, instance.instanceId)).catch(
+        () => undefined,
+      );
     }
   });
 });
 
 const languageRef = (instanceId: string): WebviewInstanceRef => ({ pluginId: LANGUAGE_PLUGIN_ID, instanceId });
 
-/**
- * The part of a pooled mount that is the same for Writing and Language, run right before the host mount. It records
- * the instance as used and not ready (the mount decides in `settlePooledMount` whether a ready document is
- * adopted), and returns the instances to keep: this one plus the most recently used others, `WEBVIEW_POOL_LIMIT` in
- * all. The host closes every other embedded webview.
- *
- * The entry exists before the host can create the webview, so its `ready` report is never lost. Readiness the
- * entry had before is returned as `priorReady`: `settlePooledMount` restores it only if the host reused the webview.
- *
- * Reuse is asked for only when the pool already knew this instance with the same mount key. A closed tab's entry is
- * pruned at once, but its unmount may still be in flight when the reopened tab (same id) mounts; adopting that
- * label would show a document whose `ready` report the shell never recorded, and the view would wait forever.
- */
-function beginPooledMount(
-  self: WebviewInstanceRef,
-  mountKey: string,
-): { retain: WebviewInstanceRef[]; reuse: boolean; priorReady: boolean } {
+/** Commit eviction when submitting the mount. A late answer must never prune a newer neighbour. */
+function retainForMount(self: WebviewInstanceRef) {
+  const retain = retainSet(webviewPool, [self, ...shownWebviews]);
+  const dropped = evicted(webviewPool, retain);
+  webviewPool = removeWebviews(webviewPool, dropped);
+  for (const ref of dropped) if (ref.pluginId === LANGUAGE_PLUGIN_ID) languageCreatedState.delete(ref.instanceId);
+  return retain;
+}
+
+/** Register the entry before the host can emit ready. A failed adoption leaves the previous ready bit available for retry. */
+function beginPooledMount(self: WebviewInstanceRef, mountKey: string): WebviewMountPlan {
   const before = findWebviewEntry(webviewPool, self);
   const known = Boolean(before && before.mountKey === mountKey);
-  const priorReady = known && Boolean(before?.ready);
   webviewPool = markReady(touchWebviewPool(webviewPool, self, mountKey, Date.now()), self, false);
-  return { retain: retainSet(webviewPool, self, WEBVIEW_POOL_LIMIT), reuse: known, priorReady };
+  return {
+    retain: retainForMount(self),
+    reuse: known,
+    restoreReady() {
+      if (known && before?.ready && findWebviewEntry(webviewPool, self)?.mountKey === mountKey)
+        webviewPool = markReady(webviewPool, self, true);
+    },
+  };
 }
 
-/**
- * The part of the host's answer that is the same for both plugins. The host closed every embedded webview outside
- * the retain list; forget those. `shown` is false when the instance is no longer the one on screen or the pool
- * dropped it meanwhile. `ready` is true when the host reused a webview whose document the pool knew had loaded: it
- * will not report ready again. A webview that is still loading reports it later, through the state event.
- */
-function settlePooledMount(
-  outcome: "reused" | "created",
-  self: WebviewInstanceRef,
-  retained: WebviewInstanceRef[],
-  priorReady: boolean,
-): { shown: boolean; ready: boolean } {
-  webviewPool = removeWebviews(webviewPool, evicted(webviewPool, retained));
-  if (self.instanceId !== shownWebviewInstance || !findWebviewEntry(webviewPool, self)) {
-    return { shown: false, ready: false };
-  }
-  if (outcome === "reused" && priorReady) webviewPool = markReady(webviewPool, self, true);
-  return { shown: true, ready: outcome === "reused" && Boolean(findWebviewEntry(webviewPool, self)?.ready) };
+function prepareUnpooledMount(self: WebviewInstanceRef): WebviewMountPlan {
+  return { retain: retainForMount(self), reuse: false };
 }
 
-/** Called by the pooled Writing `SandboxView` right before the host mount. See `beginPooledMount`. */
-function beginPooledWritingMount(
-  self: WebviewInstanceRef,
-  mountKey: string,
-): { retain: WebviewInstanceRef[]; reuse: boolean } {
-  const loc = locations.forInstance(self.instanceId);
-  if (!loc) return { retain: [], reuse: false };
-  const plan = beginPooledMount(self, mountKey);
-  loc.writingMountPriorReady = plan.priorReady;
-  loc.writingMountRetained = plan.retain;
-  return { retain: plan.retain, reuse: plan.reuse };
-}
-
-/**
- * Called by every unpooled embedded `SandboxView` (the graph, Chronology, other sandbox views) right before
- * its host mount. The mounting webview counts toward the pool limit, so the most recently used pooled instances
- * that fit beside it survive and the rest close. Without this, visiting Lore would close every hidden Writing.
- */
-function prepareUnpooledMount(self: WebviewInstanceRef): { retain: WebviewInstanceRef[]; reuse: boolean } {
-  const retain = retainSet(webviewPool, self, WEBVIEW_POOL_LIMIT);
-  webviewPool = removeWebviews(webviewPool, evicted(webviewPool, retain));
-  return { retain, reuse: false };
-}
-
-/** The host finished mounting the pooled Writing instance (`self` is the one on screen). */
 function writingMounted(outcome: "reused" | "created", self: WebviewInstanceRef) {
-  const loc = locations.forInstance(self.instanceId);
+  const loc = locations.forWebview(shownWebviews, self.pluginId, self);
   if (!loc) return;
-  const settled = settlePooledMount(outcome, self, loc.writingMountRetained, loc.writingMountPriorReady);
-  if (!settled.shown) return;
-  loc.writingMountPriorReady = false;
-  loc.writingHostedInstance = self.instanceId;
   // A reused webview already loaded its document and will not report ready again. A webview that is still
   // loading reports it later, through the state event. `writing.load` is posted by the load effect, as for a
   // new webview: the tracker above left `writingLoad` and `writingLoadKey` empty.
-  if (settled.ready) {
+  if (outcome === "reused" && findWebviewEntry(webviewPool, self)?.ready && !loc.writingWebview.ready) {
     loc.writingWebview.ready = true;
     loc.writingReadyCount += 1;
   }
@@ -1570,19 +1530,12 @@ function languageMountState(instanceId: string): { pane: LanguagePane } {
 }
 
 /** Called by the pooled Language `SandboxView` right before the host mount. See `beginPooledMount`. */
-function beginPooledLanguageMount(
-  self: WebviewInstanceRef,
-  mountKey: string,
-): { retain: WebviewInstanceRef[]; reuse: boolean } {
-  // Read before the pool learns the instance: this is the state the mount key was built from.
+function beginPooledLanguageMount(self: WebviewInstanceRef, mountKey: string): WebviewMountPlan {
   const state = languageMountState(self.instanceId);
   const loc = locations.forInstance(self.instanceId);
-  if (!loc) return { retain: [], reuse: false };
   const plan = beginPooledMount(self, mountKey);
-  loc.languageMountPriorReady = plan.priorReady;
-  loc.languageMountRetained = plan.retain;
-  if (!plan.reuse) languageCreatedState.set(self.instanceId, { entityId: loc.selected?.id, pane: state.pane });
-  return { retain: plan.retain, reuse: plan.reuse };
+  if (!plan.reuse) languageCreatedState.set(self.instanceId, { entityId: loc?.selected?.id, pane: state.pane });
+  return plan;
 }
 
 /**
@@ -1592,13 +1545,9 @@ function beginPooledLanguageMount(
  * still loading, reports ready itself, and the ready handler corrects its pane.
  */
 function languageMounted(outcome: "reused" | "created", self: WebviewInstanceRef) {
-  const loc = locations.forInstance(self.instanceId);
+  const loc = locations.forWebview(shownWebviews, self.pluginId, self);
   if (!loc) return;
-  const settled = settlePooledMount(outcome, self, loc.languageMountRetained, loc.languageMountPriorReady);
-  if (!settled.shown) return;
-  loc.languageMountPriorReady = false;
-  loc.languageHostedInstance = self.instanceId;
-  if (!settled.ready) return;
+  if (outcome !== "reused" || !findWebviewEntry(webviewPool, self)?.ready || loc.languageWebview.ready) return;
   loc.languageWebview.ready = true;
   loc.languagePaneRequest = null;
   loc.languageLeave.releaseAll();
@@ -1620,7 +1569,7 @@ function noteHiddenWebviewReady(pluginId: string, payload: unknown) {
 /** Moves among the tabs of the active group. A missing index does nothing. One tab does not cycle. */
 function runTabShortcut(shortcut: TabShortcut) {
   if (shortcut === "tab-new") {
-    void openInNewTab(loc.openProjectHome, { position: "end" });
+    void openInNewTab(loc.openProjectHome, { position: "end", dedupe: false });
     return;
   }
   if (shortcut === "tab-close") {
@@ -3184,6 +3133,24 @@ async function openWorkspace() {
   });
 }
 
+/** Wait for the hiding render and native IPC before asking for final drafts.
+ * A failed hide must never authorize a move or a project close. */
+async function hideWebviews(stores: LocationStore[]) {
+  await tick();
+  try {
+    await runWebviewOperation(async () => {
+      for (const store of stores) {
+        const ref = shownWebviewFor(store);
+        if (ref) await project.setPluginWebviewVisible(ref.pluginId, ref.instanceId, false);
+      }
+    });
+    return true;
+  } catch (cause) {
+    error = friendlyError(cause);
+    return false;
+  }
+}
+
 /** Guard both groups, including a folded editor, before the overlay hides a Language prompt. */
 async function prepareProjectClose(): Promise<boolean> {
   if (shellNavigationBusy || projectTransitionBusy || closingWebviews) return false;
@@ -3195,9 +3162,14 @@ async function prepareProjectClose(): Promise<boolean> {
       if (refusal === "save") error = "The project stayed open because a draft could not be saved.";
       return false;
     }
+    // Leave prompts need live children. Freeze input only once they finish, keeping
+    // the bridges attached until even the last debounced Writing edit is saved.
+    finalizingClose = true;
+    if (!(await locations.finishNativeEdits())) {
+      error = "The project stayed open because the last edits could not be confirmed.";
+      return false;
+    }
     persistShellTabs();
-    // Stop new input after leave prompts have finished. Detach native panels
-    // so a canceled close can mount fresh children after the host sweep.
     closingWebviews = true;
     await closeNativePluginWebviews();
     webviewPool = emptyWebviewPool;
@@ -3207,6 +3179,7 @@ async function prepareProjectClose(): Promise<boolean> {
     if (!approved) error = "New edits arrived while closing. Review your changes and try again.";
     return approved;
   } finally {
+    finalizingClose = false;
     if (!approved) closingWebviews = false;
     shellNavigationBusy = false;
   }
@@ -3340,7 +3313,7 @@ function openEntityWithIntent(entity: Entity, intent: OpenIntent, loc: LocationS
  * section the switch goes through selectSearchResult, which runs the Language leave guard and moves a
  * non-language entity into its own section; everywhere else it is the same selectEntity path as the hover card.
  */
-async function openEntityById(entityId: string, loc: LocationStore = focusedLocation()) {
+async function openEntityById(entityId: string, loc: LocationStore = focusedLocation(), external = false) {
   let entity = entities.find((candidate) => candidate.id === entityId) ?? null;
   if (!entity) {
     try {
@@ -3353,7 +3326,7 @@ async function openEntityById(entityId: string, loc: LocationStore = focusedLoca
   if (!entity || entity.deleted) return;
   const target: Entity = entity;
   if (!entities.some((candidate) => candidate.id === target.id)) entities = [...entities, target];
-  if (loc.section === "language") {
+  if (external || loc.section === "language") {
     await loc.selectSearchResult(target);
     return;
   }
@@ -4159,7 +4132,8 @@ async function createRelationshipTarget(definition: FieldDefinition, name: strin
 function canWriteAssets() {
   return loc.section === "lore" && (activeManifest()?.capabilities.includes("asset.write:self") ?? false);
 }
-async function canDisableModule(id: string) {
+async function disableModule(id: string) {
+  if (shellNavigationBusy || projectTransitionBusy || closingWebviews) return false;
   const affected = locations
     .all()
     .filter(
@@ -4168,15 +4142,29 @@ async function canDisableModule(id: string) {
         store.sandboxView?.plugin.id === id ||
         store.hostView?.plugin.id === id,
     );
-  for (const store of affected) {
-    if (
-      !(await store.flushAutoSave()) ||
-      !(await store.canLeaveLanguageSection()) ||
-      !(await store.resolveDirtyMapSession())
-    )
-      return false;
+  shellNavigationBusy = true;
+  try {
+    for (const store of affected) {
+      if (
+        !(await store.flushAutoSave()) ||
+        !(await store.canLeaveLanguageSection()) ||
+        !(await store.resolveDirtyMapSession())
+      )
+        return false;
+    }
+    return await locations.withConfirmedWebviews(
+      affected,
+      "The plugin stayed enabled because the last edits could not be confirmed.",
+      async () => {
+        await project.disableModule(id);
+        modules = await project.listModuleManifests();
+        await reconcileModules(id);
+        return true;
+      },
+    );
+  } finally {
+    shellNavigationBusy = false;
   }
-  return true;
 }
 
 async function reconcileModules(disabledId?: string) {
@@ -4207,10 +4195,7 @@ async function toggleModule(id: ModuleId) {
     return;
   }
   try {
-    if (!(await canDisableModule(id))) return;
-    await project.disableModule(id);
-    modules = await project.listModuleManifests();
-    await reconcileModules(id);
+    if (!(await disableModule(id))) return;
     await refreshAdmin();
     if (!selectedCreateOption()) selectedCreateKey = "";
     if (showCreateForm && !selectedCreateOption()) closeCreateForm();
@@ -4772,10 +4757,7 @@ async function togglePluginEnabled(plugin: PluginAdminEntry) {
   }
   pluginActionId = plugin.id;
   try {
-    if (!(await canDisableModule(plugin.id))) return;
-    await project.disableModule(plugin.id);
-    modules = await project.listModuleManifests();
-    await reconcileModules(plugin.id);
+    if (!(await disableModule(plugin.id))) return;
     setAdminPluginEnabled(plugin.id, false);
     await refreshAdmin();
 
@@ -4818,8 +4800,7 @@ function resetProjectSessionState() {
   projectDiagnostics = [];
   locations.install(freshShellTabs());
   webviewPool = emptyWebviewPool;
-  loc.writingMountRetained = [];
-  loc.languageMountRetained = [];
+  previousShown = [];
   languageCreatedState.clear();
   shellNavigationBusy = false;
   createOwner = null;
@@ -5078,17 +5059,20 @@ onMount(() => {
     })
     .catch(() => {});
   let unlistenMaps: (() => void) | undefined;
-  void listen<{ mapEntityId: string; linkId?: string }>("maps-navigation", (event) => {
-    void loc.handleMapsNavigation(event.payload);
-  })
+  void listen<{ mapEntityId: string; linkId?: string; pluginId?: string; instanceId?: string | null }>(
+    "maps-navigation",
+    (event) => {
+      const store = event.payload.instanceId == null ? focusedLocation() : focusWebview(event.payload);
+      void store?.handleMapsNavigation(event.payload);
+    },
+  )
     .then((cleanup) => {
       unlistenMaps = cleanup;
     })
     .catch(() => {});
   let unlistenMapsState: (() => void) | undefined;
   void listen<{ mapEntityId: string; status: string; detail: unknown; instanceId?: unknown }>("maps-state", (event) => {
-    if (foreignWebviewInstance(event.payload)) return;
-    eventLocation(event.payload).handleMapsState(event.payload);
+    locations.forWebview(shownWebviews, "daena.maps", event.payload)?.handleMapsState(event.payload);
   })
     .then((cleanup) => {
       unlistenMapsState = cleanup;
@@ -5096,42 +5080,54 @@ onMount(() => {
     .catch(() => {});
   let unlistenMapsSelection: (() => void) | undefined;
   void listen<{ mapEntityId: string; anchor: unknown; instanceId?: unknown }>("maps-selection", (event) => {
-    if (foreignWebviewInstance(event.payload)) return;
-    eventLocation(event.payload).handleMapsSelection(event.payload);
+    locations.forWebview(shownWebviews, "daena.maps", event.payload)?.handleMapsSelection(event.payload);
   })
     .then((cleanup) => {
       unlistenMapsSelection = cleanup;
     })
     .catch(() => {});
+  type WebviewStatePayload = { instanceId?: string | null };
   let unlistenLanguageState: (() => void) | undefined;
-  void listen<unknown>("language-state", (event) => {
-    if (foreignWebviewInstance(event.payload)) {
+  void listen<WebviewStatePayload>("language-state", (event) => {
+    const store = locations.forWebview(shownWebviews, LANGUAGE_PLUGIN_ID, event.payload);
+    if (!store) {
       noteHiddenWebviewReady(LANGUAGE_PLUGIN_ID, event.payload);
       return;
     }
     const message = parseLanguageStateEvent(event.payload);
-    if (message) eventLocation(event.payload).handleLanguageStateEvent(message);
+    if (message) store.handleLanguageStateEvent(message, event.payload.instanceId ?? null);
   })
     .then((cleanup) => {
       unlistenLanguageState = cleanup;
     })
     .catch(() => {});
+  let unlistenWebviewFocus: (() => void) | undefined;
+  void listen<unknown>("plugin-webview-focus", (event) => {
+    webviewFocus.handle(event.payload, shellNavigationBusy);
+  })
+    .then((cleanup) => {
+      unlistenWebviewFocus = cleanup;
+    })
+    .catch(() => {});
   let unlistenShellShortcut: (() => void) | undefined;
   void listen<unknown>("shell-shortcut", (event) => {
-    if (isTabShortcut(event.payload)) runShellShortcut(event.payload);
+    if (isTabShortcut(event.payload)) return runShellShortcut(event.payload);
+    const { shortcut, instanceId } = (event.payload ?? {}) as { shortcut?: unknown; instanceId?: unknown };
+    if (isTabShortcut(shortcut) && (instanceId === null || focusWebview(event.payload))) runShellShortcut(shortcut);
   })
     .then((cleanup) => {
       unlistenShellShortcut = cleanup;
     })
     .catch(() => {});
   let unlistenWritingState: (() => void) | undefined;
-  void listen<unknown>("writing-state", (event) => {
-    if (foreignWebviewInstance(event.payload)) {
+  void listen<WebviewStatePayload>("writing-state", (event) => {
+    const store = locations.forWebview(shownWebviews, WRITING_PLUGIN_ID, event.payload);
+    if (!store) {
       noteHiddenWebviewReady(WRITING_PLUGIN_ID, event.payload);
       return;
     }
     const message = parseWritingStateEvent(event.payload);
-    if (message) eventLocation(event.payload).handleWritingStateEvent(message);
+    if (message) store.handleWritingStateEvent(message, event.payload.instanceId ?? null);
   })
     .then((cleanup) => {
       unlistenWritingState = cleanup;
@@ -5154,6 +5150,7 @@ onMount(() => {
     unlistenMapsState?.();
     unlistenMapsSelection?.();
     unlistenLanguageState?.();
+    unlistenWebviewFocus?.();
     unlistenShellShortcut?.();
     unlistenWritingState?.();
   };
@@ -5343,7 +5340,7 @@ function locationActions(loc: LocationStore) {
       openHouseTree: (entity: Entity) => openHouseTree(entity, loc),
     },
     webviews: {
-      beginPooledWritingMount,
+      beginPooledWritingMount: beginPooledMount,
       prepareUnpooledMount,
       writingMounted,
       languageMountState,
@@ -5495,7 +5492,7 @@ const splitAt = $derived(hasSide && !writingFullscreenShown ? splitPosition(main
 const folded = $derived(hasSide && splitAt === null);
 // Language can ask for confirmation from the folded pane during close or a side open.
 // Temporarily reveal it without changing the navigation owner or persisted focus.
-const foldedStore = $derived(webviewOwner?.languageLeavePending ? webviewOwner : loc);
+const foldedStore = $derived(locations.all().find((store) => store.languageLeavePending) ?? loc);
 const otherGroup = $derived(shellTabs.groups.find((group) => group.id !== shellTabs.activeGroupId));
 let splitDrop = $state<TabDropTarget>(null);
 
@@ -5542,7 +5539,7 @@ function panelId(group: ShellTabGroup) {
 <main
   class="studio-shell"
   class:writing-fullscreen={writingFullscreenShown}
-  inert={closingWebviews}
+  inert={finalizingClose || closingWebviews}
   aria-label="Daena Archive">
   {#if projectTransitionBusy}
     <div class="project-transition-backdrop" role="status" aria-live="polite" aria-busy="true">
@@ -5657,7 +5654,7 @@ function panelId(group: ShellTabGroup) {
           onClose={(id) => void closeShellTab(id)}
           onNew={() => {
             focusShellGroup(group.id);
-            void openInNewTab(loc.openProjectHome, { position: "end" });
+            void openInNewTab(loc.openProjectHome, { position: "end", dedupe: false });
           }}
           onPin={(id, pinned) => void pinShellTab(id, pinned)}
           onMove={(id, toIndex) => void moveShellTab(id, toIndex)}
@@ -6061,9 +6058,8 @@ function panelId(group: ShellTabGroup) {
             constrained={splitAt !== null}
             focused={store === loc}
             onFocusGroup={() => focusShellGroup(group.id)}
-            closingWebview={closingWebviews && store === webviewOwner}
-            blockedWebview={needsWebview(store) && webviewOwner !== store}
-            onMoveToOtherSide={() => moveToSide(group.activeTabId)}
+            closingWebview={closingWebviews && !!shownWebviewFor(store)}
+            webviewVisible={webviewVisibleFor(store)}
             {themePreference}
             {themePack}
             {projectThemePack}
@@ -6130,7 +6126,7 @@ function panelId(group: ShellTabGroup) {
     </div>
     {#if error && !writingWebviewShown}<div
         class="toast"
-        class:toast-left={embeddedPluginWebviewIds.length > 0}
+        class:toast-left={shownWebviews.length > 0}
         role="alert"
         aria-live="assertive">
         {error}<button aria-label="Dismiss" onclick={() => (error = "")}
@@ -6138,7 +6134,7 @@ function panelId(group: ShellTabGroup) {
       </div>{/if}
     {#if lifecycleToast}<div
         class="toast lifecycle-toast"
-        class:toast-left={embeddedPluginWebviewIds.length > 0}
+        class:toast-left={shownWebviews.length > 0}
         role="status"
         aria-live="polite">
         <span>{lifecycleToast.message}</span>

@@ -122,12 +122,24 @@ for (const [name, navigates, owner] of flushesBeforeNavigating) {
     /if \(await this\.guard\(departing\)\) return false;[\s\S]*await this\.commit\(initial, next, departing\)/,
   );
   const commit = betweenIn(groups, "private async commit(", "\n  }\n");
+  assert.match(commit, /this\.withConfirmedWebviews\(\s*native,[\s\S]*this\.installAfterRelease\(/);
   assert.match(
-    commit,
+    betweenIn(groups, "async withConfirmedWebviews(", "\n  }\n"),
+    /store\.webviewFrozen = true;[\s\S]*await this\.finishNativeEdits\(native\)[\s\S]*return await run\(\)[\s\S]*finally[\s\S]*store\.webviewFrozen = false;/,
+  );
+  assert.match(
+    betweenIn(groups, "private async installAfterRelease(", "\n  }\n"),
     /await this\.release\(store\)[\s\S]*?!this\.draftsClean\(departing\)[\s\S]*?this\.install\(next\)/,
   );
   assert.match(groups, /if \(!\(await store\.flushAutoSave\(\)\)\) return "save"/);
 }
+
+assert.match(functionBody("toggleModule"), /await disableModule\(id\)/);
+assert.match(functionBody("togglePluginEnabled"), /await disableModule\(plugin\.id\)/);
+assert.match(
+  functionBody("disableModule"),
+  /await store\.flushAutoSave\(\)[\s\S]*locations\.withConfirmedWebviews\(\s*affected,[\s\S]*await project\.disableModule\(id\)/,
+);
 
 // These reach a navigation through a function that saves first, so they only need to call it.
 const navigatesThroughGuardedPath = [

@@ -90,6 +90,13 @@ windows). They talk to the host over same-origin HTTP `POST /__rpc` on the
 application-controlled `plugin://` origin. The SDK client in
 `packages/plugin-sdk` is the only supported caller.
 
+For embedded children, the host installs a focus listener before plugin code
+runs. Its same-origin `POST /__focus` carries a per-child token and a focus
+bit. The host checks the webview label, origin, token and visibility and
+derives the tab and plugin from the label. This endpoint accepts no commands
+and grants no Tauri permissions. Plugin event forwarding and native navigation
+services take the caller's identity from the authorized session.
+
 Authorization lives in `PluginHost::authorize_rpc`. Method dispatch lives in
 the Tauri adapter (`src-tauri/src/broker.rs`) and calls `daena-core` with a
 plugin authority context. The wire envelope is still:

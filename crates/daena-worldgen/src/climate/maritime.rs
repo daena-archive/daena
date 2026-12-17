@@ -1,7 +1,7 @@
 //! Exchange heat between land and upwind ocean. Annual winds initialise
 //! the solver. Seasonal paths follow the predicted monthly circulation.
 
-use super::{band_wind, dot3, march_upwind, norm, CoarseLand, Geo, LocalBalance, Rotation};
+use super::{band_wind, dot3, march_upwind, norm, CoarseLand, Geo, Rotation};
 use crate::CubeSphere;
 use rayon::prelude::*;
 
@@ -112,18 +112,14 @@ impl Maritime {
     /// even for a tiny sea surrounded by land or a very long model month.
     pub fn exchange(
         &self,
-        areas: &[f64],
-        local: &[LocalBalance],
+        response: &[f64],
         ice: &[f64],
         temperature: &mut [f64],
         work: &mut [Exchange],
     ) {
         for &cell in &self.active {
             let i = cell as usize;
-            work[i] = Exchange {
-                response: 1.0 / (areas[i] * local[i].k),
-                ..Exchange::default()
-            };
+            work[i] = Exchange::default();
         }
         // Ice insulates the source. A frozen link must not dilute the
         // exchange with another, open source at the same shore.
@@ -139,20 +135,19 @@ impl Maritime {
             let i = link.land as usize;
             let j = link.sea as usize;
             let power = link.watts_per_k * (1.0 - ice[j]) * (temperature[j] - temperature[i])
-                / (1.0 + work[i].load * work[i].response + work[j].load * work[j].response);
+                / (1.0 + work[i].load * response[i] + work[j].load * response[j]);
             work[i].watts += power;
             work[j].watts -= power;
         }
         for &cell in &self.active {
             let i = cell as usize;
-            temperature[i] += work[i].response * work[i].watts;
+            temperature[i] += response[i] * work[i].watts;
         }
     }
 }
 
 #[derive(Clone, Copy, Default)]
 pub(super) struct Exchange {
-    response: f64,
     load: f64,
     watts: f64,
 }
@@ -419,8 +414,7 @@ mod tests {
         for fraction in [0.0, 0.75, 1.0] {
             let mut t = [0.0, 20.0, -20.0];
             maritime.exchange(
-                &[2.0, 5.0, 3.0],
-                &[LocalBalance { num: 0.0, k: 2.0 }; 3],
+                &[1.0 / 4.0, 1.0 / 10.0, 1.0 / 6.0],
                 &[0.0, fraction, 1.0],
                 &mut t,
                 &mut work,
@@ -571,9 +565,8 @@ mod tests {
             .iter()
             .any(|link| grid.decode(link.land).0 != 0));
         assert!(maritime.active.len() > 2);
-        let mut local = vec![LocalBalance { num: 0.0, k: 6.0 }; n];
-        local[sea].k = 30.0;
-        let areas: Vec<_> = geo.iter().map(|g| g.area).collect();
+        let mut response: Vec<_> = geo.iter().map(|g| 1.0 / (6.0 * g.area)).collect();
+        response[sea] = 1.0 / (30.0 * geo[sea].area);
         let mut work = vec![Exchange::default(); n];
         let mut ice = vec![0.0; n];
         for (water, plain) in [(20.0, -5.0), (-5.0, 20.0), (5.0, 5.0)] {
@@ -583,7 +576,7 @@ mod tests {
             for cover in [1.0, 0.5, 0.0] {
                 ice[sea] = cover;
                 let mut after = before.clone();
-                maritime.exchange(&areas, &local, &ice, &mut after, &mut work);
+                maritime.exchange(&response, &ice, &mut after, &mut work);
                 if cover == 1.0 || water == plain {
                     assert_eq!(after, before);
                     continue;
@@ -594,9 +587,9 @@ mod tests {
                 let mut total = 0.0;
                 for cell in 0..n {
                     assert!((-5.0..=20.0).contains(&after[cell]));
-                    total += (after[cell] - before[cell]) * local[cell].k * geo[cell].area;
+                    total += (after[cell] - before[cell]) / response[cell];
                 }
-                assert!(total.abs() < moved * local[sea].k * geo[sea].area * 1e-12);
+                assert!(total.abs() < moved / response[sea] * 1e-12);
             }
         }
     }

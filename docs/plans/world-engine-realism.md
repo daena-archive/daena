@@ -404,6 +404,160 @@ one set of monthly winds through the moisture sweeps and stores rainfall
 at output precision after accumulating in double precision. The memory
 changes preserved all non-timing report values in these four cases.
 
+## Local heat exchange and ice drift
+
+The seasonal solver (`fd3b500`) could keep shifting an ice front for
+hundreds of years. On Earthlike and Frozen seed 7, the largest year-20
+changes were on glaciated land. At year 40 both maxima were at sea.
+Smoothing only the ocean missed the early land changes. Extrapolating
+the initial years reduced RMS changes but made some local maxima worse.
+
+The [energy solver](../../crates/daena-worldgen/src/climate.rs) now
+redistributes heat in two ways. The coefficients are model assumptions.
+The albedos, freezing range, convergence thresholds and number of years
+are unchanged.
+
+- Ocean within each latitude band exchanges heat with its ocean-area
+  mean at 4 W/m²/K. This gives an open mixed layer a relaxation time
+  of about 610 days. Each cell contributes in proportion to its water
+  area, so the band gains no net heat. The exchange is limited to half
+  the storage term of fully insulated water for long time steps.
+  As with the meridional solver, a band can include several basins.
+- After maritime exchange, neighbours sharing an edge exchange heat
+  based on their provisional sea-level temperatures. Conductance is
+  the zonal coefficient times harmonic mean area times the squared
+  ratio of a 100 km mixing length to centre spacing. For response
+  `R = 1 / (area × k)` in K/W and conductance `G`, use
+  `1 / max(1/G + 4 max(Rᵢ, Rⱼ), 4 (Rᵢ + Rⱼ))` in both directions.
+  Each cell shares its response between its four edges. Each pair of
+  shares can reach equilibrium without crossing it, even when a small
+  radius or a long step makes the coupling strong. The powers cancel
+  across every edge, including at cube corners.
+
+Seasonal snow and sea ice now relax with elapsed time. The half-life is
+one twelfth of a Julian year, preserving the old response on a circular
+one-year orbit. A short perihelion sector changes cover less than a long
+aphelion sector under identical forcing. The annual equilibrium iteration
+still uses numerical damping. Coastal ice albedo weights the neighbouring
+cover by water area. Snow uses mean height over land alone.
+
+The glacier contribution to albedo stays fixed during each annual cycle.
+After a full summer in both hemispheres, apply the existing 0 to −4 °C
+ramp at each fine land height using the warmest regional temperature.
+Average by land area to determine next year's cover. This lets peaks
+remain icy over bare valleys. It models fractional cover for albedo.
+It does not evolve ice thickness or the latent heat of melting.
+
+### Fixed surfaces
+
+Save elevation and the ocean mask from the seasonal build at `n = 256`.
+Reuse them in both coarse solvers with the same settings. Set both
+early-stop thresholds to zero and integrate for 200 years. The peak
+is the largest absolute change from the same month one year earlier.
+RMS weights each cell by area. Sea ice is annual mean covered ocean
+area on the coarse grid, in million km². Each pair is before / after.
+
+| Surface | Year | Peak K | RMS K | Sea ice |
+| --- | ---: | ---: | ---: | ---: |
+| Earthlike 7 | 20 | 0.873 / 0.184 | 0.0406 / 0.0279 | 23.89 / 21.85 |
+| Earthlike 7 | 200 | 0.000774 / 0.000007 | 0.000032 / 0.000001 | 22.47 / 19.57 |
+| Frozen 7 | 20 | 1.704 / 0.921 | 0.0625 / 0.0231 | 84.78 / 83.00 |
+| Frozen 7 | 200 | 0.144736 / <0.000001 | 0.003891 / <0.000001 | 88.05 / 84.15 |
+| Earthlike 1 | 20 | 0.356 / 0.091 | 0.0181 / 0.0127 | 15.58 / 14.18 |
+| Earthlike 5 | 20 | 0.260 / 0.056 | 0.0160 / 0.0098 | 11.70 / 10.19 |
+| Desert 7 | 20 | 0.053 / 0.003 | 0.0012 / 0.0001 | 2.11 / 1.93 |
+| Hothouse 7 | 20 | 0.00060 / 0.00038 | 0.00012 / 0.00012 | 0.079 / 0.056 |
+
+Frozen's year-20 to year-200 ice gain shrank from 3.27 to 1.15 million
+km². Earthlike 7 lost 2.29 million km² over that interval, up from 1.42
+in the seasonal build and down from 3.10 in the first ice fix. Small
+local changes can accumulate as the margin retreats. The fixed schedule
+still does not guarantee steady ice area.
+
+### Regenerated surfaces
+
+Changing climate also changes erosion. At seed 7 and `n = 256` both
+peak and RMS change fell in all eight presets versus `fd3b500`. The
+global annual mean moved by at most 0.17 °C. The table separates the
+impact of review from the entire change. Values are in K at the end of
+the published pass, ordered as seasonal build / first ice fix / reviewed.
+
+| Preset | Peak | RMS |
+| --- | ---: | ---: |
+| Archipelago | 0.047 / 0.020 / 0.011 | 0.0035 / 0.0033 / 0.0032 |
+| Desert | 0.144 / 0.453 / 0.106 | 0.0049 / 0.0043 / 0.0041 |
+| Earthlike | 0.873 / 0.215 / 0.178 | 0.0406 / 0.0327 / 0.0273 |
+| Frozen | 1.704 / 0.612 / 0.677 | 0.0625 / 0.0249 / 0.0326 |
+| Hothouse | 0.015 / 0.011 / 0.011 | 0.0032 / 0.0032 / 0.0032 |
+| Pangea | 0.170 / 0.024 / 0.018 | 0.0068 / 0.0048 / 0.0039 |
+| Shattered | 0.268 / 0.430 / 0.026 | 0.0042 / 0.0026 / 0.0039 |
+| Water World | 0.019 / 0.025 / 0.013 | 0.0046 / 0.0045 / 0.0045 |
+
+Frozen's peak and RMS increased relative to the first fix. Shattered
+stopped at year 12 instead of 17 with a higher RMS but lower peak.
+At year 200, the largest changes on regenerated Earthlike and Frozen
+surfaces were both below 0.00001 K.
+
+Repeat the two extended runs with the focused diagnostic.
+
+```sh
+rtk cargo test -p daena-worldgen --locked --offline --lib ice_front_drift_on_published_surfaces -- --ignored --nocapture --test-threads=1
+```
+
+### Other planetary settings
+
+A separate `n = 32` experiment used a sea-level continent within 0.8
+radians of the prime meridian. The stellar flux at the semi-major axis
+was held constant. Two controls used all land or all ocean and zero
+tilt. Values compare the first ice fix with the reviewed solver.
+All temperatures stayed finite and covers remained within [0, 1].
+
+| Settings | Peak change at year 20, K | Year-80 mean °C |
+| --- | ---: | ---: |
+| Default | 0.035 / 0.041 | 17.43 / 17.45 |
+| 1,000 km radius, 2 h day, 60° tilt, 0.25 AU, e = 0.2 | 0.121 / 0.121 | 20.84 / 20.84 |
+| 20,000 km radius, 2,400 h day, 90° tilt, 4 AU, e = 0.2 | <0.001 / <0.001 | 11.96 / 14.26 |
+| 16 h day, 50° tilt, e = 0.6, −10 °C offset | 0.021 / 0.041 | 47.42 / 47.18 |
+| Circular orbit, −15 °C offset | <0.001 / <0.001 | −45.44 / −45.44 |
+| Circular orbit, +15 °C offset | <0.001 / <0.001 | 33.29 / 33.30 |
+| Ocean | 0.016 / 0.018 | 17.64 / 17.57 |
+| Land | 0.071 / 0.112 | 8.55 / 8.55 |
+
+The eight-year orbit showed the largest shift. Its long seasons allow
+more complete freeze and thaw. The short orbit had the largest remaining
+year-80 change (0.0022 K). Those 80 orbits span only ten Julian years.
+These are sensitivity checks of a diurnally averaged energy model.
+
+### Cost of local heat exchange
+
+Medians from three rotating release runs per build at seed 7 with no
+rendering, ordered as seasonal build (`fd3b500`) / first ice fix /
+reviewed. Climate time sums both erosion passes and the final coarse
+solve within each run. The final solve overlaps routing.
+
+| World and size | Total ms | Climate ms | Peak RSS MB |
+| --- | ---: | ---: | ---: |
+| Frozen 256 | 979.4 / 1,069.3 / 961.5 | 549.8 / 634.1 / 486.0 | 139.8 / 141.0 / 135.8 |
+| Shattered 256 | 978.6 / 1,074.0 / 950.5 | 505.7 / 600.8 / 434.6 | 142.8 / 145.8 / 139.5 |
+| Earthlike 512 | 1,312.7 / 1,362.6 / 1,277.8 | 576.4 / 644.6 / 521.8 | 325.8 / 327.2 / 309.9 |
+| Earthlike 1024 | 2,624.9 / 2,639.4 / 2,597.2 | 742.8 / 813.3 / 684.3 | 1,107.5 / 1,103.7 / 1,066.4 |
+
+The reviewed build used 1.1–2.9% less total time and 3.3–41.1 MB
+less peak RSS than the seasonal build in these runs. Some timing ranges
+overlap. The results do not guarantee a speedup on other machines or
+surfaces.
+
+The solver accumulates the next month's band sums while writing mixed
+temperatures, in fixed chunks for reproducibility. It keeps one annual
+maximum per cell instead of twelve regional temperatures and bounds
+the number of parallel tasks in each moisture sweep. Erosion releases
+old climate fields before replacing them. Final routing releases scratch
+space before the flood and uses receiver IDs to mark visited cells.
+Filled elevations are selected from the original single-precision
+heights, so hydrology reuses that buffer and retains double precision
+for spill comparisons. All twelve non-timing reports matched those
+from the same solver before the flood storage change.
+
 ## Recommended experiments
 
 1. **Seasonal transport.** Map the remaining differences between predicted
@@ -421,8 +575,9 @@ changes preserved all non-timing report values in these four cases.
 4. **Tectonics and coasts.** Inspect boundary curvature and crust placement
    before another island experiment. Measure both island size classes,
    rift shapes, shelf widths by margin type and highland area together.
-5. **Ice, epochs and planet settings.** Recheck long-run sea-ice drift and
-   local heat diffusion. Compare imposed and realised temperature change,
+5. **Ice, epochs and planet settings.** Measure the gap between scheduled
+   and settled ice area across rotation rates and orbital periods.
+   Compare imposed and realised temperature change,
    lagged ice volume and sea level in both playback directions. In
    [history.rs](../../crates/daena-physical/src/history.rs), investigate
    offsets shorter than one integration step and longer than the 4,096-step

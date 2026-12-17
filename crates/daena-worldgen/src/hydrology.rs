@@ -125,7 +125,9 @@ struct Depression {
 
 pub(crate) struct Flood {
     receiver: Vec<u32>,
-    filled: Vec<f64>,
+    // Every filled height is one of the input f32 heights. Keep that
+    // exact value through the flood and move the buffer into Hydrology.
+    filled: Vec<f32>,
     pop_order: Vec<u32>,
     depressions: Vec<Depression>,
 }
@@ -175,7 +177,6 @@ pub(crate) fn build(
     if cancelled() {
         return Err(WorldError::Cancelled);
     }
-    let filled_m: Vec<f32> = flood.filled.iter().map(|value| *value as f32).collect();
     Ok(Hydrology {
         lakes,
         rivers,
@@ -183,7 +184,7 @@ pub(crate) fn build(
         discharge_m3s: discharge,
         ice_cover,
         receiver: flood.receiver,
-        filled_m,
+        filled_m: flood.filled,
         pop_order: flood.pop_order,
         lake_exit,
     })
@@ -196,9 +197,9 @@ pub(crate) fn priority_flood(
     cancelled: &dyn Fn() -> bool,
 ) -> Result<Flood, WorldError> {
     let n = grid.cell_count();
+    // A cell acquires a receiver (itself for a root) on its first push.
     let mut receiver = vec![NONE; n];
     let mut filled = vec![0.0; n];
-    let mut visited = vec![false; n];
     let mut heap = BinaryHeap::new();
     let mut seq = 0u64;
     let mut seeded = false;
@@ -207,9 +208,8 @@ pub(crate) fn priority_flood(
             continue;
         }
         seeded = true;
-        visited[cell] = true;
         let elev = f64::from(elevation[cell]);
-        filled[cell] = elev;
+        filled[cell] = elevation[cell];
         receiver[cell] = cell as u32;
         seq += 1;
         heap.push(FloodKey {
@@ -221,9 +221,8 @@ pub(crate) fn priority_flood(
     if !seeded {
         if let Some(root) = lowest_land(elevation, ocean) {
             seeded = true;
-            visited[root] = true;
             let elev = f64::from(elevation[root]);
-            filled[root] = elev;
+            filled[root] = elevation[root];
             receiver[root] = root as u32;
             seq += 1;
             heap.push(FloodKey {
@@ -251,13 +250,12 @@ pub(crate) fn priority_flood(
                 continue;
             }
             let k = nb as usize;
-            if visited[k] || ocean[k] == 1 {
+            if receiver[k] != NONE || ocean[k] == 1 {
                 continue;
             }
-            visited[k] = true;
             let hk = f64::from(elevation[k]);
-            let fk = hk.max(filled[ci]);
-            filled[k] = fk;
+            let fk = hk.max(item.elev);
+            filled[k] = fk as f32;
             receiver[k] = c;
             seq += 1;
             heap.push(FloodKey {
@@ -265,7 +263,7 @@ pub(crate) fn priority_flood(
                 seq,
                 cell: nb,
             });
-            if hk < filled[ci] - SPILL_GAP_M {
+            if hk < item.elev - SPILL_GAP_M {
                 fresh.push(nb);
             }
         }
@@ -300,7 +298,7 @@ pub(crate) fn priority_flood(
     }
     if seeded {
         for cell in 0..n {
-            if ocean[cell] == 0 && !visited[cell] {
+            if ocean[cell] == 0 && receiver[cell] == NONE {
                 return Err(WorldError::Internal(
                     "priority flood missed a land cell".to_string(),
                 ));
@@ -375,7 +373,7 @@ fn settle_water(
                 elevation,
                 pet: &climate.pet_annual_mm,
                 precip: &climate.p_annual_mm,
-                spill_level: flood.filled[dep.spill as usize],
+                spill_level: f64::from(flood.filled[dep.spill as usize]),
             };
             if let Some(lake) =
                 settle_depression(&basin, dep, inflow, lakes.len() as u32, &mut lake_id)

@@ -73,11 +73,15 @@ const SEA_ICE_RAMP_END_C: f64 = -8.0;
 /// exchange heat about as strongly as they radiate (`B`). At 1 W/m²/K polar
 /// land under the summer sun reached 20 °C next to perennial sea ice.
 const GAMMA_ZONAL: f64 = 3.0;
+/// Local atmospheric diffusion uses the zonal feedback over a 100 km
+/// mixing length. It acts on sea-level temperatures on both surfaces.
+const MIXING_LENGTH_M: f64 = 100_000.0;
+/// Relax a mixed-layer anomaly toward the ocean in its own latitude
+/// band on a roughly 610-day timescale for open water (C / 4 W/m²/K).
+const OCEAN_ZONAL: f64 = 4.0;
 const LAPSE_K_PER_M: f64 = 0.0065;
 const LAND_HEAT: f64 = 1.0e7;
 const OCEAN_HEAT: f64 = 2.1e8;
-/// Cover relaxes halfway toward the temperature target each month.
-const COVER_STEP: f64 = 0.5;
 const THERMAL_SCALE: f64 = 3.0e5;
 const THERMAL_CAP_MS: f64 = 5.0;
 /// Speed of the lower-troposphere steering flow relative to the surface wind.
@@ -248,6 +252,7 @@ struct Geo {
 #[derive(Clone, Copy)]
 struct CoarseLand {
     land_frac: f64,
+    /// Mean height over land only, without dilution by the ocean.
     elev_mean: f64,
     elev_barrier: f64,
 }
@@ -460,6 +465,11 @@ pub(crate) fn coarse_with(
     let (maritime, index) = Maritime::annual(&grid, &geo, &land, &rotation);
     let insolation = monthly_insolation(&geo, planet);
     let spin = spin_up(
+        Some(&Relief {
+            fine,
+            elevation,
+            ocean,
+        }),
         &grid,
         planet,
         &geo,
@@ -545,6 +555,7 @@ pub(crate) fn spin_up_on_land(
     let (maritime, _) = Maritime::annual(grid, &geo, &land, &rotation);
     let insolation = monthly_insolation(&geo, planet);
     spin_up(
+        None,
         grid,
         planet,
         &geo,
@@ -845,19 +856,23 @@ fn coarse_land(
             let land = if ocean[id as usize] == 0 { 1.0 } else { 0.0 };
             area_sum += area;
             land_sum += area * land;
-            elev_sum += area * elev;
-            elev_max = elev_max.max(elev);
+            elev_sum += area * land * elev;
+            elev_max = elev_max.max(land * elev);
         }
     }
-    let (land_frac, elev_mean) = if area_sum > 0.0 {
+    let (land_frac, footprint_mean) = if area_sum > 0.0 {
         (land_sum / area_sum, elev_sum / area_sum)
     } else {
         (0.0, 0.0)
     };
     CoarseLand {
         land_frac,
-        elev_mean,
-        elev_barrier: 0.5 * elev_mean + 0.5 * elev_max,
+        elev_mean: if land_sum > 0.0 {
+            elev_sum / land_sum
+        } else {
+            0.0
+        },
+        elev_barrier: 0.5 * footprint_mean + 0.5 * elev_max,
     }
 }
 
@@ -893,7 +908,7 @@ fn monthly_insolation(geo: &[Geo], planet: &PlanetSettings) -> Vec<f64> {
         let delta = declination(tilt, lambda);
         let scale = annual_flux / weight;
         let slice = &mut q[month * n..(month + 1) * n];
-        slice.par_iter_mut().enumerate().for_each(|(cell, dest)| {
+        for_each_cell_mut(slice, n >= FUSED_PARALLEL_CELLS, |cell, dest| {
             *dest = daily_insolation(scale, geo[cell].lat, delta);
         });
     }
@@ -912,6 +927,65 @@ fn rotation_of(hours: f64) -> Rotation {
     }
 }
 
+/// Fine land heights for the annual glacier-albedo calculation. The
+/// atmosphere sees a regional summer temperature, but high ground and
+/// valleys in the same coarse cell need not retain the same ice cover.
+struct Relief<'a> {
+    fine: &'a CubeSphere,
+    elevation: &'a [f32],
+    ocean: &'a [u8],
+}
+
+impl Relief<'_> {
+    fn glacier_fraction(
+        &self,
+        grid: &CubeSphere,
+        cell: usize,
+        land: &CoarseLand,
+        warm: f64,
+    ) -> f64 {
+        let scale = self.fine.n / grid.n;
+        if scale == 1 {
+            return glacier_target(warm, land.elev_mean);
+        }
+        // The barrier is half the sum of the footprint mean and the
+        // maximum. Twice the barrier bounds every land height from above.
+        if warm >= 2.0 * land.elev_barrier * LAPSE_K_PER_M {
+            return 0.0;
+        }
+        if warm <= -4.0 {
+            return 1.0;
+        }
+        let (face, x, y) = grid.decode(cell as u32);
+        let mut covered = 0.0;
+        let mut area = 0.0;
+        for j in y * scale..(y + 1) * scale {
+            for i in x * scale..(x + 1) * scale {
+                let id = self.fine.id(face, i, j);
+                if self.ocean[id as usize] == 0 {
+                    let a = self.fine.area_m2(id);
+                    let h = f64::from(self.elevation[id as usize].max(0.0));
+                    covered += a * glacier_target(warm, h);
+                    area += a;
+                }
+            }
+        }
+        // Called only for cells with positive land area.
+        covered / area
+    }
+}
+
+fn glacier_target(warm: f64, height: f64) -> f64 {
+    smoothstep(0.0, -4.0, warm - LAPSE_K_PER_M * height)
+}
+
+/// The seasonal cover model has a fixed physical half-life (one
+/// twelfth of a Julian year), independent of orbital speed.
+fn cover_step(seconds: f64) -> f64 {
+    const HALF_LIFE_S: f64 = 31_557_600.0 / 12.0;
+    1.0 - (-seconds / HALF_LIFE_S).exp2()
+}
+
 /// Shared inputs of the one per-month cover pass.
 struct CoverCtx<'a> {
     geo: &'a [Geo],
@@ -919,12 +993,12 @@ struct CoverCtx<'a> {
     next: &'a [f64],
     previous_t: &'a [f64],
     base: usize,
-    month: usize,
     ramp_end_c: f64,
+    cover_step: f64,
 }
 
 impl CoverCtx<'_> {
-    /// Neighbourhood temperature, land snow, sea ice and glacier for one cell,
+    /// Annual peak neighbourhood temperature, land snow and sea ice for one cell,
     /// then the month's temperature and published cover. Returns the absolute
     /// same-month change.
     #[inline(always)]
@@ -932,13 +1006,12 @@ impl CoverCtx<'_> {
     fn step(
         &self,
         cell: usize,
-        regional_slot: &mut [f64; MONTHS],
+        regional_slot: &mut f64,
         t_slot: &mut f64,
         s_land_slot: &mut f32,
         s_ocean_slot: &mut f32,
         snow_slot: &mut f64,
         ice_slot: &mut f64,
-        glacier_slot: &mut f64,
     ) -> f64 {
         let place = &self.geo[cell];
         let land_cell = &self.land[cell];
@@ -946,17 +1019,9 @@ impl CoverCtx<'_> {
         let t_elev = regional_now - LAPSE_K_PER_M * land_cell.elev_mean;
         let land_target = smoothstep(-2.0, LAND_SNOW_RAMP_C, t_elev);
         let ocean_target = smoothstep(SEA_ICE_RAMP_START_C, self.ramp_end_c, regional_now);
-        *snow_slot += COVER_STEP * (land_target - *snow_slot);
-        *ice_slot += COVER_STEP * (ocean_target - *ice_slot);
-        if land_cell.land_frac <= 0.0 {
-            *glacier_slot = 0.0;
-        } else {
-            regional_slot[self.month] = regional_now;
-            let warm = regional_slot.iter().copied().fold(f64::MIN, f64::max);
-            let t_warm = warm - LAPSE_K_PER_M * land_cell.elev_mean;
-            let target = smoothstep(0.0, -4.0, t_warm);
-            *glacier_slot += COVER_STEP * (target - *glacier_slot);
-        }
+        *snow_slot += self.cover_step * (land_target - *snow_slot);
+        *ice_slot += self.cover_step * (ocean_target - *ice_slot);
+        *regional_slot = regional_slot.max(regional_now);
         *t_slot = self.next[cell];
         *s_land_slot = *snow_slot as f32;
         *s_ocean_slot = *ice_slot as f32;
@@ -966,6 +1031,7 @@ impl CoverCtx<'_> {
 
 #[allow(clippy::too_many_arguments)]
 fn spin_up(
+    relief: Option<&Relief<'_>>,
     grid: &CubeSphere,
     planet: &PlanetSettings,
     geo: &[Geo],
@@ -984,15 +1050,16 @@ fn spin_up(
     let mut snow = vec![0.0; n];
     let mut ice = vec![0.0; n];
     let mut glacier = vec![0.0; n];
-    // Neighbourhood temperature of the last twelve months, a rolling window.
-    let mut regional = vec![[15.0; MONTHS]; n];
+    // Warmest regional temperature so far this year.
+    let mut regional = vec![f64::NEG_INFINITY; n];
+    let annual_step = cover_step(planet.year_seconds());
     let mut temperature = vec![15.0; MONTHS * n];
     let mut s_land = vec![0.0; MONTHS * n];
     let mut s_ocean = vec![0.0; MONTHS * n];
     let mut previous_t = temperature.clone();
     // Band geometry and the per-month buffers stay fixed for the whole spin-up.
     let band_geo = band_geo(geo, land);
-    let mut scratch = StepScratch::new(n);
+    let mut scratch = StepScratch::new(grid, geo, &band_geo, &state);
     let mut next = vec![0.0; n];
     #[cfg(test)]
     let mut drift = Vec::with_capacity(options.spinup_limit as usize);
@@ -1041,6 +1108,8 @@ fn spin_up(
                 &mut next,
                 options.sea_ice_albedo_smoothed,
             );
+            // Half-relax this algebraic solve. There is no elapsed
+            // physical time in an equilibrium iteration.
             // Cover reaches the same targets as the monthly rule, from the
             // 3×3 neighbourhood mean of the new temperature. Glacier stays 0:
             // its rule needs the warmest of twelve months.
@@ -1060,8 +1129,8 @@ fn spin_up(
                         options.sea_ice_ramp_end_c,
                         regional_now,
                     );
-                    *snow_slot += COVER_STEP * (land_target - *snow_slot);
-                    *ice_slot += COVER_STEP * (ocean_target - *ice_slot);
+                    *snow_slot += 0.5 * (land_target - *snow_slot);
+                    *ice_slot += 0.5 * (ocean_target - *ice_slot);
                     (*new_t - state[cell]).abs()
                 })
                 .reduce(|| 0.0, f64::max);
@@ -1077,9 +1146,7 @@ fn spin_up(
         }
         // Seasonal years start from the equilibrium temperature. Month 0 is the
         // spring equinox, where the annual mean is a fair start.
-        for_each_cell_mut(&mut regional, n >= FUSED_PARALLEL_CELLS, |cell, slot| {
-            slot.fill(neighbourhood_mean(&geo[cell].neighbors, &state, cell));
-        });
+
         for month in 0..MONTHS {
             let base = month * n;
             temperature[base..base + n].copy_from_slice(&state);
@@ -1154,7 +1221,7 @@ fn spin_up(
                 options.sea_ice_albedo_smoothed,
             );
             // One pass after the temperature step: the neighbourhood
-            // temperature, cover, glacier and the published fields. Every cell
+            // temperature, cover and the published fields. Every cell
             // touches only its own slots, so the pass is exact at any thread
             // count. The cover targets follow the new month's temperature,
             // never snow or ice.
@@ -1164,40 +1231,14 @@ fn spin_up(
             // target from its own temperature made every cell bistable:
             // neighbours at the same latitude settled 16 K apart and the
             // sea-ice edge came out as alternating rows.
-            //
-            // Perennial land ice relaxes each month toward the warmest of the
-            // last twelve months. Land whose warmest month stays near freezing
-            // at its height keeps its snow through summer and turns into an ice
-            // sheet, which then reflects like ice. Without it polar continents
-            // had warm summers and no ice sheets.
             let ctx = CoverCtx {
                 geo,
                 land,
                 next: &next,
                 previous_t: &previous_t,
                 base,
-                month,
                 ramp_end_c: options.sea_ice_ramp_end_c,
-            };
-            let body = |cell: usize,
-                        regional_slot: &mut [f64; MONTHS],
-                        t_slot: &mut f64,
-                        s_land_slot: &mut f32,
-                        s_ocean_slot: &mut f32,
-                        snow_slot: &mut f64,
-                        ice_slot: &mut f64,
-                        glacier_slot: &mut f64|
-             -> f64 {
-                ctx.step(
-                    cell,
-                    regional_slot,
-                    t_slot,
-                    s_land_slot,
-                    s_ocean_slot,
-                    snow_slot,
-                    ice_slot,
-                    glacier_slot,
-                )
+                cover_step: cover_step(dt),
             };
             let month_change = if n >= FUSED_PARALLEL_CELLS {
                 regional
@@ -1208,39 +1249,17 @@ fn spin_up(
                     .zip(s_ocean[base..base + n].par_iter_mut())
                     .zip(snow.par_iter_mut())
                     .zip(ice.par_iter_mut())
-                    .zip(glacier.par_iter_mut())
                     .enumerate()
                     .map(
-                        |(
-                            cell,
-                            (
-                                (
-                                    (
-                                        (((regional_slot, t_slot), s_land_slot), s_ocean_slot),
-                                        snow_slot,
-                                    ),
-                                    ice_slot,
-                                ),
-                                glacier_slot,
-                            ),
-                        )| {
-                            body(
-                                cell,
-                                regional_slot,
-                                t_slot,
-                                s_land_slot,
-                                s_ocean_slot,
-                                snow_slot,
-                                ice_slot,
-                                glacier_slot,
-                            )
+                        |(cell, (((((peak, t), land_cover), sea_cover), snow), ice))| {
+                            ctx.step(cell, peak, t, land_cover, sea_cover, snow, ice)
                         },
                     )
                     .reduce(|| 0.0, f64::max)
             } else {
                 let mut max_change = 0.0f64;
                 for cell in 0..n {
-                    let change = body(
+                    let change = ctx.step(
                         cell,
                         &mut regional[cell],
                         &mut temperature[base + cell],
@@ -1248,7 +1267,6 @@ fn spin_up(
                         &mut s_ocean[base + cell],
                         &mut snow[cell],
                         &mut ice[cell],
-                        &mut glacier[cell],
                     );
                     max_change = max_change.max(change);
                 }
@@ -1256,6 +1274,30 @@ fn spin_up(
             };
             max_change = max_change.max(month_change);
             std::mem::swap(&mut state, &mut next);
+        }
+        // Permanent ice depends on a complete summer. Freeze its albedo
+        // through the year, then use the warmest month at each land height
+        // to set next year's fractional coverage. Snow still varies monthly.
+        glacier
+            .par_iter_mut()
+            .zip(regional.par_iter_mut())
+            .enumerate()
+            .for_each(|(cell, (cover, peak))| {
+                let warm = std::mem::replace(peak, f64::NEG_INFINITY);
+                if land[cell].land_frac > 0.0 {
+                    let target = match relief {
+                        Some(surface) => surface.glacier_fraction(grid, cell, &land[cell], warm),
+                        None => glacier_target(warm, land[cell].elev_mean),
+                    };
+                    *cover += annual_step * (target - *cover);
+                }
+            });
+        // A large local change rules out stopping on its own. Avoid
+        // rereading both full years unless the RMS can affect the stop
+        // decision, is due for publication or is part of the drift study.
+        let can_stop = (!mixed || year >= predictor_years + 2) && max_change < options.stop_max_k;
+        if !cfg!(test) && !can_stop && year < options.spinup_limit {
+            continue;
         }
         let mut sum_sq = 0.0;
         for month in 0..MONTHS {
@@ -1310,9 +1352,7 @@ fn spin_up(
         rms_k = rms_change;
         // Compare two complete years with the same steering, even on
         // nearly aseasonal worlds that already settled in the predictor.
-        let stop = (!mixed || year >= predictor_years + 2)
-            && rms_change < options.stop_rms_k
-            && max_change < options.stop_max_k;
+        let stop = can_stop && rms_change < options.stop_rms_k;
         if stop || year == options.spinup_limit {
             converged = max_change < SPINUP_TOLERANCE_K;
             break;
@@ -1387,6 +1427,22 @@ fn neighbourhood_mean(neighbors: &[u32; 8], field: &[f64], cell: usize) -> f64 {
     sum / count
 }
 
+/// The centre has water. Dry neighbours contribute to air temperature
+/// but cannot reflect sunlight from the sea. Weight mixed coasts by
+/// their actual water area, including the variation across a cube face.
+fn ocean_ice_mean(neighbors: &[u32; 8], ice: &[f64], ocean_area: &[f64], cell: usize) -> f64 {
+    let mut total = ocean_area[cell];
+    let mut covered = total * ice[cell];
+    for &id in neighbors {
+        if id != NONE {
+            let i = id as usize;
+            total += ocean_area[i];
+            covered += ocean_area[i] * ice[i];
+        }
+    }
+    covered / total
+}
+
 /// 3×3 neighbourhood mean of sea-ice cover is folded into the temperature
 /// fill: it reads `ice`, which that pass never writes.
 struct EnergyIn<'a> {
@@ -1408,8 +1464,65 @@ struct EnergyIn<'a> {
 const BALANCE_CHUNK: usize = 1024;
 type BandSums = [BandTerm; BANDS];
 
+/// Symmetric thermal resistance across each shared edge, K/W. Harmonic mean
+/// area gives the smaller cell its share of the interface. Chord length
+/// accounts for the physical radius and the spacing on each cube face.
+struct HeatEdges {
+    neighbors: [u32; 4],
+    resistance: [f64; 4],
+}
+
+impl HeatEdges {
+    fn new(grid: &CubeSphere, geo: &[Geo], cell: usize) -> Self {
+        let neighbors = grid.edge_neighbors(cell as u32);
+        let a = &geo[cell];
+        let resistance = neighbors.map(|id| {
+            let b = &geo[id as usize];
+            let area = 2.0 * a.area * b.area / (a.area + b.area);
+            let distance_sq = 2.0 * (1.0 - dot3(a.pos, b.pos)) * grid.radius_m.powi(2);
+            distance_sq / (GAMMA_ZONAL * MIXING_LENGTH_M.powi(2) * area)
+        });
+        Self {
+            neighbors,
+            resistance,
+        }
+    }
+
+    /// Each endpoint responds to a watt by R = 1 / (area * k). Both
+    /// endpoints use the same limited conductance, so the powers cancel.
+    /// Split each cell into four shares, one per edge. The resistance
+    /// floor keeps each pair of shares from passing its joint equilibrium.
+    /// Without it, a checkerboard of hot and cold cells on a small planet
+    /// can swap places every step while staying within the global range.
+    fn mix(&self, cell: usize, temperature: &[f64], response: &[f64]) -> f64 {
+        let t = temperature[cell];
+        let r = response[cell];
+        let mut watts = 0.0;
+        for k in 0..4 {
+            let j = self.neighbors[k] as usize;
+            let other = response[j];
+            let resistance = self.resistance[k] + 4.0 * r.max(other);
+            watts += (temperature[j] - t) / resistance.max(4.0 * (r + other));
+        }
+        t + r * watts
+    }
+}
+
+/// Limit the explicit ocean exchange to half the smallest possible
+/// mixed-layer storage term. Even full ice leaves this much inertia.
+/// A common coefficient keeps the area-weighted heat flux zero.
+fn ocean_zonal(dt: f64) -> f64 {
+    OCEAN_ZONAL.min(0.5 * insulated_capacity(0.0, 1.0) / dt)
+}
+
 /// Buffers reused across months and years of a spin-up.
 struct StepScratch {
+    // Sums of the current state in fixed chunks, refreshed by the last
+    // heat pass as it writes the next state.
+    totals: Vec<BandTotals>,
+    edges: Vec<HeatEdges>,
+    provisional: Vec<f64>,
+    response: Vec<f64>,
     local: Vec<LocalBalance>,
     exchange: Vec<Exchange>,
     band: Vec<BandSums>,
@@ -1417,8 +1530,16 @@ struct StepScratch {
 }
 
 impl StepScratch {
-    fn new(n: usize) -> Self {
+    fn new(grid: &CubeSphere, geo: &[Geo], bands: &BandGeo, state: &[f64]) -> Self {
+        let n = geo.len();
         Self {
+            totals: band_totals(bands, state),
+            edges: (0..n)
+                .into_par_iter()
+                .map(|cell| HeatEdges::new(grid, geo, cell))
+                .collect(),
+            provisional: vec![0.0; n],
+            response: vec![0.0; n],
             exchange: vec![Exchange::default(); n],
             local: vec![LocalBalance { num: 0.0, k: 1.0 }; n],
             band: vec![[BandTerm::default(); BANDS]; n.div_ceil(BALANCE_CHUNK)],
@@ -1446,7 +1567,8 @@ fn step_temperature(
     // `dt / g`, which gives `F` for every band at once. Zonal mixing reads the
     // incoming band mean. Both are interpolated in sin φ so a cell on a band
     // edge does not take a step.
-    let t_bar = band_means_compact(band_geo, input.temperature);
+    let (t_bar, ocean_mean) = band_means_compact(band_geo, &scratch.totals);
+    let ocean_exchange = ocean_zonal(input.dt);
     let fill = |chunk: usize, (local, sums): (&mut [LocalBalance], &mut BandSums)| {
         sums.fill(BandTerm::default());
         for (offset, slot) in local.iter_mut().enumerate() {
@@ -1456,13 +1578,13 @@ fn step_temperature(
             // The 3×3 cover mean is computed here, from `ice`, which this pass
             // never writes. Fusing it in saves a separate per-month pass.
             let ice_albedo = if smooth_ice && land_frac < 1.0 {
-                neighbourhood_mean(&place.neighbors, input.ice, cell)
+                ocean_ice_mean(&place.neighbors, input.ice, &band_geo.ocean_by_cell, cell)
             } else {
                 input.ice[cell]
             };
             let albedo = cover_albedo(land_frac, input.snow[cell], ice_albedo, input.glacier[cell]);
             let band_mean = band_geo.samples[cell].read(&t_bar);
-            let item = local_balance(
+            let mut item = local_balance(
                 insulated_capacity(land_frac, input.ice[cell]),
                 input.temperature[cell],
                 input.insolation[cell],
@@ -1471,8 +1593,9 @@ fn step_temperature(
                 input.dt,
                 input.a_coeff,
             );
-            *slot = item;
             let w = 1.0 - land_frac;
+            item.num += ocean_exchange * w * (ocean_mean[place.band] - input.temperature[cell]);
+            *slot = item;
             let sea_area = band_geo.sea_area[place.band];
             let share = if sea_area > 0.0 {
                 w * band_geo.area[place.band] / sea_area
@@ -1514,11 +1637,15 @@ fn step_temperature(
         band_geo,
         &mut scratch.solve,
     );
-    out.par_iter_mut()
+    scratch
+        .provisional
+        .par_iter_mut()
+        .zip(scratch.response.par_iter_mut())
         .with_min_len((input.geo.len() / FUSED_TASKS).max(1024))
         .enumerate()
-        .for_each(|(cell, slot)| {
+        .for_each(|(cell, (slot, response))| {
             let item = scratch.local[cell];
+            *response = 1.0 / (band_geo.area_by_cell[cell] * item.k);
             let sample = band_geo.samples[cell];
             let sea_share = 1.0 - input.land[cell].land_frac;
             let air = sample.read(&flux.air);
@@ -1526,12 +1653,22 @@ fn step_temperature(
             *slot = (item.num + air + sea) / item.k;
         });
     input.maritime.exchange(
-        &band_geo.area_by_cell,
-        &scratch.local,
+        &scratch.response,
         input.ice,
-        out,
+        &mut scratch.provisional,
         &mut scratch.exchange,
     );
+    out.par_chunks_mut(BALANCE_CHUNK)
+        .zip(scratch.totals.par_iter_mut())
+        .enumerate()
+        .for_each(|(chunk, (values, totals))| {
+            let start = chunk * BALANCE_CHUNK;
+            for (offset, slot) in values.iter_mut().enumerate() {
+                let cell = start + offset;
+                *slot = scratch.edges[cell].mix(cell, &scratch.provisional, &scratch.response);
+            }
+            *totals = band_chunk(band_geo, start, values);
+        });
 }
 
 /// Implicit month for one cell, before transport: `T = (num + F) / k`.
@@ -1586,6 +1723,7 @@ struct BandGeo {
     sea_conductance: Vec<f64>,
     /// Packed per-cell geometry for the monthly means and interpolation.
     area_by_cell: Vec<f64>,
+    ocean_by_cell: Vec<f64>,
     band_by_cell: Vec<u8>,
     samples: Vec<BandSample>,
 }
@@ -1616,6 +1754,11 @@ fn band_geo(geo: &[Geo], land: &[CoarseLand]) -> BandGeo {
         sea_frac,
         occupied,
         sea_conductance,
+        ocean_by_cell: geo
+            .iter()
+            .zip(land)
+            .map(|(g, l)| g.area * (1.0 - l.land_frac))
+            .collect(),
         area_by_cell: geo.iter().map(|place| place.area).collect(),
         band_by_cell: geo.iter().map(|place| place.band as u8).collect(),
         samples: geo
@@ -1890,23 +2033,48 @@ fn band_means(geo: &[Geo], temperature: &[f64]) -> [f64; BANDS] {
     t_bar
 }
 
-/// [`band_means`] over the packed per-cell area and band arrays. The sum order
-/// and every product are the same, so the bits match the `Geo` walk.
-fn band_means_compact(band_geo: &BandGeo, temperature: &[f64]) -> [f64; BANDS] {
-    let mut sum_t = [0.0; BANDS];
-    for (cell, &value) in temperature.iter().enumerate() {
-        let band = band_geo.band_by_cell[cell] as usize;
-        let area = band_geo.area_by_cell[cell];
-        sum_t[band] += area * value;
+type BandTotals = [[f64; 2]; BANDS];
+
+fn band_chunk(bands: &BandGeo, start: usize, values: &[f64]) -> BandTotals {
+    let mut totals = [[0.0; 2]; BANDS];
+    for (offset, &value) in values.iter().enumerate() {
+        let cell = start + offset;
+        let b = bands.band_by_cell[cell] as usize;
+        totals[b][0] += bands.area_by_cell[cell] * value;
+        totals[b][1] += bands.ocean_by_cell[cell] * value;
     }
-    let mut t_bar = [0.0; BANDS];
-    for band in 0..BANDS {
-        if band_geo.area[band] > 0.0 {
-            t_bar[band] = sum_t[band] / band_geo.area[band];
+    totals
+}
+
+fn band_totals(bands: &BandGeo, temperature: &[f64]) -> Vec<BandTotals> {
+    temperature
+        .chunks(BALANCE_CHUNK)
+        .enumerate()
+        .map(|(chunk, values)| band_chunk(bands, chunk * BALANCE_CHUNK, values))
+        .collect()
+}
+
+/// Area means over all cells and over just the ocean. Use the same
+/// ocean area in the mean and in the return flux, including mixed cells.
+fn band_means_compact(band_geo: &BandGeo, totals: &[BandTotals]) -> ([f64; BANDS], [f64; BANDS]) {
+    let mut air = [0.0; BANDS];
+    let mut sea = [0.0; BANDS];
+    for chunk in totals {
+        for (b, sum) in chunk.iter().enumerate() {
+            air[b] += sum[0];
+            sea[b] += sum[1];
         }
     }
-    fill_empty_band(&mut t_bar, &band_geo.occupied);
-    t_bar
+    for b in 0..BANDS {
+        if band_geo.area[b] > 0.0 {
+            air[b] /= band_geo.area[b];
+        }
+        if band_geo.sea_area[b] > 0.0 {
+            sea[b] /= band_geo.sea_area[b];
+        }
+    }
+    fill_empty_band(&mut air, &band_geo.occupied);
+    (air, sea)
 }
 
 fn fill_empty_band(values: &mut [f64; BANDS], occupied: &[bool; BANDS]) {
@@ -2349,6 +2517,9 @@ fn precipitate(input: &PrecipIn<'_>, cancelled: &dyn Fn() -> bool) -> Result<Vec
                 .par_iter_mut()
                 .zip(rain.par_iter_mut())
                 .zip(p_mean.par_iter_mut())
+                // Each sweep visits the whole grid. Bound the number of
+                // tasks per sweep while keeping edge sampling parallel.
+                .with_min_len((n / 16).max(256))
                 .enumerate()
                 .for_each(|(cell, ((slot, rain), pm))| {
                     let item = &prep[cell];
@@ -3052,6 +3223,169 @@ fn itcz_to_f32(itcz: &[[f64; LON_BINS]; MONTHS]) -> Vec<f32> {
 /// seas barely cooled in winter and almost all sea ice was perennial.
 fn insulated_capacity(land_frac: f64, ice: f64) -> f64 {
     LAND_HEAT + (1.0 - land_frac) * (1.0 - SEA_ICE_INSULATION * ice) * (OCEAN_HEAT - LAND_HEAT)
+}
+
+#[cfg(test)]
+mod heat_exchange_tests {
+    use super::*;
+
+    #[test]
+    fn one_hot_cell_cannot_exchange_past_pairwise_equilibrium() {
+        let grid = CubeSphere::new(64, 1_000_000.0).unwrap();
+        let geo = build_geo(&grid);
+        let i = grid.id(0, 32, 32) as usize;
+        let edge = HeatEdges::new(&grid, &geo, i);
+        let mut temperature = vec![0.0; geo.len()];
+        temperature[i] = 20.0;
+        let response: Vec<_> = geo.iter().map(|g| 1.0 / (g.area * B_FEEDBACK)).collect();
+        let mixed = edge.mix(i, &temperature, &response);
+        // On a small planet and long step the four equal shares saturate.
+        // A hot cell and its cold neighbours should meet near the midpoint.
+        assert!((mixed - 10.0).abs() < 0.01, "{mixed}");
+    }
+
+    #[test]
+    fn covers_follow_elapsed_time_even_on_eccentric_orbits() {
+        let month = PlanetSettings::default().month_seconds();
+        assert_eq!(cover_step(month), 0.5);
+        for orbit_au in [0.25, 1.0, 4.0] {
+            let planet = PlanetSettings {
+                orbit_au,
+                star_luminosity: orbit_au * orbit_au,
+                eccentricity: 0.6,
+                ..PlanetSettings::default()
+            };
+            planet.validate().unwrap();
+            let mut cover = 0.0;
+            for weight in planet.orbital_month_weights() {
+                let step = cover_step(planet.month_seconds() * weight);
+                assert!((0.0..=1.0).contains(&step));
+                cover += step * (1.0 - cover);
+            }
+            assert!((cover - cover_step(planet.year_seconds())).abs() < 1e-12);
+        }
+    }
+
+    #[test]
+    fn coastal_ice_uses_water_area_and_glaciers_follow_land_heights() {
+        let neighbors = [1, 2, NONE, NONE, NONE, NONE, NONE, NONE];
+        for dry in [0.0, 1.0] {
+            assert_eq!(
+                ocean_ice_mean(&neighbors, &[0.0, dry, 1.0], &[3.0, 0.0, 1.0], 0),
+                0.25
+            );
+        }
+        let grid = CubeSphere::new(8, 6_371_000.0).unwrap();
+        let fine = CubeSphere::new(16, grid.radius_m).unwrap();
+        let mut ocean = vec![1; fine.cell_count()];
+        let mut elevation = vec![0.0; fine.cell_count()];
+        let cell = grid.id(0, 3, 3);
+        let [low, high, _, _] = grid.child_ids(cell);
+        ocean[low as usize] = 0;
+        ocean[high as usize] = 0;
+        elevation[high as usize] = 3000.0;
+        let land = coarse_land(&fine, &elevation, &ocean, &grid, 2, cell);
+        let fraction = fine.area_m2(high) / (fine.area_m2(low) + fine.area_m2(high));
+        assert!((land.elev_mean - 3000.0 * fraction).abs() < 1e-9);
+        let relief = Relief {
+            fine: &fine,
+            elevation: &elevation,
+            ocean: &ocean,
+        };
+        let ice = |t| relief.glacier_fraction(&grid, cell as usize, &land, t);
+        assert_eq!(ice(-5.0), 1.0);
+        assert!((ice(10.0) - fraction).abs() < 1e-12);
+        assert_eq!(ice(25.0), 0.0);
+    }
+
+    #[test]
+    fn local_mixing_is_reciprocal_bounded_and_conservative() {
+        for (resolution, radius) in [(8, 20_000_000.0), (64, 1_000_000.0)] {
+            let grid = CubeSphere::new(resolution, radius).unwrap();
+            let geo = build_geo(&grid);
+            let n = geo.len();
+            let edges: Vec<_> = (0..n).map(|i| HeatEdges::new(&grid, &geo, i)).collect();
+            let temperature: Vec<_> = (0..n)
+                .map(|i| if i % 3 == 0 { -40.0 } else { 20.0 })
+                .collect();
+            for dt in [100_000.0, EQUILIBRIUM_DT_S] {
+                let response: Vec<_> = geo
+                    .iter()
+                    .enumerate()
+                    .map(|(i, place)| {
+                        let capacity = insulated_capacity((i % 3) as f64 / 2.0, (i % 2) as f64);
+                        1.0 / (place.area * (capacity / dt + B_FEEDBACK + GAMMA_ZONAL))
+                    })
+                    .collect();
+                let mut net = 0.0;
+                let mut gross = 0.0;
+                for (i, edge) in edges.iter().enumerate() {
+                    for (k, &j) in edge.neighbors.iter().enumerate() {
+                        assert_ne!(j as usize, i);
+                        assert!(!edge.neighbors[..k].contains(&j));
+                        let back = &edges[j as usize];
+                        let axis = back
+                            .neighbors
+                            .iter()
+                            .position(|&id| id as usize == i)
+                            .unwrap();
+                        assert_eq!(edge.resistance[k], back.resistance[axis]);
+                    }
+                    let mixed = edge.mix(i, &temperature, &response);
+                    assert!((-40.0..=20.0).contains(&mixed));
+                    let power = (mixed - temperature[i]) / response[i];
+                    net += power;
+                    gross += power.abs();
+                }
+                assert!(gross > 0.0 && net.abs() < 1e-10 * gross, "{net} / {gross}");
+            }
+        }
+    }
+
+    #[test]
+    fn zonal_ocean_exchange_conserves_each_band_and_excludes_land() {
+        let grid = CubeSphere::new(16, 6_371_000.0).unwrap();
+        let geo = build_geo(&grid);
+        let land: Vec<_> = geo
+            .iter()
+            .enumerate()
+            .map(|(i, g)| CoarseLand {
+                land_frac: if g.lat < 0.0 {
+                    1.0
+                } else {
+                    (i % 3) as f64 / 2.0
+                },
+                elev_mean: 0.0,
+                elev_barrier: 0.0,
+            })
+            .collect();
+        let bands = band_geo(&geo, &land);
+        let temp: Vec<_> = land
+            .iter()
+            .enumerate()
+            .map(|(i, l)| {
+                if l.land_frac == 1.0 {
+                    100.0
+                } else {
+                    (i % 17) as f64 - 8.0
+                }
+            })
+            .collect();
+        let (_, sea) = band_means_compact(&bands, &band_totals(&bands, &temp));
+        for dt in [100_000.0, EQUILIBRIUM_DT_S] {
+            let g = ocean_zonal(dt);
+            assert!(g > 0.0 && g * dt <= 0.5 * insulated_capacity(0.0, 1.0));
+            let mut power = [0.0; BANDS];
+            for (i, place) in geo.iter().enumerate() {
+                let b = place.band;
+                assert!(sea[b].abs() <= 8.0);
+                power[b] += g * bands.ocean_by_cell[i] * (sea[b] - temp[i]);
+            }
+            for (b, net) in power.iter().enumerate() {
+                assert!(net.abs() <= 1e-12 * g * bands.sea_area[b]);
+            }
+        }
+    }
 }
 
 #[cfg(test)]

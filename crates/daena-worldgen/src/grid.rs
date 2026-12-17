@@ -195,6 +195,15 @@ impl CubeSphere {
         }
     }
 
+    /// Four cells sharing an edge. At cube corners a diagonal can alias
+    /// an axis neighbour and claim its slot first in the eight-way list.
+    /// Resolve the axes independently to keep each exchange reciprocal.
+    pub(crate) fn edge_neighbors(&self, cell: u32) -> [u32; 4] {
+        let (face, i, j) = self.decode(cell);
+        AXIS_NEIGHBORS
+            .map(|k| self.chart_cell(face, i as i32 + NEIGHBOR_DI[k], j as i32 + NEIGHBOR_DJ[k]))
+    }
+
     /// Great-circle distance in metres to neighbour `k`. `0` when the neighbour is absent.
     pub fn neighbor_distance(&self, cell: u32, k: usize) -> f32 {
         let (face, i, j) = self.decode(cell);

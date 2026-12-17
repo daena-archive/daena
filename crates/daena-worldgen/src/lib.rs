@@ -1534,19 +1534,18 @@ fn derive_after_surface_inner(
             if progress.cancelled() {
                 return Err(WorldError::Cancelled);
             }
-            let mut receiver = vec![0u32; n];
+            let mut receiver = vec![grid::NONE; n];
             let mut drainage_area_m2 = vec![0.0f32; n];
             for (slot, &cell) in route_index.cells().iter().enumerate() {
                 receiver[cell as usize] = route_index.cell(scratch.receiver[slot] as usize);
                 drainage_area_m2[cell as usize] = scratch.area[slot] as f32;
             }
-            let mut active = vec![0u8; n];
-            for &cell in route_index.cells() {
-                active[cell as usize] = 1;
-            }
-            for (cell, flag) in active.iter().enumerate() {
-                if *flag == 0 {
-                    receiver[cell] = cell as u32;
+            // The flood and coarse climate can now reuse the routing
+            // storage. Only the two full-grid outputs survive the join.
+            drop((scratch, route_elev, route_domain, route_index));
+            for (cell, target) in receiver.iter_mut().enumerate() {
+                if *target == grid::NONE {
+                    *target = cell as u32;
                     drainage_area_m2[cell] = surface.grid.area_m2(cell as u32) as f32;
                 }
             }

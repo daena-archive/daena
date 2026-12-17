@@ -169,6 +169,9 @@ pub(crate) fn evolve(
             return Err(WorldError::Cancelled);
         }
         if n == 64 || n == 256 {
+            // The new pass replaces the previous climate. Release its
+            // monthly fields before allocating spin-up buffers.
+            drop(driving.take());
             let source = parent.as_ref().ok_or_else(|| {
                 WorldError::Internal(format!("climate at n = {n} has no coarser surface"))
             })?;
@@ -280,6 +283,10 @@ pub(crate) fn evolve(
         };
         if progress.cancelled() {
             return Err(WorldError::Cancelled);
+        }
+        // After downscaling, the last level only needs surface water.
+        if index + 1 == levels.len() {
+            drop(driving.take());
         }
         let mut scratch = RoutingScratch::with_index(&domain_index);
         let mut buffers = ErosionBuffers::new(domain_index.len());

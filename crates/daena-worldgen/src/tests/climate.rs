@@ -368,7 +368,7 @@ fn earthlike_n64_climate_is_in_range() {
     assert!(world.climate.t_annual_c.iter().all(|v| v.is_finite()));
     assert!(world.climate.p_annual_mm.iter().all(|v| v.is_finite()));
     assert!(world.climate_field.wind.iter().all(|v| v.is_finite()));
-    // Sea-ice fronts may still creep at year 40; the planet must have settled.
+    // An ice margin may still move at the end of the published pass.
     let drift = spin_drift_rms(&world);
     assert!(
         world.climate_field.converged || drift < 0.1,
@@ -389,8 +389,8 @@ fn earthlike_n64_climate_is_in_range() {
 fn assert_spinup(world: &World) {
     let field = &world.climate_field;
     let residual = field.spinup_residual_k;
-    // The worst cell sits on a creeping sea-ice front; `spin_drift_rms` checks
-    // the planet as a whole.
+    // An isolated glacier or ice front can dominate the peak. The RMS
+    // check below measures the planet as a whole.
     assert!(
         field.converged || residual < 3.0,
         "residual {residual} converged {}",
@@ -584,9 +584,7 @@ fn spin_drift_rms(world: &World) -> f64 {
     (sum / area).sqrt()
 }
 
-/// Sea-ice fronts settle slowly: cover follows the regional temperature, so a
-/// front moves until latitude pins it, and 40 years can leave about 1 K at the
-/// edge cells. The planet as a whole must have settled.
+/// Check climate-wide drift separately from changes at individual ice fronts.
 #[test]
 fn default_earth_spinup_settles_for_seed_7() {
     let world = world_seed(7);
@@ -774,6 +772,37 @@ fn ocean_cells_in_a_land_band_stay_physical() {
             index / n,
             land[cell]
         );
+    }
+}
+
+/// Use the same generated surface for the scheduled and extended passes.
+/// Keep this focused diagnostic separate from the multi-rule ice study.
+#[test]
+#[ignore = "200-year climate diagnostic on two n=256 surfaces"]
+fn ice_front_drift_on_published_surfaces() {
+    for preset in [Preset::Earthlike, Preset::Frozen] {
+        let world = study_world(preset, 7);
+        let options = ClimateOptions {
+            spinup_limit: 200,
+            stop_rms_k: 0.0,
+            stop_max_k: 0.0,
+            ..ClimateOptions::published()
+        };
+        let (field, _) = run_coarse(&world, &options);
+        let published = &world.climate_field;
+        let year = published.spinup_years;
+        let at_limit = drift_at(&field, year).unwrap();
+        assert_eq!(at_limit[0], published.spinup_residual_k);
+        assert_eq!(at_limit[1], published.spinup_rms_k);
+        let late = drift_at(&field, 160).unwrap();
+        let end = drift_at(&field, 200).unwrap();
+        println!("{preset:?} year {year} {at_limit:?}, 160 {late:?}, 200 {end:?}");
+        assert!(
+            at_limit[0] < 1.0 && at_limit[1] < 0.05,
+            "{preset:?} {at_limit:?}"
+        );
+        assert!(end[0] < 0.02 && end[1] < 0.001, "{preset:?} {end:?}");
+        assert!(end[5] > 0.0 && (end[5] - late[5]).abs() < end[5] * 0.005);
     }
 }
 

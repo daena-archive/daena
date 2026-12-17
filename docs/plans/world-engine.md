@@ -58,7 +58,7 @@ Disabling either plugin must leave accepted records intact.
 | Work | First experiment | Evidence to keep |
 | --- | --- | --- |
 | Epoch response | Compare imposed forcing with realised global temperature and sea level across seeds. Check short offsets and the ice lag at the playback limits. | Replay offsets in both orders, including zero and −21,000 years. Preserve source bytes and report freeze-outs by seed. |
-| Climate | Follow the [seasonal wind results](world-engine-realism.md#seasonal-wind-circulation) with ice and rainfall checks. Compare matched surfaces and regenerated worlds. | Compare winter and summer bias, hot desert and rainforest shares, polar rain and coastal asymmetry. Check dry belts, storm tracks and cold-world ice drift across presets. |
+| Climate | Follow the [ice-front results](world-engine-realism.md#local-heat-exchange-and-ice-drift) with rainfall and spin-up checks. Compare matched surfaces and regenerated worlds. | Compare winter and summer bias, hot desert and rainforest shares, polar rain and coastal asymmetry. Check dry belts, storm tracks and cold-world ice drift across presets. |
 | Lakes and terrain | Compare outlet selection with routing's water balance on giant closed basins. Check rift channels and lake elongation. Prototype irregular plate boundaries before changing island arcs. | Record giant lake counts, lake area, outline shape, island sizes and highland share. Review seed 5 for flooded rift traces. |
 | Other [D2 fields](#hazards-phase-d) | Add severe convection and tornado potential, landslide risk and avalanche risk separately. | Test moist versus dry interiors, wet versus dry slopes and snowy versus bare slopes. Measure generation cost and check hashes across thread counts. |
 | Planet settings | Prototype sea level from a water inventory alongside the current land-fraction solver. | Sweep inventory at fixed terrain, check monotonic inundation and compare all eight presets before proposing a settings change. |
@@ -372,10 +372,10 @@ halves the tail, but does not remove it. R3 is now the cover rule.
 The published state is defined by the schedule, not the attractor: the
 annual-mean equilibrium start, the published 20-year pass (erosion 10 years,
 12-month moisture warm-up), and the RMS/max stop rule above. A saved world
-rebuilds the same climate from its surface and settings. The remaining slow
-sea-ice drift on some worlds is a known limitation; the proper fix is local
-heat diffusion between cells, which is a larger physics change and costs more
-per month than this step.
+rebuilds the same climate from its surface and settings. Subsequent
+[local heat exchange and ocean mixing](world-engine-realism.md#local-heat-exchange-and-ice-drift)
+reduced long-run drift. The 20-year schedule can still end while an ice
+front is moving.
 
 ## Remaining work (2026-11-09)
 
@@ -423,9 +423,9 @@ items below are open but do not block that order.
    - dry-belt edges over the ocean are sharper than Earth's (phase B);
    - sea ice has no thickness or latent heat, so near the pole it melts back
      as readily as at its edge (phase C);
-   - cold worlds keep up to about 4 K of drift at ice fronts after the
-     40-year spin-up (Frozen, and two of nine Earthlike seeds); the
-     published state is the two-year mean (phase C);
+   - the original 40-year pass left up to 4 K of drift at ice fronts.
+     [Local mixing](world-engine-realism.md#local-heat-exchange-and-ice-drift)
+     reduces the drift. Moving fronts remain possible at year 20.
    - Earthlike runs about 1 K warmer than Earth (14.9–16.6 °C), and the
      Hothouse equator averages about 37 °C (phase C).
 
@@ -597,12 +597,16 @@ windward/leeward corrections.
   and deposits it on ocean. Sea ice insulates the ocean below it. Ocean has a
   mixed-layer heat capacity, land a small one, so continents get strong
   seasons. [Maritime exchange](world-engine-realism.md#maritime-heat-exchange)
-  transfers heat between upwind ocean cells and land after the band solve,
-  before snow and ice update. Albedo by surface (ocean, land, snow and ice below a threshold
-  temperature; cover follows the 3×3 neighbourhood temperature, sea-ice
-  albedo uses the 3×3 mean of cover, and land whose warmest month stays below
-  freezing becomes ice sheet), which gives ice–albedo feedback: cold presets
-  can run away toward a snowball. Greenhouse strength shifts `A`. Lapse rate
+  transfers heat between upwind ocean cells and land after the band solve.
+  [Local heat exchange](world-engine-realism.md#local-heat-exchange-and-ice-drift)
+  mixes the resulting temperatures between cells sharing an edge before
+  snow and ice update. Ocean cells also exchange heat with the ocean
+  mean of their latitude band during the energy solve.
+  Snow and sea ice respond to elapsed time and the 3×3 neighbourhood
+  temperature. Sea-ice albedo uses a water-area-weighted mean of cover.
+  Annual peak regional temperatures and fine land heights set the glacier
+  fraction for the following year. Ice–albedo feedback can still take a
+  cold preset into a snowball state. Greenhouse strength shifts `A`. Lapse rate
   −6.5 K/km on downscaling.
 - **Circulation**: Hadley cell edge from rotation rate (Held–Hou scaling,
   ~30° for Earth, wider for slow rotators), giving trade winds, westerlies and

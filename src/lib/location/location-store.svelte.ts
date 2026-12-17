@@ -184,12 +184,13 @@ export interface LocationContext {
   confirmDialog(options: ConfirmOptions): Promise<boolean>;
   /** The shell's single error line. */
   setError(message: string): void;
-  /** Clears the shell-global state that follows the selection (create dialog era contexts, diagnostics, create form). */
+  /** Clears the shell-global state that follows the selection (create dialog era contexts and form). */
   resetSelectionShellState(): void;
 
   // Shell navigation around a leave. The Language and Writing leave guards live on the store.
   recordShellDeparture(location: ShellLocation): void;
   redirectEntry(entityId: string): boolean;
+  entrySaved(entityId: string): void;
   closePluginWebview(pluginId: string, instanceId: string): Promise<void>;
   /** Closes the settings or project surface; false if the administration view refuses to leave. */
   dismissSettings(): Promise<boolean>;
@@ -501,6 +502,8 @@ export class LocationStore {
   languageWebview = $state({ mounted: false, ready: false });
   /** Can-leave requests to the Language webview, resolved by its leave-pending/leave-reply/ready messages. */
   readonly languageLeave = new LanguageLeaveTracker();
+  // A leave dialog in a folded native pane must remain reachable until the user answers.
+  languageLeavePending = $state(false);
   /** A pane the shell asked the mounted Language webview to show and has not yet seen confirmed. */
   languagePaneRequest: LanguagePane | null = null;
   /** Mount state of the Writing webview: `mounted` while its content pane element exists, `ready` after it reports ready. */
@@ -1243,6 +1246,7 @@ export class LocationStore {
         },
         { expectedRevision: this.loadedDocumentRevision || undefined },
       );
+      this.ctx.entrySaved(entityId);
       const [documents, storedFields] = await Promise.all([
         project.listDocuments(entityId),
         project.listFields(entityId),
@@ -1339,7 +1343,9 @@ export class LocationStore {
     const lostTarget = () =>
       instance !== this.ctx.shownWebviewInstance ||
       (!restoring && (this.restoring || this.ctx.redirectEntry(entity.id)));
-    if (this.selected?.id === entity.id || lostTarget()) return;
+    // Home or Tree can cover this selection while another group saves the entry.
+    // Restoring a tab must reload its content and revisions even when the id matches.
+    if ((!restoring && this.selected?.id === entity.id) || lostTarget()) return;
     if (!(await this.flushAutoSave())) return;
     if (this.section === "language" && !(await this.canLeaveLanguageSection())) return;
     // A save or Language prompt may have let another group open this entry.
@@ -1895,20 +1901,33 @@ export class LocationStore {
 
   currentWorkspacePaneDimensions(): WorkspacePaneDimensions {
     if (this.panelFolded && this.lastVisiblePanes) return { ...this.lastVisiblePanes };
-    const fallback = this.restoredWorkspacePaneDimensions;
+    // Compact grids reflow the side panes into full-width rows. Only the flexible
+    // content track needs measuring. History keeps the preferred desktop widths.
     return {
-      collectionWidth: measuredPaneWidth(this.collectionPaneElement, fallback?.collectionWidth ?? 0),
-      contentWidth: measuredPaneWidth(this.contentPaneElement, fallback?.contentWidth ?? 0),
-      inspectorWidth: measuredPaneWidth(this.inspectorPaneElement, fallback?.inspectorWidth ?? 0),
-      viewportWidth: this.panelWidth,
+      ...this.activePaneDimensions(),
+      contentWidth: measuredPaneWidth(this.contentPaneElement, this.restoredWorkspacePaneDimensions?.contentWidth ?? 0),
     };
   }
 
   async restoreWorkspacePaneDimensions(panes: WorkspacePaneDimensions) {
     this.lastVisiblePanes = null;
     const viewportWidth = this.panelWidth || panes.viewportWidth;
+    // Older snapshots can contain the width of a stacked row instead of a resizable track.
+    const { collectionWidth, inspectorWidth } = panes;
     this.restoredWorkspacePaneDimensions =
-      panes.viewportWidth > 0 && Math.abs(panes.viewportWidth - viewportWidth) <= 2 ? { ...panes } : null;
+      panes.viewportWidth > 0 && Math.abs(panes.viewportWidth - viewportWidth) <= 2
+        ? {
+            ...panes,
+            collectionWidth:
+              collectionWidth >= collectionPaneMin && collectionWidth <= collectionPaneMax
+                ? collectionWidth
+                : this.workbenchPaneWidths.collection,
+            inspectorWidth:
+              inspectorWidth >= inspectorPaneMin && inspectorWidth <= inspectorPaneMax
+                ? inspectorWidth
+                : this.workbenchPaneWidths.inspector,
+          }
+        : null;
     await tick();
   }
 
@@ -2310,6 +2329,15 @@ export class LocationStore {
     this.sandboxView = { plugin: item.plugin, view: item.view, renderer: "webview" };
   }
 
+  /** Reveal an entry without reviving a covered Wiki article or tree root. */
+  showEntryWorkspace(section: WorkspaceSection) {
+    this.loreWikiOpen = false;
+    this.loreWikiEntityId = null;
+    if (section === "houses") this.housesView = "houses";
+    this.section = section;
+    this.projectHomeOpen = false;
+  }
+
   async selectSearchResult(entity: Entity) {
     if (this.ctx.redirectEntry(entity.id)) return;
     if (!(await this.flushAutoSave())) return;
@@ -2321,27 +2349,30 @@ export class LocationStore {
     const nextSection: WorkspaceSection = owner && owner !== "maps" ? owner : "lore";
     if (this.section === "language" && nextSection !== "language" && !(await this.canLeaveLanguageSection())) return;
     const departure = this.currentShellLocation();
+    if (this.showSettings && !(await this.ctx.dismissSettings())) return;
     if (!(await this.leavePluginView()) || this.ctx.redirectEntry(entity.id)) return;
     this.ctx.recordShellDeparture(departure);
     if (this.section === nextSection) this.collectionQuery.textSearch = "";
-    this.section = nextSection;
+    this.showEntryWorkspace(nextSection);
     this.applyCollectionTabForEntityType(entity.entity_type);
-    this.projectHomeOpen = false;
     this.ctx.clearGlobalQuery();
     await this.selectEntity(entity, false);
   }
 
   async switchSection(next: WorkspaceSection) {
-    // Home and settings retain the previous selection. It may have become
-    // live in the other group while this workspace was covered.
-    if (
-      !this.restoring &&
-      this.section === next &&
-      (this.projectHomeOpen || this.showSettings) &&
-      this.selected &&
-      this.ctx.redirectEntry(this.selected.id)
-    )
-      return;
+    // A tree keeps its root even across sections. Home and settings can also
+    // cover a selection that has since become live in the other group.
+    const redirectsRetainedEntry = () => {
+      if (this.restoring) return false;
+      const target =
+        next === "houses" && this.housesView === "tree"
+          ? this.treeRootId
+          : this.section === next && (this.projectHomeOpen || this.showSettings)
+            ? this.selected?.id
+            : null;
+      return !!target && this.ctx.redirectEntry(target);
+    };
+    if (redirectsRetainedEntry()) return;
     if (!(await this.flushAutoSave())) return;
     if (
       this.section === next &&
@@ -2353,7 +2384,7 @@ export class LocationStore {
     if (this.section === "language" && next !== "language" && !(await this.canLeaveLanguageSection())) return;
     const departure = this.currentShellLocation();
     if (!(await this.ctx.dismissSettings())) return;
-    if (!(await this.leavePluginView())) return;
+    if (!(await this.leavePluginView()) || redirectsRetainedEntry()) return;
     this.ctx.recordShellDeparture(departure);
     const sectionChanged = this.section !== next;
     this.section = next;
@@ -2416,15 +2447,22 @@ export class LocationStore {
     const resolved = allowed.includes(next) ? next : "houses";
     if (!(await this.flushAutoSave())) return;
     if (this.section === "houses" && this.housesView === resolved && !this.projectHomeOpen) {
-      if (resolved === "tree" && this.treeRootId) {
+      if (!this.restoring && resolved === "tree" && this.treeRootId) {
         this.ctx.recordShellDeparture(this.currentShellLocation());
         this.treeRootId = null;
         this.treeSession = null;
       }
       return;
     }
+    // Tree and Houses retain separate targets. The other group can have
+    // acquired the covered entry since this group last displayed it.
+    const redirected = () => {
+      const id = resolved === "tree" ? this.treeRootId : this.selected?.id;
+      return !this.restoring && !!id && this.ctx.redirectEntry(id);
+    };
+    if (redirected()) return;
     const departure = this.currentShellLocation();
-    if (!(await this.leavePluginView())) return;
+    if (!(await this.leavePluginView()) || redirected()) return;
     this.ctx.recordShellDeparture(departure);
     this.projectHomeOpen = false;
     if (this.section !== "houses") this.section = "houses";
@@ -2702,7 +2740,11 @@ export class LocationStore {
     const decision = this.languageLeave.begin(requestId);
     const sent = await this.postLanguageMessage({ type: "language.can-leave", requestId }, instanceId);
     if (!sent) this.languageLeave.reply(requestId, true);
-    return decision;
+    try {
+      return await decision;
+    } finally {
+      if (!this.languageLeave.outstanding) this.languageLeavePending = false;
+    }
   }
 
   handleLanguageStateEvent(event: LanguageStateEvent) {
@@ -2736,6 +2778,7 @@ export class LocationStore {
       }
       case "leave-pending":
         this.languageLeave.pending(event.requestId);
+        this.languageLeavePending = this.languageLeave.outstanding > 0;
         return;
       case "leave-reply":
         this.languageLeave.reply(event.requestId, event.allowed);

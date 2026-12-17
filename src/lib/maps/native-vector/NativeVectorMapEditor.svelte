@@ -215,6 +215,7 @@ import {
 } from "../editor";
 
 let {
+  focused = true,
   session,
   mapId,
   picking = false,
@@ -227,6 +228,7 @@ let {
   onopen,
   onstate,
 }: {
+  focused?: boolean;
   session: NativeVectorSession;
   mapId?: string;
   picking?: boolean;
@@ -2547,6 +2549,7 @@ $effect(() => {
 });
 
 function onKey(event: KeyboardEvent) {
+  if (!focused) return;
   if (event.key === "Escape" && (landmassSelection || tool === "landmass")) {
     event.preventDefault();
     if (landmassSelection) clearLandmassSelection();

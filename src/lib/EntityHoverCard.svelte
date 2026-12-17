@@ -6,9 +6,10 @@ import { openIntent, type OpenIntent } from "$lib/navigation/open-intent";
 
 export let entities: Entity[] = [];
 export let isMac = false;
-export let onOpen: (entity: Entity, intent: OpenIntent) => void = () => {};
+export let onOpen: (entity: Entity, intent: OpenIntent, originTabId?: string) => void = () => {};
 
 let activeEntity: Entity | null = null;
+let originTabId: string | undefined;
 let position = { top: 0, left: 0 };
 let previewById: Record<string, string> = {};
 let hideTimer: number | null = null;
@@ -35,14 +36,14 @@ function scheduleHide() {
 function openActiveEntity(event: MouseEvent) {
   const entity = activeEntity;
   activeEntity = null;
-  if (entity) onOpen(entity, openIntent(event, isMac));
+  if (entity) onOpen(entity, openIntent(event, isMac), originTabId);
 }
 
 function openActiveEntityAux(event: MouseEvent) {
   if (event.button !== 1) return;
   const entity = activeEntity;
   activeEntity = null;
-  if (entity) onOpen(entity, "new-tab");
+  if (entity) onOpen(entity, "new-tab", originTabId);
 }
 
 function blockMiddleClickScroll(event: MouseEvent) {
@@ -54,6 +55,8 @@ async function showFor(target: HTMLElement) {
   const entity = entities.find((candidate) => candidate.id === id && !candidate.deleted);
   if (!entity) return;
   cancelHide();
+  // The preview button is outside the panel, and hovering doesn't focus it.
+  originTabId = target.closest<HTMLElement>(".location-view")?.dataset.tabId;
   activeEntity = entity;
   const bounds = target.getBoundingClientRect();
   position = {

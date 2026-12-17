@@ -63,12 +63,35 @@ assert.ok(shell.indexOf("<GlobalToolbar") < shell.indexOf("<LocationView"));
 assert.doesNotMatch(shell, /role="tabpanel"/);
 assert.doesNotMatch(locationView, /<(?:GlobalToolbar|TabStrip|QuickOpen|DialogHost|HostGuide|EntityHoverCard)\b/);
 assert.equal(locationView.match(/role="tabpanel"/g)?.length, 1);
-assert.match(shell, /locationPanelId = \$derived\(`shell-tabpanel-\$\{activeGroup\(shellTabs\)\.id\}`\)/);
-const stripMarkup = shell.slice(shell.indexOf("<TabStrip"), shell.indexOf("/>", shell.indexOf("<TabStrip")));
-assert.match(stripMarkup, /panelId=\{locationPanelId\}/);
+assert.match(shell, /return "shell-tabpanel-" \+ group\.id/);
+assert.match(shell, /panels = \$derived\(shellTabs\.groups\.map/);
+assert.match(shell, /\{#each panels as \{ group, store \} \(store\)\}/);
 assert.match(
   shell,
-  /<LocationView\s+\{loc\}\s+panelId=\{locationPanelId\}\s+activeTabId=\{activeTab\(shellTabs\)\.id\}/,
+  /<LocationView\s+loc=\{store\}\s+panelId=\{panelId\(group\)\}\s+activeTabId=\{group\.activeTabId\}/,
+);
+assert.match(shell, /shellNavigationHistory=\{groupActiveTab\(group\)\.history\}/);
+assert.match(shell, /groupStrip\(folded \? activeGroup\(shellTabs\) : shellTabs\.groups\[0\]\)/);
+assert.match(shell, /groupStrip\(shellTabs\.groups\[1\]\)/);
+assert.match(shell, /<TabStrip[\s\S]*?panelId=\{panelId\(group\)\}/);
+assert.match(shell, /currentTabPresentation\(locations\.get\(group\.id\)\)/);
+assert.match(shell, /focusGroup\(shellTabs, id, Date\.now\(\)\)/);
+assert.match(shell, /const tabs = activeGroup\(shellTabs\)\.tabs/);
+assert.match(shell, /function selectQuickOpenItem[\s\S]*?const loc = focusedLocation\(\)/);
+assert.match(shell, /class:folded=\{hidden\} inert=\{hidden\}/);
+assert.match(shell, /blockedWebview=\{needsWebview\(store\) && webviewOwner !== store\}/);
+assert.match(locationView, /onpointerdowncapture=\{onFocusGroup\}/);
+assert.match(locationView, /onfocusin=\{onFocusGroup\}/);
+assert.match(locationView, /onOpenToSide=/);
+const resetSelection = shell.slice(
+  shell.indexOf("resetSelectionShellState: () => {"),
+  shell.indexOf("recordShellDeparture: (location)"),
+);
+assert.ok(resetSelection.includes("createEraContexts"));
+assert.doesNotMatch(
+  resetSelection,
+  /projectDiagnostics\s*=/,
+  "changing a tab selection cannot resolve an external edit",
 );
 assert.match(
   locationView,
@@ -78,6 +101,31 @@ assert.equal(locationView.match(/name=\{`\$\{panelId\}-sortField`\}/g)?.length, 
 assert.match(locationView, /name=\{`\$\{panelId\}-pageSize`\}/);
 for (const attribute of ["id", "aria-labelledby"]) {
   assert.ok(locationView.includes(`${attribute}={\`\${panelId}-ai-rewrite-title\`}`));
+}
+
+// The global preview button is outside both tab panels. Route every intent from the originating tab.
+const hover = components.get("src/lib/EntityHoverCard.svelte");
+assert.match(locationView, /data-tab-id=\{activeTabId\}/);
+assert.match(hover, /originTabId = target\.closest<HTMLElement>\("\.location-view"\)\?\.dataset\.tabId/);
+assert.match(hover, /onOpen\(entity, openIntent\(event, isMac\), originTabId\)/);
+assert.match(hover, /onOpen\(entity, "new-tab", originTabId\)/);
+assert.match(shell, /<EntityHoverCard[\s\S]*?onOpen=\{openHoveredEntity\}/);
+const openHovered = shell.slice(
+  shell.indexOf("function openHoveredEntity("),
+  shell.indexOf("function openEntityWithIntent("),
+);
+assert.match(
+  openHovered,
+  /locations\.forInstance\(originTabId\)[\s\S]*focusShellGroup\(group\.id\);\s*openEntityWithIntent\(entity, intent, origin\)/,
+);
+
+for (const operation of ["backup", "recoveryBackup", "exportMarkdown"]) {
+  const call = shell.indexOf("project." + operation + "(");
+  assert.ok(call > 0);
+  assert.match(
+    shell.slice(shell.lastIndexOf("async function ", call), call),
+    /if \(!\(await locations\.flushDrafts\(\)\)\) throw/,
+  );
 }
 
 const settings = components.get("src/lib/SettingsView.svelte");
@@ -146,6 +194,9 @@ assert.match(tabStrip, /ContextMenu/);
 assert.match(tabStrip, /F10/);
 assert.match(tabStrip, /shiftKey/);
 assert.match(tabStrip, /tabDropIndex/);
+assert.match(tabStrip, /Move to other side/);
+assert.match(tabStrip, /Close other side/);
+assert.match(toolbar, /Switch to other side/);
 const runItem = tabStrip.slice(tabStrip.indexOf("function runItem("), tabStrip.indexOf("function checkOverflow("));
 assert.ok(
   runItem.indexOf("action()") >= 0 && runItem.indexOf("action()") < runItem.indexOf("closePopover("),
@@ -154,7 +205,7 @@ assert.ok(
 assert.match(shell, /showProjectMenu \|\| statusCenterOpen \|\| tabStripPopoverOpen \|\| railMenuOpen/);
 assert.match(
   shell,
-  /openInNewTab\(\(store\) => openNavigationItem\(item, store\), \{ dedupe: false \}\)/,
+  /openInNewTab\(\(store\) => openNavigationItem\(item, store\), \{\s*dedupe: false,\s*group: intent === "side" \? "other" : "same"/,
   "opening a workspace from the rail in a new tab never folds into an existing tab of it",
 );
 assert.match(
@@ -187,6 +238,7 @@ assert.match(rowActions, /addEventListener\("contextmenu"/, "a right-click on th
 const rowActionUses = locationView.match(/<EntityRowActions[\s\S]*?\/>/g) ?? [];
 assert.equal(rowActionUses.length, 3, "the shell has three collection row menus");
 for (const use of rowActionUses) {
+  assert.match(use, /onOpenToSide=/);
   assert.match(use, /onOpenInNewTab=\{/, "every collection row menu passes onOpenInNewTab");
   assert.match(use, /contextHost="\.collection-item"/, "every collection row menu opens on right-click of its row");
 }
@@ -201,6 +253,7 @@ assert.ok(
 );
 
 const sidebar = components.get("src/lib/shell/AppSidebar.svelte");
+assert.match(sidebar, /ENTITY_ACTIONS\.openToSide/);
 assert.match(sidebar, /RailContextMenu/, "the rail opens RailContextMenu");
 assert.match(
   sidebar,

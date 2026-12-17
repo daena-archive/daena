@@ -3,7 +3,7 @@ import type { Snippet } from "svelte";
 import { onDestroy, tick } from "svelte";
 import { ChevronDown, Plus, X } from "@lucide/svelte";
 import type { TabIcon } from "$lib/navigation/tabs";
-import { tabDropIndex } from "$lib/shell/tab-drag";
+import { tabDropIndex, tabDropTarget, type TabDropTarget } from "$lib/shell/tab-drag";
 
 type TabModel = {
   id: string;
@@ -20,6 +20,7 @@ type DragState = {
   id: string;
   fromIndex: number;
   startX: number;
+  startY: number;
   pointerId: number;
   dragging: boolean;
   dropIndex: number;
@@ -38,6 +39,13 @@ let {
   canReopen,
   onPin,
   onMove,
+  onMoveToSide,
+  onCloseSide,
+  canCloseSide,
+  hasSide,
+  focused,
+  onFocusGroup,
+  onDragTarget,
   onCloseOthers,
   onCloseToRight,
   onCloseAll,
@@ -53,6 +61,13 @@ let {
   icon: Snippet<[TabIcon]>;
   canReopen: boolean;
   onPin: (id: string, pinned: boolean) => void;
+  onMoveToSide: (id: string) => void;
+  onCloseSide: () => void;
+  canCloseSide: boolean;
+  hasSide: boolean;
+  focused: boolean;
+  onFocusGroup: () => void;
+  onDragTarget: (target: TabDropTarget) => void;
   onMove: (id: string, toIndex: number) => void;
   onCloseOthers: (id: string) => void;
   onCloseToRight: (id: string) => void;
@@ -61,6 +76,7 @@ let {
   popoverOpen?: boolean;
 } = $props();
 
+let strip: HTMLDivElement;
 let tabListEl = $state<HTMLDivElement | null>(null);
 let allTabsButton = $state<HTMLButtonElement | null>(null);
 let narrowButton = $state<HTMLButtonElement | null>(null);
@@ -255,10 +271,12 @@ function autoScroll(clientX: number) {
 
 function silenceDrag() {
   if (!dragListening) return;
+  onDragTarget(null);
   dragListening = false;
   window.removeEventListener("pointermove", onWindowPointerMove);
   window.removeEventListener("pointerup", onWindowPointerUp);
   window.removeEventListener("pointercancel", onWindowPointerCancel);
+  window.removeEventListener("blur", cancelDrag);
   window.removeEventListener("keydown", onDragKeydown, true);
   stopAutoScroll();
 }
@@ -290,18 +308,42 @@ function finishDrag(event: PointerEvent) {
   window.setTimeout(() => {
     suppressClick = false;
   }, 0);
-  if (!busy && current.dropIndex !== current.fromIndex) onMove(current.id, current.dropIndex);
+  if (busy) return;
+  const target = dropTarget(event);
+  if (target === "other" || target === "new-right") onMoveToSide(current.id);
+  else if (target === "strip" && current.dropIndex !== current.fromIndex) onMove(current.id, current.dropIndex);
+}
+
+function dropTarget(event: PointerEvent) {
+  const peer = Array.from(document.querySelectorAll<HTMLElement>(".tab-strip")).find(
+    (el) => el !== strip && el.offsetWidth > 0,
+  );
+  const content = !hasSide && tabs.length > 1 ? document.querySelector(".location-view") : null;
+  return tabDropTarget(
+    event.clientX,
+    event.clientY,
+    strip.getBoundingClientRect(),
+    peer?.getBoundingClientRect() ?? null,
+    content?.getBoundingClientRect() ?? null,
+  );
 }
 
 function onWindowPointerMove(event: PointerEvent) {
   if (!drag || event.pointerId !== drag.pointerId || busy) return;
-  if (!drag.dragging && Math.abs(event.clientX - drag.startX) <= 4) return;
+  if (!drag.dragging && Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY) <= 4) return;
   if (!drag.dragging) {
     try {
       drag.captureEl?.setPointerCapture(event.pointerId);
     } catch {
       // Capture can fail once the pointer is gone.
     }
+  }
+  const target = dropTarget(event);
+  onDragTarget(target);
+  if (target !== "strip") {
+    stopAutoScroll();
+    drag = { ...drag, dragging: true, barStyle: "display:none" };
+    return;
   }
   drag = dragAt(drag, event.clientX);
   autoScroll(event.clientX);
@@ -337,6 +379,7 @@ function onPointerDown(event: PointerEvent, tab: TabModel, index: number) {
     id: tab.id,
     fromIndex: index,
     startX: event.clientX,
+    startY: event.clientY,
     pointerId: event.pointerId,
     dragging: false,
     dropIndex: index,
@@ -348,6 +391,7 @@ function onPointerDown(event: PointerEvent, tab: TabModel, index: number) {
   window.addEventListener("pointermove", onWindowPointerMove);
   window.addEventListener("pointerup", onWindowPointerUp);
   window.addEventListener("pointercancel", onWindowPointerCancel);
+  window.addEventListener("blur", cancelDrag);
   window.addEventListener("keydown", onDragKeydown, true);
 }
 
@@ -443,6 +487,7 @@ function toggleTabList(element: HTMLElement | null) {
 function onContextMenu(event: MouseEvent, tab: TabModel) {
   event.preventDefault();
   if (busy) return;
+  onFocusGroup();
   const host = event.currentTarget;
   const button = host instanceof HTMLElement ? host.querySelector<HTMLElement>('[role="tab"]') : null;
   openPopover("menu", button ?? (host instanceof HTMLElement ? host : document.body), "left", tab.id);
@@ -547,11 +592,17 @@ $effect(() => {
 $effect(() => {
   const list = tabListEl;
   if (!list) return;
-  const measure = () => checkOverflow();
-  const observer = new ResizeObserver(measure);
+  let frame = 0;
+  const observer = new ResizeObserver(() => {
+    cancelAnimationFrame(frame);
+    frame = requestAnimationFrame(checkOverflow);
+  });
   observer.observe(list);
-  measure();
-  return () => observer.disconnect();
+  checkOverflow();
+  return () => {
+    observer.disconnect();
+    cancelAnimationFrame(frame);
+  };
 });
 
 $effect(() => {
@@ -591,7 +642,7 @@ $effect(() => {
   return () => query.removeEventListener("change", update);
 });
 
-onDestroy(() => silenceDrag());
+onDestroy(() => cancelDrag());
 </script>
 
 {#snippet actionItem(label: string, disabled: boolean, action: () => void)}
@@ -603,7 +654,13 @@ onDestroy(() => silenceDrag());
     onclick={(event) => runItem(event, disabled, action)}>{label}</button>
 {/snippet}
 
-<div class="tab-strip">
+<div
+  bind:this={strip}
+  class="tab-strip"
+  role="presentation"
+  onpointerdowncapture={onFocusGroup}
+  onfocusin={onFocusGroup}
+  class:focused={hasSide && focused}>
   <div
     role="tablist"
     aria-label="Open tabs"
@@ -691,6 +748,8 @@ onDestroy(() => silenceDrag());
     {@render actionItem(menuTab.pinned ? "Unpin tab" : "Pin tab", false, () => onPin(menuTab.id, !menuTab.pinned))}
     {@render actionItem("Move left", moveDisabled(-1), () => onMove(menuTab.id, menuIndex - 1))}
     {@render actionItem("Move right", moveDisabled(1), () => onMove(menuTab.id, menuIndex + 1))}
+    {@render actionItem("Move to other side", !hasSide && tabs.length === 1, () => onMoveToSide(menuTab.id))}
+    {#if hasSide}{@render actionItem("Close other side", !canCloseSide, onCloseSide)}{/if}
     <div role="separator"></div>
     {@render actionItem("Close tab", false, () => onClose(menuTab.id))}
     {@render actionItem("Close other tabs", closeOthersDisabled(), () => onCloseOthers(menuTab.id))}
@@ -712,6 +771,8 @@ onDestroy(() => silenceDrag());
     oncontextmenu={(event) => event.preventDefault()}>
     {#if narrow}
       {@render actionItem("New tab", false, onNew)}
+      {@render actionItem("Move to other side", !hasSide && tabs.length === 1, () => onMoveToSide(activeTabId))}
+      {#if hasSide}{@render actionItem("Close other side", !canCloseSide, onCloseSide)}{/if}
       <div role="separator"></div>
     {/if}
     {#each tabs as tab (tab.id)}
@@ -762,6 +823,10 @@ onDestroy(() => silenceDrag());
   background: transparent;
   color: var(--ink-soft);
   user-select: none;
+}
+.focused .tab-item.active {
+  border-color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent);
 }
 .tab-item.pinned {
   flex: none;

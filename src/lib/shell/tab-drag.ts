@@ -12,3 +12,21 @@ export function tabDropIndex(rects: Array<{ left: number; width: number }>, x: n
   const last = rects.length - 1;
   return insertAt > last ? last : insertAt;
 }
+
+type Rect = { left: number; right: number; top: number; bottom: number };
+export type TabDropTarget = "strip" | "new-right" | "other" | null;
+
+/** Hit-test in viewport coordinates even when the source tab has pointer capture. */
+export function tabDropTarget(
+  x: number,
+  y: number,
+  strip: Rect,
+  other: Rect | null,
+  content: Rect | null,
+): TabDropTarget {
+  const contains = (rect: Rect) => x >= rect.left && x < rect.right && y >= rect.top && y < rect.bottom;
+  if (other && contains(other)) return "other";
+  if (content && contains(content) && x >= (content.left + content.right) / 2) return "new-right";
+  if (y >= strip.top && y < strip.bottom) return "strip";
+  return null;
+}

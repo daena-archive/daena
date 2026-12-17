@@ -272,8 +272,8 @@ export const project = {
   ) =>
     invoke<void>("project_save_document", {
       input: { entity_id: entityId, body, format },
-      expected_revision: options?.expectedRevision ?? null,
-      request_id: requestId(options),
+      expectedRevision: options?.expectedRevision ?? null,
+      requestId: requestId(options),
     }),
   saveEntry: (
     input: {
@@ -284,8 +284,8 @@ export const project = {
   ) =>
     invoke<void>("project_save_entry", {
       input,
-      expected_revision: options?.expectedRevision ?? null,
-      request_id: requestId(options),
+      expectedRevision: options?.expectedRevision ?? null,
+      requestId: requestId(options),
     }),
   listFields: (entityId: string) => invoke<FieldValue[]>("project_list_fields", { entityId }),
   setField: (field: FieldValue, options?: MutationOptions) =>

@@ -62,6 +62,7 @@ let {
   onClose = () => {},
   onSelectEntity = (_id: string) => {},
   onOpenEntityInNewTab,
+  redirectEntry,
   isMac = false,
   nav,
 }: {
@@ -75,13 +76,15 @@ let {
   promptTemplates?: PromptTemplate[];
   onClose?: () => void;
   onSelectEntity?: (id: string) => void;
+  redirectEntry?: (id: string) => boolean;
   /** Opens this wiki entry in another tab. A new-tab link does nothing when this is omitted. */
-  onOpenEntityInNewTab?: (id: string) => void;
+  onOpenEntityInNewTab?: (id: string, intent: "new-tab" | "side") => void;
   /** Whether the new-tab modifier is Command (macOS) rather than Ctrl. */
   isMac?: boolean;
   nav?: Snippet;
 } = $props();
 
+let content: HTMLElement;
 // svelte-ignore state_referenced_locally
 let currentId = $state<string | null>(initialEntityId ?? null);
 // svelte-ignore state_referenced_locally
@@ -577,16 +580,16 @@ function resetProfileAsOf() {
 }
 
 function openEntity(id: string, intent?: OpenIntent) {
-  if (intent === "new-tab") {
-    onOpenEntityInNewTab?.(id);
+  if (intent === "new-tab" || intent === "side") {
+    onOpenEntityInNewTab?.(id, intent);
     return;
   }
-  if (id === currentId) return;
+  if (id === currentId || redirectEntry?.(id)) return;
   resetProfileAsOf();
   pushHistory(id);
   currentId = id;
   onSelectEntity(id);
-  document.querySelector(".kb-content")?.scrollTo(0, 0);
+  content?.scrollTo(0, 0);
 }
 
 /** Middle-click (auxclick button 1) opens the entry in a new tab. Other auxclick buttons do nothing. */
@@ -597,7 +600,7 @@ function openEntityOnMiddleClick(event: MouseEvent, id: string) {
 }
 
 function goBack() {
-  if (historyIndex <= 0) return;
+  if (historyIndex <= 0 || redirectEntry?.(history[historyIndex - 1])) return;
   historyIndex -= 1;
   resetProfileAsOf();
   currentId = history[historyIndex];
@@ -605,7 +608,7 @@ function goBack() {
 }
 
 function goForward() {
-  if (historyIndex < 0 || historyIndex >= history.length - 1) return;
+  if (historyIndex < 0 || historyIndex >= history.length - 1 || redirectEntry?.(history[historyIndex + 1])) return;
   historyIndex += 1;
   resetProfileAsOf();
   currentId = history[historyIndex];
@@ -698,7 +701,7 @@ function handleEdit() {
       onOpen={openEntity}
       {isMac} />
 
-    <main class="kb-content">
+    <main class="kb-content" bind:this={content}>
       {#if searchError}<p class="kb-alert" role="alert">Search is unavailable: {searchError}</p>{/if}
       {#if loading && !entity && entities.length === 0}
         <div class="kb-loading" aria-live="polite">Loading knowledge base…</div>

@@ -206,6 +206,7 @@ function createFixture(overrides = {}) {
     resetSelectionShellState: record("resetSelectionShellState"),
     recordShellDeparture: record("recordShellDeparture"),
     redirectEntry: () => false,
+    entrySaved: () => {},
     closePluginWebview: record("closePluginWebview"),
     dismissSettings: async () => {
       calls.push(["dismissSettings"]);
@@ -1145,7 +1146,7 @@ async function openEntry(fixture, id = "a") {
   assert.equal(store.restoredWorkspacePaneDimensions, null);
 
   store.restoredWorkspacePaneDimensions = {
-    collectionWidth: 111,
+    collectionWidth: 255,
     contentWidth: 222,
     inspectorWidth: 333,
     viewportWidth: 1400,
@@ -1153,7 +1154,7 @@ async function openEntry(fixture, id = "a") {
   store.collectionPaneElement = { getBoundingClientRect: () => ({ width: 301.4 }) };
   store.contentPaneElement = { getBoundingClientRect: () => ({ width: 0 }) };
   assert.deepEqual(plain(store.currentWorkspacePaneDimensions()), {
-    collectionWidth: 301,
+    collectionWidth: 255, // The rendered row can be wider than the preferred track.
     contentWidth: 222,
     inspectorWidth: 333,
     viewportWidth: 1400,
@@ -1334,6 +1335,36 @@ async function openEntry(fixture, id = "a") {
   visible = true;
   store.setPanelWidth(900);
   assert.equal(store.currentWorkspacePaneDimensions().viewportWidth, 900);
+  store.destroy();
+}
+
+// A narrow grid stacks all three panels. Their rendered widths must never become desktop preferences.
+{
+  const { store } = createFixture();
+  const stacked = { getBoundingClientRect: () => ({ width: 576 }) };
+  store.collectionPaneElement = store.contentPaneElement = store.inspectorPaneElement = stacked;
+  store.setPanelWidth(610);
+  const captured = store.currentWorkspacePaneDimensions();
+  assert.deepEqual(captured, {
+    viewportWidth: 610,
+    collectionWidth: collectionPaneDefault,
+    contentWidth: 576,
+    inspectorWidth: inspectorPaneDefault,
+  });
+  await store.restoreWorkspacePaneDimensions(captured);
+  store.setPanelWidth(1220);
+  assert.equal(store.activePaneDimensions().collectionWidth, collectionPaneDefault);
+  assert.equal(store.activePaneDimensions().inspectorWidth, inspectorPaneDefault);
+  store.resizeWorkbenchPane("collection", 23);
+  store.resizeWorkbenchPane("inspector", 44);
+  store.setPanelWidth(610);
+  const custom = store.currentWorkspacePaneDimensions();
+  assert.equal(custom.collectionWidth, collectionPaneDefault + 23);
+  assert.equal(custom.inspectorWidth, inspectorPaneDefault + 44);
+  await store.restoreWorkspacePaneDimensions({ ...captured, collectionWidth: 576, inspectorWidth: 576 });
+  store.setPanelWidth(1220);
+  assert.equal(store.activePaneDimensions().collectionWidth, custom.collectionWidth, "old full-row widths are ignored");
+  assert.equal(store.activePaneDimensions().inspectorWidth, custom.inspectorWidth);
   store.destroy();
 }
 
@@ -2046,6 +2077,16 @@ async function openEntry(fixture, id = "a") {
   store.section = "language";
   assert.equal(await store.canLeaveLanguageSection(), true, "a post that fails resolves as may-leave");
   assert.equal(posts.length, 1);
+  let pendingRequest;
+  fixture.project.postPluginWebviewMessage = async (_plugin, _instance, message) => {
+    pendingRequest = message.requestId;
+    store.handleLanguageStateEvent({ kind: "leave-pending", requestId: pendingRequest });
+  };
+  const leave = store.canLeaveLanguageSection();
+  assert.equal(store.languageLeavePending, true, "a folded Language pane must expose a pending prompt");
+  store.handleLanguageStateEvent({ kind: "leave-reply", requestId: pendingRequest, allowed: false });
+  assert.equal(await leave, false);
+  assert.equal(store.languageLeavePending, false, "a refused leave ends the temporary reveal");
   store.destroy();
 }
 {
@@ -2328,11 +2369,341 @@ async function openEntry(fixture, id = "a") {
       });
       f.ctx.recordShellDeparture = (location) => groups.record(f.store, location);
       f.ctx.redirectEntry = (entityId) => groups.redirectEntry(f.store, entityId);
+      f.ctx.entrySaved = (entityId) => groups.entrySaved(f.store, entityId);
       return f.store;
     },
     presentation: (store) => ({ title: store.selected?.name ?? "Home", icon: { kind: "home" } }),
     canLeaveSettings: (store) => canLeaveSettings(store),
   });
+  // Home can cover the old selection while the other group creates its first document.
+  for (const returnVia of ["move", "sidebar"]) {
+    const initial = tabs;
+    const [left, right] = groups.all();
+    const main = fixtures.get("main");
+    const peer = fixtures.get("right");
+    let document = null;
+    main.project.listDocuments = peer.project.listDocuments = async () => (document ? [document] : []);
+    peer.project.saveEntry = async (payload) => {
+      document = { ...payload.document, revision: "r2" };
+    };
+    await left.switchSection("lore");
+    await openEntry(main);
+    assert.equal(left.loadedDocumentRevision, "");
+    await left.openProjectHome();
+    await right.switchSection("lore");
+    await openEntry(peer);
+    right.updateDocumentBody("saved on the right");
+    if (returnVia === "move") {
+      // Restoring the moved tab must supersede any unfinished refresh behind Home.
+      const refresh = deferred();
+      main.project.listDocuments = () => {
+        main.project.listDocuments = peer.project.listDocuments;
+        return refresh.promise;
+      };
+      assert.equal(await groups.apply((state) => moveTabToGroup(state, "b", "main", 4)), true);
+      assert.equal(left.selectedLoading, false);
+      refresh.resolve([]);
+      await Promise.resolve();
+    } else {
+      assert.equal(await groups.apply((state) => closeTab(state, "b", 4, home("fresh"))), true);
+      assert.equal(left.projectHomeOpen, true);
+      await left.switchSection("lore");
+    }
+    assert.equal(left.documentBody, "saved on the right");
+    assert.equal(left.loadedDocumentRevision, "r2");
+    let expectedRevision;
+    main.project.saveEntry = async (payload, options) => {
+      expectedRevision = options.expectedRevision;
+      document = { ...payload.document, revision: "r3" };
+    };
+    left.updateDocumentBody(left.documentBody + " and extended");
+    assert.equal(await left.flushAutoSave(), true);
+    assert.equal(expectedRevision, "r2");
+    assert.equal(document.body, "saved on the right and extended");
+    groups.destroy();
+    groups.install(initial);
+  }
+
+  // The sole source editor can still receive input while the destination graph unmounts.
+  {
+    const initial = tabs;
+    const [left, right] = groups.all();
+    const main = fixtures.get("main");
+    await left.switchSection("lore");
+    await openEntry(main);
+    await right.switchSection("lore");
+    right.sandboxView = { plugin: { id: "daena.lore" }, view: { id: "graph" }, renderer: "webview" };
+    const started = deferred();
+    const resume = deferred();
+    fixtures.get("right").ctx.closePluginWebview = async () => {
+      started.resolve();
+      await resume.promise;
+    };
+    const before = tabs;
+    const move = (state) => moveTabToGroup(state, "a", "right", 4);
+    const moving = groups.apply(move);
+    await started.promise;
+    left.updateDocumentBody("late edit");
+    resume.resolve();
+    assert.equal(await moving, false);
+    assert.equal(tabs, before);
+    assert.deepEqual(groups.all(), [left, right]);
+    assert.equal(left.documentBody, "late edit");
+    assert.equal(left.hasUnsavedChanges, true);
+    assert.equal(right.projectionSandboxOpen("lore"), true);
+    assert.equal(await groups.apply(move), true, "the move can be retried");
+    assert.equal(main.state.storedDocuments.a, "late edit");
+    groups.destroy();
+    groups.install(initial);
+  }
+
+  // Quick Open must show the chosen house even if a retained tree belongs to the peer.
+  {
+    const initial = tabs;
+    const [left, right] = groups.all();
+    const type = "daena.houses:house";
+    fixtures.get("main").state.manifests.houses = { schemas: [{ entityTypes: [{ id: type }] }] };
+    await left.switchSection("houses");
+    await left.switchHousesView("tree");
+    left.treeRootId = "a";
+    await left.switchSection("lore");
+    await right.switchSection("houses");
+    await right.selectEntity(entity("a", { entity_type: type }));
+    tabs = focusGroup(tabs, "main");
+    await left.selectSearchResult(entity("b", { entity_type: type }));
+    assert.equal(left.currentShellLocation().view, "houses");
+    assert.equal(left.currentShellLocation().entityId, "b");
+    assert.equal(right.currentShellLocation().entityId, "a");
+    assert.equal(tabs.activeGroupId, "main");
+    await left.switchHousesView("tree");
+    assert.equal(left.housesView, "houses");
+    assert.equal(tabs.activeGroupId, "right", "the retained tree still checks ownership");
+    groups.destroy();
+    groups.install(initial);
+  }
+
+  // Restoring a tree onto another tree is different from clicking the active Tree button.
+  {
+    const initial = tabs;
+    const [left, right] = groups.all();
+    for (const [store, id] of [
+      [left, "a"],
+      [right, "b"],
+    ]) {
+      await store.switchSection("houses");
+      await store.switchHousesView("tree");
+      store.treeRootId = id;
+      store.treeSession = { houseId: id, expansions: [id], selectedPersonId: null, selectedRelationshipId: null };
+    }
+    const session = plain(left.treeSession);
+    window.requestAnimationFrame = (callback) => callback();
+    assert.equal(await groups.apply((state) => moveTabToGroup(state, "a", "right", 4)), true);
+    delete window.requestAnimationFrame;
+    assert.equal(right.treeRootId, "a");
+    assert.deepEqual(plain(right.treeSession), session);
+    assert.deepEqual(plain(activeTab(tabs).location.moduleState), session);
+    await right.switchHousesView("tree");
+    assert.equal(right.treeRootId, null);
+    assert.equal(right.treeSession, null);
+    groups.destroy();
+    groups.install(initial);
+  }
+
+  // Project/window close must drain input again after the native close sweep.
+  {
+    const initial = tabs;
+    const [left, right] = groups.all();
+    await left.switchSection("lore");
+    await openEntry(fixtures.get("main"));
+    await right.switchSection("lore");
+    right.sandboxView = { plugin: { id: "daena.lore" }, view: { id: "graph" }, renderer: "webview" };
+    assert.equal(await groups.guard(), null);
+    left.editorRef = {
+      flushPendingChanges() {
+        left.editorRef = null;
+        left.updateDocumentBody("typed during close");
+      },
+    };
+    assert.equal(groups.draftsClean(), false);
+    assert.equal(left.hasUnsavedChanges, true);
+    assert.equal(await groups.guard(), null, "retry saves the delayed edit");
+    assert.equal(fixtures.get("main").state.storedDocuments.a, "typed during close");
+    assert.equal(groups.draftsClean(), true);
+    groups.destroy();
+    groups.install(initial);
+  }
+
+  // Archiving on the right also invalidates selections covered by Home on the left.
+  {
+    const initial = tabs;
+    const [left, right] = groups.all();
+    await left.switchSection("lore");
+    await openEntry(fixtures.get("main"));
+    await left.openLoreWiki("a");
+    await left.openProjectHome();
+    await right.switchSection("lore");
+    await openEntry(fixtures.get("right"));
+    groups.entryRemoved("a");
+    assert.equal(right.selected, null);
+    assert.equal(left.projectHomeOpen, true);
+    assert.equal(left.loreWikiEntityId, null);
+    await groups.apply((state) => closeTab(state, "b", 4, home("fresh")));
+    await left.switchSection("lore");
+    assert.equal(left.currentShellLocation().entityId, null);
+    assert.equal(left.selected, null);
+    assert.equal(left.documentBody, "");
+    await openEntry(fixtures.get("main"), "b");
+    left.treeRootId = "a";
+    left.treeSession = { houseId: "a", expansions: [] };
+    groups.entryRemoved("a");
+    assert.equal(left.treeRootId, null);
+    assert.equal(left.treeSession, null);
+    assert.equal(left.selected.id, "b", "unrelated selections survive");
+    groups.destroy();
+    groups.install(initial);
+  }
+
+  // Quick Open must leave the old article and honor a refused Settings leave.
+  {
+    const initial = tabs;
+    const [left, right] = groups.all();
+    const main = fixtures.get("main");
+    const [a, b] = main.state.entities;
+    await left.switchSection("lore");
+    await left.openLoreWiki(a.id);
+    await left.selectSearchResult(b);
+    assert.equal(left.loreWikiOpen, false);
+    assert.equal(left.loreWikiEntityId, null);
+    assert.equal(left.currentShellLocation().view, "library");
+    assert.equal(left.currentShellLocation().entityId, b.id);
+    await right.switchSection("lore");
+    await right.selectEntity(a);
+    assert.equal(right.currentShellLocation().entityId, a.id);
+    right.clearSelection();
+    left.showSettings = true;
+    left.settingsSurface = "project";
+    left.projectSection = "fields";
+    const history = plain(groups.tab(left).history);
+    const dismiss = main.ctx.dismissSettings;
+    main.ctx.dismissSettings = async () => false;
+    await left.selectSearchResult(a);
+    assert.equal(left.showSettings, true);
+    assert.equal(left.selected.id, b.id);
+    assert.deepEqual(plain(groups.tab(left).history), history);
+    main.ctx.dismissSettings = dismiss;
+    await left.selectSearchResult(a);
+    assert.equal(left.showSettings, false);
+    assert.equal(left.currentShellLocation().entityId, a.id);
+    assert.equal(groups.tab(left).history.back.at(-1).kind, "project");
+    groups.destroy();
+    groups.install(initial);
+  }
+
+  // A newly created house uses the entry view even when the peer owns the old tree.
+  {
+    const initial = tabs;
+    const [left, right] = groups.all();
+    const type = "daena.houses:house";
+    await left.switchSection("houses");
+    await left.switchHousesView("tree");
+    left.treeRootId = "a";
+    await left.switchSection("lore");
+    await right.switchSection("houses");
+    await right.selectEntity(entity("a", { entity_type: type }));
+    left.showEntryWorkspace("houses");
+    await left.selectEntity(entity("b", { entity_type: type }), false);
+    assert.equal(left.currentShellLocation().view, "houses");
+    assert.equal(left.currentShellLocation().entityId, "b");
+    assert.equal(right.currentShellLocation().entityId, "a");
+    assert.equal(left.treeRootId, "a", "manual return to Tree retains its previous root");
+    groups.destroy();
+    groups.install(initial);
+  }
+
+  // A save can finish successfully while newer input is still pending in the destination.
+  {
+    const initial = tabs;
+    const [destination, source] = groups.all();
+    const fixture = fixtures.get("main");
+    destination.projectHomeOpen = false;
+    await openEntry(fixture);
+    const save = fixture.project.saveEntry;
+    const started = deferred();
+    const resume = deferred();
+    fixture.project.saveEntry = async (data) => {
+      started.resolve();
+      await resume.promise;
+      await save(data);
+    };
+    destination.updateDocumentBody("first edit");
+    const refuse = () => assert.fail("navigation must keep the newer draft in the original tab");
+    const opening = groups.openToSide(source, "side", undefined, refuse);
+    await started.promise;
+    destination.updateDocumentBody("last edit");
+    resume.resolve();
+    assert.equal(await opening, false);
+    assert.equal(fixture.state.storedDocuments.a, "first edit");
+    assert.equal(destination.documentBody, "last edit");
+    assert.equal(destination.hasUnsavedChanges, true);
+    assert.equal(groups.tab(destination).id, "a");
+    fixture.project.saveEntry = save;
+
+    // Even an editor debounce that fires during native release must be observed before clearSelection.
+    const release = destination.releasePluginView.bind(destination);
+    destination.releasePluginView = async () => {
+      await release();
+      destination.editorRef = { flushPendingChanges: () => destination.updateDocumentBody("debounced input") };
+    };
+    assert.equal(await groups.openToSide(source, "side", undefined, refuse), false);
+    assert.equal(destination.documentBody, "debounced input");
+    assert.equal(groups.tab(destination).id, "a");
+    destination.editorRef = null;
+
+    // Backups and Markdown exports flush both sides, including a folded editor, without leave prompts.
+    source.projectHomeOpen = false;
+    await openEntry(fixtures.get("right"), "b");
+    source.updateDocumentBody("right draft");
+    destination.setPanelWidth(0);
+    source.canLeaveLanguageSection = async () => assert.fail("export must not navigate");
+    assert.equal(await groups.flushDrafts(), true);
+    assert.equal(fixture.state.storedDocuments.a, "debounced input");
+    assert.equal(fixtures.get("right").state.storedDocuments.b, "right draft");
+    destination.updateDocumentBody("conflicted");
+    destination.documentConflict = { paths: [], diagnostics: [] };
+    assert.equal(await groups.flushDrafts(), false, "an unsavable folded draft blocks export");
+    groups.destroy();
+    groups.install(initial);
+  }
+
+  // Returning from Tree must not revive a House now being edited by the peer, or vice versa.
+  {
+    const initial = tabs;
+    const [left, right] = groups.all();
+    const house = entity("a", { entity_type: "daena.houses:house" });
+    await left.switchSection("houses");
+    await left.selectEntity(house);
+    await left.switchHousesView("tree");
+    await right.switchSection("houses");
+    await right.selectEntity(house);
+    tabs = focusGroup(tabs, "main");
+    const history = plain(groups.tab(left).history);
+    await left.switchHousesView("houses");
+    assert.equal(left.housesView, "tree");
+    assert.equal(left.currentShellLocation().entityId, null);
+    assert.deepEqual(plain(groups.tab(left).history), history);
+    assert.equal(groups.get(tabs.activeGroupId), right);
+    right.clearSelection();
+    await left.switchHousesView("houses");
+    left.treeRootId = "b";
+    await right.selectEntity(entity("b"));
+    tabs = focusGroup(tabs, "main");
+    await left.switchHousesView("tree");
+    assert.equal(left.housesView, "houses");
+    assert.equal(groups.get(tabs.activeGroupId), right);
+    groups.destroy();
+    groups.install(initial);
+  }
+
   // A different editor can open the destination during a save. A losing
   // selection or tab switch must not consume history or detach the old view.
   {
@@ -2649,7 +3020,85 @@ async function openEntry(fixture, id = "a") {
   assert.equal(right.currentShellLocation().kind, "home");
   assert.equal(groups.tab(right).id, "new-home");
   assert.equal(findTab(tabs, origin.id).tab.location.section, "fields");
+
+  // Opening to the side guards only the destination, including when it's folded.
+  const destination = background;
+  const source = right;
+  source.flushAutoSave = async () => assert.fail("the initiating editor stays live");
+  const oldSide = tabs;
+  destination.flushAutoSave = async () => false;
+  assert.equal(await groups.openToSide(source, "refused", "a", unexpectedNavigation), false);
+  assert.equal(tabs, oldSide);
+  const delayed = deferred();
+  destination.flushAutoSave = () => delayed.promise;
+  const pendingSide = groups.openToSide(source, "late", "a", unexpectedNavigation);
+  source.projectHomeOpen = false;
+  source.selected = rightFixture.state.entities.find((entity) => entity.id === "a");
+  delayed.resolve(true);
+  assert.equal(await pendingSide, false, "the source acquired the entry during the destination save");
+  assert.equal(findTab(tabs, "late"), null);
+  assert.equal(await groups.openToSide(source, "duplicate", "a", unexpectedNavigation), false);
+  assert.equal(await groups.openToSide(source, "peer", "b", unexpectedNavigation), false);
+  assert.equal(groups.get(tabs.activeGroupId), destination);
+  tabs = focusGroup(tabs, groups.owner(source).id);
+  destination.flushAutoSave = async () => true;
+  const count = groups.owner(destination).tabs.length;
+  const prior = groups.tab(source).id;
+  assert.equal(
+    await groups.openToSide(source, "side", undefined, async (target) => {
+      assert.equal(target, destination);
+      assert.equal(target.selected, null);
+      await target.switchSection("lore");
+    }),
+    true,
+  );
+  assert.equal(groups.owner(destination).tabs.length, count + 1);
+  assert.equal(activeTab(tabs).id, "side");
+  assert.equal(source.selected.id, "a");
+  assert.equal(groups.tab(source).id, prior);
+  assert.equal(groups.all().length, 2);
   groups.destroy();
+
+  tabs = createTabsState(home("start"), "main", 1);
+  groups.install(tabs);
+  const initialStore = groups.get("main");
+  initialStore.flushAutoSave = async () => assert.fail("opening a second group should not leave the first");
+  assert.equal(
+    await groups.openToSide(initialStore, "created", "b", async (target) => {
+      assert.notEqual(target, initialStore);
+      await target.switchSection("lore");
+      await target.selectEntity(rightFixture.state.entities.find((entity) => entity.id === "b"));
+    }),
+    true,
+  );
+  assert.equal(groups.all().length, 2);
+  assert.equal(activeTab(tabs).location.entityId, "b");
+  assert.equal(groups.tab(initialStore).id, "start");
+  assert.equal(groups.get(tabs.activeGroupId).selected.id, "b");
+  groups.destroy();
+}
+
+// Tauri maps top-level argument names to camelCase. A snake_case revision silently disables conflict detection.
+{
+  const { project } = await import("../src/lib/project/client.ts");
+  const calls = [];
+  window.__TAURI_INTERNALS__ = {
+    invoke: async (cmd, args) => {
+      calls.push({ cmd, args });
+    },
+  };
+  try {
+    const options = { expectedRevision: "loaded-revision", requestId: "request-id" };
+    const document = { entity_id: "a", body: "draft", format: "markdown" };
+    await project.saveEntry({ document, fields: [] }, options);
+    await project.saveDocument("a", "draft", "markdown", options);
+    assert.deepEqual(calls, [
+      { cmd: "project_save_entry", args: { input: { document, fields: [] }, ...options } },
+      { cmd: "project_save_document", args: { input: document, ...options } },
+    ]);
+  } finally {
+    delete window.__TAURI_INTERNALS__;
+  }
 }
 
 // Each mounted vector editor releases only its own registration, including stale cleanup after a remount.

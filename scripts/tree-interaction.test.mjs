@@ -41,6 +41,15 @@ const locationView = await read("src/lib/location/LocationView.svelte");
 // updateRelationshipField (which bumps the kinship tree on kinship links) moved into the location store.
 const locationStore = await read("src/lib/location/location-store.svelte.ts");
 
+assert.match(locationView, /<TreeSurface[\s\S]*?redirectEntry=\{loc\.ctx\.redirectEntry\}/);
+for (const loader of ["loadRoot", "loadHouse"]) {
+  const start = surface.indexOf("async function " + loader + "(");
+  const load = surface.slice(start, surface.indexOf("\n}", start));
+  assert.match(
+    load,
+    /if \(redirectRoot\(id\)\) return;[\s\S]*await [\s\S]*if \(signal\.aborted \|\| redirectRoot\(id\)\) return;[\s\S]*rootId = id;/,
+  );
+}
 assert.match(surface, /TREE_SCOPES\.membersPlusImmediateFamily/);
 assert.match(surface, /aria-label="House tree scope"/);
 assert.match(surface, /aria-label="Back to people and houses"/);

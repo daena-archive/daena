@@ -104,6 +104,27 @@ assert.match(rowActions, /ENTITY_ACTIONS\.editIdentity/);
 assert.match(rowActions, /ENTITY_ACTIONS\.archive/);
 assert.match(rowActions, /ENTITY_ACTIONS\.openTree/);
 assert.match(rowActions, /archiveConfirmOptions/);
+assert.match(
+  shell,
+  /if \(options\?\.removed && options\.entityId\) \{\s*locations\.entryRemoved\(options\.entityId\);/,
+);
+assert.match(
+  shell,
+  /loc\.showEntryWorkspace\(section\);\s*loc\.applyCollectionTabForEntityType\(option\.template\.entityType\)/,
+);
+for (const [component] of locationView.matchAll(/<EntityRowActions\b[\s\S]*?\/>/g)) {
+  assert.match(component, /\{focused\}/, "each row receives its own panel's focus state");
+}
+const runAction = rowActions.slice(
+  rowActions.indexOf("async function run("),
+  rowActions.indexOf("async function runArchive"),
+);
+assert.match(runAction, /close\(\{ restoreFocus: false \}\);\s*await action\(\);/);
+assert.match(
+  runAction,
+  /await tick\(\);\s*if \(focused && action !== onOpenToSide\) triggerEl\?\.focus\(\)/,
+  "a duplicate redirect must settle before the menu decides whether to return focus",
+);
 assert.match(rowActions, /position:\s*fixed/);
 assert.match(rowActions, /touch-target-min/);
 assert.match(rowActions, /document\.contains\(triggerEl\)/);

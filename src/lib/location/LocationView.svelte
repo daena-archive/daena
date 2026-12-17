@@ -136,6 +136,12 @@ import type { RelationshipFieldGroup } from "$lib/modules/contributed-fields";
 // opening a different surface never creates another copy of the project or its services.
 interface Props {
   loc: LocationStore;
+  constrained: boolean;
+  focused: boolean;
+  closingWebview: boolean;
+  blockedWebview: boolean;
+  onMoveToOtherSide: () => void;
+  onFocusGroup: () => void;
   panelId: string;
   activeTabId: string;
   themePreference: ThemePreference;
@@ -196,7 +202,7 @@ interface Props {
     navigateShellHistory: (direction: "back" | "forward") => Promise<void>;
     openInNewTab: (
       navigate: (store: LocationStore) => Promise<unknown>,
-      options: { entityId: string },
+      options: { entityId: string; group?: "same" | "other" },
       owner: LocationStore,
     ) => Promise<void>;
     openProjectCenterTab: (nextSection?: ProjectSection) => Promise<void>;
@@ -393,6 +399,12 @@ interface Props {
 
 let {
   loc,
+  constrained,
+  focused,
+  closingWebview,
+  blockedWebview,
+  onMoveToOtherSide,
+  onFocusGroup,
   panelId,
   activeTabId,
   themePreference,
@@ -585,21 +597,12 @@ function emptyEditorKicker() {
   return tab.label.toUpperCase();
 }
 
-let constrained = $state(false);
-
 function observePanel(panel: HTMLElement) {
-  const main = panel.closest(".app-main");
-  const measure = () => {
-    const width = panel.getBoundingClientRect().width;
-    loc.setPanelWidth(width);
-    if (width <= 0) return;
-    // A narrower panel supplies its own breakpoints, even if the window hasn't resized.
-    constrained = !main || width < main.getBoundingClientRect().width;
-  };
+  const measure = () => loc.setPanelWidth(panel.getBoundingClientRect().width);
   untrack(measure);
   const observer = new ResizeObserver(measure);
   observer.observe(panel);
-  if (main) observer.observe(main);
+
   // Handles and visibility toggles can resize the columns without resizing the panel.
   for (const pane of [loc.collectionPaneElement, loc.contentPaneElement, loc.inspectorPaneElement]) {
     if (pane) observer.observe(pane);
@@ -612,7 +615,10 @@ function observePanel(panel: HTMLElement) {
   class="location-view"
   class:constrained
   {@attach observePanel}
+  onpointerdowncapture={onFocusGroup}
+  onfocusin={onFocusGroup}
   role="tabpanel"
+  data-tab-id={activeTabId}
   id={panelId}
   aria-labelledby={`shell-tab-${activeTabId}`}
   class:fill-surface={Boolean(loc.sandboxView) || languagePaneShown || writingWebviewShown || loc.mapSurfaceOpen}>
@@ -623,7 +629,14 @@ function observePanel(panel: HTMLElement) {
       activeView={loc.currentWorkspaceLocationView()}
       onSelect={(view) => void loc.openWorkspaceView(view)} />
   {/snippet}
-  {#if loc.showSettings && loc.settingsSurface === "application"}
+  {#if closingWebview}
+    <div role="status">Closing plugin view…</div>
+  {:else if blockedWebview}
+    <div class="webview-notice">
+      <p>Only one plugin view can be open at a time.</p>
+      <button class="quiet-button" type="button" onclick={onMoveToOtherSide}>Move tab to other side</button>
+    </div>
+  {:else if loc.showSettings && loc.settingsSurface === "application"}
     <SettingsView
       bind:section={loc.settingsSection}
       version={displayVersion}
@@ -1079,6 +1092,7 @@ function observePanel(panel: HTMLElement) {
         manifest={workspace.manifestForWorkspaceSection("lore")!}
         enabledManifests={modules.filter((module) => module.enabled)}
         initialEntityId={loc.loreWikiEntityId}
+        redirectEntry={loc.ctx.redirectEntry}
         projectId={projectInfo?.root ?? ""}
         aiEnabled={projectInfo?.aiEnabled ?? false}
         imageProvider={aiSettings.imageProvider}
@@ -1089,8 +1103,15 @@ function observePanel(panel: HTMLElement) {
           const ent = entities.find((e) => e.id === id);
           if (ent) void loc.selectEntity(ent);
         }}
-        onOpenEntityInNewTab={(id) =>
-          void navigation.openInNewTab((store) => store.openLoreWiki(id), { entityId: id }, loc)}
+        onOpenEntityInNewTab={(id, intent) =>
+          void navigation.openInNewTab(
+            async (store) => {
+              if (intent === "side") await store.switchSection("lore");
+              await store.openLoreWiki(id);
+            },
+            { entityId: id, group: intent === "side" ? "other" : "same" },
+            loc,
+          )}
         nav={workspaceViewNavShown ? workspaceViewSwitcher : undefined} />
     </SpecializedSurface>
   {:else if loc.section === "houses" && loc.housesView === "tree"}
@@ -1108,6 +1129,7 @@ function observePanel(panel: HTMLElement) {
         })}
         projectId={projectInfo?.root ?? ""}
         initialRootId={loc.treeRootId}
+        redirectEntry={loc.ctx.redirectEntry}
         initialSession={loc.treeSession}
         restoreNonce={loc.treeRestoreNonce}
         kinshipRefreshEpoch={loc.kinshipRefreshEpoch}
@@ -1118,7 +1140,7 @@ function observePanel(panel: HTMLElement) {
         onOpenHouseEntry={(houseId) => {
           void (async () => {
             const entity = await project.getEntity(houseId);
-            if (!entity) return;
+            if (!entity || loc.ctx.redirectEntry(houseId)) return;
             entityActions.upsertEntityInCache(entity);
             loc.section = "houses";
             loc.housesView = "houses";
@@ -1578,9 +1600,11 @@ function observePanel(panel: HTMLElement) {
                   ><strong>{entity.name}</strong><small>{outlineRoleLabel(node, hasParent)}</small></span>
               </button>
               <EntityRowActions
+                {focused}
                 entityName={entity.name}
                 onOpen={() => void loc.selectEntity(entity)}
                 onOpenInNewTab={() => navigation.openEntityWithIntent(entity, "new-tab")}
+                onOpenToSide={() => navigation.openEntityWithIntent(entity, "side")}
                 onEditIdentity={() => void entityActions.openEntityEditDialog(entity)}
                 onArchive={() => void entityActions.archiveEntity(entity)}
                 contextHost=".collection-item" />
@@ -1636,10 +1660,12 @@ function observePanel(panel: HTMLElement) {
                         ><strong>{entity.name}</strong><small>{collectionRowSubtitle(entity)}</small></span>
                     </button>
                     <EntityRowActions
+                      {focused}
                       entityName={entity.name}
                       openTree={loc.section === "houses" && entity.entity_type === HOUSE_TYPE}
                       onOpen={() => void loc.selectEntity(entity)}
                       onOpenInNewTab={() => navigation.openEntityWithIntent(entity, "new-tab")}
+                      onOpenToSide={() => navigation.openEntityWithIntent(entity, "side")}
                       onEditIdentity={() => void entityActions.openEntityEditDialog(entity)}
                       onArchive={() => void entityActions.archiveEntity(entity)}
                       onOpenTree={() => void navigation.openHouseTree(entity)}
@@ -1667,10 +1693,12 @@ function observePanel(panel: HTMLElement) {
                   ><strong>{entity.name}</strong><small>{collectionRowSubtitle(entity)}</small></span>
               </button>
               <EntityRowActions
+                {focused}
                 entityName={entity.name}
                 openTree={loc.section === "houses" && entity.entity_type === HOUSE_TYPE}
                 onOpen={() => void loc.selectEntity(entity)}
                 onOpenInNewTab={() => navigation.openEntityWithIntent(entity, "new-tab")}
+                onOpenToSide={() => navigation.openEntityWithIntent(entity, "side")}
                 onEditIdentity={() => void entityActions.openEntityEditDialog(entity)}
                 onArchive={() => void entityActions.archiveEntity(entity)}
                 onOpenTree={() => void navigation.openHouseTree(entity)}
@@ -1841,6 +1869,7 @@ function observePanel(panel: HTMLElement) {
                 {:else if loc.mapsEditorMode === "vector"}
                   {#key `${loc.mapsEditorKey}:${loc.mapReloadCounter}`}
                     <NativeVectorMapEditor
+                      {focused}
                       session={loc.vectorSession}
                       mapId={loc.mapsEditorKey.startsWith("draft-") ? undefined : (mapId ?? undefined)}
                       picking={Boolean(loc.mapPickPending)}
@@ -2578,6 +2607,11 @@ function observePanel(panel: HTMLElement) {
 </div>
 
 <style>
+.webview-notice {
+  padding: 48px 20px;
+  text-align: center;
+  color: var(--ink-soft);
+}
 .location-view {
   min-width: 0;
 }

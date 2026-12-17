@@ -15,8 +15,10 @@ let {
   openTree = false,
   openInLabel = "",
   disabled = false,
+  focused = true,
   onOpen,
   onOpenInNewTab,
+  onOpenToSide,
   onEditIdentity,
   onArchive,
   onOpenTree,
@@ -31,8 +33,10 @@ let {
   /** Author-facing destination for Open in… (for example "Lore"). */
   openInLabel?: string;
   disabled?: boolean;
+  focused?: boolean;
   onOpen: () => void | Promise<void>;
   /** Shown after Open when set. */
+  onOpenToSide?: () => void | Promise<void>;
   onOpenInNewTab?: () => void | Promise<void>;
   onEditIdentity: () => void | Promise<void>;
   onArchive: () => void | Promise<void>;
@@ -127,9 +131,12 @@ function moveMenuFocus(event: KeyboardEvent) {
 }
 
 async function run(action: () => void | Promise<void>) {
-  close({ restoreFocus: true });
+  close({ restoreFocus: false });
   await action();
-  queueMicrotask(() => triggerEl?.focus());
+  // Navigation may have redirected to the other group. Focusing this
+  // trigger would immediately activate the original panel again.
+  await tick();
+  if (focused && action !== onOpenToSide) triggerEl?.focus();
 }
 
 async function runArchive() {
@@ -147,7 +154,7 @@ async function runArchive() {
     // Successful archive unmounts this row; the shell moves focus to the next control.
     // On failure the trigger remains mounted, so restore focus here.
     queueMicrotask(() => {
-      if (triggerEl && document.contains(triggerEl)) triggerEl.focus();
+      if (focused && triggerEl && document.contains(triggerEl)) triggerEl.focus();
     });
   }
 }
@@ -213,6 +220,9 @@ $effect(() => {
     <div bind:this={menuEl} class="row-actions-menu" role="menu" aria-label={label} style={menuPlacement}>
       {#if open}
         <button type="button" role="menuitem" onclick={() => void run(onOpen)}>{ENTITY_ACTIONS.open}</button>
+        {#if onOpenToSide}<button type="button" role="menuitem" onclick={() => void run(onOpenToSide)}
+            >{ENTITY_ACTIONS.openToSide}</button
+          >{/if}
         {#if onOpenInNewTab}
           <button type="button" role="menuitem" onclick={() => void run(onOpenInNewTab)}
             >{ENTITY_ACTIONS.openInNewTab}</button>

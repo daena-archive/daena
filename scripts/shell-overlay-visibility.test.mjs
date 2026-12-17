@@ -89,7 +89,7 @@ assert.match(
 );
 assert.match(
   shell,
-  /const visible = !modalOverlayOpen && !popoverOverlapsWebview;/,
+  /const visible =\s*!modalOverlayOpen && !popoverOverlapsWebview && !splitDrop && \(!folded \|\| loc === foldedStore\)/,
   "a webview is hidden by a modal, or by a popover that overlaps it",
 );
 
@@ -97,9 +97,11 @@ assert.match(sandboxView, /class="sandbox-view-container"/, "the placeholder sel
 assert.match(projectSwitcher, /class="project-menu" role="menu" data-shell-popover="project-menu"/);
 assert.match(statusCenter, /class="status-popover"\s+data-shell-popover="status-center"/);
 
-// The overlap check treats every .sandbox-view-container as covering every embedded webview. That is only sound
-// while the Language pane, the Writing pane and the sandbox views are exclusive branches; a new mount must re-check
-// this assumption. The Writing pane requires `!sandboxView` and sits in the same `{#if}` chain as the Language pane.
+assert.match(sandboxView, /data-plugin-id=\{pluginId\}/);
+assert.match(sandboxView, /data-instance-id=\{instanceId\}/);
+assert.match(measuring, /covered.push\(\{ pluginId, instanceId \}\)/);
+assert.match(shell, /ref.pluginId === pluginId && ref.instanceId === shownWebviewInstance/);
+assert.match(shell, /const loc = webviewOwner;/);
 const sandboxMounts = locationView.match(/<SandboxView[\s>]/g) ?? [];
 assert.equal(sandboxMounts.length, 4, "four SandboxView mounts; re-check measureAnchoredPopovers if this changes");
 

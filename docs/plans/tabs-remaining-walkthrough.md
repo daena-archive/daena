@@ -6,11 +6,11 @@ checkpoint should leave the app building and the checks green.
 Read this whole file before you start. Where it disagrees with an older plan
 document, this file wins. Update the older document to match what you build.
 
-**Resume at 5.4c.** Keep-alive, the location store, the location view and
+**Resume at 5.5.** Keep-alive, the location store, the location view and
 store-local workbench state are on `main` through `5069c42`. Steps 5.4a
-and 5.4b are implemented in the `tabs-remaining` worktree. The shell
-manages both stores and still renders a single strip and panel. Run the
-desktop checks below before enabling the split.
+and 5.4b landed on `tabs-remaining` in `80a34b9`. Step 5.4c renders both
+groups and retains one hosted plugin view. See the branch report for
+native checks and remaining desktop coverage.
 
 ## Completion plan
 
@@ -1166,3 +1166,151 @@ All ten checks in section 0 passed. Svelte reported zero errors and
 warnings. Rust reported 295 passed and 3 ignored. The build emitted the
 two existing OpenLayers unused-import warnings. Prettier and
 `git diff --check` passed.
+
+### 2026-12-17 · 5.4c split layout
+
+`80a34b9` added the two-group model, migration, entry guard and editor
+ownership in 5.4a–b. The 5.4c changes are uncommitted on `tabs-remaining`.
+
+Both groups now render their own linked strip and panel. The divider
+aligns the strips, accepts drag and arrow keys and resets on double-click.
+Below 960px of content width the topbar switches between the two mounted
+panels. Focus selects the navigation and shortcut target. The saved ratio
+survives temporary width constraints. Tab menus and drag targets move tabs
+between groups. The rail, rows, wiki and Quick Open can open to the side.
+The destination runs its leave guards and rechecks entry ownership after
+a delayed save. The source editor stays in place.
+
+One native plugin view can be hosted at a time. Its instance stays with
+its tab across focus changes and folds. The other group offers to move
+its tab if it also needs a webview. A pending Language leave prompt
+temporarily reveals a folded child. Simultaneous native views and native
+focus routing follow in 5.5. Move and focus shortcuts follow in 5.6.
+
+The native conflict check exposed a pre-existing save bug. Tauri ignored
+the snake_case revision argument and a stale draft overwrote a newer
+document. The entry and document save calls now send top-level
+`expectedRevision` and `requestId`. Nested document fields are unchanged.
+Scoping search to the owning rich text editor required rebuilding the
+Writing and Language bundles.
+
+Regression tests cover side opens, refused and delayed saves, duplicate
+targets, folded Language prompts, save arguments, Alt intent, drop zones
+and divider limits. Shell, overlay, Writing and pool source checks now
+follow the group-specific controls, visibility, navigation and awaited
+leave decision. All ten section 0 checks passed. Svelte reported zero
+errors and warnings. Rust reported 295 passed and 3 ignored. The build
+emitted the two existing OpenLayers warnings. Plugin drift, Prettier and
+`git diff --check` passed.
+
+A temporary offscreen WKWebView fixture ran 30 checks on the compiled
+shell with mocked project calls. These covered tab and panel linkage,
+dragging, focus, resizing, fold and restore, menus, Quick Open, duplicate
+entry handling and visibility of the single plugin view.
+
+A Tauri debug fixture used a temporary project and real project commands.
+The native close button triggered acknowledgement and confirmation with
+two pending Lore drafts. Restart restored both bodies, the focused group
+and the divider. Conflicts blocked stale saves, reload read the external
+body and explicit overwrite saved the draft. Renaming updated both
+strips. Back and Forward on the left preserved Writing on the right.
+Writing kept the same ready instance through folding and widening.
+Language opened and closed cleanly. The fixture varied the content width
+at 960px and 959px. A separate AppKit probe checked focus release on hide.
+
+Add these cases to the manual checklist above, in risk order.
+
+1. Quit with unsent Writing input or a dirty folded Language editor. Cancel
+   a leave prompt, check both drafts and retry the close.
+2. Type into a native editor, fold it away and type on the visible side.
+   Check keyboard focus and undo when returning.
+3. Resize the actual window and repeat in macOS fullscreen. Check native
+   bounds and popover overlap while dragging and switching groups.
+4. In 5.5, edit two manuscripts at once. Check each document's undo history,
+   modal and popover visibility, and teardown of just one editor.
+
+### 2026-12-17 · 5.4c review fixes
+
+A side open now stops if the destination receives more input during a
+save or cleanup. The existing tab stays open with the new draft. Backups
+and Markdown export flush both groups and stop on a failed save. Houses
+and Tree check ownership before revealing a retained entry or committing
+a new root. The hover card carries the originating tab through the click.
+
+At 610px the stacked grid measured both side panes as 576px. History
+reused those measurements as desktop column widths. It now captures the
+preferred collection and inspector widths and ignores out-of-range
+values from older snapshots. The native app restored the 245px and 290px
+defaults after returning to one group, then preserved custom widths of
+268px and 334px through another split and restore.
+
+Store tests exercise delayed edits, folded drafts, failed saves, retained
+Houses and Tree selections, and default and custom pane sizing. Shell
+and tree checks cover callback routing and ownership around async loads.
+The unload check follows the shared draft check. The offscreen WKWebView
+reproductions passed with mocked project calls, including both backup
+commands and hover-card Alt-click. All 30 prior split checks passed.
+The Tauri fixture exported both pending edits to separate Markdown files
+and saved both drafts on close. The native backup folder pickers were
+not exercised.
+
+All ten section 0 checks passed. Svelte reported zero errors and warnings.
+Rust reported 295 passed and 3 ignored. The build retained the two existing
+OpenLayers warnings. Prettier and `git diff --check` passed.
+
+### 2026-12-17 · 5.4c follow-up review
+
+A moved entry reloads its document, fields and revisions even when Home
+covered the same selection. Saving also refreshes a clean selection behind
+another surface so returning through the sidebar sees the latest edit.
+Tab changes check for late input after plugin teardown and restore the
+previous surfaces if the move stops. Quick Open shows the chosen House.
+Moving a tree onto another tree keeps its root and session. Clicking the
+active Tree button still returns to the landing page.
+
+Store regressions cover both return paths, a delayed read, the next save's
+expected revision, typing during unmount, retrying the move, House ownership
+and the incoming tree session. All 30 rendered split checks and the delayed
+unmount scenario passed in an offscreen WKWebView.
+
+In Tauri, moving an entry back preserved the first saved text through a
+second edit. Closing the side tab and returning through the sidebar showed
+the latest text and the revision on disk. Quick Open showed Birch beside
+Oak, and moving the Oak tree onto the Birch tree retained Oak. A test
+fixture delayed the real graph unmount and injected an edit during that
+wait. Both tabs stayed open, the graph remounted, the edit autosaved and
+retrying the move preserved it. Both native test windows closed cleanly.
+
+All ten section 0 checks passed. Svelte reported zero errors and warnings.
+Rust reported 295 passed and 3 ignored. The build retained the two existing
+OpenLayers warnings. Prettier and `git diff --check` passed.
+
+### 2026-12-17 · 5.4c close and navigation regressions
+
+Project and window close now share a leave check. Once the prompts finish,
+the shell stops accepting input, closes the native views and drains pending
+edits in both groups. A late draft cancels the close and the plugin mounts
+again. Archiving clears retained selections and roots in both groups.
+Selection changes leave portable-file diagnostics in place.
+
+Quick Open leaves Wiki and respects the Settings leave prompt. Entry
+creation and search both open Houses in the entry view. A row menu waits
+for focus changes before deciding whether to return focus to its trigger.
+
+The store tests exercise late debounced input and retry, an archived entry
+under Home, Wiki navigation, a refused Settings leave and a retained tree
+owned by the peer. Shell and lifecycle checks cover the close sequence,
+diagnostics, creation and row focus. All 30 rendered split checks passed.
+
+In temporary Tauri projects, the fixture injected a draft while the real
+graph closed. Project close and window close both stopped, remounted the
+graph and autosaved the late edit. Both retries succeeded. Reopening the
+project restored the text. Returning from Home after archive showed no
+editor for the deleted entry. Quick Open left Wiki and Settings, creating
+Elm showed it beside Oak, and all three row open actions focused the
+existing editor. A simulated portable-file change kept both editors
+read-only through a side open.
+
+All ten section 0 checks passed. Svelte reported zero errors and warnings.
+Rust reported 295 passed and 3 ignored. The build retained the two existing
+OpenLayers warnings. Prettier and `git diff --check` passed.

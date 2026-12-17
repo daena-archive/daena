@@ -207,7 +207,12 @@ onMount(() => {
 </script>
 
 <section class="sandbox-view-shell" aria-label={title}>
-  <div bind:this={container} class="sandbox-view-container" aria-busy={!hostMounted}>
+  <div
+    bind:this={container}
+    class="sandbox-view-container"
+    data-plugin-id={pluginId}
+    data-instance-id={instanceId}
+    aria-busy={!hostMounted}>
     {#if error}<p class="sandbox-view-error">{error}</p>{:else if !hostMounted}<p class="sandbox-view-loading">
         Loading plugin view…
       </p>{/if}

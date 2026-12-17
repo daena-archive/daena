@@ -1,9 +1,9 @@
 # Workspace tabs
 
 Lets the user keep several places open at once: workspaces, entities, plugin
-views and settings, each in its own tab, managed from the topbar. Side-by-side
-viewing comes later; this plan keeps its data model ready for it but does not
-build it.
+views and settings, each in its own tab, managed from the topbar. The
+[side-by-side layout](side-by-side.md) adds a second group with its own
+strip, active editor and history.
 
 Status: slices 1 (chrome restyle) and 2 (tab model, `src/lib/navigation/tabs.ts`)
 done; slice 3 (one-tab wiring) done and checked in the real app; slice 4
@@ -111,6 +111,12 @@ breadcrumb would repeat the tab title. So the restyle is part of this work.
 | Next / previous tab      | `⌃Tab` / `⌃⇧Tab`, `⇧⌘]` / `⇧⌘[` | `Ctrl+Tab` / `+Shift`, `Ctrl+PageDown` / `PageUp` |
 | Go to tab 1–8, last tab  | `⌘1`–`⌘8`, `⌘9`  | `Ctrl+1`–`8`, `9`    |
 | Back / Forward (in tab)  | `⌥←` / `⌥→`      | `Alt+←` / `Alt+→`    |
+| Open to the side         | `⌥`-click        | `Alt`-click          |
+| Quick Open to the side   | `⌥↵`             | `Alt+Enter`          |
+| Move tab to other side (5.6) | `⌘\`         | `Ctrl+\`             |
+| Focus left / right (5.6) | `⌘⌥←` / `⌘⌥→`    | `Ctrl+Alt+←` / `→`    |
+
+Shortcuts act on the focused group. The rows marked 5.6 are planned.
 
 On macOS, New Tab, Reopen Closed Tab and Close Tab are File menu items and
 Show Next / Previous Tab are Window menu items (`app_menu.rs`); Close Window
@@ -123,16 +129,12 @@ and Chronology keep checked copies.
 
 ## Approach
 
-### Only the active tab is live
+### One live tab per group
 
-`+page.svelte` holds one live location: one `section`, one `selected` entity,
-one set of fields and autosave state, and one embedded plugin webview. Writing
-also depends on that: the shell is the only writer of the open document. Making
-several locations live at once means taking that state out of the page. That
-is the real work for side-by-side, and tabs do not need it.
-
-So in v1 an inactive tab is just a saved `ShellLocation`. Switching tabs works
-like Back / Forward does now:
+Each group has its own `LocationStore` with a selection, fields, document
+and autosave state. An inactive tab holds its saved location and history.
+A focus change keeps both editors in place. Switching tabs within a group
+uses that group's leave guards and history.
 
 1. dismiss transient menus;
 2. `flushAutoSave()`, then the leave guards (`canLeaveLanguageSection`,
@@ -195,7 +197,7 @@ tabs.
 ignoring scroll, collection query and pane widths.
 
 The reducer supports `moveTabToGroup`, `focusGroup` and `setSplitRatio`.
-The shell still displays one strip. With two groups, a separate entry guard
+The shell displays one strip per visible group. An entry guard
 compares the active workspace and plugin entity IDs across views. An
 inactive tab can hold the same entry as either editor.
 
@@ -268,10 +270,7 @@ The World graph and Chronology webviews forward the same chords as a
    moves into the tab, and the tab strip replaces the breadcrumb. Nothing new
    for the user yet; existing navigation and history tests must still pass.
    The breadcrumb's ancestor links go with it; the full trail is the tab's
-   tooltip. The tab panel (`#shell-tabpanel`) is `.app-main`, which also
-   holds the topbar, because the topbar and the workspace content are
-   sibling flex children there; a tighter panel needs a markup change
-   (side-by-side does it, see `side-by-side.md`).
+   tooltip. Each `LocationView` now owns a tab panel linked to its group's strip.
 4. **Multiple tabs.** New, close, switch through the leave guards, the `+`
    button, open-in-new-tab entry points, the left-rail rule, singleton
    settings, titles and icons, per-project restore.
@@ -294,11 +293,9 @@ The World graph and Chronology webviews forward the same chords as a
   history. Per-instance labels (`plugin:<id>:<instance>`), host messages
   addressed to an instance, and an LRU pool that suspends on hide. Broker
   sessions are per origin.
-- **Side-by-side.** Two tab groups visible at once, each with its own strip.
-  Needs more than one live location, so the selected entity, fields, autosave
-  and document state come out of `+page.svelte` into per-location stores.
-  Writing's single-writer rule then applies per document, not per shell.
-  Duplicate tab arrives here. This gets its own plan.
+- **Side-by-side.** The shell layout and per-group stores are in place
+  through 5.4c. Simultaneous native plugin views follow in 5.5. Duplicate
+  tab, native menu items and the remaining shortcuts follow in 5.6.
 
 ## Verification
 

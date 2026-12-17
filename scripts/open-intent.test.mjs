@@ -23,3 +23,13 @@ assert.equal(openIntent(keys(false, true), true), "current", "ctrl-enter on macO
 assert.equal(openIntent(keys(false, true), false), "new-tab", "ctrl-enter opens a new tab off macOS");
 assert.equal(openIntent(keys(true, false), false), "current", "command-enter off macOS stays in the current tab");
 assert.equal(openIntent(keys(true, true), false), "new-tab", "ctrl-enter still opens a new tab when meta is also down");
+
+for (const mac of [true, false]) {
+  assert.equal(openIntent({ ...pointer(0), altKey: true }, mac), "side", "Alt-click opens to the side");
+  assert.equal(
+    openIntent({ ...keys(false, false), altKey: true }, mac),
+    "side",
+    "Quick Open Alt+Enter opens to the side",
+  );
+  assert.equal(openIntent({ ...pointer(1), altKey: true }, mac), "new-tab", "middle click keeps its action");
+}

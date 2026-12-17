@@ -6,11 +6,11 @@ on workspace tabs (`docs/plans/tabs.md`) and on keep-alive webviews
 (`docs/plans/keep-alive-webviews.md`). The state inventory behind this plan is
 in `docs/plans/side-by-side-inventory.md`.
 
-Steps through 5.4b are implemented. The page keeps one `LocationStore` per
-group and renders the focused group's `LocationView` under one strip. The
-view owns its tab panel, workspace markup and scoped styles. The shell owns
-the tab strip, project state, shared dialogs and webview pool. Step 5.4c
-will render both groups and add split controls.
+Steps through 5.4c are implemented. Each group has a `LocationStore`,
+a `LocationView` and its own tab strip. The shell owns focus, the divider,
+project state, shared dialogs and the webview pool. When both groups need
+a native plugin view, the first stays mounted and the second offers to move
+its tab. Step 5.5 enables simultaneous native plugin views.
 
 Layout A splits the two strips inside the topbar. Section 2 of the
 walkthrough records the layout decisions.
@@ -45,7 +45,7 @@ walkthrough records the layout decisions.
   - "Open to the side" in the rail and row menus, and `⌥`-click (Alt-click)
     on rail items, rows, Quick Open results (`⌥↵`), wiki links and hover
     cards. It opens a new tab in the other group, creating it if needed.
-  - `⌘\` (Ctrl+\\) moves the focused tab to the other side.
+  - The move shortcut is planned for 5.6.
 - **Unsplitting.** Closing the last tab of a group removes the group; the
   other group fills the window. A "Close other side" item in the tab menu
   closes every unpinned tab of the other group.
@@ -67,7 +67,7 @@ walkthrough records the layout decisions.
 
 Below the split threshold (two minimum panes plus the rail) only the focused
 group is shown, full width. The topbar shows that group's strip and a small
-toggle (proposed: a two-pane icon with the other group's tab count) that
+toggle with a two-pane icon and the other group's tab count that
 switches to the other group. Widening the window brings the split back. The
 groups themselves never merge on their own.
 
@@ -75,14 +75,13 @@ groups themselves never merge on their own.
 
 | Action                        | macOS        | Windows / Linux |
 | ----------------------------- | ------------ | --------------- |
-| Move tab to the other side    | `⌘\`         | `Ctrl+\`        |
-| Focus the other side          | `⌘⌥←` / `⌘⌥→` | `Ctrl+Alt+←` / `→` |
+| Move tab to the other side (5.6) | `⌘\`         | `Ctrl+\`        |
+| Focus left / right (5.6)      | `⌘⌥←` / `⌘⌥→` | `Ctrl+Alt+←` / `→` |
 | Open to the side (click)      | `⌥`-click    | `Alt`-click     |
 | Open to the side (Quick Open) | `⌥↵`         | `Alt+Enter`     |
 
-`⌘1`–`⌘9` and `⌃Tab` act on the focused group. On macOS the new items join
-the Window menu. Plugin webviews forward the new chords the same way they
-forward the tab chords today (`tab-shortcuts.ts` and its checked copies).
+`⌘1`–`⌘9` and `⌃Tab` act on the focused group. Step 5.6 adds the move
+and focus chords, the macOS Window menu items and forwarding from plugins.
 
 ## Approach
 
@@ -119,7 +118,10 @@ pane elements bind to the store.
 
 The panel reports its width through a `ResizeObserver`. History compares
 that width with the saved `viewportWidth` and keeps the last visible
-measurements while folded. A full-width location keeps the shell's
+measurements while folded. History records the preferred collection and
+inspector widths even when the grid stacks those panes into full-width rows.
+Only the flexible content column uses its rendered width. A full-width
+location keeps the shell's
 breakpoints, including the rail. A constrained location becomes the
 nearest `workbench` container so the same rules respond to its own width.
 
@@ -143,29 +145,31 @@ the initiating store, including changes since the last saved snapshot.
 ### Saving and the single writer
 
 Each store saves its own entry with its own `loadedDocumentRevision` and
-save queue. Because v1 never has the same entry live twice, two stores never
-save the same document, and the Writing rule (the shell is the only writer of
-an open document) holds per store. `refreshAfterEntityMutation` fans out to
+save queue. The entry guard keeps one live editor per document. The
+shell remains the sole writer of each open Writing document. `refreshAfterEntityMutation` fans out to
 every store whose selection the mutation touches, so a rename or relationship
 change made on one side shows on the other. An external edit reaches each
 store through the existing reload-from-disk path.
 
 ### Plugin webviews
 
-Two panes can each show a plugin webview only once webviews have instance
-labels and instance-addressed messages (`keep-alive-webviews.md`). Each
-store owns at most one webview instance. Shell overlays and popovers hide
-only the instances they overlap; `measureAnchoredPopovers` already measures
-every `.sandbox-view-container`. Two instances of the same plugin (two
-Writing documents) are fine; the same Writing document on both sides is not
-(v1 rule above).
+Through 5.4c, one active tab hosts a native plugin view. A folded view
+keeps its instance hidden. When Language reports a pending leave dialog,
+the shell temporarily reveals it. Modals hide the child and anchored
+popovers hide it only on overlap. The shell uses plugin and instance IDs
+on each container to check that overlap.
+
+Step 5.5 extends ownership to one hosted instance per group. Two Writing
+documents will be able to run together under the same entry guard.
 
 ### Close and unload
 
 Project changes and window close guard every store in sequence. A tab
 change guards only editors whose active tab changes or whose group goes
 away. A refusal stops teardown. Focus changes keep both stores alive.
-Routine persistence snapshots both editors together. Before unload, the
+Routine persistence snapshots both editors together. Backups and Markdown
+exports flush both editors, including a folded one. A new edit during a
+save blocks a side open that would clear it. Before unload, the
 shell flushes pending editor input and checks both stores for dirty drafts
 and maps without prompting each editor.
 

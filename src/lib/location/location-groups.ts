@@ -8,6 +8,8 @@ import {
   groupActiveTab,
   liveEntryId,
   openTab,
+  moveTabToGroup,
+  TAB_GROUP_LIMIT,
   updateTab,
   type ShellTab,
   type ShellTabsState,
@@ -72,6 +74,31 @@ export class LocationGroups {
     return !owner || this.redirectConflict(owner.id, entityId);
   }
 
+  /** Home, settings and Tree can uncover a selection without restoring a tab. */
+  entrySaved(source: LocationStore, entityId: string) {
+    if (!this.owner(source)) return;
+    for (const store of this.all()) {
+      if (store === source || store.selected?.id !== entityId) continue;
+      if (liveEntryId(store.currentShellLocation()) === entityId || !this.draftsClean([store])) continue;
+      // The load token protects subsequent navigation. A failed read sets
+      // selectedLoadError on the covered editor and blocks edits there.
+      void store.loadSelectedState(store.selected).catch(() => {});
+    }
+  }
+
+  /** A covered selection can be revealed again without a lookup or tab restore. */
+  entryRemoved(entityId: string) {
+    for (const store of this.all()) {
+      if (store.selected?.id === entityId) store.clearSelection();
+      if (store.loreWikiEntityId === entityId) store.loreWikiEntityId = null;
+      if (store.treeRootId === entityId) {
+        store.treeRootId = null;
+        store.treeSession = null;
+        store.treeRestoreNonce += 1;
+      }
+    }
+  }
+
   private redirectConflict(groupId: string, entityId: string, departing: LocationStore[] = []) {
     const state = this.host.read();
     let owner = this.pendingEntries.get(entityId);
@@ -127,14 +154,27 @@ export class LocationGroups {
     return conflictingEntryGroup(next, next.activeGroupId, activeTab(next).location) ? state : next;
   }
 
-  /** Flush every editor even if the first one is dirty. No prompts during beforeunload. */
-  hasPendingChanges() {
-    const stores = this.all();
+  /** Drain debounced input synchronously so an edit during an awaited save cannot be missed. */
+  draftsClean(stores = this.all()) {
     for (const store of stores) {
       store.editorRef?.flushPendingChanges();
       store.flushDateFieldDirty();
     }
-    return stores.some((store) => store.hasUnsavedChanges || store.hasDirtyMap());
+    return stores.every((store) => !store.hasUnsavedChanges);
+  }
+
+  /** Project exports need saved drafts from both groups without running leave prompts. */
+  async flushDrafts() {
+    const stores = this.all();
+    for (const store of stores) {
+      if (!(await store.flushAutoSave())) return false;
+    }
+    return this.draftsClean(this.all());
+  }
+
+  hasPendingChanges() {
+    const stores = this.all();
+    return !this.draftsClean(stores) || stores.some((store) => store.hasDirtyMap());
   }
 
   /** No surface may be detached until the last affected editor has agreed. */
@@ -145,7 +185,7 @@ export class LocationGroups {
       if (!(await store.resolveDirtyMapSession())) return "map";
       if (store.showSettings && !(await this.host.canLeaveSettings(store))) return "settings";
     }
-    return null;
+    return this.draftsClean(stores) ? null : "save";
   }
 
   /** Finish an approved leave before the destination runs its own navigation. */
@@ -155,9 +195,25 @@ export class LocationGroups {
     await store.releasePluginView();
   }
 
-  /** Keep history callbacks received during a save, a prompt or native teardown.
-   * The reducer may have moved or closed a tab, so follow its id across groups and the closed stack. */
-  private commit(initial: ShellTabsState, next: ShellTabsState) {
+  private async commit(initial: ShellTabsState, next: ShellTabsState, departing: LocationStore[]) {
+    const surfaces = departing.map(({ showSettings, editorFullscreen, hostView, sandboxView }) => ({
+      showSettings,
+      editorFullscreen,
+      hostView,
+      sandboxView,
+    }));
+    for (const store of departing) await this.release(store);
+
+    // A move can destroy the source editor. Drain both editors after the last
+    // await and keep this check synchronous with install. On cancellation,
+    // remount the old surfaces without loading over the new draft.
+    if (!this.draftsClean(departing)) {
+      departing.forEach((store, i) => Object.assign(store, surfaces[i]));
+      return false;
+    }
+
+    // Keep history callbacks received during a save, prompt or native teardown.
+    // Follow moved or closed tabs by id across groups and the closed stack.
     const current = this.host.read();
     if (current !== initial) {
       const histories = new Map(
@@ -174,6 +230,52 @@ export class LocationGroups {
       };
     }
     this.install(next);
+    return true;
+  }
+
+  /** Opening to the side leaves the source editor in place. Only the destination can need a save. */
+  async openToSide(
+    store: LocationStore,
+    id: string,
+    entityId: string | undefined,
+    navigate: (target: LocationStore) => Promise<void>,
+  ) {
+    const source = this.owner(store);
+    if (!source) return false;
+    const other = this.host.read().groups.find((group) => group.id !== source.id);
+    const canOpen = () => {
+      const state = this.host.read();
+      if (this.owner(store)?.activeTabId !== source.activeTabId || state.activeGroupId !== source.id) return false;
+      if (entityId === undefined) return true;
+      if (liveEntryId(store.currentShellLocation()) === entityId) return false;
+      return !this.redirectEntry(store, entityId);
+    };
+    if (!canOpen()) return false;
+    if (other && (other.tabs.length >= TAB_GROUP_LIMIT || (await this.guard([this.get(other.id)])) || !canOpen()))
+      return false;
+    const initial = this.host.read();
+    const before = this.snapshot();
+    const now = Date.now();
+    const home = { id, location: { kind: "home" }, title: "Home", icon: { kind: "home" } } as const;
+    const next = other
+      ? openTab(focusGroup(before, other.id), home, now)
+      : moveTabToGroup(openTab(before, home, now, { activate: false }), id, "new-right", now);
+    if (activeTab(next).id !== id) return false;
+    const targets = new Map<string, string>();
+    if (entityId !== undefined) targets.set(entityId, next.activeGroupId);
+    return this.withTargets(targets, async () => {
+      if (!(await this.commit(initial, next, other ? [this.get(other.id)] : []))) return false;
+      const target = this.get(next.activeGroupId);
+      // A new tab starts at Home, without inheriting a selection from the covered tab.
+      if (target.selected) target.clearSelection();
+      target.loreWikiOpen = false;
+      target.loreWikiEntityId = null;
+      target.housesView = "houses";
+      target.projectHomeOpen = true;
+      await navigate(target);
+      this.host.write(this.snapshot());
+      return true;
+    });
   }
 
   /** Open a copy for navigation only after checking the target and guarding the origin. */
@@ -191,8 +293,7 @@ export class LocationGroups {
         position: options.position,
       });
       if (next === before) return null;
-      await this.release(store);
-      this.commit(initial, next);
+      if (!(await this.commit(initial, next, [store]))) return null;
       await navigate();
       return origin;
     });
@@ -238,8 +339,7 @@ export class LocationGroups {
       targets.set(id, group.id);
     }
     return this.withTargets(targets, async () => {
-      for (const store of departing) await this.release(store);
-      this.commit(initial, next);
+      if (!(await this.commit(initial, next, departing))) return false;
       for (const group of arriving) await this.restore(group.id);
       if (arriving.length) this.host.write(this.snapshot());
       return true;

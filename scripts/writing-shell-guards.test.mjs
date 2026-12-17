@@ -92,11 +92,11 @@ for (const [name, navigates, owner] of flushesBeforeNavigating) {
       const open = betweenIn(groups, "async openNewTab(", "\n  }\n");
       assert.match(
         open,
-        /this\.navigate\(store, options\.entityId,[\s\S]*?openTab\([\s\S]*?await this\.release\(store\)/,
+        /this\.navigate\(store, options\.entityId,[\s\S]*?openTab\([\s\S]*?await this\.commit\(initial, next, \[store\]\)/,
       );
       assert.match(
         locationView,
-        /onOpenEntityInNewTab=[\s\S]*?navigation\.openInNewTab\([\s\S]*?store\.openLoreWiki\(id\),\s*\{ entityId: id \},\s*loc/,
+        /onOpenEntityInNewTab=[\s\S]*?navigation\.openInNewTab\([\s\S]*?store\.openLoreWiki\(id\);[\s\S]*?\{ entityId: id, group: intent === "side" \? "other" : "same" \},\s*loc/,
       );
       assert.match(
         functionBody("openEntityWithIntent"),
@@ -105,7 +105,7 @@ for (const [name, navigates, owner] of flushesBeforeNavigating) {
       );
       assert.match(
         functionBody("selectQuickOpenItem"),
-        /openInNewTab\(run, \{ dedupe: !workspaceDestination, entityId \}, loc\)/,
+        /openInNewTab\(\s*run,\s*\{ dedupe: !workspaceDestination, entityId, group: intent === "side" \? "other" : "same" \},\s*loc,?\s*\)/,
       );
     }
     continue;
@@ -117,7 +117,15 @@ for (const [name, navigates, owner] of flushesBeforeNavigating) {
   }
   assert.match(body, /applyTabsChange\(/, `${name} saves through applyTabsChange`);
   assert.match(functionBody("applyTabsChange"), /await locations\.apply\(change\)/);
-  assert.match(groups, /if \(await this\.guard\(departing\)\) return false;[\s\S]*this\.commit\(initial, next\)/);
+  assert.match(
+    groups,
+    /if \(await this\.guard\(departing\)\) return false;[\s\S]*await this\.commit\(initial, next, departing\)/,
+  );
+  const commit = betweenIn(groups, "private async commit(", "\n  }\n");
+  assert.match(
+    commit,
+    /await this\.release\(store\)[\s\S]*?!this\.draftsClean\(departing\)[\s\S]*?this\.install\(next\)/,
+  );
   assert.match(groups, /if \(!\(await store\.flushAutoSave\(\)\)\) return "save"/);
 }
 
@@ -142,9 +150,11 @@ for (const [name, through, owner] of navigatesThroughGuardedPath) {
     "maps navigation saves first",
   );
   const closeRequested = between(".onCloseRequested(async (event) => {", ".then((cleanup) => {");
+  assert.match(closeRequested, /await prepareProjectClose\(\)/);
+  const prepare = functionBody("prepareProjectClose");
   assert.ok(
-    closeRequested.includes("await locations.guard()") &&
-      closeRequested.indexOf("await locations.guard()") < closeRequested.indexOf("await closeNativePluginWebviews()"),
+    prepare.includes("await locations.guard()") &&
+      prepare.indexOf("await locations.guard()") < prepare.indexOf("await closeNativePluginWebviews()"),
     "closing the window saves first",
   );
 }

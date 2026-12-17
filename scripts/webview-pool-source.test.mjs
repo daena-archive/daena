@@ -221,7 +221,7 @@ assert.match(
 );
 // Leaving a Language tab still runs the guard first: the switch is refused when the webview says so.
 assert.match(
-  between(store, "async canLeaveLanguageSection(", "return decision;"),
+  between(store, "async canLeaveLanguageSection(", "return await decision;"),
   /languageLeave\.begin\(requestId\);\s*const sent = await this\.postLanguageMessage\(\{ type: "language\.can-leave", requestId \}, instanceId\);/,
 );
 

@@ -44,10 +44,7 @@ assert.match(
 
 const branches = [
   ["no project open", /if \(!ready\) \{\s*await project\.appCloseConfirm\(\);\s*return;\s*\}/],
-  [
-    "save or leave guard refuses",
-    /const refusal = await locations.guard\(\);\s*if \(refusal\) \{[\s\S]*?await keepWindowOpen\(\);\s*return;/,
-  ],
+  ["save or leave guard refuses", /if \(!\(await prepareProjectClose\(\)\)\) \{\s*await keepWindowOpen\(\);\s*return;/],
   ["every check passed", /await project\.appCloseConfirm\(\);\s*\} catch \(cause\)/],
   ["exception", /\} catch \(cause\) \{[\s\S]*?await keepWindowOpen\(\);\s*\} finally/],
 ];
@@ -63,12 +60,10 @@ for (const step of ["flushAutoSave", "canLeaveLanguageSection", "resolveDirtyMap
   assert.ok(guard.includes(`if (!(await store.${step}())) return`), `a refused ${step} stops the leave`);
 }
 assert.doesNotMatch(guard, /releasePluginView|destroy\(|closeNativePluginWebviews/);
-assert.match(
-  handler,
-  /await locations\.guard\(\)[\s\S]*persistShellTabs\(\);\s*await closeNativePluginWebviews\(\);\s*await project\.appCloseConfirm\(\)/,
-);
+assert.match(handler, /await prepareProjectClose\(\)[\s\S]*?await project\.appCloseConfirm\(\)/);
 assert.match(page, /if \(!locations\.hasPendingChanges\(\)\) return;\s*event\.preventDefault\(\);/);
-assert.match(groups, /stores\.some\(\s*\(?store\)? => store\.hasUnsavedChanges/);
+assert.match(groups, /!this\.draftsClean\(stores\) \|\| stores\.some\(\(store\) => store\.hasDirtyMap\(\)\)/);
+assert.match(groups, /stores\.every\(\(store\) => !store\.hasUnsavedChanges\)/);
 assert.doesNotMatch(store, /closeAllPluginWebviews|closeNativePluginWebviews/);
 assert.match(store, /this\.ctx\.closePluginWebview\(pluginId, instanceId\)/);
 assert.match(page, /project\.unmountPluginWebview\(pluginId, instanceId\)/);
@@ -87,8 +82,16 @@ assert.match(
 const prepare = between(page, "async function prepareProjectClose(", "\n}\n");
 assert.match(
   prepare,
-  /if \(await locations\.guard\(\)\) return false;\s*persistShellTabs\(\);\s*await closeNativePluginWebviews\(\);/,
+  /const refusal = await locations\.guard\(\);[\s\S]*?if \(refusal\) \{[\s\S]*?return false;[\s\S]*?persistShellTabs\(\);/,
 );
+assert.match(
+  prepare,
+  /closingWebviews = true;\s*await closeNativePluginWebviews\(\);[\s\S]*?approved = locations\.draftsClean\(\);[\s\S]*?return approved;/,
+  "flush debounced edits after the last asynchronous step before allowing a reset or exit",
+);
+assert.match(prepare, /if \(!approved\) closingWebviews = false;/);
+assert.match(page, /inert=\{closingWebviews\}/);
+assert.match(page, /closingWebview=\{closingWebviews && store === webviewOwner\}/);
 for (const name of [
   "pickAndOpenProject",
   "openRecentProject",

@@ -231,8 +231,8 @@ the latter clearly helps screen readers.
 
 ## Shell chrome
 
-The chrome above the panes is kept to two rows so tabs can join the topbar
-later ([`tabs.md`](../plans/tabs.md)).
+The [workspace tabs](../plans/tabs.md) share the topbar. Each visible
+group has its own workspace header and tab panel.
 
 - **Topbar** (`GlobalToolbar`, `--shell-topbar-height`, 44px): Back and
   Forward (within the active tab), the tab strip (`TabStrip`: each tab's
@@ -251,6 +251,26 @@ later ([`tabs.md`](../plans/tabs.md)).
   header's accessible description.
 - **Specialized surfaces** (Wiki, World graph, Chronology, Tree) carry the
   same view switcher in their own bar, beside the title.
+
+### Side-by-side tabs
+
+Choose **Open to the side** from a rail or collection row menu, Alt-click a
+destination, or press Alt+Enter in Quick Open. To move an existing tab,
+choose **Move to other side**, drag it to the highlighted right half of the
+workspace, or drop it on the other strip. **Close other side** keeps pinned
+tabs. Closing the last tab on one side gives the other side the full width.
+
+The divider lines up with the boundary between the strips. Drag it or use
+the arrow keys to resize. Double-click to reset it to half. Each pane needs
+480px. With less than 960px available after the rail, the focused group
+fills the workspace. The topbar switch shows the other group's tab count.
+Widening restores both panes and the saved divider position.
+
+The outlined tab marks the focused group for history, rail navigation,
+Quick Open and tab shortcuts. Each tab keeps its own history. Opening an
+entry already active on the other side focuses its editor. The project
+remembers both groups and focus. For now, when two tabs need embedded
+plugin views, the second offers to move to the side hosting the plugin.
 
 Size full-height surfaces from `--shell-topbar-height`, not a fixed number.
 

@@ -1570,7 +1570,7 @@ function syncSearchState(nextEditor: Editor) {
   if (state.matches.length > 0 && state.activeIndex >= 0) {
     tick().then(() => {
       try {
-        const matchEl = document.querySelector(".search-match-active") as HTMLElement | null;
+        const matchEl = editorElement.querySelector(".search-match-active") as HTMLElement | null;
         matchEl?.scrollIntoView({ block: "nearest", behavior: "smooth" });
       } catch {}
     });

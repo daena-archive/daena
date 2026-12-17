@@ -58,7 +58,7 @@ Disabling either plugin must leave accepted records intact.
 | Work | First experiment | Evidence to keep |
 | --- | --- | --- |
 | Epoch response | Compare imposed forcing with realised global temperature and sea level across seeds. Check short offsets and the ice lag at the playback limits. | Replay offsets in both orders, including zero and −21,000 years. Preserve source bytes and report freeze-outs by seed. |
-| Climate | Follow the [maritime heat exchange results](world-engine-realism.md#maritime-heat-exchange) with seasonal wind and ice checks. Compare matched surfaces and regenerated worlds. | Compare winter and summer bias, hot desert and rainforest shares, polar rain and coastal asymmetry. Check dry belts, storm tracks and cold-world ice drift across presets. |
+| Climate | Follow the [seasonal wind results](world-engine-realism.md#seasonal-wind-circulation) with ice and rainfall checks. Compare matched surfaces and regenerated worlds. | Compare winter and summer bias, hot desert and rainforest shares, polar rain and coastal asymmetry. Check dry belts, storm tracks and cold-world ice drift across presets. |
 | Lakes and terrain | Compare outlet selection with routing's water balance on giant closed basins. Check rift channels and lake elongation. Prototype irregular plate boundaries before changing island arcs. | Record giant lake counts, lake area, outline shape, island sizes and highland share. Review seed 5 for flooded rift traces. |
 | Other [D2 fields](#hazards-phase-d) | Add severe convection and tornado potential, landslide risk and avalanche risk separately. | Test moist versus dry interiors, wet versus dry slopes and snowy versus bare slopes. Measure generation cost and check hashes across thread counts. |
 | Planet settings | Prototype sea level from a water inventory alongside the current land-fraction solver. | Sweep inventory at fixed terrain, check monotonic inundation and compare all eight presets before proposing a settings change. |
@@ -235,8 +235,10 @@ Climate, water, ice and biomes, coupled back into erosion:
   32 equal-area bands and zonal mixing. Phase B used geographic maritime
   heat capacity because the first wind feedback loops were unstable.
   [Maritime exchange](world-engine-realism.md#maritime-heat-exchange)
-  has since replaced that approximation. Prevailing winds drive the heat
-  exchange. Monthly winds diagnosed after spin-up drive moisture transport
+  has since replaced that approximation. The first years estimate a
+  [monthly circulation](world-engine-realism.md#seasonal-wind-circulation)
+  that steers subsequent heat exchange. Winds diagnosed from the finished
+  temperatures drive moisture transport
   (steering wind 1.6× the surface wind, poleward eddy transport in the
   westerlies, land recycling). Every pass spins up from the same warm
   start (15 °C, no ice), so a bistable cold planet does not inherit its branch
@@ -576,6 +578,9 @@ windward/leeward corrections.
 
 - **Insolation** by latitude and month from luminosity, orbital distance and
   axial tilt (daily-mean insolation formula with solar declination).
+  The twelve months are 30° solar-longitude sectors centred on the same
+  equinox and solstice indices. Orbital eccentricity sets their durations
+  by Kepler's second law. Annual temperature and wind use those durations.
 - **Temperature**: a seasonal energy-balance model (Budyko–Sellers outgoing
   radiation `A + B·T`, diffusive meridional transport on equal-area bands,
   zonal mixing within a band). Each pass starts from an annual-mean
@@ -601,8 +606,12 @@ windward/leeward corrections.
   −6.5 K/km on downscaling.
 - **Circulation**: Hadley cell edge from rotation rate (Held–Hou scaling,
   ~30° for Earth, wider for slow rotators), giving trade winds, westerlies and
-  polar easterlies; the ITCZ follows the monthly thermal equator, which pulls
-  monsoons over large continents.
+  polar easterlies. The ITCZ follows the area-weighted monthly thermal
+  equator by longitude inside the tropical overturning cell. The same
+  shifted latitude steers winds and moisture while fixing both poles.
+  Regional thermal gradients modify the flow.
+  Heat paths follow monthly winds after an initial annual-wind estimate.
+  The geographic maritime index keeps the annual winds.
 - **Moisture**: semi-Lagrangian advection of vapour along monthly winds,
   evaporation from the ocean by Clausius–Clapeyron, recycling over land,
   condensation where vapour exceeds saturation (including orographic cooling

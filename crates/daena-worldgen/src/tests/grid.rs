@@ -507,3 +507,26 @@ fn bicubic_is_continuous_across_every_face_edge() {
         "edge jump exceeds the local gradient: ratio {worst_ratio} at {worst}"
     );
 }
+
+#[test]
+fn cached_wind_samples_match_chart_across_all_faces_as_vapour_changes() {
+    let grid = CubeSphere::new(32, 6_371_000.0).unwrap();
+    let halo = crate::grid::ChartHalo::new(&grid);
+    let n = f64::from(grid.n);
+    for sweep in 0..3 {
+        let field: Vec<_> = (0..grid.cell_count())
+            .map(|cell| ((cell * 17 + sweep * 23) % 101) as f64)
+            .collect();
+        for face in 0..6 {
+            for i in 0..=grid.n {
+                let t = f64::from(i);
+                for (x, y) in [(0.1, t), (n - 0.1, t), (t, 0.1), (t, n - 0.1)] {
+                    let expected = grid
+                        .sample_chart(face, x, y, &|id| Some(field[id as usize]))
+                        .unwrap();
+                    assert_eq!(halo.sample(&field, face, x, y), expected);
+                }
+            }
+        }
+    }
+}

@@ -423,14 +423,6 @@ impl CubeSphere {
             .unwrap_or(0.0)
     }
 
-    /// Bilinear sample of an `f64` field at face coordinates the caller already
-    /// has. Same arithmetic as [`Self::sample_f64`] without the coordinate
-    /// lookup, for repeated samples of one point.
-    pub(crate) fn sample_chart_at(&self, field: &[f64], face: u32, fx: f64, fy: f64) -> f64 {
-        self.sample_chart(face, fx, fy, &|id| Some(field[id as usize]))
-            .unwrap_or(0.0)
-    }
-
     /// Face-local bilinear weights. A corner outside the face uses the cell
     /// [`extrapolated_cell`] would pick, shifted from that cell centre to the
     /// virtual node by a tangent gradient.
@@ -441,7 +433,17 @@ impl CubeSphere {
         fy: f64,
         value_at: &impl Fn(u32) -> Option<f64>,
     ) -> Option<f64> {
-        let n = self.n as i32;
+        self.sample_chart_with(face, fx, fy, value_at, None)
+    }
+
+    fn sample_chart_with(
+        &self,
+        face: u32,
+        fx: f64,
+        fy: f64,
+        value_at: &impl Fn(u32) -> Option<f64>,
+        halo: Option<&ChartHalo<'_>>,
+    ) -> Option<f64> {
         let u = fx - 0.5;
         let v = fy - 0.5;
         let i0f = u.floor();
@@ -462,7 +464,7 @@ impl CubeSphere {
             if weight == 0.0 {
                 continue;
             }
-            let Some(value) = self.chart_corner(face, i, j, n, value_at) else {
+            let Some(value) = self.chart_corner(face, i, j, value_at, halo) else {
                 continue;
             };
             acc += value * weight;
@@ -480,9 +482,10 @@ impl CubeSphere {
         face: u32,
         i: i32,
         j: i32,
-        n: i32,
         value_at: &impl Fn(u32) -> Option<f64>,
+        halo: Option<&ChartHalo<'_>>,
     ) -> Option<f64> {
+        let n = self.n as i32;
         if (0..n).contains(&i) && (0..n).contains(&j) {
             return value_at(self.id(face, i as u32, j as u32));
         }
@@ -492,83 +495,11 @@ impl CubeSphere {
         // neighbours. A masked anchor drops the corner. The shifted value is
         // clamped to the anchor neighbourhood's range (slope limiter), so a
         // sharp contrast across the edge cannot overshoot.
-        let anchor = extrapolated_cell(self.n, face, i, j);
-        let base = value_at(anchor)?;
-        let target = virtual_centre(self.n, face, i, j);
-        let shifted = base + self.tangent_step(anchor, target, base, value_at);
-        let (mut lo, mut hi) = (base, base);
-        for nb in self.neighbors(anchor) {
-            if nb == NONE {
-                continue;
-            }
-            if let Some(value) = value_at(nb) {
-                lo = lo.min(value);
-                hi = hi.max(value);
-            }
+        let make = || CornerFit::new(self, face, i, j);
+        match halo {
+            Some(cache) => cache.corner(face, i, j).get_or_init(make).sample(value_at),
+            None => make().sample(value_at),
         }
-        Some(shifted.clamp(lo, hi))
-    }
-
-    fn tangent_step(
-        &self,
-        anchor: u32,
-        target: [f64; 3],
-        base: f64,
-        value_at: &impl Fn(u32) -> Option<f64>,
-    ) -> f64 {
-        let centre = self.position(anchor);
-        let (east, north) = local_east_north(centre);
-        let mut a00 = 0.0;
-        let mut a01 = 0.0;
-        let mut a11 = 0.0;
-        let mut b0 = 0.0;
-        let mut b1 = 0.0;
-        for nb in self.neighbors(anchor) {
-            if nb == NONE {
-                continue;
-            }
-            let Some(value) = value_at(nb) else {
-                continue;
-            };
-            let pk = self.position(nb);
-            let dx = dot(
-                [pk[0] - centre[0], pk[1] - centre[1], pk[2] - centre[2]],
-                east,
-            );
-            let dy = dot(
-                [pk[0] - centre[0], pk[1] - centre[1], pk[2] - centre[2]],
-                north,
-            );
-            let dh = value - base;
-            a00 += dx * dx;
-            a01 += dx * dy;
-            a11 += dy * dy;
-            b0 += dx * dh;
-            b1 += dy * dh;
-        }
-        let det = a00 * a11 - a01 * a01;
-        if det.abs() < 1e-18 {
-            return 0.0;
-        }
-        let gx = (b0 * a11 - a01 * b1) / det;
-        let gy = (a00 * b1 - a01 * b0) / det;
-        let tx = dot(
-            [
-                target[0] - centre[0],
-                target[1] - centre[1],
-                target[2] - centre[2],
-            ],
-            east,
-        );
-        let ty = dot(
-            [
-                target[0] - centre[0],
-                target[1] - centre[1],
-                target[2] - centre[2],
-            ],
-            north,
-        );
-        gx * tx + gy * ty
     }
 
     fn border_index(&self, face: u32, i: u32, j: u32) -> usize {
@@ -711,6 +642,99 @@ impl CubeSphere {
             add_stencil_term(&mut terms, nb, c0 * dx + c1 * dy);
         }
         terms
+    }
+}
+
+/// Cache the virtual one-cell border for repeated sweeps of changing
+/// fields. Only the geometry is shared, never the field or slope limits.
+pub(crate) struct ChartHalo<'a> {
+    grid: &'a CubeSphere,
+    corners: Vec<std::sync::OnceLock<CornerFit>>,
+}
+
+impl<'a> ChartHalo<'a> {
+    pub(crate) fn new(grid: &'a CubeSphere) -> Self {
+        let count = 6 * border_count(grid.n + 2);
+        Self {
+            grid,
+            corners: (0..count).map(|_| std::sync::OnceLock::new()).collect(),
+        }
+    }
+
+    fn corner(&self, face: u32, i: i32, j: i32) -> &std::sync::OnceLock<CornerFit> {
+        let n = self.grid.n + 2;
+        let slot = border_slot(n, (i + 1) as u32, (j + 1) as u32).unwrap();
+        &self.corners[(face * border_count(n) + slot) as usize]
+    }
+
+    pub(crate) fn sample(&self, field: &[f64], face: u32, fx: f64, fy: f64) -> f64 {
+        self.grid
+            .sample_chart_with(face, fx, fy, &|id| Some(field[id as usize]), Some(self))
+            .unwrap_or(0.0)
+    }
+}
+
+struct CornerFit {
+    anchor: u32,
+    neighbors: [u32; 8],
+    offsets: [[f64; 2]; 8],
+    target: [f64; 2],
+}
+
+impl CornerFit {
+    fn new(grid: &CubeSphere, face: u32, i: i32, j: i32) -> Self {
+        let anchor = extrapolated_cell(grid.n, face, i, j);
+        let centre = grid.position(anchor);
+        let (east, north) = local_east_north(centre);
+        let project = |p: [f64; 3]| {
+            let delta = [p[0] - centre[0], p[1] - centre[1], p[2] - centre[2]];
+            [dot(delta, east), dot(delta, north)]
+        };
+        let neighbors = grid.neighbors(anchor);
+        let offsets = neighbors.map(|nb| {
+            if nb == NONE {
+                [0.0; 2]
+            } else {
+                project(grid.position(nb))
+            }
+        });
+        let target = project(virtual_centre(grid.n, face, i, j));
+        Self {
+            anchor,
+            neighbors,
+            offsets,
+            target,
+        }
+    }
+
+    fn sample(&self, value_at: &impl Fn(u32) -> Option<f64>) -> Option<f64> {
+        let base = value_at(self.anchor)?;
+        let (mut lo, mut hi) = (base, base);
+        let (mut a00, mut a01, mut a11) = (0.0_f64, 0.0, 0.0);
+        let (mut b0, mut b1) = (0.0, 0.0);
+        for (k, &nb) in self.neighbors.iter().enumerate() {
+            if nb == NONE {
+                continue;
+            }
+            let Some(value) = value_at(nb) else { continue };
+            lo = lo.min(value);
+            hi = hi.max(value);
+            let [dx, dy] = self.offsets[k];
+            let dh = value - base;
+            a00 += dx * dx;
+            a01 += dx * dy;
+            a11 += dy * dy;
+            b0 += dx * dh;
+            b1 += dy * dh;
+        }
+        let det = a00 * a11 - a01 * a01;
+        if det.abs() < 1e-18 {
+            return Some(base);
+        }
+        let gx = (b0 * a11 - a01 * b1) / det;
+        let gy = (a00 * b1 - a01 * b0) / det;
+        let shifted = base + (gx * self.target[0] + gy * self.target[1]);
+        Some(shifted.clamp(lo, hi))
     }
 }
 

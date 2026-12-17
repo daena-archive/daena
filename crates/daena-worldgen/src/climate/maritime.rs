@@ -1,8 +1,7 @@
-//! Exchange heat between the land and the water upwind of it. Trace
-//! prevailing winds once per surface. The thermal winds diagnosed from
-//! the finished climate must not feed back into the spin-up.
+//! Exchange heat between land and upwind ocean. Annual winds initialise
+//! the solver. Seasonal paths follow the predicted monthly circulation.
 
-use super::{band_wind, march_upwind, CoarseLand, Geo, LocalBalance, Rotation};
+use super::{band_wind, dot3, march_upwind, norm, CoarseLand, Geo, LocalBalance, Rotation};
 use crate::CubeSphere;
 use rayon::prelude::*;
 
@@ -28,19 +27,24 @@ struct Link {
 }
 
 pub(super) struct Maritime {
-    /// Upwind ocean fraction, independent of sea ice and temperature.
-    pub index: Vec<f64>,
     links: Vec<Link>,
     // Only cells that take part in an exchange need monthly scratch work.
-    active: Vec<usize>,
+    active: Vec<u32>,
 }
 
+const CHUNK: usize = 256;
+
 impl Maritime {
-    pub fn new(grid: &CubeSphere, geo: &[Geo], land: &[CoarseLand], rotation: &Rotation) -> Self {
+    /// Return annual paths and the purely geographic exposure index.
+    pub fn annual(
+        grid: &CubeSphere,
+        geo: &[Geo],
+        land: &[CoarseLand],
+        rotation: &Rotation,
+    ) -> (Self, Vec<f64>) {
         let mut index = vec![0.0; geo.len()];
         // Keep cell order independent of worker count without allocating a
         // separate vector for every shoreline cell.
-        const CHUNK: usize = 256;
         let paths: Vec<_> = index
             .par_chunks_mut(CHUNK)
             .enumerate()
@@ -53,8 +57,37 @@ impl Maritime {
                 links
             })
             .collect();
+        (Self::from_paths(paths, geo.len()), index)
+    }
+
+    pub fn seasonal(
+        grid: &CubeSphere,
+        geo: &[Geo],
+        land: &[CoarseLand],
+        wind: &[[f64; 3]],
+        month_s: f64,
+    ) -> Self {
+        let fetch = Fetch::new(grid, month_s);
+        let paths = geo
+            .par_chunks(CHUNK)
+            .enumerate()
+            .map(|(chunk, places)| {
+                let mut links = Vec::new();
+                for offset in 0..places.len() {
+                    let cell = chunk * CHUNK + offset;
+                    if land[cell].land_frac > 0.0 {
+                        trace_month(grid, land, wind, geo, cell, &fetch, &mut links);
+                    }
+                }
+                links
+            })
+            .collect();
+        Self::from_paths(paths, geo.len())
+    }
+
+    fn from_paths(paths: Vec<Vec<Link>>, n: usize) -> Self {
         let mut links = Vec::with_capacity(paths.iter().map(Vec::len).sum());
-        let mut connected = vec![false; geo.len()];
+        let mut connected = vec![false; n];
         for path in paths {
             for link in &path {
                 connected[link.land as usize] = true;
@@ -65,13 +98,9 @@ impl Maritime {
         let active = connected
             .into_iter()
             .enumerate()
-            .filter_map(|(i, yes)| yes.then_some(i))
+            .filter_map(|(i, yes)| yes.then_some(i as u32))
             .collect();
-        Self {
-            index,
-            links,
-            active,
-        }
+        Self { links, active }
     }
 
     /// Apply equal and opposite heat fluxes to the provisional balance.
@@ -89,7 +118,8 @@ impl Maritime {
         temperature: &mut [f64],
         work: &mut [Exchange],
     ) {
-        for &i in &self.active {
+        for &cell in &self.active {
+            let i = cell as usize;
             work[i] = Exchange {
                 response: 1.0 / (areas[i] * local[i].k),
                 ..Exchange::default()
@@ -113,7 +143,8 @@ impl Maritime {
             work[i].watts += power;
             work[j].watts -= power;
         }
-        for &i in &self.active {
+        for &cell in &self.active {
+            let i = cell as usize;
             temperature[i] += work[i].response * work[i].watts;
         }
     }
@@ -199,31 +230,149 @@ fn upwind_links(
         }
         travelled = distance;
         let p = along_wind(distance);
-        // Power exchange needs nonnegative weights for each source cell.
-        let (cells, weights) = grid.bilinear_stencil(p);
-        let shelter = (-ridge / BARRIER_SCALE_M).exp();
-        for (id, w) in cells.into_iter().zip(weights) {
-            if w <= 0.0 {
-                continue;
-            }
-            let sea = id as usize;
-            let share = weight * w * (1.0 - land[sea].land_frac);
-            if sea != cell && share > 0.0 {
-                // Multiple taps can interpolate from the same sea.
-                if let Some(link) = links[first..].iter_mut().find(|link| link.sea == id) {
-                    link.watts_per_k += available * share * shelter;
-                    continue;
-                }
-                links.push(Link {
-                    land: cell as u32,
-                    sea: id,
-                    watts_per_k: available * share * shelter,
-                });
-            }
-        }
+        let conductance = available * weight * (-ridge / BARRIER_SCALE_M).exp();
+        add_sources(grid, land, cell, p, |_| conductance, first, links);
         ridge = ridge.max(barrier(p));
     }
     exposure
+}
+
+struct FetchStep {
+    length: f64,
+    cosine: f64,
+    sine: f64,
+    tap: Option<(f64, f64)>,
+}
+
+struct Fetch {
+    steps: Vec<FetchStep>,
+    budget_s: f64,
+}
+
+impl Fetch {
+    // Every trajectory on the same sphere has the same angular step sizes.
+    // Split exactly at each fetch distance before resuming half-cell steps.
+    fn new(grid: &CubeSphere, month_s: f64) -> Self {
+        let mut steps = Vec::new();
+        let mut travelled = 0.0;
+        let step = 0.5 * grid.cell_size_m();
+        for (distance, weight) in FETCH {
+            while travelled < distance {
+                let length = step.min(distance - travelled);
+                let theta = length / grid.radius_m;
+                travelled += length;
+                steps.push(FetchStep {
+                    length,
+                    cosine: theta.cos(),
+                    sine: theta.sin(),
+                    tap: (travelled >= distance).then_some((distance, weight)),
+                });
+            }
+        }
+        // Travel time is integrated at surface speed. Scale the available
+        // time to account for faster winds in the steering layer.
+        Self {
+            steps,
+            budget_s: month_s * super::STEERING_SPEED_FACTOR,
+        }
+    }
+}
+
+/// Backtrack through the local tangent wind, including changes of bearing
+/// between the coast and the source. A reversal or stagnation point cuts
+/// the path. Integrating travel time gives a distance-weighted harmonic
+/// speed, so a brief weak patch and an entire calm belt act differently.
+fn trace_month(
+    grid: &CubeSphere,
+    land: &[CoarseLand],
+    wind: &[[f64; 3]],
+    geo: &[Geo],
+    cell: usize,
+    fetch: &Fetch,
+    links: &mut Vec<Link>,
+) {
+    let first = links.len();
+    let place = &geo[cell];
+    let mut p = place.pos;
+    let mut flow = wind[cell];
+    let mut speed = norm(flow);
+    let mut travel_s = 0.0;
+    if speed < 1e-8 {
+        return;
+    }
+    let column = place.area * land[cell].land_frac * super::STEERING_SPEED_FACTOR * AIR_COLUMN
+        / MIXING_LENGTH_M;
+    let mut ridge = 0.0_f64;
+    for step in &fetch.steps {
+        p = super::advance_upwind(p, flow, step.cosine, step.sine);
+        let id = grid.cell_at(p) as usize;
+        let upstream = wind[id];
+        if dot3(flow, upstream) <= 0.0 {
+            return;
+        }
+        let upstream_speed = norm(upstream);
+        if upstream_speed < 1e-8 {
+            return;
+        }
+        travel_s += 0.5 * step.length * (1.0 / speed + 1.0 / upstream_speed);
+        // A monthly mean cannot carry heat along a trajectory that
+        // needs the same wind to persist into another month.
+        if travel_s > fetch.budget_s {
+            return;
+        }
+        flow = upstream;
+        speed = upstream_speed;
+        if let Some((distance, weight)) = step.tap {
+            let scale = column * weight * (-ridge / BARRIER_SCALE_M).exp();
+            // A tap can straddle a front. Count only the component
+            // of each source wind feeding the arriving flow.
+            let mean_speed = distance / travel_s;
+            let conductance = |sea: usize| {
+                let along = dot3(flow, wind[sea]) / speed;
+                scale * mean_speed * (along / speed).clamp(0.0, 1.0)
+            };
+            add_sources(grid, land, cell, p, conductance, first, links);
+        }
+        if id != cell {
+            ridge = ridge.max(land[id].elev_barrier);
+        }
+    }
+}
+
+fn add_sources(
+    grid: &CubeSphere,
+    land: &[CoarseLand],
+    cell: usize,
+    p: [f64; 3],
+    conductance: impl Fn(usize) -> f64,
+    first: usize,
+    links: &mut Vec<Link>,
+) {
+    // Power exchange needs nonnegative weights for each source cell.
+    let (cells, weights) = grid.bilinear_stencil(p);
+    for (id, w) in cells.into_iter().zip(weights) {
+        if w <= 0.0 {
+            continue;
+        }
+        let sea = id as usize;
+        let share = w * (1.0 - land[sea].land_frac);
+        if sea != cell && share > 0.0 {
+            let watts_per_k = conductance(sea) * share;
+            if watts_per_k == 0.0 {
+                continue;
+            }
+            // Multiple taps can interpolate from the same sea.
+            if let Some(link) = links[first..].iter_mut().find(|link| link.sea == id) {
+                link.watts_per_k += watts_per_k;
+                continue;
+            }
+            links.push(Link {
+                land: cell as u32,
+                sea: id,
+                watts_per_k,
+            });
+        }
+    }
 }
 
 #[cfg(test)]
@@ -243,19 +392,15 @@ mod tests {
         let geo = build_geo(&grid);
         for land_frac in [0.0, 1.0] {
             let land = vec![CoarseLand { land_frac, ..PLAIN }; geo.len()];
-            let maritime = Maritime::new(&grid, &geo, &land, &rotation_of(24.0));
+            let (maritime, index) = Maritime::annual(&grid, &geo, &land, &rotation_of(24.0));
             assert!(maritime.links.is_empty());
-            assert!(maritime
-                .index
-                .iter()
-                .all(|m| (m - (1.0 - land_frac)).abs() < 1e-12));
+            assert!(index.iter().all(|m| (m - (1.0 - land_frac)).abs() < 1e-12));
         }
     }
 
     #[test]
     fn frozen_source_does_not_dilute_open_water_exchange() {
         let maritime = Maritime {
-            index: vec![0.0; 3],
             active: vec![0, 1, 2],
             links: vec![
                 Link {
@@ -358,6 +503,58 @@ mod tests {
     }
 
     #[test]
+    fn seasonal_fetch_obeys_calm_and_opposing_winds_across_face_edges() {
+        let grid = CubeSphere::new(32, 6_371_000.0).unwrap();
+        let geo = build_geo(&grid);
+        let cell = grid.id(0, 0, 16) as usize;
+        // Ocean west of a single shore cell. Flow toward the east must
+        // reach the next face. Flow out to sea has no source inland.
+        let mut land = vec![PLAIN; geo.len()];
+        for (place, surface) in geo.iter().zip(&mut land) {
+            if place.lon.to_degrees() < -45.0 {
+                surface.land_frac = 0.0;
+            }
+        }
+        let fetch = |coast: f64, offshore: f64, month_s: f64| {
+            let wind: Vec<_> = geo
+                .iter()
+                .zip(&land)
+                .map(|(place, surface)| {
+                    let speed = if surface.land_frac == 0.0 {
+                        offshore
+                    } else {
+                        coast
+                    };
+                    place.east.map(|v| v * speed)
+                })
+                .collect();
+            let mut links = Vec::new();
+            trace_month(
+                &grid,
+                &land,
+                &wind,
+                &geo,
+                cell,
+                &Fetch::new(&grid, month_s),
+                &mut links,
+            );
+            links.iter().map(|link| link.watts_per_k).sum::<f64>()
+        };
+        let month = 30.0 * 86400.0;
+        let incoming = fetch(5.0, 5.0, month);
+        let weak = fetch(5.0, 1.0, month);
+        assert!(weak > 0.0 && weak < incoming);
+        assert_eq!(fetch(0.0, 5.0, month), 0.0);
+        assert_eq!(fetch(5.0, 0.0, month), 0.0);
+        assert_eq!(fetch(5.0, -5.0, month), 0.0);
+        assert_eq!(fetch(-5.0, -5.0, month), 0.0);
+        // At 8 m/s steering speed the first 250 km takes 31,250 s.
+        assert_eq!(fetch(5.0, 5.0, 30_000.0), 0.0);
+        let first_tap = fetch(5.0, 5.0, 32_000.0);
+        assert!(first_tap > 0.0 && first_tap < incoming);
+    }
+
+    #[test]
     fn many_shores_share_one_sea_without_creating_heat_or_overshooting() {
         let grid = CubeSphere::new(32, 6_371_000.0).unwrap();
         let geo = build_geo(&grid);
@@ -367,7 +564,7 @@ mod tests {
         let sea = grid.id(0, 31, 30) as usize;
         let mut land = vec![PLAIN; n];
         land[sea].land_frac = 0.0;
-        let maritime = Maritime::new(&grid, &geo, &land, &rotation_of(24.0));
+        let (maritime, _) = Maritime::annual(&grid, &geo, &land, &rotation_of(24.0));
         assert!(maritime.links.iter().all(|link| link.sea as usize == sea));
         assert!(maritime
             .links

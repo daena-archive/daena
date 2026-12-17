@@ -107,7 +107,7 @@ the Earth ratio while seed 3 reverses it. A single seed would be misleading.
 ## Maritime heat exchange
 
 The [climate solver](../../crates/daena-worldgen/src/climate/maritime.rs)
-now exchanges heat with actual upwind ocean cells in both the annual
+in `13415d3` exchanges heat with actual upwind ocean cells in both the annual
 initialisation and the seasonal steps. This replaces the extra heat capacity
 formerly assigned to exposed land. Coastlines and terrain come from the
 surface for that pass, including during erosion and epoch derivation.
@@ -134,8 +134,9 @@ surface for that pass, including during erosion and epoch derivation.
   by many shores from overshooting. Frozen sources neither exchange heat
   nor restrict the contribution of nearby open water. All links read
   the same provisional temperatures.
-  The wind paths stay fixed through spin-up. Temperature-driven winds are
-  still diagnosed afterwards, so seasonal wind reversals remain open.
+  This baseline holds annual paths fixed through spin-up. The next
+  [seasonal circulation experiment](#seasonal-wind-circulation) replaces
+  those paths after the initial years.
 
 ### Controlled comparisons
 
@@ -247,11 +248,167 @@ band terms in fixed chunks, stores published cover at output precision
 and swaps temperature buffers between years. Heat links stay on the
 coarse grid and are released before moisture transport.
 
+## Seasonal wind circulation
+
+The maritime baseline (`13415d3`) already diagnosed monthly winds for
+rainfall. It used annual winds to move heat even at coasts where the
+prevailing wind reversed. The [seasonal solver](../../crates/daena-worldgen/src/climate.rs)
+uses the same circulation model for both processes.
+
+1. Start with annual paths. Estimate the time for a local ocean temperature
+   anomaly to decay from the mixed-layer heat capacity divided by the sum
+   of radiative and zonal feedbacks. Allow three such times, rounded up to
+   whole orbital years. Use at least one year and at most half the
+   production pass (five years during erosion or ten in the final pass).
+   The default orbit uses four years.
+2. Use the last of those years to diagnose each month's winds. The
+   area-weighted warm belt shifts the circulation by longitude. Search
+   within the rotation-dependent Hadley edge so a hot polar summer cannot
+   set the location of tropical convection. The latitude shift peaks at
+   the reported ITCZ and tapers smoothly to zero at both poles. Smoothed
+   regional temperature differences drive a capped flow toward warmer areas.
+3. Trace upwind in steps no longer than half a coarse cell. Follow the
+   local tangent wind across cube faces, stopping at calm or opposing
+   flow or when travel time exceeds the current orbital month. Distance
+   divided by integrated travel time gives the effective
+   speed. Each ocean sample must feed the flow at the tap. Intervening
+   terrain still shelters the coast.
+4. Reuse those twelve sets of links through the remaining years. Each
+   step uses current ocean ice and temperatures. Recompute winds from
+   the published temperatures for precipitation and the output field.
+   This avoids same-step feedback. The steering estimate can differ
+   from the final winds, especially where ice is still changing.
+
+The [symmetric continent test](../../crates/daena-worldgen/src/tests/climate.rs)
+samples mirrored plains at 42.5° W and E within 2° of each longitude
+and 2.5° of the rotation-dependent Hadley edge. On the northern plains
+with a circular orbit and 24-hour rotation the solstice temperatures were
+
+| Coast | Winter before / after | Summer before / after |
+| --- | ---: | ---: |
+| West | 5.74 / 4.45 °C | 30.69 / 31.81 °C |
+| East | 4.40 / 3.36 °C | 31.58 / 26.16 °C |
+
+The western coast stays warmer in winter. In summer the eastern coast
+now gets the stronger cooling under easterly flow. The same ordering
+holds in the southern hemisphere with seasons reversed. On a circular
+orbit with zero tilt the RMS wind change between the two orbital phases
+stays below 0.1 m/s near the Hadley edge.
+
+### Planetary settings and wind prediction
+
+The model keeps 12 sectors of equal solar longitude. On an eccentric
+orbit the planet travels faster near perihelion, as described by
+[Kepler's second law](https://science.nasa.gov/solar-system/orbits-and-keplers-laws/).
+Differences in mean anomaly at sector boundaries give elapsed time.
+Inverse-square flux cancels the distance factor in the swept area, so
+each sector receives the same incident energy before declination is
+applied. The solver divides this energy by sector duration and uses the
+same duration for thermal response, travel, precipitation totals,
+evaporation, melt and annual temperature and wind. Declination still
+uses the sector centre. An eccentricity-0.6 test verifies the expected
+1.25× annual energy at four perihelion positions.
+
+A small planet (1,000 km radius, 2 h day, 60° tilt, eccentricity 0.2,
+0.25 AU and 0.0625 solar luminosities) previously held its thermal
+equator at 35° south all year on a symmetric continent. With the
+corrections the longitude mean reaches 1.49° north and 1.89° south at
+the two solstices. A 20,000 km planet with a 2,400 h day, 90° tilt,
+4 AU and 16 solar luminosities reaches the existing ±35° model limit.
+
+To check the steering approximation, use a separate asymmetric continent
+at `n = 32`. Compare the predicted and final monthly surface wind vectors
+over land. Count the fraction of land area × month samples with a negative
+dot product when both speeds exceed 1 m/s. This comparison uses the
+first seasonal implementation as its baseline, before review.
+
+| Setting | Opposing winds before | After |
+| --- | ---: | ---: |
+| 24 h day, circular orbit, 23.44° tilt | 0.290% | 0.125% |
+| Same with zero tilt | 0% | 0% |
+| Same with −18 °C offset | 0% | 0% |
+| Small, fast planet above | 4.024% | 0.543% |
+| Large, slow planet above with eccentricity 0.1 | 0.105% | 0.121% |
+| 96 h day, 60° tilt, 2 AU | 1.439% | 0.531% |
+| 8 h day, 35° tilt, +15 °C offset | 0.210% | 0.018% |
+
+The estimate can still miss local changes of direction. The model
+approximates monthly mean circulation on a diurnally averaged planet.
+It does not resolve weather systems or a permanent day and night side.
+
+### Matched terrain and generated worlds
+
+On the seven fixed surfaces from the maritime experiment, all elevation
+hashes and geographic exposure groups matched. Within 5° of the Hadley
+edge, count lowland area with eastward flow above 0.5 m/s in local winter
+and westward flow above 0.5 m/s in local summer. Use solstice winds at
+the containing climate cell, the local hemisphere, land up to 500 m and
+the median across seeds. Reversals were already present in the published
+winds. The change lets them affect heat transport.
+
+| Fixed-surface median | Annual steering | Monthly steering |
+| --- | ---: | ---: |
+| Lowland area with reversing winds | 86.90% | 79.00% |
+| Coldest / warmest month near Hadley edge | 4.17 / 29.57 °C | 3.80 / 28.14 °C |
+| 30–40° seasonal range, exposed / inland | 15.95 / 31.57 K | 18.22 / 31.30 K |
+| 40–50° seasonal range, exposed / inland | 16.28 / 41.97 K | 18.50 / 41.03 K |
+
+Lowlands grouped by annual exposure now include coasts that lose their
+onshore wind for part of the year. Exposed winters at 40–50° cooled from
+1.91 to 0.60 °C. The controlled coast reversal works, but annual exposure
+alone cannot predict seasonal moderation. Compare monthly wind direction
+and ocean temperature together before tuning transport strength.
+
+Regenerating Earthlike seeds 1–7 at `n = 512` also changes erosion. Median
+30–40° coldest / warmest temperatures changed from −5.7 / 25.3 to
+−5.6 / 26.0 °C. Median 60–70° precipitation rose from 203 to 209 mm.
+The east/west coastal rain ratio at 15–35° went from 1.96 to 2.67.
+BWh / Af land shares changed from 2.6 / 1.4% to 3.6 / 2.4%. The median
+count of lakes ≥100,000 km² rose from 9 to 12.
+
+Across all eight presets at seed 7 and `n = 256`, annual global mean
+temperature moved by at most 0.42 °C. Frozen changed from 3.43 to
+3.23 °C and Hothouse from 27.05 to 27.03 °C. Land precipitation was
+more sensitive, especially on Water World's small land area (1,452 to
+1,755 mm/year). Desert's largest same-month temperature change fell
+from 0.36 K at year 16 to 0.14 K at year 15. Earthlike and Frozen
+still reached the 20-year limit with local changes of 0.87 and 1.70 K
+and area-weighted RMS changes of 0.041 and 0.062 K respectively.
+
+### Seasonal runtime and memory
+
+Each row gives medians for three release builds in order, the maritime
+baseline (`13415d3`), the first seasonal implementation and the reviewed
+solver. Each round rotated the build order. All runs used seed 7, no
+rendering and the same timers as the maritime experiment. Climate time
+sums both erosion passes and the final coarse solve within each run.
+
+| World and size | Rounds | Total ms | Climate ms | Peak RSS MB |
+| --- | ---: | ---: | ---: | ---: |
+| Earthlike 512 | 6 | 1,367.5 / 1,381.5 / 1,385.7 | 612.8 / 632.6 / 629.3 | 324.9 / 327.4 / 328.2 |
+| Earthlike 1024 | 3 | 2,645.6 / 2,639.4 / 2,619.3 | 750.2 / 747.2 / 733.0 | 1,113.4 / 1,119.5 / 1,098.1 |
+| Frozen 256 | 6 | 1,056.2 / 1,040.7 / 1,031.6 | 611.1 / 600.6 / 587.9 | 147.1 / 148.6 / 141.0 |
+| Shattered 256 | 3 | 1,010.2 / 1,102.2 / 1,000.3 | 532.8 / 609.0 / 519.2 | 151.6 / 148.7 / 139.2 |
+
+At 512 the reviewed build took 4.2 ms more overall and used 0.8 MB more
+peak RSS than the first seasonal build. The ranges overlap (1,292–1,824
+and 1,318–1,555 ms, 318.1–333.2 and 326.9–336.6 MB). The other three
+worlds had lower medians for both measures. Frozen's final coarse solve
+alone rose from 270.8 to 278.0 ms. Shattered settled in 13 years instead
+of 16. These runs cannot rule out small regressions on individual worlds.
+
+Monthly paths are built once on the coarse grid. Moisture sweeps reuse
+the geometry of upwind samples across cube edges while recomputing vapour
+and slope limits. The solver reuses the last temperature buffer, keeps
+one set of monthly winds through the moisture sweeps and stores rainfall
+at output precision after accumulating in double precision. The memory
+changes preserved all non-timing report values in these four cases.
+
 ## Recommended experiments
 
-1. **Seasonal transport.** Measure wind reversals at weak annual flow,
-   especially near the moving Hadley edge. Separate open and ice-covered
-   upwind water and check the remaining local ice fluctuations on fixed surfaces.
+1. **Seasonal transport.** Map the remaining differences between predicted
+   and final winds near moving belt edges. Separate open and ice-covered
+   upwind water and check local ice fluctuations on fixed surfaces.
 2. **Rainfall.** Recheck high-latitude rain after winter changes. Then vary
    the storm-track moisture flux and examine basin-specific subtropical
    winds and cool eastern-boundary currents. Check both coastal strips and

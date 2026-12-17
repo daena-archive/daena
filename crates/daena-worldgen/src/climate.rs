@@ -284,19 +284,77 @@ struct Spinup {
     eq_iters: u32,
 }
 
-#[derive(Clone, Copy)]
+/// The source geometry stays fixed through all sweeps of this month.
+/// Store either a local stencil or a point that needs the cross-face fit.
+#[derive(Clone, Copy, Default)]
+enum Upwind {
+    #[default]
+    Calm,
+    Interior {
+        ids: [u32; 4],
+        weights: [f64; 4],
+        sum: f64,
+    },
+    Edge {
+        face: u32,
+        x: f64,
+        y: f64,
+    },
+}
+
+impl Upwind {
+    fn new(grid: &CubeSphere, point: [f64; 3]) -> Self {
+        let (face, x, y) = grid.face_coords(point);
+        let interior = 0.5..grid.n as f64 - 0.5;
+        if !interior.contains(&x) || !interior.contains(&y) {
+            return Self::Edge { face, x, y };
+        }
+        let (u, v) = (x - 0.5, y - 0.5);
+        let (i, j) = (u as u32, v as u32);
+        let (tx, ty) = (u - i as f64, v - j as f64);
+        let ids = [
+            grid.id(face, i, j),
+            grid.id(face, i + 1, j),
+            grid.id(face, i, j + 1),
+            grid.id(face, i + 1, j + 1),
+        ];
+        let weights = [
+            (1.0 - tx) * (1.0 - ty),
+            tx * (1.0 - ty),
+            (1.0 - tx) * ty,
+            tx * ty,
+        ];
+        Self::Interior {
+            ids,
+            weights,
+            sum: weights.iter().sum(),
+        }
+    }
+
+    fn sample(&self, cell: usize, column: &[f64], halo: &crate::grid::ChartHalo<'_>) -> f64 {
+        match self {
+            Self::Calm => column[cell],
+            Self::Edge { face, x, y } => halo.sample(column, *face, *x, *y).max(0.0),
+            Self::Interior { ids, weights, sum } => {
+                // Same corner order as sample_chart. Vapour and bilinear
+                // weights are nonnegative and finite, including zero weights.
+                let mut acc = 0.0;
+                for k in 0..4 {
+                    acc += column[ids[k] as usize] * weights[k];
+                }
+                if *sum == 1.0 {
+                    acc
+                } else {
+                    acc / sum
+                }
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default)]
 struct MoistureCell {
-    /// Face coordinates of the upwind point, precomputed once per cell/month.
-    upwind_face: u32,
-    upwind_fx: f64,
-    upwind_fy: f64,
-    calm: bool,
-    /// In-face bilinear stencil: the four cell ids, their weights in the same
-    /// corner order and the weight sum. `false` keeps the cross-face path.
-    in_face: bool,
-    upwind_ids: [u32; 4],
-    upwind_weights: [f64; 4],
-    upwind_wsum: f64,
+    upwind: Upwind,
     /// `2.25 · (W_sat(T) / 50) · (1 − ice) · (1 − land_frac) · precipitation_scale`.
     ocean_factor: f64,
     /// Sea-level saturation, mm. The deficit ratio divides by this.
@@ -304,30 +362,7 @@ struct MoistureCell {
     land_pet: f64,
     land_weight: f64,
     convect: f64,
-    rh_crit: f64,
-    w_sat_barrier: f64,
-}
-
-impl Default for MoistureCell {
-    fn default() -> Self {
-        Self {
-            upwind_face: 0,
-            upwind_fx: 0.0,
-            upwind_fy: 0.0,
-            calm: false,
-            in_face: false,
-            upwind_ids: [0; 4],
-            upwind_weights: [0.0; 4],
-            upwind_wsum: 0.0,
-            ocean_factor: 0.0,
-            w_sat: 0.0,
-            land_pet: 0.0,
-            land_weight: 0.0,
-            convect: 0.0,
-            rh_crit: 0.0,
-            w_sat_barrier: 0.0,
-        }
-    }
+    rain_threshold: f64,
 }
 
 /// Temperature state the seasonal spin-up starts from.
@@ -422,20 +457,21 @@ pub(crate) fn coarse_with(
     let geo = build_geo(&grid);
     let n = geo.len();
     let rotation = rotation_of(planet.rotation_hours);
-    let maritime = Maritime::new(&grid, &geo, &land, &rotation);
+    let (maritime, index) = Maritime::annual(&grid, &geo, &land, &rotation);
     let insolation = monthly_insolation(&geo, planet);
     let spin = spin_up(
+        &grid,
         planet,
         &geo,
         &land,
-        &maritime,
+        maritime,
         &insolation,
         &rotation,
         options,
         cancelled,
     )?;
-    let maritime_index = to_f32(&maritime.index);
-    drop(maritime);
+    let maritime_index = to_f32(&index);
+    drop(index);
     let (wind, itcz) = diagnose_circulation(
         &grid,
         &geo,
@@ -443,7 +479,7 @@ pub(crate) fn coarse_with(
         planet.axial_tilt_deg,
         &rotation,
     );
-    let precip = precipitate(
+    let p_mm = precipitate(
         &PrecipIn {
             planet,
             grid: &grid,
@@ -459,12 +495,9 @@ pub(crate) fn coarse_with(
         },
         cancelled,
     )?;
-    // Release the monthly f64 buffers as we publish each field. In
-    // particular, the interleaved wind is three times the size of a field.
-    let p_mm = to_f32(&precip);
-    drop(precip);
-    let wind_planar = planar_wind(&wind, n);
-    drop(wind);
+    drop(geo);
+    drop(land);
+    let wind_planar = planar_wind(wind, n);
     let out = ClimateField {
         grid: grid.clone(),
         t_c: to_f32(&spin.temperature),
@@ -509,13 +542,14 @@ pub(crate) fn spin_up_on_land(
         .collect();
     let geo = build_geo(grid);
     let rotation = rotation_of(planet.rotation_hours);
-    let maritime = Maritime::new(grid, &geo, &land, &rotation);
+    let (maritime, _) = Maritime::annual(grid, &geo, &land, &rotation);
     let insolation = monthly_insolation(&geo, planet);
     spin_up(
+        grid,
         planet,
         &geo,
         &land,
-        &maritime,
+        maritime,
         &insolation,
         &rotation,
         &ClimateOptions::published(),
@@ -550,6 +584,7 @@ pub(crate) fn surface_water(
         elevation,
         ocean,
         month_days: planet.month_seconds() / 86_400.0,
+        weights: planet.orbital_month_weights(),
     };
     let mut weight = vec![0.0f32; m];
     let mut runoff_m_yr = vec![0.0f32; m];
@@ -628,6 +663,7 @@ pub(crate) fn downscale(
         elevation,
         ocean,
         month_days: planet.month_seconds() / 86_400.0,
+        weights: planet.orbital_month_weights(),
     };
     let mut summary = ClimateSummary {
         t_annual_c: vec![0.0; n],
@@ -734,6 +770,8 @@ pub(crate) fn month_at(
         gx_gy.1,
         f64::from(elevation[cell].max(0.0)),
         ocean.get(cell).copied().unwrap_or(1),
+        // This query discards the time-dependent water balance. Monthly
+        // precipitation already includes the sector duration.
         planet.month_seconds() / 86_400.0,
     );
     (value.t_m as f32, value.p_m as f32)
@@ -847,12 +885,13 @@ fn monthly_insolation(geo: &[Geo], planet: &PlanetSettings) -> Vec<f64> {
     let n = geo.len();
     let mut q = vec![0.0; MONTHS * n];
     let tilt = planet.axial_tilt_deg.to_radians();
-    let peri = planet.perihelion_deg.to_radians();
-    let solar = planet.solar_constant();
-    for month in 0..MONTHS {
+    // Inverse-square irradiance cancels the r² in the time spent per
+    // degree of orbit. Divide each sector's energy by its actual duration.
+    let annual_flux = planet.solar_constant() / (1.0 - planet.eccentricity.powi(2)).sqrt();
+    for (month, weight) in planet.orbital_month_weights().into_iter().enumerate() {
         let lambda = std::f64::consts::TAU * (month as f64) / MONTHS as f64;
         let delta = declination(tilt, lambda);
-        let scale = solar * distance_factor(planet.eccentricity, lambda, peri);
+        let scale = annual_flux / weight;
         let slice = &mut q[month * n..(month + 1) * n];
         slice.par_iter_mut().enumerate().for_each(|(cell, dest)| {
             *dest = daily_insolation(scale, geo[cell].lat, delta);
@@ -927,17 +966,19 @@ impl CoverCtx<'_> {
 
 #[allow(clippy::too_many_arguments)]
 fn spin_up(
+    grid: &CubeSphere,
     planet: &PlanetSettings,
     geo: &[Geo],
     land: &[CoarseLand],
-    maritime: &Maritime,
+    maritime: Maritime,
     insolation: &[f64],
     rotation: &Rotation,
     options: &ClimateOptions,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<Spinup, WorldError> {
     let n = geo.len();
-    let dt = planet.month_seconds();
+    let mean_dt = planet.month_seconds();
+    let weights = planet.orbital_month_weights();
     let a_coeff = 203.3 - planet.greenhouse_wm2 - B_FEEDBACK * planet.temperature_offset_c;
     let mut state = vec![15.0; n];
     let mut snow = vec![0.0; n];
@@ -971,7 +1012,7 @@ fn spin_up(
             .map(|cell| {
                 let mut sum = 0.0;
                 for month in 0..MONTHS {
-                    sum += insolation[month * n + cell];
+                    sum += weights[month] * insolation[month * n + cell];
                 }
                 sum / MONTHS as f64
             })
@@ -985,7 +1026,7 @@ fn spin_up(
                 &EnergyIn {
                     geo,
                     land,
-                    maritime,
+                    maritime: &maritime,
                     temperature: &state,
                     snow: &snow,
                     ice: &ice,
@@ -1045,6 +1086,19 @@ fn spin_up(
         }
     }
 
+    // Let the mixed layer develop a seasonal cycle before diagnosing
+    // the winds. Hold those twelve paths fixed for the remaining years:
+    // no same-step feedback from heat transport into its own steering.
+    // Three local mixed-layer relaxation times leave about 5% of a
+    // starting anomaly in the continuous balance. Reserve at least half
+    // of each production pass for the seasonally steered solution.
+    let relaxation_s = OCEAN_HEAT / (B_FEEDBACK + GAMMA_ZONAL);
+    let predictor_years = (3.0 * relaxation_s / planet.year_seconds()).ceil().clamp(
+        1.0,
+        f64::from((options.spinup_limit.min(PUBLISHED_SPINUP_LIMIT) / 2).max(1)),
+    ) as u32;
+    let mut paths = vec![maritime];
+    let mixed = land.iter().any(|c| c.land_frac > 0.0) && land.iter().any(|c| c.land_frac < 1.0);
     let mut years = 0;
     let mut delta_k = f64::MAX;
     let mut rms_k = f64::MAX;
@@ -1054,6 +1108,12 @@ fn spin_up(
             return Err(WorldError::Cancelled);
         }
         years = year;
+        let seasonal = mixed && year > predictor_years;
+        let build_paths = seasonal && year == predictor_years + 1;
+        if build_paths {
+            // Release the annual links before building monthly paths.
+            paths.clear();
+        }
         // Each month overwrites its entire slice. Retain the preceding year
         // for the convergence check and two-year publication without copying.
         std::mem::swap(&mut temperature, &mut previous_t);
@@ -1062,11 +1122,23 @@ fn spin_up(
             if cancelled() {
                 return Err(WorldError::Cancelled);
             }
+            let base = month * n;
+            let dt = mean_dt * weights[month];
+            if build_paths {
+                let (wind, _) = monthly_circulation(
+                    grid,
+                    geo,
+                    &previous_t[base..base + n],
+                    planet.axial_tilt_deg,
+                    rotation,
+                );
+                paths.push(Maritime::seasonal(grid, geo, land, &wind, dt));
+            }
             step_temperature(
                 &EnergyIn {
                     geo,
                     land,
-                    maritime,
+                    maritime: &paths[if seasonal { month } else { 0 }],
                     temperature: &state,
                     snow: &snow,
                     ice: &ice,
@@ -1081,7 +1153,6 @@ fn spin_up(
                 &mut next,
                 options.sea_ice_albedo_smoothed,
             );
-            let base = month * n;
             // One pass after the temperature step: the neighbourhood
             // temperature, cover, glacier and the published fields. Every cell
             // touches only its own slots, so the pass is exact at any thread
@@ -1199,10 +1270,10 @@ fn spin_up(
         #[cfg(test)]
         {
             let mut sum_t = 0.0;
-            for month in 0..MONTHS {
+            for (month, &weight) in weights.iter().enumerate() {
                 let base = month * n;
                 for cell in 0..n {
-                    sum_t += geo[cell].area * temperature[base + cell];
+                    sum_t += geo[cell].area * temperature[base + cell] * weight;
                 }
             }
             let mut glacier_area = 0.0;
@@ -1213,10 +1284,10 @@ fn spin_up(
                 let land_frac = land[cell].land_frac;
                 let mut snow_sum = 0.0;
                 let mut ice_sum = 0.0;
-                for month in 0..MONTHS {
+                for (month, &weight) in weights.iter().enumerate() {
                     let index = month * n + cell;
-                    snow_sum += f64::from(s_land[index]);
-                    ice_sum += f64::from(s_ocean[index]);
+                    snow_sum += f64::from(s_land[index]) * weight;
+                    ice_sum += f64::from(s_ocean[index]) * weight;
                 }
                 let snow_mean = snow_sum / MONTHS as f64;
                 let ice_mean = ice_sum / MONTHS as f64;
@@ -1237,13 +1308,17 @@ fn spin_up(
         }
         delta_k = max_change;
         rms_k = rms_change;
-        let stop = rms_change < options.stop_rms_k && max_change < options.stop_max_k;
+        // Compare two complete years with the same steering, even on
+        // nearly aseasonal worlds that already settled in the predictor.
+        let stop = (!mixed || year >= predictor_years + 2)
+            && rms_change < options.stop_rms_k
+            && max_change < options.stop_max_k;
         if stop || year == options.spinup_limit {
             converged = max_change < SPINUP_TOLERANCE_K;
             break;
         }
     }
-    let published = publish_spin(&temperature, &previous_t, converged);
+    let published = publish_spin(temperature, &previous_t, converged);
     Ok(Spinup {
         temperature: published.temperature,
         s_land,
@@ -1270,30 +1345,26 @@ pub(crate) struct PublishedSpin {
 /// A converged year is stored as itself. Otherwise each month is the mean of
 /// the last two raw years. Winds are diagnosed from that stored temperature.
 pub(crate) fn publish_spin(
-    temperature: &[f64],
+    mut temperature: Vec<f64>,
     previous_t: &[f64],
     converged: bool,
 ) -> PublishedSpin {
-    if converged {
-        return PublishedSpin {
-            temperature: temperature.to_vec(),
-            #[cfg(test)]
-            pair_t: Vec::new(),
-        };
+    #[cfg(test)]
+    let pair_t = if converged {
+        Vec::new()
+    } else {
+        concat_f32(previous_t, &temperature)
+    };
+    if !converged {
+        for (now, old) in temperature.iter_mut().zip(previous_t) {
+            *now = 0.5 * (*now + old);
+        }
     }
     PublishedSpin {
-        temperature: mean_slice(temperature, previous_t),
+        temperature,
         #[cfg(test)]
-        pair_t: concat_f32(previous_t, temperature),
+        pair_t,
     }
-}
-
-fn mean_slice(current: &[f64], previous: &[f64]) -> Vec<f64> {
-    current
-        .iter()
-        .zip(previous)
-        .map(|(now, old)| 0.5 * (now + old))
-        .collect()
 }
 
 #[cfg(test)]
@@ -1936,7 +2007,7 @@ impl<'a> PrecipIn<'a> {
                 &self.land[cell],
                 temperature[cell],
                 insolation[cell],
-                wind_at(self.wind, month, cell, n),
+                self.wind[month][cell],
             );
         });
     }
@@ -1969,7 +2040,9 @@ fn itcz_latitudes(
             continue;
         }
         let bin = longitude_bin(place.lon);
-        let weight = (temperature[cell] - (max_t[bin] - 3.0)).max(0.0);
+        // Weight the warm belt by physical area. Cube-face cells at the
+        // same longitude span different areas as the belt migrates.
+        let weight = place.area * (temperature[cell] - (max_t[bin] - 3.0)).max(0.0);
         sum_w[bin] += weight;
         sum_lat[bin] += weight * lat_deg;
     }
@@ -2026,39 +2099,49 @@ fn interpolate_itcz(bins: &[f64; LON_BINS], lon: f64) -> f64 {
     bins[i0] * (1.0 - frac) + bins[i1] * frac
 }
 
-/// ITCZ, band winds, and a capped thermal term, from the stored monthly
-/// temperature. Precipitation is the only consumer.
+/// Both the heat predictor and published moisture winds use the same
+/// moving thermal equator, rotation-dependent belts and thermal gradients.
+fn monthly_circulation(
+    grid: &CubeSphere,
+    geo: &[Geo],
+    temperature: &[f64],
+    tilt_deg: f64,
+    rotation: &Rotation,
+) -> (Vec<[f64; 3]>, [f64; LON_BINS]) {
+    // The ITCZ represents the tropical overturning cell. On a rapidly
+    // rotating or highly tilted planet a hotter extratropical summer
+    // maximum can lie in an entirely different circulation cell.
+    let window = (tilt_deg + 10.0).min(rotation.phi_h_deg);
+    let itcz = itcz_latitudes(geo, temperature, window, tilt_deg);
+    let anomaly = zonal_anomaly(geo, temperature);
+    let smooth = smooth_two_rings(grid, &anomaly);
+    let wind = (0..geo.len())
+        .into_par_iter()
+        .map(|cell| surface_wind(grid, geo, &smooth, cell, &itcz, rotation))
+        .collect();
+    (wind, itcz)
+}
+
+// Retain each monthly calculation in place until the moisture sweeps
+// finish. No second interleaved year of winds is needed.
+type MonthlyWind = [Vec<[f64; 3]>; MONTHS];
+
+/// Re-diagnose rainfall and published winds from the final temperatures.
 fn diagnose_circulation(
     grid: &CubeSphere,
     geo: &[Geo],
     temperature: &[f64],
     tilt_deg: f64,
     rotation: &Rotation,
-) -> (Vec<f64>, [[f64; LON_BINS]; MONTHS]) {
+) -> (MonthlyWind, [[f64; LON_BINS]; MONTHS]) {
     let n = geo.len();
-    let window = tilt_deg + 10.0;
-    let mut wind = vec![0.0; MONTHS * n * 3];
     let mut itcz = [[0.0; LON_BINS]; MONTHS];
-    // Cell centres never move, and the wind step projects every neighbour each
-    // month. Keep them packed so the gradient does not call `position` again.
-    let positions: Vec<[f64; 3]> = geo.iter().map(|place| place.pos).collect();
-    for month in 0..MONTHS {
+    let wind = std::array::from_fn(|month| {
         let slice = &temperature[month * n..(month + 1) * n];
-        let month_itcz = itcz_latitudes(geo, slice, window, tilt_deg);
-        itcz[month] = month_itcz;
-        let anomaly = zonal_anomaly(geo, slice);
-        let smooth = smooth_two_rings(grid, &anomaly);
-        let month_wind: Vec<[f64; 3]> = (0..n)
-            .into_par_iter()
-            .map(|cell| surface_wind(grid, geo, &positions, &smooth, cell, &month_itcz, rotation))
-            .collect();
-        for (cell, flow) in month_wind.iter().enumerate() {
-            let base = (month * n + cell) * 3;
-            wind[base] = flow[0];
-            wind[base + 1] = flow[1];
-            wind[base + 2] = flow[2];
-        }
-    }
+        let (wind, latitude) = monthly_circulation(grid, geo, slice, tilt_deg, rotation);
+        itcz[month] = latitude;
+        wind
+    });
     (wind, itcz)
 }
 
@@ -2076,6 +2159,19 @@ fn smooth_two_rings(grid: &CubeSphere, field: &[f64]) -> Vec<f64> {
     (0..field.len())
         .into_par_iter()
         .map(|cell| {
+            // Away from face edges the unique two-ring neighbourhood is
+            // exactly a 5×5 square. Only seams need the graph walk.
+            let (_, x, y) = grid.decode(cell as u32);
+            if x >= 2 && y >= 2 && x + 2 < grid.n && y + 2 < grid.n {
+                let stride = grid.n as usize;
+                let top = cell - 2 * stride - 2;
+                let mut total = 0.0;
+                for row in 0..5 {
+                    let start = top + row * stride;
+                    total += field[start..start + 5].iter().sum::<f64>();
+                }
+                return total / 25.0;
+            }
             // Two rings plus the centre never exceed 32 unique cells. Checked
             // exhaustively on n = 8 and n = 64, every face, including all cube
             // corners: the largest set is 25 cells.
@@ -2105,10 +2201,23 @@ fn smooth_two_rings(grid: &CubeSphere, field: &[f64]) -> Vec<f64> {
         .collect()
 }
 
+/// Latitude relative to this month's convergence zone. The displacement
+/// is full at the thermal equator and fades smoothly to zero at each
+/// pole. Normalise the two spans separately so the zero stays at the
+/// reported ITCZ, even for large seasonal excursions.
+fn circulation_latitude(lat_deg: f64, itcz_deg: f64) -> f64 {
+    let span = if lat_deg >= itcz_deg {
+        90.0 - itcz_deg
+    } else {
+        90.0 + itcz_deg
+    };
+    let t = (lat_deg - itcz_deg).abs() / span;
+    lat_deg - itcz_deg * (1.0 - t * t * (3.0 - 2.0 * t))
+}
+
 fn surface_wind(
     grid: &CubeSphere,
     geo: &[Geo],
-    positions: &[[f64; 3]],
     anomaly: &[f64],
     cell: usize,
     itcz: &[f64; LON_BINS],
@@ -2116,14 +2225,14 @@ fn surface_wind(
 ) -> [f64; 3] {
     let place = &geo[cell];
     let phi_itcz = interpolate_itcz(itcz, place.lon);
-    let phi_p = place.lat.to_degrees() - phi_itcz * place.lat.cos().powi(2);
+    let phi_p = circulation_latitude(place.lat.to_degrees(), phi_itcz);
     let (mut zonal, mut meridional) = band_wind(phi_p, rotation.phi_h_deg, rotation.phi_f_deg);
     let frame = Frame {
         pos: place.pos,
         east: place.east,
         north: place.north,
     };
-    let (gx, gy) = tangent_gradient(grid, anomaly, cell, &frame, |nb| positions[nb as usize]);
+    let (gx, gy) = tangent_gradient(grid, anomaly, cell, &frame, |nb| geo[nb as usize].pos);
     let scale = THERMAL_SCALE * place.lat.cos().powi(2);
     let mut thermal_u = scale * gx;
     let mut thermal_v = scale * gy;
@@ -2190,16 +2299,17 @@ struct PrecipIn<'a> {
     land: &'a [CoarseLand],
     temperature: &'a [f64],
     insolation: &'a [f64],
-    wind: &'a [f64],
+    wind: &'a MonthlyWind,
     itcz: &'a [[f64; LON_BINS]; MONTHS],
     phi_h_deg: f64,
     phi_f_deg: f64,
     warmup_months: usize,
 }
 
-fn precipitate(input: &PrecipIn<'_>, cancelled: &dyn Fn() -> bool) -> Result<Vec<f64>, WorldError> {
+fn precipitate(input: &PrecipIn<'_>, cancelled: &dyn Fn() -> bool) -> Result<Vec<f32>, WorldError> {
     let n = input.geo.len();
-    let steps = input.planet.month_seconds() / STEP_SECONDS;
+    let mean_steps = input.planet.month_seconds() / STEP_SECONDS;
+    let weights = input.planet.orbital_month_weights();
     let warmup_months = input.warmup_months;
     let mut monthly = vec![0.0; MONTHS * n];
     // Vapour and soil water carry from month to month. Restarting each month
@@ -2220,6 +2330,7 @@ fn precipitate(input: &PrecipIn<'_>, cancelled: &dyn Fn() -> bool) -> Result<Vec
     let mut column_next = vec![0.0; n];
     let mut rain = vec![0.0; n];
     let mut prep = vec![MoistureCell::default(); n];
+    let halo = crate::grid::ChartHalo::new(input.grid);
     for step in 0..warmup_months + MONTHS {
         if cancelled() {
             return Err(WorldError::Cancelled);
@@ -2241,37 +2352,7 @@ fn precipitate(input: &PrecipIn<'_>, cancelled: &dyn Fn() -> bool) -> Result<Vec
                 .enumerate()
                 .for_each(|(cell, ((slot, rain), pm))| {
                     let item = &prep[cell];
-                    let w_up = if item.calm {
-                        column[cell]
-                    } else if item.in_face {
-                        // In-face weights and vapour are non-negative, so the
-                        // caller's `.max(0.0)` is the identity here.
-                        let mut acc = 0.0;
-                        for corner in 0..4 {
-                            let weight = item.upwind_weights[corner];
-                            if weight == 0.0 {
-                                continue;
-                            }
-                            acc += column[item.upwind_ids[corner] as usize] * weight;
-                        }
-                        // The bilinear weights sum to exactly 1 for about 96%
-                        // of in-face samples; dividing by 1.0 is exact.
-                        if item.upwind_wsum == 1.0 {
-                            acc
-                        } else {
-                            acc / item.upwind_wsum
-                        }
-                    } else {
-                        input
-                            .grid
-                            .sample_chart_at(
-                                &column,
-                                item.upwind_face,
-                                item.upwind_fx,
-                                item.upwind_fy,
-                            )
-                            .max(0.0)
-                    };
+                    let w_up = item.upwind.sample(cell, &column, &halo);
                     let (w, p) = column_step(item, w_up, *pm);
                     *slot = w;
                     *rain += p;
@@ -2280,8 +2361,9 @@ fn precipitate(input: &PrecipIn<'_>, cancelled: &dyn Fn() -> bool) -> Result<Vec
             std::mem::swap(&mut column, &mut column_next);
         }
         if step >= warmup_months {
+            let steps = mean_steps * weights[month];
             for cell in 0..n {
-                monthly[month * n + cell] = rain[cell] / MOISTURE_SWEEPS as f64 * steps;
+                monthly[month * n + cell] = (rain[cell] / MOISTURE_SWEEPS as f64 * steps) as f32;
             }
         }
     }
@@ -2304,8 +2386,10 @@ fn moisture_cell(
     insolation: f64,
     wind: [f64; 3],
 ) -> MoistureCell {
-    let phi_p =
-        place.lat.to_degrees() - interpolate_itcz(ctx.itcz, place.lon) * place.lat.cos().powi(2);
+    let phi_p = circulation_latitude(
+        place.lat.to_degrees(),
+        interpolate_itcz(ctx.itcz, place.lon),
+    );
     let (convect, rh_crit) = regime(phi_p, ctx.phi_h_deg);
     let w_sat = saturation_mm(temperature);
     let ice = smoothstep(-1.8, -8.0, temperature);
@@ -2327,64 +2411,14 @@ fn moisture_cell(
         wind[2] * STEERING_SPEED_FACTOR + eddy * place.north[2],
     ];
     let speed = horizontal_speed(place.pos, steered);
-    let calm = speed < 1e-8;
-    let upwind = if calm {
-        place.pos
+    let upwind = if speed < 1e-8 {
+        Upwind::Calm
     } else {
-        march_upwind(place.pos, steered, speed * STEP_SECONDS, ctx.grid.radius_m)
+        let point = march_upwind(place.pos, steered, speed * STEP_SECONDS, ctx.grid.radius_m);
+        Upwind::new(ctx.grid, point)
     };
-    // The sample point is fixed for the month, so resolve its face coordinates
-    // once instead of re-projecting it on each of the 48 sweeps.
-    let (upwind_face, upwind_fx, upwind_fy) = if calm {
-        (0, 0.0, 0.0)
-    } else {
-        ctx.grid.face_coords(upwind)
-    };
-    // Most upwind points stay inside one face. Resolve their bilinear stencil
-    // here, once per month, instead of rebuilding it on every sweep. The corner
-    // order, weights and sum are the ones `sample_chart_at` would compute.
-    let nf = ctx.grid.n as f64;
-    let in_face =
-        !calm && (0.5..nf - 0.5).contains(&upwind_fx) && (0.5..nf - 0.5).contains(&upwind_fy);
-    let mut upwind_ids = [0; 4];
-    let mut upwind_weights = [0.0; 4];
-    let mut upwind_wsum = 0.0;
-    if in_face {
-        let u = upwind_fx - 0.5;
-        let v = upwind_fy - 0.5;
-        let i0f = u.floor();
-        let j0f = v.floor();
-        let tx = u - i0f;
-        let ty = v - j0f;
-        let i0 = i0f as u32;
-        let j0 = j0f as u32;
-        upwind_ids = [
-            ctx.grid.id(upwind_face, i0, j0),
-            ctx.grid.id(upwind_face, i0 + 1, j0),
-            ctx.grid.id(upwind_face, i0, j0 + 1),
-            ctx.grid.id(upwind_face, i0 + 1, j0 + 1),
-        ];
-        upwind_weights = [
-            (1.0 - tx) * (1.0 - ty),
-            tx * (1.0 - ty),
-            (1.0 - tx) * ty,
-            tx * ty,
-        ];
-        for weight in upwind_weights {
-            if weight != 0.0 {
-                upwind_wsum += weight;
-            }
-        }
-    }
     MoistureCell {
-        upwind_face,
-        upwind_fx,
-        upwind_fy,
-        calm,
-        in_face,
-        upwind_ids,
-        upwind_weights,
-        upwind_wsum,
+        upwind,
         ocean_factor: EVAP_MM_PER_6H
             * (w_sat / 50.0)
             * (1.0 - ice)
@@ -2394,8 +2428,7 @@ fn moisture_cell(
         land_pet: pet_mm(STEP_SECONDS / 86_400.0, temperature, insolation),
         land_weight: land.land_frac * ctx.precip_scale,
         convect,
-        rh_crit,
-        w_sat_barrier: saturation_mm(temperature - LAPSE_K_PER_M * land.elev_barrier),
+        rain_threshold: rh_crit * saturation_mm(temperature - LAPSE_K_PER_M * land.elev_barrier),
     }
 }
 
@@ -2404,7 +2437,7 @@ fn column_step(item: &MoistureCell, w_up: f64, p_mean: f64) -> (f64, f64) {
     let land_evap = item.land_pet.min(0.65 * p_mean.max(0.0));
     let evap = item.ocean_factor * deficit + land_evap * item.land_weight;
     let w_prime = (w_up + evap).max(0.0);
-    let excess = (w_prime - item.rh_crit * item.w_sat_barrier).max(0.0);
+    let excess = (w_prime - item.rain_threshold).max(0.0);
     let mut rain = excess * (1.0 - (-1.0_f64).exp()) + item.convect * w_prime;
     if rain > w_prime {
         rain = w_prime;
@@ -2433,6 +2466,7 @@ struct DownCtx<'a> {
     elevation: &'a [f32],
     ocean: &'a [u8],
     month_days: f64,
+    weights: [f64; MONTHS],
 }
 
 #[derive(Clone, Copy)]
@@ -2530,9 +2564,9 @@ fn downscale_cell(ctx: &DownCtx<'_>, cell: usize) -> Downscaled {
             gy,
             h,
             ocean,
-            ctx.month_days,
+            ctx.month_days * ctx.weights[month],
         );
-        t_sum += sample.t_m;
+        t_sum += sample.t_m * ctx.weights[month];
         t_warm = t_warm.max(sample.t_m);
         t_cold = t_cold.min(sample.t_m);
         p_sum += sample.p_m;
@@ -2775,13 +2809,6 @@ pub(crate) fn declination(tilt: f64, lambda: f64) -> f64 {
     (tilt.sin() * lambda.sin()).asin()
 }
 
-pub(crate) fn distance_factor(eccentricity: f64, lambda: f64, perihelion: f64) -> f64 {
-    let e = eccentricity.clamp(0.0, 0.99);
-    let numer = 1.0 + e * (lambda - perihelion).cos();
-    let denom = 1.0 - e * e;
-    (numer * numer) / (denom * denom)
-}
-
 fn hour_angle(phi: f64, delta: f64) -> f64 {
     let cos_phi = phi.cos();
     let cos_delta = delta.cos();
@@ -2922,15 +2949,21 @@ fn tangent_gradient_with(
 }
 
 fn march_upwind(pos: [f64; 3], wind: [f64; 3], dist: f64, radius: f64) -> [f64; 3] {
+    if radius <= 0.0 {
+        return pos;
+    }
+    let theta = dist / radius;
+    advance_upwind(pos, wind, theta.cos(), theta.sin())
+}
+
+fn advance_upwind(pos: [f64; 3], wind: [f64; 3], cosine: f64, sine: f64) -> [f64; 3] {
     let tangent = tangent_part(pos, wind);
     let speed = norm(tangent);
-    if speed < 1e-12 || radius <= 0.0 {
+    if speed < 1e-12 {
         return pos;
     }
     let inv = 1.0 / speed;
     let dir = [-tangent[0] * inv, -tangent[1] * inv, -tangent[2] * inv];
-    let theta = dist / radius;
-    let (cosine, sine) = (theta.cos(), theta.sin());
     normalize([
         pos[0] * cosine + dir[0] * sine,
         pos[1] * cosine + dir[1] * sine,
@@ -2989,23 +3022,15 @@ fn longitude_bin(lon: f64) -> usize {
     bin.clamp(0, LON_BINS as isize - 1) as usize
 }
 
-fn wind_at(wind: &[f64], month: usize, cell: usize, n: usize) -> [f64; 3] {
-    let base = (month * n + cell) * 3;
-    [wind[base], wind[base + 1], wind[base + 2]]
-}
-
 fn to_f32(values: &[f64]) -> Vec<f32> {
     values.iter().map(|value| *value as f32).collect()
 }
 
-fn planar_wind(interleaved: &[f64], n: usize) -> Vec<f32> {
-    let mut out = vec![0.0f32; MONTHS * 3 * n];
-    for month in 0..MONTHS {
+fn planar_wind(months: MonthlyWind, n: usize) -> Vec<f32> {
+    let mut out = Vec::with_capacity(MONTHS * 3 * n);
+    for month in months {
         for comp in 0..3 {
-            for cell in 0..n {
-                let src = (month * n + cell) * 3 + comp;
-                out[(month * 3 + comp) * n + cell] = interleaved[src] as f32;
-            }
+            out.extend(month.iter().map(|wind| wind[comp] as f32));
         }
     }
     out
@@ -3027,4 +3052,88 @@ fn itcz_to_f32(itcz: &[[f64; LON_BINS]; MONTHS]) -> Vec<f32> {
 /// seas barely cooled in winter and almost all sea ice was perennial.
 fn insulated_capacity(land_frac: f64, ice: f64) -> f64 {
     LAND_HEAT + (1.0 - land_frac) * (1.0 - SEA_ICE_INSULATION * ice) * (OCEAN_HEAT - LAND_HEAT)
+}
+
+#[cfg(test)]
+mod circulation_tests {
+    use super::*;
+
+    #[test]
+    fn wind_belts_track_the_convergence_zone_without_moving_the_poles() {
+        for itcz in [-35.0, -15.0, 0.0, 15.0, 35.0] {
+            assert_eq!(circulation_latitude(itcz, itcz), 0.0);
+            assert_eq!(circulation_latitude(-90.0, itcz), -90.0);
+            assert_eq!(circulation_latitude(90.0, itcz), 90.0);
+            let mut previous = -90.0;
+            for degree in -89..=90 {
+                let lat = f64::from(degree);
+                let mapped = circulation_latitude(lat, itcz);
+                assert!(mapped > previous);
+                assert_eq!(mapped, -circulation_latitude(-lat, -itcz));
+                previous = mapped;
+            }
+            for hours in [2.0, 24.0, 2400.0] {
+                let r = rotation_of(hours);
+                let northward =
+                    |lat| band_wind(circulation_latitude(lat, itcz), r.phi_h_deg, r.phi_f_deg).1;
+                assert!(northward(itcz - 1.0) > 0.0 && northward(itcz + 1.0) < 0.0);
+            }
+        }
+    }
+
+    #[test]
+    fn eccentric_seasons_conserve_time_and_annual_insolation() {
+        let grid = CubeSphere::new(8, 6_371_000.0).unwrap();
+        let geo = build_geo(&grid);
+        let n = geo.len();
+        let circular = PlanetSettings {
+            eccentricity: 0.0,
+            axial_tilt_deg: 60.0,
+            ..PlanetSettings::default()
+        };
+        assert_eq!(circular.orbital_month_weights(), [1.0; MONTHS]);
+        let reference = monthly_insolation(&geo, &circular);
+        for perihelion_deg in [0.0, 90.0, 180.0, 283.0] {
+            let planet = PlanetSettings {
+                eccentricity: 0.6,
+                perihelion_deg,
+                ..circular
+            };
+            let weights = planet.orbital_month_weights();
+            assert!(weights.iter().all(|&w| w > 0.0));
+            assert!((weights.iter().sum::<f64>() - 12.0).abs() < 1e-12);
+            if perihelion_deg == 90.0 {
+                assert!(weights[NH_SUMMER_SOLSTICE] < weights[NH_WINTER_SOLSTICE]);
+            }
+            let flux = monthly_insolation(&geo, &planet);
+            for cell in 0..n {
+                let year = (0..MONTHS)
+                    .map(|m| flux[m * n + cell] * weights[m])
+                    .sum::<f64>();
+                // At e = 0.6 the annual factor 1/sqrt(1-e²) is 1.25.
+                let expected = (0..MONTHS).map(|m| reference[m * n + cell]).sum::<f64>() * 1.25;
+                assert!((year - expected).abs() < 1e-8);
+            }
+        }
+    }
+
+    #[test]
+    fn monthly_moisture_stencils_preserve_chart_samples() {
+        let grid = CubeSphere::new(32, 1_000_000.0).unwrap();
+        let halo = crate::grid::ChartHalo::new(&grid);
+        let column: Vec<_> = (0..grid.cell_count())
+            .map(|i| ((i * 73) % 137) as f64)
+            .collect();
+        for cell in 0..grid.cell_count() {
+            let p = grid.position(cell as u32);
+            let (east, _) = east_north(p);
+            let sample = march_upwind(p, east, 0.7 * grid.cell_size_m(), grid.radius_m);
+            let upwind = Upwind::new(&grid, sample);
+            assert_eq!(
+                upwind.sample(cell, &column, &halo),
+                grid.sample_f64(&column, sample)
+            );
+            assert_eq!(Upwind::Calm.sample(cell, &column, &halo), column[cell]);
+        }
+    }
 }

@@ -1,6 +1,6 @@
 use crate::climate::{
-    coarse_with, daily_insolation, declination, diffuse_meridional, distance_factor,
-    land_fractions, spin_up_on_land, ClimateOptions, SpinupStart,
+    coarse_with, daily_insolation, declination, diffuse_meridional, land_fractions,
+    spin_up_on_land, ClimateOptions, SpinupStart,
 };
 use crate::grid::CubeSphere;
 use crate::{
@@ -22,17 +22,17 @@ fn month_insolation(planet: &PlanetSettings, month: usize, lat: f64) -> f64 {
     let lambda = std::f64::consts::TAU * (month as f64) / 12.0;
     let delta = declination(planet.axial_tilt_deg.to_radians(), lambda);
     let solar = planet.solar_constant()
-        * distance_factor(
-            planet.eccentricity,
-            lambda,
-            planet.perihelion_deg.to_radians(),
-        );
+        / (1.0 - planet.eccentricity.powi(2)).sqrt()
+        / planet.orbital_month_weights()[month];
     daily_insolation(solar, lat, delta)
 }
 
 fn annual_at(planet: &PlanetSettings, lat: f64) -> f64 {
-    (0..12)
-        .map(|month| month_insolation(planet, month, lat))
+    planet
+        .orbital_month_weights()
+        .into_iter()
+        .enumerate()
+        .map(|(month, weight)| weight * month_insolation(planet, month, lat))
         .sum::<f64>()
         / 12.0
 }
@@ -556,10 +556,10 @@ fn generate_threads(threads: usize) -> World {
 fn nonconverged_spin_stores_the_two_year_mean() {
     let current_t = [1.0, 3.0];
     let previous_t = [5.0, 7.0];
-    let published = crate::climate::publish_spin(&current_t, &previous_t, false);
+    let published = crate::climate::publish_spin(current_t.to_vec(), &previous_t, false);
     assert!((published.temperature[0] - 3.0).abs() < 1e-12);
     assert!((published.temperature[1] - 5.0).abs() < 1e-12);
-    let kept = crate::climate::publish_spin(&current_t, &previous_t, true);
+    let kept = crate::climate::publish_spin(current_t.to_vec(), &previous_t, true);
     assert_eq!(kept.temperature, current_t);
 }
 
@@ -1466,7 +1466,7 @@ fn climate_sea_ice_study() {
 
 // A symmetric continent with sea on both sides. At these latitudes the
 // annual wind reverses when the planet's rotation period increases.
-fn continent_seasons(rotation_hours: f64, ridge_m: f32) -> [(f64, f64); 3] {
+fn continent_climate(planet: PlanetSettings, ridge_m: f32) -> ClimateField {
     let grid = CubeSphere::new(64, RADIUS).unwrap();
     let n = grid.cell_count();
     let mut elevation = vec![0.0; n];
@@ -1478,11 +1478,7 @@ fn continent_seasons(rotation_hours: f64, ridge_m: f32) -> [(f64, f64); 3] {
             elevation[cell] = ridge_m;
         }
     }
-    let planet = PlanetSettings {
-        rotation_hours,
-        ..earth_orbit()
-    };
-    let field = coarse_with(
+    coarse_with(
         &grid,
         &elevation,
         &ocean,
@@ -1490,7 +1486,19 @@ fn continent_seasons(rotation_hours: f64, ridge_m: f32) -> [(f64, f64); 3] {
         &ClimateOptions::published(),
         &|| false,
     )
-    .unwrap();
+    .unwrap()
+}
+
+fn continent_seasons(rotation_hours: f64, ridge_m: f32) -> [(f64, f64); 3] {
+    let field = continent_climate(
+        PlanetSettings {
+            rotation_hours,
+            ..earth_orbit()
+        },
+        ridge_m,
+    );
+    let grid = &field.grid;
+    let n = grid.cell_count();
     // Sea-level air temperatures on the low plains behind each coast.
     let temperatures = [-38.0, 0.0, 38.0].map(|lon| {
         let mut area = 0.0;
@@ -1582,4 +1590,139 @@ fn maritime_spinup_responds_to_orbit_and_forcing_on_mixed_coasts() {
     let (cold, variable) = seasons(long);
     assert!(cold < warm);
     assert!(steady < 1.0 && variable > 10.0, "{steady} / {variable}");
+}
+
+#[test]
+fn seasonal_winds_reverse_the_exposed_coast_near_the_hadley_edge() {
+    let field = continent_climate(earth_orbit(), 0.0);
+    let grid = &field.grid;
+    let n = grid.cell_count();
+    // Mirror the sample points to compare exactly the same latitudes.
+    for north in [true, false] {
+        let summer = if north {
+            NH_SUMMER_SOLSTICE
+        } else {
+            NH_WINTER_SOLSTICE
+        };
+        let winter = (summer + 6) % 12;
+        let [west, east] = [-42.5, 42.5].map(|lon| {
+            let mut sums = [0.0; 4];
+            let mut area = 0.0;
+            for cell in 0..n {
+                let (phi, lambda) = grid.lat_lon(cell as u32);
+                if (phi > 0.0) != north
+                    || (phi.to_degrees().abs() - field.phi_h_deg).abs() > 2.5
+                    || (lambda.to_degrees() - lon).abs() > 2.0
+                {
+                    continue;
+                }
+                let u = |month: usize| {
+                    let start = 3 * month * n + cell;
+                    -lambda.sin() * f64::from(field.wind[start])
+                        + lambda.cos() * f64::from(field.wind[start + n])
+                };
+                let a = grid.area_m2(cell as u32);
+                area += a;
+                sums[0] += a * u(winter);
+                sums[1] += a * u(summer);
+                sums[2] += a * f64::from(field.t_c[winter * n + cell]);
+                sums[3] += a * f64::from(field.t_c[summer * n + cell]);
+            }
+            assert!(area > 0.0);
+            sums.map(|sum| sum / area)
+        });
+        eprintln!("north {north} (winter/summer zonal wind and temperature) west {west:.2?} east {east:.2?}");
+        assert!(west[0] > 0.0 && west[1] < 0.0);
+        assert!(east[0] > 0.0 && east[1] < 0.0);
+        assert!(west[2] > east[2]);
+        assert!(east[3] < west[3]);
+    }
+}
+
+#[test]
+fn seasonal_winds_stay_steady_without_orbital_seasons() {
+    let field = continent_climate(
+        PlanetSettings {
+            axial_tilt_deg: 0.0,
+            ..earth_orbit()
+        },
+        0.0,
+    );
+    let n = field.grid.cell_count();
+    let mut weight = 0.0;
+    let mut change = 0.0;
+    for cell in 0..n {
+        let (phi, _) = field.grid.lat_lon(cell as u32);
+        if (phi.to_degrees().abs() - field.phi_h_deg).abs() > 5.0 {
+            continue;
+        }
+        let area = field.grid.area_m2(cell as u32);
+        weight += area;
+        for component in 0..3 {
+            let wind = |month: usize| f64::from(field.wind[(3 * month + component) * n + cell]);
+            change += area * (wind(NH_SUMMER_SOLSTICE) - wind(NH_WINTER_SOLSTICE)).powi(2);
+        }
+    }
+    let rms = (change / weight).sqrt();
+    assert!(rms < 0.1, "spurious seasonal wind change {rms} m/s");
+}
+
+#[test]
+fn seasonal_winds_remain_tangent_on_small_fast_and_large_slow_planets() {
+    for (radius, rotation_hours, orbit_au, axial_tilt_deg) in [
+        (1_000_000.0, 2.0, 0.25, 60.0),
+        (20_000_000.0, 2400.0, 4.0, 90.0),
+    ] {
+        let planet = PlanetSettings {
+            rotation_hours,
+            axial_tilt_deg,
+            orbit_au,
+            star_luminosity: orbit_au * orbit_au,
+            eccentricity: 0.2,
+            ..PlanetSettings::default()
+        };
+        planet.validate().unwrap();
+        let grid = CubeSphere::new(32, radius).unwrap();
+        let n = grid.cell_count();
+        let ocean: Vec<_> = (0..n)
+            .map(|i| u8::from(grid.lat_lon(i as u32).1.abs() > 0.8))
+            .collect();
+        let field = coarse_with(
+            &grid,
+            &vec![0.0; n],
+            &ocean,
+            &planet,
+            &ClimateOptions::published(),
+            &|| false,
+        )
+        .unwrap();
+        assert!(field.t_c.iter().all(|v| v.is_finite()));
+        for month in 0..12 {
+            for cell in 0..n {
+                let p = grid.position(cell as u32);
+                let wind = |k: usize| f64::from(field.wind[(3 * month + k) * n + cell]);
+                let radial = p[0] * wind(0) + p[1] * wind(1) + p[2] * wind(2);
+                assert!(radial.abs() < 1e-6);
+                // The strongest belt is (8,1) m/s and thermal flow is capped at 5 m/s.
+                assert!(wind(0).hypot(wind(1)).hypot(wind(2)) <= 8.0_f64.hypot(1.0) + 5.000001);
+            }
+        }
+        let belt = |month: usize| {
+            field.itcz_lat_deg[month * 64..(month + 1) * 64]
+                .iter()
+                .sum::<f32>()
+                / 64.0
+        };
+        assert!(field
+            .itcz_lat_deg
+            .iter()
+            .all(|&lat| f64::from(lat.abs()) <= field.phi_h_deg + 1e-5));
+        eprintln!(
+            "radius {radius}: summer {}, winter {}",
+            belt(NH_SUMMER_SOLSTICE),
+            belt(NH_WINTER_SOLSTICE)
+        );
+        assert!(belt(NH_SUMMER_SOLSTICE) > 0.0);
+        assert!(belt(NH_WINTER_SOLSTICE) < 0.0);
+    }
 }

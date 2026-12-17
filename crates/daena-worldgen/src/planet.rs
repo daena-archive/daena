@@ -100,9 +100,33 @@ impl PlanetSettings {
         3.15576e7 * self.orbit_au.powf(1.5) / self.star_mass.sqrt()
     }
 
-    /// Calendar month in seconds. Twelve months make one year.
+    /// Mean month in seconds. Twelve months make one year.
     pub fn month_seconds(&self) -> f64 {
         self.year_seconds() / 12.0
+    }
+
+    /// Duration of each 30° solar-longitude sector in mean months.
+    /// Sector 0 is centred on the northern spring equinox. Equal angles
+    /// span unequal times on eccentric orbits (Kepler's second law).
+    pub fn orbital_month_weights(&self) -> [f64; 12] {
+        let e = self.eccentricity;
+        if e == 0.0 {
+            return [1.0; 12];
+        }
+        let width = std::f64::consts::TAU / 12.0;
+        let minor = (1.0 - e * e).sqrt();
+        let mean_anomaly = |boundary: usize| {
+            let nu = (boundary as f64 - 0.5) * width - self.perihelion_deg.to_radians();
+            let eccentric = (minor * nu.sin()).atan2(nu.cos() + e);
+            eccentric - e * eccentric.sin()
+        };
+        let mut start = mean_anomaly(0);
+        std::array::from_fn(|month| {
+            let end = mean_anomaly(month + 1);
+            let weight = (end - start).rem_euclid(std::f64::consts::TAU) / width;
+            start = end;
+            weight
+        })
     }
 }
 

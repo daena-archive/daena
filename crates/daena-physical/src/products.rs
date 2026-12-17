@@ -673,6 +673,7 @@ pub(crate) fn build_view_raster(
     let coarse = &world.climate_field.grid;
     let phi_h = world.climate_field.phi_h_deg;
     let phi_f = world.climate_field.phi_f_deg;
+    let month_weights = world.settings.planet.orbital_month_weights();
     for start in (0..height as usize).step_by(batch_rows) {
         if cancelled() {
             return Err(PhysicalError::Cancelled);
@@ -701,13 +702,19 @@ pub(crate) fn build_view_raster(
                         world.climate_month_at_point(lat, lon, worldgen::NH_SUMMER_SOLSTICE);
                     let winter =
                         world.climate_month_at_point(lat, lon, worldgen::NH_WINTER_SOLSTICE);
-                    let annual_wind = (0..12)
-                        .map(|month| wind_at(world, direction, month))
-                        .fold((0i64, 0i64), |sum, value| {
-                            (sum.0 + i64::from(value.0), sum.1 + i64::from(value.1))
-                        });
-                    let summer_wind = wind_at(world, direction, worldgen::NH_SUMMER_SOLSTICE);
-                    let winter_wind = wind_at(world, direction, worldgen::NH_WINTER_SOLSTICE);
+                    let mut annual_wind = (0.0, 0.0);
+                    let mut summer_wind = (0, 0);
+                    let mut winter_wind = (0, 0);
+                    for (month, weight) in month_weights.iter().enumerate() {
+                        let wind = wind_at(world, direction, month);
+                        annual_wind.0 += f64::from(wind.0) * weight;
+                        annual_wind.1 += f64::from(wind.1) * weight;
+                        match month {
+                            worldgen::NH_SUMMER_SOLSTICE => summer_wind = wind,
+                            worldgen::NH_WINTER_SOLSTICE => winter_wind = wind,
+                            _ => {}
+                        }
+                    }
                     *pixel = Pixel {
                         temperature: sample(&world.climate.t_annual_c),
                         summer_temperature: summer.0,
@@ -718,8 +725,8 @@ pub(crate) fn build_view_raster(
                         runoff: sample(&world.climate.runoff_mm),
                         pet: sample(&world.climate.pet_annual_mm),
                         maritime: coarse.sample_bilinear(&world.climate_field.maritime, direction),
-                        wind_east: clamped_i32(annual_wind.0 as f64 / 12.0),
-                        wind_north: clamped_i32(annual_wind.1 as f64 / 12.0),
+                        wind_east: clamped_i32(annual_wind.0 / 12.0),
+                        wind_north: clamped_i32(annual_wind.1 / 12.0),
                         summer_wind_east: summer_wind.0,
                         summer_wind_north: summer_wind.1,
                         winter_wind_east: winter_wind.0,
@@ -1176,11 +1183,12 @@ fn climate_metrics(
     metrics.itcz_latitude_milli_deg = if world.climate_field.itcz_lat_deg.is_empty() {
         0
     } else {
-        (world
-            .climate_field
-            .itcz_lat_deg
-            .iter()
-            .map(|value| f64::from(*value))
+        let bins = &world.climate_field.itcz_lat_deg;
+        let weights = world.settings.planet.orbital_month_weights();
+        (bins
+            .chunks_exact(bins.len() / weights.len())
+            .zip(weights)
+            .map(|(month, weight)| month.iter().map(|v| f64::from(*v)).sum::<f64>() * weight)
             .sum::<f64>()
             / world.climate_field.itcz_lat_deg.len() as f64
             * 1000.0)

@@ -2597,11 +2597,11 @@ mod tests {
             derived_geojson: generated.derived_geojson().to_string(),
             hashes: generated.hashes(),
         };
-        // Upwind heat exchange changes the seasonal climate, runoff and
-        // downstream products included in this n=64 digest.
+        // Seasonal steering and orbital month lengths change annual winds,
+        // runoff and downstream products included in this n=64 digest.
         assert_eq!(
             digest(&derived),
-            17_231_278_814_299_546_345,
+            17_659_241_784_540_887_249,
             "build_world_products output changed; regenerate only with a written reason"
         );
     }
@@ -2740,12 +2740,12 @@ mod tests {
         let hashes = world.generation_hashes();
         assert_eq!(hashes.elevation_mm, 14_057_032_883_735_868_487);
         assert_eq!(hashes.tectonics, 2_178_534_385_459_862_412);
-        // At n=32 there is no climate-driven erosion pass. Maritime
-        // exchange changes only climate and the fields derived from it.
-        assert_eq!(hashes.climate, 8_640_742_094_706_162_213);
-        assert_eq!(hashes.hydrology, 15_279_624_592_661_628_807);
-        assert_eq!(hashes.biome, 11_033_603_509_841_255_325);
-        assert_eq!(hashes.hazards, 17_503_422_382_508_087_713);
+        // At n=32 there is no climate-driven erosion pass. Seasonal winds
+        // and orbital timing change climate and fields derived from it.
+        assert_eq!(hashes.climate, 6_282_148_168_494_868_596);
+        assert_eq!(hashes.hydrology, 5_069_511_118_087_986_696);
+        assert_eq!(hashes.biome, 4_806_127_913_468_921_497);
+        assert_eq!(hashes.hazards, 17_632_663_328_416_049_080);
     }
 
     #[test]

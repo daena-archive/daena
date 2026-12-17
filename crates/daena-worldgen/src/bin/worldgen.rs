@@ -796,12 +796,20 @@ fn push_water(out: &mut String, world: &World) {
     let n = field.grid.cell_count();
     let mut volume = 0.0;
     let mut covered = 0.0;
+    let mut current_sum = 0.0;
+    let mut current_peak = 0.0_f64;
+    let mut wet = 0.0;
     for (cell, &water) in field.ocean_fraction.iter().enumerate() {
         let area = field.grid.area_m2(cell as u32) * f64::from(water);
         for (month, weight) in weights.iter().enumerate() {
             let i = month * n + cell;
             let share = area * weight / 12.0;
             volume += share * f64::from(field.sea_ice_thickness_m[i]);
+            let [u, v] = field.ocean_current_ms[i].map(f64::from);
+            let speed = (u * u + v * v).sqrt();
+            wet += share;
+            current_sum += speed * share;
+            current_peak = current_peak.max(speed);
             covered += share * f64::from(field.s_ocean[i]);
         }
     }
@@ -815,6 +823,14 @@ fn push_water(out: &mut String, world: &World) {
         "sea_ice_gross_transport_km3",
         field.sea_ice_transport_m3 / 1.0e9,
     );
+    out.push_str("},\"ocean\":{");
+    push_f64(
+        out,
+        "mean_current_ms",
+        if wet > 0.0 { current_sum / wet } else { 0.0 },
+    );
+    out.push(',');
+    push_f64(out, "peak_current_ms", current_peak);
     out.push_str("},\"biomes\":{");
     let mut first = true;
     for id in 0..26u8 {

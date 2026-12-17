@@ -423,7 +423,9 @@ items below are open but do not block that order.
    - dry-belt edges over the ocean are sharper than Earth's (phase B);
    - [sea ice thickness and latent heat](world-engine-realism.md#sea-ice-thickness-and-latent-heat)
      now include [wind-driven ice export](world-engine-realism.md#lateral-sea-ice-movement).
-     Ocean currents, snow on the pack and salinity remain open.
+     [Wind-driven ocean currents](world-engine-realism.md#wind-driven-ocean-currents)
+     now carry heat and floating ice. Deep circulation, snow on the pack
+     and salinity remain open.
    - the original 40-year pass left up to 4 K of drift at ice fronts.
      [Local mixing](world-engine-realism.md#local-heat-exchange-and-ice-drift)
      reduces the drift. Moving fronts remain possible at year 20.
@@ -604,9 +606,11 @@ windward/leeward corrections.
   snow and ice update. Ocean cells also exchange heat with the ocean
   mean of their latitude band during the energy solve.
   Snow responds to elapsed time and the 3×3 neighbourhood temperature.
-  Before each monthly heat solve, winds move floating ice across
-  connected ocean edges. Rotation turns the drift and compact ice
-  resists movement. Sea ice exchanges latent heat over the orbital
+  Monthly wind stress, rotation and shelf depth drive upper-ocean
+  currents through connected water. Currents transport heat during the
+  energy solve. Wind and currents move floating ice before each solve.
+  Rotation turns the drift and compact ice resists movement.
+  Sea ice exchanges latent heat over the orbital
   sector. Available water volume limits ice growth on shelves. Effective
   thickness sets fractional cover for insulation, evaporation,
   maritime exchange and the water-area-weighted mean albedo. The fine
@@ -1971,8 +1975,9 @@ Every item is removed in E3–E8 as part of the hard cut; none is synthesized.
 - **Ocean currents.** `ClimateField.current_east_milli`,
   `current_north_milli`, `ClimateMetrics.mean_current_speed_milli`, the
   `currents` reserved layer, current arrows and rasters, Atlas current
-  overlay/arrows and studio surface current. The engine has no ocean
-  circulation model.
+  overlay/arrows and studio surface current. The later wind-driven
+  model exposes monthly vectors on the engine climate grid only.
+  The E7 product and overlay removals still stand.
 - **Ice thickness.** `HydrologyField.ice_thickness_mm`, its Atlas studio row
   and any thickness metric. Ice classes remain; the engine does not model
   thickness.

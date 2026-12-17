@@ -256,18 +256,6 @@ pub(crate) fn classify(
         ));
     }
     let chunk = crate::scaled_chunk(BIOME_CHUNK);
-    let mut slopes = Vec::with_capacity(n);
-    for start in (0..n).step_by(chunk) {
-        if cancelled() {
-            return Err(WorldError::Cancelled);
-        }
-        let end = (start + chunk).min(n);
-        let part: Vec<f64> = (start..end)
-            .into_par_iter()
-            .map(|cell| slope(grid, elevation, cell))
-            .collect();
-        slopes.extend(part);
-    }
     let mut biome = Vec::with_capacity(n);
     for start in (0..n).step_by(chunk) {
         if cancelled() {
@@ -276,7 +264,7 @@ pub(crate) fn classify(
         let end = (start + chunk).min(n);
         let part: Vec<u8> = (start..end)
             .into_par_iter()
-            .map(|cell| classify_cell(grid, elevation, ocean, climate, hydro, &slopes, cell) as u8)
+            .map(|cell| classify_cell(grid, elevation, ocean, climate, hydro, cell) as u8)
             .collect();
         biome.extend(part);
     }
@@ -289,7 +277,6 @@ fn classify_cell(
     ocean: &[u8],
     climate: &ClimateSummary,
     hydro: &Hydrology,
-    slopes: &[f64],
     cell: usize,
 ) -> Biome {
     let h = f64::from(elevation[cell]);
@@ -334,8 +321,12 @@ fn classify_cell(
         temperate(aridity, precip, dry, annual)
     };
     if !matches!(class, Biome::IceSheet | Biome::Glacier) {
-        let wet_neighbour = beside_lake(grid, hydro, cell) || hydro.discharge_m3s[cell] >= 50.0;
-        if slopes[cell] < 0.0005 && aridity >= 1.2 && wet_neighbour {
+        // Slope is only needed for wetland candidates. Avoid a full
+        // terrain-sized slope field alongside the monthly climate.
+        if aridity >= 1.2
+            && (beside_lake(grid, hydro, cell) || hydro.discharge_m3s[cell] >= 50.0)
+            && slope(grid, elevation, cell) < 0.0005
+        {
             class = Biome::Wetland;
         }
         if beside_ocean(grid, ocean, cell) && h < 15.0 && cold >= 20.0 && aridity >= 0.5 {

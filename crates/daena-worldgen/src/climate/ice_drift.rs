@@ -2,14 +2,11 @@
 //! Each edge carries solid volume. Only the subsequent thermodynamic
 //! step exchanges latent heat with the air and ocean.
 
-use super::{
-    cross, dot3, norm, normalize, sea_ice, CoarseLand, Geo, HeatEdges, Relief, StepScratch,
-};
-use crate::grid::{CubeSphere, FACE_BASIS};
-use std::f64::consts::{FRAC_PI_2, TAU};
+use super::{cross, dot3, ocean::Coast, sea_ice, CoarseLand, Geo, StepScratch};
+use std::f64::consts::TAU;
 use std::sync::Arc;
 
-/// Linear drag balance in a stationary ocean. The free-drift estimate
+/// Linear drag balance relative to the local ocean current. The free-drift estimate
 /// (2% of wind speed) is reduced and turned by Coriolis. An effective
 /// one-hour drag time gives ~25 degrees of turning at 65° on a 24 h day.
 fn velocity(pos: [f64; 3], wind: [f64; 3], rotation_hours: f64) -> [f64; 3] {
@@ -19,174 +16,7 @@ fn velocity(pos: [f64; 3], wind: [f64; 3], rotation_hours: f64) -> [f64; 3] {
     std::array::from_fn(|k| scale * (wind[k] + turn * right[k]))
 }
 
-fn wet(relief: &Relief<'_>, id: u32) -> bool {
-    relief.ocean[id as usize] != 0 && relief.elevation[id as usize] < 0.0
-}
-
-// A climate cell has one ice reservoir. If a fine isthmus splits it,
-// close the cell to drift instead of linking two separate water bodies.
-#[derive(Clone, Copy, PartialEq)]
-enum Water {
-    Closed,
-    Partial,
-    Open,
-}
-
-fn footprint(grid: &CubeSphere, r: &Relief<'_>, cell: u32) -> Water {
-    let s = r.fine.n / grid.n;
-    let (face, i, j) = grid.decode(cell);
-    let at = |x, y| wet(r, r.fine.id(face, i * s + x, j * s + y));
-    if (0..s).all(|y| (0..s).all(|x| at(x, y))) {
-        return Water::Open;
-    }
-    let mut water: Vec<_> = (0..s * s).map(|k| at(k % s, k / s)).collect();
-    let Some(first) = water.iter().position(|&w| w) else {
-        return Water::Closed;
-    };
-    let mut stack = vec![first];
-    water[first] = false;
-    let width = s as usize;
-    while let Some(k) = stack.pop() {
-        let mut visit = |q: usize| {
-            if water[q] {
-                water[q] = false;
-                stack.push(q);
-            }
-        };
-        if k % width > 0 {
-            visit(k - 1);
-        }
-        if k % width + 1 < width {
-            visit(k + 1);
-        }
-        if k >= width {
-            visit(k - width);
-        }
-        if k + width < width * width {
-            visit(k + width);
-        }
-    }
-    if water.contains(&true) {
-        Water::Closed
-    } else {
-        Water::Partial
-    }
-}
-
-// Count wet fine-cell pairs across the actual shared side, including
-// rotated cube seams. A coastal cell with water elsewhere is insufficient.
-fn opening(grid: &CubeSphere, relief: &Relief<'_>, cell: u32, side: usize) -> f64 {
-    let fine = relief.fine;
-    let s = fine.n / grid.n;
-    let (face, i, j) = grid.decode(cell);
-    let open = (0..s)
-        .filter(|&t| {
-            let (x, y) = match side {
-                0 => (s - 1, t),
-                1 => (t, s - 1),
-                2 => (0, t),
-                _ => (t, 0),
-            };
-            let a = fine.id(face, i * s + x, j * s + y);
-            wet(relief, a) && wet(relief, fine.edge_neighbors(a)[side])
-        })
-        .count();
-    f64::from(open as u32) / f64::from(s)
-}
-
-struct Edge {
-    a: u32,
-    b: u32,
-    outward_m: [f64; 3],
-}
-
-pub(super) struct Coast {
-    links: Vec<Edge>,
-    sides: Arc<[[u16; 4]]>,
-    cell_size_m: f64,
-}
-
 impl Coast {
-    pub(super) fn new(
-        grid: &CubeSphere,
-        relief: Option<&Relief<'_>>,
-        land: &[CoarseLand],
-        edges: &[HeatEdges],
-    ) -> Self {
-        let water: Vec<_> = land
-            .iter()
-            .enumerate()
-            .map(|(i, c)| {
-                if c.land_frac >= 1.0 || c.max_ice_m <= 0.0 {
-                    Water::Closed
-                } else {
-                    relief.map_or(Water::Open, |r| footprint(grid, r, i as u32))
-                }
-            })
-            .collect();
-        let mut links =
-            Vec::with_capacity(2 * water.iter().filter(|&&w| w != Water::Closed).count());
-        let mut sides = vec![[0; 4]; land.len()];
-        let boundary: Vec<_> = (0..=grid.n)
-            .map(|x| ((f64::from(x) / f64::from(grid.n) - 0.5) * FRAC_PI_2).tan())
-            .collect();
-        for (a, e) in edges.iter().enumerate() {
-            if water[a] == Water::Closed {
-                continue;
-            }
-            let (face, i, j) = grid.decode(a as u32);
-            let [normal, u, v] = FACE_BASIS[face as usize];
-            let corner = |x: usize, y: usize| {
-                normalize(std::array::from_fn(|k| {
-                    normal[k] + u[k] * boundary[i as usize + x] + v[k] * boundary[j as usize + y]
-                }))
-            };
-            // Counterclockwise, starting at SE. The centre-to-centre
-            // direction is generally *not* normal to a cubed-sphere edge.
-            let corners = [corner(1, 0), corner(1, 1), corner(0, 1), corner(0, 0)];
-            for (side_a, &id) in e.neighbors.iter().enumerate() {
-                let b = id as usize;
-                if a >= b || water[b] == Water::Closed {
-                    continue;
-                }
-                let wet = match relief {
-                    Some(r) if water[a] == Water::Partial || water[b] == Water::Partial => {
-                        opening(grid, r, a as u32, side_a)
-                    }
-                    _ => 1.0,
-                };
-                if wet == 0.0 {
-                    continue;
-                }
-                let n = cross(corners[(side_a + 1) % 4], corners[side_a]);
-                let sine = norm(n);
-                let width = grid.radius_m * sine.asin() * wet;
-                let side_b = edges[b]
-                    .neighbors
-                    .iter()
-                    .position(|&c| c as usize == a)
-                    .unwrap();
-                // Slot zero is the closed boundary. Both endpoints read
-                // the same signed flow, positive from the lower ID.
-                // At most 2 * 6 * 64² = 49,152 undirected edges.
-                let slot = u16::try_from(links.len() + 1).expect("climate grid edge count");
-                sides[a][side_a] = slot;
-                sides[b][side_b] = slot;
-                links.push(Edge {
-                    a: a as u32,
-                    b: id,
-                    outward_m: n.map(|x| x * (width / sine)),
-                });
-            }
-        }
-        Self {
-            links,
-            sides: sides.into(),
-            cell_size_m: grid.cell_size_m(),
-        }
-    }
-
-    /// One signed swept area (m²/s) per connected edge and month.
     pub(super) fn plan(
         &self,
         geo: &[Geo],
@@ -198,12 +28,32 @@ impl Coast {
             .enumerate()
             .map(|(i, g)| velocity(g.pos, wind(i), rotation_hours))
             .collect();
+        self.plan_from_velocity(&speed, None)
+    }
+
+    pub(super) fn seasonal_drift(
+        &self,
+        geo: &[Geo],
+        rotation_hours: f64,
+        wind: &mut [[f64; 3]],
+        current: &[f64],
+    ) -> Plan {
+        // Seasonal wind is no longer needed after diagnosing the water flow.
+        for (w, g) in wind.iter_mut().zip(geo) {
+            *w = velocity(g.pos, *w, rotation_hours);
+        }
+        self.plan_from_velocity(wind, Some(current))
+    }
+
+    /// One signed swept area (m²/s) per connected edge and month.
+    fn plan_from_velocity(&self, speed: &[[f64; 3]], current: Option<&[f64]>) -> Plan {
         let mut flow = Vec::with_capacity(1 + self.links.len());
         flow.push(0.0);
-        for e in &self.links {
+        for (k, e) in self.links.iter().enumerate() {
             let (a, b) = (e.a as usize, e.b as usize);
             let sum = std::array::from_fn(|k| speed[a][k] + speed[b][k]);
-            flow.push((0.5 * dot3(e.outward_m, sum)) as f32);
+            // Wind gives ice motion relative to the moving water.
+            flow.push((0.5 * dot3(e.outward_m, sum) + current.map_or(0.0, |q| q[k])) as f32);
         }
         Plan {
             flow,
@@ -367,7 +217,9 @@ impl Transport {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::climate::{aggregate, band_geo, build_geo};
+    use crate::climate::{
+        aggregate, band_geo, build_geo, norm, normalize, CubeSphere, HeatEdges, Relief,
+    };
 
     #[test]
     fn drag_turns_with_hemisphere_and_rotation() {

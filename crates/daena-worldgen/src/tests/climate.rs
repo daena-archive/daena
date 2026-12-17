@@ -545,6 +545,7 @@ fn a_cold_shelf_freezes_through_while_deeper_water_keeps_growing() {
         let i = m * n + shelf;
         assert!((field.sea_ice_thickness_m[i] - cap).abs() < 1e-6);
         assert_eq!(field.s_ocean[i], 1.0);
+        assert_eq!(field.ocean_current_ms[i], [0.0; 2]);
         assert!(field.sea_ice_thickness_m[m * n + deep] > 1.0);
         assert_eq!(field.s_land[i], 0.0);
     }
@@ -635,6 +636,10 @@ fn climate_matches_across_thread_counts() {
     assert_eq!(one.climate_field.t_c, four.climate_field.t_c);
     assert_eq!(one.climate_field.p_mm, four.climate_field.p_mm);
     assert_eq!(one.climate_field.wind, four.climate_field.wind);
+    assert_eq!(
+        one.climate_field.ocean_current_ms,
+        four.climate_field.ocean_current_ms
+    );
     assert_eq!(one.climate_field.q_wm2, four.climate_field.q_wm2);
     assert_eq!(one.climate_field.s_land, four.climate_field.s_land);
     assert_eq!(one.climate_field.s_ocean, four.climate_field.s_ocean);
@@ -890,9 +895,9 @@ fn ocean_cells_in_a_land_band_stay_physical() {
 /// Use the same generated surface for the scheduled and extended passes.
 /// Keep this focused diagnostic separate from the multi-rule ice study.
 #[test]
-#[ignore = "200-year climate diagnostic on two n=256 surfaces"]
+#[ignore = "200-year climate diagnostic on three n=256 surfaces"]
 fn ice_front_drift_on_published_surfaces() {
-    for preset in [Preset::Earthlike, Preset::Frozen] {
+    for preset in [Preset::Earthlike, Preset::Frozen, Preset::Shattered] {
         let world = study_world(preset, 7);
         let options = ClimateOptions {
             spinup_limit: 200,
@@ -1842,6 +1847,19 @@ fn seasonal_winds_remain_tangent_on_small_fast_and_large_slow_planets() {
         )
         .unwrap();
         assert!(field.t_c.iter().all(|v| v.is_finite()));
+        let currents = &field.ocean_current_ms;
+        assert_eq!(currents.len(), 12 * n);
+        assert!(currents.iter().any(|v| v[0].abs() > 1e-4));
+        assert!(currents[..n]
+            .iter()
+            .zip(&currents[6 * n..])
+            .any(|(a, b)| (a[0] - b[0]).abs() > 1e-5));
+        for (i, &[u, v]) in currents.iter().enumerate() {
+            assert!(u.hypot(v) <= 2.0);
+            if ocean[i % n] == 0 {
+                assert_eq!([u, v], [0.0; 2]);
+            }
+        }
         for month in 0..12 {
             for cell in 0..n {
                 let p = grid.position(cell as u32);

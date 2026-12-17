@@ -781,9 +781,9 @@ For wind **u**, outward unit vector **r** and rotation period *P*,
 the model uses `0.02 (u + q u × r) / (1 + q²)`, where
 `q = 4π sin(latitude) × 1 hour / P`. The one-hour drag time is a
 model assumption. Faster rotation reduces speed and turns the drift
-farther right in the north and left in the south. The ocean is
-stationary in this calculation. The heat diffusion field supplies
-no current velocity.
+farther right in the north and left in the south. This gives drift relative
+to water. The [current](#wind-driven-ocean-currents) now adds the
+motion of the water before pack resistance and transport limits.
 
 The [upwind transport scheme](https://cicea.readthedocs.io/en/latest/science_guide/sg_modelcomps.html)
 uses one signed normal velocity per shared edge. The width is the
@@ -811,7 +811,7 @@ during the sector, so this is an estimate of survival in transit.
 
 Substeps resolve 0.08 m/s over the nominal cell width up to eight per
 sector. The area bound can slow fast drift on small planets and long
-orbits. Pack stress, ocean currents, ridging, snow on ice and salinity remain
+orbits. Pack stress, deep circulation, ridging, snow on ice and salinity remain
 open. The CLI reports `ice.sea_ice_gross_transport_km3` for the last
 simulated year. Each edge crossing counts, including repeat crossings
 of the same ice. The value depends on climate grid spacing.
@@ -904,6 +904,128 @@ directions by rotating the face 180 degrees. This saves 1 MiB for a
 256-cell face grid or 4 MiB at 512, independently of ice extent.
 Reports for all eight regenerated presets matched the revised physics
 before these optimisations after excluding timings.
+
+## Wind-driven ocean currents
+
+The [upper-ocean solver](../../crates/daena-worldgen/src/climate/ocean.rs)
+uses a [Stommel wind-driven balance](https://paleodyn.uni-bremen.de/study/Dyn2/dyn2script_chapter4_5.pdf#page=55).
+The curl of wind stress drives circulation. Linear friction damps it.
+The change in Coriolis frequency across each pair of cells accounts
+for latitude and rotation and produces [western intensification](https://uhslc.soest.hawaii.edu/ocn620/notes/western-boundary-currents.html)
+in the rectangular basin test. No current locations are prescribed.
+
+The engine computes twelve steady flows from the predictor year's
+winds and ice, then reuses them for the seasonal years. Wind stress
+scales with open water and the square of wind speed. The assumed air
+density is 1.2 kg/m³, drag coefficient 0.0013 and damping time three
+days. The moving layer reaches 50 m or the shallower water depth on
+the two sides of a crossing. The solver uses the same connected wet
+openings as sea ice, including across cube seams. Fully grounded
+predictor cells block flow.
+
+A difference of corner streamfunction values gives volume transport
+in m³/s. Blocked edges have equal endpoint values. The four signed
+differences cancel around every cell, even with a fixed budget of 32
+alternating relaxation sweeps. This bounds work but can underestimate
+flow in broad basins. Normal speed is limited to 1 m/s and small wet
+fractions further constrain discharge.
+
+Ice moves with the water plus wind drift. Upwind heat transport uses
+the local temperature floored at −1.8 °C as a proxy for liquid water.
+Incoming water replaces an equal volume locally. The first limiter
+let a single fast crossing cut the main Earthlike ocean's thermal
+transport to 0.58–0.82% of its unrestricted rate in the final pass.
+
+The revised solver divides the range of streamfunction in each
+constrained basin into 64 equal intervals. Each cell limits the heat
+capacity per unit volume on the intervals it intersects. Even under
+full ice, advective and zonal exchange together cannot consume more
+than the local heat storage in a sector. Integrating those nonnegative
+slopes gives a thermal streamfunction. Its differences conserve heat,
+preserve flow direction and leave unaffected intervals at full strength.
+Separate loops in the same interval can still share a limit. Very
+long orbital sectors can strongly limit transport. The existing
+diffusive terms still represent background mixing and can exchange
+heat between separate seas. Ocean heat convergence also contributes
+to basal melt. The model has no independent sea surface temperature,
+deep overturning or salinity, and later pack changes do not update
+the predicted currents.
+
+`ClimateField.ocean_current_ms` stores monthly east and north velocity
+in m/s. The reconstruction inverts the two local normal projections.
+Treating the grid axes as perpendicular biased the first version near
+cube corners. Only the signed edge fluxes drive transport. The CLI reports
+`ocean.mean_current_ms` weighted by wet area and orbital duration and
+`ocean.peak_current_ms` over all cells and months.
+
+### Measurements against wind-only ice drift
+
+Pairs below give results before and after adding currents to `4f208d7`.
+These seed 7, n = 256, `--layers none` runs regenerate terrain, including
+erosion feedback. Area is mean ice cover in million km². Crossings
+are gross ice volume in km³/yr. The last column gives the new mean
+and peak speeds in m/s.
+
+| Preset | Global °C | Precipitation mm/yr | Area | Crossings | Mean, peak |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Archipelago | 22.613 / 22.611 | 1569 / 1571 | 0.184 / 0.186 | 196 / 210 | 0.057, 0.666 |
+| Desert | 9.942 / 9.951 | 456 / 455 | 1.061 / 0.974 | 2975 / 3330 | 0.054, 0.598 |
+| Earthlike | 15.105 / 15.116 | 1046 / 1044 | 14.979 / 14.731 | 41353 / 49947 | 0.053, 0.650 |
+| Frozen | 6.550 / 6.567 | 694 / 693 | 53.032 / 53.628 | 104715 / 109510 | 0.052, 0.534 |
+| Hothouse | 27.042 / 27.090 | 2045 / 2041 | 0.016 / 0.017 | 16 / 18 | 0.054, 0.829 |
+| Pangea | 14.994 / 15.005 | 1038 / 1040 | 1.889 / 1.798 | 9560 / 12039 | 0.054, 0.572 |
+| Shattered | 13.831 / 13.875 | 1085 / 1084 | 0.791 / 0.935 | 876 / 1221 | 0.054, 0.487 |
+| Water World | 23.556 / 23.552 | 1612 / 1609 | 0.054 / 0.058 | 38 / 64 | 0.058, 0.557 |
+
+Peak year-to-year temperature change fell from 0.180 to 0.081 K
+on Frozen and 0.480 to 0.043 K on Shattered. It rose from 0.123 to
+0.127 K on Earthlike and 0.073 to 0.177 K on Desert. The stopping
+year can vary. Shattered stopped at year 12 after review and reached
+the 20-year limit with the original basin-wide cap (0.655 K).
+On the six fixed surfaces used in the ice study above, peak changes
+stayed below 0.00001 K by year 200 in both runs.
+
+On the twelve n = 32 controls above, the land-only planet had zero
+current. Mean ice area at year 80 fell from 41.32 to 38.86 million km²
+on the zero-tilt ocean and rose from 622.22 to 623.00 million km²
+on the long orbit. The cold 1,000 km ocean with a two-hour day was
+still cooling at year 80. Its peak change rose from 0.042 to 0.165 K,
+then fell to 0.0095 K at year 160 and 0.0021 K at year 320 with
+currents. The default spin-up does not guarantee equilibrium.
+
+The regenerated Earthlike, Frozen and Shattered surfaces reached peak
+changes below 0.00001 K by year 160 and stayed there at year 200.
+Across all twelve planetary controls, the largest peak change still
+present at year 320 was 0.00452 K on the cold, large, fast ocean.
+
+### Current solver cost
+
+Release medians of three runs per build, rotating the order of builds,
+seed 7, `--layers none`. Each column lists the ice commit, the first
+current implementation and the reviewed solver in that order. Climate
+sums the three CLI climate timings per run. Peak resident memory uses
+decimal MB from `/usr/bin/time -l`.
+
+| Preset | Total ms | Climate ms | Peak MB |
+| --- | ---: | ---: | ---: |
+| Earthlike 512 | 1183 / 1211 / 1130 | 449 / 475 / 439 | 300.7 / 305.7 / 294.1 |
+| Frozen 256 | 893 / 925 / 895 | 457 / 486 / 466 | 134.6 / 139.9 / 126.7 |
+| Shattered 256 | 809 / 862 / 803 | 343 / 386 / 332 | 135.9 / 144.2 / 126.3 |
+
+The Frozen climate passes still cost about 9 ms more than wind-only
+drift. Total time differed by 2 ms, smaller than the run-to-run spread
+(877–921 ms before, 885–919 ms after). Shattered also needed fewer
+seasonal years, so these timings include physical feedback.
+
+The solver packs edge and corner indices, reuses six wind buffers
+for ice drift and the final wind diagnosis, and handles four-neighbour
+rows directly. The climate downscaler skips the limiter for strictly
+positive bilinear weights. The monthly velocity field adds 2.25 MiB at
+64 cells per face edge. Peak memory occurred downstream with these
+fields still live. Computing slope only for wetland candidates and
+reading quake positions directly from the grid removed full-size
+temporary arrays. The three CLI reports matched before and after those
+memory changes when timing fields were excluded.
 
 ## Recommended experiments
 

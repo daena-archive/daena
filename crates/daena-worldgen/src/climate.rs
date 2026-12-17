@@ -6,6 +6,7 @@
 
 mod ice_drift;
 mod maritime;
+mod ocean;
 mod sea_ice;
 
 use crate::par::for_each_cell_mut;
@@ -195,6 +196,9 @@ pub struct ClimateField {
     /// Gross volume crossing climate cell edges in the last simulated year.
     /// Ice crossing multiple edges counts once per crossing.
     pub sea_ice_transport_m3: f64,
+    /// Wind-driven upper-ocean velocity `[east, north]` in m/s, indexed
+    /// by `month * cell_count + cell`. Zero on land and closed cells.
+    pub ocean_current_ms: Vec<[f32; 2]>,
     /// Fraction of each coarse cell occupied by ocean, constant across months.
     pub ocean_fraction: Vec<f32>,
     /// Maritime index from land, sea, and the annual band wind. One value per cell.
@@ -296,6 +300,7 @@ struct Spinup {
     s_land: Vec<f32>,
     thickness_m: Vec<f32>,
     transport_m3: f64,
+    ocean_current_ms: Vec<[f32; 2]>,
     years: u32,
     delta_k: f64,
     rms_k: f64,
@@ -483,7 +488,9 @@ pub(crate) fn coarse_with(
     let rotation = rotation_of(planet.rotation_hours);
     let (maritime, index) = Maritime::annual(&grid, &geo, &land, &rotation);
     let insolation = monthly_insolation(&geo, planet);
+    let mut wind = MonthlyWind::default();
     let spin = spin_up(
+        &mut wind,
         Some(&Relief {
             fine,
             elevation,
@@ -501,7 +508,8 @@ pub(crate) fn coarse_with(
     )?;
     let maritime_index = to_f32(&index);
     drop(index);
-    let (wind, itcz) = diagnose_circulation(
+    let itcz = diagnose_circulation(
+        &mut wind,
         &grid,
         &geo,
         &spin.temperature,
@@ -561,6 +569,7 @@ pub(crate) fn coarse_with(
         s_ocean,
         sea_ice_thickness_m: spin.thickness_m,
         sea_ice_transport_m3: spin.transport_m3,
+        ocean_current_ms: spin.ocean_current_ms,
         ocean_fraction,
         maritime: maritime_index,
     };
@@ -589,6 +598,7 @@ pub(crate) fn spin_up_on_land(
     let (maritime, _) = Maritime::annual(grid, &geo, &land, &rotation);
     let insolation = monthly_insolation(&geo, planet);
     spin_up(
+        &mut MonthlyWind::default(),
         None,
         grid,
         planet,
@@ -1075,6 +1085,7 @@ impl CoverCtx<'_> {
 
 #[allow(clippy::too_many_arguments)]
 fn spin_up(
+    steering: &mut MonthlyWind,
     relief: Option<&Relief<'_>>,
     grid: &CubeSphere,
     planet: &PlanetSettings,
@@ -1138,6 +1149,7 @@ fn spin_up(
                     geo,
                     land,
                     maritime: &maritime,
+                    current: None,
                     temperature: &state,
                     snow: &snow,
                     ice: &ice,
@@ -1218,7 +1230,9 @@ fn spin_up(
     let mut paths = vec![maritime];
     let mixed = land.iter().any(|c| c.land_frac > 0.0) && land.iter().any(|c| c.land_frac < 1.0);
     let has_ocean = land.iter().any(|c| c.max_ice_m > 0.0);
-    let mut coast = has_ocean.then(|| ice_drift::Coast::new(grid, relief, land, &scratch.edges));
+    let mut coast = has_ocean.then(|| ocean::Coast::new(grid, relief, land, &scratch.edges));
+    let mut currents = Vec::new();
+    let mut ocean_current_ms = vec![[0.0; 2]; MONTHS * n];
     let mut plans = Vec::new();
     if let Some(c) = &coast {
         plans.push(c.plan(geo, planet.rotation_hours, |i| {
@@ -1251,6 +1265,75 @@ fn spin_up(
         // Each month overwrites its entire slice. Retain the preceding year
         // for the convergence check and two-year publication without copying.
         std::mem::swap(&mut temperature, &mut previous_t);
+        if build_paths {
+            let coast = coast.take();
+            let basin = coast.as_ref().map(|c| {
+                ocean::Basin::new(c, grid, geo, land, &scratch.edges, planet.rotation_hours)
+            });
+            // All steering comes from the preceding predictor year. Prepare
+            // independent months in small batches, preserving calendar order
+            // and a cancellation point between batches. Reuse their
+            // wind buffers here and for the final moisture calculation.
+            const BATCH: usize = 6;
+            for (group, outputs) in ocean_current_ms.chunks_mut(BATCH * n).enumerate() {
+                if cancelled() {
+                    return Err(WorldError::Cancelled);
+                }
+                let months: Vec<_> = outputs
+                    .par_chunks_mut(n)
+                    .zip(steering[..BATCH].par_iter_mut())
+                    .enumerate()
+                    .map(|(offset, (velocity, wind))| {
+                        let month = group * BATCH + offset;
+                        let base = month * n;
+                        let dt = mean_dt * weights[month];
+                        wind.resize(n, [0.0; 3]);
+                        monthly_circulation(
+                            wind,
+                            grid,
+                            geo,
+                            &previous_t[base..base + n],
+                            planet.axial_tilt_deg,
+                            rotation,
+                        );
+                        let heat_path =
+                            mixed.then(|| Maritime::seasonal(grid, geo, land, wind, dt));
+                        let ocean_plan = coast.as_ref().zip(basin.as_ref()).map(|(c, b)| {
+                            let cover: Vec<_> = land
+                                .iter()
+                                .enumerate()
+                                .map(|(i, l)| l.ice_cover(thickness_m[base + i]))
+                                .collect();
+                            let (heat, flow) = b.month(
+                                c,
+                                geo,
+                                wind,
+                                &cover,
+                                &band_geo.ocean_by_cell,
+                                dt,
+                                velocity,
+                            );
+                            (
+                                heat,
+                                c.seasonal_drift(geo, planet.rotation_hours, wind, &flow),
+                            )
+                        });
+                        (heat_path, ocean_plan)
+                    })
+                    .collect();
+
+                for (path, ocean_plan) in months {
+                    if let Some(path) = path {
+                        paths.push(path);
+                    }
+                    if let Some((heat, plan)) = ocean_plan {
+                        currents.push(heat);
+                        plans.push(plan);
+                    }
+                }
+            }
+        }
+
         let mut max_change = 0.0f64;
         for month in 0..MONTHS {
             if cancelled() {
@@ -1258,24 +1341,6 @@ fn spin_up(
             }
             let base = month * n;
             let dt = mean_dt * weights[month];
-            if build_paths {
-                let (wind, _) = monthly_circulation(
-                    grid,
-                    geo,
-                    &previous_t[base..base + n],
-                    planet.axial_tilt_deg,
-                    rotation,
-                );
-                if mixed {
-                    paths.push(Maritime::seasonal(grid, geo, land, &wind, dt));
-                }
-                if let Some(c) = &coast {
-                    plans.push(c.plan(geo, planet.rotation_hours, |i| wind[i]));
-                }
-                if month + 1 == MONTHS {
-                    coast = None;
-                }
-            }
             // Transport before the energy balance so imported ice can
             // melt this month. Only phase changes exchange latent heat.
             if has_ocean {
@@ -1295,6 +1360,11 @@ fn spin_up(
                     geo,
                     land,
                     maritime: &paths[if mixed && seasonal { month } else { 0 }],
+                    current: if has_ocean && seasonal {
+                        Some(&currents[month])
+                    } else {
+                        None
+                    },
                     temperature: &state,
                     snow: &snow,
                     ice: &ice,
@@ -1443,12 +1513,14 @@ fn spin_up(
             break;
         }
     }
+
     let published = publish_spin(temperature, &previous_t, converged);
     Ok(Spinup {
         temperature: published.temperature,
         s_land,
         thickness_m,
         transport_m3,
+        ocean_current_ms,
         years,
         delta_k,
         rms_k,
@@ -1535,6 +1607,7 @@ struct EnergyIn<'a> {
     geo: &'a [Geo],
     land: &'a [CoarseLand],
     maritime: &'a Maritime,
+    current: Option<&'a ocean::Heat>,
     temperature: &'a [f64],
     snow: &'a [f64],
     ice: &'a [f64],
@@ -1691,6 +1764,16 @@ fn step_temperature(
             );
             let w = 1.0 - land_frac;
             item.num += ocean_exchange * w * (ocean_mean[band] - input.temperature[cell]);
+            if let Some(current) = input.current {
+                if w > 0.0 {
+                    item.num += w * current.convergence(
+                        cell,
+                        &scratch.edges[cell],
+                        input.temperature,
+                        band_geo.ocean_by_cell[cell],
+                    );
+                }
+            }
             *slot = item;
             let sea_area = band_geo.sea_area[band];
             let share = if sea_area > 0.0 {
@@ -1777,6 +1860,14 @@ fn step_temperature(
                         scratch.local[cell].k,
                         input.dt,
                         band_geo.samples[cell].read(&flux.sea)
+                            + input.current.map_or(0.0, |c| {
+                                c.convergence(
+                                    cell,
+                                    &scratch.edges[cell],
+                                    input.temperature,
+                                    band_geo.ocean_by_cell[cell],
+                                )
+                            })
                             + ocean_exchange
                                 * (ocean_mean[input.geo[cell].band] - input.temperature[cell]),
                         input.land[cell].max_ice_m,
@@ -2391,12 +2482,13 @@ fn interpolate_itcz(bins: &[f64; LON_BINS], lon: f64) -> f64 {
 /// Both the heat predictor and published moisture winds use the same
 /// moving thermal equator, rotation-dependent belts and thermal gradients.
 fn monthly_circulation(
+    wind: &mut [[f64; 3]],
     grid: &CubeSphere,
     geo: &[Geo],
     temperature: &[f64],
     tilt_deg: f64,
     rotation: &Rotation,
-) -> (Vec<[f64; 3]>, [f64; LON_BINS]) {
+) -> [f64; LON_BINS] {
     // The ITCZ represents the tropical overturning cell. On a rapidly
     // rotating or highly tilted planet a hotter extratropical summer
     // maximum can lie in an entirely different circulation cell.
@@ -2404,34 +2496,36 @@ fn monthly_circulation(
     let itcz = itcz_latitudes(geo, temperature, window, tilt_deg);
     let anomaly = zonal_anomaly(geo, temperature);
     let smooth = smooth_two_rings(grid, geo, &anomaly);
-    let wind = (0..geo.len())
-        .into_par_iter()
-        .map(|cell| surface_wind(grid, geo, &smooth, cell, &itcz, rotation))
-        .collect();
-    (wind, itcz)
+    wind.par_iter_mut()
+        .enumerate()
+        .for_each(|(cell, out)| *out = surface_wind(grid, geo, &smooth, cell, &itcz, rotation));
+    itcz
 }
 
-// Retain each monthly calculation in place until the moisture sweeps
-// finish. No second interleaved year of winds is needed.
+// The predictor uses a subset of these buffers for steering. The final
+// circulation overwrites every month before the moisture sweeps.
 type MonthlyWind = [Vec<[f64; 3]>; MONTHS];
 
 /// Re-diagnose rainfall and published winds from the final temperatures.
 fn diagnose_circulation(
+    wind: &mut MonthlyWind,
     grid: &CubeSphere,
     geo: &[Geo],
     temperature: &[f64],
     tilt_deg: f64,
     rotation: &Rotation,
-) -> (MonthlyWind, [[f64; LON_BINS]; MONTHS]) {
+) -> [[f64; LON_BINS]; MONTHS] {
     let n = geo.len();
     let mut itcz = [[0.0; LON_BINS]; MONTHS];
-    let wind = std::array::from_fn(|month| {
-        let slice = &temperature[month * n..(month + 1) * n];
-        let (wind, latitude) = monthly_circulation(grid, geo, slice, tilt_deg, rotation);
-        itcz[month] = latitude;
-        wind
-    });
-    (wind, itcz)
+    wind.par_iter_mut()
+        .with_min_len(3)
+        .zip(itcz.par_iter_mut())
+        .zip(temperature.par_chunks(n))
+        .for_each(|((out, lat), slice)| {
+            out.resize(n, [0.0; 3]);
+            *lat = monthly_circulation(out, grid, geo, slice, tilt_deg, rotation);
+        });
+    itcz
 }
 
 fn zonal_anomaly(geo: &[Geo], temperature: &[f64]) -> Vec<f64> {

@@ -447,10 +447,8 @@ fn earthquakes(input: &HazardIn<'_>) -> Result<(Vec<f32>, Vec<u8>, QuakeOut), Wo
     let n = grid.cell_count();
     let tgrid = CubeSphere::new(tectonics.n, grid.radius_m).map_err(WorldError::Internal)?;
     let n_t = tgrid.cell_count();
-    let positions: Vec<[f64; 3]> = (0..n_t)
-        .into_par_iter()
-        .map(|cell| tgrid.position(cell as u32))
-        .collect();
+    // The monthly climate fields are still live. Evaluate positions on
+    // demand rather than allocating another three doubles per grid cell.
     let edge_km = tgrid.cell_size_m() / 1000.0;
     let kernels = [
         QuakeKernel::new(QUAKE_WIDTH_DIVERGENT_KM, grid.radius_m),
@@ -485,9 +483,8 @@ fn earthquakes(input: &HazardIn<'_>) -> Result<(Vec<f32>, Vec<u8>, QuakeOut), Wo
                 let strength = 0.5 * quake_unit_rate(rec) * edge_km;
                 splat_quake(
                     &tgrid,
-                    &positions,
                     rec.cell,
-                    positions[rec.cell as usize],
+                    tgrid.position(rec.cell),
                     3.0 * width_km * 1000.0,
                     width_km,
                     kernel,
@@ -501,7 +498,6 @@ fn earthquakes(input: &HazardIn<'_>) -> Result<(Vec<f32>, Vec<u8>, QuakeOut), Wo
             density
         })
         .collect();
-    drop(positions);
     let mut combined = vec![0.0f64; n_t];
     for part in partials {
         for (total, value) in combined.iter_mut().zip(part) {
@@ -590,7 +586,6 @@ fn earthquakes(input: &HazardIn<'_>) -> Result<(Vec<f32>, Vec<u8>, QuakeOut), Wo
 #[allow(clippy::too_many_arguments)]
 fn splat_quake(
     grid: &CubeSphere,
-    positions: &[[f64; 3]],
     start: u32,
     centre: [f64; 3],
     cutoff: f64,
@@ -607,7 +602,7 @@ fn splat_quake(
     visited[start as usize] = generation;
     let scale = strength / (std::f64::consts::PI * width_km * width_km);
     while let Some((cell, path)) = queue.pop_front() {
-        let pos = positions[cell as usize];
+        let pos = grid.position(cell);
         let dot = (centre[0] * pos[0] + centre[1] * pos[1] + centre[2] * pos[2]).clamp(-1.0, 1.0);
         if dot.acos() * grid.radius_m <= cutoff {
             let u = (2.0 * (1.0 - dot)).max(0.0).sqrt();

@@ -765,8 +765,20 @@ impl ChartStencil {
     /// Weighted sum of `field`. A cross-face expansion can carry negative
     /// weights; that sum is clamped to the range of the stencil's cells so a
     /// sharp contrast next to a face edge cannot overshoot (slope limiter).
+    #[inline]
     pub(crate) fn sample(&self, field: &[f32]) -> f64 {
         match self {
+            // The climate downscaler samples the same interior stencil
+            // dozens of times. Positive bilinear weights need no limiter.
+            Self::Quad {
+                cells: [a, b, c, d],
+                weights: [wa, wb, wc, wd],
+            } if *wa > 0.0 && *wb > 0.0 && *wc > 0.0 && *wd > 0.0 => {
+                f64::from(field[*a as usize]) * wa
+                    + f64::from(field[*b as usize]) * wb
+                    + f64::from(field[*c as usize]) * wc
+                    + f64::from(field[*d as usize]) * wd
+            }
             Self::Quad { cells, weights } => limited_sum(field, cells, weights),
             Self::Wide { cells, weights } => limited_sum(field, cells, weights),
         }

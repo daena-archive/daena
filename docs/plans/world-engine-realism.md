@@ -7,6 +7,10 @@ direction reverses. A desert fraction, mean temperature or ice area is never
 a quota. Additional hazards, Atlas and Studio are paused. See the
 [engine plan](world-engine.md) for the wider project.
 
+The [planetary diversity roadmap](#planetary-diversity-roadmap) covers
+geological materials, gravity, atmosphere, ocean composition and the
+feedbacks between them.
+
 ## Evidence and scope
 
 - The original review measured `65423b0`. Its local files are
@@ -591,3 +595,237 @@ For each experiment compare the same seeds before and after, retain the
 contrast presets, and run the affected model tests. Before adopting physics
 changes verify deterministic generation and reconstruction, cancellation and
 the [production budgets](world-engine.md#release-checks).
+
+## Planetary diversity roadmap
+
+**Planned work.** The phase letters below are local to this roadmap.
+The [original engine phases](world-engine.md) retain their historical
+meaning. Start with rocky planets, an atmosphere and a water cycle. Defer
+airless worlds, methane or magma oceans and arbitrary chemical mixtures.
+Atlas, Studio and additional hazards remain outside this work.
+
+The first deliverable is a pair of landscapes with the same uplift,
+rainfall and initial relief. Change only the bedrock and measure how their
+valleys and slopes diverge. Apply the same method to planetary settings
+before allowing several processes to interact.
+
+### Sequence and dependencies
+
+These are rough engineering estimates for one developer, including
+focused tests and measurement. Reassess after each phase, especially if
+a new field must survive reconstruction.
+
+| Phase | Deliverable | Estimated effort |
+| --- | --- | ---: |
+| [A](#phase-a-geological-diversity) | Material-dependent incision and slope stability | 1–2 weeks |
+| [B](#phase-b-planetary-physics) | Gravity, surface pressure and uniform ocean salinity | 2–4 weeks |
+| [C](#phase-c-interacting-physical-systems) | Weathering, sediment, regional salinity and atmospheric composition | 4–8 weeks |
+
+| Step | Depends on | First independently verifiable result |
+| --- | --- | --- |
+| A1 Material distribution | Existing tectonics and erosion levels | Reproducible bedrock map |
+| A2 Erosion | A1 | Measured response to rock resistance and slope limits |
+| B1 Gravity | Existing radius and mean density | One gravity value shared by generation and reconstruction |
+| B2 Atmospheric pressure | B1 | Pressure and heat storage respond to gravity and height |
+| B3 Ocean properties | Monthly sea ice thickness and latent heat | Salinity changes freezing and mixed-layer storage |
+| C1 Weathering and soil | A2, B2, existing seasonal climate | A bounded mobile surface layer |
+| C2 Sediment | C1, B1, [lake balance experiment 3](#recommended-experiments) | Eroded mass reaches deposits or a measured outlet |
+| C3 Regional salinity | B3, monthly freshwater fluxes, ocean connectivity | Independent salt budgets for isolated seas |
+| C4 Atmospheric composition | B2, validated radiation and moisture baselines | Composition affects heat storage and radiation consistently |
+| C5 Coupled validation | C1–C4 | Reproducible worlds under combined changes |
+
+Prefer A1 → A2 first. B1 and B3 can proceed independently of A and
+each other. C3 can start with prescribed river inflows while C2 is in
+progress. Use the final routed inflows for C5. C4 can proceed independently
+of the sediment and ocean work.
+
+The phase ranges total roughly **7–14 developer-weeks** if done in
+sequence. They cover generation, reconstruction and verification. They
+exclude new authoring interfaces and geological playback.
+
+### Shared implementation rules
+
+- Record authored causes, units, allowed ranges and defaults. Derive
+  dependent quantities once per world or per climate step as appropriate.
+  Keep the current presets as controls. Separate physical inputs from
+  artistic offsets and report both in diagnostics.
+- For each new input, trace the path through
+  [planetary configuration](../../crates/daena-physical/src/planetary.rs),
+  [settings, snapshot and source codec](../../crates/daena-physical/src/engine.rs)
+  and [world generation](../../crates/daena-worldgen/src/lib.rs).
+  Include every effective input in the relevant identity and cache keys.
+  Check validation, exact round trips and invalidation when one input changes.
+  Keep the current versions during this realism pass.
+- Decide which fields are transient before adding storage. Rebuild static
+  properties from the seed, settings and tectonics. The accepted surface
+  stores elevation and reload skips erosion. If a later calculation needs
+  the history of a deposit or soil layer, prove it can be reconstructed
+  or budget a compact canonical representation before enabling that use.
+- Distinguish erosion during generation from [epoch playback](world-engine.md#epochs).
+  Epochs start from the accepted reference elevation. Keep bedrock fixed
+  across playback and derive seasonal conditions from that epoch's inputs.
+  Defer geological evolution across epochs until a separate time model
+  can reproduce the same state forwards, backwards and by direct seek.
+
+### Phase A. Geological diversity
+
+**A1. Generate a material field.** Start in
+[tectonics.rs](../../crates/daena-worldgen/src/tectonics.rs) with the
+existing spatial rock erodibility field, `k_rock`. Define a small table
+of representative materials such as crystalline basement, volcanic rock,
+resistant sandstone, weak shale and loose sediment. Give each a stable ID,
+relative incision coefficient, critical slope and hillslope diffusivity.
+Document scale and uncertainty for each coefficient.
+
+1. Use crust type, tectonic setting, volcanic belts and basins to select
+   plausible materials. Use seeded spatial variation within these regions.
+   Keep the initial material independent of the final eroded elevation.
+2. Sample the same geological provinces at every erosion level and across
+   cube faces. Define how coarse cells combine mixed rock properties.
+   Derive the same final-grid IDs in `prepare_surface` on reload.
+3. Compare the current `k_rock` distribution with the new field. Report
+   material area by tectonic setting, boundary discontinuities and
+   agreement between resolutions. Check seed and thread determinism.
+
+**A2. Apply material properties during erosion.** In
+[evolution.rs](../../crates/daena-worldgen/src/evolution.rs), feed rock
+resistance into the existing stream-power coefficient exactly once.
+Keep uplift, runoff and glacier effects separate. Apply local critical
+slopes in the hillslope pass and use a stable shared flux across contacts
+when diffusivity varies. Check the timestep against the fastest material.
+
+First give every material identical properties and reproduce the uniform
+control. Then erode paired catchments and a river crossing a rock contact.
+Measure incision depth, slope distribution, relief and drainage changes.
+Under identical discharge and slope, weaker rock should incise faster.
+Check that material boundaries alone create no artificial dams or seams.
+Leave stratigraphic stacks and underground karst drainage for later work.
+
+### Phase B. Planetary physics
+
+**B1. Share surface gravity.** The product already derives gravity from
+radius and mean density. Pass those causes through to the engine and share
+one calculation in SI units. Keep rounding to milli-g at the display
+boundary. Check agreement between the product, standalone generator,
+reload and epoch derivation. Vary density at fixed radius to isolate
+gravity from cell spacing and transport distance. Introduce gravity into
+individual equations as they acquire a physical basis, starting with B2.
+Document empirical erosion coefficients that still assume reference gravity.
+
+**B2. Add surface pressure.** Extend
+[planet settings](../../crates/daena-worldgen/src/planet.rs) with reference
+surface pressure in Pa, initially using a fixed dry gas mixture. In
+[climate.rs](../../crates/daena-worldgen/src/climate.rs), derive column
+mass from pressure and gravity, then heat capacity from column mass and
+specific heat. Separate atmospheric storage from land and ocean storage
+so the original surface term cannot count the air twice.
+
+Derive pressure with elevation and review lapse rate, moisture capacity,
+evaporation and circulation one at a time. Specify the supported pressure
+and temperature domain for liquid water. Test a vertical column, a flat
+seasonal planet and a mountain transect. At fixed gravity, doubling
+pressure should double column mass. At fixed pressure, doubling gravity
+should halve it. Measure seasonal temperature range and rainfall separately.
+
+**B3. Add uniform ocean composition.** Begin with one ocean salinity in
+grams of dissolved salt per kilogram of solution. Support fresh, brackish
+and saline water within a documented range. Check the property functions
+against [TEOS-10](https://www.teos-10.org/) reference values. Establish a
+validity range before extending the model to concentrated brines.
+
+1. Derive freezing point, liquid density and specific heat. Combine them
+   with mixed-layer depth to obtain heat capacity per unit area. Keep
+   liquid properties separate from ice density and latent heat of fusion.
+2. Use the same freezing point in the equilibrium seed and monthly
+   freeze/melt calculation. Pass actual ice cover to albedo, heat exchange,
+   evaporation and ice extent. Preserve the separate freshwater rules for
+   land snow and rivers and the existing lake balance classifications.
+3. Run identical cold and warm forcing cycles at several salinities.
+   Check freezing onset, melt energy, annual ice area and volume, seasonal
+   temperature range and convergence. Include a mixed coastline, a
+   water-only planet, a dry planet and unequal orbital month lengths.
+
+### Phase C. Interacting physical systems
+
+**C1. Weathering and soil.** Add a mobile layer above A1 bedrock.
+Track dry mass per area and derive thickness from bulk density. Use
+temperature, available water, freeze–thaw exposure and material properties
+to limit conversion of rock to loose material. Remove the mobile layer
+before exposing bedrock. Start with prescribed climate, then let storage
+and permeability partition rainfall into runoff, evaporation and drainage.
+Check mass and water balances on bare, saturated, frozen and arid slopes.
+Avoid counting infiltration as both immediate runoff and stored water.
+
+**C2. Sediment transport and deposition.** First reconcile the basin
+budgets used by [outlet carving](../../crates/daena-worldgen/src/routing.rs)
+and [lake settlement](../../crates/daena-worldgen/src/hydrology.rs).
+Use the receiver graph in upstream-to-downstream order. Route mobile
+sediment under a transport limit based on flow, slope and material.
+Deposit excess in channels and lakes. Record ocean export explicitly
+before attempting coastal deposition. Recompute receivers after elevation
+changes and preserve mass across erosion levels.
+
+Close the dry-mass budget over bedrock removed, change in stored sediment
+and export, including remobilised deposits. Test a closed basin, an
+overflowing lake, a river entering a low-gradient plain and seed 5's large
+lakes. Measure infill, spill elevations and downstream sediment yield.
+Keep tectonic subsidence and glacial excavation separately attributable.
+
+**C3. Regional salinity.** Start with two connected ocean boxes, then
+use coarse ocean cells and water-only connections. First expose the actual
+monthly evaporation and precipitation used by the moisture balance.
+Accumulate runoff by outlet and month, allowing for lake retention and
+closed basins. Compare the sum with annual routed discharge before feeding
+it to the ocean. Keep monthly totals at coastal outlets to avoid twelve
+additional terrain grids.
+
+Track salt mass and water inventory in each cell. Account for precipitation,
+evaporation, river discharge, freezing and melt. Define the compensating
+water exchange if mixed-layer depth stays fixed. Do not infer a volume
+flow directly from a heat flux.
+
+Use equal and opposite transfers across shared ocean edges. Keep isolated
+seas separate and prevent negative inventories on long steps. Feed the
+updated salinity into B3 on the next step. Test dilution at river mouths,
+salt retention during freezing, reversal during melt and conservation in
+a closed sea. Track salinity drift independently of temperature drift.
+Define how a new coastline initializes or redistributes salt before using
+regional salinity in epoch playback.
+
+**C4. Atmospheric composition.** Introduce a small set of dry gas mixtures
+with validated mole fractions. Derive molecular weight, gas constant and
+specific heat for B2. Treat water vapour through the existing moisture
+cycle. Introduce composition-dependent longwave and shortwave effects
+separately, documenting calibration ranges and how retained heat,
+greenhouse forcing and Bond albedo interact. Avoid applying one forcing
+through multiple controls. Test the reference mixture, invalid fractions,
+equal-pressure mixtures and fixed-composition pressure sweeps.
+
+**C5. Verify the combined model.** Preserve the order of updates and
+document which fluxes use the previous month or erosion iteration. Compare
+each isolated change with combinations such as weak rock under heavy rain,
+a cold saline ocean under high pressure and a dry enclosed basin. Report
+the water, salt, sediment and energy residuals separately. Verify that
+short and long years remain stable without using Earth coverage as a target.
+
+### Measurements and release checks
+
+- For each step record the baseline revision, settings, seeds and changed
+  inputs. Start with small analytical fixtures and focused tests. Compare
+  fixed terrain for climate changes and fixed tectonics for erosion changes,
+  then regenerate complete worlds. Use Earthlike and Frozen seed 7 at
+  `n = 256` for comparison with the ice studies. Add other presets and
+  seeds where they exercise the changed process.
+- Compare scheduled and extended spin-up for slow feedbacks. Record peak
+  and area-weighted RMS temperature change alongside ice volume and any
+  new inventories. Set tolerances from numerical precision, timestep and
+  resolution studies before accepting the coupled run.
+- Measure per-stage elapsed time, total generation time, peak resident
+  memory and source size on matched release builds. Prefer compact material
+  IDs, shared property tables and coarse monthly fields. At `n = 1024`,
+  one extra byte per terrain cell costs 6 MiB and one `f32` costs 24 MiB.
+- Before adoption, follow the [engine release checks](world-engine.md#release-checks)
+  at `n = 512` and `1024`. Retain the 8 s generation, 1.5 GiB working memory
+  and 32 MiB source budgets. Verify cancellation, worker-count identity,
+  fresh generation versus reload, cold and warm caches and epoch path
+  independence. Exercise checkpoint recovery when durable state changes.

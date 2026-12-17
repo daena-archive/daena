@@ -164,12 +164,31 @@ pub(crate) fn build(
     if cancelled() {
         return Err(WorldError::Cancelled);
     }
-    let (lakes, lake_id, lake_exit, discharge) =
-        settle_water(grid, elevation, ocean, climate, &flood, cancelled)?;
+    // Ice and water both follow the same flood receivers, but only the
+    // final water discharge survives. Route the land ice first so the
+    // two full-resolution f64 volumes never overlap.
+    let mut discharge = vec![0.0; n];
+    let ice_cover = cover_ice(
+        grid,
+        ocean,
+        &climate.ice_balance_mm,
+        &flood,
+        &mut discharge,
+        cancelled,
+    )?;
     if cancelled() {
         return Err(WorldError::Cancelled);
     }
-    let ice_cover = cover_ice(grid, ocean, &climate.ice_balance_mm, &flood, cancelled)?;
+    discharge.fill(0.0);
+    let (lakes, lake_id, lake_exit) = settle_water(
+        grid,
+        elevation,
+        ocean,
+        climate,
+        &flood,
+        &mut discharge,
+        cancelled,
+    )?;
     if cancelled() {
         return Err(WorldError::Cancelled);
     }
@@ -346,10 +365,10 @@ fn settle_water(
     ocean: &[u8],
     climate: &ClimateSummary,
     flood: &Flood,
+    q: &mut [f64],
     cancelled: &dyn Fn() -> bool,
-) -> Result<(Vec<Lake>, Vec<u32>, Vec<u8>, Vec<f64>), WorldError> {
+) -> Result<(Vec<Lake>, Vec<u32>, Vec<u8>), WorldError> {
     let n = grid.cell_count();
-    let mut q = vec![0.0; n];
     let mut lakes = Vec::new();
     let mut lake_id = vec![NONE; n];
     let mut lake_exit = vec![0u8; n];
@@ -393,12 +412,10 @@ fn settle_water(
             q[dest] += q[c];
         }
     }
-    // Keep one discharge buffer. The annual volumes are dead once routing
-    // finishes, before allocating the ice mass balance on the same grid.
-    for value in &mut q {
+    for value in q {
         *value /= YEAR_SECONDS;
     }
-    Ok((lakes, lake_id, lake_exit, q))
+    Ok((lakes, lake_id, lake_exit))
 }
 
 fn lowest_cell(cells: &[u32], elevation: &[f32]) -> u32 {
@@ -536,10 +553,10 @@ fn cover_ice(
     ocean: &[u8],
     ice_balance_mm: &[f32],
     flood: &Flood,
+    q: &mut [f64],
     cancelled: &dyn Fn() -> bool,
 ) -> Result<Vec<u8>, WorldError> {
     let n = grid.cell_count();
-    let mut q = vec![0.0; n];
     for (index, &cell) in flood.pop_order.iter().rev().enumerate() {
         if index.is_multiple_of(4096) && cancelled() {
             return Err(WorldError::Cancelled);
@@ -556,14 +573,12 @@ fn cover_ice(
             }
         }
     }
-    // Only the sign of the routed ice flux survives. Release its buffer
-    // before growing connected ice sheets.
+    // Only the sign survives. Keep the cell queue at grid ID width.
     let mut cover: Vec<u8> = q
         .iter()
         .zip(ocean)
         .map(|(&flux, &sea)| u8::from(sea == 0 && flux > 0.0))
         .collect();
-    drop(q);
     let mut seen = vec![false; n];
     let mut region = Vec::new();
     for start in 0..n {
@@ -571,15 +586,15 @@ fn cover_ice(
             continue;
         }
         region.clear();
-        region.push(start);
+        region.push(start as u32);
         seen[start] = true;
         let mut area = 0.0;
         let mut head = 0usize;
         while head < region.len() {
             let c = region[head];
             head += 1;
-            area += grid.area_m2(c as u32);
-            for nb in grid.neighbors(c as u32) {
+            area += grid.area_m2(c);
+            for nb in grid.neighbors(c) {
                 if nb == NONE {
                     continue;
                 }
@@ -588,12 +603,12 @@ fn cover_ice(
                     continue;
                 }
                 seen[j] = true;
-                region.push(j);
+                region.push(nb);
             }
         }
         if area >= ICE_SHEET_M2 {
             for &c in &region {
-                cover[c] = 2;
+                cover[c as usize] = 2;
             }
         }
     }

@@ -28,6 +28,14 @@ pub(super) fn cover(h: f64, limit: f64) -> f64 {
     h / (h + HALF_COVER_M).min(limit.max(h))
 }
 
+/// Upper estimate of surface melt in metres during a drift substep.
+/// Hold the incoming air temperature fixed for this estimate. The
+/// energy solve alone decides how much actually melts.
+#[inline]
+pub(super) fn potential_melt(air: f64, fraction: f64, dt: f64) -> f64 {
+    (air - FREEZE_C).max(0.0) * fraction * (SURFACE_TRANSFER / FUSION_J_M3) * dt
+}
+
 /// Apply after heat transport. With ocean share w and local response 1/k,
 /// k (T - T*) = w rho L (h' - h) / dt, even on a mixed coast.
 #[inline]

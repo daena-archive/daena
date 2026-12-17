@@ -539,6 +539,7 @@ fn a_cold_shelf_freezes_through_while_deeper_water_keeps_growing() {
         &|| false,
     )
     .unwrap();
+    assert!(field.sea_ice_transport_m3 > 0.0);
     let cap = 0.125 * 1025.0 / 910.0;
     for m in 0..12 {
         let i = m * n + shelf;
@@ -602,8 +603,10 @@ fn sea_ice_volume_and_extent_follow_the_pack_on_different_orbits() {
         }
         if offset > 0.0 {
             assert_eq!(peak, 0.0);
+            assert_eq!(field.sea_ice_transport_m3, 0.0);
         } else {
             assert!(peak > 0.0);
+            assert!(field.sea_ice_transport_m3 > 0.0);
         }
     }
     assert!(thawing, "a persistent pack should survive some warm months");
@@ -638,6 +641,10 @@ fn climate_matches_across_thread_counts() {
     assert_eq!(
         one.climate_field.sea_ice_thickness_m,
         four.climate_field.sea_ice_thickness_m
+    );
+    assert_eq!(
+        one.climate_field.sea_ice_transport_m3,
+        four.climate_field.sea_ice_transport_m3
     );
     assert_eq!(one.climate_field.maritime, four.climate_field.maritime);
 }

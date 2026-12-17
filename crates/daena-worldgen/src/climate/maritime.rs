@@ -26,10 +26,11 @@ struct Link {
     watts_per_k: f64,
 }
 
+const LAND_END: u16 = 1 << 15;
 pub(super) struct Maritime {
-    links: Vec<Link>,
-    // Only cells that take part in an exchange need monthly scratch work.
-    active: Vec<u32>,
+    offsets: Vec<u32>,
+    neighbor: Vec<u16>,
+    watts: Vec<f64>,
 }
 
 const CHUNK: usize = 256;
@@ -86,70 +87,89 @@ impl Maritime {
     }
 
     fn from_paths(paths: Vec<Vec<Link>>, n: usize) -> Self {
-        let mut links = Vec::with_capacity(paths.iter().map(Vec::len).sum());
-        let mut connected = vec![false; n];
-        for path in paths {
-            for link in &path {
-                connected[link.land as usize] = true;
-                connected[link.sea as usize] = true;
-            }
-            links.extend(path);
+        // The climate grid has at most 6 * 64² cells. The high bit
+        // distinguishes the land end when a mixed coast plays both roles.
+        assert!(n <= usize::from(LAND_END));
+        let mut offsets = vec![0_u32; n + 1];
+        for link in paths.iter().flatten() {
+            offsets[link.land as usize + 1] += 1;
+            offsets[link.sea as usize + 1] += 1;
         }
-        let active = connected
-            .into_iter()
-            .enumerate()
-            .filter_map(|(i, yes)| yes.then_some(i as u32))
-            .collect();
-        Self { links, active }
+        for i in 0..n {
+            offsets[i + 1] += offsets[i];
+        }
+        let count = offsets[n] as usize;
+        let mut next = offsets[..n].to_vec();
+        let mut neighbor = vec![0; count];
+        let mut watts = vec![0.0; count];
+        // Preserve the original fetch order at both endpoints, so that
+        // the two sums are independent of parallel chunk boundaries.
+        for link in paths.into_iter().flatten() {
+            for (cell, other) in [
+                (link.land, link.sea as u16 | LAND_END),
+                (link.sea, link.land as u16),
+            ] {
+                let slot = &mut next[cell as usize];
+                neighbor[*slot as usize] = other;
+                watts[*slot as usize] = link.watts_per_k;
+                *slot += 1;
+            }
+        }
+        Self {
+            offsets,
+            neighbor,
+            watts,
+        }
     }
 
-    /// Apply equal and opposite heat fluxes to the provisional balance.
-    /// R = 1/(area * k) is the cell's temperature response per watt.
-    /// A single link of conductance G has implicit flux
-    /// G (T_sea - T_land) / (1 + G R_land + G R_sea).
-    /// For shared endpoints use their total incident conductance in the
-    /// denominator. The sum of each cell's mixing weights stays below one,
-    /// even for a tiny sea surrounded by land or a very long model month.
-    pub fn exchange(
+    #[inline]
+    fn row(&self, i: usize) -> std::ops::Range<usize> {
+        self.offsets[i] as usize..self.offsets[i + 1] as usize
+    }
+
+    /// Only the sea end is insulated. Its cover can change every month
+    /// as ice moves. Sum all incident conductances for the implicit bound.
+    #[inline]
+    pub(super) fn load(&self, i: usize, ice: &[f64]) -> f64 {
+        let mut g = 0.0;
+        for k in self.row(i) {
+            let id = self.neighbor[k];
+            let sea = if id & LAND_END != 0 {
+                (id & !LAND_END) as usize
+            } else {
+                i
+            };
+            g += self.watts[k] * (1.0 - ice[sea]);
+        }
+        g
+    }
+
+    /// Evaluate each endpoint from the same provisional temperatures.
+    /// Use land then sea in both denominators for exactly opposite powers.
+    pub(super) fn exchange(
         &self,
         response: &[f64],
         ice: &[f64],
-        temperature: &mut [f64],
-        work: &mut [Exchange],
+        t: &[f64],
+        load: &[f64],
+        result: &mut [f64],
     ) {
-        for &cell in &self.active {
-            let i = cell as usize;
-            work[i] = Exchange::default();
-        }
-        // Ice insulates the source. A frozen link must not dilute the
-        // exchange with another, open source at the same shore.
-        for link in &self.links {
-            let i = link.land as usize;
-            let j = link.sea as usize;
-            let conductance = link.watts_per_k * (1.0 - ice[j]);
-            work[i].load += conductance;
-            work[j].load += conductance;
-        }
-        // Fixed cell and fetch order. All links read the same temperatures.
-        for link in &self.links {
-            let i = link.land as usize;
-            let j = link.sea as usize;
-            let power = link.watts_per_k * (1.0 - ice[j]) * (temperature[j] - temperature[i])
-                / (1.0 + work[i].load * response[i] + work[j].load * response[j]);
-            work[i].watts += power;
-            work[j].watts -= power;
-        }
-        for &cell in &self.active {
-            let i = cell as usize;
-            temperature[i] += response[i] * work[i].watts;
-        }
+        result
+            .par_iter_mut()
+            .with_min_len(1024)
+            .enumerate()
+            .for_each(|(i, out)| {
+                let mut power = 0.0;
+                for k in self.row(i) {
+                    let id = self.neighbor[k];
+                    let j = (id & !LAND_END) as usize;
+                    let (land, sea) = if id & LAND_END != 0 { (i, j) } else { (j, i) };
+                    power += self.watts[k] * (1.0 - ice[sea]) * (t[j] - t[i])
+                        / (1.0 + load[land] + load[sea]);
+                }
+                *out = t[i] + response[i] * power;
+            });
     }
-}
-
-#[derive(Clone, Copy, Default)]
-pub(super) struct Exchange {
-    load: f64,
-    watts: f64,
 }
 
 fn upwind_links(
@@ -389,16 +409,15 @@ mod tests {
         for land_frac in [0.0, 1.0] {
             let land = vec![CoarseLand { land_frac, ..PLAIN }; geo.len()];
             let (maritime, index) = Maritime::annual(&grid, &geo, &land, &rotation_of(24.0));
-            assert!(maritime.links.is_empty());
+            assert!(maritime.watts.is_empty());
             assert!(index.iter().all(|m| (m - (1.0 - land_frac)).abs() < 1e-12));
         }
     }
 
     #[test]
     fn frozen_source_does_not_dilute_open_water_exchange() {
-        let maritime = Maritime {
-            active: vec![0, 1, 2],
-            links: vec![
+        let maritime = Maritime::from_paths(
+            vec![vec![
                 Link {
                     land: 0,
                     sea: 1,
@@ -409,23 +428,64 @@ mod tests {
                     sea: 2,
                     watts_per_k: 100.0,
                 },
-            ],
-        };
-        let mut work = [Exchange::default(); 3];
+            ]],
+            3,
+        );
         for fraction in [0.0, 0.75, 1.0] {
-            let mut t = [0.0, 20.0, -20.0];
-            maritime.exchange(
-                &[1.0 / 4.0, 1.0 / 10.0, 1.0 / 6.0],
-                &[0.0, fraction, 1.0],
-                &mut t,
-                &mut work,
-            );
+            let ice = [0.0, fraction, 1.0];
+            let response = [1.0 / 4.0, 1.0 / 10.0, 1.0 / 6.0];
+            let load: [f64; 3] = std::array::from_fn(|i| maritime.load(i, &ice) * response[i]);
+            let mut t = [0.0; 3];
+            maritime.exchange(&response, &ice, &[0.0, 20.0, -20.0], &load, &mut t);
             let g = 8.0 * (1.0 - fraction);
             let watts = g * 20.0 / (1.0 + g / 4.0 + g / 10.0);
             assert!((t[0] - watts / 4.0).abs() < 1e-12);
             assert!((t[1] - (20.0 - watts / 10.0)).abs() < 1e-12);
             assert_eq!(t[2], -20.0);
         }
+    }
+
+    #[test]
+    fn mixed_coast_matches_pairwise_heat_exchange_in_fetch_order() {
+        // Cell 1 receives heat over land and supplies it from ice-covered
+        // water. Reversing a link changes which cover insulates it.
+        let links = [
+            (0, 1, 8.0),
+            (0, 2, 2.0),
+            (1, 0, 5.0),
+            (1, 2, 3.0),
+            (2, 1, 7.0),
+        ];
+        let paths = links.map(|(i, j, g)| {
+            vec![Link {
+                land: i as u32,
+                sea: j as u32,
+                watts_per_k: g,
+            }]
+        });
+        let maritime = Maritime::from_paths(paths.into(), 3);
+        let ice = [0.25, 0.90, 0.0];
+        let response = [0.01, 0.03, 0.05];
+        let before = [4.0, -5.0, 7.0];
+        let mut load = [0.0; 3];
+        for (i, j, g) in links {
+            load[i] += g * (1.0 - ice[j]);
+            load[j] += g * (1.0 - ice[j]);
+        }
+        let mut watts = [0.0; 3];
+        for (i, j, g) in links {
+            let power = g * (1.0 - ice[j]) * (before[j] - before[i])
+                / (1.0 + load[i] * response[i] + load[j] * response[j]);
+            watts[i] += power;
+            watts[j] -= power;
+        }
+        let scaled: [f64; 3] = std::array::from_fn(|i| maritime.load(i, &ice) * response[i]);
+        let mut after = [0.0; 3];
+        maritime.exchange(&response, &ice, &before, &scaled, &mut after);
+        assert_eq!(
+            after,
+            std::array::from_fn(|i| before[i] + response[i] * watts[i])
+        );
     }
 
     #[test]
@@ -560,15 +620,13 @@ mod tests {
         let mut land = vec![PLAIN; n];
         land[sea].land_frac = 0.0;
         let (maritime, _) = Maritime::annual(&grid, &geo, &land, &rotation_of(24.0));
-        assert!(maritime.links.iter().all(|link| link.sea as usize == sea));
+        assert!(maritime.row(sea).len() > 1);
+        assert_eq!(maritime.row(sea).len() * 2, maritime.watts.len());
         assert!(maritime
-            .links
-            .iter()
-            .any(|link| grid.decode(link.land).0 != 0));
-        assert!(maritime.active.len() > 2);
+            .row(sea)
+            .any(|k| grid.decode(u32::from(maritime.neighbor[k])).0 != 0));
         let mut response: Vec<_> = geo.iter().map(|g| 1.0 / (6.0 * g.area)).collect();
         response[sea] = 1.0 / (30.0 * geo[sea].area);
-        let mut work = vec![Exchange::default(); n];
         let mut ice = vec![0.0; n];
         for (water, plain) in [(20.0, -5.0), (-5.0, 20.0), (5.0, 5.0)] {
             let mut before = vec![plain; n];
@@ -577,7 +635,10 @@ mod tests {
             for cover in [1.0, 0.5, 0.0] {
                 ice[sea] = cover;
                 let mut after = before.clone();
-                maritime.exchange(&response, &ice, &mut after, &mut work);
+                let load: Vec<_> = (0..n)
+                    .map(|i| maritime.load(i, &ice) * response[i])
+                    .collect();
+                maritime.exchange(&response, &ice, &before, &load, &mut after);
                 if cover == 1.0 || water == plain {
                     assert_eq!(after, before);
                     continue;

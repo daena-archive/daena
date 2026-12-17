@@ -35,7 +35,8 @@ const AXIS_NEIGHBORS: [usize; 4] = [0, 2, 4, 6];
 struct GridTables {
     /// Steradians, one face, index `j * n + i`.
     area_sr: Vec<f64>,
-    /// Radians. Index `k * n * n + j * n + i`, valid for interior cells.
+    /// Interior distances in radians. Four planes cover E through NW.
+    /// A half-turn of the face gives the four opposite directions.
     dist_rad: Vec<f32>,
     /// Global neighbour ids. Length `6 * (4n − 4)`.
     border_nb: Vec<[u32; 8]>,
@@ -206,10 +207,15 @@ impl CubeSphere {
 
     /// Great-circle distance in metres to neighbour `k`. `0` when the neighbour is absent.
     pub fn neighbor_distance(&self, cell: u32, k: usize) -> f32 {
+        assert!(k < 8, "neighbor index out of range");
         let (face, i, j) = self.decode(cell);
         let radians = if is_interior(self.n, i, j) {
-            let idx = k * self.nn as usize + (j * self.n + i) as usize;
-            self.tables.dist_rad[idx]
+            // The face angles are symmetric around zero. A half-turn
+            // negates both tangents and maps (i, j) to (n-1-i, n-1-j)
+            // without changing either endpoint's angular separation.
+            let offset = j * self.n + i;
+            let at = if k < 4 { offset } else { self.nn - 1 - offset };
+            self.tables.dist_rad[(k % 4) * self.nn as usize + at as usize]
         } else {
             self.tables.border_dist[self.border_index(face, i, j)][k]
         };
@@ -1042,7 +1048,7 @@ fn build_tables(n: u32) -> GridTables {
             *slot = cell_solid_angle(n, i as u32, j as u32);
         }
     });
-    let mut dist_rad = vec![0.0f32; 8 * nn];
+    let mut dist_rad = vec![0.0f32; 4 * nn];
     if n >= 3 {
         dist_rad
             .par_chunks_mut(nn)

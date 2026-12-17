@@ -422,7 +422,8 @@ items below are open but do not block that order.
      stay modest at low land fractions (phase A);
    - dry-belt edges over the ocean are sharper than Earth's (phase B);
    - [sea ice thickness and latent heat](world-engine-realism.md#sea-ice-thickness-and-latent-heat)
-     are modelled locally. Ice export, snow on the pack and salinity remain open.
+     now include [wind-driven ice export](world-engine-realism.md#lateral-sea-ice-movement).
+     Ocean currents, snow on the pack and salinity remain open.
    - the original 40-year pass left up to 4 K of drift at ice fronts.
      [Local mixing](world-engine-realism.md#local-heat-exchange-and-ice-drift)
      reduces the drift. Moving fronts remain possible at year 20.
@@ -603,7 +604,9 @@ windward/leeward corrections.
   snow and ice update. Ocean cells also exchange heat with the ocean
   mean of their latitude band during the energy solve.
   Snow responds to elapsed time and the 3×3 neighbourhood temperature.
-  Sea ice exchanges latent heat with the local balance over the orbital
+  Before each monthly heat solve, winds move floating ice across
+  connected ocean edges. Rotation turns the drift and compact ice
+  resists movement. Sea ice exchanges latent heat over the orbital
   sector. Available water volume limits ice growth on shelves. Effective
   thickness sets fractional cover for insulation, evaporation,
   maritime exchange and the water-area-weighted mean albedo. The fine

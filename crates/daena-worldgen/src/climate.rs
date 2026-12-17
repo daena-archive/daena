@@ -4,11 +4,12 @@
 //! do not write elevation. Reductions use fixed cell and chunk order.
 //! Worker count never determines the grouping of floating-point sums.
 
+mod ice_drift;
 mod maritime;
 mod sea_ice;
 
 use crate::par::for_each_cell_mut;
-use maritime::{Exchange, Maritime};
+use maritime::Maritime;
 use rayon::prelude::*;
 
 use crate::grid::{cross, dot3, normalize, ChartStencil, CubeSphere, NONE};
@@ -191,6 +192,9 @@ pub struct ClimateField {
     pub s_ocean: Vec<f32>,
     /// End-of-month sea ice volume per unit ocean area, metres, zero on land.
     pub sea_ice_thickness_m: Vec<f32>,
+    /// Gross volume crossing climate cell edges in the last simulated year.
+    /// Ice crossing multiple edges counts once per crossing.
+    pub sea_ice_transport_m3: f64,
     /// Fraction of each coarse cell occupied by ocean, constant across months.
     pub ocean_fraction: Vec<f32>,
     /// Maritime index from land, sea, and the annual band wind. One value per cell.
@@ -291,6 +295,7 @@ struct Spinup {
     /// End-of-month land snow cover for the final spin-up year.
     s_land: Vec<f32>,
     thickness_m: Vec<f32>,
+    transport_m3: f64,
     years: u32,
     delta_k: f64,
     rms_k: f64,
@@ -555,6 +560,7 @@ pub(crate) fn coarse_with(
         s_land: spin.s_land,
         s_ocean,
         sea_ice_thickness_m: spin.thickness_m,
+        sea_ice_transport_m3: spin.transport_m3,
         ocean_fraction,
         maritime: maritime_index,
     };
@@ -575,7 +581,7 @@ pub(crate) fn spin_up_on_land(
             land_frac: *frac,
             elev_mean: 0.0,
             elev_barrier: 0.0,
-            max_ice_m: 1000.0,
+            max_ice_m: if *frac < 1.0 { 1000.0 } else { 0.0 },
         })
         .collect();
     let geo = build_geo(grid);
@@ -1211,6 +1217,18 @@ fn spin_up(
     ) as u32;
     let mut paths = vec![maritime];
     let mixed = land.iter().any(|c| c.land_frac > 0.0) && land.iter().any(|c| c.land_frac < 1.0);
+    let has_ocean = land.iter().any(|c| c.max_ice_m > 0.0);
+    let mut coast = has_ocean.then(|| ice_drift::Coast::new(grid, relief, land, &scratch.edges));
+    let mut plans = Vec::new();
+    if let Some(c) = &coast {
+        plans.push(c.plan(geo, planet.rotation_hours, |i| {
+            let g = &geo[i];
+            let (u, v) = band_wind(g.lat.to_degrees(), rotation.phi_h_deg, rotation.phi_f_deg);
+            std::array::from_fn(|k| u * g.east[k] + v * g.north[k])
+        }));
+    }
+    let mut transport = ice_drift::Transport::default();
+    let mut transport_m3 = 0.0;
     let mut years = 0;
     let mut delta_k = f64::MAX;
     let mut rms_k = f64::MAX;
@@ -1220,11 +1238,15 @@ fn spin_up(
             return Err(WorldError::Cancelled);
         }
         years = year;
-        let seasonal = mixed && year > predictor_years;
+        transport_m3 = 0.0;
+        let seasonal = (mixed || has_ocean) && year > predictor_years;
         let build_paths = seasonal && year == predictor_years + 1;
         if build_paths {
             // Release the annual links before building monthly paths.
-            paths.clear();
+            if mixed {
+                paths.clear();
+            }
+            plans.clear();
         }
         // Each month overwrites its entire slice. Retain the preceding year
         // for the convergence check and two-year publication without copying.
@@ -1244,13 +1266,35 @@ fn spin_up(
                     planet.axial_tilt_deg,
                     rotation,
                 );
-                paths.push(Maritime::seasonal(grid, geo, land, &wind, dt));
+                if mixed {
+                    paths.push(Maritime::seasonal(grid, geo, land, &wind, dt));
+                }
+                if let Some(c) = &coast {
+                    plans.push(c.plan(geo, planet.rotation_hours, |i| wind[i]));
+                }
+                if month + 1 == MONTHS {
+                    coast = None;
+                }
+            }
+            // Transport before the energy balance so imported ice can
+            // melt this month. Only phase changes exchange latent heat.
+            if has_ocean {
+                let plan = &plans[if seasonal { month } else { 0 }];
+                transport_m3 += transport.advance(
+                    plan,
+                    dt,
+                    &band_geo.ocean_by_cell,
+                    &state,
+                    land,
+                    &mut ice,
+                    &mut scratch,
+                );
             }
             step_temperature(
                 &EnergyIn {
                     geo,
                     land,
-                    maritime: &paths[if seasonal { month } else { 0 }],
+                    maritime: &paths[if mixed && seasonal { month } else { 0 }],
                     temperature: &state,
                     snow: &snow,
                     ice: &ice,
@@ -1334,7 +1378,8 @@ fn spin_up(
         // A large local change rules out stopping on its own. Avoid
         // rereading both full years unless the RMS can affect the stop
         // decision, is due for publication or is part of the drift study.
-        let can_stop = (!mixed || year >= predictor_years + 2) && max_change < options.stop_max_k;
+        let can_stop = (!(mixed || has_ocean) || year >= predictor_years + 2)
+            && max_change < options.stop_max_k;
         if !cfg!(test) && !can_stop && year < options.spinup_limit {
             continue;
         }
@@ -1403,6 +1448,7 @@ fn spin_up(
         temperature: published.temperature,
         s_land,
         thickness_m,
+        transport_m3,
         years,
         delta_k,
         rms_k,
@@ -1566,7 +1612,8 @@ struct StepScratch {
     thickness_m: Vec<f64>,
     response: Vec<f64>,
     local: Vec<LocalBalance>,
-    exchange: Vec<Exchange>,
+    load: Vec<f64>,
+    exchange: Vec<f64>,
     band: Vec<BandSums>,
     solve: BandSolve,
 }
@@ -1583,7 +1630,8 @@ impl StepScratch {
             provisional: vec![0.0; n],
             thickness_m: vec![0.0; n],
             response: vec![0.0; n],
-            exchange: vec![Exchange::default(); n],
+            load: vec![0.0; n],
+            exchange: vec![0.0; n],
             local: vec![LocalBalance { num: 0.0, k: 1.0 }; n],
             band: vec![[BandTerm::default(); BANDS]; n.div_ceil(BALANCE_CHUNK)],
             solve: BandSolve::new(BANDS),
@@ -1689,9 +1737,10 @@ fn step_temperature(
         .provisional
         .par_iter_mut()
         .zip(scratch.response.par_iter_mut())
+        .zip(scratch.load.par_iter_mut())
         .with_min_len((input.geo.len() / FUSED_TASKS).max(1024))
         .enumerate()
-        .for_each(|(cell, (slot, response))| {
+        .for_each(|(cell, ((slot, response), load))| {
             let item = scratch.local[cell];
             *response = 1.0 / (band_geo.area_by_cell[cell] * item.k);
             let sample = band_geo.samples[cell];
@@ -1699,11 +1748,13 @@ fn step_temperature(
             let air = sample.read(&flux.air);
             let sea = sea_share * sample.read(&flux.sea);
             *slot = (item.num + air + sea) / item.k;
+            *load = input.maritime.load(cell, input.ice) * *response;
         });
     input.maritime.exchange(
         &scratch.response,
         input.ice,
-        &mut scratch.provisional,
+        &scratch.provisional,
+        &scratch.load,
         &mut scratch.exchange,
     );
     out.par_chunks_mut(BALANCE_CHUNK)
@@ -1714,7 +1765,7 @@ fn step_temperature(
             let start = chunk * BALANCE_CHUNK;
             for (offset, slot) in values.iter_mut().enumerate() {
                 let cell = start + offset;
-                let air = scratch.edges[cell].mix(cell, &scratch.provisional, &scratch.response);
+                let air = scratch.edges[cell].mix(cell, &scratch.exchange, &scratch.response);
                 *slot = if input.evolve_ice
                     && (thickness[offset] > 0.0 || air < sea_ice::FREEZE_C)
                     && input.land[cell].max_ice_m > 0.0

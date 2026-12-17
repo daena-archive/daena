@@ -693,7 +693,8 @@ fixed seawater density of 1,025 kg/m³. As the pack grounds, the cover
 denominator becomes the smaller of the ice limit and `h + 0.5 m`.
 A fully frozen column releases no further latent heat. This bound is
 local to each climate cell. The mixed layer still uses a bulk heat
-capacity and there is no lateral ice drift or salinity evolution.
+capacity. [Lateral drift](#lateral-sea-ice-movement) was added after
+this review. Salinity evolution remains open.
 
 Surface melt now acts over the incoming ice fraction. Incoming ocean
 heat reaches the base in proportion to the insulated fraction
@@ -764,6 +765,145 @@ up to 1.22 MiB per world. Coarse climate time remains higher than at
 16 years versus 204.1 ms for 12 years at that commit. Its total times
 overlapped (947–974 ms versus 940–972 ms). The existing residual
 thresholds and year limits were kept.
+
+## Lateral sea ice movement
+
+[Ice transport](../../crates/daena-worldgen/src/climate/ice_drift.rs)
+moves solid volume before each monthly energy balance. Annual band
+winds steer the predictor years. The seasonal solve uses the same
+twelve predicted winds as maritime heat exchange, including a seasonal
+wind calculation on all-ocean planets. The artificial equilibrium
+iterations move no ice. Imported ice changes albedo and insulation
+immediately. Only local growth and melt release or consume latent heat.
+
+The free-drift scale follows the [NSIDC wind estimate](https://nsidc.org/learn/parts-cryosphere/sea-ice/science-sea-ice).
+For wind **u**, outward unit vector **r** and rotation period *P*,
+the model uses `0.02 (u + q u × r) / (1 + q²)`, where
+`q = 4π sin(latitude) × 1 hour / P`. The one-hour drag time is a
+model assumption. Faster rotation reduces speed and turns the drift
+farther right in the north and left in the south. The ocean is
+stationary in this calculation. The heat diffusion field supplies
+no current velocity.
+
+The [upwind transport scheme](https://cicea.readthedocs.io/en/latest/science_guide/sg_modelcomps.html)
+uses one signed normal velocity per shared edge. The width is the
+spherical edge length times the fraction of paired fine cells with
+submerged ocean on both sides. A coarse cell with disconnected wet
+patches blocks drift because its single thickness cannot distinguish
+the patches. This can understate export along fragmented coasts.
+
+The first implementation reduced the speed in compact pack before
+capping the swept area. A long enough step could therefore export an
+entire nearly grounded column. The solver now caps swept area at the
+wet area **before** multiplying by the open fractions at the donor and
+receiver. This simple resistance to compression survives even when
+the sweep reaches the cap. Converging donors share available depth
+in proportion to their offers. Rejected ice stays upstream. Each
+substep conserves volume while cover can change.
+
+Initially, ice could also cross several warm cells before any melt.
+Each substep now reserves up to `20 × cover × max(T + 1.8, 0) × dt /
+(910 × 334,000)` metres in place. This uses incoming air temperature,
+the existing surface transfer coefficient and latent heat. It only
+limits what can leave. The subsequent energy balance still determines
+actual melt and its cooling once per sector. Temperatures may change
+during the sector, so this is an estimate of survival in transit.
+
+Substeps resolve 0.08 m/s over the nominal cell width up to eight per
+sector. The area bound can slow fast drift on small planets and long
+orbits. Pack stress, ocean currents, ridging, snow on ice and salinity remain
+open. The CLI reports `ice.sea_ice_gross_transport_km3` for the last
+simulated year. Each edge crossing counts, including repeat crossings
+of the same ice. The value depends on climate grid spacing.
+
+### Measurements against `692f0f9`
+
+On the six fixed n = 256 surfaces from the [thickness review](#review-of-thickness-and-heat-exchange),
+both builds ran 200 years with early stopping disabled. Each pair is
+**local ice / moving ice**. Area is the orbital mean in million km².
+Peak and RMS are same-month temperature changes from year 19 to 20.
+
+| Surface | Peak K | RMS K | Year-20 area | Year-200 area |
+| --- | ---: | ---: | ---: | ---: |
+| Earthlike 7 | 0.100 / 0.125 | 0.0107 / 0.0108 | 14.58 / 14.55 | 14.49 / 14.41 |
+| Frozen 7 | 0.117 / 0.148 | 0.0069 / 0.0075 | 56.06 / 56.87 | 55.95 / 56.76 |
+| Earthlike 1 | 0.147 / 0.135 | 0.0117 / 0.0112 | 9.05 / 8.90 | 8.70 / 8.63 |
+| Earthlike 5 | 0.073 / 0.113 | 0.0068 / 0.0062 | 7.03 / 7.09 | 6.96 / 7.05 |
+| Desert 7 | 0.00185 / 0.00174 | 0.00005 / 0.00005 | 0.997 / 1.003 | 0.997 / 1.003 |
+| Hothouse 7 | 0.00038 / 0.00038 | 0.00012 / 0.00012 | 0.0185 / 0.0182 | 0.0185 / 0.0182 |
+
+All six peak changes remained below 0.00001 K at year 200. On the
+eight n = 32 planetary controls with 1,000 m wet depth, the hot,
+short-year, eccentric and land-only cases remained ice free at year
+80. The zero-tilt all-ocean case lost 0.55 million km² of cover. The
+eight-year orbit gained 4.60 million km² and peak thickness rose
+from 4.49 to 4.66 m. The cold circular case reached 40.63 m versus
+38.55 m and still changed by 0.012 K at year 80.
+
+Four more n = 32 controls kept ice under the same depth assumption.
+On 1,000 km radius planets the slow, high-tilt case (2,400 h day,
+4 au, 60° tilt, eccentricity 0.3, −15 K offset) and eccentric case
+(24 h, 2 au, 20°, 0.6, −40 K) had peak changes below 0.00002 K
+by year 80. Two zero-tilt, circular ocean worlds with 2 h days were
+still cooling. Peak changes were 0.042 K at 1,000 km (1 au, −10 K)
+and 0.040 K at 20,000 km (0.25 au, −15 K). Each control scales stellar
+luminosity with the square of the orbit in au.
+
+Regenerating terrain with seed 7, n = 256 and `--layers none` includes
+the feedback of climate on erosion. The temperature includes terrain.
+The last column is gross transport with movement enabled, previously
+zero in every case.
+
+| Preset | Global °C | Mean area M km² | Mean volume km³ | Crossings km³/yr |
+| --- | ---: | ---: | ---: | ---: |
+| Archipelago | 22.617 / 22.613 | 0.186 / 0.184 | 145 / 142 | 196 |
+| Desert | 9.893 / 9.942 | 1.040 / 1.061 | 981 / 1,003 | 2,975 |
+| Earthlike | 15.210 / 15.105 | 14.510 / 14.979 | 19,895 / 21,063 | 41,353 |
+| Frozen | 6.709 / 6.550 | 52.459 / 53.032 | 134,229 / 134,356 | 104,715 |
+| Hothouse | 27.043 / 27.042 | 0.016 / 0.016 | 11.7 / 11.5 | 16 |
+| Pangea | 14.984 / 14.994 | 1.868 / 1.889 | 1,375 / 1,398 | 9,560 |
+| Shattered | 13.797 / 13.831 | 0.781 / 0.791 | 741 / 779 | 876 |
+| Water World | 23.557 / 23.556 | 0.055 / 0.054 | 41.3 / 40.6 | 38 |
+
+Compared with the first movement solver, the revised limits reduced
+annual crossings on Frozen from 124,920 to 104,715 km³. The year-20
+peak change rose from 0.136 to 0.180 K on that regenerated world.
+On Earthlike the corresponding changes were 42,276 to 41,353 km³
+and 0.130 to 0.123 K.
+
+### Runtime and memory after the movement review
+
+Medians of six release runs per build in rotating order, seed 7, no
+rendering. The three values are **local ice at `692f0f9` / initial
+movement / reviewed movement**. Climate time includes the two erosion
+passes and the final coarse solve. Repeated reports within each build
+matched after removing timing fields.
+
+| World and size | Total ms | Climate ms | Peak RSS MB |
+| --- | ---: | ---: | ---: |
+| Frozen 256 | 970.2 / 1,027.6 / 910.5 | 526.0 / 588.3 / 468.6 | 135.8 / 135.1 / 133.0 |
+| Shattered 256 | 983.6 / 962.8 / 847.0 | 496.3 / 474.4 / 363.9 | 135.0 / 135.6 / 135.8 |
+| Earthlike 512 | 1,301.0 / 1,313.7 / 1,206.3 | 539.0 / 571.2 / 466.1 | 314.7 / 308.8 / 299.4 |
+
+The reviewed build was faster in all three comparisons. Shattered
+took 14 seasonal years compared with 13 initially and 16 with local
+ice. Its median peak RSS was 0.2 MB above the first movement build.
+The observed ranges overlapped (129.9–139.4 versus 134.6–137.8 MB).
+
+The drift cache holds one signed rate per connected edge, at most
+2.25 MiB for twelve months on the 64-cell faces, plus 192 KiB for
+shared indices. The solver accumulates incoming and outgoing volumes
+in two heat buffers. Only oversubscribed receivers need a second
+look at the offers. The heat solver gathers maritime exchange in
+parallel, preserving the order of each endpoint's heat contributions
+and applying insulation at the sea end even on mixed coasts.
+
+Land ice and runoff routing now reuse one full-grid discharge buffer.
+The grid caches four interior distance planes and reads the opposite
+directions by rotating the face 180 degrees. This saves 1 MiB for a
+256-cell face grid or 4 MiB at 512, independently of ice extent.
+Reports for all eight regenerated presets matched the revised physics
+before these optimisations after excluding timings.
 
 ## Recommended experiments
 

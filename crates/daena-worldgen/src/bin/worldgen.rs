@@ -809,6 +809,12 @@ fn push_water(out: &mut String, world: &World) {
     push_f64(out, "sea_ice_mean_area_km2", covered / 1.0e6);
     out.push(',');
     push_f64(out, "sea_ice_mean_volume_km3", volume / 1.0e9);
+    out.push(',');
+    push_f64(
+        out,
+        "sea_ice_gross_transport_km3",
+        field.sea_ice_transport_m3 / 1.0e9,
+    );
     out.push_str("},\"biomes\":{");
     let mut first = true;
     for id in 0..26u8 {

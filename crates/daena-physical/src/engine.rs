@@ -2597,11 +2597,11 @@ mod tests {
             derived_geojson: generated.derived_geojson().to_string(),
             hashes: generated.hashes(),
         };
-        // Sea-ice storage and latent heat change temperature, precipitation,
+        // Wind-driven ice export shifts melting and albedo, changing rainfall,
         // erosion and downstream products included in this n=64 digest.
         assert_eq!(
             digest(&derived),
-            17_696_437_821_101_684_525,
+            177_899_562_096_835_813,
             "build_world_products output changed; regenerate only with a written reason"
         );
     }
@@ -2740,12 +2740,12 @@ mod tests {
         let hashes = world.generation_hashes();
         assert_eq!(hashes.elevation_mm, 14_057_032_883_735_868_487);
         assert_eq!(hashes.tectonics, 2_178_534_385_459_862_412);
-        // At n=32 there is no climate-driven erosion pass. Latent heat and
-        // cover-based sea ice months change climate and its derived fields.
-        assert_eq!(hashes.climate, 9_443_083_078_535_639_555);
-        assert_eq!(hashes.hydrology, 474_605_350_223_716_246);
-        assert_eq!(hashes.biome, 1_449_961_610_799_093_155);
-        assert_eq!(hashes.hazards, 5_347_571_643_170_940_927);
+        // At n=32 there is no climate-driven erosion pass. Moving sea ice
+        // changes local heat exchange, climate and its derived fields.
+        assert_eq!(hashes.climate, 1_616_436_699_963_780_448);
+        assert_eq!(hashes.hydrology, 7_177_912_623_255_190_445);
+        assert_eq!(hashes.biome, 18_160_240_052_676_129_660);
+        assert_eq!(hashes.hazards, 8_840_182_125_251_155_012);
     }
 
     #[test]

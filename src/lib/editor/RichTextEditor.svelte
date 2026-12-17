@@ -293,6 +293,11 @@ function scheduleChange() {
   }, 120);
 }
 
+/** Restore the current ProseMirror selection without moving the caret. */
+export function focusEditor() {
+  if (editor?.isEditable) editor.view.focus();
+}
+
 export function flushPendingChanges() {
   if (pendingChangeTimer === null) return;
   cancelPendingChange();

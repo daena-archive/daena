@@ -23,6 +23,7 @@ import {
   parseLanguageHostMessage,
   parseLanguageMountParams,
   pickLanguageManifest,
+  captureTabGroupShortcut,
   tabShortcutForKey,
   LANGUAGE_RPC_MAX_RESPONSE_BYTES,
   type LanguageWorkspaceBridge,
@@ -50,19 +51,18 @@ async function start(target: HTMLElement): Promise<void> {
     console.warn("Language state could not be published", cause);
   });
   // Key events in this webview never reach the shell. Forward only the tab chords.
+  const mac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
+  window.addEventListener(
+    "keydown",
+    (event) => {
+      const shortcut = captureTabGroupShortcut(event, mac);
+      if (!shortcut) return;
+      void publish({ kind: "shortcut", shortcut });
+    },
+    true,
+  );
   window.addEventListener("keydown", (event) => {
-    const shortcut = tabShortcutForKey(
-      {
-        key: event.key,
-        code: event.code,
-        metaKey: event.metaKey,
-        ctrlKey: event.ctrlKey,
-        altKey: event.altKey,
-        shiftKey: event.shiftKey,
-        repeat: event.repeat,
-      },
-      typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform),
-    );
+    const shortcut = tabShortcutForKey(event, mac);
     if (shortcut === null) return;
     event.preventDefault();
     void publish({ kind: "shortcut", shortcut });

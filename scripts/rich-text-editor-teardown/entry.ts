@@ -35,4 +35,5 @@ export function mountEntitySearchParent(
   return mount(EntitySearchParent, { target, props });
 }
 
-export { editorHtml, flushSync, insideReactiveUpdate, markdownFromEditorHtml, setDefaultEditorHost, unmount };
+export { default as WritingWorkspace } from "../../packages/modules/writing/src/WritingWorkspace.svelte";
+export { editorHtml, flushSync, insideReactiveUpdate, markdownFromEditorHtml, mount, setDefaultEditorHost, unmount };

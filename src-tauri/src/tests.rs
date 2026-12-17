@@ -2120,26 +2120,70 @@ fn embedded_focus_belongs_to_one_visible_document() {
         hidden: false,
         mount_key: String::new(),
         focused: false,
+        focus_after: 0,
+        responder_at: 0,
         focus_token: uuid::Uuid::new_v4(),
     };
     let mut states = BTreeMap::from([("a".to_string(), child()), ("b".to_string(), child())]);
     let a = states["a"].focus_token;
     let b = states["b"].focus_token;
     let mut report = |label: &str, token, value| {
-        record_embedded_focus(&mut states, label, format!("{token}:{value}").as_bytes())
+        record_embedded_focus(
+            &mut states,
+            label,
+            format!("{token}:100:{value}").as_bytes(),
+        )
     };
     use EmbeddedFocusEvent::*;
-    assert_eq!(report("a", a, "focus"), Some(Focus));
+    assert_eq!(report("a", a, "focus"), Some((Focus, 100)));
     assert_eq!(report("b", a, "pointerdown"), None);
     assert_eq!(report("b", b, "click"), None);
-    assert_eq!(report("b", b, "pointerdown"), Some(PointerDown));
+    assert_eq!(report("b", b, "pointerdown"), Some((PointerDown, 100)));
     assert_eq!(serde_json::to_value(PointerDown).unwrap(), "pointerdown");
-    assert_eq!(report("a", a, "blur"), Some(Blur));
+    assert_eq!(report("a", a, "blur"), None);
+    assert_eq!(
+        record_embedded_focus(&mut states, "a", format!("{a}:101:blur").as_bytes()),
+        Some((Blur, 101))
+    );
     assert!(!states["a"].focused);
     assert!(states["b"].focused);
+    record_group_focus(&mut states, "a", 110, 115);
+    assert_eq!(
+        record_embedded_focus(&mut states, "b", format!("{b}:109:focus").as_bytes()),
+        None
+    );
+    assert_eq!(
+        record_embedded_focus(&mut states, "a", format!("{a}:110:blur").as_bytes()),
+        None
+    );
+    assert!(states["a"].focused);
+    assert!(!states["b"].focused);
+    assert_eq!(
+        record_embedded_focus(&mut states, "b", format!("{b}:112:focus").as_bytes()),
+        None
+    );
+    // A genuine click between dispatch and completion must still win.
+    assert_eq!(
+        record_embedded_focus(&mut states, "b", format!("{b}:113:pointerdown").as_bytes()),
+        Some((PointerDown, 113))
+    );
+    assert!(!group_focus_current(&states, 110));
+    record_group_focus(&mut states, "a", 110, 116);
+    assert!(states["b"].focused);
+    assert!(group_focus_current(&states, 120));
+    record_group_focus(&mut states, "main", 120, 120);
+    assert_eq!(
+        record_embedded_focus(&mut states, "a", format!("{a}:119:pointerdown").as_bytes()),
+        None
+    );
+    assert!(states.values().all(|state| !state.focused));
+    assert_eq!(
+        record_embedded_focus(&mut states, "b", format!("{b}:121:pointerdown").as_bytes()),
+        Some((PointerDown, 121))
+    );
     states.get_mut("a").unwrap().hidden = true;
     assert_eq!(
-        record_embedded_focus(&mut states, "a", format!("{a}:pointerdown").as_bytes()),
+        record_embedded_focus(&mut states, "a", format!("{a}:122:pointerdown").as_bytes()),
         None
     );
     assert!(states["b"].focused);
@@ -5659,6 +5703,37 @@ fn app_menu_shortcut_maps_tab_items_and_ignores_quit_and_close() {
     assert_eq!(menu_shortcut("app-quit"), None);
     assert_eq!(menu_shortcut("window-close"), None);
     assert_eq!(menu_shortcut(""), None);
+}
+
+#[test]
+fn split_shortcuts_match_the_window_menu_and_plugin_forwarder() {
+    use crate::app_menu::{
+        TAB_FOCUS_LEFT_ACCELERATOR, TAB_FOCUS_RIGHT_ACCELERATOR, TAB_MOVE_ACCELERATOR,
+    };
+    for (id, accelerator, expected) in [
+        (
+            "tab-move-to-side",
+            TAB_MOVE_ACCELERATOR,
+            "CmdOrCtrl+Backslash",
+        ),
+        (
+            "tab-focus-left",
+            TAB_FOCUS_LEFT_ACCELERATOR,
+            "CmdOrCtrl+Alt+ArrowLeft",
+        ),
+        (
+            "tab-focus-right",
+            TAB_FOCUS_RIGHT_ACCELERATOR,
+            "CmdOrCtrl+Alt+ArrowRight",
+        ),
+    ] {
+        assert_eq!(accelerator, expected);
+        assert_eq!(menu_shortcut(id), Some(id));
+        assert_eq!(
+            shell_shortcut_id(&serde_json::json!({"shortcut": id})),
+            Some(id)
+        );
+    }
 }
 
 #[test]

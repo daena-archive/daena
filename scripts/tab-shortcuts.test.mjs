@@ -3,22 +3,27 @@ import assert from "node:assert/strict";
 import {
   TAB_SHORTCUTS as shellShortcuts,
   isTabShortcut,
+  captureTabGroupShortcut as shellGroupKey,
   tabShortcutForKey as shellForKey,
 } from "../src/lib/navigation/tab-shortcuts.ts";
 import {
   TAB_SHORTCUTS as writingShortcuts,
+  captureTabGroupShortcut as writingGroupKey,
   tabShortcutForKey as writingForKey,
 } from "../packages/modules/writing/src/plugin-protocol.ts";
 import {
   TAB_SHORTCUTS as languageShortcuts,
+  captureTabGroupShortcut as languageGroupKey,
   tabShortcutForKey as languageForKey,
 } from "../packages/modules/language/src/plugin-protocol.ts";
 import {
   TAB_SHORTCUTS as loreShortcuts,
+  captureTabGroupShortcut as loreGroupKey,
   tabShortcutForKey as loreForKey,
 } from "../packages/modules/lore/src/tab-shortcuts.ts";
 import {
   TAB_SHORTCUTS as timelineShortcuts,
+  captureTabGroupShortcut as timelineGroupKey,
   tabShortcutForKey as timelineForKey,
 } from "../packages/modules/timeline/src/tab-shortcuts.ts";
 
@@ -27,6 +32,25 @@ const press = (key, mods = {}) => ({ ...base, key, ...mods });
 
 /** [press, macOS result, Windows/Linux result]. Null means the keydown path does not handle it. */
 const rows = [
+  // The macOS Window menu owns these chords, including when a plugin has focus.
+  [press("\\", { metaKey: true }), null, null],
+  [press("\\", { ctrlKey: true }), null, "tab-move-to-side"],
+  [press("\\", { ctrlKey: true, repeat: true }), null, null],
+  [press("\\", { ctrlKey: true, shiftKey: true }), null, null],
+  [press("\\", { ctrlKey: true, altKey: true }), null, null],
+  [press("\\", { ctrlKey: true, metaKey: true }), null, null],
+  [press("\\", { altKey: true }), null, null],
+  [press("ArrowLeft", { metaKey: true, altKey: true }), null, null],
+  [press("ArrowRight", { metaKey: true, altKey: true }), null, null],
+  [press("ArrowLeft", { ctrlKey: true, altKey: true }), null, "tab-focus-left"],
+  [press("ArrowRight", { ctrlKey: true, altKey: true }), null, "tab-focus-right"],
+  [press("ArrowRight", { ctrlKey: true, altKey: true, repeat: true }), null, null],
+  [press("ArrowLeft", { ctrlKey: true, altKey: true, shiftKey: true }), null, null],
+  [press("ArrowLeft", { ctrlKey: true, altKey: true, metaKey: true }), null, null],
+  [press("ArrowLeft", { ctrlKey: true }), null, null],
+  [press("ArrowLeft", { altKey: true }), null, null],
+  [press("ArrowRight", { altKey: true }), null, null],
+  [press("ArrowUp", { ctrlKey: true, altKey: true }), null, null],
   [press("t", { metaKey: true }), null, null],
   [press("w", { metaKey: true }), null, null],
   [press("t", { metaKey: true, shiftKey: true }), null, null],
@@ -113,6 +137,23 @@ for (const isMac of [true, false]) {
     const label = `${isMac ? "mac" : "other"} ${JSON.stringify(input)}`;
     const shell = shellForKey(input, isMac);
     assert.equal(shell, expected, label);
+    // Capture only the new chords. Existing shortcuts keep their bubbling listeners.
+    const groupKey = ["tab-move-to-side", "tab-focus-left", "tab-focus-right"].includes(expected) ? expected : null;
+    const heldChord =
+      input.repeat &&
+      ["tab-move-to-side", "tab-focus-left", "tab-focus-right"].includes(
+        shellForKey({ ...input, repeat: false }, isMac),
+      );
+    for (const capture of [shellGroupKey, writingGroupKey, languageGroupKey, loreGroupKey, timelineGroupKey]) {
+      const calls = [];
+      const event = {
+        ...input,
+        preventDefault: () => calls.push("prevent"),
+        stopPropagation: () => calls.push("stop"),
+      };
+      assert.equal(capture(event, isMac), groupKey, "capture: " + label);
+      assert.deepEqual(calls, groupKey || heldChord ? ["prevent", "stop"] : [], "consumed: " + label);
+    }
     assert.equal(writingForKey(input, isMac), shell, `writing agrees: ${label}`);
     assert.equal(languageForKey(input, isMac), shell, `language agrees: ${label}`);
     assert.equal(loreForKey(input, isMac), shell, `lore agrees: ${label}`);

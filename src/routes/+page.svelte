@@ -57,7 +57,12 @@ import {
   type ShellNavigationHistory,
 } from "$lib/navigation/history";
 import { type OpenIntent } from "$lib/navigation/open-intent";
-import { isTabShortcut, tabShortcutForKey, type TabShortcut } from "$lib/navigation/tab-shortcuts";
+import {
+  isTabShortcut,
+  captureTabGroupShortcut,
+  tabShortcutForKey,
+  type TabShortcut,
+} from "$lib/navigation/tab-shortcuts";
 import {
   activeGroup,
   activeTab,
@@ -123,6 +128,7 @@ import { formatWithCalendar, type CalendarDefinition } from "../../packages/modu
 import { anyRectOverlaps } from "$lib/plugins/popover-overlap";
 import {
   createWebviewFocusRouter,
+  hasPaneControlFocus,
   runWebviewOperation,
   sameWebviewInstance,
   type WebviewMountPlan,
@@ -1578,6 +1584,10 @@ function runTabShortcut(shortcut: TabShortcut) {
   }
   if (shortcut === "tab-reopen") {
     void reopenShellTab();
+    return;
+  }
+  if (shortcut === "tab-move-to-side" || shortcut === "tab-focus-left" || shortcut === "tab-focus-right") {
+    void runGroupShortcut(shortcut);
     return;
   }
   const tabs = activeGroup(shellTabs).tabs;
@@ -4981,6 +4991,11 @@ onMount(() => {
       runShellShortcut("create");
     }
   };
+  const handleGroupKey = (event: KeyboardEvent) => {
+    const shortcut = captureTabGroupShortcut(event, isMac());
+    if (shortcut === null) return;
+    runShellShortcut(shortcut);
+  };
   const handleTabKey = (event: KeyboardEvent) => {
     const shortcut = tabShortcutForKey(event, isMac());
     if (shortcut === null) return;
@@ -4994,6 +5009,17 @@ onMount(() => {
   window.addEventListener("beforeunload", handleBeforeUnload);
   window.addEventListener("keydown", handleHistoryKey);
   window.addEventListener("keydown", handleQuickOpenKey);
+  window.addEventListener("keydown", handleGroupKey, true);
+  const handleShellPointer = () => {
+    const now = Date.now();
+    if (webviewFocus.shellPointer(now)) {
+      // Supersede a command already in transit to the native host.
+      void project.focusTabGroup(undefined, now).catch((cause) => {
+        error = friendlyError(cause);
+      });
+    }
+  };
+  window.addEventListener("pointerdown", handleShellPointer, true);
   window.addEventListener("keydown", handleTabKey);
   window.addEventListener("keydown", handleWritingFullscreenKey);
   let closeListenerDisposed = false;
@@ -5109,6 +5135,12 @@ onMount(() => {
       unlistenWebviewFocus = cleanup;
     })
     .catch(() => {});
+  let unlistenWebviewShown: (() => void) | undefined;
+  void listen<WebviewInstanceRef>("plugin-webview-shown", (event) => webviewFocus.shown(event.payload))
+    .then((cleanup) => {
+      unlistenWebviewShown = cleanup;
+    })
+    .catch(() => {});
   let unlistenShellShortcut: (() => void) | undefined;
   void listen<unknown>("shell-shortcut", (event) => {
     if (isTabShortcut(event.payload)) return runShellShortcut(event.payload);
@@ -5140,6 +5172,7 @@ onMount(() => {
     window.removeEventListener("beforeunload", handleBeforeUnload);
     window.removeEventListener("keydown", handleHistoryKey);
     window.removeEventListener("keydown", handleQuickOpenKey);
+    window.removeEventListener("keydown", handleGroupKey, true);
     window.removeEventListener("keydown", handleTabKey);
     window.removeEventListener("keydown", handleWritingFullscreenKey);
     locations.destroy();
@@ -5150,7 +5183,10 @@ onMount(() => {
     unlistenMapsState?.();
     unlistenMapsSelection?.();
     unlistenLanguageState?.();
+    window.removeEventListener("pointerdown", handleShellPointer, true);
+    webviewFocus.cancelShortcut();
     unlistenWebviewFocus?.();
+    unlistenWebviewShown?.();
     unlistenShellShortcut?.();
     unlistenWritingState?.();
   };
@@ -5522,8 +5558,57 @@ function focusShellGroup(id: string) {
   if (shellNavigationBusy || shellTabs.activeGroupId === id) return;
   publishTabs(focusGroup(shellTabs, id, Date.now()));
 }
+async function runGroupShortcut(shortcut: "tab-move-to-side" | "tab-focus-left" | "tab-focus-right") {
+  if (shellNavigationBusy) return;
+  if (shortcut === "tab-move-to-side") {
+    const id = activeTab(shellTabs).id;
+    if (!(await moveToSide(id)) || activeTab(shellTabs).id !== id) return;
+  } else {
+    // A collapse and re-split can put the group named "right" on the left.
+    const target = shellTabs.groups[shortcut === "tab-focus-left" ? 0 : 1];
+    if (!hasSide || !target) return;
+    const pane = document.getElementById(panelId(target));
+    if (target.id === shellTabs.activeGroupId && pane && hasPaneControlFocus(pane, document.activeElement)) return;
+    dismissTransientMenus();
+    focusShellGroup(target.id);
+  }
+  const group = activeGroup(shellTabs);
+  const store = focusedLocation();
+  const now = Date.now();
+  // Wait for a folded destination to lose inert. Its native child can
+  // finish mounting much later, so retain its identity through the reveal.
+  await tick();
+  const panel = document.getElementById(panelId(group));
+  const current = () =>
+    !shellNavigationBusy &&
+    !modalOverlayOpen &&
+    focusedLocation() === store &&
+    shellTabs.activeGroupId === group.id &&
+    activeTab(shellTabs).id === group.activeTabId;
+  if (!panel || !current()) return;
+  panel.focus({ preventScroll: true });
+  const target = shownWebviewFor(store);
+  webviewFocus.groupShortcut(now, {
+    target,
+    current: () => {
+      if (!current() || document.activeElement !== panel) return false;
+      const shown = shownWebviewFor(store);
+      return target ? !!shown && sameWebviewInstance(target, shown) : !shown;
+    },
+    apply: (requestedAt) => project.focusTabGroup(webviewVisibleFor(store) ? target : undefined, requestedAt),
+    onFocused: () => {
+      if (target?.pluginId === WRITING_PLUGIN_ID) {
+        void store.postWritingMessage({ type: "writing.focus" }, target.instanceId);
+      }
+    },
+    onError: (cause) => {
+      error = friendlyError(cause);
+    },
+  });
+}
+
 function moveToSide(id: string) {
-  void applyTabsChange((state) => {
+  return applyTabsChange((state) => {
     const source = findTab(state, id)?.group;
     const other = state.groups.find((group) => group !== source);
     return moveTabToGroup(state, id, other?.id ?? "new-right", Date.now());

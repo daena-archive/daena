@@ -24,6 +24,7 @@ import {
 } from "./document-source.ts";
 import {
   isEditableKeyTarget,
+  captureTabGroupShortcut,
   tabShortcutForKey,
   writingShortcutForKey,
   type WritingAiTemplate,
@@ -79,7 +80,9 @@ let heldText = false;
 let pending = $state(false);
 let awaitingSave = $state(false);
 let savedNote = $state(false);
+let focusRequested = $state(false);
 let editorRef = $state<{
+  focusEditor: () => void;
   flushPendingChanges: () => void;
   insertAiTextAtRequest: (value: string) => string | null;
   replaceAiTextWithMarkdown: (value: string) => string | null;
@@ -130,7 +133,19 @@ function textWouldBeLost(): boolean {
   return sync.hasUnsent() || heldText;
 }
 
+// Native focus activates the webview. A newly mounted document still has
+// its body selected, and the editor may be waiting for the broker.
+function focusRequestedEditor() {
+  if (!focusRequested || loading || !document.hasFocus()) return;
+  if (editable && mode === "edit" && !editorRef) return;
+  focusRequested = false;
+  if (editable && mode === "edit" && document.activeElement === document.body) editorRef?.focusEditor();
+}
+
+$effect(focusRequestedEditor);
+
 function startLoad(message: Extract<WritingHostMessage, { type: "writing.load" }>) {
+  focusRequested = false;
   // Changes the editor has not reported yet count as unsent text, so they are collected before deciding.
   const decision = decideWritingLoad({
     current: view ? { entityId: view.entityId, shownRevision: view.shownRevision } : null,
@@ -388,6 +403,9 @@ function handleHostMessage(message: WritingHostMessage) {
     case "writing.load":
       startLoad(message);
       return;
+    case "writing.focus":
+      focusRequested = true;
+      return;
     case "writing.flush":
       // Pending editor changes become a draft first; the reply carries it, or null when nothing is unsent.
       editorRef?.flushPendingChanges();
@@ -445,6 +463,12 @@ onMount(() => {
   }
   const off = bridge.onHostMessage(handleHostMessage);
   // Key events in this webview never reach the shell, so the shortcuts the shell owns are forwarded instead.
+  const mac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
+  const handleGroupKey = (event: KeyboardEvent) => {
+    const shortcut = captureTabGroupShortcut(event, mac);
+    if (!shortcut) return;
+    void bridge.publish({ kind: "shortcut", shortcut });
+  };
   const handleShortcutKey = (event: KeyboardEvent) => {
     const press = {
       key: event.key,
@@ -457,7 +481,7 @@ onMount(() => {
       editable: isEditableKeyTarget(event.target),
     };
     const shortcut =
-      tabShortcutForKey(press, typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform)) ??
+      tabShortcutForKey(press, mac) ??
       writingShortcutForKey({
         key: event.key,
         metaKey: event.metaKey,
@@ -471,9 +495,20 @@ onMount(() => {
     event.preventDefault();
     void bridge.publish({ kind: "shortcut", shortcut });
   };
+  const cancelFocus = () => {
+    focusRequested = false;
+  };
+  window.addEventListener("focus", focusRequestedEditor);
+  window.addEventListener("blur", cancelFocus);
+  window.addEventListener("pointerdown", cancelFocus, true);
+  window.addEventListener("keydown", handleGroupKey, true);
   window.addEventListener("keydown", handleShortcutKey);
   return () => {
     off();
+    window.removeEventListener("focus", focusRequestedEditor);
+    window.removeEventListener("blur", cancelFocus);
+    window.removeEventListener("pointerdown", cancelFocus, true);
+    window.removeEventListener("keydown", handleGroupKey, true);
     window.removeEventListener("keydown", handleShortcutKey);
     sync.dispose();
   };

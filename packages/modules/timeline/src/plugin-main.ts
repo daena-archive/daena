@@ -10,7 +10,7 @@ import {
 import type { ModuleManifest } from "../../../module-api/src/index";
 import { mountTimeline } from "./index";
 import { createTimelineProjectionSource } from "./projection-source";
-import { tabShortcutForKey } from "./tab-shortcuts";
+import { captureTabGroupShortcut, tabShortcutForKey } from "./tab-shortcuts";
 
 const TIMELINE_SHORTCUT_EVENT_TYPE = "daena.timeline/shortcut@1";
 
@@ -33,21 +33,14 @@ function isPlainEditingKey(event: KeyboardEvent): boolean {
 function forwardTimelineTabShortcut(client: PluginRpcClient, event: KeyboardEvent) {
   if (event.isComposing) return;
   if (isTextInput(event.target) && isPlainEditingKey(event)) return;
-  const shortcut = tabShortcutForKey(
-    {
-      key: event.key,
-      code: event.code,
-      metaKey: event.metaKey,
-      ctrlKey: event.ctrlKey,
-      altKey: event.altKey,
-      shiftKey: event.shiftKey,
-      repeat: event.repeat,
-    },
-    typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform),
-  );
-  if (shortcut === null) return;
-  event.preventDefault();
-  event.stopPropagation();
+  const mac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
+  let shortcut = captureTabGroupShortcut(event, mac);
+  if (!shortcut) {
+    shortcut = tabShortcutForKey(event, mac);
+    if (!shortcut) return;
+    event.preventDefault();
+    event.stopPropagation();
+  }
   void client
     .call("event.publish", { type: TIMELINE_SHORTCUT_EVENT_TYPE, payload: { shortcut } })
     .catch((cause: unknown) => {

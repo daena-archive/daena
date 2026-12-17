@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import {
   WEBVIEW_POOL_LIMIT,
   createWebviewFocusRouter,
+  hasPaneControlFocus,
   createWebviewVisibility,
   mountWithPlan,
   emptyWebviewPool,
@@ -424,6 +425,154 @@ for (const persistent of [false, true]) {
   report("a", "pointerdown", false);
   assert.deepEqual(focused, ["right", "left"]);
   assert.equal(dismissed, 2);
+
+  report("a", "focus");
+  router.groupShortcut(100, {
+    target: undefined,
+    current: () => true,
+    apply: async () => false,
+    onError: assert.fail,
+  });
+  router.resume();
+  router.handle({ ...ref("a"), kind: "focus", sentAt: 99 }, false);
+  router.handle({ ...ref("a"), kind: "pointerdown", sentAt: 100 }, false);
+  assert.deepEqual(focused, ["right", "left"], "a queued or delayed focus cannot undo a group shortcut");
+  assert.equal(dismissed, 2);
+  router.handle({ ...ref("a"), kind: "pointerdown", sentAt: 101 }, false);
+  assert.deepEqual(focused, ["right", "left", "left"], "the next real click still changes groups");
+  assert.equal(dismissed, 3);
+}
+
+{
+  const drain = () => new Promise((resolve) => setImmediate(resolve));
+  const selected = [];
+  const router = createWebviewFocusRouter(
+    (ref) => ref.instanceId,
+    (id) => selected.push(id),
+    () => {},
+  );
+  const request = (id, apply, current = () => true) =>
+    router.groupShortcut(100, { target: ref(id), current, apply, onError: assert.fail });
+  const calls = [];
+  const started = Promise.withResolvers();
+  const slow = Promise.withResolvers();
+  request("left", () => {
+    calls.push("left");
+    started.resolve();
+    return slow.promise;
+  });
+  await started.promise;
+  request("right", async () => {
+    calls.push("right");
+    return true;
+  });
+  router.handle({ ...ref("left"), kind: "focus", sentAt: 101 }, false);
+  await drain();
+  assert.deepEqual(calls, ["left", "right"], "the latest focus request bypasses a slow reply");
+  slow.resolve(true);
+  await drain();
+  router.handle({ ...ref("left"), kind: "focus", sentAt: 102 }, false);
+  assert.deepEqual(selected, [], "a slow first responder cannot undo a newer shortcut");
+  assert.deepEqual(calls, ["left", "right"]);
+
+  let attempts = 0;
+  const delayed = async () => ++attempts === 2;
+  request("moved", delayed);
+  await drain();
+  router.shown(ref("other"));
+  router.shown(ref("moved", L));
+  await drain();
+  assert.equal(attempts, 1, "only the requested child can retry focus");
+  router.shown(ref("moved"));
+  router.shown(ref("moved"));
+  await drain();
+  assert.equal(attempts, 2, "one successful reveal completes the pending move");
+
+  attempts = 0;
+  request("folded", async () => {
+    if (!attempts) router.shown(ref("folded"));
+    return delayed();
+  });
+  await drain();
+  await drain();
+  assert.equal(attempts, 2, "a reveal during the failed call is not lost");
+  let active = true;
+  request(
+    "old",
+    async () => {
+      attempts++;
+      return false;
+    },
+    () => active,
+  );
+  await drain();
+  active = false;
+  router.shown(ref("old"));
+  await drain();
+  assert.equal(attempts, 3, "navigation or a focused shell control cancels a pending reveal");
+  request("moved", delayed);
+  router.handle({ ...ref("other"), kind: "pointerdown", sentAt: 103 }, false);
+  router.shown(ref("moved"));
+  await drain();
+  assert.deepEqual(selected, ["other"]);
+  assert.equal(attempts, 3, "a click supersedes queued keyboard focus");
+
+  const inFlight = Promise.withResolvers();
+  const dispatched = Promise.withResolvers();
+  let editorFocus = 0;
+  router.groupShortcut(200, {
+    target: ref("left"),
+    current: () => true,
+    apply: (at) => {
+      dispatched.resolve(at);
+      return inFlight.promise;
+    },
+    onFocused: () => editorFocus++,
+    onError: assert.fail,
+  });
+  assert.equal(await dispatched.promise, 200);
+  router.handle({ ...ref("right"), kind: "pointerdown", sentAt: 201 }, false);
+  inFlight.resolve(true);
+  await drain();
+  assert.equal(editorFocus, 0, "a click cancels the editor handoff even during native focus");
+  assert.equal(selected.at(-1), "right");
+  request("old", async () => assert.fail("shell pointer must cancel queued focus"));
+  assert.equal(router.shellPointer(250), true);
+  router.handle({ ...ref("old"), kind: "focus", sentAt: 249 }, false);
+  await drain();
+  assert.equal(selected.at(-1), "right");
+
+  const blocked = Promise.withResolvers();
+  const lifecycle = runWebviewOperation(() => blocked.promise);
+  try {
+    router.groupShortcut(300, {
+      target: ref("left"),
+      current: () => true,
+      apply: async () => true,
+      onFocused: () => editorFocus++,
+      onError: assert.fail,
+    });
+    await drain();
+    assert.equal(editorFocus, 1, "a visible editor takes focus without waiting for unrelated native work");
+    router.handle({ ...ref("stale"), kind: "focus", sentAt: 301 }, false);
+    assert.equal(selected.at(-1), "right");
+    router.handle({ ...ref("clicked"), kind: "pointerdown", sentAt: 302 }, false);
+    assert.equal(selected.at(-1), "clicked", "a click after the shortcut survives delayed delivery");
+    router.handle({ ...ref("older"), kind: "pointerdown", sentAt: 301 }, false);
+    assert.equal(selected.at(-1), "clicked", "older clicks cannot reverse the last user interaction");
+  } finally {
+    blocked.resolve();
+    await lifecycle;
+  }
+}
+
+{
+  const input = {};
+  const divider = {};
+  const panel = { contains: (node) => node === input || node === panel };
+  assert.equal(hasPaneControlFocus(panel, divider), false, "the divider must give focus to the active pane");
+  assert.equal(hasPaneControlFocus(panel, panel), false, "a fallback panel can retry its child");
+  assert.equal(hasPaneControlFocus(panel, input), true, "preserve a control inside the active pane");
 }
 
 console.log("webview pool: ok");

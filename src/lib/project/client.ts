@@ -729,6 +729,9 @@ export const project = {
   /** Claims text a plugin committed with `text.transfer.commit`. Works once per transfer, for the plugin that made it. */
   takePluginTextTransfer: (pluginId: string, transferId: string) =>
     invoke<string>("plugin_take_text_transfer", { pluginId, transferId }),
+  /** Returns true if a visible child took focus, false when the shell received it. */
+  focusTabGroup: (target: { pluginId: string; instanceId: string } | undefined, requestedAt: number) =>
+    invoke<boolean>("focus_tab_group", { target: target ?? null, requestedAt }),
   /** Hides or shows the mounted plugin webview, e.g. under a shell overlay. */
   setPluginWebviewVisible: (pluginId: string, instanceId: string, visible: boolean) =>
     invoke<void>("plugin_set_webview_visible", { pluginId, instanceId, visible }),

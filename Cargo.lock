@@ -924,6 +924,7 @@ dependencies = [
 name = "daena"
 version = "0.1.0"
 dependencies = [
+ "block2",
  "daena-ai",
  "daena-atlas",
  "daena-core",
@@ -933,6 +934,7 @@ dependencies = [
  "infer",
  "keyring",
  "notify",
+ "objc2-app-kit",
  "reqwest",
  "semver",
  "serde",

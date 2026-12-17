@@ -609,6 +609,8 @@ pub fn run() {
         .on_menu_event(app_menu::on_menu_event);
     builder
         .setup(move |app| {
+            #[cfg(target_os = "macos")]
+            app_menu::install_move_repeat_filter();
             let _ = APP_HANDLE.set(app.handle().clone());
             set_checkpoint_export_status_listener(Some(Arc::new(|| {
                 if let Some(app) = APP_HANDLE.get() {
@@ -745,6 +747,7 @@ pub fn run() {
             plugin_mount_webview,
             plugin_webview_post,
             plugin_take_text_transfer,
+            focus_tab_group,
             plugin_set_webview_visible,
             plugin_suspend_webview,
             plugin_resize_webview,

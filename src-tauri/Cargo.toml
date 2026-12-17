@@ -40,3 +40,7 @@ daena-atlas = { path = "../crates/daena-atlas" }
 daena-ai = { path = "../crates/daena-ai" }
 daena-plugin-api = { path = "../crates/daena-plugin-api" }
 daena-plugin-host = { path = "../crates/daena-plugin-host" }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6.2"
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSEvent", "block2", "std"] }

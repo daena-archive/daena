@@ -131,6 +131,10 @@ pub(super) struct EmbeddedPluginWebviewState {
     /// over whatever the shell shows now.
     pub(super) hidden: bool,
     pub(super) focused: bool,
+    // Clicks are ordered against the shortcut itself. A passive focus/blur
+    // report may also predate the actual native responder change.
+    pub(super) focus_after: u64,
+    pub(super) responder_at: u64,
     pub(super) focus_token: uuid::Uuid,
 }
 
@@ -522,7 +526,7 @@ pub(super) async fn plugin_mount_webview(
                     let _ = webview.set_position(tauri::LogicalPosition::new(bounds.x, bounds.y));
                     let _ = webview.set_size(tauri::LogicalSize::new(bounds.width, bounds.height));
                     if !hidden {
-                        let _ = webview.show();
+                        let _ = show_embedded_webview(&webview);
                     } else {
                         let _ = webview.hide();
                     }
@@ -544,6 +548,8 @@ pub(super) async fn plugin_mount_webview(
                 mount_key,
                 hidden: true,
                 focused: false,
+                focus_after: 0,
+                responder_at: 0,
                 focus_token,
             },
         );
@@ -647,6 +653,103 @@ pub(super) fn plugin_webview_post(
     webview.eval(&script).map_err(|error| error.to_string())
 }
 
+// A child can finish loading after its visibility command has returned.
+// Notify the shell only once the native reveal actually succeeds.
+fn show_embedded_webview(webview: &tauri::Webview) -> tauri::Result<()> {
+    if let Err(error) = webview.show() {
+        // Do not let a queued focus operation mistake a failed reveal for
+        // a visible child while the attachment is waiting to retry.
+        if let Ok(mut states) = embedded_webview_states().lock() {
+            if let Some(state) = states.get_mut(webview.label()) {
+                state.hidden = true;
+            }
+        }
+        return Err(error);
+    }
+    if let Some((plugin_id, instance_id)) = parse_plugin_instance_label(webview.label()) {
+        let _ = webview.app_handle().emit_to(
+            "main",
+            "plugin-webview-shown",
+            serde_json::json!({"pluginId": plugin_id, "instanceId": instance_id}),
+        );
+    }
+    Ok(())
+}
+
+pub(super) fn group_focus_current(
+    states: &BTreeMap<String, EmbeddedPluginWebviewState>,
+    requested_at: u64,
+) -> bool {
+    states
+        .values()
+        .all(|state| state.focus_after <= requested_at)
+}
+
+pub(super) fn record_group_focus(
+    states: &mut BTreeMap<String, EmbeddedPluginWebviewState>,
+    label: &str,
+    requested_at: u64,
+    applied_at: u64,
+) {
+    if !group_focus_current(states, requested_at) {
+        return;
+    }
+    for (key, state) in states {
+        state.focus_after = requested_at;
+        state.responder_at = applied_at;
+        state.focused = key == label;
+    }
+}
+
+/// Group shortcuts must move the native first responder too. A folded or
+/// loading child cannot take focus until its visibility operation completes.
+#[tauri::command]
+pub(super) fn focus_tab_group(
+    webview: tauri::Webview,
+    target: Option<WebviewInstanceRef>,
+    requested_at: u64,
+) -> Result<bool, String> {
+    if webview.label() != "main" {
+        return Err("only the shell can focus a tab group".into());
+    }
+    let child = if let Some(target) = target {
+        let label = plugin_instance_label(&target.plugin_id, &target.instance_id)?;
+        let visible = embedded_webview_states()
+            .lock()
+            .map_err(|_| "embedded webview state lock poisoned".to_string())?
+            .get(&label)
+            .is_some_and(|state| state.ready && !state.hidden);
+        if visible {
+            webview.app_handle().get_webview(&label)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    // A pointer event can overtake this IPC. Check at dispatch, before
+    // changing first responder, and never hold the state lock across AppKit.
+    {
+        let states = embedded_webview_states()
+            .lock()
+            .map_err(|_| "embedded webview state lock poisoned".to_string())?;
+        if !group_focus_current(&states, requested_at) {
+            return Ok(false);
+        }
+    }
+    let at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64;
+    let responder = child.as_ref().unwrap_or(&webview);
+    responder.set_focus().map_err(|error| error.to_string())?;
+    let mut states = embedded_webview_states()
+        .lock()
+        .map_err(|_| "embedded webview state lock poisoned".to_string())?;
+    record_group_focus(&mut states, responder.label(), requested_at, at);
+    Ok(child.is_some())
+}
+
 /// Hides or shows the embedded plugin webview so shell overlays can cover it.
 /// A webview that is not mounted is not an error.
 #[tauri::command]
@@ -672,7 +775,7 @@ pub(super) fn plugin_set_webview_visible(
         if !ready {
             return Ok(());
         }
-        webview.show()
+        show_embedded_webview(&webview)
     } else {
         hide_embedded_webview(&app, &webview)
     }
@@ -686,9 +789,10 @@ fn embedded_focus_script(token: uuid::Uuid) -> String {
         r#"(() => {{
         if (window !== window.top) return;
         const send = window.fetch.bind(window);
+        const now = Date.now.bind(Date);
         const report = event => {{
             if (!event.isTrusted) return;
-            send("/__focus", {{method:"POST", body:"{token}:" + event.type}}).catch(() => {{}});
+            send("/__focus", {{method:"POST", body:"{token}:" + now() + ":" + event.type}}).catch(() => {{}});
         }};
         window.addEventListener("pointerdown", report, true);
         window.addEventListener("focus", report);
@@ -709,10 +813,15 @@ pub(super) fn record_embedded_focus(
     states: &mut BTreeMap<String, EmbeddedPluginWebviewState>,
     label: &str,
     body: &[u8],
-) -> Option<EmbeddedFocusEvent> {
-    let (token, value) = std::str::from_utf8(body).ok()?.split_once(':')?;
+) -> Option<(EmbeddedFocusEvent, u64)> {
+    let (token, report) = std::str::from_utf8(body).ok()?.split_once(':')?;
+    let (sent_at, value) = report.split_once(':')?;
+    let sent_at = sent_at.parse().ok()?;
     let state = states.get(label)?;
-    if state.hidden || state.focus_token != uuid::Uuid::parse_str(token).ok()? {
+    if state.hidden
+        || sent_at <= state.focus_after
+        || state.focus_token != uuid::Uuid::parse_str(token).ok()?
+    {
         return None;
     }
     let event = match value {
@@ -721,14 +830,20 @@ pub(super) fn record_embedded_focus(
         "blur" => EmbeddedFocusEvent::Blur,
         _ => return None,
     };
+    if event != EmbeddedFocusEvent::PointerDown && sent_at <= state.responder_at {
+        return None;
+    }
     if event == EmbeddedFocusEvent::Blur {
         states.get_mut(label)?.focused = false;
     } else {
         for (key, state) in states {
+            if event == EmbeddedFocusEvent::PointerDown {
+                state.focus_after = sent_at;
+            }
             state.focused = key == label;
         }
     }
-    Some(event)
+    Some((event, sent_at))
 }
 
 pub(super) fn embedded_focus_changed(label: &str, body: &[u8]) {
@@ -738,14 +853,37 @@ pub(super) fn embedded_focus_changed(label: &str, body: &[u8]) {
     let event = embedded_webview_states()
         .lock()
         .ok()
-        .and_then(|mut states| record_embedded_focus(&mut states, label, body));
-    if let Some(kind) = event {
+        .and_then(|mut states| {
+            let (kind, sent_at) = record_embedded_focus(&mut states, label, body)?;
+            let overtaken = kind == EmbeddedFocusEvent::PointerDown
+                && sent_at <= states.get(label)?.responder_at;
+            Some((kind, sent_at, overtaken))
+        });
+    if let Some((kind, sent_at, overtaken)) = event {
         if let Some(app) = APP_HANDLE.get() {
+            // A click can precede the native set_focus call while its report
+            // arrives afterwards. Repair the actual responder as well as the
+            // flags, provided no newer action or hide has superseded it.
+            if overtaken {
+                let label = label.to_owned();
+                let _ = app.run_on_main_thread(move || {
+                    let current = embedded_webview_states().lock().ok().is_some_and(|states| {
+                        states.get(&label).is_some_and(|state| {
+                            state.focus_after == sent_at && state.ready && !state.hidden
+                        })
+                    });
+                    if current {
+                        if let Some(child) = app.get_webview(&label) {
+                            let _ = child.set_focus();
+                        }
+                    }
+                });
+            }
             let _ = app.emit_to(
                 "main",
                 "plugin-webview-focus",
                 serde_json::json!({
-                    "pluginId": plugin_id, "instanceId": instance_id, "kind": kind
+                    "pluginId": plugin_id, "instanceId": instance_id, "kind": kind, "sentAt": sent_at
                 }),
             );
         }

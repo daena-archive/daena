@@ -6,7 +6,8 @@ on workspace tabs (`docs/plans/tabs.md`) and on keep-alive webviews
 (`docs/plans/keep-alive-webviews.md`). The state inventory behind this plan is
 in `docs/plans/side-by-side-inventory.md`.
 
-Steps through 5.5 are implemented. Each group has a `LocationStore`,
+The split layout, native instances and group shortcuts are implemented.
+Each group has a `LocationStore`,
 a `LocationView`, a tab strip and at most one active plugin webview.
 The shell owns focus, the divider, project state, shared dialogs and
 the webview pool.
@@ -44,7 +45,7 @@ walkthrough records the layout decisions.
   - "Open to the side" in the rail and row menus, and `⌥`-click (Alt-click)
     on rail items, rows, Quick Open results (`⌥↵`), wiki links and hover
     cards. It opens a new tab in the other group, creating it if needed.
-  - The move shortcut is planned for 5.6.
+  - The move shortcut runs the same action as "Move to other side".
 - **Unsplitting.** Closing the last tab of a group removes the group; the
   other group fills the window. A "Close other side" item in the tab menu
   closes every unpinned tab of the other group.
@@ -74,13 +75,15 @@ groups themselves never merge on their own.
 
 | Action                        | macOS        | Windows / Linux |
 | ----------------------------- | ------------ | --------------- |
-| Move tab to the other side (5.6) | `⌘\`         | `Ctrl+\`        |
-| Focus left / right (5.6)      | `⌘⌥←` / `⌘⌥→` | `Ctrl+Alt+←` / `→` |
+| Move tab to the other side    | `⌘\`         | `Ctrl+\`        |
+| Focus left / right            | `⌘⌥←` / `⌘⌥→` | `Ctrl+Alt+←` / `Ctrl+Alt+→` |
 | Open to the side (click)      | `⌥`-click    | `Alt`-click     |
 | Open to the side (Quick Open) | `⌥↵`         | `Alt+Enter`     |
 
-`⌘1`–`⌘9` and `⌃Tab` act on the focused group. Step 5.6 adds the move
-and focus chords, the macOS Window menu items and forwarding from plugins.
+`⌘1`–`⌘9` and `⌃Tab` act on the focused group. Focus follows the displayed
+order even when the layout folds to one pane. The macOS Window menu owns
+the move and focus chords. On Windows and Linux the shell and all four
+plugin views handle them on keydown.
 
 ## Approach
 

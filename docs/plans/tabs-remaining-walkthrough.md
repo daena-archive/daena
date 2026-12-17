@@ -6,10 +6,11 @@ checkpoint should leave the app building and the checks green.
 Read this whole file before you start. Where it disagrees with an older plan
 document, this file wins. Update the older document to match what you build.
 
-**Resume at 5.6.** Keep-alive, the location store, the location view and
+**5.6 shortcuts implemented.** Duplicate Tab is deferred. Keep-alive,
+the location store, the location view and
 store-local workbench state are on `main` through `5069c42`. Steps 5.4a
 and 5.4b landed on `tabs-remaining` in `80a34b9`, followed by the split
-layout in `c2589a2`. Step 5.5 gives each group its own native child.
+layout in `c2589a2`. Step 5.5 (`bc90746`) gives each group its own native child.
 See the branch report for desktop checks and remaining coverage.
 
 ## Completion plan
@@ -1468,3 +1469,90 @@ The frontend checks, plugin tests, production build, formatting and diff
 checks passed. Svelte reported zero errors and warnings. The build still
 reports two unused OpenLayers imports. The offline Rust workspace suite
 passed with 984 tests and 25 ignored.
+
+### 2026-12-17 · 5.6 · Move and focus shortcuts
+
+The shell and four bundled plugin views share the group shortcut mapping.
+The macOS Window menu owns all three accelerators. Windows and Linux
+use keydown. Moving uses the existing tab action, including its save and
+leave guards. Focus follows the physical order of the groups, including
+after collapse and re-split. The shell waits for the folded panel's
+visibility update before transferring keyboard focus. Older native focus
+reports cannot override the shortcut. Duplicate Tab is deferred at the
+owner's request.
+
+The shortcut matrix checks modifiers, repeats, menu ownership and parity
+with the plugin and Rust lists. Rust tests check the new menu mappings
+and focus report format. The focus router test covers delayed reports.
+
+All ten section 0 checks passed. Svelte reported zero errors and warnings.
+The desktop and plugin host suites passed with 298 tests and 3 ignored.
+All four rebuilt bundles passed drift checks. Formatting and diff checks
+passed. The production build still reports the two unused OpenLayers
+imports.
+
+The macOS Tauri fixture exercised the three accelerators from the shell
+and Writing, two editors with distinct saved text, folding, moving both
+ways, reversed group ids, Quick Open and a subsequent New Tab. Simulated
+Windows keydown on the divider left its position unchanged. Native
+Windows and Linux checks are still outstanding. On macOS, after typing
+an unfinished word, the first simulated arrow chord sometimes reached
+neither the Window menu nor the editor. Retrying or finishing the word
+first worked. Repeat that check with a physical keyboard and text
+suggestions enabled.
+
+### 2026-12-17 · 5.6 · Shortcut review fixes
+
+The shell keeps the latest focus request until its child takes focus or
+the user changes targets. A successful native reveal retries a pending
+request. The host updates its focused child on keyboard transfers and
+rejects older reports before they can change which child owns focus.
+An app-local macOS key monitor filters repeated Move accelerators. The
+shell and all four plugin views consume held group chords on Windows
+and Linux.
+
+Added regression coverage for delayed requests, reveal timing, cancelled
+retries, stale native focus and blur reports, and repeated keys. All ten
+section 0 checks passed with zero Svelte errors or warnings, 299 Rust
+tests passed and 3 ignored. Bundle drift and formatting checks passed.
+The build still reports the two unused OpenLayers imports.
+
+The macOS Tauri fixture delayed Left past Right and moved the selected
+manuscript both ways. Only the intended document received the edits.
+Focus recovered after four consecutive failed reveals in a folded pane.
+Holding Move split once. Simulated Windows arrow repeats left the
+focused divider at 610 px.
+
+Native Windows and Linux checks and the physical keyboard check above
+remain open. With the native queue deliberately blocked for 1.35 seconds,
+a keystroke sent before focus transferred did not reach either document.
+Typing after the transfer worked. The changes remain uncommitted.
+
+### 2026-12-17 · 5.6 · Focus ordering and first use
+
+The host now checks the original shortcut time before moving focus.
+The shell accepts clicks made after the shortcut even when their reports
+arrive after the native reply. Visible panes can take focus while unrelated
+webview work is queued. The divider hands focus back to the selected
+pane, and Writing focuses an untouched editor after its document loads.
+Controls inside the pane keep their own focus.
+
+The router and Rust tests cover delayed replies, clicks, cancelled work
+and a blocked lifecycle queue. The rendered Writing test loads an
+untouched manuscript, verifies its editable surface has focus and checks
+that a later focus request leaves a focused control alone.
+
+The macOS Tauri fixture retained the first character during the 1.35 s
+queue delay. A click reported after the shortcut reply selected the right
+manuscript for both typing and Move. Some simulated clicks produced no
+pointer report. With delivery independently confirmed in the webview,
+all 12 delayed-shortcut trials kept the clicked pane active. Focus from
+the divider, first use, folded reveal retries, held keys and moving in
+both directions also passed.
+
+All ten section 0 checks passed. Svelte reported zero errors and warnings.
+The desktop and plugin host suites passed 299 tests with 3 ignored.
+Rebuilt all four bundles and verified drift, formatting and the diff.
+The two existing OpenLayers warnings remain. Native Windows and Linux
+and the physical macOS keyboard check above remain unverified.
+Duplicate Tab remains deferred. No commit was made.

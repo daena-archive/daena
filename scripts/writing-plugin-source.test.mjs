@@ -146,6 +146,7 @@ assert.deepEqual(parseWritingHostMessage({ type: "writing.flush", requestId: "f-
 });
 assert.equal(parseWritingHostMessage({ type: "writing.flush", requestId: "" }), null);
 assert.equal(parseWritingHostMessage({ type: "writing.flush" }), null);
+assert.deepEqual(parseWritingHostMessage({ type: "writing.focus" }), { type: "writing.focus" });
 assert.deepEqual(parseWritingHostMessage({ type: "writing.saved", entityId: "e1", revision: "r2" }), {
   type: "writing.saved",
   entityId: "e1",

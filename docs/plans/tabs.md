@@ -51,7 +51,7 @@ breadcrumb would repeat the tab title. So the restyle is part of this work.
   opened from a tab (`⌘`-click, middle-click, `⌘↵`) go right after it.
 - Context menu: Pin / Unpin, Move left, Move right, Close, Close others, Close
   to the right, Close all tabs (keeps pinned tabs), Reopen closed tab.
-  Duplicate tab arrives with side-by-side.
+  Move to other side uses the same guards as the move shortcut.
 - No unsaved-changes dot on inactive tabs: switching away flushes or asks, so
   only the active tab can be dirty, and it already shows the shell's save
   state.
@@ -80,7 +80,7 @@ breadcrumb would repeat the tab title. So the restyle is part of this work.
   even if another tab shows the same place. Opening a whole workspace in a new
   tab (`⌘`-click on the rail, `⌘↵` on a workspace in Quick Open) always opens
   one, even when it lands where another tab already is, so a workspace can
-  have several tabs. Duplicates of one entry arrive with side-by-side.
+  have several tabs. Only one live group may edit an entry at a time.
 - **Left rail (plain click):** if a tab for that workspace is already open,
   switch to it (the most recently used one if there are several), and leave
   the current tab alone. Otherwise the current tab navigates there, like any
@@ -113,15 +113,16 @@ breadcrumb would repeat the tab title. So the restyle is part of this work.
 | Back / Forward (in tab)  | `⌥←` / `⌥→`      | `Alt+←` / `Alt+→`    |
 | Open to the side         | `⌥`-click        | `Alt`-click          |
 | Quick Open to the side   | `⌥↵`             | `Alt+Enter`          |
-| Move tab to other side (5.6) | `⌘\`         | `Ctrl+\`             |
-| Focus left / right (5.6) | `⌘⌥←` / `⌘⌥→`    | `Ctrl+Alt+←` / `→`    |
+| Move tab to other side   | `⌘\`             | `Ctrl+\`             |
+| Focus left / right       | `⌘⌥←` / `⌘⌥→`    | `Ctrl+Alt+←` / `Ctrl+Alt+→` |
 
-Shortcuts act on the focused group. The rows marked 5.6 are planned.
+Shortcuts act on the focused group. A single tab cannot split by moving
+itself. Directional focus also works when one of two groups is folded.
 
 On macOS, New Tab, Reopen Closed Tab and Close Tab are File menu items and
-Show Next / Previous Tab are Window menu items (`app_menu.rs`); Close Window
-moves to `⇧⌘W` and still runs the close handshake. The keydown paths leave
-`⌘T`, `⌘W` and `⇧⌘T` to the menu so nothing fires twice. `⌃Tab` and `⌘1`–`⌘9`
+the Window menu handles cycling, moving and focusing groups (`app_menu.rs`).
+Close Window moves to `⇧⌘W` and still runs the close handshake. The keydown
+paths leave the menu accelerators alone so nothing fires twice. `⌃Tab` and `⌘1`–`⌘9`
 are keydown on every platform. Tab shortcuts do nothing while a modal overlay
 (a dialog or Quick Open) is open. The names live in
 `src/lib/navigation/tab-shortcuts.ts`; Writing, Language, the World graph
@@ -240,7 +241,8 @@ inactive tab can hold the same entry as either editor.
 Key events inside a plugin webview never reach the main webview. On macOS the
 menu items fire whatever webview has focus and emit `shell-shortcut` to the
 main webview. The Writing and Language webviews forward the keydown chords
-(`⌃Tab`, `⌘1`–`⌘9`, and on Windows and Linux also `Ctrl+T/W/Shift+T`) as a
+(`⌃Tab`, `⌘1`–`⌘9`, and on Windows and Linux also the new, close, reopen,
+move and group focus commands) as a
 `shortcut` state message, which the shell runs through `runShellShortcut`.
 The World graph and Chronology webviews forward the same chords as a
 `shortcut` event.
@@ -292,8 +294,8 @@ The World graph and Chronology webviews forward the same chords as a
   addressed to an instance, and an LRU pool that suspends on hide. Broker
   sessions are per origin.
 - **Side-by-side.** The split layout, group stores and simultaneous native
-  views are in place through 5.5. Duplicate tab, native menu items and the
-  remaining shortcuts follow in 5.6.
+  views are in place through 5.5. Step 5.6 adds move and focus shortcuts
+  and the macOS Window menu items. Duplicate Tab remains separate.
 
 ## Verification
 

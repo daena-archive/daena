@@ -552,6 +552,48 @@ await scenario(
 
 harness.setDefaultEditorHost(null);
 
+await scenario("Writing focuses an untouched manuscript after a group shortcut", async () => {
+  const target = document.createElement("div");
+  document.body.appendChild(target);
+  let send;
+  const bridge = {
+    onHostMessage(handler) {
+      send = handler;
+      return () => {};
+    },
+    publish: async () => {},
+  };
+  const rpc = { call: async (method) => (method === "entity.get" ? { id: "a", name: "Alpha" } : []) };
+  const workspace = harness.mount(harness.WritingWorkspace, { target, props: { bridge, rpc } });
+  try {
+    harness.flushSync();
+    document.activeElement?.blur();
+    send({
+      type: "writing.load",
+      entityId: "a",
+      token: "t",
+      revision: "",
+      editable: true,
+      mode: "edit",
+      placeholder: "",
+    });
+    send({ type: "writing.focus" });
+    await wait(20);
+    harness.flushSync();
+    const editor = target.querySelector(".ProseMirror");
+    assert.ok(editor);
+    assert.ok(document.activeElement === editor, "first focus must reach the editable surface");
+    const control = target.querySelector("button");
+    control.focus();
+    send({ type: "writing.focus" });
+    harness.flushSync();
+    assert.ok(document.activeElement === control, "a focused control keeps keyboard focus");
+  } finally {
+    await harness.unmount(workspace);
+    target.remove();
+  }
+});
+
 console.log(
   `insideReactiveUpdate(): removal blur -> ${contexts.removal}, plain event handler blur -> ${contexts.plainEvent}`,
 );

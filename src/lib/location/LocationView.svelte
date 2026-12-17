@@ -610,6 +610,7 @@ function observePanel(panel: HTMLElement) {
   onpointerdowncapture={onFocusGroup}
   onfocusin={onFocusGroup}
   role="tabpanel"
+  tabindex="-1"
   data-tab-id={activeTabId}
   id={panelId}
   aria-labelledby={`shell-tab-${activeTabId}`}

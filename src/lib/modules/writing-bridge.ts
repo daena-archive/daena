@@ -167,6 +167,7 @@ export type WritingHostMessage =
       placeholder: string;
       mode: WritingBridgeMode;
     }
+  | { type: "writing.focus" }
   | { type: "writing.flush"; requestId: string }
   | { type: "writing.saved"; entityId: string; revision: string }
   | { type: "writing.conflict"; entityId: string; message: string; canOverwrite: boolean }

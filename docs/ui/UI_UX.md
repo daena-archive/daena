@@ -260,6 +260,11 @@ choose **Move to other side**, drag it to the highlighted right half of the
 workspace, or drop it on the other strip. **Close other side** keeps pinned
 tabs. Closing the last tab on one side gives the other side the full width.
 
+Move the active tab with `⌘\` on macOS or `Ctrl+\` on Windows and Linux.
+With two groups, focus the left or right pane with `⌘⌥←` or `⌘⌥→`
+(`Ctrl+Alt+←` or `Ctrl+Alt+→`). These shortcuts also work when the split
+is folded. The macOS Window menu lists all three commands.
+
 The divider lines up with the boundary between the strips. Drag it or use
 the arrow keys to resize. Double-click to reset it to half. Each pane needs
 480px. With less than 960px available after the rail, the focused group

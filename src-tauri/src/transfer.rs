@@ -1636,13 +1636,16 @@ pub(super) fn shell_event_for_plugin_event(
 
 /// Tab shortcut ids. Same list as `TAB_SHORTCUTS` in
 /// `src/lib/navigation/tab-shortcuts.ts`. `app_menu::menu_shortcut` only names
-/// the five menu items, so the digit jumps live here.
+/// the menu items, so the digit jumps live here.
 const TAB_SHORTCUT_IDS: &[&str] = &[
     "tab-new",
     "tab-close",
     "tab-reopen",
     "tab-next",
     "tab-previous",
+    "tab-move-to-side",
+    "tab-focus-left",
+    "tab-focus-right",
     "tab-1",
     "tab-2",
     "tab-3",

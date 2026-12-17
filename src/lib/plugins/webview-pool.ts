@@ -164,6 +164,20 @@ export function sameWebviewInstance(a: WebviewInstanceRef, b: WebviewInstanceRef
   return a.instanceId === b.instanceId && a.pluginId === b.pluginId;
 }
 
+/** A pane's own control should keep its caret. A divider, rail or tab
+ * strip outside the pane still needs to hand off keyboard focus. */
+export function hasPaneControlFocus(panel: HTMLElement, active: Element | null): boolean {
+  return active !== panel && panel.contains(active);
+}
+
+interface GroupFocusRequest {
+  target: WebviewInstanceRef | undefined;
+  current: () => boolean;
+  apply: (requestedAt: number) => Promise<boolean>;
+  onFocused?: () => void;
+  onError: (cause: unknown) => void;
+}
+
 /** A child can gain keyboard focus while another group is still saving. Resolve
  * its owner again after navigation, since the tab may have moved or disappeared. */
 export function createWebviewFocusRouter<T>(
@@ -172,9 +186,72 @@ export function createWebviewFocusRouter<T>(
   dismissPopovers: () => void,
 ) {
   let pending: WebviewInstanceRef | undefined;
+  let intentAt = 0;
+  let passiveAfter = 0;
+  let requested: GroupFocusRequest | undefined;
+  // Only retries for the same request must wait for each other. The host
+  // checks both visibility and intent time before moving native focus.
+  let focusQueue = Promise.resolve();
+
+  function cancelShortcut() {
+    requested = undefined;
+  }
+
+  function currentRequest() {
+    if (requested && !requested.current()) cancelShortcut();
+    return requested;
+  }
+
+  function attempt(request: GroupFocusRequest) {
+    const requestedAt = intentAt;
+    focusQueue = focusQueue.then(async () => {
+      if (currentRequest() !== request) return;
+      try {
+        const childFocused = await request.apply(requestedAt);
+        if (currentRequest() !== request) return;
+        // A hidden child falls back to the shell. Its next successful reveal
+        // retries this same request, even if it arrived during the IPC call.
+        if (request.target && !childFocused) return;
+        passiveAfter = Date.now();
+        if (childFocused) request.onFocused?.();
+        cancelShortcut();
+      } catch (cause) {
+        if (currentRequest() !== request) return;
+        cancelShortcut();
+        request.onError(cause);
+      }
+    });
+  }
+
   return {
+    cancelShortcut,
+    shellPointer(now: number) {
+      const interrupted = !!requested;
+      intentAt = now;
+      pending = undefined;
+      cancelShortcut();
+      return interrupted;
+    },
+    groupShortcut(now: number, request: GroupFocusRequest) {
+      intentAt = now;
+      pending = undefined;
+      requested = request;
+      focusQueue = Promise.resolve();
+      attempt(request);
+    },
+    shown(ref: WebviewInstanceRef) {
+      const request = currentRequest();
+      if (request?.target && sameWebviewInstance(request.target, ref)) attempt(request);
+    },
     handle(payload: unknown, busy: boolean) {
-      const { pluginId, instanceId, kind } = (payload ?? {}) as Partial<WebviewInstanceRef> & { kind?: unknown };
+      const { pluginId, instanceId, kind, sentAt } = (payload ?? {}) as Partial<WebviewInstanceRef> & {
+        kind?: unknown;
+        sentAt?: unknown;
+      };
+      // IPC completion only fences passive reports. A click can happen
+      // after the shortcut but reach the shell after its reply.
+      if (typeof sentAt === "number" && (sentAt <= intentAt || (kind !== "pointerdown" && sentAt <= passiveAfter)))
+        return;
       if (typeof pluginId !== "string" || typeof instanceId !== "string") return;
       const ref = { pluginId, instanceId };
       if (kind === "blur") {
@@ -184,7 +261,14 @@ export function createWebviewFocusRouter<T>(
       if (kind !== "pointerdown" && kind !== "focus") return;
       const owner = visibleOwner(ref);
       if (!owner) return;
-      if (kind === "pointerdown") dismissPopovers();
+      // A superseded native call can produce a fresh focus event after
+      // the next chord. A real click, however, starts a new interaction.
+      if (kind === "focus" && currentRequest()) return;
+      if (kind === "pointerdown") {
+        if (typeof sentAt === "number") intentAt = sentAt;
+        cancelShortcut();
+        dismissPopovers();
+      }
       pending = busy ? ref : undefined;
       if (!busy) focus(owner);
     },

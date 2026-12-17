@@ -2,8 +2,9 @@
 
 Status on 2026-12-17. Phases 1, 2a–2b and 3a–3c are in
 Studio. Imagery and Elevation use canonical terrain through zoom 12.
-Thematic styles still use the older renderer through zoom 8. Static export
-still uses that renderer, including the relief palette for Imagery.
+Thematic styles still use the older renderer through zoom 8. Phase 5a
+brings Studio terrain to regional Web Mercator Imagery PNGs. Other
+exports still use the older renderer.
 See the [world engine delivery plan](world-engine.md#delivery-plan-after-e8)
 for work outside Atlas.
 
@@ -48,11 +49,34 @@ cancelled leave. The harness scripted pane visibility and dialog responses
 and exercised duplicate-map redirection through the location controller.
 Full shell gestures and the native file picker were outside this check.
 
-### After 3c
+### 5a. Regional Imagery PNG
+
+**Implemented.** Regional Web Mercator Imagery previews and PNGs with
+schema 2 use the [terrain compositor](../../crates/daena-atlas/src/terrain/export.rs).
+The job captures the selected layers and saved overlay geometry and paint.
+It reuses matching Studio terrain by project, map, physical identity and
+epoch, or derives it from the captured source and forcing. The nearest
+output zoom sets the detail up to zoom 12. The preview can therefore show
+less detail than the full print. Authored paths draw above the graticule.
+Labels and the remaining styles and formats are still open.
+
+**Evidence.** On seed 831429 at `n = 64`, matched base pixels agree with
+Studio tiles. Visible paths land on the exported pixels at the river mouth
+(8/31/145), lake (7/125/74), contour (9/265/294) and stream (10/126/609).
+Hiding Streams restores the base. Checks also cover wrap, a polygon hole,
+cancellation, layer stacking, a high-latitude view and narrow split panes.
+At −8,000 years, borrowing Studio terrain and rebuilding it from source
+produce identical PNGs. Moving an authored line leaves the old capture
+byte-identical without its cache. A new capture shows the edit and records
+the updated generation. Oversized selections fail before rendering.
+A separate visual check used a 1024×768 export over 12 tiles around
+8/215/116 at `n = 512`.
+The wider performance matrix below remains a release check.
+
+### After 5a
 
 | Order | Work | Acceptance |
 | --- | --- | --- |
-| 5a | Render a regional Web Mercator Imagery PNG from the same captured terrain, selection and authored overlays as Studio. | At matched scale compare a river mouth, a lake, a contour and a hidden stream. Verify old captures stay stable after an edit and refreshed captures include it. |
 | 2c | Finish water and ice. Check pit breaches, straight tributaries and dense flatland trees, single-cell lakes, ice bars and cube-face creases. Derive the ice edge from the same mask as the raster. | Compare the [2b measurements](#status) with the same fixture, including the 18.5% rising steps drawn at zoom 12. Reduce climbs while preserving joins, cell-centre classes and seam continuity. Keep tributaries display-only. |
 | 3d | Add stable labels, authored point and line composition, hillshade and ice controls. Handle queue saturation with bounded retry for visible tiles and cancel obsolete requests. | No duplicate labels or overlays at tile edges. Fast pans recover without holes. An expired session cannot paint into a new one. |
 | 4 | Move biome first, then seasonal climate, hydrology, bathymetry, storms and hazards. Match legends and inspect values to the captured epoch. Inventory winds, tectonics, volcanoes, political and antique styling and debug views before removing any fallback. | Check each bundled style at both resolutions against source samples and rendered references. Explicitly document any retired diagnostic. |
@@ -60,7 +84,7 @@ Full shell gestures and the native file picker were outside this check.
 | 6 | Retire legacy preparation and detail after parity. Version the renderer and caches, then update ADR 0005 and Maps. | Test existing presets and stored constraints, including unsupported combinations. Measure cold and warm sessions, export and cancellation before deleting the old path. |
 | 7 | Later, use the tiles in the physical editor. | Verify click readouts, claims, region proposals, routing, detachment and overlay undo against canonical cells. |
 
-Water and ice work can proceed alongside 5a. Preserve stored constraints
+Preserve stored constraints
 until the [open questions](#open-questions) are settled. In particular,
 avoid dropping `ForceLake` or `FreezeErosion` during preset or cache migration.
 
@@ -390,7 +414,7 @@ served by the terrain renderer up to zoom 12. A Studio session is either
     terrain sessions.
 - **Still legacy:**
   - thematic styles, capped at zoom 8;
-  - export, which renders "Imagery" with the relief palette.
+  - world and legacy Imagery exports, which use the relief palette.
   - Capabilities still report `studio_max_zoom` 8. The view reads the
     session's `max_zoom` instead.
 

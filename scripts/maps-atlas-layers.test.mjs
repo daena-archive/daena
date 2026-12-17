@@ -79,7 +79,7 @@ OlMap.prototype.render = function () {
   maps.add(this);
 };
 OlMap.prototype.updateSize = function () {
-  this.setSize([512, 256]);
+  this.setSize([512, 384]);
 };
 const overlayLayer = { id: overlay, name: "Borders", role: "vector", defaultVisible: true };
 // Capture each panel's poll callback, so stale-session races need no wall-clock sleeps.
@@ -96,6 +96,9 @@ let presets = [];
 Object.assign(project, {
   atlasCapabilities: async () => ({
     supported: true,
+    maxWidthPx: 8192,
+    maxHeightPx: 4096,
+    maxPixelCount: 33554432,
     timeModes: ["physical-offset-year"],
     styles: [imagery.styleId, elevation.styleId],
     terrainStyles: [imagery, elevation],
@@ -143,7 +146,7 @@ const choose = async (select, id) => {
   select.dispatchEvent(new window.Event("change", { bubbles: true }));
   await settle();
 };
-const openStudio = async (mapId) => {
+const openStudio = async (mapId, layers = [overlayLayer], features = []) => {
   let api;
   const view = await attach(Studio, {
     mapId,
@@ -151,8 +154,8 @@ const openStudio = async (mapId) => {
       api = next;
     },
     overlayAuthoring: {
-      layers: [overlayLayer],
-      features: [],
+      layers,
+      features,
       routeFeatures: [],
       setVisible: () => assert.fail("map changed"),
     },
@@ -187,6 +190,22 @@ await tick();
 assert.equal(left.api.exportView().offsetYears, -8000);
 assert.equal(right.api.exportView().offsetYears, 0);
 assert.deepEqual(right.api.exportView().activeLayerIds, [overlay, "rivers", "streams"]);
+left.map.getView().setZoom(0.5);
+assert.equal(left.api.exportView().projection, "equirectangular", "full longitude stays a world print");
+left.map.getView().setZoom(10);
+left.map.getView().setCenter([7.5 * 40_075_016.68557849, 0]);
+const wrapped = left.api.exportView();
+assert.ok(wrapped.extent.westLonMicro > 179_000_000 && wrapped.extent.westLonMicro <= 180_000_000);
+assert.ok(wrapped.extent.eastLonMicro < -179_000_000 && wrapped.extent.eastLonMicro >= -180_000_000);
+assert.equal(wrapped.heightPx, 1536);
+left.map.setSize([192, 768]);
+const narrow = await attach(Panel, { mapId: "left", seed: left.api.exportView() });
+const fit = narrow.target.querySelector(".output-row select").options[0];
+assert.equal(fit.disabled, false);
+assert.equal(fit.selected, true);
+assert.match(fit.textContent, /Fit .*102[34]×409[26]/);
+await unmount(narrow.component);
+left.map.setSize([512, 384]);
 for (const expected of [[overlay, "contours", "rivers"], [overlay], []]) {
   if (expected.length === 1) {
     await toggle("Hide rivers");
@@ -198,11 +217,18 @@ for (const expected of [[overlay, "contours", "rivers"], [overlay], []]) {
   assert.equal(left.api.exportView().projection, "equirectangular");
   assert.deepEqual(left.api.exportView().activeLayerIds, expected);
   left.map.getView().setZoom(10);
+  // At high latitude, degree-based output dimensions would flatten the image.
+  left.map.getView().setCenter([0, 8_400_000]);
   const seed = left.api.exportView();
   assert.equal(seed.projection, "web-mercator");
   assert.deepEqual(seed.activeLayerIds, expected);
   const panel = await attach(Panel, { mapId: "left", seed, onpresetssaved: left.api.updatePresets });
-  assert.match(panel.target.textContent, /Imagery prints in Elevation/);
+  assert.match(panel.target.textContent, /Regional Imagery uses Studio terrain/);
+  assert.doesNotMatch(panel.target.textContent, /Imagery prints in Elevation/);
+  assert.equal(seed.heightPx, 1536);
+  const sizes = panel.target.querySelector(".output-row select");
+  assert.ok(sizes.options[2].disabled, "8K at 4:3 exceeds the height budget");
+  await choose(sizes, "1");
   const click = async (text) => {
     [...panel.target.querySelectorAll("button")].find((el) => el.textContent.trim() === text).click();
     await settle();
@@ -211,11 +237,16 @@ for (const expected of [[overlay, "contours", "rivers"], [overlay], []]) {
   const preset = presets.at(-1);
   assert.equal(preset.time.offsetYears, -8000);
   assert.equal(preset.layerSelectionVersion, 2);
+  assert.deepEqual(preset.viewport.extent, seed.extent);
   assert.deepEqual(preset.activeLayerIds, expected);
   await click("Use legacy export layers");
+  assert.match(panel.target.textContent, /Imagery prints in Elevation/);
   await choose(panel.target.querySelector(".atlas-panel label select"), preset.id);
   assert.ok(panel.target.querySelector('[aria-label="Show streams"]'));
   await click("Render");
+  assert.equal(renders.at(-1).widthPx, 4096);
+  assert.equal(renders.at(-1).heightPx, 3072);
+  assert.equal(renders.at(-1).projection, "web-mercator");
   assert.equal(renders.at(-1).schemaVersion, 2);
   assert.deepEqual(renders.at(-1).activeLayerIds, expected);
   const save = [...panel.target.querySelectorAll("button")].find((button) => button.textContent.trim() === "Save");
@@ -255,12 +286,19 @@ for (const expected of [[overlay, "contours", "rivers"], [overlay], []]) {
   assert.deepEqual(right.api.exportView().activeLayerIds, [overlay, "rivers", "streams"]);
   left.map.getView().setZoom(0);
   const world = await attach(Panel, { mapId: "left", seed: left.api.exportView() });
+  assert.match(world.target.textContent, /Imagery prints in Elevation/);
   const render = [...world.target.querySelectorAll("button")].find((button) => button.textContent.trim() === "Render");
   render.click();
   await settle();
   assert.equal(renders.at(-1).projection, "equirectangular");
   assert.equal(renders.at(-1).schemaVersion, 2);
   assert.deepEqual(renders.at(-1).activeLayerIds, expected);
+  await choose(world.target.querySelector(".atlas-panel label select"), preset.id);
+  render.click();
+  await settle();
+  assert.deepEqual(renders.at(-1).extent, seed.extent);
+  assert.equal(renders.at(-1).projection, "web-mercator");
+  assert.equal(renders.at(-1).heightPx, 3072);
   await unmount(world.component);
 }
 // Legacy presets did not record terrain switches. Studio uses that style's defaults.
@@ -273,6 +311,35 @@ await choose(left.target.querySelectorAll(".style-field select")[1], legacy.id);
 assert.deepEqual(left.api.exportView().activeLayerIds, [overlay, "rivers", "streams"]);
 await unmount(left.component);
 await unmount(right.component);
+// A feature inserted later (or reinserted during an edit) cannot cover a higher layer.
+const top = { ...overlayLayer, order: 15, opacity: 0.5, style: { fillOpacity: 0.5 } };
+const bottom = { ...overlayLayer, id: crypto.randomUUID(), order: 1, style: {} };
+const polygon = (layer) => ({
+  type: "Feature",
+  id: crypto.randomUUID(),
+  properties: { daena: { layerId: layer.id } },
+  geometry: {
+    type: "Polygon",
+    coordinates: [
+      [
+        [0, 0],
+        [5, 0],
+        [5, 5],
+        [0, 5],
+        [0, 0],
+      ],
+    ],
+  },
+});
+const polygons = [polygon(top), polygon(bottom)];
+const stacked = await openStudio("stacked", [top, bottom], polygons);
+const authored = stacked.map
+  .getLayers()
+  .getArray()
+  .find((layer) => layer.getZIndex() === 10);
+const styleFor = (id) => authored.getStyleFunction()(authored.getSource().getFeatureById(id), 1);
+assert.ok(styleFor(polygons[0].id).getZIndex() > styleFor(polygons[1].id).getZIndex());
+await unmount(stacked.component);
 globalThis.setInterval = interval;
 await window.happyDOM.close();
 console.log("Mounted Atlas Studio and export selections passed");

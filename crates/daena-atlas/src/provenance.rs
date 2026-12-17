@@ -35,6 +35,12 @@ pub struct AtlasRenderProvenanceV1 {
     pub active_layer_ids: Vec<String>,
     #[serde(default)]
     pub tributary_count: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_generation: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terrain_zoom: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overlay_sha256: Option<String>,
 }
 
 impl AtlasRenderProvenanceV1 {
@@ -71,6 +77,9 @@ impl AtlasRenderProvenanceV1 {
             style_hash: style_hash.to_string(),
             active_layer_ids: request.active_layer_ids.clone(),
             tributary_count: 0,
+            content_generation: None,
+            terrain_zoom: None,
+            overlay_sha256: None,
         }
     }
 

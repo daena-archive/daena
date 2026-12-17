@@ -13,9 +13,9 @@ work spans presentation, authored history and physical modelling.
 
 1. **Layer selection implemented.** [Atlas 3c](atlas-redesign.md#3c-preserve-the-visible-layers)
    carries Studio layer choices through presets and export requests.
-   Static rendering still uses the legacy pipeline.
-2. **Render the same geography in Studio and export.** Prove regional
-   Imagery PNG first, then extend to other styles, projections and formats.
+2. **Extend Studio rendering to the remaining exports.** [Atlas 5a](atlas-redesign.md#5a-regional-imagery-png)
+   covers regional Web Mercator Imagery PNGs. World views, legacy recipes,
+   other styles and vector formats still use the older renderer.
    [Atlas delivery order](atlas-redesign.md#delivery-order) also covers the
    outstanding water and ice defects, labels, thematic fields, inspector,
    resource limits and retirement of the old renderer.

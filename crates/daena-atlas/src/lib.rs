@@ -1192,6 +1192,40 @@ pub fn render_from_source_cached(
     cache: Option<&cache::AtlasDiskCache>,
     progress: &mut dyn AtlasProgress,
 ) -> Result<RenderedAtlas, AtlasError> {
+    render_captured(
+        source_bytes,
+        identity,
+        request,
+        tile_order,
+        forcing,
+        overlays,
+        cache,
+        None,
+        progress,
+    )
+}
+
+/// Project metadata and optional matching Studio resources for a regional render.
+pub struct RenderCapture<'a> {
+    pub content_generation: i64,
+    pub terrain: Option<(&'a terrain::AtlasTerrain, &'a terrain::TerrainVectors)>,
+}
+
+/// Render one immutable capture. The host can lend the matching Studio
+/// terrain for the captured physical identity and epoch. Overlays and
+/// visibility always come from the job snapshot, never from a live pane.
+#[allow(clippy::too_many_arguments)]
+pub fn render_captured(
+    source_bytes: &[u8],
+    identity: &[u8],
+    request: &request::AtlasRenderRequest,
+    tile_order: Option<&[u32]>,
+    forcing: Option<daena_physical::history::HistoricalForcingParameters>,
+    overlays: &[overlay::AuthoredFeature],
+    cache: Option<&cache::AtlasDiskCache>,
+    capture: Option<RenderCapture<'_>>,
+    progress: &mut dyn AtlasProgress,
+) -> Result<RenderedAtlas, AtlasError> {
     progress.report(AtlasPhase::Validating, 0, 1)?;
     progress.check_cancelled()?;
     let request = request.clone().normalize()?;
@@ -1202,10 +1236,19 @@ pub fn render_from_source_cached(
         format!("sha256:{:x}", Sha256::digest(source_bytes))
     };
     let overlay_bytes = cache_json(overlays)?;
-    let request_bytes = cache_json(&request)?;
+    let request_bytes = if request.regional_imagery() {
+        // The PNG embeds the captured generation, even when an edit leaves pixels unchanged.
+        cache_json(&(&request, capture.as_ref().map(|c| c.content_generation)))?
+    } else {
+        cache_json(&request)?
+    };
     let forcing_fingerprint = fingerprint_forcing(forcing.as_ref());
     let artifact_key = cache::cache_key(&[
-        b"atlas-cache-artifact-v2",
+        if request.regional_imagery() {
+            b"atlas-cache-regional-imagery-v2"
+        } else {
+            b"atlas-cache-artifact-v2"
+        },
         identity,
         source_sha256.as_bytes(),
         &request_bytes,
@@ -1259,48 +1302,70 @@ pub fn render_from_source_cached(
             cache::CacheLookupResult::Miss => artifact_cache = cache::CacheLookup::Miss,
         }
     }
-    let scene = prepare_from_source(source_bytes, identity, &request, forcing, cache, progress)?;
-    let tiles = request.tile_count();
-    let order = match tile_order {
-        Some(order) => order.to_vec(),
-        None => render::forward_tile_order(tiles),
-    };
-    let rgba = render::render_rgba(
-        &request,
-        &scene.model,
-        &scene.hydrology,
-        &scene.hazards,
-        &scene.sdf,
-        &scene.style,
-        identity,
-        &order,
-        overlays,
-        &scene.drainage.tributaries,
-        &scene.tectonics,
-        &scene.visible_water,
-        scene.paint_fields(),
-        request
-            .debug_layers_enabled()
-            .then(|| overlay::OverlayDebug {
-                grid: scene.model.grid,
-                lattice_width: scene.model.lattice_width,
-                lattice_height: scene.model.lattice_height,
-                structure_residual_mm: &scene.structure_residual_mm,
-                worked_residual_mm: &scene.model.residual_mm,
-                sediment_mm: &scene.sediment_mm,
-                runoff_mm: &scene.runoff_mm,
-                orometry: &scene.orometry,
-            }),
-        progress,
-    )?;
     let mut provenance = provenance::AtlasRenderProvenanceV1::for_request(
         &request,
         identity,
         &source_sha256,
         &style_hash,
     );
-    provenance.derived_drainage_version = ATLAS_DERIVED_DRAINAGE_VERSION;
-    provenance.tributary_count = scene.drainage.tributaries.len() as u32;
+    let (rgba, residual_cache, drainage_cache) = if request.regional_imagery() {
+        use sha2::{Digest, Sha256};
+        let (rgba, zoom) = terrain::export::render(
+            &request,
+            source_bytes,
+            identity,
+            forcing,
+            capture.as_ref().and_then(|c| c.terrain),
+            overlays,
+            progress,
+        )?;
+        provenance.content_generation = capture.map(|c| c.content_generation);
+        provenance.terrain_zoom = Some(zoom);
+        provenance.overlay_sha256 = Some(format!("sha256:{:x}", Sha256::digest(&overlay_bytes)));
+        provenance.derived_drainage_version = 0;
+        (rgba, cache::CacheLookup::Off, cache::CacheLookup::Off)
+    } else {
+        let scene =
+            prepare_from_source(source_bytes, identity, &request, forcing, cache, progress)?;
+        let tiles = request.tile_count();
+        let order = match tile_order {
+            Some(order) => order.to_vec(),
+            None => render::forward_tile_order(tiles),
+        };
+        let rgba = render::render_rgba(
+            &request,
+            &scene.model,
+            &scene.hydrology,
+            &scene.hazards,
+            &scene.sdf,
+            &scene.style,
+            identity,
+            &order,
+            overlays,
+            &scene.drainage.tributaries,
+            &scene.tectonics,
+            &scene.visible_water,
+            scene.paint_fields(),
+            request
+                .debug_layers_enabled()
+                .then(|| overlay::OverlayDebug {
+                    grid: scene.model.grid,
+                    lattice_width: scene.model.lattice_width,
+                    lattice_height: scene.model.lattice_height,
+                    structure_residual_mm: &scene.structure_residual_mm,
+                    worked_residual_mm: &scene.model.residual_mm,
+                    sediment_mm: &scene.sediment_mm,
+                    runoff_mm: &scene.runoff_mm,
+                    orometry: &scene.orometry,
+                }),
+            progress,
+        )?;
+        provenance.derived_drainage_version = ATLAS_DERIVED_DRAINAGE_VERSION;
+        provenance.tributary_count = scene.drainage.tributaries.len() as u32;
+        (rgba, scene.residual_cache, scene.drainage_cache)
+    };
+    let tributary_count = provenance.tributary_count;
+    progress.check_cancelled()?;
     let png = encode::encode_png(&request, &rgba, &provenance, progress)?;
     let artifact = encode::encode_artifact(&request, &rgba, &png, &provenance, progress)?;
     if let Some(cache) = cache {
@@ -1321,10 +1386,10 @@ pub fn render_from_source_cached(
         rgba,
         provenance,
         request,
-        residual_cache: scene.residual_cache,
-        drainage_cache: scene.drainage_cache,
+        residual_cache,
+        drainage_cache,
         artifact_cache,
-        tributary_count: scene.drainage.tributaries.len() as u32,
+        tributary_count,
     })
 }
 

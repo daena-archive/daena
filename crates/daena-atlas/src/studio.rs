@@ -41,8 +41,8 @@ pub const CODE_STUDIO_PROTOCOL_DENIED: &str = "atlas.studio.protocol.denied";
 
 pub const STUDIO_SPIKE_LAYER_IDS: [&str; 4] = ["ocean", "relief", "ice", "lakes"];
 pub const STUDIO_CURRENT_VIEW_EXPORT_WIDTH: u32 = 2048;
-pub const STUDIO_CURRENT_VIEW_EXPORT_MIN_HEIGHT: u32 = 256;
-pub const STUDIO_CURRENT_VIEW_EXPORT_MAX_HEIGHT: u32 = 2048;
+pub const STUDIO_CURRENT_VIEW_EXPORT_MIN_HEIGHT: u32 = 1;
+pub const STUDIO_CURRENT_VIEW_EXPORT_MAX_HEIGHT: u32 = crate::request::PREVIEW_MAX_HEIGHT * 4;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StudioDiagnostic {
@@ -347,39 +347,24 @@ pub fn tile_count(z: u32) -> Result<u32, AtlasError> {
 }
 
 pub fn xyz_extent(z: u32, x: u32, y: u32) -> Result<AtlasExtent, AtlasError> {
-    let n = tile_count(z)?;
+    // Extent math is also used for terrain exports at zooms 9–12. The
+    // legacy tile renderer enforces its own lower cap in tile_count.
+    if z > crate::terrain::TERRAIN_MAX_ZOOM {
+        return Err(studio_tile_invalid(
+            "atlas tile zoom exceeds terrain maximum",
+        ));
+    }
+    let n = 1u32 << z;
     if x >= n || y >= n {
         return Err(studio_tile_invalid(
             "atlas studio tile coordinate is out of range",
         ));
     }
-    let n_i = i64::from(n);
-    let west = -180_000_000i64
-        .checked_add(
-            i64::from(x)
-                .checked_mul(360_000_000)
-                .and_then(|span| span.checked_div(n_i))
-                .ok_or_else(|| {
-                    AtlasError::new(CODE_STUDIO_RESOURCE_LIMIT, "tile longitude overflowed")
-                })?,
-        )
-        .ok_or_else(|| AtlasError::new(CODE_STUDIO_RESOURCE_LIMIT, "tile longitude overflowed"))?;
-    let east_unwrapped = -180_000_000i64
-        .checked_add(
-            i64::from(x)
-                .checked_add(1)
-                .and_then(|next| next.checked_mul(360_000_000))
-                .and_then(|span| span.checked_div(n_i))
-                .ok_or_else(|| {
-                    AtlasError::new(CODE_STUDIO_RESOURCE_LIMIT, "tile longitude overflowed")
-                })?,
-        )
-        .ok_or_else(|| AtlasError::new(CODE_STUDIO_RESOURCE_LIMIT, "tile longitude overflowed"))?;
-    let east = if x + 1 == n {
-        180_000_000
-    } else {
-        wrap_lon_micro(east_unwrapped)
+    let longitude = |column: u32| {
+        (i64::from(column) * 360_000_000 + i64::from(n) / 2) / i64::from(n) - 180_000_000
     };
+    let west = longitude(x);
+    let east = longitude(x + 1) as i32;
     let north_y = std::f64::consts::PI * (1.0 - 2.0 * f64::from(y) / f64::from(n));
     let south_y = std::f64::consts::PI * (1.0 - 2.0 * f64::from(y + 1) / f64::from(n));
     let north = mercator_y_to_lat_micro(north_y)
@@ -400,15 +385,10 @@ pub fn xyz_extent(z: u32, x: u32, y: u32) -> Result<AtlasExtent, AtlasError> {
 
 #[must_use]
 pub fn current_view_export_height(extent: AtlasExtent, width_px: u32) -> u32 {
-    let lat_span = (i64::from(extent.north_lat_micro) - i64::from(extent.south_lat_micro)).max(1);
-    let mut lon_span = (i64::from(extent.east_lon_micro) - i64::from(extent.west_lon_micro)
-        + 360_000_000)
-        .rem_euclid(360_000_000);
-    if lon_span == 0 {
-        lon_span = 360_000_000;
-    }
-    let rounded = ((i128::from(width_px) * i128::from(lat_span) + i128::from(lon_span) / 2)
-        / i128::from(lon_span)) as u32;
+    let y = |lat| crate::projection::mercator_y(lat).unwrap_or_default();
+    let dy = y(extent.north_lat_micro) - y(extent.south_lat_micro);
+    let dx = (extent.lon_span_micro() as f64 / 1e6).to_radians();
+    let rounded = (f64::from(width_px) * dy / dx).round() as u32;
     rounded.clamp(
         STUDIO_CURRENT_VIEW_EXPORT_MIN_HEIGHT,
         STUDIO_CURRENT_VIEW_EXPORT_MAX_HEIGHT,
@@ -655,6 +635,7 @@ pub fn render_studio_tile_with_style_overlays(
             for tributary in scene.drainage.tributaries.iter().take(32) {
                 if let Some(first) = tributary.path.first() {
                     label_source.push(AuthoredFeature {
+                        paint: None,
                         id: tributary.id.clone(),
                         layer_id: "labels".into(),
                         kind: "derived-tributary".into(),
@@ -1608,6 +1589,7 @@ mod tests {
             .map(|id| (*id).to_string())
             .collect();
         let overlay = AuthoredFeature {
+            paint: None,
             id: "00000000-0000-4000-8000-0000000000ff".into(),
             layer_id: "labels".into(),
             kind: "point".into(),

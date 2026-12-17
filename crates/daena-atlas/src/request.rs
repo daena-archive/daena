@@ -196,6 +196,16 @@ pub struct AtlasRenderRequest {
 }
 
 impl AtlasRenderRequest {
+    /// Phase 5a covers the regional Studio recipe only. Legacy presets, world
+    /// renders and other output formats keep their existing renderer.
+    #[must_use]
+    pub fn regional_imagery(&self) -> bool {
+        self.schema_version == TERRAIN_SELECTION_VERSION
+            && self.style_id == crate::style::IMAGERY_STYLE_ID
+            && self.projection == AtlasProjection::WebMercator
+            && self.format == AtlasFormat::Png
+    }
+
     pub fn spike_png(width_px: u32, height_px: u32) -> Result<Self, AtlasError> {
         Self::normalize(Self {
             schema_version: ATLAS_REQUEST_SCHEMA_VERSION,

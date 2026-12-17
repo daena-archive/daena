@@ -8351,6 +8351,172 @@ fn physical_detach_layers_and_features(
 }
 
 #[test]
+fn regional_imagery_capture_keeps_old_overlay_after_edit_and_refreshes_on_recapture() {
+    use crate::maps::atlas::{capture_snapshot, AtlasRenderSnapshot};
+    use daena_atlas::cache::{AtlasDiskCache, CacheLookup};
+    use daena_atlas::request::{AtlasRenderRequest, TERRAIN_SELECTION_VERSION};
+
+    let (store, root, accepted, map, layers, authored) =
+        physical_detach_fixture("regional-imagery");
+    let (mut next, mut collection, layer) = physical_detach_layers_and_features(
+        &layers.value,
+        "rivers",
+        &[("road", [[1., 5.], [10., 5.]])],
+    );
+    let style = &mut next["layers"].as_array_mut().unwrap().last_mut().unwrap()["style"];
+    style["stroke"] = serde_json::json!("#ff00ff");
+    style["strokeWidth"] = serde_json::json!(3.);
+    let save = |features: &serde_json::Value,
+                map_revision: &str,
+                layers_revision: &str,
+                source_revision: &str| {
+        let bytes = serde_json::to_vec(features).unwrap();
+        let hash = format!("sha256:{:x}", Sha256::digest(&bytes));
+        store
+            .apply_map_edit(
+                accepted.entity.id.clone(),
+                map.value.clone(),
+                next.clone(),
+                bytes,
+                hash,
+                map_revision,
+                layers_revision,
+                source_revision,
+                Vec::new(),
+                None,
+            )
+            .unwrap()
+    };
+    let first = save(
+        &collection,
+        &map.revision,
+        &layers.revision,
+        &store.asset(authored).unwrap().revision,
+    );
+    let mut request = AtlasRenderRequest::spike_png(256, 128).unwrap();
+    request.schema_version = TERRAIN_SELECTION_VERSION;
+    request.offset_years = -8000;
+    request.style_id = daena_atlas::style::IMAGERY_STYLE_ID.into();
+    request.projection = daena_atlas::projection::AtlasProjection::WebMercator;
+    request.extent = daena_atlas::studio::xyz_extent(5, 16, 15).unwrap();
+    request.height_px = 256;
+    request.active_layer_ids = vec![layer.clone()];
+    let capture = || capture_snapshot(&store, &accepted.entity.id, request.clone()).unwrap();
+    let old = capture();
+    let cache = AtlasDiskCache::open(root.join(".daena/cache/atlas")).unwrap();
+    let render = |snapshot: &AtlasRenderSnapshot, cached: bool| {
+        snapshot
+            .render(
+                cached.then_some(&cache),
+                None,
+                &mut daena_atlas::NoopProgress,
+            )
+            .unwrap()
+    };
+    let before = render(&old, true);
+    assert_eq!(before.artifact_cache, CacheLookup::Miss);
+    assert_eq!(before.provenance.terrain_zoom, Some(5));
+    assert_eq!(
+        before.provenance.content_generation,
+        Some(old.content_generation)
+    );
+    // Generation alone must invalidate the cached PNG, even with identical pixels.
+    let mut newer = old.clone();
+    newer.content_generation += 1;
+    let same_pixels = render(&newer, true);
+    assert_eq!(same_pixels.artifact_cache, CacheLookup::Miss);
+    assert!(same_pixels.rgba == before.rgba);
+    assert_eq!(
+        same_pixels.provenance.content_generation,
+        Some(newer.content_generation)
+    );
+    assert_eq!(before.provenance.offset_years, -8000);
+    assert_eq!(before.provenance.active_layer_ids, [layer]);
+    let png = daena_atlas::encode::decode_png(&before.artifact).unwrap();
+    assert_eq!(png.comment, Some(before.provenance.compact_json().unwrap()));
+    assert!(png.rgba.chunks_exact(4).any(|p| p == [255, 0, 255, 255]));
+
+    // Build the live pair as Studio does, independently of export's cold path.
+    let live = crate::maps::physical::validate_source(&old.source_bytes, &map.value["generation"])
+        .unwrap();
+    let solved = daena_physical::history::solve_epoch(
+        &live.source,
+        old.forcing,
+        old.request.offset_years,
+        &daena_physical::NoopProgress,
+    )
+    .unwrap();
+    let surface = live
+        .source
+        .derive_tool_surface_epoch(
+            solved.sea_level_mm,
+            f64::from(solved.temperature_offset_centi_c) / 100.,
+            &mut daena_physical::NoopProgress,
+        )
+        .unwrap();
+    let terrain = daena_atlas::terrain::AtlasTerrain::new(
+        std::sync::Arc::new(surface),
+        live.identity.as_bytes(),
+    );
+    let vectors = daena_atlas::terrain::TerrainVectors::new(&terrain);
+    let borrowed = old
+        .render(
+            None,
+            Some((&terrain, &vectors)),
+            &mut daena_atlas::NoopProgress,
+        )
+        .unwrap();
+    assert!(borrowed.artifact == before.artifact);
+
+    collection["features"][0]["geometry"]["coordinates"] = serde_json::json!([[1., 7.], [10., 7.]]);
+    let second = save(
+        &collection,
+        &first.map.revision,
+        &first.layers.revision,
+        &first.source.revision,
+    );
+    let updated = capture();
+    assert!(updated.content_generation > old.content_generation);
+    assert_eq!(old.identity, updated.identity);
+    assert!(render(&old, false).artifact == before.artifact);
+    assert_eq!(render(&old, true).artifact_cache, CacheLookup::Hit);
+    let after = render(&updated, true);
+    assert_eq!(after.artifact_cache, CacheLookup::Miss);
+    assert_ne!(
+        before.provenance.overlay_sha256,
+        after.provenance.overlay_sha256
+    );
+    assert!(before.rgba != after.rgba);
+
+    // The project allows more features than a single print. Capture still works
+    // for inspection, but a regional print must never silently drop a part.
+    let template = collection["features"][0].clone();
+    collection["features"] = serde_json::Value::Array(
+        (0..2049)
+            .map(|_| {
+                let mut feature = template.clone();
+                feature["id"] = serde_json::json!(Uuid::new_v4().to_string());
+                feature
+            })
+            .collect(),
+    );
+    save(
+        &collection,
+        &second.map.revision,
+        &second.layers.revision,
+        &second.source.revision,
+    );
+    let oversized = capture();
+    let failure = oversized
+        .render(Some(&cache), None, &mut daena_atlas::NoopProgress)
+        .err()
+        .unwrap();
+    assert_eq!(failure.code, daena_atlas::CODE_RESOURCE_LIMIT);
+    drop(store);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn apply_map_edit_accepts_detached_physical_snapshot_without_mutating_physical_source() {
     let (store, root, accepted, map_field, layers_field, authored_source_id) =
         physical_detach_fixture("physical-detach-accept");

@@ -148,7 +148,7 @@ struct Node {
     lake_level: Option<f64>,
 }
 
-enum Props {
+pub(super) enum Props {
     Empty,
     River {
         id: String,
@@ -166,9 +166,9 @@ enum Props {
     },
 }
 
-struct Drawn {
-    props: Props,
-    ring: Vec<[f64; 2]>,
+pub(super) struct Drawn {
+    pub(super) props: Props,
+    pub(super) ring: Vec<[f64; 2]>,
 }
 
 /// GeoJSON `FeatureCollection` for one layer of one Web Mercator tile.
@@ -183,6 +183,19 @@ pub fn render_terrain_vector_tile(
     x: u32,
     y: u32,
 ) -> Result<Vec<u8>, AtlasError> {
+    Ok(encode_collection(&draw_tile(
+        terrain, vectors, layer, z, x, y,
+    )?))
+}
+
+pub(super) fn draw_tile(
+    terrain: &AtlasTerrain,
+    vectors: &TerrainVectors,
+    layer: TerrainVectorLayer,
+    z: u32,
+    x: u32,
+    y: u32,
+) -> Result<Vec<Drawn>, AtlasError> {
     validate_tile(z, x, y)?;
     let drawn = match layer {
         TerrainVectorLayer::Coastline => coastline(terrain, z, x, y),
@@ -191,7 +204,7 @@ pub fn render_terrain_vector_tile(
         TerrainVectorLayer::Contours => contours(terrain, z, x, y),
         TerrainVectorLayer::Streams => streams(terrain, z, x, y),
     };
-    Ok(encode_collection(&drawn))
+    Ok(drawn)
 }
 
 fn validate_tile(z: u32, x: u32, y: u32) -> Result<(), AtlasError> {

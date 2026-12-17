@@ -422,6 +422,29 @@ impl AtlasStudioManager {
         );
     }
 
+    /// Only the source identity and epoch determine terrain. An edit can
+    /// advance the content generation while the same terrain is still live.
+    pub(super) fn export_terrain(
+        &mut self,
+        project: &str,
+        snapshot: &daena_core::maps::atlas::AtlasRenderSnapshot,
+    ) -> Option<(Arc<AtlasTerrain>, Arc<TerrainVectors>)> {
+        let epoch =
+            daena_physical::history::normalize_epoch_offset(snapshot.request.offset_years).ok()?;
+        let key = self
+            .terrains
+            .keys()
+            .rev()
+            .find(|key| {
+                key.project_id == project
+                    && key.map_entity_id == snapshot.map_entity_id
+                    && key.physical_identity == snapshot.identity
+                    && key.normalized_epoch == epoch
+            })?
+            .clone();
+        self.terrain(&key)
+    }
+
     fn terrain(&mut self, key: &TerrainKey) -> Option<(Arc<AtlasTerrain>, Arc<TerrainVectors>)> {
         let cached = self.terrains.get_mut(key)?;
         cached.last_used = Instant::now();
@@ -1559,6 +1582,7 @@ pub async fn project_atlas_studio_inspect(
         for tributary in prepared.drainage.tributaries.iter().take(32) {
             if let Some(first) = tributary.path.first() {
                 features.push(AuthoredFeature {
+                    paint: None,
                     id: tributary.id.clone(),
                     layer_id: "labels".into(),
                     kind: "derived-tributary".into(),

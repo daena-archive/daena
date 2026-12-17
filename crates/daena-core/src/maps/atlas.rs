@@ -10,6 +10,7 @@ use daena_atlas::studio::{
     CODE_STUDIO_UNSUPPORTED, STUDIO_MAX_ZOOM, STUDIO_PROJECTION_ID, STUDIO_TILE_SIZE,
 };
 use daena_atlas::style::{bundled_style_ids, RELIEF_STYLE_ID};
+use daena_atlas::AtlasError;
 use daena_physical::history::{
     ForcingComponent, HistoricalForcingParameters, FORCING_COMPONENT_COUNT,
 };
@@ -28,7 +29,7 @@ use super::{
 use crate::error::CoreError;
 use crate::project::ProjectStore;
 use daena_atlas::constraint::{AtlasConstraint, AtlasConstraintKind, MAX_CONSTRAINTS};
-use daena_atlas::overlay::AuthoredFeature;
+use daena_atlas::overlay::{AuthoredFeature, AuthoredPaint};
 use std::fs;
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
@@ -263,9 +264,43 @@ pub struct AtlasRenderSnapshot {
     pub database_epoch: String,
     pub map_entity_id: String,
     pub overlays: Vec<AuthoredFeature>,
+    overlay_error: Option<AtlasError>,
     pub constraints: Vec<AtlasConstraint>,
     pub diagnostics: Vec<String>,
     pub binding_revision: Option<String>,
+}
+
+impl AtlasRenderSnapshot {
+    pub fn render(
+        &self,
+        cache: Option<&daena_atlas::cache::AtlasDiskCache>,
+        terrain: Option<(
+            &daena_atlas::terrain::AtlasTerrain,
+            &daena_atlas::terrain::TerrainVectors,
+        )>,
+        progress: &mut dyn daena_atlas::AtlasProgress,
+    ) -> Result<daena_atlas::RenderedAtlas, AtlasError> {
+        // Studio can still open and diagnose incomplete overlays. Never save a partial print.
+        if self.request.regional_imagery() {
+            if let Some(error) = &self.overlay_error {
+                return Err(error.clone());
+            }
+        }
+        daena_atlas::render_captured(
+            &self.source_bytes,
+            self.identity.as_bytes(),
+            &self.request,
+            None,
+            Some(self.forcing),
+            &self.overlays,
+            cache,
+            Some(daena_atlas::RenderCapture {
+                content_generation: self.content_generation,
+                terrain,
+            }),
+            progress,
+        )
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -519,6 +554,20 @@ pub fn validate_presets(value: &Value) -> Result<(), CoreError> {
             validate_terrain_layers(style, &roles)
                 .map_err(|err| CoreError::Validation(err.message))?;
         }
+        if preset.pointer("/viewport/kind").and_then(Value::as_str) == Some("region")
+            && preset
+                .pointer("/viewport/projection")
+                .and_then(Value::as_str)
+                == Some("web-mercator")
+        {
+            let extent: daena_atlas::projection::AtlasExtent =
+                serde_json::from_value(preset["viewport"]["extent"].clone()).map_err(|_| {
+                    CoreError::Validation("regional atlas preset requires an extent".into())
+                })?;
+            extent
+                .validate(daena_atlas::projection::AtlasProjection::WebMercator)
+                .map_err(|error| CoreError::Validation(error.message))?;
+        }
         let output = object
             .get("output")
             .and_then(Value::as_object)
@@ -681,14 +730,14 @@ pub fn capture_snapshot(
         use sha2::{Digest, Sha256};
         format!("sha256:{:x}", Sha256::digest(&source_bytes))
     };
-    let overlays = collect_overlays(
+    let (overlays, overlay_error) = collect_overlays(
         project,
         &descriptor,
         &layers_value,
         &fields,
         &request,
         &mut diagnostics,
-    )?;
+    );
     let constraints = collect_constraints(project, &descriptor, &mut diagnostics)?;
     request.constraints = constraints.clone();
     Ok(AtlasRenderSnapshot {
@@ -702,6 +751,7 @@ pub fn capture_snapshot(
         database_epoch: project.database_epoch().to_string(),
         map_entity_id: map_entity_id.to_string(),
         overlays,
+        overlay_error,
         constraints,
         diagnostics,
         binding_revision,
@@ -975,13 +1025,26 @@ fn collect_overlays(
     fields: &[crate::FieldValue],
     request: &AtlasRenderRequest,
     diagnostics: &mut Vec<String>,
-) -> Result<Vec<AuthoredFeature>, CoreError> {
+) -> (Vec<AuthoredFeature>, Option<AtlasError>) {
     let mut overlays = Vec::new();
+    let mut error = None;
     if let Some(authored_id) = descriptor.authored_source_asset_id.as_deref() {
-        if let Ok(bytes) = project.asset_bytes(authored_id.to_string()) {
-            parse_geojson_overlays(&bytes, layers_value, request, &mut overlays, diagnostics);
-        } else {
-            diagnostics.push("authored source asset is missing".into());
+        let result = match project.asset_bytes(authored_id.to_string()) {
+            Ok(bytes) => parse_geojson_overlays(&bytes, layers_value, request, &mut overlays),
+            Err(_) => Err(AtlasError::new(
+                daena_atlas::CODE_SOURCE_INVALID,
+                "authored source asset is missing",
+            )),
+        };
+        if let Err(issue) = result {
+            diagnostics.push(issue.message.clone());
+            if request
+                .active_layer_ids
+                .iter()
+                .any(|id| !TERRAIN_LAYER_ROLES.contains(&id.as_str()))
+            {
+                error = Some(issue);
+            }
         }
     }
     if let Some(locations) = field_value(fields, "locations") {
@@ -995,9 +1058,13 @@ fn collect_overlays(
     }
     if overlays.len() > MAX_OVERLAY_FEATURES {
         overlays.truncate(MAX_OVERLAY_FEATURES);
-        diagnostics.push("authored overlay feature count exceeded the snapshot budget".into());
+        let issue = AtlasError::limit(format!(
+            "Selected overlays exceed the snapshot limit of {MAX_OVERLAY_FEATURES} parts"
+        ));
+        diagnostics.push(issue.message.clone());
+        error = Some(issue);
     }
-    Ok(overlays)
+    (overlays, error)
 }
 
 fn parse_geojson_overlays(
@@ -1005,16 +1072,25 @@ fn parse_geojson_overlays(
     layers_value: &Value,
     request: &AtlasRenderRequest,
     overlays: &mut Vec<AuthoredFeature>,
-    diagnostics: &mut Vec<String>,
-) {
-    let Ok(collection) = serde_json::from_slice::<Value>(bytes) else {
-        diagnostics.push("authored source is not valid JSON".into());
-        return;
-    };
-    let Some(features) = collection.get("features").and_then(Value::as_array) else {
-        return;
-    };
-    for feature in features {
+) -> Result<(), AtlasError> {
+    let collection = serde_json::from_slice::<Value>(bytes).map_err(|_| {
+        AtlasError::new(
+            daena_atlas::CODE_SOURCE_INVALID,
+            "authored source is not valid JSON",
+        )
+    })?;
+    let features = collection
+        .get("features")
+        .and_then(Value::as_array)
+        .ok_or_else(|| {
+            AtlasError::new(
+                daena_atlas::CODE_SOURCE_INVALID,
+                "authored source has no feature collection",
+            )
+        })?;
+    // Keep one extra part so the caller can distinguish an exact fit from overflow.
+    let limit = MAX_OVERLAY_FEATURES + 1;
+    'features: for feature in features {
         let layer_id = feature
             .pointer("/properties/daena/layerId")
             .or_else(|| feature.pointer("/properties/daenaLayerId"))
@@ -1046,27 +1122,112 @@ fn parse_geojson_overlays(
             .or_else(|| feature.pointer("/properties/name"))
             .and_then(Value::as_str)
             .map(ToOwned::to_owned);
-        let mut path = Vec::new();
-        collect_coordinates(feature.get("geometry"), &mut path);
-        if path.is_empty() {
-            continue;
+        let geometry = &feature["geometry"];
+        let kind = geometry["type"].as_str().unwrap_or_default();
+        let closed = matches!(kind, "Polygon" | "MultiPolygon");
+        let mut add = |path: Vec<[i32; 2]>, paint| {
+            if !path.is_empty() {
+                overlays.push(AuthoredFeature {
+                    id: id.clone(),
+                    layer_id: layer_id.clone(),
+                    kind: "vector".into(),
+                    label: label.clone(),
+                    path,
+                    fill: overlay_fill(layers_value, &layer_id, feature),
+                    closed,
+                    paint,
+                });
+            }
+            overlays.len() >= limit
+        };
+        if request.regional_imagery() {
+            let paint = authored_paint(layers_value, &layer_id, feature);
+            let coords = &geometry["coordinates"];
+            let parts = if matches!(kind, "MultiPolygon" | "MultiLineString") {
+                coords.as_array().map(Vec::as_slice).unwrap_or_default()
+            } else {
+                std::slice::from_ref(coords)
+            };
+            for part in parts {
+                let mut paint = paint.clone();
+                let path = if closed {
+                    let Some(rings) = part.as_array() else {
+                        continue;
+                    };
+                    let Some(outer) = rings.first() else { continue };
+                    paint.holes = rings.iter().skip(1).map(positions).collect();
+                    positions(outer)
+                } else if kind == "Point" {
+                    let mut path = Vec::new();
+                    push_position(Some(part), &mut path);
+                    path
+                } else {
+                    positions(part)
+                };
+                if add(path, Some(paint)) {
+                    break 'features;
+                }
+            }
+        } else {
+            let mut path = Vec::new();
+            collect_coordinates(Some(geometry), &mut path);
+            if add(path, None) {
+                break;
+            }
         }
-        let geometry_type = feature
-            .pointer("/geometry/type")
-            .and_then(Value::as_str)
-            .unwrap_or("");
-        overlays.push(AuthoredFeature {
-            id,
-            layer_id: layer_id.clone(),
-            kind: "vector".into(),
-            label,
-            path,
-            fill: overlay_fill(layers_value, &layer_id, feature),
-            closed: matches!(geometry_type, "Polygon" | "MultiPolygon"),
+    }
+    if request.regional_imagery() {
+        // Paint the top of Studio's layer book last. Keep source order within a layer.
+        let layers = layers_value["layers"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        overlays.sort_by_cached_key(|f| {
+            let order = layers
+                .iter()
+                .find(|layer| layer["id"] == f.layer_id)
+                .and_then(|layer| layer["order"].as_i64())
+                .unwrap_or_default();
+            (order, std::cmp::Reverse(f.layer_id.clone()))
         });
-        if overlays.len() >= MAX_OVERLAY_FEATURES {
-            break;
+    }
+    Ok(())
+}
+
+fn positions(value: &Value) -> Vec<[i32; 2]> {
+    let mut path = Vec::new();
+    if let Some(coords) = value.as_array() {
+        for position in coords {
+            push_position(Some(position), &mut path);
         }
+    }
+    path
+}
+
+fn authored_paint(layers: &Value, id: &str, feature: &Value) -> AuthoredPaint {
+    let layer = layers["layers"]
+        .as_array()
+        .and_then(|items| items.iter().find(|layer| layer["id"] == id))
+        .unwrap_or(&Value::Null);
+    let property = |key: &str| {
+        feature["properties"]["daena"]["style"]
+            .get(key)
+            .unwrap_or(&layer["style"][key])
+    };
+    let alpha = |opacity: f64| (opacity.clamp(0., 1.) * 255.).round() as u8;
+    AuthoredPaint {
+        stroke: property("stroke")
+            .as_str()
+            .and_then(parse_hex_rgb)
+            .unwrap_or([94, 72, 147]),
+        stroke_width_milli: (property("strokeWidth").as_f64().unwrap_or(1.5) * 1000.).round()
+            as u32,
+        stroke_alpha: alpha(property("strokeOpacity").as_f64().unwrap_or(1.)),
+        fill_alpha: alpha(
+            layer["opacity"].as_f64().unwrap_or(1.)
+                * property("fillOpacity").as_f64().unwrap_or(0.35),
+        ),
+        holes: Vec::new(),
     }
 }
 
@@ -1127,6 +1288,7 @@ fn collect_semantic_overlays(
         let lon = ((x * 360.0) - 180.0) * 1_000_000.0;
         let lat = (90.0 - (y * 180.0)) * 1_000_000.0;
         overlays.push(AuthoredFeature {
+            paint: None,
             id: id.to_string(),
             layer_id: layer_id.to_string(),
             kind: "semantic".into(),
@@ -1298,6 +1460,46 @@ fn component(value: &super::HistoricalForcingComponentSettings) -> ForcingCompon
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn regional_imagery_uses_layer_order_and_per_feature_paint() {
+        use serde_json::json;
+        let mut request = AtlasRenderRequest::spike_png(256, 128).unwrap();
+        request.schema_version = TERRAIN_SELECTION_VERSION;
+        request.projection = daena_atlas::projection::AtlasProjection::WebMercator;
+        request.style_id = daena_atlas::style::IMAGERY_STYLE_ID.into();
+        request.active_layer_ids = vec!["bottom".into(), "top".into()];
+        let layers = json!({"layers":[
+            {"id":"top","order":15,"opacity":0.5,"style":{"fill":"#112233","stroke":"#123456"}},
+            {"id":"bottom","order":1,"style":{"fill":"#abcdef"}}
+        ]});
+        let polygon = |id: &str, layer: &str| {
+            json!({
+                "id":id, "properties":{"daena":{"layerId":layer,"style":{"fillOpacity":0.5}}},
+                "geometry":{"type":"Polygon","coordinates":[
+                    [[0,0],[5,0],[5,5],[0,5],[0,0]], [[1,1],[1,2],[2,2],[2,1],[1,1]]
+                ]}
+            })
+        };
+        let mut first = polygon("a", "top");
+        first["properties"]["daena"]["style"]["fill"] = json!("#ff0080");
+        let bytes = serde_json::to_vec(
+            &json!({"features":[first, polygon("b","bottom"), polygon("c","top")]}),
+        )
+        .unwrap();
+        let mut overlays = vec![];
+        parse_geojson_overlays(&bytes, &layers, &request, &mut overlays).unwrap();
+        assert_eq!(
+            overlays.iter().map(|f| f.id.as_str()).collect::<Vec<_>>(),
+            ["b", "a", "c"]
+        );
+        assert_eq!(overlays[1].fill, Some([255, 0, 128]));
+        assert_eq!(overlays[2].fill, Some([17, 34, 51]));
+        let paint = overlays[1].paint.as_ref().unwrap();
+        assert_eq!(paint.stroke, [18, 52, 86]);
+        assert_eq!(paint.fill_alpha, 64);
+        assert_eq!(paint.holes.len(), 1);
+    }
 
     #[test]
     fn atlas_cache_lives_under_disposable_daena_cache() {
@@ -1584,6 +1786,7 @@ mod tests {
                 "style": {"id": "daena-atlas-imagery", "version": 1},
                 "time": {"kind": "physical-offset-year", "offsetYears": 0},
                 "layerSelectionVersion": 2, "activeLayerIds": layers,
+                "viewport": {"kind":"region", "projection":"web-mercator", "extent": daena_atlas::studio::xyz_extent(10, 126, 609).unwrap()},
                 "output": {"format": "png"}
             })
         };
@@ -1591,6 +1794,10 @@ mod tests {
             preset(vec![]), preset(vec!["contours", "rivers", "00000000-0000-4000-8000-000000000002"]),
         ]});
         let mut invalid = value.clone();
+        invalid["presets"][0]["viewport"]["extent"]["northLatMicro"] =
+            serde_json::json!(90_000_000);
+        assert!(validate_presets(&invalid).is_err());
+        invalid = value.clone();
         for id in ["coastline", "winds", "../overlay"] {
             invalid["presets"][0]["activeLayerIds"] = serde_json::json!([id]);
             assert!(validate_presets(&invalid).is_err());

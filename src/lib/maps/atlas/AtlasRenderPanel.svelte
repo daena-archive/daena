@@ -21,6 +21,7 @@ import {
   TERRAIN_SELECTION_VERSION,
   type LayerRow,
 } from "./layer-selection.ts";
+import { fitMercatorSize, mercatorHeight } from "./export-size.ts";
 import { TERRAIN_IMAGERY_STYLE_ID } from "./terrain-vectors.ts";
 
 let {
@@ -122,6 +123,31 @@ const exportChanged = $derived(
 let seedProjection = $state<"equirectangular" | "web-mercator">("equirectangular");
 let seedExtent = $state<AtlasRenderRequest["extent"] | null>(null);
 let seedUnlock = $state(false);
+const regionalImagery = $derived(
+  useTerrain && styleId === TERRAIN_IMAGERY_STYLE_ID && seedProjection === "web-mercator",
+);
+const outputSizes = $derived.by(() => {
+  const extent = seedProjection === "web-mercator" ? seedExtent : null;
+  const sizes = PRESETS.map(({ label, width, height }) => ({
+    label,
+    width,
+    height: extent ? mercatorHeight(extent, width) : height,
+  }));
+  // A narrow split pane can be too tall even at the smallest preset width.
+  if (extent && capabilities && sizes[0].height > capabilities.maxHeightPx) {
+    return [{ label: "Fit", ...fitMercatorSize(extent, sizes[0].width, capabilities.maxHeightPx) }, ...sizes];
+  }
+  return sizes;
+});
+function exceedsBudget(width: number, height: number) {
+  return Boolean(
+    capabilities &&
+    (width > capabilities.maxWidthPx ||
+      height > capabilities.maxHeightPx ||
+      width * height > capabilities.maxPixelCount),
+  );
+}
+const oversized = $derived(exceedsBudget(widthPx, heightPx));
 
 function applySeed(next: AtlasRenderRequest | null) {
   if (!next) return;
@@ -136,6 +162,10 @@ function applySeed(next: AtlasRenderRequest | null) {
   seedProjection = next.projection;
   seedExtent = next.extent;
   seedUnlock = next.unlockAspect;
+  if (oversized && outputSizes[0].width < PRESETS[0].width) {
+    widthPx = outputSizes[0].width;
+    heightPx = outputSizes[0].height;
+  }
 }
 
 function configureLayers(terrain: boolean, ids?: string[]) {
@@ -300,6 +330,8 @@ async function loadCapabilities() {
 
 function schedulePreview() {
   if (!capabilities?.supported) return;
+  previewRequestId = "";
+  previewUrl = "";
   if (previewTimer) clearTimeout(previewTimer);
   previewTimer = setTimeout(() => {
     previewTimer = undefined;
@@ -309,25 +341,23 @@ function schedulePreview() {
 
 async function runPreview() {
   if (!capabilities?.supported) return;
-  previewRequestId = crypto.randomUUID();
+  const id = crypto.randomUUID();
+  previewRequestId = id;
   busyPreview = true;
   notice = "";
   try {
     const { width, height } = previewDimensions();
-    const status = await project.atlasPreviewBegin(
-      mapId,
-      request(width, height),
-      previewRequestId as `${string}-${string}-${string}-${string}-${string}`,
-    );
+    const status = await project.atlasPreviewBegin(mapId, request(width, height), id);
     applyStatus(status);
   } catch (error) {
+    if (id !== previewRequestId) return;
     busyPreview = false;
     notice = error instanceof Error ? error.message : String(error);
   }
 }
 
 async function runExport() {
-  if (startingExport || exportBusy()) return;
+  if (oversized || startingExport || exportBusy()) return;
   const snapshot = request(widthPx, heightPx);
   startingExport = true;
   notice = "";
@@ -367,7 +397,10 @@ async function savePreset() {
       detail: { algorithmVersion: ATLAS_DETAIL_ALGORITHM_VERSION, level: "detailed", variant: 0 },
       style: { id: styleId, version: 1 },
       ...presetSelection(selection),
-      viewport: { kind: "world", projection: "equirectangular" },
+      viewport:
+        seedProjection === "web-mercator"
+          ? { kind: "region", projection: seedProjection, extent: seedExtent }
+          : { kind: "world", projection: "equirectangular" },
       output: { widthPx, heightPx, dpi, format: "png" },
     };
     const fields = await project.listFields(mapId);
@@ -407,9 +440,22 @@ async function applyPreset(id: string) {
   }
   const style = preset.style as { id?: string } | undefined;
   if (style?.id) styleId = style.id;
+  const viewport = preset.viewport as
+    { kind?: string; projection?: string; extent?: AtlasRenderRequest["extent"] } | undefined;
+  if (viewport?.kind === "region" && viewport.projection === "web-mercator" && viewport.extent) {
+    seedExtent = viewport.extent;
+    seedProjection = "web-mercator";
+    seedUnlock = true;
+  } else {
+    // Earlier presets stored a world placeholder even when opened from a region.
+    seedProjection = seed?.projection ?? "equirectangular";
+    seedExtent = seed?.extent ?? null;
+    seedUnlock = seed?.unlockAspect ?? false;
+  }
   const output = preset.output as { widthPx?: number; heightPx?: number; dpi?: number } | undefined;
   if (typeof output?.widthPx === "number") widthPx = output.widthPx;
-  if (typeof output?.heightPx === "number") heightPx = output.heightPx;
+  if (seedProjection === "web-mercator" && seedExtent) heightPx = mercatorHeight(seedExtent, widthPx);
+  else if (typeof output?.heightPx === "number") heightPx = output.heightPx;
   if (typeof output?.dpi === "number") dpi = output.dpi;
   configureLayers(
     preset.layerSelectionVersion === TERRAIN_SELECTION_VERSION,
@@ -482,12 +528,18 @@ onDestroy(() => {
     </div>
     {#if terrainStyle}
       <div class="preview-note">
-        Preview and export use the older terrain renderer.
-        {#if styleId === TERRAIN_IMAGERY_STYLE_ID}Imagery prints in Elevation colours.{/if}
-        {#if streamsRequested}Studio streams are saved in presets but omitted from the image.{/if}
-        {#if useTerrain && selection.activeLayerIds.includes("rivers")}Rivers include the older renderer’s tributaries.{/if}
-        {#if useTerrain && selection.activeLayerIds.includes("contours")}Contours show underwater depths only.{/if}
-        River paths, shorelines and detail can differ from Studio.
+        {#if regionalImagery}
+          Regional Imagery uses Studio terrain and saved overlays. Detail follows the output scale up to zoom 12.
+          Streams appear from zoom 8. Text labels are omitted.
+        {:else}
+          Preview and export use the older terrain renderer.
+          {#if styleId === TERRAIN_IMAGERY_STYLE_ID}Imagery prints in Elevation colours.{/if}
+          {#if streamsRequested}Studio streams are saved in presets but omitted from the image.{/if}
+          {#if useTerrain && selection.activeLayerIds.includes("rivers")}Rivers include the older renderer’s
+            tributaries.{/if}
+          {#if useTerrain && selection.activeLayerIds.includes("contours")}Contours show underwater depths only.{/if}
+          River paths, shorelines and detail can differ from Studio.
+        {/if}
         <button type="button" onclick={() => changeStyle(styleId, !useTerrain)}>
           {useTerrain ? "Use legacy export layers" : "Use Studio layer defaults"}
         </button>
@@ -569,14 +621,17 @@ onDestroy(() => {
         Export size
         <select
           onchange={(event) => {
-            const preset = PRESETS[Number(event.currentTarget.value)];
+            const preset = outputSizes[Number(event.currentTarget.value)];
             if (!preset) return;
             widthPx = preset.width;
             heightPx = preset.height;
+            schedulePreview();
           }}>
-          {#each PRESETS as preset, index}
-            <option value={index} selected={preset.width === widthPx}
-              >{preset.label} ({preset.width}×{preset.height})</option>
+          {#each outputSizes as preset, index}
+            <option
+              value={index}
+              disabled={exceedsBudget(preset.width, preset.height)}
+              selected={preset.width === widthPx}>{preset.label} ({preset.width}×{preset.height})</option>
           {/each}
         </select>
       </label>
@@ -589,6 +644,9 @@ onDestroy(() => {
     {#if exportJob}
       <p class="status" role="status">Export · {exportJob.state} · {exportJob.stage}</p>
     {/if}
+    {#if oversized}
+      <p class="notice" role="alert">This size exceeds the export limit. Choose a smaller size or a wider view.</p>
+    {/if}
     {#if exportChanged}
       <p class="notice" role="status">Export settings changed. Render again to save this view.</p>
     {/if}
@@ -597,7 +655,7 @@ onDestroy(() => {
       <button
         type="button"
         class="primary"
-        disabled={!capabilities?.supported || startingExport || exportBusy()}
+        disabled={!capabilities?.supported || oversized || startingExport || exportBusy()}
         onclick={() => void runExport()}>Render</button>
       <button type="button" onclick={() => void cancel(exportJob ?? previewJob)}>Cancel render</button>
       <button

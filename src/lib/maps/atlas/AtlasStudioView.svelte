@@ -95,6 +95,7 @@ import {
   TERRAIN_SELECTION_VERSION,
   type LayerRow,
 } from "./layer-selection.ts";
+import { mercatorHeight } from "./export-size.ts";
 import AtlasOverlayPanel from "./AtlasOverlayPanel.svelte";
 import { simplifyFreehandGeometry } from "../native-vector/geometry.ts";
 import { daenaProperties, featureName, type VectorFeature } from "../native-vector/types.ts";
@@ -1090,13 +1091,6 @@ function prefetchVectorRing(
   }
 }
 
-function currentViewExportHeight(west: number, south: number, east: number, north: number, widthPx: number) {
-  const latSpan = Math.max(1, north - south);
-  let lonSpan = (east - west + 360_000_000) % 360_000_000;
-  if (lonSpan === 0) lonSpan = 360_000_000;
-  return Math.max(256, Math.min(2048, Math.round((widthPx * latSpan) / Math.max(1, lonSpan))));
-}
-
 function isWorldOverviewView() {
   if (!map) return true;
   return mapZoom() <= applyWorldConstraints() + 0.05;
@@ -1132,12 +1126,15 @@ function currentViewExport(): AtlasRenderRequest | null {
   if (!map) return null;
   if (isWorldOverviewView()) return worldExportRequest();
   const [westDegrees, southDegrees, eastDegrees, northDegrees] = mapLonLatExtent();
-  const west = toMicro(westDegrees);
-  const east = toMicro(eastDegrees);
+  // A multi-world view can pan arbitrarily far past the first dateline.
+  if (eastDegrees - westDegrees >= 360) return worldExportRequest();
+  const west = toMicro(wrapLon(westDegrees));
+  const east = toMicro(wrapLon(eastDegrees));
   const south = Math.max(-85_051_129, toMicro(southDegrees));
   const north = Math.min(85_051_129, toMicro(northDegrees));
   const widthPx = 2048;
-  const heightPx = currentViewExportHeight(west, south, east, north, widthPx);
+  const extent = { westLonMicro: west, southLatMicro: south, eastLonMicro: east, northLatMicro: north };
+  const heightPx = mercatorHeight(extent, widthPx);
   return {
     offsetYears,
     algorithmVersion: ATLAS_DETAIL_ALGORITHM_VERSION,
@@ -1149,12 +1146,7 @@ function currentViewExport(): AtlasRenderRequest | null {
     dpi: 72,
     format: "png",
     projection: "web-mercator",
-    extent: {
-      westLonMicro: west,
-      southLatMicro: south,
-      eastLonMicro: east === 180_000_000 ? 180_000_000 : east,
-      northLatMicro: north,
-    },
+    extent,
     unlockAspect: true,
     ...selectedLayers(),
     timeKind,
@@ -1681,7 +1673,9 @@ function hexToRgba(hex: string, alpha: number) {
 function authoredOverlayStyle(feature: Feature) {
   const id = String(feature.getId() ?? "");
   const vector = overlayAuthoring?.features.find((item) => item.id === id);
-  const layer = overlayAuthoring?.layers.find((item) => item.id === vector?.properties.daena.layerId);
+  const book = overlayAuthoring?.layers ?? [];
+  const index = book.findIndex((item) => item.id === vector?.properties.daena.layerId);
+  const layer = book[index];
   const override = vector?.properties.daena.style ?? {};
   const fill = override.fill ?? layer?.style.fill ?? "#8f6fd1";
   const stroke = override.stroke ?? layer?.style.stroke ?? "#5e4893";
@@ -1690,6 +1684,8 @@ function authoredOverlayStyle(feature: Feature) {
   const selected = id === overlaySelectedId;
   const name = vector?.properties.daena.name;
   return new Style({
+    // The layer book is sorted top first, independent of feature insertion order.
+    zIndex: index < 0 ? 0 : book.length - index,
     fill: new Fill({ color: hexToRgba(fill, selected ? Math.min(1, fillOpacity + 0.18) : fillOpacity) }),
     stroke: new Stroke({
       color: selected ? "#f3d39a" : hexToRgba(stroke, override.strokeOpacity ?? layer?.style.strokeOpacity ?? 1),

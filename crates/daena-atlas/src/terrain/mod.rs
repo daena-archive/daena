@@ -4,6 +4,7 @@
 //! noise in the `"terrain"` domain and fades with the scale-1 ground pixel.
 //! Imagery adds per-cell climate (9 bytes: `f32` temperature, `f32` moisture, `u8` biome).
 
+pub(crate) mod export;
 mod imagery;
 mod inspect;
 mod noise;

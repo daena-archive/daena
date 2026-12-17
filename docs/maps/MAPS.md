@@ -401,8 +401,21 @@ An empty array keeps only the base map. The allowed roles are `rivers`,
 `streams`, `coastlines`, `lakes`, `contours` and `graticule`. Authored
 overlays use UUIDs. Only tile URLs use the singular `coastline`.
 Older recipes retain legacy export controls and use terrain style defaults
-in Studio. Until export shares the terrain renderer, the panel warns that
-Imagery uses Elevation colours and Studio streams are omitted.
+in Studio.
+
+Regional Web Mercator Imagery PNGs with schema 2 share Studio's terrain,
+vector geometry and layer order. The panel preserves the projected aspect
+ratio when changing output width. Regional presets record the geographic
+extent and restore it in the export panel. Each render uses the saved
+overlays at capture time. The top layer in Studio's layer list paints last.
+If the selection exceeds 2,048 overlay parts, the render reports the limit
+instead of saving a partial image. PNG provenance records the captured
+project generation, terrain zoom and a digest of the overlay snapshot.
+Detail follows the output scale through zoom 12, so the preview and print
+can differ. Text labels remain pending.
+World views, legacy recipes, other styles and other formats still use the
+older renderer. The panel warns when Imagery uses Elevation colours or
+the requested Studio streams will be omitted.
 
 Styles are declarative, versioned, offline resources. They control palette,
 strokes, symbols, labels, relief, and decorations without changing geographic
@@ -536,8 +549,8 @@ version.
 Climate, hydrology and hazard products are drawn on a fixed 1024×512
 cell-centred equirectangular view. Tools (Find Place, routes, regions,
 claims) and Atlas Studio's Imagery and Elevation styles use the canonical
-cube cells. The legacy Atlas renderer still uses a 384×192 view for
-other Studio styles and static export. The [Atlas redesign plan](../plans/atlas-redesign.md)
+cube cells, as do regional Studio Imagery PNGs. The legacy Atlas renderer
+still uses a 384×192 view for other Studio styles and the remaining exports. The [Atlas redesign plan](../plans/atlas-redesign.md)
 tracks the remaining differences between Studio and export.
 
 Derived products are disposable and cached under `.daena/`. Every derivation

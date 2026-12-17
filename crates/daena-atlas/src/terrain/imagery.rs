@@ -49,6 +49,26 @@ pub fn render_imagery_pixels(
     height: u32,
     device_scale: u32,
 ) -> Vec<u8> {
+    render_window(
+        terrain,
+        z,
+        [gx0 as i32, gy0 as i32],
+        width,
+        height,
+        device_scale,
+    )
+}
+
+// Signed origins allow an export to sample the one-pixel interpolation
+// border across the first tile. Longitude wraps and latitude clamps.
+pub(super) fn render_window(
+    terrain: &AtlasTerrain,
+    z: u32,
+    [gx0, gy0]: [i32; 2],
+    width: u32,
+    height: u32,
+    device_scale: u32,
+) -> Vec<u8> {
     if width == 0 || height == 0 {
         return Vec::new();
     }

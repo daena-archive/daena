@@ -34,6 +34,16 @@ pub struct OverlayDebug<'a> {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct AuthoredPaint {
+    pub stroke: [u8; 3],
+    pub stroke_width_milli: u32,
+    pub stroke_alpha: u8,
+    pub fill_alpha: u8,
+    pub holes: Vec<Vec<[i32; 2]>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct AuthoredFeature {
     pub id: String,
     pub layer_id: String,
@@ -44,6 +54,8 @@ pub struct AuthoredFeature {
     pub fill: Option<[u8; 3]>,
     #[serde(default)]
     pub closed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paint: Option<AuthoredPaint>,
 }
 
 #[must_use]
@@ -535,6 +547,7 @@ pub fn composite_overlays(
         for tributary in tributaries.iter().take(32) {
             if let Some(first) = tributary.path.first() {
                 derived_labels.push(AuthoredFeature {
+                    paint: None,
                     id: tributary.id.clone(),
                     layer_id: "labels".into(),
                     kind: "derived-tributary".into(),
@@ -550,6 +563,7 @@ pub fn composite_overlays(
             .take(32)
         {
             derived_labels.push(AuthoredFeature {
+                paint: None,
                 id: claim.id,
                 layer_id: "labels".into(),
                 kind: daena_physical::hydro_claim::KIND_DERIVED_FLOOD.into(),

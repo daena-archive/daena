@@ -8,9 +8,7 @@ use std::time::{Duration, Instant};
 use daena_atlas::cache::AtlasDiskCache;
 use daena_atlas::projection::{AtlasExtent, AtlasProjection};
 use daena_atlas::request::{AtlasFormat, AtlasRenderRequest};
-use daena_atlas::{
-    render_from_source_cached, AtlasPhase, AtlasProgress, CancelFlag, CODE_RENDER_CANCELLED,
-};
+use daena_atlas::{AtlasPhase, AtlasProgress, CancelFlag, CODE_RENDER_CANCELLED};
 use daena_core::maps::atlas::{
     atlas_cache_dir, capabilities_for_map, capture_snapshot, AtlasRenderSnapshot,
 };
@@ -235,14 +233,19 @@ fn spawn_render(
                 sequence: 0,
             };
             let cache = AtlasDiskCache::open(atlas_cache_dir(Path::new(&project_root))).ok();
-            let rendered = render_from_source_cached(
-                &snapshot.source_bytes,
-                snapshot.identity.as_bytes(),
-                &snapshot.request,
-                None,
-                Some(snapshot.forcing),
-                &snapshot.overlays,
+            let terrain = if snapshot.request.regional_imagery() {
+                app.state::<super::SharedAtlasStudio>()
+                    .lock()
+                    .ok()
+                    .and_then(|mut studio| studio.export_terrain(&project_root, &snapshot))
+            } else {
+                None
+            };
+            let rendered = snapshot.render(
                 cache.as_ref(),
+                terrain
+                    .as_ref()
+                    .map(|(terrain, vectors)| (terrain.as_ref(), vectors.as_ref())),
                 &mut progress,
             );
             let dir = match atlas_dir(&app) {

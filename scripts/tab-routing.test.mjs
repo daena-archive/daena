@@ -1,0 +1,332 @@
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import { stripTypeScriptTypes } from "node:module";
+import vm from "node:vm";
+import { Window } from "happy-dom";
+import { workspaceModuleId } from "../src/lib/modules/workspace.ts";
+import * as tabs from "../src/lib/navigation/tabs.ts";
+import { shellHistoryBack, shellHistoryForward } from "../src/lib/navigation/history.ts";
+import { observeModalDialogs } from "../src/lib/shell/modal-dialogs.ts";
+import { focusTabControl } from "../src/lib/shell/tab-strip-focus.svelte.ts";
+
+// Exercise the page's private routing functions with controlled stores and IPC.
+const page = await readFile(new URL("../src/routes/+page.svelte", import.meta.url), "utf8");
+function shell(names, overrides) {
+  const context = {
+    ...tabs,
+    shellHistoryBack,
+    shellHistoryForward,
+    ready: true,
+    shellNavigationBusy: false,
+    modalOverlayOpen: false,
+    dismissTransientMenus: () => false,
+    ...overrides,
+  };
+  for (const name of names) {
+    const source = page.match(new RegExp("\\n(?:async )?function " + name + "\\([\\s\\S]*?\\n\\}"))[0];
+    vm.runInNewContext(stripTypeScriptTypes(source), context);
+  }
+  return context;
+}
+
+const window = new Window();
+const { document } = window;
+Object.assign(globalThis, { document, Element: window.Element, MutationObserver: window.MutationObserver });
+{
+  const calls = [];
+  const route = shell(["runShellShortcut", "openQuickOpen"], {
+    isTabShortcut: (key) => key.startsWith("tab-"),
+    runTabShortcut: (key) => calls.push(key),
+    quickOpenOpen: false,
+    closeQuickOpen: () => (route.quickOpenOpen = false),
+    openCreationMenu: () => calls.push("create"),
+  });
+  const stop = observeModalDialogs(document.body, (open) => (route.modalOverlayOpen = open));
+  assert.match(page, /const modalOverlayOpen = \$derived\(\s*renderedModalOpen \|\|/);
+  document.body.innerHTML = '<div><div role="dialog" aria-modal="true"><input></div></div>';
+  await window.happyDOM.waitUntilComplete();
+  route.runShellShortcut("tab-close");
+  route.runShellShortcut("quick-open");
+  route.runShellShortcut("create");
+  assert.equal(route.quickOpenOpen, false);
+  assert.deepEqual(calls, []);
+  document.body.firstChild.remove();
+  await window.happyDOM.waitUntilComplete();
+  route.runShellShortcut("tab-close");
+  route.runShellShortcut("create");
+  assert.deepEqual(calls, ["tab-close", "create"]);
+  route.runShellShortcut("quick-open");
+  assert.equal(route.quickOpenOpen, true);
+  route.modalOverlayOpen = true;
+  route.runShellShortcut("quick-open");
+  assert.equal(route.quickOpenOpen, false, "Quick Open still toggles itself closed");
+  stop();
+}
+
+const home = (id) => ({ id, title: id, location: { kind: "home" }, icon: { kind: "home" } });
+{
+  const state = tabs.openTab(tabs.createTabsState(home("a"), "main", 1), home("b"), 2);
+  const loc = { openProjectHome: () => {}, currentShellLocation: () => ({ kind: "home" }) };
+  const route = shell(
+    ["captureTabStripFocus", "applyTabsChange", "openInNewTab", "closeShellTab", "switchToTab", "runTabShortcut"],
+    {
+      loc,
+      focusedLocation: () => loc,
+      crypto: { randomUUID: () => "new" },
+      emptyShellNavigationHistory: () => ({ back: [], forward: [] }),
+      snapshotActiveTab: () => route.shellTabs,
+      publishTabs: (state) => (route.shellTabs = state),
+      document,
+      focusTabControl,
+      tick: async () => {},
+      shellTabs: state,
+      shellLocationAvailable: () => true,
+      homeNewTab: () => home("fallback"),
+      locations: {
+        async openNewTab(store, id, options, navigate) {
+          const source = tabs.activeTab(route.shellTabs);
+          const button = document.createElement("button");
+          button.id = "shell-tab-" + id;
+          button.setAttribute("role", "tab");
+          document.querySelector(".tab-strip").append(button);
+          this.apply((state) => tabs.openTab(state, home(id), 3, options));
+          await navigate();
+          return source;
+        },
+        setHistory: () => {},
+        apply(change) {
+          route.shellTabs = change(route.shellTabs);
+          for (const el of document.querySelectorAll('[role="tab"]')) {
+            const id = el.id.slice("shell-tab-".length);
+            if (!tabs.findTab(route.shellTabs, id)) el.remove();
+            else el.setAttribute("aria-selected", String(tabs.activeTab(route.shellTabs).id === id));
+          }
+          return true;
+        },
+      },
+    },
+  );
+  document.body.innerHTML =
+    '<div class="tab-strip"><button role="tab" id="shell-tab-a"></button><button role="tab" id="shell-tab-b"></button></div>';
+  document.getElementById("shell-tab-b").focus();
+  route.runTabShortcut("tab-next");
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(document.activeElement.id, "shell-tab-a");
+  await route.closeShellTab("a");
+  assert.equal(document.activeElement.id, "shell-tab-b");
+  route.runTabShortcut("tab-new");
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(document.activeElement.id, "shell-tab-new");
+  await route.closeShellTab("new");
+  const editor = document.createElement("input");
+  document.body.append(editor);
+  await route.openInNewTab(() => editor.focus(), { dedupe: false });
+  assert.equal(document.activeElement, editor, "a new tab must not pull focus out of an editor");
+  document.body.replaceChildren();
+}
+await window.happyDOM.close();
+
+for (const target of [
+  { kind: "settings", section: "general" },
+  { kind: "project", section: "extensions" },
+]) {
+  for (const direction of ["back", "forward"]) {
+    const state = tabs.openTab(
+      tabs.createTabsState({ ...home("existing"), location: target }, "main", 1),
+      home("source"),
+      2,
+    );
+    const source = tabs.activeTab(state);
+    source.history[direction].push(target);
+    const calls = [];
+    const route = shell(["navigateShellHistory", "otherTabByIdentity"], {
+      locations: { tab: () => source },
+      snapshotActiveTab: () => state,
+      shellLocationAvailable: () => true,
+      switchToTab: (id) => {
+        calls.push(id);
+        return true;
+      },
+      openSettings: (section) => calls.push(section),
+      openProjectCenter: (section) => calls.push(section),
+    });
+    await route.navigateShellHistory(direction, { currentShellLocation: () => source.location });
+    assert.deepEqual(calls, ["existing", target.section]);
+    assert.equal(source.history[direction][0], target);
+  }
+}
+
+{
+  const left = { selected: { name: "Left" }, saveInFlight: null, mapSaveStates: {} };
+  let retries = 0;
+  const right = { ...left, selected: { name: "Right" }, saveError: "disk full", flushAutoSave: () => retries++ };
+  let focused = "left";
+  const route = shell(["statusCenterSummary", "statusCenterTone", "statusCenterItems"], {
+    loc: left,
+    locations: { all: () => [left, right], get: (id) => (id === "left" ? left : right) },
+    shellTabs: {
+      groups: [
+        { id: "left", activeTabId: "a" },
+        { id: "right", activeTabId: "b" },
+      ],
+    },
+    projectInfo: { sync: {} },
+    projectTransitionBusy: false,
+    aiIndexBusy: false,
+    moduleSchemaBusy: false,
+    gitStatus: null,
+    projectDiagnostics: [],
+    focusShellGroup: (id) => (focused = id),
+    statusCenterOpen: true,
+  });
+  assert.equal(route.statusCenterSummary(), "Needs attention");
+  const item = route.statusCenterItems().find((item) => item.actionLabel === "Retry");
+  assert.match(item.detail, /Right.*disk full/);
+  item.onAction();
+  assert.equal(focused, "right");
+  assert.equal(retries, 1);
+  right.saveError = "";
+  right.hasPendingWritingDraft = true;
+  focused = "left";
+  const draft = route.statusCenterItems().find((item) => item.id === "save-b");
+  assert.equal(route.statusCenterSummary(), "Needs attention");
+  assert.match(draft.detail, /Right.*Writing draft/);
+  draft.onAction();
+  assert.equal(focused, "right");
+  assert.equal(retries, 2);
+  right.hasPendingWritingDraft = false;
+  assert.equal(route.statusCenterSummary(), "Project current");
+  right.mapSaveStates = { map: { status: "conflict" } };
+  assert.equal(route.statusCenterSummary(), "Needs attention");
+}
+
+{
+  const calls = [];
+  const store = {
+    section: "lore",
+    currentShellLocation: () => ({ kind: "home" }),
+    selectEntity: (entity) => calls.push(entity.id),
+  };
+  const route = shell(["openEntityById"], {
+    projectTransitionBusy: false,
+    closingWebviews: false,
+    entities: [{ id: "link" }],
+    projectInfo: { root: "fixture" },
+    project: {},
+    locations: { tab: () => ({ id: "source" }), redirectEntry: () => false },
+    focusedLocation: () => store,
+    openInNewTab: (navigate) => {
+      calls.push("new");
+      return navigate();
+    },
+  });
+  for (const result of [null, { id: "link", deleted: true }, { id: "link" }]) {
+    route.project.getEntity = async () => result;
+    await route.openEntityById("link", store, false, true);
+  }
+  const interrupted = route.openEntityById("link", store, false, true);
+  route.modalOverlayOpen = true;
+  await interrupted;
+  route.modalOverlayOpen = false;
+  const pending = route.openEntityById("link", store, false, true);
+  store.currentShellLocation = () => ({ kind: "settings", section: "general" });
+  await pending;
+  assert.deepEqual(calls, ["new", "link"], "only a live destination from the original view creates a new tab");
+}
+{
+  const writing = { ...home("writing"), location: { kind: "workspace", section: "writing" } };
+  const extensions = { ...home("admin"), location: { kind: "project", section: "extensions" } };
+  let state = tabs.createTabsState(extensions, "main", 1);
+  state = tabs.openTab(state, writing, 2);
+  state = tabs.setTabPinned(state, "writing", true);
+  state = tabs.moveTabToGroup(state, "writing", "new-right", 3);
+  state = tabs.focusGroup(state, "main", 4);
+  state.closed.push({
+    ...tabs.activeTab(state),
+    id: "plugin",
+    location: { kind: "plugin", key: "daena.writing:view" },
+  });
+  const confirmed = [{}];
+  const route = shell(["pruneUnavailableShellTabs"], {
+    workspaceModuleId,
+    homeNewTab: () => home("fallback"),
+    locations: {
+      apply(change, stores) {
+        assert.equal(stores, confirmed);
+        const previous = state;
+        state = change(state);
+        return state !== previous;
+      },
+    },
+  });
+  assert.equal(await route.pruneUnavailableShellTabs("daena.writing", confirmed), true);
+  assert.equal(
+    await route.pruneUnavailableShellTabs("daena.writing", confirmed),
+    true,
+    "nothing to remove is a success",
+  );
+  assert.equal(state.groups.length, 1);
+  assert.equal(tabs.activeTab(state).id, "admin");
+  assert.equal(tabs.findTab(state, "writing"), null);
+  assert.equal(state.closed.length, 0);
+}
+// Disable must preserve the original grants and leave the draft reachable on either failure.
+for (const failure of ["save", "prune", null]) {
+  const grants = ["entity.read"];
+  const calls = [];
+  const store = {
+    section: "lore",
+    flushAutoSave: async () => true,
+    canLeaveLanguageSection: async () => true,
+    resolveDirtyMapSession: async () => true,
+  };
+  const route = shell(["disableModule", "pruneUnavailableShellTabs"], {
+    workspaceModuleId,
+    projectTransitionBusy: false,
+    closingWebviews: false,
+    error: "",
+    friendlyError: (e) => e.message,
+    adminPlugins: [{ id: "daena.lore", grantedCapabilities: grants }],
+    homeNewTab: () => home("home"),
+    modules: [],
+    locations: {
+      all: () => [store],
+      withConfirmedWebviews: async (affected, message, run) => run(),
+      saveFrozenDrafts: async () => {
+        calls.push("save");
+        return failure !== "save";
+      },
+      apply(change) {
+        const state = tabs.createTabsState(
+          { ...home("entry"), location: { kind: "workspace", section: "lore" } },
+          "main",
+          1,
+        );
+        assert.notEqual(change(state), state);
+        calls.push("prune");
+        return failure !== "prune";
+      },
+    },
+    project: {
+      disableModule: async () => calls.push("disable"),
+      enableModule: async (id, permissions) => {
+        assert.equal(id, "daena.lore");
+        assert.deepEqual(permissions, grants);
+        calls.push("restore");
+      },
+      listModuleManifests: async () => [],
+    },
+    setAdminPluginEnabled: () => calls.push("disabled"),
+    reconcileModules: async () => calls.push("reconcile"),
+  });
+  assert.equal(await route.disableModule("daena.lore"), !failure);
+  assert.equal(route.shellNavigationBusy, false);
+  if (failure) {
+    assert.deepEqual(
+      calls,
+      failure === "save" ? ["disable", "save", "restore"] : ["disable", "save", "prune", "restore"],
+    );
+    assert.match(route.error, /re-enabled/);
+  } else assert.deepEqual(calls, ["disable", "save", "prune", "disabled", "reconcile"]);
+}
+console.log("tab routing checks passed");

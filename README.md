@@ -45,14 +45,14 @@ See [`README.DEV.md`](README.DEV.md) for full prerequisites.
 
 - **Build a world bible** — Organize characters, places, factions, cultures, and custom entries with documents, structured details, relationships, and reversible archiving.
 - **Houses and family trees** — Track families, lineages, and typed relationships with explorable tree views linked to Lore.
-- **Connect your ideas** — Link entries bidirectionally with rich relationship details, plus search, hover cards, breadcrumbs, and Quick Open.
+- **Connect your ideas** — Link entries in both directions, record relationship details, and preview related entries with hover cards.
 - **Write stories alongside your notes** — Draft manuscripts with series → book → chapter outlines and reference pages, with inline `@` mentions to world entries.
 - **Keep track of history** — Organize events and eras with Gregorian or custom calendars (including BCE) in a synced chronology view.
 - **Create fictional languages** — Build lexicons, sounds, writing systems, grammar, word forms, and glossed examples without linguistics expertise.
 - **Make maps part of the story** — Attach entries to offline vector, image-backed, or generated physical maps with Atlas tiles and PNG/SVG/PDF export (beta).
 - **Bring in notes you already have** — Import Markdown, text, ZIP, HTML, DOCX, Obsidian vaults, and MediaWiki XML via a review-before-commit pipeline.
 - **Make Daena match your world** — Customize types, fields, templates, and relationship metadata per project with live impact previews.
-- **Find your way around** — Navigate with Quick Open, breadcrumbs, history, workspace guides, light/dark themes, and Project Center.
+- **Find your way around** — Search with Quick Open, arrange [workspace tabs](docs/ui/TABS.md) side by side, and navigate each tab’s history independently. Workspace guides, light and dark themes, and Project Center are also available.
 - **Optional AI assistance** — Opt-in per-project text/image help (local-first via LM Studio/Ollama/ComfyUI) that proposes editable, cited changes without auto-modifying your project.
 - **Keep your work under your control** — Stay offline with portable files, backups, optional Git snapshots, update channels, and rebuildable indexes.
 - **Add more through plugins** — Extend with permission-scoped plugins without changing your core project. See [`docs/plugins/PLUGIN_SDK.md`](./docs/plugins/PLUGIN_SDK.md) and [`docs/plugins/PLUGIN_PLATFORM.md`](docs/plugins/PLUGIN_PLATFORM.md).

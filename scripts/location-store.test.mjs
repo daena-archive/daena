@@ -2461,6 +2461,7 @@ async function openEntry(fixture, id = "a") {
     createTabsState,
     TAB_GROUP_LIMIT,
     reopenClosedTab,
+    pruneTabs,
     activateTab,
     duplicateTab,
     openTab,
@@ -2652,12 +2653,46 @@ async function openEntry(fixture, id = "a") {
       assert.equal(right.webviewFrozen, false);
       assert.equal(main.state.storedDocuments.a, "aabb");
       disabled = true;
-      return true;
+      left.confirmWritingEdits = () => assert.fail("the disabled plugin cannot answer a second flush");
+      return groups.apply((state) => pruneTabs(state, (tab) => tab.id !== "a", home("fallback"), 4), [left]);
     });
     assert.equal(result, !fail);
     assert.equal(disabled, !fail);
+    assert.equal(groups.all().length, fail ? 2 : 1);
+    assert.equal(groups.tab(right).id, "b");
+    assert.equal(!!findTab(tabs, "a"), fail);
+    assert.equal(tabs.closed.length, 0);
     assert.equal(left.webviewFrozen, false);
     detach();
+    groups.destroy();
+    groups.install(initial);
+  }
+
+  // A shell editor can publish a queued change after the final native
+  // confirmation. Save it before the disabled module's tab is removed.
+  for (const fail of [false, true]) {
+    const initial = tabs;
+    const left = groups.get("main");
+    const main = fixtures.get("main");
+    await openEntry(main);
+    if (fail)
+      main.project.saveEntry = async () => {
+        throw new Error("disk full");
+      };
+    const result = await groups.withConfirmedWebviews([left], "could not disable", async () => {
+      left.updateDocumentBody("last input during disable");
+      left.flushAutoSave = async () => assert.fail("must not flush the disabled native editor");
+      if (!(await groups.saveFrozenDrafts([left]))) return false;
+      return groups.apply((state) => pruneTabs(state, (tab) => tab.id !== "a", home("fallback"), 4), [left]);
+    });
+    assert.equal(result, !fail);
+    assert.equal(!!findTab(tabs, "a"), fail);
+    assert.equal(left.webviewFrozen, false);
+    if (fail) {
+      assert.equal(left.documentBody, "last input during disable");
+      assert.equal(left.hasUnsavedChanges, true);
+      assert.equal(left.saveError, "disk full");
+    } else assert.equal(main.state.storedDocuments.a, "last input during disable");
     groups.destroy();
     groups.install(initial);
   }

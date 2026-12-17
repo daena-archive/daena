@@ -127,6 +127,7 @@ import {
 import * as calendarCache from "$lib/chronology/calendarCache";
 import * as eraContextCache from "$lib/chronology/eraContextCache";
 import { formatWithCalendar, type CalendarDefinition } from "../../packages/modules/timeline/src/calendar";
+import { observeModalDialogs } from "$lib/shell/modal-dialogs";
 import { anyRectOverlaps } from "$lib/plugins/popover-overlap";
 import {
   createWebviewFocusRouter,
@@ -164,7 +165,7 @@ import PaneResizeHandle from "$lib/shell/PaneResizeHandle.svelte";
 import { MIN_PANE_WIDTH, splitPosition } from "$lib/shell/split-layout";
 import type { TabDropTarget } from "$lib/shell/tab-drag";
 import TabStrip from "$lib/shell/TabStrip.svelte";
-import { watchTabStripLayout } from "$lib/shell/tab-strip-focus.svelte";
+import { focusTabControl, watchTabStripLayout } from "$lib/shell/tab-strip-focus.svelte";
 import {
   breadcrumbViewLabel,
   houseTreeTabPresentation,
@@ -266,13 +267,7 @@ installShellEditorHost();
 setShellEntityOpener((entityId, options) => {
   const loc = focusedLocation();
   if (locations.redirectEntry(loc, entityId)) return;
-  if (options?.newTab)
-    void openInNewTab(
-      () => openEntityById(entityId, loc),
-      { entityId, destination: loc.section === "language" ? "search" : undefined },
-      loc,
-    );
-  else void openEntityById(entityId);
+  void openEntityById(entityId, loc, false, options?.newTab);
 });
 
 type InstalledModule = ProjectModuleManifest;
@@ -496,14 +491,7 @@ function createLocation(groupId: string): LocationStore {
         focusShellGroup(groupId);
       }
       if (store !== focusedLocation() || locations.redirectEntry(store, entityId)) return;
-      const open = () => openEntityById(entityId, store, external);
-      if (newTab)
-        void openInNewTab(
-          open,
-          { entityId, destination: external || store.section === "language" ? "search" : undefined },
-          store,
-        );
-      else void open();
+      void openEntityById(entityId, store, external, newTab);
     },
     runShellShortcut: (shortcut) => {
       if (!webviewVisibleFor(store)) return;
@@ -1327,8 +1315,10 @@ function workspaceViewNavShown(loc: LocationStore) {
  * The anchored popovers (project switcher, status center, tab menu, tab list, rail menu) are in
  * `anchoredPopoverOpen` instead.
  */
+let renderedModalOpen = $state(false);
 const modalOverlayOpen = $derived(
-  quickOpenOpen ||
+  renderedModalOpen ||
+    quickOpenOpen ||
     showCreateForm ||
     showDiscardPrompt ||
     projectTransitionBusy ||
@@ -1637,20 +1627,13 @@ function runTabShortcut(shortcut: TabShortcut) {
  */
 function runShellShortcut(shortcut: WritingBridgeShortcut | TabShortcut) {
   if (!ready) return;
-  if (isTabShortcut(shortcut)) {
-    if (modalOverlayOpen) return;
-    runTabShortcut(shortcut);
-    return;
-  }
-  if (shortcut === "history-back") void navigateShellHistory("back");
+  if (shortcut === "quick-open" && quickOpenOpen) return closeQuickOpen();
+  if (modalOverlayOpen || shellNavigationBusy) return;
+  if (isTabShortcut(shortcut)) runTabShortcut(shortcut);
+  else if (shortcut === "history-back") void navigateShellHistory("back");
   else if (shortcut === "history-forward") void navigateShellHistory("forward");
-  else if (shortcut === "quick-open") {
-    if (quickOpenOpen) closeQuickOpen();
-    else openQuickOpen();
-  } else if (!quickOpenOpen && !showCreateForm && !entityEditDialog && !showExternalImport) {
-    // Global New (⌘/Ctrl+N) opens the full template gallery.
-    openCreationMenu();
-  }
+  else if (shortcut === "quick-open") openQuickOpen();
+  else openCreationMenu();
 }
 
 /** The webview's Archive button: the same confirmation as the entry's own Archive button, then the shell's archive. */
@@ -2174,6 +2157,17 @@ async function navigateShellHistory(direction: "back" | "forward", loc: Location
     return;
   }
   const { target, history: nextHistory } = transition;
+  // A singleton opened since this departure owns its own history. Keep
+  // the source tab intact when following the link to that other tab.
+  if (target.kind === "settings" || target.kind === "project") {
+    const existing = otherTabByIdentity(snapshotActiveTab(), target.kind, [tab.id]);
+    if (existing) {
+      if (!(await switchToTab(existing.id))) return;
+      if (target.kind === "settings") await openSettings(target.section);
+      else await openProjectCenter(target.section);
+      return;
+    }
+  }
   const entityId = liveEntryId(target) ?? undefined;
   shellNavigationBusy = true;
   try {
@@ -2249,6 +2243,7 @@ async function openInNewTab(
 ): Promise<void> {
   if (!ready || shellNavigationBusy) return;
   if (loc !== focusedLocation()) return;
+  const restoreFocus = captureTabStripFocus();
   dismissTransientMenus();
   shellNavigationBusy = true;
   try {
@@ -2292,17 +2287,35 @@ async function openInNewTab(
     if (navigateError) throw navigateError;
   } finally {
     shellNavigationBusy = false;
+    await restoreFocus?.();
   }
+}
+
+// Follow keyboard activation only when navigation started in the strip.
+// A leave prompt or the user may have moved focus while the tab was saving.
+function captureTabStripFocus() {
+  const focused = document.activeElement;
+  if (!focused?.matches('.tab-strip [role="tab"], .tab-strip .tab-narrow')) return;
+  const previous = activeTab(shellTabs).id;
+  return async () => {
+    await tick();
+    const id = activeTab(shellTabs).id;
+    if (id === previous && focused.isConnected) return;
+    if (!modalOverlayOpen && (document.activeElement === focused || document.activeElement === document.body))
+      focusTabControl(id);
+  };
 }
 
 async function applyTabsChange(change: (state: ShellTabsState) => ShellTabsState): Promise<boolean> {
   if (!ready || shellNavigationBusy) return false;
+  const restoreFocus = captureTabStripFocus();
   dismissTransientMenus();
   shellNavigationBusy = true;
   try {
     return await locations.apply(change);
   } finally {
     shellNavigationBusy = false;
+    await restoreFocus?.();
   }
 }
 
@@ -2356,15 +2369,27 @@ async function reopenShellTab() {
   await applyTabsChange((state) => reopenClosedTab(state, Date.now()));
 }
 
-function pruneUnavailableShellTabs() {
-  publishTabs(
-    pruneTabs(
-      snapshotActiveTab(),
-      (tab) => shellTabs.groups.some((group) => tab.id === group.activeTabId) || shellLocationAvailable(tab.location),
+async function pruneUnavailableShellTabs(disabledId: string, confirmed: LocationStore[]) {
+  // Inspect live locations before reconciliation can turn a disabled
+  // workspace into the fallback section. Home and administration survive
+  // even when the store underneath them was using the disabled module.
+  let needsPruning = false;
+  const applied = await locations.apply((state) => {
+    const next = pruneTabs(
+      state,
+      ({ location }) => {
+        if (location.kind === "workspace") return workspaceModuleId(location.section) !== disabledId;
+        if (location.kind === "plugin") return !location.key.startsWith(disabledId + ":");
+        return true;
+      },
       homeNewTab(),
       Date.now(),
-    ),
-  );
+    );
+    needsPruning = next !== state;
+    return next;
+  }, confirmed);
+  // apply also returns false when this module had no tabs.
+  return !needsPruning || applied;
 }
 
 async function openSettingsTab(nextSection?: SettingsSection) {
@@ -3007,43 +3032,56 @@ function openStatusDestination(section: ProjectSection) {
 function statusCenterItems(): StatusCenterItem[] {
   if (!ready || !projectInfo) return [];
   const items: StatusCenterItem[] = [];
-  const saving = loc.saveInFlight !== null;
-  if (loc.selected) {
+  for (const group of shellTabs.groups) {
+    const store = locations.get(group.id);
+    if (!store.selected) continue;
+    const id = "save-" + group.activeTabId;
+    const entry = store.selected.name;
+    const returnToDraft = () => {
+      statusCenterOpen = false;
+      focusShellGroup(group.id);
+    };
+    const saving = store.saveInFlight !== null;
+
     items.push(
-      loc.documentConflict
+      store.documentConflict
         ? {
-            id: "save",
+            id,
             label: "Document conflict",
-            detail: "The open draft and the project copy diverged. Compare or recover before continuing.",
+            detail: `${entry} has conflicting edits. Compare or recover before continuing.`,
             tone: "danger",
             actionLabel: "Return to draft",
-            onAction: () => (statusCenterOpen = false),
+            onAction: returnToDraft,
           }
-        : loc.saveError
+        : store.saveError || store.hasPendingWritingDraft
           ? {
-              id: "save",
+              id,
               label: "Save paused",
-              detail: loc.saveError,
+              detail: store.hasPendingWritingDraft
+                ? `${entry} has a Writing draft awaiting transfer.`
+                : `${entry} — ${store.saveError}`,
               tone: "danger",
               actionLabel: "Retry",
               onAction: () => {
-                statusCenterOpen = false;
-                void loc.saveDocument();
+                returnToDraft();
+                void store.flushAutoSave();
               },
             }
           : saving
-            ? { id: "save", label: "Saving entry", detail: loc.selected.name, tone: "busy" }
-            : loc.hasUnsavedChanges
+            ? { id, label: "Saving entry", detail: store.selected.name, tone: "busy" }
+            : store.hasUnsavedChanges
               ? {
-                  id: "save",
+                  id,
                   label: "Unsaved changes",
-                  detail: `${loc.selected.name} is queued for local save.`,
+                  detail: `${store.selected.name} is queued for local save.`,
                   tone: "warning",
                 }
               : {
-                  id: "save",
+                  id,
                   label: "Entry saved",
-                  detail: loc.savedAt ? `Saved locally at ${loc.savedAt}.` : "The open entry has no pending edits.",
+                  detail: store.savedAt
+                    ? `${entry} saved locally at ${store.savedAt}.`
+                    : `${entry} has no pending edits.`,
                   tone: "success",
                 },
     );
@@ -3090,7 +3128,7 @@ function statusCenterItems(): StatusCenterItem[] {
     onAction: () => openStatusDestination("snapshots"),
   });
 
-  const mapStates = Object.values(loc.mapSaveStates).map((state) => state.status);
+  const mapStates = locations.all().flatMap((store) => Object.values(store.mapSaveStates).map((state) => state.status));
   const backgroundBusy =
     projectTransitionBusy ||
     aiIndexBusy ||
@@ -3388,24 +3426,49 @@ function openEntityWithIntent(entity: Entity, intent: OpenIntent, loc: LocationS
  * section the switch goes through selectSearchResult, which runs the Language leave guard and moves a
  * non-language entity into its own section; everywhere else it is the same selectEntity path as the hover card.
  */
-async function openEntityById(entityId: string, loc: LocationStore = focusedLocation(), external = false) {
-  let entity = entities.find((candidate) => candidate.id === entityId) ?? null;
+async function openEntityById(entityId: string, loc: LocationStore, external = false, newTab = false) {
+  const root = projectInfo?.root;
+  const tabId = locations.tab(loc)?.id;
+  const origin = tabIdentity(loc.currentShellLocation());
+  const current = () =>
+    ready &&
+    !modalOverlayOpen &&
+    !shellNavigationBusy &&
+    !projectTransitionBusy &&
+    !closingWebviews &&
+    root === projectInfo?.root &&
+    loc === focusedLocation() &&
+    locations.tab(loc)?.id === tabId &&
+    tabIdentity(loc.currentShellLocation()) === origin;
+  // Resolve references before committing a new tab. A stale link can still
+  // be in the local entity list after its target has been archived.
+  let entity = newTab ? null : entities.find((candidate) => candidate.id === entityId);
   if (!entity) {
     try {
       entity = await project.getEntity(entityId);
     } catch (cause) {
-      error = friendlyError(cause);
+      if (current()) error = friendlyError(cause);
       return;
     }
+    if (!current() || locations.redirectEntry(loc, entityId)) return;
   }
   if (!entity || entity.deleted) return;
-  const target: Entity = entity;
+  const target = entity;
   if (!entities.some((candidate) => candidate.id === target.id)) entities = [...entities, target];
-  if (external || loc.section === "language") {
-    await loc.selectSearchResult(target);
-    return;
-  }
-  await loc.selectEntity(target);
+  const navigate = async () => {
+    if (external || loc.section === "language") {
+      await loc.selectSearchResult(target);
+      return;
+    }
+    await loc.selectEntity(target);
+  };
+  if (newTab) {
+    await openInNewTab(
+      navigate,
+      { entityId, destination: external || loc.section === "language" ? "search" : undefined },
+      loc,
+    );
+  } else await navigate();
 }
 
 async function openGraphEntity(payload: unknown) {
@@ -3862,7 +3925,7 @@ function quickOpenItems(): QuickOpenItem[] {
 }
 
 function openQuickOpen() {
-  if (!ready || showCreateForm || entityEditDialog || showExternalImport) return;
+  if (!ready || modalOverlayOpen || shellNavigationBusy) return;
   quickOpenOpen = true;
 }
 
@@ -4305,9 +4368,27 @@ async function disableModule(id: string) {
       affected,
       "The plugin stayed enabled because the last edits could not be confirmed.",
       async () => {
+        // Keep the old manifests available for any queued shell edit until
+        // its save and the guarded removal have both succeeded.
+        const grants = adminPlugins?.find((plugin) => plugin.id === id)?.grantedCapabilities;
         await project.disableModule(id);
+        try {
+          if (!(await locations.saveFrozenDrafts(affected)) || !(await pruneUnavailableShellTabs(id, affected)))
+            throw new Error("An editor still has pending changes.");
+        } catch (cause) {
+          try {
+            await project.enableModule(id, grants);
+          } catch (restoreError) {
+            throw new Error(
+              `Could not restore the plugin after tab cleanup failed. Keep the draft open. ${friendlyError(restoreError)}`,
+            );
+          }
+          error = `The plugin was re-enabled. ${friendlyError(cause)}`;
+          return false;
+        }
+        setAdminPluginEnabled(id, false);
         modules = await project.listModuleManifests();
-        await reconcileModules(id);
+        await reconcileModules();
         return true;
       },
     );
@@ -4316,10 +4397,8 @@ async function disableModule(id: string) {
   }
 }
 
-async function reconcileModules(disabledId?: string) {
+async function reconcileModules() {
   for (const store of locations.all()) {
-    if (disabledId && store.hostView?.plugin.id === disabledId) store.hostView = null;
-    if (disabledId && store.sandboxView?.plugin.id === disabledId) store.sandboxView = null;
     await store.refreshSelectedMapLocations();
     await store.reconcileWorkspaceSection();
   }
@@ -4348,7 +4427,6 @@ async function toggleModule(id: ModuleId) {
     await refreshAdmin();
     if (!selectedCreateOption()) selectedCreateKey = "";
     if (showCreateForm && !selectedCreateOption()) closeCreateForm();
-    pruneUnavailableShellTabs();
   } catch (cause) {
     error = friendlyError(cause);
   }
@@ -4907,10 +4985,7 @@ async function togglePluginEnabled(plugin: PluginAdminEntry) {
   pluginActionId = plugin.id;
   try {
     if (!(await disableModule(plugin.id))) return;
-    setAdminPluginEnabled(plugin.id, false);
     await refreshAdmin();
-
-    pruneUnavailableShellTabs();
   } catch (cause) {
     error = friendlyError(cause);
   } finally {
@@ -5092,6 +5167,7 @@ $effect(() => {
     });
 });
 onMount(() => {
+  const stopObservingDialogs = observeModalDialogs(document.body, (open) => (renderedModalOpen = open));
   void appVersion().then((v) => (displayVersion = v));
   void loadRecentProjects();
   void closeNativePluginWebviews();
@@ -5125,7 +5201,7 @@ onMount(() => {
     if (key === "k") {
       event.preventDefault();
       runShellShortcut("quick-open");
-    } else if (key === "n" && !quickOpenOpen && !showCreateForm && !entityEditDialog && !showExternalImport) {
+    } else if (key === "n") {
       event.preventDefault();
       runShellShortcut("create");
     }
@@ -5315,6 +5391,7 @@ onMount(() => {
     })
     .catch(() => {});
   return () => {
+    stopObservingDialogs();
     themeMedia.removeEventListener("change", handleSystemThemeChange);
     closeListenerDisposed = true;
     unlistenWindowClose?.();
@@ -6299,7 +6376,7 @@ function panelId(group: ShellTabGroup) {
       style:--divider={splitAt !== null ? splitAt + "px" : undefined}>
       {#each panels as { group, store } (store)}
         {@const hidden = folded && store !== foldedStore}
-        <div class="group-pane" class:folded={hidden} inert={hidden}>
+        <div class="group-pane" class:folded={hidden} inert={hidden || store.webviewFrozen}>
           <LocationView
             loc={store}
             panelId={panelId(group)}

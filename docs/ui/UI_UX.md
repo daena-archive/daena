@@ -1,6 +1,6 @@
 # Daena Archive UI/UX
 
-This document is the UI/UX record for entity lifecycle, Houses and Tree, and
+This document covers the shell, entity lifecycle, Houses and Tree, and
 Fields & Types. Product architecture and storage remain in
 [`ARCHITECTURE.md`](../ARCHITECTURE.md) and [`STORAGE.md`](../storage/STORAGE.md). Tree
 data contracts remain in
@@ -36,6 +36,7 @@ Every first-party workspace uses the same actions:
 | ------------------ | ------------------ | -------------------------------------------------------------------------- |
 | New                | New                | Workspace header, rail, mobile FAB                                         |
 | Open               | Open               | Collection row overflow                                                    |
+| Open to the side   | Open to the side   | Collection row overflow and right-click, rail right-click                  |
 | Open in new tab    | Open in new tab    | Collection row overflow and right-click, rail right-click                  |
 | Open in…           | Open in…           | Row and dock menus; moves to a specialized view without copying the entity |
 | Edit identity      | Edit identity      | Row overflow, docks, editor; rename, and type change only when safe        |
@@ -93,16 +94,18 @@ headers default as follows:
 | Maps           | Provider-specific create menu (not a template mutation) |
 
 After creation, route to the owning workspace, select the new entity, and keep
-the previous location in shell history.
+the previous location in the active tab’s history.
 
 ### Collection rows
 
-Every interactive collection row overflow menu, in order:
+Collection row menus show the available actions in this order.
 
 1. Open
-2. Edit identity
-3. Archive
-4. Module-specific extras (Houses: Open tree)
+2. Open to the side
+3. Open in new tab
+4. Edit identity
+5. Archive
+6. Workspace actions such as Open tree and Open in…
 
 The overflow must not steal the row’s primary selection action. Its accessible
 name includes the entity name (for example `Actions for Aria`). Permanent delete
@@ -231,83 +234,36 @@ the latter clearly helps screen readers.
 
 ## Shell chrome
 
-The [workspace tabs](../plans/tabs.md) share the topbar. Each visible
-group has its own workspace header and tab panel.
+The topbar contains Back and Forward, the [workspace tabs](TABS.md),
+Quick Open and project status. Hover over a tab to see its full location.
+The status icon expands to show a label when work is in progress or needs
+attention. It reports save problems in either pane.
 
-- **Topbar** (`GlobalToolbar`, `--shell-topbar-height`, 44px): Back and
-  Forward (within the active tab), the tab strip (`TabStrip`: each tab's
-  title and icon, the full location trail as its tooltip; a context menu to
-  pin, duplicate, move, close, close others or to the right, and reopen; drag to
-  reorder; an All tabs list when tabs overflow, and a single tabs button
-  in narrow windows; `⌘T`, `⌘W`, `⇧⌘T`, `⌃Tab`, `⌘1`–`⌘9`, with Close Window
-  on `⇧⌘W`), a compact Quick Open (icon and shortcut; the name is in
-  its label and tooltip), and the project status. The status shows only its
-  icon while the project is current and keeps its short label when it is
-  working or needs attention.
-- **Workspace header** (`WorkspaceHeader`), one row: overline and title, the
-  view switcher (Library / Wiki / Graph and the like) as a segmented control,
-  then the pane toggles (Collection, Content, Inspector as icon buttons),
-  Guide and New. The workspace description is the title's tooltip and the
-  header's accessible description.
-- **Specialized surfaces** (Wiki, World graph, Chronology, Tree) carry the
-  same view switcher in their own bar, beside the title.
-
-At window widths of 1180px and below, each visible group has a tabs
-button. Its menu lists open tabs and the active tab's commands, including
-pinning, reordering, duplication and bulk close. Right-click a row or
-press Shift+F10 on it to manage that tab without switching to it.
-
-Choose **Duplicate tab** from the tabs menu or a tab's context menu.
-The copy has its own Back and Forward history and opens the same entry.
-It opens beside the original, or after the pinned tabs if the original
-is pinned. If the entry is already open in the other pane, that pane
-receives focus.
-
-In the World graph, click a node to inspect its connections. Command-click
-on macOS, Ctrl-click on Windows or Linux, or middle-click to open the
-entry in a Library tab. If the entry is already open, its tab gets focus.
-
-In Language, World graph and Chronology, use Option+Left and Option+Right
-on macOS or Alt+Left and Alt+Right on Windows and Linux to move through
-the tab's history. Text fields and editors keep their usual arrow keys.
+Each workspace header keeps its title, view switcher, pane controls, Guide
+and New on one row. The title's tooltip and accessible description explain
+the workspace. Wiki, World graph, Chronology and Tree keep the view switcher
+beside the title in their own bars.
 
 ### Side-by-side tabs
 
-Choose **Open to the side** from a rail or collection row menu, Alt-click a
-destination, or press Alt+Enter in Quick Open. To move an existing tab,
-choose **Move to other side**, drag it to the highlighted right half of the
-workspace, or drop it on the other strip. **Close other side** keeps pinned
-tabs. Closing the last tab on one side gives the other side the full width.
+Each group has its own strip, workspace header and panel. The divider lines
+up with the boundary between the strips. The outline around the active tab
+identifies the focused group for navigation and shortcuts. A narrow window
+can show compact tab buttons or fold the split to one visible pane while
+keeping both groups open.
 
-Move the active tab with `⌘\` on macOS or `Ctrl+\` on Windows and Linux.
-With two groups, focus the left or right pane with `⌘⌥←` or `⌘⌥→`
-(`Ctrl+Alt+←` or `Ctrl+Alt+→`). These shortcuts also work when the split
-is folded. The macOS Window menu lists all three commands.
-
-The divider lines up with the boundary between the strips. Drag it or use
-the arrow keys to resize. Double-click to reset it to half. Each pane needs
-480px. With less than 960px available after the rail, the focused group
-fills the workspace. The topbar switch shows the other group's tab count.
-Widening restores both panes and the saved divider position.
-
-The outlined tab marks the focused group for history, rail navigation,
-Quick Open and tab shortcuts. Each tab keeps its own history. Opening an
-entry already active on the other side focuses its editor. The project
-remembers both groups and focus. Both groups can show plugin views,
-including two different manuscripts. Clicking inside an editor focuses
-its group. A modal hides both views until it closes. A tab menu hides only
-the views it overlaps.
-
-Size full-height surfaces from `--shell-topbar-height`, not a fixed number.
+See [Work side by side](TABS.md#work-side-by-side) for layout and sizing,
+[Keyboard shortcuts](TABS.md#keyboard-shortcuts) for controls, and
+[Desktop behavior and limits](TABS_DESKTOP.md) for editor and platform details.
 
 ## Workspaces
 
 ### Lore
 
-New is visible from Library and defaults to a Lore template. Rows expose Open,
-Edit identity, and Archive. A Person opened from Tree returns through shell
-history. Identity edits refresh Library, Wiki, Graph, Timeline labels, and Tree
-labels without changing the entity ID.
+New is visible from Library and defaults to a Lore template. Rows use the
+[collection row actions](#collection-rows). After opening a Person from Tree,
+use Back in the same tab to return to Tree. Identity edits refresh Library,
+Wiki, Graph, Timeline and Tree labels without changing the entity ID.
 
 ### Timeline
 
@@ -350,7 +306,7 @@ and show the parent path.
 
 New Language uses the shared template dialog. Collection row actions and the
 specialized Overview use the same labels, confirmation text, and mutation
-status. Identity edits refresh the shell collection and Language breadcrumb.
+status. Identity edits refresh the collection, tab title and location tooltip.
 Archive clears specialized state and focuses the remaining collection. Lexicon
 and Grammar record deletion is record management, not entity archive.
 

@@ -2,9 +2,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 
-// Source checks for the keep-alive pool (docs/plans/keep-alive-webviews.md, slices 3 and 4): Writing and Language are
-// the pooled views, the pooled and unpooled SandboxView paths stay apart, and the shell wires the pool the way the
-// design needs.
+// Check that only Writing and Language use the pool described in docs/ui/TABS_DESKTOP.md.
 
 const root = resolve(import.meta.dirname, "..");
 const read = (path) => readFile(resolve(root, path), "utf8");

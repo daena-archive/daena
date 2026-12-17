@@ -120,7 +120,7 @@ for (const [name, navigates, owner] of flushesBeforeNavigating) {
   assert.match(functionBody("applyTabsChange"), /await locations\.apply\(change\)/);
   assert.match(
     groups,
-    /if \(await this\.guard\(departing\)\) return false;[\s\S]*await this\.commit\(initial, next, departing\)/,
+    /if \(!alreadyConfirmed && \(await this\.guard\(departing\)\)\) return false;[\s\S]*await this\.commit\(initial, next, departing\)/,
   );
   const commit = betweenIn(groups, "private async commit(", "\n  }\n");
   assert.match(commit, /this\.withConfirmedWebviews\(\s*native,[\s\S]*this\.installAfterRelease\(/);

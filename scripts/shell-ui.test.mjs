@@ -78,7 +78,7 @@ assert.match(shell, /currentTabPresentation\(locations\.get\(group\.id\)\)/);
 assert.match(shell, /focusGroup\(shellTabs, id, Date\.now\(\)\)/);
 assert.match(shell, /const tabs = activeGroup\(shellTabs\)\.tabs/);
 assert.match(shell, /function selectQuickOpenItem[\s\S]*?const loc = focusedLocation\(\)/);
-assert.match(shell, /class:folded=\{hidden\} inert=\{hidden\}/);
+assert.match(shell, /class:folded=\{hidden\} inert=\{hidden \|\| store\.webviewFrozen\}/);
 assert.equal(
   shell.match(/openInNewTab\(loc\.openProjectHome, \{ position: "end", dedupe: false \}\)/g)?.length,
   2,

@@ -1,5 +1,5 @@
 /**
- * The shell's record of the embedded plugin webviews it keeps alive (see docs/plans/keep-alive-webviews.md).
+ * The shell's record of retained plugin webviews (see docs/ui/TABS_DESKTOP.md).
  *
  * The pool updates are pure and immutable. They return a new pool, or the same pool when nothing
  * changed, so a `$state` holding it does not invalidate for a no-op. The host stays the authority on which webviews

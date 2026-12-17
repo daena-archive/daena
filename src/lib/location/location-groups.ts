@@ -237,6 +237,16 @@ export class LocationGroups {
     return stores.every((store) => !store.hasUnsavedChanges && !store.hasPendingWritingDraft);
   }
 
+  /** Native bridges have already confirmed and may be gone after disable.
+   * Drain edits queued on the shell side without asking a stopped plugin. */
+  async saveFrozenDrafts(stores: LocationStore[]) {
+    if (this.draftsClean(stores)) return true;
+    for (const store of stores) {
+      if (store.hasPendingWritingDraft || (store.hasUnsavedChanges && !(await store.saveDocument()))) return false;
+    }
+    return this.draftsClean(stores);
+  }
+
   /** Keep both bridges connected until the host has stopped input and each
    * departing editor has confirmed edits made during the other group's guard. */
   async finishNativeEdits(stores = this.all()) {
@@ -463,7 +473,10 @@ export class LocationGroups {
     await store.restoreShellLocation(tab.location);
   }
 
-  async apply(change: (state: ShellTabsState) => ShellTabsState): Promise<boolean> {
+  async apply(
+    change: (state: ShellTabsState) => ShellTabsState,
+    confirmed: readonly LocationStore[] = [],
+  ): Promise<boolean> {
     const initial = this.host.read();
     const before = this.snapshot();
     const next = change(before);
@@ -473,7 +486,11 @@ export class LocationGroups {
       next.groups.find((group) => group.id === id)?.activeTabId;
     const departing = before.groups.filter((group) => changed(group.id)).map((group) => this.get(group.id));
     const arriving = next.groups.filter((group) => changed(group.id));
-    if (await this.guard(departing)) return false;
+    // Plugin disable already confirmed these editors and keeps input
+    // frozen through the IPC. The disabled bridge cannot confirm twice.
+    const alreadyConfirmed =
+      departing.length > 0 && departing.every((store) => store.webviewFrozen && confirmed.includes(store));
+    if (!alreadyConfirmed && (await this.guard(departing))) return false;
     // Recheck against the live peer after all saves and prompts. A group that
     // also departs may hand its entry to the destination in the same move.
     const targets = new Map<string, string>();
@@ -484,7 +501,10 @@ export class LocationGroups {
       targets.set(id, group.id);
     }
     return this.withTargets(targets, async () => {
-      if (!(await this.commit(initial, next, departing))) return false;
+      const installed = alreadyConfirmed
+        ? await this.installAfterRelease(initial, next, departing)
+        : await this.commit(initial, next, departing);
+      if (!installed) return false;
       for (const group of arriving) await this.restore(group.id);
       if (arriving.length) this.host.write(this.snapshot());
       return true;

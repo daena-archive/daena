@@ -26,6 +26,8 @@ in [`plans/`](./plans/).
   reviewable external-source migration pipeline and importer boundary.
 - [`UI_UX.md`](./ui/UI_UX.md) defines entity lifecycle, Houses/Tree, and Fields &
   Types author experience.
+- [Workspace tabs](./ui/TABS.md) covers navigation, split groups, keyboard
+  shortcuts, and saving across panes.
 - [`HOUSES.md`](./houses/HOUSES.md) defines the Houses module and Tree view contracts.
 - [`LANGUAGE_MODULE.md`](./language/LANGUAGE_MODULE.md) defines the Language workspace and Grammar contracts.
 - [`LORE_PROFILES.md`](./lore/LORE_PROFILES.md) is product intent for optional Lore

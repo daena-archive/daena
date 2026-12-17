@@ -164,7 +164,14 @@ import PaneResizeHandle from "$lib/shell/PaneResizeHandle.svelte";
 import { MIN_PANE_WIDTH, splitPosition } from "$lib/shell/split-layout";
 import type { TabDropTarget } from "$lib/shell/tab-drag";
 import TabStrip from "$lib/shell/TabStrip.svelte";
-import { breadcrumbViewLabel, shellBreadcrumbs, tabTitleFromBreadcrumbs } from "$lib/shell/breadcrumbs";
+import { watchTabStripLayout } from "$lib/shell/tab-strip-focus.svelte";
+import {
+  breadcrumbViewLabel,
+  houseTreeTabPresentation,
+  inactiveTabTooltip,
+  shellBreadcrumbs,
+  tabTitleFromBreadcrumbs,
+} from "$lib/shell/breadcrumbs";
 import { workspaceIcon } from "$lib/shell/workspace-icons";
 import HostGuide from "$lib/guides/HostGuide.svelte";
 import { LORE_GUIDE_ID, loreGuideSteps, TIMELINE_GUIDE_ID, timelineGuideSteps } from "$lib/guides";
@@ -2033,7 +2040,7 @@ function currentTabPresentation(loc: LocationStore = focusedLocation()): {
   icon: TabIcon;
 } {
   const tab = activeCollectionTab(loc.section, loc);
-  const tabLabel = tab ? (tab.id === "reference" ? "Reference pages" : tab.label) : null;
+  const tabLabel = tab?.label;
   const owner = loc.selected ? sectionForEntityType(loc.selected.entity_type) : null;
   const entityBelongs = Boolean(loc.selected) && (!owner || owner === loc.section);
   const plugin =
@@ -2041,6 +2048,8 @@ function currentTabPresentation(loc: LocationStore = focusedLocation()): {
     (loc.sandboxView?.view && loc.sandboxView.renderer !== "maps" && !loc.projectionSandboxOpen()
       ? { plugin: loc.sandboxView.plugin, view: loc.sandboxView.view }
       : null);
+  if (!loc.projectHomeOpen && !loc.showSettings && !plugin && loc.section === "houses" && loc.housesView === "tree")
+    return houseTreeTabPresentation(loc, entities);
   const entityName =
     entityBelongs && !loc.projectHomeOpen && !loc.showSettings && !plugin ? (loc.selected?.name ?? null) : null;
   const specs = shellBreadcrumbs({
@@ -2080,6 +2089,23 @@ function inactiveTabTitle(tab: ShellTab): string {
   const entityId = tab.location.kind === "workspace" || tab.location.kind === "plugin" ? tab.location.entityId : null;
   if (!entityId) return tab.title;
   return entities.find((candidate) => candidate.id === entityId)?.name ?? tab.title;
+}
+
+const collectionLabels = $derived({
+  writing: new Map(collectionTabsFor("writing").map((tab) => [tab.id, tab.label])),
+  timeline: new Map(collectionTabsFor("timeline").map((tab) => [tab.id, tab.label])),
+});
+
+function inactiveTabPresentation(tab: ShellTab) {
+  const { location } = tab;
+  if (location.kind === "workspace" && location.section === "houses" && location.view === "tree")
+    return houseTreeTabPresentation(location, entities);
+  const title = inactiveTabTitle(tab);
+  const label =
+    location.kind === "workspace" && (location.section === "writing" || location.section === "timeline")
+      ? collectionLabels[location.section].get(location.view)
+      : undefined;
+  return { title, tooltip: inactiveTabTooltip(tab, title, label), icon: tab.icon };
 }
 
 function createLabel(loc: LocationStore = focusedLocation()) {
@@ -5650,6 +5676,13 @@ let mainWidth = $state(0);
 const hasSide = $derived(panels.length === 2);
 const splitAt = $derived(hasSide && !writingFullscreenShown ? splitPosition(mainWidth, shellTabs.splitRatio) : null);
 const folded = $derived(hasSide && splitAt === null);
+watchTabStripLayout(
+  () => folded,
+  () => activeTab(shellTabs).id,
+  () => {
+    popoverGroup = null;
+  },
+);
 // Language can ask for confirmation from the folded pane during close or a side open.
 // Temporarily reveal it without changing the navigation owner or persisted focus.
 const foldedStore = $derived(locations.all().find((store) => store.languageLeavePending) ?? loc);
@@ -5840,8 +5873,7 @@ function panelId(group: ShellTabGroup) {
         <TabStrip
           tabs={group.tabs.map((tab) => {
             if (tab.id === group.activeTabId) return { id: tab.id, ...presentation, active: true, pinned: tab.pinned };
-            const title = inactiveTabTitle(tab);
-            return { id: tab.id, title, tooltip: title, icon: tab.icon, active: false, pinned: tab.pinned };
+            return { id: tab.id, ...inactiveTabPresentation(tab), active: false, pinned: tab.pinned };
           })}
           panelId={panelId(group)}
           busy={shellNavigationBusy}
@@ -5852,7 +5884,7 @@ function panelId(group: ShellTabGroup) {
               if (open || popoverGroup === group.id) popoverGroup = open ? group.id : null;
             }
           }
-          {hasSide}
+          peerTabCount={peer?.tabs.length ?? 0}
           {focused}
           onFocusGroup={() => focusShellGroup(group.id)}
           onMoveToSide={moveToSide}

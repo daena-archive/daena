@@ -584,10 +584,46 @@ it, and slice 1 is worth landing on its own. Do not turn slice 3 on for users an
 - Windows and Linux, after slice 4: the same tab switch with focus inside
   Writing, and WebView2 memory for three views.
 
+### Writing memory check
+
+For each document size, start a fresh project with six distinct
+manuscripts. Open the first on the left and the second on the right.
+Open each subsequent manuscript in a new tab on the right. Wait for
+each editor to load before switching. At three and five instances,
+wait ten seconds, then check for two active editors and one or three
+hidden editors. Sample only the Writing renderer processes, counting
+each process once.
+
+The [5.7d pass](tabs-remaining-walkthrough.md#57d-verification) used
+macOS 27.2.1 on Apple silicon. Each manuscript contained either one
+33-word paragraph or 1,000 numbered paragraphs (33,000 words,
+186,891 ASCII bytes). Values are sums in MiB, rounded to the nearest MiB.
+
+| Words per manuscript | Writing views | Resident size | Physical footprint |
+| ---: | ---: | ---: | ---: |
+| 33 | 3 | 256 | 135 |
+| 33 | 5 | 426 | 225 |
+| 33,000 | 3 | 1,221 | 250 |
+| 33,000 | 5 | 2,034 | 416 |
+
+The fixture matched each WKWebView to its WebContent process and read
+resident size and physical footprint from macOS process accounting.
+Resident size can count shared pages repeatedly. These snapshots
+exclude the shell, GPU and network processes. The shell reported that
+the window was hidden during the five-view short sample. An earlier
+foreground sample taken sooner measured 428 MiB resident and 247 MiB
+physical footprint. Timing and window visibility can affect the
+measurements. Use these figures as observations for this workload only.
+
+Opening manuscript six kept the left editor, evicted manuscript two
+and left five Writing views. Revisiting manuscript two created a fresh
+view. The persisted lengths of all six large documents remained
+186,891 bytes each.
+
 ## Open questions
 
-1. Compare the three-hidden, five-total limit on WebView2 and with larger
-   documents. The 5.5 report has macOS results for small Writing documents.
+1. Repeat the three- and five-view measurements on Windows with WebView2.
+   Record the process count and metric, including any shared renderer.
 2. On macOS the host returns focus to the shell when hiding a focused
    child. The 5.5 desktop check verified that typing continues when hiding
    the neighbour.

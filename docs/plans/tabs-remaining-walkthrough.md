@@ -6,12 +6,10 @@ checkpoint should leave the app building and the checks green.
 Read this whole file before you start. Where it disagrees with an older plan
 document, this file wins. Update the older document to match what you build.
 
-**5.7b navigation implemented on `tabs-remaining`.** Keep-alive,
-the location store, the location view and
-store-local workbench state are on `main` through `5069c42`. Steps 5.4a
-and 5.4b landed on `tabs-remaining` in `80a34b9`, followed by the split
-layout in `c2589a2`. Step 5.5 (`bc90746`) gives each group its own native child.
-See the branch report for desktop checks and remaining coverage.
+**[5.7d verification](#57d-verification) is in progress.** The split layout,
+native views, shortcuts and Duplicate Tab are on `main` through `6ee5ac3`.
+The eight audit findings are addressed in 5.7a–c on `tabs-remaining`.
+Native Windows, Linux and physical macOS keyboard checks remain open.
 
 ## Completion plan
 
@@ -29,12 +27,12 @@ in order. Keep the app usable with one group through 5.4b.
 | 5.6 | Finish shortcuts, native menus, plugin bundles and user docs. | Check each chord from both shell and plugin focus, run the full suite and record the desktop results. |
 | 5.7a | Fix fallback Home IDs, modal history, group capacity and archive handling. | Open Writing from a fallback tab, save an identity edit after Alt+Left, round-trip a full group and archive duplicate entries. |
 | 5.7b | Open graph entries in tabs and forward plugin history shortcuts. | Inspect and open nodes, reuse open entries and exercise Back and Forward in Language, World graph and Chronology. |
+| 5.7c | Restore inactive location trails and complete compact tab menus. | Check tooltips after switching and restoring, then manage tabs at the minimum desktop width with one or two groups. |
+| 5.7d | Verify the platform behavior, run the full suite and update the plans. | Record fullscreen, overlay, focus, keyboard and memory results separately for each desktop platform. |
 
-Run the branch report's high-risk checks for quit, conflicts and hidden
-keyboard focus before enabling the split. Compare memory with three live
-webviews against the five-instance cap in 5.5. Check whether Language shares
-storage across instances. Keep the current unsent-text hold behaviour while
-the recovery-copy decision remains open.
+The branch report records the quit, conflict, hidden focus and shared
+Language storage checks. Keep the current unsent-text hold behaviour
+while the recovery-copy decision remains open.
 
 ## 0. Ground rules
 
@@ -1655,3 +1653,108 @@ The section 0 checks passed with 0 Svelte errors or warnings, 300 Rust
 tests passed and 3 ignored. Maps ran with `RUST_TEST_THREADS=3`. The
 Ctrl-click mapping has automated coverage. Native Windows and Linux
 checks remain open.
+
+### 2026-12-17 · 5.7c tab tooltips and compact menus
+
+The compact tabs button appears at 1180px and below. The desktop
+minimum remains 1100px. At that width the macOS Tauri fixture exercised
+pinning, reordering, duplication, close, bulk close and reopen. It also
+managed an inactive tab using Shift+F10 and right-click. With 100 tabs
+the list scrolled independently and the commands fit in the window.
+
+The fixture switched folded groups and managed two visible groups with
+the rail collapsed. Widening the window with a menu open dismissed it
+and returned focus to the active tab. Opening the compact menu over
+World graph hid its webview. Escape restored the webview and focused
+the tabs button. The graph kept its full location trail in the inactive
+list row and on the wide strip.
+
+The follow-up macOS check moved a tab to the right, opened its menu
+from the keyboard and reopened a closed tab in that group. Resizing
+between 1180px and 1179px with the right menu open cleared the menu
+in both directions and restored focus. The first Back command worked
+after folding. With 100 tabs, the last active row was focused and
+visible. The other group disabled moves into the full group. A House
+tree kept its root name in active and inactive tooltips after a
+different house was selected in the entry view.
+
+The section 0 checks passed, including the new rendered menu tests.
+Svelte reported zero errors and warnings. The desktop and plugin host
+suites passed 300 tests with 3 ignored. Maps ran with
+`RUST_TEST_THREADS=3`. Native Windows and Linux checks remain open.
+
+### 5.7d verification
+
+**2026-12-17 · Partial desktop coverage.** The checkout tested was
+`tabs-remaining` at `43a6f58` (5.7a–b) with the 5.7c working tree changes
+present. This was a verification pass. The fixtures and test projects
+were temporary. No product code or plugin bundles changed in this step.
+
+**Automated checks.** `npm run check` reported zero Svelte errors and
+warnings. The production build passed. `npm test` passed the unit,
+plugin and Maps suites, including the shell, UI, entity lifecycle and
+Language bridge checks from section 0. The offline Rust workspace run
+(`cargo test --workspace --locked --offline`) passed 987 tests with 25
+ignored, including the desktop and plugin-host suites. Both test runs
+used `RUST_TEST_THREADS=3`.
+
+**Native macOS, Apple silicon, 27.2.1.** The Tauri fixture started two
+Writing manuscripts with the rail expanded. The split folded at 1120px.
+Entering macOS fullscreen restored both panes at 1512px. Both native
+editors matched their 612 × 402 px content areas to the nearest pixel.
+The left tab menu hid only the left editor. Escape restored it. Quick
+Open hid both and closing it restored both. Leaving fullscreen returned
+to the folded right group. Focusing left, typing and widening to 1440px
+preserved the separate saved text in both manuscripts.
+
+**Writing memory.** With five 33,000-word manuscripts loaded, the
+five WebContent processes had a combined physical footprint of about
+416 MiB. Opening a sixth manuscript on the right evicted the oldest
+hidden editor and kept the left manuscript open. See the [measurements and test
+procedure](keep-alive-webviews.md#writing-memory-check) for the three-
+and five-view comparisons and the limits of the measurements.
+
+**Open macOS keyboard issue.** In fullscreen, after typing `aa` in the
+left editor and `bb` in the right, the first AppKit-generated
+`⌘⌥→` and `⌘⌥←` respectively left focus in the original editor. No
+Window menu command arrived. A space followed by the same chord worked
+in each direction. A separate windowed probe confirmed that system
+spelling correction, text completion and inline prediction were enabled
+and reproduced the first missed chord. These were synthetic events.
+The cause and behavior with a physical keyboard are still unknown.
+
+**Simulated Windows and Linux key events.** A temporary WKWebView fixture
+set the platform string before loading each plugin. Synthetic
+`Ctrl+Alt+Left` events from Writing, Language, World graph and Chronology
+focused the left group. `Ctrl+Alt+Right` from Writing returned to the
+right group. `Ctrl+T` in Writing created a tab there. `Ctrl+\` in
+Chronology moved the last right tab into the left group. This covers
+the key handlers and host routing. OS accelerators, native focus delivery,
+WebView2 and WebKitGTK still need checks on their respective desktops.
+
+#### Remaining desktop checks
+
+Use a disposable project and record the OS, keyboard layout, webview
+runtime, window size and results for each run.
+
+1. **Physical macOS keyboard.** Put a different manuscript in each pane.
+   With inline predictions enabled, type part of a word and press
+   `⌘⌥→` once. Type a marker immediately. Repeat with `⌘⌥←` and with a
+   completed word followed by a space, in a window and in fullscreen.
+   Check the focus outline, the editor receiving each marker and both
+   saved documents. Record any visible suggestion and whether the
+   first chord or only a retry transfers focus.
+2. **Native Windows and Linux.** Repeat with `Ctrl+Alt+←/→` from the
+   shell and from Writing, Language, World graph and Chronology. Check
+   whether the desktop intercepts the chord. Move with `Ctrl+\`, then
+   open, close and reopen a tab. Each action should run once in the
+   intended group. Check Alt+Left and Alt+Right outside editable controls.
+3. **Layout on both desktops.** With two manuscripts visible, resize
+   across 960px of usable space and enter and leave fullscreen. A tab
+   menu should hide only the overlapping child. Quick Open should hide
+   both. Dismiss the overlay, type and undo, then restart and verify the
+   saved contents, divider and focused group.
+4. **Windows WebView2 memory.** Repeat the sampling procedure in the
+   [keep-alive plan](keep-alive-webviews.md#writing-memory-check).
+   Record the runtime version, process counts and memory metric. Check
+   that opening a sixth document evicts the oldest hidden editor.

@@ -1,4 +1,7 @@
 import type { WorkspaceSection } from "$lib/modules/workspace";
+import type { ShellTab, TabIcon } from "$lib/navigation/tabs";
+import type { Entity } from "$lib/project/client";
+import { workspaceSectionLabel } from "../modules/workspace-presentation.ts";
 
 export type ShellBreadcrumb = {
   key: string;
@@ -20,7 +23,7 @@ export function breadcrumbViewLabel(options: {
   if (section === "houses") return view === "tree" ? "Tree" : null;
   if (section === "writing" || section === "timeline") {
     if (view === "timeline") return null;
-    const label = tabLabel?.trim() ?? "";
+    const label = view === "reference" ? "Reference pages" : (tabLabel?.trim() ?? "");
     return label || null;
   }
   return null;
@@ -52,4 +55,39 @@ export function tabTitleFromBreadcrumbs(crumbs: ShellBreadcrumb[]): { title: str
   const last = crumbs[crumbs.length - 1];
   const title = last.action === "view" && crumbs.length >= 2 ? `${first.label} · ${last.label}` : last.label;
   return { title, tooltip: crumbs.map((crumb) => crumb.label).join(" / ") };
+}
+
+/** Tree keeps its root independently of the entry selected in Houses. Older snapshots
+ * can carry the retained selection's title and icon, even for the tree landing page. */
+export function houseTreeTabPresentation(
+  source: { treeRootId: string | null } | { entityId: string | null },
+  entities: readonly Entity[],
+) {
+  const rootId = "treeRootId" in source ? source.treeRootId : source.entityId;
+  const house = rootId ? entities.find((entity) => entity.id === rootId) : null;
+  const icon: TabIcon = house
+    ? { kind: "entity", section: "houses", entityType: house.entity_type ?? "" }
+    : { kind: "section", section: "houses" };
+  const crumbs = shellBreadcrumbs({
+    sectionLabel: workspaceSectionLabel("houses"),
+    viewLabel: breadcrumbViewLabel({ section: "houses", view: "tree" }),
+    entityName: house?.name,
+  });
+  return { ...tabTitleFromBreadcrumbs(crumbs), icon };
+}
+
+/** Rebuild the trail after restore using the saved view and the current display name. */
+export function inactiveTabTooltip(tab: ShellTab, title: string, tabLabel?: string): string {
+  const { location, icon } = tab;
+  if (location.kind !== "workspace" && location.kind !== "plugin") return title;
+  const crumbs = shellBreadcrumbs({
+    sectionLabel: workspaceSectionLabel(location.section),
+    viewLabel:
+      location.kind === "workspace"
+        ? breadcrumbViewLabel({ section: location.section, view: location.view, tabLabel })
+        : null,
+    pluginLabel: icon.kind === "plugin" ? title : null,
+    entityName: icon.kind === "entity" ? title : null,
+  });
+  return tabTitleFromBreadcrumbs(crumbs).tooltip;
 }

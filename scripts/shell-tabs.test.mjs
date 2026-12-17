@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { houseTreeTabPresentation, inactiveTabTooltip } from "../src/lib/shell/breadcrumbs.ts";
 import {
   TAB_GROUP_LIMIT,
   TABS_STATE_VERSION,
@@ -144,6 +145,56 @@ const plugin = {
   entityId: null,
   surfaceScrollTop: 0,
 };
+
+// Inactive tabs use their own saved trail after restart, including pins and views with no entry.
+{
+  const saved = [
+    shellTab("library", loreAria, {
+      title: "Old",
+      pinned: true,
+      icon: { kind: "entity", section: "lore", entityType: "person" },
+    }),
+    shellTab("wiki", loreAt("aria-venn", "wiki"), {
+      title: "Old",
+      icon: { kind: "entity", section: "lore", entityType: "person" },
+    }),
+    shellTab("graph", loreGraph, { title: "Lore library · Graph", icon: loreIcon }),
+    shellTab("plugin", plugin, { title: "Dice · Roller", icon: { kind: "plugin", key: plugin.key } }),
+    shellTab(
+      "tree",
+      { ...writing, section: "houses", view: "tree", entityId: "a" },
+      {
+        title: "Houses · Tree",
+        icon: { kind: "section", section: "houses" },
+      },
+    ),
+    shellTab("home", home),
+  ];
+  const restored = parseTabsState(serializeTabsState(stripOf(saved, "home")));
+  const [library, wikiTab, graph, tool, tree] = activeGroup(restored).tabs;
+  assert.equal(inactiveTabTooltip(library, "Renamed"), "Lore library / Renamed");
+  assert.equal(inactiveTabTooltip(wikiTab, "Renamed"), "Lore library / Wiki / Renamed");
+  assert.equal(inactiveTabTooltip(graph, graph.title), "Lore library / Graph");
+  assert.equal(inactiveTabTooltip(tool, tool.title), "Lore library / Dice · Roller");
+  assert.equal(inactiveTabTooltip(activeTab(restored), "Home"), "Home");
+  const entry = (section, view) => ({ location: { ...writing, section, view }, icon: { kind: "entity", section } });
+  assert.equal(
+    inactiveTabTooltip(entry("writing", "reference"), "Beta", "Reference"),
+    "Writing Studio / Reference pages / Beta",
+  );
+  assert.equal(inactiveTabTooltip(entry("writing", "custom"), "Beta", "Letters"), "Writing Studio / Letters / Beta");
+  assert.equal(inactiveTabTooltip(entry("timeline", "events"), "Beta", "Events"), "Timeline / Events / Beta");
+  const houses = [{ id: "a", name: "Renamed House", entity_type: "daena.houses:house" }];
+  assert.deepEqual(houseTreeTabPresentation(tree.location, houses), {
+    title: "Renamed House",
+    tooltip: "Houses / Tree / Renamed House",
+    icon: { kind: "entity", section: "houses", entityType: "daena.houses:house" },
+  });
+  assert.equal(
+    inactiveTabTooltip({ location: { ...plugin, section: "maps" }, icon: { kind: "entity" } }, "Beta"),
+    "Maps / Beta",
+  );
+}
 const settingsGeneral = { kind: "settings", section: "general" };
 const settingsAdvanced = { kind: "settings", section: "advanced" };
 const project = { kind: "project", section: "snapshots" };

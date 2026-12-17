@@ -252,8 +252,12 @@ group has its own workspace header and tab panel.
 - **Specialized surfaces** (Wiki, World graph, Chronology, Tree) carry the
   same view switcher in their own bar, beside the title.
 
-Right-click a tab or press Shift+F10 on it and choose **Duplicate tab**.
-In narrow windows, open the tabs menu to duplicate the active tab.
+At window widths of 1180px and below, each visible group has a tabs
+button. Its menu lists open tabs and the active tab's commands, including
+pinning, reordering, duplication and bulk close. Right-click a row or
+press Shift+F10 on it to manage that tab without switching to it.
+
+Choose **Duplicate tab** from the tabs menu or a tab's context menu.
 The copy has its own Back and Forward history and opens the same entry.
 It opens beside the original, or after the pinned tabs if the original
 is pinned. If the entry is already open in the other pane, that pane

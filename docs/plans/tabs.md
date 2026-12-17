@@ -5,22 +5,14 @@ views and settings, each in its own tab, managed from the topbar. The
 [side-by-side layout](side-by-side.md) adds a second group with its own
 strip, active editor and history.
 
-Status: slices 1 (chrome restyle) and 2 (tab model, `src/lib/navigation/tabs.ts`)
-done; slice 3 (one-tab wiring) done and checked in the real app; slice 4
-(multiple tabs) done and checked in the real app; slice 5 (management)
-done and checked in the real app; `+` adds at the far right; opening a
-workspace in a new tab no longer folds into an existing tab; "Open in new tab"
-in the rail and row menus; Close all tabs; copies of the current tab's
-entry; all checked in the real app. Slice 6 (shortcuts and the remaining
-open-in-new-tab paths) done and checked in the real app. Layout option A was chosen (tabs replace
-the breadcrumb in the topbar, workspace header compacted). All open decisions are settled (see Decisions).
+The six implementation slices and the eight fixes in 5.7a–c are in place.
+The [5.7d verification report](tabs-remaining-walkthrough.md#57d-verification)
+records desktop results and the checks that still need native hardware.
 
 ## Layout
 
-The chrome above the panes is about 290px today: topbar (58px), the workspace
-view row (Library / Wiki / Graph), then the large `WorkspaceHeader` (overline,
-serif title, description). A separate tab strip would add another row, and the
-breadcrumb would repeat the tab title. So the restyle is part of this work.
+Tabs replace the breadcrumb in the topbar. The compact workspace
+header keeps the view switcher and workspace actions on one row.
 
 - **Topbar, one row:** Back / Forward, the tab strip, then a compact Quick Open
   (icon and `⌘K`) and the project status as an icon with its tooltip. The
@@ -33,14 +25,17 @@ breadcrumb would repeat the tab title. So the restyle is part of this work.
 - **Unchanged:** the left rail, the three-pane workbench, the inspector, and
   the native title bar. Tabs in the macOS title bar (overlay title bar beside
   the traffic lights) is deferred.
-- **Narrow windows** (the existing 760px breakpoint): the strip collapses to one
-  button showing the active tab's title, which opens the tab list.
+- **Narrow windows.** At 1180px or less, each visible strip collapses to a
+  button showing the active tab. This matches the compact workbench layout
+  and stays reachable at the native minimum width of 1100px. The button
+  opens the tab list and all actions for the active tab. Right-click or
+  press Shift+F10 on a list row to manage it without switching tabs.
 
 ### Tab anatomy
 
 - Icon and title. Entity tabs use the entity type glyph and colour
-  (`EntityGlyph`); workspace and plugin tabs use the rail icon. Titles truncate
-  with a tooltip for the full name.
+  (`EntityGlyph`). Workspace and plugin tabs use the rail icon. The tooltip
+  shows the full location trail on active and inactive tabs and list rows.
 - The active tab is filled. Close (×) shows on the active and hovered tabs;
   middle-click also closes.
 - Pinned tabs show the icon only, sit at the left, and are skipped by Close
@@ -52,7 +47,8 @@ breadcrumb would repeat the tab title. So the restyle is part of this work.
 - The context menu includes Pin / Unpin, Duplicate tab, Move left, Move right,
   Close, Close others, Close to the right, Close all tabs (keeps pinned tabs)
   and Reopen closed tab.
-  Move to other side uses the same guards as the move shortcut.
+  Move to other side is disabled when the destination already has 100 tabs.
+  Keyboard focus follows a successful move to the destination group.
 - No unsaved-changes dot on inactive tabs: switching away flushes or asks, so
   only the active tab can be dirty, and it already shows the shell's save
   state.
@@ -75,10 +71,10 @@ breadcrumb would repeat the tab title. So the restyle is part of this work.
     row) and in the rail's right-click menu (Home, workspaces, tools);
   - in rich-text editors, `⌘`-click already follows a reference in the current
     tab, so a new tab is `⌘⇧`-click.
-- **Any number of tabs per plugin.** Two Writing tabs on different
-  manuscripts, or Lore library next to Lore graph, are fine: an inactive tab is
-  only a saved location. Only the active tab is live, so switching between two
-  tabs of the same plugin reloads its webview with the other tab's state.
+- **Each group holds up to 100 tabs.** Both groups can show the same
+  plugin with different entries. Writing and Language retain up to three
+  additional hidden webviews across both groups. World graph and
+  Chronology reload on return.
 - **One tab per entity view, on new-tab opens.** Opening something in a new
   tab (`⌘`-click, `⌘↵`, middle-click) when it is already open in another tab
   switches to that tab. Opening the current tab's own entry in a new tab
@@ -192,14 +188,15 @@ interface ShellTabsState {
 }
 ```
 
-Pure functions, with no Svelte or IPC: `openTab`, `activateTab`, `closeTab`,
-`closeOthers`, `closeToRight`, `reopenClosed`, `pinTab`, `moveTab`,
-`findTabFor(identity)`, `tabIdentity(location)`, `tabTitle(location, lookup)`,
-and `parseTabsState(raw)`, which validates stored state and drops malformed
-tabs.
+The pure reducers handle opening, duplication, activation, closing,
+reopening, pinning and reordering. `parseTabsState` validates saved
+state and drops malformed tabs. The shell rebuilds titles and location
+trails from the current entity names. A House tree uses its root even
+when the Houses entry view retains a different selection.
 
-`tabIdentity` decides "already open": kind, section, plugin key and entity id,
-ignoring scroll, collection query and pane widths.
+`tabIdentity` distinguishes workspace tabs by section, view and entity
+ID, and plugin tabs by plugin view key and entity ID. Scroll position,
+collection query and pane widths do not affect identity.
 
 The reducer supports `moveTabToGroup`, `focusGroup` and `setSplitRatio`.
 The shell displays one strip per visible group. An entry guard
@@ -297,17 +294,12 @@ the sending instance to choose the tab history.
    nodes, and `⌘⇧`-click in editors (slice 4 covers the rail, collection
    rows, Quick Open and the hover card).
 
-### Later
+### Related work
 
-- **Keep-alive webviews.** Done (`docs/plans/keep-alive-webviews.md`). The last
-  three Writing and Language webviews stay hidden instead of closing, so
-  returning to a Writing or Language tab is instant and keeps the editor's undo
-  history. Per-instance labels (`plugin:<id>:<instance>`), host messages
-  addressed to an instance, and an LRU pool that suspends on hide. Broker
-  sessions are per origin.
-- **Side-by-side.** The split layout, group stores and simultaneous native
-  views are in place through 5.5. Step 5.6 adds move and focus shortcuts
-  and the macOS Window menu items. Duplicate tab is available from the tab menu.
+- [Keep-alive webviews](keep-alive-webviews.md) describes per-instance
+  routing, eviction and how Writing preserves undo history.
+- [Side-by-side tabs](side-by-side.md) covers the split layout, group
+  stores, concurrent native views, keyboard focus and moving tabs.
 
 ## Verification
 

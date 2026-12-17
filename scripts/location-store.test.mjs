@@ -79,6 +79,7 @@ const fireTimers = () => {
 const { LocationStore, isRevisionConflict, emptyEntityPage, specializedSurfaceKeyForLocation } =
   await import("../src/lib/location/location-store.svelte.ts");
 const { ReactiveContextState } = await import("./location-store-reactive.svelte.ts");
+const { houseTreeTabPresentation } = await import("../src/lib/shell/breadcrumbs.ts");
 const { flushSync, tick: svelteTick } = await import("svelte");
 const {
   collectionPaneDefault,
@@ -1669,6 +1670,28 @@ async function openEntry(fixture, id = "a") {
   await svelteTick();
   assert.equal(store.collectionListElement.scrollTop, 240);
   assert.equal(store.collectionScrollBySection.lore, 240);
+  store.destroy();
+}
+
+// Tree and Houses retain separate targets. Switching the entry must not rename the tree tab.
+{
+  const { store, state } = createFixture();
+  const house = (id) => entity(id, { name: "House " + id, entity_type: "daena.houses:house" });
+  state.entities = [house("A"), house("B")];
+  await store.switchSection("houses");
+  await store.switchHousesView("tree");
+  store.treeRootId = "A";
+  store.clearSelection();
+  const live = () => houseTreeTabPresentation(store, state.entities);
+  assert.equal(live().tooltip, "Houses / Tree / House A");
+  await store.switchHousesView("houses");
+  await store.selectEntity(state.entities[1], false);
+  await store.switchHousesView("tree");
+  assert.equal(store.selected.id, "B");
+  assert.equal(live().tooltip, "Houses / Tree / House A");
+  assert.deepEqual(houseTreeTabPresentation(store.currentShellLocation(), state.entities), live());
+  await store.switchHousesView("tree");
+  assert.equal(live().tooltip, "Houses / Tree", "a rootless tree ignores the retained selection");
   store.destroy();
 }
 

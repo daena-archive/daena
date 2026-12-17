@@ -79,6 +79,12 @@ toggle with a two-pane icon and the other group's tab count that
 switches to the other group. Widening the window brings the split back. The
 groups themselves never merge on their own.
 
+The compact tab button uses the window width (1180px or less). Folding
+uses the space left after the rail (less than 960px). At 1180px with a
+220px rail, both compact buttons fit. At 1179px the split folds. Crossing
+that boundary in either direction dismisses an open tab menu and returns
+focus to the active group's visible control.
+
 ### Shortcuts
 
 | Action                        | macOS        | Windows / Linux |
@@ -209,6 +215,10 @@ and maps without prompting each editor.
    menu items, plugin key forwarding, `UI_UX.md` and `tabs.md` updates.
 
 ## Verification
+
+See the [5.7d verification report](tabs-remaining-walkthrough.md#57d-verification)
+for the fullscreen, overlay and keyboard results. The following checks
+also apply to native Windows and Linux builds.
 
 - Unit: the store (select, dirty, autosave, conflict, restore), the tabs
   reducers for two groups (move, close last tab of a group, focus, storage

@@ -524,8 +524,12 @@ same hashes. `DAENAPW1` sources are rejected as an unsupported
 version.
 
 Climate, hydrology and hazard products are drawn on a fixed 1024×512
-cell-centred equirectangular view; Atlas uses its own 384×192 view. Tools
-(Find Place, routes, regions, claims) work on the canonical cube cells.
+cell-centred equirectangular view. Tools (Find Place, routes, regions,
+claims) and Atlas Studio's Imagery and Elevation styles use the canonical
+cube cells. The legacy Atlas renderer still uses a 384×192 view for
+other Studio styles and static export. The [Atlas redesign plan](../plans/atlas-redesign.md)
+tracks the remaining differences between Studio and export.
+
 Derived products are disposable and cached under `.daena/`. Every derivation
 version is part of the cache key, so a version change misses the cache and
 refills it instead of mixing semantics.

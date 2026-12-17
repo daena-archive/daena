@@ -1,12 +1,83 @@
 # World engine: emergent physical worlds at real-world scale
 
-Status: phases A–E are built (terrain; climate, water and ice; presets;
-hazards; integration, E1–E8). The engine is `crates/daena-worldgen`;
-`crates/daena-physical` is its product facade, and the old `daena-physical`
-generator was deleted in E8. Open realism work is under "Known realism gaps,
-deferred to after E8".
+## Delivery plan after E8
 
-Decisions (2026-11-08):
+Baseline on 2026-12-17 at `ba243ab`. Phases A–C, D1 and E1–E8 are built.
+`daena-worldgen` generates terrain, climate, water, ice, biomes and hazards.
+`daena-physical` serves the product from accepted `DAENAPW2` sources.
+Find Place, routes, regions, claims and event materialization already use
+the engine. New maps have the November epoch forcing defaults. The remaining
+work spans presentation, authored history and physical modelling.
+
+### Recommended order
+
+1. **Keep Atlas layer choices across presets and export requests.** Start
+   with [Atlas 3c](atlas-redesign.md#3c-preserve-the-visible-layers).
+   Switching off Streams changes the view, but the export request does
+   not record that choice. Give Studio, presets and export one way to
+   describe the visible layers before adding more switches.
+2. **Render the same geography in Studio and export.** Prove regional
+   Imagery PNG first, then extend to other styles, projections and formats.
+   [Atlas delivery order](atlas-redesign.md#delivery-order) also covers the
+   outstanding water and ice defects, labels, thematic fields, inspector,
+   resource limits and retirement of the old renderer.
+3. **Show accepted history on the map (L5).** Start with a materialized
+   earthquake. Select its epicentre, open the existing event and return to
+   the same map and epoch. Filter by recorded time and distinguish the event
+   from the seismic hazard layer. Then cover eruptions, storm tracks and
+   floods using the geometry each record actually stores. Show a point when
+   only an anchor survives. Never resample history to draw a missing track.
+   This can start after the layer contract, independently of print export.
+4. **Connect hazards to consequences (D2 and D7).** First add tsunami
+   exposure as a bounded, deterministic field. Compare low coasts connected
+   by ocean to a subduction source with high or sheltered sites. Then let a
+   qualifying accepted quake propose a dated effect area with an explanation.
+   Test an ineligible offshore quake, rejection without writes and repeated
+   acceptance without duplicates. L5 draws the accepted effect separately.
+   D7 can also start with shaking from existing events without waiting for D2.
+5. **Give authored roads a history (L3).** This can proceed independently
+   of new hazards. Resolve start, optional end and status once for both
+   display and routing. Test undated roads, boundary years, closure and
+   reopening. A Timeline link can explain a transition. A hazard or a
+   change of sea level cannot close a road on the author's behalf.
+
+[Remaining product roadmap](PHYSICAL_WORLD_ROADMAP.md) defines L5, D7 and
+L3. Follow the first consequence with landslide and damage proposals and
+bounded volcanic cooling. Test recovery to baseline after the forcing ends.
+Keep any effect on authored places or roads subject to explicit acceptance.
+Check navigation from Lore and Timeline while focus changes between panes.
+Disabling either plugin must leave accepted records intact.
+
+### Engine work that can proceed independently
+
+| Work | First experiment | Evidence to keep |
+| --- | --- | --- |
+| Epoch response | Compare stored forcing with realised global temperature and sea level on new and pre-calibration maps. Decide whether to solve for a target response before offering any explicit conversion. | Replay offsets in both orders, including zero and −21,000 years. Preserve accepted source bytes and report freeze-outs by seed. |
+| Climate | Reproduce the [realism measurements](#known-realism-gaps-deferred-to-after-e8) with a tracked harness for Earthlike seeds 1–7 at `n = 512`. Try upwind ocean heat transport before changing biome thresholds. | Compare winter and summer bias, hot desert and rainforest shares, polar rain and coastal asymmetry. Check dry belts, storm tracks and cold-world ice drift across presets. |
+| Lakes and terrain | Compare outlet selection with routing's water balance on giant closed basins. Check rift channels and lake elongation. Prototype irregular plate boundaries before changing island arcs. | Record giant lake counts, lake area, outline shape, island sizes and highland share. Review seed 5 for flooded rift traces. |
+| Other [D2 fields](#hazards-phase-d) | Add severe convection and tornado potential, landslide risk and avalanche risk separately. | Test moist versus dry interiors, wet versus dry slopes and snowy versus bare slopes. Measure generation cost and check hashes across thread counts. |
+| Planet settings | Prototype sea level from a water inventory alongside the current land-fraction solver. | Sweep inventory at fixed terrain, check monotonic inundation and compare all eight presets before proposing a settings change. |
+
+Continental drift, crustal loading by spatial ice sheets and slow geological
+climate drivers remain research questions. Moving accepted terrain during
+playback would require revisiting [ADR 0004](../adr/0004-physical-world-authority-and-determinism.md).
+
+### Release checks
+
+- Keep Atlas detail disposable. Changes to engine outputs need an explicit
+  version and a decision on existing source hashes **before** changing the
+  algorithm. Test a previously accepted source, cold and warm caches,
+  different worker counts and the same epoch reached by different paths.
+- For durable changes, accept in a disposable project, checkpoint, remove
+  `.daena/` and reopen. Compare identity, overlays, events, links and road
+  history. Exercise external edits and malformed input as well as a clean
+  round trip. Follow [storage rules](../storage/STORAGE.md).
+- Recheck [E8 budgets](#e8-notes) at both production resolutions. Record
+  generation, epoch and render peaks separately. Keep the 8 s generation,
+  1.5 GiB working memory and 32 MiB source limits. Measure Windows memory
+  retention as well as macOS before claiming cross-platform headroom.
+
+## Original decisions (2026-11-08)
 
 - New crate, integrated in phase E.
 - Default resolution `n = 512` (~20 km cells); `n = 1024` (~10 km) is the
@@ -298,6 +369,9 @@ heat diffusion between cells, which is a larger physics change and costs more
 per month than this step.
 
 ## Remaining work (2026-11-09)
+
+Historical snapshot before D1, the performance pass and integration. Use
+the [delivery plan](#delivery-plan-after-e8) for current priorities.
 
 Phases A–C are built. Order to finish the engine, decided 2026-11-11:
 phase D parity hazards, then phase E integration, then the new hazards. The

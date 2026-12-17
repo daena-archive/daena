@@ -1,6 +1,13 @@
 # Atlas redesign: layered maps on the world engine
 
-Status: proposal (2026-11-21). Decisions taken with the user:
+Status on 2026-12-17 at `ba243ab`. Phases 1, 2a–2b and 3a–3b are in
+Studio. Imagery and Elevation use canonical terrain through zoom 12.
+Thematic styles still use the older renderer through zoom 8. Static export
+still uses that renderer, including the relief palette for Imagery.
+See the [world engine delivery plan](world-engine.md#delivery-plan-after-e8)
+for work outside Atlas.
+
+Original design decisions (2026-11-21):
 
 - Deterministic detail to zoom 12 (about 40 m per pixel at the equator).
 - Hybrid layering: Rust renders raster terrain and thematic tiles, and
@@ -13,7 +20,73 @@ consumer, world-space geography, isolated PRF domains, captured sessions) and
 the Atlas section of [`MAPS.md`](../maps/MAPS.md). This plan changes how Atlas
 makes geography, not who owns it.
 
-## What is wrong today
+## Delivery order
+
+### 3c. Preserve the visible layers
+
+**Reproduction to automate.** Open Imagery at zoom 10, turn Streams off,
+turn Contours on and leave one authored overlay visible. Save a preset,
+switch styles, reload it and open Export. Repeat with all six terrain
+switches off. Verify the visible layers and both regional and whole-world
+requests. The all-off case must still show the base map.
+
+The gap crosses three boundaries.
+
+- In [AtlasStudioView.svelte](../../src/lib/maps/atlas/AtlasStudioView.svelte),
+  the six switches drive OpenLayers directly. `atlasLayerIds()` reads the
+  other layer list and authored overlays. Applying a preset updates that
+  list while `applyTerrainDefaults` can reset the switches.
+- [Studio request normalization](../../crates/daena-core/src/maps/atlas.rs)
+  treats an empty list as defaults. Preserve old preset semantics and
+  distinguish an omitted choice from an explicit empty selection in the
+  new contract.
+- [Render requests](../../crates/daena-atlas/src/request.rs) recognise
+  `coastlines`, while [vector tiles](../../crates/daena-atlas/src/terrain/vectors.rs)
+  use `coastline`. Streams have a tile but no render role. Graticule is
+  drawn by the client. Keep authored layer IDs separate from these roles.
+
+First add failing round-trip fixtures for both cases. Define a versioned
+selection shared by the style defaults, controls, preset reader and writer,
+and export request. Validate supported roles in Rust and expose style-specific
+zoom and layer capabilities to the UI. Keep ordinary vector toggles local
+without reopening the session. Until a renderer supports a requested layer
+or style, explain the limitation before export instead of silently substituting
+another result.
+
+**Acceptance.** Old presets still load, new presets survive a clean checkpoint
+rebuild and both export requests carry the visible choices. Verify in Tauri
+with different maps in two panes. Change the epoch and layers in one pane,
+then refresh a stale session, fold and restore the split, and cancel leaving
+a dirty overlay. The other pane keeps its own view and draft. Respect the
+single-editor rule when opening the same map twice.
+
+### After 3c
+
+| Order | Work | Acceptance |
+| --- | --- | --- |
+| 5a | Render a regional Web Mercator Imagery PNG from the same captured terrain, selection and authored overlays as Studio. | At matched scale compare a river mouth, a lake, a contour and a hidden stream. Verify old captures stay stable after an edit and refreshed captures include it. |
+| 2c | Finish water and ice. Check pit breaches, straight tributaries and dense flatland trees, single-cell lakes, ice bars and cube-face creases. Derive the ice edge from the same mask as the raster. | Compare the [2b measurements](#status) with the same fixture, including the 18.5% rising steps drawn at zoom 12. Reduce climbs while preserving joins, cell-centre classes and seam continuity. Keep tributaries display-only. |
+| 3d | Add stable labels, authored point and line composition, hillshade and ice controls. Handle queue saturation with bounded retry for visible tiles and cancel obsolete requests. | No duplicate labels or overlays at tile edges. Fast pans recover without holes. An expired session cannot paint into a new one. |
+| 4 | Move biome first, then seasonal climate, hydrology, bathymetry, storms and hazards. Match legends and inspect values to the captured epoch. Inventory winds, tectonics, volcanoes, political and antique styling and debug views before removing any fallback. | Check each bundled style at both resolutions against source samples and rendered references. Explicitly document any retired diagnostic. |
+| 5b | Extend 5a to all supported styles, projections and extents. Add SVG and PDF with vector paths, labels and provenance. | Review a full world and a regional print across PNG, SVG and PDF. Check matching anchors, layer order, epoch, cache rebuild and native save or cancel. |
+| 6 | Retire legacy preparation and detail after parity. Version the renderer and caches, then update ADR 0005 and Maps. | Test existing presets and stored constraints, including unsupported combinations. Measure cold and warm sessions, export and cancellation before deleting the old path. |
+| 7 | Later, use the tiles in the physical editor. | Verify click readouts, claims, region proposals, routing, detachment and overlay undo against canonical cells. |
+
+Water and ice work can proceed alongside 5a. Preserve stored constraints
+until the [open questions](#open-questions) are settled. In particular,
+avoid dropping `ForceLake` or `FreezeErosion` during preset or cache migration.
+
+For each renderer change, use seed 831429 and two contrasting worlds at
+`n = 512` and `1024`, present and −8,000 years. Compare zooms 2, 5, 8,
+10 and 12, including adjacent tiles and the antimeridian. Record cold
+raster and vector timings separately by device scale. Compare the original
+50 ms raster goal with the later scale-2 median/worst figures below and
+check the 15 ms vector budget. Measure the shared tool surface, terrain,
+stream cache and two live panes together. The [E8 peak](world-engine.md#e8-notes)
+of 1.64 GB live was for legacy epoch preparation. Remeasure against the
+1.5 GiB working limit on the new path.
+
+## Original rendering problems
 
 Rendered from seed 831429 at `n = 512` on 2026-11-21:
 
@@ -228,6 +301,9 @@ zoom-driven detail.
 
 ## Phases
 
+The original phase numbers group related work. Follow the
+[delivery order](#delivery-order) above for the next implementation steps.
+
 Each phase is reviewed with rendered images, a tile-seam check and timings.
 
 1. **Surface and terrain.** The `AtlasSurface`, the cube-face sampler, the
@@ -313,9 +389,10 @@ served by the terrain renderer up to zoom 12. A Studio session is either
 - **Inspect and region proposal** read the terrain's `ToolSurface`. The
   inspect readout shows the detailed elevation and the cell's climate. It
   has no winds, seasonal climate, storms, tributaries or orometry.
-- **Vectors** are the phase 3b tiles: coastline, lakes, rivers and contours,
-  plus the existing graticule. Imagery turns rivers on. Elevation also turns
-  on coastline, lakes and contours. The graticule stays off. Toggles do not
+- **Vectors** include the phase 3b coastline, lakes, rivers and contours,
+  phase 2b streams and the existing graticule. Imagery turns rivers and
+  streams on. Elevation also turns on coastline, lakes and contours.
+  The graticule stays off. Toggles do not
   reopen the session.
 - **Not on terrain styles yet:**
   - labels;
@@ -330,7 +407,8 @@ served by the terrain renderer up to zoom 12. A Studio session is either
     session's `max_zoom` instead.
 
 **Phase 3b (vector tiles).** Terrain sessions serve
-`/{z}/{x}/{y}.{layer}.json` for `coastline`, `lakes`, `rivers` and `contours`.
+`/{z}/{x}/{y}.{layer}.json` for `coastline`, `lakes`, `rivers`, `contours`
+and, since phase 2b, `streams`.
 Each tile is a GeoJSON `FeatureCollection` in lon/lat. Coast, lakes and
 contours are marching squares on a lattice of one node every two scale-1
 pixels, with a one-node halo, sampled the same way as the raster. Rivers are

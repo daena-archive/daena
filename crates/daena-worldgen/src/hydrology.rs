@@ -393,8 +393,12 @@ fn settle_water(
             q[dest] += q[c];
         }
     }
-    let discharge = q.iter().map(|value| value / YEAR_SECONDS).collect();
-    Ok((lakes, lake_id, lake_exit, discharge))
+    // Keep one discharge buffer. The annual volumes are dead once routing
+    // finishes, before allocating the ice mass balance on the same grid.
+    for value in &mut q {
+        *value /= YEAR_SECONDS;
+    }
+    Ok((lakes, lake_id, lake_exit, q))
 }
 
 fn lowest_cell(cells: &[u32], elevation: &[f32]) -> u32 {
@@ -552,7 +556,14 @@ fn cover_ice(
             }
         }
     }
-    let mut cover = vec![0u8; n];
+    // Only the sign of the routed ice flux survives. Release its buffer
+    // before growing connected ice sheets.
+    let mut cover: Vec<u8> = q
+        .iter()
+        .zip(ocean)
+        .map(|(&flux, &sea)| u8::from(sea == 0 && flux > 0.0))
+        .collect();
+    drop(q);
     let mut seen = vec![false; n];
     let mut region = Vec::new();
     for start in 0..n {
@@ -584,11 +595,6 @@ fn cover_ice(
             for &c in &region {
                 cover[c] = 2;
             }
-        }
-    }
-    for cell in 0..n {
-        if cover[cell] == 0 && ocean[cell] == 0 && q[cell] > 0.0 {
-            cover[cell] = 1;
         }
     }
     Ok(cover)

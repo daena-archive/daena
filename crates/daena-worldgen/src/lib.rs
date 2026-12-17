@@ -1122,7 +1122,6 @@ impl World {
             &self.grid,
             &self.climate_field,
             &self.elevation_m,
-            &self.ocean,
             &self.settings.planet,
             cell as usize,
             month,

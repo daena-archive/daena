@@ -465,9 +465,12 @@ fn earthquakes(input: &HazardIn<'_>) -> Result<(Vec<f32>, Vec<u8>, QuakeOut), Wo
         .par_chunks(chunk_size)
         .map(|records| {
             let mut density = vec![0.0f32; n_t];
-            let mut visited = vec![0u32; n_t];
+            // These temporary visit stamps overlap the published monthly
+            // climate. Keep them narrow across the twelve parallel chunks.
+            // The existing wrap check clears stale stamps before reuse.
+            let mut visited = vec![0u16; n_t];
             let mut queue = VecDeque::new();
-            let mut generation = 0u32;
+            let mut generation = 0u16;
             for rec in records {
                 generation = generation.wrapping_add(1);
                 if generation == 0 {
@@ -498,6 +501,7 @@ fn earthquakes(input: &HazardIn<'_>) -> Result<(Vec<f32>, Vec<u8>, QuakeOut), Wo
             density
         })
         .collect();
+    drop(positions);
     let mut combined = vec![0.0f64; n_t];
     for part in partials {
         for (total, value) in combined.iter_mut().zip(part) {
@@ -513,6 +517,7 @@ fn earthquakes(input: &HazardIn<'_>) -> Result<(Vec<f32>, Vec<u8>, QuakeOut), Wo
         let fy = (f64::from(j) + 0.5) / f64::from(scale);
         *slot = tgrid.sample_at(&density_t, face, fx, fy);
     });
+    drop(density_t);
     let chunks = n.div_ceil(HAZARD_CHUNK);
     let sums: Vec<(f64, f64)> = (0..chunks)
         .into_par_iter()
@@ -537,7 +542,8 @@ fn earthquakes(input: &HazardIn<'_>) -> Result<(Vec<f32>, Vec<u8>, QuakeOut), Wo
         0.0
     };
     let convergent_distance = convergent_distance(&tgrid, tectonics);
-    let mut rate = vec![0.0f32; n];
+    // Convert the unit density in place after the area reduction.
+    let mut rate = unit;
     let mut hazard = vec![0u8; n];
     let centre =
         QUAKE_CONVERGENT_RATE_KM / (QUAKE_WIDTH_CONVERGENT_KM * std::f64::consts::PI.sqrt());
@@ -550,12 +556,9 @@ fn earthquakes(input: &HazardIn<'_>) -> Result<(Vec<f32>, Vec<u8>, QuakeOut), Wo
             let start = chunk * HAZARD_CHUNK;
             let mut total = 0.0;
             let mut near = 0.0;
-            let values = &unit[start..start + rates.len()];
-            for (offset, ((rate, hazard), value)) in
-                rates.iter_mut().zip(hazards).zip(values).enumerate()
-            {
+            for (offset, (rate, hazard)) in rates.iter_mut().zip(hazards).enumerate() {
                 let cell = start + offset;
-                let density = QUAKE_CONVERGENT_RATE_KM * f64::from(*value) + floor;
+                let density = QUAKE_CONVERGENT_RATE_KM * f64::from(*rate) + floor;
                 *rate = density as f32;
                 *hazard = quantize(1.0 - (-density / saturation).exp());
                 let mass = density * grid.area_m2(cell as u32) / 1.0e6;
@@ -595,9 +598,9 @@ fn splat_quake(
     kernel: &QuakeKernel,
     strength: f64,
     density: &mut [f32],
-    visited: &mut [u32],
+    visited: &mut [u16],
     queue: &mut VecDeque<(u32, f64)>,
-    generation: u32,
+    generation: u16,
 ) {
     queue.clear();
     queue.push_back((start, 0.0f64));

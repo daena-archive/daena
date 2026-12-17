@@ -515,6 +515,100 @@ fn temperature_offset_is_monotonic() {
     );
 }
 
+#[test]
+fn a_cold_shelf_freezes_through_while_deeper_water_keeps_growing() {
+    let grid = CubeSphere::new(16, RADIUS).unwrap();
+    let n = grid.cell_count();
+    let ocean = vec![1; n];
+    let planet = PlanetSettings {
+        temperature_offset_c: -40.0,
+        axial_tilt_deg: 0.0,
+        eccentricity: 0.0,
+        ..earth_orbit()
+    };
+    let mut elevation = vec![-500.0; n];
+    let shelf = grid.cell_at(crate::direction_from_lat_lon(80.0, 0.0)) as usize;
+    let deep = grid.cell_at(crate::direction_from_lat_lon(-80.0, 0.0)) as usize;
+    elevation[shelf] = -0.125;
+    let field = coarse_with(
+        &grid,
+        &elevation,
+        &ocean,
+        &planet,
+        &ClimateOptions::published(),
+        &|| false,
+    )
+    .unwrap();
+    let cap = 0.125 * 1025.0 / 910.0;
+    for m in 0..12 {
+        let i = m * n + shelf;
+        assert!((field.sea_ice_thickness_m[i] - cap).abs() < 1e-6);
+        assert_eq!(field.s_ocean[i], 1.0);
+        assert!(field.sea_ice_thickness_m[m * n + deep] > 1.0);
+        assert_eq!(field.s_land[i], 0.0);
+    }
+}
+
+#[test]
+fn sea_ice_volume_and_extent_follow_the_pack_on_different_orbits() {
+    let grid = CubeSphere::new(32, RADIUS).unwrap();
+    let n = grid.cell_count();
+    let ocean: Vec<u8> = (0..n)
+        .map(|i| u8::from(grid.lat_lon(i as u32).1.abs() > 0.8))
+        .collect();
+    let mut thawing = false;
+    for (orbit, tilt, offset) in [(0.5, 0.0, 15.0), (1.0, 23.44, -15.0), (2.0, 60.0, -5.0)] {
+        let planet = PlanetSettings {
+            orbit_au: orbit,
+            star_luminosity: orbit * orbit,
+            eccentricity: 0.2,
+            axial_tilt_deg: tilt,
+            temperature_offset_c: offset,
+            ..earth_orbit()
+        };
+        planet.validate().unwrap();
+        let elevation: Vec<_> = ocean.iter().map(|&w| -1000.0 * f32::from(w)).collect();
+        let field = coarse_with(
+            &grid,
+            &elevation,
+            &ocean,
+            &planet,
+            &ClimateOptions::published(),
+            &|| false,
+        )
+        .unwrap();
+        assert_eq!(field.sea_ice_thickness_m.len(), 12 * n);
+        let summary =
+            crate::climate::downscale(&grid, &elevation, &ocean, &planet, &field, &|| false)
+                .unwrap();
+        for cell in 0..n {
+            let months = (0..12)
+                .filter(|&m| {
+                    f64::from(field.s_ocean[m * n + cell]) >= crate::climate::SEA_ICE_EXTENT
+                })
+                .count();
+            assert_eq!(usize::from(summary.sea_ice_months[cell]), months);
+        }
+        let mut peak = 0.0_f32;
+        for (i, &h) in field.sea_ice_thickness_m.iter().enumerate() {
+            let ice = field.s_ocean[i];
+            assert!(h.is_finite() && h >= 0.0 && (0.0..=1.0).contains(&ice));
+            assert_eq!(h == 0.0, ice == 0.0);
+            if ocean[i % n] == 0 {
+                assert_eq!(h, 0.0);
+            }
+            thawing |= ice > 0.15 && field.t_c[i] > 0.0;
+            peak = peak.max(h);
+        }
+        if offset > 0.0 {
+            assert_eq!(peak, 0.0);
+        } else {
+            assert!(peak > 0.0);
+        }
+    }
+    assert!(thawing, "a persistent pack should survive some warm months");
+}
+
 fn ice_months(world: &World) -> f64 {
     let mut sum = 0.0;
     let mut area = 0.0;
@@ -541,6 +635,10 @@ fn climate_matches_across_thread_counts() {
     assert_eq!(one.climate_field.q_wm2, four.climate_field.q_wm2);
     assert_eq!(one.climate_field.s_land, four.climate_field.s_land);
     assert_eq!(one.climate_field.s_ocean, four.climate_field.s_ocean);
+    assert_eq!(
+        one.climate_field.sea_ice_thickness_m,
+        four.climate_field.sea_ice_thickness_m
+    );
     assert_eq!(one.climate_field.maritime, four.climate_field.maritime);
 }
 
@@ -689,7 +787,7 @@ fn derived_earth_orbit() {
     assert!((planet.month_seconds() * 12.0 - planet.year_seconds()).abs() < 1e-6);
 }
 
-/// Climate cells whose annual sea-ice state disagrees with every neighbour.
+/// Ocean cells whose annual sea-ice state disagrees with every wet neighbour.
 fn isolated_ice_flips(world: &World) -> (usize, usize) {
     let field = &world.climate_field;
     let grid = &field.grid;
@@ -702,16 +800,23 @@ fn isolated_ice_flips(world: &World) -> (usize, usize) {
         .collect();
     let mut flips = 0;
     for cell in 0..n {
-        let neighbours: Vec<u32> = grid
+        // A dry island in the pack has no ocean to freeze.
+        if field.ocean_fraction[cell] == 0.0 {
+            continue;
+        }
+        let mut wet = grid
             .neighbors(cell as u32)
             .into_iter()
-            .filter(|nb| *nb != crate::grid::NONE)
-            .collect();
-        if neighbours.iter().all(|nb| icy[*nb as usize] != icy[cell]) {
+            .filter(|&nb| nb != crate::grid::NONE && field.ocean_fraction[nb as usize] > 0.0)
+            .peekable();
+        if wet.peek().is_some() && wet.all(|nb| icy[nb as usize] != icy[cell]) {
             flips += 1;
         }
     }
-    (flips, n)
+    (
+        flips,
+        field.ocean_fraction.iter().filter(|&&w| w > 0.0).count(),
+    )
 }
 
 /// Cold, bistable planets must not leave single climate cells on the other
@@ -1293,7 +1398,7 @@ fn perennial_seasonal(field: &ClimateField, weights: &Weights) -> (f64, f64) {
     for cell in 0..n {
         let mut months = 0u8;
         for month in 0..12 {
-            if field.s_ocean[month * n + cell] >= 0.5 {
+            if f64::from(field.s_ocean[month * n + cell]) >= crate::climate::SEA_ICE_EXTENT {
                 months += 1;
             }
         }
@@ -1503,6 +1608,9 @@ fn continent_climate(planet: PlanetSettings, ridge_m: f32) -> ClimateField {
     for cell in 0..n {
         let lon = grid.lat_lon(cell as u32).1.to_degrees();
         ocean[cell] = u8::from(lon.abs() > 45.0);
+        if ocean[cell] == 1 {
+            elevation[cell] = -1000.0;
+        }
         if (-45.0..-41.0).contains(&lon) {
             elevation[cell] = ridge_m;
         }
@@ -1716,9 +1824,10 @@ fn seasonal_winds_remain_tangent_on_small_fast_and_large_slow_planets() {
         let ocean: Vec<_> = (0..n)
             .map(|i| u8::from(grid.lat_lon(i as u32).1.abs() > 0.8))
             .collect();
+        let elevation: Vec<_> = ocean.iter().map(|&w| -1000.0 * f32::from(w)).collect();
         let field = coarse_with(
             &grid,
-            &vec![0.0; n],
+            &elevation,
             &ocean,
             &planet,
             &ClimateOptions::published(),

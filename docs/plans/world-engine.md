@@ -312,7 +312,7 @@ settings). Calibrating them exposed four climate faults, fixed here:
   only, and is solved with the atmosphere by alternating implicit solves.
   The ocean takes about a fifth of the transport (diffusivity 0.12 against
   0.375 for the atmosphere, which together keep Earth's total).
-- **Insulating sea ice.** Ice hides 70 % of the ocean's extra heat capacity
+- **Insulating sea ice.** In this early experiment ice hid 70 % of the ocean's extra heat capacity
   from the air, so winters over the pack are cold and the ice melts back in
   summer. Earthlike's sea ice went from 53 M km² perennial and 2 M km²
   seasonal to 12 M km² and 20 M km² (Earth: a few and about 25–30).
@@ -367,7 +367,7 @@ and −8 and −15 °C with albedo from the 3×3 mean of cover. The wider ramps
 settle but leave Earthlike at 2.2–4.5 M km² of annual sea ice and little or no
 perennial ice; −20 °C warms the Earthlike median by about 1.3 K. Smoothing
 the −8 °C rule (R3) keeps Earthlike at 19.9 M km² (20.7 before) and roughly
-halves the tail, but does not remove it. R3 is now the cover rule.
+halves the tail, but does not remove it. R3 set the cover in this study. The current solver keeps the ramp for initialisation and evolves [sea ice thickness](world-engine-realism.md#sea-ice-thickness-and-latent-heat) thereafter.
 
 The published state is defined by the schedule, not the attractor: the
 annual-mean equilibrium start, the published 20-year pass (erosion 10 years,
@@ -421,8 +421,8 @@ items below are open but do not block that order.
      Archipelago and Water world share their continents, and island arcs
      stay modest at low land fractions (phase A);
    - dry-belt edges over the ocean are sharper than Earth's (phase B);
-   - sea ice has no thickness or latent heat, so near the pole it melts back
-     as readily as at its edge (phase C);
+   - [sea ice thickness and latent heat](world-engine-realism.md#sea-ice-thickness-and-latent-heat)
+     are modelled locally. Ice export, snow on the pack and salinity remain open.
    - the original 40-year pass left up to 4 K of drift at ice fronts.
      [Local mixing](world-engine-realism.md#local-heat-exchange-and-ice-drift)
      reduces the drift. Moving fronts remain possible at year 20.
@@ -602,8 +602,12 @@ windward/leeward corrections.
   mixes the resulting temperatures between cells sharing an edge before
   snow and ice update. Ocean cells also exchange heat with the ocean
   mean of their latitude band during the energy solve.
-  Snow and sea ice respond to elapsed time and the 3×3 neighbourhood
-  temperature. Sea-ice albedo uses a water-area-weighted mean of cover.
+  Snow responds to elapsed time and the 3×3 neighbourhood temperature.
+  Sea ice exchanges latent heat with the local balance over the orbital
+  sector. Available water volume limits ice growth on shelves. Effective
+  thickness sets fractional cover for insulation, evaporation,
+  maritime exchange and the water-area-weighted mean albedo. The fine
+  grid counts months with at least 15% ice cover over water.
   Annual peak regional temperatures and fine land heights set the glacier
   fraction for the following year. Ice–albedo feedback can still take a
   cold preset into a snowball state. Greenhouse strength shifts `A`. Lapse rate
@@ -1463,8 +1467,8 @@ them with the history metrics.
    including dry depressions, not only the connected ocean. The source stores
    the same value and decode checks it.
 3. Land ice and thermal expansion are changes relative to epoch zero, so
-   epoch zero is exactly the present world. The engine has no ice thickness,
-   so there is no climate-derived ice volume. The product's current solve
+   epoch zero is exactly the present world. The engine has no land ice thickness,
+   so there is no climate-derived land ice volume. The product's current solve
    withholds a volume from its own ice-thickness model, which goes away
    (decided 2026-11-11, open question 13):
    - `I_eq(t) = land_ice_volume(I_ref, T_lag(t), forcing)`, the existing

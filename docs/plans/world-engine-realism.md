@@ -438,7 +438,7 @@ are unchanged.
   radius or a long step makes the coupling strong. The powers cancel
   across every edge, including at cube corners.
 
-Seasonal snow and sea ice now relax with elapsed time. The half-life is
+In this experiment seasonal snow and sea ice relaxed with elapsed time. The half-life is
 one twelfth of a Julian year, preserving the old response on a circular
 one-year orbit. A short perihelion sector changes cover less than a long
 aphelion sector under identical forcing. The annual equilibrium iteration
@@ -450,7 +450,7 @@ After a full summer in both hemispheres, apply the existing 0 to −4 °C
 ramp at each fine land height using the warmest regional temperature.
 Average by land area to determine next year's cover. This lets peaks
 remain icy over bare valleys. It models fractional cover for albedo.
-It does not evolve ice thickness or the latent heat of melting.
+Land glaciers still have no thickness or latent heat of melting.
 
 ### Fixed surfaces
 
@@ -561,6 +561,209 @@ Filled elevations are selected from the original single-precision
 heights, so hydrology reuses that buffer and retains double precision
 for spill comparisons. All twelve non-timing reports matched those
 from the same solver before the flood storage change.
+
+## Sea ice thickness and latent heat
+
+The [review](#review-of-thickness-and-heat-exchange) below describes
+the current depth limit, heat partition and measurements. The first
+implementation provides a baseline for those changes.
+
+[The sea ice solver](../../crates/daena-worldgen/src/climate/sea_ice.rs)
+carries effective thickness `h` from month to month and across years.
+It is ice volume divided by the ocean area of the coarse cell, including
+open water. The annual equilibrium temperature ramp seeds up to 0.5 m.
+Only real orbital sectors advance the ice. Dry cells store zero ice.
+
+Each month starts with the previous cover for albedo, insulation and
+maritime exchange. After transport, a local implicit solve uses the
+actual sector duration `dt` in seconds. If `T*` is provisional air
+temperature, `k` the coefficient of temperature in the local balance and
+`w` the ocean fraction, then
+
+```text
+k (T − T*) = w ρ L (h_new − h_old) / dt
+```
+
+Freezing releases heat. Surface melting consumes heat until the pack
+runs out. Growth slows as the conductive path through the ice lengthens.
+The first implementation routed half of positive zonal and meridional
+ocean heat convergence under the ice to its base. This heat is already in `T*`, so subtract it before
+computing conduction. Only the net ice change enters the correction.
+The corrected temperature feeds the next band means and the snow and
+glacier calculations.
+
+The [MITgcm sea ice description](https://mitgcm.org/public/r2_manual/latest/online_documents/node254.html)
+describes the conductive resistance. Its
+[thermodynamics documentation](https://mitgcm.readthedocs.io/en/latest/phys_pkgs/seaice.html)
+gives the fusion heat of 334 kJ/kg and a 0.5 m scale for new ice.
+The initial model used a density of 910 kg/m³, conductivity of 2.1 W/(m K),
+air exchange of 10 W/(m² K) and freezing point of −1.8 °C. The basal split and the
+smooth closure `cover = h / (h + 0.5 m)` are modelling choices. Closing
+all leads at 0.5 m produced a 4.73 K year-20 peak on fixed Frozen 7.
+Full cover now hides 90% of the extra ocean heat capacity. With the
+old 70% and the new latent storage, the seasonal extent at Earthlike
+64 was only 35% of perennial extent. At 90% it was 73%.
+
+Evaporation uses the end-of-month open fraction. The fine grid counts
+months with at least 15% cover, following the
+[NSIDC convention for ice extent](https://nsidc.org/learn/ask-scientist/what-difference-between-sea-ice-area-and-extent).
+Interpolation weights exclude dry land and account for partial coasts.
+The previous count used air below −1.8 °C. A thaw can now leave ice
+in place. The CLI reports separate annual means of covered area and
+volume, weighted by water area and orbital duration, without an extent
+cutoff. Floating ice has no effect on the land ice inventory or sea level.
+
+### Matched terrain
+
+Pairs compare `c6507b6` with the new solver on the same six
+[fixed surfaces](#fixed-surfaces) above. Both used the same 200-year
+integration with early stopping disabled. Temperatures here are global
+sea-level means. Ice area is annual mean coverage in million km².
+
+| Surface | Year-20 °C | Year-20 peak K | Year-20 RMS K | Year-20 ice | Year-200 ice |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Earthlike 7 | 15.97 / 16.34 | 0.184 / 0.552 | 0.0279 / 0.0341 | 21.85 / 17.39 | 19.57 / 18.88 |
+| Frozen 7 | 5.57 / 7.51 | 0.921 / 0.589 | 0.0231 / 0.0155 | 83.00 / 63.94 | 84.15 / 64.58 |
+| Earthlike 1 | 16.65 / 16.97 | 0.091 / 0.267 | 0.0127 / 0.0065 | 14.18 / 10.58 | 13.97 / 10.52 |
+| Earthlike 5 | 17.11 / 17.35 | 0.056 / 0.517 | 0.0098 / 0.0194 | 10.19 / 7.48 | 10.38 / 6.13 |
+| Desert 7 | 15.99 / 16.08 | 0.0034 / 0.0030 | 0.00011 / 0.00008 | 1.93 / 0.94 | 1.93 / 0.94 |
+| Hothouse 7 | 27.87 / 27.87 | 0.00038 / 0.00038 | 0.00012 / 0.00012 | 0.056 / 0.018 | 0.056 / 0.018 |
+
+All six peaks fell below 0.00001 K by year 200. At year 20 Earthlike
+had larger local changes on all three seeds. Earthlike 5 lost another
+1.35 million km² of ice by year 200. The production schedule still
+bounds the number of years and tests convergence of temperature only.
+
+### Regenerated worlds with sea ice storage
+
+The published pass includes erosion feedback. Run the following for
+each preset, replacing `frozen` with the desired name.
+
+```sh
+rtk cargo run --release --locked --offline -p daena-worldgen --bin worldgen -- --preset frozen --seed 7 --n 256 --layers none
+```
+
+Global temperature includes terrain. The last two columns are new
+diagnostics. The previous solver had no volume state.
+
+| Preset | °C before / after | Rain mm/yr | Peak change K | Mean area M km² | Mean volume km³ |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Archipelago | 22.61 / 22.62 | 1,569 / 1,570 | 0.011 / 0.018 | 0.175 | 139 |
+| Desert | 9.95 / 10.02 | 458 / 454 | 0.106 / 0.041 | 0.957 | 929 |
+| Earthlike | 14.48 / 14.82 | 1,027 / 1,036 | 0.178 / 0.682 | 18.635 | 39,930 |
+| Frozen | 3.12 / 5.81 | 606 / 681 | 0.677 / 0.349 | 60.187 | 242,807 |
+| Hothouse | 27.05 / 27.04 | 2,045 / 2,045 | 0.011 / 0.011 | 0.015 | 11 |
+| Pangea | 14.79 / 15.01 | 1,039 / 1,042 | 0.018 / 0.015 | 1.602 | 1,169 |
+| Shattered | 13.89 / 13.87 | 1,083 / 1,086 | 0.026 / 0.113 | 0.975 | 1,049 |
+| Water World | 23.56 / 23.56 | 1,611 / 1,612 | 0.013 / 0.013 | 0.055 | 42 |
+
+On the [eight planetary controls](#other-planetary-settings), the short
+year, hot, eccentric and dry cases had no ice by year 80. The long-year
+world reached 4.89 m peak thickness and warmed from 14.26 to 17.47 °C.
+On the circular −15 °C world the pack reached 38.56 m after 80 years
+and the peak temperature change was still 0.012 K. Persistent cooling
+can keep thickening ice where ocean heating is weak. The first implementation omitted
+ice export, salinity changes, snow on ice and bathymetric limits.
+
+### Cost of sea ice storage
+
+Medians of three alternating release runs per build, seed 7, no rendering.
+Climate time sums both erosion climate passes and the final coarse solve.
+Total time also includes other stages and overlapping work.
+
+| World and size | Total ms before / after | Climate ms | Peak RSS MB |
+| --- | ---: | ---: | ---: |
+| Frozen 256 | 1,035.6 / 994.7 | 536.6 / 543.1 | 133.0 / 137.7 |
+| Shattered 256 | 1,033.0 / 981.9 | 477.1 / 482.2 | 141.0 / 141.9 |
+| Earthlike 512 | 1,354.7 / 1,345.1 | 557.1 / 566.2 | 307.4 / 311.8 |
+
+The new monthly thickness and static ocean fraction together retain at
+most 1.22 MiB per climate field. Peak process RSS increased by 0.9–4.7 MB.
+Climate time rose by 1.1–1.6%. Total time fell in these runs, with
+overlapping ranges on Earthlike.
+
+### Review of thickness and heat exchange
+
+The first implementation allowed unlimited freezing on shallow shelves
+and applied surface melt across open water. The review bounds both the
+initial layer and every monthly change by the available water. Only
+submerged cells connected to the ocean contribute volume. The limit in
+metres is the mean depth over the wet area times 1,025 / 910, using a
+fixed seawater density of 1,025 kg/m³. As the pack grounds, the cover
+denominator becomes the smaller of the ice limit and `h + 0.5 m`.
+A fully frozen column releases no further latent heat. This bound is
+local to each climate cell. The mixed layer still uses a bulk heat
+capacity and there is no lateral ice drift or salinity evolution.
+
+Surface melt now acts over the incoming ice fraction. Incoming ocean
+heat reaches the base in proportion to the insulated fraction
+`0.9 × cover`. The rest stays in the local balance. The original 50%
+split left too much perennial pack after correcting the melt area.
+The reviewed air exchange coefficient is 20 W/(m² K), within the range
+discussed in [this review of ice growth models](https://www.cambridge.org/core/services/aop-cambridge-core/content/view/A0972F8600E4C9CD9B8A84BD0DEBEE3F/S002214302100126Xa.pdf/div-class-title-a-review-of-level-ice-and-brash-ice-growth-models-div.pdf#page=5).
+It represents monthly forcing. Local wind and snow on the ice could
+modify it in a more detailed model.
+
+Pairs below compare the **first implementation / reviewed solver**
+on the identical terrain used above. Both ran for 200 years. Ice area
+is the orbital mean in million km².
+
+| Surface | Year-20 peak K | Year-20 RMS K | Year-20 ice | Year-200 ice |
+| --- | ---: | ---: | ---: | ---: |
+| Earthlike 7 | 0.552 / 0.100 | 0.0341 / 0.0107 | 17.39 / 14.58 | 18.88 / 14.49 |
+| Frozen 7 | 0.589 / 0.117 | 0.0155 / 0.0069 | 63.94 / 56.06 | 64.58 / 55.95 |
+| Earthlike 1 | 0.267 / 0.147 | 0.0065 / 0.0117 | 10.58 / 9.05 | 10.52 / 8.70 |
+| Earthlike 5 | 0.517 / 0.073 | 0.0194 / 0.0068 | 7.48 / 7.03 | 6.13 / 6.96 |
+| Desert 7 | 0.0030 / 0.0019 | 0.00008 / 0.00005 | 0.94 / 1.00 | 0.94 / 1.00 |
+| Hothouse 7 | 0.00038 / 0.00038 | 0.00012 / 0.00012 | 0.018 / 0.019 | 0.018 / 0.019 |
+
+All six peak changes were below 0.00001 K by year 200. Earthlike 1
+had higher year-20 RMS despite its lower peak. With regenerated terrain
+at seed 7 and n = 256, Earthlike warmed from 14.82 to 15.21 °C and
+Frozen from 5.81 to 6.71 °C. Annual mean volumes went from 39,930 to
+19,895 km³ and 242,807 to 134,229 km³ respectively. The peak changes
+fell from 0.682 to 0.114 K and from 0.349 to 0.124 K. On Shattered a
+land glacier margin continued moving, requiring 16 years instead of
+12 under the existing stop criteria.
+
+The eight planetary controls now specify 1,000 m of water in wet cells.
+The prior flat fixtures specified only a mask. At year 80 the cold
+circular case still had 38.55 m peak ice with 0.012 K peak temperature
+change. The eight-year orbit reached 4.49 m. The hot, short-year,
+eccentric and land-only cases remained ice free. A separate cold
+zero-tilt test freezes a 12.5 cm shelf through while deeper water
+retains more than a metre of ice. It also exercises longitude wrapping
+on a 16-cell face where rounding could index past the final wind bin.
+
+### Runtime and memory after review
+
+Each entry is the median of three rotating release runs with seed 7
+and no rendering, in order **drift commit / initial sea ice / reviewed**.
+All three builds were timed again together. Climate time sums the two
+erosion climate passes and the final coarse solve within each run.
+
+| World and size | Total ms | Climate ms | Peak RSS MB |
+| --- | ---: | ---: | ---: |
+| Frozen 256 | 962.8 / 955.3 / 928.6 | 485.4 / 492.9 / 493.3 | 138.4 / 143.1 / 135.9 |
+| Shattered 256 | 944.5 / 941.1 / 959.5 | 430.0 / 463.2 / 483.0 | 137.0 / 139.0 / 135.5 |
+| Earthlike 512 | 1,278.1 / 1,241.7 / 1,255.6 | 519.8 / 521.2 / 530.0 | 309.7 / 310.9 / 305.6 |
+
+The solver skips snow over pure ocean and avoids sea ice work on
+warm open water. Moisture sweeps use contiguous tiles. The published
+cover planes are allocated after the moisture workspace is released.
+Erosion skips interpolating ice months it never reads. The annual
+discharge buffer is converted in place and the routed ice buffer is
+released before classifying ice sheets. Smaller visit stamps and reuse
+of the density buffer reduce the peak while the climate fields are live
+during the hazard pass. The nine reports matched the same revised
+physics before these optimisations after excluding timing fields.
+
+Peak RSS fell in all three cases. The new monthly fields still retain
+up to 1.22 MiB per world. Coarse climate time remains higher than at
+`c6507b6`, especially for Shattered. Its final solve took 243.3 ms for
+16 years versus 204.1 ms for 12 years at that commit. Its total times
+overlapped (947–974 ms versus 940–972 ms). The existing residual
+thresholds and year limits were kept.
 
 ## Recommended experiments
 

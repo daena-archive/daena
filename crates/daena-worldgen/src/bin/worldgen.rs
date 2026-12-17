@@ -788,6 +788,27 @@ fn push_water(out: &mut String, world: &World) {
     push_f64(out, "sea_ice_perennial_km2", perennial / 1.0e6);
     out.push(',');
     push_f64(out, "sea_ice_seasonal_km2", seasonal / 1.0e6);
+
+    // Effective thickness already includes open leads. Weight both fields
+    // by ocean area and the duration of each orbital sector.
+    let field = &world.climate_field;
+    let weights = world.settings.planet.orbital_month_weights();
+    let n = field.grid.cell_count();
+    let mut volume = 0.0;
+    let mut covered = 0.0;
+    for (cell, &water) in field.ocean_fraction.iter().enumerate() {
+        let area = field.grid.area_m2(cell as u32) * f64::from(water);
+        for (month, weight) in weights.iter().enumerate() {
+            let i = month * n + cell;
+            let share = area * weight / 12.0;
+            volume += share * f64::from(field.sea_ice_thickness_m[i]);
+            covered += share * f64::from(field.s_ocean[i]);
+        }
+    }
+    out.push(',');
+    push_f64(out, "sea_ice_mean_area_km2", covered / 1.0e6);
+    out.push(',');
+    push_f64(out, "sea_ice_mean_volume_km3", volume / 1.0e9);
     out.push_str("},\"biomes\":{");
     let mut first = true;
     for id in 0..26u8 {

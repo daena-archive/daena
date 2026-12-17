@@ -40,7 +40,7 @@ pub enum Layer {
     Precip,
     /// Precipitation over potential evapotranspiration.
     Aridity,
-    /// Ocean months colder than `-1.8 °C` at sea level.
+    /// Ocean months with at least 15% sea-ice cover.
     SeaIce,
     /// Flat biome colours with a light hillshade.
     Biome,

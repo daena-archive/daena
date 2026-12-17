@@ -1463,3 +1463,123 @@ fn climate_sea_ice_study() {
         println!("{row}");
     }
 }
+
+// A symmetric continent with sea on both sides. At these latitudes the
+// annual wind reverses when the planet's rotation period increases.
+fn continent_seasons(rotation_hours: f64, ridge_m: f32) -> [(f64, f64); 3] {
+    let grid = CubeSphere::new(64, RADIUS).unwrap();
+    let n = grid.cell_count();
+    let mut elevation = vec![0.0; n];
+    let mut ocean = vec![0; n];
+    for cell in 0..n {
+        let lon = grid.lat_lon(cell as u32).1.to_degrees();
+        ocean[cell] = u8::from(lon.abs() > 45.0);
+        if (-45.0..-41.0).contains(&lon) {
+            elevation[cell] = ridge_m;
+        }
+    }
+    let planet = PlanetSettings {
+        rotation_hours,
+        ..earth_orbit()
+    };
+    let field = coarse_with(
+        &grid,
+        &elevation,
+        &ocean,
+        &planet,
+        &ClimateOptions::published(),
+        &|| false,
+    )
+    .unwrap();
+    // Sea-level air temperatures on the low plains behind each coast.
+    let temperatures = [-38.0, 0.0, 38.0].map(|lon| {
+        let mut area = 0.0;
+        let mut cold = 0.0;
+        let mut warm = 0.0;
+        for cell in 0..n {
+            let (phi, lambda) = grid.lat_lon(cell as u32);
+            if !(40.0..45.0).contains(&phi.to_degrees().abs())
+                || (lambda.to_degrees() - lon).abs() > 2.0
+            {
+                continue;
+            }
+            let a = grid.area_m2(cell as u32);
+            let months = (0..12).map(|m| f64::from(field.t_c[m * n + cell]));
+            cold += a * months.clone().fold(f64::INFINITY, f64::min);
+            warm += a * months.fold(f64::NEG_INFINITY, f64::max);
+            area += a;
+        }
+        assert!(area > 0.0);
+        (cold / area, warm / area)
+    });
+    eprintln!("rotation {rotation_hours} h, ridge {ridge_m} m, west/centre/east (cold, warm): {temperatures:.2?}");
+    temperatures
+}
+
+#[test]
+fn maritime_moderation_follows_winds_and_weakens_behind_a_ridge() {
+    let [west, centre, east] = continent_seasons(24.0, 0.0);
+    let [sheltered, _, _] = continent_seasons(24.0, 3000.0);
+    let [west_slow, _, east_slow] = continent_seasons(96.0, 0.0);
+    assert!(west.0 > centre.0 && west.1 < centre.1);
+    assert!(west.0 > east.0 && west.1 < east.1);
+    assert!(east_slow.0 > west_slow.0 && east_slow.1 < west_slow.1);
+    assert!(west.0 > sheltered.0 && west.1 < sheltered.1);
+}
+
+// Use the same partly submerged coastline with different year lengths and
+// radiative forcing. Keep the stellar flux at the semi-major axis fixed.
+#[test]
+fn maritime_spinup_responds_to_orbit_and_forcing_on_mixed_coasts() {
+    let grid = CubeSphere::new(32, 4_000_000.0).unwrap();
+    let n = grid.cell_count();
+    let land: Vec<_> = (0..n)
+        .map(|cell| {
+            let lon = grid.lat_lon(cell as u32).1.to_degrees().abs();
+            ((55.0 - lon) / 20.0).clamp(0.0, 1.0)
+        })
+        .collect();
+    let coast: Vec<_> = (0..n)
+        .filter(|&cell| {
+            land[cell] > 0.0
+                && land[cell] < 1.0
+                && grid.lat_lon(cell as u32).0.to_degrees().abs() < 55.0
+        })
+        .collect();
+    assert!(!coast.is_empty());
+    let seasons = |planet: PlanetSettings| {
+        planet.validate().unwrap();
+        let t = spin_up_on_land(&grid, &land, &planet);
+        assert!(t.iter().all(|v| v.is_finite()));
+        let mut mean = 0.0;
+        let mut range = 0.0;
+        for &cell in &coast {
+            let months = (0..12).map(|m| t[m * n + cell]);
+            mean += months.clone().sum::<f64>() / 12.0;
+            range += months.clone().fold(f64::NEG_INFINITY, f64::max)
+                - months.fold(f64::INFINITY, f64::min);
+        }
+        (mean / coast.len() as f64, range / coast.len() as f64)
+    };
+    let short = PlanetSettings {
+        rotation_hours: 8.0,
+        orbit_au: 0.5,
+        star_luminosity: 0.25,
+        axial_tilt_deg: 0.0,
+        greenhouse_wm2: 40.0,
+        ..earth_orbit()
+    };
+    let long = PlanetSettings {
+        rotation_hours: 96.0,
+        orbit_au: 2.0,
+        star_luminosity: 4.0,
+        axial_tilt_deg: 60.0,
+        eccentricity: 0.2,
+        greenhouse_wm2: -15.0,
+        ..earth_orbit()
+    };
+    let (warm, steady) = seasons(short);
+    let (cold, variable) = seasons(long);
+    assert!(cold < warm);
+    assert!(steady < 1.0 && variable > 10.0, "{steady} / {variable}");
+}

@@ -2597,12 +2597,11 @@ mod tests {
             derived_geojson: generated.derived_geojson().to_string(),
             hashes: generated.hashes(),
         };
-        // E6 changed `HAZARD_DERIVATION_VERSION` and
-        // `VOLCANIC_SOURCE_DERIVATION_VERSION` from 1 to 2; the hazard metrics
-        // carry both values, so the pinned digest moved with them.
+        // Upwind heat exchange changes the seasonal climate, runoff and
+        // downstream products included in this n=64 digest.
         assert_eq!(
             digest(&derived),
-            12_582_050_379_977_442_768,
+            17_231_278_814_299_546_345,
             "build_world_products output changed; regenerate only with a written reason"
         );
     }
@@ -2741,10 +2740,12 @@ mod tests {
         let hashes = world.generation_hashes();
         assert_eq!(hashes.elevation_mm, 14_057_032_883_735_868_487);
         assert_eq!(hashes.tectonics, 2_178_534_385_459_862_412);
-        assert_eq!(hashes.climate, 17_281_621_976_253_921_028);
-        assert_eq!(hashes.hydrology, 5_046_656_125_177_288_775);
-        assert_eq!(hashes.biome, 12_713_969_144_926_352_957);
-        assert_eq!(hashes.hazards, 5_626_183_643_324_330_689);
+        // At n=32 there is no climate-driven erosion pass. Maritime
+        // exchange changes only climate and the fields derived from it.
+        assert_eq!(hashes.climate, 8_640_742_094_706_162_213);
+        assert_eq!(hashes.hydrology, 15_279_624_592_661_628_807);
+        assert_eq!(hashes.biome, 11_033_603_509_841_255_325);
+        assert_eq!(hashes.hazards, 17_503_422_382_508_087_713);
     }
 
     #[test]

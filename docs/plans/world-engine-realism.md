@@ -1,0 +1,281 @@
+# World engine realism
+
+A plausible world should respond to its own geography, orbit and rotation.
+Use Earth observations to diagnose the Earthlike preset. For any world, test
+how a change in one cause changes its climate, including cases where the
+direction reverses. A desert fraction, mean temperature or ice area is never
+a quota. Additional hazards, Atlas and Studio are paused. See the
+[engine plan](world-engine.md) for the wider project.
+
+## Evidence and scope
+
+- The original review measured `65423b0`. Its local files are
+  `.agents/realism-check.md` (methods, verdicts and references),
+  `.agents/realism-check-earth.rs` (Earth data processing) and
+  `.agents/realism-check-example.rs` (the original engine measurements).
+  These are ignored by Git. The Earth rasters are external.
+- The local `.agents/realism-batch1-draft.md` proposed terrain targets.
+  Commit `27af813` records what actually shipped. The [older gap list](world-engine.md#known-realism-gaps-deferred-to-after-e8)
+  combines the original climate measurements with post-change terrain results.
+- On 2026-12-17 the [tracked realism example](../../crates/daena-worldgen/examples/realism.rs)
+  ran before and after maritime exchange at `n = 512`. The baseline is
+  `9b2cc94`. The terrain and climate tables use Earthlike seeds 1–7.
+  The same run included Pangea, Shattered and Archipelago at seed 7 as
+  contrasts. The Earth references come from the example and original review.
+  The comparisons reuse the original Earth references.
+
+Reproduce the measurements from the workspace root with
+
+```sh
+rtk cargo run --release --locked --offline -p daena-worldgen --example realism -- suite 512
+```
+
+For one world, replace `suite 512` with `earthlike 5 512`. Setting
+`REALISM_LAKES=1` prints the twelve largest lake records. The
+[water example](../../crates/daena-worldgen/examples/realism_water.rs)
+can render the ocean, lakes, rivers and ice for the same seed.
+
+## Terrain before maritime exchange
+
+The [phase B and C results](world-engine.md#phase-b-results-2026-11-09)
+describe seasonal energy and moisture transport, rain shadows, drainage,
+glaciers, sea ice, biomes and the eight presets. Later work added ocean heat
+transport between latitude bands and smoothed sea-ice albedo. The
+[spin-up study](world-engine.md#spin-up-and-sea-ice-creep-2026-11-11)
+still found slow ice drift on some cold worlds.
+
+Terrain batch 1 cut outlets through basin rims before fixing the canonical
+elevation, preserved subsiding, glacial and dry basins, split continental
+rifts into offset segments and raised plateaus behind collisions and arcs.
+Two experiments with large islands produced artificial shapes and were dropped.
+
+| Measurement per Earthlike world | Original review | Before exchange | Batch 1 target |
+| --- | ---: | ---: | ---: |
+| Lake area as a share of land | 3.2–9.9% | 2.3–5.9% | 1.5–3% |
+| Lakes ≥100,000 km² | 13–33 | 6–17 | 1–3 |
+| Longest continental rift trough | 2,500–12,600 km | 436–733 km | <1,000 km |
+| Land ≥1,000 m | 8.3–20.4% | 15.1–30.2% | 18–27% |
+| Land ≥2,000 m | 0.5–3.2% | 3.8–7.5% | 4–9% |
+| Islands from 100,000 to <3 million km² | 0–2 | 0–1 | 5–20 |
+| Islands from 10,000 to <100,000 km² | 2–17 | 2–12 | 20–60 |
+
+Rift segmentation met the length goal. The longest qualifying rift lake
+was 393 km, within the 700 km goal, but elongation (length²/area) was
+1.8–6.7 against 8–20. Seeds 6 and 7 had no qualifying rift lakes.
+Seed 5 had 17 giant lakes, the largest lake share and a maximum lake
+length of 4,894 km. Its longest qualifying rift lake was only 273 km. Check
+the lake geometry and flooded rift traces separately.
+
+## Climate before maritime exchange
+
+Ranges and medians are across seven worlds. Each world's temperature and
+precipitation bands are area-weighted over land in both hemispheres.
+The Earth column uses the review's WorldClim 2.1 monthly normals for 1970–2000.
+
+| Measurement | Before exchange | Median | Earth reference |
+| --- | ---: | ---: | ---: |
+| Coldest month at 20–30° | 2.2–7.8 °C | 4.0 °C | 13.7 °C |
+| Coldest month at 30–40° | −9.2 to −1.0 °C | −5.3 °C | 2.3 °C |
+| Warmest month at 30–40° | 22.1–27.1 °C | 25.2 °C | 23.4 °C |
+| Land at 30–40° with a coldest month below freezing | 58–91% | 79% | 33% |
+| Annual precipitation at 60–70° | 114–268 mm | 212 mm | 423 mm |
+| East/west coastal rain ratio at 15–35° | 0.72–3.88 | 2.21 | 3.07 |
+| Hot desert (Köppen BWh) | 2.0–5.1% | 2.6% | 15.2% |
+| Cold desert (BWk) | 5.5–24.1% | 11.5% | 3.7% |
+| Tropical rainforest (Af) | 0.3–3.7% | 2.7% | 5.7% |
+
+Before the change every Earthlike seed had cold winters and low high-latitude precipitation
+against these references. Coastal contrast varies enough that seed 2 exceeds
+the Earth ratio while seed 3 reverses it. A single seed would be misleading.
+
+### Measurement caveats
+
+- Engine land includes lakes and all latitudes. The Earth Köppen reference
+  excludes land south of 60° S. The review compares high ground against
+  ETOPO5 without Antarctica. Compare like masks and report each hemisphere
+  before choosing calibration thresholds. Köppen classes are diagnostics
+  separate from the engine's biome assignments.
+- Use the harness's coastal ratio for the 500 km strips on land at least
+  1,500 km wide. The printed west/middle/east precipitation values cover
+  entire thirds, whereas the 284 and 870 mm references describe the strips.
+- The printed lake count includes records ≥5,000 km². The area total includes
+  salt flats. Keep wet surface area and basin footprint separate when
+  comparing with HydroLAKES. Shelf width is estimated in grid steps and
+  pools active and passive margins. The median ranges from 156 to 371 km
+  across seeds, even though shelf area is 5.9–9.5% of the ocean.
+
+## Maritime heat exchange
+
+The [climate solver](../../crates/daena-worldgen/src/climate/maritime.rs)
+now exchanges heat with actual upwind ocean cells in both the annual
+initialisation and the seasonal steps. This replaces the extra heat capacity
+formerly assigned to exposed land. Coastlines and terrain come from the
+surface for that pass, including during erosion and epoch derivation.
+
+- Rotation sets the wind belts. The prevailing wind gives the direction,
+  with the same 1.6× steering speed factor as moisture transport. Trace
+  along a constant bearing within the belt, using the planet radius to
+  convert distance to angle. Sample 250, 500, 1,000 and 1,500 km upwind
+  with weights 0.4, 0.3, 0.2 and 0.1. Stop at a calm boundary or pole.
+  This matters most on small planets, where a single sample can span
+  several degrees of latitude.
+- Weight each connection by receiving land area and source ocean fraction.
+  The heat flux depends on the provisional temperature difference and the
+  fraction of the source free of sea ice. The highest intervening terrain
+  barrier outside the receiving cell attenuates the flow exponentially.
+  The effective air column (1.2 MJ/m²/K), mixing length (600 km) and
+  barrier scale (1,500 m) are modelling assumptions. For continuity the
+  geographic maritime index keeps its original great-circle samples,
+  independent of ice and relief.
+  It describes ocean exposure and can differ from effective heat exchange.
+- Each link transfers equal and opposite power. The temperature response
+  uses each cell's own area and implicit energy balance. A bound based on
+  total open-water conductance at both endpoints keeps a small sea shared
+  by many shores from overshooting. Frozen sources neither exchange heat
+  nor restrict the contribution of nearby open water. All links read
+  the same provisional temperatures.
+  The wind paths stay fixed through spin-up. Temperature-driven winds are
+  still diagnosed afterwards, so seasonal wind reversals remain open.
+
+### Controlled comparisons
+
+The [continent test](../../crates/daena-worldgen/src/tests/climate.rs)
+uses a flat, symmetric continent from 45° W to 45° E on a circular orbit.
+The sampled plains lie at 40–45° in both hemispheres. Only the indicated
+ridge or rotation period changes. Values are coldest / warmest month in °C.
+
+| Plain | Before | After |
+| --- | ---: | ---: |
+| West, 24 h rotation | −3.68 / 26.13 | 1.64 / 23.43 |
+| Centre, 24 h | −9.74 / 32.10 | −10.01 / 32.37 |
+| East, 24 h | −10.12 / 32.02 | −10.40 / 32.30 |
+| West behind a 3,000 m ridge, 24 h | −3.83 / 25.96 | −7.08 / 29.83 |
+| West, 96 h | −7.67 / 33.44 | −7.87 / 33.76 |
+| East, 96 h | −1.65 / 27.59 | 0.95 / 26.15 |
+
+At 24 h the west plain's seasonal range fell from 29.81 to 21.79 K.
+The ridge raised the new range to 36.91 K. At 96 h the wider Hadley
+circulation puts these plains in easterlies and the eastern coast has
+the smaller range. The regression test checks these relationships.
+
+A separate paired run saved the seven baseline Earthlike surfaces at
+`n = 512` in integer millimetres, then used `derive_world` on those surfaces
+with the same settings and tectonics. All seven elevation hashes matched.
+For each latitude band, group non-ocean cells up to 500 m by their
+containing coarse cell's geographic maritime index, then area-average
+each cell's warmest minus coldest month. The table gives the median
+of these seven ranges.
+
+| Latitude | Upwind ocean fraction | Before | After |
+| --- | --- | ---: | ---: |
+| 40–50° | ≥0.5 | 17.86 K | 16.28 K |
+| 40–50° | ≤0.1 | 41.52 K | 41.97 K |
+| 30–40° | ≥0.5 | 13.84 K | 15.95 K |
+| 30–40° | ≤0.1 | 30.87 K | 31.57 K |
+
+At 40–50° exposed lowlands had warmer winters and a narrower range on
+all seven surfaces. At 30–40° exposed lowlands had a wider range on all
+seven. The old capacity adjustment applied even in weak winds. Heat exchange
+weakens near the model's wind-belt boundaries. Check seasonal wind shifts
+there before drawing conclusions about summer temperatures.
+
+### Regenerating complete worlds
+
+When erosion also uses the new climate, the same seeds can produce
+different elevations and drainage. Medians from the same `realism suite 512`
+command on Earthlike seeds 1–7 follow.
+
+| Measurement | Before | After |
+| --- | ---: | ---: |
+| Coldest / warmest month at 30–40° | −5.3 / 25.2 °C | −5.7 / 25.3 °C |
+| Annual precipitation at 60–70° | 212 mm | 203 mm |
+| East/west coastal rain ratio at 15–35° | 2.21 | 1.96 |
+| BWh / Af land share | 2.6 / 2.7% | 2.6 / 1.4% |
+| Lake area as a share of land | 3.0% | 3.6% |
+| Lakes ≥100,000 km² | 9 | 9 |
+
+The 30–40° winter bias persists. Seed 5 went from 17 to 18 giant lakes
+and from 5.9% to 6.4% lake area. Rainfall and lake balance need separate
+investigation. No thresholds for biomes or lakes changed.
+
+For seed 7 at `n = 256`, the global mean moved by less than 0.22 °C in
+seven of the eight presets. Frozen warmed from 1.70 to 3.43 °C and
+perennial sea ice fell from 98.65 to 83.33 million km². Its final spin-up
+RMS change fell from 0.085 to 0.056 K. Hothouse stayed warm (26.96 to
+27.05 °C) and Desert stayed dry (232 to 245 mm annual land rain).
+Water World's land rain fell from 1,753 to 1,452 mm on its small land area.
+
+Frozen still reached the 20-year limit with a maximum local change of
+1.69 K. Its ice sheet area fell from 21.83 to 11.02 million km². To
+check the sensitivity to spin-up length, repeat the final coarse solve
+on each build's own generated surface with the published options, both
+stopping thresholds set to zero and a 200-year limit. The values below
+are coarse sea-level temperatures and annual mean sea-ice area from the
+solver's yearly diagnostics. The numbers above use the terrain grid and
+perennial ice.
+
+| Frozen, seed 7 | Mean °C before / after | Mean sea ice, million km² | RMS change, K |
+| --- | ---: | ---: | ---: |
+| Year 20 | 3.83 / 5.53 | 99.35 / 84.63 | 0.085 / 0.056 |
+| Year 160 | 3.13 / 5.13 | 104.72 / 87.81 | 0.006 / 0.008 |
+| Year 200 | 3.13 / 5.14 | 104.74 / 87.78 | 0.006 / 0.009 |
+
+The warmer result persists. Both builds still have local fluctuations
+at year 200 (maximum changes of 0.27 and 0.31 K). The published run
+underestimates annual mean sea ice relative to year 200 in both builds.
+The production spin-up limit is unchanged.
+
+### Runtime and memory
+
+Release builds on macOS, seed 7, no rendering, default workers. The table
+compares the pre-maritime engine at `9b2cc94` with the revised solver.
+Each row uses medians of alternating runs with identical inputs. Times
+come from the engine's total and final coarse climate timers. Peak RSS
+is from `/usr/bin/time -l` in decimal MB.
+
+| World and size | Pairs | Total ms before / after | Final coarse ms | Peak RSS MB |
+| --- | ---: | ---: | ---: | ---: |
+| Frozen 256 | 3 | 1,040 / 993 | 278 / 264 | 152.6 / 147.6 |
+| Shattered 256 | 3 | 1,026 / 1,019 | 240 / 220 | 151.3 / 146.8 |
+| Earthlike 512 | 9 | 1,350 / 1,318 | 285 / 264 | 325.35 / 325.50 |
+| Earthlike 1024 | 3 | 2,694 / 2,615 | 296 / 269 | 1,118.7 / 1,114.5 |
+
+The 512 RSS ranges overlap (320.6–335.1 and 323.2–337.0 MB). The
+0.15 MB difference between medians is smaller than run-to-run variation.
+These measurements cover engine generation alone. The solver now sums
+band terms in fixed chunks, stores published cover at output precision
+and swaps temperature buffers between years. Heat links stay on the
+coarse grid and are released before moisture transport.
+
+## Recommended experiments
+
+1. **Seasonal transport.** Measure wind reversals at weak annual flow,
+   especially near the moving Hadley edge. Separate open and ice-covered
+   upwind water and check the remaining local ice fluctuations on fixed surfaces.
+2. **Rainfall.** Recheck high-latitude rain after winter changes. Then vary
+   the storm-track moisture flux and examine basin-specific subtropical
+   winds and cool eastern-boundary currents. Check both coastal strips and
+   the continental interior, including dry-belt edges.
+3. **Lake balance.** Compare the runoff-minus-evaporation sum used by
+   [outlet carving](../../crates/daena-worldgen/src/routing.rs) with
+   [lake settlement](../../crates/daena-worldgen/src/hydrology.rs) for the
+   same basins. Check seed 5, lake depth and elongation, then evaluate
+   sediment infill. Protect deep glacial and tectonic lakes.
+4. **Tectonics and coasts.** Inspect boundary curvature and crust placement
+   before another island experiment. Measure both island size classes,
+   rift shapes, shelf widths by margin type and highland area together.
+5. **Ice, epochs and planet settings.** Recheck long-run sea-ice drift and
+   local heat diffusion. Compare imposed and realised temperature change,
+   lagged ice volume and sea level in both playback directions. In
+   [history.rs](../../crates/daena-physical/src/history.rs), investigate
+   offsets shorter than one integration step and longer than the 4,096-step
+   limit. The first can overshoot the requested year and the second can
+   collapse the remaining history into one update. Compare generation
+   from a water inventory with the current target land fraction.
+   [Epoch limitations](world-engine.md#epochs) also cover plate motion,
+   spatial ice loading and slow geological drivers.
+
+For each experiment compare the same seeds before and after, retain the
+contrast presets, and run the affected model tests. Before adopting physics
+changes verify deterministic generation and reconstruction, cancellation and
+the [production budgets](world-engine.md#release-checks).

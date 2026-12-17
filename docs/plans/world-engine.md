@@ -9,7 +9,13 @@ Find Place, routes, regions, claims and event materialization already use
 the engine. New maps have the November epoch forcing defaults. The remaining
 work spans presentation, authored history and physical modelling.
 
-### Recommended order
+### Current priority
+
+Start with [core world realism](world-engine-realism.md). The 2026-12-17
+measurements separate the first terrain batch from the remaining climate,
+water and tectonic work. Additional hazards, Atlas and Studio are paused.
+
+### Product work after the realism pass
 
 1. **Layer selection implemented.** [Atlas 3c](atlas-redesign.md#3c-preserve-the-visible-layers)
    carries Studio layer choices through presets and export requests.
@@ -51,8 +57,8 @@ Disabling either plugin must leave accepted records intact.
 
 | Work | First experiment | Evidence to keep |
 | --- | --- | --- |
-| Epoch response | Compare stored forcing with realised global temperature and sea level on new and pre-calibration maps. Decide whether to solve for a target response before offering any explicit conversion. | Replay offsets in both orders, including zero and −21,000 years. Preserve accepted source bytes and report freeze-outs by seed. |
-| Climate | Reproduce the [realism measurements](#known-realism-gaps-deferred-to-after-e8) with a tracked harness for Earthlike seeds 1–7 at `n = 512`. Try upwind ocean heat transport before changing biome thresholds. | Compare winter and summer bias, hot desert and rainforest shares, polar rain and coastal asymmetry. Check dry belts, storm tracks and cold-world ice drift across presets. |
+| Epoch response | Compare imposed forcing with realised global temperature and sea level across seeds. Check short offsets and the ice lag at the playback limits. | Replay offsets in both orders, including zero and −21,000 years. Preserve source bytes and report freeze-outs by seed. |
+| Climate | Follow the [maritime heat exchange results](world-engine-realism.md#maritime-heat-exchange) with seasonal wind and ice checks. Compare matched surfaces and regenerated worlds. | Compare winter and summer bias, hot desert and rainforest shares, polar rain and coastal asymmetry. Check dry belts, storm tracks and cold-world ice drift across presets. |
 | Lakes and terrain | Compare outlet selection with routing's water balance on giant closed basins. Check rift channels and lake elongation. Prototype irregular plate boundaries before changing island arcs. | Record giant lake counts, lake area, outline shape, island sizes and highland share. Review seed 5 for flooded rift traces. |
 | Other [D2 fields](#hazards-phase-d) | Add severe convection and tornado potential, landslide risk and avalanche risk separately. | Test moist versus dry interiors, wet versus dry slopes and snowy versus bare slopes. Measure generation cost and check hashes across thread counts. |
 | Planet settings | Prototype sea level from a water inventory alongside the current land-fraction solver. | Sweep inventory at fixed terrain, check monotonic inundation and compare all eight presets before proposing a settings change. |
@@ -63,10 +69,10 @@ playback would require revisiting [ADR 0004](../adr/0004-physical-world-authorit
 
 ### Release checks
 
-- Keep Atlas detail disposable. Changes to engine outputs need an explicit
-  version and a decision on existing source hashes **before** changing the
-  algorithm. Test a previously accepted source, cold and warm caches,
-  different worker counts and the same epoch reached by different paths.
+- Keep Atlas detail disposable. There are no existing V2 worlds to migrate
+  during this realism pass. Keep the current versions and verify fresh
+  sources through reconstruction, cold and warm caches, different worker
+  counts and the same epoch reached by different paths.
 - For durable changes, accept in a disposable project, checkpoint, remove
   `.daena/` and reopen. Compare identity, overlays, events, links and road
   history. Exercise external edits and malformed input as well as a clean
@@ -226,11 +232,13 @@ Climate, water, ice and biomes, coupled back into erosion:
 
 - **Climate** (`climate.rs`, `planet.rs`): seasonal energy balance on a 64-cell
   climate grid with lagged snow and sea-ice cover, meridional transport on
-  32 equal-area bands, zonal mixing within bands, and maritime heat capacity
-  from geography. No wind or upwind-temperature feedback in the temperature
-  step: those loops were unstable. Winds are diagnosed after spin-up and drive
-  moisture only (steering wind 1.6× the surface wind, poleward eddy transport
-  in the westerlies, land recycling). Every pass spins up from the same warm
+  32 equal-area bands and zonal mixing. Phase B used geographic maritime
+  heat capacity because the first wind feedback loops were unstable.
+  [Maritime exchange](world-engine-realism.md#maritime-heat-exchange)
+  has since replaced that approximation. Prevailing winds drive the heat
+  exchange. Monthly winds diagnosed after spin-up drive moisture transport
+  (steering wind 1.6× the surface wind, poleward eddy transport in the
+  westerlies, land recycling). Every pass spins up from the same warm
   start (15 °C, no ice), so a bistable cold planet does not inherit its branch
   from the coarse history.
 - **Coupling**: climate passes at levels 64 and 256 set runoff-weighted
@@ -583,7 +591,9 @@ windward/leeward corrections.
   channel moves heat between bands only as far as their shared sea reaches
   and deposits it on ocean. Sea ice insulates the ocean below it. Ocean has a
   mixed-layer heat capacity, land a small one, so continents get strong
-  seasons. Albedo by surface (ocean, land, snow and ice below a threshold
+  seasons. [Maritime exchange](world-engine-realism.md#maritime-heat-exchange)
+  transfers heat between upwind ocean cells and land after the band solve,
+  before snow and ice update. Albedo by surface (ocean, land, snow and ice below a threshold
   temperature; cover follows the 3×3 neighbourhood temperature, sea-ice
   albedo uses the 3×3 mean of cover, and land whose warmest month stays below
   freezing becomes ice sheet), which gives ice–albedo feedback: cold presets
@@ -2916,9 +2926,9 @@ Doubts:
 
 ## Known realism gaps, deferred to after E8
 
-These were measured against Earth data at `n = 512` (Earthlike seeds 1–7) and
-are not fixed in realism batch 1. The numbers and sources are in
-`.agents/realism-check.md`, which is not tracked.
+Historical notes from the first realism review and terrain batch. The climate
+figures below predate the terrain changes. See [world engine realism](world-engine-realism.md)
+for current measurements, sources and remaining experiments.
 
 **Islands.** Large islands should come from tectonics: island arcs on
 subduction zones and continental fragments rifted off a margin. Two attempts

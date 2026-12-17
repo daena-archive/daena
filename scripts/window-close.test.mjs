@@ -22,6 +22,7 @@ const between = (source, start, end) => {
 
 const page = await read("src/routes/+page.svelte");
 const store = await read("src/lib/location/location-store.svelte.ts");
+const groups = await read("src/lib/location/location-groups.ts");
 const handler = between(page, "onCloseRequested(async (event) => {", ".then((cleanup) => {");
 
 const preventIndex = handler.indexOf("event.preventDefault();");
@@ -43,14 +44,9 @@ assert.match(
 
 const branches = [
   ["no project open", /if \(!ready\) \{\s*await project\.appCloseConfirm\(\);\s*return;\s*\}/],
-  ["draft could not be saved", /could not be saved\.";\s*await keepWindowOpen\(\);\s*return;/],
   [
-    "language guard refuses",
-    /if \(!\(await loc\.canLeaveLanguageSection\(\)\)\) \{\s*await keepWindowOpen\(\);\s*return;\s*\}/,
-  ],
-  [
-    "plugin view guard refuses",
-    /if \(!\(await loc\.leavePluginView\(\{ closeWebviews: true \}\)\)\) \{\s*await keepWindowOpen\(\);\s*return;\s*\}/,
+    "save or leave guard refuses",
+    /const refusal = await locations.guard\(\);\s*if \(refusal\) \{[\s\S]*?await keepWindowOpen\(\);\s*return;/,
   ],
   ["every check passed", /await project\.appCloseConfirm\(\);\s*\} catch \(cause\)/],
   ["exception", /\} catch \(cause\) \{[\s\S]*?await keepWindowOpen\(\);\s*\} finally/],
@@ -60,13 +56,22 @@ for (const [name, pattern] of branches) {
 }
 
 // Pooled Writing webviews outlive their view, so quit and project close must still destroy every one.
-// The close handler leaves through `leavePluginView({ closeWebviews: true })`, which sweeps every `plugin:` label.
-const leave = between(store, "async leavePluginView(", "\n  }\n");
+const guard = between(groups, "async guard(", "\n  }\n");
+assert.match(guard, /stores = this\.all\(\)/);
+assert.match(guard, /for \(const store of stores\) \{/);
+for (const step of ["flushAutoSave", "canLeaveLanguageSection", "resolveDirtyMapSession"]) {
+  assert.ok(guard.includes(`if (!(await store.${step}())) return`), `a refused ${step} stops the leave`);
+}
+assert.doesNotMatch(guard, /releasePluginView|destroy\(|closeNativePluginWebviews/);
 assert.match(
-  leave,
-  /options\.closeWebviews\) await this\.ctx\.closeNativePluginWebviews\(\)/,
-  "closeWebviews sweeps the plugin webviews",
+  handler,
+  /await locations\.guard\(\)[\s\S]*persistShellTabs\(\);\s*await closeNativePluginWebviews\(\);\s*await project\.appCloseConfirm\(\)/,
 );
+assert.match(page, /if \(!locations\.hasPendingChanges\(\)\) return;\s*event\.preventDefault\(\);/);
+assert.match(groups, /stores\.some\(\s*\(?store\)? => store\.hasUnsavedChanges/);
+assert.doesNotMatch(store, /closeAllPluginWebviews|closeNativePluginWebviews/);
+assert.match(store, /this\.ctx\.closePluginWebview\(pluginId, instanceId\)/);
+assert.match(page, /project\.unmountPluginWebview\(pluginId, instanceId\)/);
 assert.match(
   between(page, "async function closeNativePluginWebviews()", "\n}\n"),
   /project\.closeAllPluginWebviews\(\)/,
@@ -79,12 +84,23 @@ assert.match(
   "the sweep closes every plugin: label, hidden pool members included",
 );
 // Project close, project switch, import and restore close the webviews, then clear the pool with the session.
-for (const name of ["pickAndOpenProject", "openRecentProject", "closeProject"]) {
+const prepare = between(page, "async function prepareProjectClose(", "\n}\n");
+assert.match(
+  prepare,
+  /if \(await locations\.guard\(\)\) return false;\s*persistShellTabs\(\);\s*await closeNativePluginWebviews\(\);/,
+);
+for (const name of [
+  "pickAndOpenProject",
+  "openRecentProject",
+  "closeProject",
+  "importPortableCheckpoint",
+  "restoreRecoveryBackup",
+]) {
   const body = between(page, `async function ${name}(`, "\n}\n");
-  assert.match(body, /leavePluginView\(\{ closeWebviews: true \}\)/, `${name} closes the plugin webviews`);
-  assert.ok(
-    body.indexOf("leavePluginView({ closeWebviews: true })") < body.indexOf("resetProjectSessionState()"),
-    `${name} closes the webviews before it resets the session`,
+  assert.match(
+    body,
+    /if \(!\(await prepareProjectClose\(\)\)\) return;[\s\S]*resetProjectSessionState\(\)/,
+    `${name} guards all editors before reset`,
   );
 }
 assert.match(

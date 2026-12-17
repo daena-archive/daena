@@ -181,7 +181,7 @@ assert.match(
 );
 assert.match(
   page,
-  /markShownWebviewReady: \(pluginId\) => \{\s*webviewPool = markReady\(webviewPool, \{ pluginId, instanceId: shownWebviewInstance \}, true\);/,
+  /markShownWebviewReady: \(pluginId\) => \{\s*webviewPool = markReady\(webviewPool, \{ pluginId, instanceId: store\.ctx\.shownWebviewInstance \}, true\);/,
   "the pool records the shown instance",
 );
 

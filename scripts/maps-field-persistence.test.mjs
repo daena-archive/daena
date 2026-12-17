@@ -67,7 +67,7 @@ assert.match(shell, /hasDetailsSection/);
 assert.match(locationView, /\{#if inspector\.hasDetailsSection\(\)\}/);
 assert.match(
   shell,
-  /function emptyInspectorDefinitions\(\)[\s\S]*?isMapsProviderField\(definition\)/,
+  /function emptyInspectorDefinitions\(loc: LocationStore = focusedLocation\(\)\)[\s\S]*?isMapsProviderField\(definition\)/,
   "AI fill must not treat Maps provider JSON as empty Properties",
 );
 

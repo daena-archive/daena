@@ -205,10 +205,8 @@ function createFixture(overrides = {}) {
     setError: record("setError"),
     resetSelectionShellState: record("resetSelectionShellState"),
     recordShellDeparture: record("recordShellDeparture"),
-    setShellNavigationRestoring: record("setShellNavigationRestoring"),
-    closeNativePluginWebviews: async () => {
-      calls.push(["closeNativePluginWebviews"]);
-    },
+    redirectEntry: () => false,
+    closePluginWebview: record("closePluginWebview"),
     dismissSettings: async () => {
       calls.push(["dismissSettings"]);
       store.showSettings = false;
@@ -246,7 +244,6 @@ function createFixture(overrides = {}) {
     emptyInspectorDefinitions: () => [],
     selectedRelationshipIds: () => [],
     listenAiStream: async () => () => {},
-    nativeVectorSession: () => null,
     contextFor: () => ({
       module: { capabilities: [] },
       relationships: { list: async () => [] },
@@ -280,6 +277,14 @@ function createFixture(overrides = {}) {
     ...overrides.ctx,
   };
   const store = new LocationStore(ctx);
+  let restoring = false;
+  Object.defineProperty(store, "restoring", {
+    get: () => restoring,
+    set: (value) => {
+      restoring = value;
+      calls.push(["restoring", value]);
+    },
+  });
   // The leave bridges used to be context callbacks. They are store methods now; record them the same way, in front
   // of the real method, so the leave-sequence checks still see the order.
   for (const name of [
@@ -1709,13 +1714,13 @@ async function openEntry(fixture, id = "a") {
   assert.deepEqual([...store.expandedGroups].sort(), ["person", "place"]);
   assert.equal(store.collectionScrollBySection.writing, 120);
   assert.deepEqual(plain(store.restoredWorkspacePaneDimensions), plain(writing.panes));
-  const flags = calls.filter(([name]) => name === "setShellNavigationRestoring");
+  const flags = calls.filter(([name]) => name === "restoring");
   assert.deepEqual(flags, [
-    ["setShellNavigationRestoring", true],
-    ["setShellNavigationRestoring", false],
+    ["restoring", true],
+    ["restoring", false],
   ]);
-  assert.deepEqual(calls[0], ["setShellNavigationRestoring", true], "the restore flag goes up first");
-  assert.deepEqual(calls.at(-1), ["setShellNavigationRestoring", false], "and comes down last");
+  assert.deepEqual(calls[0], ["restoring", true], "the restore flag goes up first");
+  assert.deepEqual(calls.at(-1), ["restoring", false], "and comes down last");
   assert.ok(
     calls.some(([name]) => name === "recordShellDeparture"),
     "the switches inside a restore still hand their departures to the page, which ignores them while restoring",
@@ -1886,7 +1891,7 @@ async function openEntry(fixture, id = "a") {
     await fixture.store.switchSection("language");
     await openEntry(fixture);
     fixture.store.collectionQuery.textSearch = "kept";
-    fixture.store.hostView = { plugin: { id: "p" }, view: { id: "v" } };
+    fixture.store.sandboxView = { plugin: { id: "p" }, view: { id: "v" }, renderer: "webview" };
     fixture.calls.length = 0;
     return fixture;
   };
@@ -1906,7 +1911,7 @@ async function openEntry(fixture, id = "a") {
           "canLeaveLanguageSection",
           "dismissSettings",
           "resolveDirtyMapSession",
-          "closeNativePluginWebviews",
+          "closePluginWebview",
           "recordShellDeparture",
         ].includes(name),
       ),
@@ -1915,7 +1920,7 @@ async function openEntry(fixture, id = "a") {
         "canLeaveLanguageSection",
         "dismissSettings",
         "resolveDirtyMapSession",
-        "closeNativePluginWebviews",
+        "closePluginWebview",
         "recordShellDeparture",
       ],
       "autosave, the Language guard, settings, the plugin surface, then the departure is recorded",
@@ -1925,6 +1930,11 @@ async function openEntry(fixture, id = "a") {
     assert.equal(departure.kind, "plugin", "the departure is the location that was left");
     assert.equal(store.section, "timeline");
     assert.equal(store.hostView, null);
+    assert.equal(store.sandboxView, null);
+    assert.deepEqual(
+      calls.find(([name]) => name === "closePluginWebview"),
+      ["closePluginWebview", "p", "shown"],
+    );
     assert.equal(store.selected, null, "a new section clears the selection");
     assert.equal(store.collectionQuery.textSearch, "", "and the search");
     store.destroy();
@@ -1988,10 +1998,10 @@ async function openEntry(fixture, id = "a") {
     assert.equal(store.section, "language", `${label} leaves the section`);
     assert.equal(store.selected?.id, "a", `${label} keeps the entry`);
     assert.equal(store.collectionQuery.textSearch, "kept", `${label} keeps the search`);
-    assert.equal(store.hostView?.plugin.id, "p", `${label} keeps the plugin surface`);
+    assert.equal(store.sandboxView?.plugin.id, "p", `${label} keeps the plugin surface`);
     assert.equal(store.projectHomeOpen, false, `${label} stays off the home page`);
     assert.ok(!names(calls).includes("recordShellDeparture"), `${label} records no departure`);
-    assert.ok(!names(calls).includes("closeNativePluginWebviews"), `${label} closes no webview`);
+    assert.ok(!names(calls).includes("closePluginWebview"), `${label} closes no webview`);
     store.cancelAutoSave();
     store.destroy();
   }
@@ -1999,7 +2009,7 @@ async function openEntry(fixture, id = "a") {
   // Switching to the section already open is a no-op that does not even ask the guards (after the flush).
   {
     const fixture = await setup();
-    fixture.store.hostView = null;
+    fixture.store.sandboxView = null;
     fixture.calls.length = 0;
     await fixture.store.switchSection("language");
     assert.deepEqual(names(fixture.calls), ["flushWritingWebview"], "the same section only flushes");
@@ -2147,13 +2157,14 @@ async function openEntry(fixture, id = "a") {
     const saves = [];
     let dirty = true;
     fixture.ctx.confirmDialog = async () => true;
-    fixture.ctx.nativeVectorSession = () => ({
+    store.vectorSession.registerNativeVectorSession({
       save: async () => {
         saves.push("save");
         dirty = false;
         store.mapSaveStates = { m: { status: "saved", detail: null } };
       },
       isDirty: () => dirty,
+      teardown: () => {},
     });
     assert.equal(await store.resolveDirtyMapSession(), true);
     assert.deepEqual(saves, ["save"]);
@@ -2280,6 +2291,409 @@ async function openEntry(fixture, id = "a") {
   const { store } = createFixture();
   store.destroy();
   assert.doesNotThrow(() => store.destroy(), "destroying twice is harmless");
+}
+
+// Two live groups, including a folded/background group, participate in the same transition.
+{
+  const { LocationGroups } = await import("../src/lib/location/location-groups.ts");
+  const {
+    createTabsState,
+    activateTab,
+    openTab,
+    focusGroup,
+    moveTabToGroup,
+    closeTab,
+    findTab,
+    activeTab,
+    serializeTabsState,
+    parseTabsState,
+  } = await import("../src/lib/navigation/tabs.ts");
+  const home = (id) => ({ id, title: id, icon: { kind: "home" }, location: { kind: "home" } });
+  let tabs = createTabsState(home("a"), "main", 1);
+  tabs = openTab(tabs, home("b"), 2);
+  tabs = moveTabToGroup(tabs, "b", "new-right", 3);
+  const fixtures = new Map();
+  let canLeaveSettings = async () => true;
+  const groups = new LocationGroups({
+    read: () => tabs,
+    write: (state) => {
+      tabs = state;
+    },
+    create: (id) => {
+      const f = createFixture({ keepStorage: true });
+      f.state.ready = true;
+      fixtures.set(id, f);
+      Object.defineProperty(f.ctx, "shownWebviewInstance", {
+        get: () => tabs.groups.find((group) => group.id === id)?.activeTabId,
+      });
+      f.ctx.recordShellDeparture = (location) => groups.record(f.store, location);
+      f.ctx.redirectEntry = (entityId) => groups.redirectEntry(f.store, entityId);
+      return f.store;
+    },
+    presentation: (store) => ({ title: store.selected?.name ?? "Home", icon: { kind: "home" } }),
+    canLeaveSettings: (store) => canLeaveSettings(store),
+  });
+  // A different editor can open the destination during a save. A losing
+  // selection or tab switch must not consume history or detach the old view.
+  {
+    const initial = tabs;
+    const [source, peer] = groups.all();
+    await groups.apply((state) => focusGroup(state, "main", 4));
+    source.projectHomeOpen = peer.projectHomeOpen = false;
+    const [target, original] = fixtures.get("main").state.entities;
+    await source.selectEntity(original);
+    const save = source.flushAutoSave;
+    const delayed = deferred();
+    source.flushAutoSave = () => delayed.promise;
+    const history = plain(groups.tab(source).history);
+    const selecting = source.selectEntity(target);
+    await peer.selectEntity(target);
+    delayed.resolve(true);
+    await selecting;
+    assert.equal(source.selected?.id, original.id, "the peer acquired the entry during the save");
+    assert.equal(peer.selected?.id, target.id);
+    assert.deepEqual(plain(groups.tab(source).history), history);
+    assert.equal(groups.get(tabs.activeGroupId), peer);
+    source.flushAutoSave = save;
+    peer.clearSelection();
+    await groups.apply((state) => focusGroup(state, "main", 4));
+    await source.selectEntity(target);
+    await groups.apply((state) => openTab(state, home("other"), 5));
+    const release = source.releasePluginView.bind(source);
+    const pending = deferred();
+    source.flushAutoSave = () => pending.promise;
+    source.releasePluginView = async () => assert.fail("a conflicted switch must not release its editor");
+    const switching = groups.apply((state) => activateTab(state, "a", 6));
+    await peer.selectEntity(target);
+    pending.resolve(true);
+    assert.equal(await switching, false);
+    assert.equal(groups.tab(source).id, "other");
+    assert.equal(groups.get(tabs.activeGroupId), peer);
+    assert.equal(source.currentShellLocation().kind, "home");
+    assert.equal(peer.selected?.id, target.id);
+
+    // Once all guards have passed the destination belongs to the switching group,
+    // including the interval between native teardown and the end of restoration.
+    peer.clearSelection();
+    source.flushAutoSave = save;
+    const releasing = deferred();
+    const resume = deferred();
+    source.releasePluginView = async () => {
+      releasing.resolve();
+      await resume.promise;
+      await release();
+    };
+    const accepted = groups.apply((state) => activateTab(state, "a", 7));
+    await releasing.promise;
+    await peer.selectEntity(target);
+    assert.equal(peer.selected, null, "pending tab restoration owns its destination");
+    resume.resolve();
+    assert.equal(await accepted, true);
+    assert.equal(source.selected?.id, target.id);
+    source.clearSelection();
+    await peer.selectEntity(target);
+    assert.equal(peer.selected?.id, target.id, "ownership is released after the switch");
+
+    // A row action must keep its target during the asynchronous entity lookup
+    // and release it even if that lookup fails.
+    peer.clearSelection();
+    source.releasePluginView = release;
+    await groups.apply((state) => focusGroup(state, "main", 8));
+    const lookup = deferred();
+    const lookupStarted = deferred();
+    const row = groups.openNewTab(source, "row", { entityId: target.id }, async () => {
+      lookupStarted.resolve();
+      await lookup.promise;
+      throw new Error("lookup failed");
+    });
+    await lookupStarted.promise;
+    await peer.selectEntity(target);
+    assert.equal(peer.selected, null, "a row link holds the target while it loads");
+    lookup.resolve();
+    await assert.rejects(row, /lookup failed/);
+    await peer.selectEntity(target);
+    assert.equal(peer.selected?.id, target.id, "a failed lookup releases the entry");
+
+    groups.destroy();
+    groups.install(initial);
+  }
+
+  const [left, right] = groups.all();
+  const leftFixture = fixtures.get("main");
+  const rightFixture = fixtures.get("right");
+  for (const [fixture, id] of [
+    [leftFixture, "a"],
+    [rightFixture, "b"],
+  ]) {
+    fixture.store.projectHomeOpen = false;
+    await openEntry(fixture, id);
+    fixture.store.updateDocumentBody("draft " + id);
+    fixture.store.cancelAutoSave();
+    groups.record(fixture.store, { kind: "settings", section: "general" });
+  }
+  const histories = () => groups.all().map((store) => plain(groups.tab(store).history));
+  const before = histories();
+  const snapshot = parseTabsState(serializeTabsState(groups.snapshot()));
+  assert.deepEqual(
+    snapshot.groups.map((g) => g.tabs[0].location.entityId),
+    ["a", "b"],
+  );
+  assert.equal(leftFixture.concurrency.saves.length, 0);
+  assert.equal(rightFixture.concurrency.saves.length, 0);
+  assert.equal(groups.hasPendingChanges(), true);
+  await groups.apply((state) => focusGroup(state, "main", 4));
+  assert.deepEqual(groups.all(), [left, right]);
+  assert.equal(left.hasUnsavedChanges, true);
+  assert.equal(right.hasUnsavedChanges, true);
+  await left.selectEntity(leftFixture.state.entities[1]);
+  assert.equal(activeTab(tabs).id, "b", "an active entry redirects before flushing the initiating store");
+  assert.equal(left.hasUnsavedChanges, true);
+  assert.deepEqual(histories(), before);
+  assert.equal(left.ctx.shownWebviewInstance, "a");
+  assert.equal(right.ctx.shownWebviewInstance, "b");
+
+  assert.equal(groups.forInstance("a"), left);
+  assert.equal(groups.forInstance("b"), right);
+  // Both locations can change before the debounce fires. Neither should
+  // redirect focus based on the previous occupant of the other pane.
+  const original = [left.selected, right.selected];
+  [left.selected, right.selected] = [right.selected, left.selected];
+  const swapped = groups.snapshot();
+  assert.equal(swapped.activeGroupId, tabs.activeGroupId);
+  assert.deepEqual(
+    swapped.groups.map((group) => group.tabs[0].location.entityId),
+    ["b", "a"],
+  );
+  [left.selected, right.selected] = original;
+
+  const calls = [];
+  const move = (state) => moveTabToGroup(state, "a", "right", 5);
+  const save = [left.flushAutoSave, right.flushAutoSave];
+  const language = [left.canLeaveLanguageSection, right.canLeaveLanguageSection];
+  const release = [left.releasePluginView.bind(left), right.releasePluginView.bind(right)];
+  for (const [i, store] of [left, right].entries()) {
+    store.flushAutoSave = async () => {
+      calls.push("save" + i);
+      return true;
+    };
+    store.releasePluginView = async () => {
+      calls.push("release" + i);
+      await release[i]();
+    };
+  }
+  for (const refused of [0, 1]) {
+    for (const [i, store] of [left, right].entries()) {
+      store.canLeaveLanguageSection = async () => {
+        calls.push("ask" + i);
+        return refused !== i;
+      };
+    }
+    const unchanged = tabs;
+    calls.length = 0;
+    assert.equal(await groups.apply(move), false);
+    assert.equal(tabs, unchanged);
+    assert.deepEqual(calls, refused === 0 ? ["save0", "ask0"] : ["save0", "ask0", "save1", "ask1"]);
+    assert.deepEqual(histories(), before);
+    assert.deepEqual(
+      groups.all().map((store) => store.documentBody),
+      ["draft a", "draft b"],
+    );
+    assert.deepEqual(groups.all(), [left, right]);
+    calls.length = 0;
+    assert.equal(await groups.guard(), "language", "project close guards every store serially");
+    assert.deepEqual(calls, refused === 0 ? ["save0", "ask0"] : ["save0", "ask0", "save1", "ask1"]);
+  }
+  // Removing the unfocused left group leaves the focused tab id unchanged.
+  calls.length = 0;
+  left.flushAutoSave = async () => {
+    calls.push("save0");
+    return false;
+  };
+  assert.equal(await groups.apply((state) => closeTab(state, "a", 6, home("fresh"))), false);
+  assert.deepEqual(calls, ["save0"]);
+  assert.equal(groups.get("main"), left);
+  for (const [i, store] of [left, right].entries()) {
+    store.flushAutoSave = save[i];
+    store.canLeaveLanguageSection = language[i];
+  }
+  // Focus changes while a save and history callback are outstanding cannot retarget either.
+  const saving = deferred();
+  const started = deferred();
+  leftFixture.project.saveEntry = async (payload) => {
+    started.resolve(payload.document.entity_id);
+    await saving.promise;
+  };
+  const pending = left.flushAutoSave();
+  assert.equal(await started.promise, "a");
+  await groups.apply((state) => focusGroup(state, "main", 7));
+  await groups.apply((state) => focusGroup(state, "right", 8));
+  left.ctx.recordShellDeparture({ kind: "home" });
+  saving.resolve();
+  assert.equal(await pending, true);
+  assert.equal(findTab(tabs, "a").tab.history.back.at(-1).kind, "home");
+  assert.deepEqual(plain(findTab(tabs, "b").tab.history), before[1]);
+  assert.equal(right.documentBody, "draft b");
+  assert.equal(groups.hasPendingChanges(), true, "the second store still blocks unload");
+
+  // A late history write must survive both the save and the native release.
+  const closingSave = deferred();
+  const releasing = deferred();
+  const released = deferred();
+  left.flushAutoSave = () => closingSave.promise;
+  left.releasePluginView = async () => {
+    releasing.resolve();
+    await released.promise;
+  };
+  const closing = groups.apply((state) => closeTab(state, "a", 9, home("fresh")));
+  right.ctx.recordShellDeparture({ kind: "home" });
+  left.ctx.recordShellDeparture({ kind: "project", section: "overview" });
+  closingSave.resolve(true);
+  await releasing.promise;
+  right.ctx.recordShellDeparture({ kind: "settings", section: "general" });
+  const expectedHistory = plain(groups.tab(right).history);
+  released.resolve();
+  assert.equal(await closing, true);
+  assert.deepEqual(plain(groups.tab(right).history), expectedHistory);
+  assert.equal(tabs.closed.at(-1).history.back.at(-1).kind, "project");
+  assert.deepEqual(groups.all(), [right]);
+  assert.equal(groups.owner(left), undefined);
+  assert.equal(groups.forInstance("a"), undefined);
+  assert.equal(right.hasUnsavedChanges, true, "an unaffected editor is never flushed");
+  const unchanged = tabs;
+  left.ctx.recordShellDeparture({ kind: "home" });
+  assert.equal(tabs, unchanged, "late callbacks from removed groups are ignored");
+  assert.equal(await groups.apply((state) => openTab(state, home("c"), 10)), true);
+  assert.equal(rightFixture.state.storedDocuments.b, "draft b");
+  assert.equal(await groups.apply((state) => moveTabToGroup(state, "b", "new-right", 11)), true);
+  assert.equal(groups.all().length, 2);
+  assert.equal(groups.all()[0], right);
+  assert.equal(groups.all()[1].selected?.id, "b", "creating a group restores its moved tab");
+  assert.equal(groups.all()[1].ctx.shownWebviewInstance, "b");
+  const background = groups.all()[1];
+  await groups.apply((state) => focusGroup(state, groups.owner(right).id, 12));
+  await right.switchSection(right.section);
+  assert.equal(right.currentShellLocation().kind, "home", "returning from Home cannot revive the other editor's entry");
+  assert.equal(groups.get(tabs.activeGroupId), background);
+  const restoring = deferred();
+  const restored = deferred();
+  const restore = background.restoreShellLocation.bind(background);
+  background.restoreShellLocation = async (location) => {
+    restoring.resolve();
+    await restored.promise;
+    return restore(location);
+  };
+  background.clearSelection();
+  const restorePending = groups.restore(groups.owner(background).id);
+  await restoring.promise;
+  const otherGroup = groups.owner(right).id;
+  await groups.apply((state) => focusGroup(state, otherGroup, 12));
+  restored.resolve();
+  await restorePending;
+  assert.equal(tabs.activeGroupId, otherGroup);
+  assert.equal(background.selected?.id, "b");
+  assert.equal(right.currentShellLocation().kind, "home");
+
+  // A wiki link owned by the other group must redirect before asking to leave or inserting a tab.
+  const unexpectedNavigation = async () => assert.fail("a refused new tab should not navigate");
+  const oldTabs = tabs.groups.map((group) => group.tabs.map((tab) => tab.id));
+  const oldHistories = histories();
+  right.flushAutoSave = async () => assert.fail("wiki redirect must precede leave guards");
+  assert.equal(await groups.openNewTab(right, "wiki", { entityId: "b" }, unexpectedNavigation), null);
+  assert.equal(groups.get(tabs.activeGroupId), background);
+  assert.deepEqual(
+    tabs.groups.map((group) => group.tabs.map((tab) => tab.id)),
+    oldTabs,
+  );
+  assert.deepEqual(histories(), oldHistories);
+  // The destination can also become live while the originating editor is saving.
+  await groups.apply((state) => focusGroup(state, otherGroup, 13));
+  background.projectHomeOpen = true;
+  const wikiSave = deferred();
+  right.flushAutoSave = () => wikiSave.promise;
+  const opening = groups.openNewTab(right, "pending-wiki", { entityId: "b" }, unexpectedNavigation);
+  background.projectHomeOpen = false;
+  wikiSave.resolve(true);
+  assert.equal(await opening, null);
+  assert.equal(groups.get(tabs.activeGroupId), background);
+  assert.equal(findTab(tabs, "pending-wiki"), null);
+  assert.deepEqual(histories(), oldHistories);
+  right.flushAutoSave = save[1];
+
+  // Simulate a dirty Fields & Types panel that stays mounted until settings close.
+  await groups.apply((state) => focusGroup(state, otherGroup, 14));
+  right.projectHomeOpen = false;
+  right.showSettings = true;
+  right.settingsSurface = "project";
+  right.projectSection = "fields";
+  let prompts = 0;
+  let approve = false;
+  canLeaveSettings = async () => {
+    prompts++;
+    return approve;
+  };
+  right.ctx.dismissSettings = async () => {
+    if (right.showSettings && !(await canLeaveSettings())) return false;
+    right.showSettings = false;
+    return true;
+  };
+  const beforeCancel = tabs;
+  assert.equal(await groups.openNewTab(right, "cancelled", {}, unexpectedNavigation), null);
+  assert.equal(prompts, 1);
+  assert.equal(tabs, beforeCancel);
+  assert.equal(right.showSettings, true);
+  prompts = 0;
+  approve = true;
+  const origin = await groups.openNewTab(right, "new-home", {}, right.openProjectHome);
+  assert.equal(origin.location.kind, "project");
+  assert.equal(prompts, 1, "Home must not re-prompt after approving the tab change");
+  assert.equal(right.currentShellLocation().kind, "home");
+  assert.equal(groups.tab(right).id, "new-home");
+  assert.equal(findTab(tabs, origin.id).tab.location.section, "fields");
+  groups.destroy();
+}
+
+// Each mounted vector editor releases only its own registration, including stale cleanup after a remount.
+{
+  const a = createFixture(),
+    b = createFixture({ keepStorage: true });
+  const saved = [];
+  function mount(fixture, id) {
+    const store = fixture.store;
+    store.selected = entity(id, { entity_type: "daena.maps:world-map" });
+    store.sandboxView = { renderer: "maps" };
+    store.mapsEditorMode = "vector";
+    store.mapSaveStates = { [id]: { status: "dirty", detail: null } };
+    let dirty = true;
+    return store.vectorSession.registerNativeVectorSession({
+      save: async () => {
+        saved.push(id);
+        dirty = false;
+        store.mapSaveStates[id].status = "saved";
+      },
+      isDirty: () => dirty,
+      teardown: () => {},
+    });
+  }
+  const stale = mount(a, "first");
+  const unmountB = mount(b, "second");
+  const unmountA = mount(a, "current");
+  stale();
+  unmountB();
+  assert.equal(b.store.vectorSession.current, null);
+  assert.equal(await a.store.resolveDirtyMapSession(), true);
+  assert.deepEqual(saved, ["current"]);
+  unmountA();
+  const answer = deferred();
+  a.ctx.confirmDialog = () => answer.promise;
+  const old = mount(a, "old");
+  const leave = a.store.resolveDirtyMapSession();
+  old();
+  mount(a, "new");
+  answer.resolve(true);
+  assert.equal(await leave, false, "a delayed dialog must not save the next editor");
+  assert.deepEqual(saved, ["current"]);
+  a.store.destroy();
+  b.store.destroy();
 }
 
 console.log("location store checks passed");

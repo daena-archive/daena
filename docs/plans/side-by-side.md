@@ -6,13 +6,14 @@ on workspace tabs (`docs/plans/tabs.md`) and on keep-alive webviews
 (`docs/plans/keep-alive-webviews.md`). The state inventory behind this plan is
 in `docs/plans/side-by-side-inventory.md`.
 
-Slices 1 through 3 are implemented. The page creates one `LocationStore` and
-renders one `LocationView` under the toolbar. The view owns its tab panel,
-workspace markup and scoped styles. The shell owns the tab strip, project
-state, shared dialogs and webview pool. Next is 5.4a, the two-group reducer,
-entry guard and persistence migration.
-Layout A chosen (the two strips split inside the topbar). The decisions for
-the open questions at the end are in the walkthrough, section 2.
+Steps through 5.4b are implemented. The page keeps one `LocationStore` per
+group and renders the focused group's `LocationView` under one strip. The
+view owns its tab panel, workspace markup and scoped styles. The shell owns
+the tab strip, project state, shared dialogs and webview pool. Step 5.4c
+will render both groups and add split controls.
+
+Layout A splits the two strips inside the topbar. Section 2 of the
+walkthrough records the layout decisions.
 
 ## Layout
 
@@ -25,7 +26,7 @@ the open questions at the end are in the walkthrough, section 2.
   far right, after the right strip. With one group the topbar is unchanged.
 - **Divider.** A vertical resize handle between the panes, like the
   workbench pane handles. Double-click resets it to half. Each pane has a
-  minimum width (proposed 480px); below twice that plus the rail the split
+  minimum width of 480px. Below twice that plus the rail the split
   folds (see Narrow windows).
 - **Focused group.** One group is focused at a time: the last one clicked or
   typed in. Its active tab gets the accent outline. Back / Forward, the rail,
@@ -48,12 +49,13 @@ the open questions at the end are in the walkthrough, section 2.
 - **Unsplitting.** Closing the last tab of a group removes the group; the
   other group fills the window. A "Close other side" item in the tab menu
   closes every unpinned tab of the other group.
-- **The same entry on both sides.** Proposed for v1: not allowed. Opening an
-  entry to the side when the other group already shows it focuses that tab.
-  Moving a tab, or switching tabs, so that both groups' active tabs would
-  show the same entry focuses the other group's tab instead. Inactive tabs
-  may show the same entry; only the two live ones may not. See Open
-  questions.
+- **The same entry on both sides.** Only one active tab can own a given
+  entry. Opening, moving or activating a tab that would cause a collision
+  focuses the existing editor. Inactive tabs may retain the same entry.
+  Close and prune keep the surviving editor and select a safe neighbour.
+  Startup keeps the focused editor. If the other selection has no safe
+  neighbour, Home keeps that group's tabs available without opening a
+  second editor for the entry.
 - **History** stays per tab, as today.
 - **Persistence.** Groups, their order, the divider position and the focused
   group are saved with the tabs (`daena:tabs:<root>`), version 2 of the
@@ -123,16 +125,20 @@ nearest `workbench` container so the same rules respond to its own width.
 
 ### Groups in the shell
 
-`ShellTabsState` already has groups. The page keeps one store per visible
+`ShellTabsState` already has groups. The page keeps one store per
 group (at most two) and points each at its group's active tab. A tab switch
 inside a group runs that group's leave guards only. `shellNavigationHistory`
-becomes the focused group's active tab history. `setShellEntityOpener`,
+tracks the focused group's active tab history. `setShellEntityOpener`,
 `handleHistoryKey`, `handleTabKey` and Quick Open target the focused group.
 `openInNewTab` gains a target group (`"same" | "other"`), and `OpenIntent`
 gains `"side"`.
 
-`tabIdentity` dedupe already walks every group. For v1 it also refuses a
-second live location on the same entry (see The same entry on both sides).
+The reducer uses `tabIdentity` for deduplication. Separately,
+`conflictingEntryGroup` checks a proposed navigation or history target
+against the other active tab by non-null entity ID, even across different
+views or plugin keys. A move checks the final pair after choosing the
+source neighbour. Live navigation checks the other editor before leaving
+the initiating store, including changes since the last saved snapshot.
 
 ### Saving and the single writer
 
@@ -156,9 +162,12 @@ Writing documents) are fine; the same Writing document on both sides is not
 
 ### Close and unload
 
-`closeProject`, the window-close handshake and `beforeunload` iterate the
-stores: flush each, run each leave guard, and block unload if any store is
-dirty.
+Project changes and window close guard every store in sequence. A tab
+change guards only editors whose active tab changes or whose group goes
+away. A refusal stops teardown. Focus changes keep both stores alive.
+Routine persistence snapshots both editors together. Before unload, the
+shell flushes pending editor input and checks both stores for dirty drafts
+and maps without prompting each editor.
 
 ## Slices
 
@@ -198,15 +207,10 @@ dirty.
     (slice 5); overlays hide only the webview they cover;
   - restart restores both groups, the divider and the focused side.
 
-## Open questions
+## Layout decisions
 
-1. **The same entry on both sides.** v1 proposal: not allowed, focus the
-   existing tab. Later option: one shared document per entry (both sides
-   edit the same buffer, like editor groups in code editors), which works
-   for the shell editor but not for two Writing webviews without live
-   mirroring.
-2. **Narrow windows.** Fold to the focused group with a toggle (proposed), or
-   stack the groups vertically?
-3. **Minimum pane width.** 480px proposed.
+1. **The same entry on both sides.** Focus the existing editor.
+2. **Narrow windows.** Fold to the focused group with a toggle.
+3. **Minimum pane width.** Each pane needs 480px.
 4. **Right group creation by drag.** Drop on the right half of the content
-   area (proposed), or only onto a visible drop zone at the right edge?
+   area, indicated by a highlight.

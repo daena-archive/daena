@@ -6,12 +6,11 @@ checkpoint should leave the app building and the checks green.
 Read this whole file before you start. Where it disagrees with an older plan
 document, this file wins. Update the older document to match what you build.
 
-**Resume at 5.4a.** Keep-alive and the location store (5.1a–e) are merged.
-The location view (5.2) and store-local workbench state (5.3) are
-implemented in the `tabs-remaining` worktree.
-On 2026-12-16, `tabs-remaining` fast-forwarded from `e4fc8b5` to `9aa1a9f`,
-matching `main` and `origin/main`. The branch report below records the
-previous work and its outstanding desktop checks.
+**Resume at 5.4c.** Keep-alive, the location store, the location view and
+store-local workbench state are on `main` through `5069c42`. Steps 5.4a
+and 5.4b are implemented in the `tabs-remaining` worktree. The shell
+manages both stores and still renders a single strip and panel. Run the
+desktop checks below before enabling the split.
 
 ## Completion plan
 
@@ -1070,4 +1069,100 @@ and native child webview placement, focus and retention in Tauri.
 All ten checks in section 0 passed. Svelte reported zero errors and
 warnings. Rust reported 295 passed and 3 ignored. The production build
 reported the two existing OpenLayers unused imports. Prettier and
+`git diff --check` passed.
+
+### 2026-12-17 · 5.4a two-group reducer and tab storage
+
+The reducer now moves tabs between two groups, tracks focus and keeps a
+split ratio. A move checks both resulting active locations before changing
+either group. The entry guard compares non-null entity IDs across workspace
+views and plugin keys. Navigation and history proposals can check the same
+guard before changing a store. Conflicts redirect focus without applying
+the proposed location or history.
+
+Closing or pruning a tab can expose an entry already open on the other
+side. The surviving editor stays active. On startup the focused editor
+wins. The affected group selects another safe neighbour or opens Home
+if all remaining tabs conflict. The inactive tabs keep their histories.
+
+The storage key is unchanged. Version 1 loads into one group with a ratio
+of 0.5. Version 2 saves the groups in display order, the focus and the
+ratio. Invalid ratios fall back to 0.5 on load. The reducer accepts finite
+fractions between zero and one. The divider will apply the 480 px minimum
+using the available width in 5.4c.
+
+The shell tab tests cover migration, round trips, moves, pinning, history,
+close, discard, reopen, pruning and startup conflicts. A separate check
+used three Node processes sharing a temporary localStorage file. The 5.3
+reducer wrote v1, the new reducer migrated and saved a split, and a fresh
+process restored both groups and their metadata. A seeded run checked
+30,000 transitions and storage round trips. The 15,000 single-group steps
+also matched the 5.3 reducer after accounting for the storage fields.
+
+The shell still displays one group. Step 5.4b will bind live store callbacks
+and leave guards to their groups. Native split, focus and restart checks
+remain for the desktop work in 5.4c.
+
+All ten checks in section 0 passed. Svelte reported zero errors and
+warnings. Rust reported 295 passed and 3 ignored. The build emitted the
+two existing OpenLayers unused-import warnings. Prettier and
+`git diff --check` passed.
+
+### 2026-12-17 · 5.4b group ownership and leave guards
+
+`LocationGroups` keeps an editor for each group. Changing focus keeps both
+stores alive. Callbacks for navigation, saves, dialogs and history use the
+initiating store. Each store owns a vector map session. A late unmount
+cannot clear a newer registration, and a delayed prompt cannot save a
+replacement editor. Full-surface plugin cleanup targets the outgoing
+plugin and tab instance.
+
+Tab changes compare both groups, including a departing background tab.
+All affected editors must pass their guards before the shell detaches
+any surface. Project changes and window close check every store. Unload
+flushes pending input and checks both stores for unsaved changes. Routine
+persistence reads both live locations together without prompting.
+
+The store tests cover a refusal on either side of a move, unchanged
+drafts and histories, a refused background close, a delayed save and
+restore, live entry conflicts and independent map sessions. A temporary
+offscreen WKWebView ran the compiled Svelte page with mocked project
+calls. The fixture exercised both groups through the coordinator while
+rendering one panel. All 18 checks passed, including cancelled history
+navigation, Back and Forward, dialog ownership across focus changes and
+project reset. Reset initially exposed an outgoing panel looking up a
+removed store. The page now publishes the editor and its tabs together.
+
+The 5.4b review found three more cases. The coordinator now carries
+history changes made during saves or webview cleanup into both open and
+closed tabs by ID. It dismisses an approved Fields & Types panel after
+all guards pass so the destination does not ask again. Wiki links check
+entry ownership before opening a tab and again after the save finishes.
+
+Regression tests cover these cases, including an entry becoming live
+during a pending save. An offscreen WKWebView with mocked project calls
+also verified a wiki middle-click, a delayed background close, and both
+answers to the discard prompt using the New tab button.
+
+A second review reproduced competing selections during delayed saves.
+Direct selection checks the target again before recording history or
+changing the selection. Tab switches, history and new tabs recheck entry
+ownership after leave guards and hold the target through teardown and
+restore. Entity rows, editor links, plugin links and Quick Open now pass
+the target ID to the same check as wiki links.
+
+The two-store tests delay saves and native cleanup, check that the losing
+editor keeps its previous selection and history, and verify that a failed
+lookup releases its target. The offscreen WKWebView also verified delayed
+direct selection, switching tabs and opening an entry from a row or Quick
+Open. In each case the existing owner kept the entry and the initiating
+group kept its tab count.
+
+The native Tauri quit handshake, save conflicts, hidden keyboard focus
+and child webview lifecycle still need desktop verification. The split
+toolbar, divider, folding and split controls remain in 5.4c.
+
+All ten checks in section 0 passed. Svelte reported zero errors and
+warnings. Rust reported 295 passed and 3 ignored. The build emitted the
+two existing OpenLayers unused-import warnings. Prettier and
 `git diff --check` passed.

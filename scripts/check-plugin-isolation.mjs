@@ -264,7 +264,7 @@ assert.ok(
 );
 const shellLocation = sourceSlice("currentShellLocation(): ShellLocation", "async openHostView", store);
 assert.match(shellLocation, /sandboxView\?\.view && !this\.projectionSandboxOpen\(\)/);
-const tabPresentation = sourceSlice("function currentTabPresentation()", "function inactiveTabTitle");
+const tabPresentation = sourceSlice("function currentTabPresentation(", "function inactiveTabTitle");
 assert.match(tabPresentation, /!loc\.projectionSandboxOpen\(\)/);
 const closeProjection = sourceSlice("async closeProjectionView", "async closePluginView", store);
 assert.match(closeProjection, /recordShellDeparture\(departure\)/);

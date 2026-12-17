@@ -177,8 +177,9 @@ interface ShellTabGroup {
 }
 
 interface ShellTabsState {
-  version: 1;
-  groups: ShellTabGroup[]; // one group until side-by-side
+  version: 2;
+  groups: ShellTabGroup[]; // one or two, in display order
+  splitRatio: number; // left share, 0.5 by default
   activeGroupId: string;
   closed: ShellTab[]; // most recent last, at most 10
 }
@@ -193,8 +194,10 @@ tabs.
 `tabIdentity` decides "already open": kind, section, plugin key and entity id,
 ignoring scroll, collection query and pane widths.
 
-Groups exist so that side-by-side only adds a second group; one is enough for
-now.
+The reducer supports `moveTabToGroup`, `focusGroup` and `setSplitRatio`.
+The shell still displays one strip. With two groups, a separate entry guard
+compares the active workspace and plugin entity IDs across views. An
+inactive tab can hold the same entry as either editor.
 
 ### Shell wiring
 
@@ -213,7 +216,9 @@ now.
   breadcrumb helpers become the tab title helpers (`breadcrumbs.ts` →
   `tabTitle`).
 - Tabs are saved to `localStorage` per project, debounced, like the workbench
-  layout. They are local UI state and never go into project files.
+  layout. The key stays `daena:tabs:<root>`. Version 1 loads as a single
+  group with an equal split ratio. The next save writes version 2, including
+  the focused group and ratio. Tabs stay out of project files.
 
 ### Plugin webviews
 

@@ -4,12 +4,14 @@ export type NativeVectorSessionApi = {
   teardown: () => void;
 };
 
-let api: NativeVectorSessionApi | null = null;
+/** Each location owns a slot. A late unmount can only release its own registration. */
+export class NativeVectorSession {
+  current: NativeVectorSessionApi | null = null;
 
-export function registerNativeVectorSession(next: NativeVectorSessionApi | null) {
-  api = next;
-}
-
-export function nativeVectorSession(): NativeVectorSessionApi | null {
-  return api;
+  registerNativeVectorSession(api: NativeVectorSessionApi) {
+    this.current = api;
+    return () => {
+      if (this.current === api) this.current = null;
+    };
+  }
 }

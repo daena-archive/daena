@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import {
   TAB_GROUP_LIMIT,
+  TABS_STATE_VERSION,
   activateRelativeTab,
   activateTab,
   activateTabAt,
@@ -11,23 +12,33 @@ import {
   closeOtherTabs,
   closeTab,
   closeTabsToRight,
+  conflictingEntryGroup,
   createTabsState,
   discardTab,
   findTab,
   findTabByIdentity,
+  focusGroup,
   mostRecentTabForSection,
   moveTab,
+  moveTabToGroup,
   openTab,
   parseTabsState,
   pruneTabs,
   reopenClosedTab,
+  sameLiveEntry,
   serializeTabsState,
+  setSplitRatio,
   setTabPinned,
   tabIdentity,
   tabsStorageKey,
   updateTab,
 } from "../src/lib/navigation/tabs.ts";
-import { emptyShellNavigationHistory, recordShellLocation } from "../src/lib/navigation/history.ts";
+import {
+  emptyShellNavigationHistory,
+  recordShellLocation,
+  shellHistoryBack,
+  shellHistoryForward,
+} from "../src/lib/navigation/history.ts";
 
 function deepFreeze(value) {
   if (value !== null && typeof value === "object" && !Object.isFrozen(value)) {
@@ -64,7 +75,13 @@ function shellTab(id, location, extra = {}) {
 }
 
 function stripOf(tabs, activeTabId, closed = []) {
-  return { version: 1, groups: [{ id: "main", tabs, activeTabId }], activeGroupId: "main", closed };
+  return {
+    version: TABS_STATE_VERSION,
+    splitRatio: 0.5,
+    groups: [{ id: "main", tabs, activeTabId }],
+    activeGroupId: "main",
+    closed,
+  };
 }
 
 const home = { kind: "home" };
@@ -267,7 +284,8 @@ assert.deepEqual(
 assert.equal(activeTab(capped).id, "keep", "closing inactive tabs keeps the active tab");
 
 const twoGroups = deepFreeze({
-  version: 1,
+  version: TABS_STATE_VERSION,
+  splitRatio: 0.5,
   groups: [
     { id: "main", tabs: [shellTab("a", loreAria), shellTab("b", loreBran)], activeTabId: "a" },
     { id: "side", tabs: [shellTab("c", writing)], activeTabId: "c" },
@@ -288,7 +306,8 @@ assert.equal(activeTab(mainTabClosed).id, "b");
 const activeGroupEmptied = check(
   closeTab(
     deepFreeze({
-      version: 1,
+      version: TABS_STATE_VERSION,
+      splitRatio: 0.5,
       groups: [
         { id: "main", tabs: [shellTab("a", loreAria)], activeTabId: "a" },
         { id: "side", tabs: [shellTab("c", writing), shellTab("d", loreGraph)], activeTabId: "c" },
@@ -422,7 +441,8 @@ assert.equal(
 );
 
 const sideOfGroups = deepFreeze({
-  version: 1,
+  version: TABS_STATE_VERSION,
+  splitRatio: 0.5,
   groups: [
     { id: "main", tabs: [shellTab("a", loreAria), shellTab("b", loreBran)], activeTabId: "a" },
     { id: "side", tabs: [shellTab("c", writing)], activeTabId: "c" },
@@ -618,7 +638,8 @@ assert.equal(
 );
 assert.equal(findTabByIdentity(duplicates, "workspace:lore:library:none"), null);
 const acrossGroups = deepFreeze({
-  version: 1,
+  version: TABS_STATE_VERSION,
+  splitRatio: 0.5,
   groups: [
     { id: "main", tabs: [shellTab("early", loreAria, { lastActiveAt: 100 })], activeTabId: "early" },
     { id: "side", tabs: [shellTab("late", loreAria, { lastActiveAt: 300 })], activeTabId: "late" },
@@ -750,8 +771,8 @@ assert.deepEqual(parseTabsState(raw), full, "a serialized state parses back to a
 assert.deepEqual(parseTabsState(JSON.parse(raw)), full, "an already parsed value is accepted");
 
 assert.equal(parseTabsState("{not json"), null, "invalid JSON gives null");
-assert.equal(parseTabsState({ ...full, version: 2 }), null, "a wrong version gives null");
-assert.equal(parseTabsState(JSON.stringify({ ...full, version: 2 })), null, "a wrong version in JSON gives null");
+assert.equal(parseTabsState({ ...full, version: 3 }), null, "a wrong version gives null");
+assert.equal(parseTabsState(JSON.stringify({ ...full, version: 3 })), null, "a wrong version in JSON gives null");
 assert.equal(parseTabsState(null), null);
 assert.equal(parseTabsState("[]"), null);
 assert.equal(parseTabsState(42), null);
@@ -805,7 +826,8 @@ assert.deepEqual(
 assert.equal(dedupedTabs.groups[0].tabs[0].title, "first", "the first occurrence wins");
 
 const duplicateAcrossGroups = {
-  version: 1,
+  version: TABS_STATE_VERSION,
+  splitRatio: 0.5,
   groups: [
     { id: "main", activeTabId: "a", tabs: [shellTab("a", loreAria)] },
     { id: "side", activeTabId: "a", tabs: [shellTab("a", loreBran), shellTab("c", writing)] },
@@ -828,7 +850,8 @@ assert.deepEqual(
 assert.equal(dedupedGroups.groups[1].activeTabId, "c", "an active tab that was dropped falls back to the first tab");
 
 const badActive = {
-  version: 1,
+  version: TABS_STATE_VERSION,
+  splitRatio: 0.5,
   groups: [
     { id: "main", activeTabId: "missing", tabs: [shellTab("a", loreAria), shellTab("b", loreBran)] },
     { id: "side", activeTabId: "c", tabs: [shellTab("c", writing)] },
@@ -940,7 +963,8 @@ assert.deepEqual(tabIds(discardedInactive), ["b", "c"]);
 assert.equal(discardedInactive.closed, discardStrip.closed);
 
 const discardGroups = deepFreeze({
-  version: 1,
+  version: TABS_STATE_VERSION,
+  splitRatio: 0.5,
   groups: [
     { id: "main", tabs: [shellTab("a", loreAria, { lastActiveAt: 4 })], activeTabId: "a" },
     {
@@ -972,7 +996,8 @@ assert.equal(discardedActiveGroup.closed, discardGroups.closed);
 const discardedInactiveGroup = check(
   discardTab(
     deepFreeze({
-      version: 1,
+      version: TABS_STATE_VERSION,
+      splitRatio: 0.5,
       groups: [
         { id: "main", tabs: [shellTab("a", loreAria), shellTab("b", loreBran)], activeTabId: "a" },
         { id: "side", tabs: [shellTab("c", writing)], activeTabId: "c" },
@@ -1034,7 +1059,8 @@ assert.equal(prunedNone.activeGroupId, "main", "the replacement keeps the active
 assert.deepEqual(prunedNone.closed, [], "a full prune also clears rejected closed tabs");
 
 const pruneGroups = deepFreeze({
-  version: 1,
+  version: TABS_STATE_VERSION,
+  splitRatio: 0.5,
   groups: [
     { id: "main", tabs: [shellTab("a", loreAria, { lastActiveAt: 1 })], activeTabId: "a" },
     {
@@ -1161,5 +1187,197 @@ assert.deepEqual(
   { back: [], forward: [] },
   "a history without a forward array is empty",
 );
+
+// Two groups keep tab identity, pinned regions, history and left-to-right order.
+{
+  const base = deepFreeze(
+    stripOf(
+      [
+        shellTab("p", loreAria, { pinned: true, history, lastActiveAt: 10 }),
+        shellTab("q", home, { pinned: true }),
+        shellTab("b", loreBran),
+        shellTab("w", writing),
+      ],
+      "p",
+      [shellTab("closed", project)],
+    ),
+  );
+  const only = deepFreeze(createTabsState(tabFor("one", home), "main", 1));
+  assert.equal(moveTabToGroup(only, "one", "new-right", 2), only);
+  assert.equal(moveTabToGroup(base, "p", "main", 2), base);
+  assert.equal(moveTabToGroup(base, "p", "missing", 2), base);
+  assert.equal(moveTabToGroup(base, "missing", "new-right", 2), base);
+
+  const split = deepFreeze(check(moveTabToGroup(base, "p", "new-right", 15)));
+  const right = split.groups[1].id;
+  assert.equal(split.activeGroupId, right);
+  assert.equal(split.groups[0].activeTabId, "q");
+  assert.deepEqual(activeTab(split), { ...base.groups[0].tabs[0], lastActiveAt: 15 });
+  assert.equal(split.closed, base.closed);
+  assert.equal(moveTabToGroup(split, "b", "new-right", 16), split, "no third group");
+  assert.equal(focusGroup(split, "missing", 16), split);
+  assert.equal(focusGroup(split, right, 16), split);
+  const focused = check(focusGroup(split, "main", 17));
+  assert.equal(activeTab(focused).lastActiveAt, 17);
+  assert.equal(focused.groups[1], split.groups[1]);
+  assert.equal(activeTab(activateRelativeTab(focused, 1, 18)).id, "b");
+
+  const withB = check(moveTabToGroup(focused, "b", right, 19));
+  assert.equal(withB.groups[0].activeTabId, "q", "moving an inactive tab keeps the source selection");
+  const pinned = check(moveTabToGroup(withB, "q", right, 20));
+  assert.deepEqual(tabIds(pinned), ["p", "q", "b"]);
+  assert.equal(pinned.groups[0].activeTabId, "w", "the last active tab hands over to its left neighbour");
+  const left = check(moveTabToGroup(pinned, "q", "main", 21));
+  assert.equal(left.activeGroupId, "main");
+  assert.deepEqual(tabIds(left), ["q", "w"]);
+  assert.equal(left.groups[1].activeTabId, "b");
+  const joined = check(moveTabToGroup(pinned, "w", right, 22));
+  assert.equal(joined.groups.length, 1);
+  assert.deepEqual(tabIds(joined), ["p", "q", "b", "w"]);
+  assert.equal(joined.closed, base.closed);
+  const splitAgain = check(moveTabToGroup(joined, "b", "new-right", 23));
+  assert.equal(splitAgain.groups[0].id, right, "the surviving group keeps its id across a second split");
+
+  const resized = deepFreeze(check(setSplitRatio(split, 0.63)));
+  assert.equal(resized.splitRatio, 0.63);
+  assert.equal(setSplitRatio(resized, 0.63), resized);
+  assert.deepEqual(check(parseTabsState(serializeTabsState(resized))), resized);
+  for (const ratio of [0, 1, -1, 2, NaN, Infinity, "0.5", null, undefined]) {
+    assert.equal(setSplitRatio(resized, ratio), resized);
+    assert.equal(check(parseTabsState({ ...resized, splitRatio: ratio })).splitRatio, 0.5);
+    assert.throws(() => assertTabsInvariants({ ...resized, splitRatio: ratio }), /ratio/i);
+  }
+  const extra = { id: "third", activeTabId: "extra", tabs: [shellTab("extra", home)] };
+  const tooMany = { ...resized, groups: [...resized.groups, extra] };
+  assert.throws(() => assertTabsInvariants(tooMany), /two groups/);
+  assert.deepEqual(check(parseTabsState(tooMany)), resized);
+}
+
+// Version 1 used the same key and carried the complete strip, including closed tabs.
+{
+  const { splitRatio, ...rest } = full;
+  const legacy = deepFreeze({ ...rest, version: 1 });
+  assert.equal(splitRatio, 0.5);
+  const migrated = check(parseTabsState(JSON.stringify(legacy)));
+  assert.equal(migrated.version, 2);
+  assert.deepEqual(migrated, full);
+  assert.deepEqual(check(parseTabsState(serializeTabsState(migrated))), migrated);
+  const legacyGroups = check(parseTabsState({ ...twoGroups, activeGroupId: "side", version: 1, splitRatio: 0.7 }));
+  assert.equal(legacyGroups.groups.length, 1);
+  assert.equal(legacyGroups.splitRatio, 0.5);
+  assert.equal(activeTab(legacyGroups).id, "c");
+  assert.equal(tabIds(legacyGroups).length, 3);
+}
+
+// The entry guard considers only the two proposed live locations, across views and plugin keys.
+{
+  const wiki = loreAt(loreAria.entityId, "wiki");
+  const embedded = { ...plugin, entityId: loreAria.entityId };
+  assert.notEqual(tabIdentity(wiki), tabIdentity(embedded));
+  assert.equal(sameLiveEntry(wiki, embedded), true);
+  assert.equal(sameLiveEntry(embedded, { ...embedded, key: "other" }), true);
+  assert.equal(sameLiveEntry(writing, plugin), false);
+  assert.equal(sameLiveEntry(home, home), false);
+  assert.equal(sameLiveEntry(loreAria, loreBran), false);
+  const before = deepFreeze(
+    check({
+      ...twoGroups,
+      groups: [
+        {
+          id: "main",
+          activeTabId: "current",
+          tabs: [
+            shellTab("current", loreBran, { history: { back: [wiki], forward: [embedded] } }),
+            shellTab("copy", wiki),
+            shellTab("safe", settingsGeneral),
+          ],
+        },
+        { id: "side", activeTabId: "owner", tabs: [shellTab("owner", loreAria)] },
+      ],
+    }),
+  );
+  const current = activeTab(before);
+  assert.equal(conflictingEntryGroup(before, "main", embedded)?.id, "side");
+  assert.equal(conflictingEntryGroup(before, "side", embedded), undefined);
+  for (const proposal of [
+    openTab(before, tabFor("another", embedded), 40),
+    activateTab(before, "copy", 40),
+    activateTabAt(before, 1, 40),
+    activateRelativeTab(before, 1, 40),
+    closeOtherTabs(before, "copy", 40),
+    updateTab(before, "current", { location: wiki, title: "Wrong title" }),
+    ...[shellHistoryBack, shellHistoryForward].map((navigate) => {
+      const { target, history } = navigate(current.history, current.location);
+      return updateTab(before, "current", { location: target, history });
+    }),
+  ]) {
+    assert.equal(activeTab(check(proposal)).id, "owner");
+    assert.deepEqual(proposal.groups[0], before.groups[0], "redirects preserve the source tab and its history");
+    assert.deepEqual(proposal.closed, []);
+  }
+  const inactive = check(openTab(before, tabFor("another", embedded), 40, { activate: false }));
+  assert.equal(activeTab(inactive).id, "current");
+  assert.deepEqual(check(updateTab(before, "copy", { location: embedded })).groups[0].tabs[1].location, embedded);
+  const reopened = check(reopenClosedTab({ ...before, closed: [shellTab("old", embedded)] }, 45));
+  assert.equal(activeTab(reopened).id, "owner");
+  assert.deepEqual(reopened.closed, []);
+  assert.deepEqual(reopened.groups[0], before.groups[0]);
+
+  const closed = check(closeTab(before, "current", 50, replacement));
+  assert.equal(activeTab(closed).id, "safe");
+  assert.equal(activeTab(closed).lastActiveAt, 50);
+  assert.deepEqual(closed.closed, [current]);
+  assert.equal(closed.groups[1], before.groups[1]);
+  assert.equal(activeTab(check(discardTab(before, "current"))).id, "safe");
+  assert.equal(activeTab(check(pruneTabs(before, (tab) => tab.id !== "current", replacement, 51))).id, "safe");
+  const onlyCopy = check(pruneTabs(before, (tab) => tab.id === "copy" || tab.id === "owner", replacement, 52));
+  assert.equal(activeTab(onlyCopy).location.kind, "home");
+  assert.equal(onlyCopy.groups[1].activeTabId, "owner");
+  assert.deepEqual(findTab(onlyCopy, "copy").tab.location, wiki);
+  const pinnedCopy = check(setTabPinned(before, "copy", true));
+  for (const bulk of [closeAllTabs(pinnedCopy, "current", 53, replacement), closeTabsToRight(pinnedCopy, "copy", 53)]) {
+    assert.equal(activeTab(check(bulk)).location.kind, "home");
+    assert.equal(findTab(bulk, "copy").tab.pinned, true);
+    assert.deepEqual(
+      bulk.closed.map((tab) => tab.id),
+      ["current", "safe"],
+    );
+  }
+
+  // A move is atomic. The old destination can safely give up ownership to an exposed neighbour.
+  const moved = check(moveTabToGroup(before, "current", "side", 55));
+  assert.equal(moved.groups[0].activeTabId, "copy");
+  assert.equal(activeTab(moved).id, "current");
+  const twins = deepFreeze(stripOf([shellTab("one", wiki), shellTab("two", embedded)], "one"));
+  assert.equal(moveTabToGroup(twins, "one", "new-right", 56), twins);
+  assert.equal(moveTabToGroup(twins, "two", "new-right", 56), twins);
+  const splitTwins = deepFreeze(
+    check({ ...twoGroups, activeGroupId: "side", groups: [twins.groups[0], twoGroups.groups[1]] }),
+  );
+  for (const id of ["one", "two"]) {
+    const redirected = check(moveTabToGroup(splitTwins, id, "side", 57));
+    assert.equal(activeTab(redirected).id, "one");
+    assert.deepEqual(tabIds(redirected), ["one", "two"]);
+    assert.equal(redirected.groups[1], splitTwins.groups[1]);
+  }
+
+  const collision = deepFreeze({
+    ...before,
+    activeGroupId: "side",
+    groups: [{ ...before.groups[0], activeTabId: "copy" }, before.groups[1]],
+  });
+  assert.throws(() => assertTabsInvariants(collision), /same entry/);
+  const restored = check(parseTabsState(JSON.stringify(collision)));
+  assert.equal(activeTab(restored).id, "owner");
+  assert.equal(restored.groups[0].activeTabId, "safe");
+  assert.deepEqual(restored.groups[0].tabs, before.groups[0].tabs);
+  const noAlternative = check(
+    parseTabsState({ ...collision, activeGroupId: "main", closed: [shellTab("home", home)] }),
+  );
+  assert.equal(activeTab(noAlternative).id, "copy");
+  assert.equal(noAlternative.groups[1].tabs.at(-1).location.kind, "home");
+  assert.notEqual(noAlternative.groups[1].activeTabId, "home");
+  assert.deepEqual(check(parseTabsState(serializeTabsState(noAlternative))), noAlternative);
+}
 
 console.log("shell tabs contracts ok");

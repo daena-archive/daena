@@ -40,13 +40,13 @@ function between(from, to) {
 
 // Every path that hides or unmounts the Writing webview, or changes its entry, saves through flushAutoSave first.
 // Each entry names the first statement that navigates, which must come after the flush.
+const groups = fs.readFileSync("src/lib/location/location-groups.ts", "utf8");
 const flushesBeforeNavigating = [
   ["toggleWorkbenchPane", /this\.workbenchPaneVisibility = \{/, "store"],
-  ["navigateShellHistory", /shellNavigationBusy = true/],
+  ["navigateShellHistory", /locations\.release\(loc\)/],
   ["switchToTab", /activateTab\(/],
-  ["openInNewTab", /openTab\(/],
+  ["openInNewTab", /await navigate\(loc\)/],
   ["closeShellTab", /applyTabsChange\(/],
-  ["applyTabsChange", /change\(snapshotActiveTab\(\)\)/],
   ["createWithOption", /entities\.create\(/],
   ["openTreePerson", /leavePluginView\(\)/],
   ["openPluginView", /leavePluginView\(\)|openHostView\(|dismissSettings\(\)/, "store"],
@@ -75,36 +75,59 @@ const flushesBeforeNavigating = [
   ["openExternalImport", /showExternalImport = true/],
   ["seedExample", /clearSelection\(\)/],
   ["openEntityEditDialog", /selectEntity\(target\)|getEntity\(target\.id\)/],
-  ["openRecentProject", /leavePluginView\(\{ closeWebviews: true \}\)/],
-  ["closeProject", /leavePluginView\(\{ closeWebviews: true \}\)/],
-  ["pickAndOpenProject", /leavePluginView\(\{ closeWebviews: true \}\)/],
-  ["importPortableCheckpoint", /leavePluginView\(\{ closeWebviews: true \}\)/],
-  ["restoreRecoveryBackup", /leavePluginView\(\{ closeWebviews: true \}\)/],
 ];
 for (const [name, navigates, owner] of flushesBeforeNavigating) {
   const body = owner === "store" ? storeMethodBody(name) : functionBody(name);
   const step = body.search(navigates);
   assert.ok(step >= 0, `${name} still navigates where its check expects (${navigates})`);
+  if (name === "openInNewTab" || name === "navigateShellHistory") {
+    const isNew = name === "openInNewTab";
+    const guard = body.indexOf(
+      isNew ? "await locations.openNewTab(loc, id, options," : "await locations.navigate(loc, entityId,",
+    );
+    assert.ok(guard >= 0 && guard < step, name + " guards the initiating store first");
+    const navigation = betweenIn(groups, "async navigate<T>(", "\n  }\n");
+    assert.match(navigation, /await this\.guard\(\[store\]\)[\s\S]*?this\.withTargets\(targets, run\)/);
+    if (isNew) {
+      const open = betweenIn(groups, "async openNewTab(", "\n  }\n");
+      assert.match(
+        open,
+        /this\.navigate\(store, options\.entityId,[\s\S]*?openTab\([\s\S]*?await this\.release\(store\)/,
+      );
+      assert.match(
+        locationView,
+        /onOpenEntityInNewTab=[\s\S]*?navigation\.openInNewTab\([\s\S]*?store\.openLoreWiki\(id\),\s*\{ entityId: id \},\s*loc/,
+      );
+      assert.match(
+        functionBody("openEntityWithIntent"),
+        /openInNewTab\([\s\S]*?\{ entityId: entity\.id \}, loc\)/,
+        "row actions pass the target through the post-save ownership check",
+      );
+      assert.match(
+        functionBody("selectQuickOpenItem"),
+        /openInNewTab\(run, \{ dedupe: !workspaceDestination, entityId \}, loc\)/,
+      );
+    }
+    continue;
+  }
   if (body.includes("flushAutoSave()")) {
     const flush = body.indexOf("flushAutoSave()");
     assert.ok(flush < step, `${name} saves before it navigates`);
     continue;
   }
-  // closeShellTab delegates to applyTabsChange, which saves before it changes the active tab.
   assert.match(body, /applyTabsChange\(/, `${name} saves through applyTabsChange`);
-  const delegated = functionBody("applyTabsChange");
-  const flush = delegated.indexOf("flushAutoSave()");
-  const delegatedStep = delegated.search(/change\(snapshotActiveTab\(\)\)/);
-  assert.ok(flush >= 0 && delegatedStep >= 0 && flush < delegatedStep, `${name} saves before it navigates`);
+  assert.match(functionBody("applyTabsChange"), /await locations\.apply\(change\)/);
+  assert.match(groups, /if \(await this\.guard\(departing\)\) return false;[\s\S]*this\.commit\(initial, next\)/);
+  assert.match(groups, /if \(!\(await store\.flushAutoSave\(\)\)\) return "save"/);
 }
 
 // These reach a navigation through a function that saves first, so they only need to call it.
 const navigatesThroughGuardedPath = [
   ["openEntityById", /selectSearchResult\(target\)[\s\S]*selectEntity\(target\)/],
   ["selectQuickOpenItem", /selectSearchResult\(matchedEntity\)[\s\S]*openProjectHome\(\)/],
-  ["archiveSelected", /archiveEntity\(loc\.selected/],
+  ["archiveSelected", /archiveEntity\(\s*loc\.selected/],
   ["openSelectedMapEditor", /openPluginView\(mapsView\)/, "store"],
-  ["confirmWritingArchive", /archiveSelected\(\)/],
+  ["confirmWritingArchive", /archiveSelected\(loc\)/],
 ];
 for (const [name, through, owner] of navigatesThroughGuardedPath) {
   const body = owner === "store" ? storeMethodBody(name) : functionBody(name);
@@ -120,7 +143,8 @@ for (const [name, through, owner] of navigatesThroughGuardedPath) {
   );
   const closeRequested = between(".onCloseRequested(async (event) => {", ".then((cleanup) => {");
   assert.ok(
-    closeRequested.indexOf("flushAutoSave()") < closeRequested.indexOf("leavePluginView({ closeWebviews: true })"),
+    closeRequested.includes("await locations.guard()") &&
+      closeRequested.indexOf("await locations.guard()") < closeRequested.indexOf("await closeNativePluginWebviews()"),
     "closing the window saves first",
   );
 }
@@ -187,7 +211,7 @@ function workspaceStyle() {
   assert.match(archive, /confirmDialog\(archiveConfirmOptions\(target\.name\)\)/, "archive keeps its confirmation");
   assert.match(
     archive,
-    /loc\.selected\?\.id !== entityId\) return;\s*await archiveSelected\(\)/,
+    /loc\.selected\?\.id !== entityId\) return;\s*await archiveSelected\(loc\)/,
     "checked again after the dialog",
   );
 }
@@ -246,12 +270,9 @@ function workspaceStyle() {
     /readonly writingEntrySelected = \$derived\(\s*this\.section === "writing" && writingWebviewHandles\(this\.selected\?\.entity_type\),?\s*\);/,
     "one derived says a webview-handled Writing entry is selected",
   );
-  const shown = between("const writingWebviewShown = $derived(", "\n);");
-  assert.match(
-    shown,
-    /^const writingWebviewShown = \$derived\(\s*loc\.writingEntrySelected &&/,
-    "shown only for such an entry",
-  );
+  const shown = functionBody("writingShownFor");
+  assert.match(page, /const writingWebviewShown = \$derived\(writingShownFor\(loc\)\)/);
+  assert.match(shown, /return\s+\(?\s*loc\.writingEntrySelected &&/, "shown only for such an entry");
   for (const gate of [
     "ready",
     "workbenchPaneVisibility.content",

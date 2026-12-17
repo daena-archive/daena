@@ -7,10 +7,11 @@
  * editor session, and the selection AI dialogs. The effects run in the store's own
  * `$effect.root` and key off `section`.
  *
- * `+page.svelte` builds exactly one store today (side-by-side will build one per visible group). The store never
+ * Each tab group owns a store, including when folded. The store never
  * imports the page. Shell-global state (the project, the entity cache, modules, dialogs, toasts) and page functions
  * that have not moved yet reach it through the `LocationContext` the page passes in.
  */
+import { NativeVectorSession } from "$lib/maps/native-vector/session";
 import { tick, untrack } from "svelte";
 import type {
   AiStreamEvent,
@@ -188,10 +189,8 @@ export interface LocationContext {
 
   // Shell navigation around a leave. The Language and Writing leave guards live on the store.
   recordShellDeparture(location: ShellLocation): void;
-  /** The tab and history work around a restore: `restoreShellLocation` marks it so no departure is recorded. */
-  setShellNavigationRestoring(restoring: boolean): void;
-  /** Closes every native plugin webview. Best effort. */
-  closeNativePluginWebviews(): Promise<void>;
+  redirectEntry(entityId: string): boolean;
+  closePluginWebview(pluginId: string, instanceId: string): Promise<void>;
   /** Closes the settings or project surface; false if the administration view refuses to leave. */
   dismissSettings(): Promise<boolean>;
   openSettings(section: SettingsSection): Promise<void>;
@@ -273,8 +272,6 @@ export interface LocationContext {
    * Resolves to the unlisten function.
    */
   listenAiStream(requestId: string, handler: (payload: AiStreamEvent) => void): Promise<() => void>;
-  /** The mounted native vector map session, or null when no editor has registered one. */
-  nativeVectorSession(): { save: () => Promise<void>; isDirty: () => boolean } | null;
 }
 
 export function isRevisionConflict(cause: unknown) {
@@ -320,6 +317,8 @@ type SectionWorkbench = {
 
 export class LocationStore {
   readonly ctx: LocationContext;
+  readonly vectorSession = new NativeVectorSession();
+  restoring = false;
   private readonly stopEffects: () => void;
 
   // Which surface is open: the workspace section and its views, the home page, settings, or a plugin surface.
@@ -1015,6 +1014,13 @@ export class LocationStore {
 
   /** Stops the store's effects. The page calls it on teardown. */
   destroy() {
+    this.selectedLoadToken++;
+    this.cancelAutoSave();
+    this.cancelDateFieldDirty();
+    this.clearSavedMutationTimer();
+    this.closeAiFieldFill();
+    this.closeAiRewrite();
+    this.languageLeave.releaseAll();
     this.stopEffects();
   }
 
@@ -1328,11 +1334,20 @@ export class LocationStore {
   // ---- Selection and load ------------------------------------------------------------------------------------
 
   async selectEntity(entity: Entity, recordHistory = true) {
-    if (this.selected?.id === entity.id) return;
+    const restoring = this.restoring;
+    const instance = this.ctx.shownWebviewInstance;
+    const lostTarget = () =>
+      instance !== this.ctx.shownWebviewInstance ||
+      (!restoring && (this.restoring || this.ctx.redirectEntry(entity.id)));
+    if (this.selected?.id === entity.id || lostTarget()) return;
     if (!(await this.flushAutoSave())) return;
     if (this.section === "language" && !(await this.canLeaveLanguageSection())) return;
+    // A save or Language prompt may have let another group open this entry.
+    if (lostTarget()) return;
     const departure = this.currentShellLocation();
-    if (this.section === "maps" && this.sandboxView?.renderer === "maps" && !(await this.leavePluginView())) return;
+    if (this.section === "maps" && this.sandboxView?.renderer === "maps") {
+      if (!(await this.leavePluginView()) || lostTarget()) return;
+    }
     if (recordHistory) this.ctx.recordShellDeparture(departure);
     this.editorFullscreen = false;
     this.selected = entity;
@@ -2116,20 +2131,20 @@ export class LocationStore {
 
   // ---- Which surface is open ---------------------------------------------------------------------------------
 
-  /**
-   * Leaves whatever plugin surface is open. Native plugin webviews are only closed when a
-   * full-surface plugin view (host or sandbox) was open, or when the caller asks for it.
-   * The Language content pane is not one of those: its SandboxView owns its webview and
-   * closes it when it unmounts, so closing every webview here would blank a pane that stays.
-   */
-  async leavePluginView(options: { closeWebviews?: boolean } = {}): Promise<boolean> {
+  async leavePluginView(): Promise<boolean> {
     if (!(await this.resolveDirtyMapSession())) return false;
-    const fullSurfaceOpen = this.hostView !== null || this.sandboxView !== null;
+    await this.releasePluginView();
+    return true;
+  }
+
+  /** Only called after every affected editor agrees. Pooled content panes own their own mounts. */
+  async releasePluginView() {
+    const pluginId = this.sandboxView?.renderer === "webview" ? this.sandboxView.plugin.id : null;
+    const instanceId = this.ctx.shownWebviewInstance;
     this.editorFullscreen = false;
     this.hostView = null;
     this.sandboxView = null;
-    if (fullSurfaceOpen || options.closeWebviews) await this.ctx.closeNativePluginWebviews();
-    return true;
+    if (pluginId) await this.ctx.closePluginWebview(pluginId, instanceId);
   }
 
   /** The projection whose sandbox webview is the open full surface, if any. */
@@ -2254,6 +2269,7 @@ export class LocationStore {
   }
 
   async openPluginView(item: PluginNavigationItem, departure = this.currentShellLocation()) {
+    if (!this.restoring && this.selected && this.ctx.redirectEntry(this.selected.id)) return;
     if (!(await this.flushAutoSave())) return;
     if (this.section === "language" && !(await this.canLeaveLanguageSection())) return;
     if (item.renderer === "maps") {
@@ -2295,6 +2311,7 @@ export class LocationStore {
   }
 
   async selectSearchResult(entity: Entity) {
+    if (this.ctx.redirectEntry(entity.id)) return;
     if (!(await this.flushAutoSave())) return;
     const owner = this.ctx.workspaceSectionOrder.find((target) =>
       this.ctx
@@ -2304,7 +2321,7 @@ export class LocationStore {
     const nextSection: WorkspaceSection = owner && owner !== "maps" ? owner : "lore";
     if (this.section === "language" && nextSection !== "language" && !(await this.canLeaveLanguageSection())) return;
     const departure = this.currentShellLocation();
-    if (!(await this.leavePluginView())) return;
+    if (!(await this.leavePluginView()) || this.ctx.redirectEntry(entity.id)) return;
     this.ctx.recordShellDeparture(departure);
     if (this.section === nextSection) this.collectionQuery.textSearch = "";
     this.section = nextSection;
@@ -2315,6 +2332,16 @@ export class LocationStore {
   }
 
   async switchSection(next: WorkspaceSection) {
+    // Home and settings retain the previous selection. It may have become
+    // live in the other group while this workspace was covered.
+    if (
+      !this.restoring &&
+      this.section === next &&
+      (this.projectHomeOpen || this.showSettings) &&
+      this.selected &&
+      this.ctx.redirectEntry(this.selected.id)
+    )
+      return;
     if (!(await this.flushAutoSave())) return;
     if (
       this.section === next &&
@@ -2458,6 +2485,7 @@ export class LocationStore {
   }
 
   async openLoreWiki(entityId?: string) {
+    if (entityId && !this.restoring && this.ctx.redirectEntry(entityId)) return;
     if (!(await this.flushAutoSave())) return;
     const showingWiki =
       !this.projectHomeOpen && !this.showSettings && this.loreWikiOpen && !this.hostView && !this.sandboxView;
@@ -2546,7 +2574,7 @@ export class LocationStore {
   async restoreShellLocation(target: ShellLocation): Promise<boolean> {
     const pluginItem = target.kind === "plugin" ? this.ctx.pluginNavigationItemByKey(target.key) : null;
     if (target.kind === "plugin" && !pluginItem) return false;
-    this.ctx.setShellNavigationRestoring(true);
+    this.restoring = true;
     try {
       if (target.kind === "home") {
         await this.openProjectHome();
@@ -2594,7 +2622,7 @@ export class LocationStore {
       }
       return sameShellLocation(this.currentShellLocation(), target);
     } finally {
-      this.ctx.setShellNavigationRestoring(false);
+      this.restoring = false;
     }
   }
 
@@ -2954,14 +2982,24 @@ export class LocationStore {
 
   // ---- Map editor session ------------------------------------------------------------------------------------
 
+  hasDirtyMap() {
+    const id = this.currentMapId();
+    return Boolean(
+      id &&
+      this.sandboxView?.renderer === "maps" &&
+      this.mapsEditorMode !== "physical" &&
+      (this.mapSaveStates[id]?.status === "dirty" || this.vectorSession.current?.isDirty()),
+    );
+  }
+
   /**
    * Asks before leaving a dirty vector map. No map, a clean map, or a physical map leaves without asking.
    * Saving goes through the native vector session; declining the save asks whether to discard.
    */
   async resolveDirtyMapSession(): Promise<boolean> {
     const mapId = this.currentMapId();
-    if (!mapId || this.sandboxView?.renderer !== "maps" || this.mapSaveStates[mapId]?.status !== "dirty") return true;
-    if (this.mapsEditorMode === "physical") return true;
+    if (!mapId || !this.hasDirtyMap()) return true;
+    const session = this.vectorSession.current;
     if (
       await this.ctx.confirmDialog({
         title: "Save changes to this map before leaving?",
@@ -2970,19 +3008,21 @@ export class LocationStore {
       })
     ) {
       try {
-        await this.ctx.nativeVectorSession()?.save();
-        return this.ctx.nativeVectorSession()?.isDirty() !== true && this.mapSaveStates[mapId]?.status !== "dirty";
+        if (!session || this.vectorSession.current !== session || this.currentMapId() !== mapId) return false;
+        await session.save();
+        return this.vectorSession.current === session && this.currentMapId() === mapId && !this.hasDirtyMap();
       } catch (cause) {
         this.ctx.setError(friendlyError(cause));
         return false;
       }
     }
-    return this.ctx.confirmDialog({
+    const discard = await this.ctx.confirmDialog({
       title: "Discard unsaved map edits?",
       message: "Choose Cancel to remain in the editor.",
       confirmLabel: "Discard",
       danger: true,
     });
+    return discard && this.vectorSession.current === session && this.currentMapId() === mapId;
   }
 
   currentMapId() {
@@ -3079,11 +3119,13 @@ export class LocationStore {
   }
 
   async ensureMapEditorOpen(mapEntityId: string) {
+    if (this.ctx.redirectEntry(mapEntityId)) return;
     const departure = this.currentShellLocation();
     const map =
       this.ctx.entities.find((entity) => entity.id === mapEntityId) ?? (await this.ctx.project.getEntity(mapEntityId));
     if (!map) throw new Error("map-unavailable: choose a saved map first");
     if (!(await this.flushAutoSave())) throw new Error("Save the current draft before opening the map editor.");
+    if (this.ctx.redirectEntry(mapEntityId)) return;
     const mapsView = this.ctx.mapsNavigationItem();
     this.selected = map;
     this.mapsEditorKey = map.id;
@@ -3092,6 +3134,7 @@ export class LocationStore {
   }
 
   async beginMapPick(pending: MapPickPending) {
+    if (this.ctx.redirectEntry(pending.mapEntityId)) return;
     this.mapPickPending = pending;
     this.mapPickNotice =
       pending.kind === "rebind"
@@ -3159,6 +3202,7 @@ export class LocationStore {
   }
 
   async openMapEntityFromLink(entityId: string) {
+    if (this.ctx.redirectEntry(entityId)) return;
     try {
       const entity = await this.ctx.project.getEntity(entityId);
       if (!entity) throw new Error("Linked entity was not found.");
@@ -3206,6 +3250,7 @@ export class LocationStore {
 
   /** Body of the page's `maps-navigation` listener. The listener itself stays on the page. */
   async handleMapsNavigation(payload: { mapEntityId: string; linkId?: string }) {
+    if (this.ctx.redirectEntry(payload.mapEntityId)) return;
     try {
       let map = this.ctx.entities.find((entity) => entity.id === payload.mapEntityId && !entity.deleted) ?? null;
       if (!map) {
@@ -3220,7 +3265,7 @@ export class LocationStore {
       if (!(await this.flushAutoSave())) return;
       if (!(await this.canLeaveLanguageSection())) return;
       const departure = this.currentShellLocation();
-      if (!(await this.leavePluginView())) return;
+      if (!(await this.leavePluginView()) || this.ctx.redirectEntry(map.id)) return;
       this.selected = map;
       this.mapsEditorKey = map.id;
       await this.loadSelectedState(map);

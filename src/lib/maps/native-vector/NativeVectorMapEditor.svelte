@@ -66,7 +66,7 @@ import { createMapAdapter, liveMapAdapterCount, RENDERER_UNAVAILABLE, type MapAd
 import type { RuntimeBackground } from "../openlayers/background-registry";
 import type { RasterLayerSource } from "../openlayers/layer-registry";
 import { maxZoomForCoordinateSpace } from "../openlayers/projection";
-import { registerNativeVectorSession } from "./session";
+import type { NativeVectorSession } from "./session";
 import {
   collectionBytes,
   dropRetiredPhysicalLayers,
@@ -215,6 +215,7 @@ import {
 } from "../editor";
 
 let {
+  session,
   mapId,
   picking = false,
   start = "geojson",
@@ -226,6 +227,7 @@ let {
   onopen,
   onstate,
 }: {
+  session: NativeVectorSession;
   mapId?: string;
   picking?: boolean;
   start?: "import" | "geojson";
@@ -2650,7 +2652,7 @@ onMount(() => {
     }
   };
   window.addEventListener("click", handleLayerMenuOutside);
-  registerNativeVectorSession({ save, isDirty, teardown: () => editor?.dispose() });
+  const unregister = session.registerNativeVectorSession({ save, isDirty, teardown: () => editor?.dispose() });
   window.addEventListener("keydown", onKey);
   const onKeyUp = (event: KeyboardEvent) => {
     if (event.code === "Space") endSpacePan();
@@ -2685,7 +2687,7 @@ onMount(() => {
     objectUrls.length = 0;
     rasterAssets = new Map();
     window.removeEventListener("click", handleLayerMenuOutside);
-    registerNativeVectorSession(null);
+    unregister();
   };
 });
 </script>

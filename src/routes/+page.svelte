@@ -51,7 +51,6 @@ import {
 import { isManuscriptType, WRITING_FEATURES } from "$lib/writing/outline";
 import {
   emptyShellNavigationHistory,
-  recordShellLocation,
   shellHistoryBack,
   shellHistoryForward,
   type ShellLocation,
@@ -72,8 +71,8 @@ import {
   findTab,
   findTabByIdentity,
   mostRecentTabForSection,
+  liveEntryId,
   moveTab,
-  openTab,
   parseTabsState,
   pruneTabs,
   reopenClosedTab,
@@ -81,7 +80,6 @@ import {
   setTabPinned,
   tabIdentity,
   tabsStorageKey,
-  updateTab,
   type NewTab,
   type ShellTab,
   type ShellTabsState,
@@ -134,7 +132,7 @@ import {
   type WebviewPool,
 } from "$lib/plugins/webview-pool";
 import { capabilityDescription, capabilityLabel, shortDigest } from "$lib/plugins/labels";
-import { nativeVectorSession } from "$lib/maps/native-vector/session";
+import { LocationGroups } from "$lib/location/location-groups";
 import {
   emptyAiProvider,
   mergePromptTemplates,
@@ -238,7 +236,9 @@ import { friendlyError } from "$lib/shell/errors";
 import { isMapsProviderField } from "$lib/maps/provider-fields";
 installShellEditorHost();
 setShellEntityOpener((entityId, options) => {
-  if (options?.newTab) void openInNewTab(() => openEntityById(entityId));
+  const loc = focusedLocation();
+  if (locations.redirectEntry(loc, entityId)) return;
+  if (options?.newTab) void openInNewTab(() => openEntityById(entityId, loc), { entityId }, loc);
   else void openEntityById(entityId);
 });
 
@@ -292,9 +292,6 @@ function freshShellTabs(): ShellTabsState {
 }
 let shellTabs = $state<ShellTabsState>(freshShellTabs());
 const shellNavigationHistory = $derived(activeTab(shellTabs).history);
-function setShellNavigationHistory(history: ShellNavigationHistory) {
-  shellTabs = updateTab(shellTabs, activeTab(shellTabs).id, { history });
-}
 $effect(() => {
   void shellTabs;
   void ready;
@@ -303,7 +300,6 @@ $effect(() => {
   return () => window.clearTimeout(timer);
 });
 let shellNavigationBusy = $state(false);
-let shellNavigationRestoring = false;
 /**
  * Embedded webviews the shell keeps alive (Writing and Language). The host owns what exists; this record decides which
  * instances the next mount keeps (`retainSet`) and which are unmounted when their tab or plugin goes. Shell-global:
@@ -322,125 +318,156 @@ let calendarDefinitions = $state<Record<string, CalendarDefinition>>({});
 let calendarEntities = $state<Entity[]>([]);
 let entities = $state<Entity[]>([]);
 let createEraContexts = $state<EraContext[]>([]);
-let entityEditDialog = $state<{ entity: Entity; name: string; entityType: string | null; busy: boolean } | null>(null);
-/**
- * The one live location: selection, document, field drafts, revisions, dirty tracking, autosave and the save
- * queue. Everything the store needs from the shell comes through this context; the callbacks are arrows so they
- * can name page functions and constants declared further down.
- */
-const loc: LocationStore = new LocationStore({
-  project,
-  get entities() {
-    return entities;
-  },
-  get projectDiagnostics() {
-    return projectDiagnostics;
-  },
-  get calendarDefinitions() {
-    return calendarDefinitions;
-  },
-  get ready() {
-    return ready;
-  },
-  get projectInfo() {
-    return projectInfo;
-  },
-  get adminPlugins() {
-    return adminPlugins;
-  },
-  get moduleCount() {
-    return modules.length;
-  },
-  get workspaceSectionOrder() {
-    return workspaceSectionOrder;
-  },
-  confirmDialog: (options) => confirmDialog(options),
-  setError: (message) => {
-    error = message;
-  },
-  resetSelectionShellState: () => {
-    createEraContexts = [];
-    projectDiagnostics = [];
-    showCreateForm = false;
-  },
-  recordShellDeparture: (location) => recordShellDeparture(location),
-  setShellNavigationRestoring: (restoring) => {
-    shellNavigationRestoring = restoring;
-  },
-  closeNativePluginWebviews: () => closeNativePluginWebviews(),
-  dismissSettings: () => dismissSettings(),
-  openSettings: (nextSection) => openSettings(nextSection),
-  openProjectCenter: (nextSection) => openProjectCenter(nextSection),
-  clearGlobalQuery: () => {
-    globalQuery = "";
-  },
-  refreshAdmin: () => refreshAdmin(),
-  pluginNavigationItemByKey: (key) => pluginNavigationItemByKey(key),
-  appendEntityToCache: (entity) => {
-    entities = [...entities, entity];
-  },
-  contextFor: (target) => contextFor(target),
-  contextOwningRelationshipType: (relationshipType) => contextOwningRelationshipType(relationshipType),
-  activeManifest: () => activeManifest(),
-  activeModuleId: () => activeModuleId(),
-  definitions: () => definitions(),
-  chronologyDateDefinitions: () => chronologyDateDefinitions(),
-  namespaceForField: (definition) => namespaceForField(definition),
-  sectionEnabled: () => sectionEnabled(),
-  mapsEnabled: () => mapsEnabled(),
-  sectionEntityTypes: () => sectionEntityTypes(),
-  activeTabEntityTypes: () => activeTabEntityTypes(),
-  manifestForWorkspaceSection: (target) => manifestForWorkspaceSection(target),
-  collectionTabsFor: (target) => collectionTabsFor(target),
-  enabledWorkspaceSections: () => enabledWorkspaceSections(),
-  allEntityTypesForSection: (target) => allEntityTypesForSection(target),
-  sectionForEntityType: (entityType) => sectionForEntityType(entityType),
-  collectionResult: () => collectionResult(),
-  housesModuleContext: () =>
-    buildModuleContext(housesManifestJson as unknown as ModuleManifest, projectInfo?.root ?? "", {
-      availableServices: enabledServices(),
-    }),
-  upsertEntityInCache: (entity) => upsertEntityInCache(entity),
-  refreshAfterEntityMutation: (options) => refreshAfterEntityMutation(options),
-  loadEraContexts: (eraIds) => loadEraContexts(eraIds),
-  notifyProfileTimelineChanged: (eventId) => notifyProfileTimelineChanged(eventId),
-  loadProjectStatus: (includeGit) => loadProjectStatus(includeGit),
-  get shownWebviewInstance() {
-    return shownWebviewInstance;
-  },
-  get writingWebviewShown() {
-    return writingWebviewShown;
-  },
-  get aiProvider() {
-    return aiProvider;
-  },
-  get aiPromptTemplates() {
-    return aiPromptTemplates;
-  },
-  markShownWebviewReady: (pluginId) => {
-    webviewPool = markReady(webviewPool, { pluginId, instanceId: shownWebviewInstance }, true);
-  },
-  openExternal: (href) => {
-    void shellEditorHost.openExternal(href);
-  },
-  openEntityFromWebview: (entityId, newTab) => {
-    if (newTab) void openInNewTab(() => openEntityById(entityId));
-    else void openEntityById(entityId);
-  },
-  runShellShortcut: (shortcut) => runShellShortcut(shortcut),
-  openEntityEditDialog: (entity) => {
-    void openEntityEditDialog(entity);
-  },
-  confirmWritingArchive: (entityId) => {
-    void confirmWritingArchive(entityId);
-  },
-  mapsNavigationItem: () => mapsNavigationItem(),
-  emptyInspectorDefinitions: () => emptyInspectorDefinitions(),
-  selectedRelationshipIds: (definition) => selectedRelationshipIds(definition),
-  listenAiStream: (requestId, handler) =>
-    listen<AiStreamEvent>(`ai-stream:${requestId}`, (event) => handler(event.payload)),
-  nativeVectorSession: () => nativeVectorSession(),
+let entityEditDialog = $state<{
+  owner: LocationStore;
+  entity: Entity;
+  name: string;
+  entityType: string | null;
+  busy: boolean;
+} | null>(null);
+const locations = new LocationGroups({
+  read: () => shellTabs,
+  write: publishTabs,
+  create: createLocation,
+  presentation: (store) => currentTabPresentation(store),
+  canLeaveSettings: async (store) =>
+    store.settingsSurface !== "project" || store.projectSection !== "fields" || allowLeaveSchemaEditor(),
 });
+
+// Publish the editor and its tabs in the same Svelte update. An outgoing
+// panel can still read its previous props while its group is being removed.
+let loc = $state.raw(locations.all()[0]);
+
+function publishTabs(state: ShellTabsState) {
+  loc = locations.get(state.activeGroupId);
+  shellTabs = state;
+}
+
+function focusedLocation(): LocationStore {
+  return loc;
+}
+
+function createLocation(groupId: string): LocationStore {
+  const store: LocationStore = new LocationStore({
+    project,
+    get entities() {
+      return entities;
+    },
+    get projectDiagnostics() {
+      return projectDiagnostics;
+    },
+    get calendarDefinitions() {
+      return calendarDefinitions;
+    },
+    get ready() {
+      return ready;
+    },
+    get projectInfo() {
+      return projectInfo;
+    },
+    get adminPlugins() {
+      return adminPlugins;
+    },
+    get moduleCount() {
+      return modules.length;
+    },
+    get workspaceSectionOrder() {
+      return workspaceSectionOrder;
+    },
+    confirmDialog: (options) => confirmDialog(options),
+    setError: (message) => {
+      error = message;
+    },
+    resetSelectionShellState: () => {
+      if (store === focusedLocation()) projectDiagnostics = [];
+      if (createOwner === store || !createOwner) createEraContexts = [];
+      if (createOwner === store) {
+        showCreateForm = false;
+        createOwner = null;
+      }
+    },
+    recordShellDeparture: (location) => recordShellDeparture(location, store),
+    redirectEntry: (id) => locations.redirectEntry(store, id),
+    closePluginWebview: async (pluginId, instanceId) => {
+      await project.unmountPluginWebview(pluginId, instanceId).catch(() => {});
+    },
+    dismissSettings: () => dismissSettings(store),
+    openSettings: (nextSection) => openSettings(nextSection, store),
+    openProjectCenter: (nextSection) => openProjectCenter(nextSection, store),
+    clearGlobalQuery: () => {
+      globalQuery = "";
+    },
+    refreshAdmin: () => refreshAdmin(),
+    pluginNavigationItemByKey: (key) => pluginNavigationItemByKey(key),
+    appendEntityToCache: (entity) => {
+      entities = [...entities, entity];
+    },
+    contextFor: (target) => contextFor(target ?? store.section),
+    contextOwningRelationshipType: (relationshipType) => contextOwningRelationshipType(relationshipType, store),
+    activeManifest: () => manifestForWorkspaceSection(store.section),
+    activeModuleId: () => workspaceModuleId(store.section),
+    definitions: () => definitions(store),
+    chronologyDateDefinitions: () => chronologyDateDefinitions(store),
+    namespaceForField: (definition) => namespaceForField(definition, store),
+    sectionEnabled: () => sectionEnabled(store),
+    mapsEnabled: () => mapsEnabled(),
+    sectionEntityTypes: () => sectionEntityTypes(store),
+    activeTabEntityTypes: () => activeTabEntityTypes(store),
+    manifestForWorkspaceSection: (target) => manifestForWorkspaceSection(target),
+    collectionTabsFor: (target) => collectionTabsFor(target),
+    enabledWorkspaceSections: () => enabledWorkspaceSections(),
+    allEntityTypesForSection: (target) => allEntityTypesForSection(target),
+    sectionForEntityType: (entityType) => sectionForEntityType(entityType),
+    collectionResult: () => collectionResult(store),
+    housesModuleContext: () =>
+      buildModuleContext(housesManifestJson as unknown as ModuleManifest, projectInfo?.root ?? "", {
+        availableServices: enabledServices(),
+      }),
+    upsertEntityInCache: (entity) => upsertEntityInCache(entity),
+    refreshAfterEntityMutation: (options) => refreshAfterEntityMutation(options),
+    loadEraContexts: (eraIds) => loadEraContexts(eraIds),
+    notifyProfileTimelineChanged: (eventId) => notifyProfileTimelineChanged(eventId),
+    loadProjectStatus: (includeGit) => loadProjectStatus(includeGit),
+    get shownWebviewInstance() {
+      return shellTabs.groups.find((group) => group.id === groupId)?.activeTabId ?? "";
+    },
+    get writingWebviewShown() {
+      return writingShownFor(store);
+    },
+    get aiProvider() {
+      return aiProvider;
+    },
+    get aiPromptTemplates() {
+      return aiPromptTemplates;
+    },
+    markShownWebviewReady: (pluginId) => {
+      webviewPool = markReady(webviewPool, { pluginId, instanceId: store.ctx.shownWebviewInstance }, true);
+    },
+    openExternal: (href) => {
+      void shellEditorHost.openExternal(href);
+    },
+    openEntityFromWebview: (entityId, newTab) => {
+      if (locations.redirectEntry(store, entityId)) return;
+      if (newTab) void openInNewTab(() => openEntityById(entityId, store), { entityId }, store);
+      else void openEntityById(entityId, store);
+    },
+    runShellShortcut: (shortcut) => {
+      if (focusedLocation() === store) runShellShortcut(shortcut);
+    },
+    openEntityEditDialog: (entity) => {
+      void openEntityEditDialog(entity, store);
+    },
+    confirmWritingArchive: (entityId) => {
+      void confirmWritingArchive(entityId, store);
+    },
+    mapsNavigationItem: () => mapsNavigationItem(),
+    emptyInspectorDefinitions: () => emptyInspectorDefinitions(store),
+    selectedRelationshipIds: (definition) => selectedRelationshipIds(definition, store),
+    listenAiStream: (requestId, handler) =>
+      listen<AiStreamEvent>(`ai-stream:${requestId}`, (event) => handler(event.payload)),
+  });
+  return store;
+}
 type LifecycleToast = { message: string; actionLabel?: string; onAction?: () => void };
 let lifecycleToast = $state<LifecycleToast | null>(null);
 let lifecycleToastTimer = 0;
@@ -637,6 +664,7 @@ let searchMatches = $state<Entity[] | null>(null);
 let mapFeatureMatches = $state<MapFeatureSearchResult[] | null>(null);
 let searchRequest = 0;
 let showCreateForm = $state(false);
+let createOwner: LocationStore | null = null;
 let createDialogView = $state<CreateDialogView>("templates");
 let createMoreDetailsOpen = $state(false);
 let createBusy = $state(false);
@@ -740,33 +768,8 @@ $effect(() => {
   };
 });
 
-const activeModuleId = () =>
-  loc.section === "lore"
-    ? "daena.lore"
-    : loc.section === "timeline"
-      ? "daena.timeline"
-      : loc.section === "writing"
-        ? "daena.writing"
-        : loc.section === "language"
-          ? "daena.language"
-          : loc.section === "houses"
-            ? "daena.houses"
-            : "daena.maps";
-const activeManifest = () => {
-  const fromProject = modules.find((module) => module.id === activeModuleId());
-  if (fromProject) return fromProject as unknown as ModuleManifest;
-  return (loc.section === "lore"
-    ? loreManifestJson
-    : loc.section === "timeline"
-      ? timelineManifestJson
-      : loc.section === "writing"
-        ? writingManifestJson
-        : loc.section === "language"
-          ? languageManifestJson
-          : loc.section === "houses"
-            ? housesManifestJson
-            : null) as unknown as ModuleManifest | null;
-};
+const activeModuleId = () => workspaceModuleId(loc.section);
+const activeManifest = () => manifestForWorkspaceSection(loc.section);
 const workspaceSectionOrder: WorkspaceSection[] = ["lore", "houses", "timeline", "writing", "language", "maps"];
 function manifestForWorkspaceSection(target: WorkspaceSection): ModuleManifest | null {
   const moduleId = workspaceModuleId(target);
@@ -789,7 +792,10 @@ function sectionEntityTypeDefs(target: WorkspaceSection) {
 function collectionTabsFor(target: WorkspaceSection) {
   return workspaceCollectionTabs(target, sectionEntityTypeDefs(target));
 }
-function activeCollectionTab(target: WorkspaceSection = loc.section) {
+function activeCollectionTab(
+  target: WorkspaceSection = focusedLocation().section,
+  loc: LocationStore = focusedLocation(),
+) {
   const tabs = collectionTabsFor(target);
   const id = target === "timeline" ? loc.timelineView : target === "writing" ? loc.writingView : null;
   return (id ? tabs.find((tab) => tab.id === id) : undefined) ?? tabs[0];
@@ -976,11 +982,13 @@ function editTypeWarning(): string | null {
     return "Fields and relationships that don't apply to the new type will be hidden but preserved. You can revert the type to restore them.";
   return "The entry will move to the collection for the new type.";
 }
-const definitions = () => {
+const definitions = (loc: LocationStore = focusedLocation()) => {
   const entityType =
     loc.selected?.entity_type ??
-    (loc.section === "timeline" || loc.section === "writing" ? activeCollectionTab()?.entityTypes[0] : undefined);
-  const active = activeManifest();
+    (loc.section === "timeline" || loc.section === "writing"
+      ? activeCollectionTab(loc.section, loc)?.entityTypes[0]
+      : undefined);
+  const active = manifestForWorkspaceSection(loc.section);
   if (!active) return [];
   return contributedRelationshipFields<FieldDefinition>(
     active,
@@ -990,12 +998,12 @@ const definitions = () => {
     schemaPluginId === active.id ? moduleSchemaOverlay : null,
   );
 };
-function namespaceForField(definition: FieldDefinition): string {
-  const manifest = activeManifest();
+function namespaceForField(definition: FieldDefinition, loc: LocationStore = focusedLocation()): string {
+  const manifest = manifestForWorkspaceSection(loc.section);
   return primarySchemaNamespace(manifest?.schemas, {
     entityType: loc.selected?.entity_type,
     fieldKey: definition.key,
-    fallback: activeModuleId(),
+    fallback: workspaceModuleId(loc.section),
   });
 }
 function suggestionDisplayValue(key: string, suggestion: AiFieldSuggestion) {
@@ -1201,8 +1209,8 @@ function contextFor(currentSection = loc.section): ModuleContext {
   });
 }
 
-function sectionEnabled() {
-  return modules.find((module) => module.id === activeModuleId())?.enabled ?? false;
+function sectionEnabled(loc: LocationStore = focusedLocation()) {
+  return modules.find((module) => module.id === workspaceModuleId(loc.section))?.enabled ?? false;
 }
 
 async function closeNativePluginWebviews() {
@@ -1230,8 +1238,9 @@ const languagePaneShown = $derived(
  * The Writing webview is the content column's editor for manuscripts and reference pages. It stays mounted while the
  * selection moves between them.
  */
-const writingWebviewShown = $derived(
-  loc.writingEntrySelected &&
+function writingShownFor(loc: LocationStore) {
+  return (
+    loc.writingEntrySelected &&
     ready &&
     loc.workbenchPaneVisibility.content &&
     !loc.projectHomeOpen &&
@@ -1239,8 +1248,10 @@ const writingWebviewShown = $derived(
     !loc.hostView &&
     !loc.sandboxView &&
     !loc.loreWikiOpen &&
-    enabledWorkspaceSections().includes("writing"),
-);
+    enabledWorkspaceSections().includes("writing")
+  );
+}
+const writingWebviewShown = $derived(writingShownFor(loc));
 /** The content column fills the window while the Writing webview is in full screen (see `writingFullscreen`). */
 const writingFullscreenShown = $derived(writingWebviewShown && loc.writingFullscreen);
 /** Same gate the standalone view row used: Lore, Timeline, Writing, and Houses, not a full plugin sandbox. */
@@ -1453,6 +1464,8 @@ function beginPooledWritingMount(
   self: WebviewInstanceRef,
   mountKey: string,
 ): { retain: WebviewInstanceRef[]; reuse: boolean } {
+  const loc = locations.forInstance(self.instanceId);
+  if (!loc) return { retain: [], reuse: false };
   const plan = beginPooledMount(self, mountKey);
   loc.writingMountPriorReady = plan.priorReady;
   loc.writingMountRetained = plan.retain;
@@ -1472,6 +1485,8 @@ function prepareUnpooledMount(self: WebviewInstanceRef): { retain: WebviewInstan
 
 /** The host finished mounting the pooled Writing instance (`self` is the one on screen). */
 function writingMounted(outcome: "reused" | "created", self: WebviewInstanceRef) {
+  const loc = locations.forInstance(self.instanceId);
+  if (!loc) return;
   const settled = settlePooledMount(outcome, self, loc.writingMountRetained, loc.writingMountPriorReady);
   if (!settled.shown) return;
   loc.writingMountPriorReady = false;
@@ -1492,6 +1507,8 @@ function writingMounted(outcome: "reused" | "created", self: WebviewInstanceRef)
  * the current pane reaches it through `language.resume`. Anything the pool does not know starts on the current pane.
  */
 function languageMountState(instanceId: string): { pane: LanguagePane } {
+  const loc = locations.forInstance(instanceId);
+  if (!loc) return { pane: "overview" };
   const created = languageCreatedState.get(instanceId);
   const pooled = Boolean(findWebviewEntry(webviewPool, languageRef(instanceId)));
   return { pane: created && pooled && created.entityId === loc.selected?.id ? created.pane : loc.languagePane };
@@ -1504,6 +1521,8 @@ function beginPooledLanguageMount(
 ): { retain: WebviewInstanceRef[]; reuse: boolean } {
   // Read before the pool learns the instance: this is the state the mount key was built from.
   const state = languageMountState(self.instanceId);
+  const loc = locations.forInstance(self.instanceId);
+  if (!loc) return { retain: [], reuse: false };
   const plan = beginPooledMount(self, mountKey);
   loc.languageMountPriorReady = plan.priorReady;
   loc.languageMountRetained = plan.retain;
@@ -1518,6 +1537,8 @@ function beginPooledLanguageMount(
  * still loading, reports ready itself, and the ready handler corrects its pane.
  */
 function languageMounted(outcome: "reused" | "created", self: WebviewInstanceRef) {
+  const loc = locations.forInstance(self.instanceId);
+  if (!loc) return;
   const settled = settlePooledMount(outcome, self, loc.languageMountRetained, loc.languageMountPriorReady);
   if (!settled.shown) return;
   loc.languageMountPriorReady = false;
@@ -1593,7 +1614,7 @@ function runShellShortcut(shortcut: WritingBridgeShortcut | TabShortcut) {
 }
 
 /** The webview's Archive button: the same confirmation as the entry's own Archive button, then the shell's archive. */
-async function confirmWritingArchive(entityId: string) {
+async function confirmWritingArchive(entityId: string, loc: LocationStore = focusedLocation()) {
   const target = loc.selected;
   if (
     !target ||
@@ -1605,8 +1626,8 @@ async function confirmWritingArchive(entityId: string) {
     return;
   if (!(await confirmDialog(archiveConfirmOptions(target.name)))) return;
   // The confirmation is modal, but archiving acts on whatever is selected, so the entry is checked again.
-  if (loc.selected?.id !== entityId) return;
-  await archiveSelected();
+  if (!locations.owner(loc) || loc.selected?.id !== entityId) return;
+  await archiveSelected(loc);
 }
 
 function pluginViewLabel(item: PluginNavigationItem) {
@@ -1660,17 +1681,16 @@ function workspaceGridStyle() {
   return `--wide-columns: ${columns.join(" ") || "minmax(0, 1fr)"}; --compact-columns: ${compact}`;
 }
 
-function recordCurrentShellLocation() {
-  if (!ready || shellNavigationRestoring) return;
-  setShellNavigationHistory(recordShellLocation(shellNavigationHistory, loc.currentShellLocation()));
+function recordCurrentShellLocation(loc = focusedLocation()) {
+  recordShellDeparture(loc.currentShellLocation(), loc);
 }
 
-function recordShellDeparture(location: ShellLocation) {
-  if (!ready || shellNavigationRestoring) return;
-  setShellNavigationHistory(recordShellLocation(shellNavigationHistory, location));
+function recordShellDeparture(location: ShellLocation, loc = focusedLocation()) {
+  if (ready) locations.record(loc, location);
 }
 
-async function openTreePerson(entityId: string) {
+async function openTreePerson(entityId: string, loc: LocationStore = focusedLocation()) {
+  if (locations.redirectEntry(loc, entityId)) return;
   let entity = entities.find((candidate) => candidate.id === entityId) ?? null;
   if (!entity) {
     try {
@@ -1683,7 +1703,7 @@ async function openTreePerson(entityId: string) {
   }
   if (!entity || entity.deleted) return;
   if (!(await loc.flushAutoSave())) return;
-  if (!(await loc.leavePluginView())) return;
+  if (!(await loc.leavePluginView()) || locations.redirectEntry(loc, entityId)) return;
   loc.section = "lore";
   loc.projectHomeOpen = false;
   loc.loreWikiOpen = false;
@@ -1741,7 +1761,7 @@ function pluginNavigationItemByKey(key: string): PluginNavigationItem | null {
   return pluginViews().find((item) => item.key === key) ?? null;
 }
 
-async function openNavigationItem(item: NavigationItem) {
+async function openNavigationItem(item: NavigationItem, loc: LocationStore = focusedLocation()) {
   if (item.kind === "workspace") {
     await loc.switchSection(item.section);
     return;
@@ -1764,7 +1784,7 @@ function openSidebarNavigationItem(key: string, intent: OpenIntent = "current") 
   const item = [...workspaceNavigationItems(), ...pluginViews()].find((candidate) => candidate.key === key);
   if (!item) return;
   if (intent === "new-tab") {
-    void openInNewTab(() => openNavigationItem(item), { dedupe: false });
+    void openInNewTab((store) => openNavigationItem(item, store), { dedupe: false });
     return;
   }
   const state = snapshotActiveTab();
@@ -1780,7 +1800,7 @@ function openSidebarNavigationItem(key: string, intent: OpenIntent = "current") 
 
 function openHomeWithIntent(intent: OpenIntent) {
   if (intent === "new-tab") {
-    void openInNewTab(() => loc.openProjectHome());
+    void openInNewTab(loc.openProjectHome);
     return;
   }
   const state = snapshotActiveTab();
@@ -1877,19 +1897,19 @@ function savedMaps() {
 async function saveCurrentMap() {
   try {
     if (loc.mapsEditorMode === "physical") return;
-    await nativeVectorSession()?.save();
+    await loc.vectorSession.current?.save();
   } catch (cause) {
     error = friendlyError(cause);
   }
 }
 
-function sectionEntityTypes(): string[] {
+function sectionEntityTypes(loc: LocationStore = focusedLocation()): string[] {
   return manifestForWorkspaceSection(loc.section)?.schemas.flatMap(schemaEntityTypeIds) ?? [];
 }
 
-function activeTabEntityTypes(): string[] | undefined {
+function activeTabEntityTypes(loc: LocationStore = focusedLocation()): string[] | undefined {
   if (loc.section !== "writing" && loc.section !== "timeline") return undefined;
-  return activeCollectionTab()?.entityTypes ?? [];
+  return activeCollectionTab(loc.section, loc)?.entityTypes ?? [];
 }
 
 function relationshipRowTitle(relationship: Relationship, definition: FieldDefinition) {
@@ -1900,7 +1920,7 @@ function relationshipRowTitle(relationship: Relationship, definition: FieldDefin
   return relationshipTargetName(relationship, definition);
 }
 
-function collectionResult(): CollectionResult {
+function collectionResult(loc: LocationStore = focusedLocation()): CollectionResult {
   return presentCollectionPage(loc.collectionPage, loc.collectionQuery.viewMode, entityTypeLabel);
 }
 
@@ -1950,7 +1970,7 @@ function dismissTransientMenus(): boolean {
   return dismissed;
 }
 
-function sectionLabel() {
+function sectionLabel(loc: LocationStore = focusedLocation()) {
   if (loc.showSettings) {
     if (loc.settingsSurface === "application") return "Settings";
     if (loc.projectSection === "data") return "Project · Data & recovery";
@@ -1976,8 +1996,12 @@ function sectionLabel() {
             : "Maps";
 }
 
-function currentTabPresentation(): { title: string; tooltip: string; icon: TabIcon } {
-  const tab = activeCollectionTab();
+function currentTabPresentation(loc: LocationStore = focusedLocation()): {
+  title: string;
+  tooltip: string;
+  icon: TabIcon;
+} {
+  const tab = activeCollectionTab(loc.section, loc);
   const tabLabel = tab ? (tab.id === "reference" ? "Reference pages" : tab.label) : null;
   const owner = loc.selected ? sectionForEntityType(loc.selected.entity_type) : null;
   const entityBelongs = Boolean(loc.selected) && (!owner || owner === loc.section);
@@ -1990,7 +2014,7 @@ function currentTabPresentation(): { title: string; tooltip: string; icon: TabIc
     entityBelongs && !loc.projectHomeOpen && !loc.showSettings && !plugin ? (loc.selected?.name ?? null) : null;
   const specs = shellBreadcrumbs({
     home: loc.projectHomeOpen && !loc.showSettings,
-    settingsLabel: loc.showSettings ? sectionLabel() : null,
+    settingsLabel: loc.showSettings ? sectionLabel(loc) : null,
     sectionLabel: workspaceSectionLabel(loc.section),
     viewLabel: breadcrumbViewLabel({
       section: loc.section,
@@ -2072,38 +2096,42 @@ function shellLocationAvailable(target: ShellLocation) {
   return true;
 }
 
-async function navigateShellHistory(direction: "back" | "forward") {
+async function navigateShellHistory(direction: "back" | "forward", loc: LocationStore = focusedLocation()) {
   if (shellNavigationBusy) return;
   if (dismissTransientMenus()) return;
   const current = loc.currentShellLocation();
-  let history = shellNavigationHistory;
+  const tab = locations.tab(loc);
+  if (!tab) return;
+  let history = tab.history;
   let transition = direction === "back" ? shellHistoryBack(history, current) : shellHistoryForward(history, current);
   while (transition && !shellLocationAvailable(transition.target)) {
     history =
       direction === "back"
         ? { ...history, back: history.back.slice(0, -1) }
         : { ...history, forward: history.forward.slice(1) };
-    setShellNavigationHistory(history);
+
     transition = direction === "back" ? shellHistoryBack(history, current) : shellHistoryForward(history, current);
   }
-  if (!transition) return;
-  if (!(await loc.flushAutoSave())) return;
-  if (current.kind === "workspace" && current.section === "language" && !(await loc.canLeaveLanguageSection())) return;
+  if (!transition) {
+    if (history !== tab.history) locations.setHistory(loc, history);
+    return;
+  }
+  const { target, history: nextHistory } = transition;
+  const entityId = liveEntryId(target) ?? undefined;
   shellNavigationBusy = true;
   try {
-    if (await loc.restoreShellLocation(transition.target)) setShellNavigationHistory(transition.history);
+    await locations.navigate(loc, entityId, async () => {
+      await locations.release(loc);
+      if ((await loc.restoreShellLocation(target)) && locations.tab(loc)?.id === tab.id)
+        locations.setHistory(loc, nextHistory);
+    });
   } finally {
     shellNavigationBusy = false;
   }
 }
 
-function snapshotActiveTab(state: ShellTabsState = shellTabs): ShellTabsState {
-  const presentation = currentTabPresentation();
-  return updateTab(state, activeTab(state).id, {
-    location: loc.currentShellLocation(),
-    title: presentation.title,
-    icon: presentation.icon,
-  });
+function snapshotActiveTab(): ShellTabsState {
+  return locations.snapshot();
 }
 
 function persistShellTabs() {
@@ -2141,26 +2169,13 @@ async function switchToTab(tabId: string): Promise<boolean> {
   const found = findTab(shellTabs, tabId);
   if (!found) return false;
   if (found.group.id === shellTabs.activeGroupId && found.tab.id === activeTab(shellTabs).id) return true;
-  dismissTransientMenus();
-  if (!(await loc.flushAutoSave())) return false;
-  const current = loc.currentShellLocation();
-  if (current.kind === "workspace" && current.section === "language" && !(await loc.canLeaveLanguageSection()))
-    return false;
   if (!shellLocationAvailable(found.tab.location)) {
-    shellTabs = closeTab(shellTabs, tabId, Date.now(), homeNewTab());
+    await closeShellTab(tabId);
     error = "That tab's workspace is no longer available.";
     return false;
   }
-  const target = found.tab.location;
-  shellTabs = activateTab(snapshotActiveTab(), tabId, Date.now());
-  shellNavigationBusy = true;
-  try {
-    await loc.restoreShellLocation(target);
-  } finally {
-    shellTabs = snapshotActiveTab();
-    shellNavigationBusy = false;
-  }
-  return true;
+  const changed = await applyTabsChange((state) => activateTab(state, tabId, Date.now()));
+  return changed && activeTab(shellTabs).id === tabId;
 }
 
 /**
@@ -2171,36 +2186,30 @@ async function switchToTab(tabId: string): Promise<boolean> {
  * and the user asked for another tab of it.
  */
 async function openInNewTab(
-  navigate: () => Promise<unknown>,
-  options: { position?: "after-active" | "end"; dedupe?: boolean } = {},
+  navigate: (store: LocationStore) => Promise<unknown>,
+  options: { position?: "after-active" | "end"; dedupe?: boolean; entityId?: string } = {},
+  loc: LocationStore = focusedLocation(),
 ): Promise<void> {
   if (!ready || shellNavigationBusy) return;
+  if (loc !== focusedLocation()) return;
   dismissTransientMenus();
-  if (!(await loc.flushAutoSave())) return;
-  const current = loc.currentShellLocation();
-  if (current.kind === "workspace" && current.section === "language" && !(await loc.canLeaveLanguageSection())) return;
-  const id = crypto.randomUUID();
-  // Where the tab this was opened from stands. Opening that same place in a new tab is a deliberate copy, so
-  // the duplicate check below is skipped for it, however many tabs already show it; any other place that is
-  // open in another tab still switches there.
-  const originId = activeTab(shellTabs).id;
-  const originIdentity = tabIdentity(loc.currentShellLocation());
   shellNavigationBusy = true;
   try {
-    shellTabs = openTab(
-      snapshotActiveTab(),
-      { id, location: loc.currentShellLocation(), title: "", icon: currentTabPresentation().icon },
-      Date.now(),
-      { position: options.position },
-    );
+    const id = crypto.randomUUID();
     let navigateError: unknown = null;
-    try {
-      await navigate();
-    } catch (cause) {
-      navigateError = cause;
-    } finally {
-      setShellNavigationHistory(emptyShellNavigationHistory());
-    }
+    const origin = await locations.openNewTab(loc, id, options, async () => {
+      try {
+        await navigate(loc);
+      } catch (cause) {
+        navigateError = cause;
+      } finally {
+        locations.setHistory(loc, emptyShellNavigationHistory());
+      }
+    });
+    if (!origin) return;
+    // Opening the current location deliberately makes a copy. Other duplicates switch to the existing tab.
+    const originId = origin.id;
+    const originIdentity = tabIdentity(origin.location);
     const identity = tabIdentity(loc.currentShellLocation());
     const existing =
       options.dedupe === false
@@ -2209,15 +2218,9 @@ async function openInNewTab(
           ? null
           : otherTabByIdentity(shellTabs, identity, [id, originId]);
     if (existing) {
-      const location = existing.location;
-      shellTabs = activateTab(discardTab(shellTabs, id), existing.id, Date.now());
-      try {
-        await loc.restoreShellLocation(location);
-      } finally {
-        shellTabs = snapshotActiveTab();
-      }
+      await locations.apply((state) => activateTab(discardTab(state, id), existing.id, Date.now()));
     } else {
-      shellTabs = snapshotActiveTab();
+      publishTabs(snapshotActiveTab());
     }
     if (navigateError) throw navigateError;
   } finally {
@@ -2227,27 +2230,13 @@ async function openInNewTab(
 
 async function applyTabsChange(change: (state: ShellTabsState) => ShellTabsState): Promise<boolean> {
   if (!ready || shellNavigationBusy) return false;
-  const beforeId = activeTab(shellTabs).id;
-  const preview = change(shellTabs);
-  if (preview === shellTabs) return false;
-  if (activeTab(preview).id === beforeId) {
-    shellTabs = preview;
-    return true;
-  }
   dismissTransientMenus();
-  if (!(await loc.flushAutoSave())) return false;
-  const current = loc.currentShellLocation();
-  if (current.kind === "workspace" && current.section === "language" && !(await loc.canLeaveLanguageSection()))
-    return false;
-  shellTabs = change(snapshotActiveTab());
   shellNavigationBusy = true;
   try {
-    await loc.restoreShellLocation(activeTab(shellTabs).location);
+    return await locations.apply(change);
   } finally {
-    shellTabs = snapshotActiveTab();
     shellNavigationBusy = false;
   }
-  return true;
 }
 
 async function closeShellTab(tabId: string): Promise<void> {
@@ -2279,20 +2268,22 @@ async function reopenShellTab() {
 }
 
 function pruneUnavailableShellTabs() {
-  shellTabs = pruneTabs(
-    snapshotActiveTab(),
-    (tab) => tab.id === activeTab(shellTabs).id || shellLocationAvailable(tab.location),
-    homeNewTab(),
-    Date.now(),
+  publishTabs(
+    pruneTabs(
+      snapshotActiveTab(),
+      (tab) => shellTabs.groups.some((group) => tab.id === group.activeTabId) || shellLocationAvailable(tab.location),
+      homeNewTab(),
+      Date.now(),
+    ),
   );
 }
 
 function closeTabsForEntity(entityId: string) {
-  const activeId = activeTab(shellTabs).id;
+  const activeIds = new Set(shellTabs.groups.map((group) => group.activeTabId));
   const ids = shellTabs.groups.flatMap((group) =>
     group.tabs
       .filter((tab) => {
-        if (tab.id === activeId) return false;
+        if (activeIds.has(tab.id)) return false;
         const location = tab.location;
         return (location.kind === "workspace" || location.kind === "plugin") && location.entityId === entityId;
       })
@@ -2302,7 +2293,7 @@ function closeTabsForEntity(entityId: string) {
   const now = Date.now();
   let next = shellTabs;
   for (const id of ids) next = closeTab(next, id, now, homeNewTab());
-  shellTabs = next;
+  publishTabs(next);
 }
 
 async function openSettingsTab(nextSection?: SettingsSection) {
@@ -2316,7 +2307,7 @@ async function openSettingsTab(nextSection?: SettingsSection) {
     if (nextSection !== undefined) await openSettings(nextSection);
     return;
   }
-  await openInNewTab(() => openSettings(nextSection ?? "general"));
+  await openInNewTab((store) => openSettings(nextSection ?? "general", store));
 }
 
 async function openProjectCenterTab(nextSection?: ProjectSection) {
@@ -2330,7 +2321,7 @@ async function openProjectCenterTab(nextSection?: ProjectSection) {
     if (nextSection !== undefined) await openProjectCenter(nextSection);
     return;
   }
-  await openInNewTab(() => openProjectCenter(nextSection ?? "overview"));
+  await openInNewTab((store) => openProjectCenter(nextSection ?? "overview", store));
 }
 
 function selectedCalendarId(key: string): string {
@@ -2575,11 +2566,11 @@ async function cancelAiIndex() {
     showAiIndexMessage(friendlyError(cause));
   }
 }
-function emptyInspectorDefinitions() {
-  return definitions().filter((definition) => {
+function emptyInspectorDefinitions(loc: LocationStore = focusedLocation()) {
+  return definitions(loc).filter((definition) => {
     if (isMapsProviderField(definition)) return false;
     return definition.type === "relationship"
-      ? selectedRelationshipIds(definition).length === 0
+      ? selectedRelationshipIds(definition, loc).length === 0
       : isEmptyFieldValue(loc.fields[definition.key]);
   });
 }
@@ -2770,7 +2761,7 @@ function upsertEntityInCache(entity: Entity) {
   } else {
     entities = [...entities, entity];
   }
-  if (loc.selected?.id === entity.id) loc.selected = entity;
+  for (const store of locations.all()) if (store.selected?.id === entity.id) store.selected = entity;
 }
 
 function removeEntityFromCache(id: string) {
@@ -2798,13 +2789,16 @@ async function refreshAfterEntityMutation(options?: { entityId?: string; removed
       // Keep the prior cache entry; collection re-query still runs.
     }
   }
-  loc.bumpCollectionRefresh();
-  if (entityAffectsKinshipTree(affectedEntity)) loc.bumpKinshipRefresh();
   if (affectedEntity?.entity_type === "daena.timeline:calendar") await ensureCalendarCache(true);
-  if (affectedEntity?.entity_type === "daena.timeline:era") {
-    eraContextCache.invalidate(affectedEntity.id);
-    if (loc.selected && loc.eraContexts.some((context) => context.id === affectedEntity.id)) {
-      loc.eraContexts = await loadEraContexts(loc.eraContexts.map((context) => context.id));
+  const era = affectedEntity?.entity_type === "daena.timeline:era" ? affectedEntity.id : null;
+  if (era) eraContextCache.invalidate(era);
+  for (const store of locations.all()) {
+    store.bumpCollectionRefresh();
+    if (entityAffectsKinshipTree(affectedEntity)) store.bumpKinshipRefresh();
+    if (era && store.selected && store.eraContexts.some((context) => context.id === era)) {
+      const id = store.selected.id;
+      const contexts = await loadEraContexts(store.eraContexts.map((context) => context.id));
+      if (store.selected?.id === id) store.eraContexts = contexts;
     }
   }
   await refreshArchivedCount();
@@ -3096,18 +3090,18 @@ async function finishOpening(info?: ProjectInfo) {
   await refreshArchivedCount();
   await refreshGit();
   await refreshAdmin();
-  shellTabs = projectInfo ? loadShellTabs(projectInfo) : freshShellTabs();
-  loc.projectHomeOpen = true;
+  locations.install(projectInfo ? loadShellTabs(projectInfo) : freshShellTabs());
   ready = true;
-  const restoredTab = activeTab(shellTabs);
-  if (restoredTab.location.kind !== "home") {
-    shellNavigationBusy = true;
-    try {
-      await loc.restoreShellLocation(restoredTab.location);
-    } finally {
-      shellTabs = snapshotActiveTab();
-      shellNavigationBusy = false;
+  shellNavigationBusy = true;
+  try {
+    for (const group of shellTabs.groups) {
+      const store = locations.get(group.id);
+      store.projectHomeOpen = true;
+      if (locations.tab(store)?.location.kind !== "home") await locations.restore(group.id);
     }
+  } finally {
+    publishTabs(snapshotActiveTab());
+    shellNavigationBusy = false;
   }
 }
 
@@ -3133,6 +3127,20 @@ async function openWorkspace() {
   });
 }
 
+/** Guard both groups, including a folded editor, before the overlay hides a Language prompt. */
+async function prepareProjectClose(): Promise<boolean> {
+  if (shellNavigationBusy || projectTransitionBusy) return false;
+  shellNavigationBusy = true;
+  try {
+    if (await locations.guard()) return false;
+    persistShellTabs();
+    await closeNativePluginWebviews();
+    return true;
+  } finally {
+    shellNavigationBusy = false;
+  }
+}
+
 async function pickAndOpenProject(intent: "create" | "open") {
   if (projectTransitionBusy) return;
   showProjectMenu = false;
@@ -3143,11 +3151,8 @@ async function pickAndOpenProject(intent: "create" | "open") {
     const path = typeof selection === "string" ? selection : null;
     if (!path) return;
     // Asked before the transition overlay opens, because the overlay hides the Language webview.
-    if (!(await loc.canLeaveLanguageSection())) return;
+    if (!(await prepareProjectClose())) return;
     await runProjectTransition(intent === "create" ? "Creating project…" : "Opening project…", async () => {
-      if (!(await loc.flushAutoSave())) return;
-      if (!(await loc.leavePluginView({ closeWebviews: true }))) return;
-      persistShellTabs();
       resetProjectSessionState();
       await project.close();
       await finishOpening(intent === "create" ? await project.create(path) : await project.openDirectory(path));
@@ -3168,11 +3173,8 @@ async function openProjectDirectory() {
 async function openRecentProject(path: string) {
   if (projectTransitionBusy) return;
   showProjectMenu = false;
-  if (!(await loc.canLeaveLanguageSection())) return;
+  if (!(await prepareProjectClose())) return;
   await runProjectTransition("Opening project…", async () => {
-    if (!(await loc.flushAutoSave())) return;
-    if (!(await loc.leavePluginView({ closeWebviews: true }))) return;
-    persistShellTabs();
     resetProjectSessionState();
     await project.close();
     await finishOpening(await project.openDirectory(path));
@@ -3182,17 +3184,14 @@ async function openRecentProject(path: string) {
 async function closeProject() {
   if (projectTransitionBusy) return;
   showProjectMenu = false;
-  if (!(await loc.canLeaveLanguageSection())) return;
+  if (!(await prepareProjectClose())) return;
   await runProjectTransition("Closing project…", async () => {
-    if (!(await loc.flushAutoSave())) return;
-    if (!(await loc.leavePluginView({ closeWebviews: true }))) return;
-    persistShellTabs();
     resetProjectSessionState();
     await project.close();
   });
 }
 
-async function unlinkMapLocation(location: MapLocation) {
+async function unlinkMapLocation(location: MapLocation, loc: LocationStore = focusedLocation()) {
   if (
     !loc.selected ||
     !(await confirmDialog({
@@ -3211,7 +3210,7 @@ async function unlinkMapLocation(location: MapLocation) {
   }
 }
 
-async function editMapLocation(location: MapLocation) {
+async function editMapLocation(location: MapLocation, loc: LocationStore = focusedLocation()) {
   if (!loc.selected) return;
   const role = await promptDialog({
     title: "Edit location role",
@@ -3231,7 +3230,7 @@ async function editMapLocation(location: MapLocation) {
   }
 }
 
-async function rebindMapLocation(location: MapLocation) {
+async function rebindMapLocation(location: MapLocation, loc: LocationStore = focusedLocation()) {
   if (!loc.selected) return;
   try {
     await loc.beginMapPick({ kind: "rebind", entityId: loc.selected.id, location, mapEntityId: location.mapEntityId });
@@ -3241,7 +3240,9 @@ async function rebindMapLocation(location: MapLocation) {
 }
 
 function openEntityWithIntent(entity: Entity, intent: OpenIntent) {
-  if (intent === "new-tab") void openInNewTab(() => loc.selectEntity(entity));
+  const loc = focusedLocation();
+  if (locations.redirectEntry(loc, entity.id)) return;
+  if (intent === "new-tab") void openInNewTab(() => loc.selectEntity(entity), { entityId: entity.id }, loc);
   else void loc.selectEntity(entity);
 }
 
@@ -3250,7 +3251,7 @@ function openEntityWithIntent(entity: Entity, intent: OpenIntent) {
  * section the switch goes through selectSearchResult, which runs the Language leave guard and moves a
  * non-language entity into its own section; everywhere else it is the same selectEntity path as the hover card.
  */
-async function openEntityById(entityId: string) {
+async function openEntityById(entityId: string, loc: LocationStore = focusedLocation()) {
   let entity = entities.find((candidate) => candidate.id === entityId) ?? null;
   if (!entity) {
     try {
@@ -3282,6 +3283,7 @@ async function createWithOption(
   requestedName: string,
   values: Record<string, unknown>,
   openingDocument: string,
+  loc: LocationStore = focusedLocation(),
 ) {
   if (projectDiagnostics.length > 0 || createBusy || !requestedName.trim() || !option.module.enabled) return false;
   const departure = loc.currentShellLocation();
@@ -3342,7 +3344,7 @@ async function createWithOption(
         openingNoteError = `${created.name} was created, but its opening note was not saved: ${friendlyError(cause)}`;
       }
     }
-    recordShellDeparture(departure);
+    recordShellDeparture(departure, loc);
     const createdType = option.template.entityType ?? "";
     const isHouse = createdType === HOUSE_TYPE || createdType === "house" || createdType.endsWith(":house");
     const isPerson = createdType === PERSON_TYPE || createdType.endsWith(":person");
@@ -3350,6 +3352,7 @@ async function createWithOption(
     loc.projectHomeOpen = false;
     name = "";
     showCreateForm = false;
+    createOwner = null;
     createDialogView = "templates";
     const returnFocus = createDialogReturnFocus;
     createDialogReturnFocus = null;
@@ -3405,12 +3408,15 @@ async function createEntity(event: SubmitEvent) {
   event.preventDefault();
   const option = selectedCreateOption();
   if (!option) return;
-  await createWithOption(option, name, createFieldValues, createDocumentBody);
+  const owner = createOwner ?? focusedLocation();
+  if (locations.owner(owner)) await createWithOption(option, name, createFieldValues, createDocumentBody, owner);
 }
 
 function closeCreateForm() {
+  const loc = createOwner ?? focusedLocation();
   requestCreateDiscard(() => {
     showCreateForm = false;
+    createOwner = null;
     createDialogView = "templates";
     name = "";
     loc.pendingManuscriptParentId = null;
@@ -3422,11 +3428,13 @@ function closeCreateForm() {
 }
 
 function rememberCreateReturnFocus() {
-  if (!showCreateForm)
-    createDialogReturnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  if (showCreateForm) return;
+  createOwner = focusedLocation();
+  createDialogReturnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
 }
 
 function activateCreateOption(option: CreateOption, initialName = "") {
+  const loc = createOwner ?? focusedLocation();
   const switchingTemplate = option.key !== selectedCreateKey;
   if (switchingTemplate || Object.keys(createFieldValues).length === 0) {
     name = initialName;
@@ -3693,6 +3701,7 @@ function closeQuickOpen() {
 }
 
 async function selectQuickOpenItem(item: QuickOpenItem, intent: OpenIntent = "current") {
+  const loc = focusedLocation();
   const action = item.action;
   const matchedEntity =
     action.kind === "entity"
@@ -3700,6 +3709,9 @@ async function selectQuickOpenItem(item: QuickOpenItem, intent: OpenIntent = "cu
       : null;
   closeQuickOpen();
   await tick();
+  const entityId =
+    action.kind === "entity" ? action.entityId : action.kind === "map-feature" ? action.mapEntityId : undefined;
+  if (entityId !== undefined && locations.redirectEntry(loc, entityId)) return;
   const run = async () => {
     if (action.kind === "entity") {
       if (matchedEntity) await loc.selectSearchResult(matchedEntity);
@@ -3718,7 +3730,7 @@ async function selectQuickOpenItem(item: QuickOpenItem, intent: OpenIntent = "cu
       else if (action.destination.startsWith("navigation:")) {
         const key = action.destination.slice("navigation:".length);
         const navItem = [...workspaceNavigationItems(), ...pluginViews()].find((candidate) => candidate.key === key);
-        if (navItem) await openNavigationItem(navItem);
+        if (navItem) await openNavigationItem(navItem, loc);
       }
       return;
     }
@@ -3737,13 +3749,16 @@ async function selectQuickOpenItem(item: QuickOpenItem, intent: OpenIntent = "cu
     return;
   }
   const workspaceDestination = action.kind === "destination" && action.destination.startsWith("navigation:");
-  if (intent === "new-tab") await openInNewTab(run, { dedupe: !workspaceDestination });
+  if (intent === "new-tab") await openInNewTab(run, { dedupe: !workspaceDestination, entityId }, loc);
   else await run();
 }
 
-async function openEntityEditDialog(target: Entity | null = loc.selected) {
+async function openEntityEditDialog(
+  target: Entity | null = focusedLocation().selected,
+  loc: LocationStore = focusedLocation(),
+) {
   if (projectDiagnostics.length > 0) return;
-  if (!target) return;
+  if (!target || locations.redirectEntry(loc, target.id)) return;
   if (loc.selected?.id === target.id) {
     if (!(await loc.flushAutoSave())) return;
   } else {
@@ -3755,11 +3770,14 @@ async function openEntityEditDialog(target: Entity | null = loc.selected) {
     if (loaded && !loaded.deleted) upsertEntityInCache(loaded);
   } catch {}
   const current = entities.find((entity) => entity.id === target.id) ?? loc.selected ?? target;
-  entityEditDialog = { entity: current, name: current.name, entityType: current.entity_type, busy: false };
+  if (!locations.owner(loc) || loc.selected?.id !== target.id) return;
+  entityEditDialog = { owner: loc, entity: current, name: current.name, entityType: current.entity_type, busy: false };
   loc.entityMutation.reset();
   setTimeout(() => document.getElementById("entity-edit-name")?.focus(), 0);
 }
 function closeEntityEditDialog() {
+  if (!entityEditDialog) return;
+  const loc = entityEditDialog.owner;
   entityEditDialog = null;
   loc.entityMutation.reset();
   loc.clearSavedMutationTimer();
@@ -3767,6 +3785,7 @@ function closeEntityEditDialog() {
 
 async function saveEntityEditDialog() {
   if (!entityEditDialog) return;
+  const loc = entityEditDialog.owner;
   const trimmed = entityEditDialog.name.trim();
   if (!trimmed) {
     error = "Name cannot be empty.";
@@ -3811,8 +3830,9 @@ async function saveEntityEditDialog() {
     return;
   }
   const updated = result.value;
-  loc.selected = updated;
+  if (loc.selected?.id === updated.id) loc.selected = updated;
   await refreshAfterEntityMutation({ entityId: updated.id });
+  if (loc.selected?.id !== updated.id || entityEditDialog?.owner !== loc) return;
   if (typeChanged) {
     const newSection = sectionForEntityType(updated.entity_type);
     if (newSection && newSection !== loc.section) loc.section = newSection;
@@ -3829,10 +3849,14 @@ async function renameSelected() {
   return openEntityEditDialog();
 }
 
-async function archiveEntity(target: Entity, options?: { skipConfirm?: boolean; returnFocus?: HTMLElement | null }) {
-  if (projectDiagnostics.length > 0) return;
+async function archiveEntity(
+  target: Entity,
+  options?: { skipConfirm?: boolean; returnFocus?: HTMLElement | null },
+  loc: LocationStore = focusedLocation(),
+) {
+  if (projectDiagnostics.length > 0 || locations.redirectEntry(loc, target.id)) return;
   if (loc.selected?.id === target.id && !(await loc.flushAutoSave())) return;
-  const owning = contextOwningEntityType(target.entity_type ?? "");
+  const owning = contextOwningEntityType(target.entity_type ?? "", loc);
   const result = await loc.entityMutation.run(async () => {
     const loaded = await project.getEntity(target.id);
     const current = loaded && !loaded.deleted ? loaded : (entities.find((entity) => entity.id === target.id) ?? target);
@@ -3870,15 +3894,20 @@ async function archiveEntity(target: Entity, options?: { skipConfirm?: boolean; 
   nextFocus?.focus();
 }
 
-async function archiveSelected() {
+async function archiveSelected(loc: LocationStore = focusedLocation()) {
   if (!loc.selected) return;
-  return archiveEntity(loc.selected, {
-    returnFocus: document.activeElement instanceof HTMLElement ? document.activeElement : null,
-  });
+  return archiveEntity(
+    loc.selected,
+    {
+      returnFocus: document.activeElement instanceof HTMLElement ? document.activeElement : null,
+    },
+    loc,
+  );
 }
 
 async function reloadEntityEditFromServer() {
   if (!entityEditDialog) return;
+  const loc = entityEditDialog.owner;
   try {
     const loaded = await project.getEntity(entityEditDialog.entity.id);
     if (!loaded || loaded.deleted) {
@@ -3889,6 +3918,7 @@ async function reloadEntityEditFromServer() {
     entities = entities.map((entity) => (entity.id === loaded.id ? loaded : entity));
     if (loc.selected?.id === loaded.id) loc.selected = loaded;
     entityEditDialog = {
+      owner: loc,
       entity: loaded,
       name: loaded.name,
       entityType: loaded.entity_type,
@@ -3900,12 +3930,12 @@ async function reloadEntityEditFromServer() {
   }
 }
 
-async function openHouseTree(entity: Entity) {
-  if (entity.entity_type !== HOUSE_TYPE) return;
+async function openHouseTree(entity: Entity, loc: LocationStore = focusedLocation()) {
+  if (entity.entity_type !== HOUSE_TYPE || locations.redirectEntry(loc, entity.id)) return;
   if (!(await loc.flushAutoSave())) return;
   const departure = loc.currentShellLocation();
-  if (!(await loc.leavePluginView())) return;
-  recordShellDeparture(departure);
+  if (!(await loc.leavePluginView()) || locations.redirectEntry(loc, entity.id)) return;
+  recordShellDeparture(departure, loc);
   loc.projectHomeOpen = false;
   loc.section = "houses";
   loc.housesView = "tree";
@@ -3920,7 +3950,7 @@ async function openHouseTree(entity: Entity) {
   loc.treeRestoreNonce += 1;
   loc.clearSelection();
 }
-function selectedRelationshipIds(definition: FieldDefinition) {
+function selectedRelationshipIds(definition: FieldDefinition, loc: LocationStore = focusedLocation()) {
   if (!loc.selected || !definition.relationshipType) return [];
   return counterpartIds(loc.selected.id, loc.relationships, definition);
 }
@@ -3930,8 +3960,8 @@ function relationshipDefinitions() {
 function eraRelationshipDefinition() {
   return definitions().find(isEraRelationshipField) ?? null;
 }
-function chronologyDateDefinitions() {
-  return definitions().filter((candidate) => candidate.type === "date" && isChronologyDateKey(candidate.key));
+function chronologyDateDefinitions(loc: LocationStore = focusedLocation()) {
+  return definitions(loc).filter((candidate) => candidate.type === "date" && isChronologyDateKey(candidate.key));
 }
 function propertyDefinitions() {
   return definitions().filter(
@@ -4107,7 +4137,10 @@ async function confirmRemoveRelationship(definition: FieldDefinition, relationsh
     selectedRelationshipIds(definition).filter((id) => id !== otherId),
   );
 }
-function contextOwningRelationshipType(relationshipType: string): ModuleContext {
+function contextOwningRelationshipType(
+  relationshipType: string,
+  loc: LocationStore = focusedLocation(),
+): ModuleContext {
   const owner = manifestOwningRelationshipType(
     relationshipType,
     modules.filter((module) => module.enabled),
@@ -4117,9 +4150,9 @@ function contextOwningRelationshipType(relationshipType: string): ModuleContext 
       availableServices: enabledServices(),
     });
   }
-  return contextFor();
+  return contextFor(loc.section);
 }
-function contextOwningEntityType(entityType: string): ModuleContext {
+function contextOwningEntityType(entityType: string, loc: LocationStore = focusedLocation()): ModuleContext {
   const owner = modules.find(
     (module) =>
       module.enabled &&
@@ -4130,7 +4163,7 @@ function contextOwningEntityType(entityType: string): ModuleContext {
       availableServices: enabledServices(),
     });
   }
-  return contextFor();
+  return contextFor(loc.section);
 }
 async function createRelationshipTarget(definition: FieldDefinition, name: string): Promise<string | null> {
   const targetType = definition.targetEntityTypes?.[0];
@@ -4219,14 +4252,14 @@ function setAdminPluginEnabled(id: string, enabled: boolean) {
     plugin.id === id ? { ...plugin, enabled, runtimeRunning: enabled ? plugin.runtimeRunning : false } : plugin,
   );
 }
-async function openSettings(nextSection: SettingsSection = "general") {
+async function openSettings(nextSection: SettingsSection = "general", loc: LocationStore = focusedLocation()) {
   if (!(await loc.flushAutoSave())) return;
   if (loc.showSettings && loc.settingsSurface === "application" && loc.settingsSection === nextSection) return;
   if (!loc.showSettings && loc.section === "language" && !(await loc.canLeaveLanguageSection())) return;
   const departure = loc.currentShellLocation();
-  if (loc.showSettings && !(await beforeAdministrationNavigate())) return;
+  if (loc.showSettings && !(await beforeAdministrationNavigate(null, loc))) return;
   if (!(await loc.leavePluginView())) return;
-  recordShellDeparture(departure);
+  recordShellDeparture(departure, loc);
   loc.showSettings = true;
   loc.settingsSurface = "application";
   loc.settingsSection = nextSection;
@@ -4234,16 +4267,16 @@ async function openSettings(nextSection: SettingsSection = "general") {
   deleteBackupPath = "";
   showProjectMenu = false;
 }
-async function openProjectCenter(nextSection: ProjectSection = "overview") {
+async function openProjectCenter(nextSection: ProjectSection = "overview", loc: LocationStore = focusedLocation()) {
   if (!ready || !(await loc.flushAutoSave())) return;
   if (loc.showSettings && loc.settingsSurface === "project" && loc.projectSection === nextSection) return;
   if (!loc.showSettings && loc.section === "language" && !(await loc.canLeaveLanguageSection())) return;
   const departure = loc.currentShellLocation();
   const wasEditingFields =
     loc.showSettings && loc.settingsSurface === "project" && loc.projectSection === "fields" && !!schemaPluginId;
-  if (loc.showSettings && !(await beforeAdministrationNavigate(nextSection))) return;
+  if (loc.showSettings && !(await beforeAdministrationNavigate(nextSection, loc))) return;
   if (!(await loc.leavePluginView())) return;
-  recordShellDeparture(departure);
+  recordShellDeparture(departure, loc);
   loc.showSettings = true;
   loc.settingsSurface = "project";
   loc.projectSection = nextSection;
@@ -4294,13 +4327,16 @@ async function beforeSettingsNavigate(next: SettingsSection | null): Promise<boo
   if (next && next !== loc.settingsSection) recordCurrentShellLocation();
   return true;
 }
-async function beforeProjectNavigate(next: ProjectSection | null): Promise<boolean> {
+async function beforeProjectNavigate(
+  next: ProjectSection | null,
+  loc: LocationStore = focusedLocation(),
+): Promise<boolean> {
   if (loc.projectSection === "fields" && next === "fields") return true;
   if (loc.projectSection === "fields") {
     if (!(await allowLeaveSchemaEditor())) return false;
     schemaEditorDirty = false;
   }
-  if (next && next !== loc.projectSection) recordCurrentShellLocation();
+  if (next && next !== loc.projectSection) recordCurrentShellLocation(loc);
   return true;
 }
 async function beforeVisibleSettingsNavigate(next: SettingsSection | null): Promise<boolean> {
@@ -4309,13 +4345,16 @@ async function beforeVisibleSettingsNavigate(next: SettingsSection | null): Prom
 async function beforeVisibleProjectNavigate(next: ProjectSection | null): Promise<boolean> {
   return beforeProjectNavigate(next);
 }
-async function beforeAdministrationNavigate(nextProjectSection: ProjectSection | null = null): Promise<boolean> {
+async function beforeAdministrationNavigate(
+  nextProjectSection: ProjectSection | null = null,
+  loc: LocationStore = focusedLocation(),
+): Promise<boolean> {
   if (!loc.showSettings || loc.settingsSurface === "application") return true;
-  return beforeProjectNavigate(nextProjectSection);
+  return beforeProjectNavigate(nextProjectSection, loc);
 }
 /** Close settings from outside SettingsView (rail, plugin open, etc.). */
-async function dismissSettings(): Promise<boolean> {
-  if (!(await beforeAdministrationNavigate())) return false;
+async function dismissSettings(loc: LocationStore = focusedLocation()): Promise<boolean> {
+  if (!(await beforeAdministrationNavigate(null, loc))) return false;
   loc.showSettings = false;
   return true;
 }
@@ -4771,17 +4810,18 @@ function resetProjectSessionState() {
   } catch {}
   calendarCache.invalidate();
   eraContextCache.clear();
-  loc.selectedLoadToken += 1;
-  loc.closeAiFieldFill();
-  loc.closeAiRewrite();
-  loc.clearSelection();
-  shellTabs = freshShellTabs();
-  // Callers close every plugin webview (`leavePluginView({ closeWebviews: true })`) before this runs.
+  // A new project can reuse the same group ids, but never its previous editors.
+  locations.destroy();
+  createEraContexts = [];
+  projectDiagnostics = [];
+  locations.install(freshShellTabs());
   webviewPool = emptyWebviewPool;
   loc.writingMountRetained = [];
   loc.languageMountRetained = [];
   languageCreatedState.clear();
   shellNavigationBusy = false;
+  createOwner = null;
+  entityEditDialog = null;
   loc.resetProjectWorkbench();
   loc.projectHomeOpen = true;
   showExternalImport = false;
@@ -4854,12 +4894,9 @@ async function rebuildSearchIndex() {
   }
 }
 async function importPortableCheckpoint() {
-  if (!(await loc.canLeaveLanguageSection())) return;
+  if (!(await prepareProjectClose())) return;
   await runProjectTransition("Importing checkpoint…", async () => {
-    if (!(await loc.flushAutoSave())) return;
-    if (!(await loc.leavePluginView({ closeWebviews: true }))) return;
     await project.importCheckpoint();
-    persistShellTabs();
     resetProjectSessionState();
     await finishOpening();
     projectDiagnostics = [];
@@ -4891,12 +4928,9 @@ async function createRecoveryBackup() {
   return project.recoveryBackup();
 }
 async function restoreRecoveryBackup(path: string) {
-  if (!(await loc.canLeaveLanguageSection())) return;
+  if (!(await prepareProjectClose())) return;
   await runProjectTransition("Restoring recovery backup…", async () => {
-    if (!(await loc.flushAutoSave())) return;
-    if (!(await loc.leavePluginView({ closeWebviews: true }))) return;
     await project.restoreRecoveryBackup(path);
-    persistShellTabs();
     resetProjectSessionState();
     await finishOpening();
   });
@@ -4936,8 +4970,7 @@ onMount(() => {
   themeMedia.addEventListener("change", handleSystemThemeChange);
   const handleBeforeUnload = (event: BeforeUnloadEvent) => {
     persistShellTabs();
-    loc.editorRef?.flushPendingChanges();
-    if (!loc.hasUnsavedChanges) return;
+    if (!locations.hasPendingChanges()) return;
     event.preventDefault();
     event.returnValue = "";
   };
@@ -5010,20 +5043,14 @@ onMount(() => {
           await project.appCloseConfirm();
           return;
         }
-        if (!(await loc.flushAutoSave())) {
-          error = "The window stayed open because the current draft could not be saved.";
-          await keepWindowOpen();
-          return;
-        }
-        if (!(await loc.canLeaveLanguageSection())) {
-          await keepWindowOpen();
-          return;
-        }
-        if (!(await loc.leavePluginView({ closeWebviews: true }))) {
+        const refusal = await locations.guard();
+        if (refusal) {
+          if (refusal === "save") error = "The window stayed open because the current draft could not be saved.";
           await keepWindowOpen();
           return;
         }
         persistShellTabs();
+        await closeNativePluginWebviews();
         await project.appCloseConfirm();
       } catch (cause) {
         error = `The window stayed open because closing failed: ${friendlyError(cause)}`;
@@ -5120,15 +5147,10 @@ onMount(() => {
     window.removeEventListener("keydown", handleQuickOpenKey);
     window.removeEventListener("keydown", handleTabKey);
     window.removeEventListener("keydown", handleWritingFullscreenKey);
-    loc.cancelAutoSave();
-    loc.destroy();
+    locations.destroy();
     if (aiModelsMessageTimer !== null) window.clearTimeout(aiModelsMessageTimer);
     unlisten?.();
     unlistenCheckpointExport?.();
-    if (loc.aiRequestId) void project.aiCancelText(loc.aiRequestId).catch(() => {});
-    if (loc.aiFieldFillRequestId) void project.aiCancelText(loc.aiFieldFillRequestId).catch(() => {});
-    loc.clearAiStreamListener();
-    loc.clearAiFieldListener();
     unlistenMaps?.();
     unlistenMapsState?.();
     unlistenMapsSelection?.();

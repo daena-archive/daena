@@ -195,8 +195,9 @@ interface Props {
     shellLocationAvailable: (target: ShellLocation) => boolean;
     navigateShellHistory: (direction: "back" | "forward") => Promise<void>;
     openInNewTab: (
-      navigate: () => Promise<unknown>,
-      options?: { position?: "after-active" | "end"; dedupe?: boolean },
+      navigate: (store: LocationStore) => Promise<unknown>,
+      options: { entityId: string },
+      owner: LocationStore,
     ) => Promise<void>;
     openProjectCenterTab: (nextSection?: ProjectSection) => Promise<void>;
     openEntityWithIntent: (entity: Entity, intent: OpenIntent) => void;
@@ -1088,7 +1089,8 @@ function observePanel(panel: HTMLElement) {
           const ent = entities.find((e) => e.id === id);
           if (ent) void loc.selectEntity(ent);
         }}
-        onOpenEntityInNewTab={(id) => void navigation.openInNewTab(() => loc.openLoreWiki(id))}
+        onOpenEntityInNewTab={(id) =>
+          void navigation.openInNewTab((store) => store.openLoreWiki(id), { entityId: id }, loc)}
         nav={workspaceViewNavShown ? workspaceViewSwitcher : undefined} />
     </SpecializedSurface>
   {:else if loc.section === "houses" && loc.housesView === "tree"}
@@ -1819,6 +1821,7 @@ function observePanel(panel: HTMLElement) {
                 {#if loc.mapsEditorMode === "physical"}
                   {#key `${loc.mapsEditorKey}:${loc.mapReloadCounter}`}
                     <PhysicalMapEditor
+                      session={loc.vectorSession}
                       mapId={loc.mapsEditorKey.startsWith("draft-") ? undefined : (mapId ?? undefined)}
                       onstate={(status, detail) => {
                         if (!mapId) return;
@@ -1838,6 +1841,7 @@ function observePanel(panel: HTMLElement) {
                 {:else if loc.mapsEditorMode === "vector"}
                   {#key `${loc.mapsEditorKey}:${loc.mapReloadCounter}`}
                     <NativeVectorMapEditor
+                      session={loc.vectorSession}
                       mapId={loc.mapsEditorKey.startsWith("draft-") ? undefined : (mapId ?? undefined)}
                       picking={Boolean(loc.mapPickPending)}
                       start={loc.mapsEditorKey.startsWith("draft-") ? loc.mapsVectorStart : "geojson"}

@@ -27,6 +27,7 @@ import {
 } from "./planetary";
 import type { MapAnchor } from "../../../../packages/plugin-sdk/src/maps";
 import PhysicalWorldView from "./PhysicalWorldView.svelte";
+import type { NativeVectorSession } from "../native-vector/session";
 import NativeVectorMapEditor from "../native-vector/NativeVectorMapEditor.svelte";
 import { parseVectorCollection } from "../native-vector/source";
 import { physicalViewIndex } from "../native-vector/coordinates";
@@ -38,11 +39,13 @@ import {
 } from "../native-vector/types";
 
 let {
+  session,
   mapId,
   oncreated,
   oncancel,
   onstate,
 }: {
+  session: NativeVectorSession;
   mapId?: string;
   oncreated?: (map: Entity) => void;
   oncancel?: () => void;
@@ -710,7 +713,7 @@ onMount(() => {
 </script>
 
 {#if mapId}
-  <NativeVectorMapEditor {mapId} {oncancel} {onstate} />
+  <NativeVectorMapEditor {session} {mapId} {oncancel} {onstate} />
 {:else}
   <section class="native-vector-editor physical-map-editor" aria-label="Generate physical map">
     <WorkspaceTopbar

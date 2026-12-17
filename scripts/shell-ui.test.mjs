@@ -154,7 +154,7 @@ assert.ok(
 assert.match(shell, /showProjectMenu \|\| statusCenterOpen \|\| tabStripPopoverOpen \|\| railMenuOpen/);
 assert.match(
   shell,
-  /openInNewTab\(\(\) => openNavigationItem\(item\), \{ dedupe: false \}\)/,
+  /openInNewTab\(\(store\) => openNavigationItem\(item, store\), \{ dedupe: false \}\)/,
   "opening a workspace from the rail in a new tab never folds into an existing tab of it",
 );
 assert.match(

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 
-import { buildExternalImportMappingCatalog, importFolderFor } from "../src/lib/externalImport.ts";
+import { buildExternalImportMappingCatalog, importFolderFor, relationshipFits } from "../src/lib/externalImport.ts";
 import type { ProjectModuleManifest } from "../src/lib/project/client.ts";
 
 function manifest(id: string, enabled: boolean, entityType: string, fieldKey: string): ProjectModuleManifest {
@@ -95,4 +95,13 @@ assert.deepEqual(
   "relationship mappings use the manifest relationship type",
 );
 
+const location = {
+  ...relationships.relationships[0].definition,
+  entityTypes: ["person"],
+  targetEntityTypes: ["place"],
+};
+assert.ok(relationshipFits(location, "person", ["place", undefined]));
+assert.ok(!relationshipFits(location, "person", ["place", "person"]), "every known target must match");
+assert.ok(!relationshipFits(location, "place", ["person"]), "outgoing mappings have a fixed direction");
+assert.ok(relationshipFits({ ...location, relationshipDirection: "undirected" }, "place", ["person"]));
 console.log("external import mapping checks passed");

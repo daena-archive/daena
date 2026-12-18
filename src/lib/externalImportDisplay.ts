@@ -1,22 +1,12 @@
-import type { ExternalImportPageItem, StagedObject } from "$lib/project/client";
+import type { StagedObject } from "$lib/project/client";
+
+export function importCount(count: number, label: string): string {
+  return count.toLocaleString() + " " + label + (count === 1 ? "" : "s");
+}
 
 export function displayError(cause: unknown): string {
   const message = cause instanceof Error ? cause.message : String(cause);
   return message.replace(/^external_import\.[^:]+:\s*/, "");
-}
-
-export function pageItemTitle(item: ExternalImportPageItem): string {
-  if (item.kind === "object") return item.value.title;
-  if (item.kind === "asset") return item.value.filename;
-  if (item.kind === "unsupported") return item.value.source_path;
-  return item.value.message;
-}
-
-export function pageItemSubtitle(item: ExternalImportPageItem): string {
-  if (item.kind === "object" || item.kind === "asset" || item.kind === "unsupported") {
-    return item.value.source_path;
-  }
-  return item.value.source_path ?? item.value.code;
 }
 
 export function stagedDocumentFormat(object: StagedObject): string {

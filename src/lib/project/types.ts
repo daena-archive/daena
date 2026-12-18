@@ -1361,7 +1361,16 @@ export interface ImportCandidatePlanObject {
   };
   issues: ImportCandidateIssue[];
 }
+export interface ImportReviewIndex {
+  duplicates: Record<string, string[]>;
+  tags: Record<string, string[]>;
+  unresolved: string[];
+  diagnosticOffsets: number[];
+  assets: string[];
+  unsupported: string[];
+}
 export interface ImportCandidatePlan {
+  review?: ImportReviewIndex;
   schemaVersion: number;
   planId: string;
   sessionId: string;

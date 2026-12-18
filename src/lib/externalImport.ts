@@ -120,9 +120,18 @@ export function importFolderFor(sourcePath: string): string {
   return boundary > 0 ? sourcePath.slice(0, boundary) : "";
 }
 
-function humanize(value: string): string {
-  const tail = value.split(/[.:/]/).pop() ?? value;
-  return tail.replace(/[-_]+/g, " ").replace(/\b\w/g, (character) => character.toUpperCase());
+// One mapping applies to every resolved link of a given kind on the
+// document. Unknown endpoint types are provisional until the plan is ready.
+export function relationshipFits(
+  field: FieldDefinition,
+  from: string | null | undefined,
+  targets: (string | null | undefined)[],
+): boolean {
+  const accepts = (types: string[] | undefined, type: string | null | undefined) =>
+    !type || !types?.length || types.includes(type);
+  const allows = (source: typeof from, target: typeof from) =>
+    accepts(field.entityTypes, source) && accepts(field.targetEntityTypes, target);
+  return targets.every((to) => allows(from, to) || (field.relationshipDirection === "undirected" && allows(to, from)));
 }
 
 function compareChoice(

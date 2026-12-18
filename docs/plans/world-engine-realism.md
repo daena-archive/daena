@@ -7,6 +7,9 @@ direction reverses. A desert fraction, mean temperature or ice area is never
 a quota. Additional hazards, Atlas and Studio are paused. See the
 [engine plan](world-engine.md) for the wider project.
 
+See [core priorities after ocean currents](#core-priorities-after-ocean-currents)
+for the next implementation steps.
+
 The [planetary diversity roadmap](#planetary-diversity-roadmap) covers
 geological materials, gravity, atmosphere, ocean composition and the
 feedbacks between them.
@@ -1026,6 +1029,209 @@ fields still live. Computing slope only for wetland candidates and
 reading quake positions directly from the grid removed full-size
 temporary arrays. The three CLI reports matched before and after those
 memory changes when timing fields were excluded.
+
+## Core priorities after ocean currents
+
+Review baseline `29820fe`, 2026-12-18. Terrain already includes outlet
+carving, segmented rifts and plateau uplift. Climate now includes maritime
+exchange, seasonal winds, local mixing, sea ice storage and drift, and
+wind-driven currents. The older tables above are historical measurements.
+Recheck the affected cases on this baseline before drawing conclusions
+about present-day lake sizes or rainfall.
+
+### 1. Orbital water balance implemented
+
+[Climate](../../crates/daena-worldgen/src/climate.rs) integrates rain,
+evaporation and ice balance over the twelve unequal orbital sectors.
+[Hydrology](../../crates/daena-worldgen/src/hydrology.rs) now routes
+runoff and lake overflow in m³ per orbit, then divides once by
+[`PlanetSettings::year_seconds()`](../../crates/daena-worldgen/src/planet.rs)
+before testing river thresholds. Previously the divisor was always
+31,557,600 seconds. On the eccentric two-year case below at n = 32,
+land runoff after lake losses supplied 228.43 trillion m³ per orbit.
+Integrating the old ocean discharge gave 456.85 trillion m³. The corrected
+budget closes within a relative error of 10⁻⁹ in fresh generation, source
+reconstruction and an epoch with a −3 °C offset.
+
+Erosion uses a fixed geological time unit. `surface_water` converts runoff,
+net lake evaporation and ice balance to rates per Julian year before the
+400 mm runoff weighting and glacier overdeepening law. Final ice cover
+uses the sign of routed ice and the area of accumulation. It needs no
+time conversion. Climate and lake products retain their per-orbit totals.
+Uplift, erosion timesteps and physical relaxation times are unchanged.
+
+[Controlled checks](../../crates/daena-worldgen/src/tests/hydrology.rs)
+give 0.011574 m³/s for 1 mm of runoff per 24 hours over 1 km² on all three
+orbit lengths. A fixed volume gives inverse scaling. The tests bracket
+the river threshold by 0.1% and check a spilling lake losing a quarter of
+its inflow. [Erosion checks](../../crates/daena-worldgen/src/tests/climate.rs)
+hold rainfall rate and temperature fixed across unequal sectors and test
+both snow accumulation and melt.
+
+Release CLI against `29820fe`, Earthlike preset, seed 7, 100 m³/s river
+threshold, no rendered layers. The quarter-year case uses 0.5 AU, 2 solar
+masses and 0.25 solar luminosity. Both double-year cases use 1 AU and
+0.25 solar masses. These are controlled inputs with equal irradiance at
+the semi-major axis. Each pair shows **before → after**.
+
+| Orbit in Julian years | Peak river m³/s at n = 32 | Peak river m³/s at n = 256 | River segments at n = 256 |
+| --- | ---: | ---: | ---: |
+| 0.25 | 32,298 → 129,190 | 21,458 → 95,658 | 744 → 2,666 |
+| 1 | 106,038 → 106,038 | 66,735 → 66,735 | 2,738 → 2,738 |
+| 2 | 193,888 → 96,944 | 135,070 → 64,075 | 5,451 → 3,283 |
+| 2, eccentricity 0.3 | 440,482 → 220,241 | 377,643 → 181,698 | 19,285 → 10,627 |
+
+At n = 32 there is no climate-driven erosion. Terrain, climate and lake
+statistics matched across each pair. At n = 256 the correction also
+changes terrain, so discharge can depart from simple inverse scaling.
+The reference orbit matched in every non-timing field at both resolutions.
+
+At n = 256, alternating release binaries gave the following medians over
+three pairs per case and nine for the reference orbit. Peak resident
+memory comes from macOS `/usr/bin/time -l` in decimal MB.
+
+| Orbit | Generation ms | Hydrology ms | Peak MB |
+| --- | ---: | ---: | ---: |
+| 0.25 | 854.82 → 855.61 | 2.53 → 2.69 | 125.89 → 126.24 |
+| 1 | 966.76 → 949.25 | 2.68 → 2.68 | 125.39 → 125.04 |
+| 2 | 842.72 → 847.87 | 2.71 → 2.58 | 129.84 → 125.53 |
+| 2, eccentricity 0.3 | 822.00 → 813.08 | 3.46 → 2.95 | 127.47 → 126.63 |
+
+The median of the 18 paired percentage changes was +0.09% for generation
+time and +0.06% for peak memory. The conversion reuses the discharge
+buffer. The number of traced river segments can change its own cost.
+
+#### Orbital water balance review
+
+The generated-world checks also close the runoff budget within 10⁻⁹
+relative error at radii of 1,000, 4,000 and 20,000 km, with land targets
+of 10–80%, rotations of 8–96 hours and orbits from 0.125 to 8 Julian
+years. The budget starts at the climate model’s runoff. It checks delivery
+to the ocean and losses in lakes, leaving precipitation and the lake
+evaporation model to their own checks.
+
+The zero river threshold used to count cells with no water. Tracing,
+rendering, flood routing and the tool surface now require positive finite
+flow at or above the threshold. A prescribed ice-only basin produces no
+rivers even with a zero threshold. A trickle through the same channel
+produces one.
+
+During the priority flood, the heap entry carries the depression ID
+until the cell pops. During settlement the final lake ID buffer holds
+pending exits until all their upstream cells have drained. Each change
+removes a separate four-byte-per-cell allocation at its respective
+stage. River tracing uses one byte per cell for reach state, down from
+three. The lake exit mask is now test-only.
+
+Release medians below compare the initial orbital change with the
+reviewed build using six threads, seed 7, no rendered layers and the
+default 100 m³/s threshold. All non-timing CLI fields matched between
+these two builds. The cold case uses the Earthlike preset at 2 AU,
+4 solar luminosities, eccentricity 0.3, 60° tilt, 96-hour rotation,
+55% land and a −15 °C offset.
+
+| Orbit and resolution | Runs per build | Generation ms | Hydrology ms | Peak MB |
+| --- | ---: | ---: | ---: | ---: |
+| Quarter, 256 | 8 | 820.87 → 820.28 | 2.62 → 2.53 | 127.75 → 125.93 |
+| Double, 256 | 4 | 829.90 → 795.34 | 2.65 → 2.40 | 130.15 → 127.80 |
+| Cold, 256 | 4 | 1,053.87 → 1,045.07 | 4.27 → 4.22 | 128.37 → 126.67 |
+| Quarter, 512 | 3 | 1,243.79 → 1,242.50 | 11.72 → 11.72 | 291.49 → 286.44 |
+| Reference, 512 | 3 | 1,266.15 → 1,247.77 | 11.74 → 11.29 | 286.08 → 286.61 |
+
+The 512 runs rotated the baseline, initial and reviewed builds. Baseline
+`29820fe` took 1,237.26 ms and 292.62 MB on the quarter orbit, 1,256.78 ms
+and 285.79 MB on the reference orbit. The quarter orbit now traces
+3,397 segments versus 991 at baseline. The 0.53 MB increase over the
+initial reference build falls within the observed ranges of 285.46–294.60
+and 281.51–292.77 MB. Small timing differences also vary between runs.
+
+#### Open issue — precipitation thresholds in biomes and hazards
+
+[Climate](../../crates/daena-worldgen/src/climate.rs) accumulates rain
+over twelve 30° orbital sectors. A longer year gives each sector more
+time to collect rain. On an eccentric orbit, even sectors in the same
+year have [different durations](../../crates/daena-worldgen/src/planet.rs).
+Several decisions compare these totals against fixed depths, so a change
+in elapsed time alone can change the result.
+
+For example, prescribe 2 mm of rain per 24 hours on circular orbits,
+hold P/PET at 1.1 and keep the coldest month above 18 °C. The driest
+sector collects 15.22, 60.88 and 121.75 mm on quarter-, one- and
+two-Julian-year orbits. The tropical rule selects seasonal forest on
+the short orbit and rainforest on the others. This is a calculation
+from the rule, before local wetland or mangrove overrides.
+
+| Consumer | Current precipitation test |
+| --- | --- |
+| [Tropical and temperate rainforest](../../crates/daena-worldgen/src/biome.rs) | Tropical requires at least 60 mm in the driest sector and P/PET ≥ 1. Temperate requires at least 1,800 mm per orbit and P/PET ≥ 1.4. |
+| Mediterranean vs grassland | For 0.35 ≤ P/PET < 0.65 in the temperate branch, the driest sector must receive less than 15% of the mean sector total for Mediterranean. Unequal sector lengths can shift this ratio. |
+| [Drought](../../crates/daena-worldgen/src/hazards.rs) | The dry-season contribution falls from full to zero between 10 and 60 mm in the driest sector. |
+| Extreme rain and flood potential | The wettest coarse sector’s share of annual rain scales the local annual total. The score uses an 80–450 mm ramp, a 30 mm cutoff for subzero warmest months and a 15–35% peak-share ramp. Flood potential also uses this score alongside discharge in m³/s. |
+
+**Proposed rainfall-pass check.** Divide each sector’s depth by its
+elapsed seconds before choosing the driest and wettest rates. The
+minimum total alone cannot recover the minimum rate. Express rates
+over a common reference interval (365.25 days for annual thresholds
+and one twelfth of that for monthly thresholds). Review seasonal
+contrasts against the time-weighted mean rate. Keep P/PET and the
+per-orbit water totals used for lake settlement intact.
+
+Test identical prescribed rates on short, reference and long circular
+orbits, then on an eccentric orbit where the shortest sector has less
+total rain but a higher rate than a longer sector. Verify that the
+rate-based decisions agree, then vary the rates across each threshold
+to check sensitivity. Model any effect of sustained dry spells explicitly
+through their duration.
+
+### 2. Reconcile lake and outlet decisions
+
+Three decisions use different approximations. A matched-basin experiment
+can separate those differences from changes in terrain and rainfall.
+
+| Decision | Current calculation |
+| --- | --- |
+| [Depression routing](../../crates/daena-worldgen/src/routing.rs) | Area-weighted runoff plus upstream overflow, against pit evaporation times area below the pass. |
+| [Outlet carving](../../crates/daena-worldgen/src/routing.rs) | Sum of runoff depth minus evaporation depth over the segment, without cell areas. |
+| [Final lake settlement](../../crates/daena-worldgen/src/hydrology.rs) | Routed inflow against the mean precipitation deficit by cell count times the full depression area. |
+
+Use one fixed elevation, spill height and climate for all three. Compare
+local inflow, upstream overflow, loss over the flooded area and downstream
+outflow in m³ per orbit. Test unequal cell areas, dry slopes around a wet
+floor, nested basins and exact balance. Define where precipitation and
+runoff enter so flooded cells contribute water once. Agree on a shared
+overflow criterion before applying the separate geological decision to
+cut an outlet. Preserve subsiding and glacial basins. Revisit seed 5 with
+wet area, salt-flat footprint, volume, depth and outlet changes reported
+separately. Lake counts are diagnostics.
+
+### 3. Next major feature and follow-up work
+
+1. **Bedrock and erosion.** Start [A1 and A2](#phase-a-geological-diversity)
+   with the existing seeded `k_rock` and fine detail as controls. Compare
+   material maps across resolutions and reload before changing incision.
+   Hold uplift, runoff and starting relief fixed in the paired catchments.
+   Check island and shelf geometry separately from erosion.
+2. **Rainfall and ocean feedback.** Repeat the seasonal and rainfall
+   experiments below with currents enabled. Measure predicted versus
+   settled winds, ice and coastal heat transport. Test exchange between
+   disconnected seas in the background mixing terms before adding an
+   independent sea surface temperature or deeper circulation.
+3. **Planetary inputs.** Follow [B1–B3](#phase-b-planetary-physics).
+   Gravity and uniform ocean salinity can be isolated independently.
+   For inventory-driven generation, hold crust fixed first. Today
+   [crust allocation](../../crates/daena-worldgen/src/tectonics.rs) and
+   [sea level](../../crates/daena-worldgen/src/sealevel.rs) both depend on
+   the land target. Epochs already have a volume solver.
+4. **Epoch correctness.** Independently test the short-offset overshoot
+   and long-offset remainder in [history](../../crates/daena-physical/src/history.rs)
+   before interpreting ice lag or sea-level changes. Include both signs
+   and direct seeks. Keep land ice storage distinct from floating ice.
+5. **Coupled processes.** Follow [phase C](#phase-c-interacting-physical-systems)
+   once the individual water, material and energy balances are measurable.
+
+Use the [measurement rules](#measurements-and-release-checks) for each
+change. Start with the affected units and matched fixtures. Record runtime
+and peak memory alongside the physical results. Keep versions unchanged.
 
 ## Recommended experiments
 

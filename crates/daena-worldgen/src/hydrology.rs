@@ -8,9 +8,8 @@ use std::cmp::Ordering;
 use std::collections::BinaryHeap;
 
 use crate::grid::{CubeSphere, NONE};
-use crate::{ClimateSummary, WorldError};
+use crate::{ClimateSummary, WorldError, WorldSettings};
 
-const YEAR_SECONDS: f64 = 3.15576e7;
 const SPILL_GAP_M: f64 = 1.0e-3;
 const ICE_SHEET_M2: f64 = 2.0e11;
 
@@ -23,7 +22,7 @@ pub enum LakeKind {
     SaltFlat = 2,
 }
 
-/// One settled lake. Volumes are cubic metres per year except `volume_m3`.
+/// One settled lake. Flux totals cover one planetary orbit.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Lake {
     pub id: u32,
@@ -37,11 +36,11 @@ pub struct Lake {
     pub area_m2: f64,
     /// `Σ (level − h) · area` over the flooded cells.
     pub volume_m3: f64,
-    /// Water removed before the remainder is passed downstream, m³/yr.
+    /// Water removed before the remainder is passed downstream, m³/orbit.
     pub evaporated_m3: f64,
-    /// m³/yr passed to the spill cell. Zero when the lake is closed.
+    /// m³/orbit passed to the spill cell. Zero when the lake is closed.
     pub outflow_m3: f64,
-    /// m³/yr that reached the depression exit before evaporation.
+    /// m³/orbit that reached the depression exit before evaporation.
     pub inflow_m3: f64,
 }
 
@@ -77,11 +76,10 @@ pub struct Hydrology {
     pub receiver: Vec<u32>,
     /// Priority-flood surface, metres.
     pub filled_m: Vec<f32>,
-    /// Pop order. Receivers stand before their donors. Read by the unit tests.
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// Receivers precede their donors for floodplain routing.
     pub(crate) pop_order: Vec<u32>,
-    /// Exit cell of a settled lake. Read by the unit tests.
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// Exit cell of a settled lake for the flow monotonicity check.
+    #[cfg(test)]
     pub(crate) lake_exit: Vec<u8>,
 }
 
@@ -91,6 +89,8 @@ struct FloodKey {
     elev: f64,
     seq: u64,
     cell: u32,
+    // Only needed when this cell pops. Fits in the heap entry's padding.
+    depression: u32,
 }
 
 impl PartialEq for FloodKey {
@@ -132,13 +132,13 @@ pub(crate) struct Flood {
     depressions: Vec<Depression>,
 }
 
-/// Build lakes, rivers and ice. `river_min_m3s` is the river threshold.
+/// Build lakes, rivers and ice for the same orbit as the climate summary.
 pub(crate) fn build(
     grid: &CubeSphere,
     elevation: &[f32],
     ocean: &[u8],
     climate: &ClimateSummary,
-    river_min_m3s: f64,
+    settings: &WorldSettings,
     early: Option<Flood>,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<Hydrology, WorldError> {
@@ -179,8 +179,7 @@ pub(crate) fn build(
     if cancelled() {
         return Err(WorldError::Cancelled);
     }
-    discharge.fill(0.0);
-    let (lakes, lake_id, lake_exit) = settle_water(
+    let water = settle_water(
         grid,
         elevation,
         ocean,
@@ -192,20 +191,28 @@ pub(crate) fn build(
     if cancelled() {
         return Err(WorldError::Cancelled);
     }
-    let rivers = trace_rivers(ocean, &lake_id, &flood.receiver, &discharge, river_min_m3s);
+    drop(flood.depressions);
+    let rivers = trace_rivers(
+        ocean,
+        &water.lake_id,
+        &flood.receiver,
+        &mut discharge,
+        settings,
+    );
     if cancelled() {
         return Err(WorldError::Cancelled);
     }
     Ok(Hydrology {
-        lakes,
+        lakes: water.lakes,
         rivers,
-        lake_id,
+        lake_id: water.lake_id,
         discharge_m3s: discharge,
         ice_cover,
         receiver: flood.receiver,
         filled_m: flood.filled,
         pop_order: flood.pop_order,
-        lake_exit,
+        #[cfg(test)]
+        lake_exit: water.lake_exit,
     })
 }
 
@@ -235,6 +242,7 @@ pub(crate) fn priority_flood(
             elev,
             seq,
             cell: cell as u32,
+            depression: NONE,
         });
     }
     if !seeded {
@@ -248,12 +256,12 @@ pub(crate) fn priority_flood(
                 elev,
                 seq,
                 cell: root as u32,
+                depression: NONE,
             });
         }
     }
     let mut pop_order = Vec::with_capacity(n);
     let mut depressions: Vec<Depression> = Vec::new();
-    let mut member = vec![NONE; n];
     let mut pops = 0u32;
     while let Some(item) = heap.pop() {
         pops += 1;
@@ -261,9 +269,8 @@ pub(crate) fn priority_flood(
             return Err(WorldError::Cancelled);
         }
         let c = item.cell;
-        let ci = c as usize;
         pop_order.push(c);
-        let mut fresh = Vec::new();
+        let mut basin = item.depression;
         for nb in grid.neighbors(c) {
             if nb == NONE {
                 continue;
@@ -276,42 +283,29 @@ pub(crate) fn priority_flood(
             let fk = hk.max(item.elev);
             filled[k] = fk as f32;
             receiver[k] = c;
+            let mut depression = NONE;
+            if hk < item.elev - SPILL_GAP_M {
+                // Flooded children inherit the outer spill. At a new spill
+                // the first flooded child is the exit for its siblings.
+                if basin == NONE {
+                    basin = depressions.len() as u32;
+                    depressions.push(Depression {
+                        spill: c,
+                        exit: nb,
+                        cells: Vec::new(),
+                    });
+                } else if item.depression == NONE {
+                    receiver[k] = depressions[basin as usize].exit;
+                }
+                depressions[basin as usize].cells.push(nb);
+                depression = basin;
+            }
             seq += 1;
             heap.push(FloodKey {
                 elev: fk,
                 seq,
                 cell: nb,
-            });
-            if hk < item.elev - SPILL_GAP_M {
-                fresh.push(nb);
-            }
-        }
-        if fresh.is_empty() {
-            continue;
-        }
-        // Cells pushed while popping `c` share one depression. If `c` is
-        // already inside one, they join it, so a nested pit takes the
-        // outermost spill. Direct children of a new spill are re-pointed at
-        // the first of them: a jump across the lake to that exit cell.
-        if member[ci] != NONE {
-            let id = member[ci];
-            for k in fresh {
-                member[k as usize] = id;
-                depressions[id as usize].cells.push(k);
-            }
-        } else {
-            let exit = fresh[0];
-            let id = depressions.len() as u32;
-            for (i, k) in fresh.iter().copied().enumerate() {
-                member[k as usize] = id;
-                if i > 0 {
-                    receiver[k as usize] = exit;
-                }
-            }
-            depressions.push(Depression {
-                spill: c,
-                exit,
-                cells: fresh,
+                depression,
             });
         }
     }
@@ -358,7 +352,13 @@ fn lowest_land(elevation: &[f32], ocean: &[u8]) -> Option<usize> {
     best.map(|(_, cell)| cell)
 }
 
-#[allow(clippy::type_complexity)]
+struct SettledWater {
+    lakes: Vec<Lake>,
+    lake_id: Vec<u32>,
+    #[cfg(test)]
+    lake_exit: Vec<u8>,
+}
+
 fn settle_water(
     grid: &CubeSphere,
     elevation: &[f32],
@@ -367,14 +367,16 @@ fn settle_water(
     flood: &Flood,
     q: &mut [f64],
     cancelled: &dyn Fn() -> bool,
-) -> Result<(Vec<Lake>, Vec<u32>, Vec<u8>), WorldError> {
+) -> Result<SettledWater, WorldError> {
     let n = grid.cell_count();
     let mut lakes = Vec::new();
     let mut lake_id = vec![NONE; n];
+    #[cfg(test)]
     let mut lake_exit = vec![0u8; n];
-    let mut exit_of = vec![NONE; n];
+    // Depressions are disjoint. Their exit is processed last in reverse
+    // flood order, so a pending exit marker can share the final ID buffer.
     for (id, dep) in flood.depressions.iter().enumerate() {
-        exit_of[dep.exit as usize] = id as u32;
+        lake_id[dep.exit as usize] = id as u32;
     }
     for (index, &cell) in flood.pop_order.iter().rev().enumerate() {
         if index.is_multiple_of(4096) && cancelled() {
@@ -384,8 +386,11 @@ fn settle_water(
         if ocean[c] == 0 {
             q[c] += runoff_m3(grid, climate, c);
         }
-        if exit_of[c] != NONE {
-            let dep = &flood.depressions[exit_of[c] as usize];
+        if lake_id[c] != NONE {
+            // The exit itself can remain dry in a partially filled basin.
+            let id = std::mem::replace(&mut lake_id[c], NONE);
+            let dep = &flood.depressions[id as usize];
+            debug_assert_eq!(dep.exit, cell);
             let inflow = q[c];
             let basin = BasinClimate {
                 grid,
@@ -397,7 +402,10 @@ fn settle_water(
             if let Some(lake) =
                 settle_depression(&basin, dep, inflow, lakes.len() as u32, &mut lake_id)
             {
-                lake_exit[c] = 1;
+                #[cfg(test)]
+                {
+                    lake_exit[c] = 1;
+                }
                 let dest = flood.receiver[c];
                 if dest != cell {
                     q[dest as usize] += lake.outflow_m3;
@@ -412,10 +420,12 @@ fn settle_water(
             q[dest] += q[c];
         }
     }
-    for value in q {
-        *value /= YEAR_SECONDS;
-    }
-    Ok((lakes, lake_id, lake_exit))
+    Ok(SettledWater {
+        lakes,
+        lake_id,
+        #[cfg(test)]
+        lake_exit,
+    })
 }
 
 fn lowest_cell(cells: &[u32], elevation: &[f32]) -> u32 {
@@ -573,11 +583,12 @@ fn cover_ice(
             }
         }
     }
-    // Only the sign survives. Keep the cell queue at grid ID width.
+    // Only the sign survives. Clear the shared buffer as we read it so
+    // runoff starts at zero, including at the ocean mouths.
     let mut cover: Vec<u8> = q
-        .iter()
+        .iter_mut()
         .zip(ocean)
-        .map(|(&flux, &sea)| u8::from(sea == 0 && flux > 0.0))
+        .map(|(flux, &sea)| u8::from(std::mem::take(flux) > 0.0 && sea == 0))
         .collect();
     let mut seen = vec![false; n];
     let mut region = Vec::new();
@@ -615,39 +626,49 @@ fn cover_ice(
     Ok(cover)
 }
 
+/// Convert settled volumes to mean flow and trace the river network.
 fn trace_rivers(
     ocean: &[u8],
     lake_id: &[u32],
     receiver: &[u32],
-    discharge: &[f64],
-    river_min_m3s: f64,
+    discharge: &mut [f64],
+    settings: &WorldSettings,
 ) -> Vec<RiverSegment> {
-    let n = ocean.len();
-    let mut is_river = vec![false; n];
-    for cell in 0..n {
-        is_river[cell] = ocean[cell] == 0
-            && lake_id[cell] == NONE
-            && discharge[cell] >= river_min_m3s
-            && discharge[cell].is_finite();
+    #[derive(Clone, Copy, PartialEq)]
+    enum Reach {
+        None,
+        Head,
+        Downstream,
+        Traced,
     }
-    let mut has_donor = vec![false; n];
+
+    let n = ocean.len();
+    let mut reach = vec![Reach::None; n];
+    // Convert once after lake losses, including discharges at ocean mouths.
+    let orbit_seconds = settings.planet.year_seconds();
+    for (cell, q) in discharge.iter_mut().enumerate() {
+        *q /= orbit_seconds;
+        if ocean[cell] == 0 && lake_id[cell] == NONE && settings.is_river_flow(*q) {
+            reach[cell] = Reach::Head;
+        }
+    }
     for cell in 0..n {
-        if !is_river[cell] {
+        if reach[cell] == Reach::None {
             continue;
         }
         let dest = receiver[cell] as usize;
-        if dest < n && is_river[dest] {
-            has_donor[dest] = true;
+        if dest < n && reach[dest] == Reach::Head {
+            reach[dest] = Reach::Downstream;
         }
     }
-    let mut traced = vec![false; n];
+    // Each head contributes a single segment, already in ascending cell order.
     let mut rivers = Vec::new();
     for cell in 0..n {
-        if !is_river[cell] || has_donor[cell] || traced[cell] {
+        if reach[cell] != Reach::Head {
             continue;
         }
         let mut cells = vec![cell as u32];
-        traced[cell] = true;
+        reach[cell] = Reach::Traced;
         let mut max_q = discharge[cell];
         let mut cursor = cell;
         let mut end = RiverEnd::Confluence;
@@ -666,18 +687,18 @@ fn trace_rivers(
                 end = RiverEnd::Lake;
                 break;
             }
-            if !is_river[next] {
+            if reach[next] == Reach::None {
                 end = RiverEnd::Confluence;
                 break;
             }
             max_q = max_q.max(discharge[next]);
-            if traced[next] {
+            if reach[next] == Reach::Traced {
                 cells.push(next as u32);
                 end = RiverEnd::Confluence;
                 break;
             }
             cells.push(next as u32);
-            traced[next] = true;
+            reach[next] = Reach::Traced;
             cursor = next;
         }
         rivers.push(RiverSegment {
@@ -686,12 +707,6 @@ fn trace_rivers(
             max_discharge_m3s: max_q,
         });
     }
-    rivers.sort_by(|a, b| {
-        a.cells
-            .first()
-            .cmp(&b.cells.first())
-            .then_with(|| (a.end as u8).cmp(&(b.end as u8)))
-    });
     rivers
 }
 

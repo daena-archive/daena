@@ -273,8 +273,7 @@ pub(crate) struct HazardIn<'a> {
     pub climate_field: &'a ClimateField,
     pub hydrology: &'a Hydrology,
     pub tectonics: &'a Tectonics,
-    pub river_min_m3s: f64,
-    pub seed: u64,
+    pub settings: &'a crate::WorldSettings,
 }
 
 /// Build every hazard field. Existing world products are read only.
@@ -753,7 +752,7 @@ fn volcanoes(input: &HazardIn<'_>) -> Result<VolcanoOut, WorldError> {
     let radius = grid.radius_m;
     let mut sources = Vec::new();
 
-    let arc_seed = derive_seed(input.seed, SeedDomain::ArcVolcano);
+    let arc_seed = derive_seed(input.settings.seed, SeedDomain::ArcVolcano);
     let arc_c = ARC_SPACING_M / radius;
     let mut arc_sites = Vec::new();
     for_each_site_lattice(arc_c, |lattice| {
@@ -793,7 +792,7 @@ fn volcanoes(input: &HazardIn<'_>) -> Result<VolcanoOut, WorldError> {
         });
     }
 
-    let rift_seed = derive_seed(input.seed, SeedDomain::RiftVolcano);
+    let rift_seed = derive_seed(input.settings.seed, SeedDomain::RiftVolcano);
     let rift_c = RIFT_SPACING_M / radius;
     let mut rift_sites = Vec::new();
     for_each_site_lattice(rift_c, |lattice| {
@@ -831,7 +830,7 @@ fn volcanoes(input: &HazardIn<'_>) -> Result<VolcanoOut, WorldError> {
         });
     }
 
-    let hotspot_seed = derive_seed(input.seed, SeedDomain::Hotspots);
+    let hotspot_seed = derive_seed(input.settings.seed, SeedDomain::Hotspots);
     for (index, hotspot) in tectonics.hotspots.iter().enumerate() {
         for (trail, point) in hotspot.points.iter().copied().take(3).enumerate() {
             let activity = match trail {
@@ -1300,8 +1299,7 @@ fn floods(input: &HazardIn<'_>, extreme_rain: &[u8]) -> Vec<u8> {
             continue;
         }
         let discharge = hydro.discharge_m3s[c];
-        let is_river =
-            hydro.lake_id[c] == NONE && discharge.is_finite() && discharge >= input.river_min_m3s;
+        let is_river = hydro.lake_id[c] == NONE && input.settings.is_river_flow(discharge);
         river[c] = if is_river {
             cell
         } else {

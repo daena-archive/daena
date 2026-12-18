@@ -120,7 +120,7 @@ fn cell_and_chunk_basin_modes_agree() {
     let evap_m_yr = vec![0.0f32; n];
     let weight: Vec<f32> = runoff_mm
         .iter()
-        .copied()
+        .map(|&mm| f64::from(mm))
         .map(crate::climate::runoff_weight)
         .collect();
     let ice_m_yr: Vec<f32> = (0..n)

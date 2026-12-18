@@ -204,7 +204,7 @@ pub struct WorldSettings {
     pub erosion: ErosionParams,
     /// Star, orbit and climate knobs.
     pub planet: PlanetSettings,
-    /// Discharge at or above this, in m³/s, is a river. Default 100.
+    /// Minimum positive river discharge in m³/s. Zero admits any flow. Default 100.
     pub river_min_m3s: f64,
 }
 
@@ -227,6 +227,11 @@ impl Default for WorldSettings {
 }
 
 impl WorldSettings {
+    /// A zero threshold includes trickles, but a dry cell has no river.
+    pub fn is_river_flow(&self, discharge_m3s: f64) -> bool {
+        discharge_m3s.is_finite() && discharge_m3s > 0.0 && discharge_m3s >= self.river_min_m3s
+    }
+
     /// Reject values outside the phase A ranges.
     pub fn validate(&self) -> Result<(), WorldError> {
         if !self.resolution.is_power_of_two() || !(32..=2048).contains(&self.resolution) {
@@ -1605,7 +1610,7 @@ fn derive_after_surface_inner(
         &elevation,
         &sea.ocean,
         &climate,
-        settings.river_min_m3s,
+        settings,
         Some(flood),
         &|| progress.cancelled(),
     )?;
@@ -1639,8 +1644,7 @@ fn derive_after_surface_inner(
             climate_field: &climate_field,
             hydrology: &hydrology,
             tectonics: &tectonics,
-            river_min_m3s: settings.river_min_m3s,
-            seed: settings.seed,
+            settings,
         },
         &|| progress.cancelled(),
     )?;

@@ -1284,7 +1284,6 @@ fn build_tool_surface_with_cancel(
     for value in &mut elevation_mm {
         *value = add_saturating_i32(*value, sea_level_mm);
     }
-    let river_min = world.settings.river_min_m3s;
     let lake_kinds = world
         .hydrology
         .lakes
@@ -1318,7 +1317,9 @@ fn build_tool_surface_with_cancel(
             _ => {}
         }
         if world.hydrology.lake_id[cell] == worldgen::NONE
-            && world.hydrology.discharge_m3s[cell] >= river_min
+            && world
+                .settings
+                .is_river_flow(world.hydrology.discharge_m3s[cell])
         {
             value |= FLAG_RIVER;
         }
@@ -2869,6 +2870,22 @@ mod tests {
     }
 
     #[test]
+    fn zero_river_threshold_keeps_dry_cells_off_the_tool_surface() {
+        let mut request = settings(32).world_settings().unwrap();
+        request.river_min_m3s = 0.0;
+        request.planet.star_mass = 0.25;
+        let world = worldgen::generate(&request, &mut worldgen::NoProgress).unwrap();
+        let surface = build_tool_surface(&world, 0);
+        assert!(!world.hydrology.rivers.is_empty());
+        for (cell, &flow) in world.hydrology.discharge_m3s.iter().enumerate() {
+            assert_eq!(
+                surface.river(cell as u32),
+                flow > 0.0 && world.hydrology.lake_id[cell] == worldgen::NONE
+            );
+        }
+    }
+
+    #[test]
     fn tool_surface_matches_the_derived_world() {
         let generated = generate(settings(64), &mut NoopProgress).unwrap();
         let decoded = decode_source(generated.source()).unwrap();
@@ -2892,6 +2909,7 @@ mod tests {
             assert_eq!(
                 surface.river(cell as u32),
                 world.hydrology.lake_id[cell] == worldgen::NONE
+                    && world.hydrology.discharge_m3s[cell] > 0.0
                     && world.hydrology.discharge_m3s[cell] >= world.settings.river_min_m3s
             );
             assert_eq!(

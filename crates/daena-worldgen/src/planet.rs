@@ -5,6 +5,9 @@
 
 use crate::WorldError;
 
+/// Fixed time unit for geological rates, independent of the planet's orbit.
+pub(crate) const JULIAN_YEAR_SECONDS: f64 = 31_557_600.0;
+
 /// Orbit and radiative settings. Validated with [`crate::WorldSettings`].
 #[derive(Clone, Copy, Debug)]
 pub struct PlanetSettings {
@@ -97,7 +100,7 @@ impl PlanetSettings {
 
     /// Sidereal year in seconds, `3.15576e7 · a^1.5 / sqrt(M)`.
     pub fn year_seconds(&self) -> f64 {
-        3.15576e7 * self.orbit_au.powf(1.5) / self.star_mass.sqrt()
+        JULIAN_YEAR_SECONDS * self.orbit_au.powf(1.5) / self.star_mass.sqrt()
     }
 
     /// Mean month in seconds. Twelve months make one year.

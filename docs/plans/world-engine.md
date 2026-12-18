@@ -11,9 +11,10 @@ work spans presentation, authored history and physical modelling.
 
 ### Current priority
 
-Start with [core world realism](world-engine-realism.md). The 2026-12-17
-measurements separate the first terrain batch from the remaining climate,
-water and tectonic work. Additional hazards, Atlas and Studio are paused.
+Follow the [core realism priorities after ocean currents](world-engine-realism.md#core-priorities-after-ocean-currents).
+Orbital water balance is implemented. Reconcile lake and outlet water
+budgets next, before material-dependent erosion. Additional hazards,
+Atlas and Studio are paused.
 
 ### Product work after the realism pass
 
@@ -661,8 +662,11 @@ windward/leeward corrections.
   basin drains and the channel is part of the canonical surface. Actively
   subsiding rift basins are left alone, and arid basins keep their saline lake
   or salt flat. There is no lake count or area cap.
-- **Rivers**: discharge per cell; river cells above a discharge threshold,
-  traced from heads to mouths with identities by mouth.
+- **Rivers** use discharge in m³/s. Runoff and lake losses accumulate
+  over one planetary orbit. Divide by the orbit duration in seconds
+  before tracing positive flows at or above the discharge threshold from
+  heads to mouths. Zero threshold includes every positive flow. Erosion
+  uses runoff and ice rates per Julian year.
 - **Biomes**: from annual temperature, precipitation, aridity (P/PET) and
   seasonality: ice sheet, glacier, tundra, alpine, boreal forest, temperate
   forest, temperate rainforest, grassland, cold and hot desert, savanna,
@@ -765,8 +769,9 @@ times 0.25 over ocean. Extreme rain first computes the coarse wettest-month to
 annual precipitation ratio, samples it with the same chart stencil `downscale`
 uses, multiplies by `p_annual`, then applies
 `smoothstep(80, 450, peak) · (0.7 + 0.3 · smoothstep(0.15, 0.35, peak/p_annual))`.
-Floods walk `Hydrology.pop_order`: a cell at or above the river discharge
-threshold is its own river, otherwise it inherits its receiver's river. HAND is
+Floods walk `Hydrology.pop_order`. A land cell outside lakes with positive
+flow at or above the threshold is its own river. Other land cells inherit
+their receiver's river. HAND is
 `elevation_m[cell] − elevation_m[river]`; a cell below that drainage is a
 depression floor and is not a river floodplain, so its flood is 0.
 `flood = (1 − smoothstep(0, 12 m, HAND)) · smoothstep(1, 4, log10 Q_river) ·
@@ -1349,7 +1354,7 @@ and eruption lambda are the rate masses above.
 | ocean mask | engine `ocean` |
 | elevation | engine elevation |
 | slope | computed from engine elevation and true neighbour distance |
-| river cells | engine `discharge_m3s >= river_min_m3s` and not lake |
+| river cells | positive finite discharge at or above `river_min_m3s` outside lakes |
 | lake cells | engine `lake_id != NONE` |
 | ice cells | engine `ice_cover != 0` |
 | biome cost | engine `Biome` grouped into the existing route-cost families; old 10-class ids are mapped in one adapter table |
@@ -2264,8 +2269,9 @@ types until E5b and E7.
   priority-flood receiver `u32`, `SurfaceLake` records (id, minimum and spill
   cells, fresh/overflowing/has-water, cell count) and `SurfaceRiver` cell
   paths. Slope uses the true `CubeSphere::neighbor_distance` on the four cube
-  axes with one-sided differences at the poles. River is
-  `discharge_m3s >= river_min_m3s && lake_id == NONE`. Aridity is computed as
+  axes with one-sided differences at the poles. The river flag includes
+  mouths and requires positive finite flow at or above `river_min_m3s`
+  and `lake_id == NONE`. Aridity is computed as
   `1 - P/PET` on land rather than stored.
   Size: 63,122,468 bytes at `n = 512` (40.13 bytes/cell) and 251,989,524
   bytes at `n = 1024` (40.05 bytes/cell), measured in release.

@@ -206,6 +206,7 @@ pub struct ClimateField {
 }
 
 /// Runoff, lake evaporation and ice balance on one erosion level.
+/// Rates use the same Julian years as uplift and erosion timesteps.
 pub(crate) struct SurfaceWater {
     /// Routing weight derived from runoff. Zero outside the domain.
     pub weight: Vec<f32>,
@@ -218,6 +219,7 @@ pub(crate) struct SurfaceWater {
 }
 
 /// Full-resolution climate summary. Temperatures are surface values after the lapse.
+/// Annual water depths are totals over one planetary orbit.
 #[derive(Clone, Debug)]
 pub struct ClimateSummary {
     /// Annual mean temperature, °C.
@@ -633,6 +635,9 @@ pub(crate) fn surface_water(
         return Err(WorldError::Cancelled);
     }
     let m = index.len();
+    // The climate integrates over an orbit. Erosion compares the resulting
+    // depths with fixed runoff and glacier flux scales per Julian year.
+    let orbits_per_year = crate::planet::JULIAN_YEAR_SECONDS / planet.year_seconds();
     let ctx = DownCtx {
         fine,
         field,
@@ -666,13 +671,13 @@ pub(crate) fn surface_water(
                     return;
                 }
                 let row = downscale_cell(&ctx, cell as usize, false);
-                let runoff = f64::from(row.runoff).max(0.0);
+                let runoff = f64::from(row.runoff).max(0.0) * orbits_per_year;
                 let pet = f64::from(row.pet);
                 let rain = f64::from(row.p_annual);
-                *weight = runoff_weight(row.runoff);
+                *weight = runoff_weight(runoff);
                 *runoff_m = (runoff / 1000.0) as f32;
-                *evap = ((pet - rain).max(0.0) / 1000.0) as f32;
-                *ice = (f64::from(row.ice) / 1000.0) as f32;
+                *evap = ((pet - rain).max(0.0) * orbits_per_year / 1000.0) as f32;
+                *ice = (f64::from(row.ice) * orbits_per_year / 1000.0) as f32;
             });
     }
     Ok(SurfaceWater {
@@ -687,10 +692,10 @@ const RUNOFF_REF_MM: f32 = 400.0;
 const WEIGHT_MIN: f32 = 0.02;
 const WEIGHT_MAX: f32 = 4.0;
 
-/// Drainage weight of an annual runoff depth in millimetres.
-pub(crate) fn runoff_weight(runoff_mm: f32) -> f32 {
-    (f64::from(runoff_mm) / f64::from(RUNOFF_REF_MM))
-        .clamp(f64::from(WEIGHT_MIN), f64::from(WEIGHT_MAX)) as f32
+/// Drainage weight of runoff in millimetres per Julian year.
+pub(crate) fn runoff_weight(runoff_mm: f64) -> f32 {
+    (runoff_mm / f64::from(RUNOFF_REF_MM)).clamp(f64::from(WEIGHT_MIN), f64::from(WEIGHT_MAX))
+        as f32
 }
 
 /// Downscale columns per cancellation batch. One column is 4096 cells; at

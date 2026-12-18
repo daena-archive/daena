@@ -52,6 +52,19 @@ fn climate(n: usize, runoff: f32, precip: f32, pet: f32) -> ClimateSummary {
     }
 }
 
+fn settle(grid: &CubeSphere, h: &[f32], ocean: &[u8], field: &ClimateSummary) -> crate::Hydrology {
+    hydrology::build(
+        grid,
+        h,
+        ocean,
+        field,
+        &WorldSettings::default(),
+        None,
+        &|| false,
+    )
+    .unwrap()
+}
+
 /// Ocean at (0,0), a rising channel, and one pit behind a sill at 300 m.
 fn bowl() -> (CubeSphere, Vec<f32>, Vec<u8>, u32) {
     let grid = CubeSphere::new(16, RADIUS).unwrap();
@@ -133,7 +146,7 @@ fn breach_rule_drains_overflowing_basins_only() {
     );
     let ocean: Vec<u8> = domain.iter().map(|flag| 1 - *flag).collect();
     let climate = climate_runoff(&vec![1000.0f32; n], 100.0, 0.0);
-    let hydro = hydrology::build(&grid, &h, &ocean, &climate, 100.0, None, &|| false).unwrap();
+    let hydro = settle(&grid, &h, &ocean, &climate);
     assert!(hydro.lakes.is_empty(), "drained basin must not hold a lake");
 
     // Wet and deep: floor 50, spill 300, 250 m deep. Depth is no defence.
@@ -184,7 +197,7 @@ fn breach_rule_drains_overflowing_basins_only() {
     assert_eq!(carved.carved, 0);
     let ocean: Vec<u8> = domain.iter().map(|flag| 1 - *flag).collect();
     let climate = climate_runoff(&vec![1000.0f32; n], 100.0, 0.0);
-    let hydro = hydrology::build(&grid, &h, &ocean, &climate, 100.0, None, &|| false).unwrap();
+    let hydro = settle(&grid, &h, &ocean, &climate);
     assert_eq!(hydro.lakes.len(), 1, "subsiding basin keeps its lake");
 
     // Wet and deep, but glacially overdeepened: keep the glacial lake.
@@ -209,7 +222,7 @@ fn breach_rule_drains_overflowing_basins_only() {
     assert_eq!(carved.carved, 0);
     let ocean: Vec<u8> = domain.iter().map(|flag| 1 - *flag).collect();
     let climate = climate_runoff(&vec![1000.0f32; n], 100.0, 0.0);
-    let hydro = hydrology::build(&grid, &h, &ocean, &climate, 100.0, None, &|| false).unwrap();
+    let hydro = settle(&grid, &h, &ocean, &climate);
     assert_eq!(hydro.lakes.len(), 1, "glacial basin keeps its lake");
 
     // Arid and shallow: floor 200, spill 300, but evaporation wins.
@@ -227,7 +240,7 @@ fn breach_rule_drains_overflowing_basins_only() {
     assert_eq!(carved.carved, 0);
     let ocean: Vec<u8> = domain.iter().map(|flag| 1 - *flag).collect();
     let climate = climate_runoff(&runoff, 100.0, 3000.0);
-    let hydro = hydrology::build(&grid, &h, &ocean, &climate, 100.0, None, &|| false).unwrap();
+    let hydro = settle(&grid, &h, &ocean, &climate);
     assert_eq!(hydro.lakes.len(), 1, "arid basin keeps a lake");
     assert!(
         matches!(hydro.lakes[0].kind, LakeKind::Saline | LakeKind::SaltFlat),
@@ -241,11 +254,12 @@ fn balance(
     ocean: &[u8],
     runoff: &[f32],
     hydro: &crate::Hydrology,
+    orbit_seconds: f64,
 ) -> (f64, f64, f64) {
     let mut land = 0.0;
     let mut into_ocean = 0.0;
     for cell in 0..grid.cell_count() {
-        let q = hydro.discharge_m3s[cell] * YEAR;
+        let q = hydro.discharge_m3s[cell] * orbit_seconds;
         if ocean[cell] == 1 {
             into_ocean += q;
         } else {
@@ -256,11 +270,226 @@ fn balance(
     (land, into_ocean, evap)
 }
 
+fn orbits() -> [(PlanetSettings, f64); 3] {
+    // Keep flux at the semi-major axis fixed while varying both a and M.
+    let reference = PlanetSettings::default();
+    [
+        (
+            PlanetSettings {
+                orbit_au: 0.5,
+                star_mass: 2.0,
+                star_luminosity: 0.25,
+                ..reference
+            },
+            0.25,
+        ),
+        (reference, 1.0),
+        (
+            PlanetSettings {
+                star_mass: 0.25,
+                eccentricity: 0.3,
+                ..reference
+            },
+            2.0,
+        ),
+    ]
+}
+
+#[test]
+fn orbital_discharge_distinguishes_fixed_rate_from_fixed_volume() {
+    // One land cell of exactly 1 km² draining straight to the ocean.
+    let radius = 1000.0 / CubeSphere::new(8, 1.0).unwrap().area_m2(0).sqrt();
+    let grid = CubeSphere::new(8, radius).unwrap();
+    let n = grid.cell_count();
+    let mut ocean = vec![1; n];
+    let mut h = vec![0.0; n];
+    ocean[0] = 0;
+    h[0] = 10.0;
+    let rate = 1000.0 / 86_400.0; // 1 mm per 24 hours
+    for (planet, years) in orbits() {
+        for (mm, expected) in [(365.25 * years, rate), (365.25, rate / years)] {
+            let field = climate(n, mm as f32, mm as f32, 0.0);
+            for factor in [0.999, 1.001] {
+                let settings = WorldSettings {
+                    planet,
+                    river_min_m3s: rate * factor,
+                    ..WorldSettings::default()
+                };
+                let hydro = hydrology::build(&grid, &h, &ocean, &field, &settings, None, &|| false)
+                    .unwrap();
+                assert!(hydro.lakes.is_empty());
+                let mouth = hydro.receiver[0] as usize;
+                assert_eq!(ocean[mouth], 1);
+                assert!((hydro.discharge_m3s[0] - expected).abs() < 1e-12);
+                assert_eq!(hydro.discharge_m3s[mouth], hydro.discharge_m3s[0]);
+                assert_eq!(
+                    hydro.rivers.len(),
+                    usize::from(expected >= settings.river_min_m3s)
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn zero_threshold_excludes_dry_cells_and_routed_ice() {
+    let (grid, h, ocean, spill) = bowl();
+    let settings = WorldSettings {
+        river_min_m3s: 0.0,
+        planet: PlanetSettings {
+            orbit_au: 2.0,
+            eccentricity: 0.6,
+            ..PlanetSettings::default()
+        },
+        ..WorldSettings::default()
+    };
+    let mut field = climate(grid.cell_count(), 0.0, 0.0, 0.0);
+    field.ice_balance_mm.fill(500.0);
+    let dry = hydrology::build(&grid, &h, &ocean, &field, &settings, None, &|| false).unwrap();
+    assert_ne!(dry.ice_cover[spill as usize], 0);
+    assert!(dry.discharge_m3s.iter().all(|&q| q == 0.0));
+    assert!(dry.rivers.is_empty());
+    assert!(dry.lake_id.iter().all(|&id| id == NONE));
+
+    field.runoff_mm[spill as usize] = 0.001;
+    let wet = hydrology::build(&grid, &h, &ocean, &field, &settings, None, &|| false).unwrap();
+    assert_eq!(wet.rivers.len(), 1);
+    assert_eq!(wet.rivers[0].cells[0], spill);
+    assert_eq!(wet.rivers[0].end, RiverEnd::Ocean);
+    assert!(wet.rivers[0].max_discharge_m3s > 0.0);
+}
+
+#[test]
+fn zero_river_threshold_does_not_paint_dry_land() {
+    let settings = WorldSettings {
+        resolution: 32,
+        ..WorldSettings::default()
+    };
+    let mut world = generate(&settings, &mut NoProgress).unwrap();
+    world.hydrology.discharge_m3s.fill(0.0);
+    let render = |w: &crate::World| crate::render_equirect(w, crate::Layer::Rivers, 128, 64);
+    let dry = render(&world);
+    world.settings.river_min_m3s = 0.0;
+    assert!(render(&world) == dry);
+}
+
+#[test]
+fn orbital_lake_losses_are_subtracted_before_converting_to_discharge() {
+    let (grid, h, ocean, spill) = bowl();
+    let area: f64 = basin_cells(&grid).iter().map(|&c| grid.area_m2(c)).sum();
+    for (planet, years) in orbits() {
+        let settings = WorldSettings {
+            planet,
+            ..WorldSettings::default()
+        };
+        let mut field = climate(grid.cell_count(), 0.0, 0.0, (250.0 * years) as f32);
+        for cell in basin_cells(&grid) {
+            field.runoff_mm[cell as usize] = (1000.0 * years) as f32;
+        }
+        let hydro =
+            hydrology::build(&grid, &h, &ocean, &field, &settings, None, &|| false).unwrap();
+        assert_eq!(hydro.lakes.len(), 1);
+        let lake = &hydro.lakes[0];
+        assert_eq!(lake.kind, LakeKind::Fresh);
+        assert!((lake.inflow_m3 / area - years).abs() < 1e-12);
+        assert!((lake.evaporated_m3 / area - 0.25 * years).abs() < 1e-12);
+        assert!((lake.outflow_m3 / area - 0.75 * years).abs() < 1e-12);
+        let expected = 0.75 * area / YEAR;
+        assert!((hydro.discharge_m3s[spill as usize] / expected - 1.0).abs() < 1e-12);
+    }
+}
+
+#[test]
+fn orbital_water_balance_survives_reconstruction_and_epoch_changes() {
+    let settings = WorldSettings {
+        resolution: 32,
+        seed: 7,
+        planet: PlanetSettings {
+            star_mass: 0.25,
+            eccentricity: 0.3,
+            ..PlanetSettings::default()
+        },
+        ..WorldSettings::default()
+    };
+    let world = generate(&settings, &mut NoProgress).unwrap();
+    let tectonics = crate::generate_tectonics(&settings, &mut NoProgress).unwrap();
+    let reference = world.source_elevation_mm();
+    let derived = crate::derive_world(&settings, &tectonics, &reference, &mut NoProgress).unwrap();
+    assert_eq!(world.hydrology, derived.hydrology);
+    let epoch =
+        crate::derive_epoch(&settings, &tectonics, &reference, 0, -3.0, &mut NoProgress).unwrap();
+    for w in [&world, &derived, &epoch] {
+        let (land, ocean, losses) = balance(
+            &w.grid,
+            &w.ocean,
+            &w.climate.runoff_mm,
+            &w.hydrology,
+            2.0 * YEAR,
+        );
+        assert!(ocean > 0.0);
+        assert!(
+            (land - ocean - losses).abs() < land * 1e-9,
+            "land {land}, ocean {ocean}, losses {losses}"
+        );
+    }
+}
+
+#[test]
+fn orbital_budget_closes_across_planet_sizes_and_climates() {
+    for (radius_m, land_fraction, orbit_au, star_mass, tilt, rotation, offset) in [
+        (1.0e6, 0.1, 0.25, 1.0, 0.0, 8.0, 12.0),
+        (2.0e7, 0.8, 4.0, 1.0, 60.0, 96.0, -15.0),
+        (4.0e6, 0.5, 1.3, 0.7, 80.0, 36.0, 0.0),
+    ] {
+        let settings = WorldSettings {
+            seed: 7,
+            resolution: 32,
+            radius_m,
+            land_fraction,
+            planet: PlanetSettings {
+                orbit_au,
+                star_mass,
+                star_luminosity: orbit_au * orbit_au,
+                eccentricity: 0.2,
+                axial_tilt_deg: tilt,
+                rotation_hours: rotation,
+                temperature_offset_c: offset,
+                ..PlanetSettings::default()
+            },
+            ..WorldSettings::default()
+        };
+        let w = generate(&settings, &mut NoProgress).unwrap();
+        let (land, ocean, losses) = balance(
+            &w.grid,
+            &w.ocean,
+            &w.climate.runoff_mm,
+            &w.hydrology,
+            settings.planet.year_seconds(),
+        );
+        assert!(land > 0.0 && ocean > 0.0 && losses >= 0.0);
+        assert!(
+            (land - ocean - losses).abs() < land * 1e-9,
+            "{settings:?}: {land} {ocean} {losses}"
+        );
+        assert!(w
+            .hydrology
+            .discharge_m3s
+            .iter()
+            .all(|q| q.is_finite() && *q >= 0.0));
+        assert!(w
+            .hydrology
+            .lake_id
+            .iter()
+            .all(|&id| id == NONE || (id as usize) < w.hydrology.lakes.len()));
+        assert_discharge_monotone(&w.hydrology);
+    }
+}
+
 #[test]
 fn flood_orders_receivers_and_reaches_the_ocean() {
     let (grid, h, ocean, _) = bowl();
     let field = climate(grid.cell_count(), 0.0, 0.0, 0.0);
-    let hydro = hydrology::build(&grid, &h, &ocean, &field, 100.0, None, &|| false).unwrap();
+    let hydro = settle(&grid, &h, &ocean, &field);
     let n = grid.cell_count();
     let mut rank = vec![0u32; n];
     for (i, &cell) in hydro.pop_order.iter().enumerate() {
@@ -298,7 +527,7 @@ fn closed_basin_fills_drains_or_turns_saline() {
     ];
     let dry_mm = vec![0.0f32; n];
     let dry = climate_runoff(&dry_mm, 0.0, 5000.0);
-    let none = hydrology::build(&grid, &h, &ocean, &dry, 100.0, None, &|| false).unwrap();
+    let none = settle(&grid, &h, &ocean, &dry);
     assert!(none.lakes.is_empty(), "zero runoff still made a lake");
 
     let mut wet_mm = vec![0.0f32; n];
@@ -306,7 +535,7 @@ fn closed_basin_fills_drains_or_turns_saline() {
         wet_mm[cell as usize] = 5000.0;
     }
     let wet = climate_runoff(&wet_mm, 4000.0, 5000.0);
-    let full = hydrology::build(&grid, &h, &ocean, &wet, 100.0, None, &|| false).unwrap();
+    let full = settle(&grid, &h, &ocean, &wet);
     assert_eq!(full.lakes.len(), 1);
     let lake = &full.lakes[0];
     assert_eq!(lake.kind, LakeKind::Fresh);
@@ -326,7 +555,7 @@ fn closed_basin_fills_drains_or_turns_saline() {
         low_mm[cell as usize] = 500.0;
     }
     let low = climate_runoff(&low_mm, 0.0, 1000.0);
-    let salt = hydrology::build(&grid, &h, &ocean, &low, 100.0, None, &|| false).unwrap();
+    let salt = settle(&grid, &h, &ocean, &low);
     assert_eq!(salt.lakes.len(), 1);
     let lake = &salt.lakes[0];
     assert_eq!(lake.kind, LakeKind::Saline);
@@ -350,7 +579,7 @@ fn closed_basin_fills_drains_or_turns_saline() {
     assert_eq!(lake.outflow_m3, 0.0);
 
     for (label, field, hydro) in [("wet", &wet, &full), ("salt", &low, &salt)] {
-        let (land, ocean_in, evap) = balance(&grid, &ocean, &field.runoff_mm, hydro);
+        let (land, ocean_in, evap) = balance(&grid, &ocean, &field.runoff_mm, hydro, YEAR);
         let err = (land - ocean_in - evap).abs() / land.max(1.0);
         assert!(
             err < 1e-9,
@@ -380,17 +609,26 @@ fn lake_minimum_cell_is_the_lowest_cell_not_the_smallest_id() {
         wet_mm[cell as usize] = 5000.0;
     }
     let wet = climate_runoff(&wet_mm, 4000.0, 5000.0);
-    let full = hydrology::build(&grid, &h, &ocean, &wet, 100.0, None, &|| false).unwrap();
+    let full = settle(&grid, &h, &ocean, &wet);
     assert_eq!(full.lakes.len(), 1);
     assert_eq!(full.lakes[0].spill_cell, spill);
     assert_eq!(full.lakes[0].minimum_cell, grid.id(0, 4, 1));
+
+    // A salt flat should mark only the lowest cell, even if the exit
+    // marker occupied a different cell before settlement.
+    let mut trickle = climate(n, 0.0, 0.0, 1000.0);
+    trickle.runoff_mm[pit[0] as usize] = 1.0;
+    let flat = settle(&grid, &h, &ocean, &trickle);
+    assert_eq!(flat.lakes[0].kind, LakeKind::SaltFlat);
+    assert_eq!(flat.lake_id[pit[1] as usize], 0);
+    assert_eq!(flat.lake_id.iter().filter(|&&id| id != NONE).count(), 1);
 
     let mut low_mm = vec![0.0f32; n];
     for cell in pit {
         low_mm[cell as usize] = 500.0;
     }
     let low = climate_runoff(&low_mm, 0.0, 1000.0);
-    let salt = hydrology::build(&grid, &h, &ocean, &low, 100.0, None, &|| false).unwrap();
+    let salt = settle(&grid, &h, &ocean, &low);
     assert_eq!(salt.lakes.len(), 1);
     assert_eq!(salt.lakes[0].minimum_cell, grid.id(0, 4, 1));
 }
@@ -465,7 +703,11 @@ fn no_ocean_has_one_root() {
     h[0] = 10.0;
     let ocean = vec![0u8; n];
     let field = climate(n, 10.0, 10.0, 0.0);
-    let hydro = hydrology::build(&grid, &h, &ocean, &field, 1.0e12, None, &|| false).unwrap();
+    let settings = WorldSettings {
+        river_min_m3s: 1.0e12,
+        ..WorldSettings::default()
+    };
+    let hydro = hydrology::build(&grid, &h, &ocean, &field, &settings, None, &|| false).unwrap();
     let roots: Vec<u32> = (0..n)
         .filter(|&cell| hydro.receiver[cell] == cell as u32)
         .map(|cell| cell as u32)

@@ -792,6 +792,65 @@ fn continental_rain_reaches_mid_latitudes() {
 }
 
 #[test]
+fn orbital_depths_drive_erosion_at_fixed_physical_rates() {
+    let grid = CubeSphere::new(32, RADIUS).unwrap();
+    let n = grid.cell_count();
+    let h = vec![0.0; n];
+    let ocean = vec![0; n];
+    let domain = vec![1; n];
+    let index = crate::routing::DomainIndex::full(n);
+    let mut field = coarse_with(
+        &grid,
+        &h,
+        &ocean,
+        &earth_orbit(),
+        &ClimateOptions::published(),
+        &|| false,
+    )
+    .unwrap();
+    // Prescribe 1 mm/day in unequal sectors. Cold cells accumulate snow,
+    // warm cells have a net evaporative deficit and negative ice balance.
+    field.q_wm2.fill(400.0);
+    for month in field.t_c.chunks_mut(n) {
+        month[..n / 2].fill(-20.0);
+        month[n / 2..].fill(20.0);
+    }
+    let water = |planet: &PlanetSettings, field: &mut ClimateField| {
+        for (month, weight) in field.p_mm.chunks_mut(n).zip(planet.orbital_month_weights()) {
+            month.fill((planet.month_seconds() * weight / 86_400.0) as f32);
+        }
+        crate::climate::surface_water(&grid, &h, &ocean, &domain, &index, planet, field, &|| false)
+            .unwrap()
+    };
+    let reference = PlanetSettings {
+        eccentricity: 0.3,
+        ..earth_orbit()
+    };
+    let base = water(&reference, &mut field);
+    assert!((base.weight[0] - 365.25 / 400.0).abs() < 1e-6);
+    assert!(base.ice_m_yr[0] > 0.0 && base.ice_m_yr[n - 1] < 0.0);
+    assert!(base.evap_m_yr[n - 1] > 0.0);
+    for orbit_au in [0.5, 2.0] {
+        let planet = PlanetSettings {
+            orbit_au,
+            star_luminosity: orbit_au * orbit_au,
+            ..reference
+        };
+        let other = water(&planet, &mut field);
+        for (a, b) in [
+            (&base.weight, &other.weight),
+            (&base.runoff_m_yr, &other.runoff_m_yr),
+            (&base.evap_m_yr, &other.evap_m_yr),
+            (&base.ice_m_yr, &other.ice_m_yr),
+        ] {
+            for (&x, &y) in a.iter().zip(b) {
+                assert!((x - y).abs() <= 1e-6 * x.abs().max(1.0), "{x} vs {y}");
+            }
+        }
+    }
+}
+
+#[test]
 fn derived_earth_orbit() {
     let planet = PlanetSettings::default();
     assert!((planet.solar_constant() - 1361.0).abs() < 1e-9);

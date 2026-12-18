@@ -907,7 +907,7 @@ fn biome_at(world: &World, cell: usize) -> Biome {
 fn river_strength(world: &World, cell: usize) -> Option<f64> {
     let discharge = world.hydrology.discharge_m3s.get(cell).copied()?;
     let threshold = world.settings.river_min_m3s;
-    if !discharge.is_finite() || discharge < threshold {
+    if !world.settings.is_river_flow(discharge) {
         return None;
     }
     let ocean = world.ocean.get(cell).copied().unwrap_or(1) == 1;

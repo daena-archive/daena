@@ -89,15 +89,16 @@ pub fn render_pixels(
             let gy = gy0_f + (row as f64 - halo as f64 + 0.5) / scale_f;
             let lat = mercator_latitude(gy, world);
             let ground = ground_metres_per_pixel(z, lat, radius);
+            let mut detail = super::RowDetail::default();
             for (col, sample) in row_samples.iter_mut().enumerate() {
                 let gx = gx0_f + (col as f64 - halo as f64 + 0.5) / scale_f;
                 let lon = mercator_longitude(gx, world);
-                let (height, cover, ice) =
-                    terrain.sample_pixel(direction_from_lon_lat(lon, lat), ground);
+                let fields =
+                    terrain.row_fields(direction_from_lon_lat(lon, lat), ground, &mut detail);
                 *sample = Sample {
-                    height,
-                    cover: cover_byte(cover),
-                    ice: u8::from(ice),
+                    height: fields.height,
+                    cover: cover_byte(fields.cover),
+                    ice: u8::from(fields.ice.extent >= 0.5),
                 };
             }
         });

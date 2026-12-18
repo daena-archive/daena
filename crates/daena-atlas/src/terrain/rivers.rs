@@ -8,12 +8,13 @@
 use daena_physical::engine::{ToolSurface, TOOL_SURFACE_NONE};
 use daena_physical::hydro_claim::canonical_river_id;
 
+use daena_physical::products::RiverSection;
+use rayon::prelude::*;
+use std::collections::HashSet;
+
 use super::noise::{domain_seed, splitmix64};
 use super::smoothstep;
 
-/// Strahler orders 1 through 5. Higher orders grow by [`CHANNEL_WIDTH_GROWTH`].
-const CHANNEL_WIDTH_M: [f64; 5] = [12.0, 30.0, 70.0, 160.0, 350.0];
-const CHANNEL_WIDTH_GROWTH: f64 = 2.2;
 /// Meander wavelength is `12 · w`, and never shorter than this.
 const MIN_MEANDER_M: f64 = 1_000.0;
 /// `|d(offset)/ds|` stays under this for a sine of wavelength `λ`.
@@ -31,27 +32,11 @@ const BED_ABOVE_SEA_M: f64 = 1.0;
 /// Detail factor `k` in `canonical − k · amplitude`.
 ///
 /// On the n=64 fixture the 1st percentile of `(uncarved − canonical) / amplitude`
-/// is −0.3343 at ground 1 m (−0.3342 at 40 m, −0.3347 at 150 m). The minimum
-/// of those 14_040 land samples is −0.8003. Valley shoulders still reach about
+/// is −0.3509 at ground 1 m. The minimum of 13_816 land samples is −0.8528. Valley shoulders still reach about
 /// −1.10, so `k` sits above that excursion.
 const BED_DETAIL_K: f64 = 1.20;
 /// Coarse vector pieces hold about this many samples, so a tile span stays local.
 const EXPORT_PIECE_POINTS: usize = 8;
-
-/// Channel width for a Strahler order. Order 0 is treated as order 1.
-pub(super) fn channel_width_m(order: u16) -> f64 {
-    match order {
-        0 | 1 => CHANNEL_WIDTH_M[0],
-        2 => CHANNEL_WIDTH_M[1],
-        3 => CHANNEL_WIDTH_M[2],
-        4 => CHANNEL_WIDTH_M[3],
-        5 => CHANNEL_WIDTH_M[4],
-        order => {
-            let extra = i32::from(order - 5);
-            CHANNEL_WIDTH_M[4] * CHANNEL_WIDTH_GROWTH.powi(extra)
-        }
-    }
-}
 
 #[derive(Clone, Copy)]
 struct Seg {
@@ -66,8 +51,8 @@ struct RunRec {
     river: u32,
     length_m: f32,
     half_cell_m: f32,
-    width_m: f32,
-    depth_m: f32,
+    max_width_m: f32,
+    first_section: u32,
     valley_m: f32,
     lambda_m: f32,
     amp_cap_m: f32,
@@ -75,23 +60,29 @@ struct RunRec {
     seed: u64,
 }
 
+impl RunRec {
+    fn edge_count(&self) -> usize {
+        self.count as usize / 4 - 1
+    }
+}
+
 struct RiverRec {
     source_cell: u32,
     order: u16,
-    width_m: f32,
+    surface_index: u32,
     run_start: u32,
     run_count: u32,
 }
 
 struct RawRun {
+    first_section: usize,
     points: Vec<[f64; 3]>,
     ocean_mouth: bool,
 }
 
 /// Smoothed, meandered centre-lines and the per-cell segment index.
 pub(super) struct RiverGeometry {
-    cell_offsets: Vec<u32>,
-    seg_ids: Vec<u32>,
+    index: CellIndex,
     segs: Vec<Seg>,
     xyz: Vec<[f32; 3]>,
     /// Unit vertex normals. Along a chord these are interpolated, so the
@@ -120,30 +111,47 @@ impl RiverGeometry {
         sea_m: f64,
     ) -> Self {
         let domain = domain_seed(terrain_seed, "meander");
-        let mut xyz = Vec::new();
-        let mut normal = Vec::new();
-        let mut arc = Vec::new();
-        let mut bed = Vec::new();
-        let mut slope = Vec::new();
-        let mut runs = Vec::new();
-        let mut rivers = Vec::new();
-        let mut segs = Vec::new();
+        // A joining river ends exactly on the receiving cell. Pin that
+        // vertex on the through channel as well, before smoothing either.
+        let junctions: HashSet<_> = surface.rivers.iter().map(|r| r.mouth_cell).collect();
+        // Two smoothing passes give four vertices per cell, counting
+        // junctions once in each adjoining run. Avoid retaining slack in
+        // all five vertex buffers on the largest worlds.
+        let mut run_count = 0;
+        let mut edges = 0;
+        for river in &surface.rivers {
+            edges += river.sections.len();
+            run_count += river
+                .cells
+                .iter()
+                .skip(1)
+                .filter(|c| junctions.contains(c))
+                .count();
+        }
+        let vertices = 4 * (edges + run_count);
+        let mut xyz = Vec::with_capacity(vertices);
+        let mut normal = Vec::with_capacity(vertices);
+        let mut arc = Vec::with_capacity(vertices);
+        let mut bed = Vec::with_capacity(vertices);
+        let mut slope = Vec::with_capacity(vertices);
+        let mut runs = Vec::with_capacity(run_count);
+        let mut rivers = Vec::with_capacity(surface.rivers.len());
+        let mut segs = Vec::with_capacity(vertices - run_count);
         let mut max_valley_m = 0.0f32;
         let mut max_width_m = 0.0f32;
 
-        for river in &surface.rivers {
-            let raw_runs = river_runs(surface, river);
+        for (surface_index, river) in surface.rivers.iter().enumerate() {
+            let raw_runs = river_runs(surface, river, &junctions);
             if raw_runs.is_empty() {
                 continue;
             }
-            let width = channel_width_m(river.strahler_order);
             let run_start = runs.len() as u32;
             let seed = meander_seed(domain, river.source_cell);
             for raw in raw_runs {
                 let smoothed = chaikin_twice(&raw.points);
-                if smoothed.len() < 2 {
-                    continue;
-                }
+                let sections =
+                    &river.sections[raw.first_section..raw.first_section + raw.points.len() - 1];
+                let width = sections.iter().map(|s| s.width_m()).fold(0., f64::max);
                 push_run(
                     surface,
                     elevation_m,
@@ -153,6 +161,7 @@ impl RiverGeometry {
                     RunBuild {
                         river: rivers.len() as u32,
                         width,
+                        first_section: raw.first_section as u32,
                         seed,
                         cell_m,
                         radius_m,
@@ -176,16 +185,15 @@ impl RiverGeometry {
             rivers.push(RiverRec {
                 source_cell: river.source_cell,
                 order: river.strahler_order.max(1),
-                width_m: width as f32,
+                surface_index: surface_index as u32,
                 run_start,
                 run_count,
             });
         }
 
-        let (cell_offsets, seg_ids) = build_index(surface, &xyz, &segs, &runs, cell_m, radius_m);
+        let index = build_index(surface, &xyz, &segs, &runs, cell_m, radius_m);
         Self {
-            cell_offsets,
-            seg_ids,
+            index,
             segs,
             xyz,
             normal,
@@ -204,8 +212,7 @@ impl RiverGeometry {
 
     pub(super) fn storage_bytes(&self) -> usize {
         let mut bytes = 0usize;
-        bytes += self.cell_offsets.capacity() * std::mem::size_of::<u32>();
-        bytes += self.seg_ids.capacity() * std::mem::size_of::<u32>();
+        bytes += self.index.storage_bytes();
         bytes += self.segs.capacity() * std::mem::size_of::<Seg>();
         bytes += self.xyz.capacity() * std::mem::size_of::<[f32; 3]>();
         bytes += self.normal.capacity() * std::mem::size_of::<[f32; 3]>();
@@ -226,6 +233,7 @@ impl RiverGeometry {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn carve(
         &self,
+        surface: &ToolSurface,
         p: [f64; 3],
         h: f64,
         relief: f64,
@@ -242,21 +250,16 @@ impl RiverGeometry {
         {
             return h;
         }
-        let cell = cell as usize;
-        if cell + 1 >= self.cell_offsets.len() {
-            return h;
-        }
-        let start = self.cell_offsets[cell] as usize;
-        let end = self.cell_offsets[cell + 1] as usize;
-        if start == end {
-            return h;
-        }
-        let Some(hit) = self.closest(p, start, end) else {
+        let Some(hit) = self.closest(p, self.index.at(cell as usize)) else {
             return h;
         };
         let run = &self.runs[hit.run as usize];
-        let valley = f64::from(run.valley_m);
-        let width = f64::from(run.width_m);
+        if hit.distance >= f64::from(run.valley_m) {
+            return h;
+        }
+        let section = self.section(surface, run, hit.s);
+        let width = section.width_m();
+        let valley = valley_width(width, self.cell_m);
         if hit.distance >= valley || valley <= 0.0 {
             return h;
         }
@@ -276,12 +279,7 @@ impl RiverGeometry {
             let floor = hit.bed.min(sea_floor);
             hit.bed.min(local).max(floor)
         };
-        let hit = Hit {
-            distance: hit.distance,
-            bed,
-            run: hit.run,
-            position: hit.position,
-        };
+        let hit = Hit { bed, ..hit };
         let half = 0.5 * width;
         let bank = (hit.distance - half).max(0.0);
         // The floor meets this pixel's uncarved height by `0.6 V`, so the
@@ -294,7 +292,7 @@ impl RiverGeometry {
         let lowered = h.min(valley_floor);
         let mut carved = h + valley_fade * (lowered - h);
         if hit.distance < half {
-            let bottom = hit.bed - f64::from(run.depth_m) * channel_fade;
+            let bottom = hit.bed - section.mean_depth_m() * channel_fade;
             if carved > bottom {
                 carved = bottom;
             }
@@ -307,13 +305,7 @@ impl RiverGeometry {
     /// A point with no indexed segment returns a large value.
     #[cfg(test)]
     pub(super) fn displaced_distance(&self, p: [f64; 3], cell: u32) -> f64 {
-        let cell = cell as usize;
-        if cell + 1 >= self.cell_offsets.len() {
-            return 1.0e9;
-        }
-        let start = self.cell_offsets[cell] as usize;
-        let end = self.cell_offsets[cell + 1] as usize;
-        self.closest(p, start, end)
+        self.closest(p, self.index.at(cell as usize))
             .map(|hit| hit.distance)
             .unwrap_or(1.0e9)
     }
@@ -352,11 +344,7 @@ impl RiverGeometry {
 
     #[cfg(test)]
     fn listed_segments(&self, cell: u32) -> usize {
-        let cell = cell as usize;
-        if cell + 1 >= self.cell_offsets.len() {
-            return 0;
-        }
-        (self.cell_offsets[cell + 1] - self.cell_offsets[cell]) as usize
+        self.index.at(cell as usize).len()
     }
 
     /// `(max segments in one cell, nonempty cells, total listings)`.
@@ -365,7 +353,7 @@ impl RiverGeometry {
         let mut max = 0u32;
         let mut nonempty = 0u32;
         let mut sum = 0u64;
-        for window in self.cell_offsets.windows(2) {
+        for window in self.index.offsets.windows(2) {
             let count = window[1] - window[0];
             if count == 0 {
                 continue;
@@ -380,20 +368,16 @@ impl RiverGeometry {
     /// Every indexed run at `cell` is narrower than a z pixel, so carving is a no-op.
     #[cfg(test)]
     fn cell_is_all_faded(&self, cell: u32, ground_m: f64) -> bool {
-        let cell = cell as usize;
-        if cell + 1 >= self.cell_offsets.len() {
+        let ids = self.index.at(cell as usize);
+        if ids.is_empty() {
             return false;
         }
-        let start = self.cell_offsets[cell] as usize;
-        let end = self.cell_offsets[cell + 1] as usize;
-        if start == end {
-            return false;
-        }
-        for slot in start..end {
-            let seg = self.segs[self.seg_ids[slot] as usize];
+        for &id in ids {
+            let seg = self.segs[id as usize];
             let run = &self.runs[seg.run as usize];
             let valley_fade = smoothstep(ground_m, 3.0 * ground_m, f64::from(run.valley_m));
-            let channel_fade = smoothstep(0.5 * ground_m, 2.0 * ground_m, f64::from(run.width_m));
+            let channel_fade =
+                smoothstep(0.5 * ground_m, 2.0 * ground_m, f64::from(run.max_width_m));
             if valley_fade != 0.0 || channel_fade != 0.0 {
                 return false;
             }
@@ -459,29 +443,26 @@ impl RiverGeometry {
     /// Coarse displaced polylines for tile rejection. One entry per river that
     /// has a run.
     pub(super) fn export_rivers(&self, step_m: f64) -> Vec<ExportedRiver> {
-        let mut out = Vec::with_capacity(self.rivers.len());
-        for river in &self.rivers {
-            let mut pieces = Vec::new();
-            for run_index in river.run_start..river.run_start + river.run_count {
-                let run = &self.runs[run_index as usize];
-                let length = f64::from(run.length_m);
-                let marked = self.samples_marked(run_index, step_m, 0.0, length);
-                let pad_m = f64::from(run.amp_cap_m) + f64::from(run.valley_m);
-                push_local_pieces(&marked, run_index, pad_m, self.radius_m, &mut pieces);
-            }
-            if pieces.is_empty() {
-                continue;
-            }
-            out.push(ExportedRiver {
-                id: canonical_river_id(river.source_cell),
-                order: river.order,
-                channel_width_m: f64::from(river.width_m),
-                run_start: river.run_start,
-                run_count: river.run_count,
-                pieces,
-            });
-        }
-        out
+        self.rivers
+            .par_iter()
+            .with_min_len(64)
+            .filter_map(|river| {
+                let mut pieces = Vec::new();
+                for run_index in river.run_start..river.run_start + river.run_count {
+                    let run = &self.runs[run_index as usize];
+                    let length = f64::from(run.length_m);
+                    let marked = self.samples_marked(run_index, step_m, 0.0, length);
+                    let pad_m = f64::from(run.amp_cap_m)
+                        + f64::from(run.valley_m.max(run.max_width_m * 0.5));
+                    push_local_pieces(&marked, run_index, pad_m, self.radius_m, &mut pieces);
+                }
+                (!pieces.is_empty()).then(|| ExportedRiver {
+                    id: canonical_river_id(river.source_cell),
+                    order: river.order,
+                    pieces,
+                })
+            })
+            .collect()
     }
 
     fn longest_run(&self, order: Option<u16>) -> Option<usize> {
@@ -512,39 +493,173 @@ impl RiverGeometry {
         best.map(|(index, _, _)| index)
     }
 
-    fn closest(&self, p: [f64; 3], start: usize, end: usize) -> Option<Hit> {
+    // Two Chaikin passes produce four samples per input vertex.
+    // Interior vertex j lies halfway along chord 4j+1. Use the same
+    // arc-length intervals in the carve, tile renderer and inspection.
+    fn boundary(&self, run: &RunRec, j: usize) -> f64 {
+        if j == 0 {
+            return 0.;
+        }
+        if j >= run.edge_count() {
+            return f64::from(run.length_m);
+        }
+        let i = run.start as usize + 4 * j + 1;
+        (f64::from(self.arc[i]) + f64::from(self.arc[i + 1])) * 0.5
+    }
+
+    fn sections<'a>(&self, surface: &'a ToolSurface, run: &RunRec) -> &'a [RiverSection] {
+        let river = &surface.rivers[self.rivers[run.river as usize].surface_index as usize];
+        let first = run.first_section as usize;
+        &river.sections[first..first + run.edge_count()]
+    }
+
+    fn edge_at(&self, run: &RunRec, s: f64) -> usize {
+        let mut lo = 0;
+        let mut hi = run.edge_count();
+        while hi - lo > 1 {
+            let mid = (lo + hi) / 2;
+            if s < self.boundary(run, mid) {
+                hi = mid;
+            } else {
+                lo = mid;
+            }
+        }
+        lo
+    }
+
+    fn section(&self, surface: &ToolSurface, run: &RunRec, s: f64) -> RiverSection {
+        self.sections(surface, run)[self.edge_at(run, s)]
+    }
+
+    pub(super) fn run_width(&self, index: u32) -> f64 {
+        f64::from(self.runs[index as usize].max_width_m)
+    }
+
+    pub(super) fn section_spans<'a>(
+        &'a self,
+        surface: &'a ToolSurface,
+        index: u32,
+        start: f64,
+        end: f64,
+    ) -> impl Iterator<Item = (f64, f64, RiverSection, f64)> + 'a {
+        let run = &self.runs[index as usize];
+        let sections = self.sections(surface, run);
+        (self.edge_at(run, start)..=self.edge_at(run, end)).filter_map(move |i| {
+            let a = start.max(self.boundary(run, i));
+            let b = end.min(self.boundary(run, i + 1));
+            if b <= a {
+                return None;
+            }
+            let mid = (self.boundary(run, i) + self.boundary(run, i + 1)) * 0.5;
+            let latitude = self.displaced_direction(index as usize, mid)?[2]
+                .clamp(-1., 1.)
+                .asin();
+            Some((a, b, sections[i], latitude))
+        })
+    }
+
+    /// Pick the displaced channel, including hairlines. Inspect considers
+    /// all visible reaches in the index, even outside their carve radius.
+    pub(super) fn inspect(
+        &self,
+        surface: &ToolSurface,
+        cell: usize,
+        p: [f64; 3],
+        ground_m: f64,
+        z: u32,
+    ) -> Option<crate::overlay::AtlasRiverSample> {
+        let tolerance = (2. * ground_m).min(self.cell_m * 0.25);
+        let mut best: Option<Hit> = None;
+        for &id in self.index.at(cell) {
+            let seg = self.segs[id as usize];
+            let run = &self.runs[seg.run as usize];
+            if self.rivers[run.river as usize].order < super::vectors::min_strahler_order(z) {
+                continue;
+            }
+            let i = seg.i0 as usize;
+            let (t, distance2) = chord_t_d2(p, f64_3(self.xyz[i]), f64_3(self.xyz[i + 1]));
+            let limit =
+                (tolerance + f64::from(run.amp_cap_m) + 0.5 * f64::from(run.max_width_m) + 1.)
+                    / self.radius_m;
+            if distance2 > limit * limit {
+                continue;
+            }
+            let Some(hit) = self.hit_at(i, t, seg.run, p) else {
+                continue;
+            };
+            if hit.distance > self.section(surface, run, hit.s).width_m() * 0.5 + tolerance {
+                continue;
+            }
+            // The outgoing reach owns the junction's combined discharge.
+            if best.as_ref().is_none_or(|old| {
+                // Allow for microdegree cursor and f32 vertex rounding.
+                if hit.distance < 1. && old.distance < 1. && (hit.s < 1.) != (old.s < 1.) {
+                    hit.s < 1.
+                } else {
+                    hit.distance < old.distance
+                }
+            }) {
+                best = Some(hit);
+            }
+        }
+        let hit = best?;
+        let index = hit.run as usize;
+        let run = &self.runs[index];
+        let section = self.section(surface, run, hit.s);
+        // A local downstream tangent in the globe's east/north frame
+        // remains well defined across the antimeridian.
+        let a = self.displaced_direction(index, (hit.s - 5.).max(0.))?;
+        let b = self.displaced_direction(index, (hit.s + 5.).min(f64::from(run.length_m)))?;
+        let flow = sub(b, a);
+        let east = cross([0., 0., 1.], hit.position);
+        let north = cross(hit.position, east);
+        let bearing = dot(flow, east)
+            .atan2(dot(flow, north))
+            .to_degrees()
+            .round()
+            .rem_euclid(360.);
+        Some(crate::overlay::AtlasRiverSample {
+            id: canonical_river_id(self.rivers[run.river as usize].source_cell),
+            width_mm: (section.width_m() * 1000.).round() as u64,
+            mean_depth_mm: (section.mean_depth_m() * 1000.).round() as u64,
+            speed_mm_s: (section.velocity_m_s() * 1000.).round() as u64,
+            discharge_l_s: (section.discharge_m3s() * 1000.).round() as u64,
+            bearing_deg: bearing as u16,
+        })
+    }
+
+    fn closest(&self, p: [f64; 3], ids: &[u32]) -> Option<Hit> {
+        if ids.is_empty() {
+            return None;
+        }
         // Chord distance is cheap. The meander is not, so the second pass
         // keeps only chords that can still win once each curve shifts by `A`.
         // `d2` is a unit-sphere residual, so `A` is converted by the radius.
         let mut best_d2 = f64::INFINITY;
-        let mut best_amp = 0.0f64;
-        for slot in start..end {
-            let seg = self.segs[self.seg_ids[slot] as usize];
+        let mut nearest = None;
+        for &id in ids {
+            let seg = self.segs[id as usize];
             let run = &self.runs[seg.run as usize];
             let a = f64_3(self.xyz[seg.i0 as usize]);
             let b = f64_3(self.xyz[seg.i0 as usize + 1]);
-            let (_, d2) = chord_t_d2(p, a, b);
+            let (t, d2) = chord_t_d2(p, a, b);
             if d2 > f64::from(run.reach_rad_sq) {
                 continue;
             }
             if d2 < best_d2 {
                 best_d2 = d2;
-                best_amp = f64::from(run.amp_cap_m);
+                nearest = Some((id, seg, t));
             }
         }
-        if !best_d2.is_finite() {
-            return None;
-        }
-        let best_chord = best_d2.sqrt();
-        // Rough hits. `located_frame` then corrects `t` on chords still within
-        // 16 m: on a long chord the projection is off by more than that before
-        // the correction, and the analytic samples sit inside 1 m after it.
-        const NEAR: usize = 48;
-        let mut near = [(0usize, 0.0f64, 0u32, f64::INFINITY); NEAR];
-        let mut near_n = 0usize;
-        let mut rough_best = f64::INFINITY;
-        for slot in start..end {
-            let seg = self.segs[self.seg_ids[slot] as usize];
+        // Once the nearest chord has a measured distance, the others
+        // can win only if their maximum possible offset closes the gap.
+        let (first, seg, t) = nearest?;
+        let mut best = self.hit_at(seg.i0 as usize, t, seg.run, p)?;
+        for &id in ids {
+            if id == first {
+                continue;
+            }
+            let seg = self.segs[id as usize];
             let run = &self.runs[seg.run as usize];
             let i0 = seg.i0 as usize;
             let a = f64_3(self.xyz[i0]);
@@ -553,44 +668,34 @@ impl RiverGeometry {
             if d2 > f64::from(run.reach_rad_sq) {
                 continue;
             }
-            let amp = f64::from(run.amp_cap_m).max(best_amp);
-            let limit = best_chord + 2.0 * amp / self.radius_m;
-            if d2 > limit * limit {
-                continue;
+            // The taper rises monotonically from either end of a run.
+            // Bound each factor separately over this chord. Allow a metre
+            // for rounding of the stored positions.
+            let limit = best.distance + 1.;
+            let distance2 = d2 * self.radius_m * self.radius_m;
+            if distance2 > limit * limit {
+                let cap = f64::from(run.amp_cap_m);
+                if distance2 > (limit + cap).powi(2) {
+                    continue;
+                }
+                let half = f64::from(run.half_cell_m);
+                let up = smoothstep(0., half, f64::from(self.arc[i0 + 1]));
+                let down = smoothstep(0., half, f64::from(run.length_m - self.arc[i0]));
+                if distance2 > (limit + cap * up * down).powi(2) {
+                    continue;
+                }
             }
-            let Some(hit) = self.hit_at(i0, t, seg.run, p) else {
-                continue;
-            };
-            rough_best = rough_best.min(hit.distance);
-            if near_n < NEAR {
-                near[near_n] = (i0, t, seg.run, hit.distance);
-                near_n += 1;
-            }
-        }
-        if near_n == 0 {
-            return None;
-        }
-        let mut best: Option<Hit> = None;
-        for (i0, t, run, rough) in near.into_iter().take(near_n) {
-            if rough > rough_best + 16.0 {
-                continue;
-            }
-            let t = self.located_frame(i0, p, t).map(|(t, _, _)| t).unwrap_or(t);
-            let Some(hit) = self.hit_at(i0, t, run, p) else {
-                continue;
-            };
-            let replace = best
-                .as_ref()
-                .is_none_or(|kept| hit.distance < kept.distance);
-            if replace {
-                best = Some(hit);
+            if let Some(hit) = self.hit_at(i0, t, seg.run, p) {
+                if hit.distance < best.distance {
+                    best = hit;
+                }
             }
         }
-        best
+        Some(best)
     }
 
     fn hit_at(&self, i0: usize, t: f64, run_index: u32, p: [f64; 3]) -> Option<Hit> {
-        let (centre, normal) = self.vertex_frame(i0, t)?;
+        let (t, centre, normal) = self.located_frame(i0, p, t)?;
         let run = &self.runs[run_index as usize];
         let signed = dot(sub(p, centre), normal) * self.radius_m;
         let s0 = f64::from(self.arc[i0]);
@@ -613,6 +718,7 @@ impl RiverGeometry {
             distance: (signed - offset).hypot(overshoot),
             bed: lerp(f64::from(self.bed[i0]), f64::from(self.bed[i0 + 1]), t),
             run: run_index,
+            s,
             position,
         })
     }
@@ -623,21 +729,13 @@ impl RiverGeometry {
     /// Stream outlets use the band `A + w`.
     pub(super) fn nearest_centreline(
         &self,
+        surface: &ToolSurface,
         cells: &[u32],
         point: [f64; 3],
     ) -> Option<CentrelineHit> {
         let mut best: Option<Hit> = None;
         for &cell in cells {
-            let cell = cell as usize;
-            if cell + 1 >= self.cell_offsets.len() {
-                continue;
-            }
-            let start = self.cell_offsets[cell] as usize;
-            let end = self.cell_offsets[cell + 1] as usize;
-            if start == end {
-                continue;
-            }
-            let Some(hit) = self.closest(point, start, end) else {
+            let Some(hit) = self.closest(point, self.index.at(cell as usize)) else {
                 continue;
             };
             let replace = match &best {
@@ -657,7 +755,7 @@ impl RiverGeometry {
                 direction: hit.position,
                 distance_m: hit.distance,
                 amp_m: f64::from(run.amp_cap_m),
-                width_m: f64::from(run.width_m),
+                width_m: self.section(surface, run, hit.s).width_m(),
             }
         })
     }
@@ -684,6 +782,9 @@ impl RiverGeometry {
             let tangent = scale(tangent, 1.0 / tlen);
             let along = dot(sub(p, centre), tangent) * self.radius_m;
             let next = (t + along / ds).clamp(0.0, 1.0);
+            if t == next {
+                break;
+            }
             t = next;
             frame = self.vertex_frame(index, t)?;
             if along.abs() < 0.05 {
@@ -782,6 +883,7 @@ impl RiverGeometry {
 }
 
 struct Hit {
+    s: f64,
     distance: f64,
     bed: f64,
     run: u32,
@@ -803,6 +905,7 @@ struct LineFrame {
 }
 
 struct RunBuild {
+    first_section: u32,
     river: u32,
     width: f64,
     seed: u64,
@@ -835,8 +938,14 @@ fn push_run(
     let mut arc = Vec::with_capacity(points.len());
     arc.push(0.0);
     for (index, point) in points.iter().enumerate() {
-        let elevation = canonical_elevation(surface, elevation_m, *point);
-        let amplitude = detail_amplitude(surface, amplitude_m, *point);
+        let (cells, weights) = surface.bicubic_stencil(*point);
+        let mut elevation = 0.;
+        let mut amplitude = 0.;
+        for (&cell, weight) in cells.iter().zip(weights) {
+            elevation += weight * f64::from(elevation_m[cell as usize]);
+            amplitude += weight * f64::from(amplitude_m[cell as usize]);
+        }
+        let amplitude = amplitude.max(super::MIN_AMPLITUDE_M);
         canon.push(elevation);
         sunk.push(elevation - BED_DETAIL_K * amplitude);
         if index + 1 < points.len() {
@@ -850,16 +959,22 @@ fn push_run(
     }
     let half_cell = 0.5 * build.cell_m;
     // Running minimum of the sunk series. Slope still uses the raw canonical.
+    if build.first_section > 0 {
+        if let Some(&upstream) = bed_out.last() {
+            sunk[0] = sunk[0].min(f64::from(upstream));
+        }
+    }
     let bed = bed_profile(&sunk, &arc, build.sea_m, half_cell, ocean_mouth);
     let slope = smooth_slope(&canon, &arc, SLOPE_SMOOTH_CELLS * build.cell_m);
-    let lambda = (12.0 * build.width).max(MIN_MEANDER_M);
-    let slope_limit = MEANDER_SLOPE_LIMIT * lambda / std::f64::consts::TAU;
+    // Round the wavelength up and the amplitude down so f32 storage
+    // cannot violate the slope limit at fractional channel widths.
+    let lambda = ((12.0 * f64::from(build.width as f32)).max(MIN_MEANDER_M) as f32).next_up();
+    let slope_limit = MEANDER_SLOPE_LIMIT * f64::from(lambda) / std::f64::consts::TAU;
     let mut amp_cap = (2.5 * build.width).min(0.2 * build.cell_m).min(slope_limit);
-    let valley = (8.0 * build.width).min(0.3 * build.cell_m).max(0.0);
+    let valley = valley_width(build.width, build.cell_m);
     if amp_cap + valley > 0.5 * build.cell_m {
         amp_cap = (0.5 * build.cell_m - valley).max(0.0);
     }
-    let depth = 1.0 + build.width / 60.0;
     let reach = amp_cap + valley;
     let reach_rad = (reach * 1.2) / build.radius_m;
     for point in points {
@@ -888,11 +1003,11 @@ fn push_run(
         river: build.river,
         length_m: length as f32,
         half_cell_m: half_cell as f32,
-        width_m: build.width as f32,
-        depth_m: depth as f32,
+        max_width_m: build.width as f32,
+        first_section: build.first_section,
         valley_m: valley as f32,
-        lambda_m: lambda as f32,
-        amp_cap_m: amp_cap as f32,
+        lambda_m: lambda,
+        amp_cap_m: (amp_cap as f32).next_down().max(0.),
         reach_rad_sq: (reach_rad * reach_rad) as f32,
         seed: build.seed,
     });
@@ -971,15 +1086,6 @@ fn smooth_slope(canon: &[f64], arc: &[f64], radius_m: f64) -> Vec<f64> {
     out
 }
 
-fn detail_amplitude(surface: &ToolSurface, amplitude_m: &[f32], direction: [f64; 3]) -> f64 {
-    let (cells, weights) = surface.bicubic_stencil(direction);
-    let mut amplitude = 0.0;
-    for slot in 0..16 {
-        amplitude += weights[slot] * f64::from(amplitude_m[cells[slot] as usize]);
-    }
-    amplitude.max(super::MIN_AMPLITUDE_M)
-}
-
 fn vertex_normals(points: &[[f64; 3]]) -> Vec<[f64; 3]> {
     let mut acc = vec![[0.0; 3]; points.len()];
     for index in 0..points.len().saturating_sub(1) {
@@ -992,13 +1098,67 @@ fn vertex_normals(points: &[[f64; 3]]) -> Vec<[f64; 3]> {
     acc.into_iter().map(normalize).collect()
 }
 
-fn canonical_elevation(surface: &ToolSurface, elevation_m: &[f32], direction: [f64; 3]) -> f64 {
-    let (cells, weights) = surface.bicubic_stencil(direction);
-    let mut height = 0.0;
-    for slot in 0..16 {
-        height += weights[slot] * f64::from(elevation_m[cells[slot] as usize]);
+/// Most cells are far from any river. A 64-cell block stores one bit per
+/// occupied cell and the index of its first offset in a packed array.
+/// Only occupied cells have segment lists. Lists remain in segment order.
+struct CellIndex {
+    occupied: Vec<u64>,
+    base: Vec<u32>,
+    offsets: Vec<u32>,
+    ids: Vec<u32>,
+}
+
+impl CellIndex {
+    fn from_sorted(count: usize, pairs: Vec<(u32, u32)>) -> Self {
+        let mut occupied = vec![0u64; count.div_ceil(64)];
+        let mut offsets = Vec::new();
+        let mut ids = Vec::with_capacity(pairs.len());
+        for (cell, id) in pairs {
+            let mask = &mut occupied[cell as usize / 64];
+            let bit = 1u64 << (cell % 64);
+            if *mask & bit == 0 {
+                *mask |= bit;
+                offsets.push(ids.len() as u32);
+            }
+            ids.push(id);
+        }
+        offsets.push(ids.len() as u32);
+        let mut n = 0;
+        let base = occupied
+            .iter()
+            .map(|mask| {
+                let start = n;
+                n += mask.count_ones();
+                start
+            })
+            .collect();
+        Self {
+            occupied,
+            base,
+            offsets,
+            ids,
+        }
     }
-    height
+
+    #[inline]
+    fn at(&self, cell: usize) -> &[u32] {
+        let block = cell / 64;
+        let Some(&mask) = self.occupied.get(block) else {
+            return &[];
+        };
+        let bit = 1u64 << (cell % 64);
+        if mask & bit == 0 {
+            return &[];
+        }
+        let i = (self.base[block] + (mask & (bit - 1)).count_ones()) as usize;
+        &self.ids[self.offsets[i] as usize..self.offsets[i + 1] as usize]
+    }
+
+    fn storage_bytes(&self) -> usize {
+        self.occupied.capacity() * std::mem::size_of::<u64>()
+            + (self.base.capacity() + self.offsets.capacity() + self.ids.capacity())
+                * std::mem::size_of::<u32>()
+    }
 }
 
 fn build_index(
@@ -1008,57 +1168,54 @@ fn build_index(
     runs: &[RunRec],
     cell_m: f64,
     radius_m: f64,
-) -> (Vec<u32>, Vec<u32>) {
-    let mut pairs = Vec::new();
-    let mut cells = Vec::new();
-    for (seg_id, seg) in segs.iter().enumerate() {
-        let run = &runs[seg.run as usize];
-        let a = f64_3(xyz[seg.i0 as usize]);
-        let b = f64_3(xyz[seg.i0 as usize + 1]);
-        let reach = f64::from(run.amp_cap_m) + f64::from(run.valley_m);
-        cells.clear();
-        let steps = if great_circle(a, b, radius_m) > 0.5 * cell_m {
-            4
-        } else {
-            2
-        };
-        for step in 0..=steps {
-            let t = f64::from(step) / f64::from(steps);
-            let point = normalize(mix(a, b, t));
-            consider_cell(surface, point, &mut cells);
-        }
-        for &cell in &cells {
-            if !segment_reaches_cell(surface, cell, a, b, reach, radius_m) {
-                continue;
+) -> CellIndex {
+    // Consecutive chords share neighbours. Build their listings in
+    // batches, then order by cell and segment for deterministic ties.
+    const BATCH: usize = 512;
+    let mut pairs: Vec<_> = segs
+        .par_chunks(BATCH)
+        .enumerate()
+        .flat_map_iter(|(batch, chunk)| {
+            let mut pairs = Vec::with_capacity(2 * chunk.len());
+            let mut cells = Vec::new();
+            for (seg_id, seg) in chunk.iter().enumerate() {
+                let run = &runs[seg.run as usize];
+                let a = f64_3(xyz[seg.i0 as usize]);
+                let b = f64_3(xyz[seg.i0 as usize + 1]);
+                let reach = f64::from(run.amp_cap_m) + f64::from(run.valley_m);
+                cells.clear();
+                let steps = if great_circle(a, b, radius_m) > 0.5 * cell_m {
+                    4
+                } else {
+                    2
+                };
+                let mut last = TOOL_SURFACE_NONE;
+                for step in 0..=steps {
+                    let t = f64::from(step) / f64::from(steps);
+                    let point = normalize(mix(a, b, t));
+                    let cell = surface.cell_at_direction(point);
+                    if cell != last {
+                        consider_cell(surface, cell, &mut cells);
+                        last = cell;
+                    }
+                }
+                for &cell in &cells {
+                    if !segment_reaches_cell(surface, cell, a, b, reach, radius_m) {
+                        continue;
+                    }
+                    pairs.push((cell, (batch * BATCH + seg_id) as u32));
+                }
             }
-            pairs.push((cell, seg_id as u32));
-        }
-    }
-    pairs.sort_unstable();
-    pairs.dedup();
-    let count = surface.cell_count();
-    let mut tallies = vec![0u32; count];
-    for &(cell, _) in &pairs {
-        tallies[cell as usize] += 1;
-    }
-    let mut cell_offsets = Vec::with_capacity(count + 1);
-    cell_offsets.push(0u32);
-    for tally in tallies {
-        let next = cell_offsets.last().copied().unwrap_or(0) + tally;
-        cell_offsets.push(next);
-    }
-    let mut cursor = cell_offsets[..count].to_vec();
-    let mut seg_ids = vec![0u32; pairs.len()];
-    for (cell, seg) in pairs {
-        let slot = cursor[cell as usize] as usize;
-        seg_ids[slot] = seg;
-        cursor[cell as usize] += 1;
-    }
-    (cell_offsets, seg_ids)
+
+            pairs
+        })
+        .collect();
+    pairs.par_sort_unstable();
+    // Each segment visits a deduplicated set of cells.
+    CellIndex::from_sorted(surface.cell_count(), pairs)
 }
 
-fn consider_cell(surface: &ToolSurface, point: [f64; 3], cells: &mut Vec<u32>) {
-    let cell = surface.cell_at_direction(point);
+fn consider_cell(surface: &ToolSurface, cell: u32, cells: &mut Vec<u32>) {
     push_unique(cells, cell);
     for neighbor in surface.neighbors(cell) {
         if neighbor != TOOL_SURFACE_NONE {
@@ -1097,6 +1254,12 @@ fn segment_reaches_cell(
     };
     let limit = (reach_m + cover) / radius_m;
     d2 <= limit * limit
+}
+
+fn valley_width(width: f64, cell_m: f64) -> f64 {
+    // On small, wet planets a broad channel can exceed the normal
+    // valley cap. The full half-width must fit before the shoulder fades.
+    (8. * width).min(0.3 * cell_m).max(width * (0.5 / 0.6))
 }
 
 fn meander_offset(run: &RunRec, s: f64, slope: f64) -> f64 {
@@ -1151,53 +1314,29 @@ fn meander_seed(domain: u64, source_cell: u32) -> u64 {
     hash
 }
 
-/// Cell-centre runs. A run ends on the first ocean or lake centre and the next
-/// run starts again on that lake centre, matching the vector lines.
-fn river_runs(surface: &ToolSurface, river: &daena_physical::engine::SurfaceRiver) -> Vec<RawRun> {
+/// Engine paths already end at the first wet receiver or confluence.
+/// Each slice overlaps its neighbour at the junction, sharing no edges.
+fn river_runs(
+    surface: &ToolSurface,
+    river: &daena_physical::engine::SurfaceRiver,
+    junctions: &HashSet<u32>,
+) -> Vec<RawRun> {
     let mut runs = Vec::new();
-    let mut current = Vec::new();
-    let mut previous = None;
-    let mut last_lake = None;
-    for &cell in &river.cells {
-        if previous == Some(cell) {
-            continue;
+    let mut first_section = 0;
+    for (i, &cell) in river.cells.iter().enumerate().skip(1) {
+        if i == river.sections.len() || junctions.contains(&cell) {
+            runs.push(RawRun {
+                first_section,
+                points: river.cells[first_section..=i]
+                    .iter()
+                    .map(|&c| surface.direction_of(c))
+                    .collect(),
+                ocean_mouth: surface.ocean(cell),
+            });
+            first_section = i;
         }
-        previous = Some(cell);
-        if surface.ocean(cell) {
-            if !current.is_empty() {
-                current.push(surface.direction_of(cell));
-                keep_run(&mut runs, &mut current, true);
-            }
-            break;
-        }
-        if surface.wet_lake(cell) {
-            if !current.is_empty() {
-                current.push(surface.direction_of(cell));
-                keep_run(&mut runs, &mut current, false);
-            }
-            last_lake = Some(cell);
-            continue;
-        }
-        if current.is_empty() {
-            if let Some(lake) = last_lake.take() {
-                current.push(surface.direction_of(lake));
-            }
-        }
-        current.push(surface.direction_of(cell));
     }
-    keep_run(&mut runs, &mut current, false);
     runs
-}
-
-fn keep_run(runs: &mut Vec<RawRun>, current: &mut Vec<[f64; 3]>, ocean_mouth: bool) {
-    if current.len() >= 2 {
-        runs.push(RawRun {
-            points: std::mem::take(current),
-            ocean_mouth,
-        });
-    } else {
-        current.clear();
-    }
 }
 
 fn chaikin_twice(points: &[[f64; 3]]) -> Vec<[f64; 3]> {
@@ -1219,7 +1358,6 @@ fn chaikin_once(points: &[[f64; 3]]) -> Vec<[f64; 3]> {
 }
 
 pub(super) struct ExportedPiece {
-    pub lonlat: Vec<[f64; 2]>,
     pub min_lon: f64,
     pub max_lon: f64,
     pub min_lat: f64,
@@ -1232,9 +1370,6 @@ pub(super) struct ExportedPiece {
 pub(super) struct ExportedRiver {
     pub id: String,
     pub order: u16,
-    pub channel_width_m: f64,
-    pub run_start: u32,
-    pub run_count: u32,
     pub pieces: Vec<ExportedPiece>,
 }
 
@@ -1253,17 +1388,7 @@ fn push_local_pieces(
         while start + 1 < part.len() {
             let end = (start + EXPORT_PIECE_POINTS - 1).min(part.len() - 1);
             let slice = &part[start..=end];
-            let lonlat = slice.iter().map(|(_, lonlat)| *lonlat).collect();
-            if let Some(piece) = exported_piece(
-                lonlat,
-                pad_m,
-                radius_m,
-                run,
-                slice[0].0,
-                slice[slice.len() - 1].0,
-            ) {
-                pieces.push(piece);
-            }
+            pieces.push(exported_piece(slice, pad_m, radius_m, run));
             if end + 1 >= part.len() {
                 break;
             }
@@ -1283,11 +1408,18 @@ fn split_marked(line: &[(f64, [f64; 2])]) -> Vec<Vec<(f64, [f64; 2])>> {
             current.push(pair[1]);
             continue;
         }
-        if current.len() >= 2 {
-            parts.push(std::mem::take(&mut current));
-        } else {
-            current.clear();
-        }
+        // Keep the crossing interval in the spatial index on both
+        // sides, including when the first or last chord crosses.
+        let [(s0, a), (s1, b)] = [pair[0], pair[1]];
+        let edge = 180_f64.copysign(a[0]);
+        let distance = (edge - a[0]).abs();
+        let span = distance + (edge + b[0]).abs();
+        let t = if span > 0. { distance / span } else { 0.5 };
+        let s = lerp(s0, s1, t);
+        let lat = lerp(a[1], b[1], t);
+        current.push((s, [edge, lat]));
+        parts.push(std::mem::take(&mut current));
+        current.push((s, [-edge, lat]));
         current.push(pair[1]);
     }
     if current.len() >= 2 {
@@ -1297,40 +1429,34 @@ fn split_marked(line: &[(f64, [f64; 2])]) -> Vec<Vec<(f64, [f64; 2])>> {
 }
 
 fn exported_piece(
-    lonlat: Vec<[f64; 2]>,
+    samples: &[(f64, [f64; 2])],
     pad_m: f64,
     radius_m: f64,
     run: u32,
-    s0: f64,
-    s1: f64,
-) -> Option<ExportedPiece> {
-    if lonlat.len() < 2 {
-        return None;
-    }
+) -> ExportedPiece {
     let mut min_lon = f64::MAX;
     let mut max_lon = f64::MIN;
     let mut min_lat = f64::MAX;
     let mut max_lat = f64::MIN;
-    for point in &lonlat {
+    for (_, point) in samples {
         min_lon = min_lon.min(point[0]);
         max_lon = max_lon.max(point[0]);
         min_lat = min_lat.min(point[1]);
         max_lat = max_lat.max(point[1]);
     }
-    let mid_lat = ((min_lat + max_lat) * 0.5).to_radians();
     let dlat = (pad_m / radius_m).to_degrees();
-    let dlon = pad_m / (radius_m * mid_lat.cos().max(0.05));
+    let polar_lat = (min_lat.abs().max(max_lat.abs()) + dlat).min(85.05112878);
+    let dlon = pad_m / (radius_m * polar_lat.to_radians().cos());
     let dlon = dlon.to_degrees();
-    Some(ExportedPiece {
-        lonlat,
+    ExportedPiece {
         min_lon: min_lon - dlon,
         max_lon: max_lon + dlon,
         min_lat: min_lat - dlat,
         max_lat: max_lat + dlat,
         run,
-        s0,
-        s1,
-    })
+        s0: samples[0].0,
+        s1: samples[samples.len() - 1].0,
+    }
 }
 
 fn f64_3(point: [f32; 3]) -> [f64; 3] {
@@ -1486,20 +1612,246 @@ mod tests {
             "minimum {minimum:.4} is below -k ({BED_DETAIL_K})"
         );
         assert!(
-            (-0.35..-0.30).contains(&percentile),
-            "1st percentile {percentile:.4} drifted from the measured -0.334"
+            (-0.376..-0.326).contains(&percentile),
+            "1st percentile {percentile:.4} drifted from the measured -0.351"
         );
     }
 
     #[test]
-    fn channel_widths_follow_the_table() {
-        assert_eq!(channel_width_m(1), 12.0);
-        assert_eq!(channel_width_m(2), 30.0);
-        assert_eq!(channel_width_m(3), 70.0);
-        assert_eq!(channel_width_m(4), 160.0);
-        assert_eq!(channel_width_m(5), 350.0);
-        assert!((channel_width_m(6) - 350.0 * 2.2).abs() < 1e-9);
-        assert!((channel_width_m(7) - 350.0 * 2.2 * 2.2).abs() < 1e-6);
+    fn sparse_index_preserves_boundaries_and_empty_cells() {
+        let index =
+            CellIndex::from_sorted(257, vec![(0, 4), (63, 7), (63, 8), (64, 11), (256, 17)]);
+        for i in 0..=257 {
+            let expected: &[u32] = match i {
+                0 => &[4],
+                63 => &[7, 8],
+                64 => &[11],
+                256 => &[17],
+                _ => &[],
+            };
+            assert_eq!(index.at(i), expected);
+        }
+        assert!(CellIndex::from_sorted(256, vec![]).at(128).is_empty());
+    }
+
+    #[test]
+    fn broad_channels_fit_inside_the_unfaded_valley() {
+        for cell in [1400., 3000., 9000.] {
+            for width in [10., 500., 1200.] {
+                let valley = valley_width(width, cell);
+                assert!(0.6 * valley >= width * 0.5);
+                assert!(valley <= (0.3 * cell).max(width));
+            }
+        }
+    }
+
+    #[test]
+    fn river_sections_follow_custom_planets() {
+        use crate::terrain::AtlasTerrain;
+        use daena_physical::{
+            engine::{generate, Settings, WorldPreset},
+            planetary::{PlanetaryConfiguration, PlanetaryPreset},
+        };
+        for (radius, pressure, tilt, preset) in [
+            (1_000_000, 70_000, 40_000, WorldPreset::Shattered),
+            (20_000_000, 180_000, 5_000, WorldPreset::Pangea),
+        ] {
+            let planet = PlanetaryConfiguration {
+                preset: PlanetaryPreset::Custom,
+                radius_metres: radius,
+                surface_pressure_pa: pressure,
+                axial_tilt_milli_deg: tilt,
+                ..PlanetaryConfiguration::earth_like()
+            };
+            let settings = Settings::from_parts(831429, preset, 64, radius, 0, planet);
+            let source = generate(settings, &mut daena_physical::NoopProgress).unwrap();
+            let terrain = AtlasTerrain::from_source(source.source(), None).unwrap();
+            assert_eq!(terrain.radius_m(), radius as f64);
+            let geometry = &terrain.rivers;
+            let vectors = TerrainVectors::new(&terrain);
+            let mut checked = 0;
+            for (index, run) in geometry.runs.iter().enumerate() {
+                let river = &terrain.surface().rivers
+                    [geometry.rivers[run.river as usize].surface_index as usize];
+                let section = river.sections[run.first_section as usize];
+                let mid = geometry.boundary(run, 1) * 0.5;
+                let [lon, lat] =
+                    direction_lonlat(geometry.displaced_direction(index, mid).unwrap());
+                if lat.abs() > 80. {
+                    continue;
+                }
+                let sample = terrain.inspect_sample(
+                    (lon * 1e6).round() as i32,
+                    (lat * 1e6).round() as i32,
+                    12,
+                );
+                if sample.surface != "land" {
+                    continue;
+                }
+                let reading = sample.river.expect("river on the drawn centre-line");
+                assert_eq!(reading.id, canonical_river_id(river.source_cell));
+                assert_eq!(
+                    reading.speed_mm_s,
+                    (section.velocity_m_s() * 1000.).round() as u64
+                );
+                let (x, y) = lon_lat_to_tile(lon, lat, 12);
+                let bytes = render_terrain_vector_tile(
+                    &terrain,
+                    &vectors,
+                    TerrainVectorLayer::Rivers,
+                    12,
+                    x,
+                    y,
+                )
+                .unwrap();
+                let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+                let pixels = section.width_m()
+                    / ground_metres_per_pixel(12, lat.to_radians(), radius as f64);
+                let resolution =
+                    super::super::vectors::WEB_MERCATOR_CIRCUMFERENCE / f64::from(256 << 12);
+                assert!(
+                    json["features"].as_array().unwrap().iter().any(|f| {
+                        let props = &f["properties"];
+                        props["id"] == reading.id
+                            && (props["projected_width_m"].as_f64().unwrap() / resolution - pixels)
+                                .abs()
+                                < 0.001
+                    }),
+                    "radius {radius}, {lon} {lat}, width {pixels} px"
+                );
+                checked += 1;
+                if checked == 4 {
+                    break;
+                }
+            }
+            assert_eq!(checked, 4, "radius {radius}");
+        }
+    }
+
+    #[test]
+    fn reaches_match_directed_engine_sections_and_pin_junctions() {
+        let terrain = terrain_fixture();
+        let geometry = &terrain.rivers;
+        let surface = terrain.surface();
+        let mut edges = 0;
+        let mut joins = 0;
+        for (index, run) in geometry.runs.iter().enumerate() {
+            let river = &surface.rivers[geometry.rivers[run.river as usize].surface_index as usize];
+            let first = run.first_section as usize;
+            for (i, (a, b, section, _)) in geometry
+                .section_spans(surface, index as u32, 0., f64::MAX)
+                .enumerate()
+            {
+                assert_eq!(section, river.sections[first + i]);
+                assert_eq!(section, geometry.section(surface, run, (a + b) * 0.5));
+                edges += 1;
+            }
+            if first > 0 {
+                joins += 1;
+                let [lon, lat] = direction_lonlat(surface.direction_of(river.cells[first]));
+                let sample = terrain.inspect_sample(
+                    (lon * 1e6).round() as i32,
+                    (lat * 1e6).round() as i32,
+                    12,
+                );
+                if sample.surface == "land" {
+                    let combined = sample.river.unwrap();
+                    assert_eq!(combined.id, canonical_river_id(river.source_cell));
+                    assert_eq!(
+                        combined.discharge_l_s,
+                        (river.sections[first].discharge_m3s() * 1000.).round() as u64
+                    );
+                }
+            }
+            for (s, cell) in [
+                (0., river.cells[first]),
+                (
+                    f64::from(run.length_m),
+                    river.cells[first + run.edge_count()],
+                ),
+            ] {
+                let p = geometry.displaced_direction(index, s).unwrap();
+                assert!(dot(p, surface.direction_of(cell)) > 1. - 1e-12);
+            }
+        }
+        assert_eq!(
+            edges,
+            surface
+                .rivers
+                .iter()
+                .map(|r| r.sections.len())
+                .sum::<usize>()
+        );
+        assert!(joins > 0);
+    }
+
+    #[test]
+    fn river_index_keeps_short_dateline_crossings() {
+        for sign in [-1., 1.] {
+            let points = [(0., [sign * 179., -4.]), (20., [-sign * 179., 2.])];
+            let parts = split_marked(&points);
+            assert_eq!(
+                parts,
+                vec![
+                    vec![points[0], (10., [sign * 180., -1.])],
+                    vec![(10., [-sign * 180., -1.]), points[1]]
+                ]
+            );
+        }
+    }
+
+    #[test]
+    fn river_inspect_follows_flow_and_measures_the_carved_section() {
+        let terrain = terrain_fixture();
+        let g = &terrain.rivers;
+        let surface = terrain.surface();
+        let mut checked = 0;
+        for (index, run) in g.runs.iter().enumerate() {
+            for (a, b, section, _) in g.section_spans(surface, index as u32, 0., f64::MAX) {
+                let s = a + (b - a) * 0.25;
+                let p = g.displaced_direction(index, s).unwrap();
+                let [lon, lat] = direction_lonlat(p);
+                if lat.abs() > 80. {
+                    continue;
+                }
+                let sample = terrain.inspect_sample(
+                    (lon * 1e6).round() as i32,
+                    (lat * 1e6).round() as i32,
+                    12,
+                );
+                if sample.surface != "land" {
+                    continue;
+                }
+                let reading = sample.river.expect("land channel is inspectable");
+                assert_eq!(
+                    reading.id,
+                    canonical_river_id(g.rivers[run.river as usize].source_cell)
+                );
+                assert_eq!(reading.width_mm, (section.width_m() * 1000.).round() as u64);
+                assert_eq!(
+                    reading.mean_depth_mm,
+                    (section.mean_depth_m() * 1000.).round() as u64
+                );
+                assert_eq!(
+                    reading.speed_mm_s,
+                    (section.velocity_m_s() * 1000.).round() as u64
+                );
+                assert_eq!(
+                    reading.discharge_l_s,
+                    (section.discharge_m3s() * 1000.).round() as u64
+                );
+                let [next_lon, next_lat] =
+                    direction_lonlat(g.displaced_direction(index, s + 5.).unwrap());
+                let angle = f64::from(reading.bearing_deg).to_radians();
+                let east = (next_lon - lon).to_radians().sin() * lat.to_radians().cos();
+                let north = (next_lat - lat).to_radians();
+                assert!(east * angle.sin() + north * angle.cos() > 0.99 * east.hypot(north));
+                let json = serde_json::to_value(reading).unwrap();
+                assert!(json["speedMmS"].is_number() && json["dischargeLS"].is_number());
+                checked += 1;
+            }
+        }
+        assert!(checked > 10);
     }
 
     #[test]
@@ -1513,7 +1865,7 @@ mod tests {
             assert!(amp + valley <= 0.5 * cell + 1e-6);
             assert!(amp * std::f64::consts::TAU / lambda <= MEANDER_SLOPE_LIMIT + 1e-9);
             assert!(lambda + 1e-6 >= MIN_MEANDER_M);
-            assert!(lambda + 1e-6 >= 12.0 * f64::from(run.width_m));
+            assert!(lambda + 1e-6 >= 12.0 * f64::from(run.max_width_m));
         }
         let bytes = terrain.river_geometry_bytes();
         assert!(bytes < 8 * 1024 * 1024, "n=64 river geometry {bytes} bytes");
@@ -1803,6 +2155,31 @@ mod tests {
             once, serial,
             "relief river tile depends on the thread count"
         );
+        let geometry = &terrain.rivers;
+        let serial_index = pool.install(|| {
+            build_index(
+                terrain.surface(),
+                &geometry.xyz,
+                &geometry.segs,
+                &geometry.runs,
+                geometry.cell_m,
+                geometry.radius_m,
+            )
+        });
+        assert_eq!(serial_index.ids, geometry.index.ids);
+        assert_eq!(serial_index.offsets, geometry.index.offsets);
+        let vector = || {
+            render_terrain_vector_tile(
+                terrain,
+                &TerrainVectors::new(terrain),
+                TerrainVectorLayer::Rivers,
+                z,
+                x,
+                y,
+            )
+            .unwrap()
+        };
+        assert_eq!(vector(), pool.install(vector));
         let imagery = render_imagery_pixels(terrain, z, x * 256, y * 256, 256, 256, 1);
         let imagery_serial =
             pool.install(|| render_imagery_pixels(terrain, z, x * 256, y * 256, 256, 256, 1));

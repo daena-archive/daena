@@ -83,10 +83,8 @@ width cannot determine the width of a channel.
 
 Defer seasonal and bankfull dimensions until flow variability can
 constrain them. Investigate backwater, braiding, bank erosion, channel
-incision, deposition and floodplain feedback separately. When Atlas and
-Studio resume, keep rivers readable at overview scales. At close zoom,
-show both banks at the local ground scale with continuous joins at
-tributaries. Evaluate depth shading then.
+incision, deposition and floodplain feedback separately. [Atlas 8a](atlas-redesign.md#8a-river-geometry)
+uses these sections for channel scale, depth shading and inspection.
 
 ## Remaining work
 

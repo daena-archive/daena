@@ -1,6 +1,6 @@
 # Atlas redesign: layered maps on the world engine
 
-Status on 2026-12-17. Phases 1, 2a–2c and 3a–3c are in
+Phases 1, 2a–2c and 3a–3c are in
 Studio. Imagery and Elevation use canonical terrain through zoom 12.
 Thematic styles still use the older renderer through zoom 8. Phase 5a
 brings Studio terrain to regional Web Mercator Imagery PNGs. Other
@@ -22,6 +22,11 @@ the Atlas section of [`MAPS.md`](../maps/MAPS.md). This plan changes how Atlas
 makes geography, not who owns it.
 
 ## Delivery order
+
+[Atlas 8a](#8a-river-geometry) brings the engine's river sections to
+Studio and regional Imagery exports. Continue with [8b, material and
+structure](#atlas-and-studio-priorities). The next three sections
+record the earlier deliveries.
 
 ### 3c. Preserve the visible layers
 
@@ -92,7 +97,7 @@ colour and smooths the bank separately from the terrain slope. Inspect
 uses the raster class, including for dry basins below sea level.
 Ice follows interpolated cover and local elevation relative to nearby
 cells. Sea-ice detail fades with ground resolution. The `ice-edge` vector tile traces the same 50% mask
-used for raster and inspect. Its visibility control belongs to 3d.
+used for raster and inspect. Its visibility control belongs to 8d.
 Elevation and detail amplitude blend adjoining cube faces in a narrow
 band that excludes cell centres. These changes affect derived tiles
 and regional Imagery PNGs. They leave physical sources unchanged.
@@ -122,9 +127,50 @@ samples took 9.7–11.6 ms for Imagery PNGs, 5.7–7.0 ms for Elevation PNGs
 and 1.91–2.04 ms for the corresponding shore and ice vectors. The wider
 release measurements remain open.
 
-### After 2c
+### Atlas and Studio priorities
 
-| Order | Work | Acceptance |
+Deliver the visible geography first. Include inspection and regional
+Imagery PNG parity with each feature. Keep generated detail disposable
+and use the same captured world, epoch and layer selection throughout.
+
+| Order | Outcome | What to verify |
+| --- | --- | --- |
+| [8a](#8a-river-geometry) | Draw the [engine’s river sections](world-engine-realism.md#river-geometry). Vary width and depth along each channel. Show speed, direction and discharge in Studio. | At close zoom use local metres per pixel, including planetary radius and latitude. Keep overview lines legible and joins continuous at tributaries, mouths, tile edges and the antimeridian. |
+| 8b | Let exposed material and tectonic structure guide rock colour, texture and relief detail. | Compare shields, volcanic arcs, sandstone, shale and sediment under comparable climate. Preserve canonical elevations and drainage. |
+| 8c | Use the planet's temperature extremes, elevation response and moisture for vegetation, snow and treelines. | Compare worlds with different gravity, pressure, tilt and maritime exposure. |
+| 8d | Add a season control independent of epoch, seasonal snow, sea ice cover and thickness, ice edges, vegetation and wind. | Match local seasons to orbital timing. Keep river dimensions at orbital mean until seasonal flows exist. |
+| 8e | Show bathymetric structure, contrasting margins, islands, currents and marine temperature. | Preserve water connectivity and distinguish shelves, trenches and deep basins. Defer regional salinity colours until regional budgets exist. |
+| 8f | Tie tributary density to runoff and terrain. Distinguish lake outlets, closed basins, salt flats and meltwater. | Keep connections stable across zooms. Defer depositional features until sediment transport can support them. |
+| 9 | Complete inspection and thematic layers, beginning with biome, geology, hydrology and seasonal climate. | Show unavailable measurements explicitly. Match point readings, units and legends to the captured epoch and season. |
+| 10 | Complete cartography, exports and renderer consolidation. | Preserve saved selections, layer order, native save and cancellation, and existing authored work. |
+
+### 8a. River geometry
+
+Use the captured epoch’s directed river sections in Imagery, Elevation,
+inspection and regional Imagery PNGs. Anchor the main channel and its
+tributaries at their shared cell. Each incoming section ends there.
+The next section carries the combined flow. Keep the first lake or
+ocean cell as the endpoint.
+
+Use the engine’s width and mean depth for the cut. Project the width at
+the reach midpoint with the planet’s radius so adjacent tiles agree.
+Preserve a minimum stroke for unresolved rivers and use order for
+overview visibility. Combine consecutive subpixel stretches at overview
+scales. Show a lighter margin when the channel is at least four pixels
+wide. The deeper colour in Imagery indicates relative depth.
+
+Studio reports orbital mean width, depth, speed and discharge. The arrow
+and bearing follow the local downstream tangent of the displayed curve.
+The source cell identifies the river for naming. Small generated streams
+remain illustrative. Seasonal flow, surveyed bank profiles and floodplain
+dynamics remain outside this stage.
+
+### Earlier roadmap commitments
+
+Phase 9 absorbs the remaining phase 4 work. Phase 10 covers 3d, 5b and 6.
+Keep the editor migration (7) last.
+
+| Earlier phase | Work | Acceptance |
 | --- | --- | --- |
 | 3d | Add stable labels, authored point and line composition, hillshade and ice controls. Handle queue saturation with bounded retry for visible tiles and cancel obsolete requests. | No duplicate labels or overlays at tile edges. Fast pans recover without holes. An expired session cannot paint into a new one. |
 | 4 | Move biome first, then seasonal climate, hydrology, bathymetry, storms and hazards. Match legends and inspect values to the captured epoch. Inventory winds, tectonics, volcanoes, political and antique styling and debug views before removing any fallback. | Check each bundled style at both resolutions against source samples and rendered references. Explicitly document any retired diagnostic. |
@@ -280,7 +326,7 @@ where:
 Water is the hard part, and it is prototyped first in phase 2:
 
 - **Engine rivers.** They are canonical. Their polylines get a deterministic
-  meander displacement, scaled by discharge and slope and bounded so the
+  meander displacement, scaled by channel width and slope and bounded so the
   river stays in its canonical cells. The channel and a valley profile are
   carved into `h(p)` along the polyline, so the river always runs in a
   valley at every zoom.
@@ -306,7 +352,7 @@ Water is the hard part, and it is prototyped first in phase 2:
 | Hillshade                                   | raster overlay (multiply) | multi-directional shade of `h(p)`, no brightness clamp   |
 | Ice                                         | raster overlay            | cover and thickness                                      |
 | Coastline, lakes                            | vector                    | contours of `h(p)`                                       |
-| Rivers, streams                             | vector                    | carved polylines, width scaled by discharge              |
+| Rivers, streams                             | vector                    | carved channels with section widths, illustrative streams              |
 | Contours                                    | vector                    | `h(p)` at styled intervals                               |
 | Ice edge                                    | vector                    | contour of the cover field                               |
 | Volcanoes, graticule                        | vector                    | canonical points; lines                                  |
@@ -432,8 +478,9 @@ served by the terrain renderer up to zoom 12. A Studio session is either
   owns about 246 MiB. Terrain sessions never run the legacy prepare, which
   peaks at about 1.6 GB.
 - **Inspect and region proposal** read the terrain's `ToolSurface`. The
-  inspect readout shows the detailed elevation and the cell's climate. It
-  has no winds, seasonal climate, storms, tributaries or orometry.
+  inspect readout shows the detailed elevation, the cell's climate and
+  nearby engine river measurements. It has no winds, seasonal climate,
+  storms, generated stream measurements or orometry.
 - **Vectors** include the phase 3b coastline, lakes, rivers and contours,
   phase 2b streams and the existing graticule. Imagery turns rivers and
   streams on. Elevation also turns on coastline, lakes and contours.
@@ -472,10 +519,12 @@ was 2.2 ms at n=512 (2.6 MiB) and 3.7 ms at n=1024 (4.5 MiB).
 builds one centre-line. Vectors sample it per tile, and the raster
 carves it after detail and before the class pull. Two Chaikin passes,
 then a `"meander"` offset, with vertex normals so the groove does not
-kink. `λ = max(12·w, 1 km)`. Widths are 12, 30, 70, 160, 350 m for
-orders 1–5, then ×2.2. `V = min(8·w, 0.3·cell)`. The bed is the running
+kink. Since 8a, use the widest section between junctions for the
+wavelength `λ = max(12·w, 1 km)` and the local width for the valley
+`V = min(8·w, 0.3·cell)`. Expand the valley if needed to fit both banks
+before the outer 40% fades into the terrain. The bed is the running
 minimum of `canonical − 1.20·amplitude` (fixture detail/amplitude is
-−0.33 at the 1st percentile and about −1.10 at a valley shoulder),
+−0.35 at the 1st percentile and about −1.10 at a valley shoulder),
 floored at sea + 1 m, with a mouth ramp. Wet lakes are not carved.
 A foot clamped to a chord end also counts its along-track overshoot, so
 the bank has no notch at the vertices. Release n=512 imagery, zoom 12,

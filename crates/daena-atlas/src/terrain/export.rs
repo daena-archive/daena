@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use daena_physical::history::HistoricalForcingParameters;
 use tiny_skia::{FillRule, LineCap, LineJoin, Paint, PathBuilder, Pixmap, Stroke, Transform};
 
-use super::vectors::{draw_tile, Props};
+use super::vectors::{draw_tile, Props, WEB_MERCATOR_CIRCUMFERENCE};
 use super::{imagery, AtlasTerrain, TerrainVectorLayer as Layer, TerrainVectors, TERRAIN_MAX_ZOOM};
 use crate::overlay::AuthoredFeature;
 use crate::projection::wrap_lon_micro;
@@ -94,7 +94,13 @@ impl View {
 
     fn project(&self, [lon, lat]: [f64; 2], near_x: f64) -> [f64; 2] {
         let x = (lon / 360. + 0.5) * self.world;
-        let wrapped = x + ((near_x - x) / self.world).round() * self.world;
+        // At zoom zero ±180° are both half a world from the tile
+        // centre. Preserve the side selected by the dateline split.
+        let wrapped = if (near_x - x).abs() <= 0.5 * self.world {
+            x
+        } else {
+            x + ((near_x - x) / self.world).round() * self.world
+        };
         [
             (wrapped - self.origin[0]) * self.scale[0],
             (world_y(lat) * self.world - self.origin[1]) * self.scale[1],
@@ -253,7 +259,7 @@ impl TileRegion<'_> {
         let ys = samples(1, top, h, y);
         let stride = (TILE + 2) as usize * 4;
         for (row, &(sy, fy)) in tile.data_mut().chunks_exact_mut(w as usize * 4).zip(&ys) {
-            for (pixel, &(sx, fx)) in row.chunks_exact_mut(4).zip(&xs) {
+            for (pixel, &(sx, fx)) in row.as_chunks_mut::<4>().0.iter_mut().zip(&xs) {
                 for (c, channel) in pixel[..3].iter_mut().enumerate() {
                     let i = sy * stride + sx * 4 + c;
                     let mix =
@@ -294,6 +300,9 @@ impl TileRegion<'_> {
             }
             progress.check_cancelled()?;
             let lines = draw_tile(terrain, vectors, layer, view.z, tx, ty)?;
+            // All shallow margins first. Painting each channel's interior
+            // last keeps round caps from creating bars across junctions.
+            let mut interiors = Vec::new();
             for line in lines {
                 let mut path = PathBuilder::new();
                 for (i, &point) in line.ring.iter().enumerate() {
@@ -306,9 +315,17 @@ impl TileRegion<'_> {
                     }
                 }
                 if let Some(path) = path.finish() {
-                    let (color, width) = line_style(layer, &line.props, line.ring[0][1], view);
-                    stroke(tile, &path, color, width);
+                    let (color, width) = line_style(layer, &line.props, view);
+                    if matches!(line.props, Props::River { .. }) && width >= 4. {
+                        stroke(tile, &path, [81, 135, 144, 255], width);
+                        interiors.push((path, color, width - 2. * (width * 0.12).clamp(0.75, 3.)));
+                    } else {
+                        stroke(tile, &path, color, width);
+                    }
                 }
+            }
+            for (path, color, width) in interiors {
+                stroke(tile, &path, color, width);
             }
         }
 
@@ -317,20 +334,33 @@ impl TileRegion<'_> {
 }
 
 // Studio's style functions in terrain-vectors.ts use CSS pixels at scale 1.
-fn line_style(layer: Layer, props: &Props, latitude: f64, view: &View) -> ([u8; 4], f32) {
+fn line_style(layer: Layer, props: &Props, view: &View) -> ([u8; 4], f32) {
     let zoom = view.zoom();
     let order_fraction = |order: u16| ((f64::from(order) - 1.) / 4.).clamp(0., 1.);
     match props {
-        Props::River {
-            order,
-            channel_width_m,
-            ..
-        } => {
-            let major = 1. + 2. * ((zoom - 5.) / 7.).clamp(0., 1.);
-            let width = 0.35 + order_fraction(*order) * (major - 0.35);
-            let resolution = 40_075_016.685_578_49 / (view.world * view.scale[0]);
-            let channel = channel_width_m / (resolution * latitude.to_radians().cos().max(1e-6));
-            ([46, 88, 104, 255], width.max(channel) as f32)
+        Props::River { order, channel, .. } => {
+            let u = ((zoom - 5.) / 4.).clamp(0., 1.);
+            let detail = ((zoom - 9.) / 2.).clamp(0., 1.);
+            let width =
+                (0.35 + order_fraction(*order) * (0.65 + u)) * (1. - detail) + 0.85 * detail;
+            let resolution = WEB_MERCATOR_CIRCUMFERENCE / (view.world * view.scale[0]);
+            let Some(channel) = channel else {
+                return ([46, 88, 104, 255], width as f32);
+            };
+            let mean_depth_m = channel.mean_depth_m;
+            let channel = channel.projected_width_m / resolution;
+            let depth = mean_depth_m / (mean_depth_m + 3.);
+            let color = if channel < 1. {
+                [46, 88, 104, 255]
+            } else {
+                [
+                    (60. - 34. * depth).round() as u8,
+                    (120. - 54. * depth).round() as u8,
+                    (138. - 51. * depth).round() as u8,
+                    255,
+                ]
+            };
+            (color, width.max(channel) as f32)
         }
         Props::Stream { order, .. } => {
             let width = (0.5 + order_fraction(*order) * 0.7) * (1. + 0.06 * (zoom - 8.).max(0.));
@@ -514,14 +544,185 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "release river rendering and inspection measurements"]
+    fn river_render_profile() {
+        use daena_physical::{
+            engine::{generate, Settings, WorldPreset},
+            planetary::PlanetaryConfiguration,
+        };
+        use std::time::Instant;
+        let n = std::env::var("ATLAS_N").map_or(512, |v| v.parse().unwrap());
+        let offset = std::env::var("ATLAS_EPOCH").map_or(0, |v| v.parse().unwrap());
+        let preset = std::env::var("ATLAS_PRESET").unwrap_or_else(|_| "earthlike".into());
+        let planet = PlanetaryConfiguration::earth_like();
+        let settings = Settings::from_parts(
+            831429,
+            WorldPreset::parse(&preset).unwrap(),
+            n,
+            planet.radius_metres,
+            0,
+            planet,
+        );
+        let source = generate(settings, &mut daena_physical::NoopProgress)
+            .unwrap()
+            .source()
+            .to_vec();
+        let start = Instant::now();
+        let t = AtlasTerrain::from_source(&source, Some(offset)).unwrap();
+        let v = TerrainVectors::new(&t);
+        let prepare = start.elapsed().as_secs_f64() * 1000.;
+        let (river, i, section) = t
+            .surface()
+            .rivers
+            .iter()
+            .flat_map(|r| r.sections.iter().enumerate().map(move |(i, s)| (r, i, s)))
+            .filter(|(r, i, _)| i + 2 < r.cells.len())
+            .max_by(|a, b| a.2.width_m().total_cmp(&b.2.width_m()))
+            .unwrap();
+        let (lat, lon) = t.surface().cell_lat_lon_degrees(river.cells[i]);
+        println!(
+            "n={n} {preset} epoch={offset} prepare={prepare:.2}ms geometry={} vectors={} widest_inland={:.2}m",
+            t.river_geometry_bytes(), v.storage_bytes(), section.width_m()
+        );
+        assert!(t.river_geometry_bytes() < 64 * 1024 * 1024);
+        for z in [5, 8, 12] {
+            let (x, y) = super::super::lon_lat_to_tile(lon, lat, z);
+            let mut times = Vec::new();
+            let mut sizes = 0;
+            let mut raster = Vec::new();
+            let mut composite = Vec::new();
+            for dy in -1..=1 {
+                for dx in -1..=1 {
+                    let tx = (x as i32 + dx).rem_euclid(1 << z) as u32;
+                    let ty = (y as i32 + dy).clamp(0, (1 << z) - 1) as u32;
+                    let start = Instant::now();
+                    let bytes =
+                        render_terrain_vector_tile(&t, &v, Layer::Rivers, z, tx, ty).unwrap();
+                    times.push(start.elapsed().as_secs_f64() * 1000.);
+                    sizes += bytes.len();
+                    let start = Instant::now();
+                    let _tile =
+                        render_terrain_tile_png(&t, TerrainStyle::Imagery, z, tx, ty, 1).unwrap();
+                    raster.push(start.elapsed().as_secs_f64() * 1000.);
+                    let mut request = tile_request(z, tx, ty);
+                    request.active_layer_ids.push("rivers".into());
+                    let start = Instant::now();
+                    let (pixels, _) = render(
+                        &request,
+                        &[],
+                        b"",
+                        None,
+                        Some((&t, &v)),
+                        &[],
+                        &mut NoopProgress,
+                    )
+                    .unwrap();
+                    composite.push(start.elapsed().as_secs_f64() * 1000.);
+                    if let Ok(dir) = std::env::var("ATLAS_REVIEW_DIR") {
+                        let file =
+                            std::fs::File::create(format!("{dir}/{n}-{z}-{dx}-{dy}.png")).unwrap();
+                        let mut enc = png::Encoder::new(file, 256, 256);
+                        enc.set_color(png::ColorType::Rgba);
+                        enc.write_header()
+                            .unwrap()
+                            .write_image_data(&pixels)
+                            .unwrap();
+                    }
+                }
+            }
+            times.sort_by(f64::total_cmp);
+            raster.sort_by(f64::total_cmp);
+            composite.sort_by(f64::total_cmp);
+            let start = Instant::now();
+            for _ in 0..1000 {
+                std::hint::black_box(t.inspect_sample((lon * 1e6) as i32, (lat * 1e6) as i32, z));
+            }
+            let inspect_us = start.elapsed().as_secs_f64() * 1000.;
+            println!(
+                "z={z} {x}/{y} vector={:.3}ms max={:.3}ms bytes={sizes} imagery={:.2}ms composite={:.2}ms inspect={inspect_us:.2}us",
+                times[4], times[8], raster[4], composite[4]
+            );
+        }
+    }
+
+    #[test]
+    fn regional_river_banks_and_depth_match_the_studio_channel() {
+        let terrain = terrain_fixture();
+        let vectors = TerrainVectors::new(terrain);
+        let surface = terrain.surface();
+        let (river, section) = surface
+            .rivers
+            .iter()
+            .filter(|r| surface.cell_lat_lon_degrees(r.source_cell).0.abs() < 70.)
+            .filter_map(|r| Some((r, r.sections.first()?)))
+            .max_by(|a, b| a.1.width_m().total_cmp(&b.1.width_m()))
+            .unwrap();
+        let (lat, lon) = surface.cell_lat_lon_degrees(river.source_cell);
+        let (x, y) = super::super::lon_lat_to_tile(lon, lat, 12);
+        let mut request = tile_request(12, x, y);
+        request.active_layer_ids.push("rivers".into());
+        let bytes = render_terrain_vector_tile(terrain, &vectors, Layer::Rivers, 12, x, y).unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let id = daena_physical::hydro_claim::canonical_river_id(river.source_cell);
+        let props = &json["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["properties"]["id"] == id)
+            .expect("river at its source")["properties"];
+        assert!((props["channel_width_m"].as_f64().unwrap() - section.width_m()).abs() < 0.001);
+        assert!((props["mean_depth_m"].as_f64().unwrap() - section.mean_depth_m()).abs() < 0.001);
+        let width = props["projected_width_m"].as_f64().unwrap() * f64::from(256u32 << 12)
+            / WEB_MERCATOR_CIRCUMFERENCE;
+        assert!(
+            width > 8.,
+            "fixture must resolve both margins, width {width}"
+        );
+        let (rgba, _) = render(
+            &request,
+            &[],
+            b"",
+            None,
+            Some((terrain, &vectors)),
+            &[],
+            &mut NoopProgress,
+        )
+        .unwrap();
+        let depth = section.mean_depth_m() / (section.mean_depth_m() + 3.);
+        let center = [
+            (60. - 34. * depth).round() as u8,
+            (120. - 54. * depth).round() as u8,
+            (138. - 51. * depth).round() as u8,
+            255,
+        ];
+        let pixels = rgba.as_chunks::<4>().0;
+        assert!(pixels.contains(&center));
+        assert!(pixels.contains(&[81, 135, 144, 255]));
+    }
+
+    #[test]
     fn regional_pixels_match_studio_imagery_and_visible_vector_paths() {
         let terrain = terrain_fixture();
         let vectors = TerrainVectors::new(terrain);
-        // Seed 831429, n=64. The river ends at water cell 4105; the wet
-        // depression has minimum cell 6475. The stream crosses cell 4098.
+        // Find the widest visible ocean mouth on this epoch.
+        let surface = terrain.surface();
+        let river = surface
+            .rivers
+            .iter()
+            .filter(|r| surface.ocean(r.mouth_cell) && r.strahler_order >= 2)
+            .max_by(|a, b| {
+                a.sections
+                    .last()
+                    .unwrap()
+                    .width_m()
+                    .total_cmp(&b.sections.last().unwrap().width_m())
+            })
+            .unwrap();
+        let (lat, lon) = surface.cell_lat_lon_degrees(river.mouth_cell);
+        let (rx, ry) = super::super::lon_lat_to_tile(lon, lat, 8);
         for (z, x, y, role, layer) in [
             (2, 0, 2, "coastlines", Layer::Coastline),
-            (8, 31, 145, "rivers", Layer::Rivers),
+            (8, rx, ry, "rivers", Layer::Rivers),
             (7, 125, 74, "lakes", Layer::Lakes),
             (9, 265, 294, "contours", Layer::Contours),
             (10, 126, 609, "streams", Layer::Streams),

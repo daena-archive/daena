@@ -706,6 +706,14 @@ export interface AtlasStudioInspectHit {
   derived: boolean;
 }
 export interface AtlasStudioSurfaceSample {
+  river?: {
+    id: string;
+    widthMm: number;
+    meanDepthMm: number;
+    speedMmS: number;
+    dischargeLS: number;
+    bearingDeg: number;
+  };
   lonMicro: number;
   latMicro: number;
   elevationMm: number;

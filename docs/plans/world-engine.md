@@ -1,7 +1,7 @@
 # World engine
 
-Prioritize [physical realism](world-engine-realism.md) before adding hazards
-or resuming Atlas and Studio. The next planetary diversity work is
+Focus on [Atlas and Studio](atlas-redesign.md#atlas-and-studio-priorities)
+before adding hazards. The next planetary diversity work is
 [weathering and soil](world-engine-realism.md#c1-weathering-and-soil).
 The next climate question is [when water freezes and ice melts](world-engine-realism.md#improving-freeze-and-thaw-integration).
 
@@ -100,7 +100,7 @@ with the engine.
 
 | Work | Next outcome |
 | --- | --- |
-| Atlas and Studio | Extend the shared rendering and layer choices to remaining styles, world views, older recipes and vector exports. Complete labels, thematic fields, inspection and [river rendering](world-engine-realism.md#river-geometry) before retiring the older renderer. |
+| Atlas and Studio | Extend the shared rendering and layer choices to remaining styles, world views, older recipes and vector exports. Complete labels, thematic fields, and inspection before retiring the older renderer. |
 | D2 hazard fields | Start with tsunami exposure on ocean-connected low coasts. Compare sheltered and elevated sites. Assess severe convection, tornadoes, landslides and avalanches separately. Revisit storm shear, track concentration and volcanic activity. |
 | D7 consequences | Allow eligible accepted events to propose explained, dated effects such as shaking, tsunami exposure, landslides or damage. Rejection leaves no writes and repeat acceptance creates no duplicates. Volcanic cooling must end and allow recovery. |
 | L5 event presentation | Start with a recorded earthquake. Distinguish accepted events from hazard layers and retain the viewed epoch when navigating to Timeline or Lore. Draw only recorded geometry, even when only a point survives. |

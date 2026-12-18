@@ -643,6 +643,17 @@ async function openSession() {
       void project.atlasStudioClose(next.sessionToken).catch(() => undefined);
       return;
     }
+    // The channel shape and even the river id may change with the epoch.
+    ++inspectSeq;
+    if (inspectHover) clearTimeout(inspectHover);
+    surface = null;
+    sampledPoint = null;
+    pickedSample = null;
+    pickedHits = [];
+    hits = [];
+    modalSample = null;
+    placeModal = false;
+    clearPicked();
     session = next;
     if (request.offsetYears === offsetYears) offsetYears = next.offsetYears;
     if (map && tileSource) {
@@ -870,6 +881,7 @@ function mountMap(status: AtlasStudioSessionStatus, initial?: { center: [number,
   const terrain = status.kind === "terrain";
   riverLayer = new VectorTileLayer({
     source: rivers,
+    declutter: true,
     visible: terrain && visibleRoles.has("rivers"),
     zIndex: 5,
   });
@@ -1217,6 +1229,10 @@ function formatTemperature(centiC: number) {
   return `${(centiC / 100).toFixed(1)} °C`;
 }
 
+function riverUnits(milli: number) {
+  return (milli / 1000).toLocaleString("en-US", { maximumFractionDigits: 3 });
+}
+
 function formatWind(eastMilli: number, northMilli: number) {
   const speed = Math.hypot(eastMilli, northMilli);
   const strength = speed < 400 ? "light" : speed < 1_200 ? "moderate" : "strong";
@@ -1317,6 +1333,8 @@ function inspectAt(lng: number, lat: number, pin = false) {
     .catch(() => {
       if (seq !== inspectSeq) return;
       hits = [];
+      surface = null;
+      sampledPoint = null;
       if (seq === pinSeq) pickedHits = [];
     });
 }
@@ -1421,8 +1439,12 @@ function nameClaimHit(hit: AtlasStudioInspectHit) {
   clearPicked(false);
 }
 
+function visibleHit(hit: AtlasStudioInspectHit) {
+  return session?.kind !== "terrain" || hit.kind !== PHYSICAL_RIVER_FEATURE_KIND || visibleRoles.has("rivers");
+}
+
 function pickNameActions() {
-  return pickedHits.flatMap((hit) => {
+  return pickedHits.filter(visibleHit).flatMap((hit) => {
     if (claimableHit(hit)) {
       const named = namedWaterPins.some((pin) => pin.featureKind === hit.kind && pin.featureId === hit.id);
       return [
@@ -1586,6 +1608,7 @@ function onViewportKey(event: KeyboardEvent) {
     event.preventDefault();
     const center = mapCenterLonLat();
     pickedSample = null;
+    pickedHits = [];
     setPicked(center[0], center[1]);
     inspectAt(center[0], center[1], true);
   } else if (event.key === "Escape") {
@@ -2571,6 +2594,32 @@ onDestroy(() => {
 });
 </script>
 
+{#snippet riverFields(river: NonNullable<AtlasStudioSurfaceSample["river"]>)}
+  <div>
+    <dt>Channel width</dt>
+    <dd>{riverUnits(river.widthMm)} m</dd>
+  </div>
+  <div>
+    <dt>Mean depth</dt>
+    <dd>{riverUnits(river.meanDepthMm)} m</dd>
+  </div>
+  <div>
+    <dt>Flow speed</dt>
+    <dd>{riverUnits(river.speedMmS)} m/s</dd>
+  </div>
+  <div>
+    <dt>Downstream</dt>
+    <dd>
+      <span class="flow-arrow" aria-hidden="true" style:transform={`rotate(${river.bearingDeg}deg)`}>↑</span>
+      {river.bearingDeg}° from north
+    </dd>
+  </div>
+  <div>
+    <dt>Discharge</dt>
+    <dd>{riverUnits(river.dischargeLS)} m³/s</dd>
+  </div>
+{/snippet}
+
 {#snippet surfaceFields(sample: AtlasStudioSurfaceSample)}
   <dl class="place-hero">
     <div>
@@ -2583,6 +2632,12 @@ onDestroy(() => {
     </div>
   </dl>
   <div class="place-sheet">
+    {#if sample.river && visibleRoles.has("rivers")}
+      <section aria-label="River">
+        <h3>River · orbital mean</h3>
+        <dl>{@render riverFields(sample.river)}</dl>
+      </section>
+    {/if}
     <section aria-label="Temperature">
       <h3>Temperature</h3>
       <dl>
@@ -2953,14 +3008,18 @@ onDestroy(() => {
                     <dd>{surface.precipitationMm.toLocaleString("en-US")} mm/year</dd>
                   </div>
                 </dl>
+                {#if surface.river && visibleRoles.has("rivers")}
+                  <strong>River · orbital mean</strong>
+                  <dl class="place-summary">{@render riverFields(surface.river)}</dl>
+                {/if}
               {:else}
                 <p>Move or click the map to sample this point.</p>
               {/if}
             </section>
-            {#if hits.length > 0}
+            {#if hits.some(visibleHit)}
               <div class="inspect" role="region" aria-label="Feature inspection">
                 <strong>Features</strong>
-                {#each hits as hit}
+                {#each hits.filter(visibleHit) as hit}
                   <p>
                     <span>{namedPlaceLabel(hit)}</span>
                     <small>{hit.kind}{hit.derived ? " · derived" : ""}</small>
@@ -3095,6 +3154,10 @@ onDestroy(() => {
               >{titleCase(pickedSample.surface.climate)} · {formatTemperature(pickedSample.surface.temperatureCentiC)} · {pickedSample.surface.precipitationMm.toLocaleString(
                 "en-US",
               )} mm/year</span>
+            {#if pickedSample.surface.river && visibleRoles.has("rivers")}
+              {@const river = pickedSample.surface.river}
+              <span>River · {riverUnits(river.widthMm)} m wide · {riverUnits(river.speedMmS)} m/s</span>
+            {/if}
           {:else}
             <span>Sampling this point…</span>
           {/if}
@@ -3482,6 +3545,10 @@ onDestroy(() => {
 .place dl,
 .place p {
   margin: 0;
+}
+.flow-arrow {
+  display: inline-block;
+  font-weight: 700;
 }
 .place-summary > div {
   display: grid;

@@ -55,7 +55,13 @@ impl AtlasTerrain {
             precipitation_mm.max(0),
             f64::from(elevation_mm.saturating_sub(sea_level_mm)) / 1_000.0,
         );
+        let river = if sample.cover == TerrainCover::Land {
+            self.rivers.inspect(surface, cell, direction, ground_m, z)
+        } else {
+            None
+        };
         AtlasSurfaceSample {
+            river,
             lon_micro,
             lat_micro,
             elevation_mm,
@@ -119,6 +125,7 @@ mod tests {
             if surface.wet_lake(cell) {
                 let sample = terrain.inspect_sample(lon, lat, 5);
                 assert_eq!(sample.surface, "lake");
+                assert!(sample.river.is_none());
                 let level = surface.lake(surface.lake_id(cell)).unwrap().level_mm;
                 assert_eq!(sample.water_surface_mm, level);
                 wet += 1;

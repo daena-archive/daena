@@ -1597,12 +1597,23 @@ pub async fn project_atlas_studio_inspect(
     }
     let mut hits = hit_test_features(&features, input.lon_micro, input.lat_micro, radius, 32);
     let tool_surface = inspect.tool_surface();
-    let claim = daena_physical::hydro_claim::claim_at_canonical(
-        tool_surface,
-        input.lon_micro,
-        input.lat_micro,
-        radius,
-    )
+    // The displayed meander can be far from a canonical cell centre.
+    // Prefer its stable source id when picking or naming a channel.
+    use daena_physical::hydro_claim;
+    let claim = match &inspect {
+        InspectScene::Terrain(_) => surface
+            .river
+            .as_ref()
+            .and_then(|river| {
+                hydro_claim::resolve_canonical(tool_surface, hydro_claim::KIND_RIVER, &river.id)
+            })
+            .or_else(|| {
+                hydro_claim::lake_at_canonical(tool_surface, input.lon_micro, input.lat_micro)
+            }),
+        InspectScene::Legacy(_) => {
+            hydro_claim::claim_at_canonical(tool_surface, input.lon_micro, input.lat_micro, radius)
+        }
+    }
     .map(|claim| (claim.id, claim.layer_id, claim.kind, claim.label))
     .or_else(|| {
         daena_physical::landmass_claim::claim_at_canonical(

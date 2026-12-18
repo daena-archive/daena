@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import Feature from "ol/Feature.js";
+import { riverVectorStyle } from "../src/lib/maps/atlas/terrain-vectors.ts";
 import { layerSelection, presetSelection, terrainLayers, toggleLayer } from "../src/lib/maps/atlas/layer-selection.ts";
 
 import { resolve } from "node:path";
@@ -6,6 +8,26 @@ import { pathToFileURL } from "node:url";
 import { Window } from "happy-dom";
 import { build } from "vite";
 import { svelte } from "@sveltejs/vite-plugin-svelte";
+
+const riverStyle = riverVectorStyle(
+  false,
+  () => 12,
+  (id) => (id === "river:c7" ? "North Fork" : ""),
+);
+const reach = new Feature({ id: "river:c7", strahler_order: 5, projected_width_m: 400, mean_depth_m: 3 });
+const [margin, main] = riverStyle(reach, 20);
+assert.equal(margin.getStroke().getWidth(), 20);
+assert.equal(main.getStroke().getWidth(), 15.2);
+assert.equal(main.getText().getText(), "North Fork");
+assert.deepEqual(main.getStroke().getColor(), [43, 93, 113, 1]);
+assert.ok(main.getZIndex() > margin.getZIndex());
+assert.equal(riverStyle(reach, 320).getStroke().getWidth(), 1.25);
+assert.equal(
+  riverStyle(new Feature({ strahler_order: 1 }), 100)
+    .getStroke()
+    .getWidth(),
+  0.85,
+);
 
 const imagery = {
   styleId: "daena-atlas-imagery",
@@ -309,6 +331,46 @@ left.api.updatePresets(presets);
 await tick();
 await choose(left.target.querySelectorAll(".style-field select")[1], legacy.id);
 assert.deepEqual(left.api.exportView().activeLayerIds, [overlay, "rivers", "streams"]);
+// Inspect a channel via the same Enter key path as the desktop map.
+right.map.getPixelFromCoordinate = () => [200, 120];
+const reading = {
+  id: "river:c7",
+  widthMm: 120000,
+  meanDepthMm: 2300,
+  speedMmS: 750,
+  dischargeLS: 207000,
+  bearingDeg: 90,
+};
+project.atlasStudioInspect = async () => ({
+  hits: [{ kind: "physical-river", id: reading.id, label: "North Fork", layerId: "rivers", derived: false }],
+  surface: {
+    river: reading,
+    surface: "land",
+    climate: "forest",
+    elevationMm: 20000,
+    waterSurfaceMm: 0,
+    temperatureCentiC: 1200,
+    precipitationMm: 700,
+  },
+});
+right.target.querySelector("#atlas-tab-inspect").click();
+await tick();
+right.target.querySelector("#atlas-studio-map").dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter" }));
+await settle();
+const place = right.target.querySelector("#atlas-pane-inspect .place");
+for (const value of ["120 m", "2.3 m", "0.75 m/s", "207 m³/s", "90° from north"]) {
+  assert.ok(place.textContent.includes(value), value);
+}
+assert.equal(place.querySelector(".flow-arrow").style.transform, "rotate(90deg)");
+assert.ok(right.target.textContent.includes("Name North Fork"));
+right.target.querySelector("#atlas-tab-layers").click();
+await tick();
+right.target.querySelector('[aria-label="Hide rivers"]').click();
+await tick();
+right.target.querySelector("#atlas-tab-inspect").click();
+await tick();
+assert.equal(right.target.querySelector(".flow-arrow"), null);
+assert.ok(!right.target.textContent.includes("North Fork"));
 await unmount(left.component);
 await unmount(right.component);
 // A feature inserted later (or reinserted during an edit) cannot cover a higher layer.

@@ -782,7 +782,21 @@ pub struct OverlayHit {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct AtlasRiverSample {
+    pub id: String,
+    pub width_mm: u64,
+    pub mean_depth_mm: u64,
+    pub speed_mm_s: u64,
+    pub discharge_l_s: u64,
+    /// Clockwise from geographic north, along the displayed channel.
+    pub bearing_deg: u16,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct AtlasSurfaceSample {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub river: Option<AtlasRiverSample>,
     pub lon_micro: i32,
     pub lat_micro: i32,
     pub elevation_mm: i32,

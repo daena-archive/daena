@@ -409,7 +409,8 @@ impl AtlasTerrain {
     /// `ground_m` is the scale-1 ground pixel. Device scale does not enter.
     #[must_use]
     pub fn detailed_elevation(&self, direction: [f64; 3], ground_m: f64) -> f64 {
-        self.elevation_parts(unit(direction), ground_m, true).height
+        self.elevation_parts(unit(direction), ground_m, true, &mut RowDetail::default())
+            .height
     }
 
     /// Detail and class pull without river carving.
@@ -418,7 +419,7 @@ impl AtlasTerrain {
     /// not bias them. Rendered pixels go through [`Self::sample_pixel`].
     #[cfg(test)]
     pub(super) fn detailed_elevation_uncarved(&self, direction: [f64; 3], ground_m: f64) -> f64 {
-        self.elevation_parts(unit(direction), ground_m, false)
+        self.elevation_parts(unit(direction), ground_m, false, &mut RowDetail::default())
             .height
     }
 
@@ -452,15 +453,26 @@ impl AtlasTerrain {
     }
 
     fn sample_fields(&self, direction: [f64; 3], ground_m: f64) -> TerrainSample {
+        self.row_fields(direction, ground_m, &mut RowDetail::default())
+    }
+
+    fn row_fields(&self, direction: [f64; 3], ground_m: f64, row: &mut RowDetail) -> TerrainSample {
         let p = unit(direction);
-        let parts = self.elevation_parts(p, ground_m, true);
+        let parts = self.elevation_parts(p, ground_m, true, row);
         self.classify_weights(p, parts.height, parts.cells, parts.weights, ground_m)
     }
 
-    fn elevation_parts(&self, p: [f64; 3], ground_m: f64, carve: bool) -> SampleParts {
-        let mut parts = self.sample_parts(p, ground_m);
+    fn elevation_parts(
+        &self,
+        p: [f64; 3],
+        ground_m: f64,
+        carve: bool,
+        row: &mut RowDetail,
+    ) -> SampleParts {
+        let mut parts = self.sample_parts(p, ground_m, row);
         if carve {
             parts.height = self.rivers.carve(
+                self.surface(),
                 p,
                 parts.height,
                 parts.relief,
@@ -479,8 +491,9 @@ impl AtlasTerrain {
     #[cfg(test)]
     pub(super) fn carve_pair(&self, direction: [f64; 3], ground_m: f64) -> (f64, f64) {
         let p = unit(direction);
-        let parts = self.sample_parts(p, ground_m);
+        let parts = self.sample_parts(p, ground_m, &mut RowDetail::default());
         let carved = self.rivers.carve(
+            self.surface(),
             p,
             parts.height,
             parts.relief,
@@ -493,7 +506,7 @@ impl AtlasTerrain {
         (parts.height, carved)
     }
 
-    fn sample_parts(&self, p: [f64; 3], ground_m: f64) -> SampleParts {
+    fn sample_parts(&self, p: [f64; 3], ground_m: f64, row: &mut RowDetail) -> SampleParts {
         let (canon, amplitude) = self.base_fields(p);
         let (cells, weights) = self.surface.bilinear_stencil(p);
         let mut relief = 0.0;
@@ -508,8 +521,19 @@ impl AtlasTerrain {
             }
         }
         let wet = self.wet.get(nearest as usize).copied().unwrap_or(0);
-        let height =
-            canon + amplitude * self.detail(p, ground_m, relief, cells, weights, amplitude);
+        let height = canon
+            + amplitude
+                * self.detail(
+                    p,
+                    ground_m,
+                    DetailInput {
+                        relief,
+                        cells,
+                        weights,
+                        amplitude,
+                    },
+                    row,
+                );
         SampleParts {
             height,
             canon,
@@ -789,22 +813,14 @@ impl AtlasTerrain {
         self.base_fields(p).1
     }
 
-    fn detail(
-        &self,
-        p: [f64; 3],
-        ground_m: f64,
-        relief: f64,
-        cells: [u32; 4],
-        weights: [f64; 4],
-        amplitude: f64,
-    ) -> f64 {
-        let land = land_fraction(self, cells, weights);
-        let (slope, _) = if land > WEIGHT_EPS {
-            self.bilinear_slope(p, cells, weights)
-        } else {
-            (0.0, [0.0, 0.0, 0.0])
-        };
-        let mut sum = self.detail_unsmoothed(p, ground_m, relief, cells, weights, amplitude);
+    fn detail(&self, p: [f64; 3], ground_m: f64, input: DetailInput, row: &mut RowDetail) -> f64 {
+        let DetailInput {
+            cells,
+            weights,
+            amplitude,
+            ..
+        } = input;
+        let (mut sum, land, slope) = self.detail_unsmoothed(p, ground_m, input, row);
         // Zoom-independent: ice weight and canonical slope do not use `ground_m`.
         // The fade bound still holds because the scale is at most 1.
         let scale = self.ice_detail_scale(land, cells, weights, slope);
@@ -870,13 +886,17 @@ impl AtlasTerrain {
         for slot in 0..4 {
             relief += weights[slot] * f64::from(self.relief_m[cells[slot] as usize]);
         }
-        let (slope, _) = if land_fraction(self, cells, weights) > WEIGHT_EPS {
-            self.bilinear_slope(p, cells, weights)
-        } else {
-            (0.0, [0.0, 0.0, 0.0])
-        };
-        let land = land_fraction(self, cells, weights);
-        let raw = self.detail_unsmoothed(p, ground_m, relief, cells, weights, amplitude);
+        let (raw, land, slope) = self.detail_unsmoothed(
+            p,
+            ground_m,
+            DetailInput {
+                relief,
+                cells,
+                weights,
+                amplitude,
+            },
+            &mut RowDetail::default(),
+        );
         let scale = self.ice_detail_scale(land, cells, weights, slope);
         (raw * scale, raw)
     }
@@ -886,11 +906,15 @@ impl AtlasTerrain {
         &self,
         p: [f64; 3],
         ground_m: f64,
-        relief: f64,
-        cells: [u32; 4],
-        weights: [f64; 4],
-        amplitude: f64,
-    ) -> f64 {
+        input: DetailInput,
+        row: &mut RowDetail,
+    ) -> (f64, f64, f64) {
+        let DetailInput {
+            relief,
+            cells,
+            weights,
+            amplitude,
+        } = input;
         let mountains = smoothstep(400.0, 1500.0, relief);
         let land = land_fraction(self, cells, weights);
         let (slope, down) = if land > WEIGHT_EPS {
@@ -922,7 +946,7 @@ impl AtlasTerrain {
             // Cell-scale octaves are low-passed, so a gully there is mostly
             // removed. Keep gullies on the shorter wavelengths, where they read
             // as downhill rills and need no extra centre samples.
-            let coarse = lambda * 4.0 >= self.cell_size_m;
+            let coarse = index < row.centres.len();
             let mut gully_mixed = 0.0;
             if use_gully && !coarse {
                 let warped = stretch_along(p, down, GULLY_STRETCH);
@@ -936,14 +960,20 @@ impl AtlasTerrain {
             // cell mean stays on the canonical elevation. Gradients stay unfaded
             // and undamped: fade scales only the contribution below.
             if coarse {
+                // Cache only raw noise. Relief, interpolation weights and
+                // the river cut still vary independently at every pixel.
+                let entry = &mut row.centres[index];
+                if entry.0 != Some(cells) {
+                    entry.0 = Some(cells);
+                    entry.1 = cells
+                        .map(|c| sample_octave(octave, self.surface.direction_of(c), frequency));
+                }
                 let mut low = 0.0;
                 for slot in 0..4 {
                     if weights[slot] == 0.0 {
                         continue;
                     }
-                    let centre = self.surface.direction_of(cells[slot]);
-                    low += weights[slot]
-                        * mix_noise(sample_octave(octave, centre, frequency), mountains);
+                    low += weights[slot] * mix_noise(entry.1[slot], mountains);
                 }
                 mixed -= low;
             }
@@ -960,7 +990,7 @@ impl AtlasTerrain {
             g_acc[2] += weight * mixed_grad[2];
             lambda *= 0.5;
         }
-        sum
+        (sum, land, slope)
     }
 
     /// Bilinear of the cell-centre uphill vectors. Each centre was finite-
@@ -1446,6 +1476,21 @@ pub(super) fn smoothstep(edge0: f64, edge1: f64, x: f64) -> f64 {
     t * t * (3.0 - 2.0 * t)
 }
 
+#[derive(Clone, Copy)]
+struct DetailInput {
+    relief: f64,
+    amplitude: f64,
+    cells: [u32; 4],
+    weights: [f64; 4],
+}
+
+/// Scoped to a single terrain scanline. The three coarse octaves have
+/// wavelengths of one, one half and one quarter of a cell respectively.
+#[derive(Default)]
+struct RowDetail {
+    centres: [(Option<[u32; 4]>, [f64; 4]); 3],
+}
+
 struct SampleParts {
     height: f64,
     canon: f64,
@@ -1505,7 +1550,7 @@ mod tests {
     const IMAGERY_RASTER_SHA256: &str =
         "60b486971d302f382e8f97f2362781c715a5f9f912058c35018531d061ddbbc2";
     const RELIEF_RASTER_SHA256: &str =
-        "1f17b494080d0f29534241f5d946aa4787536b4a0543d74c25c4910fb8435809";
+        "223abfacf775f7e0b51e0ee5d81f67aefa03bed6d85073e2c43741fd99704ee5";
 
     fn sha256_hex(bytes: &[u8]) -> String {
         use sha2::{Digest, Sha256};
@@ -1516,7 +1561,29 @@ mod tests {
     }
 
     #[test]
-    fn raster_tiles_match_the_pre_stream_bytes() {
+    fn river_scanlines_match_individual_samples_across_stencils() {
+        let terrain = fixture();
+        let mut row = RowDetail::default();
+        for zoom in [5, 8, 12] {
+            for latitude in [0_f64, 43., 80.] {
+                let lat = latitude.to_radians();
+                let ground = ground_metres_per_pixel(zoom, lat, terrain.radius_m());
+                for step in -200..=200 {
+                    let lon = (45. + f64::from(step) * 0.025).to_radians();
+                    let p = render::direction_from_lon_lat(lon, lat);
+                    let actual = terrain.row_fields(p, ground, &mut row);
+                    let expected = terrain.sample_pixel(p, ground);
+                    assert_eq!(
+                        (actual.height, actual.cover, actual.ice.extent >= 0.5),
+                        expected
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn raster_tiles_match_the_overview_fixture() {
         let terrain = fixture();
         let relief_style = relief();
         let imagery = render_imagery_pixels(terrain, 4, 8 * 256, 8 * 256, 16, 16, 1);

@@ -91,10 +91,18 @@ pub(super) fn render_window(
             let gy = gy0_f + (row as f64 - halo as f64 + 0.5) / scale_f;
             let lat = mercator_latitude(gy, world);
             let ground = ground_or_zero(z, lat, radius);
+            let mut detail = super::RowDetail::default();
             for (col, sample) in row_samples.iter_mut().enumerate() {
                 let gx = gx0_f + (col as f64 - halo as f64 + 0.5) / scale_f;
                 let lon = mercator_longitude(gx, world);
-                *sample = terrain.detailed_elevation(direction_from_lon_lat(lon, lat), ground);
+                *sample = terrain
+                    .elevation_parts(
+                        unit(direction_from_lon_lat(lon, lat)),
+                        ground,
+                        true,
+                        &mut detail,
+                    )
+                    .height;
             }
         });
 

@@ -610,6 +610,7 @@ impl AtlasPreparedScene {
             sea_level_mm
         };
         overlay::AtlasSurfaceSample {
+            river: None,
             lon_micro,
             lat_micro,
             elevation_mm,

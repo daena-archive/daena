@@ -1,5 +1,4 @@
-import Feature, { type FeatureLike } from "ol/Feature.js";
-import { toLonLat } from "ol/proj.js";
+import type { FeatureLike } from "ol/Feature.js";
 import Fill from "ol/style/Fill.js";
 import Stroke from "ol/style/Stroke.js";
 import Style from "ol/style/Style.js";
@@ -22,54 +21,12 @@ export function streamWidthPx(order: number, zoom: number): number {
   return base * (1 + 0.06 * (clamped - 8));
 }
 
-/** Order 1 is a hairline at z12. The largest rivers are about 3 px at z12 and 1 px at z5. */
+/** A minimum symbol for unresolved rivers. At close zoom a pixel-wide channel uses its actual size. */
 export function riverWidthPx(order: number, zoom: number): number {
   const t = Math.min(1, Math.max(0, (order - 1) / (MAX_RIVER_ORDER - 1)));
-  const at = (major: number) => 0.35 + t * (major - 0.35);
-  const u = Math.min(1, Math.max(0, (zoom - 5) / 7));
-  return at(1) + (at(3) - at(1)) * u;
-}
-
-/** Channel width in pixels. `resolution` is Web Mercator metres per pixel at the equator. */
-function channelWidthPx(feature: FeatureLike, resolution: number): number {
-  const raw = feature.get("channel_width_m");
-  const metres = typeof raw === "number" ? raw : Number(raw);
-  if (!Number.isFinite(metres) || metres <= 0 || !(resolution > 0)) {
-    return 0;
-  }
-  const coordinate = firstCoordinate(feature);
-  if (!coordinate) {
-    return 0;
-  }
-  const latitude = toLonLat(coordinate)[1];
-  const cosLat = Math.cos((latitude * Math.PI) / 180);
-  if (!(cosLat > 1e-6)) {
-    return 0;
-  }
-  return metres / (resolution * cosLat);
-}
-
-function firstCoordinate(feature: FeatureLike): [number, number] | null {
-  if (feature instanceof Feature) {
-    const geometry = feature.getGeometry();
-    if (!geometry || !("getFirstCoordinate" in geometry)) {
-      return null;
-    }
-    const read = geometry.getFirstCoordinate;
-    if (typeof read !== "function") {
-      return null;
-    }
-    const coordinate = read.call(geometry) as number[];
-    if (coordinate.length >= 2) {
-      return [coordinate[0], coordinate[1]];
-    }
-    return null;
-  }
-  const flat = feature.getFlatCoordinates();
-  if (flat.length < 2 || feature.getStride() < 2) {
-    return null;
-  }
-  return [flat[0], flat[1]];
+  const u = Math.min(1, Math.max(0, (zoom - 5) / 4));
+  const detail = Math.min(1, Math.max(0, (zoom - 9) / 2));
+  return (0.35 + t * (0.65 + u)) * (1 - detail) + 0.85 * detail;
 }
 
 const coastStroke = new Stroke({ color: "#1c242a", width: 1 });
@@ -131,7 +88,7 @@ export function riverVectorStyle(
   relief: boolean,
   zoomFor: (resolution: number) => number,
   labelFor: (id: string) => string,
-): (feature: FeatureLike, resolution: number) => Style {
+): (feature: FeatureLike, resolution: number) => Style | Style[] {
   return (feature, resolution) => {
     const raw = feature.get("strahler_order");
     const order = typeof raw === "number" ? raw : Number(raw);
@@ -139,11 +96,21 @@ export function riverVectorStyle(
     const id = String(feature.get("id") ?? "");
     const label = zoom >= 7 ? labelFor(id) : "";
     const zoomWidth = riverWidthPx(Number.isFinite(order) ? order : 1, zoom);
-    return new Style({
-      stroke: new Stroke({
-        color: relief ? "#3b6ea5" : "#2e5868",
-        width: Math.max(zoomWidth, channelWidthPx(feature, resolution)),
-      }),
+    // Projected once per whole reach on the server, including latitude and planet radius.
+    const projected = Number(feature.get("projected_width_m"));
+    const channel = resolution > 0 && Number.isFinite(projected) ? projected / resolution : 0;
+    const width = Math.max(zoomWidth, channel);
+    const metres = Number(feature.get("mean_depth_m")) || 0;
+    const depth = metres / (metres + 3);
+    const color = relief
+      ? "#3b6ea5"
+      : channel < 1
+        ? "#2e5868"
+        : [Math.round(60 - 34 * depth), Math.round(120 - 54 * depth), Math.round(138 - 51 * depth), 1];
+    const margin = width >= 4 ? Math.min(3, Math.max(0.75, width * 0.12)) : 0;
+    const main = new Style({
+      zIndex: margin ? 1 : 0,
+      stroke: new Stroke({ color, width: width - 2 * margin, lineCap: "round", lineJoin: "round" }),
       text: label
         ? new Text({
             text: label,
@@ -155,5 +122,13 @@ export function riverVectorStyle(
           })
         : undefined,
     });
+    if (!margin) return main;
+    return [
+      new Style({
+        zIndex: 0,
+        stroke: new Stroke({ color: relief ? "#719bc4" : "#518790", width, lineCap: "round", lineJoin: "round" }),
+      }),
+      main,
+    ];
   };
 }

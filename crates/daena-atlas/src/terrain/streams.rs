@@ -522,7 +522,11 @@ fn build_core(terrain: &AtlasTerrain, cell: u32) -> GridCore {
         if node.grid.is_none() {
             continue;
         }
-        let Some(hit) = terrain.rivers.nearest_centreline(&river_cells, node.dir) else {
+        let Some(hit) =
+            terrain
+                .rivers
+                .nearest_centreline(terrain.surface(), &river_cells, node.dir)
+        else {
             continue;
         };
         river_dist[index] = hit.distance_m;

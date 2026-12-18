@@ -121,7 +121,14 @@ pub fn overflowing_claims_canonical(surface: &ToolSurface) -> Vec<HydroClaim> {
         .collect()
 }
 
-fn lake_at_canonical(surface: &ToolSurface, lon_micro: i32, lat_micro: i32) -> Option<HydroClaim> {
+/// Resolve only standing water. Terrain renderers pick rivers separately
+/// against their displayed centre-lines instead of nearby cell centres.
+#[must_use]
+pub fn lake_at_canonical(
+    surface: &ToolSurface,
+    lon_micro: i32,
+    lat_micro: i32,
+) -> Option<HydroClaim> {
     let cell = surface.cell_at_microdegrees(lon_micro, lat_micro);
     let lake = surface.lake(surface.lake_id(cell))?;
     if !lake.has_water {

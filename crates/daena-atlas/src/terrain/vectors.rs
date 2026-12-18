@@ -13,6 +13,7 @@ use super::render::{
     direction_from_lon_lat, ground_metres_per_pixel, mercator_latitude, mercator_longitude,
     mercator_world_px,
 };
+use super::rivers::{ExportedPiece as RiverPiece, ExportedRiver as PreparedRiver};
 use super::streams::{self, StreamLine};
 use super::{AtlasTerrain, TerrainCover};
 use crate::AtlasError;
@@ -67,30 +68,9 @@ impl TerrainVectorLayer {
     }
 }
 
-#[derive(Clone)]
-struct RiverPiece {
-    lonlat: Vec<[f64; 2]>,
-    min_lon: f64,
-    max_lon: f64,
-    min_lat: f64,
-    max_lat: f64,
-    run: u32,
-    s0: f64,
-    s1: f64,
-}
-
-struct PreparedRiver {
-    id: String,
-    order: u16,
-    channel_width_m: f64,
-    run_start: u32,
-    run_count: u32,
-    pieces: Vec<RiverPiece>,
-}
-
 /// Smoothed canonical rivers for one [`AtlasTerrain`].
 ///
-/// Built once per terrain. Tile renders only clip and simplify.
+/// Retain only bounds and arc intervals. Tiles sample the original curves.
 pub struct TerrainVectors {
     rivers: Vec<PreparedRiver>,
 }
@@ -100,32 +80,7 @@ impl TerrainVectors {
     #[must_use]
     pub fn new(terrain: &AtlasTerrain) -> Self {
         let step = (terrain.cell_size_m() / 8.0).clamp(250.0, 2_000.0);
-        let rivers = terrain
-            .rivers
-            .export_rivers(step)
-            .into_iter()
-            .map(|river| PreparedRiver {
-                id: river.id,
-                order: river.order,
-                channel_width_m: river.channel_width_m,
-                run_start: river.run_start,
-                run_count: river.run_count,
-                pieces: river
-                    .pieces
-                    .into_iter()
-                    .map(|piece| RiverPiece {
-                        lonlat: piece.lonlat,
-                        min_lon: piece.min_lon,
-                        max_lon: piece.max_lon,
-                        min_lat: piece.min_lat,
-                        max_lat: piece.max_lat,
-                        run: piece.run,
-                        s0: piece.s0,
-                        s1: piece.s1,
-                    })
-                    .collect(),
-            })
-            .collect();
+        let rivers = terrain.rivers.export_rivers(step);
         Self { rivers }
     }
 
@@ -136,9 +91,6 @@ impl TerrainVectors {
         for river in &self.rivers {
             bytes += river.id.capacity();
             bytes += river.pieces.capacity() * std::mem::size_of::<RiverPiece>();
-            for piece in &river.pieces {
-                bytes += piece.lonlat.capacity() * std::mem::size_of::<[f64; 2]>();
-            }
         }
         bytes
     }
@@ -152,12 +104,20 @@ struct Node {
     ice: f64,
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct RiverChannel {
+    pub(super) width_m: f64,
+    pub(super) mean_depth_m: f64,
+    pub(super) projected_width_m: f64,
+}
+
+#[derive(Clone)]
 pub(super) enum Props {
     Empty,
     River {
         id: String,
         order: u16,
-        channel_width_m: f64,
+        channel: Option<RiverChannel>,
     },
     Contour {
         elevation_m: i32,
@@ -232,7 +192,7 @@ fn validate_tile(z: u32, x: u32, y: u32) -> Result<(), AtlasError> {
 /// Earthlike worlds at n=512 and n=1024 top out at order 5 (17 rivers). The
 /// brief's order-6 band is empty, so the ladder starts at 5. Order 1 stays
 /// off until z 11, where a tile is small enough for creeks.
-fn min_strahler_order(z: u32) -> u16 {
+pub(super) fn min_strahler_order(z: u32) -> u16 {
     match z {
         0..=2 => 5,
         3..=4 => 4,
@@ -460,66 +420,127 @@ fn contour_levels(min_rel: f64, max_rel: f64, interval: i32) -> Vec<i32> {
 
 fn rivers(terrain: &AtlasTerrain, vectors: &TerrainVectors, z: u32, x: u32, y: u32) -> Vec<Drawn> {
     let min_order = min_strahler_order(z);
-    let expanded = expanded_rect(x, y);
+    // The piece bounds already include both banks. Expand the final
+    // pixel clip separately for each reach, even if its axis is off tile.
     let bounds = tile_lonlat_bounds(z, x, y, HALO_PX);
     let world = mercator_world_px(z);
     let gy = (f64::from(y) + 0.5) * TILE_PX;
     let lat = mercator_latitude(gy, world);
     let ground = super::ground_metres_per_pixel(z, lat, terrain.radius_m()).max(1.0);
     let coarse = (terrain.cell_size_m() / 8.0).clamp(250.0, 2_000.0);
-    let mut drawn = Vec::new();
+    let mut drawn: Vec<Drawn> = Vec::new();
     for river in &vectors.rivers {
         if river.order < min_order {
             continue;
         }
-        let step = river_sample_step(ground, river.channel_width_m);
-        let spans = if river.pieces.is_empty() {
-            (river.run_start..river.run_start + river.run_count)
-                .map(|run| (run, 0.0, f64::MAX))
-                .collect::<Vec<_>>()
-        } else {
-            let hits = river
-                .pieces
-                .iter()
-                .filter(|piece| piece_hits(piece, bounds))
-                .map(|piece| (piece.run, piece.s0, piece.s1))
-                .collect::<Vec<_>>();
-            merge_run_spans(&hits)
-        };
-        for (run, s0, s1) in spans {
-            let lonlat = terrain
+        // Pieces are emitted in run and arc order. Merge touching
+        // intervals (including their sampling halo) in one pass.
+        let mut hits = river
+            .pieces
+            .iter()
+            .filter(|piece| piece_hits(piece, bounds))
+            .peekable();
+        while let Some(piece) = hits.next() {
+            let (run, s0, mut s1) = (piece.run, piece.s0, piece.s1);
+            while let Some(next) = hits.next_if(|p| p.run == run && p.s0 <= s1 + 2. * coarse) {
+                s1 = next.s1;
+            }
+            let mut reaches = terrain
                 .rivers
-                .sample_run_span(run, step, s0 - coarse, s1 + coarse);
-            for part in split_dateline(&lonlat) {
-                let pixels = part
-                    .iter()
-                    .map(|point| lonlat_to_px(point[0], point[1], z, x))
-                    .collect::<Vec<_>>();
-                for clipped in clip_polyline(&pixels, expanded) {
-                    let simplified = douglas_peucker(&clipped, RIVER_SIMPLIFY_PX);
-                    let lonlat = simplified
-                        .iter()
-                        .map(|px| px_to_lonlat(z, px[0], px[1]))
-                        .collect::<Vec<_>>();
-                    for ring in split_dateline(&lonlat) {
-                        let ring = round_ring(&ring);
-                        if ring.len() < 2 {
-                            continue;
-                        }
-                        drawn.push(Drawn {
-                            props: Props::River {
-                                id: river.id.clone(),
-                                order: river.order,
-                                channel_width_m: river.channel_width_m,
-                            },
-                            ring,
-                        });
+                .section_spans(terrain.surface(), run, s0 - coarse, s1 + coarse)
+                .map(|(a, b, section, latitude)| {
+                    let width_m = section.width_m();
+                    let projected_width_m = projected_width(width_m, latitude, terrain.radius_m());
+                    let pixels = projected_width_m * world / WEB_MERCATOR_CIRCUMFERENCE;
+                    // Subpixel stretches share a single overview symbol and
+                    // label. Keep every section when zoomed in for inspection.
+                    let channel = (z > 8 || pixels >= 0.5).then_some(RiverChannel {
+                        width_m,
+                        mean_depth_m: section.mean_depth_m(),
+                        projected_width_m,
+                    });
+                    (a, b, channel)
+                })
+                .peekable();
+            while let Some((a, mut b, channel)) = reaches.next() {
+                if channel.is_none() {
+                    while let Some((_, end, _)) = reaches.next_if(|next| next.2.is_none()) {
+                        b = end;
                     }
                 }
+                let half = channel.map_or(0., |c| {
+                    c.projected_width_m * 0.5 * world / WEB_MERCATOR_CIRCUMFERENCE
+                });
+                let expanded = expanded_rect(x, y, HALO_PX + half);
+                let step = river_sample_step(ground, terrain.rivers.run_width(run));
+                let lonlat = terrain.rivers.sample_run_span(run, step, a, b);
+                clip_river(&mut drawn, river, channel, &lonlat, expanded, z, x);
             }
         }
     }
     drawn
+}
+
+fn clip_river(
+    drawn: &mut Vec<Drawn>,
+    river: &PreparedRiver,
+    channel: Option<RiverChannel>,
+    lonlat: &[[f64; 2]],
+    expanded: [f64; 4],
+    z: u32,
+    x: u32,
+) {
+    for part in split_dateline(lonlat) {
+        let pixels = part
+            .iter()
+            .map(|point| lonlat_to_px(point[0], point[1], z, x))
+            .collect::<Vec<_>>();
+        for clipped in clip_polyline(&pixels, expanded) {
+            let simplified = douglas_peucker(&clipped, RIVER_SIMPLIFY_PX);
+            let lonlat = simplified
+                .iter()
+                .map(|px| px_to_lonlat(z, px[0], px[1]))
+                .collect::<Vec<_>>();
+            for ring in split_dateline(&lonlat) {
+                let ring = round_ring(&ring);
+                if ring.len() < 2 {
+                    continue;
+                }
+                if channel.is_none() && join_overview(drawn, &river.id, &ring) {
+                    continue;
+                }
+                drawn.push(Drawn {
+                    props: Props::River {
+                        id: river.id.clone(),
+                        order: river.order,
+                        channel,
+                    },
+                    ring,
+                });
+            }
+        }
+    }
+}
+
+fn join_overview(drawn: &mut [Drawn], river_id: &str, ring: &[[f64; 2]]) -> bool {
+    let Some(last) = drawn.last_mut() else {
+        return false;
+    };
+    if matches!(&last.props, Props::River {id, channel: None,..} if id == river_id)
+        && last.ring.last() == ring.first()
+    {
+        last.ring.extend_from_slice(&ring[1..]);
+        return true;
+    }
+    false
+}
+
+pub(super) const WEB_MERCATOR_CIRCUMFERENCE: f64 = std::f64::consts::TAU * 6_378_137.0;
+
+// OpenLayers uses the EPSG:3857 equatorial radius even on other planets.
+// Project at the full reach midpoint so adjoining tiles get identical widths.
+fn projected_width(width: f64, latitude_rad: f64, radius_m: f64) -> f64 {
+    width * 6_378_137.0 / (radius_m * latitude_rad.cos().max(85.05112878_f64.to_radians().cos()))
 }
 
 /// Land cells whose region can meet the tile. Below zoom 8 the tile is empty.
@@ -609,27 +630,11 @@ fn draw_stream(z: u32, x: u32, line: &StreamLine, rect: [f64; 4]) -> Vec<Drawn> 
     drawn
 }
 
-fn merge_run_spans(spans: &[(u32, f64, f64)]) -> Vec<(u32, f64, f64)> {
-    let mut spans = spans.to_vec();
-    spans.sort_by(|left, right| left.0.cmp(&right.0).then(left.1.total_cmp(&right.1)));
-    let mut merged = Vec::new();
-    for (run, s0, s1) in spans {
-        if let Some((last_run, _, last_s1)) = merged.last_mut() {
-            if *last_run == run && s0 <= *last_s1 {
-                *last_s1 = last_s1.max(s1);
-                continue;
-            }
-        }
-        merged.push((run, s0, s1));
-    }
-    merged
-}
-
 /// Dense enough that a chord stays inside half a pixel, and never coarser than
 /// a fraction of the meander wavelength.
 fn river_sample_step(ground_m: f64, width_m: f64) -> f64 {
     let lambda = (12.0 * width_m).max(1_000.0);
-    let pixel = (ground_m * 0.2).max(4.0);
+    let pixel = (ground_m * 0.45).max(1.0);
     pixel.min(lambda / 8.0)
 }
 
@@ -648,41 +653,13 @@ fn finish_lattice(z: u32, x: u32, y: u32, lines: &[Vec<[f64; 2]>], props: Props)
                     continue;
                 }
                 drawn.push(Drawn {
-                    props: clone_props(&props),
+                    props: props.clone(),
                     ring,
                 });
             }
         }
     }
     drawn
-}
-
-fn clone_props(props: &Props) -> Props {
-    match props {
-        Props::Empty => Props::Empty,
-        Props::River {
-            id,
-            order,
-            channel_width_m,
-        } => Props::River {
-            id: id.clone(),
-            order: *order,
-            channel_width_m: *channel_width_m,
-        },
-        Props::Contour { elevation_m, index } => Props::Contour {
-            elevation_m: *elevation_m,
-            index: *index,
-        },
-        Props::Stream {
-            id,
-            order,
-            accumulation,
-        } => Props::Stream {
-            id: id.clone(),
-            order: *order,
-            accumulation: *accumulation,
-        },
-    }
 }
 
 fn march(nodes: &[Node], fields: &[f64]) -> Vec<Vec<[f64; 2]>> {
@@ -900,13 +877,13 @@ fn strict_rect(x: u32, y: u32) -> [f64; 4] {
     [min_x, min_y, min_x + TILE_PX, min_y + TILE_PX]
 }
 
-fn expanded_rect(x: u32, y: u32) -> [f64; 4] {
+fn expanded_rect(x: u32, y: u32, halo: f64) -> [f64; 4] {
     let strict = strict_rect(x, y);
     [
-        strict[0] - HALO_PX,
-        strict[1] - HALO_PX,
-        strict[2] + HALO_PX,
-        strict[3] + HALO_PX,
+        strict[0] - halo,
+        strict[1] - halo,
+        strict[2] + halo,
+        strict[3] + halo,
     ]
 }
 
@@ -1022,7 +999,9 @@ fn px_to_lonlat(z: u32, gx: f64, gy: f64) -> [f64; 2] {
 fn lonlat_to_px(lon: f64, lat: f64, z: u32, tile_x: u32) -> [f64; 2] {
     let world = mercator_world_px(z);
     let mut gx = (lon + 180.0) / 360.0 * world;
-    let tile_gx = f64::from(tile_x) * TILE_PX;
+    // Wrap relative to the tile centre. Using its left edge folds
+    // the eastern hemisphere out of the single zoom-zero tile.
+    let tile_gx = (f64::from(tile_x) + 0.5) * TILE_PX;
     if gx - tile_gx > world * 0.5 {
         gx -= world;
     } else if tile_gx - gx > world * 0.5 {
@@ -1131,30 +1110,11 @@ fn piece_hits(piece: &RiverPiece, bounds: (f64, f64, f64, f64)) -> bool {
 }
 
 fn lon_ranges_overlap(a0: f64, a1: f64, b0: f64, b1: f64) -> bool {
-    fn parts(min_lon: f64, max_lon: f64) -> Vec<(f64, f64)> {
-        if max_lon - min_lon >= 360.0 {
-            return vec![(-180.0, 180.0)];
-        }
-        let mut lo = min_lon;
-        let mut hi = max_lon;
-        while lo < -180.0 {
-            lo += 360.0;
-            hi += 360.0;
-        }
-        while lo > 180.0 {
-            lo -= 360.0;
-            hi -= 360.0;
-        }
-        if hi <= 180.0 {
-            vec![(lo, hi)]
-        } else {
-            vec![(lo, 180.0), (-180.0, hi - 360.0)]
-        }
-    }
-    let left = parts(a0, a1);
-    let right = parts(b0, b1);
-    left.iter()
-        .any(|a| right.iter().any(|b| a.0 <= b.1 && b.0 <= a.1))
+    // Both intervals are padded from positions in [-180, 180].
+    // A neighbouring copy suffices even at the antimeridian.
+    (a0 <= b1 && a1 >= b0)
+        || (a0 <= b1 + 360. && a1 >= b0 + 360.)
+        || (a0 <= b1 - 360. && a1 >= b0 - 360.)
 }
 
 fn douglas_peucker(points: &[[f64; 2]], epsilon: f64) -> Vec<[f64; 2]> {
@@ -1315,17 +1275,19 @@ fn encode_collection(features: &[Drawn]) -> Vec<u8> {
         out.push_str("{\"type\":\"Feature\",\"properties\":");
         match &feature.props {
             Props::Empty => out.push_str("{}"),
-            Props::River {
-                id,
-                order,
-                channel_width_m,
-            } => {
+            Props::River { id, order, channel } => {
                 out.push_str("{\"id\":");
                 push_json_string(&mut out, id);
                 out.push_str(",\"strahler_order\":");
                 out.push_str(&order.to_string());
-                out.push_str(",\"channel_width_m\":");
-                push_metres(&mut out, *channel_width_m);
+                if let Some(channel) = channel {
+                    out.push_str(",\"channel_width_m\":");
+                    push_metres(&mut out, channel.width_m);
+                    out.push_str(",\"mean_depth_m\":");
+                    push_metres(&mut out, channel.mean_depth_m);
+                    out.push_str(",\"projected_width_m\":");
+                    push_metres(&mut out, channel.projected_width_m);
+                }
                 out.push('}');
             }
             Props::Contour { elevation_m, index } => {
@@ -1384,12 +1346,7 @@ fn push_json_string(out: &mut String, value: &str) {
 }
 
 fn push_metres(out: &mut String, metres: f64) {
-    let rounded = (metres * 10.0).round() / 10.0;
-    if (rounded - rounded.round()).abs() < 1e-6 {
-        out.push_str(&format!("{}", rounded.round() as i64));
-    } else {
-        out.push_str(&format!("{rounded:.1}"));
-    }
+    out.push_str(&((metres * 1000.).round() / 1000.).to_string());
 }
 
 fn push_coord(out: &mut String, value: f64) {
@@ -1710,13 +1667,55 @@ mod tests {
     }
 
     #[test]
+    fn river_overview_preserves_both_hemispheres_and_wraps_at_the_dateline() {
+        let river = PreparedRiver {
+            id: "river:c8".into(),
+            order: 5,
+            pieces: vec![],
+        };
+        let mut lines = vec![];
+        clip_river(
+            &mut lines,
+            &river,
+            None,
+            &[[140., 3.], [170., 4.], [-170., 6.]],
+            expanded_rect(0, 0, HALO_PX),
+            0,
+            0,
+        );
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0].ring.first().unwrap()[0], 140.);
+        assert_eq!(lines[0].ring.last().unwrap(), &[180., 5.]);
+        assert_eq!(lines[1].ring.first().unwrap(), &[-180., 5.]);
+        assert_eq!(lines[1].ring.last().unwrap()[0], -170.);
+        assert!(lon_ranges_overlap(179.9, 180.1, -180., -179.));
+        assert!(!lon_ranges_overlap(165., 178., -180., -179.));
+    }
+
+    #[test]
+    fn river_projection_uses_planet_radius_and_latitude() {
+        let earth = 6_378_137.;
+        let width = 120.;
+        for (radius, latitude, expected) in [
+            (earth, 0., 120.),
+            (earth, 60., 240.),
+            (earth / 2., -60., 480.),
+            (earth * 2., 0., 60.),
+        ] {
+            assert!(
+                (projected_width(width, f64::to_radians(latitude), radius) - expected).abs() < 1e-9
+            );
+        }
+    }
+
+    #[test]
     fn river_filter_clip_and_edge_crossing_hold() {
         let terrain = fixture();
         let vectors = vectors();
         assert!(!vectors.rivers.is_empty(), "fixture has no rivers");
         for z in [0u32, 2, 4, 6, 8, 10, 12] {
             let min_order = min_strahler_order(z);
-            let (x, y) = river_tile(&vectors, z, min_order).unwrap_or((0, 0));
+            let (x, y) = river_tile(terrain, &vectors, z, min_order).unwrap_or((0, 0));
             let bytes =
                 render_terrain_vector_tile(terrain, &vectors, TerrainVectorLayer::Rivers, z, x, y)
                     .unwrap();
@@ -1730,7 +1729,21 @@ mod tests {
                     let lat = pair[1].as_f64().unwrap();
                     let px = lonlat_to_px(lon, lat, z, x);
                     assert!(
-                        inside_rect(px, expanded_rect(x, y), 0.05),
+                        inside_rect(
+                            px,
+                            expanded_rect(
+                                x,
+                                y,
+                                HALO_PX
+                                    + feature["properties"]["projected_width_m"]
+                                        .as_f64()
+                                        .unwrap_or(0.)
+                                        * 0.5
+                                        * mercator_world_px(z)
+                                        / WEB_MERCATOR_CIRCUMFERENCE
+                            ),
+                            0.05
+                        ),
                         "z{z} river coordinate outside the halo: {lon},{lat}"
                     );
                 }
@@ -1740,12 +1753,10 @@ mod tests {
         let river = vectors
             .rivers
             .iter()
-            .filter(|river| {
-                river.order < cutoff && river.pieces.iter().any(|piece| piece.lonlat.len() >= 2)
-            })
+            .filter(|river| river.order < cutoff && !river.pieces.is_empty())
             .max_by_key(|river| river.order)
             .expect("fixture has a river below the z2 cutoff");
-        if let Some((x, y)) = piece_tile(&river.pieces[0], 2) {
+        if let Some((x, y)) = piece_tile(terrain, &river.pieces[0], 2) {
             let low =
                 render_terrain_vector_tile(terrain, &vectors, TerrainVectorLayer::Rivers, 2, x, y)
                     .unwrap();
@@ -1759,7 +1770,7 @@ mod tests {
             );
         }
         let high_zoom = 12u32;
-        if let Some((x, y)) = piece_tile(&river.pieces[0], high_zoom) {
+        if let Some((x, y)) = piece_tile(terrain, &river.pieces[0], high_zoom) {
             let high = render_terrain_vector_tile(
                 terrain,
                 &vectors,
@@ -1782,7 +1793,9 @@ mod tests {
             .rivers
             .iter()
             .filter(|river| river.order >= min_strahler_order(8))
-            .find_map(|river| crossing_tiles(river, 8).map(|tiles| (river.id.as_str(), tiles)));
+            .find_map(|river| {
+                crossing_tiles(terrain, river, 8).map(|tiles| (river.id.as_str(), tiles))
+            });
         if let Some((id, ((x0, y0), (x1, y1)))) = crossing {
             for (x, y) in [(x0, y0), (x1, y1)] {
                 let bytes = render_terrain_vector_tile(
@@ -1804,24 +1817,37 @@ mod tests {
         }
     }
 
-    fn river_tile(vectors: &TerrainVectors, z: u32, min_order: u16) -> Option<(u32, u32)> {
+    fn river_tile(
+        terrain: &AtlasTerrain,
+        vectors: &TerrainVectors,
+        z: u32,
+        min_order: u16,
+    ) -> Option<(u32, u32)> {
         let river = vectors
             .rivers
             .iter()
             .find(|river| river.order >= min_order && !river.pieces.is_empty())?;
-        piece_tile(&river.pieces[0], z)
+        piece_tile(terrain, &river.pieces[0], z)
     }
 
-    fn piece_tile(piece: &RiverPiece, z: u32) -> Option<(u32, u32)> {
-        let point = piece.lonlat.first()?;
+    fn piece_tile(terrain: &AtlasTerrain, piece: &RiverPiece, z: u32) -> Option<(u32, u32)> {
+        let line = terrain
+            .rivers
+            .sample_run_span(piece.run, f64::MAX, piece.s0, piece.s1);
+        let point = line.first()?;
         Some(super::super::lon_lat_to_tile(point[0], point[1], z))
     }
 
-    fn crossing_tiles(river: &PreparedRiver, z: u32) -> Option<((u32, u32), (u32, u32))> {
+    fn crossing_tiles(
+        terrain: &AtlasTerrain,
+        river: &PreparedRiver,
+        z: u32,
+    ) -> Option<((u32, u32), (u32, u32))> {
         let n = 1u32 << z;
         for piece in &river.pieces {
-            let pixels = piece
-                .lonlat
+            let pixels = terrain
+                .rivers
+                .sample_run_span(piece.run, 1000., piece.s0, piece.s1)
                 .windows(2)
                 .flat_map(|pair| {
                     let a = lonlat_to_px(pair[0][0], pair[0][1], z, 0);

@@ -468,27 +468,13 @@ impl AtlasTerrain {
     ) -> SampleParts {
         let mut parts = self.sample_parts(p, ground_m, row);
         if carve {
-            parts.height = self.rivers.carve(
-                self.surface(),
-                p,
-                parts.height,
-                parts.relief,
-                ground_m,
-                parts.nearest,
-                parts.wet,
-                parts.canon,
-                parts.amplitude,
-            );
+            parts.height = self.carved_height(p, ground_m, &parts);
         }
         self.apply_class_pull(&mut parts.height, p, parts.cells, parts.weights);
         parts
     }
 
-    /// Height before and after the river carve, both before the class pull.
-    #[cfg(test)]
-    pub(super) fn carve_pair(&self, direction: [f64; 3], ground_m: f64) -> (f64, f64) {
-        let p = unit(direction);
-        let parts = self.sample_parts(p, ground_m, &mut RowDetail::default());
+    fn carved_height(&self, p: [f64; 3], ground_m: f64, parts: &SampleParts) -> f64 {
         let carved = self.rivers.carve(
             self.surface(),
             p,
@@ -500,7 +486,38 @@ impl AtlasTerrain {
             parts.canon,
             parts.amplitude,
         );
-        (parts.height, carved)
+        // A lake can extend beyond its nearest wet cell. Keep submerged
+        // terrain intact or the imagery shows a trench past the river mouth.
+        // Only check the water footprint where the bed actually cuts terrain.
+        if carved >= parts.height {
+            return carved;
+        }
+        // Ease the cut out at the coast over the last metre above
+        // sea level. At a lake, use its bank grade over 5% of a cell
+        // (at most 10 m vertically), including the footprint boundary.
+        let mut shore =
+            if parts.height < self.sea_m + 1. && self.ocean_support(parts.cells, parts.weights) {
+                self.sea_m - parts.height
+            } else {
+                -1.
+            };
+        if let Some(lake) = self.lake_at(parts.height, parts.cells, parts.weights) {
+            let band = (0.05 * self.cell_size_m * LAKE_BANK_GRADE).min(10.);
+            shore = shore.max(lake.shore() / band);
+        }
+        if shore >= 0. {
+            parts.height
+        } else {
+            carved + (parts.height - carved) * smoothstep(-1., 0., shore)
+        }
+    }
+
+    /// Height before and after the river carve, both before the class pull.
+    #[cfg(test)]
+    pub(super) fn carve_pair(&self, direction: [f64; 3], ground_m: f64) -> (f64, f64) {
+        let p = unit(direction);
+        let parts = self.sample_parts(p, ground_m, &mut RowDetail::default());
+        (parts.height, self.carved_height(p, ground_m, &parts))
     }
 
     fn sample_parts(&self, p: [f64; 3], ground_m: f64, row: &mut RowDetail) -> SampleParts {
@@ -558,6 +575,10 @@ impl AtlasTerrain {
         (sample.cover, sample.ice.extent >= 0.5)
     }
 
+    fn ocean_support(&self, cells: [u32; 4], weights: [f64; 4]) -> bool {
+        (0..4).any(|i| weights[i] > WEIGHT_EPS && self.ocean[cells[i] as usize] != 0)
+    }
+
     fn classify_weights(
         &self,
         p: [f64; 3],
@@ -567,8 +588,7 @@ impl AtlasTerrain {
         ground_m: f64,
     ) -> TerrainSample {
         let lake = self.lake_at(height, cells, weights);
-        let ocean = height < self.sea_m
-            && (0..4).any(|i| weights[i] > WEIGHT_EPS && self.ocean[cells[i] as usize] != 0);
+        let ocean = height < self.sea_m && self.ocean_support(cells, weights);
         let cover = if ocean {
             TerrainCover::Ocean
         } else if lake.is_some_and(|b| b.shore() > 0.) {

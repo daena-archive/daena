@@ -22,6 +22,12 @@ assert.equal(main.getText().getText(), "North Fork");
 assert.deepEqual(main.getStroke().getColor(), [43, 93, 113, 1]);
 assert.ok(main.getZIndex() > margin.getZIndex());
 assert.equal(riverStyle(reach, 320).getStroke().getWidth(), 1.25);
+reach.set("bank_fraction", 0.5);
+assert.equal(riverStyle(reach, 20)[1].getStroke().getWidth(), 17.6);
+reach.set("bank_fraction", 0);
+const mouth = riverStyle(reach, 20);
+assert.equal(mouth.getStroke().getWidth(), 20);
+assert.equal(mouth.getZIndex(), main.getZIndex());
 assert.equal(
   riverStyle(new Feature({ strahler_order: 1 }), 100)
     .getStroke()

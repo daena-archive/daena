@@ -90,7 +90,7 @@ impl TerrainVectors {
         let mut bytes = self.rivers.capacity() * std::mem::size_of::<PreparedRiver>();
         for river in &self.rivers {
             bytes += river.id.capacity();
-            bytes += river.pieces.capacity() * std::mem::size_of::<RiverPiece>();
+            bytes += river.pieces.len() * std::mem::size_of::<RiverPiece>();
         }
         bytes
     }
@@ -109,6 +109,7 @@ pub(super) struct RiverChannel {
     pub(super) width_m: f64,
     pub(super) mean_depth_m: f64,
     pub(super) projected_width_m: f64,
+    pub(super) bank_fraction: f32,
 }
 
 #[derive(Clone)]
@@ -445,40 +446,194 @@ fn rivers(terrain: &AtlasTerrain, vectors: &TerrainVectors, z: u32, x: u32, y: u
             while let Some(next) = hits.next_if(|p| p.run == run && p.s0 <= s1 + 2. * coarse) {
                 s1 = next.s1;
             }
-            let mut reaches = terrain
-                .rivers
-                .section_spans(terrain.surface(), run, s0 - coarse, s1 + coarse)
-                .map(|(a, b, section, latitude)| {
-                    let width_m = section.width_m();
-                    let projected_width_m = projected_width(width_m, latitude, terrain.radius_m());
-                    let pixels = projected_width_m * world / WEB_MERCATOR_CIRCUMFERENCE;
-                    // Subpixel stretches share a single overview symbol and
-                    // label. Keep every section when zoomed in for inspection.
-                    let channel = (z > 8 || pixels >= 0.5).then_some(RiverChannel {
-                        width_m,
-                        mean_depth_m: section.mean_depth_m(),
-                        projected_width_m,
-                    });
-                    (a, b, channel)
-                })
-                .peekable();
-            while let Some((a, mut b, channel)) = reaches.next() {
-                if channel.is_none() {
-                    while let Some((_, end, _)) = reaches.next_if(|next| next.2.is_none()) {
-                        b = end;
-                    }
+            let start = s0 - coarse;
+            let end = s1 + coarse;
+            let step = river_sample_step(ground, terrain.rivers.run_width(run));
+            let mut overview = None;
+            let mut draw = |a: f64, b: f64, channel: Option<RiverChannel>| {
+                if b <= a {
+                    return;
                 }
                 let half = channel.map_or(0., |c| {
                     c.projected_width_m * 0.5 * world / WEB_MERCATOR_CIRCUMFERENCE
                 });
                 let expanded = expanded_rect(x, y, HALO_PX + half);
-                let step = river_sample_step(ground, terrain.rivers.run_width(run));
                 let lonlat = terrain.rivers.sample_run_span(run, step, a, b);
                 clip_river(&mut drawn, river, channel, &lonlat, expanded, z, x);
+            };
+            for (reach, latitude) in
+                terrain
+                    .rivers
+                    .section_spans(terrain.surface(), run, start, end)
+            {
+                let projection = projected_width(1., latitude, terrain.radius_m());
+                let metres_per_pixel = WEB_MERCATOR_CIRCUMFERENCE / (projection * world);
+                let width = reach.section.width_m();
+                let pixels = width / metres_per_pixel;
+                let mut a = start.max(reach.start);
+                let mut b = end.min(reach.end);
+                if b <= a {
+                    continue;
+                }
+                let mut shore_end = None;
+                if (reach.to_water || reach.from_lake) && reach.end - reach.start > metres_per_pixel
+                {
+                    let shore = terrain.rivers.shore(terrain, run, &reach, z);
+                    // Leave a little overlap so the rounded end meets both
+                    // banks on oblique shores, without a line across the water.
+                    let exposed = if reach.from_lake {
+                        reach.end - shore
+                    } else {
+                        shore - reach.start
+                    };
+                    let inset = (reach.at(shore).width_m() * 0.25).min(exposed * 0.25);
+                    let endpoint = if reach.from_lake {
+                        a = a.max(shore + inset);
+                        shore + inset
+                    } else {
+                        b = b.min(shore - inset);
+                        shore - inset
+                    };
+                    shore_end = Some(endpoint);
+                }
+                if b <= a {
+                    continue;
+                }
+                if z <= 8 && pixels < 0.5 && reach.max_width() < 1.5 * metres_per_pixel {
+                    overview.get_or_insert((a, b)).1 = b;
+                    continue;
+                }
+                if let Some((lo, hi)) = overview.take() {
+                    draw(lo, hi, None);
+                }
+                draw_reach(
+                    &reach,
+                    a,
+                    b,
+                    shore_end,
+                    projection,
+                    metres_per_pixel,
+                    &mut draw,
+                );
+            }
+            if let Some((lo, hi)) = overview {
+                draw(lo, hi, None);
             }
         }
     }
     drawn
+}
+
+/// Approximate a varying channel with short overlapping round strokes only
+/// where its width is resolved. The subdivision belongs to the full reach,
+/// so clipping from either adjacent tile returns identical dimensions.
+fn draw_reach(
+    reach: &super::rivers::Reach,
+    a: f64,
+    b: f64,
+    shore_end: Option<f64>,
+    projection: f64,
+    metres_per_pixel: f64,
+    draw: &mut impl FnMut(f64, f64, Option<RiverChannel>),
+) {
+    let width = reach.section.width_m();
+    let steps = |s| {
+        let contact = reach.at(s);
+        let delta = (width - contact.width_m()).abs() / metres_per_pixel;
+        if width.max(contact.width_m()) < 1.5 * metres_per_pixel {
+            return 0;
+        }
+        // Limit bank movement to about one pixel per stroke. If only
+        // depth changes, resolve visible changes in the imagery colour.
+        let tint = |d: f64| d / (d + 3.);
+        let shade = (tint(contact.mean_depth_m()) - tint(reach.section.mean_depth_m())).abs();
+        if delta < 0.5 && shade < 0.1 {
+            return 0;
+        }
+        (0.8 * delta).max(10. * shade).ceil().clamp(3., 56.) as usize
+    };
+    // The mouth and outlet lose their pale margin as the banks end.
+    // Keep the full width of water, including the overlap at the shore.
+    let start = if reach.from_lake {
+        shore_end.unwrap_or(reach.start)
+    } else {
+        reach.start
+    };
+    let end = if reach.to_water {
+        shore_end.unwrap_or(reach.end)
+    } else {
+        reach.end
+    };
+    let bank_end = shore_end.filter(|&s| reach.at(s).width_m() >= 3. * metres_per_pixel);
+    let fade = (1.5 * width).min((end - start) * 0.35);
+    let opening = reach.from_lake && bank_end.is_some();
+    let closing = reach.to_water && bank_end.is_some();
+    let up = steps(reach.start);
+    let down = steps(reach.end);
+    let lo = if opening {
+        start + fade
+    } else if up > 0 {
+        reach.start + reach.taper()
+    } else {
+        start
+    };
+    let hi = if closing {
+        end - fade
+    } else if down > 0 {
+        reach.end - reach.taper()
+    } else {
+        end
+    };
+    let lo = lo.min(end);
+    let hi = hi.clamp(lo, end);
+    for (start, end, count) in [
+        (start, lo, if opening { 4 } else { up }),
+        (lo, hi, 1),
+        (hi, end, if closing { 4 } else { down }),
+    ] {
+        if count == 0 || end <= start || end <= a || start >= b {
+            continue;
+        }
+        let ds = (end - start) / count as f64;
+        let mut left = start;
+        for j in 1..=count {
+            let right = if j == count {
+                end
+            } else {
+                start + j as f64 * ds
+            };
+            if left < b && right > a {
+                let section = reach.at((left + right) * 0.5);
+                let bank_fraction = bank_end.map_or(1., |shore| {
+                    let distance = (left - shore).abs().min((right - shore).abs());
+                    super::smoothstep(0., fade, distance) as f32
+                });
+                draw(
+                    left.max(a),
+                    right.min(b),
+                    Some(RiverChannel {
+                        width_m: section.width_m(),
+                        mean_depth_m: section.mean_depth_m(),
+                        projected_width_m: section.width_m() * projection,
+                        bank_fraction,
+                    }),
+                );
+            }
+            left = right;
+        }
+    }
+}
+
+// Tapers produce many short strokes. Borrow the common unbroken
+// piece on both sides of projection instead of copying every vertex.
+fn river_parts(line: &[[f64; 2]]) -> impl Iterator<Item = std::borrow::Cow<'_, [[f64; 2]]>> {
+    use std::borrow::Cow;
+    let crosses = line.windows(2).any(|p| (p[0][0] - p[1][0]).abs() > 180.);
+    let plain = (!crosses && line.len() >= 2).then_some(Cow::Borrowed(line));
+    let split = crosses.then(|| split_dateline(line));
+    plain
+        .into_iter()
+        .chain(split.into_iter().flatten().map(Cow::Owned))
 }
 
 fn clip_river(
@@ -490,18 +645,23 @@ fn clip_river(
     z: u32,
     x: u32,
 ) {
-    for part in split_dateline(lonlat) {
+    for part in river_parts(lonlat) {
         let pixels = part
             .iter()
             .map(|point| lonlat_to_px(point[0], point[1], z, x))
             .collect::<Vec<_>>();
-        for clipped in clip_polyline(&pixels, expanded) {
+        let paths = if pixels.iter().all(|p| out_code(*p, expanded) == 0) {
+            vec![pixels]
+        } else {
+            clip_polyline(&pixels, expanded)
+        };
+        for clipped in paths {
             let simplified = douglas_peucker(&clipped, RIVER_SIMPLIFY_PX);
             let lonlat = simplified
                 .iter()
                 .map(|px| px_to_lonlat(z, px[0], px[1]))
                 .collect::<Vec<_>>();
-            for ring in split_dateline(&lonlat) {
+            for ring in river_parts(&lonlat) {
                 let ring = round_ring(&ring);
                 if ring.len() < 2 {
                     continue;
@@ -1287,6 +1447,10 @@ fn encode_collection(features: &[Drawn]) -> Vec<u8> {
                     push_metres(&mut out, channel.mean_depth_m);
                     out.push_str(",\"projected_width_m\":");
                     push_metres(&mut out, channel.projected_width_m);
+                    if channel.bank_fraction < 1. {
+                        out.push_str(",\"bank_fraction\":");
+                        out.push_str(&channel.bank_fraction.to_string());
+                    }
                 }
                 out.push('}');
             }
@@ -1671,7 +1835,7 @@ mod tests {
         let river = PreparedRiver {
             id: "river:c8".into(),
             order: 5,
-            pieces: vec![],
+            pieces: Box::default(),
         };
         let mut lines = vec![];
         clip_river(
@@ -1706,6 +1870,48 @@ mod tests {
                 (projected_width(width, f64::to_radians(latitude), radius) - expected).abs() < 1e-9
             );
         }
+    }
+
+    #[test]
+    fn river_taper_stays_continuous_when_clipped() {
+        let terrain = fixture();
+        let v = vectors();
+        let reach = v
+            .rivers
+            .iter()
+            .flat_map(|river| &river.pieces)
+            .flat_map(|piece| {
+                terrain
+                    .rivers
+                    .section_spans(terrain.surface(), piece.run, piece.s0, piece.s1)
+            })
+            .map(|(r, _)| r)
+            .find(|r| r.at(r.start).width_m() < 0.9 * r.section.width_m())
+            .expect("fixture includes a widening reach");
+        let start = reach.start;
+        let end = start + reach.taper();
+        let cut = start + 0.41 * reach.taper();
+        let widths = |a, b| {
+            let mut values = Vec::new();
+            draw_reach(
+                &reach,
+                a,
+                b,
+                None,
+                1.,
+                reach.section.width_m() / 50.,
+                &mut |_, _, channel| {
+                    values.push(channel.unwrap().width_m);
+                },
+            );
+            values
+        };
+        let full = widths(start, end);
+        assert!(full.len() >= 5 && full.windows(2).all(|pair| pair[0] < pair[1]));
+        let left = widths(start, cut);
+        let right = widths(cut, end);
+        assert!(full.starts_with(&left) && full.ends_with(&right));
+        assert_eq!(left.last(), right.first());
     }
 
     #[test]

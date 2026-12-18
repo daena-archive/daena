@@ -10,7 +10,7 @@ use daena_physical::hydro_claim::canonical_river_id;
 
 use daena_physical::products::RiverSection;
 use rayon::prelude::*;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use super::noise::{domain_seed, splitmix64};
 use super::smoothstep;
@@ -53,6 +53,11 @@ struct RunRec {
     half_cell_m: f32,
     max_width_m: f32,
     first_section: u32,
+    // Shared dimensions at pinned joins, or TOOL_SURFACE_NONE.
+    start_join: u32,
+    end_join: u32,
+    from_lake: bool,
+    to_water: bool,
     valley_m: f32,
     lambda_m: f32,
     amp_cap_m: f32,
@@ -61,8 +66,98 @@ struct RunRec {
 }
 
 impl RunRec {
+    fn set_bounds(&mut self, cell_m: f64, radius_m: f64) {
+        let width = f64::from(self.max_width_m);
+        // Round the wavelength up and the amplitude down so f32 storage
+        // cannot violate the slope limit at fractional channel widths.
+        let lambda = ((12.0 * width).max(MIN_MEANDER_M) as f32).next_up();
+        let slope_limit = MEANDER_SLOPE_LIMIT * f64::from(lambda) / std::f64::consts::TAU;
+        let mut amp_cap = (2.5 * width).min(0.2 * cell_m).min(slope_limit);
+        let valley = valley_width(width, cell_m);
+        if amp_cap + valley > 0.5 * cell_m {
+            amp_cap = (0.5 * cell_m - valley).max(0.0);
+        }
+        let reach = amp_cap + valley;
+        let reach_rad = (reach * 1.2) / radius_m;
+
+        self.valley_m = valley as f32;
+        self.lambda_m = lambda;
+        self.amp_cap_m = (amp_cap as f32).next_down().max(0.);
+        self.reach_rad_sq = (reach_rad * reach_rad) as f32;
+    }
+
     fn edge_count(&self) -> usize {
         self.count as usize / 4 - 1
+    }
+}
+
+/// The full edge survives tile clipping. Both sides of a boundary
+/// approach the same width and depth while retaining their own flow.
+#[derive(Clone, Copy)]
+pub(super) struct Reach {
+    pub start: f64,
+    pub end: f64,
+    pub section: RiverSection,
+    previous: Option<(f64, f64)>,
+    next: Option<(f64, f64)>,
+    pub from_lake: bool,
+    pub to_water: bool,
+}
+
+// The deeper section sets the junction depth. Start with the narrower
+// width and widen it as needed to pass both flows at no more than the
+// faster approach speed. Keep the engine's 2:1 minimum aspect ratio.
+// Both width and depth are bounded by the two physical sections.
+fn junction(a: RiverSection, b: RiverSection) -> (f64, f64) {
+    let depth = a.mean_depth_m().max(b.mean_depth_m());
+    let flow = a.discharge_m3s().max(b.discharge_m3s());
+    let speed = a.velocity_m_s().max(b.velocity_m_s());
+    let width = a
+        .width_m()
+        .min(b.width_m())
+        .max(2. * depth)
+        .max(flow / (depth * speed));
+    (width.min(a.width_m().max(b.width_m())), depth)
+}
+
+fn taper_length(width: f64, length: f64) -> f64 {
+    (6. * width).min(0.45 * length)
+}
+
+impl Reach {
+    pub fn max_width(&self) -> f64 {
+        self.section
+            .width_m()
+            .max(self.previous.map_or(0., |p| p.0))
+            .max(self.next.map_or(0., |p| p.0))
+    }
+
+    pub fn taper(&self) -> f64 {
+        taper_length(self.max_width(), self.end - self.start)
+    }
+
+    pub fn at(&self, s: f64) -> RiverSection {
+        let length = self.taper();
+        let (distance, other) = if s - self.start < length {
+            (s - self.start, self.previous)
+        } else if self.end - s < length {
+            (self.end - s, self.next)
+        } else {
+            return self.section;
+        };
+        let Some((width, depth)) = other else {
+            return self.section;
+        };
+        let t = smoothstep(0., length, distance);
+        // Both dimensions use the same blend. Their product, and
+        // width × depth^(3/2), cannot fall below both endpoint values.
+        // Thus neither speed nor Froude number overshoots.
+        RiverSection::from_dimensions(
+            self.section.discharge_m3s(),
+            lerp(width, self.section.width_m(), t),
+            lerp(depth, self.section.mean_depth_m(), t),
+        )
+        .unwrap_or(self.section)
     }
 }
 
@@ -78,6 +173,8 @@ struct RawRun {
     first_section: usize,
     points: Vec<[f64; 3]>,
     ocean_mouth: bool,
+    from_lake: bool,
+    to_water: bool,
 }
 
 /// Smoothed, meandered centre-lines and the per-cell segment index.
@@ -92,6 +189,7 @@ pub(super) struct RiverGeometry {
     bed: Vec<f32>,
     slope: Vec<f32>,
     runs: Vec<RunRec>,
+    joins: Vec<(f64, f64)>,
     rivers: Vec<RiverRec>,
     radius_m: f64,
     sea_m: f64,
@@ -119,8 +217,23 @@ impl RiverGeometry {
         // all five vertex buffers on the largest worlds.
         let mut run_count = 0;
         let mut edges = 0;
-        for river in &surface.rivers {
-            edges += river.sections.len();
+        // The engine starts tracing on dry land. Connect only real spills
+        // routed directly into a channel head, never a nearby closed basin.
+        let outlets: Vec<_> = surface
+            .rivers
+            .iter()
+            .map(|r| {
+                surface.neighbors(r.source_cell).into_iter().find(|&c| {
+                    c != TOOL_SURFACE_NONE
+                        && surface.overflowing_lake(c)
+                        && surface.receiver(c) == r.source_cell
+                        && !r.sections.is_empty()
+                })
+            })
+            .collect();
+        for (river, outlet) in surface.rivers.iter().zip(&outlets) {
+            edges += river.sections.len() + usize::from(outlet.is_some());
+            run_count += usize::from(outlet.is_some());
             run_count += river
                 .cells
                 .iter()
@@ -137,11 +250,24 @@ impl RiverGeometry {
         let mut runs = Vec::with_capacity(run_count);
         let mut rivers = Vec::with_capacity(surface.rivers.len());
         let mut segs = Vec::with_capacity(vertices - run_count);
-        let mut max_valley_m = 0.0f32;
-        let mut max_width_m = 0.0f32;
 
         for (surface_index, river) in surface.rivers.iter().enumerate() {
-            let raw_runs = river_runs(surface, river, &junctions);
+            let mut raw_runs = river_runs(surface, river, &junctions);
+            if let Some(wet) = outlets[surface_index] {
+                raw_runs.insert(
+                    0,
+                    RawRun {
+                        first_section: 0,
+                        points: vec![
+                            surface.direction_of(wet),
+                            surface.direction_of(river.source_cell),
+                        ],
+                        ocean_mouth: false,
+                        from_lake: true,
+                        to_water: false,
+                    },
+                );
+            }
             if raw_runs.is_empty() {
                 continue;
             }
@@ -162,6 +288,8 @@ impl RiverGeometry {
                         river: rivers.len() as u32,
                         width,
                         first_section: raw.first_section as u32,
+                        from_lake: raw.from_lake,
+                        to_water: raw.to_water,
                         seed,
                         cell_m,
                         radius_m,
@@ -174,8 +302,6 @@ impl RiverGeometry {
                     &mut slope,
                     &mut runs,
                     &mut segs,
-                    &mut max_valley_m,
-                    &mut max_width_m,
                 );
             }
             let run_count = runs.len() as u32 - run_start;
@@ -191,6 +317,16 @@ impl RiverGeometry {
             });
         }
 
+        drop(outlets);
+        drop(junctions);
+        let joins = link_runs(surface, &rivers, &mut runs);
+        let mut max_valley_m = 0.0f32;
+        let mut max_width_m = 0.0f32;
+        for run in &mut runs {
+            run.set_bounds(cell_m, radius_m);
+            max_valley_m = max_valley_m.max(run.valley_m);
+            max_width_m = max_width_m.max(run.max_width_m);
+        }
         let index = build_index(surface, &xyz, &segs, &runs, cell_m, radius_m);
         Self {
             index,
@@ -201,6 +337,7 @@ impl RiverGeometry {
             bed,
             slope,
             runs,
+            joins,
             rivers,
             radius_m,
             sea_m,
@@ -219,6 +356,7 @@ impl RiverGeometry {
         bytes += self.arc.capacity() * std::mem::size_of::<f32>();
         bytes += self.bed.capacity() * std::mem::size_of::<f32>();
         bytes += self.slope.capacity() * std::mem::size_of::<f32>();
+        bytes += self.joins.capacity() * std::mem::size_of::<(f64, f64)>();
         bytes += self.runs.capacity() * std::mem::size_of::<RunRec>();
         bytes += self.rivers.capacity() * std::mem::size_of::<RiverRec>();
         bytes
@@ -423,7 +561,8 @@ impl RiverGeometry {
         let s_start = s_start.clamp(0.0, length);
         let s_end = s_end.clamp(s_start, length);
         let step = step_m.max(1.0);
-        let mut samples = Vec::new();
+        let count = ((s_end - s_start) / step).ceil() as usize;
+        let mut samples = Vec::with_capacity(count + 1);
         let mut s = s_start;
         while s < s_end {
             if let Some(direction) = self.displaced_direction(run_index as usize, s) {
@@ -459,7 +598,7 @@ impl RiverGeometry {
                 (!pieces.is_empty()).then(|| ExportedRiver {
                     id: canonical_river_id(river.source_cell),
                     order: river.order,
-                    pieces,
+                    pieces: pieces.into_boxed_slice(),
                 })
             })
             .collect()
@@ -527,8 +666,41 @@ impl RiverGeometry {
         lo
     }
 
+    fn reach(&self, surface: &ToolSurface, run: &RunRec, edge: usize) -> Reach {
+        let sections = self.sections(surface, run);
+        let section = sections[edge];
+        let previous = if edge > 0 {
+            Some(junction(sections[edge - 1], section))
+        } else {
+            self.joins.get(run.start_join as usize).copied()
+        };
+        let next = if edge + 1 < sections.len() {
+            Some(junction(section, sections[edge + 1]))
+        } else {
+            self.joins.get(run.end_join as usize).copied()
+        };
+        Reach {
+            start: self.boundary(run, edge),
+            end: self.boundary(run, edge + 1),
+            section,
+            previous,
+            next,
+            from_lake: run.from_lake,
+            to_water: run.to_water && edge + 1 == sections.len(),
+        }
+    }
+
     fn section(&self, surface: &ToolSurface, run: &RunRec, s: f64) -> RiverSection {
-        self.sections(surface, run)[self.edge_at(run, s)]
+        let edge = self.edge_at(run, s);
+        // Most raster samples lie in the uniform middle of a reach.
+        // Avoid fetching either neighbouring run on that hot path.
+        let a = self.boundary(run, edge);
+        let b = self.boundary(run, edge + 1);
+        let section = self.sections(surface, run)[edge];
+        if (s - a).min(b - s) >= taper_length(f64::from(run.max_width_m.next_up()), b - a) {
+            return section;
+        }
+        self.reach(surface, run, edge).at(s)
     }
 
     pub(super) fn run_width(&self, index: u32) -> f64 {
@@ -541,21 +713,48 @@ impl RiverGeometry {
         index: u32,
         start: f64,
         end: f64,
-    ) -> impl Iterator<Item = (f64, f64, RiverSection, f64)> + 'a {
+    ) -> impl Iterator<Item = (Reach, f64)> + 'a {
         let run = &self.runs[index as usize];
-        let sections = self.sections(surface, run);
         (self.edge_at(run, start)..=self.edge_at(run, end)).filter_map(move |i| {
-            let a = start.max(self.boundary(run, i));
-            let b = end.min(self.boundary(run, i + 1));
-            if b <= a {
-                return None;
-            }
-            let mid = (self.boundary(run, i) + self.boundary(run, i + 1)) * 0.5;
+            let reach = self.reach(surface, run, i);
+            let mid = (reach.start + reach.end) * 0.5;
             let latitude = self.displaced_direction(index as usize, mid)?[2]
                 .clamp(-1., 1.)
                 .asin();
-            Some((a, b, sections[i], latitude))
+            Some((reach, latitude))
         })
+    }
+
+    /// Intersect the terminal curve with the same epoch and zoom dependent
+    /// water mask as the imagery. Always bracket on the full reach so a tile
+    /// that contains only its wet tail cannot produce a second mouth.
+    pub(super) fn shore(
+        &self,
+        terrain: &super::AtlasTerrain,
+        run: u32,
+        reach: &Reach,
+        z: u32,
+    ) -> f64 {
+        let (water, land) = if reach.from_lake {
+            (reach.start, reach.end)
+        } else {
+            (reach.end, reach.start)
+        };
+        let mut row = super::RowDetail::default();
+        let wet = |s| {
+            let Some(p) = self.displaced_direction(run as usize, s) else {
+                return false;
+            };
+            let ground =
+                super::ground_metres_per_pixel(z, p[2].clamp(-1., 1.).asin(), self.radius_m);
+            let parts = terrain.elevation_parts(super::unit(p), ground, true, &mut row);
+            (parts.height < terrain.sea_m && terrain.ocean_support(parts.cells, parts.weights))
+                || terrain
+                    .lake_at(parts.height, parts.cells, parts.weights)
+                    .is_some_and(|lake| lake.shore() > 0.)
+        };
+        let tolerance = super::ground_metres_per_pixel(z, 0., self.radius_m) * 0.01;
+        first_shore(land, water, tolerance, wet)
     }
 
     /// Pick the displaced channel, including hairlines. Inspect considers
@@ -905,6 +1104,8 @@ struct LineFrame {
 }
 
 struct RunBuild {
+    from_lake: bool,
+    to_water: bool,
     first_section: u32,
     river: u32,
     width: f64,
@@ -929,8 +1130,6 @@ fn push_run(
     slope_out: &mut Vec<f32>,
     runs: &mut Vec<RunRec>,
     segs: &mut Vec<Seg>,
-    max_valley_m: &mut f32,
-    max_width_m: &mut f32,
 ) {
     let start = xyz.len() as u32;
     let mut canon = Vec::with_capacity(points.len());
@@ -958,25 +1157,38 @@ fn push_run(
         return;
     }
     let half_cell = 0.5 * build.cell_m;
+    // The synthetic outlet starts in open water. Its upstream control
+    // is the lake stage, never the submerged bottom. Carry the grade to
+    // the first dry river section without propagating a bathymetric pit.
+    if build.from_lake {
+        let wet = surface.cell_at_direction(points[0]);
+        if let Some(lake) = surface.lake(surface.lake_id(wet)) {
+            let stage = f64::from(lake.level_mm) / 1000.;
+            let last = points.len() - 1;
+            let downstream = if stage < build.sea_m + BED_ABOVE_SEA_M {
+                sunk[last].min(stage)
+            } else {
+                sunk[last].clamp(build.sea_m + BED_ABOVE_SEA_M, stage)
+            };
+            for (i, &s) in arc.iter().enumerate() {
+                canon[i] = lerp(stage, canon[last], s / length);
+                sunk[i] = lerp(stage, downstream, s / length);
+            }
+        }
+    }
     // Running minimum of the sunk series. Slope still uses the raw canonical.
     if build.first_section > 0 {
         if let Some(&upstream) = bed_out.last() {
             sunk[0] = sunk[0].min(f64::from(upstream));
         }
     }
-    let bed = bed_profile(&sunk, &arc, build.sea_m, half_cell, ocean_mouth);
+    let bed = if build.from_lake {
+        // An inland spill can be below global sea level.
+        sunk
+    } else {
+        bed_profile(&sunk, &arc, build.sea_m, half_cell, ocean_mouth)
+    };
     let slope = smooth_slope(&canon, &arc, SLOPE_SMOOTH_CELLS * build.cell_m);
-    // Round the wavelength up and the amplitude down so f32 storage
-    // cannot violate the slope limit at fractional channel widths.
-    let lambda = ((12.0 * f64::from(build.width as f32)).max(MIN_MEANDER_M) as f32).next_up();
-    let slope_limit = MEANDER_SLOPE_LIMIT * f64::from(lambda) / std::f64::consts::TAU;
-    let mut amp_cap = (2.5 * build.width).min(0.2 * build.cell_m).min(slope_limit);
-    let valley = valley_width(build.width, build.cell_m);
-    if amp_cap + valley > 0.5 * build.cell_m {
-        amp_cap = (0.5 * build.cell_m - valley).max(0.0);
-    }
-    let reach = amp_cap + valley;
-    let reach_rad = (reach * 1.2) / build.radius_m;
     for point in points {
         xyz.push([point[0] as f32, point[1] as f32, point[2] as f32]);
     }
@@ -995,8 +1207,6 @@ fn push_run(
             run: run_index,
         });
     }
-    *max_valley_m = max_valley_m.max(valley as f32);
-    *max_width_m = max_width_m.max(build.width as f32);
     runs.push(RunRec {
         start,
         count: points.len() as u32,
@@ -1005,10 +1215,15 @@ fn push_run(
         half_cell_m: half_cell as f32,
         max_width_m: build.width as f32,
         first_section: build.first_section,
-        valley_m: valley as f32,
-        lambda_m: lambda,
-        amp_cap_m: (amp_cap as f32).next_down().max(0.),
-        reach_rad_sq: (reach_rad * reach_rad) as f32,
+        start_join: TOOL_SURFACE_NONE,
+        end_join: TOOL_SURFACE_NONE,
+        from_lake: build.from_lake,
+        to_water: build.to_water,
+        // Computed after linking, once the widest bank is known.
+        valley_m: 0.,
+        lambda_m: 0.,
+        amp_cap_m: 0.,
+        reach_rad_sq: 0.,
         seed: build.seed,
     });
 }
@@ -1314,6 +1529,83 @@ fn meander_seed(domain: u64, source_cell: u32) -> u64 {
     hash
 }
 
+// Walk from the exposed channel into water. Searching from the wet
+// end instead can draw across a bay when the curve crosses a spit.
+fn first_shore(land: f64, water: f64, tolerance: f64, mut wet: impl FnMut(f64) -> bool) -> f64 {
+    if wet(land) {
+        return land;
+    }
+    let mut dry = land;
+    for i in 1..=8 {
+        let mut inside = lerp(land, water, f64::from(i) / 8.);
+        if !wet(inside) {
+            dry = inside;
+            continue;
+        }
+        for _ in 0..20 {
+            if (dry - inside).abs() <= tolerance {
+                break;
+            }
+            let mid = (dry + inside) * 0.5;
+            if wet(mid) {
+                inside = mid;
+            } else {
+                dry = mid;
+            }
+        }
+        return (dry + inside) * 0.5;
+    }
+    water
+}
+
+/// A river id depends on trace order. Follow the greatest discharge
+/// across a junction and leave room for the other tributaries' banks.
+fn link_runs(surface: &ToolSurface, rivers: &[RiverRec], runs: &mut [RunRec]) -> Vec<(f64, f64)> {
+    let river = |run: &RunRec| &surface.rivers[rivers[run.river as usize].surface_index as usize];
+    let last =
+        |run: &RunRec| river(run).sections[run.first_section as usize + run.edge_count() - 1];
+    let mut arrivals = HashMap::new();
+    for (index, run) in runs.iter().enumerate() {
+        if run.to_water || run.from_lake {
+            continue;
+        }
+        let end = run.first_section as usize + run.edge_count();
+        let cell = river(run).cells[end];
+        arrivals
+            .entry(cell)
+            .and_modify(|(main, side): &mut (usize, f64)| {
+                let candidate = last(run);
+                let incumbent = last(&runs[*main]);
+                if candidate.discharge_m3s() > incumbent.discharge_m3s() {
+                    *side = side.max(incumbent.width_m());
+                    *main = index;
+                } else {
+                    *side = side.max(candidate.width_m());
+                }
+            })
+            .or_insert((index, 0.));
+    }
+    let mut joins = Vec::with_capacity(arrivals.len());
+    for i in 0..runs.len() {
+        let run = &runs[i];
+        if run.from_lake {
+            continue;
+        }
+        let source = river(run).cells[run.first_section as usize];
+        if let Some(&(up, side)) = arrivals.get(&source) {
+            let b = river(run).sections[run.first_section as usize];
+            let (width, depth) = junction(last(&runs[up]), b);
+            let width = width.max(side);
+            runs[i].max_width_m = runs[i].max_width_m.max(width as f32);
+            runs[up].max_width_m = runs[up].max_width_m.max(width as f32);
+            runs[i].start_join = joins.len() as u32;
+            runs[up].end_join = joins.len() as u32;
+            joins.push((width, depth));
+        }
+    }
+    joins
+}
+
 /// Engine paths already end at the first wet receiver or confluence.
 /// Each slice overlaps its neighbour at the junction, sharing no edges.
 fn river_runs(
@@ -1332,6 +1624,8 @@ fn river_runs(
                     .map(|&c| surface.direction_of(c))
                     .collect(),
                 ocean_mouth: surface.ocean(cell),
+                from_lake: false,
+                to_water: surface.ocean(cell) || surface.wet_lake(cell),
             });
             first_section = i;
         }
@@ -1370,7 +1664,7 @@ pub(super) struct ExportedPiece {
 pub(super) struct ExportedRiver {
     pub id: String,
     pub order: u16,
-    pub pieces: Vec<ExportedPiece>,
+    pub pieces: Box<[ExportedPiece]>,
 }
 
 fn push_local_pieces(
@@ -1646,6 +1940,128 @@ mod tests {
     }
 
     #[test]
+    fn bank_transitions_keep_local_flow_and_reach_midpoints() {
+        let small = RiverSection::from_dimensions(12., 10., 1.).unwrap();
+        let large = RiverSection::from_dimensions(1000., 100., 10.).unwrap();
+        for length in [50., 20_000.] {
+            let reach = Reach {
+                start: 0.,
+                end: length,
+                section: large,
+                previous: Some(junction(small, large)),
+                next: Some(junction(large, small)),
+                from_lake: false,
+                to_water: false,
+            };
+            assert_eq!(reach.at(length * 0.5), large);
+            let contact = junction(small, large);
+            assert!(contact.0 > small.width_m() && contact.0 < large.width_m());
+            assert_eq!(reach.at(0.).width_m(), contact.0);
+            assert_eq!(reach.at(length).width_m(), contact.0);
+            let mut last = contact.0;
+            for j in 1..=32 {
+                let s = reach.taper() * f64::from(j) / 32.;
+                let local = reach.at(s);
+                assert!(local.width_m() > last && local.width_m() <= large.width_m());
+                assert!((local.width_m() - reach.at(length - s).width_m()).abs() < 1e-9);
+                assert!(
+                    (local.width_m() * local.mean_depth_m() * local.velocity_m_s()
+                        - large.discharge_m3s())
+                    .abs()
+                        < 1e-9
+                );
+                assert!(
+                    local.velocity_m_s() <= large.velocity_m_s().max(small.velocity_m_s()) + 1e-12
+                );
+                let regime = |s: RiverSection| s.velocity_m_s().powi(2) / s.mean_depth_m();
+                assert!(regime(local) <= regime(small).max(regime(large)) + 1e-12);
+                last = local.width_m();
+            }
+        }
+    }
+
+    #[test]
+    fn shoreline_follows_first_water_contact_in_both_directions() {
+        let wet = |x: f64| (20.0..40.).contains(&x) || x >= 70.;
+        assert!((first_shore(0., 100., 0.001, wet) - 20.).abs() < 0.001);
+        assert!((first_shore(100., 0., 0.001, |s| wet(100. - s)) - 80.).abs() < 0.001);
+        assert_eq!(first_shore(0., 100., 0.001, |_| true), 0.);
+        assert_eq!(first_shore(100., 0., 0.001, |_| false), 0.);
+    }
+
+    #[test]
+    fn water_connections_end_at_the_rendered_shore() {
+        let t = terrain_fixture();
+        let counts = check_shores(t, &TerrainVectors::new(t));
+        assert!(
+            counts.into_iter().all(|n| n > 0),
+            "inlets, ocean mouths and outlets: {counts:?}"
+        );
+    }
+
+    fn check_shores(t: &crate::terrain::AtlasTerrain, v: &TerrainVectors) -> [usize; 3] {
+        use super::super::{
+            vectors::{draw_tile, Props},
+            TerrainCover,
+        };
+        let g = &t.rivers;
+        let surface = t.surface();
+        let mut counts = [0; 3];
+        for (idx, run) in g.runs.iter().enumerate() {
+            if !run.from_lake && !run.to_water {
+                continue;
+            }
+            let river = &surface.rivers[g.rivers[run.river as usize].surface_index as usize];
+            let kind = if run.from_lake {
+                2
+            } else {
+                usize::from(surface.ocean(river.mouth_cell))
+            };
+            if counts[kind] >= 3 {
+                continue;
+            }
+            let reach = g.reach(surface, run, run.edge_count() - 1);
+            let sign = if run.from_lake { 1. } else { -1. };
+            let width = reach.section.width_m();
+            let shore = g.shore(t, idx as u32, &reach, 12);
+            let p = g.displaced_direction(idx, shore).unwrap();
+            let (lon, lat) = lonlat_of(p);
+            if lat.abs() > 80. {
+                continue;
+            }
+            let px = ground_metres_per_pixel(12, lat.to_radians(), t.radius_m());
+            let cover = |s| t.sample_pixel(g.displaced_direction(idx, s).unwrap(), px).1;
+            assert_eq!(cover(shore + sign * px * 0.25), TerrainCover::Land);
+            assert_ne!(cover(shore - sign * px * 0.25), TerrainCover::Land);
+            let (x, y) = lon_lat_to_tile(lon, lat, 12);
+            let lines = draw_tile(t, v, TerrainVectorLayer::Rivers, 12, x, y).unwrap();
+            let id = canonical_river_id(river.source_cell);
+            let mut nearest = f64::INFINITY;
+            for line in lines {
+                if !matches!(&line.props, Props::River{id:found,..} if found==&id) {
+                    continue;
+                }
+                let [lon, lat] = if run.from_lake {
+                    line.ring[0]
+                } else {
+                    *line.ring.last().unwrap()
+                };
+                nearest = nearest.min(great_circle(
+                    p,
+                    direction_from_degrees(lon, lat),
+                    t.radius_m(),
+                ));
+            }
+            assert!(
+                nearest <= 0.5 * width + px,
+                "river {id}, shore gap {nearest}, width {width}"
+            );
+            counts[kind] += 1;
+        }
+        counts
+    }
+
+    #[test]
     fn river_sections_follow_custom_planets() {
         use crate::terrain::AtlasTerrain;
         use daena_physical::{
@@ -1664,11 +2080,37 @@ mod tests {
                 ..PlanetaryConfiguration::earth_like()
             };
             let settings = Settings::from_parts(831429, preset, 64, radius, 0, planet);
+            let world = settings.world_settings().unwrap();
+            let gravity = world.planet.atmosphere(world.radius_m).gravity_m_s2();
             let source = generate(settings, &mut daena_physical::NoopProgress).unwrap();
             let terrain = AtlasTerrain::from_source(source.source(), None).unwrap();
             assert_eq!(terrain.radius_m(), radius as f64);
             let geometry = &terrain.rivers;
             let vectors = TerrainVectors::new(&terrain);
+            let counts = check_shores(&terrain, &vectors);
+            assert!(
+                counts.iter().sum::<usize>() > 0,
+                "no shoreline at radius {radius}"
+            );
+            let mut transitions = 0;
+            let mut min_aspect = f64::INFINITY;
+            for run in &geometry.runs {
+                for edge in 0..run.edge_count() {
+                    let reach = geometry.reach(terrain.surface(), run, edge);
+                    for s in [reach.start, reach.end] {
+                        let local = reach.at(s);
+                        if local.width_m() == reach.section.width_m() {
+                            continue;
+                        }
+                        transitions += 1;
+                        min_aspect = min_aspect.min(local.width_m() / local.mean_depth_m());
+                        assert_eq!(local.discharge_m3s(), reach.section.discharge_m3s());
+                        assert!(local.velocity_m_s().powi(2) <= gravity * local.mean_depth_m());
+                    }
+                }
+            }
+            assert!(min_aspect >= 2. - 1e-10, "width/depth {min_aspect}");
+            assert!(transitions > 0, "no transitions at radius {radius}");
             let mut checked = 0;
             for (index, run) in geometry.runs.iter().enumerate() {
                 let river = &terrain.surface().rivers
@@ -1735,19 +2177,60 @@ mod tests {
         let surface = terrain.surface();
         let mut edges = 0;
         let mut joins = 0;
+        let mut incoming = HashMap::<u32, Vec<(RiverSection, bool)>>::new();
+        for run in &geometry.runs {
+            if !run.from_lake && !run.to_water {
+                let path =
+                    &surface.rivers[geometry.rivers[run.river as usize].surface_index as usize];
+                let cell = path.cells[run.first_section as usize + run.edge_count()];
+                let section = geometry.section(surface, run, f64::from(run.length_m));
+                incoming
+                    .entry(cell)
+                    .or_default()
+                    .push((section, run.end_join != TOOL_SURFACE_NONE));
+            }
+        }
         for (index, run) in geometry.runs.iter().enumerate() {
             let river = &surface.rivers[geometry.rivers[run.river as usize].surface_index as usize];
             let first = run.first_section as usize;
-            for (i, (a, b, section, _)) in geometry
+            for (i, (reach, _)) in geometry
                 .section_spans(surface, index as u32, 0., f64::MAX)
                 .enumerate()
             {
+                let Reach {
+                    start: a,
+                    end: b,
+                    section,
+                    ..
+                } = reach;
                 assert_eq!(section, river.sections[first + i]);
                 assert_eq!(section, geometry.section(surface, run, (a + b) * 0.5));
-                edges += 1;
+                edges += usize::from(!run.from_lake);
+            }
+            if run.from_lake {
+                let start = geometry.displaced_direction(index, 0.).unwrap();
+                let wet = surface.cell_at_direction(start);
+                assert!(surface.overflowing_lake(wet));
+                assert_eq!(surface.receiver(wet), river.source_cell);
+                let stage = f64::from(surface.lake(surface.lake_id(wet)).unwrap().level_mm) / 1000.;
+                assert_eq!(geometry.bed[run.start as usize], stage as f32);
+                continue;
             }
             if first > 0 {
                 joins += 1;
+                let downstream = geometry.section(surface, run, 0.);
+                let arrivals = &incoming[&river.cells[first]];
+                assert_eq!(arrivals.iter().filter(|(_, main)| *main).count(), 1);
+                for &(upstream, main) in arrivals {
+                    assert!(upstream.width_m() <= downstream.width_m());
+                    if main {
+                        assert_eq!(upstream.width_m(), downstream.width_m());
+                        assert_eq!(upstream.mean_depth_m(), downstream.mean_depth_m());
+                        assert!(arrivals
+                            .iter()
+                            .all(|(s, _)| s.discharge_m3s() <= upstream.discharge_m3s()));
+                    }
+                }
                 let [lon, lat] = direction_lonlat(surface.direction_of(river.cells[first]));
                 let sample = terrain.inspect_sample(
                     (lon * 1e6).round() as i32,
@@ -1807,7 +2290,13 @@ mod tests {
         let surface = terrain.surface();
         let mut checked = 0;
         for (index, run) in g.runs.iter().enumerate() {
-            for (a, b, section, _) in g.section_spans(surface, index as u32, 0., f64::MAX) {
+            for (reach, _) in g.section_spans(surface, index as u32, 0., f64::MAX) {
+                let Reach {
+                    start: a,
+                    end: b,
+                    section,
+                    ..
+                } = reach;
                 let s = a + (b - a) * 0.25;
                 let p = g.displaced_direction(index, s).unwrap();
                 let [lon, lat] = direction_lonlat(p);
@@ -1990,6 +2479,7 @@ mod tests {
         let mut checked = 0usize;
         let mut failed = 0usize;
         let mut floor_bound = 0usize;
+        let mut submerged = 0usize;
         let mut worst = 0.0f64;
         let mut worst_msg = String::new();
         for zoom in [10u32, 12] {
@@ -2041,10 +2531,28 @@ mod tests {
                         "carve raised z{zoom} order {order} s {s:.0} by {}",
                         carved - plain
                     );
+                    // A shoreline can cross the nearest dry cell. On the
+                    // submerged side the original bed must survive intact.
+                    if terrain.classify(frame.position, plain).0 != super::super::TerrainCover::Land
+                    {
+                        assert_eq!(carved, plain, "trench beyond the shore");
+                        submerged += 1;
+                        s += 400.;
+                        continue;
+                    }
                     // Shoulders are the uncarved field. At `±V` this river's blend is
                     // already back to that field; a second river must not decide it.
                     let plus_h = terrain.carve_pair(plus, ground).0;
                     let minus_h = terrain.carve_pair(minus, ground).0;
+                    // The two shoulders must also lie on dry land. The
+                    // interpolated bank can cross a dry parent cell.
+                    if [(plus, plus_h), (minus, minus_h)]
+                        .into_iter()
+                        .any(|(p, h)| terrain.classify(p, h).0 != super::super::TerrainCover::Land)
+                    {
+                        s += 400.;
+                        continue;
+                    }
                     checked += 1;
                     let over = (carved - plus_h).max(carved - minus_h);
                     if over > 0.5 {
@@ -2073,6 +2581,7 @@ mod tests {
         println!(
             "valley checks {checked} unbound failures {failed} sea-floor {floor_bound} ({floor_rate:.6}) worst {worst:.2} m {worst_msg}"
         );
+        assert!(submerged > 0, "no submerged approaches checked");
         assert!(checked > 10, "valley checks {checked}");
         assert!(
             failed == 0,

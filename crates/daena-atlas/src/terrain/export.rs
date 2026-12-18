@@ -316,12 +316,19 @@ impl TileRegion<'_> {
                 }
                 if let Some(path) = path.finish() {
                     let (color, width) = line_style(layer, &line.props, view);
-                    if matches!(line.props, Props::River { .. }) && width >= 4. {
-                        stroke(tile, &path, [81, 135, 144, 255], width);
-                        interiors.push((path, color, width - 2. * (width * 0.12).clamp(0.75, 3.)));
-                    } else {
-                        stroke(tile, &path, color, width);
+                    if let Props::River { channel, .. } = line.props {
+                        let bank = channel.map_or(1., |c| c.bank_fraction);
+                        let margin =
+                            (width - 3.).clamp(0., 1.) * (width * 0.12).clamp(0.75, 3.) * bank;
+                        if margin > 0. {
+                            stroke(tile, &path, [81, 135, 144, 255], width);
+                        }
+                        if width > 3. {
+                            interiors.push((path, color, width - 2. * margin));
+                            continue;
+                        }
                     }
+                    stroke(tile, &path, color, width);
                 }
             }
             for (path, color, width) in interiors {
@@ -672,7 +679,77 @@ mod tests {
             .filter(|(r, i, _)| i + 2 < r.cells.len())
             .max_by(|a, b| a.2.width_m().total_cmp(&b.2.width_m()))
             .unwrap();
-        let (lat, lon) = t.surface().cell_lat_lon_degrees(river.cells[i]);
+        let surface = t.surface();
+        let (lat, lon) = match std::env::var("ATLAS_RIVER_SITE").as_deref() {
+            Ok("transition") => {
+                // Find the largest change from a dominant inflow to the
+                // outgoing section at a pinned junction.
+                let mut junctions = std::collections::BTreeMap::new();
+                for r in &surface.rivers {
+                    junctions.insert(r.mouth_cell, (0., 0., 0.));
+                }
+                for r in &surface.rivers {
+                    for (j, s) in r.sections.iter().enumerate() {
+                        if let Some(entry) = junctions.get_mut(&r.cells[j + 1]) {
+                            if s.discharge_m3s() > entry.0 {
+                                entry.0 = s.discharge_m3s();
+                                entry.1 = s.width_m();
+                            }
+                        }
+                        if let Some(entry) = junctions.get_mut(&r.cells[j]) {
+                            entry.2 = s.width_m();
+                        }
+                    }
+                }
+                let (cell, (_, up, down)) = junctions
+                    .into_iter()
+                    .filter(|&(cell, (_, up, down))| {
+                        up > 0. && down > 0. && surface.cell_lat_lon_degrees(cell).0.abs() < 65.
+                    })
+                    .max_by(|(_, (_, a, b)), (_, (_, c, d))| {
+                        (a - b).abs().total_cmp(&(c - d).abs())
+                    })
+                    .unwrap();
+                println!("inflow={up:.1}m outgoing={down:.1}m");
+                surface.cell_lat_lon_degrees(cell)
+            }
+            Ok("shore") => {
+                let path = surface
+                    .rivers
+                    .iter()
+                    .filter(|r| {
+                        surface.wet_lake(r.mouth_cell)
+                            && !r.sections.is_empty()
+                            && surface.cell_lat_lon_degrees(r.mouth_cell).0.abs() < 70.
+                    })
+                    .max_by(|a, b| {
+                        a.sections
+                            .last()
+                            .unwrap()
+                            .width_m()
+                            .total_cmp(&b.sections.last().unwrap().width_m())
+                    })
+                    .unwrap();
+                let mut wet = surface.direction_of(path.mouth_cell);
+                let mut dry = surface.direction_of(path.cells[path.cells.len() - 2]);
+                for _ in 0..16 {
+                    let p = super::super::unit(std::array::from_fn(|k| wet[k] + dry[k]));
+                    let ground =
+                        super::super::ground_metres_per_pixel(12, p[2].asin(), t.radius_m());
+                    if t.sample_pixel(p, ground).1 == super::super::TerrainCover::Land {
+                        dry = p;
+                    } else {
+                        wet = p;
+                    }
+                }
+                (
+                    wet[2].asin().to_degrees(),
+                    wet[1].atan2(wet[0]).to_degrees(),
+                )
+            }
+            _ => surface.cell_lat_lon_degrees(river.cells[i]),
+        };
+        println!("site={lat} {lon}");
         println!(
             "n={n} {preset} epoch={offset} prepare={prepare:.2}ms geometry={} vectors={} widest_inland={:.2}m",
             t.river_geometry_bytes(), v.storage_bytes(), section.width_m()
@@ -811,7 +888,9 @@ mod tests {
                     .total_cmp(&b.sections.last().unwrap().width_m())
             })
             .unwrap();
-        let (lat, lon) = surface.cell_lat_lon_degrees(river.mouth_cell);
+        // The routing endpoint can be a full tile offshore. Test the
+        // visible approach at the final land cell instead.
+        let (lat, lon) = surface.cell_lat_lon_degrees(river.cells[river.cells.len() - 2]);
         let (rx, ry) = super::super::lon_lat_to_tile(lon, lat, 8);
         for (z, x, y, role, layer) in [
             (2, 0, 2, "coastlines", Layer::Coastline),

@@ -107,9 +107,11 @@ export function riverVectorStyle(
       : channel < 1
         ? "#2e5868"
         : [Math.round(60 - 34 * depth), Math.round(120 - 54 * depth), Math.round(138 - 51 * depth), 1];
-    const margin = width >= 4 ? Math.min(3, Math.max(0.75, width * 0.12)) : 0;
+    // Shoreline contacts keep the channel open as the shallow banks disappear.
+    const bank = Number(feature.get("bank_fraction") ?? 1);
+    const margin = Math.min(1, Math.max(0, width - 3)) * Math.min(3, Math.max(0.75, width * 0.12)) * bank;
     const main = new Style({
-      zIndex: margin ? 1 : 0,
+      zIndex: width > 3 ? 1 : 0,
       stroke: new Stroke({ color, width: width - 2 * margin, lineCap: "round", lineJoin: "round" }),
       text: label
         ? new Text({

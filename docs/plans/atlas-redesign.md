@@ -149,15 +149,30 @@ and use the same captured world, epoch and layer selection throughout.
 Use the captured epoch’s directed river sections in Imagery, Elevation,
 inspection and regional Imagery PNGs. Anchor the main channel and its
 tributaries at their shared cell. Each incoming section ends there.
-The next section carries the combined flow. Keep the first lake or
-ocean cell as the endpoint.
+The next section carries the combined flow. The first lake or ocean
+cell remains the routing endpoint. End the visible channel at the
+rendered shoreline and let its bank highlights fade into open water.
+Connect an outlet to its lake only where an overflowing lake cell
+drains directly into the channel head. Use the lake surface to set
+the outlet grade. Preserve the submerged bed beyond the shore.
+Defer deltas and distributary channels until sediment transport can
+support them.
 
-Use the engine’s width and mean depth for the cut. Project the width at
-the reach midpoint with the planet’s radius so adjacent tiles agree.
+Use the engine’s width and mean depth in the middle of each reach.
+At each junction, ease the largest inflow and the outgoing channel
+toward a common width and depth. Use the deeper of the two sections
+and a width that can carry the combined flow without exceeding the
+faster section’s speed. Leave room for wider side tributaries.
+Retain the engine’s minimum width-to-depth
+ratio of two. Keep each section’s routed discharge and derive local
+speed from its changing cross-sectional area. The cut, inspection
+and channel drawing share this transition.
+Project widths with the planet’s radius and reach midpoint latitude
+so adjacent tiles agree.
 Preserve a minimum stroke for unresolved rivers and use order for
 overview visibility. Combine consecutive subpixel stretches at overview
-scales. Show a lighter margin when the channel is at least four pixels
-wide. The deeper colour in Imagery indicates relative depth.
+scales. Fade in a lighter margin between three and four pixels of
+width. The deeper colour in Imagery indicates relative depth.
 
 Studio reports orbital mean width, depth, speed and discharge. The arrow
 and bearing follow the local downstream tangent of the displayed curve.

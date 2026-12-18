@@ -42,10 +42,10 @@ function cli(resolution, source, geojson, extra = []) {
   );
 }
 
-// DAENAPW2 header: 260 fixed bytes plus a six-step schedule (96 bytes), then
+// DAENAPW2 header: 264 fixed bytes plus a six-step schedule (96 bytes), then
 // one i32 elevation per canonical cube cell (6 * n^2).
 function sourceBytes(resolution) {
-  return 260 + 6 * 16 + 4 * 6 * resolution ** 2;
+  return 264 + 6 * 16 + 4 * 6 * resolution ** 2;
 }
 
 function checkGeoJson(path) {

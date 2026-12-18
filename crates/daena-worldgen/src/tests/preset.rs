@@ -119,6 +119,7 @@ fn earthlike_is_the_default_world() {
     assert_eq!(p.precipitation_scale, d.precipitation_scale);
     assert_eq!(p.mean_density_kg_m3, d.mean_density_kg_m3);
     assert_eq!(p.surface_pressure_pa, d.surface_pressure_pa);
+    assert_eq!(p.ocean_salinity_mg_kg, d.ocean_salinity_mg_kg);
 }
 
 #[test]

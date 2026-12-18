@@ -329,6 +329,7 @@ impl Args {
 struct PlanetOverrides {
     mean_density_kg_m3: Option<u32>,
     surface_pressure_pa: Option<u32>,
+    ocean_salinity_mg_kg: Option<u32>,
     star_luminosity: Option<f64>,
     star_mass: Option<f64>,
     orbit_au: Option<f64>,
@@ -346,6 +347,9 @@ impl PlanetOverrides {
         PlanetSettings {
             mean_density_kg_m3: self.mean_density_kg_m3.unwrap_or(base.mean_density_kg_m3),
             surface_pressure_pa: self.surface_pressure_pa.unwrap_or(base.surface_pressure_pa),
+            ocean_salinity_mg_kg: self
+                .ocean_salinity_mg_kg
+                .unwrap_or(base.ocean_salinity_mg_kg),
             star_luminosity: self.star_luminosity.unwrap_or(base.star_luminosity),
             star_mass: self.star_mass.unwrap_or(base.star_mass),
             orbit_au: self.orbit_au.unwrap_or(base.orbit_au),
@@ -369,6 +373,16 @@ fn take_planet_flag(
     planet: &mut PlanetOverrides,
 ) -> Result<bool, WorldError> {
     let parsed = match flag {
+        "--salinity-g-kg" => {
+            let salt = parse_f64(tokens, index, flag)? * 1000.;
+            if !(0.0..=42000.0).contains(&salt) || (salt - salt.round()).abs() > 1e-8 {
+                return Err(WorldError::InvalidSettings(
+                    "salinity must be 0–42 g/kg with at most three decimal places".into(),
+                ));
+            }
+            planet.ocean_salinity_mg_kg = Some(salt.round() as u32);
+            return Ok(true);
+        }
         "--density-kg-m3" | "--pressure-pa" => {
             let value = take_value(tokens, index, flag)?
                 .parse::<u32>()
@@ -975,6 +989,19 @@ fn push_planet(out: &mut String, planet: &PlanetSettings, radius_m: f64) {
         "surface_pressure_pa",
         f64::from(planet.surface_pressure_pa),
     );
+    out.push(',');
+    let sea = planet.ocean_properties();
+    push_f64(
+        out,
+        "ocean_salinity_g_kg",
+        f64::from(planet.ocean_salinity_mg_kg) / 1000.,
+    );
+    out.push(',');
+    push_f64(out, "ocean_freezing_c", sea.freezing_c);
+    out.push(',');
+    push_f64(out, "ocean_density_kg_m3", sea.density_kg_m3);
+    out.push(',');
+    push_f64(out, "ocean_specific_heat_j_kg_k", sea.specific_heat_j_kg_k);
     out.push(',');
     push_f64(out, "gravity_m_s2", air.gravity_m_s2());
     out.push(',');

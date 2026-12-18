@@ -1,8 +1,7 @@
 //! Monthly sea ice. Thickness is volume divided by ocean area (including leads).
 //! A positive thickness increment releases heat into the local energy balance.
 
-pub(super) const FREEZE_C: f64 = -1.8;
-const ICE_KG_M3: f64 = 910.0;
+pub(super) const ICE_KG_M3: f64 = 910.0;
 const FUSION_J_M3: f64 = ICE_KG_M3 * 334_000.0;
 
 const CONDUCTIVITY: f64 = 2.1; // W/(m K)
@@ -43,7 +42,7 @@ impl PackBalance {
         self.phase_m -= h;
     }
 
-    pub(super) fn record(&mut self, dt: f64, t: f64, h: f64, ocean: f64) {
+    pub(super) fn record(&mut self, freezing_c: f64, dt: f64, t: f64, h: f64, ocean: f64) {
         // A single ice-free month rules out a perennial reservoir.
         if h == 0. {
             self.initial_m = 0.;
@@ -53,12 +52,12 @@ impl PackBalance {
         }
         // Using the corrected air temperature removes the local thermal
         // response from the implicit growth law in advance().
-        let cold = dt * CONDUCTIVITY * (FREEZE_C - t).max(0.);
+        let cold = dt * CONDUCTIVITY * (freezing_c - t).max(0.);
         self.cold_j_m += cold;
         self.phase_m += h;
         // Estimate melt for a compact pack. Do not extrapolate the lower
         // heat uptake of a thin, partly open predictor into thick ice.
-        self.melt_j_m2 += dt * (basal_heat(ocean) + SURFACE_TRANSFER * (t - FREEZE_C).max(0.));
+        self.melt_j_m2 += dt * (basal_heat(ocean) + SURFACE_TRANSFER * (t - freezing_c).max(0.));
     }
 
     pub(super) fn seed(self, h: f64, limit: f64) -> f64 {
@@ -81,9 +80,9 @@ fn basal_heat(ocean: f64) -> f64 {
     GEOTHERMAL + ocean.max(0.0) * super::SEA_ICE_INSULATION
 }
 
-/// Mean ocean depth converted to the thickness of the same mass of ice.
-pub(super) fn limit_m(depth_m: f64) -> f64 {
-    depth_m * (1025.0 / ICE_KG_M3)
+/// Only the water fraction can freeze. Salt stays in the ocean reservoir.
+pub(super) fn limit_m(depth_m: f64, sea: crate::OceanProperties) -> f64 {
+    depth_m * (sea.water_kg_m3 / ICE_KG_M3)
 }
 
 #[inline]
@@ -100,14 +99,16 @@ pub(super) fn cover(h: f64, limit: f64) -> f64 {
 /// Hold the incoming air temperature fixed for this estimate. The
 /// energy solve alone decides how much actually melts.
 #[inline]
-pub(super) fn potential_melt(air: f64, fraction: f64, dt: f64) -> f64 {
-    (air - FREEZE_C).max(0.0) * fraction * (SURFACE_TRANSFER / FUSION_J_M3) * dt
+pub(super) fn potential_melt(above_freezing: f64, fraction: f64, dt: f64) -> f64 {
+    above_freezing.max(0.0) * fraction * (SURFACE_TRANSFER / FUSION_J_M3) * dt
 }
 
 /// Apply after heat transport. With ocean share w and local response 1/k,
 /// k (T - T*) = w rho L (h' - h) / dt, even on a mixed coast.
 #[inline]
+#[allow(clippy::too_many_arguments)]
 pub(super) fn advance(
+    freezing_c: f64,
     h: &mut f64,
     air: f64,
     water: f64,
@@ -116,7 +117,7 @@ pub(super) fn advance(
     sea: f64,
     limit: f64,
 ) -> f64 {
-    if limit == 0.0 || water == 0.0 || (*h == 0.0 && air >= FREEZE_C) {
+    if limit == 0.0 || water == 0.0 || (*h == 0.0 && air >= freezing_c) {
         return air;
     }
     let response = water / k;
@@ -125,7 +126,7 @@ pub(super) fn advance(
     // temperature. Remove it before solving for conduction from the top.
     let fraction = cover(*h, limit);
     let basal = basal_heat(sea) * fraction;
-    let forcing = FREEZE_C - air + response * basal;
+    let forcing = freezing_c - air + response * basal;
     let resistance = 1.0 / SURFACE_TRANSFER + response;
     let metres = dt / FUSION_J_M3;
     let change = if forcing > 0.0 {
@@ -185,12 +186,52 @@ mod tests {
     use super::*;
     use crate::climate::{insulated_capacity, B_FEEDBACK, GAMMA_ZONAL};
 
+    // Synthetic transition for the isolated heat-balance fixtures.
+    const FREEZE_C: f64 = -1.8;
     const MONTH: f64 = 31_557_600.0 / 12.0;
+
+    #[test]
+    fn salinity_shifts_freezing_and_thaw_without_changing_latent_heat() {
+        let mut last_freezing = 1.;
+        let mut last_storage = f64::INFINITY;
+        for salt in [0, 10_000, 35_000, 42_000] {
+            let sea = crate::PlanetSettings {
+                ocean_salinity_mg_kg: salt,
+                ..Default::default()
+            }
+            .ocean_properties();
+            let freeze = sea.freezing_c;
+            let storage = sea.volumetric_heat_j_m3_k() * crate::climate::ocean::LAYER_M;
+            assert!(freeze < last_freezing && storage < last_storage);
+            last_freezing = freeze;
+            last_storage = storage;
+            let limit = limit_m(0.01, sea);
+            let available = 0.01 * sea.density_kg_m3 * (1. - f64::from(salt) / 1e6);
+            assert!((limit * ICE_KG_M3 - available).abs() < 1e-12);
+            let wet = 0.35;
+            let mut h = 0.;
+            let k = insulated_capacity(1. - wet, 0., storage) / MONTH + B_FEEDBACK;
+            for t in [freeze + 0.1, freeze] {
+                assert_eq!(advance(freeze, &mut h, t, wet, k, MONTH, 0., limit), t);
+                assert_eq!(h, 0.);
+            }
+            let cold = freeze - 0.5;
+            let after = advance(freeze, &mut h, cold, wet, k, MONTH, 0., limit);
+            assert_eq!(h, limit);
+            assert_eq!(cover(h, limit), 1.);
+            let joules = wet * available * 334_000.;
+            assert!(((after - cold) * k * MONTH - joules).abs() < 1e-6);
+            let warm = freeze + 2.;
+            let after = advance(freeze, &mut h, warm, wet, k, MONTH, 0., limit);
+            assert_eq!(h, 0.);
+            assert!(((warm - after) * k * MONTH - joules).abs() < 1e-6);
+        }
+    }
 
     #[test]
     fn geothermal_heat_balances_conduction_and_is_charged_once() {
         for h in [10., 500.] {
-            let limit = limit_m(2000.);
+            let limit = limit_m(2000., crate::PlanetSettings::default().ocean_properties());
             let basal = GEOTHERMAL * cover(h, limit);
             let balanced = FREEZE_C - basal * (h / CONDUCTIVITY + 1. / SURFACE_TRANSFER);
             for dt in [MONTH / 10., MONTH * 10.] {
@@ -200,7 +241,16 @@ mod tests {
                 let background = balanced - water * GEOTHERMAL / k;
                 for offset in [-1., 0., 1.] {
                     let mut ice = h;
-                    let result = advance(&mut ice, balanced + offset, water, k, dt, 0., limit);
+                    let result = advance(
+                        FREEZE_C,
+                        &mut ice,
+                        balanced + offset,
+                        water,
+                        k,
+                        dt,
+                        0.,
+                        limit,
+                    );
                     let total = GEOTHERMAL + FUSION_J_M3 * (ice - h) / dt;
                     assert!((k * (result - background - offset) - water * total).abs() < 1e-9);
                     if offset == 0. {
@@ -218,9 +268,15 @@ mod tests {
         let seed = |summer, summer_months, heat, end, limit| {
             let mut pack = PackBalance::new(2.);
             pack.before_heat(2.);
-            pack.record((12. - summer_months) * MONTH, FREEZE_C - 20., 5., heat);
+            pack.record(
+                FREEZE_C,
+                (12. - summer_months) * MONTH,
+                FREEZE_C - 20.,
+                5.,
+                heat,
+            );
             pack.before_heat(end);
-            pack.record(summer_months * MONTH, summer, end, heat);
+            pack.record(FREEZE_C, summer_months * MONTH, summer, end, heat);
             pack.seed(end, limit)
         };
         let cold = FREEZE_C - 20.;
@@ -234,9 +290,9 @@ mod tests {
         assert!(seed(thaw, 1., 0., 5., 2000.) > seed(thaw, 4., 0., 5., 2000.));
         let mut seasonal = PackBalance::new(1.);
         seasonal.before_heat(1.);
-        seasonal.record(MONTH, 2., 0., 0.);
+        seasonal.record(FREEZE_C, MONTH, 2., 0., 0.);
         seasonal.before_heat(0.);
-        seasonal.record(11. * MONTH, cold, 3., 0.);
+        seasonal.record(FREEZE_C, 11. * MONTH, cold, 3., 0.);
         assert_eq!(seasonal.seed(3., 2000.), 3.);
     }
 
@@ -247,16 +303,16 @@ mod tests {
         for after in [2.5, 3.] {
             let mut pack = PackBalance::new(2.);
             pack.before_heat(3.);
-            pack.record(MONTH * 11., -20., 4., 0.);
+            pack.record(FREEZE_C, MONTH * 11., -20., 4., 0.);
             pack.before_heat(4.);
-            pack.record(MONTH, 0., after, 0.);
+            pack.record(FREEZE_C, MONTH, 0., after, 0.);
             assert_eq!(pack.seed(after, 1000.), after);
         }
         // Export can empty the cell even if ice grows back in the
         // same energy step, before the monthly snapshot is taken.
         let mut broken = PackBalance::new(1.);
         broken.before_heat(0.);
-        broken.record(12. * MONTH, -20., 2., 0.);
+        broken.record(FREEZE_C, 12. * MONTH, -20., 2., 0.);
         assert_eq!(broken.seed(2., 1000.), 2.);
     }
 
@@ -288,10 +344,10 @@ mod tests {
                     (0.001, 12.0, 12.0),
                 ] {
                     let mut h = initial;
-                    let k = insulated_capacity(1.0 - water, cover(h, 100.0)) / dt
+                    let k = insulated_capacity(1.0 - water, cover(h, 100.0), 2.1e8) / dt
                         + B_FEEDBACK
                         + GAMMA_ZONAL;
-                    let result = advance(&mut h, air, water, k, dt, sea, 100.0);
+                    let result = advance(FREEZE_C, &mut h, air, water, k, dt, sea, 100.0);
                     assert!(h >= 0.0 && h.is_finite());
                     let heat = water * (h - initial) * FUSION_J_M3 / dt;
                     assert!((k * (result - air) - heat).abs() < 1e-9);
@@ -305,19 +361,23 @@ mod tests {
 
     #[test]
     fn shallow_water_cannot_release_heat_after_it_freezes_through() {
-        let limit = limit_m(0.02);
+        let sea = crate::PlanetSettings::default().ocean_properties();
+        let limit = limit_m(0.02, sea);
         let mut h = 0.0;
         let air = -30.0;
         let water = 0.4;
         let k = 10.0;
-        let first = advance(&mut h, air, water, k, MONTH, 0.0, limit);
+        let first = advance(FREEZE_C, &mut h, air, water, k, MONTH, 0.0, limit);
         assert_eq!(h, limit);
         assert_eq!(cover(h, limit), 1.0);
-        let joules = water * 0.02 * 1025.0 * 334_000.0;
+        let joules = water * 0.02 * sea.water_kg_m3 * 334_000.0;
         assert!(((first - air) * k * MONTH - joules).abs() < 1e-6);
-        assert_eq!(advance(&mut h, air, water, k, MONTH, 0.0, limit), air);
+        assert_eq!(
+            advance(FREEZE_C, &mut h, air, water, k, MONTH, 0.0, limit),
+            air
+        );
         assert_eq!(h, limit);
-        let warm = advance(&mut h, 20.0, water, k, MONTH, 0.0, limit);
+        let warm = advance(FREEZE_C, &mut h, 20.0, water, k, MONTH, 0.0, limit);
         assert_eq!(h, 0.0);
         assert!(((20.0 - warm) - (first - air)).abs() < 1e-10);
     }
@@ -329,12 +389,15 @@ mod tests {
         // Keep both reservoirs intact so the area effect is observable.
         let dt = MONTH / 100.0;
         let air = 1.0;
-        let a = advance(&mut sparse, air, 1.0, 50.0, dt, 0.0, 100.0);
-        let b = advance(&mut pack, air, 1.0, 50.0, dt, 0.0, 100.0);
+        let a = advance(FREEZE_C, &mut sparse, air, 1.0, 50.0, dt, 0.0, 100.0);
+        let b = advance(FREEZE_C, &mut pack, air, 1.0, 50.0, dt, 0.0, 100.0);
         assert!(sparse > 0.0 && pack > 0.0 && b < a && a < air);
         assert!(0.05 - sparse < 2.0 - pack);
         let mut bare = 0.0;
-        assert_eq!(advance(&mut bare, air, 1.0, 50.0, dt, 500.0, 100.0), air);
+        assert_eq!(
+            advance(FREEZE_C, &mut bare, air, 1.0, 50.0, dt, 500.0, 100.0),
+            air
+        );
         assert_eq!(bare, 0.0);
     }
 
@@ -343,32 +406,53 @@ mod tests {
         let mut thin = 0.0;
         let mut thick = 2.0;
         let cold = -10.0;
-        let released = advance(&mut thin, cold, 1.0, 50.0, MONTH, 0.0, 100.0);
-        advance(&mut thick, cold, 1.0, 50.0, MONTH, 0.0, 100.0);
+        let released = advance(FREEZE_C, &mut thin, cold, 1.0, 50.0, MONTH, 0.0, 100.0);
+        advance(FREEZE_C, &mut thick, cold, 1.0, 50.0, MONTH, 0.0, 100.0);
         assert!(released > cold && thin > thick - 2.0 && thick > 2.0);
         let warm = 8.0;
-        let partial = advance(&mut thick, warm, 1.0, 50.0, MONTH, 0.0, 100.0);
-        let exhausted = advance(&mut thin, warm, 1.0, 50.0, MONTH, 0.0, 100.0);
+        let partial = advance(FREEZE_C, &mut thick, warm, 1.0, 50.0, MONTH, 0.0, 100.0);
+        let exhausted = advance(FREEZE_C, &mut thin, warm, 1.0, 50.0, MONTH, 0.0, 100.0);
         assert_eq!(thin, 0.0);
         assert!(thick > 0.0 && thick < 2.0);
         assert!(partial < exhausted && exhausted < warm);
-        assert_eq!(advance(&mut thin, warm, 1.0, 50.0, MONTH, 0.0, 100.0), warm);
+        assert_eq!(
+            advance(FREEZE_C, &mut thin, warm, 1.0, 50.0, MONTH, 0.0, 100.0),
+            warm
+        );
     }
 
     #[test]
     fn longer_winters_grow_more_ice_and_ocean_heat_can_melt_from_below() {
         let mut land = 0.0;
         assert_eq!(
-            advance(&mut land, -40.0, 0.0, 10.0, MONTH, 0.0, 100.0),
+            advance(FREEZE_C, &mut land, -40.0, 0.0, 10.0, MONTH, 0.0, 100.0),
             -40.0
         );
         assert_eq!(land, 0.0);
         let mut short = 1.0;
         let mut long = short;
         let mut basal = short;
-        advance(&mut short, -5.0, 1.0, 50.0, MONTH / 4.0, 0.0, 100.0);
-        advance(&mut long, -5.0, 1.0, 50.0, MONTH * 4.0, 0.0, 100.0);
-        advance(&mut basal, -5.0, 1.0, 50.0, MONTH, 60.0, 100.0);
+        advance(
+            FREEZE_C,
+            &mut short,
+            -5.0,
+            1.0,
+            50.0,
+            MONTH / 4.0,
+            0.0,
+            100.0,
+        );
+        advance(
+            FREEZE_C,
+            &mut long,
+            -5.0,
+            1.0,
+            50.0,
+            MONTH * 4.0,
+            0.0,
+            100.0,
+        );
+        advance(FREEZE_C, &mut basal, -5.0, 1.0, 50.0, MONTH, 60.0, 100.0);
         assert!(long > short && short > 1.0 && basal < 1.0);
         assert!(
             cover(long, 100.0) > cover(short, 100.0) && cover(short, 100.0) > cover(basal, 100.0)

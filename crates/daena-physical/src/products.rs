@@ -722,7 +722,7 @@ pub(crate) fn build_view_raster(
                         precipitation: sample(&world.climate.p_annual_mm),
                         summer_precipitation: summer.1,
                         winter_precipitation: winter.1,
-                        runoff: sample(&world.climate.runoff_mm),
+                        runoff: world.sample_runoff_mm(direction),
                         pet: sample(&world.climate.pet_annual_mm),
                         maritime: coarse.sample_bilinear(&world.climate_field.maritime, direction),
                         wind_east: clamped_i32(annual_wind.0 / 12.0),

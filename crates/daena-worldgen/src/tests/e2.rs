@@ -136,6 +136,7 @@ fn custom_atmosphere_is_reproducible_across_workers_and_epochs() {
     let mut planet = settings(Preset::Shattered, 5, 64);
     planet.planet.mean_density_kg_m3 = 3456;
     planet.planet.surface_pressure_pa = 187_500;
+    planet.planet.ocean_salinity_mg_kg = 16_375;
     planet.radius_m = 8_000_000.;
     let run = |threads| {
         rayon::ThreadPoolBuilder::new()

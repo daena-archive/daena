@@ -84,6 +84,8 @@ pub struct PlanetSettings {
     pub mean_density_kg_m3: u32,
     /// Reference air pressure at sea level, Pa.
     pub surface_pressure_pa: u32,
+    /// Absolute salinity of the ocean in milligrams of salt per kg of solution.
+    pub ocean_salinity_mg_kg: u32,
     /// Star luminosity in solar units.
     pub star_luminosity: f64,
     /// Star mass in solar units.
@@ -111,6 +113,7 @@ impl Default for PlanetSettings {
         Self {
             mean_density_kg_m3: DEFAULT_DENSITY_KG_M3,
             surface_pressure_pa: DEFAULT_PRESSURE_PA,
+            ocean_salinity_mg_kg: crate::DEFAULT_OCEAN_SALINITY_MG_KG,
             star_luminosity: 1.0,
             star_mass: 1.0,
             orbit_au: 1.0,
@@ -142,6 +145,11 @@ impl PlanetSettings {
 
     /// Reject values outside the supported planetary ranges.
     pub fn validate(&self) -> Result<(), WorldError> {
+        if self.ocean_salinity_mg_kg > crate::MAX_OCEAN_SALINITY_MG_KG {
+            return Err(WorldError::InvalidSettings(
+                "ocean_salinity_mg_kg must be in [0, 42000]".into(),
+            ));
+        }
         if !DENSITY_RANGE_KG_M3.contains(&self.mean_density_kg_m3) {
             return Err(WorldError::InvalidSettings(
                 "mean_density_kg_m3 must be in [1000, 12000]".into(),

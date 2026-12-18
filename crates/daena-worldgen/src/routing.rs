@@ -47,7 +47,8 @@ impl DomainIndex {
                 }
             }
         }
-        let mut cells = Vec::new();
+        let count = include.iter().map(|&b| usize::from(b)).sum();
+        let mut cells = Vec::with_capacity(count);
         let mut slot_of = vec![NONE; domain.len()];
         for (cell, &flag) in include.iter().enumerate() {
             if flag == 1 {
@@ -56,6 +57,11 @@ impl DomainIndex {
             }
         }
         Self { cells, slot_of }
+    }
+
+    /// Reclaim the cell list and full-grid slot map after routing.
+    pub(crate) fn into_parts(self) -> (Vec<u32>, Vec<u32>) {
+        (self.cells, self.slot_of)
     }
 
     #[inline]

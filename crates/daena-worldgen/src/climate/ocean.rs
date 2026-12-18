@@ -1,8 +1,6 @@
 //! Wind-driven upper-ocean circulation and the coast shared with ice drift.
 
-use super::{
-    cross, dot3, norm, normalize, sea_ice, CoarseLand, Geo, HeatEdges, Relief, OCEAN_HEAT,
-};
+use super::{cross, dot3, norm, normalize, sea_ice, CoarseLand, Geo, HeatEdges, Relief};
 use crate::grid::{CubeSphere, FACE_BASIS};
 use std::f64::consts::{FRAC_PI_2, TAU};
 use std::sync::Arc;
@@ -90,6 +88,7 @@ pub(super) struct Edge {
 
 pub(super) struct Coast {
     pub(super) air: crate::Atmosphere,
+    pub(super) sea: crate::OceanProperties,
     pub(super) links: Vec<Edge>,
     pub(super) sides: Arc<[[u16; 4]]>,
     pub(super) cell_size_m: f64,
@@ -101,7 +100,7 @@ impl Coast {
         relief: Option<&Relief<'_>>,
         land: &[CoarseLand],
         edges: &[HeatEdges],
-        air: crate::Atmosphere,
+        planet: &crate::PlanetSettings,
     ) -> Self {
         let water: Vec<_> = land
             .iter()
@@ -170,7 +169,8 @@ impl Coast {
             }
         }
         Self {
-            air,
+            air: planet.atmosphere(grid.radius_m),
+            sea: planet.ocean_properties(),
             links,
             sides: sides.into(),
             cell_size_m: grid.cell_size_m(),
@@ -178,13 +178,13 @@ impl Coast {
     }
 }
 
-// Depth of the mixed layer represented by OCEAN_HEAT. Limit the
+// Reference mixed-layer depth for heat storage and transport. Limit the
 // moving column to the shallower side of each sill.
-const LAYER_M: f64 = 50.0;
+pub(super) const LAYER_M: f64 = 50.0;
 /// Effective linear momentum loss (s⁻¹) over three days.
 const DRAG: f64 = 1.0 / (3.0 * 86400.0);
-/// Air density times surface drag coefficient divided by seawater density.
-const WIND_STRESS: f64 = 1.2 * 0.0013 / 1025.0;
+/// Reference air density times surface drag coefficient.
+const WIND_STRESS: f64 = 1.2 * 0.0013;
 
 // A streamfunction lives at the ends of the shared edges. Identify
 // corners on adjacent faces in reverse order, and both ends of a
@@ -322,8 +322,9 @@ impl Basin {
             .map(|(e, (p, q))| {
                 let (a, b) = (e.a as usize, e.b as usize);
 
-                let depth =
-                    (land[a].max_ice_m.min(land[b].max_ice_m) / sea_ice::limit_m(1.0)).min(LAYER_M);
+                let depth = (land[a].max_ice_m.min(land[b].max_ice_m)
+                    / sea_ice::limit_m(1.0, coast.sea))
+                .min(LAYER_M);
                 Face {
                     start: vertex(p as usize),
                     end: vertex(q as usize),
@@ -430,7 +431,7 @@ impl Basin {
     // Q = psi(end) - psi(start) in m³/s. Differences telescope around
     // every cell, even before relaxation has fully converged.
     fn solve(&self, coast: &Coast, geo: &[Geo], wind: &[[f64; 3]], ice: &[f32]) -> Vec<f64> {
-        let drag = WIND_STRESS * coast.air.pressure_ratio();
+        let drag = WIND_STRESS * coast.air.pressure_ratio() / coast.sea.density_kg_m3;
         let stress: Vec<_> = wind
             .iter()
             .zip(ice)
@@ -510,7 +511,8 @@ impl Basin {
     ) -> (Heat, Vec<f64>) {
         let mut psi = self.solve(coast, geo, wind, ice);
 
-        let mut contours: Vec<_> = (0..self.groups).map(|_| Contours::new()).collect();
+        let capacity = coast.sea.volumetric_heat_j_m3_k();
+        let mut contours: Vec<_> = (0..self.groups).map(|_| Contours::new(capacity)).collect();
         for (&x, &group) in psi.iter().zip(&self.vertex_basin) {
             let c = &mut contours[group as usize];
             c.low = c.low.min(x);
@@ -540,7 +542,7 @@ impl Basin {
             let b = 0.5 * (normal[1] - normal[3]);
             velocity[i] =
                 self.velocity_axes[i].map(|[x, y]| (a * f64::from(x) + b * f64::from(y)) as f32);
-            if total * (OCEAN_HEAT / LAYER_M) > budget * area[i] {
+            if total * capacity > budget * area[i] {
                 let corners = self.corners[i];
                 let group = self.vertex_basin[corners[0] as usize] as usize;
                 let values = corners.map(|v| psi[v as usize]);
@@ -563,6 +565,7 @@ impl Basin {
 
         (
             Heat {
+                freezing_c: coast.sea.freezing_c,
                 corners: self.corners.clone(),
                 psi,
             },
@@ -578,6 +581,7 @@ impl Basin {
 // direction and the corner differences still telescope. Disconnected
 // loops sharing a contour range can share a bound within one basin.
 struct Contours {
+    capacity: f64,
     low: f64,
     high: f64,
     // Allocate only for basins with constrained flow. Tiny isolated
@@ -586,8 +590,9 @@ struct Contours {
 }
 
 impl Contours {
-    fn new() -> Self {
+    fn new(capacity: f64) -> Self {
         Self {
+            capacity,
             low: f64::INFINITY,
             high: f64::NEG_INFINITY,
             slope: Vec::new(),
@@ -603,7 +608,7 @@ impl Contours {
 
     fn limit(&mut self, low: f64, high: f64, cap: f64) {
         if self.slope.is_empty() {
-            self.slope.resize(64, OCEAN_HEAT / LAYER_M);
+            self.slope.resize(64, self.capacity);
         }
         let start = (self.coordinate(low) as usize).min(self.slope.len() - 1);
         let end = (self.coordinate(high).ceil() as usize).clamp(start + 1, self.slope.len());
@@ -627,7 +632,7 @@ impl Contours {
 
     fn at(&self, x: f64) -> f64 {
         if self.slope.is_empty() {
-            return x * (OCEAN_HEAT / LAYER_M);
+            return x * self.capacity;
         }
         let pos = self.coordinate(x);
         let i = (pos as usize).min(self.slope.len() - 1);
@@ -637,6 +642,7 @@ impl Contours {
 }
 
 pub(super) struct Heat {
+    freezing_c: f64,
     corners: Arc<[[u16; 4]]>,
     // Thermal transport streamfunction in W/K. Use shared f64 values
     // rather than rounding the incoming weights independently per cell.
@@ -654,11 +660,11 @@ impl Heat {
             return 0.0;
         }
         let psi = corners.map(|v| self.psi[v as usize]);
-        let here = t[i].max(sea_ice::FREEZE_C);
+        let here = t[i].max(self.freezing_c);
         let mut watts = 0.0;
         for (k, &j) in edge.neighbors.iter().enumerate() {
             let gain = (psi[k] - psi[(k + 1) % 4]).max(0.0);
-            watts += gain * (t[j as usize].max(sea_ice::FREEZE_C) - here);
+            watts += gain * (t[j as usize].max(self.freezing_c) - here);
         }
         watts / area
     }
@@ -674,19 +680,20 @@ mod tests {
             land_frac: if depth > 0.0 { 0.0 } else { 1.0 },
             elev_min: 0.,
             cooling_k: 0.,
+            ocean_heat: 0.,
             air_heat: 0.,
             elev_barrier: 0.0,
-            max_ice_m: sea_ice::limit_m(depth),
+            max_ice_m: sea_ice::limit_m(depth, crate::PlanetSettings::default().ocean_properties()),
         }
     }
 
     #[test]
     fn overloaded_streamlines_do_not_throttle_the_whole_basin() {
-        let full = OCEAN_HEAT / LAYER_M;
+        let full = 4_100_000.;
         let mut contours = Contours {
             low: -32.0,
             high: 32.0,
-            ..Contours::new()
+            ..Contours::new(full)
         };
         contours.limit(-2.0, 1.0, full * 0.25);
         contours.limit(-1.0, 0.5, full * 0.125);
@@ -732,11 +739,10 @@ mod tests {
                 None,
                 &land,
                 &scratch.edges,
-                crate::PlanetSettings {
+                &crate::PlanetSettings {
                     surface_pressure_pa: (density * f64::from(crate::DEFAULT_PRESSURE_PA)) as u32,
                     ..Default::default()
-                }
-                .atmosphere(grid.radius_m),
+                },
             );
             let basin = Basin::new(&coast, &grid, &geo, &land, &scratch.edges, hours);
             let wind: Vec<_> = geo
@@ -795,7 +801,7 @@ mod tests {
                 None,
                 &land,
                 &scratch.edges,
-                crate::PlanetSettings::default().atmosphere(grid.radius_m),
+                &crate::PlanetSettings::default(),
             );
             let basin = Basin::new(&coast, &grid, &geo, &land, &scratch.edges, hours);
             let mut velocity = vec![[0.0; 2]; n];
@@ -814,7 +820,7 @@ mod tests {
                 assert!(watts_per_k * volume >= 0.0);
                 assert!(
                     watts_per_k.abs()
-                        <= volume.abs() * (OCEAN_HEAT / LAYER_M) * (1.0 + 1e-8) + 1e-2
+                        <= volume.abs() * coast.sea.volumetric_heat_j_m3_k() * (1.0 + 1e-8) + 1e-2
                 );
                 incoming[e.a as usize] += (-watts_per_k).max(0.0);
                 incoming[e.b as usize] += watts_per_k.max(0.0);
@@ -897,7 +903,7 @@ mod tests {
             None,
             &land,
             &scratch.edges,
-            crate::PlanetSettings::default().atmosphere(grid.radius_m),
+            &crate::PlanetSettings::default(),
         );
         let basin = Basin::new(&coast, &grid, &geo, &land, &scratch.edges, 24.0);
         let mut velocity = vec![[0.0; 2]; n];

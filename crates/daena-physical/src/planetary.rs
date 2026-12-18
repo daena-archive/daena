@@ -1,10 +1,8 @@
 //! Durable planetary and orbital configuration for a physical world.
 //!
-//! These values describe the planet's relationship with its star. They are
-//! authored world configuration, not a disposable climate cache. Downstream
-//! climate derivation consumes them for solar-driven temperature, solstice
-//! contrast, atmospheric storage and rotation-aware circulation. Worlds without this
-//! block use the Earth-like default.
+//! These authored settings govern solar forcing, atmospheric storage,
+//! rotation, ocean properties and the freezing of sea ice. Worlds without
+//! this block use the Earth-like default.
 //! Terrain identity does not hash this block; derived-cache directories
 //! include a planetary token.
 
@@ -54,8 +52,15 @@ pub struct PlanetaryConfiguration {
     pub mean_density_kg_m3: u32,
     #[serde(default = "default_surface_pressure_pa")]
     pub surface_pressure_pa: u32,
+    /// Milligrams of dissolved salt per kilogram of ocean solution.
+    #[serde(default = "default_ocean_salinity_mg_kg")]
+    pub ocean_salinity_mg_kg: u32,
     #[serde(default = "default_radius_metres")]
     pub radius_metres: u64,
+}
+
+fn default_ocean_salinity_mg_kg() -> u32 {
+    daena_worldgen::DEFAULT_OCEAN_SALINITY_MG_KG
 }
 
 fn default_surface_pressure_pa() -> u32 {
@@ -87,6 +92,7 @@ impl PlanetaryConfiguration {
             bond_albedo_ppm: EARTH_BOND_ALBEDO_PPM,
             mean_density_kg_m3: EARTH_MEAN_DENSITY_KG_M3,
             surface_pressure_pa: default_surface_pressure_pa(),
+            ocean_salinity_mg_kg: default_ocean_salinity_mg_kg(),
             radius_metres: DEFAULT_RADIUS_METRES,
         }
     }
@@ -115,6 +121,7 @@ impl PlanetaryConfiguration {
             || !(-5_000..=5_000).contains(&self.retained_heat_centi_c)
             || !(50_000..=800_000).contains(&self.bond_albedo_ppm)
             || !daena_worldgen::DENSITY_RANGE_KG_M3.contains(&self.mean_density_kg_m3)
+            || self.ocean_salinity_mg_kg > daena_worldgen::MAX_OCEAN_SALINITY_MG_KG
             || !daena_worldgen::PRESSURE_RANGE_PA.contains(&self.surface_pressure_pa)
             || !(1_000_000..=20_000_000).contains(&self.radius_metres)
         {
@@ -209,6 +216,7 @@ impl PlanetaryConfiguration {
             self.radius_metres,
             u64::from(self.mean_density_kg_m3),
             u64::from(self.surface_pressure_pa),
+            u64::from(self.ocean_salinity_mg_kg),
             u64::from(self.semi_major_axis_milli_au),
             u64::from(self.eccentricity_ppm),
             u64::from(self.axial_tilt_milli_deg),
@@ -285,6 +293,25 @@ mod tests {
             }
             .validate()
             .is_err());
+        }
+    }
+
+    #[test]
+    fn ocean_salinity_defaults_only_when_missing_and_changes_cache_identity() {
+        let earth = PlanetaryConfiguration::earth_like();
+        let mut value = serde_json::to_value(earth).unwrap();
+        assert_eq!(value["oceanSalinityMgKg"], 35_000);
+        value.as_object_mut().unwrap().remove("oceanSalinityMgKg");
+        assert_eq!(
+            serde_json::from_value::<PlanetaryConfiguration>(value.clone()).unwrap(),
+            earth
+        );
+        for salt in [0, 3750, 42000, 42001] {
+            value["oceanSalinityMgKg"] = salt.into();
+            let decoded: PlanetaryConfiguration = serde_json::from_value(value.clone()).unwrap();
+            assert_eq!(decoded.ocean_salinity_mg_kg, salt);
+            assert_eq!(decoded.validate().is_ok(), salt <= 42000);
+            assert_ne!(decoded.climate_cache_token(), earth.climate_cache_token());
         }
     }
 

@@ -42,6 +42,7 @@ export const physicalContract = {
         bondAlbedoPpm: 306_000,
         meanDensityKgM3: 5_514,
         surfacePressurePa: 101_325,
+        oceanSalinityMgKg: 35_000,
         radiusMetres: 6_371_000,
       },
       historicalForcing: {

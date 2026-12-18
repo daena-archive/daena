@@ -51,7 +51,7 @@ fn feedback_study() {
                 h[i] = 100.0;
             }
         }
-        let land = aggregate(&grid, &h, &ocean, &grid, planet.atmosphere(radius)).unwrap();
+        let land = aggregate(&grid, &h, &ocean, &grid, &planet).unwrap();
         let rot = rotation_of(hours);
         for limit in [PUBLISHED_SPINUP_LIMIT, 60, 200] {
             let (maritime, _) =
@@ -111,13 +111,7 @@ fn feedback_study() {
                 &rot,
             );
             let edges: Vec<_> = (0..n).map(|i| HeatEdges::new(&grid, &geo, i)).collect();
-            let coast = ocean::Coast::new(
-                &grid,
-                Some(&relief),
-                &land,
-                &edges,
-                planet.atmosphere(radius),
-            );
+            let coast = ocean::Coast::new(&grid, Some(&relief), &land, &edges, &planet);
             let basin = ocean::Basin::new(&coast, &grid, &geo, &land, &edges, hours);
             let areas: Vec<_> = geo
                 .iter()
@@ -267,6 +261,7 @@ fn evaporation_tracks_relative_wind_only_on_exposed_water() {
     let grid = CubeSphere::new(16, 6.371e6).unwrap();
     let place = &build_geo(&grid)[grid.id(4, 7, 10) as usize];
     let ctx = MoistureCtx {
+        sea: PlanetSettings::default().ocean_properties(),
         air: PlanetSettings::default().atmosphere(grid.radius_m),
         grid: &grid,
         itcz: &[0.; LON_BINS],
@@ -279,6 +274,7 @@ fn evaporation_tracks_relative_wind_only_on_exposed_water() {
         land_frac: 0.,
         elev_min: 0.,
         cooling_k: 0.,
+        ocean_heat: 0.,
         air_heat: 0.,
         elev_barrier: 0.,
         max_ice_m: 1000.,
@@ -295,9 +291,12 @@ fn evaporation_tracks_relative_wind_only_on_exposed_water() {
             [0., current],
             ice,
         )
+        .1
     };
     let still = prep(0., 0., 0.);
-    assert!((still.ocean_factor * still.w_sat - EVAP_MM_PER_6H).abs() < 1e-12);
+    assert!(
+        (still.ocean_factor * still.w_sat - EVAP_MM_PER_6H * ctx.sea.water_activity).abs() < 1e-12
+    );
     let light = MoistureCtx {
         air: PlanetSettings {
             mean_density_kg_m3: 2757,
@@ -306,7 +305,7 @@ fn evaporation_tracks_relative_wind_only_on_exposed_water() {
         .atmosphere(grid.radius_m),
         ..ctx
     };
-    let deep = moisture_cell(
+    let (_, deep) = moisture_cell(
         &light,
         place,
         &water,
@@ -318,17 +317,49 @@ fn evaporation_tracks_relative_wind_only_on_exposed_water() {
         0.,
     );
     assert_eq!(deep.w_sat, 2. * still.w_sat);
-    assert!((deep.ocean_factor * deep.w_sat - EVAP_MM_PER_6H).abs() < 1e-12);
+    assert!(
+        (deep.ocean_factor * deep.w_sat - EVAP_MM_PER_6H * ctx.sea.water_activity).abs() < 1e-12
+    );
     let thin = PlanetSettings {
         surface_pressure_pa: 20_000,
         ..PlanetSettings::default()
     }
     .atmosphere(grid.radius_m);
-    assert_eq!(saturation_mm(thin, 25., 0.), still.w_sat);
     assert_eq!(
-        saturation_mm(thin, 130., 3000.),
-        0.1 * thin.column_mass_kg_m2(3000.)
+        saturation_mm(thin, 25.) * ctx.sea.water_activity,
+        still.w_sat
     );
+    let thin_ctx = MoistureCtx { air: thin, ..ctx };
+    let hot = |salt| {
+        let sea = PlanetSettings {
+            ocean_salinity_mg_kg: salt,
+            ..Default::default()
+        }
+        .ocean_properties();
+        let high = CoarseLand {
+            land_frac: 0.5,
+            elev_barrier: 3000.,
+            ..water
+        };
+        moisture_cell(
+            &MoistureCtx { sea, ..thin_ctx },
+            place,
+            &high,
+            130.,
+            300.,
+            300.,
+            [0.; 3],
+            [0.; 2],
+            0.,
+        )
+        .1
+    };
+    let fresh = hot(0);
+    let brine = hot(42000);
+    assert_eq!(fresh.w_sat, 0.1 * thin.column_mass_kg_m2(0.));
+    assert_eq!(brine.w_sat, fresh.w_sat);
+    assert_eq!(brine.rain_threshold, fresh.rain_threshold);
+    assert!(brine.rain_threshold <= 0.1 * thin.column_mass_kg_m2(3000.));
     assert!(prep(0., 0., 1.).ocean_factor < still.ocean_factor);
     assert!(prep(0., 0., -1.).ocean_factor > still.ocean_factor);
     assert_eq!(prep(0.5, 0.5, 0.).ocean_factor, 0.25 * still.ocean_factor);
@@ -346,11 +377,13 @@ fn leads_supply_moisture_at_freezing_and_exchange_cannot_exceed_the_deficit() {
         land_frac: 0.,
         elev_min: 0.,
         cooling_k: 0.,
+        ocean_heat: 0.,
         air_heat: 0.,
         elev_barrier: 0.,
         max_ice_m: 500.,
     };
     let ctx = MoistureCtx {
+        sea: PlanetSettings::default().ocean_properties(),
         air: PlanetSettings::default().atmosphere(grid.radius_m),
         grid: &grid,
         itcz: &[0.; LON_BINS],
@@ -365,13 +398,13 @@ fn leads_supply_moisture_at_freezing_and_exchange_cannot_exceed_the_deficit() {
             max_ice_m: 0.,
             ..sea
         };
-        let cell = moisture_cell(&ctx, g, &dry, 30., 300., 300., [0.; 3], [0.; 2], 0.);
+        let (_, cell) = moisture_cell(&ctx, g, &dry, 30., 300., 300., [0.; 3], [0.; 2], 0.);
         assert_eq!(column_step(&cell, 0., 0.), (0., 0., 0.));
         let (stored, rain, _) = column_step(&cell, 0., 0.5);
         assert!(stored + rain <= 0.65 * 0.5 * land_frac);
     }
-    for t in [-50., sea_ice::FREEZE_C, 30., 80., 1200.] {
-        let cell = moisture_cell(
+    for t in [-50., ctx.sea.freezing_c, 30., 80., 1200.] {
+        let (_, cell) = moisture_cell(
             &ctx,
             g,
             &sea,
@@ -384,7 +417,8 @@ fn leads_supply_moisture_at_freezing_and_exchange_cannot_exceed_the_deficit() {
         );
         assert_eq!(
             cell.w_sat,
-            saturation_mm(ctx.air, t.max(sea_ice::FREEZE_C), 0.)
+            (ctx.sea.water_activity * saturation_mm(ctx.air, t.max(ctx.sea.freezing_c)))
+                .min(0.1 * ctx.air.column_mass_kg_m2(0.))
         );
         assert!(cell.w_sat.is_finite());
         let factor = 0.25;
@@ -403,13 +437,14 @@ fn leads_supply_moisture_at_freezing_and_exchange_cannot_exceed_the_deficit() {
 
 #[test]
 fn cold_air_cannot_drive_liquid_heat_transport_below_freezing() {
-    for air in [-90., -15., sea_ice::FREEZE_C] {
-        assert_eq!(liquid_heat(air, 0., 0.1), 0.);
+    let freezing_c = PlanetSettings::default().ocean_properties().freezing_c;
+    for air in [-90., -15., freezing_c] {
+        assert_eq!(liquid_heat(air - freezing_c, 0., 0.1), 0.);
         // Advected heat remains available to the mixing step even if
         // the overlying atmosphere is still much colder than the lead.
-        assert_eq!(liquid_heat(air, 20., 0.1), 2.);
+        assert_eq!(liquid_heat(air - freezing_c, 20., 0.1), 2.);
     }
-    assert_eq!(liquid_heat(sea_ice::FREEZE_C + 5., -10., 0.1), 4.);
+    assert_eq!(liquid_heat(5., -10., 0.1), 4.);
 }
 
 #[test]

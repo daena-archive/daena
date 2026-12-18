@@ -163,7 +163,7 @@ pub(crate) fn build(
     }
     let mut flood = match early {
         Some(flood) => flood,
-        None => priority_flood(grid, elevation, ocean, cancelled)?,
+        None => priority_flood(grid, elevation, ocean, Vec::new(), cancelled)?,
     };
     if cancelled() {
         return Err(WorldError::Cancelled);
@@ -228,6 +228,7 @@ pub(crate) fn priority_flood(
     grid: &CubeSphere,
     elevation: &[f32],
     ocean: &[u8],
+    mut pop_order: Vec<u32>,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<Flood, WorldError> {
     let n = grid.cell_count();
@@ -237,6 +238,9 @@ pub(crate) fn priority_flood(
     let mut heap = BinaryHeap::new();
     let mut seq = 0u32;
     let mut seeded = false;
+    // The final routing index already allocated one slot per land
+    // cell and coastal seed. Preserve only the allocation, never its order.
+    pop_order.clear();
     for cell in 0..n {
         if ocean[cell] != 1 || !touches_land(grid, ocean, cell as u32) {
             continue;
@@ -266,7 +270,6 @@ pub(crate) fn priority_flood(
             });
         }
     }
-    let mut pop_order = Vec::with_capacity(n);
     let mut depressions: Vec<Depression> = Vec::new();
     // Visit the connected bed below a sill as a single block. Two
     // disconnected bowls can share a spill cell without sharing water.

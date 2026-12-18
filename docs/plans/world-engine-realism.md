@@ -694,9 +694,10 @@ overlapping ranges on Earthlike.
 The first implementation allowed unlimited freezing on shallow shelves
 and applied surface melt across open water. The review bounds both the
 initial layer and every monthly change by the available water. Only
-submerged cells connected to the ocean contribute volume. The limit in
-metres is the mean depth over the wet area times 1,025 / 910, using a
-fixed seawater density of 1,025 kg/m³. As the pack grounds, the cover
+submerged cells connected to the ocean contribute volume. The original
+limit in metres was the mean depth over the wet area times 1,025 / 910.
+[B3](#b3-uniform-ocean-salinity) replaces the fixed 1,025 kg/m³ with
+the water mass per cubic metre of solution. As the pack grounds, the cover
 denominator becomes the smaller of the ice limit and `h + 0.5 m`.
 A fully frozen column releases no further latent heat. This bound is
 local to each climate cell. The mixed layer still uses a bulk heat
@@ -818,7 +819,7 @@ during the sector, so this is an estimate of survival in transit.
 
 Substeps resolve 0.08 m/s over the nominal cell width up to eight per
 sector. The area bound can slow fast drift on small planets and long
-orbits. Pack stress, deep circulation, ridging, snow on ice and salinity remain
+orbits. Pack stress, deep circulation, ridging, snow on ice and regional salinity remain
 open. The CLI reports `ice.sea_ice_gross_transport_km3` for the last
 simulated year. Each edge crossing counts, including repeat crossings
 of the same ice. The value depends on climate grid spacing.
@@ -938,7 +939,8 @@ flow in broad basins. Normal speed is limited to 1 m/s and small wet
 fractions further constrain discharge.
 
 Ice moves with the water plus wind drift. Upwind heat transport uses
-the local temperature floored at −1.8 °C as a proxy for liquid water.
+the local temperature floored at the liquid freezing point (originally
+−1.8 °C, now set by [salinity](#b3-uniform-ocean-salinity)).
 Incoming water replaces an equal volume locally. The first limiter
 let a single fast crossing cut the main Earthlike ocean's thermal
 transport to 0.58–0.82% of its unrestricted rate in the final pass.
@@ -955,7 +957,7 @@ long orbital sectors can strongly limit transport. Ocean heat convergence
 also contributes to basal melt. The [rainfall and ocean feedback pass](#rainfall-and-ocean-feedback)
 later separated background mixing by water connectivity and added a
 steering correction. Independent sea surface temperature, deep overturning
-and salinity remain open.
+and regional salinity remain open.
 
 `ClimateField.ocean_current_ms` stores monthly east and north velocity
 in m/s. The reconstruction inverts the two local normal projections.
@@ -1388,7 +1390,8 @@ layout or version changed.
   net power there is below 1e−10 of gross exchange and the other remains
   unaffected. This includes fractional coasts and an isolated wet cell.
 - Air can transport heat across land. Current advection and background
-  ocean mixing both use the liquid anomaly above −1.8 °C. The first
+  ocean mixing both use the liquid anomaly above the local freezing
+  point, originally −1.8 °C. The first
   implementation let subfreezing air over ice pull heat through water.
   That artificially warmed the ice pack. The correction mixes the
   incoming liquid anomaly after current advection, using the local
@@ -2193,7 +2196,7 @@ the [production budgets](world-engine.md#release-checks).
 
 ## Planetary diversity roadmap
 
-**Phase A implemented. Phases B and C planned.** The phase letters below are local to this roadmap.
+**Phases A and B implemented. Phase C planned.** The phase letters below are local to this roadmap.
 The [original engine phases](world-engine.md) retain their historical
 meaning. Start with rocky planets, an atmosphere and a water cycle. Defer
 airless worlds, methane or magma oceans and arbitrary chemical mixtures.
@@ -2228,7 +2231,7 @@ a new field must survive reconstruction.
 | C4 Atmospheric composition | B2, validated radiation and moisture baselines | Composition affects heat storage and radiation consistently |
 | C5 Coupled validation | C1–C4 | Reproducible worlds under combined changes |
 
-A1, A2, B1 and B2 are implemented. B3 and C1 can proceed independently.
+A1, A2 and B1–B3 are implemented. C1 can proceed independently.
 C3 can start with prescribed river inflows while C2 is in
 progress. Use the final routed inflows for C5. C4 can proceed independently
 of the sediment and ocean work.
@@ -2488,7 +2491,7 @@ use `g = 4πGρR / 3` for a spherical planet. Mean density is 1,000–12,000
 kg/m³ and radius is 1,000–20,000 km. The default 5,514 kg/m³ and 6,371 km
 give about 9.82 m/s². The product rounds to milli-g only for display.
 The source carries density and pressure through reload and epoch solves.
-The six-row header grows by eight bytes to 356. Pre-release V2 sources
+B1/B2 added eight bytes to the six-row header. B3 brings it to 360 bytes. Pre-release V2 sources
 using the old header require regeneration. Version numbers are unchanged.
 
 **B2. Atmospheric pressure implemented.** Reference pressure at sea level
@@ -2501,7 +2504,7 @@ uses the following assumptions.
   gives mass per area `p/g`. The fixed dry mixture uses specific heat
   1,004 J/(kg K) and gas constant 287.05 J/(kg K). Dry column storage
   adds to effective ground storage of 1.5 MJ/(m² K) or mixed-layer storage
-  of 210 MJ/(m² K). Average the air term over individual terrain heights
+  of about 205 MJ/(m² K) at the B3 default. Average the air term over individual terrain heights
   and sea level. Applying pressure to the mean height loses valley air.
   Over compact ice the surface term represents an effective 3 m active
   layer at 910 kg/m³ and about [2,100 J/(kg K)](https://cice-consortium-icepack.readthedocs.io/en/icepack1.3.0/science_guide/sg_thermo.html).
@@ -2540,7 +2543,7 @@ uses the following assumptions.
 - The liquid-water calculation is intended for dilute water vapour over
   unfrozen water below local boiling. Use 0–40 °C at reference sea level
   as a working range, subject to that dilution condition. Ocean freezing
-  still uses the existing seawater threshold. Vapour is limited to 10% of
+  uses the B3 salinity-dependent threshold. Vapour is limited to 10% of
   dry column mass outside the dilute range. Very thin highland columns,
   extreme heat and low gravity can exceed the assumptions. Atmospheric
   escape, steam, pressure-dependent greenhouse warming and gas composition
@@ -2618,23 +2621,160 @@ At the opposite gravity extreme of 20,000 km and 12,000 kg/m³ with
 20,000 Pa, mean rainfall was 459 mm, with a 3.41 K maximum and 0.020 K
 RMS same-month change. Local temperature estimates there are uncertain.
 
-**B3. Add uniform ocean composition.** Begin with one ocean salinity in
-grams of dissolved salt per kilogram of solution. Support fresh, brackish
-and saline water within a documented range. Check the property functions
-against [TEOS-10](https://www.teos-10.org/) reference values. Establish a
-validity range before extending the model to concentrated brines.
+#### B3. Uniform ocean salinity
 
-1. Derive freezing point, liquid density and specific heat. Combine them
-   with mixed-layer depth to obtain heat capacity per unit area. Keep
-   liquid properties separate from ice density and latent heat of fusion.
-2. Use the same freezing point in the equilibrium seed and monthly
-   freeze/melt calculation. Pass actual ice cover to albedo, heat exchange,
-   evaporation and ice extent. Preserve the separate freshwater rules for
-   land snow and rivers and the existing lake balance classifications.
-3. Run identical cold and warm forcing cycles at several salinities.
-   Check freezing onset, melt energy, annual ice area and volume, seasonal
-   temperature range and convergence. Include a mixed coastline, a
-   water-only planet, a dry planet and unequal orbital month lengths.
+The [ocean properties](../../crates/daena-worldgen/src/seawater.rs) use
+absolute salinity, grams of salt per kilogram of solution. The editor and
+`worldgen --salinity-g-kg` accept 0–42 g/kg in 0.001 increments. The
+default is 35 g/kg. Fresh water is an explicit zero. The product stores
+`oceanSalinityMgKg` as a whole number of mg/kg. Generation, source
+validation, cache identity and epochs use the same value. The default
+six-row source header now occupies 360 bytes. No version changed during
+this pre-release work. Earlier V2 sources require regeneration.
+
+The fits use [TEOS-10](https://www.teos-10.org/) GSW 3.6.23 at 0 dbar
+sea pressure, with [air-saturated freezing](https://teos-10.github.io/GSW-R/reference/gsw_t_freezing.html)
+and [liquid density](https://www.teos-10.org/pubs/gsw/html/gsw_rho_t_exact.html)
+and [specific heat](https://www.teos-10.org/pubs/gsw/html/gsw_cp_t_exact.html)
+at a reference 10 °C. Fit `t_freezing(S,0,1)`, `rho_t_exact(S,10,0)`
+and `cp_t_exact(S,10,0)` every 0.01 g/kg, fixing the fresh endpoint
+to 0 °C for freezing. Comparing the rounded coefficients at all 42,001
+accepted values gave maximum absolute errors below 0.000122 K,
+0.000059 kg/m³ and 0.000001 J/(kg K), respectively. Those errors
+describe the fits at the reference state only.
+
+| Salt g/kg | Freezing °C | Liquid kg/m³ | Specific heat J/(kg K) | Open layer MJ/(m² K) | Water activity |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 0 | 0 | 999.70 | 4195.14 | 209.69 | 1.0000 |
+| 10 | −0.538 | 1007.46 | 4132.82 | 208.18 | 0.9952 |
+| 35 | −1.912 | 1026.83 | 3990.94 | 204.90 | 0.9816 |
+| 42 | −2.314 | 1032.27 | 3954.17 | 204.09 | 0.9774 |
+
+- Multiply volumetric heat capacity by the active depth. Cap each
+  fine ocean column at 50 m before averaging by wet area. For a shelf
+  10 m deep next to an equal area of deep water this gives 30 m of
+  heat storage. Seawater properties alone would give very little
+  thermal inertia in ankle-deep water. Include a shallow-bed contribution
+  there by retaining the compact pack's minimum 5.733 MJ/(m² K).
+  This is an effective lower bound for stable transport, equivalent to
+  about 1.4 m of liquid. It adds no water for freezing. The moving
+  layer respects shallower sills. Density enters wind stress per unit
+  water mass and ice drag relative to the current.
+- The equilibrium ramp, seasonal phase change, drift melt allowance,
+  perennial ice estimate, ocean heat convergence and open leads share
+  one freezing temperature. Only the water mass `ρ (1 − S/1000)` is
+  available to freeze per cubic metre of solution. Ice retains its own
+  density of 910 kg/m³ and fusion heat of 334 kJ/kg. Existing cover
+  controls albedo, insulation, exposure and extent.
+- [Nayar et al.](https://www.sciencedirect.com/science/article/pii/S0011916416300807)
+  give the salinity correction for vapour pressure. Apply it to the
+  open-water saturation depth, including exposed leads, before limiting
+  vapour to 10% of the dry column mass. This keeps the numerical ceiling
+  independent of salinity on hot, low-pressure worlds. Use near subzero
+  freezing is a small extrapolation. Condensation, land snow, runoff,
+  rivers and lake water-budget classes retain freshwater rules.
+- Report zero land runoff and land ice balance over the ocean. Renormalize
+  interpolation over land up to the shore. The physical runoff raster
+  and its global volume now exclude spurious marine runoff. The erosion
+  pass still estimates potential land rates over its fixed domain. A
+  trial that removed runoff there based on the initial ocean mask left
+  later-emerging terrain without local incision. At n = 256, Earthlike 7
+  median land height rose from 563 to 796 m. A moving erosion datum
+  needs an updated mask as topography changes.
+
+Salinity remains fixed across all seas and epochs. Local temperature
+and pressure do not change the reference material properties. There is
+no evolving brine reservoir, salt transport, or thermohaline circulation.
+The water inventory still describes solution volume. Regional dilution,
+concentration and budgets belong to C3. Concentrated brines above the
+supported range need a different property model.
+
+##### Controlled runs
+
+Run `rtk cargo run --release --locked --offline -p daena-worldgen --example salinity`.
+Seed 7 uses fixed n = 128 terrain with mixed coasts on the n = 64 climate
+grid, an all-ocean bed or dry land. The cold and warm coasts use −5 and
++6 °C offsets. The shelf repeats the warm coast at 10 m water depth
+instead of 3,000 m. The ocean and dry beds use eccentricity 0.25. Results compare
+`f9302a3` with the same surfaces and forcing at four salinities. Range
+averages per-cell seasonal sea-level air temperature ranges. Ice cover
+and volume are weighted by wet area and sector duration. The last column
+is the area-weighted RMS same-month temperature change.
+
+| Surface | Salt g/kg | Global °C | Range K | Rain mm/orbit | Ice M km² | Volume km³ | RMS K |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Cold coast | Before | 4.842 | 14.579 | 496.58 | 98.447 | 9,283,972 | 0.02015 |
+| Cold coast | 0 | 3.246 | 15.281 | 471.23 | 114.340 | 16,664,084 | 0.01913 |
+| Cold coast | 10 | 3.741 | 15.087 | 475.99 | 109.511 | 14,170,763 | 0.01776 |
+| Cold coast | 35 | 4.931 | 14.589 | 485.77 | 97.517 | 8,797,500 | 0.01912 |
+| Cold coast | 42 | 5.275 | 14.436 | 487.70 | 93.870 | 7,615,459 | 0.01673 |
+| Warm coast | Before | 23.513 | 10.820 | 1118.53 | 0.037 | 26 | 0.00352 |
+| Warm coast | 0 | 23.516 | 10.826 | 1118.61 | 0.187 | 122 | 0.00353 |
+| Warm coast | 10 | 23.515 | 10.847 | 1110.03 | 0.108 | 72 | 0.00345 |
+| Warm coast | 35 | 23.513 | 10.895 | 1085.78 | 0.038 | 26 | 0.00331 |
+| Warm coast | 42 | 23.513 | 10.907 | 1078.31 | 0.030 | 21 | 0.00327 |
+| Warm shelf | 0 | 22.810 | 18.810 | 1156.86 | 11.412 | 12,027 | 0.00071 |
+| Warm shelf | 10 | 22.883 | 18.904 | 1151.38 | 10.299 | 10,638 | 0.00096 |
+| Warm shelf | 35 | 23.049 | 19.117 | 1134.52 | 7.796 | 7,620 | 0.00067 |
+| Warm shelf | 42 | 23.090 | 19.172 | 1128.89 | 7.183 | 6,906 | 0.00060 |
+| Ocean | Before | 18.345 | 6.994 | 1101.62 | 19.770 | 57,237 | 0.04343 |
+| Ocean | 0 | 16.612 | 7.436 | 1058.15 | 44.442 | 407,753 | 0.15846 |
+| Ocean | 10 | 17.393 | 7.254 | 1066.46 | 32.807 | 186,705 | 0.13023 |
+| Ocean | 35 | 18.436 | 7.130 | 1067.90 | 18.814 | 50,191 | 0.05898 |
+| Ocean | 42 | 18.873 | 7.048 | 1067.54 | 10.739 | 20,012 | 0.01634 |
+| Dry | All | 20.678 | 61.471 | 0 | 0 | 0 | 0.00216 |
+
+The warm shelf stopped in 10–11 orbits. At 35 g/kg the shallower
+water increased the seasonal range from 10.90 to 19.12 K, with ice
+forming over a larger area in winter. The deep warm coast stopped
+at 15 orbits and dry land at five. The cold
+coast and ocean reached the 20-orbit limit. The largest local residual
+on the eccentric ocean rose from 0.487 K to 0.829 K at 35 g/kg and
+2.983 K at zero. Treat those ice quantities as finite-duration estimates
+and include fresh oceans in the freeze/thaw integration study.
+
+##### Regenerated worlds and resource use
+
+Regenerating terrain includes the rainfall feedback into erosion. Compare
+the gravity and pressure commit `f9302a3` with the new 35 g/kg default.
+Temperature and rain are global means. Ice volume is the orbital mean.
+
+| Preset, seed, n | °C before → after | Rain mm/orbit | Ice km³ |
+| --- | ---: | ---: | ---: |
+| Earthlike 7, 256 | 14.545 → 14.619 | 906.3 → 887.8 | 92,335 → 81,849 |
+| Frozen 7, 256 | 6.135 → 6.096 | 637.6 → 623.7 | 3,054,181 → 2,838,013 |
+| Earthlike 5, 512 | 15.935 → 15.921 | 863.0 → 837.6 | 12,482 → 11,186 |
+| Earthlike 7, 1024 | 13.955 → 14.028 | 914.7 → 892.7 | 105,676 → 94,678 |
+
+Release CLI, six workers, `--layers none`, five alternating pairs per
+case. Report medians of `timings_ms.total` and macOS `/usr/bin/time -l`
+peak resident memory. The second memory column repeats the comparison
+for three pairs with `MallocLargeCache=0`.
+
+| Preset, seed, n | Total ms | Peak MiB | Peak MiB, cache off |
+| --- | ---: | ---: | ---: |
+| Earthlike 7, 256 | 722.27 → 711.01 | 112.47 → 107.80 | 94.50 → 91.81 |
+| Frozen 7, 256 | 757.10 → 753.89 | 112.92 → 104.92 | 95.19 → 94.22 |
+| Earthlike 5, 512 | 1057.72 → 1049.84 | 243.50 → 241.77 | 201.47 → 198.39 |
+| Earthlike 7, 1024 | 2391.09 → 2279.53 | 815.53 → 826.75 | 648.50 → 637.22 |
+
+The solver derives bulk properties once outside the cell loops. Moisture
+transport uses separate advection and exchange buffers, reuses liquid
+saturation over open water and skips that calculation over dry cells.
+Downscaling shares the Gaussian between degree-day terms and skips
+the land balance over ocean. At n = 1024 the downscale fell from
+402 to 288 ms. Routing reuses the erosion domain mask, converts the
+slot map to final receivers in place and hands the active cell list
+to the priority flood. No salinity grid is allocated. This buffer reuse
+preserved the elevation, climate, hydrology and biome hashes and the
+ice, ocean and hazard diagnostics across all eight runs per world.
+
+The 1024 runtime ranges were 2386–2411 ms before and 2250–2294 ms
+after. The other three timing ranges overlapped. Default peak RSS at
+1024 still rose by 11.22 MiB (1.4%). With the large allocation cache
+disabled, peak RSS fell by 11.28 MiB there and 1–3 MiB on smaller runs.
+The n = 512 cancellation checks had maximum gaps of 35 ms during
+generation and 26 ms during reconstruction.
 
 ### Phase C. Interacting physical systems
 

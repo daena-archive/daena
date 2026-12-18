@@ -256,6 +256,7 @@ mod tests {
                 land_frac: 1.,
                 elev_min: 0.,
                 cooling_k: 0.,
+                ocean_heat: 0.,
                 air_heat: 0.,
                 elev_barrier: 0.,
                 max_ice_m: 0.
@@ -282,7 +283,7 @@ mod tests {
             None,
             &land,
             &edges,
-            crate::PlanetSettings::default().atmosphere(grid.radius_m),
+            &crate::PlanetSettings::default(),
         );
         let basin = Basin::new(&coast, &grid, &geo, &land, &edges, 24.);
         let mut mixing = Mixing::new(Some((&coast, &basin)), &bands);

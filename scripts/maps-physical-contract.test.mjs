@@ -7,6 +7,13 @@ import { planetaryFromPreset, surfaceGravityMilliG, validatePlanetary } from "..
 
 const planet = planetaryFromPreset("high-tilt");
 assert.equal(planet.surfacePressurePa, 101_325);
+assert.equal(planet.oceanSalinityMgKg, 35_000);
+for (const oceanSalinityMgKg of [0, 7_625, 42_000]) {
+  assert.equal(validatePlanetary({ ...planet, oceanSalinityMgKg }), null);
+}
+for (const oceanSalinityMgKg of [-1, 42_001, 7_625.5, NaN]) {
+  assert.ok(validatePlanetary({ ...planet, oceanSalinityMgKg }));
+}
 assert.equal(Math.round(surfaceGravityMilliG(planet)), 1001);
 for (const surfacePressurePa of [20_000, 300_000]) {
   assert.equal(validatePlanetary({ ...planet, surfacePressurePa }), null);

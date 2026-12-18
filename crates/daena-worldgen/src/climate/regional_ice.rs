@@ -115,7 +115,7 @@ fn components(world: &crate::World) -> Vec<u32> {
         &world.elevation_m,
         &world.ocean,
         grid,
-        world.settings.planet.atmosphere(grid.radius_m),
+        &world.settings.planet,
     )
     .unwrap();
     let edges: Vec<_> = (0..geo.len())
@@ -126,13 +126,7 @@ fn components(world: &crate::World) -> Vec<u32> {
         elevation: &world.elevation_m,
         ocean: &world.ocean,
     };
-    let coast = ocean::Coast::new(
-        grid,
-        Some(&relief),
-        &land,
-        &edges,
-        world.settings.planet.atmosphere(grid.radius_m),
-    );
+    let coast = ocean::Coast::new(grid, Some(&relief), &land, &edges, &world.settings.planet);
     let basin = ocean::Basin::new(
         &coast,
         grid,

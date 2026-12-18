@@ -679,6 +679,115 @@ fn temperature_offset_is_monotonic() {
 }
 
 #[test]
+fn salinity_changes_ocean_ice_on_unequal_seasons_but_leaves_dry_land_alone() {
+    let grid = CubeSphere::new(16, RADIUS).unwrap();
+    let n = grid.cell_count();
+    let solve = |salt, wet: bool| {
+        let planet = PlanetSettings {
+            ocean_salinity_mg_kg: salt,
+            temperature_offset_c: -5.,
+            eccentricity: 0.25,
+            ..earth_orbit()
+        };
+        let h = vec![if wet { -3000. } else { 100. }; n];
+        coarse_with(
+            &grid,
+            &h,
+            &vec![u8::from(wet); n],
+            &planet,
+            &ClimateOptions::published(),
+            &|| false,
+        )
+        .unwrap()
+    };
+    let fresh = solve(0, false);
+    let salt = solve(42_000, false);
+    assert_eq!(fresh.t_c, salt.t_c);
+    assert_eq!(fresh.s_land, salt.s_land);
+    assert_eq!(fresh.p_mm, salt.p_mm);
+    assert!(salt
+        .p_mm
+        .iter()
+        .chain(&salt.sea_ice_thickness_m)
+        .all(|&x| x == 0.));
+
+    let weights = PlanetSettings {
+        eccentricity: 0.25,
+        ..earth_orbit()
+    }
+    .orbital_month_weights();
+    let pack = |salt| {
+        let field = solve(salt, true);
+        let mut area = 0.;
+        let mut volume = 0.;
+        for (m, weight) in weights.iter().enumerate() {
+            for i in 0..n {
+                let a = grid.area_m2(i as u32) * weight / 12.;
+                let k = m * n + i;
+                area += a * f64::from(field.s_ocean[k]);
+                volume += a * f64::from(field.sea_ice_thickness_m[k]);
+            }
+        }
+        (area, volume)
+    };
+    let fresh = pack(0);
+    let saline = pack(35_000);
+    assert!(
+        fresh.0 > saline.0 && fresh.1 > saline.1,
+        "{fresh:?} {saline:?}"
+    );
+}
+
+#[test]
+fn salinity_respects_shelf_inventory_across_gravity_and_pressure_extremes() {
+    for (radius, density, pressure, hours, salt) in [
+        (1e6, 1000, 300_000, 240., 0),
+        (2e7, 12_000, 20_000, 6., 42_000),
+        (1e6, 1000, 20_000, 12., 7_625),
+        (2e7, 12_000, 300_000, 120., 35_000),
+    ] {
+        let grid = CubeSphere::new(16, radius).unwrap();
+        let n = grid.cell_count();
+        let planet = PlanetSettings {
+            mean_density_kg_m3: density,
+            surface_pressure_pa: pressure,
+            ocean_salinity_mg_kg: salt,
+            rotation_hours: hours,
+            axial_tilt_deg: 60.,
+            eccentricity: 0.3,
+            temperature_offset_c: -12.,
+            ..earth_orbit()
+        };
+        planet.validate().unwrap();
+        let height: Vec<f32> = (0..n)
+            .map(|i| [150., -0.125, -10., -3000.][i % 4])
+            .collect();
+        let ocean: Vec<u8> = height.iter().map(|z| u8::from(*z < 0.)).collect();
+        let field = coarse_with(
+            &grid,
+            &height,
+            &ocean,
+            &planet,
+            &ClimateOptions::published(),
+            &|| false,
+        )
+        .unwrap();
+        let water = planet.ocean_properties().water_kg_m3;
+        for (k, &h) in field.sea_ice_thickness_m.iter().enumerate() {
+            let limit = ((-f64::from(height[k % n])).max(0.) * water / 910.) as f32;
+            assert!(
+                (0.0..=limit).contains(&h),
+                "{salt} mg/kg, ice {h} > {limit}"
+            );
+            assert!((0.0..=1.).contains(&field.s_ocean[k]));
+            assert!(field.t_c[k].is_finite());
+            assert!(field.p_mm[k].is_finite() && field.p_mm[k] >= 0.);
+            assert!(field.ocean_current_ms[k].iter().all(|v| v.is_finite()));
+        }
+    }
+}
+
+#[test]
 fn a_cold_shelf_freezes_through_while_deep_pack_stays_afloat() {
     let grid = CubeSphere::new(16, RADIUS).unwrap();
     let n = grid.cell_count();
@@ -703,14 +812,14 @@ fn a_cold_shelf_freezes_through_while_deep_pack_stays_afloat() {
     )
     .unwrap();
     assert!(field.sea_ice_transport_m3 > 0.0);
-    let cap = 0.125 * 1025.0 / 910.0;
+    let cap = (0.125 * planet.ocean_properties().water_kg_m3 / 910.0) as f32;
     for m in 0..12 {
         let i = m * n + shelf;
         assert!((field.sea_ice_thickness_m[i] - cap).abs() < 1e-6);
         assert_eq!(field.s_ocean[i], 1.0);
         assert_eq!(field.ocean_current_ms[i], [0.0; 2]);
         let thickness = field.sea_ice_thickness_m[m * n + deep];
-        assert!((1.0..4000.0 * 1025.0 / 910.0).contains(&thickness));
+        assert!((1.0..4000.0 * cap / 0.125).contains(&thickness));
         assert_eq!(field.s_land[i], 0.0);
     }
 }

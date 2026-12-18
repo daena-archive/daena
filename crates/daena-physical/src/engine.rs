@@ -24,7 +24,7 @@ pub const SOURCE_MAGIC: [u8; 8] = *b"DAENAPW2";
 /// Canonical source format version.
 pub const SOURCE_VERSION: u16 = 2;
 /// Fixed part of the header for any schedule length.
-pub const SOURCE_FIXED_HEADER_BYTES: usize = 260;
+pub const SOURCE_FIXED_HEADER_BYTES: usize = 264;
 /// Header bytes at the default six-row schedule.
 pub const SOURCE_HEADER_BYTES: usize = SOURCE_FIXED_HEADER_BYTES + 6 * 16;
 /// Default product view width.
@@ -294,6 +294,7 @@ impl Settings {
 fn apply_planetary(planet: &mut worldgen::PlanetSettings, planetary: PlanetaryConfiguration) {
     planet.mean_density_kg_m3 = planetary.mean_density_kg_m3;
     planet.surface_pressure_pa = planetary.surface_pressure_pa;
+    planet.ocean_salinity_mg_kg = planetary.ocean_salinity_mg_kg;
     planet.star_luminosity = f64::from(planetary.star_luminosity_ppm) / 1_000_000.0;
     planet.star_mass = f64::from(planetary.star_mass_ppm) / 1_000_000.0;
     planet.orbit_au = f64::from(planetary.semi_major_axis_milli_au) / 1_000_000.0;
@@ -315,7 +316,7 @@ pub struct WorldSettingsSnapshot {
     pub tectonic_activity: f64,
     pub schedule: Vec<(u32, u32, f64)>,
     pub erosion: [f64; 5],
-    pub planet: [f64; 12],
+    pub planet: [f64; 13],
     pub river_min_m3s: f64,
     pub preset: WorldPreset,
 }
@@ -356,6 +357,7 @@ impl WorldSettingsSnapshot {
                 settings.planet.precipitation_scale,
                 f64::from(settings.planet.mean_density_kg_m3),
                 f64::from(settings.planet.surface_pressure_pa),
+                f64::from(settings.planet.ocean_salinity_mg_kg),
             ],
             river_min_m3s: settings.river_min_m3s,
             preset,
@@ -611,6 +613,7 @@ impl DecodedSource {
         configuration.radius_metres = self.settings.radius_m.round() as u64;
         configuration.mean_density_kg_m3 = planet.mean_density_kg_m3;
         configuration.surface_pressure_pa = planet.surface_pressure_pa;
+        configuration.ocean_salinity_mg_kg = planet.ocean_salinity_mg_kg;
         configuration
     }
 
@@ -2011,16 +2014,17 @@ pub fn decode_source_with_progress(
         precipitation_scale: read_f64(bytes, base + 112)?,
         mean_density_kg_m3: read_u32(bytes, base + 120)?,
         surface_pressure_pa: read_u32(bytes, base + 124)?,
+        ocean_salinity_mg_kg: read_u32(bytes, base + 128)?,
     };
-    let river_min_m3s = read_f64(bytes, base + 128)?;
-    let reference_water_inventory_m3 = read_u64(bytes, base + 136)?;
+    let river_min_m3s = read_f64(bytes, base + 132)?;
+    let reference_water_inventory_m3 = read_u64(bytes, base + 140)?;
     let hashes = SourceHashes {
-        elevation_mm: read_u64(bytes, base + 144)?,
-        tectonics: read_u64(bytes, base + 152)?,
-        climate: read_u64(bytes, base + 160)?,
-        hydrology: read_u64(bytes, base + 168)?,
-        biome: read_u64(bytes, base + 176)?,
-        hazards: read_u64(bytes, base + 184)?,
+        elevation_mm: read_u64(bytes, base + 148)?,
+        tectonics: read_u64(bytes, base + 156)?,
+        climate: read_u64(bytes, base + 164)?,
+        hydrology: read_u64(bytes, base + 172)?,
+        biome: read_u64(bytes, base + 180)?,
+        hazards: read_u64(bytes, base + 188)?,
     };
 
     let settings = worldgen::WorldSettings {
@@ -2216,10 +2220,12 @@ fn build_world_product_fields(
     // source. Never label a solved climate with another planet's column.
     if planetary.mean_density_kg_m3 != world.settings.planet.mean_density_kg_m3
         || planetary.surface_pressure_pa != world.settings.planet.surface_pressure_pa
+        || planetary.ocean_salinity_mg_kg != world.settings.planet.ocean_salinity_mg_kg
         || planetary.radius_metres != world.settings.radius_m.round() as u64
     {
         return Err(PhysicalError::InvalidSettings(
-            "Planetary radius, density and pressure must match the generated world".into(),
+            "Planetary radius, density, pressure and ocean salinity must match the generated world"
+                .into(),
         ));
     }
     let cancelled = || progress.check_cancelled().is_err();
@@ -2330,6 +2336,7 @@ fn encode_parts(
     }
     bytes.extend_from_slice(&settings.planet.mean_density_kg_m3.to_le_bytes());
     bytes.extend_from_slice(&settings.planet.surface_pressure_pa.to_le_bytes());
+    bytes.extend_from_slice(&settings.planet.ocean_salinity_mg_kg.to_le_bytes());
     bytes.extend_from_slice(&settings.river_min_m3s.to_le_bytes());
     bytes.extend_from_slice(&reference_water_inventory_m3.to_le_bytes());
     for hash in [
@@ -2618,13 +2625,13 @@ mod tests {
             derived_geojson: generated.derived_geojson().to_string(),
             hashes: generated.hashes(),
         };
-        // Air storage now depends on elevation, pressure and gravity.
-        // Separate pack storage and mass-conserving vapour remapping
-        // change seasonal ice, runoff, erosion and downstream products.
-        // The planetary descriptor also records surface pressure.
+        // The descriptor records salinity. Even the default 35 g/kg now
+        // uses derived freezing, storage, drag and evaporation, changing
+        // the solved climate and its products. Shelves store heat by
+        // depth and only land contributes to the runoff raster.
         assert_eq!(
             digest(&derived),
-            15_030_769_868_035_048_622,
+            10_331_023_043_737_502_845,
             "build_world_products output changed; regenerate only with a written reason"
         );
     }
@@ -2634,12 +2641,14 @@ mod tests {
         let mut request = settings(32);
         request.planetary.mean_density_kg_m3 = 8500;
         request.planetary.surface_pressure_pa = 62_500;
+        request.planetary.ocean_salinity_mg_kg = 7_625;
         let generated = generate(request, &mut NoopProgress).unwrap();
         let decoded = decode_source(generated.source()).unwrap();
         assert_eq!(encode_source(&decoded).unwrap(), generated.source());
         let config = decoded.planetary_configuration();
         assert_eq!(config.mean_density_kg_m3, 8500);
         assert_eq!(config.surface_pressure_pa, 62_500);
+        assert_eq!(config.ocean_salinity_mg_kg, 7_625);
         let air = decoded
             .settings
             .planet
@@ -2651,12 +2660,12 @@ mod tests {
         assert_eq!(air.pressure_pa(0.), 62_500.);
         let snapshot = decoded.settings_snapshot();
         assert_eq!(snapshot.mismatch(&request.snapshot().unwrap()), None);
-        for pressure in [true, false] {
+        for (from_end, invalid) in [(76, 0u32), (72, 0), (68, 42_001)] {
             let mut changed = request;
-            if pressure {
-                changed.planetary.surface_pressure_pa += 1;
-            } else {
-                changed.planetary.mean_density_kg_m3 += 1;
+            match from_end {
+                76 => changed.planetary.mean_density_kg_m3 += 1,
+                72 => changed.planetary.surface_pressure_pa += 1,
+                _ => changed.planetary.ocean_salinity_mg_kg += 1,
             }
             assert_eq!(
                 snapshot.mismatch(&changed.snapshot().unwrap()),
@@ -2667,8 +2676,8 @@ mod tests {
                 Err(PhysicalError::InvalidSettings(_))
             ));
             let mut corrupt = generated.source().to_vec();
-            let offset = SOURCE_HEADER_BYTES - if pressure { 68 } else { 72 };
-            corrupt[offset..offset + 4].fill(0);
+            let offset = SOURCE_HEADER_BYTES - from_end;
+            corrupt[offset..offset + 4].copy_from_slice(&invalid.to_le_bytes());
             assert_eq!(
                 decode_source(&corrupt).unwrap_err().code(),
                 crate::CODE_SOURCE_INVALID
@@ -2819,12 +2828,12 @@ mod tests {
         // (3dc177a). The earlier pins predated those changes.
         assert_eq!(hashes.elevation_mm, 17_497_752_831_855_300_235);
         assert_eq!(hashes.tectonics, 14_112_594_823_860_144_564);
-        // Gravity, air and pack storage, and the vapour budget affect
-        // climate and the fields derived from it.
-        assert_eq!(hashes.climate, 585_966_139_569_146_662);
-        assert_eq!(hashes.hydrology, 8_098_341_117_344_577_684);
-        assert_eq!(hashes.biome, 1_490_018_737_598_963_070);
-        assert_eq!(hashes.hazards, 13_352_340_213_373_741_530);
+        // Ocean salinity and depth set storage. Marine cells contribute
+        // neither land runoff nor land ice to the published climate.
+        assert_eq!(hashes.climate, 527_985_461_537_301_169);
+        assert_eq!(hashes.hydrology, 13_646_385_749_872_621_221);
+        assert_eq!(hashes.biome, 13_248_343_229_971_897_042);
+        assert_eq!(hashes.hazards, 16_289_325_758_650_785_544);
     }
 
     #[test]

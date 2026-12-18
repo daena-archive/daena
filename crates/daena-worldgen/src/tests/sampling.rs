@@ -52,6 +52,37 @@ fn point_sample_at_cell_centre_returns_that_cell() {
 }
 
 #[test]
+fn salinity_keeps_land_water_off_the_ocean_at_coasts() {
+    let mut settings = settings(32);
+    settings.planet.ocean_salinity_mg_kg = 7_625;
+    let mut world = generate(&settings, &mut NoProgress).unwrap();
+    assert!(world.ocean.contains(&0) && world.ocean.contains(&1));
+    for (i, &wet) in world.ocean.iter().enumerate() {
+        if wet == 1 {
+            assert_eq!(world.climate.runoff_mm[i], 0.);
+            assert_eq!(world.climate.ice_balance_mm[i], 0.);
+        } else {
+            // A uniform land field must remain uniform up to the shore.
+            world.climate.runoff_mm[i] = 90.;
+            world.climate.ice_balance_mm[i] = -30.;
+        }
+    }
+    let view = world.equirect_view(96, 48).unwrap();
+    for (i, &wet) in view.ocean.iter().enumerate() {
+        let (runoff, ice) = if wet == 1 { (0., 0.) } else { (90., -30.) };
+        assert_eq!(view.climate.runoff_mm[i], runoff);
+        assert_eq!(view.climate.ice_balance_mm[i], ice);
+        if i % 17 == 0 {
+            let lat = -90. + 180. * ((i / 96) as f64 + 0.5) / 48.;
+            let lon = -180. + 360. * ((i % 96) as f64 + 0.5) / 96.;
+            let sample = world.sample_point(lat, lon);
+            assert_eq!(sample.climate.runoff_mm, runoff);
+            assert_eq!(sample.climate.ice_balance_mm, ice);
+        }
+    }
+}
+
+#[test]
 fn monthly_point_sample_matches_the_fine_month_field() {
     let settings = settings(128);
     let world = generate(&settings, &mut NoProgress).unwrap();

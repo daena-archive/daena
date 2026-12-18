@@ -497,6 +497,7 @@ mod tests {
         land_frac: 1.0,
         elev_min: 0.,
         cooling_k: 0.,
+        ocean_heat: 0.,
         air_heat: 0.,
         elev_barrier: 0.0,
         max_ice_m: 0.0,

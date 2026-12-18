@@ -1090,6 +1090,18 @@ onMount(() => {
                       value={planetary.surfacePressurePa}
                       oninput={(event) => patchPlanetaryNumber(event, (value) => ({ surfacePressurePa: value }))} />
                   </label>
+                  <label
+                    >Ocean salinity (g/kg)
+                    <input
+                      type="number"
+                      min={PLANETARY_LIMITS.oceanSalinityMgKg[0] / 1000}
+                      max={PLANETARY_LIMITS.oceanSalinityMgKg[1] / 1000}
+                      step="0.001"
+                      disabled={busy}
+                      value={planetary.oceanSalinityMgKg / 1000}
+                      oninput={(event) =>
+                        patchPlanetaryNumber(event, (value) => ({ oceanSalinityMgKg: Math.round(value * 1000) }))} />
+                  </label>
                 </div>
               </details>
             </div>

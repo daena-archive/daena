@@ -13,6 +13,7 @@ export interface PlanetaryConfiguration {
   bondAlbedoPpm: number;
   meanDensityKgM3: number;
   surfacePressurePa: number;
+  oceanSalinityMgKg: number;
   radiusMetres: number;
 }
 
@@ -33,6 +34,7 @@ export const PLANETARY_LIMITS = {
   bondAlbedoPpm: [50_000, 800_000],
   meanDensityKgM3: [1_000, 12_000],
   surfacePressurePa: [20_000, 300_000],
+  oceanSalinityMgKg: [0, 42_000],
   radiusMetres: [1_000_000, 20_000_000],
 } as const;
 
@@ -50,6 +52,7 @@ export function earthLikePlanetary(): PlanetaryConfiguration {
     bondAlbedoPpm: 306_000,
     meanDensityKgM3: 5_514,
     surfacePressurePa: 101_325,
+    oceanSalinityMgKg: 35_000,
     radiusMetres: EARTH_RADIUS_METRES,
   };
 }
@@ -77,6 +80,9 @@ export function validatePlanetary(configuration: PlanetaryConfiguration): string
     const value = configuration[key];
     if (!Number.isFinite(value) || value < min || value > max) {
       return "Planetary configuration is outside the supported range.";
+    }
+    if (key === "oceanSalinityMgKg" && !Number.isInteger(value)) {
+      return "Ocean salinity supports up to three decimal places in g/kg.";
     }
     if (
       (key === "surfacePressurePa" || key === "meanDensityKgM3" || key === "radiusMetres") &&

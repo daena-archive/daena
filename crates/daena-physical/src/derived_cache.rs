@@ -528,6 +528,7 @@ fn encode_planetary(out: &mut Vec<u8>, planetary: crate::planetary::PlanetaryCon
     write_u32(out, planetary.bond_albedo_ppm);
     write_u32(out, planetary.mean_density_kg_m3);
     write_u32(out, planetary.surface_pressure_pa);
+    write_u32(out, planetary.ocean_salinity_mg_kg);
     write_u64(out, planetary.radius_metres);
 }
 
@@ -547,6 +548,7 @@ fn decode_planetary(
         bond_albedo_ppm: reader.u32()?,
         mean_density_kg_m3: reader.u32()?,
         surface_pressure_pa: reader.u32()?,
+        ocean_salinity_mg_kg: reader.u32()?,
         radius_metres: reader.u64()?,
     })
 }
@@ -1070,7 +1072,17 @@ mod tests {
 
     #[test]
     fn static_derived_round_trips_through_the_cache_file() {
-        let products = products(32);
+        let mut settings = engine::Settings::from_parts(
+            831_429,
+            engine::WorldPreset::Earthlike,
+            32,
+            6_371_000,
+            290_000,
+            PlanetaryConfiguration::earth_like(),
+        );
+        settings.planetary.ocean_salinity_mg_kg = 0;
+        let products = engine::generate(settings, &mut NoopProgress).unwrap();
+        assert_eq!(products.climate().planetary.ocean_salinity_mg_kg, 0);
         let physics = StaticDerivedPhysics::new(
             products.view().clone(),
             products.climate().clone(),

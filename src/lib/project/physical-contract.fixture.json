@@ -363,6 +363,9 @@
               "meanDensityKgM3": {
                 "kind": "number"
               },
+              "oceanSalinityMgKg": {
+                "kind": "number"
+              },
               "preset": {
                 "kind": "string"
               },

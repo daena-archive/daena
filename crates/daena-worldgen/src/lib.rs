@@ -24,6 +24,7 @@ mod preset;
 mod render;
 mod routing;
 mod sealevel;
+mod seawater;
 mod tectonics;
 mod water;
 
@@ -51,6 +52,7 @@ pub use render::{
 pub use sealevel::{
     ocean_volume_at, ocean_volume_curve, sea_level_for_ocean_volume, OceanVolumeSample,
 };
+pub use seawater::{OceanProperties, DEFAULT_OCEAN_SALINITY_MG_KG, MAX_OCEAN_SALINITY_MG_KG};
 pub use tectonics::{BoundaryKind, BoundaryRecord, Hotspot, Plate, SubductSide, Tectonics};
 
 use std::time::Instant;
@@ -829,6 +831,24 @@ impl World {
             .sample_bilinear(&self.elevation_m, direction_from_lat_lon(lat_deg, lon_deg))
     }
 
+    /// Land runoff at a unit direction. Return zero at sea, including
+    /// points where the interpolation stencil straddles the coast.
+    pub fn sample_runoff_mm(&self, direction: [f64; 3]) -> f32 {
+        self.sample_land(&self.climate.runoff_mm, direction)
+    }
+
+    fn sample_land(&self, field: &[f32], direction: [f64; 3]) -> f32 {
+        if self.ocean[self.grid.cell_at(direction) as usize] != 0 {
+            return 0.;
+        }
+        let (face, x, y) = self.grid.face_coords(direction);
+        self.grid
+            .sample_chart(face, x, y, &|i| {
+                (self.ocean[i as usize] == 0).then(|| f64::from(field[i as usize]))
+            })
+            .unwrap_or(0.) as f32
+    }
+
     /// Point sample; continuous fields are bilinear, classes and ids nearest.
     pub fn sample_point(&self, lat_deg: f64, lon_deg: f64) -> PointSample {
         let p = direction_from_lat_lon(lat_deg, lon_deg);
@@ -912,8 +932,8 @@ impl World {
                 p_nh_winter_mm: p_winter,
                 p_dry_month_mm: sample(&self.climate.p_dry_month_mm),
                 pet_annual_mm: pet,
-                runoff_mm: sample(&self.climate.runoff_mm),
-                ice_balance_mm: sample(&self.climate.ice_balance_mm),
+                runoff_mm: self.sample_runoff_mm(p),
+                ice_balance_mm: self.sample_land(&self.climate.ice_balance_mm, p),
                 sea_ice_months: self
                     .climate
                     .sea_ice_months
@@ -1067,8 +1087,11 @@ impl World {
             p_annual_mm: resample(&self.climate.p_annual_mm),
             p_dry_month_mm: resample(&self.climate.p_dry_month_mm),
             pet_annual_mm: resample(&self.climate.pet_annual_mm),
-            runoff_mm: resample(&self.climate.runoff_mm),
-            ice_balance_mm: resample(&self.climate.ice_balance_mm),
+            runoff_mm: points.iter().map(|&p| self.sample_runoff_mm(p)).collect(),
+            ice_balance_mm: points
+                .iter()
+                .map(|&p| self.sample_land(&self.climate.ice_balance_mm, p))
+                .collect(),
             sea_ice_months: nearest_u8(&self.climate.sea_ice_months),
             stats: self.climate.stats,
         };
@@ -1540,8 +1563,8 @@ fn derive_after_surface_inner(
     mut reusable_scratch: Option<RoutingScratch>,
     started: Instant,
 ) -> Result<World, WorldError> {
-    // The ocean flood is already done; nothing downstream reads the domain.
-    drop(std::mem::take(&mut surface.domain));
+    // Reuse the erosion mask for the land exposed at the final sea level.
+    let mut route_domain = std::mem::take(&mut surface.domain);
     if progress.cancelled() {
         return Err(WorldError::Cancelled);
     }
@@ -1556,7 +1579,9 @@ fn derive_after_surface_inner(
             if progress.cancelled() {
                 return Err(WorldError::Cancelled);
             }
-            let route_domain: Vec<u8> = sea.ocean.iter().map(|flag| u8::from(*flag == 0)).collect();
+            for (domain, &wet) in route_domain.iter_mut().zip(&sea.ocean) {
+                *domain = u8::from(wet == 0);
+            }
             // Land cells plus the ocean ring they drain into. Non-ring ocean
             // cells are their own roots, so the expanded fields match the
             // full-grid route exactly.
@@ -1591,24 +1616,25 @@ fn derive_after_surface_inner(
             let targets = std::mem::take(&mut scratch.receiver);
             let areas = std::mem::take(&mut scratch.area);
             drop((scratch, route_elev, route_domain));
-            let mut receiver = vec![grid::NONE; n];
+            // Convert the full-grid slot map to receivers in place. The
+            // compact list then becomes the coastal flood work queue.
+            let (cells, mut receiver) = route_index.into_parts();
             let mut drainage_area_m2 = vec![0.0f32; n];
-            for (slot, &cell) in route_index.cells().iter().enumerate() {
-                receiver[cell as usize] = route_index.cell(targets[slot] as usize);
-                drainage_area_m2[cell as usize] = areas[slot] as f32;
-            }
-            // The flood and coarse climate can now reuse the routing
-            // storage. Only the two full-grid outputs survive the join.
-            drop((targets, areas, route_index));
             for (cell, target) in receiver.iter_mut().enumerate() {
                 if *target == grid::NONE {
                     *target = cell as u32;
                     drainage_area_m2[cell] = surface.grid.area_m2(cell as u32) as f32;
+                } else {
+                    let slot = *target as usize;
+                    *target = cells[targets[slot] as usize];
+                    drainage_area_m2[cell] = areas[slot] as f32;
                 }
             }
-            let flood = hydrology::priority_flood(&surface.grid, &elevation, &sea.ocean, &|| {
-                progress.cancelled()
-            })?;
+            drop((targets, areas));
+            let flood =
+                hydrology::priority_flood(&surface.grid, &elevation, &sea.ocean, cells, &|| {
+                    progress.cancelled()
+                })?;
             if progress.cancelled() {
                 return Err(WorldError::Cancelled);
             }

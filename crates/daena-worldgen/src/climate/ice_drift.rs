@@ -50,9 +50,11 @@ impl Coast {
         let mut flow = Vec::with_capacity(1 + self.links.len());
         flow.push(0.0);
         // Balancing quadratic air and water drag gives a free drift
-        // speed proportional to the square root of air density. Only
-        // motion relative to the current gets this correction.
-        let half_scale = 0.5 * self.air.pressure_ratio().sqrt();
+        // speed proportional to the square root of the air/water density
+        // ratio. The 2% wind rule was calibrated at 1025 kg/m³.
+        const REFERENCE_DENSITY: f64 = 1025.;
+        let half_scale =
+            0.5 * (self.air.pressure_ratio() * REFERENCE_DENSITY / self.sea.density_kg_m3).sqrt();
         for (k, e) in self.links.iter().enumerate() {
             let (a, b) = (e.a as usize, e.b as usize);
             let sum = std::array::from_fn(|k| speed[a][k] + speed[b][k]);
@@ -63,6 +65,7 @@ impl Coast {
             flow,
             sides: self.sides.clone(),
             cell_size_m: self.cell_size_m,
+            freezing_c: self.sea.freezing_c,
         }
     }
 }
@@ -71,6 +74,7 @@ pub(super) struct Plan {
     sides: Arc<[[u16; 4]]>,
     flow: Vec<f32>,
     cell_size_m: f64,
+    freezing_c: f64,
 }
 
 impl Plan {
@@ -98,8 +102,8 @@ pub(super) struct Transport {
 // entire cell. Reserve likely melt for the energy solve, so an import
 // cannot immediately cross a warm sea without a chance to melt.
 #[inline]
-fn mobile(h: f64, cover: f64, air: f64, dt: f64) -> f64 {
-    (h - sea_ice::potential_melt(air, cover, dt)).max(0.0) * (1.0 - cover)
+fn mobile(h: f64, cover: f64, above_freezing: f64, dt: f64) -> f64 {
+    (h - sea_ice::potential_melt(above_freezing, cover, dt)).max(0.0) * (1.0 - cover)
 }
 
 impl Transport {
@@ -164,7 +168,7 @@ impl Transport {
             for index in 0..donors {
                 let i = self.active[index];
                 outgoing[i] = 0.0;
-                let depth = mobile(h[i], cover[i], temperature[i], dt);
+                let depth = mobile(h[i], cover[i], temperature[i] - plan.freezing_c, dt);
                 if depth <= 0.0 {
                     continue;
                 }
@@ -216,7 +220,7 @@ impl Transport {
                         if rates[k] <= 0.0 {
                             continue;
                         }
-                        let depth = mobile(h[i], cover[i], temperature[i], dt);
+                        let depth = mobile(h[i], cover[i], temperature[i] - plan.freezing_c, dt);
                         let factor = depth * dt.min(area[i] / rates.iter().sum::<f64>());
                         outgoing[i] -= rejected * (factor * rates[k] * (1.0 - cover[j]));
                     }
@@ -297,7 +301,7 @@ mod tests {
                 &elevation,
                 ocean,
                 &grid,
-                crate::PlanetSettings::default().atmosphere(grid.radius_m),
+                &crate::PlanetSettings::default(),
             )
             .unwrap();
             let geo = build_geo(&grid);
@@ -309,7 +313,7 @@ mod tests {
                 Some(&r),
                 &land,
                 &edges,
-                crate::PlanetSettings::default().atmosphere(grid.radius_m),
+                &crate::PlanetSettings::default(),
             );
             coast
                 .links
@@ -334,6 +338,7 @@ mod tests {
             land_frac: 0.0,
             elev_min: 0.,
             cooling_k: 0.,
+            ocean_heat: 0.,
             air_heat: 0.,
             elev_barrier: 0.0,
             max_ice_m: 100.0,
@@ -372,7 +377,7 @@ mod tests {
             None,
             &land,
             &scratch.edges,
-            crate::PlanetSettings::default().atmosphere(grid.radius_m),
+            &crate::PlanetSettings::default(),
         );
         assert_eq!(coast.links.len(), 1);
         let mut ice = vec![0.0; n];
@@ -398,7 +403,16 @@ mod tests {
             assert_eq!(ice[j], sea_ice::cover(h[j], 100.0));
             if moved > 0.0 {
                 let before = h[j];
-                let air = sea_ice::advance(&mut h[j], 5.0, 0.25, 25.0, dt, 0.0, 100.0);
+                let air = sea_ice::advance(
+                    coast.sea.freezing_c,
+                    &mut h[j],
+                    5.0,
+                    0.25,
+                    25.0,
+                    dt,
+                    0.0,
+                    100.0,
+                );
                 assert!(air < 5.0 && h[j] < before);
                 let cooling = (5.0 - air) * 25.0 * dt;
                 let latent = 0.25 * (before - h[j]) * 910.0 * 334_000.0;
@@ -424,7 +438,7 @@ mod tests {
             None,
             &land,
             &scratch.edges,
-            crate::PlanetSettings::default().atmosphere(grid.radius_m),
+            &crate::PlanetSettings::default(),
         );
         let mut plan = coast.plan(&geo, 24.0, |_| [0.0; 3]);
         let donors = scratch.edges[j].neighbors.map(|id| id as usize);
@@ -500,7 +514,7 @@ mod tests {
             None,
             &land,
             &scratch.edges,
-            crate::PlanetSettings::default().atmosphere(grid.radius_m),
+            &crate::PlanetSettings::default(),
         );
         let plan = coast.plan(&geo, 24.0, |c| geo[c].east.map(|v| 6.0 * v));
         let mut transport = Transport::default();
@@ -554,7 +568,7 @@ mod tests {
                 None,
                 &land,
                 &scratch.edges,
-                crate::PlanetSettings::default().atmosphere(grid.radius_m),
+                &crate::PlanetSettings::default(),
             );
             let plan = coast.plan(&geo, 24.0, |c| geo[c].east.map(|v| 8.0 * v));
             scratch.thickness_m[i] = depth;
@@ -587,7 +601,7 @@ mod tests {
             None,
             &land,
             &scratch.edges,
-            crate::PlanetSettings::default().atmosphere(grid.radius_m),
+            &crate::PlanetSettings::default(),
         );
         let plan = coast.plan(&geo, 2400.0, |k| geo[k].east.map(|x| 8.0 * x));
         let i = grid.id(0, 7, 4) as usize;

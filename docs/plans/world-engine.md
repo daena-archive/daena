@@ -20,7 +20,7 @@ The [work since ocean currents](world-engine-realism.md#core-priorities-after-oc
 covers orbital water balance, lake and outlet budgets, material-dependent
 erosion, rainfall and ocean feedback, and cold-world ice storage.
 [Planetary diversity](world-engine-realism.md#planetary-diversity-roadmap)
-now includes gravity and atmospheric pressure. Uniform ocean salinity is pending.
+now includes gravity, atmospheric pressure and uniform ocean salinity.
 Additional hazards, Atlas and Studio are paused.
 
 ### Product work after the realism pass
@@ -432,7 +432,7 @@ items below are open but do not block that order.
      now include [wind-driven ice export](world-engine-realism.md#lateral-sea-ice-movement).
      [Wind-driven ocean currents](world-engine-realism.md#wind-driven-ocean-currents)
      now carry heat and floating ice. Deep circulation, snow on the pack
-     and salinity remain open.
+     and regional salinity remain open.
    - the original 40-year pass left up to 4 K of drift at ice fronts.
      [Local mixing](world-engine-realism.md#local-heat-exchange-and-ice-drift)
      reduces the drift. Moving fronts remain possible at year 20.
@@ -637,6 +637,11 @@ windward/leeward corrections.
   currents through connected water. Currents transport heat during the
   energy solve. Wind and currents move floating ice before each solve.
   Rotation turns the drift and compact ice resists movement.
+  [Ocean salinity](world-engine-realism.md#b3-uniform-ocean-salinity)
+  sets the freezing point, liquid density, specific heat and water activity.
+  The same values apply to the annual predictor and seasonal solver.
+  Local heat storage uses wet-area mean depth capped at 50 m per fine
+  column, with a minimum effective capacity for shallow beds.
   Sea ice exchanges latent heat over the orbital
   sector. Available water volume limits ice growth on shelves. Effective
   thickness sets fractional cover for insulation, evaporation,
@@ -1028,7 +1033,7 @@ Fixed header and settings, with offsets at the default six-row schedule:
 | ---: | --- | --- | --- |
 | 0 | `magic` | `[u8; 8]` | `DAENAPW2` |
 | 8 | `format_version` | `u16` | `2` |
-| 10 | `header_bytes` | `u16` | `356` at six schedule rows; decoder must read it |
+| 10 | `header_bytes` | `u16` | `360` at six schedule rows; decoder must read it |
 | 12 | `engine_version` | `u32` | `WORLD_ENGINE_VERSION` |
 | 16 | `preset` | `u8` | `0` custom, `1` earthlike, `2` frozen, `3` hothouse, `4` desert, `5` archipelago, `6` water-world, `7` pangea, `8` shattered |
 | 17 | `continent_layout` | `u8` | `0` mixed, `1` pangea, `2` few, `3` many |
@@ -1059,25 +1064,28 @@ Fixed header and settings, with offsets at the default six-row schedule:
 | 68 + 16·s + 112 | `planet.precipitation_scale` | `f64` | raw bits |
 | 68 + 16·s + 120 | `planet.mean_density_kg_m3` | `u32` | bulk density, kg/m³ |
 | 68 + 16·s + 124 | `planet.surface_pressure_pa` | `u32` | reference air pressure, Pa |
-| 68 + 16·s + 128 | `river_min_m3s` | `f64` | raw bits |
-| 68 + 16·s + 136 | `reference_water_inventory_m3` | `u64` | ocean volume below reference sea level, rounded |
-| 68 + 16·s + 144 | `elevation_hash` | `u64` | FNV-1a over every `i32` elevation in cell order |
-| 68 + 16·s + 152 | `tectonics_hash` | `u64` | FNV-1a over the regenerated tectonic fields |
-| 68 + 16·s + 160 | `climate_hash` | `u64` | `ClimateSummary::hash_bits` |
-| 68 + 16·s + 168 | `hydrology_hash` | `u64` | `Hydrology::hash_bits` |
-| 68 + 16·s + 176 | `biome_hash` | `u64` | FNV-1a over biome ids |
-| 68 + 16·s + 184 | `hazard_hash` | `u64` | FNV-1a over hazard fields and sources |
+| 68 + 16·s + 128 | `planet.ocean_salinity_mg_kg` | `u32` | salt per mass of solution, mg/kg |
+| 68 + 16·s + 132 | `river_min_m3s` | `f64` | raw bits |
+| 68 + 16·s + 140 | `reference_water_inventory_m3` | `u64` | ocean volume below reference sea level, rounded |
+| 68 + 16·s + 148 | `elevation_hash` | `u64` | FNV-1a over every `i32` elevation in cell order |
+| 68 + 16·s + 156 | `tectonics_hash` | `u64` | FNV-1a over the regenerated tectonic fields |
+| 68 + 16·s + 164 | `climate_hash` | `u64` | `ClimateSummary::hash_bits` |
+| 68 + 16·s + 172 | `hydrology_hash` | `u64` | `Hydrology::hash_bits` |
+| 68 + 16·s + 180 | `biome_hash` | `u64` | FNV-1a over biome ids |
+| 68 + 16·s + 188 | `hazard_hash` | `u64` | FNV-1a over hazard fields and sources |
 | `header_bytes` | `elevation[]` | `i32 × cell_count` | metres × 1000, relative to sea level, cell id order |
 
-For `s` schedule rows the header is `260 + 16·s` bytes, so the default six
-rows give `header_bytes = 356`. The named offsets are: `erosion.m` 164, `erosion.k` 172, `erosion.s_c` 180,
+For `s` schedule rows the header is `264 + 16·s` bytes, so the default six
+rows give `header_bytes = 360`. The offsets for that schedule are
+`erosion.m` 164, `erosion.k` 172, `erosion.s_c` 180,
 `erosion.kappa` 188, `erosion.max_elevation_m` 196, `star_luminosity` 204,
 `star_mass` 212, `orbit_au` 220, `eccentricity` 228, `perihelion_deg` 236,
 `axial_tilt_deg` 244, `rotation_hours` 252, `greenhouse_wm2` 260,
 `temperature_offset_c` 268, `precipitation_scale` 276, `mean_density_kg_m3` 284,
-`surface_pressure_pa` 288, `river_min_m3s` 292, `reference_water_inventory_m3` 300,
-`elevation_hash` 308, `tectonics_hash` 316, `climate_hash` 324, `hydrology_hash` 332,
-`biome_hash` 340, `hazard_hash` 348, `elevation[]` 356.
+`surface_pressure_pa` 288, `ocean_salinity_mg_kg` 292, `river_min_m3s` 296,
+`reference_water_inventory_m3` 304, `elevation_hash` 312, `tectonics_hash` 320,
+`climate_hash` 328, `hydrology_hash` 336, `biome_hash` 344, `hazard_hash` 352,
+`elevation[]` 360.
 
 Cell order is `face · n² + j · n + i`, faces `+X, −X, +Y, −Y, +Z, −Z`.
 Every `WorldSettings` field is encoded:
@@ -1093,7 +1101,7 @@ Every `WorldSettings` field is encoded:
 | `tectonic_activity` | `f64` raw bits at 56 |
 | `schedule.steps[]` | `schedule_count` plus 16-byte rows at 68 |
 | `erosion.m`, `k`, `s_c`, `kappa`, `max_elevation_m` | five `f64` raw-bit fields |
-| `planet` | ten `f64` fields in header order followed by density and pressure as two `u32` values |
+| `planet` | ten `f64` fields in header order followed by density, pressure and ocean salinity as three `u32` values |
 | `river_min_m3s` | `f64` raw bits |
 
 `preset` is display/metadata only: generation and decode use the resolved
@@ -1105,8 +1113,8 @@ Size at the default schedule:
 
 | `n` | Cells | Elevation bytes | Header | Total bytes | MiB |
 | ---: | ---: | ---: | ---: | ---: | ---: |
-| 512 | 1,572,864 | 6,291,456 | 356 | 6,291,812 | 6.000340 |
-| 1024 | 6,291,456 | 25,165,824 | 356 | 25,166,180 | 24.000340 |
+| 512 | 1,572,864 | 6,291,456 | 360 | 6,291,816 | 6.000343 |
+| 1024 | 6,291,456 | 25,165,824 | 360 | 25,166,184 | 24.000343 |
 
 Both are inside the 128 MB source bound; `n = 1024` leaves about 5.3×
 headroom. The product never writes `n = 2048` sources even though the record
@@ -1189,7 +1197,7 @@ tools read canonical cells directly and do not go through the view.
 | `temperature_nh_winter_centi_c` | `world.climate_month_at_point(lat, lon, 9).0` | kept; E2 addition |
 | `moisture_mm_per_year` | no engine published column-moisture field and no consumer after the views are cut | removed |
 | `precipitation_mm_per_year` | `round(ClimateSummary.p_annual_mm)` | kept |
-| `runoff_mm_per_year` | `round(ClimateSummary.runoff_mm)` | kept |
+| `runoff_mm_per_year` | `round(ClimateSummary.runoff_mm)` on land with land-only interpolation, zero at sea | kept |
 | `runoff_volume_m3_per_year` | `runoff_mm / 1000 · view_cell_area_m2`; area-weighted metrics use cube cell areas instead | kept |
 | `maritime_factor_ppm` | `round(1e6 · ClimateField.maritime)`, resampled | kept |
 | `wind_east_milli`, `wind_north_milli` | annual mean of the twelve `ClimateField.wind` tangent vectors, projected on local east/north, ×1000 | kept |
@@ -1455,12 +1463,13 @@ Product `PlanetaryConfiguration` to `PlanetSettings`:
 | `bond_albedo_ppm` | none | proposed removal from generation and UI; the engine already derives surface albedo from surface type, snow, ice and greenhouse. Adding a second planetary albedo would double count |
 | `mean_density_kg_m3` | `planet.mean_density_kg_m3` | combines with radius to set surface gravity |
 | `surface_pressure_pa` | `planet.surface_pressure_pa` | sets reference pressure and air column mass with gravity |
+| `ocean_salinity_mg_kg` | `planet.ocean_salinity_mg_kg` | 0–42,000 mg/kg, shown as 0–42 g/kg |
 | absent | `perihelion_deg` | engine default `283.0`; the product has no control |
 | absent | `greenhouse_wm2` | set by the engine surface preset |
 | absent | `precipitation_scale` | set by the engine surface preset |
 
-Planetary configuration remains at version 1. The source stores density and
-pressure. Retained heat maps to `temperature_offset_c`. The model calculates
+Planetary configuration remains at version 1. The source stores density,
+pressure and ocean salinity. Retained heat maps to `temperature_offset_c`. The model calculates
 surface albedo from cover and keeps bond albedo outside generation.
 
 Engine settings set by the surface preset (not independent product fields):
@@ -1489,7 +1498,7 @@ Product presets and controls:
 - Keep the seed control. "Reroll" picks a new seed; it no longer increments a
   retry index.
 - Keep the planetary controls for star, orbit, tilt, rotation, retained heat,
-  radius, density and pressure. Apply them after the surface preset.
+  radius, density, pressure and ocean salinity. Apply them after the surface preset.
   The surface preset owns greenhouse and precipitation; the planetary preset
   does not.
 - Add a resolution control: 512 (default) or 1024 (high).
@@ -2055,8 +2064,8 @@ Every item is removed in E3–E8 as part of the hard cut; none is synthesized.
   `PRODUCTION_MAX_WIDTH/HEIGHT`, `DEFAULT_WIDTH/HEIGHT`, `MAX_WIDTH/HEIGHT`
   as production authority, and the 384×192 assumptions. A `Grid` type may
   remain only as an equirect view descriptor.
-- **Planetary generation fields.** Density and surface pressure are canonical
-  generation inputs as of B1 and B2. Bond albedo remains metadata.
+- **Planetary generation fields.** Density, surface pressure and uniform ocean
+  salinity are canonical generation inputs as of phase B. Bond albedo remains metadata.
 - **Old product climate classes.** The ten-class biome constants and legend
   (`BIOME_OCEAN` … `BIOME_TROPICAL_FOREST`) are removed in favour of the
   engine's 26 `Biome` ids and names. Atlas's existing style groups are fed by
@@ -2494,7 +2503,7 @@ generator or product type.
   `build_world_products` output byte-identical.
 - **Planet label.** The source carries `PlanetSettings`, not a product
   `PlanetaryConfiguration`. Atlas reconstructs the display configuration from
-  those fields, including density and pressure. The source omits the product
+  those fields, including density, pressure and ocean salinity. The source omits the product
   preset and bond albedo, so the label uses Custom and default albedo.
 - **View.** Atlas uses `ATLAS_VIEW_WIDTH = 384`, `ATLAS_VIEW_HEIGHT = 192`
   (the old production grid), cell-centred with row 0 at −90°. Standard (×4)
@@ -2932,7 +2941,7 @@ cache):
 | --- | ---: | ---: | --- | --- |
 | Generation, engine plus product adapters (CLI `generationMs`) | 2.39–2.47 s | 4.16–4.23 s (ignored test, 3 runs) | `GENERATION_TIME_BUDGET_MS = 8_000` | 1.9× |
 | Generation peak RSS / live | 532 MB / 328 MB | 1.33 GB / 0.95 GB | `WORKING_MEMORY_BUDGET_BYTES = 1.5 GiB` | 1.2× RSS, 1.7× live |
-| Source bytes (`DAENAPW2`, 356 + 24·n²) | 6,291,812 | 25,166,180 | `MAX_SOURCE_BYTES = 32 MiB` | 1.33× |
+| Source bytes (`DAENAPW2`, 360 + 24·n²) | 6,291,816 | 25,166,184 | `MAX_SOURCE_BYTES = 32 MiB` | 1.33× |
 | Derived GeoJSON bytes, worst of the sweep below | 236,372 | 242,827 | `MAX_DERIVED_GEOJSON_BYTES = 4 MiB` | 17× |
 | Top-level GeoJSON features / region rings, worst | 342 / 730 | 427 / 932 | `MAX_GEOJSON_FEATURES = 4_096` | 4.4× |
 | Coastline segments on the 1024×512 view, worst | 8,334 | 8,820 | `MAX_COASTLINE_SEGMENTS = 65_536` | 7.4× |

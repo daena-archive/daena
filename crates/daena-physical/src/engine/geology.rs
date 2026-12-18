@@ -125,7 +125,10 @@ impl ToolSurface {
     }
 
     /// Filter appearance at the native scale, including across cube faces.
-    pub fn geology_stencil(&self, direction: [f64; 3]) -> ([SurfaceGeology; 4], [f64; 4]) {
+    pub fn geology_stencil(
+        &self,
+        direction: impl Into<worldgen::CubePoint>,
+    ) -> ([SurfaceGeology; 4], [f64; 4]) {
         let (cells, weights) = self.geology.grid.bilinear_stencil(direction);
         (cells.map(|i| self.geology.cells[i as usize]), weights)
     }

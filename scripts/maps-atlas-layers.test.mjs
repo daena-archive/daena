@@ -356,6 +356,15 @@ project.atlasStudioInspect = async () => ({
     climate: "forest",
     elevationMm: 20000,
     waterSurfaceMm: 0,
+    terrainClimate: {
+      warmestMonthCentiC: 2750,
+      coldestMonthCentiC: -350,
+      elevationAdjustmentCentiC: -180,
+      petMm: 1400,
+    },
+    seasonalRangeCentiC: 3100,
+    freeze: "seasonal",
+    biomeReason: "Annual climate",
     temperatureCentiC: 1200,
     precipitationMm: 700,
   },
@@ -368,8 +377,27 @@ const place = right.target.querySelector("#atlas-pane-inspect .place");
 for (const value of ["120 m", "2.3 m", "0.75 m/s", "207 m³/s", "90° from north", "Volcanic rock", "Volcanic arc"]) {
   assert.ok(place.textContent.includes(value), value);
 }
+for (const value of ["27.5 °C", "-3.5 °C", "-1.8 °C", "700 mm/orbit", "1,400 mm/orbit", "0.50"]) {
+  assert.ok(place.textContent.includes(value), value);
+}
 assert.equal(place.querySelector(".flow-arrow").style.transform, "rotate(90deg)");
 assert.ok(right.target.textContent.includes("Name North Fork"));
+Array.from(right.target.querySelectorAll(".pick-overlay button"))
+  .find((button) => button.textContent === "Place details")
+  .click();
+await tick();
+const details = right.target.querySelector(".place-sheet");
+for (const value of ["Warmest month", "-3.5 °C", "31.0 °C", "Seasonal", "0.50"]) {
+  assert.ok(details.textContent.includes(value), value);
+}
+assert.ok(!details.textContent.includes("solstice"));
+assert.equal(details.querySelector('[aria-label="Wind"]'), null);
+assert.equal(details.textContent.includes("Storm suitability"), false);
+right.target.querySelector('[aria-controls="place-guide-list"]').click();
+await tick();
+assert.ok(right.target.querySelector("#place-guide-list").textContent.includes("potential evapotranspiration"));
+right.target.querySelector('[aria-label="Close place details"]').click();
+await tick();
 right.target.querySelector("#atlas-tab-layers").click();
 await tick();
 right.target.querySelector('[aria-label="Hide rivers"]').click();

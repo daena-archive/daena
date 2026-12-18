@@ -208,6 +208,30 @@ let pinSeq = 0;
 const modalSurface = $derived(modalSample?.surface ?? null);
 const modalCoords = $derived(modalSample ? `${modalSample.lng.toFixed(4)}°, ${modalSample.lat.toFixed(4)}°` : "");
 
+const TERRAIN_GUIDE = [
+  {
+    term: "Mean temperature",
+    help: "Average over a full orbit. Longer months have more weight when the planet moves at different speeds along its orbit.",
+  },
+  {
+    term: "Monthly extremes",
+    help: "The warmest and coldest monthly means over one orbit. Their timing depends on the planet and its oceans.",
+  },
+  {
+    term: "Height correction",
+    help: "How much the local surface height changes the temperature estimate relative to the surrounding climate cells. Air over the ocean uses sea level.",
+  },
+  { term: "Precipitation", help: "Rain and snow, measured as millimetres of water over one orbit." },
+  {
+    term: "P / PET",
+    help: "Precipitation divided by potential evapotranspiration. A value below one means atmospheric demand exceeds precipitation. We omit this ratio when PET rounds to zero.",
+  },
+  {
+    term: "Biome",
+    help: "The biome belongs to the underlying world cell. Local slopes and elevation can change the visible vegetation and snow within it.",
+  },
+];
+
 const FIELD_GUIDE: Array<{ term: string; help: string }> = [
   {
     term: "Solstice temperatures",
@@ -1225,8 +1249,12 @@ function formatElevation(elevationMm: number, waterSurfaceMm: number, surface: s
   return `${height} above water`;
 }
 
+function formatPrecipitation(sample: AtlasStudioSurfaceSample, legacyUnit = "mm/year") {
+  return `${sample.precipitationMm.toLocaleString("en-US")} ${sample.terrainClimate ? "mm/orbit" : legacyUnit}`;
+}
+
 function formatTemperature(centiC: number) {
-  return `${(centiC / 100).toFixed(1)} °C`;
+  return `${(Math.abs(centiC) < 5 ? 0 : centiC / 100).toFixed(1)} °C`;
 }
 
 function riverUnits(milli: number) {
@@ -2594,6 +2622,35 @@ onDestroy(() => {
 });
 </script>
 
+{#snippet monthlyFields(local: NonNullable<AtlasStudioSurfaceSample["terrainClimate"]>)}
+  <div>
+    <dt>Warmest month</dt>
+    <dd>{formatTemperature(local.warmestMonthCentiC)}</dd>
+  </div>
+  <div>
+    <dt>Coldest month</dt>
+    <dd>{formatTemperature(local.coldestMonthCentiC)}</dd>
+  </div>
+  <div>
+    <dt>Height correction</dt>
+    <dd>{formatTemperature(local.elevationAdjustmentCentiC)}</dd>
+  </div>
+{/snippet}
+
+{#snippet moistureFields(sample: AtlasStudioSurfaceSample)}
+  {#if sample.terrainClimate}
+    {@const pet = sample.terrainClimate.petMm}
+    <div>
+      <dt><abbr title="Potential evapotranspiration">PET</abbr></dt>
+      <dd>{pet.toLocaleString("en-US")} mm/orbit</dd>
+    </div>
+    <div>
+      <dt>P / PET</dt>
+      <dd>{pet > 0 ? (sample.precipitationMm / pet).toFixed(2) : "PET below 1 mm"}</dd>
+    </div>
+  {/if}
+{/snippet}
+
 {#snippet geologyFields(geology: NonNullable<AtlasStudioSurfaceSample["geology"]>)}
   <div>
     <dt>Material</dt>
@@ -2634,12 +2691,12 @@ onDestroy(() => {
 {#snippet surfaceFields(sample: AtlasStudioSurfaceSample)}
   <dl class="place-hero">
     <div>
-      <dt>Temperature</dt>
+      <dt>{sample.terrainClimate ? "Mean temperature" : "Temperature"}</dt>
       <dd>{formatTemperature(sample.temperatureCentiC)}</dd>
     </div>
     <div>
-      <dt>Rainfall</dt>
-      <dd>{sample.precipitationMm.toLocaleString("en-US")} mm</dd>
+      <dt>{sample.terrainClimate ? "Precipitation" : "Rainfall"}</dt>
+      <dd>{formatPrecipitation(sample, "mm")}</dd>
     </div>
   </dl>
   <div class="place-sheet">
@@ -2658,80 +2715,90 @@ onDestroy(() => {
     <section aria-label="Temperature">
       <h3>Temperature</h3>
       <dl>
-        <div>
-          <dt>Northern-summer solstice</dt>
-          <dd>{formatTemperature(sample.temperatureNhSummerCentiC)}</dd>
-        </div>
-        <div>
-          <dt>Northern-winter solstice</dt>
-          <dd>{formatTemperature(sample.temperatureNhWinterCentiC)}</dd>
-        </div>
+        {#if sample.terrainClimate}
+          {@render monthlyFields(sample.terrainClimate)}
+        {:else}
+          <div>
+            <dt>Northern-summer solstice</dt>
+            <dd>{formatTemperature(sample.temperatureNhSummerCentiC)}</dd>
+          </div>
+          <div>
+            <dt>Northern-winter solstice</dt>
+            <dd>{formatTemperature(sample.temperatureNhWinterCentiC)}</dd>
+          </div>
+        {/if}
         <div>
           <dt>Annual range</dt>
           <dd>{formatTemperature(sample.seasonalRangeCentiC)}</dd>
         </div>
         <div>
-          <dt>Freeze</dt>
+          <dt>{sample.terrainClimate ? "Air below 0 °C" : "Freeze"}</dt>
           <dd>{formatFreeze(sample.freeze)}</dd>
         </div>
       </dl>
     </section>
-    <section aria-label="Wind">
-      <h3>Wind</h3>
-      <dl>
-        <div>
-          <dt>Prevailing</dt>
-          <dd>{formatWind(sample.windEastMilli, sample.windNorthMilli)}</dd>
-        </div>
-        <div>
-          <dt>Northern-summer</dt>
-          <dd>{formatWind(sample.windEastNhSummerMilli, sample.windNorthNhSummerMilli)}</dd>
-        </div>
-        <div>
-          <dt>Northern-winter</dt>
-          <dd>{formatWind(sample.windEastNhWinterMilli, sample.windNorthNhWinterMilli)}</dd>
-        </div>
-        <div>
-          <dt>Circulation</dt>
-          <dd>{titleCase(sample.windBand)}</dd>
-        </div>
-        <div>
-          <dt>Northern-summer circulation</dt>
-          <dd>{titleCase(sample.windBandNhSummer)}</dd>
-        </div>
-        <div>
-          <dt>Northern-winter circulation</dt>
-          <dd>{titleCase(sample.windBandNhWinter)}</dd>
-        </div>
-        <div>
-          <dt>Wind flow</dt>
-          <dd>{formatDivergence(sample.windDivergenceNanoPerS)}</dd>
-        </div>
-        <div>
-          <dt>Northern-summer flow</dt>
-          <dd>{formatDivergence(sample.windDivergenceNhSummerNanoPerS)}</dd>
-        </div>
-        <div>
-          <dt>Northern-winter flow</dt>
-          <dd>{formatDivergence(sample.windDivergenceNhWinterNanoPerS)}</dd>
-        </div>
-      </dl>
-    </section>
+    {#if !sample.terrainClimate}
+      <section aria-label="Wind">
+        <h3>Wind</h3>
+        <dl>
+          <div>
+            <dt>Prevailing</dt>
+            <dd>{formatWind(sample.windEastMilli, sample.windNorthMilli)}</dd>
+          </div>
+          <div>
+            <dt>Northern-summer</dt>
+            <dd>{formatWind(sample.windEastNhSummerMilli, sample.windNorthNhSummerMilli)}</dd>
+          </div>
+          <div>
+            <dt>Northern-winter</dt>
+            <dd>{formatWind(sample.windEastNhWinterMilli, sample.windNorthNhWinterMilli)}</dd>
+          </div>
+          <div>
+            <dt>Circulation</dt>
+            <dd>{titleCase(sample.windBand)}</dd>
+          </div>
+          <div>
+            <dt>Northern-summer circulation</dt>
+            <dd>{titleCase(sample.windBandNhSummer)}</dd>
+          </div>
+          <div>
+            <dt>Northern-winter circulation</dt>
+            <dd>{titleCase(sample.windBandNhWinter)}</dd>
+          </div>
+          <div>
+            <dt>Wind flow</dt>
+            <dd>{formatDivergence(sample.windDivergenceNanoPerS)}</dd>
+          </div>
+          <div>
+            <dt>Northern-summer flow</dt>
+            <dd>{formatDivergence(sample.windDivergenceNhSummerNanoPerS)}</dd>
+          </div>
+          <div>
+            <dt>Northern-winter flow</dt>
+            <dd>{formatDivergence(sample.windDivergenceNhWinterNanoPerS)}</dd>
+          </div>
+        </dl>
+      </section>
+    {/if}
     <section aria-label="Water">
       <h3>Water</h3>
       <dl>
-        <div>
-          <dt>Northern-summer rainfall</dt>
-          <dd>{sample.precipitationNhSummerMm.toLocaleString("en-US")} mm</dd>
-        </div>
-        <div>
-          <dt>Northern-winter rainfall</dt>
-          <dd>{sample.precipitationNhWinterMm.toLocaleString("en-US")} mm</dd>
-        </div>
-        <div>
-          <dt>Aridity</dt>
-          <dd>{formatAridity(sample.aridityPpm)}</dd>
-        </div>
+        {#if sample.terrainClimate}
+          {@render moistureFields(sample)}
+        {:else}
+          <div>
+            <dt>Northern-summer rainfall</dt>
+            <dd>{sample.precipitationNhSummerMm.toLocaleString("en-US")} mm</dd>
+          </div>
+          <div>
+            <dt>Northern-winter rainfall</dt>
+            <dd>{sample.precipitationNhWinterMm.toLocaleString("en-US")} mm</dd>
+          </div>
+          <div>
+            <dt>Aridity</dt>
+            <dd>{formatAridity(sample.aridityPpm)}</dd>
+          </div>
+        {/if}
       </dl>
     </section>
     <section aria-label="Land and climate">
@@ -2745,22 +2812,24 @@ onDestroy(() => {
           <dt>Why this biome</dt>
           <dd>{sample.biomeReason}</dd>
         </div>
-        <div>
-          <dt>Storms</dt>
-          <dd>{sample.stormReason}</dd>
-        </div>
-        <div>
-          <dt>Storm suitability</dt>
-          <dd>{formatShare(sample.stormSuitabilityPpm)}</dd>
-        </div>
-        <div>
-          <dt>Storm tracks</dt>
-          <dd>{formatShare(sample.stormTrackPpm)}</dd>
-        </div>
-        <div>
-          <dt>Storm intensity</dt>
-          <dd>{formatShare(sample.stormIntensityPpm)}</dd>
-        </div>
+        {#if !sample.terrainClimate}
+          <div>
+            <dt>Storms</dt>
+            <dd>{sample.stormReason}</dd>
+          </div>
+          <div>
+            <dt>Storm suitability</dt>
+            <dd>{formatShare(sample.stormSuitabilityPpm)}</dd>
+          </div>
+          <div>
+            <dt>Storm tracks</dt>
+            <dd>{formatShare(sample.stormTrackPpm)}</dd>
+          </div>
+          <div>
+            <dt>Storm intensity</dt>
+            <dd>{formatShare(sample.stormIntensityPpm)}</dd>
+          </div>
+        {/if}
       </dl>
     </section>
   </div>
@@ -3017,14 +3086,21 @@ onDestroy(() => {
                     <dd>{formatElevation(surface.elevationMm, surface.waterSurfaceMm, surface.surface)}</dd>
                   </div>
                   <div>
-                    <dt>Temperature</dt>
+                    <dt>{surface.terrainClimate ? "Mean temperature" : "Temperature"}</dt>
                     <dd>{formatTemperature(surface.temperatureCentiC)}</dd>
                   </div>
                   <div>
-                    <dt>Rainfall</dt>
-                    <dd>{surface.precipitationMm.toLocaleString("en-US")} mm/year</dd>
+                    <dt>{surface.terrainClimate ? "Precipitation" : "Rainfall"}</dt>
+                    <dd>{formatPrecipitation(surface)}</dd>
                   </div>
                 </dl>
+                {#if surface.terrainClimate}
+                  <strong>Local climate</strong>
+                  <dl class="place-summary">
+                    {@render monthlyFields(surface.terrainClimate)}
+                    {@render moistureFields(surface)}
+                  </dl>
+                {/if}
                 {#if surface.geology}
                   <strong>Geology</strong>
                   <dl class="place-summary">{@render geologyFields(surface.geology)}</dl>
@@ -3172,9 +3248,9 @@ onDestroy(() => {
           <strong>{picked.lng.toFixed(4)}°, {picked.lat.toFixed(4)}°</strong>
           {#if pickedSample}
             <span
-              >{titleCase(pickedSample.surface.climate)} · {formatTemperature(pickedSample.surface.temperatureCentiC)} · {pickedSample.surface.precipitationMm.toLocaleString(
-                "en-US",
-              )} mm/year</span>
+              >{titleCase(pickedSample.surface.climate)} · {formatTemperature(pickedSample.surface.temperatureCentiC)} · {formatPrecipitation(
+                pickedSample.surface,
+              )}</span>
             {#if pickedSample.surface.river && visibleRoles.has("rivers")}
               {@const river = pickedSample.surface.river}
               <span>River · {riverUnits(river.widthMm)} m wide · {riverUnits(river.speedMmS)} m/s</span>
@@ -3243,7 +3319,7 @@ onDestroy(() => {
           </button>
           {#if guideOpen}
             <dl id="place-guide-list">
-              {#each FIELD_GUIDE as entry}
+              {#each modalSurface?.terrainClimate ? TERRAIN_GUIDE : FIELD_GUIDE as entry}
                 <div>
                   <dt>{entry.term}</dt>
                   <dd>{entry.help}</dd>
@@ -3578,6 +3654,7 @@ onDestroy(() => {
   align-items: baseline;
 }
 .place dt {
+  overflow-wrap: anywhere;
   color: var(--theme-neutral-text-muted, #aebdb1);
   font-weight: 500;
 }

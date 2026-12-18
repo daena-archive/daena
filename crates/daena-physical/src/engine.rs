@@ -19,7 +19,7 @@ use crate::{
 
 mod geology;
 pub use geology::{SurfaceGeology, TectonicSetting};
-pub use worldgen::{Material, WORLD_ENGINE_VERSION};
+pub use worldgen::{CubePoint, Material, WORLD_ENGINE_VERSION};
 
 /// Magic bytes of the canonical product source.
 pub const SOURCE_MAGIC: [u8; 8] = *b"DAENAPW2";
@@ -800,6 +800,12 @@ pub struct ToolSurface {
     /// Engine biome id `0..=25`.
     pub biome_class: Vec<u8>,
     pub temperature_centi_c: Vec<i32>,
+    /// Sea-level air temperatures on the native climate grid.
+    monthly_sea_level_c: worldgen::MonthlyGrid,
+    pub orbital_month_weights: [f64; 12],
+    atmosphere: worldgen::Atmosphere,
+    pub orbital_days: f64,
+    pub axial_tilt_deg: f64,
     pub precipitation_mm: Vec<u32>,
     pub pet_mm: Vec<u32>,
     pub earthquake_hazard: Vec<u8>,
@@ -898,6 +904,26 @@ impl ToolSurface {
         self.grid.n
     }
 
+    /// Air temperature for each orbital month at the supplied height.
+    /// Neighbouring cells can be warmest in different months.
+    #[inline]
+    pub fn monthly_air_c(
+        &self,
+        direction: impl Into<CubePoint>,
+        height_above_sea_m: f64,
+    ) -> [f64; 12] {
+        let cooling = self.cooling_k(height_above_sea_m);
+        self.monthly_sea_level_c
+            .sample(direction)
+            .map(|t| t - cooling)
+    }
+
+    /// Temperature drop from sea level at the given height above this epoch's sea.
+    #[inline]
+    pub fn cooling_k(&self, height_m: f64) -> f64 {
+        self.atmosphere.cooling_k(height_m)
+    }
+
     pub fn radius_metres(&self) -> f64 {
         self.grid.radius_m
     }
@@ -908,7 +934,7 @@ impl ToolSurface {
     }
 
     /// Bilinear canonical cell ids and weights at a direction.
-    pub fn bilinear_stencil(&self, direction: [f64; 3]) -> ([u32; 4], [f64; 4]) {
+    pub fn bilinear_stencil(&self, direction: impl Into<CubePoint>) -> ([u32; 4], [f64; 4]) {
         self.grid.bilinear_stencil(direction)
     }
 
@@ -1099,6 +1125,7 @@ impl ToolSurface {
             + self.lake_id.capacity() * std::mem::size_of::<u32>()
             + self.biome_class.capacity() * std::mem::size_of::<u8>()
             + self.temperature_centi_c.capacity() * std::mem::size_of::<i32>()
+            + self.monthly_sea_level_c.heap_bytes()
             + self.precipitation_mm.capacity() * std::mem::size_of::<u32>()
             + self.pet_mm.capacity() * std::mem::size_of::<u32>()
             + self.earthquake_hazard.capacity() * std::mem::size_of::<u8>()
@@ -1286,13 +1313,13 @@ fn tool_surface_storm_genesis(
         .collect())
 }
 
-fn build_tool_surface(world: &worldgen::World, sea_level_mm: i32) -> ToolSurface {
+fn build_tool_surface(world: worldgen::World, sea_level_mm: i32) -> ToolSurface {
     build_tool_surface_with_cancel(world, sea_level_mm, &|| false)
         .expect("non-cancellable tool surface build")
 }
 
 fn build_tool_surface_with_cancel(
-    world: &worldgen::World,
+    world: worldgen::World,
     sea_level_mm: i32,
     cancelled: &(dyn Fn() -> bool + Sync),
 ) -> Result<ToolSurface, PhysicalError> {
@@ -1382,7 +1409,7 @@ fn build_tool_surface_with_cancel(
         let Some(mouth_cell) = river.cells.last().copied() else {
             continue;
         };
-        let sections = products::river_sections(world, river, cancelled)?;
+        let sections = products::river_sections(&world, river, cancelled)?;
         // Only outgoing reaches supply freshwater. Ocean mouths can have
         // substantial discharge, including inflows from several rivers.
         for &cell in &river.cells[..sections.len()] {
@@ -1403,43 +1430,54 @@ fn build_tool_surface_with_cancel(
         });
     }
     let slope_ppm = tool_surface_slope(&world.grid, &elevation_mm, cancelled)?;
-    let storm_genesis_ppm = tool_surface_storm_genesis(world, cancelled)?;
-    let landmass_id = tool_surface_landmasses(world, cancelled)?;
+    let storm_genesis_ppm = tool_surface_storm_genesis(&world, cancelled)?;
+    let landmass_id = tool_surface_landmasses(&world, cancelled)?;
     if cancelled() {
         return Err(PhysicalError::Cancelled);
     }
+    let radius_m = world.grid.radius_m;
+    // Keep the native monthly temperature field (at most 6 × 64² cells)
+    // and convert annual fields in place as we consume the world.
     let mut surface = ToolSurface {
-        grid: world.grid.clone(),
-        geology: geology::GeologyMap::new(&world.tectonics, world.grid.radius_m),
+        grid: world.grid,
+        geology: geology::GeologyMap::new(&world.tectonics, radius_m),
         sea_level_mm,
         elevation_mm,
         flags,
         slope_ppm,
-        lake_id: world.hydrology.lake_id.clone(),
-        biome_class: world.biome.clone(),
+        lake_id: world.hydrology.lake_id,
+        biome_class: world.biome,
+        monthly_sea_level_c: worldgen::MonthlyGrid::new(
+            &world.climate_field.grid,
+            &world.climate_field.t_c,
+        ),
+        orbital_month_weights: world.settings.planet.orbital_month_weights(),
+        atmosphere: world.settings.planet.atmosphere(radius_m),
+        orbital_days: world.settings.planet.year_seconds() / 86_400.,
+        axial_tilt_deg: world.settings.planet.axial_tilt_deg,
         temperature_centi_c: world
             .climate
             .t_annual_c
-            .iter()
-            .map(|value| products::centi_celsius(*value))
+            .into_iter()
+            .map(products::centi_celsius)
             .collect(),
         precipitation_mm: world
             .climate
             .p_annual_mm
-            .iter()
-            .map(|value| products::millimetres(*value))
+            .into_iter()
+            .map(products::millimetres)
             .collect(),
         pet_mm: world
             .climate
             .pet_annual_mm
-            .iter()
-            .map(|value| products::millimetres(*value))
+            .into_iter()
+            .map(products::millimetres)
             .collect(),
-        earthquake_hazard: world.hazards.quake_hazard.clone(),
-        volcanic_hazard: world.hazards.volcanic_hazard.clone(),
+        earthquake_hazard: world.hazards.quake_hazard,
+        volcanic_hazard: world.hazards.volcanic_hazard,
         storm_genesis_ppm,
         landmass_id,
-        receiver: world.hydrology.receiver.clone(),
+        receiver: world.hydrology.receiver,
         lakes,
         rivers,
         lake_index: BTreeMap::new(),
@@ -1473,7 +1511,7 @@ impl DecodedSource {
                 "derived generation hash does not match the source: {field}"
             )));
         }
-        Ok(build_tool_surface(&world, 0))
+        Ok(build_tool_surface(world, 0))
     }
 
     /// Derive one epoch world and build its compact tool surface.
@@ -1494,7 +1532,7 @@ impl DecodedSource {
         );
         adapter.finish()?;
         let world = derived.map_err(|error| map_world_error(error, true))?;
-        Ok(build_tool_surface(&world, epoch_sea_level_mm))
+        Ok(build_tool_surface(world, epoch_sea_level_mm))
     }
 
     /// Derive one Atlas world, checking every hash on the present path.
@@ -1567,7 +1605,7 @@ impl DecodedSource {
         )?;
         let tectonics = tectonic_view(&world, view_width, view_height)?;
         progress.check_cancelled()?;
-        let surface = build_tool_surface_with_cancel(&world, sea_level_mm, &|| {
+        let surface = build_tool_surface_with_cancel(world, sea_level_mm, &|| {
             progress.check_cancelled().is_err()
         })?;
         Ok(AtlasInputs {
@@ -1629,6 +1667,7 @@ impl ToolSurface {
     /// Empty all-ocean surface for tool unit tests.
     pub(crate) fn synthetic(n: u32) -> Self {
         let grid = worldgen::CubeSphere::new(n, 6_371_000.0).expect("test grid");
+        let climate = worldgen::CubeSphere::new(n.min(64), grid.radius_m).unwrap();
         let count = grid.cell_count();
         Self {
             geology: geology::GeologyMap::synthetic(&grid),
@@ -1640,6 +1679,14 @@ impl ToolSurface {
             lake_id: vec![TOOL_SURFACE_NONE; count],
             biome_class: vec![0; count],
             temperature_centi_c: vec![0; count],
+            monthly_sea_level_c: worldgen::MonthlyGrid::new(
+                &climate,
+                &vec![0.; 12 * climate.cell_count()],
+            ),
+            orbital_month_weights: [1.; 12],
+            atmosphere: worldgen::PlanetSettings::default().atmosphere(6_371_000.),
+            orbital_days: 365.25,
+            axial_tilt_deg: 23.44,
             precipitation_mm: vec![0; count],
             pet_mm: vec![0; count],
             earthquake_hazard: vec![0; count],
@@ -2977,7 +3024,7 @@ mod tests {
         request.river_min_m3s = 0.0;
         request.planet.star_mass = 0.25;
         let world = worldgen::generate(&request, &mut worldgen::NoProgress).unwrap();
-        let surface = build_tool_surface(&world, 0);
+        let surface = build_tool_surface(world.clone(), 0);
         assert!(!world.hydrology.rivers.is_empty());
         let mut ocean_mouths = 0;
         for (cell, &flow) in world.hydrology.discharge_m3s.iter().enumerate() {
@@ -3004,7 +3051,7 @@ mod tests {
             &mut worldgen::NoProgress,
         )
         .unwrap();
-        let surface = build_tool_surface(&world, 0);
+        let surface = build_tool_surface(world.clone(), 0);
         assert_eq!(surface.cell_count(), world.grid.cell_count());
         assert_eq!(surface.elevation_mm, world.source_elevation_mm());
         assert_eq!(surface.lake_id, world.hydrology.lake_id);
@@ -3032,6 +3079,7 @@ mod tests {
         }
         assert!(active_arc && other_volcanic);
         assert_eq!(surface.biome_class, world.biome);
+        assert!(surface.monthly_sea_level_c.heap_bytes() < 3 * 1024 * 1024);
         assert_eq!(surface.earthquake_hazard, world.hazards.quake_hazard);
         assert_eq!(surface.volcanic_hazard, world.hazards.volcanic_hazard);
         assert_eq!(surface.receiver, world.hydrology.receiver);
@@ -3076,6 +3124,24 @@ mod tests {
         assert!(invalid.validate(generated.view()).is_err());
         for cell in 0..world.grid.cell_count() {
             assert_eq!(surface.ocean(cell as u32), world.ocean[cell] != 0);
+            let h = if world.ocean[cell] != 0 {
+                0.
+            } else {
+                f64::from(world.elevation_m[cell])
+            };
+            let cycle = surface.monthly_air_c(surface.direction_of(cell as u32), h);
+            assert!(
+                (cycle.into_iter().fold(f64::NEG_INFINITY, f64::max)
+                    - f64::from(world.climate.t_warm_c[cell]))
+                .abs()
+                    < 1e-4
+            );
+            assert!(
+                (cycle.into_iter().fold(f64::INFINITY, f64::min)
+                    - f64::from(world.climate.t_cold_c[cell]))
+                .abs()
+                    < 1e-4
+            );
             assert_eq!(
                 surface.river(cell as u32),
                 world.river_section(cell as u32).is_some()
@@ -3116,7 +3182,7 @@ mod tests {
             &mut worldgen::NoProgress,
         )
         .unwrap();
-        let surface = build_tool_surface(&world, 0);
+        let surface = build_tool_surface(world, 0);
         let query = crate::find_place::FindPlaceQuery {
             temperature_centi_c_min: Some(-10_000),
             ..crate::find_place::FindPlaceQuery::default()

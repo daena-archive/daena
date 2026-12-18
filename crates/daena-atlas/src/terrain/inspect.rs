@@ -3,7 +3,7 @@
 use super::render::{direction_from_lon_lat, ground_metres_per_pixel};
 use super::{AtlasTerrain, TerrainCover};
 use crate::control;
-use crate::overlay::{AtlasGeologySample, AtlasSurfaceSample};
+use crate::overlay::{AtlasGeologySample, AtlasSurfaceSample, AtlasTerrainClimate};
 use daena_physical::engine::{Material, SurfaceGeology, TectonicSetting};
 
 impl From<SurfaceGeology> for AtlasGeologySample {
@@ -35,9 +35,8 @@ impl From<SurfaceGeology> for AtlasGeologySample {
 impl AtlasTerrain {
     /// Inspect readout at a point, as the terrain tiles paint it at zoom `z`.
     ///
-    /// Elevation is the detailed height, so it agrees with the map. Climate and
-    /// biome come from the nearest canonical cell. The terrain carries no winds,
-    /// seasonal climate or storm fields: those are zero or empty.
+    /// Temperatures follow the same elevation correction as Imagery.
+    /// Biome and geology are categorical readings from the native grids.
     #[must_use]
     pub fn inspect_sample(&self, lon_micro: i32, lat_micro: i32, z: u32) -> AtlasSurfaceSample {
         let lon = (f64::from(lon_micro) / 1_000_000.0).to_radians();
@@ -65,11 +64,38 @@ impl AtlasTerrain {
         } else {
             sea_level_mm
         };
-        let temperature_centi_c = surface.temperature_centi_c.get(cell).copied().unwrap_or(0);
-        let precipitation_mm = surface
-            .precipitation_mm
-            .get(cell)
-            .map_or(0, |&mm| i32::try_from(mm).unwrap_or(i32::MAX));
+        let (cells, weights) = surface.bilinear_stencil(direction);
+        let air_height = if sample.cover == TerrainCover::Land {
+            sample.height
+        } else {
+            f64::from(water_surface_mm) / 1000.
+        };
+        let local = self.local_climate(direction, cells, weights, air_height);
+        // Report the height effect relative to the native terrain. Ocean
+        // air is at sea level even over a deep bed.
+        let adjustment = cells
+            .into_iter()
+            .zip(weights)
+            .map(|(i, w)| {
+                if surface.ocean(i) {
+                    0.
+                } else {
+                    w * surface.cooling_k(f64::from(self.elevation_m[i as usize]) - self.sea_m)
+                }
+            })
+            .sum::<f64>()
+            - surface.cooling_k(air_height - self.sea_m);
+        let temperature_centi_c = (local.annual_c * 100.).round() as i32;
+        let precipitation_mm = local.precipitation_mm.round() as i32;
+        let warm = (local.warm_c * 100.).round() as i32;
+        let cold = (local.cold_c * 100.).round() as i32;
+        let freeze = if warm < 0 {
+            "permanent"
+        } else if cold < 0 {
+            "seasonal"
+        } else {
+            "none"
+        };
         let biome_class = surface.biome_class.get(cell).copied().map_or(0, i32::from);
         let climate = format!(
             "{} ({})",
@@ -77,10 +103,10 @@ impl AtlasTerrain {
             control::biome_group_name(control::biome_group(biome_class))
         );
         let biome_reason = format!(
-            "Annual {:.1} °C, {} mm/year precipitation, elevation {:.0} m.",
-            f64::from(temperature_centi_c) / 100.0,
-            precipitation_mm.max(0),
-            f64::from(elevation_mm.saturating_sub(sea_level_mm)) / 1_000.0,
+            "Native cell · {:.1} °C annual mean, {} mm precipitation per orbit, {:.0} m relative to sea level.",
+            f64::from(surface.temperature_centi_c[cell]) / 100.,
+            surface.precipitation_mm[cell],
+            f64::from(surface.elevation_mm[cell].saturating_sub(sea_level_mm)) / 1_000.,
         );
         let river = if sample.cover == TerrainCover::Land {
             self.rivers.inspect(surface, cell, direction, ground_m, z)
@@ -88,6 +114,12 @@ impl AtlasTerrain {
             None
         };
         AtlasSurfaceSample {
+            terrain_climate: Some(AtlasTerrainClimate {
+                warmest_month_centi_c: warm,
+                coldest_month_centi_c: cold,
+                elevation_adjustment_centi_c: (adjustment * 100.).round() as i32,
+                pet_mm: local.pet_mm.round() as u32,
+            }),
             geology: (sample.cover == TerrainCover::Land && !ice)
                 .then(|| surface.geology_at(direction).into()),
             river,
@@ -98,8 +130,8 @@ impl AtlasTerrain {
             temperature_centi_c,
             temperature_nh_summer_centi_c: 0,
             temperature_nh_winter_centi_c: 0,
-            seasonal_range_centi_c: 0,
-            freeze: String::new(),
+            seasonal_range_centi_c: warm.abs_diff(cold),
+            freeze: freeze.into(),
             wind_east_milli: 0,
             wind_north_milli: 0,
             wind_east_nh_summer_milli: 0,
@@ -113,7 +145,7 @@ impl AtlasTerrain {
             wind_band_nh_summer: String::new(),
             wind_band_nh_winter: String::new(),
             precipitation_mm,
-            aridity_ppm: 0,
+            aridity_ppm: ((1. - local.moisture()).max(0.) * 1_000_000.).round() as i32,
             precipitation_nh_summer_mm: 0,
             precipitation_nh_winter_mm: 0,
             climate,
@@ -233,15 +265,41 @@ mod tests {
             Some(surface.geology_at(surface.direction_of(land)).into())
         );
         assert!(sample.elevation_mm >= sample.water_surface_mm);
-        assert_eq!(
-            sample.temperature_centi_c,
-            surface.temperature_centi_c[land as usize]
+        let climate = sample.terrain_climate.unwrap();
+        let index = land as usize;
+        let adjustment = surface.cooling_k(f64::from(surface.elevation_mm[index]) / 1000.)
+            - surface.cooling_k(f64::from(sample.elevation_mm) / 1000.);
+        assert!((f64::from(climate.elevation_adjustment_centi_c) - adjustment * 100.).abs() < 1.);
+        let months = surface.monthly_air_c(
+            surface.direction_of(land),
+            f64::from(surface.elevation_mm[index]) / 1000.,
         );
+        for (actual, expected) in [
+            (
+                sample.temperature_centi_c,
+                f64::from(surface.temperature_centi_c[index]),
+            ),
+            (
+                climate.warmest_month_centi_c,
+                100. * months.into_iter().fold(f64::NEG_INFINITY, f64::max),
+            ),
+            (
+                climate.coldest_month_centi_c,
+                100. * months.into_iter().fold(f64::INFINITY, f64::min),
+            ),
+        ] {
+            assert!((f64::from(actual) - expected - adjustment * 100.).abs() < 1.);
+        }
+        assert_eq!(climate.pet_mm, surface.pet_mm[index]);
         assert!(!sample.climate.is_empty());
 
         let (lon, lat) = micro(surface.direction_of(ocean));
         let sample = terrain.inspect_sample(lon, lat, 6);
         assert_eq!(sample.surface, "ocean");
+        assert_eq!(
+            sample.terrain_climate.unwrap().elevation_adjustment_centi_c,
+            0
+        );
         assert!(sample.geology.is_none());
         assert_eq!(sample.water_surface_mm, terrain.sea_level_mm());
         assert!(sample.elevation_mm < sample.water_surface_mm);

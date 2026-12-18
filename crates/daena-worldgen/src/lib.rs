@@ -33,7 +33,10 @@ pub use biome::Biome;
 pub use climate::{
     ClimateField, ClimateStats, ClimateSummary, NH_SUMMER_SOLSTICE, NH_WINTER_SOLSTICE,
 };
-pub use grid::{downsample, downsample_max, resample, upsample, CubeSphere, FACE_BASIS, NONE};
+pub use grid::{
+    downsample, downsample_max, resample, upsample, CubePoint, CubeSphere, MonthlyGrid, FACE_BASIS,
+    NONE,
+};
 pub use hazards::{
     trace_storm, HazardStats, Hazards, StormClimatology, StormStep, StormTrack, VolcanicActivity,
     VolcanicOrigin, VolcanicSource,

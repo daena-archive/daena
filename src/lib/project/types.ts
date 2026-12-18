@@ -706,6 +706,12 @@ export interface AtlasStudioInspectHit {
   derived: boolean;
 }
 export interface AtlasStudioSurfaceSample {
+  terrainClimate?: {
+    warmestMonthCentiC: number;
+    coldestMonthCentiC: number;
+    elevationAdjustmentCentiC: number;
+    petMm: number;
+  };
   geology?: { material: string; setting: string };
   river?: {
     id: string;

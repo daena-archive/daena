@@ -23,9 +23,10 @@ makes geography, not who owns it.
 
 ## Delivery order
 
-[Atlas 8a](#8a-river-geometry) and [8b](#8b-material-and-structure)
-bring river geometry and geology to Studio and regional Imagery exports.
-Continue with [8c, vegetation and snow](#atlas-and-studio-priorities).
+[Atlas 8a](#8a-river-geometry), [8b](#8b-material-and-structure) and
+[8c](#8c-vegetation-snow-and-treelines) bring river geometry, geology
+and local climate to Studio and regional Imagery exports.
+Continue with [8d, seasons](#atlas-and-studio-priorities).
 The next three sections record the earlier deliveries.
 
 ### 3c. Preserve the visible layers
@@ -137,7 +138,7 @@ and use the same captured world, epoch and layer selection throughout.
 | --- | --- | --- |
 | [8a](#8a-river-geometry) | Draw the [engine’s river sections](world-engine-realism.md#river-geometry). Vary width and depth along each channel. Show speed, direction and discharge in Studio. | At close zoom use local metres per pixel, including planetary radius and latitude. Keep overview lines legible and joins continuous at tributaries, mouths, tile edges and the antimeridian. |
 | [8b](#8b-material-and-structure) | Let exposed material and tectonic structure guide rock colour, texture and relief detail. | Compare shields, volcanic arcs, sandstone, shale and sediment under comparable climate. Preserve canonical elevations and drainage. |
-| 8c | Use the planet's temperature extremes, elevation response and moisture for vegetation, snow and treelines. | Compare worlds with different gravity, pressure, tilt and maritime exposure. |
+| [8c](#8c-vegetation-snow-and-treelines) | Use the planet's temperature extremes, elevation response and moisture for vegetation, snow and treelines. | Compare worlds with different gravity, pressure, tilt and maritime exposure. |
 | 8d | Add a season control independent of epoch, seasonal snow, sea ice cover and thickness, ice edges, vegetation and wind. | Match local seasons to orbital timing. Keep river dimensions at orbital mean until seasonal flows exist. |
 | 8e | Show bathymetric structure, contrasting margins, islands, currents and marine temperature. | Preserve water connectivity and distinguish shelves, trenches and deep basins. Defer regional salinity colours until regional budgets exist. |
 | 8f | Tie tributary density to runoff and terrain. Distinguish lake outlets, closed basins, salt flats and meltwater. | Keep connections stable across zooms. Defer depositional features until sediment transport can support them. |
@@ -202,6 +203,30 @@ ice-free land. Imagery blends contacts, so a point near a boundary can
 show a mixture. Crystalline rock also occurs in collisions, and volcanic
 rock occurs away from arcs. Reserve a categorical geology layer for
 stage 9.
+
+### 8c. Vegetation, snow and treelines
+
+Use the captured epoch's warmest and coldest monthly means. The engine
+already accounts for maritime influence, atmospheric pressure and the
+planet's seasons. Interpolate each month on the native climate grid
+before taking extrema. Neighbouring cells can peak in different months.
+Weight the annual mean by orbital month duration. Apply the planet's
+gravity-dependent cooling once at the displayed height, using the water
+surface over oceans and lakes. Inspect reports the height adjustment,
+local extrema, precipitation and potential evapotranspiration (PET).
+Water totals cover one orbit. The biome still describes the native cell.
+
+In annual Imagery, taper trees around the engine's 10 °C warmest-month
+threshold. Cold-month temperature influences forest colour. Water stress,
+failed thaw and sustained heat limit green cover. Use precipitation
+relative to PET and account for the length of the orbit when comparing
+trace precipitation. Persistent snow needs both cold and a water supply.
+Slope, shelter and summer exposure relative to axial tilt modify retention.
+Keep transported land ice visible even without local accumulation.
+
+These are visual estimates. Annual precipitation cannot resolve snowfall
+timing or seasonal drought. Keep seasonal snapshots for 8d. Shading leaves
+the biome map, physical ice, hydrology, elevations and drainage unchanged.
 
 ### Earlier roadmap commitments
 
@@ -504,7 +529,6 @@ n=512. Phase 3 needs headroom before it adds vector layers.
 
 The original ice bars, sharp ice margins, staircase lakes, cube-face
 creases and tributary defects are tracked in [2c](#2c-water-and-ice).
-The tundra review site is a 3 km plateau at −21 °C, so it stays snow.
 
 **Phase 3a (Studio base map).** Imagery (new, the default) and Elevation are
 served by the terrain renderer up to zoom 12. A Studio session is either
@@ -513,15 +537,16 @@ served by the terrain renderer up to zoom 12. A Studio session is either
 - **Terrain sessions** build `AtlasTerrain` from the physical tools' shared
   `ToolSurface` LRU. They cache at most two terrains, one per (map, identity,
   generation, epoch), and imagery and relief share one. At n=1024 the
-  terrain's per-cell arrays use 216 MiB, excluding river geometry and
-  caches. Biomes, lake IDs and the native geology grid stay on the shared
-  tool surface. Terrain sessions never run the legacy prepare, which
-  peaks at about 1.6 GB.
+  terrain's per-cell arrays use 168 MiB, excluding river geometry and
+  caches. Biomes, lake IDs and the native climate and geology grids stay
+  on the shared tool surface. The twelve monthly temperatures and their
+  face borders use less than 3 MiB in total at either product resolution.
+  Terrain sessions never run the legacy prepare, which peaks at about 1.6 GB.
 - **Inspect and region proposal** read the terrain's `ToolSurface`. The
-  inspect readout shows the detailed elevation, the cell's climate,
+  inspect readout shows the detailed elevation, local climate,
   geology on ice-free land and nearby engine river measurements.
-  It has no winds, seasonal climate,
-  storms, generated stream measurements or orometry.
+  It has no winds, month-by-month climate, storms, generated stream
+  measurements or orometry.
 - **Vectors** include the phase 3b coastline, lakes, rivers and contours,
   phase 2b streams and the existing graticule. Imagery turns rivers and
   streams on. Elevation also turns on coastline, lakes and contours.

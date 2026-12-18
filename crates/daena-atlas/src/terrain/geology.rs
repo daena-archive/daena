@@ -83,7 +83,10 @@ impl Rock {
         rock
     }
 
-    pub(super) fn sample(surface: &ToolSurface, p: [f64; 3]) -> Self {
+    pub(super) fn sample(
+        surface: &ToolSurface,
+        p: impl Into<daena_physical::engine::CubePoint>,
+    ) -> Self {
         let (cells, weights) = surface.geology_stencil(p);
         if cells[1..].iter().all(|&c| c == cells[0]) {
             return Self::profile(cells[0]);

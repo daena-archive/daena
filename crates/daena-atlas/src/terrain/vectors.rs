@@ -2200,7 +2200,7 @@ mod tests {
         let mut tried = 0usize;
         for cell in 0..surface.cell_count() as u32 {
             if !streams::is_stream_cell(terrain, cell)
-                || f64::from(terrain.moisture[cell as usize]) < 0.3
+                || f64::from(terrain.cell_moisture(cell as usize)) < 0.3
             {
                 continue;
             }

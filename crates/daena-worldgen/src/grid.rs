@@ -11,6 +11,8 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use rayon::prelude::*;
+mod monthly;
+pub use monthly::MonthlyGrid;
 
 /// Missing neighbour.
 pub const NONE: u32 = u32::MAX;
@@ -74,6 +76,38 @@ fn tables_for(n: u32) -> Arc<GridTables> {
     let mut guard = map.lock().unwrap_or_else(|e| e.into_inner());
     // Another thread may have built the same size while we released the lock.
     Arc::clone(guard.entry(n).or_insert(built))
+}
+
+/// A projected direction shared by grids of different resolutions.
+#[derive(Clone, Copy, Debug)]
+pub struct CubePoint {
+    face: u32,
+    u: f64,
+    v: f64,
+}
+
+impl From<[f64; 3]> for CubePoint {
+    #[inline]
+    fn from(p: [f64; 3]) -> Self {
+        let face = face_of(p);
+        let pn = dot(p, FACE_BASIS[face as usize][0]);
+        let pu = dot(p, FACE_BASIS[face as usize][1]);
+        let pv = dot(p, FACE_BASIS[face as usize][2]);
+        let inv = if pn.abs() < 1e-30 { 0.0 } else { 1.0 / pn };
+        let a = (pu * inv).atan();
+        let b = (pv * inv).atan();
+        Self {
+            face,
+            u: a / std::f64::consts::FRAC_PI_2 + 0.5,
+            v: b / std::f64::consts::FRAC_PI_2 + 0.5,
+        }
+    }
+}
+
+impl CubePoint {
+    fn coords(self, n: u32) -> (u32, f64, f64) {
+        (self.face, self.u * f64::from(n), self.v * f64::from(n))
+    }
 }
 
 /// Cube-sphere cell complex of resolution `n` (cells along one face edge).
@@ -167,17 +201,7 @@ impl CubeSphere {
 
     /// Face and continuous coordinates where cell centres sit at integer + 0.5.
     pub fn face_coords(&self, p: [f64; 3]) -> (u32, f64, f64) {
-        let face = face_of(p);
-        let pn = dot(p, FACE_BASIS[face as usize][0]);
-        let pu = dot(p, FACE_BASIS[face as usize][1]);
-        let pv = dot(p, FACE_BASIS[face as usize][2]);
-        let inv = if pn.abs() < 1e-30 { 0.0 } else { 1.0 / pn };
-        let a = (pu * inv).atan();
-        let b = (pv * inv).atan();
-        let nf = self.n as f64;
-        let fi = (a / std::f64::consts::FRAC_PI_2 + 0.5) * nf;
-        let fj = (b / std::f64::consts::FRAC_PI_2 + 0.5) * nf;
-        (face, fi, fj)
+        CubePoint::from(p).coords(self.n)
     }
 
     /// Eight neighbours in order E, NE, N, NW, W, SW, S, SE. [`NONE`] if absent.
@@ -293,8 +317,8 @@ impl CubeSphere {
 
     /// Bilinear cell ids and weights. Weights are non-negative and sum to 1.
     /// A corner past the face edge is the cell across that edge.
-    pub fn bilinear_stencil(&self, p: [f64; 3]) -> ([u32; 4], [f64; 4]) {
-        let (face, fx, fy) = self.face_coords(p);
+    pub fn bilinear_stencil(&self, p: impl Into<CubePoint>) -> ([u32; 4], [f64; 4]) {
+        let (face, fx, fy) = p.into().coords(self.n);
         self.bilinear_stencil_at(face, fx, fy)
     }
 

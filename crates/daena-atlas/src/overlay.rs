@@ -801,7 +801,18 @@ pub struct AtlasGeologySample {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct AtlasTerrainClimate {
+    pub warmest_month_centi_c: i32,
+    pub coldest_month_centi_c: i32,
+    pub elevation_adjustment_centi_c: i32,
+    pub pet_mm: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct AtlasSurfaceSample {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terrain_climate: Option<AtlasTerrainClimate>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub geology: Option<AtlasGeologySample>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

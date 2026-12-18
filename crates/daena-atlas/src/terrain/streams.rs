@@ -290,7 +290,7 @@ fn sparse_of(terrain: &AtlasTerrain, cell: u32) -> bool {
     let index = cell as usize;
     // Where even the steepest neighbour changes by less than 0.5 m/km,
     // small pits dominate the grid. Keep the larger branches on these plains.
-    f64::from(terrain.moisture[index]) < ARID_MOISTURE
+    f64::from(terrain.cell_moisture(index)) < ARID_MOISTURE
         || f64::from(terrain.relief_m[index]) < 0.0005 * terrain.cell_size_m
 }
 
@@ -1583,7 +1583,7 @@ mod tests {
         let mut removed = 0;
         for cell in 0..terrain.surface().cell_count() as u32 {
             if !is_stream_cell(terrain, cell)
-                || terrain.moisture[cell as usize] < 0.3
+                || terrain.cell_moisture(cell as usize) < 0.3
                 || f64::from(terrain.relief_m[cell as usize]) >= 0.0005 * terrain.cell_size_m
             {
                 continue;

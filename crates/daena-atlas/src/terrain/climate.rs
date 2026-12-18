@@ -1,0 +1,179 @@
+//! Climate at the displayed terrain height. All distances use the captured
+//! epoch's sea level. The annual view uses monthly extrema, not solstices.
+
+use super::{smoothstep, AtlasTerrain};
+
+#[derive(Clone, Copy, Default)]
+pub(super) struct Climate {
+    pub warm_c: f64,
+    pub cold_c: f64,
+    pub precipitation_mm: f64,
+    pub pet_mm: f64,
+    pub annual_c: f64,
+}
+
+impl AtlasTerrain {
+    #[inline]
+    pub(super) fn local_climate(
+        &self,
+        direction: impl Into<daena_physical::engine::CubePoint>,
+        cells: [u32; 4],
+        weights: [f64; 4],
+        height: f64,
+    ) -> Climate {
+        let s = self.surface();
+        // Sample temperatures on the climate grid before computing extrema.
+        // Only the displayed height enters the engine's capped lapse profile.
+        let months = s.monthly_air_c(direction, height - self.sea_m);
+        let mut climate = Climate {
+            warm_c: months.into_iter().fold(f64::NEG_INFINITY, f64::max),
+            cold_c: months.into_iter().fold(f64::INFINITY, f64::min),
+            annual_c: months
+                .into_iter()
+                .zip(s.orbital_month_weights)
+                .map(|(t, w)| t * w)
+                .sum::<f64>()
+                / 12.,
+            ..Default::default()
+        };
+        // These fields include fine-grid orography and evaporative demand.
+        for (cell, w) in cells.into_iter().zip(weights) {
+            let i = cell as usize;
+            climate.precipitation_mm += w * f64::from(s.precipitation_mm[i]);
+            climate.pet_mm += w * f64::from(s.pet_mm[i]);
+        }
+        climate
+    }
+
+    pub(super) fn cell_moisture(&self, i: usize) -> f32 {
+        moisture(
+            f64::from(self.surface.precipitation_mm[i]),
+            f64::from(self.surface.pet_mm[i]),
+        ) as f32
+    }
+}
+
+fn moisture(precipitation: f64, pet: f64) -> f64 {
+    if precipitation <= 0. {
+        0.
+    } else if pet <= 0. {
+        4.
+    } else {
+        (precipitation / pet).min(4.)
+    }
+}
+
+impl Climate {
+    pub fn moisture(self) -> f64 {
+        moisture(self.precipitation_mm, self.pet_mm)
+    }
+
+    // P/PET alone is unbounded in freezing air. Taper the visual cover
+    // under trace precipitation using a rate independent of orbit length.
+    pub fn supply(self, orbital_days: f64) -> f64 {
+        smoothstep(0., 25., self.precipitation_mm * (365.25 / orbital_days))
+    }
+
+    // Follow the engine's 10 C warmest-month treeline, with a soft transition
+    // for unresolved slopes. Water stress limits canopy even in warm valleys.
+    pub fn tree_suitability(self, moisture: f64) -> f64 {
+        smoothstep(8., 12., self.warm_c) * smoothstep(0.12, 0.45, moisture)
+    }
+
+    pub fn growth(self, moisture: f64, supply: f64) -> f64 {
+        let thaw = smoothstep(0., 8., self.warm_c);
+        // A brief hot summer need not kill dormant vegetation. Suppress
+        // green cover when even the coldest month is persistently hot.
+        let heat = 1. - smoothstep(35., 50., self.cold_c);
+        supply * thaw * heat * smoothstep(0., 0.12, moisture)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use daena_physical::{
+        engine::{generate, Settings, WorldPreset},
+        planetary::{PlanetaryConfiguration, PlanetaryPreset},
+        NoopProgress,
+    };
+
+    #[test]
+    fn local_lapse_uses_the_epoch_surface_and_planet_gravity() {
+        for (radius, density, pressure, tilt, eccentricity, epoch) in [
+            (4_000_000, 4200, 60_000, 40_000, 200_000, -21000),
+            (9_000_000, 7500, 160_000, 5_000, 0, 0),
+        ] {
+            let planet = PlanetaryConfiguration {
+                preset: PlanetaryPreset::Custom,
+                radius_metres: radius,
+                mean_density_kg_m3: density,
+                surface_pressure_pa: pressure,
+                eccentricity_ppm: eccentricity,
+                axial_tilt_milli_deg: tilt,
+                ..PlanetaryConfiguration::earth_like()
+            };
+            let settings =
+                Settings::from_parts(831429, WorldPreset::Shattered, 32, radius, 0, planet);
+            let generated = generate(settings, &mut NoopProgress).unwrap();
+            let terrain = AtlasTerrain::from_source(generated.source(), Some(epoch)).unwrap();
+            let s = terrain.surface();
+            assert_eq!(s.axial_tilt_deg, f64::from(tilt) / 1000.);
+            let lapse = 6.5 * radius as f64 / 6_371_000. * f64::from(density) / 5514.;
+            for i in 0..s.cell_count() {
+                let at = |height| {
+                    terrain.local_climate(
+                        s.direction_of(i as u32),
+                        [i as u32; 4],
+                        [0.25; 4],
+                        height,
+                    )
+                };
+                let h = if s.ocean(i as u32) {
+                    terrain.sea_m
+                } else {
+                    f64::from(terrain.elevation_m[i])
+                };
+                let here = at(h);
+                assert!((here.annual_c * 100. - f64::from(s.temperature_centi_c[i])).abs() < 0.51);
+                assert!(here.cold_c <= here.annual_c + 1e-8 && here.warm_c >= here.annual_c - 1e-8);
+                let sea = at(terrain.sea_m);
+                let high = at(terrain.sea_m + 1000.);
+                assert!((sea.warm_c - high.warm_c - lapse).abs() < 1e-6);
+                assert!((sea.cold_c - high.cold_c - lapse).abs() < 1e-6);
+                assert!((at(terrain.sea_m - 500.).warm_c - sea.warm_c - 0.5 * lapse).abs() < 1e-6);
+                assert!((sea.warm_c - at(terrain.sea_m + 25_000.).warm_c - 71.5).abs() < 1e-6);
+            }
+        }
+    }
+
+    #[test]
+    fn moisture_limits_cover_even_at_zero_demand_and_scales_with_orbit_length() {
+        let dry = Climate {
+            warm_c: 17.,
+            cold_c: 2.,
+            ..Climate::default()
+        };
+        assert_eq!(dry.moisture(), 0.);
+        assert_eq!(dry.supply(365.25), 0.);
+        let trace = Climate {
+            precipitation_mm: 5.,
+            ..dry
+        };
+        assert_eq!(trace.moisture(), 4.);
+        let longer = Climate {
+            precipitation_mm: 10.,
+            ..trace
+        };
+        assert_eq!(trace.supply(365.25), longer.supply(730.5));
+        assert!(trace.supply(365.25) < 0.2);
+        assert_eq!(trace.tree_suitability(0.05), 0.);
+        assert_eq!(trace.tree_suitability(1.), 1.);
+        let hot = Climate {
+            warm_c: 60.,
+            cold_c: 52.,
+            ..trace
+        };
+        assert_eq!(hot.growth(1., 1.), 0.);
+    }
+}

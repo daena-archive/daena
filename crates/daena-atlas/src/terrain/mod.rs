@@ -2,8 +2,9 @@
 //!
 //! Elevations stay on the reference datum. Detail is hash-addressed gradient
 //! noise in the `"terrain"` domain and fades with the scale-1 ground pixel.
-//! Imagery adds per-cell climate (`f32` temperature and moisture) and shares the surface biome ids.
+//! Imagery shares monthly temperatures, water budgets and biome ids with the surface.
 
+mod climate;
 pub(crate) mod export;
 mod geology;
 mod imagery;
@@ -51,10 +52,6 @@ pub struct AtlasTerrain {
     ice: Vec<u8>,
     wet: Vec<u8>,
     lake_level_mm: Vec<i32>,
-    /// Annual temperature, °C. Four bytes per cell.
-    temp_c: Vec<f32>,
-    /// `P / PET`, clamped to `0..4`. Four bytes per cell.
-    moisture: Vec<f32>,
     /// Vegetation fraction and forest share the biome stands for, averaged
     /// with the cell's neighbours and quantized to `/255`. Single odd cells in
     /// the biome map would otherwise paint as cell-sized blocks at low zoom.
@@ -148,8 +145,6 @@ impl AtlasTerrain {
         let mut ice = Vec::with_capacity(count);
         let mut wet = Vec::with_capacity(count);
         let mut lake_level_mm = Vec::with_capacity(count);
-        let mut temp_c = Vec::with_capacity(count);
-        let mut moisture = Vec::with_capacity(count);
         for cell in 0..count as u32 {
             let mm = surface.elevation_mm[cell as usize];
             elevation_m.push(mm as f32 / 1000.0);
@@ -164,23 +159,9 @@ impl AtlasTerrain {
             } else {
                 lake_level_mm.push(0);
             }
-            let index = cell as usize;
-            temp_c.push(surface.temperature_centi_c[index] as f32 / 100.0);
-            let precip = f64::from(surface.precipitation_mm[index]);
-            let pet = f64::from(surface.pet_mm[index]);
-            let moist = if pet == 0.0 {
-                if precip == 0.0 {
-                    0.0
-                } else {
-                    4.0
-                }
-            } else {
-                (precip / pet).clamp(0.0, 4.0)
-            };
-            moisture.push(moist as f32);
         }
         let sea_m = f64::from(surface.sea_level_mm) / 1000.0;
-        // Keep the eight-neighbour relief pass off the serial climate path.
+        // Compute eight-neighbour relief independently of the serial surface scan.
         let relief_m: Vec<f32> = (0..count as u32)
             .into_par_iter()
             .map(|cell| {
@@ -263,8 +244,6 @@ impl AtlasTerrain {
             ice,
             wet,
             lake_level_mm,
-            temp_c,
-            moisture,
             veg_smooth,
             slope_q,
             cell_size_m,
@@ -2144,18 +2123,19 @@ mod tests {
             if terrain.ocean[index] != 0 || terrain.wet[index] != 0 || terrain.ice[index] != 0 {
                 continue;
             }
-            let moisture = f64::from(terrain.moisture[index]);
+            let moisture = f64::from(terrain.cell_moisture(index));
             max_moisture = max_moisture.max(moisture);
             let (lat_deg, lon_deg) = surface.cell_lat_lon_degrees(cell);
             if !(-150.0..150.0).contains(&lon_deg) || !(-50.0..50.0).contains(&lat_deg) {
                 continue;
             }
-            let summer = super::imagery::summer_temperature(
-                f64::from(terrain.temp_c[index]),
-                lat_deg.to_radians(),
-                f64::from(terrain.elevation_m[index]),
-                f64::from(terrain.elevation_m[index]),
-            );
+            let summer = surface
+                .monthly_air_c(
+                    surface.direction_of(cell),
+                    f64::from(terrain.elevation_m[index]) - terrain.sea_m,
+                )
+                .into_iter()
+                .fold(f64::NEG_INFINITY, f64::max);
             if moisture < 1.1 || summer < 14.0 {
                 continue;
             }

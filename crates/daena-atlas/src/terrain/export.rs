@@ -550,7 +550,9 @@ mod tests {
         request.normalize().unwrap()
     }
 
-    /// Select nine dry, steep sites independently of the rock map.
+    /// Select nine sites independently of the renderer. ATLAS_CLIMATE
+    /// samples cold and temperate land at coastlines and in the interior.
+    /// Use "thin" or "dense" to vary radius, pressure and tilt together.
     #[test]
     #[ignore = "release material rendering measurements"]
     fn material_render_profile() {
@@ -562,7 +564,18 @@ mod tests {
         let n = std::env::var("ATLAS_N").map_or(512, |s| s.parse().unwrap());
         let preset = std::env::var("ATLAS_PRESET").unwrap_or_else(|_| "earthlike".into());
         let epoch = std::env::var("ATLAS_EPOCH").map_or(0, |s| s.parse().unwrap());
-        let planet = PlanetaryConfiguration::earth_like();
+        let climate = std::env::var("ATLAS_CLIMATE").ok();
+        let mut planet = PlanetaryConfiguration::earth_like();
+        if let Some((radius, pressure, tilt)) = match climate.as_deref() {
+            Some("thin") => Some((4_000_000, 60_000, 40_000)),
+            Some("dense") => Some((9_000_000, 160_000, 5_000)),
+            _ => None,
+        } {
+            planet.preset = daena_physical::planetary::PlanetaryPreset::Custom;
+            planet.radius_metres = radius;
+            planet.surface_pressure_pa = pressure;
+            planet.axial_tilt_milli_deg = tilt;
+        }
         let settings = Settings::from_parts(
             831429,
             WorldPreset::parse(&preset).unwrap(),
@@ -592,19 +605,52 @@ mod tests {
                         !surface.ocean(i as u32)
                             && !surface.wet_lake(i as u32)
                             && !surface.ice(i as u32)
-                            && surface.temperature_centi_c[i] > 300
+                            && (climate.is_some() || surface.temperature_centi_c[i] > 300)
                     })
                     .max_by_key(|&i| {
+                        if climate.is_some() {
+                            let delta =
+                                surface.temperature_centi_c[i].abs_diff([-800, 200, 1200][k % 3]);
+                            let coastal = surface
+                                .neighbors(i as u32)
+                                .into_iter()
+                                .any(|n| surface.ocean(n));
+                            let preferred = match k / 3 {
+                                0 => coastal,
+                                1 => {
+                                    !coastal
+                                        && surface.elevation_mm[i]
+                                            > surface.sea_level_mm + 1_000_000
+                                }
+                                _ => !coastal && surface.precipitation_mm[i] >= 500,
+                            };
+                            return (u64::from(preferred) << 32) + u64::from(u32::MAX - delta);
+                        }
                         u64::from(surface.slope_ppm[i]) * 1000
                             / (100 + u64::from(surface.precipitation_mm[i]))
                     })?;
                 let point = surface.cell_lat_lon_degrees(i as u32);
-                let rock = surface.geology_at(surface.direction_of(i as u32));
-                println!("site={k} {point:?} {rock:?}");
+                let direction = surface.direction_of(i as u32);
+                let rock = surface.geology_at(direction);
+                let climate = terrain.local_climate(direction, [i as u32;4], [0.25;4], f64::from(terrain.elevation_m[i]));
+                println!(
+                    "site={k} {point:?} {rock:?} biome={} annual={} p={} pet={} warm={:.2} cold={:.2} coastal={} height={:.0}",
+                    surface.biome_class[i],
+                    surface.temperature_centi_c[i],
+                    surface.precipitation_mm[i],
+                    surface.pet_mm[i],
+                    climate.warm_c,
+                    climate.cold_c,
+                    surface.neighbors(i as u32).into_iter().any(|n| surface.ocean(n)),
+                    (surface.elevation_mm[i] - surface.sea_level_mm) as f64 / 1000.
+                );
                 Some((k, point))
             })
             .collect();
-        assert!(!sites.is_empty(), "no warm exposed terrain on this planet");
+        assert!(
+            !sites.is_empty(),
+            "no suitable exposed terrain on this planet"
+        );
         for z in [5, 9, 12] {
             let mut times = [Vec::new(), Vec::new(), Vec::new()];
             for &(i, (lat, lon)) in &sites {

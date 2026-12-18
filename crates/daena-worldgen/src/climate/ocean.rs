@@ -89,6 +89,7 @@ pub(super) struct Edge {
 }
 
 pub(super) struct Coast {
+    pub(super) air: crate::Atmosphere,
     pub(super) links: Vec<Edge>,
     pub(super) sides: Arc<[[u16; 4]]>,
     pub(super) cell_size_m: f64,
@@ -100,6 +101,7 @@ impl Coast {
         relief: Option<&Relief<'_>>,
         land: &[CoarseLand],
         edges: &[HeatEdges],
+        air: crate::Atmosphere,
     ) -> Self {
         let water: Vec<_> = land
             .iter()
@@ -168,6 +170,7 @@ impl Coast {
             }
         }
         Self {
+            air,
             links,
             sides: sides.into(),
             cell_size_m: grid.cell_size_m(),
@@ -426,14 +429,13 @@ impl Basin {
 
     // Q = psi(end) - psi(start) in m³/s. Differences telescope around
     // every cell, even before relaxation has fully converged.
-    fn solve(
-        &self,
-        coast: &Coast,
-        geo: &[Geo],
-        wind: &[[f64; 3]],
-        stress: &[f64],
-        ice: &[f32],
-    ) -> Vec<f64> {
+    fn solve(&self, coast: &Coast, geo: &[Geo], wind: &[[f64; 3]], ice: &[f32]) -> Vec<f64> {
+        let drag = WIND_STRESS * coast.air.pressure_ratio();
+        let stress: Vec<_> = wind
+            .iter()
+            .zip(ice)
+            .map(|(&w, &cover)| drag * norm(w) * (1.0 - f64::from(cover)))
+            .collect();
         let mut rhs = vec![0.0; self.inverse.len()];
         for (e, f) in coast.links.iter().zip(&self.faces) {
             if f.start == f.end {
@@ -448,6 +450,9 @@ impl Basin {
             rhs[f.start as usize] -= forcing;
             rhs[f.end as usize] += forcing;
         }
+        // Each concurrent month can release its pressure-scaled stresses
+        // before allocating the streamfunction and any grounded-ice mask.
+        drop(stress);
         // Full cover in this thickness law means that the whole water
         // column has frozen. Hold all four corners at the same value,
         // even when neighboring water is strongly forced.
@@ -503,13 +508,7 @@ impl Basin {
         dt: f64,
         velocity: &mut [[f32; 2]],
     ) -> (Heat, Vec<f64>) {
-        let stress: Vec<_> = wind
-            .iter()
-            .zip(ice)
-            .map(|(&w, &cover)| WIND_STRESS * norm(w) * (1.0 - f64::from(cover)))
-            .collect();
-        let mut psi = self.solve(coast, geo, wind, &stress, ice);
-        drop(stress);
+        let mut psi = self.solve(coast, geo, wind, ice);
 
         let mut contours: Vec<_> = (0..self.groups).map(|_| Contours::new()).collect();
         for (&x, &group) in psi.iter().zip(&self.vertex_basin) {
@@ -519,7 +518,7 @@ impl Basin {
         }
         // Even under a fully insulated pack, the current and zonal exchange
         // together cannot use more than the incoming heat storage.
-        let budget = super::insulated_capacity(0.0, 1.0) / dt - super::ocean_zonal(dt);
+        let budget = super::pack_capacity(coast.air) / dt - super::ocean_zonal(dt, coast.air);
         for (i, sides) in coast.sides.iter().enumerate() {
             let mut total = 0.0;
             let mut normal = [0.0; 4];
@@ -673,7 +672,9 @@ mod tests {
     fn water(depth: f64) -> CoarseLand {
         CoarseLand {
             land_frac: if depth > 0.0 { 0.0 } else { 1.0 },
-            elev_mean: 0.0,
+            elev_min: 0.,
+            cooling_k: 0.,
+            air_heat: 0.,
             elev_barrier: 0.0,
             max_ice_m: sea_ice::limit_m(depth),
         }
@@ -725,8 +726,18 @@ mod tests {
         }
         let bands = band_geo(&geo, &land);
         let scratch = StepScratch::new(&grid, &geo, &bands, &vec![0.0; n]);
-        let coast = Coast::new(&grid, None, &land, &scratch.edges);
-        let run = |hours, scale| {
+        let run = |hours, scale, density| {
+            let coast = Coast::new(
+                &grid,
+                None,
+                &land,
+                &scratch.edges,
+                crate::PlanetSettings {
+                    surface_pressure_pa: (density * f64::from(crate::DEFAULT_PRESSURE_PA)) as u32,
+                    ..Default::default()
+                }
+                .atmosphere(grid.radius_m),
+            );
             let basin = Basin::new(&coast, &grid, &geo, &land, &scratch.edges, hours);
             let wind: Vec<_> = geo
                 .iter()
@@ -744,10 +755,13 @@ mod tests {
             );
             velocity
         };
-        let normal = run(24.0, 12.0);
-        let reverse = run(24.0, -12.0);
-        let slow = run(2400.0, 12.0);
-        assert!(run(24.0, 0.0).iter().all(|&v| v == [0.0; 2]));
+        let normal = run(24.0, 12.0, 1.);
+        let reverse = run(24.0, -12.0, 1.);
+        let slow = run(2400.0, 12.0, 1.);
+        assert!(run(24.0, 0.0, 1.).iter().all(|&v| v == [0.0; 2]));
+        for (v, dense) in normal.iter().zip(run(24., 12., 2.)) {
+            assert_eq!(v.map(|x| 2. * x), dense);
+        }
         for (a, b) in normal.iter().zip(&reverse) {
             assert_eq!(*a, [-b[0], -b[1]]);
         }
@@ -776,7 +790,13 @@ mod tests {
             let wind: Vec<_> = geo.iter().map(|g| g.east.map(|v| v * 6.0)).collect();
             let t: Vec<_> = geo.iter().map(|g| 30.0 - 50.0 * g.pos[2].abs()).collect();
             let mut scratch = StepScratch::new(&grid, &geo, &bands, &t);
-            let coast = Coast::new(&grid, None, &land, &scratch.edges);
+            let coast = Coast::new(
+                &grid,
+                None,
+                &land,
+                &scratch.edges,
+                crate::PlanetSettings::default().atmosphere(grid.radius_m),
+            );
             let basin = Basin::new(&coast, &grid, &geo, &land, &scratch.edges, hours);
             let mut velocity = vec![[0.0; 2]; n];
             let mut ice = vec![0.0; n];
@@ -806,8 +826,8 @@ mod tests {
                 total = total.max(volume.abs());
             }
             for (i, gain) in incoming.into_iter().enumerate() {
-                let storage = super::super::insulated_capacity(0.0, 1.0) / dt;
-                let exchange = gain / area[i] + super::super::ocean_zonal(dt);
+                let storage = super::super::pack_capacity(coast.air) / dt;
+                let exchange = gain / area[i] + super::super::ocean_zonal(dt, coast.air);
                 assert!(exchange <= storage * (1.0 + 1e-10));
             }
             assert!(seams > 0.0);
@@ -872,7 +892,13 @@ mod tests {
         land[inlet] = water(200.0);
         let bands = band_geo(&geo, &land);
         let scratch = StepScratch::new(&grid, &geo, &bands, &vec![0.0; n]);
-        let coast = Coast::new(&grid, None, &land, &scratch.edges);
+        let coast = Coast::new(
+            &grid,
+            None,
+            &land,
+            &scratch.edges,
+            crate::PlanetSettings::default().atmosphere(grid.radius_m),
+        );
         let basin = Basin::new(&coast, &grid, &geo, &land, &scratch.edges, 24.0);
         let mut velocity = vec![[0.0; 2]; n];
         let (heat, _) = basin.month(

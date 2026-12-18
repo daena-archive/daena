@@ -40,6 +40,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let settings = WorldSettings {
         seed: args.seed.unwrap_or(base.seed),
         resolution: args.resolution.unwrap_or(base.resolution),
+        radius_m: args.radius_m.unwrap_or(base.radius_m),
         land_fraction: args.land_fraction.unwrap_or(base.land_fraction),
         plate_count: args.plate_count.unwrap_or(base.plate_count),
         continent_layout: args.layout.unwrap_or(base.continent_layout),
@@ -98,6 +99,7 @@ struct Args {
     list_presets: bool,
     seed: Option<u64>,
     resolution: Option<u32>,
+    radius_m: Option<f64>,
     land_fraction: Option<f64>,
     water_m3: Option<u64>,
     plate_count: Option<u32>,
@@ -119,6 +121,7 @@ impl Args {
         let mut list_presets = false;
         let mut seed: Option<u64> = None;
         let mut resolution: Option<u32> = None;
+        let mut radius_m = None;
         let mut land_fraction: Option<f64> = None;
         let mut water_m3 = None;
         let mut plate_count: Option<u32> = None;
@@ -151,6 +154,15 @@ impl Args {
                     preset = Some(Preset::parse(&text).ok_or_else(|| {
                         WorldError::InvalidSettings(format!("unknown preset {text}"))
                     })?);
+                }
+                "--radius-m" => {
+                    radius_m = Some(
+                        take_value(&mut tokens, &mut index, "--radius-m")?
+                            .parse()
+                            .map_err(|_| {
+                                WorldError::InvalidSettings("--radius-m must be a number".into())
+                            })?,
+                    );
                 }
                 "--seed" => {
                     seed = Some(
@@ -294,6 +306,7 @@ impl Args {
             list_presets,
             seed,
             resolution,
+            radius_m,
             land_fraction,
             water_m3,
             plate_count,
@@ -314,6 +327,8 @@ impl Args {
 /// Planet flags as typed. A field that was not given keeps the base value.
 #[derive(Default)]
 struct PlanetOverrides {
+    mean_density_kg_m3: Option<u32>,
+    surface_pressure_pa: Option<u32>,
     star_luminosity: Option<f64>,
     star_mass: Option<f64>,
     orbit_au: Option<f64>,
@@ -329,6 +344,8 @@ impl PlanetOverrides {
     /// Each flag that was given replaces its field of `base`.
     fn apply(&self, base: PlanetSettings) -> PlanetSettings {
         PlanetSettings {
+            mean_density_kg_m3: self.mean_density_kg_m3.unwrap_or(base.mean_density_kg_m3),
+            surface_pressure_pa: self.surface_pressure_pa.unwrap_or(base.surface_pressure_pa),
             star_luminosity: self.star_luminosity.unwrap_or(base.star_luminosity),
             star_mass: self.star_mass.unwrap_or(base.star_mass),
             orbit_au: self.orbit_au.unwrap_or(base.orbit_au),
@@ -352,6 +369,19 @@ fn take_planet_flag(
     planet: &mut PlanetOverrides,
 ) -> Result<bool, WorldError> {
     let parsed = match flag {
+        "--density-kg-m3" | "--pressure-pa" => {
+            let value = take_value(tokens, index, flag)?
+                .parse::<u32>()
+                .map_err(|_| {
+                    WorldError::InvalidSettings(format!("{flag} requires a positive integer"))
+                })?;
+            if flag == "--density-kg-m3" {
+                planet.mean_density_kg_m3 = Some(value);
+            } else {
+                planet.surface_pressure_pa = Some(value);
+            }
+            return Ok(true);
+        }
         "--luminosity" => Some(parse_f64(tokens, index, flag)?),
         "--star-mass" => Some(parse_f64(tokens, index, flag)?),
         "--orbit-au" => Some(parse_f64(tokens, index, flag)?),
@@ -444,7 +474,7 @@ fn report_json(world: &World, preset: Option<Preset>, water_m3: Option<u64>) -> 
     out.push(',');
     push_f64(&mut out, "river_min_m3s", world.settings.river_min_m3s);
     out.push(',');
-    push_planet(&mut out, &world.settings.planet);
+    push_planet(&mut out, &world.settings.planet, world.settings.radius_m);
     out.push(',');
     out.push_str("\"erosion\":{");
     push_f64(&mut out, "m", world.settings.erosion.m);
@@ -931,8 +961,25 @@ fn push_water(out: &mut String, world: &World, water_m3: Option<u64>) {
     out.push('}');
 }
 
-fn push_planet(out: &mut String, planet: &PlanetSettings) {
+fn push_planet(out: &mut String, planet: &PlanetSettings, radius_m: f64) {
     out.push_str("\"planet\":{");
+    let air = planet.atmosphere(radius_m);
+    push_f64(
+        out,
+        "mean_density_kg_m3",
+        f64::from(planet.mean_density_kg_m3),
+    );
+    out.push(',');
+    push_f64(
+        out,
+        "surface_pressure_pa",
+        f64::from(planet.surface_pressure_pa),
+    );
+    out.push(',');
+    push_f64(out, "gravity_m_s2", air.gravity_m_s2());
+    out.push(',');
+    push_f64(out, "column_mass_kg_m2", air.column_mass_kg_m2(0.));
+    out.push(',');
     push_f64(out, "star_luminosity", planet.star_luminosity);
     out.push(',');
     push_f64(out, "star_mass", planet.star_mass);

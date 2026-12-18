@@ -12,6 +12,7 @@ export interface PlanetaryConfiguration {
   retainedHeatCentiC: number;
   bondAlbedoPpm: number;
   meanDensityKgM3: number;
+  surfacePressurePa: number;
   radiusMetres: number;
 }
 
@@ -31,7 +32,8 @@ export const PLANETARY_LIMITS = {
   retainedHeatCentiC: [-5_000, 5_000],
   bondAlbedoPpm: [50_000, 800_000],
   meanDensityKgM3: [1_000, 12_000],
-  radiusMetres: [1, Number.MAX_SAFE_INTEGER],
+  surfacePressurePa: [20_000, 300_000],
+  radiusMetres: [1_000_000, 20_000_000],
 } as const;
 
 export function earthLikePlanetary(): PlanetaryConfiguration {
@@ -47,6 +49,7 @@ export function earthLikePlanetary(): PlanetaryConfiguration {
     retainedHeatCentiC: 1_400,
     bondAlbedoPpm: 306_000,
     meanDensityKgM3: 5_514,
+    surfacePressurePa: 101_325,
     radiusMetres: EARTH_RADIUS_METRES,
   };
 }
@@ -74,6 +77,12 @@ export function validatePlanetary(configuration: PlanetaryConfiguration): string
     const value = configuration[key];
     if (!Number.isFinite(value) || value < min || value > max) {
       return "Planetary configuration is outside the supported range.";
+    }
+    if (
+      (key === "surfacePressurePa" || key === "meanDensityKgM3" || key === "radiusMetres") &&
+      !Number.isInteger(value)
+    ) {
+      return "Surface pressure, mean density and radius in metres must be whole numbers.";
     }
   }
   return null;

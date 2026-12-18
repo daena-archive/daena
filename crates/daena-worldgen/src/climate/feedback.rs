@@ -51,10 +51,11 @@ fn feedback_study() {
                 h[i] = 100.0;
             }
         }
-        let land = aggregate(&grid, &h, &ocean, &grid).unwrap();
+        let land = aggregate(&grid, &h, &ocean, &grid, planet.atmosphere(radius)).unwrap();
         let rot = rotation_of(hours);
         for limit in [PUBLISHED_SPINUP_LIMIT, 60, 200] {
-            let (maritime, _) = Maritime::annual(&grid, &geo, &land, &rot);
+            let (maritime, _) =
+                Maritime::annual(&grid, &geo, &land, &rot, planet.atmosphere(radius), false);
             let insolation = monthly_insolation(&geo, &planet);
             let relief = Relief {
                 fine: &grid,
@@ -110,7 +111,13 @@ fn feedback_study() {
                 &rot,
             );
             let edges: Vec<_> = (0..n).map(|i| HeatEdges::new(&grid, &geo, i)).collect();
-            let coast = ocean::Coast::new(&grid, Some(&relief), &land, &edges);
+            let coast = ocean::Coast::new(
+                &grid,
+                Some(&relief),
+                &land,
+                &edges,
+                planet.atmosphere(radius),
+            );
             let basin = ocean::Basin::new(&coast, &grid, &geo, &land, &edges, hours);
             let areas: Vec<_> = geo
                 .iter()
@@ -260,6 +267,7 @@ fn evaporation_tracks_relative_wind_only_on_exposed_water() {
     let grid = CubeSphere::new(16, 6.371e6).unwrap();
     let place = &build_geo(&grid)[grid.id(4, 7, 10) as usize];
     let ctx = MoistureCtx {
+        air: PlanetSettings::default().atmosphere(grid.radius_m),
         grid: &grid,
         itcz: &[0.; LON_BINS],
         phi_h_deg: 30.,
@@ -269,7 +277,9 @@ fn evaporation_tracks_relative_wind_only_on_exposed_water() {
     };
     let water = CoarseLand {
         land_frac: 0.,
-        elev_mean: 0.,
+        elev_min: 0.,
+        cooling_k: 0.,
+        air_heat: 0.,
         elev_barrier: 0.,
         max_ice_m: 1000.,
     };
@@ -280,6 +290,7 @@ fn evaporation_tracks_relative_wind_only_on_exposed_water() {
             &CoarseLand { land_frac, ..water },
             25.,
             250.,
+            250.,
             place.north.map(|x| 4. * x),
             [0., current],
             ice,
@@ -287,26 +298,60 @@ fn evaporation_tracks_relative_wind_only_on_exposed_water() {
     };
     let still = prep(0., 0., 0.);
     assert!((still.ocean_factor * still.w_sat - EVAP_MM_PER_6H).abs() < 1e-12);
+    let light = MoistureCtx {
+        air: PlanetSettings {
+            mean_density_kg_m3: 2757,
+            ..PlanetSettings::default()
+        }
+        .atmosphere(grid.radius_m),
+        ..ctx
+    };
+    let deep = moisture_cell(
+        &light,
+        place,
+        &water,
+        25.,
+        250.,
+        250.,
+        place.north.map(|x| 4. * x),
+        [0.; 2],
+        0.,
+    );
+    assert_eq!(deep.w_sat, 2. * still.w_sat);
+    assert!((deep.ocean_factor * deep.w_sat - EVAP_MM_PER_6H).abs() < 1e-12);
+    let thin = PlanetSettings {
+        surface_pressure_pa: 20_000,
+        ..PlanetSettings::default()
+    }
+    .atmosphere(grid.radius_m);
+    assert_eq!(saturation_mm(thin, 25., 0.), still.w_sat);
+    assert_eq!(
+        saturation_mm(thin, 130., 3000.),
+        0.1 * thin.column_mass_kg_m2(3000.)
+    );
     assert!(prep(0., 0., 1.).ocean_factor < still.ocean_factor);
     assert!(prep(0., 0., -1.).ocean_factor > still.ocean_factor);
     assert_eq!(prep(0.5, 0.5, 0.).ocean_factor, 0.25 * still.ocean_factor);
     assert_eq!(prep(0., 1., -1.).ocean_factor, 0.);
     assert_eq!(prep(1., 0., -1.).ocean_factor, 0.);
-    let (after, rain) = column_step(&still, still.w_sat, 0.);
+    let (after, rain, _) = column_step(&still, still.w_sat, 0.);
     assert!((after + rain - still.w_sat).abs() < 1e-12);
 }
 
 #[test]
 fn leads_supply_moisture_at_freezing_and_exchange_cannot_exceed_the_deficit() {
-    let grid = CubeSphere::new(16, 2.0e6).unwrap();
+    let grid = CubeSphere::new(16, 6_371_000.).unwrap();
     let g = &build_geo(&grid)[grid.id(0, 7, 9) as usize];
     let sea = CoarseLand {
         land_frac: 0.,
-        elev_mean: 0.,
+        elev_min: 0.,
+        cooling_k: 0.,
+        air_heat: 0.,
         elev_barrier: 0.,
         max_ice_m: 500.,
     };
     let ctx = MoistureCtx {
+        air: PlanetSettings::default().atmosphere(grid.radius_m),
         grid: &grid,
         itcz: &[0.; LON_BINS],
         phi_h_deg: 12.,
@@ -320,9 +365,9 @@ fn leads_supply_moisture_at_freezing_and_exchange_cannot_exceed_the_deficit() {
             max_ice_m: 0.,
             ..sea
         };
-        let cell = moisture_cell(&ctx, g, &dry, 30., 300., [0.; 3], [0.; 2], 0.);
-        assert_eq!(column_step(&cell, 0., 0.), (0., 0.));
-        let (stored, rain) = column_step(&cell, 0., 0.5);
+        let cell = moisture_cell(&ctx, g, &dry, 30., 300., 300., [0.; 3], [0.; 2], 0.);
+        assert_eq!(column_step(&cell, 0., 0.), (0., 0., 0.));
+        let (stored, rain, _) = column_step(&cell, 0., 0.5);
         assert!(stored + rain <= 0.65 * 0.5 * land_frac);
     }
     for t in [-50., sea_ice::FREEZE_C, 30., 80., 1200.] {
@@ -332,18 +377,26 @@ fn leads_supply_moisture_at_freezing_and_exchange_cannot_exceed_the_deficit() {
             &sea,
             t,
             300.,
+            300.,
             g.east.map(|x| 13. * x),
             [-3., 0.],
             0.75,
         );
-        assert_eq!(cell.w_sat, saturation_mm(t.max(sea_ice::FREEZE_C)));
+        assert_eq!(
+            cell.w_sat,
+            saturation_mm(ctx.air, t.max(sea_ice::FREEZE_C), 0.)
+        );
         assert!(cell.w_sat.is_finite());
-        assert_eq!(cell.ocean_factor, 0.25);
+        let factor = 0.25;
+        assert_eq!(cell.ocean_factor, factor);
         for frac in [0., 0.5, 1., 1.5] {
             let initial = cell.w_sat * frac;
-            let (stored, rain) = column_step(&cell, initial, 0.);
+            let (stored, rain, evap) = column_step(&cell, initial, 0.);
             let supplied = stored + rain - initial;
-            assert!((supplied - 0.25 * (cell.w_sat - initial).max(0.)).abs() < 1e-9);
+            assert!((supplied - evap).abs() < 1e-9);
+            let energy_limit = 0.25 * 300. * 0.72 * STEP_SECONDS / VAPORIZATION_J_KG;
+            let expected = (factor * (cell.w_sat - initial).max(0.)).min(energy_limit);
+            assert!((supplied - expected).abs() < 1e-9);
         }
     }
 }

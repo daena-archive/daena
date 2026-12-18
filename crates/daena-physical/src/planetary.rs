@@ -3,7 +3,7 @@
 //! These values describe the planet's relationship with its star. They are
 //! authored world configuration, not a disposable climate cache. Downstream
 //! climate derivation consumes them for solar-driven temperature, solstice
-//! contrast, and rotation-aware wind circulation. Existing worlds without this
+//! contrast, atmospheric storage and rotation-aware circulation. Worlds without this
 //! block use the Earth-like default.
 //! Terrain identity does not hash this block; derived-cache directories
 //! include a planetary token.
@@ -20,7 +20,7 @@ pub const EARTH_AXIAL_TILT_MILLI_DEG: u32 = 23_440;
 pub const EARTH_ROTATION_PERIOD_SECONDS: u32 = 86_400;
 pub const EARTH_RETAINED_HEAT_CENTI_C: i32 = 1_400;
 pub const EARTH_BOND_ALBEDO_PPM: u32 = 306_000;
-pub const EARTH_MEAN_DENSITY_KG_M3: u32 = 5_514;
+pub const EARTH_MEAN_DENSITY_KG_M3: u32 = daena_worldgen::DEFAULT_DENSITY_KG_M3;
 const AU_METRES: f64 = 149_597_870_700.0;
 const GRAVITATIONAL_CONSTANT: f64 = 6.674_30e-11;
 const SOLAR_MASS_KG: f64 = 1.988_416e30;
@@ -52,8 +52,14 @@ pub struct PlanetaryConfiguration {
     pub retained_heat_centi_c: i32,
     pub bond_albedo_ppm: u32,
     pub mean_density_kg_m3: u32,
+    #[serde(default = "default_surface_pressure_pa")]
+    pub surface_pressure_pa: u32,
     #[serde(default = "default_radius_metres")]
     pub radius_metres: u64,
+}
+
+fn default_surface_pressure_pa() -> u32 {
+    daena_worldgen::DEFAULT_PRESSURE_PA
 }
 
 fn default_radius_metres() -> u64 {
@@ -80,6 +86,7 @@ impl PlanetaryConfiguration {
             retained_heat_centi_c: EARTH_RETAINED_HEAT_CENTI_C,
             bond_albedo_ppm: EARTH_BOND_ALBEDO_PPM,
             mean_density_kg_m3: EARTH_MEAN_DENSITY_KG_M3,
+            surface_pressure_pa: default_surface_pressure_pa(),
             radius_metres: DEFAULT_RADIUS_METRES,
         }
     }
@@ -107,8 +114,9 @@ impl PlanetaryConfiguration {
             || !(3_600..=7_776_000).contains(&self.rotation_period_seconds)
             || !(-5_000..=5_000).contains(&self.retained_heat_centi_c)
             || !(50_000..=800_000).contains(&self.bond_albedo_ppm)
-            || !(1_000..=12_000).contains(&self.mean_density_kg_m3)
-            || self.radius_metres == 0
+            || !daena_worldgen::DENSITY_RANGE_KG_M3.contains(&self.mean_density_kg_m3)
+            || !daena_worldgen::PRESSURE_RANGE_PA.contains(&self.surface_pressure_pa)
+            || !(1_000_000..=20_000_000).contains(&self.radius_metres)
         {
             return Err(PhysicalError::coded(
                 PhysicalErrorCode::GeneratorInvalidSettings,
@@ -179,11 +187,10 @@ impl PlanetaryConfiguration {
 
     pub fn surface_gravity_milli_g(self) -> Result<u32, PhysicalError> {
         self.validate()?;
-        let gravity = (4.0 / 3.0)
-            * std::f64::consts::PI
-            * GRAVITATIONAL_CONSTANT
-            * f64::from(self.mean_density_kg_m3)
-            * self.radius_metres as f64;
+        let gravity = daena_worldgen::surface_gravity_m_s2(
+            self.radius_metres as f64,
+            self.mean_density_kg_m3,
+        );
         let milli_g = gravity / EARTH_GRAVITY_MS2 * 1_000.0;
         if !milli_g.is_finite() {
             return Err(PhysicalError::coded(
@@ -198,6 +205,10 @@ impl PlanetaryConfiguration {
         let mut hash = 0xcbf2_9ce4_8422_2325;
         for value in [
             u64::from(self.star_luminosity_ppm),
+            u64::from(self.star_mass_ppm),
+            self.radius_metres,
+            u64::from(self.mean_density_kg_m3),
+            u64::from(self.surface_pressure_pa),
             u64::from(self.semi_major_axis_milli_au),
             u64::from(self.eccentricity_ppm),
             u64::from(self.axial_tilt_milli_deg),
@@ -234,12 +245,47 @@ mod tests {
         );
         let mut denser = earth;
         denser.mean_density_kg_m3 = 8_000;
-        denser.star_mass_ppm = 2_000_000;
-        assert_eq!(earth.climate_cache_token(), denser.climate_cache_token());
+        assert_ne!(earth.climate_cache_token(), denser.climate_cache_token());
+        for changed in [
+            PlanetaryConfiguration {
+                surface_pressure_pa: 50_000,
+                ..earth
+            },
+            PlanetaryConfiguration {
+                radius_metres: 3_000_000,
+                ..earth
+            },
+            PlanetaryConfiguration {
+                star_mass_ppm: 2_000_000,
+                ..earth
+            },
+        ] {
+            assert_ne!(earth.climate_cache_token(), changed.climate_cache_token());
+        }
         denser.rotation_period_seconds = 200_000;
         assert_ne!(earth.climate_cache_token(), denser.climate_cache_token());
         denser.star_luminosity_ppm = 2_000_000;
         assert_ne!(earth.climate_cache_token(), denser.climate_cache_token());
+    }
+
+    #[test]
+    fn pressure_is_authored_in_pascals_and_defaults_only_when_absent() {
+        let earth = PlanetaryConfiguration::earth_like();
+        let mut value = serde_json::to_value(earth).unwrap();
+        assert_eq!(value["surfacePressurePa"], 101_325);
+        value.as_object_mut().unwrap().remove("surfacePressurePa");
+        assert_eq!(
+            serde_json::from_value::<PlanetaryConfiguration>(value).unwrap(),
+            earth
+        );
+        for surface_pressure_pa in [0, 19_999, 300_001] {
+            assert!(PlanetaryConfiguration {
+                surface_pressure_pa,
+                ..earth
+            }
+            .validate()
+            .is_err());
+        }
     }
 
     #[test]

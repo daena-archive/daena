@@ -254,7 +254,9 @@ mod tests {
         let mut land = vec![
             CoarseLand {
                 land_frac: 1.,
-                elev_mean: 0.,
+                elev_min: 0.,
+                cooling_k: 0.,
+                air_heat: 0.,
                 elev_barrier: 0.,
                 max_ice_m: 0.
             };
@@ -275,7 +277,13 @@ mod tests {
         let edges: Vec<_> = (0..geo.len())
             .map(|i| HeatEdges::new(&grid, &geo, i))
             .collect();
-        let coast = Coast::new(&grid, None, &land, &edges);
+        let coast = Coast::new(
+            &grid,
+            None,
+            &land,
+            &edges,
+            crate::PlanetSettings::default().atmosphere(grid.radius_m),
+        );
         let basin = Basin::new(&coast, &grid, &geo, &land, &edges, 24.);
         let mut mixing = Mixing::new(Some((&coast, &basin)), &bands);
         for (dt, gradient) in [
@@ -284,8 +292,8 @@ mod tests {
             (2_592_000., true),
             (EQUILIBRIUM_DT_S, true),
         ] {
-            let z = ocean_zonal(dt);
-            assert!(z > 0. && z * dt <= 0.5 * super::super::insulated_capacity(0., 1.));
+            let z = ocean_zonal(dt, coast.air);
+            assert!(z > 0. && z * dt <= 0.5 * super::super::pack_capacity(coast.air));
             let mut initial = vec![0.; geo.len()];
             for (i, g) in geo.iter().enumerate() {
                 let face = grid.decode(i as u32).0;

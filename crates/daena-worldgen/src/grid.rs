@@ -785,23 +785,33 @@ pub(crate) enum ChartStencil {
 }
 
 impl ChartStencil {
+    /// Check once before sampling many fields at the same position.
+    pub(crate) fn positive_quad(&self) -> Option<impl Fn(&[f32]) -> f64> {
+        let Self::Quad { cells, weights } = self else {
+            return None;
+        };
+        if !weights.iter().all(|w| *w > 0.) {
+            return None;
+        }
+        let [a, b, c, d] = cells.map(|i| i as usize);
+        let [wa, wb, wc, wd] = *weights;
+        Some(move |field: &[f32]| {
+            f64::from(field[a]) * wa
+                + f64::from(field[b]) * wb
+                + f64::from(field[c]) * wc
+                + f64::from(field[d]) * wd
+        })
+    }
+
     /// Weighted sum of `field`. A cross-face expansion can carry negative
     /// weights; that sum is clamped to the range of the stencil's cells so a
     /// sharp contrast next to a face edge cannot overshoot (slope limiter).
     #[inline]
     pub(crate) fn sample(&self, field: &[f32]) -> f64 {
+        if let Some(sample) = self.positive_quad() {
+            return sample(field);
+        }
         match self {
-            // The climate downscaler samples the same interior stencil
-            // dozens of times. Positive bilinear weights need no limiter.
-            Self::Quad {
-                cells: [a, b, c, d],
-                weights: [wa, wb, wc, wd],
-            } if *wa > 0.0 && *wb > 0.0 && *wc > 0.0 && *wd > 0.0 => {
-                f64::from(field[*a as usize]) * wa
-                    + f64::from(field[*b as usize]) * wb
-                    + f64::from(field[*c as usize]) * wc
-                    + f64::from(field[*d as usize]) * wd
-            }
             Self::Quad { cells, weights } => limited_sum(field, cells, weights),
             Self::Wide { cells, weights } => limited_sum(field, cells, weights),
         }

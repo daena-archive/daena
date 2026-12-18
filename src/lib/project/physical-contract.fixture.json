@@ -384,6 +384,9 @@
               "starMassPpm": {
                 "kind": "number"
               },
+              "surfacePressurePa": {
+                "kind": "number"
+              },
               "version": {
                 "kind": "number"
               }

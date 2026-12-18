@@ -527,6 +527,7 @@ fn encode_planetary(out: &mut Vec<u8>, planetary: crate::planetary::PlanetaryCon
     write_i32(out, planetary.retained_heat_centi_c);
     write_u32(out, planetary.bond_albedo_ppm);
     write_u32(out, planetary.mean_density_kg_m3);
+    write_u32(out, planetary.surface_pressure_pa);
     write_u64(out, planetary.radius_metres);
 }
 
@@ -545,6 +546,7 @@ fn decode_planetary(
         retained_heat_centi_c: reader.i32()?,
         bond_albedo_ppm: reader.u32()?,
         mean_density_kg_m3: reader.u32()?,
+        surface_pressure_pa: reader.u32()?,
         radius_metres: reader.u64()?,
     })
 }

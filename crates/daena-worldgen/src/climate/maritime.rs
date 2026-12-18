@@ -5,12 +5,25 @@ use super::{band_wind, dot3, march_upwind, norm, CoarseLand, Geo, Rotation};
 use crate::CubeSphere;
 use rayon::prelude::*;
 
-// Effective heat capacity of a roughly 1 km layer of air (J/m²/K), spread
-// over a characteristic inland mixing distance. Multiplying by wind speed
-// gives a conductance per land area in W/m²/K.
-const AIR_COLUMN: f64 = 1.2e6;
 const MIXING_LENGTH_M: f64 = 600_000.0;
-const BARRIER_SCALE_M: f64 = 1_500.0;
+
+#[derive(Clone, Copy)]
+struct MarineLayer {
+    heat: f64,
+    barrier_scale_m: f64,
+}
+
+impl MarineLayer {
+    fn new(air: crate::Atmosphere) -> Self {
+        // The moving layer is the lowest kilometre over the source ocean.
+        // Use its pressure difference, not the mass of the entire atmosphere.
+        // Keep the reference ridge attenuation at the same potential g Δz.
+        Self {
+            heat: air.heat_capacity_j_m2_k(0.) - air.heat_capacity_j_m2_k(1000.),
+            barrier_scale_m: 1500. / air.gravity_ratio(),
+        }
+    }
+}
 
 // Quadrature used by the geographic maritime index, distances in metres.
 const FETCH: [(f64, f64); 4] = [
@@ -42,22 +55,34 @@ impl Maritime {
         geo: &[Geo],
         land: &[CoarseLand],
         rotation: &Rotation,
+        air: crate::Atmosphere,
+        publish_index: bool,
     ) -> (Self, Vec<f64>) {
-        let mut index = vec![0.0; geo.len()];
+        let layer = MarineLayer::new(air);
+        let mut index = if publish_index {
+            vec![0.; geo.len()]
+        } else {
+            Vec::new()
+        };
         // Keep cell order independent of worker count without allocating a
         // separate vector for every shoreline cell.
-        let paths: Vec<_> = index
-            .par_chunks_mut(CHUNK)
+        let paths: Vec<_> = geo
+            .par_chunks(CHUNK)
             .enumerate()
-            .map(|(chunk, indices)| {
+            .map(|(chunk, places)| {
                 let mut links = Vec::new();
-                for (offset, exposure) in indices.iter_mut().enumerate() {
+                for (offset, place) in places.iter().enumerate() {
                     let cell = chunk * CHUNK + offset;
-                    *exposure = upwind_links(grid, land, rotation, &geo[cell], cell, &mut links);
+                    if land[cell].land_frac > 0. {
+                        upwind_links(grid, land, rotation, place, cell, layer, &mut links);
+                    }
                 }
                 links
             })
             .collect();
+        index.par_iter_mut().enumerate().for_each(|(cell, value)| {
+            *value = exposure(grid, land, rotation, &geo[cell]);
+        });
         (Self::from_paths(paths, geo.len()), index)
     }
 
@@ -67,8 +92,9 @@ impl Maritime {
         land: &[CoarseLand],
         wind: &[[f64; 3]],
         month_s: f64,
+        air: crate::Atmosphere,
     ) -> Self {
-        let fetch = Fetch::new(grid, month_s);
+        let fetch = Fetch::new(grid, month_s, air);
         let paths = geo
             .par_chunks(CHUNK)
             .enumerate()
@@ -177,25 +203,45 @@ impl Maritime {
     }
 }
 
-fn upwind_links(
-    grid: &CubeSphere,
-    land: &[CoarseLand],
-    rotation: &Rotation,
-    place: &Geo,
-    cell: usize,
-    links: &mut Vec<Link>,
-) -> f64 {
+// The published geographic exposure is independent of pressure and relief.
+// Erosion needs only the actual heat links and can skip all chart samples.
+fn exposure(grid: &CubeSphere, land: &[CoarseLand], rotation: &Rotation, place: &Geo) -> f64 {
     let (u, v) = band_wind(
         place.lat.to_degrees(),
         rotation.phi_h_deg,
         rotation.phi_f_deg,
     );
     let flow = std::array::from_fn(|i| u * place.east[i] + v * place.north[i]);
+    let mut exposure = 0.;
+    for (distance, weight) in FETCH {
+        let p = march_upwind(place.pos, flow, distance, grid.radius_m);
+        let (face, x, y) = grid.face_coords(p);
+        exposure += weight
+            * grid
+                .sample_chart(face, x, y, &|id| Some(1.0 - land[id as usize].land_frac))
+                .unwrap_or(0.0);
+    }
+    exposure
+}
+
+fn upwind_links(
+    grid: &CubeSphere,
+    land: &[CoarseLand],
+    rotation: &Rotation,
+    place: &Geo,
+    cell: usize,
+    layer: MarineLayer,
+    links: &mut Vec<Link>,
+) {
+    let (u, v) = band_wind(
+        place.lat.to_degrees(),
+        rotation.phi_h_deg,
+        rotation.phi_f_deg,
+    );
     let speed = u.hypot(v);
     let available =
-        place.area * land[cell].land_frac * speed * super::STEERING_SPEED_FACTOR * AIR_COLUMN
+        place.area * land[cell].land_frac * speed * super::STEERING_SPEED_FACTOR * layer.heat
             / MIXING_LENGTH_M;
-    let mut exposure = 0.0;
     let first = links.len();
     let mut ridge = 0.0_f64;
     let mut travelled = 0.0;
@@ -231,16 +277,8 @@ fn upwind_links(
         }
     };
     for (distance, weight) in FETCH {
-        let p = march_upwind(place.pos, flow, distance, grid.radius_m);
-        // Keep the published geographic index on the original continuous
-        // chart, including its slope-limited extrapolation at face edges.
-        let (face, x, y) = grid.face_coords(p);
-        exposure += weight
-            * grid
-                .sample_chart(face, x, y, &|id| Some(1.0 - land[id as usize].land_frac))
-                .unwrap_or(0.0);
         if available == 0.0 || distance >= reach_m {
-            continue;
+            break;
         }
         // Include intervening relief between taps, excluding the receiving
         // cell itself. On large planets several taps can lie inside it.
@@ -250,11 +288,10 @@ fn upwind_links(
         }
         travelled = distance;
         let p = along_wind(distance);
-        let conductance = available * weight * (-ridge / BARRIER_SCALE_M).exp();
+        let conductance = available * weight * (-ridge / layer.barrier_scale_m).exp();
         add_sources(grid, land, cell, p, |_| conductance, first, links);
         ridge = ridge.max(barrier(p));
     }
-    exposure
 }
 
 struct FetchStep {
@@ -304,6 +341,7 @@ impl Locator {
 }
 
 struct Fetch {
+    layer: MarineLayer,
     locator: Locator,
     steps: Vec<FetchStep>,
     budget_s: f64,
@@ -312,7 +350,7 @@ struct Fetch {
 impl Fetch {
     // Every trajectory on the same sphere has the same angular step sizes.
     // Split exactly at each fetch distance before resuming half-cell steps.
-    fn new(grid: &CubeSphere, month_s: f64) -> Self {
+    fn new(grid: &CubeSphere, month_s: f64, air: crate::Atmosphere) -> Self {
         let mut steps = Vec::new();
         let mut travelled = 0.0;
         let step = 0.5 * grid.cell_size_m();
@@ -332,6 +370,7 @@ impl Fetch {
         // Travel time is integrated at surface speed. Scale the available
         // time to account for faster winds in the steering layer.
         Self {
+            layer: MarineLayer::new(air),
             locator: Locator::new(grid.n),
             steps,
             budget_s: month_s * super::STEERING_SPEED_FACTOR,
@@ -361,8 +400,9 @@ fn trace_month(
     if speed < 1e-8 {
         return;
     }
-    let column = place.area * land[cell].land_frac * super::STEERING_SPEED_FACTOR * AIR_COLUMN
-        / MIXING_LENGTH_M;
+    let column =
+        place.area * land[cell].land_frac * super::STEERING_SPEED_FACTOR * fetch.layer.heat
+            / MIXING_LENGTH_M;
     let mut ridge = 0.0_f64;
     for step in &fetch.steps {
         p = super::advance_upwind(p, flow, step.cosine, step.sine);
@@ -384,7 +424,7 @@ fn trace_month(
         flow = upstream;
         speed = upstream_speed;
         if let Some((distance, weight)) = step.tap {
-            let scale = column * weight * (-ridge / BARRIER_SCALE_M).exp();
+            let scale = column * weight * (-ridge / fetch.layer.barrier_scale_m).exp();
             // A tap can straddle a front. Count only the component
             // of each source wind feeding the arriving flow.
             let mean_speed = distance / travel_s;
@@ -449,12 +489,34 @@ mod tests {
     use super::*;
     use crate::climate::{build_geo, rotation_of};
 
+    fn air(grid: &CubeSphere) -> crate::Atmosphere {
+        crate::PlanetSettings::default().atmosphere(grid.radius_m)
+    }
+
     const PLAIN: CoarseLand = CoarseLand {
         land_frac: 1.0,
-        elev_mean: 0.0,
+        elev_min: 0.,
+        cooling_k: 0.,
+        air_heat: 0.,
         elev_barrier: 0.0,
         max_ice_m: 0.0,
     };
+
+    #[test]
+    fn atmospheric_layer_tracks_pressure_and_the_work_of_crossing_a_ridge() {
+        let mut planet = crate::PlanetSettings::default();
+        let layer = |p: crate::PlanetSettings| MarineLayer::new(p.atmosphere(6_371_000.));
+        let base = layer(planet);
+        assert!((1.1e6..1.25e6).contains(&base.heat));
+        planet.surface_pressure_pa *= 2;
+        let dense = layer(planet);
+        assert_eq!(dense.heat, 2. * base.heat);
+        assert_eq!(dense.barrier_scale_m, base.barrier_scale_m);
+        planet.mean_density_kg_m3 *= 2;
+        let heavy = layer(planet);
+        assert_eq!(heavy.barrier_scale_m, 0.5 * dense.barrier_scale_m);
+        assert!(heavy.heat < dense.heat && heavy.heat > 0.8 * dense.heat);
+    }
 
     #[test]
     fn trajectory_lookup_matches_grid_across_faces_and_boundary_ties() {
@@ -483,7 +545,8 @@ mod tests {
         let geo = build_geo(&grid);
         for land_frac in [0.0, 1.0] {
             let land = vec![CoarseLand { land_frac, ..PLAIN }; geo.len()];
-            let (maritime, index) = Maritime::annual(&grid, &geo, &land, &rotation_of(24.0));
+            let (maritime, index) =
+                Maritime::annual(&grid, &geo, &land, &rotation_of(24.0), air(&grid), true);
             assert!(maritime.watts.is_empty());
             assert!(index.iter().all(|m| (m - (1.0 - land_frac)).abs() < 1e-12));
         }
@@ -581,12 +644,14 @@ mod tests {
             let cell = grid.cell_at([phi.cos(), 0.0, phi.sin()]) as usize;
             land[cell] = PLAIN;
             let mut links = Vec::new();
-            let exposure = upwind_links(
+            let exposure = exposure(&grid, &land, &rotation_of(24.), &geo[cell]);
+            upwind_links(
                 &grid,
                 &land,
                 &rotation_of(24.0),
                 &geo[cell],
                 cell,
+                MarineLayer::new(air(&grid)),
                 &mut links,
             );
             assert!(exposure > 0.9);
@@ -624,6 +689,7 @@ mod tests {
                 &rotation_of(2.0),
                 &geo[cell],
                 cell,
+                MarineLayer::new(air(&grid)),
                 &mut links,
             );
             links.iter().map(|link| link.watts_per_k).sum::<f64>()
@@ -665,7 +731,7 @@ mod tests {
                 &wind,
                 &geo,
                 cell,
-                &Fetch::new(&grid, month_s),
+                &Fetch::new(&grid, month_s, air(&grid)),
                 &mut links,
             );
             links.iter().map(|link| link.watts_per_k).sum::<f64>()
@@ -694,7 +760,8 @@ mod tests {
         let sea = grid.id(0, 31, 30) as usize;
         let mut land = vec![PLAIN; n];
         land[sea].land_frac = 0.0;
-        let (maritime, _) = Maritime::annual(&grid, &geo, &land, &rotation_of(24.0));
+        let (maritime, _) =
+            Maritime::annual(&grid, &geo, &land, &rotation_of(24.0), air(&grid), false);
         assert!(maritime.row(sea).len() > 1);
         assert_eq!(maritime.row(sea).len() * 2, maritime.watts.len());
         assert!(maritime

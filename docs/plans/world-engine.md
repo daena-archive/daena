@@ -20,7 +20,7 @@ The [work since ocean currents](world-engine-realism.md#core-priorities-after-oc
 covers orbital water balance, lake and outlet budgets, material-dependent
 erosion, rainfall and ocean feedback, and cold-world ice storage.
 [Planetary diversity](world-engine-realism.md#planetary-diversity-roadmap)
-continues with gravity, atmospheric pressure and ocean salinity.
+now includes gravity and atmospheric pressure. Uniform ocean salinity is pending.
 Additional hazards, Atlas and Studio are paused.
 
 ### Product work after the realism pass
@@ -619,12 +619,14 @@ windward/leeward corrections.
   change below 0.5 K. `converged` still means the largest change below
   0.02 K; a run that stops with flickering cells publishes the two-year
   mean. Transport reaches each cell as the same flux
-  per unit area, solved implicitly with the local balance. The atmosphere's
-  diffusivity scales with moisture (Clausius–Clapeyron); a second, ocean
+  per unit area, solved implicitly with the local balance.
+  [Gravity and pressure](world-engine-realism.md#phase-b-planetary-physics)
+  set local atmospheric heat capacity through column mass. Meridional
+  heat transport scales with air mass and moisture. A separate ocean
   channel moves heat between bands only as far as their shared sea reaches
-  and deposits it on ocean. Sea ice insulates the ocean below it. Ocean has a
-  mixed-layer heat capacity, land a small one, so continents get strong
-  seasons. [Maritime exchange](world-engine-realism.md#maritime-heat-exchange)
+  and deposits it on ocean. Sea ice insulates the mixed layer. Air and
+  ground storage remain separate from this insulation.
+  [Maritime exchange](world-engine-realism.md#maritime-heat-exchange)
   transfers heat between upwind ocean cells and land after the band solve.
   [Local heat exchange](world-engine-realism.md#local-heat-exchange-and-ice-drift)
   mixes the resulting temperatures between cells sharing an edge before
@@ -642,8 +644,9 @@ windward/leeward corrections.
   grid counts months with at least 15% ice cover over water.
   Annual peak regional temperatures and fine land heights set the glacier
   fraction for the following year. Ice–albedo feedback can still take a
-  cold preset into a snowball state. Greenhouse strength shifts `A`. Lapse rate
-  −6.5 K/km on downscaling.
+  cold preset into a snowball state. Greenhouse strength shifts `A`.
+  Downscaling uses 6.5 K/km of cooling at reference gravity, proportional
+  to local planetary gravity and limited to 71.5 K of cooling.
 - **Circulation**: Hadley cell edge from rotation rate (Held–Hou scaling,
   ~30° for Earth, wider for slow rotators), giving trade winds, westerlies and
   polar easterlies. The ITCZ follows the area-weighted monthly thermal
@@ -652,13 +655,14 @@ windward/leeward corrections.
   Regional thermal gradients modify the flow.
   Heat paths follow monthly winds after an initial annual-wind estimate.
   The geographic maritime index keeps the annual winds.
-- **Moisture**: semi-Lagrangian advection of vapour along monthly winds,
-  evaporation from the ocean by Clausius–Clapeyron, recycling over land,
-  condensation where vapour exceeds saturation (including orographic cooling
-  on windward slopes; descending lee air dries, giving rain shadows),
-  convection in the ITCZ and suppression under the subtropical highs.
-  The column starts empty and fills from evaporation during warm-up.
-  Recycling is bounded by potential evaporation and 65% of recent rain.
+- **Moisture** follows monthly winds using semi-Lagrangian advection.
+  A global area-weighted correction restores vapour mass after each
+  six-hour remap. Evaporation into an initially empty column depends on
+  the vapour deficit and relative wind, with a ceiling from the ocean's
+  annual mean absorbed shortwave flux. Cooling on windward slopes
+  favours condensation. Convection is strongest near the ITCZ and
+  suppressed under subtropical highs. Land recycling is limited by
+  local potential evaporation and 65% of recent rain.
   Vapour and soil water carry from month to month, and storm-track eddies
   carry vapour poleward from the Hadley edge to the pole.
 - **Water balance** uses precipitation less positive snow storage for
@@ -1024,7 +1028,7 @@ Fixed header and settings, with offsets at the default six-row schedule:
 | ---: | --- | --- | --- |
 | 0 | `magic` | `[u8; 8]` | `DAENAPW2` |
 | 8 | `format_version` | `u16` | `2` |
-| 10 | `header_bytes` | `u16` | `348` at six schedule rows; decoder must read it |
+| 10 | `header_bytes` | `u16` | `356` at six schedule rows; decoder must read it |
 | 12 | `engine_version` | `u32` | `WORLD_ENGINE_VERSION` |
 | 16 | `preset` | `u8` | `0` custom, `1` earthlike, `2` frozen, `3` hothouse, `4` desert, `5` archipelago, `6` water-world, `7` pangea, `8` shattered |
 | 17 | `continent_layout` | `u8` | `0` mixed, `1` pangea, `2` few, `3` many |
@@ -1053,25 +1057,27 @@ Fixed header and settings, with offsets at the default six-row schedule:
 | 68 + 16·s + 96 | `planet.greenhouse_wm2` | `f64` | raw bits |
 | 68 + 16·s + 104 | `planet.temperature_offset_c` | `f64` | raw bits; the authored offset, not an epoch offset |
 | 68 + 16·s + 112 | `planet.precipitation_scale` | `f64` | raw bits |
-| 68 + 16·s + 120 | `river_min_m3s` | `f64` | raw bits |
-| 68 + 16·s + 128 | `reference_water_inventory_m3` | `u64` | ocean volume below reference sea level, rounded |
-| 68 + 16·s + 136 | `elevation_hash` | `u64` | FNV-1a over every `i32` elevation in cell order |
-| 68 + 16·s + 144 | `tectonics_hash` | `u64` | FNV-1a over the regenerated tectonic fields |
-| 68 + 16·s + 152 | `climate_hash` | `u64` | `ClimateSummary::hash_bits` |
-| 68 + 16·s + 160 | `hydrology_hash` | `u64` | `Hydrology::hash_bits` |
-| 68 + 16·s + 168 | `biome_hash` | `u64` | FNV-1a over biome ids |
-| 68 + 16·s + 176 | `hazard_hash` | `u64` | FNV-1a over hazard fields and sources |
+| 68 + 16·s + 120 | `planet.mean_density_kg_m3` | `u32` | bulk density, kg/m³ |
+| 68 + 16·s + 124 | `planet.surface_pressure_pa` | `u32` | reference air pressure, Pa |
+| 68 + 16·s + 128 | `river_min_m3s` | `f64` | raw bits |
+| 68 + 16·s + 136 | `reference_water_inventory_m3` | `u64` | ocean volume below reference sea level, rounded |
+| 68 + 16·s + 144 | `elevation_hash` | `u64` | FNV-1a over every `i32` elevation in cell order |
+| 68 + 16·s + 152 | `tectonics_hash` | `u64` | FNV-1a over the regenerated tectonic fields |
+| 68 + 16·s + 160 | `climate_hash` | `u64` | `ClimateSummary::hash_bits` |
+| 68 + 16·s + 168 | `hydrology_hash` | `u64` | `Hydrology::hash_bits` |
+| 68 + 16·s + 176 | `biome_hash` | `u64` | FNV-1a over biome ids |
+| 68 + 16·s + 184 | `hazard_hash` | `u64` | FNV-1a over hazard fields and sources |
 | `header_bytes` | `elevation[]` | `i32 × cell_count` | metres × 1000, relative to sea level, cell id order |
 
-For `s` schedule rows the header is `252 + 16·s` bytes, so the default six
-rows give `header_bytes = 348`. The named offsets are: `erosion.m` 164, `erosion.k` 172, `erosion.s_c` 180,
+For `s` schedule rows the header is `260 + 16·s` bytes, so the default six
+rows give `header_bytes = 356`. The named offsets are: `erosion.m` 164, `erosion.k` 172, `erosion.s_c` 180,
 `erosion.kappa` 188, `erosion.max_elevation_m` 196, `star_luminosity` 204,
 `star_mass` 212, `orbit_au` 220, `eccentricity` 228, `perihelion_deg` 236,
 `axial_tilt_deg` 244, `rotation_hours` 252, `greenhouse_wm2` 260,
-`temperature_offset_c` 268, `precipitation_scale` 276, `river_min_m3s` 284,
-`reference_water_inventory_m3` 292, `elevation_hash` 300,
-`tectonics_hash` 308, `climate_hash` 316, `hydrology_hash` 324,
-`biome_hash` 332, `hazard_hash` 340, `elevation[]` 348.
+`temperature_offset_c` 268, `precipitation_scale` 276, `mean_density_kg_m3` 284,
+`surface_pressure_pa` 288, `river_min_m3s` 292, `reference_water_inventory_m3` 300,
+`elevation_hash` 308, `tectonics_hash` 316, `climate_hash` 324, `hydrology_hash` 332,
+`biome_hash` 340, `hazard_hash` 348, `elevation[]` 356.
 
 Cell order is `face · n² + j · n + i`, faces `+X, −X, +Y, −Y, +Z, −Z`.
 Every `WorldSettings` field is encoded:
@@ -1087,7 +1093,7 @@ Every `WorldSettings` field is encoded:
 | `tectonic_activity` | `f64` raw bits at 56 |
 | `schedule.steps[]` | `schedule_count` plus 16-byte rows at 68 |
 | `erosion.m`, `k`, `s_c`, `kappa`, `max_elevation_m` | five `f64` raw-bit fields |
-| `planet` | ten `f64` raw-bit fields, in `PlanetSettings` declaration order |
+| `planet` | ten `f64` fields in header order followed by density and pressure as two `u32` values |
 | `river_min_m3s` | `f64` raw bits |
 
 `preset` is display/metadata only: generation and decode use the resolved
@@ -1099,8 +1105,8 @@ Size at the default schedule:
 
 | `n` | Cells | Elevation bytes | Header | Total bytes | MiB |
 | ---: | ---: | ---: | ---: | ---: | ---: |
-| 512 | 1,572,864 | 6,291,456 | 348 | 6,291,804 | 6.000332 |
-| 1024 | 6,291,456 | 25,165,824 | 348 | 25,166,172 | 24.000332 |
+| 512 | 1,572,864 | 6,291,456 | 356 | 6,291,812 | 6.000340 |
+| 1024 | 6,291,456 | 25,165,824 | 356 | 25,166,180 | 24.000340 |
 
 Both are inside the 128 MB source bound; `n = 1024` leaves about 5.3×
 headroom. The product never writes `n = 2048` sources even though the record
@@ -1447,20 +1453,15 @@ Product `PlanetaryConfiguration` to `PlanetSettings`:
 | `radius_metres` | `WorldSettings.radius_m` | duplicate check against `GenerationSettings.radius_metres` |
 | `preset`, `version` | product metadata | reconstructed for display; not causes |
 | `bond_albedo_ppm` | none | proposed removal from generation and UI; the engine already derives surface albedo from surface type, snow, ice and greenhouse. Adding a second planetary albedo would double count |
-| `mean_density_kg_m3` | none | proposed display-only; it already only feeds `surfaceGravityMilliG` and has no climate or terrain effect |
+| `mean_density_kg_m3` | `planet.mean_density_kg_m3` | combines with radius to set surface gravity |
+| `surface_pressure_pa` | `planet.surface_pressure_pa` | sets reference pressure and air column mass with gravity |
 | absent | `perihelion_deg` | engine default `283.0`; the product has no control |
 | absent | `greenhouse_wm2` | set by the engine surface preset |
 | absent | `precipitation_scale` | set by the engine surface preset |
 
-If the product removes `bond_albedo_ppm` or `mean_density_kg_m3`, the product
-`PlanetaryConfiguration` version becomes 2; if they remain display-only, the
-version stays 1 and the source ignores them. A new engine setting is not
-needed for retained heat: the engine already has `temperature_offset_c`. If
-Claude wants bond albedo to affect climate, the
-only safe proposal is a new `PlanetSettings::bond_albedo` whose default is
-`0.0` (today's output unchanged at the default), plus a calibration change
-for Earthlike; that is a separate climate change, not part of E1. Recommended:
-keep it out of generation.
+Planetary configuration remains at version 1. The source stores density and
+pressure. Retained heat maps to `temperature_offset_c`. The model calculates
+surface albedo from cover and keeps bond albedo outside generation.
 
 Engine settings set by the surface preset (not independent product fields):
 
@@ -1487,8 +1488,8 @@ Product presets and controls:
   fraction, plate count, layout, activity, greenhouse and precipitation scale.
 - Keep the seed control. "Reroll" picks a new seed; it no longer increments a
   retry index.
-- Keep the planetary preset/advanced controls for star, orbit, tilt, rotation
-  and retained heat. They override the engine planet after the surface preset.
+- Keep the planetary controls for star, orbit, tilt, rotation, retained heat,
+  radius, density and pressure. Apply them after the surface preset.
   The surface preset owns greenhouse and precipitation; the planetary preset
   does not.
 - Add a resolution control: 512 (default) or 1024 (high).
@@ -2054,10 +2055,8 @@ Every item is removed in E3–E8 as part of the hard cut; none is synthesized.
   `PRODUCTION_MAX_WIDTH/HEIGHT`, `DEFAULT_WIDTH/HEIGHT`, `MAX_WIDTH/HEIGHT`
   as production authority, and the 384×192 assumptions. A `Grid` type may
   remain only as an equirect view descriptor.
-- **Planetary generation fields.** `bond_albedo_ppm` leaves generation and the
-  UI; `mean_density_kg_m3` stays only as display metadata for
-  `surfaceGravityMilliG` if Claude keeps it. Neither is a cause in the source.
-  This is an open question below.
+- **Planetary generation fields.** Density and surface pressure are canonical
+  generation inputs as of B1 and B2. Bond albedo remains metadata.
 - **Old product climate classes.** The ten-class biome constants and legend
   (`BIOME_OCEAN` … `BIOME_TROPICAL_FOREST`) are removed in favour of the
   engine's 26 `Biome` ids and names. Atlas's existing style groups are fed by
@@ -2264,8 +2263,7 @@ Decided 2026-11-11:
 
 1. Yes: apply the sea-level threshold, round to millimetres, then flood.
 2. Bond albedo leaves generation and the UI.
-3. Mean density stays as display metadata for surface gravity only. It is
-   kept in the map descriptor, not in the source.
+3. The original display-only decision for density was superseded by B1.
 4. Humidity is removed.
 5. Ice thickness is removed.
 6. Storm events keep a notable-storm product policy. `λ = f · storms_per_yr ·
@@ -2435,9 +2433,8 @@ The questions as raised:
    The engine already models surface albedo; a second planetary albedo would
    double count. If it must stay, add `PlanetSettings::bond_albedo` with
    default `0.0` and recalibrate Earthlike as a separate change.
-3. **Mean density.** Recommendation: keep it only as display metadata for
-   surface gravity, not in the source or generation. If the product must not
-   show a density that does not affect the world, remove the control too.
+3. **Mean density.** Resolved in B1. Radius and density determine the surface
+   gravity used by the atmosphere and the product display.
 4. **Humidity.** Recommendation: remove it. If Claude wants an honest humidity
    view, add a published column-relative-humidity field to the engine climate
    as a separate output contract; do not reconstruct it from temperature and
@@ -2497,8 +2494,8 @@ generator or product type.
   `build_world_products` output byte-identical.
 - **Planet label.** The source carries `PlanetSettings`, not a product
   `PlanetaryConfiguration`. Atlas reconstructs the display configuration from
-  those fields (`preset = Custom`, Earth-like bond albedo and density because
-  the source does not carry them) instead of assuming `earth_like()`.
+  those fields, including density and pressure. The source omits the product
+  preset and bond albedo, so the label uses Custom and default albedo.
 - **View.** Atlas uses `ATLAS_VIEW_WIDTH = 384`, `ATLAS_VIEW_HEIGHT = 192`
   (the old production grid), cell-centred with row 0 at −90°. Standard (×4)
   and Detailed (×8) pass the 96 MB refine budget; Print (×16) fails at 384×192
@@ -2812,7 +2809,7 @@ speaks the engine contract; no UI path reads a removed product field.
   removed humidity style. The Atlas CLI renders its production 2048×1024 view,
   so the script asserts that size instead of the retired 128×64 harness size.
   Measured on this machine (seed 831429, Earthlike): n=64 source 98,652 bytes
-  (348-byte header plus 4·6·64² elevation bytes) and 49,197 GeoJSON bytes;
+  (then-current 348-byte header plus 4·6·64² elevation bytes) and 49,197 GeoJSON bytes;
   n=512 source 6,291,804 bytes and 100,249 GeoJSON bytes (2.20–2.46 s across
   the three runs).
 
@@ -2935,7 +2932,7 @@ cache):
 | --- | ---: | ---: | --- | --- |
 | Generation, engine plus product adapters (CLI `generationMs`) | 2.39–2.47 s | 4.16–4.23 s (ignored test, 3 runs) | `GENERATION_TIME_BUDGET_MS = 8_000` | 1.9× |
 | Generation peak RSS / live | 532 MB / 328 MB | 1.33 GB / 0.95 GB | `WORKING_MEMORY_BUDGET_BYTES = 1.5 GiB` | 1.2× RSS, 1.7× live |
-| Source bytes (`DAENAPW2`, 348 + 24·n²) | 6,291,804 | 25,166,172 | `MAX_SOURCE_BYTES = 32 MiB` | 1.33× |
+| Source bytes (`DAENAPW2`, 356 + 24·n²) | 6,291,812 | 25,166,180 | `MAX_SOURCE_BYTES = 32 MiB` | 1.33× |
 | Derived GeoJSON bytes, worst of the sweep below | 236,372 | 242,827 | `MAX_DERIVED_GEOJSON_BYTES = 4 MiB` | 17× |
 | Top-level GeoJSON features / region rings, worst | 342 / 730 | 427 / 932 | `MAX_GEOJSON_FEATURES = 4_096` | 4.4× |
 | Coastline segments on the 1024×512 view, worst | 8,334 | 8,820 | `MAX_COASTLINE_SEGMENTS = 65_536` | 7.4× |

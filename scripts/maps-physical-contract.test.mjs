@@ -3,6 +3,22 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
 import { physicalContract } from "../src/lib/project/physical-contract.ts";
+import { planetaryFromPreset, surfaceGravityMilliG, validatePlanetary } from "../src/lib/maps/physical/planetary.ts";
+
+const planet = planetaryFromPreset("high-tilt");
+assert.equal(planet.surfacePressurePa, 101_325);
+assert.equal(Math.round(surfaceGravityMilliG(planet)), 1001);
+for (const surfacePressurePa of [20_000, 300_000]) {
+  assert.equal(validatePlanetary({ ...planet, surfacePressurePa }), null);
+}
+for (const surfacePressurePa of [19_999, 300_001, 55_555.5, NaN]) {
+  assert.ok(validatePlanetary({ ...planet, surfacePressurePa }));
+}
+assert.ok(validatePlanetary({ ...planet, meanDensityKgM3: 5000.5 }));
+assert.ok(validatePlanetary({ ...planet, radiusMetres: 999_999 }));
+assert.ok(validatePlanetary({ ...planet, radiusMetres: 1_000_000.5 }));
+assert.ok(validatePlanetary({ ...planet, radiusMetres: 20_000_001 }));
+assert.equal(surfaceGravityMilliG({ ...planet, meanDensityKgM3: 2757 }), surfaceGravityMilliG(planet) / 2);
 
 const root = resolve(import.meta.dirname, "..");
 const fixture = JSON.parse(readFileSync(resolve(root, "src/lib/project/physical-contract.fixture.json"), "utf8"));

@@ -39,7 +39,10 @@ pub use hazards::{
 pub use hydrology::{Hydrology, Lake, LakeKind, RiverEnd, RiverSegment};
 pub use material::{Material, MaterialMap};
 pub use noise::{derive_seed, fbm, hash3, ridged, splitmix64, warp, SeedDomain};
-pub use planet::PlanetSettings;
+pub use planet::{
+    surface_gravity_m_s2, Atmosphere, PlanetSettings, DEFAULT_DENSITY_KG_M3, DEFAULT_PRESSURE_PA,
+    DENSITY_RANGE_KG_M3, PRESSURE_RANGE_PA,
+};
 pub use preset::Preset;
 pub use render::{
     hillshade, render_equirect, render_equirect_with_shade, render_orthographic,
@@ -1139,6 +1142,7 @@ impl World {
             &self.grid,
             &self.climate_field,
             &self.elevation_m,
+            &self.ocean,
             &self.settings.planet,
             cell as usize,
             month,

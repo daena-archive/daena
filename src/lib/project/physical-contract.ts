@@ -41,6 +41,7 @@ export const physicalContract = {
         retainedHeatCentiC: 1_400,
         bondAlbedoPpm: 306_000,
         meanDensityKgM3: 5_514,
+        surfacePressurePa: 101_325,
         radiusMetres: 6_371_000,
       },
       historicalForcing: {

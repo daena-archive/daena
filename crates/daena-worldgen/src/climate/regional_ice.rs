@@ -110,7 +110,14 @@ fn inventory(field: &ClimateField, planet: &PlanetSettings) -> Vec<Ice> {
 fn components(world: &crate::World) -> Vec<u32> {
     let grid = &world.climate_field.grid;
     let geo = build_geo(grid);
-    let land = aggregate(&world.grid, &world.elevation_m, &world.ocean, grid).unwrap();
+    let land = aggregate(
+        &world.grid,
+        &world.elevation_m,
+        &world.ocean,
+        grid,
+        world.settings.planet.atmosphere(grid.radius_m),
+    )
+    .unwrap();
     let edges: Vec<_> = (0..geo.len())
         .map(|i| HeatEdges::new(grid, &geo, i))
         .collect();
@@ -119,7 +126,13 @@ fn components(world: &crate::World) -> Vec<u32> {
         elevation: &world.elevation_m,
         ocean: &world.ocean,
     };
-    let coast = ocean::Coast::new(grid, Some(&relief), &land, &edges);
+    let coast = ocean::Coast::new(
+        grid,
+        Some(&relief),
+        &land,
+        &edges,
+        world.settings.planet.atmosphere(grid.radius_m),
+    );
     let basin = ocean::Basin::new(
         &coast,
         grid,

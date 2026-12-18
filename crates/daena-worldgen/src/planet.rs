@@ -8,9 +8,82 @@ use crate::WorldError;
 /// Fixed time unit for geological rates, independent of the planet's orbit.
 pub(crate) const JULIAN_YEAR_SECONDS: f64 = 31_557_600.0;
 
+pub const DEFAULT_DENSITY_KG_M3: u32 = 5514;
+pub const DEFAULT_PRESSURE_PA: u32 = 101_325;
+pub const PRESSURE_RANGE_PA: std::ops::RangeInclusive<u32> = 20_000..=300_000;
+pub const DENSITY_RANGE_KG_M3: std::ops::RangeInclusive<u32> = 1000..=12_000;
+
+/// Gravitational acceleration at the surface of a sphere, without rotation.
+pub const fn surface_gravity_m_s2(radius_m: f64, mean_density_kg_m3: u32) -> f64 {
+    (4.0 / 3.0) * std::f64::consts::PI * 6.67430e-11 * mean_density_kg_m3 as f64 * radius_m
+}
+
+const REFERENCE_G: f64 = surface_gravity_m_s2(6_371_000., DEFAULT_DENSITY_KG_M3);
+const DRY_CP: f64 = 1004.;
+const DRY_R: f64 = 287.05;
+const REFERENCE_T_K: f64 = 288.15;
+const TROPOPAUSE_DROP_K: f64 = 71.5;
+
+/// Hydrostatic reference profile for a fixed dry mixture. Scale the
+/// environmental lapse as a constant fraction of the dry adiabat g/cp.
+#[derive(Clone, Copy, Debug)]
+pub struct Atmosphere {
+    gravity: f64,
+    pressure: f64,
+}
+
+impl Atmosphere {
+    pub fn gravity_m_s2(self) -> f64 {
+        self.gravity
+    }
+
+    pub(crate) fn gravity_ratio(self) -> f64 {
+        self.gravity / REFERENCE_G
+    }
+
+    /// Also the air density ratio at fixed temperature and composition.
+    pub(crate) fn pressure_ratio(self) -> f64 {
+        self.pressure / f64::from(DEFAULT_PRESSURE_PA)
+    }
+
+    /// Temperature difference from sea level in the reference column.
+    pub fn cooling_k(self, height_m: f64) -> f64 {
+        (0.0065 * self.gravity_ratio() * height_m).min(TROPOPAUSE_DROP_K)
+    }
+
+    /// Integrate dp/dz = -p g/(R T) through a linear troposphere
+    /// and an isothermal layer above it. Heights are relative to sea level.
+    pub fn pressure_pa(self, height_m: f64) -> f64 {
+        if height_m == 0. {
+            return self.pressure;
+        }
+        let drop = 0.0065 * self.gravity_ratio() * height_m;
+        let exponent = REFERENCE_G / (DRY_R * 0.0065);
+        let t = REFERENCE_T_K - drop.min(TROPOPAUSE_DROP_K);
+        let p = self.pressure * (t / REFERENCE_T_K).powf(exponent);
+        if drop > TROPOPAUSE_DROP_K {
+            p * (-exponent * (drop - TROPOPAUSE_DROP_K) / t).exp()
+        } else {
+            p
+        }
+    }
+
+    pub fn column_mass_kg_m2(self, height_m: f64) -> f64 {
+        self.pressure_pa(height_m) / self.gravity
+    }
+
+    pub fn heat_capacity_j_m2_k(self, height_m: f64) -> f64 {
+        DRY_CP * self.column_mass_kg_m2(height_m)
+    }
+}
+
 /// Orbit and radiative settings. Validated with [`crate::WorldSettings`].
 #[derive(Clone, Copy, Debug)]
 pub struct PlanetSettings {
+    /// Planet bulk density, kg/m³.
+    pub mean_density_kg_m3: u32,
+    /// Reference air pressure at sea level, Pa.
+    pub surface_pressure_pa: u32,
     /// Star luminosity in solar units.
     pub star_luminosity: f64,
     /// Star mass in solar units.
@@ -36,6 +109,8 @@ pub struct PlanetSettings {
 impl Default for PlanetSettings {
     fn default() -> Self {
         Self {
+            mean_density_kg_m3: DEFAULT_DENSITY_KG_M3,
+            surface_pressure_pa: DEFAULT_PRESSURE_PA,
             star_luminosity: 1.0,
             star_mass: 1.0,
             orbit_au: 1.0,
@@ -51,6 +126,13 @@ impl Default for PlanetSettings {
 }
 
 impl PlanetSettings {
+    pub fn atmosphere(&self, radius_m: f64) -> Atmosphere {
+        Atmosphere {
+            gravity: surface_gravity_m_s2(radius_m, self.mean_density_kg_m3),
+            pressure: f64::from(self.surface_pressure_pa),
+        }
+    }
+
     /// Add an epoch or retained-heat offset to the authored offset.
     #[must_use]
     pub fn with_temperature_offset(mut self, offset_c: f64) -> Self {
@@ -58,8 +140,18 @@ impl PlanetSettings {
         self
     }
 
-    /// Reject values outside the phase B1 ranges.
+    /// Reject values outside the supported planetary ranges.
     pub fn validate(&self) -> Result<(), WorldError> {
+        if !DENSITY_RANGE_KG_M3.contains(&self.mean_density_kg_m3) {
+            return Err(WorldError::InvalidSettings(
+                "mean_density_kg_m3 must be in [1000, 12000]".into(),
+            ));
+        }
+        if !PRESSURE_RANGE_PA.contains(&self.surface_pressure_pa) {
+            return Err(WorldError::InvalidSettings(
+                "surface_pressure_pa must be in [20000, 300000]".into(),
+            ));
+        }
         check_range("star_luminosity", self.star_luminosity, 0.05, 20.0, true)?;
         check_range("star_mass", self.star_mass, 0.1, 5.0, true)?;
         check_range("orbit_au", self.orbit_au, 0.1, 20.0, true)?;

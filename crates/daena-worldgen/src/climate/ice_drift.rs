@@ -49,11 +49,15 @@ impl Coast {
     fn plan_from_velocity(&self, speed: &[[f64; 3]], current: Option<&[f64]>) -> Plan {
         let mut flow = Vec::with_capacity(1 + self.links.len());
         flow.push(0.0);
+        // Balancing quadratic air and water drag gives a free drift
+        // speed proportional to the square root of air density. Only
+        // motion relative to the current gets this correction.
+        let half_scale = 0.5 * self.air.pressure_ratio().sqrt();
         for (k, e) in self.links.iter().enumerate() {
             let (a, b) = (e.a as usize, e.b as usize);
             let sum = std::array::from_fn(|k| speed[a][k] + speed[b][k]);
             // Wind gives ice motion relative to the moving water.
-            flow.push((0.5 * dot3(e.outward_m, sum) + current.map_or(0.0, |q| q[k])) as f32);
+            flow.push((half_scale * dot3(e.outward_m, sum) + current.map_or(0.0, |q| q[k])) as f32);
         }
         Plan {
             flow,
@@ -288,12 +292,25 @@ mod tests {
                 elevation: &elevation,
                 ocean,
             };
-            let land = aggregate(&fine, &elevation, ocean, &grid).unwrap();
+            let land = aggregate(
+                &fine,
+                &elevation,
+                ocean,
+                &grid,
+                crate::PlanetSettings::default().atmosphere(grid.radius_m),
+            )
+            .unwrap();
             let geo = build_geo(&grid);
             let edges: Vec<_> = (0..geo.len())
                 .map(|i| HeatEdges::new(&grid, &geo, i))
                 .collect();
-            let coast = Coast::new(&grid, Some(&r), &land, &edges);
+            let coast = Coast::new(
+                &grid,
+                Some(&r),
+                &land,
+                &edges,
+                crate::PlanetSettings::default().atmosphere(grid.radius_m),
+            );
             coast
                 .links
                 .iter()
@@ -315,7 +332,9 @@ mod tests {
     fn water() -> CoarseLand {
         CoarseLand {
             land_frac: 0.0,
-            elev_mean: 0.0,
+            elev_min: 0.,
+            cooling_k: 0.,
+            air_heat: 0.,
             elev_barrier: 0.0,
             max_ice_m: 100.0,
         }
@@ -348,7 +367,13 @@ mod tests {
         let bands = band_geo(&geo, &land);
         let area = &bands.ocean_by_cell;
         let mut scratch = StepScratch::new(&grid, &geo, &bands, &vec![0.0; n]);
-        let coast = Coast::new(&grid, None, &land, &scratch.edges);
+        let coast = Coast::new(
+            &grid,
+            None,
+            &land,
+            &scratch.edges,
+            crate::PlanetSettings::default().atmosphere(grid.radius_m),
+        );
         assert_eq!(coast.links.len(), 1);
         let mut ice = vec![0.0; n];
         let mut transport = Transport::default();
@@ -394,7 +419,13 @@ mod tests {
         let area = &bands.ocean_by_cell;
         let mut scratch = StepScratch::new(&grid, &geo, &bands, &vec![0.0; n]);
         let mut ice = vec![0.0; n];
-        let coast = Coast::new(&grid, None, &land, &scratch.edges);
+        let coast = Coast::new(
+            &grid,
+            None,
+            &land,
+            &scratch.edges,
+            crate::PlanetSettings::default().atmosphere(grid.radius_m),
+        );
         let mut plan = coast.plan(&geo, 24.0, |_| [0.0; 3]);
         let donors = scratch.edges[j].neighbors.map(|id| id as usize);
         for &i in &donors {
@@ -464,7 +495,13 @@ mod tests {
         let bands = band_geo(&geo, &land);
         let area = &bands.ocean_by_cell;
         let mut scratch = StepScratch::new(&grid, &geo, &bands, &vec![0.0; n]);
-        let coast = Coast::new(&grid, None, &land, &scratch.edges);
+        let coast = Coast::new(
+            &grid,
+            None,
+            &land,
+            &scratch.edges,
+            crate::PlanetSettings::default().atmosphere(grid.radius_m),
+        );
         let plan = coast.plan(&geo, 24.0, |c| geo[c].east.map(|v| 6.0 * v));
         let mut transport = Transport::default();
         let mut t = vec![-10.0; n];
@@ -512,7 +549,13 @@ mod tests {
             let area = &bands.ocean_by_cell;
             let t = vec![-5.0; n];
             let mut scratch = StepScratch::new(&grid, &geo, &bands, &t);
-            let coast = Coast::new(&grid, None, &land, &scratch.edges);
+            let coast = Coast::new(
+                &grid,
+                None,
+                &land,
+                &scratch.edges,
+                crate::PlanetSettings::default().atmosphere(grid.radius_m),
+            );
             let plan = coast.plan(&geo, 24.0, |c| geo[c].east.map(|v| 8.0 * v));
             scratch.thickness_m[i] = depth;
             let mut cover = vec![0.0; n];
@@ -539,7 +582,13 @@ mod tests {
         let bands = band_geo(&geo, &land);
         let area = &bands.ocean_by_cell;
         let mut scratch = StepScratch::new(&grid, &geo, &bands, &vec![0.0; n]);
-        let coast = Coast::new(&grid, None, &land, &scratch.edges);
+        let coast = Coast::new(
+            &grid,
+            None,
+            &land,
+            &scratch.edges,
+            crate::PlanetSettings::default().atmosphere(grid.radius_m),
+        );
         let plan = coast.plan(&geo, 2400.0, |k| geo[k].east.map(|x| 8.0 * x));
         let i = grid.id(0, 7, 4) as usize;
         scratch.thickness_m[i] = 0.25;

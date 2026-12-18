@@ -923,9 +923,9 @@ in the rectangular basin test. No current locations are prescribed.
 
 The engine computes twelve steady flows from the predictor year's
 winds and ice, then reuses them for the seasonal years. Wind stress
-scales with open water and the square of wind speed. The assumed air
-density is 1.2 kg/m³, drag coefficient 0.0013 and damping time three
-days. The moving layer reaches 50 m or the shallower water depth on
+scales with open water and the square of wind speed. Air density scales
+from 1.2 kg/m³ at reference pressure under B2. The drag coefficient is
+0.0013 and the damping time three days. The moving layer reaches 50 m or the shallower water depth on
 the two sides of a crossing. The solver uses the same connected wet
 openings as sea ice, including across cube seams. Fully grounded
 predictor cells block flow.
@@ -1356,8 +1356,8 @@ reference until a transient model has a defensible starting inventory.
    [Cold-world pack storage](#cold-world-pack-storage) now has a
    conductive starting estimate. Check the cost of refreshing circulation
    before adding a separate sea surface temperature or deeper circulation.
-3. **Planetary inputs.** Follow [B1–B3](#phase-b-planetary-physics).
-   Gravity and uniform ocean salinity can be isolated independently.
+3. **Planetary inputs.** [B1 and B2](#phase-b-planetary-physics) now drive
+   climate from gravity and pressure. B3 adds uniform ocean salinity.
    For inventory-driven generation, hold crust fixed first. Today
    [crust allocation](../../crates/daena-worldgen/src/tectonics.rs) and
    [sea level](../../crates/daena-worldgen/src/sealevel.rs) both depend on
@@ -1411,8 +1411,8 @@ layout or version changed.
   The gust and reference speeds are modelling assumptions. Evaporation
   cannot exceed the available vapour deficit, even at maximum precipitation
   scaling. Open leads use saturation over liquid water at or above freezing.
-  Condensation uses air temperature. The exponential stops at 100 °C for
-  the model's fixed pressure. This is a numerical guard. Steam atmospheres,
+  Condensation uses air temperature. B2 now caps the exponential at
+  10% of local column mass. This is a numerical guard. Steam atmospheres,
   independent ocean surface temperatures, evaporative cooling and deep
   overturning are outside the model.
 
@@ -2228,8 +2228,8 @@ a new field must survive reconstruction.
 | C4 Atmospheric composition | B2, validated radiation and moisture baselines | Composition affects heat storage and radiation consistently |
 | C5 Coupled validation | C1–C4 | Reproducible worlds under combined changes |
 
-A1 and A2 are implemented. B1 and B3 can proceed independently of
-each other. C3 can start with prescribed river inflows while C2 is in
+A1, A2, B1 and B2 are implemented. B3 and C1 can proceed independently.
+C3 can start with prescribed river inflows while C2 is in
 progress. Use the final routed inflows for C5. C4 can proceed independently
 of the sediment and ocean work.
 
@@ -2334,8 +2334,8 @@ upstream. Keep the authored support height `H = erosion.max_elevation_m`
 (default 9,500 m above the erosion datum) and the safety check. Model
 resistance to further thickening with a quadratic dependence on the
 height fraction. This is a phenomenological load feedback. It does
-not derive crustal strength from planetary radius or assume a value
-for the gravity input planned in B1.
+not derive crustal strength from planetary radius or rescale the
+empirical coefficients with surface gravity.
 
 For positive uplift `U` and a positive unconstrained result `b`, set
 `a = U dt / (1 + F)` and solve `z + a (z/H)² = b` for the new elevation.
@@ -2483,29 +2483,140 @@ overlap, and the peak includes climate, routing and allocator behaviour.
 
 ### Phase B. Planetary physics
 
-**B1. Share surface gravity.** The product already derives gravity from
-radius and mean density. Pass those causes through to the engine and share
-one calculation in SI units. Keep rounding to milli-g at the display
-boundary. Check agreement between the product, standalone generator,
-reload and epoch derivation. Vary density at fixed radius to isolate
-gravity from cell spacing and transport distance. Introduce gravity into
-individual equations as they acquire a physical basis, starting with B2.
-Document empirical erosion coefficients that still assume reference gravity.
+**B1. Surface gravity implemented.** The [planet settings](../../crates/daena-worldgen/src/planet.rs)
+use `g = 4πGρR / 3` for a spherical planet. Mean density is 1,000–12,000
+kg/m³ and radius is 1,000–20,000 km. The default 5,514 kg/m³ and 6,371 km
+give about 9.82 m/s². The product rounds to milli-g only for display.
+The source carries density and pressure through reload and epoch solves.
+The six-row header grows by eight bytes to 356. Pre-release V2 sources
+using the old header require regeneration. Version numbers are unchanged.
 
-**B2. Add surface pressure.** Extend
-[planet settings](../../crates/daena-worldgen/src/planet.rs) with reference
-surface pressure in Pa, initially using a fixed dry gas mixture. In
-[climate.rs](../../crates/daena-worldgen/src/climate.rs), derive column
-mass from pressure and gravity, then heat capacity from column mass and
-specific heat. Separate atmospheric storage from land and ocean storage
-so the original surface term cannot count the air twice.
+**B2. Atmospheric pressure implemented.** Reference pressure at sea level
+is 20,000–300,000 Pa, default 101,325 Pa. The CLI accepts `--radius-m`,
+`--density-kg-m3` and `--pressure-pa`. Its planet report includes gravity
+and sea-level column mass. The [climate model](../../crates/daena-worldgen/src/climate.rs)
+uses the following assumptions.
 
-Derive pressure with elevation and review lapse rate, moisture capacity,
-evaporation and circulation one at a time. Specify the supported pressure
-and temperature domain for liquid water. Test a vertical column, a flat
-seasonal planet and a mountain transect. At fixed gravity, doubling
-pressure should double column mass. At fixed pressure, doubling gravity
-should halve it. Measure seasonal temperature range and rainfall separately.
+- [Hydrostatic balance](https://www.atmos.washington.edu/~dennis/321/Chapter_01_Text.pdf#page=9)
+  gives mass per area `p/g`. The fixed dry mixture uses specific heat
+  1,004 J/(kg K) and gas constant 287.05 J/(kg K). Dry column storage
+  adds to effective ground storage of 1.5 MJ/(m² K) or mixed-layer storage
+  of 210 MJ/(m² K). Average the air term over individual terrain heights
+  and sea level. Applying pressure to the mean height loses valley air.
+  Over compact ice the surface term represents an effective 3 m active
+  layer at 910 kg/m³ and about [2,100 J/(kg K)](https://cice-consortium-icepack.readthedocs.io/en/icepack1.3.0/science_guide/sg_thermo.html).
+  This fixed depth approximates seasonal storage. It does not set ice
+  thickness or latent heat. Bound current and zonal heat transport by
+  the combined storage of this layer and the air above it.
+- A [reference profile](https://www1.grc.nasa.gov/beginners-guide-to-aeronautics/earth-atmosphere-equation-metric/)
+  starts at 288.15 K. The lapse is 6.5 K/km times the gravity ratio, a
+  fixed fraction of the dry adiabat. Integrate pressure through this linear
+  profile, then an isothermal layer after a 71.5 K drop. Temperature
+  anomalies, snow, glaciers, terrain samples and orographic rain share
+  the same cooling law. Dry depressions retain their signed heights.
+- At fixed stirring, meridional sensible transport scales with reference
+  air mass. The dilute humidity fraction varies inversely with pressure.
+  Saturated vapour depth scales inversely with gravity and the ocean
+  exchange fraction compensates to preserve the flux for the same relative
+  deficit at fixed temperature and wind. Surface wind belts remain empirical.
+  At fixed reference temperature, ocean wind stress scales with pressure
+  and wind-driven ice speed relative to the current with its square root.
+  The lowest kilometre of marine air carries heat capacity `cp Δp/g`.
+  Ridge attenuation depends on gravitational work per unit mass `g Δz`.
+  Worlds without ocean water have sensible heat transport alone.
+- Limit open-water evaporation to the lesser of the wind-driven supply
+  and annual mean absorbed shortwave energy divided by [2.45 MJ/kg](https://www.fao.org/4/x0490e/x0490e04.htm).
+  Weight sectors by elapsed time and allow stored heat to support winter
+  evaporation. Land potential evaporation uses local surface temperature
+  and the sector's absorbed energy. These are supply limits. The energy
+  model does not explicitly subtract evaporative cooling.
+- Back-tracing the wind can sample a vapour column more than once.
+  Restore area-integrated water after each six-hour remap, before surface
+  exchange and condensation. Minimize squared fractional changes, with
+  uniform scaling if any column would become negative. The correction
+  is global. The 48 sweeps per month estimate a rate extrapolated to
+  the actual sector duration. Fine orographic scaling also redistributes
+  rainfall without enforcing an exact annual water budget.
+- The liquid-water calculation is intended for dilute water vapour over
+  unfrozen water below local boiling. Use 0–40 °C at reference sea level
+  as a working range, subject to that dilution condition. Ocean freezing
+  still uses the existing seawater threshold. Vapour is limited to 10% of
+  dry column mass outside the dilute range. Very thin highland columns,
+  extreme heat and low gravity can exceed the assumptions. Atmospheric
+  escape, steam, pressure-dependent greenhouse warming and gas composition
+  are outside this pass. Erosion responds through water and ice. Stream
+  power, slope failure and creep retain their calibrated coefficients.
+
+#### Fixed terrain comparison
+
+Run `rtk cargo run --release --locked --offline -p daena-worldgen --example atmosphere`.
+At n = 64, seed 7, one hemisphere is ocean and the other a 100 m plain
+with a 3 km ridge. Area-weighted means cover both hemispheres at absolute
+latitudes 30–60°. Range is the mean warmest minus coldest month per cell.
+The previous engine had one result for all five density and pressure cases.
+
+| Case at fixed radius | Plain range K | Ridge range K | Ridge mean °C | Plain rain mm/orbit | Ridge rain mm/orbit |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Before B1/B2 | 42.92 | 41.75 | −17.01 | 294.27 | 523.39 |
+| Default | 41.16 | 43.78 | −16.38 | 240.85 | 279.32 |
+| 50,662 Pa | 48.29 | 50.71 | −17.08 | 247.21 | 317.52 |
+| 202,650 Pa | 31.21 | 33.89 | −14.50 | 239.48 | 220.23 |
+| Half density | 30.98 | 33.70 | −0.69 | 402.25 | 136.16 |
+| Double density | 49.33 | 43.70 | −45.70 | 148.66 | 352.41 |
+
+Double pressure and half gravity give the same sea-level column mass.
+Their rainfall differs because gravity also changes the lapse and vapour
+scale height, while surface pressure changes wind stress. These are
+controlled comparisons on one geography. Other layouts can reverse a rainfall trend.
+
+#### Regenerated worlds and resource use
+
+The release CLI used six workers, `--layers none` and three runs per build
+in rotating order. Each entry shows `3dc177a` → initial B1/B2 → reviewed
+B1/B2. All runs regenerate terrain and include erosion. Times are medians
+from `timings_ms`. Peak RSS is the median of macOS `/usr/bin/time -l`
+process peaks including allocator caching.
+
+| Preset, seed, n | Global °C | Rain mm/orbit | Generation ms | Peak MiB |
+| --- | ---: | ---: | ---: | ---: |
+| Earthlike 7, 256 | 14.820 → 14.773 → 14.545 | 1026.7 → 1020.0 → 906.3 | 702.1 → 711.7 → 712.0 | 105.8 → 114.5 → 106.7 |
+| Frozen 7, 256 | 6.126 → 6.184 → 6.135 | 696.0 → 693.1 → 637.6 | 746.2 → 752.8 → 756.5 | 107.9 → 114.5 → 117.3 |
+| Earthlike 5, 512 | 16.101 → 16.087 → 15.935 | 1003.0 → 1003.7 → 863.0 | 1067.7 → 1039.9 → 1031.4 | 237.5 → 237.9 → 244.9 |
+| Earthlike 7, 1024 | 14.105 → 14.098 → 13.955 | 1038.9 → 1033.6 → 914.7 | 2425.2 → 2437.0 → 2385.9 | 828.3 → 829.4 → 823.7 |
+
+The extra reduction for vapour conservation takes place on the climate
+grid (n ≤ 64). Final coarse climate, overlapping routing, took 223.8 →
+229.8 ms at n = 1024 during review. Checking positive interpolation
+weights once per terrain cell cut downscaling from 433.0 to 403.1 ms.
+Erosion skips the published maritime index, drops ice and currents
+after moisture and uses no new fine-grid atmosphere arrays.
+
+The smaller time and RSS ranges overlap between the two B1/B2 builds.
+To separate allocator caching, three more runs per build with
+`MallocLargeCache=0` measured the following medians.
+
+| Preset, seed, n | Generation ms | Peak MiB |
+| --- | ---: | ---: |
+| Earthlike 7, 256 | 722.9 → 723.4 → 727.1 | 94.08 → 94.78 → 94.98 |
+| Frozen 7, 256 | 794.4 → 779.0 → 768.6 | 96.70 → 95.84 → 95.25 |
+| Earthlike 5, 512 | 1078.3 → 1053.9 → 1041.2 | 201.72 → 201.59 → 201.27 |
+
+Both n = 256 cases reached the 20-year limit. During review, Earthlike
+maximum and area-weighted RMS same-month changes went from 0.791/0.0411
+to 0.961/0.0443 K and mean ice volume from 101,182 to 92,335 km³.
+Frozen went from 1.128/0.0207 to 0.574/0.0192 K and from 3,859,097 to
+3,054,181 km³. These are finite-duration climates. Local drift remains
+a concern for the freeze/thaw integration study.
+
+At n = 64, seed 7, a stress case with 1,000 km radius, 1,000 kg/m³,
+20,000 Pa, 80° tilt, eccentricity 0.5 and 36-hour rotation gave 31,549
+mm/orbit before review. Bounding evaporation alone gave 7,352 mm.
+With the remap correction and revised storage it gives 2,847 mm.
+This is a numerical stress case outside the dilute model's reliable
+range. Two zero-inventory runs (Desert and Shattered) remained rainless.
+At the opposite gravity extreme of 20,000 km and 12,000 kg/m³ with
+20,000 Pa, mean rainfall was 459 mm, with a 3.41 K maximum and 0.020 K
+RMS same-month change. Local temperature estimates there are uncertain.
 
 **B3. Add uniform ocean composition.** Begin with one ocean salinity in
 grams of dissolved salt per kilogram of solution. Support fresh, brackish

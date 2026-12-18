@@ -35,6 +35,14 @@ fn assert_same_world(left: &World, right: &World) {
     );
     assert_eq!(left.settings.river_min_m3s, right.settings.river_min_m3s);
     assert_eq!(
+        left.settings.planet.mean_density_kg_m3,
+        right.settings.planet.mean_density_kg_m3
+    );
+    assert_eq!(
+        left.settings.planet.surface_pressure_pa,
+        right.settings.planet.surface_pressure_pa
+    );
+    assert_eq!(
         left.settings.planet.star_luminosity,
         right.settings.planet.star_luminosity
     );
@@ -121,6 +129,33 @@ fn final_routing_matches_full_grid_route() {
         let area: Vec<f32> = scratch.area.iter().map(|&value| value as f32).collect();
         assert_eq!(world.drainage_area_m2, area, "n={resolution}");
     }
+}
+
+#[test]
+fn custom_atmosphere_is_reproducible_across_workers_and_epochs() {
+    let mut planet = settings(Preset::Shattered, 5, 64);
+    planet.planet.mean_density_kg_m3 = 3456;
+    planet.planet.surface_pressure_pa = 187_500;
+    planet.radius_m = 8_000_000.;
+    let run = |threads| {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .unwrap()
+            .install(|| generate(&planet, &mut NoProgress).unwrap())
+    };
+    let world = run(1);
+    assert_same_world(&world, &run(4));
+    let epoch = derive_epoch(
+        &planet,
+        &world.tectonics,
+        &world.source_elevation_mm(),
+        0,
+        0.,
+        &mut NoProgress,
+    )
+    .unwrap();
+    assert_same_world(&world, &epoch);
 }
 
 #[test]

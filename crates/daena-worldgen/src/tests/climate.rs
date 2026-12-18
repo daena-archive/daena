@@ -11,6 +11,169 @@ use std::time::Instant;
 
 const RADIUS: f64 = 6_371_000.0;
 
+#[test]
+fn atmospheric_column_scales_with_gravity_pressure_and_height() {
+    let mut planet = earth_orbit();
+    let air = planet.atmosphere(RADIUS);
+    assert!((air.gravity_m_s2() - 9.82).abs() < 0.01);
+    assert_eq!(air.pressure_pa(0.), 101_325.);
+    assert!((air.pressure_pa(3000.) - 70_100.).abs() < 150.);
+    assert!((air.cooling_k(3000.) - 19.5).abs() < 1e-9);
+    assert!(air.pressure_pa(11001.) < air.pressure_pa(11000.));
+    assert!(air.pressure_pa(11000.) - air.pressure_pa(11001.) < 4.);
+    assert!(air.pressure_pa(20000.) < air.pressure_pa(11001.));
+    assert_eq!(air.cooling_k(20000.), 71.5);
+    planet.surface_pressure_pa *= 2;
+    for z in [0., 3000., 12000.] {
+        let thick = planet.atmosphere(RADIUS);
+        assert_eq!(thick.column_mass_kg_m2(z), 2. * air.column_mass_kg_m2(z));
+        assert_eq!(
+            thick.heat_capacity_j_m2_k(z),
+            2. * air.heat_capacity_j_m2_k(z)
+        );
+    }
+    planet.surface_pressure_pa /= 2;
+    planet.mean_density_kg_m3 *= 2;
+    let heavy = planet.atmosphere(RADIUS);
+    assert_eq!(
+        heavy.gravity_m_s2(),
+        earth_orbit().atmosphere(2. * RADIUS).gravity_m_s2()
+    );
+    assert_eq!(heavy.column_mass_kg_m2(0.), air.column_mass_kg_m2(0.) / 2.);
+    assert_eq!(heavy.pressure_pa(1500.), air.pressure_pa(3000.));
+    for (mean_density_kg_m3, surface_pressure_pa) in [
+        (999, 101325),
+        (12001, 101325),
+        (5514, 19999),
+        (5514, 300001),
+    ] {
+        assert!(PlanetSettings {
+            mean_density_kg_m3,
+            surface_pressure_pa,
+            ..planet
+        }
+        .validate()
+        .is_err());
+    }
+}
+
+#[test]
+fn atmospheric_storage_damps_seasons_and_gravity_cools_highlands() {
+    let grid = CubeSphere::new(16, RADIUS).unwrap();
+    let n = grid.cell_count();
+    let ocean = vec![0; n];
+    let mut height = vec![0.; n];
+    let site = grid.cell_at(crate::direction_from_lat_lon(45., 0.)) as usize;
+    let solve = |surface_pressure_pa| {
+        let planet = PlanetSettings {
+            surface_pressure_pa,
+            ..earth_orbit()
+        };
+        coarse_with(
+            &grid,
+            &height,
+            &ocean,
+            &planet,
+            &ClimateOptions::published(),
+            &|| false,
+        )
+        .unwrap()
+    };
+    let thin = solve(50_000);
+    let thick = solve(200_000);
+    let range = |field: &ClimateField| {
+        let months = field.t_c.chunks_exact(n).map(|m| m[site]);
+        months.clone().reduce(f32::max).unwrap() - months.reduce(f32::min).unwrap()
+    };
+    assert!(range(&thin) > range(&thick));
+    // Hold the regional weather fixed to isolate the terrain correction.
+    height[site] = 3000.;
+    for (mean_density_kg_m3, expected) in [(2757, 9.75), (5514, 19.5), (11028, 39.)] {
+        let planet = PlanetSettings {
+            mean_density_kg_m3,
+            surface_pressure_pa: 50_000,
+            ..earth_orbit()
+        };
+        let summary =
+            crate::climate::downscale(&grid, &height, &ocean, &planet, &thin, &|| false).unwrap();
+        let mut peak = f32::NEG_INFINITY;
+        for month in 0..12 {
+            let (t, _) =
+                crate::climate::month_at(&grid, &thin, &height, &ocean, &planet, site, month);
+            assert!((thin.t_c[month * n + site] - t - expected).abs() < 1e-4);
+            peak = peak.max(t);
+        }
+        assert!((summary.t_warm_c[site] - peak).abs() < 1e-4);
+    }
+    height[site] = -500.;
+    let baseline = thin.t_c[site];
+    let mut mask = ocean;
+    for (wet, warming) in [(0, 3.25), (1, 0.)] {
+        mask[site] = wet;
+        let (t, _) =
+            crate::climate::month_at(&grid, &thin, &height, &mask, &earth_orbit(), site, 0);
+        assert!((t - baseline - warming).abs() < 1e-4);
+    }
+}
+
+#[test]
+fn atmospheric_rain_stays_within_available_energy_on_a_small_eccentric_planet() {
+    let mut settings = Preset::Earthlike.settings();
+    settings.seed = 7;
+    settings.resolution = 64;
+    settings.radius_m = 1e6;
+    settings.planet.mean_density_kg_m3 = 1000;
+    settings.planet.surface_pressure_pa = 20_000;
+    settings.planet.axial_tilt_deg = 80.;
+    settings.planet.eccentricity = 0.5;
+    settings.planet.rotation_hours = 36.;
+    let world = generate(&settings, &mut NoProgress).unwrap();
+    let planet = &settings.planet;
+    let mean_flux = planet.solar_constant() / (4. * (1. - planet.eccentricity.powi(2)).sqrt());
+    let rain = world.climate.stats.p_global_mm;
+    let latent = rain * 2.45e6 / planet.year_seconds();
+    assert!(
+        latent > 0. && latent < mean_flux,
+        "{rain} mm, {latent} W/m² vs {mean_flux}"
+    );
+}
+
+#[test]
+fn atmospheric_extremes_keep_mixed_worlds_finite() {
+    for (radius, density, pressure) in [
+        (1e6, 1000, 300_000),
+        (2e7, 12_000, 20_000),
+        (1e6, 1000, 20_000),
+        (2e7, 12_000, 300_000),
+    ] {
+        let grid = CubeSphere::new(16, radius).unwrap();
+        let ocean: Vec<_> = (0..grid.cell_count())
+            .map(|i| u8::from(i % 3 == 0))
+            .collect();
+        let h: Vec<_> = ocean
+            .iter()
+            .map(|&w| if w == 0 { 6000. } else { -1000. })
+            .collect();
+        let planet = PlanetSettings {
+            mean_density_kg_m3: density,
+            surface_pressure_pa: pressure,
+            ..earth_orbit()
+        };
+        planet.validate().unwrap();
+        let field = coarse_with(
+            &grid,
+            &h,
+            &ocean,
+            &planet,
+            &ClimateOptions::published(),
+            &|| false,
+        )
+        .unwrap();
+        assert!(field.t_c.iter().all(|t| t.is_finite()));
+        assert!(field.p_mm.iter().all(|p| p.is_finite() && *p >= 0.));
+    }
+}
+
 fn earth_orbit() -> PlanetSettings {
     PlanetSettings {
         eccentricity: 0.0,

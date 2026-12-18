@@ -14,6 +14,7 @@ import {
 import { paintPhysicalSurface, type ClimateOverlayMode, type PhysicalRasterPaintOptions } from "./raster";
 import {
   EARTH_RADIUS_METRES,
+  PLANETARY_LIMITS,
   earthLikePlanetary,
   insolationPpm,
   markPlanetaryCustom,
@@ -968,7 +969,7 @@ onMount(() => {
                 {:else if yearDays != null && localDaysInYear != null && sunlight != null && gravityG != null}
                   About {Math.round(yearDays)} Earth days / {Math.round(localDaysInYear)} local days · about {(
                     sunlight / 1_000_000
-                  ).toFixed(1)}x sunlight · about {(gravityG / 1000).toFixed(1)} g. Year length sets orbital distance from
+                  ).toFixed(1)}x sunlight · about {(gravityG / 1000).toFixed(3)} g. Year length sets orbital distance from
                   the star's mass.
                 {:else}
                   Enter supported planetary values to see approximate year, sunlight, and gravity.
@@ -1057,9 +1058,9 @@ onMount(() => {
                     >Planet size (Earth radii)
                     <input
                       type="number"
-                      min="0.05"
-                      max="10"
-                      step="0.05"
+                      min={PLANETARY_LIMITS.radiusMetres[0] / EARTH_RADIUS_METRES}
+                      max={PLANETARY_LIMITS.radiusMetres[1] / EARTH_RADIUS_METRES}
+                      step="any"
                       disabled={busy}
                       value={planetary.radiusMetres / EARTH_RADIUS_METRES}
                       oninput={(event) =>
@@ -1071,12 +1072,23 @@ onMount(() => {
                     >Density (kg/m³)
                     <input
                       type="number"
-                      min="1000"
-                      max="12000"
-                      step="10"
+                      min={PLANETARY_LIMITS.meanDensityKgM3[0]}
+                      max={PLANETARY_LIMITS.meanDensityKgM3[1]}
+                      step="1"
                       disabled={busy}
                       value={planetary.meanDensityKgM3}
                       oninput={(event) => patchPlanetaryNumber(event, (value) => ({ meanDensityKgM3: value }))} />
+                  </label>
+                  <label
+                    >Sea-level pressure (Pa)
+                    <input
+                      type="number"
+                      min={PLANETARY_LIMITS.surfacePressurePa[0]}
+                      max={PLANETARY_LIMITS.surfacePressurePa[1]}
+                      step="1"
+                      disabled={busy}
+                      value={planetary.surfacePressurePa}
+                      oninput={(event) => patchPlanetaryNumber(event, (value) => ({ surfacePressurePa: value }))} />
                   </label>
                 </div>
               </details>

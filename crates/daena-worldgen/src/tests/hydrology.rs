@@ -807,6 +807,7 @@ fn glacier_ablation_releases_only_delivered_ice_along_a_river() {
     field.ice_balance_mm[second as usize] = -2000.;
     let dry = settle(&grid, &h, &ocean, &field);
     assert_eq!(dry.glacier_melt_m3, 0.);
+    assert!(dry.glacier_sources_mm.is_empty());
     assert!(dry.discharge_m3s.iter().all(|&q| q == 0.));
 
     field.p_annual_mm[spill as usize] = 500.;
@@ -818,6 +819,16 @@ fn glacier_ablation_releases_only_delivered_ice_along_a_river() {
     assert_ne!(wet.ice_cover[first as usize], 0);
     assert_eq!(wet.ice_cover[second as usize], 0);
     assert!((wet.glacier_melt_m3 - source).abs() < source * 1e-12);
+    assert_eq!(
+        wet.glacier_sources_mm,
+        vec![
+            (first, 100.),
+            (
+                second,
+                (1000. * (source - release) / grid.area_m2(second)) as f32
+            )
+        ]
+    );
     for (cell, volume) in [
         (first, release),
         (second, source),

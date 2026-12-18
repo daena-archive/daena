@@ -360,6 +360,7 @@ fn line_style(layer: Layer, props: &Props, view: &View) -> ([u8; 4], f32) {
             let Some(channel) = channel else {
                 return ([46, 88, 104, 255], width as f32);
             };
+            let source = channel.source;
             let mean_depth_m = channel.mean_depth_m;
             let channel = channel.projected_width_m / resolution;
             let depth = mean_depth_m / (mean_depth_m + 3.);
@@ -373,11 +374,27 @@ fn line_style(layer: Layer, props: &Props, view: &View) -> ([u8; 4], f32) {
                     255,
                 ]
             };
+            let color = match source {
+                Some(crate::overlay::ChannelSource::LakeOutlet) => [26, 132, 156, 255],
+                Some(crate::overlay::ChannelSource::GlacierMelt) => [72, 190, 207, 255],
+                None => color,
+            };
             (color, width.max(channel) as f32)
         }
-        Props::Stream { order, .. } => {
+        Props::Stream {
+            order,
+            glacier_melt,
+            ..
+        } => {
             let width = (0.5 + order_fraction(*order) * 0.7) * (1. + 0.06 * (zoom - 8.).max(0.));
-            ([46, 88, 104, 179], width as f32)
+            (
+                if *glacier_melt {
+                    [72, 190, 207, 179]
+                } else {
+                    [46, 88, 104, 179]
+                },
+                width as f32,
+            )
         }
         Props::Contour { index, .. } => ([110, 80, 50, 140], if *index { 1.25 } else { 0.7 }),
         Props::Empty if layer == Layer::IceEdge => ([26, 155, 189, 255], 1.5),
@@ -559,6 +576,92 @@ mod tests {
         request.normalize().unwrap()
     }
 
+    fn save_review_tile(path: String, pixels: &[u8]) {
+        let file = std::fs::File::create(path).unwrap();
+        let mut enc = png::Encoder::new(file, 256, 256);
+        enc.set_color(png::ColorType::Rgba);
+        enc.write_header()
+            .unwrap()
+            .write_image_data(pixels)
+            .unwrap();
+    }
+
+    // ATLAS_DRAINAGE profiles matched native sites even as stream density changes.
+    fn drainage_profile(t: &AtlasTerrain, v: &TerrainVectors) {
+        use std::time::Instant;
+        let s = t.surface();
+        let mut sites = Vec::new();
+        for (name, wet, overflow) in [
+            ("outlet", true, true),
+            ("closed", true, false),
+            ("flat", false, false),
+        ] {
+            if let Some(lake) = s
+                .lakes
+                .iter()
+                .filter(|l| l.has_water == wet && l.overflowing == overflow)
+                .max_by_key(|l| l.cell_count)
+            {
+                sites.push((
+                    name,
+                    if overflow {
+                        lake.spill_cell
+                    } else {
+                        lake.minimum_cell
+                    },
+                ));
+            }
+        }
+        let mut found = [0; 4];
+        for i in (0..s.cell_count()).step_by(97) {
+            let c = i as u32;
+            if s.ocean(c) || s.is_lake(c) || s.ice(c) {
+                continue;
+            }
+            let k = if s.neighbors(c).iter().any(|&j| s.ice(j) && !s.ocean(j)) {
+                0
+            } else if s.precipitation_mm[i] < s.pet_mm[i] / 3 {
+                1
+            } else if s.slope_ppm[i] < 500 {
+                2
+            } else {
+                3
+            };
+            if found[k] < 3 && s.cell_lat_lon_degrees(c).0.abs() < 80. {
+                sites.push((["ice", "dry", "plain", "upland"][k], c));
+                found[k] += 1;
+                if found == [3; 4] {
+                    break;
+                }
+            }
+        }
+        for z in [8, 10, 12] {
+            for &(name, c) in &sites {
+                let (lat, lon) = s.cell_lat_lon_degrees(c);
+                let (x, y) = super::super::lon_lat_to_tile(lon, lat, z);
+                let mut r = tile_request(z, x, y);
+                r.active_layer_ids = vec!["streams".into(), "rivers".into(), "lakes".into()];
+                super::super::streams::clear_cache(t);
+                let start = Instant::now();
+                let bytes = render_terrain_vector_tile(t, v, Layer::Streams, z, x, y).unwrap();
+                let cold = start.elapsed().as_secs_f64() * 1000.;
+                let start = Instant::now();
+                let (pixels, _) =
+                    render(&r, &[], b"", None, Some((t, v)), &[], &mut NoopProgress).unwrap();
+                let regional = start.elapsed().as_secs_f64() * 1000.;
+                let features = serde_json::from_slice::<serde_json::Value>(&bytes).unwrap()
+                    ["features"]
+                    .as_array()
+                    .unwrap()
+                    .len();
+                println!("site={name} cell={c} z={z} cold={cold:.3} regional={regional:.3} features={features} bytes={}",bytes.len());
+                if let Ok(dir) = std::env::var("ATLAS_REVIEW_DIR") {
+                    save_review_tile(format!("{dir}/{name}-{c}-{z}.png"), &pixels);
+                }
+            }
+        }
+    }
+
     /// Select nine sites independently of the renderer. ATLAS_CLIMATE
     /// samples cold and temperate land at coastlines and in the interior.
     /// Use "thin" or "dense" to vary radius, pressure and tilt together.
@@ -615,6 +718,10 @@ mod tests {
             start.elapsed().as_secs_f64() * 1000.,
             surface.heap_bytes()
         );
+        if std::env::var_os("ATLAS_DRAINAGE").is_some() {
+            drainage_profile(&terrain, &vectors);
+            return;
+        }
         // Exercise island margins, shelves, continental slopes and deep basins.
         let marine = std::env::var_os("ATLAS_MARINE").is_some();
         let sites: Vec<_> = (0..9)
@@ -1132,6 +1239,74 @@ mod tests {
     }
 
     #[test]
+    fn regional_channels_match_studio_outlets_and_glacier_inputs() {
+        let t = terrain_fixture();
+        let v = TerrainVectors::new(t);
+        let surface = t.surface();
+        // Include first-order channels at their native head cells.
+        for (source, colour) in [
+            ("lake-outlet", [26, 132, 156, 255]),
+            ("glacier-melt", [72, 190, 207, 255]),
+        ] {
+            let mut found = false;
+            for river in &surface.rivers {
+                let cell = if source == "lake-outlet" {
+                    if !surface.neighbors(river.source_cell).into_iter().any(|c| {
+                        surface.overflowing_lake(c) && surface.receiver(c) == river.source_cell
+                    }) {
+                        continue;
+                    }
+                    river.source_cell
+                } else {
+                    let Some(&cell) = river.cells[..river.sections.len()]
+                        .iter()
+                        .find(|&&c| surface.glacier_melt(c))
+                    else {
+                        continue;
+                    };
+                    cell
+                };
+                let (lat, lon) = surface.cell_lat_lon_degrees(cell);
+                if lat.abs() > 80. {
+                    continue;
+                }
+                let (x, y) = super::super::lon_lat_to_tile(lon, lat, 12);
+                let bytes = render_terrain_vector_tile(t, &v, Layer::Rivers, 12, x, y).unwrap();
+                let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+                if !json["features"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|f| f["properties"]["source"] == source)
+                {
+                    continue;
+                }
+                let mut request = tile_request(12, x, y);
+                request.active_layer_ids = vec!["rivers".into()];
+                let (pixels, _) = render(
+                    &request,
+                    &[],
+                    b"",
+                    None,
+                    Some((t, &v)),
+                    &[],
+                    &mut NoopProgress,
+                )
+                .unwrap();
+                if !pixels.as_chunks::<4>().0.contains(&colour) {
+                    continue;
+                }
+                if let Ok(dir) = std::env::var("ATLAS_REVIEW_DIR") {
+                    save_review_tile(format!("{dir}/{source}.png"), &pixels);
+                }
+                found = true;
+                break;
+            }
+            assert!(found, "missing {source}");
+        }
+    }
+
+    #[test]
     fn regional_pixels_match_studio_imagery_and_visible_vector_paths() {
         let terrain = terrain_fixture();
         let vectors = TerrainVectors::new(terrain);
@@ -1153,13 +1328,25 @@ mod tests {
         // visible approach at the final land cell instead.
         let (lat, lon) = surface.cell_lat_lon_degrees(river.cells[river.cells.len() - 2]);
         let (rx, ry) = super::super::lon_lat_to_tile(lon, lat, 8);
+        // Select a supplied stream from the routed grid. A fixed dry
+        // tile can legitimately have no branches after a climate change.
+        let (sx, sy) = (0..surface.cell_count() as u32)
+            .filter(|&c| surface.runoff_um_day(c) >= 256)
+            .find_map(|c| {
+                let tree = super::super::streams::tree(terrain, c)?;
+                let lines = tree.lines(c, 10);
+                let path = &lines.first()?.lonlat;
+                let [lon, lat] = path[path.len() / 2];
+                (lat.abs() < 80.).then(|| super::super::lon_lat_to_tile(lon, lat, 10))
+            })
+            .expect("a visible stream on the wet terrain");
         for (z, x, y, role, layer) in [
             (2, 0, 2, "coastlines", Layer::Coastline),
             (3, 7, 3, "ocean-currents", Layer::Currents),
             (8, rx, ry, "rivers", Layer::Rivers),
             (7, 125, 74, "lakes", Layer::Lakes),
             (9, 265, 294, "contours", Layer::Contours),
-            (10, 126, 609, "streams", Layer::Streams),
+            (10, sx, sy, "streams", Layer::Streams),
         ] {
             let mut r = tile_request(z, x, y);
             let export = |request: &AtlasRenderRequest| {

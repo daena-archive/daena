@@ -59,7 +59,6 @@ pub struct TerrainData {
     /// Detail amplitude per canonical cell, interpolated like elevation.
     amplitude_m: Vec<f32>,
     ocean: Vec<u8>,
-    ice: Vec<u8>,
     wet: Vec<u8>,
     lake_level_mm: Vec<i32>,
     /// Vegetation fraction and forest share the biome stands for, averaged
@@ -75,9 +74,8 @@ pub struct TerrainData {
     sea_level_mm: i32,
     seed: u64,
     octaves: Vec<Octave>,
-    /// Land-ice cell whose every neighbour is also land ice. Smoothing uses this
-    /// so the rough band stays about one cell wide at the margin.
-    ice_interior: Vec<u8>,
+    /// 0 clear, 1 ice, 2 land ice completely surrounded by land ice.
+    ice: Vec<u8>,
     /// Three octaves in the `"ice"` domain. The first two roughen the classified
     /// edge; imagery uses all three for the lobed margin.
     ice_octaves: Vec<Octave>,
@@ -178,14 +176,12 @@ impl AtlasTerrain {
         let count = surface.cell_count();
         let mut elevation_m = Vec::with_capacity(count);
         let mut ocean = Vec::with_capacity(count);
-        let mut ice = Vec::with_capacity(count);
         let mut wet = Vec::with_capacity(count);
         let mut lake_level_mm = Vec::with_capacity(count);
         for cell in 0..count as u32 {
             let mm = surface.elevation_mm[cell as usize];
             elevation_m.push(mm as f32 / 1000.0);
             ocean.push(u8::from(surface.ocean(cell)));
-            ice.push(u8::from(surface.ice(cell)));
             let is_wet = surface.wet_lake(cell);
             wet.push(u8::from(is_wet));
             if is_wet {
@@ -233,7 +229,7 @@ impl AtlasTerrain {
         let sea_ice_octaves = build_octaves(domain_seed(seed, "sea-ice"), 3);
         let patch_octaves = build_octaves(domain_seed(seed, "patch"), 2);
         let micro_octaves = build_octaves(domain_seed(seed, "micro"), 3);
-        let ice_interior = ice_interior_mask(&surface, &ice, &ocean, &wet);
+        let ice = ice_mask(&surface, &ocean, &wet);
         let veg_smooth = smoothed_vegetation(&surface, &surface.biome_class, &ocean, &wet);
         let gully_octaves = build_octaves(domain_seed(seed, "gully"), octave_count);
         let cover_warp = build_octaves(domain_seed(seed, "cover-warp"), 2 * COVER_WARP_OCTAVES);
@@ -280,7 +276,6 @@ impl AtlasTerrain {
                 relief_m,
                 amplitude_m,
                 ocean,
-                ice,
                 wet,
                 lake_level_mm,
                 veg_smooth,
@@ -288,7 +283,7 @@ impl AtlasTerrain {
                 cell_size_m,
                 seed,
                 octaves,
-                ice_interior,
+                ice,
                 ice_octaves,
                 ice_sheet_octaves,
                 ice_surface_octaves,
@@ -897,7 +892,7 @@ impl AtlasTerrain {
         }
         let mut interior = 0.0;
         for slot in 0..4 {
-            if self.ice_interior[cells[slot] as usize] != 0 {
+            if self.ice[cells[slot] as usize] == 2 {
                 interior += weights[slot];
             }
         }
@@ -1346,23 +1341,26 @@ fn ice_weight_of(terrain: &AtlasTerrain, cells: [u32; 4], weights: [f64; 4]) -> 
 
 /// Land ice whose neighbours are all land ice. Ocean ice stays rough: that flag
 /// is pack, and the height under it is the seabed.
-fn ice_interior_mask(surface: &ToolSurface, ice: &[u8], ocean: &[u8], wet: &[u8]) -> Vec<u8> {
-    (0..ice.len() as u32)
+fn ice_mask(surface: &ToolSurface, ocean: &[u8], wet: &[u8]) -> Vec<u8> {
+    (0..surface.cell_count() as u32)
         .map(|cell| {
             let index = cell as usize;
-            if ice[index] == 0 || ocean[index] != 0 || wet[index] != 0 {
+            if !surface.ice(cell) {
                 return 0;
+            }
+            if ocean[index] != 0 || wet[index] != 0 {
+                return 1;
             }
             for neighbor in surface.neighbors(cell) {
                 if neighbor == TOOL_SURFACE_NONE {
-                    return 0;
+                    return 1;
                 }
                 let other = neighbor as usize;
-                if ice[other] == 0 || ocean[other] != 0 || wet[other] != 0 {
-                    return 0;
+                if !surface.ice(neighbor) || ocean[other] != 0 || wet[other] != 0 {
+                    return 1;
                 }
             }
-            1
+            2
         })
         .collect()
 }
@@ -2270,8 +2268,8 @@ mod tests {
     fn interior_ice_detail_is_smoothed() {
         let terrain = fixture();
         let mut checked = 0u32;
-        for cell in 0..terrain.ice_interior.len() as u32 {
-            if terrain.ice_interior[cell as usize] == 0 {
+        for cell in 0..terrain.ice.len() as u32 {
+            if terrain.ice[cell as usize] != 2 {
                 continue;
             }
             let q = terrain.slope_q[cell as usize];

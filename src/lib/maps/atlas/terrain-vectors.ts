@@ -93,7 +93,7 @@ export function streamVectorStyle(
     const zoom = zoomFor(resolution);
     return new Style({
       stroke: new Stroke({
-        color: `rgba(${rgb}, 0.7)`,
+        color: feature.get("source") === "glacier-melt" ? "rgba(72, 190, 207, 0.7)" : `rgba(${rgb}, 0.7)`,
         width: streamWidthPx(Number.isFinite(order) ? order : 1, zoom),
       }),
     });
@@ -118,11 +118,17 @@ export function riverVectorStyle(
     const width = Math.max(zoomWidth, channel);
     const metres = Number(feature.get("mean_depth_m")) || 0;
     const depth = metres / (metres + 3);
-    const color = relief
-      ? "#3b6ea5"
-      : channel < 1
-        ? "#2e5868"
-        : [Math.round(60 - 34 * depth), Math.round(120 - 54 * depth), Math.round(138 - 51 * depth), 1];
+    const source = feature.get("source");
+    const color =
+      source === "lake-outlet"
+        ? "#1a849c"
+        : source === "glacier-melt"
+          ? "#48becf"
+          : relief
+            ? "#3b6ea5"
+            : channel < 1
+              ? "#2e5868"
+              : [Math.round(60 - 34 * depth), Math.round(120 - 54 * depth), Math.round(138 - 51 * depth), 1];
     // Shoreline contacts keep the channel open as the shallow banks disappear.
     const bank = Number(feature.get("bank_fraction") ?? 1);
     const margin = Math.min(1, Math.max(0, width - 3)) * Math.min(3, Math.max(0.75, width * 0.12)) * bank;

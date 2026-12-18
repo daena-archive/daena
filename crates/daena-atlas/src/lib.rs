@@ -1258,7 +1258,7 @@ pub fn render_captured(
     let forcing_fingerprint = fingerprint_forcing(forcing.as_ref());
     let artifact_key = cache::cache_key(&[
         if request.regional_imagery() {
-            b"atlas-cache-regional-imagery-v4"
+            b"atlas-cache-regional-imagery-v5"
         } else {
             b"atlas-cache-artifact-v2"
         },

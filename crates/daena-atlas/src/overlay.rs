@@ -784,12 +784,38 @@ pub struct OverlayHit {
 #[serde(rename_all = "camelCase")]
 pub struct AtlasRiverSample {
     pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<ChannelSource>,
     pub width_mm: u64,
     pub mean_depth_mm: u64,
     pub speed_mm_s: u64,
     pub discharge_l_s: u64,
     /// Clockwise from geographic north, along the displayed channel.
     pub bearing_deg: u16,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ChannelSource {
+    LakeOutlet,
+    GlacierMelt,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum BasinSurface {
+    OverflowingLake,
+    ClosedLake,
+    SaltFlat,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AtlasDrainageSample {
+    pub basin_surface: Option<BasinSurface>,
+    pub closed_basin: bool,
+    pub runoff_um_day: Option<u32>,
+    pub glacier_melt: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -825,6 +851,8 @@ pub struct AtlasMarineSample {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AtlasTerrainClimate {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drainage: Option<AtlasDrainageSample>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub marine: Option<AtlasMarineSample>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

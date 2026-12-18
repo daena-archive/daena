@@ -236,6 +236,14 @@ const TERRAIN_GUIDE = [
     help: "Pale arrows show upper-ocean flow over open water. Longer arrows mean faster currents. The annual view averages directions and speeds as vectors. Small seas may be unresolved on the climate grid.",
   },
   {
+    term: "Drainage",
+    help: "Stream density follows local runoff and relief. Mean runoff estimates liquid water supplied within the native cell per 24 hours over the orbit, including released glacier ice. Water from upstream rivers is excluded.",
+  },
+  {
+    term: "Lake outlets and meltwater",
+    help: "Teal marks channels leaving overflowing lakes. Cyan marks reaches and small streams in cells where glacier ice melts. Closed basins drain inland. Pale crust marks dry salt flats.",
+  },
+  {
     term: "Wind",
     help: "Arrows point downwind. Longer arrows indicate faster flow. The annual view averages vectors by month duration. Opposing winds can cancel.",
   },
@@ -2827,7 +2835,50 @@ onDestroy(() => {
   </div>
 {/snippet}
 
+{#snippet drainageFields(drainage: NonNullable<NonNullable<AtlasStudioSurfaceSample["terrainClimate"]>["drainage"]>)}
+  {#if drainage.basinSurface}
+    <div>
+      <dt>Basin surface</dt>
+      <dd>
+        {drainage.basinSurface === "overflowing-lake"
+          ? "Overflowing lake"
+          : drainage.basinSurface === "closed-lake"
+            ? "Closed saline lake"
+            : "Dry salt flat"}
+      </dd>
+    </div>
+  {/if}
+  <div>
+    <dt>Drainage</dt>
+    <dd>{drainage.closedBasin ? "Closed basin" : "To ocean"}</dd>
+  </div>
+  {#if drainage.runoffUmDay != null}
+    <div>
+      <dt>Mean runoff (est.)</dt>
+      <dd>
+        {drainage.runoffUmDay === 0
+          ? "Below 0.001"
+          : drainage.runoffUmDay >= 65025
+            ? "≥ 65"
+            : riverUnits(drainage.runoffUmDay)} mm/day
+      </dd>
+    </div>
+  {/if}
+  {#if drainage.glacierMelt}
+    <div>
+      <dt>Local supply</dt>
+      <dd>Includes glacier melt</dd>
+    </div>
+  {/if}
+{/snippet}
+
 {#snippet riverFields(river: NonNullable<AtlasStudioSurfaceSample["river"]>)}
+  {#if river.source}
+    <div>
+      <dt>Reach</dt>
+      <dd>{river.source === "lake-outlet" ? "Lake outlet" : "Receives glacier melt"}</dd>
+    </div>
+  {/if}
   <div>
     <dt>Channel width</dt>
     <dd>{riverUnits(river.widthMm)} m</dd>
@@ -2869,6 +2920,12 @@ onDestroy(() => {
       <section aria-label="Geology">
         <h3>Geology</h3>
         <dl>{@render geologyFields(sample.geology)}</dl>
+      </section>
+    {/if}
+    {#if sample.terrainClimate?.drainage}
+      <section aria-label="Drainage">
+        <h3>Drainage</h3>
+        <dl>{@render drainageFields(sample.terrainClimate.drainage)}</dl>
       </section>
     {/if}
     {#if sample.river && visibleRoles.has("rivers")}
@@ -3305,6 +3362,10 @@ onDestroy(() => {
                     {@render monthlyFields(surface.terrainClimate)}
                     {@render moistureFields(surface)}
                   </dl>
+                {/if}
+                {#if surface.terrainClimate?.drainage}
+                  <strong>Drainage</strong>
+                  <dl class="place-summary">{@render drainageFields(surface.terrainClimate.drainage)}</dl>
                 {/if}
                 {#if surface.geology}
                   <strong>Geology</strong>

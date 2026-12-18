@@ -116,6 +116,7 @@ pub(super) struct RiverChannel {
     pub(super) mean_depth_m: f64,
     pub(super) projected_width_m: f64,
     pub(super) bank_fraction: f32,
+    pub(super) source: Option<crate::overlay::ChannelSource>,
 }
 
 #[derive(Clone)]
@@ -134,6 +135,7 @@ pub(super) enum Props {
         id: String,
         order: u16,
         accumulation: u32,
+        glacier_melt: bool,
     },
 }
 
@@ -584,7 +586,11 @@ fn rivers(terrain: &AtlasTerrain, vectors: &TerrainVectors, z: u32, x: u32, y: u
                 if b <= a {
                     continue;
                 }
-                if z <= 8 && pixels < 0.5 && reach.max_width() < 1.5 * metres_per_pixel {
+                if reach.source.is_none()
+                    && z <= 8
+                    && pixels < 0.5
+                    && reach.max_width() < 1.5 * metres_per_pixel
+                {
                     overview.get_or_insert((a, b)).1 = b;
                     continue;
                 }
@@ -701,6 +707,7 @@ fn draw_reach(
                         mean_depth_m: section.mean_depth_m(),
                         projected_width_m: section.width_m() * projection,
                         bank_fraction,
+                        source: reach.source,
                     }),
                 );
             }
@@ -799,14 +806,20 @@ fn streams(terrain: &AtlasTerrain, z: u32, x: u32, y: u32) -> Vec<Drawn> {
     let cells = cells_touching(terrain, z, x, y);
     let trees: Vec<_> = cells
         .par_iter()
-        .map(|cell| streams::tree(terrain, *cell).map(|tree| (*cell, tree)))
+        .map(|cell| streams::drawable_tree(terrain, *cell).map(|tree| (*cell, tree)))
         .collect();
     let strict = strict_rect(x, y);
     let mut drawn = Vec::new();
     for entry in trees.into_iter().flatten() {
         let (cell, tree) = entry;
         for line in tree.lines(cell, z) {
-            drawn.extend(draw_stream(z, x, &line, strict));
+            drawn.extend(draw_stream(
+                z,
+                x,
+                &line,
+                strict,
+                terrain.surface().glacier_melt(cell),
+            ));
         }
     }
     drawn
@@ -843,7 +856,13 @@ fn cells_touching(terrain: &AtlasTerrain, z: u32, x: u32, y: u32) -> Vec<u32> {
     cells
 }
 
-fn draw_stream(z: u32, x: u32, line: &StreamLine, rect: [f64; 4]) -> Vec<Drawn> {
+fn draw_stream(
+    z: u32,
+    x: u32,
+    line: &StreamLine,
+    rect: [f64; 4],
+    glacier_melt: bool,
+) -> Vec<Drawn> {
     let mut drawn = Vec::new();
     for part in split_dateline(&line.lonlat) {
         let pixels = part
@@ -866,6 +885,7 @@ fn draw_stream(z: u32, x: u32, line: &StreamLine, rect: [f64; 4]) -> Vec<Drawn> 
                         id: line.id.clone(),
                         order: line.order,
                         accumulation: line.accumulation,
+                        glacier_melt,
                     },
                     ring,
                 });
@@ -1526,6 +1546,15 @@ fn encode_collection(features: &[Drawn]) -> Vec<u8> {
                 out.push_str(",\"strahler_order\":");
                 out.push_str(&order.to_string());
                 if let Some(channel) = channel {
+                    match channel.source {
+                        Some(crate::overlay::ChannelSource::LakeOutlet) => {
+                            out.push_str(",\"source\":\"lake-outlet\"")
+                        }
+                        Some(crate::overlay::ChannelSource::GlacierMelt) => {
+                            out.push_str(",\"source\":\"glacier-melt\"")
+                        }
+                        None => {}
+                    }
                     out.push_str(",\"channel_width_m\":");
                     push_metres(&mut out, channel.width_m);
                     out.push_str(",\"mean_depth_m\":");
@@ -1550,6 +1579,7 @@ fn encode_collection(features: &[Drawn]) -> Vec<u8> {
                 id,
                 order,
                 accumulation,
+                glacier_melt,
             } => {
                 out.push_str("{\"id\":");
                 push_json_string(&mut out, id);
@@ -1557,6 +1587,9 @@ fn encode_collection(features: &[Drawn]) -> Vec<u8> {
                 out.push_str(&order.to_string());
                 out.push_str(",\"accumulation\":");
                 out.push_str(&accumulation.to_string());
+                if *glacier_melt {
+                    out.push_str(",\"source\":\"glacier-melt\"");
+                }
                 out.push('}');
             }
         }

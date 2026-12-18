@@ -113,9 +113,49 @@ impl AtlasTerrain {
         } else {
             None
         };
+        // A detailed bank can be land even when the nearest native cell
+        // is submerged. Use the strongest land tap rather than assigning
+        // that water cell's outlet and ice release to the bank.
+        let drainage_cell = match sample.cover {
+            TerrainCover::Ocean => None,
+            TerrainCover::Lake => sample.lake.map(|lake| lake.cell as u32),
+            TerrainCover::Land if !surface.ocean(cell as u32) && !surface.wet_lake(cell as u32) => {
+                Some(cell as u32)
+            }
+            TerrainCover::Land => cells
+                .into_iter()
+                .zip(weights)
+                .filter(|&(c, w)| {
+                    w > super::WEIGHT_EPS && !surface.ocean(c) && !surface.wet_lake(c)
+                })
+                .max_by(|a, b| a.1.total_cmp(&b.1))
+                .map(|(c, _)| c),
+        };
         let [east, north] = surface.wind_ms(direction, self.month);
         AtlasSurfaceSample {
             terrain_climate: Some(AtlasTerrainClimate {
+                drainage: drainage_cell.map(|c| {
+                    use crate::overlay::BasinSurface;
+                    // A lake can overflow into another closed basin.
+                    let basin_surface = if sample.cover == TerrainCover::Lake {
+                        Some(if surface.overflowing_lake(c) {
+                            BasinSurface::OverflowingLake
+                        } else {
+                            BasinSurface::ClosedLake
+                        })
+                    } else if surface.is_lake(c) && !surface.wet_lake(c) {
+                        Some(BasinSurface::SaltFlat)
+                    } else {
+                        None
+                    };
+                    crate::overlay::AtlasDrainageSample {
+                        basin_surface,
+                        closed_basin: !surface.ocean(surface.receiver_root(c)),
+                        runoff_um_day: (sample.cover == TerrainCover::Land)
+                            .then(|| surface.runoff_um_day(c)),
+                        glacier_melt: surface.glacier_melt(c),
+                    }
+                }),
                 marine: (sample.cover == TerrainCover::Ocean).then(|| {
                     crate::overlay::AtlasMarineSample {
                         depth_mm: sea_level_mm.abs_diff(elevation_mm),
@@ -199,6 +239,92 @@ mod tests {
             (lon * 1_000_000.0).round() as i32,
             (lat * 1_000_000.0).round() as i32,
         )
+    }
+
+    #[test]
+    fn drainage_reads_the_settled_basin_and_the_epoch_runoff() {
+        use crate::overlay::BasinSurface;
+        let terrain = fixture();
+        let s = terrain.surface();
+        let mut seen = [false; 4];
+        for c in 0..s.cell_count() as u32 {
+            if !s.is_lake(c) && !s.glacier_melt(c) {
+                continue;
+            }
+            let (lon, lat) = micro(s.direction_of(c));
+            let sample = terrain.inspect_sample(lon, lat, 10);
+            let drainage = sample.terrain_climate.unwrap().drainage.unwrap();
+            let monthly = terrain
+                .for_month(Some(4.try_into().unwrap()))
+                .inspect_sample(lon, lat, 10);
+            assert_eq!(
+                monthly.terrain_climate.unwrap().drainage.as_ref(),
+                Some(&drainage)
+            );
+            assert_eq!(drainage.glacier_melt, s.glacier_melt(c));
+            seen[3] |= drainage.glacier_melt;
+            if let Some(l) = s.lake(s.lake_id(c)) {
+                let (kind, k) = if !l.has_water {
+                    assert!(super::super::streams::tree(terrain, c).is_none());
+                    (BasinSurface::SaltFlat, 2)
+                } else if l.overflowing {
+                    (BasinSurface::OverflowingLake, 0)
+                } else {
+                    assert!(drainage.closed_basin);
+                    (BasinSurface::ClosedLake, 1)
+                };
+                seen[k] = true;
+                assert_eq!(drainage.basin_surface, Some(kind));
+                assert_eq!(drainage.runoff_um_day.is_none(), l.has_water);
+            } else {
+                assert_eq!(drainage.runoff_um_day, Some(s.runoff_um_day(c)));
+            }
+        }
+        assert!(seen.iter().all(|v| *v), "basins and melt {seen:?}");
+    }
+
+    #[test]
+    fn exposed_banks_take_drainage_from_adjacent_land() {
+        let terrain = fixture();
+        let s = terrain.surface();
+        let mut found = [false; 2];
+        for c in 0..s.cell_count() as u32 {
+            let kind = usize::from(s.wet_lake(c));
+            if found[kind] || (!s.ocean(c) && !s.wet_lake(c)) {
+                continue;
+            }
+            let wet = s.direction_of(c);
+            for n in s.neighbors(c) {
+                if n as usize >= s.cell_count() || s.is_lake(n) || s.ocean(n) {
+                    continue;
+                }
+                let dry = s.direction_of(n);
+                let p = super::super::unit(std::array::from_fn(|i| wet[i] * 0.52 + dry[i] * 0.48));
+                if s.cell_at_direction(p) != c {
+                    continue;
+                }
+                let (lon, lat) = micro(p);
+                let sample = terrain.inspect_sample(lon, lat, 10);
+                if sample.surface != "land" {
+                    continue;
+                }
+                let d = sample
+                    .terrain_climate
+                    .unwrap()
+                    .drainage
+                    .expect("exposed bank");
+                assert_eq!(d.basin_surface, None);
+                assert_eq!(d.runoff_um_day, Some(s.runoff_um_day(n)));
+                assert_eq!(d.glacier_melt, s.glacier_melt(n));
+                assert_eq!(d.closed_basin, !s.ocean(s.receiver_root(n)));
+                found[kind] = true;
+                break;
+            }
+            if found == [true, true] {
+                break;
+            }
+        }
+        assert_eq!(found, [true, true], "ocean and lake banks");
     }
 
     #[test]
@@ -389,6 +515,7 @@ mod tests {
         assert_eq!(sample.surface, "ocean");
         let climate = sample.terrain_climate.unwrap();
         assert_eq!(climate.elevation_adjustment_centi_c, 0);
+        assert!(climate.drainage.is_none());
         let sea = climate.marine.unwrap();
         assert_eq!(
             sea.depth_mm,

@@ -64,6 +64,7 @@ impl AtlasTerrain {
         climate
     }
 
+    #[cfg(test)]
     pub(super) fn cell_moisture(&self, i: usize) -> f32 {
         moisture(
             f64::from(self.surface.precipitation_mm[i]),
@@ -271,6 +272,10 @@ mod tests {
                     let first = read(&a);
                     let second = read(&b);
                     assert_eq!(first.elevation_mm, second.elevation_mm);
+                    assert_eq!(
+                        first.terrain_climate.as_ref().unwrap().drainage,
+                        second.terrain_climate.as_ref().unwrap().drainage
+                    );
                     for sample in [&first, &second] {
                         if let Some(sea) = sample.terrain_climate.as_ref().unwrap().marine.as_ref()
                         {

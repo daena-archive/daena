@@ -747,6 +747,7 @@ const FLAG_FRESH_LAKE: u8 = 8;
 const FLAG_WET_LAKE: u8 = 16;
 /// Cell of a fresh lake that spills: the lake overflows at this surface epoch.
 const FLAG_OVERFLOWING_LAKE: u8 = 32;
+const FLAG_GLACIER_MELT: u8 = 64;
 
 /// One lake at the surface epoch. Cells are canonical cube cells.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -811,6 +812,9 @@ pub struct ToolSurface {
     pub axial_tilt_deg: f64,
     pub precipitation_mm: Vec<u32>,
     pub pet_mm: Vec<u32>,
+    // Square-root encoding gives dry cells more precision. Saturate
+    // beyond ~65 mm/day, well above the maximum tributary density.
+    runoff: Vec<u8>,
     pub earthquake_hazard: Vec<u8>,
     pub volcanic_hazard: Vec<u8>,
     /// Storm genesis presentation index, `0..=1_000_000`.
@@ -972,6 +976,18 @@ impl ToolSurface {
             .is_some_and(|flags| flags & FLAG_ICE != 0)
     }
 
+    /// Estimated local liquid supply, including glacier release, in
+    /// micrometres per 86400 seconds. Excludes upstream river discharge.
+    pub fn runoff_um_day(&self, cell: u32) -> u32 {
+        u32::from(self.runoff[cell as usize]).pow(2)
+    }
+
+    pub fn glacier_melt(&self, cell: u32) -> bool {
+        self.flags
+            .get(cell as usize)
+            .is_some_and(|flags| flags & FLAG_GLACIER_MELT != 0)
+    }
+
     pub fn lake_id(&self, cell: u32) -> u32 {
         self.lake_id
             .get(cell as usize)
@@ -1123,6 +1139,7 @@ impl ToolSurface {
         std::mem::size_of::<Self>()
             + self.geology.heap_bytes()
             + self.elevation_mm.capacity() * std::mem::size_of::<i32>()
+            + self.runoff.capacity()
             + self.flags.capacity() * std::mem::size_of::<u8>()
             + self.slope_ppm.capacity() * std::mem::size_of::<u32>()
             + self.lake_id.capacity() * std::mem::size_of::<u32>()
@@ -1440,6 +1457,20 @@ fn build_tool_surface_with_cancel(
         return Err(PhysicalError::Cancelled);
     }
     let radius_m = world.grid.radius_m;
+    let orbital_days = world.settings.planet.year_seconds() / 86_400.;
+    // Ice is already represented in flags. Reuse its allocation after
+    // the last whole-world consumer and discard the sparse release list.
+    let mut runoff = world.hydrology.ice_cover;
+    let mut liquid = world.climate.runoff_mm;
+    for (cell, melt) in world.hydrology.glacier_sources_mm {
+        flags[cell as usize] |= FLAG_GLACIER_MELT;
+        liquid[cell as usize] += melt;
+    }
+    let scale = (1000. / orbital_days) as f32;
+    for (value, depth) in runoff.iter_mut().zip(liquid.iter()) {
+        *value = (depth * scale).sqrt().round() as u8;
+    }
+    drop(liquid);
     // Keep the native monthly temperature field (at most 6 × 64² cells)
     // and convert annual fields in place as we consume the world.
     let mut surface = ToolSurface {
@@ -1461,7 +1492,8 @@ fn build_tool_surface_with_cancel(
         ),
         orbital_month_weights: world.settings.planet.orbital_month_weights(),
         atmosphere: world.settings.planet.atmosphere(radius_m),
-        orbital_days: world.settings.planet.year_seconds() / 86_400.,
+        orbital_days,
+        runoff,
         axial_tilt_deg: world.settings.planet.axial_tilt_deg,
         temperature_centi_c: world
             .climate
@@ -1698,6 +1730,7 @@ impl ToolSurface {
             axial_tilt_deg: 23.44,
             precipitation_mm: vec![0; count],
             pet_mm: vec![0; count],
+            runoff: vec![0; count],
             earthquake_hazard: vec![0; count],
             volcanic_hazard: vec![0; count],
             storm_genesis_ppm: vec![0; count],
@@ -3103,6 +3136,15 @@ mod tests {
         assert_eq!(surface.cell_count(), world.grid.cell_count());
         assert_eq!(surface.elevation_mm, world.source_elevation_mm());
         assert_eq!(surface.lake_id, world.hydrology.lake_id);
+        let melt: BTreeMap<_, _> = world.hydrology.glacier_sources_mm.iter().copied().collect();
+        for (i, &depth) in world.climate.runoff_mm.iter().enumerate() {
+            let cell = i as u32;
+            assert_eq!(surface.glacier_melt(cell), melt.contains_key(&cell));
+            let rate = f64::from(depth + melt.get(&cell).copied().unwrap_or(0.)) * 1000.
+                / surface.orbital_days;
+            let packed = f64::from(surface.runoff_um_day(cell));
+            assert!((packed.sqrt() - rate.sqrt().min(255.)).abs() <= 0.501);
+        }
         let mut active_arc = false;
         let mut other_volcanic = false;
         let t = &world.tectonics;

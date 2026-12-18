@@ -101,6 +101,7 @@ pub(super) struct Reach {
     previous: Option<(f64, f64)>,
     next: Option<(f64, f64)>,
     pub from_lake: bool,
+    pub source: Option<crate::overlay::ChannelSource>,
     pub to_water: bool,
 }
 
@@ -666,6 +667,23 @@ impl RiverGeometry {
         lo
     }
 
+    fn channel_source(
+        &self,
+        surface: &ToolSurface,
+        run: &RunRec,
+        edge: usize,
+    ) -> Option<crate::overlay::ChannelSource> {
+        use crate::overlay::ChannelSource;
+        if run.from_lake {
+            return Some(ChannelSource::LakeOutlet);
+        }
+        let river = &surface.rivers[self.rivers[run.river as usize].surface_index as usize];
+        let from = river.cells[run.first_section as usize + edge];
+        surface
+            .glacier_melt(from)
+            .then_some(ChannelSource::GlacierMelt)
+    }
+
     fn reach(&self, surface: &ToolSurface, run: &RunRec, edge: usize) -> Reach {
         let sections = self.sections(surface, run);
         let section = sections[edge];
@@ -686,6 +704,7 @@ impl RiverGeometry {
             previous,
             next,
             from_lake: run.from_lake,
+            source: self.channel_source(surface, run, edge),
             to_water: run.to_water && edge + 1 == sections.len(),
         }
     }
@@ -819,6 +838,7 @@ impl RiverGeometry {
             .rem_euclid(360.);
         Some(crate::overlay::AtlasRiverSample {
             id: canonical_river_id(self.rivers[run.river as usize].source_cell),
+            source: self.channel_source(surface, run, self.edge_at(run, hit.s)),
             width_mm: (section.width_m() * 1000.).round() as u64,
             mean_depth_mm: (section.mean_depth_m() * 1000.).round() as u64,
             speed_mm_s: (section.velocity_m_s() * 1000.).round() as u64,
@@ -1948,6 +1968,7 @@ mod tests {
                 start: 0.,
                 end: length,
                 section: large,
+                source: None,
                 previous: Some(junction(small, large)),
                 next: Some(junction(large, small)),
                 from_lake: false,
@@ -2036,6 +2057,9 @@ mod tests {
             let (x, y) = lon_lat_to_tile(lon, lat, 12);
             let lines = draw_tile(t, v, TerrainVectorLayer::Rivers, 12, x, y).unwrap();
             let id = canonical_river_id(river.source_cell);
+            if run.from_lake {
+                assert!(lines.iter().any(|line| matches!(&line.props,Props::River{id:found,channel:Some(ch),..} if found==&id && ch.source==Some(crate::overlay::ChannelSource::LakeOutlet))));
+            }
             let mut nearest = f64::INFINITY;
             for line in lines {
                 if !matches!(&line.props, Props::River{id:found,..} if found==&id) {
@@ -2203,6 +2227,14 @@ mod tests {
                     section,
                     ..
                 } = reach;
+                let expected = if run.from_lake {
+                    Some(crate::overlay::ChannelSource::LakeOutlet)
+                } else {
+                    surface
+                        .glacier_melt(river.cells[first + i])
+                        .then_some(crate::overlay::ChannelSource::GlacierMelt)
+                };
+                assert_eq!(reach.source, expected);
                 assert_eq!(section, river.sections[first + i]);
                 assert_eq!(section, geometry.section(surface, run, (a + b) * 0.5));
                 edges += usize::from(!run.from_lake);
@@ -2312,6 +2344,7 @@ mod tests {
                     continue;
                 }
                 let reading = sample.river.expect("land channel is inspectable");
+                assert_eq!(reading.source, reach.source);
                 let seasonal = terrain
                     .for_month(Some(4.try_into().unwrap()))
                     .inspect_sample((lon * 1e6).round() as i32, (lat * 1e6).round() as i32, 12);

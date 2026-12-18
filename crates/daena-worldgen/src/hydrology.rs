@@ -75,6 +75,9 @@ pub struct Hydrology {
     /// Melt of ice supplied by upstream glaciers, m³ per orbit, in
     /// addition to local runoff in the climate summary.
     pub glacier_melt_m3: f64,
+    /// Local releases from delivered land ice, in mm per orbit. Only
+    /// positive sources are retained, in the deterministic flood order.
+    pub glacier_sources_mm: Vec<(u32, f32)>,
     /// `0` none, `1` glacier, `2` ice sheet.
     pub ice_cover: Vec<u8>,
     /// Water receiver after settlement. Closed lakes and ocean outlets have self roots.
@@ -172,12 +175,14 @@ pub(crate) fn build(
     // final water discharge survives. Route the land ice first so the
     // two full-resolution f64 volumes never overlap.
     let mut discharge = vec![0.0; n];
+    let mut glacier_sources_mm = Vec::new();
     let (ice_cover, glacier_melt_m3) = cover_ice(
         grid,
         ocean,
         &climate.ice_balance_mm,
         &flood,
         &mut discharge,
+        &mut glacier_sources_mm,
         cancelled,
     )?;
     if cancelled() {
@@ -214,6 +219,7 @@ pub(crate) fn build(
         lake_id: water.lake_id,
         discharge_m3s: discharge,
         glacier_melt_m3,
+        glacier_sources_mm,
         ice_cover,
         receiver: flood.receiver,
         filled_m: flood.filled,
@@ -1086,6 +1092,7 @@ fn cover_ice(
     ice_balance_mm: &[f32],
     flood: &Flood,
     q: &mut [f64],
+    sources: &mut Vec<(u32, f32)>,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<(Vec<u8>, f64), WorldError> {
     let n = grid.cell_count();
@@ -1110,6 +1117,9 @@ fn cover_ice(
         }
         // All donors precede this cell. Reuse its slot for the liquid
         // source that settlement will route alongside local runoff.
+        if melt > 0. {
+            sources.push((cell, (1000. * melt / grid.area_m2(cell)) as f32));
+        }
         q[c] = melt;
         total_melt += melt;
     }

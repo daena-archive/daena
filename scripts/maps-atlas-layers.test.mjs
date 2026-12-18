@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import Feature from "ol/Feature.js";
-import { riverVectorStyle } from "../src/lib/maps/atlas/terrain-vectors.ts";
+import { riverVectorStyle, streamVectorStyle } from "../src/lib/maps/atlas/terrain-vectors.ts";
 import { layerSelection, presetSelection, terrainLayers, toggleLayer } from "../src/lib/maps/atlas/layer-selection.ts";
 
 import { resolve } from "node:path";
@@ -33,6 +33,20 @@ assert.equal(
     .getStroke()
     .getWidth(),
   0.85,
+);
+
+for (const [source, color] of [
+  ["lake-outlet", "#1a849c"],
+  ["glacier-melt", "#48becf"],
+]) {
+  reach.set("source", source);
+  assert.equal(riverStyle(reach, 20).getStroke().getColor(), color);
+}
+assert.equal(
+  streamVectorStyle(false, () => 10)(reach, 20)
+    .getStroke()
+    .getColor(),
+  "rgba(72, 190, 207, 0.7)",
 );
 
 const imagery = {
@@ -404,6 +418,7 @@ await choose(right.target.querySelector('[aria-label="Season"]'), "10");
 right.map.getPixelFromCoordinate = () => [200, 120];
 const reading = {
   id: "river:c7",
+  source: "lake-outlet",
   widthMm: 120000,
   meanDepthMm: 2300,
   speedMmS: 750,
@@ -422,6 +437,7 @@ project.atlasStudioInspect = async () => ({
     windEastMilli: 3200,
     windNorthMilli: 0,
     terrainClimate: {
+      drainage: { basinSurface: null, closedBasin: true, runoffUmDay: 256, glacierMelt: true },
       season: {
         month: 10,
         durationMilliDays: 22500,
@@ -450,6 +466,10 @@ for (const value of ["120 m", "2.3 m", "0.75 m/s", "207 m³/s", "90° from north
   assert.ok(place.textContent.includes(value), value);
 }
 for (const value of [
+  "Closed basin",
+  "0.256 mm/day",
+  "Includes glacier melt",
+  "Lake outlet",
   "22.5 days",
   "24 mm/month",
   "3.2 m/s toward 90°",
@@ -473,6 +493,7 @@ const details = right.target.querySelector(".place-sheet");
 for (const value of ["Month 10", "Regional snow", "Warmest month", "-3.5 °C", "31.0 °C", "Seasonal", "0.50"]) {
   assert.ok(details.textContent.includes(value), value);
 }
+assert.ok(details.textContent.includes("Closed basin"));
 assert.ok(!details.textContent.includes("solstice"));
 assert.equal(details.querySelector('[aria-label="Wind"]'), null);
 assert.equal(details.textContent.includes("Storm suitability"), false);
@@ -491,6 +512,31 @@ assert.equal(right.target.querySelector(".flow-arrow"), null);
 assert.ok(!right.target.textContent.includes("North Fork"));
 assert.ok(right.target.textContent.includes("Volcanic arc"));
 const inland = await project.atlasStudioInspect();
+for (const [basinSurface, label] of [
+  ["overflowing-lake", "Overflowing lake"],
+  ["closed-lake", "Closed saline lake"],
+  ["salt-flat", "Dry salt flat"],
+]) {
+  const dry = basinSurface === "salt-flat";
+  project.atlasStudioInspect = async () => ({
+    hits: [],
+    surface: {
+      ...inland.surface,
+      river: undefined,
+      surface: dry ? "land" : "lake",
+      terrainClimate: {
+        ...inland.surface.terrainClimate,
+        drainage: { basinSurface, closedBasin: true, runoffUmDay: dry ? 0 : null, glacierMelt: false },
+      },
+    },
+  });
+  right.target.querySelector("#atlas-studio-map").dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter" }));
+  await settle();
+  const summary = right.target.querySelector("#atlas-pane-inspect .place").textContent;
+  assert.ok(summary.includes(label));
+  assert.ok(summary.includes("Closed basin"));
+  assert.equal(summary.includes("Mean runoff"), dry);
+}
 project.atlasStudioInspect = async () => ({
   hits: [],
   surface: {
@@ -501,6 +547,7 @@ project.atlasStudioInspect = async () => ({
     elevationMm: -2050000,
     terrainClimate: {
       ...inland.surface.terrainClimate,
+      drainage: undefined,
       marine: { depthMm: 2050000, temperatureCentiC: -180, currentUmS: [-130000, 0], setting: "Subduction margin" },
       season: {
         month: 10,
@@ -526,6 +573,7 @@ for (const value of [
 ]) {
   assert.ok(marine.textContent.includes(value), marine.textContent);
 }
+assert.ok(!marine.textContent.includes("Mean runoff"));
 assert.ok(!marine.textContent.includes("Regional snow"));
 // Keep the pinned site and re-read it through the new session token.
 const winterSample = await project.atlasStudioInspect();

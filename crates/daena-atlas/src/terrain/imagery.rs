@@ -342,6 +342,11 @@ fn bilinear_field(terrain: &AtlasTerrain, cells: [u32; 4], weights: [f64; 4]) ->
             field.wet_w += weight;
         }
     }
+    // Keep the dry crust on the basin floor. A distant salt-flat tap
+    // should not bleach the surrounding slopes or suppress their relief.
+    if field.salt_w > 0. {
+        field.salt_w = smoothstep(0.20, 0.75, field.salt_w);
+    }
     field
 }
 
@@ -541,8 +546,7 @@ fn blend_water(
             ocean_linear(terrain, shade, cells, weights, light),
         )
     } else if let Some(lake) = shade.lake {
-        let biome = Biome::from_u8(terrain.surface.biome_class[lake.cell]);
-        let colour = if matches!(biome, Some(Biome::SaltLake | Biome::SaltFlat)) {
+        let colour = if !terrain.surface.fresh_lake(lake.cell as u32) {
             salt_lake_colour(lake.depth, light)
         } else {
             lake_colour(lake.depth, light)
@@ -981,7 +985,7 @@ fn ice_classes(terrain: &AtlasTerrain, cells: [u32; 4], weights: [f64; 4]) -> (f
         if Biome::from_u8(terrain.surface.biome_class[index]) == Some(Biome::IceSheet) {
             sheet += weight;
         }
-        if terrain.ice_interior[index] != 0 {
+        if terrain.ice[index] == 2 {
             interior += weight;
         }
     }

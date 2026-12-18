@@ -410,8 +410,12 @@ Terrain sessions also serve `ice-edge` GeoJSON from the same 50% cover
 threshold used by the raster and inspect. Wind and ocean arrows point in
 the direction of flow. Lake shores combine the canonical
 lake level with interpolated support from cells of the same basin.
-Streams follow the displayed terrain, with fewer small branches in very
-flat or dry cells. These tributaries carry no physical or authored claims.
+Streams follow the displayed terrain. Their density responds to the
+epoch’s mean runoff and relief. They carry no physical or authored claims.
+Teal channels mark lake outlets and cyan channels mark local glacier
+melt inputs. Inspect distinguishes overflowing lakes, closed saline lakes
+and dry salt flats from the ultimate destination of the drainage network.
+Runoff is an estimated local depth per 24 hours averaged over one orbit.
 
 Regional Web Mercator Imagery PNGs with schema 2 share Studio's terrain,
 vector geometry and layer order. The panel preserves the projected aspect

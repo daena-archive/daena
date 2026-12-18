@@ -710,6 +710,12 @@ export interface AtlasStudioInspectHit {
 }
 export interface AtlasStudioSurfaceSample {
   terrainClimate?: {
+    drainage?: {
+      basinSurface: "overflowing-lake" | "closed-lake" | "salt-flat" | null;
+      closedBasin: boolean;
+      runoffUmDay: number | null;
+      glacierMelt: boolean;
+    };
     marine?: {
       depthMm: number;
       setting: string;
@@ -737,6 +743,7 @@ export interface AtlasStudioSurfaceSample {
     meanDepthMm: number;
     speedMmS: number;
     dischargeLS: number;
+    source?: "lake-outlet" | "glacier-melt";
     bearingDeg: number;
   };
   lonMicro: number;

@@ -24,10 +24,11 @@ makes geography, not who owns it.
 ## Delivery order
 
 [Atlas 8a](#8a-river-geometry), [8b](#8b-material-and-structure),
-[8c](#8c-vegetation-snow-and-treelines), [8d](#8d-seasons) and
-[8e](#8e-oceans) bring rivers, geology, local climate, seasons and oceans
-to Studio and regional Imagery exports. Continue with
-[8f, tributaries and lake outlets](#atlas-and-studio-priorities).
+[8c](#8c-vegetation-snow-and-treelines), [8d](#8d-seasons),
+[8e](#8e-oceans) and [8f](#8f-tributaries-and-lake-outlets) bring rivers,
+geology, local climate, seasons, oceans and inland drainage to Studio
+and regional Imagery exports. Continue with inspection and thematic
+layers in [phase 9](#atlas-and-studio-priorities).
 The next three sections record the earlier deliveries.
 
 ### 3c. Preserve the visible layers
@@ -89,8 +90,10 @@ uses downhill bypasses where available and connects the next pit by
 the least additional ascent. Neighbouring pits can drain through the
 same breach. Equal costs favour fewer climbs, then fewer steps.
 A bend keyed to each grid link precedes smoothing. Joins stay fixed.
-Very flat cells (maximum neighbour relief below 0.5 m/km) use the same
-doubled threshold as dry cells. Streams remain display-only.
+Very flat cells (maximum neighbour relief below 0.5 m/km) double the
+threshold. [Phase 8f](#8f-tributaries-and-lake-outlets) replaces the dry
+cell threshold with a continuous response to runoff. Streams remain
+display-only.
 
 A lake reaches only as far as its level and the quarter-weight contour
 of its own wet cells allow. This rounds isolated lakes without changing
@@ -142,7 +145,7 @@ and use the same captured world, epoch and layer selection throughout.
 | [8c](#8c-vegetation-snow-and-treelines) | Use the planet's temperature extremes, elevation response and moisture for vegetation, snow and treelines. | Compare worlds with different gravity, pressure, tilt and maritime exposure. |
 | [8d](#8d-seasons) | Add a season control independent of epoch, seasonal snow, sea ice cover and thickness, ice edges, vegetation and wind. | Match local seasons to orbital timing. Keep river dimensions at orbital mean until seasonal flows exist. |
 | [8e](#8e-oceans) | Show bathymetric structure, contrasting margins, islands, currents and marine temperature. | Preserve water connectivity and distinguish shelves, trenches and deep basins. Defer regional salinity colours until regional budgets exist. |
-| 8f | Tie tributary density to runoff and terrain. Distinguish lake outlets, closed basins, salt flats and meltwater. | Keep connections stable across zooms. Defer depositional features until sediment transport can support them. |
+| [8f](#8f-tributaries-and-lake-outlets) | Tie tributary density to runoff and terrain. Distinguish lake outlets, closed basins, salt flats and meltwater. | Keep connections stable across zooms. Defer depositional features until sediment transport can support them. |
 | 9 | Complete inspection and thematic layers, beginning with biome, geology, hydrology and seasonal climate. | Show unavailable measurements explicitly. Match point readings, units and legends to the captured epoch and season. |
 | 10 | Complete cartography, exports and renderer consolidation. | Preserve saved selections, layer order, native save and cancellation, and existing authored work. |
 
@@ -287,6 +290,33 @@ water indicates missing regional temperature data.
 Keep both layers optional and preserve them in terrain presets and
 regional Imagery PNGs. Independent sea surface temperatures, deep
 currents and local salinity await the corresponding engine fields.
+
+### 8f. Tributaries and lake outlets
+
+Use the captured epoch’s runoff after evaporation and snow retention.
+Include the local release of glacier ice delivered from upstream. Divide
+orbital totals by the orbit’s duration in 24-hour days. Keep the same
+mean supply and channel geometry across the season selector.
+
+Below engine resolution, vary tributary density with local supply and
+relief. Carry incoming flow from up to two upstream cells across dry
+ground, including the final link to water. Keep larger branches on flat
+plains and hold crossings, bends and joins fixed across zooms. The display
+weight saturates near 0.25 mm/day to avoid drawing short spurs.
+These streams add visual detail only.
+
+Teal identifies the connection from an overflowing lake to a traced
+river head. Cyan identifies reaches and tributaries in cells receiving
+glacier melt. It makes no claim about the fraction of melt farther
+downstream. A lake can overflow into another closed basin. Inspect
+reports the local surface separately from the final drainage destination.
+Where the rendered bank extends into a water cell, read drainage from
+the strongest contributing land cell. Use the settled lake footprint for
+fresh or saline water and keep dry salt crust on land. Suppress local
+stream trees on salt flats.
+
+Defer deltas, alluvial fans and other depositional forms until the
+engine can account for sediment supply and transport.
 
 ### Earlier roadmap commitments
 
@@ -608,7 +638,7 @@ served by the terrain renderer up to zoom 12. A Studio session is either
 - **Inspect and region proposal** read the terrain's `ToolSurface`. The
   inspect readout shows the detailed elevation, local climate,
   geology on ice-free land and nearby engine river measurements.
-  It includes monthly climate, wind and marine conditions. Storms, generated stream
+  It includes drainage, monthly climate, wind and marine conditions. Storms, generated stream
   measurements and orometry remain outstanding.
 - **Vectors** include the phase 3b coastline, lakes, rivers and contours,
   phase 2b streams and the existing graticule. Imagery turns rivers and
@@ -665,9 +695,10 @@ Its z12 river vectors are 0.4 ms. Geometry is 13.6 MB at n=512 and
 38.6 MB at n=1024, under 64 MB. Tributaries, ice edges, and coast and
 lake contours stay later in phase 2.
 
-**Phase 2b (tributaries below engine resolution).** Streams are routed
-over `h(p)`. They are not carved, so the raster is unchanged. Each land
-cell (not ocean, not a wet lake, not ice) builds one tree on a jittered
+**Phase 2b (tributaries below engine resolution).** Stream vectors follow
+`h(p)` without carving the raster. Each ice-free land cell outside the
+settled lake and salt flat footprints with local or incoming supply
+builds one tree on a jittered
 `k × k` grid, `k = clamp(round(cell_m / 1200 m), 4, 16)`, in the tangent
 frame at the cell centre. Heights are `sample_pixel` at
 `ground_m = spacing / 2`, so the tree does not depend on zoom. A node
@@ -685,13 +716,11 @@ river outlet ends on the nearest centre-line point. Trees sit in a
 is about 52 MiB. `R0` and the exit weight sit in a side map, 512 KiB
 at 65536 cells. Grid cores are scratch and capped at 2048. The bytes
 do not depend on the cache or the thread count. Tiles below z8 are
-empty. Accumulation thresholds, doubled where `P/PET < 0.3`, and the
-stricter of the two cells is used on both sides of a shared edge:
-`k²/2` at z8–9 and `k` from z10 up, including z12. A z12 value of 2
-drew two-node spikes and star junctions. Release n=512, cold cache:
-auto streams z8 9.1 ms and z12 2.7 ms; the highest land is 4.7 ms and
-0.07 ms. All are under 15 ms. On the n=64 fixture, 2.0% of routed
-steps rise. Of the steps z12 draws, 18.5% rise; those are pit outlets.
+empty. Phase 8f weights the grid contributions by the square root of
+local supply up to the density cap. Thresholds in fully supplied nodes
+are `k²/2` at z8–9 and `k` from z10 up, doubled on very flat terrain.
+Both sides of a shared edge use the stricter threshold. Keep the z10
+threshold at z12 to avoid short spikes and star junctions.
 
 ## Open questions
 
@@ -702,9 +731,8 @@ steps rise. Of the steps z12 draws, 18.5% rise; those are pit outlets.
   - keep `PinShoreline` and `LockPath`, as zones where detail is suppressed
     or a path is carved;
   - retire `ForceLake`, because lakes are canonical.
-- **Tributary density.** The density should follow the climate's runoff,
-  which needs a calibration target (drainage density against Earth values).
-  The realism checks can supply that.
+- **Tributary density.** Revisit the display cap and local drainage density
+  when the engine resolves differences in infiltration and substrate.
 - **Zoom 12 at `n = 512`.** It means 9 octaves below a 20 km cell. Phase 1
   should show whether that still looks natural or needs more terrain-class
   variety.

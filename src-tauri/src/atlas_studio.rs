@@ -12,15 +12,14 @@ use daena_atlas::overlay::{
     hit_test_features, polygon_from_micro_rings, AtlasInspectResult, AuthoredFeature, OverlayHit,
 };
 use daena_atlas::studio::{
-    render_studio_tile_with_style_overlays, tile_count, AtlasStudioSceneRequestV1,
-    AtlasStudioTileRequestV1, CODE_STUDIO_CANCELLED, CODE_STUDIO_EXPIRED,
-    CODE_STUDIO_PROTOCOL_DENIED, CODE_STUDIO_RESOURCE_LIMIT, CODE_STUDIO_STALE,
-    CODE_STUDIO_TILE_FAILED, CODE_STUDIO_TILE_INVALID, STUDIO_MAX_DEVICE_SCALE, STUDIO_MAX_ZOOM,
-    STUDIO_TILE_SIZE,
+    render_studio_tile_with_style_overlays, AtlasStudioSceneRequestV1, AtlasStudioTileRequestV1,
+    CODE_STUDIO_CANCELLED, CODE_STUDIO_EXPIRED, CODE_STUDIO_PROTOCOL_DENIED,
+    CODE_STUDIO_RESOURCE_LIMIT, CODE_STUDIO_STALE, CODE_STUDIO_TILE_FAILED,
+    CODE_STUDIO_TILE_INVALID, STUDIO_MAX_DEVICE_SCALE, STUDIO_MAX_ZOOM, STUDIO_TILE_SIZE,
 };
 use daena_atlas::terrain::{
-    render_terrain_tile_png, render_terrain_vector_tile, terrain_style_for, AtlasTerrain,
-    TerrainStyle, TerrainVectorLayer, TerrainVectors, TERRAIN_MAX_ZOOM,
+    render_terrain_tile_png, render_terrain_vector_tile, AtlasTerrain, TerrainStyle,
+    TerrainVectorLayer, TerrainVectors, TERRAIN_MAX_ZOOM,
 };
 use daena_atlas::{
     prepare_from_source_with_structure, AtlasError, AtlasPhase, AtlasPreparedScene, AtlasProgress,
@@ -255,14 +254,14 @@ struct StudioSession {
 /// What inspect and region proposal read for one session.
 enum InspectScene {
     Legacy(Arc<AtlasPreparedScene>),
-    Terrain(Arc<AtlasTerrain>),
+    Terrain(Arc<AtlasTerrain>, TerrainStyle),
 }
 
 impl InspectScene {
     fn tool_surface(&self) -> &daena_physical::engine::ToolSurface {
         match self {
             Self::Legacy(prepared) => &prepared.surface,
-            Self::Terrain(terrain) => terrain.surface(),
+            Self::Terrain(terrain, _) => terrain.surface(),
         }
     }
 }
@@ -271,7 +270,7 @@ impl SessionBody {
     fn inspect_scene(&self) -> InspectScene {
         match self {
             Self::Legacy { prepared, .. } => InspectScene::Legacy(prepared.clone()),
-            Self::Terrain { terrain, .. } => InspectScene::Terrain(terrain.clone()),
+            Self::Terrain { terrain, style, .. } => InspectScene::Terrain(terrain.clone(), *style),
         }
     }
 }
@@ -1255,7 +1254,7 @@ pub async fn project_atlas_studio_open(
     }
     let (mut capture, generation) = with_read_project(state, move |project| {
         let capture = capture_studio_session(project, input.request)?;
-        let generation = if terrain_style_for(&capture.scene.style_id).is_some() {
+        let generation = if capture.scene.terrain_style().is_some() {
             Some(super::physical_generation_for_map(
                 project,
                 &capture.session.map_entity_id,
@@ -1301,7 +1300,7 @@ pub async fn project_atlas_studio_open(
         .lock()
         .map_err(|_| "atlas studio state is unavailable".to_string())?
         .prepared_scene(&prepared_key);
-    let body = if let Some(terrain_style) = terrain_style_for(&capture.scene.style_id) {
+    let body = if let Some(terrain_style) = capture.scene.terrain_style() {
         let generation = generation.ok_or_else(|| {
             format!("{CODE_STUDIO_TILE_FAILED}: atlas studio terrain generation is missing")
         })?;
@@ -1348,7 +1347,12 @@ pub async fn project_atlas_studio_open(
         SessionBody::Terrain {
             terrain: Arc::new(
                 terrain
-                    .for_month(capture.scene.season_month)
+                    .for_month(
+                        terrain_style
+                            .theme()
+                            .and_then(|t| t.fixed_month())
+                            .or(capture.scene.season_month),
+                    )
                     .with_marine_temperature(
                         capture
                             .scene
@@ -1558,6 +1562,15 @@ pub struct AtlasStudioInspectInput {
     pub zoom: u32,
 }
 
+// The session already supplies the correct zoom cap. The legacy tile
+// validator rejects terrain zooms above 8, where local streams appear.
+fn inspect_scale(requested: u32, max_zoom: u32) -> (u32, i32) {
+    let zoom = requested.min(max_zoom);
+    let world_px = i64::from(STUDIO_TILE_SIZE) << zoom;
+    let radius = (360_000_000i64 * 8 / world_px).min(2_000_000) as i32;
+    (zoom, radius)
+}
+
 #[tauri::command]
 pub async fn project_atlas_studio_inspect(
     studio: tauri::State<'_, Arc<Mutex<AtlasStudioManager>>>,
@@ -1579,23 +1592,20 @@ pub async fn project_atlas_studio_inspect(
             session.max_zoom(),
         )
     };
-    let zoom = input.zoom.min(max_zoom);
-    let n = tile_count(zoom).map_err(|error| format!("{}: {}", error.code, error.message))?;
-    let radius = (360_000_000i64 * 8 / (i64::from(STUDIO_TILE_SIZE) * i64::from(n.max(1))))
-        .clamp(25_000, 2_000_000) as i32;
+    let (zoom, radius) = inspect_scale(input.zoom, max_zoom);
     let include_tributaries = scene.active_layer_ids.iter().any(|id| id == "labels")
         || scene.active_layer_ids.iter().any(|id| id == "rivers");
     let surface = match &inspect {
         InspectScene::Legacy(prepared) => prepared.sample_surface(input.lon_micro, input.lat_micro),
-        InspectScene::Terrain(terrain) => {
-            terrain.inspect_sample(input.lon_micro, input.lat_micro, zoom)
+        InspectScene::Terrain(terrain, style) => {
+            terrain.inspect_theme(input.lon_micro, input.lat_micro, zoom, style.theme())
         }
     };
-    let mut features = overlays.as_ref().clone();
+    let mut features = overlays;
     if let (true, InspectScene::Legacy(prepared)) = (include_tributaries, &inspect) {
         for tributary in prepared.drainage.tributaries.iter().take(32) {
             if let Some(first) = tributary.path.first() {
-                features.push(AuthoredFeature {
+                Arc::make_mut(&mut features).push(AuthoredFeature {
                     paint: None,
                     id: tributary.id.clone(),
                     layer_id: "labels".into(),
@@ -1614,7 +1624,7 @@ pub async fn project_atlas_studio_inspect(
     // Prefer its stable source id when picking or naming a channel.
     use daena_physical::hydro_claim;
     let claim = match &inspect {
-        InspectScene::Terrain(_) => surface
+        InspectScene::Terrain(..) => surface
             .river
             .as_ref()
             .and_then(|river| {
@@ -1686,7 +1696,7 @@ pub async fn project_atlas_studio_inspect(
         InspectScene::Legacy(prepared) => {
             inspect_orometry(&prepared.orometry, input.lon_micro, input.lat_micro, radius)
         }
-        InspectScene::Terrain(_) => Vec::new(),
+        InspectScene::Terrain(..) => Vec::new(),
     };
     let orometry_hits = orometry
         .into_iter()
@@ -1775,7 +1785,7 @@ pub(crate) fn region_proposal_geometry(
 #[cfg(test)]
 #[must_use]
 pub(crate) fn studio_render_kind(style_id: &str) -> &'static str {
-    if terrain_style_for(style_id).is_some() {
+    if daena_atlas::terrain::terrain_style_for(style_id).is_some() {
         "terrain"
     } else {
         "legacy"
@@ -1799,6 +1809,20 @@ mod tests {
             .uri(uri)
             .body(Vec::new())
             .unwrap()
+    }
+
+    #[test]
+    fn inspect_scale_tracks_the_session_through_local_stream_zooms() {
+        for z in 9..=12 {
+            let (zoom, radius) = inspect_scale(z, session_max_zoom("terrain"));
+            assert_eq!(zoom, z);
+            assert_eq!(radius, 43945 >> (z - 8));
+        }
+        assert_eq!(
+            inspect_scale(u32::MAX, session_max_zoom("terrain")),
+            (12, 2746)
+        );
+        assert_eq!(inspect_scale(12, session_max_zoom("legacy")), (8, 43945));
     }
 
     #[test]

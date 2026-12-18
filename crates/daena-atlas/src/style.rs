@@ -22,9 +22,20 @@ pub const STORMS_STYLE_ID: &str = "daena-atlas-storms";
 pub const STORM_TRACKS_STYLE_ID: &str = "daena-atlas-storm-tracks";
 pub const BATHYMETRY_STYLE_ID: &str = "daena-atlas-bathymetry";
 pub const HYDROLOGY_STYLE_ID: &str = "daena-atlas-hydrology";
+pub const GEOLOGY_STYLE_ID: &str = "daena-atlas-geology";
+const GEOLOGY_JSON: &str =
+    include_str!("../../../docs/maps/atlas/styles/daena-atlas-geology.v1.json");
+pub const EARTHQUAKE_STYLE_ID: &str = "daena-atlas-earthquake";
+const EARTHQUAKE_JSON: &str =
+    include_str!("../../../docs/maps/atlas/styles/daena-atlas-earthquake.v1.json");
+pub const VOLCANIC_STYLE_ID: &str = "daena-atlas-volcanic";
+const VOLCANIC_JSON: &str =
+    include_str!("../../../docs/maps/atlas/styles/daena-atlas-volcanic.v1.json");
 pub const SPIKE_STYLE_ALIAS: &str = crate::SPIKE_STYLE_ID;
 pub const BUNDLED_FONT_ID: &str = "daena-atlas-bitmap-5x7";
 pub const STYLE_VERSION: u32 = 1;
+pub(crate) const TERRAIN_RAMPS_JSON: &str =
+    include_str!("../../../docs/maps/atlas/styles/terrain-ramps.v1.json");
 
 const RELIEF_JSON: &str =
     include_str!("../../../docs/maps/atlas/styles/daena-atlas-relief.v1.json");
@@ -99,7 +110,7 @@ impl AtlasStyle {
 }
 
 #[must_use]
-pub fn bundled_style_ids() -> [&'static str; 17] {
+pub fn bundled_style_ids() -> [&'static str; 20] {
     [
         IMAGERY_STYLE_ID,
         RELIEF_STYLE_ID,
@@ -116,6 +127,9 @@ pub fn bundled_style_ids() -> [&'static str; 17] {
         STORM_TRACKS_STYLE_ID,
         BATHYMETRY_STYLE_ID,
         HYDROLOGY_STYLE_ID,
+        GEOLOGY_STYLE_ID,
+        EARTHQUAKE_STYLE_ID,
+        VOLCANIC_STYLE_ID,
         ANTIQUE_STYLE_ID,
         POLITICAL_STYLE_ID,
     ]
@@ -125,6 +139,9 @@ pub fn resolve_style_id(id: &str) -> Result<&'static str, AtlasError> {
     match id {
         RELIEF_STYLE_ID | SPIKE_STYLE_ALIAS => Ok(RELIEF_STYLE_ID),
         IMAGERY_STYLE_ID => Ok(IMAGERY_STYLE_ID),
+        GEOLOGY_STYLE_ID => Ok(GEOLOGY_STYLE_ID),
+        EARTHQUAKE_STYLE_ID => Ok(EARTHQUAKE_STYLE_ID),
+        VOLCANIC_STYLE_ID => Ok(VOLCANIC_STYLE_ID),
         ANTIQUE_STYLE_ID => Ok(ANTIQUE_STYLE_ID),
         POLITICAL_STYLE_ID => Ok(POLITICAL_STYLE_ID),
         BIOME_STYLE_ID => Ok(BIOME_STYLE_ID),
@@ -152,6 +169,9 @@ pub fn load_style(id: &str) -> Result<(AtlasStyle, &'static str), AtlasError> {
     let raw = match canonical {
         RELIEF_STYLE_ID => RELIEF_JSON,
         IMAGERY_STYLE_ID => IMAGERY_JSON,
+        GEOLOGY_STYLE_ID => GEOLOGY_JSON,
+        EARTHQUAKE_STYLE_ID => EARTHQUAKE_JSON,
+        VOLCANIC_STYLE_ID => VOLCANIC_JSON,
         ANTIQUE_STYLE_ID => ANTIQUE_JSON,
         POLITICAL_STYLE_ID => POLITICAL_JSON,
         BIOME_STYLE_ID => BIOME_JSON,
@@ -386,7 +406,7 @@ mod tests {
             biome_fill(&biome, crate::control::CLIMATE_CLASS_ARID)
         );
         assert_ne!(biome_fill(&biome, 99), biome.biome_grassland);
-        assert_eq!(bundled_style_ids().len(), 17);
+        assert_eq!(bundled_style_ids().len(), 20);
         let (imagery, imagery_raw) = load_style(IMAGERY_STYLE_ID).unwrap();
         assert_eq!(imagery.id, IMAGERY_STYLE_ID);
         assert_eq!(imagery.frame, relief.frame);

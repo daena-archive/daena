@@ -14,7 +14,9 @@ mod palette;
 mod render;
 mod rivers;
 mod streams;
+mod thematic;
 mod tile;
+pub use thematic::{Theme, ThemeLegend, ThemeReading};
 mod vectors;
 
 use std::sync::{Arc, Mutex};
@@ -60,7 +62,6 @@ pub struct TerrainData {
     amplitude_m: Vec<f32>,
     ocean: Vec<u8>,
     wet: Vec<u8>,
-    lake_level_mm: Vec<i32>,
     /// Vegetation fraction and forest share the biome stands for, averaged
     /// with the cell's neighbours and quantized to `/255`. Single odd cells in
     /// the biome map would otherwise paint as cell-sized blocks at low zoom.
@@ -177,20 +178,11 @@ impl AtlasTerrain {
         let mut elevation_m = Vec::with_capacity(count);
         let mut ocean = Vec::with_capacity(count);
         let mut wet = Vec::with_capacity(count);
-        let mut lake_level_mm = Vec::with_capacity(count);
         for cell in 0..count as u32 {
             let mm = surface.elevation_mm[cell as usize];
             elevation_m.push(mm as f32 / 1000.0);
             ocean.push(u8::from(surface.ocean(cell)));
-            let is_wet = surface.wet_lake(cell);
-            wet.push(u8::from(is_wet));
-            if is_wet {
-                let id = surface.lake_id(cell);
-                let level_mm = surface.lake(id).map(|lake| lake.level_mm).unwrap_or(mm);
-                lake_level_mm.push(level_mm);
-            } else {
-                lake_level_mm.push(0);
-            }
+            wet.push(u8::from(surface.wet_lake(cell)));
         }
         let sea_m = f64::from(surface.sea_level_mm) / 1000.0;
         // Compute eight-neighbour relief independently of the serial surface scan.
@@ -277,7 +269,6 @@ impl AtlasTerrain {
                 amplitude_m,
                 ocean,
                 wet,
-                lake_level_mm,
                 veg_smooth,
                 slope_q,
                 cell_size_m,
@@ -378,6 +369,19 @@ impl AtlasTerrain {
         self.radius_m
     }
 
+    // Wet taps already carry the settled basin id. Look up the captured
+    // level once per tap instead of retaining a duplicate full-world grid.
+    #[inline]
+    fn lake_level_mm(&self, cell: usize) -> i32 {
+        let id = self.surface.lake_id[cell];
+        self.surface
+            .lakes
+            .get(id as usize)
+            .filter(|lake| lake.id == id)
+            .or_else(|| self.surface.lake(id))
+            .map_or(self.surface.elevation_mm[cell], |lake| lake.level_mm)
+    }
+
     fn lake_support(&self, cell: usize, cells: [u32; 4], weights: [f64; 4]) -> f64 {
         // The shared lake ids include dry basin cells. Count only wet taps.
         let lake = self.surface.lake_id[cell];
@@ -403,7 +407,7 @@ impl AtlasTerrain {
             let support = self.lake_support(cell, cells, weights);
             let sample = LakeSample {
                 cell,
-                depth: f64::from(self.lake_level_mm[cell]) / 1000. - height,
+                depth: f64::from(self.lake_level_mm(cell)) / 1000. - height,
                 bank: (support - LAKE_SUPPORT) * self.cell_size_m * LAKE_BANK_GRADE,
             };
             if best.is_none_or(|b| {
@@ -1091,7 +1095,7 @@ impl AtlasTerrain {
         let target = if self.ocean[index] != 0 {
             smooth_min(*height, self.sea_m - CLASS_MARGIN_M, CLASS_SOFTNESS_M)
         } else if self.wet[index] != 0 {
-            let level = f64::from(self.lake_level_mm[index]) / 1000.;
+            let level = f64::from(self.lake_level_mm(index)) / 1000.;
             smooth_min(*height, level - CLASS_MARGIN_M, CLASS_SOFTNESS_M)
         } else {
             let mut target = *height;
@@ -1112,7 +1116,7 @@ impl AtlasTerrain {
                     // before the bank, reaching full strength at the shore.
                     let support = self.lake_support(parent, stencil_cells, stencil_weights);
                     let pull = smoothstep(0., LAKE_SUPPORT, support);
-                    let level = f64::from(self.lake_level_mm[parent]) / 1000.;
+                    let level = f64::from(self.lake_level_mm(parent)) / 1000.;
                     let raised = smooth_max(*height, level + CLASS_MARGIN_M, CLASS_SOFTNESS_M);
                     target = target.max(*height + (raised - *height) * pull);
                 }
@@ -1871,7 +1875,7 @@ mod tests {
             .into_iter()
             .find(|&n| n != TOOL_SURFACE_NONE && !surface.ocean(n))
             .unwrap();
-        let level = f64::from(terrain.lake_level_mm[lake as usize]) / 1000.;
+        let level = f64::from(terrain.lake_level_mm(lake as usize)) / 1000.;
         let sample = |w: f64, h| {
             terrain
                 .lake_at(h, [lake, dry, dry, dry], [w, 1. - w, 0., 0.])

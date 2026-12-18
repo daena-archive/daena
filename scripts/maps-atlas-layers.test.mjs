@@ -80,6 +80,33 @@ const elevation = {
       defaultVisible: !["ice-edge", "wind", "graticule", "ocean-currents"].includes(layer.id),
     })),
 };
+const rain = {
+  ...elevation,
+  styleId: "daena-atlas-precipitation",
+  legend: {
+    title: "Precipitation",
+    unit: "mm/orbit",
+    stops: [
+      ["0", [200, 155, 120]],
+      ["3000", [30, 72, 150]],
+    ],
+    classes: [["Ocean", [43, 83, 112]]],
+  },
+};
+rain.monthlyLegend = { ...rain.legend, title: "Regional precipitation", unit: "mm/month" };
+const winter = {
+  ...rain,
+  styleId: "daena-atlas-precipitation-nh-winter",
+  legend: rain.monthlyLegend,
+  fixedMonth: 10,
+  monthlyLegend: null,
+};
+const geology = {
+  ...elevation,
+  styleId: "daena-atlas-geology",
+  terrainOnly: true,
+  legend: { title: "Exposed material", unit: "", stops: [], classes: [["Shale", [100, 142, 134]]] },
+};
 const overlay = "00000000-0000-4000-8000-000000000002";
 const initial = terrainLayers(imagery);
 const mixed = toggleLayer(toggleLayer(initial, "streams"), "contours");
@@ -158,8 +185,8 @@ Object.assign(project, {
     maxHeightPx: 4096,
     maxPixelCount: 33554432,
     timeModes: ["physical-offset-year"],
-    styles: [imagery.styleId, elevation.styleId],
-    terrainStyles: [imagery, elevation],
+    styles: [imagery.styleId, elevation.styleId, rain.styleId, winter.styleId, geology.styleId],
+    terrainStyles: [imagery, elevation, rain, winter, geology],
     layers: [overlayLayer],
     presets: presets.map(({ id, name }) => ({ id, name })),
   }),
@@ -354,9 +381,35 @@ for (const expected of [[overlay, "contours", "ocean-currents", "rivers", "sea-t
   assert.ok(!save.disabled);
   await unmount(panel.component);
   const [style, presetChooser] = left.target.querySelectorAll(".style-field select");
+  const interpolates = () => left.map.getLayers().item(0).getSource().getInterpolate();
+  assert.equal(interpolates(), true);
+  await choose(style, rain.styleId);
+  const seasonField = left.target.querySelector('[aria-label="Season"]');
+  await choose(seasonField, "0");
+  assert.equal(interpolates(), false);
+  const key = () => left.target.querySelector('[aria-label="Map legend"]');
+  assert.match(key().textContent, /mm\/orbit/);
+  assert.match(key().textContent, /Ocean/);
+  await choose(seasonField, "4");
+  assert.match(key().textContent, /mm\/month/);
+  const legacyButton = [...left.target.querySelectorAll("button")].find((b) =>
+    b.textContent.includes("Use legacy layers"),
+  );
+  legacyButton.click();
+  await tick();
+  assert.equal(left.api.exportView().schemaVersion, 1);
+  assert.ok(!left.target.querySelector('[aria-label="Season"]'));
+  legacyButton.click();
+  await tick();
+  assert.equal(left.api.exportView().schemaVersion, 2);
+  await choose(style, winter.styleId);
+  assert.equal(left.target.querySelector('[aria-label="Season"]').disabled, true);
+  assert.equal(left.api.exportView().seasonMonth, 10);
   await choose(style, elevation.styleId);
+  assert.equal(left.target.querySelector('[aria-label="Season"]').disabled, false);
   assert.equal(left.api.exportView().styleId, elevation.styleId);
   await choose(presetChooser, preset.id);
+  assert.equal(interpolates(), true);
   assert.equal(opens.at(-1).styleId, imagery.styleId);
   assert.equal(opens.at(-1).seasonMonth, 4);
   assert.deepEqual(opens.at(-1).activeLayerIds, expected);
@@ -383,7 +436,7 @@ for (const expected of [[overlay, "contours", "ocean-currents", "rivers", "sea-t
   const worldSeed = left.api.exportView();
   worldSeed.activeLayerIds = [...worldSeed.activeLayerIds, "wind", "ice-edge"];
   const world = await attach(Panel, { mapId: "left", seed: worldSeed });
-  assert.match(world.target.textContent, /Only regional Imagery PNGs/);
+  assert.match(world.target.textContent, /Regional terrain PNGs/);
   assert.match(world.target.textContent, /Imagery prints in Elevation/);
   const render = [...world.target.querySelectorAll("button")].find((button) => button.textContent.trim() === "Render");
   render.click();
@@ -395,12 +448,26 @@ for (const expected of [[overlay, "contours", "ocean-currents", "rivers", "sea-t
     renders.at(-1).activeLayerIds,
     expected.filter((id) => !["sea-temperature", "ocean-currents"].includes(id)),
   );
+  const outputStyle = Array.from(world.target.querySelectorAll("select")).find((select) =>
+    Array.from(select.options).some((option) => option.value === geology.styleId),
+  );
+  await choose(outputStyle, geology.styleId);
+  assert.equal(render.disabled, true);
+  assert.match(world.target.textContent, /needs a regional Web Mercator view/);
+  assert.doesNotMatch(world.target.textContent, /Use legacy export layers/);
   await choose(world.target.querySelector('[aria-label="Export preset"]'), preset.id);
   render.click();
   await settle();
   assert.deepEqual(renders.at(-1).extent, seed.extent);
   assert.equal(renders.at(-1).projection, "web-mercator");
   assert.equal(renders.at(-1).heightPx, 3072);
+  await choose(outputStyle, geology.styleId);
+  assert.equal(render.disabled, false);
+  render.click();
+  await settle();
+  assert.equal(renders.at(-1).styleId, geology.styleId);
+  assert.equal(renders.at(-1).schemaVersion, 2);
+  assert.equal(renders.at(-1).seasonMonth, 4);
   await unmount(world.component);
 }
 // Legacy presets did not record terrain switches. Studio uses that style's defaults.
@@ -415,7 +482,24 @@ assert.deepEqual(left.api.exportView().activeLayerIds, [overlay, "rivers", "stre
 assert.equal(left.api.exportView().seasonMonth, undefined);
 await choose(right.target.querySelector('[aria-label="Season"]'), "10");
 // Inspect a channel via the same Enter key path as the desktop map.
-right.map.getPixelFromCoordinate = () => [200, 120];
+const worldWidth = 40_075_016.68557849;
+right.map.getView().setCenter([worldWidth * 2, 0]);
+right.map.getPixelFromCoordinate = ([x]) => {
+  assert.ok(Math.abs(x - worldWidth * 2) < 1, "hit-test the visible world copy");
+  return [200, 120];
+};
+right.map.getView().setZoom(10.85);
+right.map.dispatchEvent("moveend");
+const hitBefore = right.map.forEachFeatureAtPixel;
+right.map.forEachFeatureAtPixel = (_pixel, read, options) => {
+  const targets = right.map
+    .getLayers()
+    .getArray()
+    .filter((l) => options.layerFilter(l));
+  assert.equal(targets.length, 1);
+  assert.equal(targets[0].getZIndex(), 4.5);
+  return read({ get: (key) => ({ order: 3, accumulation: 64, source: "glacier-melt" })[key] });
+};
 const reading = {
   id: "river:c7",
   source: "lake-outlet",
@@ -425,47 +509,60 @@ const reading = {
   dischargeLS: 207000,
   bearingDeg: 90,
 };
-project.atlasStudioInspect = async () => ({
-  hits: [{ kind: "physical-river", id: reading.id, label: "North Fork", layerId: "rivers", derived: false }],
-  surface: {
-    river: reading,
-    geology: { material: "Volcanic rock", setting: "Volcanic arc" },
-    surface: "land",
-    climate: "forest",
-    elevationMm: 20000,
-    waterSurfaceMm: 0,
-    windEastMilli: 3200,
-    windNorthMilli: 0,
-    terrainClimate: {
-      drainage: { basinSurface: null, closedBasin: true, runoffUmDay: 256, glacierMelt: true },
-      season: {
-        month: 10,
-        durationMilliDays: 22500,
-        temperatureCentiC: -150,
-        landSnowPpm: 400000,
-        landPrecipitationMm: 24,
+let inspectZoom;
+project.atlasStudioInspect = async (_token, _lng, _lat, zoom) => {
+  inspectZoom = zoom;
+  return {
+    hits: [{ kind: "physical-river", id: reading.id, label: "North Fork", layerId: "rivers", derived: false }],
+    surface: {
+      river: reading,
+      geology: { material: "Volcanic rock", setting: "Volcanic arc" },
+      surface: "land",
+      climate: "forest",
+      elevationMm: 20000,
+      waterSurfaceMm: 0,
+      windEastMilli: 3200,
+      windNorthMilli: 0,
+      terrainClimate: {
+        thematic: { title: "Earthquake hazard", value: "23.75 % of scale", color: [200, 135, 43] },
+        hazardPpm: [237500, 551100],
+        landform: { slopePpm: 56000, reliefM: 390, localHigh: true },
+        drainage: { basinSurface: null, closedBasin: true, runoffUmDay: 256, glacierMelt: true },
+        season: {
+          month: 10,
+          durationMilliDays: 22500,
+          temperatureCentiC: -150,
+          landSnowPpm: 400000,
+          landPrecipitationMm: 24,
+        },
+        warmestMonthCentiC: 2750,
+        coldestMonthCentiC: -350,
+        elevationAdjustmentCentiC: -180,
+        petMm: 1400,
       },
-      warmestMonthCentiC: 2750,
-      coldestMonthCentiC: -350,
-      elevationAdjustmentCentiC: -180,
-      petMm: 1400,
+      seasonalRangeCentiC: 3100,
+      freeze: "seasonal",
+      biomeReason: "Annual climate",
+      temperatureCentiC: 1200,
+      precipitationMm: 700,
     },
-    seasonalRangeCentiC: 3100,
-    freeze: "seasonal",
-    biomeReason: "Annual climate",
-    temperatureCentiC: 1200,
-    precipitationMm: 700,
-  },
-});
+  };
+};
 right.target.querySelector("#atlas-tab-inspect").click();
 await tick();
 right.target.querySelector("#atlas-studio-map").dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter" }));
 await settle();
+assert.equal(inspectZoom, 11);
 const place = right.target.querySelector("#atlas-pane-inspect .place");
 for (const value of ["120 m", "2.3 m", "0.75 m/s", "207 m³/s", "90° from north", "Volcanic rock", "Volcanic arc"]) {
   assert.ok(place.textContent.includes(value), value);
 }
 for (const value of [
+  "Order 3 · weight 64",
+  "Unavailable for small streams",
+  "5.60%",
+  "390 m · local summit",
+  "23.75 % of scale",
   "Closed basin",
   "0.256 mm/day",
   "Includes glacier melt",
@@ -483,6 +580,20 @@ for (const value of [
 ]) {
   assert.ok(place.textContent.includes(value), value);
 }
+right.map.getView().setZoom(12);
+right.map.dispatchEvent("moveend");
+await settle();
+assert.equal(inspectZoom, 12);
+const streamHit = right.map.forEachFeatureAtPixel;
+right.map.forEachFeatureAtPixel = () => undefined;
+right.map.dispatchEvent("rendercomplete");
+await tick();
+assert.doesNotMatch(place.textContent, /Order 3/);
+right.map.forEachFeatureAtPixel = streamHit;
+right.map.dispatchEvent("rendercomplete");
+await tick();
+assert.match(place.textContent, /Order 3/);
+right.map.forEachFeatureAtPixel = hitBefore;
 assert.equal(place.querySelector(".flow-arrow").style.transform, "rotate(90deg)");
 assert.ok(right.target.textContent.includes("Name North Fork"));
 Array.from(right.target.querySelectorAll(".pick-overlay button"))
@@ -494,6 +605,7 @@ for (const value of ["Month 10", "Regional snow", "Warmest month", "-3.5 °C", "
   assert.ok(details.textContent.includes(value), value);
 }
 assert.ok(details.textContent.includes("Closed basin"));
+assert.ok(details.textContent.includes("Volcanic hazard"));
 assert.ok(!details.textContent.includes("solstice"));
 assert.equal(details.querySelector('[aria-label="Wind"]'), null);
 assert.equal(details.textContent.includes("Storm suitability"), false);

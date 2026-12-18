@@ -125,9 +125,13 @@ const exportChanged = $derived(
 let seedProjection = $state<"equirectangular" | "web-mercator">("equirectangular");
 let seedExtent = $state<AtlasRenderRequest["extent"] | null>(null);
 let seedUnlock = $state(false);
-const regionalImagery = $derived(
-  useTerrain && styleId === TERRAIN_IMAGERY_STYLE_ID && seedProjection === "web-mercator",
+const regionalTerrain = $derived(
+  useTerrain &&
+    (styleId === TERRAIN_IMAGERY_STYLE_ID || Boolean(terrainStyle?.legend)) &&
+    seedProjection === "web-mercator",
 );
+const needsRegion = $derived(terrainStyle?.terrainOnly && !regionalTerrain);
+const selectedMonth = $derived(terrainStyle?.fixedMonth ?? seasonMonth);
 const outputSizes = $derived.by(() => {
   const extent = seedProjection === "web-mercator" ? seedExtent : null;
   const sizes = PRESETS.map(({ label, width, height }) => ({
@@ -173,7 +177,7 @@ function applySeed(next: AtlasRenderRequest | null) {
 
 function configureLayers(terrain: boolean, ids?: string[]) {
   if (!capabilities) return;
-  useTerrain = terrain && Boolean(terrainStyle);
+  useTerrain = Boolean(terrainStyle && (terrain || terrainStyle.terrainOnly));
   const choices = capabilities.layers
     .filter((layer) => !useTerrain || layer.role === "vector")
     .map((layer) => ({
@@ -264,10 +268,10 @@ function request(width: number, height: number): AtlasRenderRequest {
     // Legacy prints can preserve the selection in a preset, but their
     // image provenance should only claim layers the renderer accepts.
     activeLayerIds:
-      useTerrain && !regionalImagery
+      useTerrain && !regionalTerrain
         ? selection.activeLayerIds.filter((id) => !regionalLayers.includes(id))
         : selection.activeLayerIds,
-    ...(regionalImagery && seasonMonth ? { seasonMonth } : {}),
+    ...(regionalTerrain && selectedMonth ? { seasonMonth: selectedMonth } : {}),
     offsetYears,
     algorithmVersion: ATLAS_DETAIL_ALGORITHM_VERSION,
     level: "detailed",
@@ -350,6 +354,12 @@ function schedulePreview() {
 }
 
 async function runPreview() {
+  if (needsRegion) {
+    busyPreview = false;
+    previewUrl = "";
+    previewJob = null;
+    return;
+  }
   if (!capabilities?.supported) return;
   const id = crypto.randomUUID();
   previewRequestId = id;
@@ -367,7 +377,7 @@ async function runPreview() {
 }
 
 async function runExport() {
-  if (oversized || startingExport || exportBusy()) return;
+  if (needsRegion || oversized || startingExport || exportBusy()) return;
   const snapshot = request(widthPx, heightPx);
   startingExport = true;
   notice = "";
@@ -407,7 +417,7 @@ async function savePreset() {
       detail: { algorithmVersion: ATLAS_DETAIL_ALGORITHM_VERSION, level: "detailed", variant: 0 },
       style: { id: styleId, version: 1 },
       ...presetSelection(selection),
-      ...(useTerrain && seasonMonth ? { seasonMonth } : {}),
+      ...(useTerrain && selectedMonth ? { seasonMonth: selectedMonth } : {}),
       viewport:
         seedProjection === "web-mercator"
           ? { kind: "region", projection: seedProjection, extent: seedExtent }
@@ -540,14 +550,15 @@ onDestroy(() => {
     </div>
     {#if terrainStyle}
       <div class="preview-note">
-        {#if regionalImagery}
-          Regional Imagery uses Studio terrain and saved overlays. Detail follows the output scale up to zoom 12.
-          Streams appear from zoom 8. Text labels are omitted.
+        {#if needsRegion}
+          This map needs a regional Web Mercator view. Zoom in on the desired region in Studio before exporting.
+        {:else if regionalTerrain}
+          Regional {terrainStyle.legend ? styleLabel(styleId) : "Imagery"} uses Studio terrain and saved overlays. Detail
+          follows the output scale up to zoom 12. Streams appear from zoom 8. Text labels are omitted.
         {:else}
           Preview and export use the older terrain renderer.
           {#if useTerrain && (seasonMonth || selection.activeLayerIds.some((id) => regionalLayers.includes(id)))}
-            Presets keep season, ice edge, wind, sea temperature and current settings. Only regional Imagery PNGs show
-            them.
+            Presets keep season, ice edge, wind, sea temperature and current settings. Regional terrain PNGs show them.
           {/if}
           {#if styleId === TERRAIN_IMAGERY_STYLE_ID}Imagery prints in Elevation colours.{/if}
           {#if streamsRequested}Studio streams are saved in presets but omitted from the image.{/if}
@@ -556,17 +567,18 @@ onDestroy(() => {
           {#if useTerrain && selection.activeLayerIds.includes("contours")}Contours show underwater depths only.{/if}
           River paths, shorelines and detail can differ from Studio.
         {/if}
-        <button type="button" onclick={() => changeStyle(styleId, !useTerrain)}>
-          {useTerrain ? "Use legacy export layers" : "Use Studio layer defaults"}
-        </button>
+        {#if !terrainStyle.terrainOnly}<button type="button" onclick={() => changeStyle(styleId, !useTerrain)}>
+            {useTerrain ? "Use legacy export layers" : "Use Studio layer defaults"}
+          </button>{/if}
       </div>
     {/if}
-    {#if regionalImagery}
+    {#if regionalTerrain}
       <label
         >Season
         <select
           aria-label="Export season"
-          value={String(seasonMonth)}
+          disabled={Boolean(terrainStyle?.fixedMonth)}
+          value={String(selectedMonth)}
           onchange={(event) => {
             seasonMonth = Number(event.currentTarget.value);
             schedulePreview();
@@ -689,7 +701,7 @@ onDestroy(() => {
       <button
         type="button"
         class="primary"
-        disabled={!capabilities?.supported || oversized || startingExport || exportBusy()}
+        disabled={!capabilities?.supported || needsRegion || oversized || startingExport || exportBusy()}
         onclick={() => void runExport()}>Render</button>
       <button type="button" onclick={() => void cancel(exportJob ?? previewJob)}>Cancel render</button>
       <button

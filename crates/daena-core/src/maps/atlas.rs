@@ -167,6 +167,10 @@ impl AtlasStudioSessionRequestV1 {
         if self.schema_version == TERRAIN_SELECTION_VERSION {
             validate_terrain_layers(&self.style_id, &layers)
                 .map_err(|err| studio_invalid(err.message))?;
+        } else if daena_atlas::terrain::Theme::for_id(&self.style_id)
+            .is_some_and(|t| t.terrain_only())
+        {
+            return Err(studio_invalid("this style requires terrain layers"));
         } else if layers.is_empty() {
             layers = ATLAS_DEFAULT_VISIBLE_LAYER_IDS
                 .iter()
@@ -179,7 +183,13 @@ impl AtlasStudioSessionRequestV1 {
             schema_version: self.schema_version,
             map_entity_id: self.map_entity_id,
             offset_years: self.offset_years,
-            season_month: self.season_month,
+            season_month: if self.schema_version == TERRAIN_SELECTION_VERSION {
+                daena_atlas::terrain::Theme::for_id(&self.style_id)
+                    .and_then(|t| t.fixed_month())
+                    .or(self.season_month)
+            } else {
+                None
+            },
             algorithm_version: daena_atlas::ATLAS_DETAIL_ALGORITHM_VERSION,
             level: self.level,
             variant: 0,
@@ -317,6 +327,10 @@ pub struct TerrainStyleCapability {
     pub style_id: String,
     pub max_zoom: u32,
     pub layers: Vec<AtlasLayerChoice>,
+    pub legend: Option<daena_atlas::terrain::ThemeLegend>,
+    pub monthly_legend: Option<daena_atlas::terrain::ThemeLegend>,
+    pub fixed_month: Option<daena_physical::engine::OrbitalMonth>,
+    pub terrain_only: bool,
 }
 
 fn terrain_capability(style_id: &str) -> Option<TerrainStyleCapability> {
@@ -338,14 +352,29 @@ fn terrain_capability(style_id: &str) -> Option<TerrainStyleCapability> {
                 "contours" => "Contours".into(),
                 _ => role_name(role),
             },
-            default_visible: matches!(role, "rivers" | "streams")
-                || (style == TerrainStyle::Relief
-                    && matches!(role, "coastlines" | "lakes" | "contours")),
+            default_visible: match style.theme() {
+                Some(daena_atlas::terrain::Theme::Hydrology) => {
+                    matches!(role, "coastlines" | "lakes" | "rivers" | "streams")
+                }
+                Some(_) => role == "coastlines",
+                None => {
+                    matches!(role, "rivers" | "streams")
+                        || (style == TerrainStyle::Relief
+                            && matches!(role, "coastlines" | "lakes" | "contours"))
+                }
+            },
         })
         .collect();
     Some(TerrainStyleCapability {
         style_id: style_id.into(),
         max_zoom: TERRAIN_MAX_ZOOM,
+        legend: style.theme().map(|t| t.legend(false)),
+        monthly_legend: style.theme().and_then(|t| {
+            let monthly = t.legend(true);
+            (monthly != t.legend(false)).then_some(monthly)
+        }),
+        fixed_month: style.theme().and_then(|t| t.fixed_month()),
+        terrain_only: style.theme().is_some_and(|t| t.terrain_only()),
         layers,
     })
 }
@@ -560,22 +589,26 @@ pub fn validate_presets(value: &Value) -> Result<(), CoreError> {
                 ));
             }
         }
+        let style = preset
+            .pointer("/style/id")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
         if let Some(version) = object.get("layerSelectionVersion") {
             if version.as_u64() != Some(u64::from(TERRAIN_SELECTION_VERSION)) {
                 return Err(CoreError::Validation(
                     "unsupported atlas layer selection version".into(),
                 ));
             }
-            let style = preset
-                .pointer("/style/id")
-                .and_then(Value::as_str)
-                .unwrap_or_default();
             let roles: Vec<String> = serde_json::from_value(preset["activeLayerIds"].clone())
                 .map_err(|_| {
                     CoreError::Validation("terrain presets require activeLayerIds".into())
                 })?;
             validate_terrain_layers(style, &roles)
                 .map_err(|err| CoreError::Validation(err.message))?;
+        } else if daena_atlas::terrain::Theme::for_id(style).is_some_and(|t| t.terrain_only()) {
+            return Err(CoreError::Validation(
+                "this style requires terrain layers".into(),
+            ));
         }
         if preset.pointer("/viewport/kind").and_then(Value::as_str) == Some("region")
             && preset
@@ -1649,7 +1682,7 @@ mod tests {
         assert!(supported.styles.contains(&"daena-atlas-hydrology".into()));
         assert!(supported.supports_studio);
         assert_eq!(supported.studio_max_zoom, 8);
-        assert_eq!(supported.terrain_styles.len(), 2);
+        assert_eq!(supported.terrain_styles.len(), 18);
         for style in &supported.terrain_styles {
             assert_eq!(style.max_zoom, 12);
             let defaults = style
@@ -1658,7 +1691,14 @@ mod tests {
                 .filter(|l| l.default_visible)
                 .map(|l| l.id.as_str())
                 .collect::<Vec<_>>();
-            if style.style_id == RELIEF_STYLE_ID {
+            if let Some(legend) = &style.legend {
+                assert!(!legend.classes.is_empty() || !legend.stops.is_empty());
+                if style.style_id == daena_atlas::style::HYDROLOGY_STYLE_ID {
+                    assert_eq!(defaults, ["rivers", "streams", "coastlines", "lakes"]);
+                } else {
+                    assert_eq!(defaults, ["coastlines"]);
+                }
+            } else if style.style_id == RELIEF_STYLE_ID {
                 assert_eq!(
                     defaults,
                     ["rivers", "streams", "coastlines", "lakes", "contours"]
@@ -1828,6 +1868,13 @@ mod tests {
         let mut value = serde_json::json!({"schemaVersion": 1, "presets": [
             preset(vec![]), preset(vec!["contours","ice-edge","wind","ocean-currents","sea-temperature", "rivers", "00000000-0000-4000-8000-000000000002"]),
         ]});
+        value["presets"][0]["style"]["id"] = serde_json::json!("daena-atlas-geology");
+        let mut legacy = value.clone();
+        legacy["presets"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("layerSelectionVersion");
+        assert!(validate_presets(&legacy).is_err());
         value["presets"][1]["seasonMonth"] = serde_json::json!(10);
         for bad in [
             serde_json::json!(0),
@@ -1895,6 +1942,11 @@ mod tests {
             .unwrap()
             .active_layer_ids
             .is_empty());
+        let mut geology = session.clone();
+        geology.style_id = daena_atlas::style::GEOLOGY_STYLE_ID.into();
+        assert!(geology.clone().normalize().is_err());
+        geology.schema_version = TERRAIN_SELECTION_VERSION;
+        assert!(geology.normalize().is_ok());
         session.season_month = Some(4.try_into().unwrap());
         assert!(session.clone().normalize().is_err());
         session.schema_version = 2;
@@ -1944,6 +1996,19 @@ mod tests {
         assert!(session.clone().normalize().is_err());
         session.style_id = "daena-atlas-biome".into();
         session.active_layer_ids.clear();
+        assert!(session.clone().normalize().is_ok());
+        session.style_id = daena_atlas::style::TEMPERATURE_NH_WINTER_STYLE_ID.into();
+        assert_eq!(
+            session
+                .clone()
+                .normalize()
+                .unwrap()
+                .season_month
+                .unwrap()
+                .index(),
+            9
+        );
+        session.style_id = "daena-atlas-antique".into();
         assert!(session.normalize().is_err());
     }
 

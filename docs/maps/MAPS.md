@@ -394,7 +394,8 @@ the map-relative render choices needed to reproduce a request, but never a
 destination filesystem path, session token, temporary file, or generated image
 bytes.
 
-Imagery and Elevation use request schema 2 for Studio layer selections.
+Imagery, Elevation and terrain thematic styles use request schema 2
+for Studio layer selections.
 The `atlasPresets` container stays at schema 1. Each new terrain recipe
 marks `layerSelectionVersion: 2` and stores explicit `activeLayerIds`.
 An empty array keeps only the base map. The allowed roles are `rivers`,
@@ -403,8 +404,20 @@ An empty array keeps only the base map. The allowed roles are `rivers`,
 An optional `seasonMonth` selects orbital month 1 through 12 independently
 of the epoch. Omit it for the annual view. Authored overlays use UUIDs.
 Only tile URLs use the singular `coastline`.
-Older recipes retain legacy export controls and use terrain style defaults
-in Studio.
+Older Imagery and Elevation recipes use terrain style defaults in Studio.
+Older thematic recipes keep their legacy layers. Studio also allows
+switching back to these layers for diagnostics.
+
+Thematic maps share the captured terrain through zoom 12. A legend and
+point swatch show the displayed class or measurement. Thematic PNGs
+sample each output pixel at its centre to preserve categorical boundaries.
+The native biome may differ from a warped group boundary. Temperature and precipitation
+follow the selected orbital month. Northern summer and winter recipes
+fix the month to 4 and 10 respectively. Freeze and aridity use the full
+orbit. Grey indicates an unavailable measurement. Storm formation and
+passage densities are relative to their respective annual peaks on
+this world. Seismic and volcanic colours measure the share of the full
+hazard index. The scales do not represent event probabilities.
 
 Terrain sessions also serve `ice-edge` GeoJSON from the same 50% cover
 threshold used by the raster and inspect. Wind and ocean arrows point in
@@ -417,7 +430,7 @@ melt inputs. Inspect distinguishes overflowing lakes, closed saline lakes
 and dry salt flats from the ultimate destination of the drainage network.
 Runoff is an estimated local depth per 24 hours averaged over one orbit.
 
-Regional Web Mercator Imagery PNGs with schema 2 share Studio's terrain,
+Regional Web Mercator Imagery and thematic PNGs with schema 2 share Studio's terrain,
 vector geometry and layer order. The panel preserves the projected aspect
 ratio when changing output width. Regional presets record the geographic
 extent and restore it in the export panel. Each render uses the saved
@@ -427,7 +440,8 @@ instead of saving a partial image. PNG provenance records the captured
 project generation, terrain zoom and a digest of the overlay snapshot.
 Detail follows the output scale through zoom 12, so the preview and print
 can differ. Text labels remain pending.
-World views, legacy recipes, other styles and other formats still use the
+Geology, Earthquake hazard and Volcanic hazard require a regional PNG
+for export. Other world views, legacy recipes and formats still use the
 older renderer. The panel warns when Imagery uses Elevation colours or
 the requested Studio streams will be omitted. World and legacy prints
 omit seasonal views, ice edges, wind arrows and marine layers from

@@ -1,10 +1,9 @@
 # Atlas redesign: layered maps on the world engine
 
-Phases 1, 2a–2c and 3a–3c are in
-Studio. Imagery and Elevation use canonical terrain through zoom 12.
-Thematic styles still use the older renderer through zoom 8. Phase 5a
-brings Studio terrain to regional Web Mercator Imagery PNGs. Other
-exports still use the older renderer.
+Studio serves Imagery, Elevation and the natural-world thematic maps
+from canonical terrain through zoom 12. Imagery and thematic views also
+share their terrain with regional Web Mercator PNGs. Older thematic
+recipes retain the zoom 8 renderer and its diagnostic layers.
 See the [remaining world engine work](world-engine.md#remaining-work)
 for work outside Atlas.
 
@@ -27,8 +26,9 @@ makes geography, not who owns it.
 [8c](#8c-vegetation-snow-and-treelines), [8d](#8d-seasons),
 [8e](#8e-oceans) and [8f](#8f-tributaries-and-lake-outlets) bring rivers,
 geology, local climate, seasons, oceans and inland drainage to Studio
-and regional Imagery exports. Continue with inspection and thematic
-layers in [phase 9](#atlas-and-studio-priorities).
+and regional Imagery exports. [Phase 9](#9-inspection-and-thematic-layers)
+adds thematic views and inspection. Continue with phase 10 cartography
+and exports.
 The next three sections record the earlier deliveries.
 
 ### 3c. Preserve the visible layers
@@ -146,7 +146,7 @@ and use the same captured world, epoch and layer selection throughout.
 | [8d](#8d-seasons) | Add a season control independent of epoch, seasonal snow, sea ice cover and thickness, ice edges, vegetation and wind. | Match local seasons to orbital timing. Keep river dimensions at orbital mean until seasonal flows exist. |
 | [8e](#8e-oceans) | Show bathymetric structure, contrasting margins, islands, currents and marine temperature. | Preserve water connectivity and distinguish shelves, trenches and deep basins. Defer regional salinity colours until regional budgets exist. |
 | [8f](#8f-tributaries-and-lake-outlets) | Tie tributary density to runoff and terrain. Distinguish lake outlets, closed basins, salt flats and meltwater. | Keep connections stable across zooms. Defer depositional features until sediment transport can support them. |
-| 9 | Complete inspection and thematic layers, beginning with biome, geology, hydrology and seasonal climate. | Show unavailable measurements explicitly. Match point readings, units and legends to the captured epoch and season. |
+| [9](#9-inspection-and-thematic-layers) | Inspect and map biome, geology, hydrology, seasonal climate, bathymetry and hazards. | Match point readings, units and legends to the captured epoch and season. Show unavailable measurements explicitly. |
 | 10 | Complete cartography, exports and renderer consolidation. | Preserve saved selections, layer order, native save and cancellation, and existing authored work. |
 
 ### 8a. River geometry
@@ -205,8 +205,8 @@ uses the same ground colours, texture and shading as Studio.
 Inspect reports the native material and regional tectonic setting on
 ice-free land. Imagery blends contacts, so a point near a boundary can
 show a mixture. Crystalline rock also occurs in collisions, and volcanic
-rock occurs away from arcs. Reserve a categorical geology layer for
-stage 9.
+rock occurs away from arcs. Use the categorical Geology map to see the
+material at the sampled point.
 
 ### 8c. Vegetation, snow and treelines
 
@@ -318,15 +318,50 @@ stream trees on salt flats.
 Defer deltas, alluvial fans and other depositional forms until the
 engine can account for sediment supply and transport.
 
+### 9. Inspection and thematic layers
+
+Use one captured terrain for all 16 thematic styles. The active legend,
+point reading and regional PNG use the same categories and colour stops.
+Clamp colours at the ends of a scale and retain the measured value in
+Inspect. Grey indicates unavailable data. A zero hazard index is valid.
+
+- Biome groups follow warped land boundaries with a small relief tint.
+  Inspect distinguishes the displayed group from the native biome.
+  Geology shows the five engine materials on exposed land. The native
+  slope, maximum height difference to a neighbour and strict local highs
+  describe the surrounding terrain.
+- Hydrology uses local mean runoff and distinguishes closed lakes,
+  overflowing lakes and salt flats. A visible stream reports branch
+  order and the runoff weight at the start of that segment. Only engine
+  rivers have measured channel dimensions and discharge.
+- Temperature follows the displayed surface. Precipitation shows land
+  totals per orbit or regional totals for the selected orbital month.
+  Northern solstice recipes select months 4 and 10. Freeze distinguishes
+  no, some or all months below 0 °C across the orbit. Aridity shows the unmet
+  share of annual evaporative demand. Demand below the reporting
+  precision leaves the share unavailable.
+- Bathymetry measures the ocean floor below the epoch's sea level.
+  Storm genesis and passage density use separate annual maxima on the
+  captured world. Earthquake and volcanic hazard use the engine's full
+  index scale. None of these percentages are event probabilities.
+
+Keep legacy thematic recipes available for named mountain features,
+labels, plate lines, volcanic centres, watersheds and the residual,
+erosion, sediment, runoff, drainage, sea-level, ice and feature debug
+views. Wind arrows use the seasonal terrain field. The older winds
+layer, Political and Antique also remain available. No diagnostic is
+retired. Resolve stable range and peak identities before removing the
+old renderer. Geology and the two hazard maps require Studio or a
+regional PNG until phase 10 covers other extents and formats.
+
 ### Earlier roadmap commitments
 
-Phase 9 absorbs the remaining phase 4 work. Phase 10 covers 3d, 5b and 6.
+Phase 10 covers 3d, 5b and 6.
 Keep the editor migration (7) last.
 
 | Earlier phase | Work | Acceptance |
 | --- | --- | --- |
 | 3d | Add stable labels, authored point and line composition, hillshade and ice controls. Handle queue saturation with bounded retry for visible tiles and cancel obsolete requests. | No duplicate labels or overlays at tile edges. Fast pans recover without holes. An expired session cannot paint into a new one. |
-| 4 | Move biome first, then seasonal climate, hydrology, bathymetry, storms and hazards. Match legends and inspect values to the captured epoch. Inventory winds, tectonics, volcanoes, political and antique styling and debug views before removing any fallback. | Check each bundled style at both resolutions against source samples and rendered references. Explicitly document any retired diagnostic. |
 | 5b | Extend 5a to all supported styles, projections and extents. Add SVG and PDF with vector paths, labels and provenance. | Review a full world and a regional print across PNG, SVG and PDF. Check matching anchors, layer order, epoch, cache rebuild and native save or cancel. |
 | 6 | Retire legacy preparation and detail after parity. Version the renderer and caches, then update ADR 0005 and Maps. | Test existing presets and stored constraints, including unsupported combinations. Measure cold and warm sessions, export and cancellation before deleting the old path. |
 | 7 | Later, use the tiles in the physical editor. | Verify click readouts, claims, region proposals, routing, detachment and overlay undo against canonical cells. |
@@ -638,8 +673,8 @@ served by the terrain renderer up to zoom 12. A Studio session is either
 - **Inspect and region proposal** read the terrain's `ToolSurface`. The
   inspect readout shows the detailed elevation, local climate,
   geology on ice-free land and nearby engine river measurements.
-  It includes drainage, monthly climate, wind and marine conditions. Storms, generated stream
-  measurements and orometry remain outstanding.
+  It includes drainage, stream weights, local relief, monthly climate,
+  wind, marine conditions, storm climatology and hazard indices.
 - **Vectors** include the phase 3b coastline, lakes, rivers and contours,
   phase 2b streams and the existing graticule. Imagery turns rivers and
   streams on. Elevation also turns on coastline, lakes and contours.
@@ -650,10 +685,10 @@ served by the terrain renderer up to zoom 12. A Studio session is either
   - labels;
   - authored lines and points drawn by the server (the frontend still draws
     authored overlays);
-  - tectonics, hazards and debug layers. Their toggles are hidden on
+  - plate boundaries, volcano symbols and debug layers. Their toggles are hidden on
     terrain sessions.
 - **Still legacy:**
-  - thematic styles, capped at zoom 8;
+  - Political, Antique and earlier thematic recipes, capped at zoom 8;
   - world and legacy Imagery exports, which use the relief palette.
   - Capabilities still report `studio_max_zoom` 8. The view reads the
     session's `max_zoom` instead.

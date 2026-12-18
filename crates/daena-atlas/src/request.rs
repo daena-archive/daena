@@ -208,7 +208,8 @@ impl AtlasRenderRequest {
     // Studio accepts these selections in a terrain session. The legacy
     // renderer cannot honour them or claim them in export provenance.
     pub(crate) fn requires_terrain_renderer(&self) -> bool {
-        self.season_month.is_some()
+        crate::terrain::Theme::for_id(&self.style_id).is_some_and(|t| t.terrain_only())
+            || self.season_month.is_some()
             || self.active_layer_ids.iter().any(|id| {
                 matches!(
                     id.as_str(),
@@ -217,12 +218,13 @@ impl AtlasRenderRequest {
             })
     }
 
-    /// Phase 5a covers the regional Studio recipe only. Legacy presets, world
+    /// Regional Studio Imagery and thematic recipes. Legacy presets, world
     /// renders and other output formats keep their existing renderer.
     #[must_use]
     pub fn regional_imagery(&self) -> bool {
         self.schema_version == TERRAIN_SELECTION_VERSION
-            && self.style_id == crate::style::IMAGERY_STYLE_ID
+            && (self.style_id == crate::style::IMAGERY_STYLE_ID
+                || crate::terrain::Theme::for_id(&self.style_id).is_some())
             && self.projection == AtlasProjection::WebMercator
             && self.format == AtlasFormat::Png
     }
@@ -289,7 +291,16 @@ impl AtlasRenderRequest {
         let (style, _) = load_style(&self.style_id)?;
         if self.schema_version == TERRAIN_SELECTION_VERSION {
             validate_terrain_layers(&self.style_id, &self.active_layer_ids)?;
+            if let Some(month) = crate::terrain::Theme::for_id(&self.style_id)
+                .and_then(|t| t.fixed_month())
+                .filter(|_| self.regional_imagery())
+            {
+                self.season_month = Some(month);
+            }
         } else {
+            if crate::terrain::Theme::for_id(canonical).is_some_and(|t| t.terrain_only()) {
+                return Err(AtlasError::invalid("this style requires terrain layers"));
+            }
             if self.active_layer_ids.is_empty() {
                 self.active_layer_ids = style.default_layer_ids.clone();
             }

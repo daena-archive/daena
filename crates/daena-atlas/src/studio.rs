@@ -157,6 +157,15 @@ pub struct AtlasStudioSceneRequestV1 {
 }
 
 impl AtlasStudioSceneRequestV1 {
+    /// Schema 1 thematic presets can contain legacy diagnostics, plate
+    /// layers and labels. Those layers must not disappear on reopen.
+    pub fn terrain_style(&self) -> Option<crate::terrain::TerrainStyle> {
+        let style = crate::terrain::terrain_style_for(&self.style_id)?;
+        if self.schema_version != TERRAIN_SELECTION_VERSION && style.theme().is_some() {
+            return None;
+        }
+        Some(style)
+    }
     #[must_use]
     pub fn spike() -> Self {
         Self {
@@ -1013,6 +1022,157 @@ mod tests {
         )
         .unwrap();
         (scene, scene_request)
+    }
+
+    /// Optional matched Studio PNG measurements for the thematic migration.
+    #[test]
+    #[ignore = "release thematic rendering measurements"]
+    fn thematic_render_profile() {
+        use crate::terrain::{
+            render_terrain_tile_png, terrain_style_for, AtlasTerrain, TerrainVectors,
+        };
+        use daena_physical::engine::{generate, Settings, WorldPreset};
+        use std::time::Instant;
+        let n = std::env::var("ATLAS_N").map_or(512, |v| v.parse().unwrap());
+        let preset = std::env::var("ATLAS_PRESET").unwrap_or_else(|_| "earthlike".into());
+        let planet = daena_physical::planetary::PlanetaryConfiguration::earth_like();
+        let settings = Settings::from_parts(
+            831429,
+            WorldPreset::parse(&preset).unwrap(),
+            n,
+            planet.radius_metres,
+            0,
+            planet,
+        );
+        let source = generate(settings, &mut daena_physical::NoopProgress)
+            .unwrap()
+            .source()
+            .to_vec();
+        let mut req = AtlasStudioSceneRequestV1::spike();
+        req.style_id = crate::style::BIOME_STYLE_ID.into();
+        req.offset_years = std::env::var("ATLAS_EPOCH").map_or(0, |s| s.parse().unwrap());
+        req.active_layer_ids = vec![
+            "ocean".into(),
+            "relief".into(),
+            "ice".into(),
+            "lakes".into(),
+        ];
+        let start = Instant::now();
+        let legacy = std::env::var_os("ATLAS_LEGACY").is_some();
+        let terrain = (!legacy).then(|| {
+            let t = AtlasTerrain::from_source(&source, Some(req.offset_years)).unwrap();
+            let v = TerrainVectors::new(&t);
+            (t, v)
+        });
+        let scene = terrain.is_none().then(|| {
+            prepare_from_source(
+                &source,
+                &spike_identity_from_source(&source),
+                &req.as_render_request(STUDIO_TILE_SIZE)
+                    .unwrap()
+                    .normalize()
+                    .unwrap(),
+                None,
+                None,
+                &mut NoopProgress,
+            )
+            .unwrap()
+        });
+        println!("prepare={:.2}", start.elapsed().as_secs_f64() * 1000.);
+        let s = if let Some((t, _)) = &terrain {
+            t.surface()
+        } else {
+            &scene.as_ref().unwrap().surface
+        };
+        let site = |coast: bool, z| {
+            let c = (0..s.cell_count() as u32)
+                .step_by(83)
+                .find(|&c| {
+                    !s.ocean(c)
+                        && !s.is_lake(c)
+                        && !s.ice(c)
+                        && s.runoff_um_day(c) > 0
+                        && s.cell_lat_lon_degrees(c).0.abs() < 60.
+                        && s.neighbors(c).iter().any(|&j| s.ocean(j)) == coast
+                })
+                .unwrap();
+            let (lat, lon) = s.cell_lat_lon_degrees(c);
+            let (x, y) = crate::terrain::lon_lat_to_tile(lon, lat, z);
+            println!("cell={c} z={z} x={x} y={y}");
+            (z, x, y)
+        };
+        let sites = [(2, 2, 1), site(true, 5), site(false, 8), site(false, 12)];
+        for id in crate::style::bundled_style_ids() {
+            if legacy && crate::terrain::Theme::for_id(id).is_some_and(|t| t.terrain_only()) {
+                continue;
+            }
+            if matches!(
+                id,
+                crate::style::POLITICAL_STYLE_ID
+                    | crate::style::ANTIQUE_STYLE_ID
+                    | crate::style::RELIEF_STYLE_ID
+                    | crate::style::IMAGERY_STYLE_ID
+            ) {
+                continue;
+            }
+            req.style_id = id.into();
+            let (style, raw) = crate::style::load_style(id).unwrap();
+            let hash = style.content_hash(raw);
+            for (z, x, y) in sites {
+                if legacy && z > STUDIO_MAX_ZOOM {
+                    continue;
+                }
+                for scale in [1, 2] {
+                    let mut tile = AtlasStudioTileRequestV1::new(z, x, y);
+                    tile.device_scale = scale;
+                    let start = Instant::now();
+                    let png = if let Some((t, _)) = &terrain {
+                        render_terrain_tile_png(t, terrain_style_for(id).unwrap(), z, x, y, scale)
+                            .unwrap()
+                    } else {
+                        render_studio_tile_with_style_overlays(
+                            scene.as_ref().unwrap(),
+                            &req,
+                            &style,
+                            &hash,
+                            &tile,
+                            &[],
+                            &mut NoopProgress,
+                        )
+                        .unwrap()
+                        .png
+                    };
+                    println!(
+                        "{id} z={z} scale={scale} ms={:.3} bytes={}",
+                        start.elapsed().as_secs_f64() * 1000.,
+                        png.len()
+                    );
+                    if let Ok(dir) = std::env::var("ATLAS_REVIEW_DIR") {
+                        std::fs::write(format!("{dir}/{id}-{z}-{scale}.png"), png).unwrap();
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn thematic_sessions_preserve_legacy_diagnostics() {
+        let mut req = AtlasStudioSceneRequestV1::spike();
+        req.style_id = crate::style::BIOME_STYLE_ID.into();
+        req.active_layer_ids = vec!["debug-drainage".into()];
+        let old = req.clone().normalize().unwrap();
+        assert_eq!(old.terrain_style(), None);
+        assert_eq!(old.active_layer_ids, req.active_layer_ids);
+        let mut unsupported = req.clone();
+        unsupported.style_id = crate::style::GEOLOGY_STYLE_ID.into();
+        assert!(unsupported.normalize().is_err());
+        req.schema_version = TERRAIN_SELECTION_VERSION;
+        assert!(req.clone().normalize().is_err());
+        req.active_layer_ids.clear();
+        assert_eq!(
+            req.normalize().unwrap().terrain_style().unwrap().theme(),
+            Some(crate::terrain::Theme::Biome)
+        );
     }
 
     #[test]

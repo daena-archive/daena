@@ -272,6 +272,47 @@ mod tests {
                     let first = read(&a);
                     let second = read(&b);
                     assert_eq!(first.elevation_mm, second.elevation_mm);
+                    // Fixed solstice styles must still match the captured climate
+                    // when the year, tilt and rotation differ from Earth's.
+                    for (theme, expected) in [
+                        (super::super::Theme::SummerTemperature, &first),
+                        (super::super::Theme::WinterTemperature, &second),
+                    ] {
+                        let climate = expected.terrain_climate.as_ref().unwrap();
+                        let season = climate.season.as_ref().unwrap();
+                        let sample =
+                            terrain.inspect_theme(lon * 1_000_000, lat * 1_000_000, 5, Some(theme));
+                        let read = sample.terrain_climate.unwrap();
+                        assert_eq!(read.season.as_ref(), Some(season));
+                        let reading = read.thematic.unwrap();
+                        assert_eq!(
+                            reading.value,
+                            format!("{:.2} °C", f64::from(season.temperature_centi_c) / 100.)
+                        );
+                    }
+                    for (theme, expected) in [
+                        (super::super::Theme::SummerPrecipitation, &first),
+                        (super::super::Theme::WinterPrecipitation, &second),
+                    ] {
+                        let climate = expected.terrain_climate.as_ref().unwrap();
+                        let sample =
+                            terrain.inspect_theme(lon * 1_000_000, lat * 1_000_000, 5, Some(theme));
+                        let read = sample.terrain_climate.unwrap();
+                        assert_eq!(read.season, climate.season);
+                        let value = read.thematic.unwrap().value;
+                        if let Some(mm) = climate.season.as_ref().unwrap().land_precipitation_mm {
+                            assert_eq!(value, format!("{mm} mm/month"));
+                        } else {
+                            assert_eq!(
+                                value,
+                                if climate.marine.is_some() {
+                                    "Ocean"
+                                } else {
+                                    "Lake"
+                                }
+                            );
+                        }
+                    }
                     assert_eq!(
                         first.terrain_climate.as_ref().unwrap().drainage,
                         second.terrain_climate.as_ref().unwrap().drainage

@@ -193,7 +193,7 @@ pub(crate) fn render(
                 left,
                 top,
             };
-            region.paint_base(&mut tile, terrain);
+            region.paint_base(&mut tile, terrain, super::Theme::for_id(&request.style_id));
             region.paint_paths(&mut tile, terrain, vectors, request, progress)?;
             for (row, pixels) in tile.data().chunks_exact(w as usize * 4).enumerate() {
                 let start = ((top as usize + row) * request.width_px as usize + left as usize) * 4;
@@ -227,7 +227,7 @@ struct TileRegion<'a> {
 }
 
 impl TileRegion<'_> {
-    fn paint_base(&self, tile: &mut Pixmap, terrain: &AtlasTerrain) {
+    fn paint_base(&self, tile: &mut Pixmap, terrain: &AtlasTerrain, theme: Option<super::Theme>) {
         let Self {
             view,
             x,
@@ -238,16 +238,28 @@ impl TileRegion<'_> {
             top,
         } = *self;
         let (w, h) = (tile.width(), tile.height());
+        if let Some(theme) = theme {
+            // Sample the actual output pixel centres. Blending already
+            // coloured neighbours would invent classes at every contact.
+            let origin = [
+                view.origin[0] + f64::from(left) / view.scale[0],
+                view.origin[1] + f64::from(top) / view.scale[1],
+            ];
+            super::thematic::paint(
+                terrain,
+                theme,
+                view.z,
+                origin,
+                view.scale,
+                w as usize,
+                tile.data_mut(),
+            );
+            return;
+        }
         // The extra pixel on each side keeps bilinear interpolation
         // continuous across tile boundaries, including the antimeridian.
-        let base = imagery::render_window(
-            terrain,
-            view.z,
-            [(tx * TILE) as i32 - 1, (ty * TILE) as i32 - 1],
-            TILE + 2,
-            TILE + 2,
-            1,
-        );
+        let origin = [(tx * TILE) as i32 - 1, (ty * TILE) as i32 - 1];
+        let base = imagery::render_window(terrain, view.z, origin, TILE + 2, TILE + 2, 1);
         let samples = |axis: usize, start: u32, count: u32, index: u32| {
             (start..start + count)
                 .map(|pixel| {
@@ -1177,6 +1189,134 @@ mod tests {
         }
         drop(cache);
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn regional_themes_preserve_categories_at_fractional_scale_across_the_dateline() {
+        use super::super::{
+            render::{mercator_latitude, mercator_longitude},
+            Theme,
+        };
+        let t = terrain_fixture();
+        let vectors = TerrainVectors::new(t);
+        let mut r = tile_request(2, 3, 1);
+        r.extent.east_lon_micro = xyz_extent(2, 0, 1).unwrap().east_lon_micro;
+        r.extent.west_lon_micro += 375_000;
+        r.width_px = 661;
+        r.height_px = current_view_export_height(r.extent, r.width_px);
+        r.style_id = crate::style::GEOLOGY_STYLE_ID.into();
+        let r = r.normalize().unwrap();
+        let v = View::new(&r).unwrap();
+        let (image, z) = render(
+            &r,
+            &[],
+            b"",
+            None,
+            Some((t, &vectors)),
+            &[],
+            &mut NoopProgress,
+        )
+        .unwrap();
+        let legend = Theme::Geology.legend(false);
+        let mut seen = std::collections::HashSet::new();
+        for (index, pixel) in image.as_chunks::<4>().0.iter().enumerate() {
+            let color = &pixel[..3];
+            assert!(
+                legend.classes.iter().any(|(_, c)| c == color),
+                "{index} {color:?}"
+            );
+            seen.insert(color);
+            if index % 977 != 0 {
+                continue;
+            }
+            let [x, y] = [index % r.width_px as usize, index / r.width_px as usize];
+            let lon = mercator_longitude(v.origin[0] + (x as f64 + 0.5) / v.scale[0], v.world);
+            let lat = mercator_latitude(v.origin[1] + (y as f64 + 0.5) / v.scale[1], v.world);
+            let point = t.inspect_theme(
+                (lon.to_degrees() * 1e6).round() as i32,
+                (lat.to_degrees() * 1e6).round() as i32,
+                z,
+                Some(Theme::Geology),
+            );
+            assert_eq!(
+                point.terrain_climate.unwrap().thematic.unwrap().color,
+                color
+            );
+        }
+        assert!(seen.len() >= 3);
+    }
+
+    #[test]
+    fn regional_themes_match_studio_and_point_keys() {
+        use crate::terrain::terrain_style_for;
+        let t = terrain_fixture();
+        let v = TerrainVectors::new(t);
+        let mut checked = 0;
+        for id in crate::style::bundled_style_ids() {
+            let Some(style @ TerrainStyle::Thematic(theme)) = terrain_style_for(id) else {
+                continue;
+            };
+            let (z, x, y) = (2, 1, 1);
+            let mut r = tile_request(z, x, y);
+            r.style_id = id.into();
+            r.season_month = Some(7.try_into().unwrap());
+            let r = r.normalize().unwrap();
+            assert!(r.regional_imagery());
+            assert_eq!(
+                r.season_month,
+                theme.fixed_month().or(Some(7.try_into().unwrap()))
+            );
+            let view = t.for_month(r.season_month);
+            let png = render_terrain_tile_png(&view, style, z, x, y, 1).unwrap();
+            let pixels = encode::decode_png(&png).unwrap().rgba;
+            let export = crate::render_captured(
+                &[],
+                b"theme-test",
+                &r,
+                None,
+                None,
+                &[],
+                None,
+                Some(crate::RenderCapture {
+                    content_generation: 1,
+                    terrain: Some((t, &v)),
+                }),
+                &mut NoopProgress,
+            )
+            .unwrap();
+            assert!(pixels == export.rgba, "{id}");
+            let world = super::super::render::mercator_world_px(z);
+            let legend = theme.legend(true);
+            for (i, j) in [(17, 31), (141, 184), (241, 213)] {
+                let lon =
+                    super::super::render::mercator_longitude(f64::from(x * 256 + i) + 0.5, world);
+                let lat =
+                    super::super::render::mercator_latitude(f64::from(y * 256 + j) + 0.5, world);
+                let sample = view.inspect_theme(
+                    (lon.to_degrees() * 1e6).round() as i32,
+                    (lat.to_degrees() * 1e6).round() as i32,
+                    z,
+                    Some(theme),
+                );
+                let read = sample.terrain_climate.unwrap().thematic.unwrap();
+                assert_eq!(read.title, legend.title);
+                assert!(
+                    legend.classes.iter().any(|(name, _)| name == &read.value)
+                        || (!legend.unit.is_empty() && read.value.ends_with(&legend.unit)),
+                    "{id} {read:?}"
+                );
+                let start = ((j * 256 + i) * 4) as usize;
+                for (a, b) in read.color.into_iter().zip(&pixels[start..start + 3]) {
+                    assert!(
+                        a.abs_diff(*b) <= 1,
+                        "{id} {i} {j} {read:?} {:?}",
+                        &pixels[start..start + 3]
+                    );
+                }
+            }
+            checked += 1;
+        }
+        assert_eq!(checked, 16);
     }
 
     #[test]

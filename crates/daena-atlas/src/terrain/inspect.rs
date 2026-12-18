@@ -39,6 +39,24 @@ impl AtlasTerrain {
     /// Biome and geology are categorical readings from the native grids.
     #[must_use]
     pub fn inspect_sample(&self, lon_micro: i32, lat_micro: i32, z: u32) -> AtlasSurfaceSample {
+        self.inspect_theme(lon_micro, lat_micro, z, None)
+    }
+
+    pub fn inspect_theme(
+        &self,
+        lon_micro: i32,
+        lat_micro: i32,
+        z: u32,
+        theme: Option<super::Theme>,
+    ) -> AtlasSurfaceSample {
+        if let Some(month) = theme
+            .and_then(super::Theme::fixed_month)
+            .filter(|&m| Some(m) != self.month)
+        {
+            return self
+                .for_month(Some(month))
+                .inspect_theme(lon_micro, lat_micro, z, theme);
+        }
         let lon = (f64::from(lon_micro) / 1_000_000.0).to_radians();
         let lat = (f64::from(lat_micro) / 1_000_000.0).to_radians();
         let direction = direction_from_lon_lat(lon, lat);
@@ -60,7 +78,7 @@ impl AtlasTerrain {
         let water_surface_mm = if sample.cover == TerrainCover::Lake {
             sample
                 .lake
-                .map_or(sea_level_mm, |b| self.lake_level_mm[b.cell])
+                .map_or(sea_level_mm, |b| self.lake_level_mm(b.cell))
         } else {
             sea_level_mm
         };
@@ -116,24 +134,28 @@ impl AtlasTerrain {
         // A detailed bank can be land even when the nearest native cell
         // is submerged. Use the strongest land tap rather than assigning
         // that water cell's outlet and ice release to the bank.
-        let drainage_cell = match sample.cover {
-            TerrainCover::Ocean => None,
-            TerrainCover::Lake => sample.lake.map(|lake| lake.cell as u32),
-            TerrainCover::Land if !surface.ocean(cell as u32) && !surface.wet_lake(cell as u32) => {
-                Some(cell as u32)
-            }
-            TerrainCover::Land => cells
-                .into_iter()
-                .zip(weights)
-                .filter(|&(c, w)| {
-                    w > super::WEIGHT_EPS && !surface.ocean(c) && !surface.wet_lake(c)
-                })
-                .max_by(|a, b| a.1.total_cmp(&b.1))
-                .map(|(c, _)| c),
-        };
+        let drainage_cell =
+            super::thematic::drainage_cell(surface, sample, cell as u32, cells, weights);
+        let [track, intensity] = surface.storm_activity(direction);
         let [east, north] = surface.wind_ms(direction, self.month);
         AtlasSurfaceSample {
             terrain_climate: Some(AtlasTerrainClimate {
+                thematic: theme.map(|layer| layer.reading(self, direction, ground_m, sample)),
+                landform: drainage_cell
+                    .filter(|_| sample.cover == TerrainCover::Land)
+                    .map(|c| {
+                        let i = c as usize;
+                        let local_high = surface.neighbors(c).iter().all(|&n| {
+                            n == super::TOOL_SURFACE_NONE
+                                || surface.elevation_mm[n as usize] < surface.elevation_mm[i]
+                        });
+                        crate::overlay::AtlasLandformSample {
+                            slope_ppm: surface.slope_ppm[i],
+                            relief_m: self.relief_m[i].round() as u32,
+                            local_high,
+                        }
+                    }),
+                hazard_ppm: Some(super::thematic::hazards(surface, cells, weights)),
                 drainage: drainage_cell.map(|c| {
                     use crate::overlay::BasinSurface;
                     // A lake can overflow into another closed basin.
@@ -219,10 +241,10 @@ impl AtlasTerrain {
             precipitation_nh_winter_mm: 0,
             climate,
             biome_reason,
-            storm_suitability_ppm: 0,
-            storm_track_ppm: 0,
-            storm_intensity_ppm: 0,
-            storm_reason: String::new(),
+            storm_suitability_ppm: super::thematic::genesis(surface, cells, weights) as i32,
+            storm_track_ppm: (track * 1e6).round() as i32,
+            storm_intensity_ppm: (intensity * 1e6).round() as i32,
+            storm_reason: "Annual densities relative to each world peak.".into(),
             surface: kind.into(),
         }
     }
@@ -392,8 +414,23 @@ mod tests {
             if lat.abs() > 85_000_000 {
                 continue;
             }
-            let sample = terrain.inspect_sample(lon, lat, 7);
+            let sample = terrain.inspect_theme(lon, lat, 7, Some(super::super::Theme::Geology));
             assert_eq!(sample.geology.is_some(), sample.surface == "land");
+            let climate = sample.terrain_climate.as_ref().unwrap();
+            let material = &climate.thematic.as_ref().unwrap().value;
+            if climate.marine.is_some() {
+                assert_eq!(material, "Ocean");
+            } else if let Some(rock) = &sample.geology {
+                assert_eq!(material, &rock.material);
+            } else if climate
+                .drainage
+                .as_ref()
+                .is_some_and(|d| d.runoff_um_day.is_some())
+            {
+                assert_eq!(material, "Unavailable");
+            } else {
+                assert_eq!(material, "Lake");
+            }
             if sample.surface == "ice" {
                 if surface.ocean(cell) {
                     let sea = sample.terrain_climate.unwrap().marine.unwrap();

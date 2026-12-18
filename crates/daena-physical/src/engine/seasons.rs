@@ -49,10 +49,24 @@ pub(super) struct SeasonalFields {
     currents: Box<[[[i16; 2]; 12]]>,
     wind_mm_s: Vec<i16>,
     precipitation: Vec<f32>,
+    // Annual storm passages relative to this world's maximum, and
+    // potential intensity. Keep both on the solver grid.
+    storms: Vec<[f32; 2]>,
 }
 
 impl SeasonalFields {
-    pub(super) fn new(field: worldgen::ClimateField, freezing_c: f64) -> Self {
+    pub(super) fn new(
+        field: worldgen::ClimateField,
+        freezing_c: f64,
+        tracks: Vec<f32>,
+        intensity: Vec<f32>,
+    ) -> Self {
+        let peak = tracks.iter().copied().fold(0f32, f32::max);
+        let storms = tracks
+            .into_iter()
+            .zip(intensity)
+            .map(|(t, i)| [if peak > 0. { t / peak } else { 0. }, i])
+            .collect();
         let n = field.grid.cell_count();
         assert!(n <= u16::MAX as usize);
         let mut pack = vec![[[0.; 2]; 12]];
@@ -111,11 +125,13 @@ impl SeasonalFields {
                 .map(|v| (v * 1000.).round() as i16)
                 .collect(),
             precipitation: field.p_mm,
+            storms,
         }
     }
 
     pub(super) fn heap_bytes(&self) -> usize {
         (self.ocean.capacity() + self.precipitation.capacity()) * std::mem::size_of::<f32>()
+            + self.storms.capacity() * std::mem::size_of::<[f32; 2]>()
             + self.open_faces.capacity()
             + (self.pack_index.capacity() + self.current_index.capacity())
                 * std::mem::size_of::<u16>()
@@ -140,6 +156,7 @@ impl SeasonalFields {
             currents: Box::new([[[0; 2]; 12]]),
             wind_mm_s: vec![0; 36 * n],
             precipitation: vec![0.; 12 * n],
+            storms: vec![[0.; 2]; n],
         }
     }
 
@@ -248,6 +265,18 @@ impl SeasonalFields {
 }
 
 impl ToolSurface {
+    /// Relative annual passage density and potential intensity, both 0..1.
+    pub fn storm_activity(&self, point: impl Into<CubePoint>) -> [f64; 2] {
+        let (cells, weights) = self.seasons.grid.bilinear_stencil(point.into());
+        let mut result = [0.; 2];
+        for (c, w) in cells.into_iter().zip(weights) {
+            let [track, intensity] = self.seasons.storms[c as usize];
+            result[0] += w * f64::from(track);
+            result[1] += w * f64::from(intensity);
+        }
+        result
+    }
+
     pub fn month_days(&self, month: OrbitalMonth) -> f64 {
         self.orbital_days * self.orbital_month_weights[month.index()] / 12.
     }

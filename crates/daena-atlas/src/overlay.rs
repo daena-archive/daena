@@ -850,7 +850,21 @@ pub struct AtlasMarineSample {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct AtlasLandformSample {
+    pub slope_ppm: u32,
+    pub relief_m: u32,
+    pub local_high: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct AtlasTerrainClimate {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thematic: Option<crate::terrain::ThemeReading>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hazard_ppm: Option<[u32; 2]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub landform: Option<AtlasLandformSample>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub drainage: Option<AtlasDrainageSample>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

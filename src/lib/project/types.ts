@@ -576,7 +576,17 @@ export interface AtlasLayerChoice {
   role: string;
   defaultVisible: boolean;
 }
+export interface AtlasThemeLegend {
+  title: string;
+  unit: string;
+  stops: [string, number[]][];
+  classes: [string, number[]][];
+}
 export interface AtlasTerrainStyle {
+  legend?: AtlasThemeLegend | null;
+  monthlyLegend?: AtlasThemeLegend | null;
+  fixedMonth?: number | null;
+  terrainOnly?: boolean;
   styleId: string;
   maxZoom: number;
   layers: AtlasLayerChoice[];
@@ -710,6 +720,9 @@ export interface AtlasStudioInspectHit {
 }
 export interface AtlasStudioSurfaceSample {
   terrainClimate?: {
+    thematic?: { title: string; value: string; color: number[] };
+    hazardPpm?: [number, number];
+    landform?: { slopePpm: number; reliefM: number; localHigh: boolean };
     drainage?: {
       basinSurface: "overflowing-lake" | "closed-lake" | "salt-flat" | null;
       closedBasin: boolean;

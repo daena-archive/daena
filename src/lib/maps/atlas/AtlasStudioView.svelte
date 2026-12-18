@@ -175,7 +175,9 @@ let loading = $state(true);
 let styleId = $state(TERRAIN_IMAGERY_STYLE_ID);
 let seasonMonth = $state(0);
 let terrainRows = $state<LayerRow[]>([]);
-const terrainStyle = $derived(capabilities?.terrainStyles.find((style) => style.styleId === styleId));
+let legacyTheme = $state(false);
+const styleChoice = $derived(capabilities?.terrainStyles.find((style) => style.styleId === styleId));
+const terrainStyle = $derived(legacyTheme ? undefined : styleChoice);
 const visibleRoles = $derived(new Set(terrainRows.filter((row) => row.enabled).map((row) => row.id)));
 
 // Preset visibility belongs to this view. Never dispatch map edits just to apply a preset.
@@ -198,15 +200,17 @@ let timeKind = $state<"physical-offset-year" | "calendar-year">("physical-offset
 let authoredYear = $state(1);
 let layers = $state<Array<{ id: string; name: string; enabled: boolean }>>([]);
 let hits = $state<AtlasStudioInspectHit[]>([]);
-let surface = $state<AtlasStudioSurfaceSample | null>(null);
+type LocalSample = AtlasStudioSurfaceSample & { stream?: { order: number; accumulation: number; melt: boolean } };
+let surface = $state<LocalSample | null>(null);
 let picked = $state<{ lng: number; lat: number; x: number; y: number; flip: boolean } | null>(null);
 let placeModal = $state(false);
 let guideOpen = $state(false);
-let pickedSample = $state<{ lng: number; lat: number; surface: AtlasStudioSurfaceSample } | null>(null);
+let pickedSample = $state<{ lng: number; lat: number; surface: LocalSample } | null>(null);
 let pickedHits = $state<AtlasStudioInspectHit[]>([]);
-let modalSample = $state<{ lng: number; lat: number; surface: AtlasStudioSurfaceSample } | null>(null);
+let modalSample = $state<{ lng: number; lat: number; surface: LocalSample } | null>(null);
 let sampledPoint = $state<{ lng: number; lat: number } | null>(null);
 let pinSeq = 0;
+let inspectedZoom: number | undefined;
 const modalSurface = $derived(modalSample?.surface ?? null);
 const modalCoords = $derived(modalSample ? `${modalSample.lng.toFixed(4)}°, ${modalSample.lat.toFixed(4)}°` : "");
 
@@ -240,6 +244,14 @@ const TERRAIN_GUIDE = [
     help: "Stream density follows local runoff and relief. Mean runoff estimates liquid water supplied within the native cell per 24 hours over the orbit, including released glacier ice. Water from upstream rivers is excluded.",
   },
   {
+    term: "Terrain and stream measurements",
+    help: "Local relief is the largest height difference from a neighboring native cell. A summit is higher than every neighbor. Stream order counts branch mergers. Weight estimates contributing grid points at full runoff.",
+  },
+  {
+    term: "Storms and hazards",
+    help: "Storm genesis and passage density each use the highest annual value on this world as 100%. Earthquake and volcanic colors show a share of the hazard scale. These percentages do not predict the chance of an event.",
+  },
+  {
     term: "Lake outlets and meltwater",
     help: "Teal marks channels leaving overflowing lakes. Cyan marks reaches and small streams in cells where glacier ice melts. Closed basins drain inland. Pale crust marks dry salt flats.",
   },
@@ -262,7 +274,7 @@ const TERRAIN_GUIDE = [
   },
   {
     term: "Biome",
-    help: "The biome belongs to the underlying world cell. Local slopes and elevation can change the visible vegetation and snow within it.",
+    help: "The map softens biome group boundaries with terrain detail. The Biome reading identifies the native cell. Grey marks unavailable data on thematic maps.",
   },
 ];
 
@@ -587,6 +599,13 @@ function styleLabel(id: string) {
   return atlasStyleLabel(id);
 }
 
+const selectedMonth = $derived(terrainStyle?.fixedMonth ?? seasonMonth);
+const displayedStyle = $derived(
+  session?.kind === "terrain" ? capabilities?.terrainStyles.find((s) => s.styleId === session?.styleId) : undefined,
+);
+const legend = $derived(
+  session?.seasonMonth ? (displayedStyle?.monthlyLegend ?? displayedStyle?.legend) : displayedStyle?.legend,
+);
 const legacyStyleChoices = $derived(
   capabilities?.styles.filter((id) => !capabilities?.terrainStyles.some((style) => style.styleId === id)) ?? [],
 );
@@ -631,8 +650,9 @@ function selectedLayers() {
   return layerSelection(terrainStyle ? terrainRows : layers, overlays, Boolean(terrainStyle));
 }
 
-function selectStyle(id: string, explicitIds?: string[]) {
+function selectStyle(id: string, explicitIds?: string[], legacy = false) {
   styleId = id;
+  legacyTheme = Boolean(legacy && styleChoice?.legend && !styleChoice.terrainOnly);
   terrainRows = terrainStyle ? terrainLayers(terrainStyle, explicitIds) : [];
 }
 
@@ -645,7 +665,7 @@ function studioRequest() {
     variant: 0,
     styleId,
     ...selectedLayers(),
-    ...(terrainStyle && seasonMonth ? { seasonMonth } : {}),
+    ...(terrainStyle && selectedMonth ? { seasonMonth: selectedMonth } : {}),
     projection: "web-mercator",
     timeKind,
     authoredYear: timeKind === "calendar-year" ? authoredYear : null,
@@ -708,6 +728,7 @@ async function openSession() {
       !mounted ||
       reopenPending ||
       request.styleId !== styleId ||
+      request.schemaVersion !== studioRequest().schemaVersion ||
       request.seasonMonth !== studioRequest().seasonMonth
     ) {
       void project.atlasStudioClose(next.sessionToken).catch(() => undefined);
@@ -720,8 +741,8 @@ async function openSession() {
       next.kind === "terrain" &&
       previous.mapEntityId === next.mapEntityId &&
       previous.offsetYears === next.offsetYears &&
-      previous.styleId === next.styleId &&
-      ((previous.seasonMonth ?? 0) !== (next.seasonMonth ?? 0) ||
+      (previous.styleId !== next.styleId ||
+        (previous.seasonMonth ?? 0) !== (next.seasonMonth ?? 0) ||
         previous.activeLayerIds.includes("sea-temperature") !== next.activeLayerIds.includes("sea-temperature"));
     const location = compare ? (picked ?? sampledPoint) : null;
     const pinned = Boolean(picked);
@@ -882,6 +903,25 @@ function bindVectorSource(
   return makeVectorSource(status, layer);
 }
 
+// A thematic boundary must keep the colours in its key, even at
+// fractional zooms and when downsampling a high-DPI tile.
+function interpolateRaster(status: AtlasStudioSessionStatus) {
+  return (
+    status.kind !== "terrain" || !capabilities?.terrainStyles.find((style) => style.styleId === status.styleId)?.legend
+  );
+}
+
+function makeRasterSource(status: AtlasStudioSessionStatus) {
+  return new XYZ({
+    projection: "EPSG:3857",
+    tileSize: status.tileSize,
+    minZoom: 0,
+    maxZoom: status.maxZoom,
+    wrapX: true,
+    interpolate: interpolateRaster(status),
+  });
+}
+
 function applySessionView(status: AtlasStudioSessionStatus) {
   if (!map) return;
   const view = map.getView();
@@ -892,14 +932,8 @@ function applySessionView(status: AtlasStudioSessionStatus) {
     viewZoom = status.maxZoom;
   }
   const gridMax = tileSource?.getTileGrid()?.getMaxZoom();
-  if (!tileSource || gridMax !== status.maxZoom) {
-    const nextSource = new XYZ({
-      projection: "EPSG:3857",
-      tileSize: status.tileSize,
-      minZoom: 0,
-      maxZoom: status.maxZoom,
-      wrapX: true,
-    });
+  if (!tileSource || gridMax !== status.maxZoom || tileSource.getInterpolate() !== interpolateRaster(status)) {
+    const nextSource = makeRasterSource(status);
     configureTileSource(nextSource, status);
     tileSource = nextSource;
     const layer = map.getLayers().item(0);
@@ -962,13 +996,7 @@ function watchRenderCompletion(status: AtlasStudioSessionStatus, prepare: () => 
 function mountMap(status: AtlasStudioSessionStatus, initial?: { center: [number, number]; zoom: number }) {
   const container = host;
   if (!container) return;
-  tileSource = new XYZ({
-    projection: "EPSG:3857",
-    tileSize: status.tileSize,
-    minZoom: 0,
-    maxZoom: status.maxZoom,
-    wrapX: true,
-  });
+  tileSource = makeRasterSource(status);
   configureTileSource(tileSource, status);
   const rivers = makeVectorSource(status, "rivers");
   const streams = makeVectorSource(status, "streams");
@@ -1126,12 +1154,31 @@ function mountMap(status: AtlasStudioSessionStatus, initial?: { center: [number,
     setPicked(longitude, latitude);
     inspectAt(longitude, latitude, true);
   });
+  // A pinned readout can arrive before its vector tile. Recheck the
+  // rendered segment after a zoom, layer toggle or session change.
+  map.on("rendercomplete", () => {
+    if (!picked || !pickedSample || !surface || session?.kind !== "terrain") return;
+    if (pickedSample.lng !== picked.lng || pickedSample.lat !== picked.lat) return;
+    const stream = visibleStream(picked.lng, picked.lat);
+    const previous = pickedSample.surface.stream;
+    if (
+      stream?.order === previous?.order &&
+      stream?.accumulation === previous?.accumulation &&
+      stream?.melt === previous?.melt
+    )
+      return;
+    pickedSample.surface.stream = stream;
+    surface.stream = stream;
+  });
   map.on("moveend", () => {
     if (!map) return;
     const zoom = mapZoom();
     if (viewZoom !== zoom) viewZoom = zoom;
-    if (picked) setPicked(picked.lng, picked.lat, false);
-    schedulePrefetch(status);
+    if (picked) {
+      setPicked(picked.lng, picked.lat, false);
+      if (inspectedZoom !== rasterZoom()) inspectAt(picked.lng, picked.lat, true);
+    }
+    if (session) schedulePrefetch(session);
   });
   watchRenderCompletion(status);
   mapLifecycle = bindMapLifecycle(map, container, () => applyWorldConstraints());
@@ -1144,7 +1191,7 @@ function schedulePrefetch(status: AtlasStudioSessionStatus) {
 
 function prefetchRing(status: AtlasStudioSessionStatus) {
   if (!map || !session || session.sessionToken !== status.sessionToken) return;
-  const z = Math.min(status.maxZoom, Math.max(0, Math.floor(mapZoom())));
+  const z = Math.min(status.maxZoom, Math.max(0, rasterZoom()));
   const [west, south, east, north] = mapLonLatExtent();
   const n = 2 ** z;
   const lonToX = (lon: number) => Math.floor(((lon + 180) / 360) * n);
@@ -1245,7 +1292,7 @@ function worldExportRequest(): AtlasRenderRequest {
       northLatMicro: 90_000_000,
     },
     unlockAspect: false,
-    ...(terrainStyle && seasonMonth ? { seasonMonth } : {}),
+    ...(terrainStyle && selectedMonth ? { seasonMonth: selectedMonth } : {}),
     ...selectedLayers(),
     timeKind,
     authoredYear: timeKind === "calendar-year" ? authoredYear : null,
@@ -1278,7 +1325,7 @@ function currentViewExport(): AtlasRenderRequest | null {
     format: "png",
     projection: "web-mercator",
     extent,
-    ...(terrainStyle && seasonMonth ? { seasonMonth } : {}),
+    ...(terrainStyle && selectedMonth ? { seasonMonth: selectedMonth } : {}),
     unlockAspect: true,
     ...selectedLayers(),
     timeKind,
@@ -1399,6 +1446,11 @@ function formatShare(ppm: number) {
   return `${Math.round(ppm / 10_000)}%`;
 }
 
+function formatHazard(ppm: number) {
+  if (ppm > 0 && ppm < 50) return "< 0.005%";
+  return `${Number((ppm / 10_000).toFixed(2))}%`;
+}
+
 const SIDEBAR_MIN = 260;
 const SIDEBAR_MAX = 560;
 const SIDEBAR_DEFAULT = 312;
@@ -1449,20 +1501,63 @@ function onSidebarResizeKey(event: KeyboardEvent) {
   setSidebarWidth(sidebarWidth + (event.key === "ArrowRight" ? 16 : -16));
 }
 
+// The inspector should use the same detail as the visible XYZ tile.
+// At fractional zoom OpenLayers chooses the closest grid resolution.
+function rasterZoom() {
+  const view = map?.getView();
+  const resolution = view?.getResolution();
+  if (!view || !resolution || !tileSource) return Math.floor(mapZoom());
+  return tileSource.getTileGridForProjection(view.getProjection()).getZForResolution(resolution, tileSource.zDirection);
+}
+
+function pointOnView(lng: number, lat: number) {
+  const point = fromLonLat([lng, lat]);
+  const view = map?.getView();
+  const center = view?.getCenter();
+  const extent = view?.getProjection().getExtent();
+  if (center && extent) {
+    const width = extent[2] - extent[0];
+    point[0] += width * Math.round((center[0] - point[0]) / width);
+  }
+  return point;
+}
+
+// Hit-test the vector already painted by OpenLayers. No additional grid
+// routing on hover, and clipped segments retain their source attributes.
+function visibleStream(lng: number, lat: number): LocalSample["stream"] {
+  if (!map || session?.kind !== "terrain" || !visibleRoles.has("streams") || mapZoom() <= 7.99) return;
+  const pixel = map.getPixelFromCoordinate(pointOnView(lng, lat));
+  if (!pixel) return;
+  return map.forEachFeatureAtPixel(
+    pixel,
+    (feature) => {
+      const order = Number(feature.get("order")),
+        accumulation = Number(feature.get("accumulation"));
+      if (!Number.isFinite(order) || !Number.isFinite(accumulation)) return;
+      return { order, accumulation, melt: feature.get("source") === "glacier-melt" };
+    },
+    { layerFilter: (layer) => layer === streamLayer, hitTolerance: 3 },
+  );
+}
+
 function inspectAt(lng: number, lat: number, pin = false) {
   const token = session?.sessionToken;
   if (!token || !map) return;
   const seq = ++inspectSeq;
-  if (pin) pinSeq = seq;
+  if (pin) {
+    if (inspectHover) clearTimeout(inspectHover);
+    pinSeq = seq;
+  }
+  inspectedZoom = rasterZoom();
   void project
-    .atlasStudioInspect(token, toMicro(lng), toMicro(lat), Math.floor(mapZoom()))
+    .atlasStudioInspect(token, toMicro(lng), toMicro(lat), inspectedZoom)
     .then((next) => {
       if (seq !== inspectSeq) return;
       hits = next.hits;
-      surface = next.surface;
+      surface = { ...next.surface, stream: visibleStream(lng, lat) };
       sampledPoint = { lng, lat };
       if (seq === pinSeq) {
-        pickedSample = { lng, lat, surface: next.surface };
+        pickedSample = { lng, lat, surface };
         pickedHits = next.hits;
       }
     })
@@ -1482,7 +1577,7 @@ function scheduleInspect(lng: number, lat: number) {
 
 function setPicked(lng: number, lat: number, focus = true) {
   if (!map) return;
-  const pixel = map.getPixelFromCoordinate(fromLonLat([lng, lat]));
+  const pixel = map.getPixelFromCoordinate(pointOnView(lng, lat));
   const size = map.getSize() ?? [0, 0];
   const width = size[0] ?? 0;
   const height = size[1] ?? 0;
@@ -2557,7 +2652,7 @@ async function applyPreset(id: string) {
   const style = preset.style as { id?: string } | undefined;
   const ids = (preset.activeLayerIds as string[] | undefined) ?? [];
   const explicit = preset.layerSelectionVersion === TERRAIN_SELECTION_VERSION;
-  selectStyle(style?.id ?? styleId, explicit ? ids : undefined);
+  selectStyle(style?.id ?? styleId, explicit ? ids : undefined, !explicit);
   seasonMonth = explicit ? Number(preset.seasonMonth ?? 0) : 0;
   if (!terrainStyle) layers = layers.map((layer) => ({ ...layer, enabled: ids.includes(layer.id) }));
   visibility = explicit
@@ -2819,7 +2914,7 @@ onDestroy(() => {
     </div>
     <div>
       <dt>P / PET</dt>
-      <dd>{pet > 0 ? (sample.precipitationMm / pet).toFixed(2) : "PET below 1 mm"}</dd>
+      <dd>{pet > 0 ? (sample.precipitationMm / pet).toFixed(2) : "Unavailable · PET below 1 mm"}</dd>
     </div>
   {/if}
 {/snippet}
@@ -2904,8 +2999,42 @@ onDestroy(() => {
   </div>
 {/snippet}
 
-{#snippet surfaceFields(sample: AtlasStudioSurfaceSample)}
+{#snippet themeReading(sample: LocalSample)}
+  {@const reading = sample.terrainClimate?.thematic}
+  {#if sample.stream && visibleRoles.has("streams") && viewZoom > 7.99}
+    <div>
+      <dt>Illustrative stream</dt>
+      <dd>
+        Order {sample.stream.order} · weight {sample.stream.accumulation}{sample.stream.melt ? " · glacier melt" : ""}
+      </dd>
+    </div>
+    <div>
+      <dt>Measured discharge</dt>
+      <dd>Unavailable for small streams</dd>
+    </div>
+  {/if}
+  {#if sample.terrainClimate?.landform}
+    {@const land = sample.terrainClimate.landform}
+    <div>
+      <dt>Native slope</dt>
+      <dd>{(land.slopePpm / 10000).toFixed(2)}%</dd>
+    </div>
+    <div>
+      <dt>Local relief</dt>
+      <dd>{land.reliefM.toLocaleString("en-US")} m{land.localHigh ? " · local summit" : ""}</dd>
+    </div>
+  {/if}
+  {#if reading}
+    <div>
+      <dt>{reading.title}</dt>
+      <dd><i class="theme-chip" style:background={`rgb(${reading.color.join(",")})`}></i>{reading.value}</dd>
+    </div>
+  {/if}
+{/snippet}
+
+{#snippet surfaceFields(sample: LocalSample)}
   <dl class="place-hero">
+    {@render themeReading(sample)}
     <div>
       <dt>{sample.terrainClimate ? "Mean temperature" : "Temperature"}</dt>
       <dd>{formatTemperature(sample.temperatureCentiC)}</dd>
@@ -3040,22 +3169,32 @@ onDestroy(() => {
           <dt>Why this biome</dt>
           <dd>{sample.biomeReason}</dd>
         </div>
-        {#if !sample.terrainClimate}
+        {#if sample.terrainClimate?.hazardPpm}
+          <div>
+            <dt>Earthquake hazard</dt>
+            <dd>{formatHazard(sample.terrainClimate.hazardPpm[0])} of scale</dd>
+          </div>
+          <div>
+            <dt>Volcanic hazard</dt>
+            <dd>{formatHazard(sample.terrainClimate.hazardPpm[1])} of scale</dd>
+          </div>
+        {/if}
+        {#if !sample.terrainClimate || sample.stormReason}
           <div>
             <dt>Storms</dt>
             <dd>{sample.stormReason}</dd>
           </div>
           <div>
-            <dt>Storm suitability</dt>
-            <dd>{formatShare(sample.stormSuitabilityPpm)}</dd>
+            <dt>{sample.terrainClimate ? "Storm genesis" : "Storm suitability"}</dt>
+            <dd>{formatHazard(sample.stormSuitabilityPpm)}</dd>
           </div>
           <div>
             <dt>Storm tracks</dt>
-            <dd>{formatShare(sample.stormTrackPpm)}</dd>
+            <dd>{formatHazard(sample.stormTrackPpm)}</dd>
           </div>
           <div>
-            <dt>Storm intensity</dt>
-            <dd>{formatShare(sample.stormIntensityPpm)}</dd>
+            <dt>{sample.terrainClimate ? "Potential intensity" : "Storm intensity"}</dt>
+            <dd>{formatHazard(sample.stormIntensityPpm)}</dd>
           </div>
         {/if}
       </dl>
@@ -3109,7 +3248,8 @@ onDestroy(() => {
             Season
             <select
               aria-label="Season"
-              value={String(seasonMonth)}
+              disabled={Boolean(terrainStyle.fixedMonth)}
+              value={String(selectedMonth)}
               onchange={(event) => {
                 seasonMonth = Number(event.currentTarget.value);
                 if (debounce) clearTimeout(debounce);
@@ -3201,6 +3341,16 @@ onDestroy(() => {
       <div class="sidebar-body">
         {#if sidebarPane === "layers"}
           <div class="sidebar-pane" id="atlas-pane-layers" role="tabpanel" aria-labelledby="atlas-tab-layers">
+            {#if styleChoice?.legend && !styleChoice.terrainOnly}
+              <button
+                type="button"
+                onclick={() => {
+                  selectStyle(styleId, undefined, !legacyTheme);
+                  scheduleSession();
+                }}>
+                {legacyTheme ? "Use terrain layers · zoom 12" : "Use legacy layers · zoom 8"}
+              </button>
+            {/if}
             <MapLayerVisibilityList
               variant="studio"
               groups={studioLayerBook}
@@ -3228,6 +3378,25 @@ onDestroy(() => {
                 layers = layers.map((layer) => (layer.id === id ? { ...layer, enabled: !layer.enabled } : layer));
                 scheduleSession();
               }} />
+            {#if legend}
+              <section class="theme-key" aria-label="Map legend">
+                <strong>{legend.title}{legend.unit ? " · " + legend.unit : ""}</strong>
+                {#if legend.stops.length}
+                  <div class="key-stops">
+                    {#each legend.stops as [label, color]}
+                      <span><i style:background={`rgb(${color.join(",")})`}></i>{label}</span>
+                    {/each}
+                  </div>
+                {/if}
+                {#if legend.classes.length}
+                  <div class="key-classes">
+                    {#each legend.classes as [label, color]}
+                      <span><i style:background={`rgb(${color.join(",")})`}></i>{titleCase(label)}</span>
+                    {/each}
+                  </div>
+                {/if}
+              </section>
+            {/if}
             {#if terrainStyle && visibleRoles.has("sea-temperature")}
               <div
                 class="sea-scale"
@@ -3334,12 +3503,13 @@ onDestroy(() => {
               <strong>Place</strong>
               {#if surface}
                 <dl class="place-summary">
+                  {@render themeReading(surface)}
                   <div>
                     <dt>Coordinates</dt>
-                    <dd>{cursor}</dd>
+                    <dd>{sampledPoint ? `${sampledPoint.lng.toFixed(4)}°, ${sampledPoint.lat.toFixed(4)}°` : "—"}</dd>
                   </div>
                   <div>
-                    <dt>Biome</dt>
+                    <dt>{surface.terrainClimate ? "Native biome" : "Biome"}</dt>
                     <dd>{titleCase(surface.climate)}</dd>
                   </div>
                   <div>
@@ -3646,6 +3816,52 @@ onDestroy(() => {
   overflow: hidden;
   background: #15211d;
   font: 12px/1.4 system-ui;
+}
+.theme-key {
+  display: grid;
+  gap: 9px;
+  margin: 12px 0;
+  font-size: 12px;
+  line-height: 1.35;
+}
+.key-classes {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: 6px;
+}
+.key-classes span {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.theme-chip,
+.theme-key i {
+  display: inline-block;
+  width: 12px;
+  height: 12px;
+  flex: none;
+  border-radius: 2px;
+  box-shadow: inset 0 0 0 1px #0002;
+}
+.theme-chip {
+  margin-right: 6px;
+  vertical-align: middle;
+}
+.key-stops {
+  display: flex;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+.key-stops span {
+  flex: 1;
+  min-width: 0;
+  font-size: 11px;
+}
+.key-stops i {
+  display: block;
+  width: 100%;
+  border-radius: 0;
+  margin-bottom: 4px;
 }
 .sea-scale {
   display: grid;

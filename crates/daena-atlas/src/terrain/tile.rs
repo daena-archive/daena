@@ -16,6 +16,17 @@ const TILE_PX: u32 = 256;
 pub enum TerrainStyle {
     Imagery,
     Relief,
+    Thematic(super::Theme),
+}
+
+impl TerrainStyle {
+    pub fn theme(self) -> Option<super::Theme> {
+        if let Self::Thematic(theme) = self {
+            Some(theme)
+        } else {
+            None
+        }
+    }
 }
 
 /// Map a bundled style id onto the terrain renderer.
@@ -26,7 +37,7 @@ pub fn terrain_style_for(style_id: &str) -> Option<TerrainStyle> {
     match style_id {
         IMAGERY_STYLE_ID => Some(TerrainStyle::Imagery),
         RELIEF_STYLE_ID => Some(TerrainStyle::Relief),
-        _ => None,
+        _ => super::Theme::for_id(style_id).map(TerrainStyle::Thematic),
     }
 }
 
@@ -64,6 +75,14 @@ pub fn render_terrain_tile_png(
         TerrainStyle::Imagery => {
             render_imagery_pixels(terrain, z, gx, gy, TILE_PX, TILE_PX, device_scale)
         }
+        TerrainStyle::Thematic(theme) => super::thematic::render_window(
+            terrain,
+            theme,
+            z,
+            [gx as i32, gy as i32],
+            TILE_PX,
+            device_scale,
+        ),
         TerrainStyle::Relief => {
             let relief = relief_style()?;
             render_pixels(terrain, relief, z, gx, gy, TILE_PX, TILE_PX, device_scale)
@@ -157,7 +176,7 @@ mod tests {
     }
 
     #[test]
-    fn terrain_style_for_maps_imagery_and_relief_only() {
+    fn terrain_style_for_keeps_cartographic_fallbacks() {
         assert_eq!(
             terrain_style_for(IMAGERY_STYLE_ID),
             Some(TerrainStyle::Imagery)
@@ -166,7 +185,12 @@ mod tests {
             terrain_style_for(RELIEF_STYLE_ID),
             Some(TerrainStyle::Relief)
         );
-        assert_eq!(terrain_style_for("daena-atlas-biome"), None);
+        assert_eq!(
+            terrain_style_for("daena-atlas-biome"),
+            Some(TerrainStyle::Thematic(super::super::Theme::Biome))
+        );
+        assert_eq!(terrain_style_for("daena-atlas-political"), None);
+        assert_eq!(terrain_style_for("daena-atlas-antique"), None);
         assert_eq!(terrain_style_for("daena-atlas-relief-spike"), None);
         assert_eq!(terrain_style_for(""), None);
     }

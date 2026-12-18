@@ -1489,6 +1489,8 @@ fn build_tool_surface_with_cancel(
         seasons: seasons::SeasonalFields::new(
             world.climate_field,
             world.settings.planet.ocean_properties().freezing_c,
+            world.hazards.storms.track_km2,
+            world.hazards.storms.intensity,
         ),
         orbital_month_weights: world.settings.planet.orbital_month_weights(),
         atmosphere: world.settings.planet.atmosphere(radius_m),
@@ -3097,6 +3099,18 @@ mod tests {
         let field = &world.climate_field;
         let n = field.grid.cell_count();
         assert!(surface.seasons.heap_bytes() < 7 * 1024 * 1024);
+        let storms = &world.hazards.storms;
+        let peak = storms.track_km2.iter().copied().fold(0f32, f32::max);
+        for i in (0..field.grid.cell_count()).step_by(13) {
+            let [track, intensity] = surface.storm_activity(field.grid.position(i as u32));
+            let expected = if peak > 0. {
+                storms.track_km2[i] / peak
+            } else {
+                0.
+            };
+            assert!((track - f64::from(expected)).abs() < 1e-6);
+            assert!((intensity - f64::from(storms.intensity[i])).abs() < 1e-6);
+        }
         for m in 1..=12 {
             let month = OrbitalMonth::try_from(m).unwrap();
             for i in (0..n).step_by(67) {

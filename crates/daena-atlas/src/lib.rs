@@ -945,7 +945,7 @@ pub fn prepare_from_source_with_structure(
     let request = request.clone().normalize()?;
     if request.requires_terrain_renderer() {
         return Err(AtlasError::invalid(
-            "season and marine selections require the terrain renderer",
+            "this selection requires the terrain renderer",
         ));
     }
     let (style, style_raw) = style::load_style(&request.style_id)?;
@@ -1239,11 +1239,16 @@ pub fn render_captured(
     let request = request.clone().normalize()?;
     if request.requires_terrain_renderer() && !request.regional_imagery() {
         return Err(AtlasError::invalid(
-            "seasonal and marine exports require regional Imagery PNG",
+            "this selection requires a regional terrain PNG",
         ));
     }
     let (style, style_raw) = style::load_style(&request.style_id)?;
-    let style_hash = style.content_hash(style_raw);
+    let style_hash = if request.regional_imagery() && terrain::Theme::for_id(&style.id).is_some() {
+        // Regional thematic provenance covers both the recipe and its ramps.
+        style.content_hash(&format!("{style_raw}\n{}", style::TERRAIN_RAMPS_JSON))
+    } else {
+        style.content_hash(style_raw)
+    };
     let source_sha256 = {
         use sha2::{Digest, Sha256};
         format!("sha256:{:x}", Sha256::digest(source_bytes))
@@ -1257,7 +1262,9 @@ pub fn render_captured(
     };
     let forcing_fingerprint = fingerprint_forcing(forcing.as_ref());
     let artifact_key = cache::cache_key(&[
-        if request.regional_imagery() {
+        if request.regional_imagery() && terrain::Theme::for_id(&style.id).is_some() {
+            b"atlas-cache-regional-thematic"
+        } else if request.regional_imagery() {
             b"atlas-cache-regional-imagery-v5"
         } else {
             b"atlas-cache-artifact-v2"

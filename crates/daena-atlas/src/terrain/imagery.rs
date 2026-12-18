@@ -225,7 +225,7 @@ fn shade_pixel(
         TerrainCover::Land => shade.height,
         TerrainCover::Ocean => shade.sea_m,
         TerrainCover::Lake => shade.lake.map_or(shade.sea_m, |b| {
-            f64::from(terrain.lake_level_mm[b.cell]) / 1000.
+            f64::from(terrain.lake_level_mm(b.cell)) / 1000.
         }),
     };
     let climate = climate_at(air_height);
@@ -797,7 +797,7 @@ fn land_coverage(height: f64, water: f64, slope: f64, pixel_m: f64) -> f64 {
     }
 }
 
-fn warp_direction(terrain: &AtlasTerrain, p: [f64; 3], ground: f64) -> [f64; 3] {
+pub(super) fn warp_direction(terrain: &AtlasTerrain, p: [f64; 3], ground: f64) -> [f64; 3] {
     let (east, north) = super::tangent_axes(p);
     let mut de = 0.0;
     let mut dn = 0.0;

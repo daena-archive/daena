@@ -16,6 +16,7 @@ instructions belong with the implementation.
 | [0005](./0005-atlas-derived-rendering-and-studio.md)       | Atlas-derived geography, Studio, and static export             | [`MAPS.md`](../maps/MAPS.md)                                                                      |
 | [0006](./0006-lore-profiles.md)                            | Lore Profiles storage, owners, presets, history, and naming    | [`LORE_PROFILES.md`](../lore/LORE_PROFILES.md)                                                    |
 | [0007](./0007-plugin-theme-packs.md)                       | Declarative, install-scoped, host-painted theme packs          | [`PLUGIN_PLATFORM.md`](../plugins/PLUGIN_PLATFORM.md), [`PLUGIN_SDK.md`](../plugins/PLUGIN_SDK.md) |
+| [0008](./0008-reviewed-external-imports.md)                | Reviewed imports, source preservation and attachment ownership | [`EXTERNAL_IMPORT_SYSTEM.md`](../import/EXTERNAL_IMPORT_SYSTEM.md) |
 
 ## Maintenance policy
 

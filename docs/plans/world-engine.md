@@ -705,7 +705,12 @@ windward/leeward corrections.
   over one planetary orbit. Divide by the orbit duration in seconds
   before tracing positive flows at or above the discharge threshold from
   heads to mouths. Zero threshold includes every positive flow. Erosion
-  uses runoff and ice rates per Julian year.
+  uses runoff and ice rates per Julian year. Each directed river edge
+  has a [representative wet section](world-engine-realism.md#b4-river-width-depth-and-flow-velocity).
+  `World::river_section` uses routed discharge, gravity, local slope,
+  material and valley confinement to estimate width, mean depth and
+  flow velocity. A point query returns the containing cell's discharge
+  and section. Only the display raster interpolates flow between cells.
 - **Biomes**: from annual temperature, precipitation, aridity (P/PET) and
   seasonality: ice sheet, glacier, tundra, alpine, boreal forest, temperate
   forest, temperate rainforest, grassland, cold and hot desert, savanna,
@@ -1404,7 +1409,7 @@ and eruption lambda are the rate masses above.
 | ocean mask | engine `ocean` |
 | elevation | engine elevation |
 | slope | computed from engine elevation and true neighbour distance |
-| river cells | positive finite discharge at or above `river_min_m3s` outside lakes |
+| river cells | upstream cells of traced reaches, excluding terminal ocean, lake and sink cells |
 | lake cells | engine `lake_id != NONE` |
 | ice cells | engine `ice_cover != 0` |
 | biome cost | engine `Biome` grouped into the existing route-cost families; old 10-class ids are mapped in one adapter table |
@@ -1860,10 +1865,10 @@ full-resolution monthly fields live in `ClimateSummary`.
 
 `ClimatePoint` carries annual, warmest, coldest, solstice temperatures,
 precipitation, PET, runoff, ice balance, sea-ice months, wind and aridity
-components. `HydrologyPoint` carries lake id, lake level, discharge, ice class
-and ocean mask. `HazardPoint` carries the four hazard potentials and the quake
-rate. Continuous values are bilinear on the cube grid; ids and classes use the
-containing cell.
+components. `HydrologyPoint` carries lake id, lake level, discharge, the
+optional outgoing river section, ice class and ocean mask. `HazardPoint`
+carries the four hazard potentials and the quake rate. Continuous fields
+use bilinear sampling. Network flow, ids and classes use the containing cell.
 
 Equirectangular view:
 
@@ -2184,7 +2189,9 @@ product types.
   watershed ids, engine lake ids, lake/ice/shelf/island masks, engine basins
   (canonical minimum and spill cells), rivers (canonical source and mouth,
   computed Strahler order, Ocean/Lake/Confluence end), canonical cell-centre
-  river coordinates, geometry and view counts. Ice thickness, volume-to-spill,
+  river coordinates, one `river_sections` sample per consecutive pair
+  of coordinates, geometry and view counts. The same sections appear on
+  `SurfaceRiver` for physical tools. Ice thickness, volume-to-spill,
   the basin tree, direct precipitation and the water-balance fixed-point
   metrics are absent. Strahler order is computed on the river network only
   (river cells, terminal ocean/lake cell excluded) and each segment takes the

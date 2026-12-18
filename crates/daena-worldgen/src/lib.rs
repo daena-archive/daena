@@ -22,6 +22,7 @@ mod par;
 mod planet;
 mod preset;
 mod render;
+mod river;
 mod routing;
 mod sealevel;
 mod seawater;
@@ -49,6 +50,7 @@ pub use render::{
     hillshade, render_equirect, render_equirect_with_shade, render_orthographic,
     render_orthographic_with_shade, write_png, Layer,
 };
+pub use river::RiverSection;
 pub use sealevel::{
     ocean_volume_at, ocean_volume_curve, sea_level_for_ocean_volume, OceanVolumeSample,
 };
@@ -569,8 +571,11 @@ pub struct ClimatePoint {
 /// Hydrology values at one point.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct HydrologyPoint {
+    /// Canonical outgoing reach. Use its f64 discharge for continuity.
+    pub river_section: Option<RiverSection>,
     pub lake_id: u32,
     pub lake_level_m: f32,
+    /// Routed flow at the containing cell, including terminal inflow.
     pub discharge_m3s: f32,
     pub ice_cover: u8,
     pub ocean: bool,
@@ -849,7 +854,8 @@ impl World {
             .unwrap_or(0.) as f32
     }
 
-    /// Point sample; continuous fields are bilinear, classes and ids nearest.
+    /// Continuous fields are bilinear. Classes, IDs and network flow
+    /// belong to the containing cell.
     pub fn sample_point(&self, lat_deg: f64, lon_deg: f64) -> PointSample {
         let p = direction_from_lat_lon(lat_deg, lon_deg);
         let cell = self.grid.cell_at(p);
@@ -946,9 +952,10 @@ impl World {
                 maritime_ppm: maritime,
             },
             hydrology: HydrologyPoint {
+                river_section: self.river_section(cell),
                 lake_id,
                 lake_level_m: lake_level,
-                discharge_m3s: self.grid.sample_f64(&self.hydrology.discharge_m3s, p) as f32,
+                discharge_m3s: self.hydrology.discharge_m3s[cell as usize] as f32,
                 ice_cover: self
                     .hydrology
                     .ice_cover
@@ -1073,12 +1080,6 @@ impl World {
                 .map(|p| field[self.grid.cell_at(*p) as usize])
                 .collect()
         };
-        let discharge_f32: Vec<f32> = self
-            .hydrology
-            .discharge_m3s
-            .iter()
-            .map(|value| *value as f32)
-            .collect();
         let elevation_m = self.equirect_elevation_with_cancel(width, height, &|| false)?;
         let climate = ClimateSummary {
             t_annual_c: resample(&self.climate.t_annual_c),
@@ -1139,7 +1140,12 @@ impl World {
             p_nh_winter_mm,
             biome: nearest_u8(&self.biome),
             lake_id: nearest_u32(&self.hydrology.lake_id),
-            discharge_m3s: resample(&discharge_f32),
+            // Only the display raster interpolates discharge. Round at
+            // the pixel instead of copying the entire cube to f32.
+            discharge_m3s: points
+                .iter()
+                .map(|&p| self.grid.sample_f64(&self.hydrology.discharge_m3s, p) as f32)
+                .collect(),
             ice_cover: nearest_u8(&self.hydrology.ice_cover),
             hazards: HazardView {
                 quake_rate_km2: resample(&self.hazards.quake_rate_km2),

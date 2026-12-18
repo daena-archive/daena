@@ -17,7 +17,7 @@ use crate::{
     Grid, PhysicalError, PhysicalErrorCode, PhysicalField, Segment, MAX_COASTLINE_SEGMENTS,
 };
 
-pub use worldgen::Biome;
+pub use worldgen::{Biome, RiverSection};
 
 /// Climate product derivation version. It is part of the derived-cache key.
 pub const CLIMATE_DERIVATION_VERSION: u16 = 3;
@@ -373,6 +373,8 @@ pub struct HydrologyField {
     pub basins: Vec<Basin>,
     pub rivers: Vec<RiverSegment>,
     pub river_coordinates: Vec<Vec<[i32; 2]>>,
+    /// One sample per directed pair of canonical path coordinates.
+    pub river_sections: Vec<Box<[RiverSection]>>,
     pub coastline_segments: Vec<Segment>,
     pub lake_polygons: Vec<Vec<Vec<[i32; 2]>>>,
     pub watershed_polygons: Vec<Vec<Vec<[i32; 2]>>>,
@@ -409,11 +411,16 @@ impl HydrologyField {
             || self.shelf_cells.len() != count
             || self.island_id.len() != count
             || self.rivers.len() != self.river_coordinates.len()
+            || self.rivers.len() != self.river_sections.len()
             || self
                 .rivers
                 .iter()
                 .zip(&self.river_coordinates)
-                .any(|(river, coordinates)| river.coordinate_count as usize != coordinates.len())
+                .zip(&self.river_sections)
+                .any(|((river, coordinates), sections)| {
+                    river.coordinate_count as usize != coordinates.len()
+                        || coordinates.len() != sections.len() + 1
+                })
         {
             return Err(PhysicalError::coded(
                 PhysicalErrorCode::GeometryInvalid,
@@ -1417,6 +1424,32 @@ fn canonical_islands(
     Ok(ids)
 }
 
+/// The final coordinate is a destination. At a confluence the next
+/// outgoing section is owned by the continuing path alone.
+pub(crate) fn river_sections(
+    world: &worldgen::World,
+    river: &worldgen::RiverSegment,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<Box<[RiverSection]>, PhysicalError> {
+    let mut result = Vec::with_capacity(river.cells.len().saturating_sub(1));
+    for (i, pair) in river.cells.windows(2).enumerate() {
+        if i.is_multiple_of(4096) && cancelled() {
+            return Err(PhysicalError::Cancelled);
+        }
+        let section = world
+            .river_section(pair[0])
+            .filter(|_| world.hydrology.receiver[pair[0] as usize] == pair[1])
+            .ok_or_else(|| {
+                PhysicalError::coded(
+                    PhysicalErrorCode::GeometryInvalid,
+                    "river path does not follow a flowing channel",
+                )
+            })?;
+        result.push(section);
+    }
+    Ok(result.into_boxed_slice())
+}
+
 fn river_order(
     world: &worldgen::World,
     cancelled: &(dyn Fn() -> bool + Sync),
@@ -1434,7 +1467,11 @@ pub(crate) fn river_strahler_orders(
     cancelled: &(dyn Fn() -> bool + Sync),
 ) -> Result<Vec<u16>, PhysicalError> {
     let n = receiver.len();
-    let mut is_river = vec![false; n];
+    // Order zero means absent. Visit each channel cell once even when
+    // several paths include the same confluence. Reuse this list as the
+    // work queue rather than scanning the entire planet for headwaters.
+    let mut order = vec![0u16; n];
+    let mut queue = VecDeque::new();
     for river in rivers {
         let skip_end = match river.end {
             worldgen::RiverEnd::Ocean | worldgen::RiverEnd::Lake => 1,
@@ -1444,64 +1481,56 @@ pub(crate) fn river_strahler_orders(
             continue;
         }
         for cell in &river.cells[..river.cells.len() - skip_end] {
-            if (*cell as usize) < n {
-                is_river[*cell as usize] = true;
+            if (*cell as usize) < n && order[*cell as usize] == 0 {
+                if queue.len().is_multiple_of(65_536) && cancelled() {
+                    return Err(PhysicalError::Cancelled);
+                }
+                order[*cell as usize] = 1;
+                queue.push_back(*cell);
             }
         }
     }
-    let mut donors = vec![0u32; n];
-    for (cell, next) in receiver.iter().enumerate() {
-        if !is_river[cell] {
-            continue;
-        }
-        if cell.is_multiple_of(65_536) && cancelled() {
-            return Err(PhysicalError::Cancelled);
-        }
-        let parent = *next as usize;
-        if parent != cell && parent < n && is_river[parent] {
-            donors[parent] += 1;
+    // A cube cell has at most eight donors. Store both counters together
+    // so a downstream update only touches one counter array.
+    #[derive(Clone, Copy, Default)]
+    struct Donors {
+        remaining: u8,
+        at_max: u8,
+    }
+    let mut donors = vec![Donors::default(); n];
+    for &cell in &queue {
+        let parent = receiver[cell as usize];
+        if parent != cell && (parent as usize) < n && order[parent as usize] != 0 {
+            donors[parent as usize].remaining += 1;
         }
     }
-    let mut order = vec![0u16; n];
-    for cell in 0..n {
-        if is_river[cell] {
-            order[cell] = 1;
-        }
-    }
-    let mut remaining = donors.clone();
-    let mut queue = VecDeque::new();
-    for (cell, count) in remaining.iter().enumerate() {
-        if is_river[cell] && *count == 0 {
-            queue.push_back(cell);
-        }
-    }
-    let mut max_child = vec![0u16; n];
-    let mut max_count = vec![0u16; n];
+    queue.retain(|&cell| donors[cell as usize].remaining == 0);
+    // Until the last donor arrives, order stores the largest child order.
     let mut processed = 0usize;
     while let Some(cell) = queue.pop_front() {
+        let cell = cell as usize;
         processed += 1;
         if processed.is_multiple_of(65_536) && cancelled() {
             return Err(PhysicalError::Cancelled);
         }
         let parent = receiver[cell] as usize;
-        if parent == cell || parent >= n || !is_river[parent] {
+        if parent == cell || parent >= n || order[parent] == 0 {
             continue;
         }
         let child_order = order[cell];
-        if child_order > max_child[parent] {
-            max_child[parent] = child_order;
-            max_count[parent] = 1;
-        } else if child_order == max_child[parent] {
-            max_count[parent] += 1;
+        let counts = &mut donors[parent];
+        if child_order > order[parent] {
+            order[parent] = child_order;
+            counts.at_max = 1;
+        } else if child_order == order[parent] {
+            counts.at_max += 1;
         }
-        remaining[parent] -= 1;
-        if remaining[parent] == 0 {
-            order[parent] = if max_count[parent] > 1 {
-                max_child[parent].saturating_add(1)
-            } else {
-                max_child[parent].max(1)
-            };
-            queue.push_back(parent);
+        counts.remaining -= 1;
+        if counts.remaining == 0 {
+            if counts.at_max > 1 {
+                order[parent] = order[parent].saturating_add(1);
+            }
+            queue.push_back(parent as u32);
         }
     }
     Ok(order)
@@ -1694,8 +1723,14 @@ pub(crate) fn build_hydrology(
             shelf_cells[cell] = continental || (source_is_ocean && depth <= MIN_SHELF_DEPTH_MM);
         }
     }
+    // Release the cube maps before allocating channel orders and profiles.
+    drop(roots);
+    drop(island_components);
     let slope = slope_ppm(field);
-    let hillshade_ppm = (0..count).map(|cell| hillshade(field, cell)).collect();
+    let hillshade_ppm = (0..count)
+        .into_par_iter()
+        .map(|cell| hillshade(field, cell))
+        .collect();
     let bathymetry = field
         .elevations_mm
         .iter()
@@ -1704,6 +1739,7 @@ pub(crate) fn build_hydrology(
     let river_order = river_order(world, cancelled)?;
     let mut rivers = Vec::with_capacity(world.hydrology.rivers.len());
     let mut river_coordinates = Vec::with_capacity(world.hydrology.rivers.len());
+    let mut profiles = Vec::with_capacity(world.hydrology.rivers.len());
     for (index, river) in world.hydrology.rivers.iter().enumerate() {
         let Some(first) = river.cells.first().copied() else {
             continue;
@@ -1751,8 +1787,10 @@ pub(crate) fn build_hydrology(
             spill_outlet,
             coordinate_count: river.cells.len() as u32,
         });
+        profiles.push(river_sections(world, river, cancelled)?);
         river_coordinates.push(coordinates);
     }
+    drop(river_order);
     let land_mask = raster.ocean.iter().map(|ocean| !*ocean).collect::<Vec<_>>();
     let ice_mask = raster
         .ice_cover
@@ -1868,6 +1906,7 @@ pub(crate) fn build_hydrology(
         basins,
         rivers,
         river_coordinates,
+        river_sections: profiles,
         coastline_segments,
         lake_polygons,
         watershed_polygons,

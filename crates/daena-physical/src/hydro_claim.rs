@@ -293,6 +293,9 @@ mod canonical_tests {
     fn canonical_river_ids_round_trip_and_old_ids_do_not() {
         let mut surface = land_surface(16);
         surface.rivers.push(SurfaceRiver {
+            sections: Box::new([
+                daena_worldgen::RiverSection::from_dimensions(10., 5., 1.).unwrap()
+            ]),
             source_cell: 7,
             mouth_cell: 8,
             strahler_order: 1,
@@ -319,6 +322,7 @@ mod canonical_tests {
         let cell = surface.cell_at_degrees(0.0, 179.9);
         let [_river_lon, river_lat] = surface.center_microdegrees(cell);
         surface.rivers.push(SurfaceRiver {
+            sections: Box::default(),
             source_cell: cell,
             mouth_cell: cell,
             strahler_order: 1,
@@ -332,6 +336,7 @@ mod canonical_tests {
         let [high_lon, high_lat] = surface.center_microdegrees(high);
         surface.rivers.clear();
         surface.rivers.push(SurfaceRiver {
+            sections: Box::default(),
             source_cell: high,
             mouth_cell: high,
             strahler_order: 1,

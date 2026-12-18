@@ -14,8 +14,9 @@ The next climate question is
 The [core priorities after ocean currents](#core-priorities-after-ocean-currents)
 record the preceding work and its measurements.
 
-The next engine priority after [uniform ocean salinity](#b3-uniform-ocean-salinity)
-is [river width, depth and flow velocity](#b4-river-width-depth-and-flow-velocity).
+[Uniform ocean salinity](#b3-uniform-ocean-salinity) and
+[river width, depth and flow velocity](#b4-river-width-depth-and-flow-velocity)
+complete phase B.
 The [planetary diversity roadmap](#planetary-diversity-roadmap) covers
 these changes and their interactions with geology and climate.
 
@@ -2197,7 +2198,7 @@ the [production budgets](world-engine.md#release-checks).
 
 ## Planetary diversity roadmap
 
-**Phase A and B1–B3 implemented. B4 is next, followed by phase C.**
+**Phases A and B implemented. Phase C is next.**
 The phase letters below are local to this roadmap.
 The [original engine phases](world-engine.md) retain their historical
 meaning. Start with rocky planets, an atmosphere and a water cycle. Defer
@@ -2218,7 +2219,7 @@ a new field must survive reconstruction.
 | --- | --- | ---: |
 | [A](#phase-a-geological-diversity) | Material-dependent incision and slope stability | 1–2 weeks |
 | [B1–B3](#phase-b-planetary-physics) | Gravity, surface pressure and uniform ocean salinity | 2–4 weeks |
-| [B4](#b4-river-width-depth-and-flow-velocity) | River width, depth and flow velocity | To estimate |
+| [B4](#b4-river-width-depth-and-flow-velocity) | River width, depth and flow velocity | Implemented |
 | [C](#phase-c-interacting-physical-systems) | Weathering, sediment, regional salinity and atmospheric composition | 4–8 weeks |
 
 | Step | Depends on | First independently verifiable result |
@@ -2235,7 +2236,7 @@ a new field must survive reconstruction.
 | C4 Atmospheric composition | B2, validated radiation and moisture baselines | Composition affects heat storage and radiation consistently |
 | C5 Coupled validation | C1–C4 | Reproducible worlds under combined changes |
 
-Prioritize B4 immediately after B3. C1 can proceed independently.
+Start phase C with weathering and soil (C1).
 C3 can start with prescribed river inflows while C2 is in
 progress. Use the final routed inflows for C5. C4 can proceed independently
 of the sediment and ocean work.
@@ -2782,38 +2783,130 @@ generation and 26 ms during reconstruction.
 
 #### B4. River width, depth and flow velocity
 
-**Next engine priority after B3.** [Hydrology](../../crates/daena-worldgen/src/hydrology.rs)
-already routes water and reports mean discharge per cell in m³/s.
-The [physical surface](../../crates/daena-physical/src/engine.rs) retains
-river paths and Strahler order. Two rivers of the same order can carry
-very different flows. Derive channel properties along each path from
-local discharge, including changes at tributaries and lake outlets.
+**Implemented on fixed terrain.** [River sections](../../crates/daena-worldgen/src/river.rs)
+use the upstream cell's orbital mean liquid discharge on each directed
+edge of a traced river. A tributary stops at the junction. The continuing
+path owns the single outgoing edge with the combined flow. A lake outlet
+uses the routed surplus after losses. Water retained in ice contributes
+only when it melts. Dry cells, lakes, the ocean, sinks and flows below
+the tracing threshold have no outgoing section. Physical tools flag
+only cells with outgoing sections as rivers. Point queries take Q from
+the same cell so neighbouring tributaries cannot change a sample's flow.
 
-1. **Solve a representative cross section.** On fixed terrain, estimate
-   wetted width and mean depth in metres and mean flow velocity in m/s.
-   Require `Q = A × v`, where wetted area `A` is width times mean depth.
-   Discharge alone cannot determine all three quantities. Document the
-   channel shape and flow resistance assumptions, using reach slope,
-   planetary gravity, bed roughness, material and valley confinement.
-   Use [observed hydraulic geometry](https://www.usgs.gov/publications/hydraulic-geometry-stream-channels-and-some-physiographic-implications)
-   to check Earthlike cases. Keep width independent of terrain cell size.
-2. **Preserve the water budget.** Start with orbital mean flow. Keep the
-   routed volumes, erosion and receivers fixed. Handle dry reaches, flat
-   beds, lake boundaries and ocean mouths without inventing flow or
-   double-counting a shared outlet. Defer seasonal widths and bankfull
-   geometry until flow variability can constrain them.
-3. **Carry the results into physical products.** Store or reconstruct
-   samples along river paths so width and depth can vary downstream.
-   Avoid three additional full terrain grids. Check generation, reload,
-   cache rebuilds and epoch changes against the same routed discharge.
+The equivalent rectangular channel has width `W`, mean depth `D` and
+hydraulic radius `R = WD/(W + 2D)`. Solve the
+[Darcy–Weisbach open-channel relation](https://directives.nrcs.usda.gov/sites/default/files2/1712931090/7330.pdf#page=23)
+`v² = 8gRS/f` together with `Q = WDv` at the planet's surface gravity.
+Two modelling assumptions close this system.
 
-Compare matched reaches at equal flow in confined valleys and open
-plains, then vary discharge, gravity, slope and roughness independently.
-Measure discharge residuals, changes through confluences and sensitivity
-to resolution. Include dry and glacial catchments. Record runtime and
-peak memory using the [measurement rules](#measurements-and-release-checks).
-Investigate feedback into incision, bank erosion, sediment deposition
-and floodplains separately once the fixed-terrain results are stable.
+- Estimate the energy slope `S` from bed fall per metre along the receiver
+  link. Use the settled lake surface or sea level at a mouth. Allow an
+  unresolved gradient of 0.00001 on flat or adverse reaches carrying flow.
+  Turbulent friction `f = f₀ + 8S` includes form losses that keep a coarse
+  reach below critical flow even across a steep drop.
+- Use `W/D = max(2, 25 (Q/100)^0.10 M (1 − 0.65 B/(0.03 + B)))` with Q
+  in m³/s. B is the smaller positive transverse grade, zero if either
+  side is open. Both grades use physical neighbour distances. Exposed
+  material supplies roughness and bank mobility proxies `(f₀, M)` ranging
+  from (0.05, 1.15) for sediment to (0.10, 0.75) for crystalline rock.
+  These coefficients and the slope floor are estimates. The model cannot
+  resolve backwater, waterfalls, braiding or the sediment cover of a bed.
+
+At very low discharge, take the greater depth required by turbulent
+and [laminar rectangular flow, equation 9](https://www.mdpi.com/2073-4441/15/10/1877).
+Both depths carry the same Q. The laminar calculation uses nominal
+freshwater kinematic viscosity of 10⁻⁶ m²/s and includes sidewall drag.
+The switch is continuous. For Q = 10⁻⁹ m³/s, g = 2 m/s², f₀ = 0.12
+and a flat bed, depth rises from 0.82 to 3.65 mm and speed drops from
+0.74 to 0.037 mm/s. These are estimates for the zero-threshold limit.
+Capillarity, infiltration and water temperature remain unresolved.
+
+**Controlled reaches.** Change one input from the open plain with
+Q = 100 m³/s, g = 9.81 m/s², S = 0.001, f₀ = 0.07 and M = 1.
+
+| Change | Width m | Mean depth m | Speed m/s |
+| --- | ---: | ---: | ---: |
+| Open plain | 44.15 | 1.77 | 1.28 |
+| Both flanks rise 6% | 31.75 | 2.24 | 1.41 |
+| Q = 1,000 m³/s | 126.94 | 4.03 | 1.95 |
+| Half gravity | 50.71 | 2.03 | 0.97 |
+| S = 0.0001 | 68.63 | 2.75 | 0.53 |
+| Double bed friction | 50.18 | 2.01 | 0.99 |
+
+Between 10 and 1,000 m³/s the open-plain width, depth and speed scale
+with discharge to powers 0.459, 0.359 and 0.183. These fall within the
+modal downstream ranges in the [USGS hydraulic geometry comparison](https://pubs.usgs.gov/pp/1277/report.pdf#page=114).
+This checks scaling only. It does not establish absolute dimensions
+for a particular basin. Doubling n from 32 to 64 at equal physical
+grade and flow changes width and speed by less than 10⁻⁷ relative.
+At n = 64, seed 7 and zero threshold, four incoming edges at cell 3
+carry 2,810.63 m³/s. The single outgoing edge carries 2,811.09 m³/s.
+
+**Generated worlds.** Baseline `c92b519` had paths and discharge only.
+The [physical diagnostic](../../crates/daena-physical/examples/river_profiles.rs)
+reports one observation per directed edge, with no length weighting.
+Each pair below gives the median and 95th percentile.
+
+| Preset, seed, n | Edges | Width m | Depth m | Speed m/s |
+| --- | ---: | ---: | ---: | ---: |
+| Earthlike 7, 256 | 10,315 | 77 / 479 | 3.50 / 15.59 | 1.61 / 3.38 |
+| Frozen 7, 256 | 7,174 | 79 / 448 | 3.63 / 14.99 | 1.63 / 3.16 |
+| Earthlike 5, 512 | 17,496 | 92 / 611 | 4.38 / 20.22 | 1.09 / 3.29 |
+| Earthlike 7, 1024 | 52,056 | 88 / 741 | 4.32 / 22.31 | 1.70 / 3.46 |
+
+Maximum relative error in `WDv` was 2.19 × 10⁻¹⁶. Source sizes, all six
+generation hashes and path and edge counts matched before and after.
+Separate CLI comparisons preserved the complete hydrology and hazard
+reports, including Frozen's 3,452 km³ of glacial melt per orbit.
+
+A zero-threshold check at n = 64, seed 7 covered Desert, WaterWorld,
+Shattered, Frozen, Hothouse, Archipelago and Pangea. Varying radius
+(1,000–20,000 km), density (1,000–12,000 kg/m³) and pressure
+(20–300 kPa) spanned 0.28–67.10 m/s². All 47,636 outgoing sections
+matched their routed flows to floating-point precision. They included
+1,518 flows below 10⁻⁵ m³/s and 573 reaches in ice-covered cells.
+All 3,973 receiving ocean cells lacked outgoing sections.
+
+Release builds, six workers, three alternating pairs. Physical time
+includes generation and product construction through `engine::generate`.
+Peak memory is process RSS from macOS `/usr/bin/time -l`. Both are
+medians. The last column is a single CLI `--layers none` comparison of
+the routing stage alone, which does not build profiles.
+
+| Preset, seed, n | Physical ms | Peak MiB | Routing ms |
+| --- | ---: | ---: | ---: |
+| Earthlike 7, 256 | 1327 → 1315 | 310.08 → 303.97 | 3.21 → 3.19 |
+| Frozen 7, 256 | 1364 → 1358 | 311.69 → 306.44 | 3.33 → 3.29 |
+| Earthlike 5, 512 | 1634 → 1615 | 450.86 → 436.61 | 16.38 → 16.42 |
+| Earthlike 7, 1024 | 3413 → 3394 | 1128.86 → 1069.53 | 59.53 → 57.09 |
+
+The table uses the final build. Earlier runs varied substantially under
+load, including a 3.46–10.14 s baseline at 1024. The final 1024 timing
+ranges overlapped at 3.39–3.43 s before and 3.36–3.42 s after. The
+median CPU cost over all workers changed by −0.01 to +0.08 s per world.
+The hydrology build frees the root and island maps before computing
+river orders, releases orders before polygon extraction and computes
+hillshade pixels in parallel. Separately, the worldgen display raster
+samples the f64 discharge directly, saving a 24 MiB temporary at 1024
+and rounding to f32 only at the pixel.
+
+A separate optimized
+test on seed 7 compared the original Strahler pass against the revised
+pass plus all sections on the same world, alternating ten times. Times
+were 0.57 → 0.75 ms at 256, 2.19 → 1.97 ms at 512 and 8.60 → 4.80 ms
+at 1024. Every cell's order matched. The pass now visits traced cells
+directly and reuses its queue and order buffer. The eight-neighbour
+grid bounds donor counts, so two bytes per cell hold both counters.
+
+The derived cache stores Q, W and D as three f64 values per edge and
+recovers velocity by continuity. At 1024 this adds 1.19 MiB of samples
+and leaves the source at 25,166,184 bytes. Old caches without the
+section marker rebuild. Generation, reconstruction, worker counts,
+cache round trips, cancellation and changed epochs have focused tests.
+
+Defer seasonal and bankfull dimensions until flow variability can
+constrain them. Investigate feedback into incision, bank erosion,
+sediment deposition and floodplains separately.
 
 **Rendering is deferred until Atlas and Studio resume.** Keep a readable
 line at overview scales. At closer zooms use local ground metres per

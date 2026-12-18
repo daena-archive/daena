@@ -942,6 +942,17 @@ fn orbital_budget_closes_across_planet_sizes_and_climates() {
             .all(|&id| id == NONE || (id as usize) < w.hydrology.lakes.len()));
         assert_flow_paths(&w.grid, &w.elevation_m, &w.ocean, &w.hydrology);
         assert_discharge_monotone(&w.hydrology);
+        let g = settings.planet.atmosphere(radius_m).gravity_m_s2();
+        for path in &w.hydrology.rivers {
+            for edge in path.cells.windows(2) {
+                let section = w.river_section(edge[0]).unwrap();
+                let q = w.hydrology.discharge_m3s[edge[0] as usize];
+                let v = section.velocity_m_s();
+                assert!(v * v < g * section.mean_depth_m());
+                let routed = v * (section.width_m() * section.mean_depth_m());
+                assert!((routed - q).abs() <= f64::EPSILON * q);
+            }
+        }
     }
 }
 

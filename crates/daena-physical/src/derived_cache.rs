@@ -147,6 +147,8 @@ fn cache_error(message: &'static str) -> PhysicalError {
 }
 
 fn encode(physics: &StaticDerivedPhysics) -> Result<Vec<u8>, PhysicalError> {
+    // Section counts are implicit in path lengths in the cache.
+    physics.hydrology.validate(&physics.view)?;
     let mut out = Vec::new();
     out.extend_from_slice(MAGIC);
     write_u32(&mut out, CACHE_FORMAT_VERSION);
@@ -828,6 +830,15 @@ fn encode_hydrology(out: &mut Vec<u8>, hydrology: &HydrologyField) -> Result<(),
         write_u32(out, river.coordinate_count);
     }
     write_paths(out, &hydrology.river_coordinates)?;
+    // The marker rejects pre-hydraulics caches before parsing geometry.
+    out.extend_from_slice(b"RSEC");
+    for sections in &hydrology.river_sections {
+        for section in sections {
+            write_u64(out, section.discharge_m3s().to_bits());
+            write_u64(out, section.width_m().to_bits());
+            write_u64(out, section.mean_depth_m().to_bits());
+        }
+    }
     write_segments(out, &hydrology.coastline_segments)?;
     write_polygons(out, &hydrology.lake_polygons)?;
     write_polygons(out, &hydrology.watershed_polygons)?;
@@ -884,6 +895,7 @@ fn decode_hydrology(reader: &mut Reader<'_>) -> Result<HydrologyField, PhysicalE
         });
     }
     let river_len = reader.u32()? as usize;
+    reader.check_remaining(river_len, 20)?;
     let mut rivers = Vec::with_capacity(river_len);
     for _ in 0..river_len {
         rivers.push(RiverSegment {
@@ -897,6 +909,27 @@ fn decode_hydrology(reader: &mut Reader<'_>) -> Result<HydrologyField, PhysicalE
         });
     }
     let river_coordinates = reader.paths()?;
+    let mut marker = [0; 4];
+    reader.read_exact(&mut marker)?;
+    if &marker != b"RSEC" || river_coordinates.len() != river_len {
+        return Err(cache_error("missing river section profiles"));
+    }
+    let mut river_sections = Vec::with_capacity(river_len);
+    for path in &river_coordinates {
+        let count = path.len().saturating_sub(1);
+        reader.check_remaining(count, 24)?;
+        let mut sections = Vec::with_capacity(count);
+        for _ in 0..count {
+            let section = crate::products::RiverSection::from_dimensions(
+                f64::from_bits(reader.u64()?),
+                f64::from_bits(reader.u64()?),
+                f64::from_bits(reader.u64()?),
+            )
+            .ok_or_else(|| cache_error("invalid river section measurements"))?;
+            sections.push(section);
+        }
+        river_sections.push(sections.into_boxed_slice());
+    }
     let coastline_segments = reader.segments()?;
     let lake_polygons = reader.polygons()?;
     let watershed_polygons = reader.polygons()?;
@@ -924,6 +957,7 @@ fn decode_hydrology(reader: &mut Reader<'_>) -> Result<HydrologyField, PhysicalE
         basins,
         rivers,
         river_coordinates,
+        river_sections,
         coastline_segments,
         lake_polygons,
         watershed_polygons,
@@ -1094,6 +1128,21 @@ mod tests {
         let encoded = encode(&physics).unwrap();
         let decoded = decode(&encoded).unwrap();
         assert_eq!(decoded, physics);
+        assert!(products
+            .hydrology()
+            .river_sections
+            .iter()
+            .any(|s| !s.is_empty()));
+        let start = encoded.windows(4).position(|w| w == b"RSEC").unwrap();
+        let mut bad = encoded;
+        bad[start] = 0;
+        assert!(decode(&bad).is_err());
+        bad[start] = b'R';
+        bad[start + 4..start + 12].copy_from_slice(&f64::NAN.to_le_bytes());
+        assert!(decode(&bad).is_err());
+        let mut invalid = physics;
+        invalid.hydrology.river_sections.pop();
+        assert!(encode(&invalid).is_err());
     }
 
     #[test]

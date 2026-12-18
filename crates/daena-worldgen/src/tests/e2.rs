@@ -88,6 +88,11 @@ fn assert_same_world(left: &World, right: &World) {
     assert_eq!(left.climate_field.wind, right.climate_field.wind);
     assert_eq!(left.climate_field.maritime, right.climate_field.maritime);
     assert_eq!(left.hydrology, right.hydrology);
+    for path in &left.hydrology.rivers {
+        for edge in path.cells.windows(2) {
+            assert_eq!(left.river_section(edge[0]), right.river_section(edge[0]));
+        }
+    }
     assert_eq!(left.biome, right.biome);
     assert_eq!(left.hazards, right.hazards);
     assert_eq!(

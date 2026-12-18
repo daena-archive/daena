@@ -771,6 +771,8 @@ pub struct SurfaceRiver {
     pub mouth_cell: u32,
     pub strahler_order: u16,
     pub cells: Vec<u32>,
+    /// Section i carries the flow from cells[i] to cells[i + 1].
+    pub sections: Box<[worldgen::RiverSection]>,
 }
 
 /// Compact canonical cell surface for the physical tools (Find Place, routes,
@@ -925,6 +927,7 @@ impl ToolSurface {
             .count()
     }
 
+    /// True only for the upstream cell of a traced river section.
     pub fn river(&self, cell: u32) -> bool {
         self.flags
             .get(cell as usize)
@@ -1103,7 +1106,11 @@ impl ToolSurface {
             + self
                 .rivers
                 .iter()
-                .map(|river| std::mem::size_of::<SurfaceRiver>() + river.cells.capacity() * 4)
+                .map(|river| {
+                    std::mem::size_of::<SurfaceRiver>()
+                        + river.cells.capacity() * 4
+                        + std::mem::size_of_val(&*river.sections)
+                })
                 .sum::<usize>()
     }
 }
@@ -1325,13 +1332,6 @@ fn build_tool_surface_with_cancel(
             Some(worldgen::LakeKind::Saline) => value |= FLAG_WET_LAKE,
             _ => {}
         }
-        if world.hydrology.lake_id[cell] == worldgen::NONE
-            && world
-                .settings
-                .is_river_flow(world.hydrology.discharge_m3s[cell])
-        {
-            value |= FLAG_RIVER;
-        }
         if world.hydrology.ice_cover[cell] != 0 {
             value |= FLAG_ICE;
         }
@@ -1378,6 +1378,12 @@ fn build_tool_surface_with_cancel(
         let Some(mouth_cell) = river.cells.last().copied() else {
             continue;
         };
+        let sections = products::river_sections(world, river, cancelled)?;
+        // Only outgoing reaches supply freshwater. Ocean mouths can have
+        // substantial discharge, including inflows from several rivers.
+        for &cell in &river.cells[..sections.len()] {
+            flags[cell as usize] |= FLAG_RIVER;
+        }
         rivers.push(SurfaceRiver {
             source_cell,
             mouth_cell,
@@ -1389,6 +1395,7 @@ fn build_tool_surface_with_cancel(
                 .unwrap_or(1)
                 .max(1),
             cells: river.cells.clone(),
+            sections,
         });
     }
     let slope_ppm = tool_surface_slope(&world.grid, &elevation_mm, cancelled)?;
@@ -2629,9 +2636,11 @@ mod tests {
         // uses derived freezing, storage, drag and evaporation, changing
         // the solved climate and its products. Shelves store heat by
         // depth and only land contributes to the runoff raster.
+        // The product digest now includes the per-edge discharge, width
+        // and mean depth. Canonical source and generation hashes are unchanged.
         assert_eq!(
             digest(&derived),
-            10_331_023_043_737_502_845,
+            18_141_845_946_150_524_943,
             "build_world_products output changed; regenerate only with a written reason"
         );
     }
@@ -2964,12 +2973,18 @@ mod tests {
         let world = worldgen::generate(&request, &mut worldgen::NoProgress).unwrap();
         let surface = build_tool_surface(&world, 0);
         assert!(!world.hydrology.rivers.is_empty());
+        let mut ocean_mouths = 0;
         for (cell, &flow) in world.hydrology.discharge_m3s.iter().enumerate() {
+            if world.ocean[cell] != 0 && flow > 0.0 {
+                ocean_mouths += 1;
+                assert!(!surface.river(cell as u32));
+            }
             assert_eq!(
                 surface.river(cell as u32),
-                flow > 0.0 && world.hydrology.lake_id[cell] == worldgen::NONE
+                world.river_section(cell as u32).is_some()
             );
         }
+        assert!(ocean_mouths > 0);
     }
 
     #[test]
@@ -2991,13 +3006,50 @@ mod tests {
         assert_eq!(surface.earthquake_hazard, world.hazards.quake_hazard);
         assert_eq!(surface.volcanic_hazard, world.hazards.volcanic_hazard);
         assert_eq!(surface.receiver, world.hydrology.receiver);
+        let profiles = &generated.hydrology().river_sections;
+        assert_eq!(profiles.len(), surface.rivers.len());
+        assert_eq!(profiles.len(), world.hydrology.rivers.len());
+        assert!(profiles.iter().any(|p| !p.is_empty()));
+        for ((path, river), profile) in world
+            .hydrology
+            .rivers
+            .iter()
+            .zip(&surface.rivers)
+            .zip(profiles)
+        {
+            assert_eq!(river.cells, path.cells);
+            assert_eq!(&river.sections, profile);
+            assert_eq!(profile.len() + 1, path.cells.len());
+            for (&cell, section) in path.cells.iter().zip(profile) {
+                assert_eq!(Some(*section), world.river_section(cell));
+                assert_eq!(
+                    section.discharge_m3s(),
+                    world.hydrology.discharge_m3s[cell as usize]
+                );
+            }
+        }
+        let path = world
+            .hydrology
+            .rivers
+            .iter()
+            .find(|r| r.cells.len() > 1)
+            .unwrap();
+        assert!(matches!(
+            products::river_sections(&world, path, &|| true),
+            Err(PhysicalError::Cancelled)
+        ));
+        let mut invalid = generated.hydrology().clone();
+        *invalid
+            .river_sections
+            .iter_mut()
+            .find(|p| !p.is_empty())
+            .unwrap() = Box::default();
+        assert!(invalid.validate(generated.view()).is_err());
         for cell in 0..world.grid.cell_count() {
             assert_eq!(surface.ocean(cell as u32), world.ocean[cell] != 0);
             assert_eq!(
                 surface.river(cell as u32),
-                world.hydrology.lake_id[cell] == worldgen::NONE
-                    && world.hydrology.discharge_m3s[cell] > 0.0
-                    && world.hydrology.discharge_m3s[cell] >= world.settings.river_min_m3s
+                world.river_section(cell as u32).is_some()
             );
             assert_eq!(
                 surface.ice(cell as u32),
@@ -3167,6 +3219,23 @@ mod tests {
             )
             .unwrap();
         assert_eq!(surface.sea_level_mm, solved.sea_level_mm);
+        let epoch_products = decoded
+            .derive_epoch_products(
+                solved.sea_level_mm,
+                f64::from(solved.temperature_offset_centi_c) / 100.,
+                PlanetaryConfiguration::earth_like(),
+                &mut NoopProgress,
+            )
+            .unwrap();
+        assert_ne!(
+            epoch_products.hydrology.river_sections,
+            generated.hydrology().river_sections
+        );
+        assert!(surface
+            .rivers
+            .iter()
+            .map(|r| &r.sections)
+            .eq(&epoch_products.hydrology.river_sections));
         assert_eq!(surface.cell_count(), decoded.elevation_mm().len());
         let reference = decoded
             .derive_tool_surface_present(&mut NoopProgress)

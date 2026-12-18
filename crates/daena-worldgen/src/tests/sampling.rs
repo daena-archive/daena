@@ -121,6 +121,11 @@ fn monthly_point_sample_matches_the_fine_month_field() {
         for col in 0..64u32 {
             let lon = -180.0 + 360.0 * (f64::from(col) + 0.5) / 64.0;
             let index = (row * 64 + col) as usize;
+            let p = crate::direction_from_lat_lon(lat, lon);
+            assert_eq!(
+                view.discharge_m3s[index],
+                world.grid.sample_f64(&world.hydrology.discharge_m3s, p) as f32
+            );
             let (summer, _) = world.climate_month_at_point(lat, lon, month);
             assert_eq!(view.t_nh_summer_c[index].to_bits(), summer.to_bits());
             let (winter, _) =

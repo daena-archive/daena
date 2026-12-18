@@ -53,7 +53,7 @@ fn feedback_study() {
         }
         let land = aggregate(&grid, &h, &ocean, &grid).unwrap();
         let rot = rotation_of(hours);
-        for limit in [PUBLISHED_SPINUP_LIMIT, 60] {
+        for limit in [PUBLISHED_SPINUP_LIMIT, 60, 200] {
             let (maritime, _) = Maritime::annual(&grid, &geo, &land, &rot);
             let insolation = monthly_insolation(&geo, &planet);
             let relief = Relief {
@@ -90,9 +90,25 @@ fn feedback_study() {
                 "{name} spin years {}, final max {:.4} K rms {:.4} K",
                 spin.years, spin.delta_k, spin.rms_k
             );
-            let itcz = diagnose_circulation(&mut wind, &grid, &geo, &spin.temperature, tilt, &rot);
+            let itcz = diagnose_circulation(
+                &spin.rings,
+                &mut wind,
+                &grid,
+                &geo,
+                &spin.temperature,
+                tilt,
+                &rot,
+            );
             let mut first = MonthlyWind::default();
-            diagnose_circulation(&mut first, &grid, &geo, &pred.temperature, tilt, &rot);
+            diagnose_circulation(
+                &spin.rings,
+                &mut first,
+                &grid,
+                &geo,
+                &pred.temperature,
+                tilt,
+                &rot,
+            );
             let edges: Vec<_> = (0..n).map(|i| HeatEdges::new(&grid, &geo, i)).collect();
             let coast = ocean::Coast::new(&grid, Some(&relief), &land, &edges);
             let basin = ocean::Basin::new(&coast, &grid, &geo, &land, &edges, hours);

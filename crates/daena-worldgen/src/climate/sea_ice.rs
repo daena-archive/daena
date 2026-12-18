@@ -6,12 +6,80 @@ const ICE_KG_M3: f64 = 910.0;
 const FUSION_J_M3: f64 = ICE_KG_M3 * 334_000.0;
 
 const CONDUCTIVITY: f64 = 2.1; // W/(m K)
+/// Prescribed heat from the seafloor per wet square metre. The planet
+/// settings do not yet distinguish interior heat production.
+pub(super) const GEOTHERMAL: f64 = 0.08;
 /// Air-to-surface transfer coefficient, W/(m² K). The climate variable is
 /// air temperature, so it can fall below the freezing point of seawater.
 const SURFACE_TRANSFER: f64 = 20.0;
 /// Effective thickness for half cover. New ice initially spreads over
 /// open leads, then more of each increment goes into thickening the pack.
 pub(super) const HALF_COVER_M: f64 = 0.5;
+
+/// Estimate the initial inventory of perennial ice from a complete
+/// predictor orbit. This is an initial condition, not a phase change.
+#[derive(Default)]
+pub(super) struct PackBalance {
+    initial_m: f64,
+    cold_j_m: f64,
+    phase_m: f64,
+    melt_j_m2: f64,
+}
+
+impl PackBalance {
+    pub(super) fn new(initial_m: f64) -> Self {
+        Self {
+            initial_m,
+            ..Self::default()
+        }
+    }
+
+    // Bracket the energy step. Transport changes the local inventory
+    // but adds no freezing capacity. Losing all ice ends continuity.
+    pub(super) fn before_heat(&mut self, h: f64) {
+        if h == 0. {
+            self.initial_m = 0.;
+        }
+        self.phase_m -= h;
+    }
+
+    pub(super) fn record(&mut self, dt: f64, t: f64, h: f64, ocean: f64) {
+        // A single ice-free month rules out a perennial reservoir.
+        if h == 0. {
+            self.initial_m = 0.;
+        }
+        if self.initial_m == 0. {
+            return;
+        }
+        // Using the corrected air temperature removes the local thermal
+        // response from the implicit growth law in advance().
+        let cold = dt * CONDUCTIVITY * (FREEZE_C - t).max(0.);
+        self.cold_j_m += cold;
+        self.phase_m += h;
+        // Estimate melt for a compact pack. Do not extrapolate the lower
+        // heat uptake of a thin, partly open predictor into thick ice.
+        self.melt_j_m2 += dt * (basal_heat(ocean) + SURFACE_TRANSFER * (t - FREEZE_C).max(0.));
+    }
+
+    pub(super) fn seed(self, h: f64, limit: f64) -> f64 {
+        if self.initial_m == 0. || self.phase_m <= 0. || h <= self.initial_m || h >= limit {
+            return h;
+        }
+        // Subtract the observed net export from the ice available to
+        // thicken. Imports cannot offset basal or surface melting.
+        let exported_m = (self.phase_m - (h - self.initial_m)).max(0.);
+        let loss = self.melt_j_m2 + exported_m * FUSION_J_M3;
+        let equilibrium = self.cold_j_m / loss - CONDUCTIVITY / SURFACE_TRANSFER;
+        // Leave the portion that can turn over within a normal spin-up to
+        // the coupled solver. Keep the same seed for extended diagnostics.
+        let turnover = loss * f64::from(super::PUBLISHED_SPINUP_LIMIT) / FUSION_J_M3;
+        (equilibrium - turnover).clamp(h, limit)
+    }
+}
+
+fn basal_heat(ocean: f64) -> f64 {
+    GEOTHERMAL + ocean.max(0.0) * super::SEA_ICE_INSULATION
+}
 
 /// Mean ocean depth converted to the thickness of the same mass of ice.
 pub(super) fn limit_m(depth_m: f64) -> f64 {
@@ -52,11 +120,11 @@ pub(super) fn advance(
         return air;
     }
     let response = water / k;
-    // The insulated share of positive ocean convergence heats the base
+    // Geothermal heat and the insulated share of ocean convergence heat the base
     // of the pack. This energy was already included in the provisional
     // temperature. Remove it before solving for conduction from the top.
     let fraction = cover(*h, limit);
-    let basal = sea.max(0.0) * super::SEA_ICE_INSULATION * fraction;
+    let basal = basal_heat(sea) * fraction;
     let forcing = FREEZE_C - air + response * basal;
     let resistance = 1.0 / SURFACE_TRANSFER + response;
     let metres = dt / FUSION_J_M3;
@@ -118,6 +186,79 @@ mod tests {
     use crate::climate::{insulated_capacity, B_FEEDBACK, GAMMA_ZONAL};
 
     const MONTH: f64 = 31_557_600.0 / 12.0;
+
+    #[test]
+    fn geothermal_heat_balances_conduction_and_is_charged_once() {
+        for h in [10., 500.] {
+            let limit = limit_m(2000.);
+            let basal = GEOTHERMAL * cover(h, limit);
+            let balanced = FREEZE_C - basal * (h / CONDUCTIVITY + 1. / SURFACE_TRANSFER);
+            for dt in [MONTH / 10., MONTH * 10.] {
+                let water = 0.4;
+                let k = 8.;
+                // Provisional air already includes the entire seafloor flux.
+                let background = balanced - water * GEOTHERMAL / k;
+                for offset in [-1., 0., 1.] {
+                    let mut ice = h;
+                    let result = advance(&mut ice, balanced + offset, water, k, dt, 0., limit);
+                    let total = GEOTHERMAL + FUSION_J_M3 * (ice - h) / dt;
+                    assert!((k * (result - background - offset) - water * total).abs() < 1e-9);
+                    if offset == 0. {
+                        assert_eq!(ice, h);
+                    } else {
+                        assert!((ice - h) * offset < 0.);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn only_slow_growing_perennial_storage_is_seeded() {
+        let seed = |summer, summer_months, heat, end, limit| {
+            let mut pack = PackBalance::new(2.);
+            pack.before_heat(2.);
+            pack.record((12. - summer_months) * MONTH, FREEZE_C - 20., 5., heat);
+            pack.before_heat(end);
+            pack.record(summer_months * MONTH, summer, end, heat);
+            pack.seed(end, limit)
+        };
+        let cold = FREEZE_C - 20.;
+        let deep = seed(cold, 1., 0., 5., 2000.);
+        assert!((deep - CONDUCTIVITY * 20. / GEOTHERMAL).abs() < 1.);
+        assert_eq!(seed(cold, 1., 0., 5., 10.), 10.);
+        assert_eq!(seed(cold, 1., 0., 1., 2000.), 1.);
+        assert!(seed(cold, 1., 0., 2.1, 2000.) < deep); // export
+        assert!(seed(cold, 1., 1., 5., 2000.) < deep);
+        let thaw = FREEZE_C + 0.5;
+        assert!(seed(thaw, 1., 0., 5., 2000.) > seed(thaw, 4., 0., 5., 2000.));
+        let mut seasonal = PackBalance::new(1.);
+        seasonal.before_heat(1.);
+        seasonal.record(MONTH, 2., 0., 0.);
+        seasonal.before_heat(0.);
+        seasonal.record(11. * MONTH, cold, 3., 0.);
+        assert_eq!(seasonal.seed(3., 2000.), 3.);
+    }
+
+    #[test]
+    fn drift_cannot_create_a_perennial_seed() {
+        // Import one metre, then lose some or all of it. Even if the
+        // year ends thicker, there was no local net freezing.
+        for after in [2.5, 3.] {
+            let mut pack = PackBalance::new(2.);
+            pack.before_heat(3.);
+            pack.record(MONTH * 11., -20., 4., 0.);
+            pack.before_heat(4.);
+            pack.record(MONTH, 0., after, 0.);
+            assert_eq!(pack.seed(after, 1000.), after);
+        }
+        // Export can empty the cell even if ice grows back in the
+        // same energy step, before the monthly snapshot is taken.
+        let mut broken = PackBalance::new(1.);
+        broken.before_heat(0.);
+        broken.record(12. * MONTH, -20., 2., 0.);
+        assert_eq!(broken.seed(2., 1000.), 2.);
+    }
 
     #[test]
     fn coastal_extent_excludes_land_and_weights_partial_water() {

@@ -99,6 +99,24 @@ fn mobile(h: f64, cover: f64, air: f64, dt: f64) -> f64 {
 }
 
 impl Transport {
+    // A sparse pack only affects its own 3×3 albedo neighbourhood.
+    // With widespread ice just evaluate the full field.
+    pub(super) fn nearby_ice<'a>(&self, geo: &[Geo], flags: &'a mut [bool]) -> Option<&'a [bool]> {
+        if self.active.len() * 4 >= geo.len() {
+            return None;
+        }
+        flags.fill(false);
+        for &i in &self.active {
+            flags[i] = true;
+            for &j in &geo[i].neighbors {
+                if j != crate::grid::NONE {
+                    flags[j as usize] = true;
+                }
+            }
+        }
+        Some(flags)
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(super) fn advance(
         &mut self,
@@ -220,6 +238,22 @@ mod tests {
     use crate::climate::{
         aggregate, band_geo, build_geo, norm, normalize, CubeSphere, HeatEdges, Relief,
     };
+
+    #[test]
+    fn sparse_ice_mask_matches_full_neighbourhood_at_seams_and_corners() {
+        let grid = CubeSphere::new(8, 6e6).unwrap();
+        let geo = build_geo(&grid);
+        let mut flags = vec![false; geo.len()];
+        let mut drift = Transport::default();
+        for i in 0..geo.len() {
+            drift.active.clear();
+            drift.active.push(i);
+            let mask = drift.nearby_ice(&geo, &mut flags).unwrap();
+            for (j, g) in geo.iter().enumerate() {
+                assert_eq!(mask[j], j == i || g.neighbors.contains(&(i as u32)));
+            }
+        }
+    }
 
     #[test]
     fn drag_turns_with_hemisphere_and_rotation() {

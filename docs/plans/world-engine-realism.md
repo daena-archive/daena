@@ -1348,7 +1348,8 @@ reference until a transient model has a defensible starting inventory.
    separately from erosion.
 2. **Rainfall and ocean feedback implemented.** See the
    [fixed surfaces and release comparisons](#rainfall-and-ocean-feedback).
-   Check cold-world ice storage and the cost of refreshing circulation
+   [Cold-world pack storage](#cold-world-pack-storage) now has a
+   conductive starting estimate. Check the cost of refreshing circulation
    before adding a separate sea surface temperature or deeper circulation.
 3. **Planetary inputs.** Follow [B1–B3](#phase-b-planetary-physics).
    Gravity and uniform ocean salinity can be isolated independently.
@@ -1544,11 +1545,140 @@ preserves the ordering of the contributions. Before and after that
 storage change the elevation, climate, hydrology, biome and hazard
 hashes matched for all eight settings.
 
+## Cold-world pack storage
+
+At `78233f8`, even oceans that stayed below freezing all year started
+with at most 0.5 m of ice. Once the liquid anomaly disappeared there was
+no deep heat supply. Conduction could keep adding ice for centuries
+while the surface temperature and covered area appeared nearly steady.
+
+The [ice balance](../../crates/daena-worldgen/src/climate/sea_ice.rs)
+now assumes a seafloor flux of 0.08 W/m² of ocean, the reference value
+in [Warren et al. (2002)](https://doi.org/10.1029/2001JC001123).
+This is a terrestrial prior shared across worlds until interior heating
+has an independent input. The ocean receives the flux once. Its covered
+share heats the base of the ice, alongside the insulated fraction of
+positive ocean heat convergence. The monthly latent heat equation still
+uses the change in mass after transport.
+
+The published pass waits for a complete orbit with seasonal currents
+before estimating slow storage. It revisits the estimate midway through
+the intermediate circulation if still running. Short erosion passes
+have only an annual-wind predictor before their final circulation.
+All estimates use actual sector durations and corrected air temperatures.
+Ice must survive both transport and the heat step every month. Require
+both net local freezing and a growing inventory over the orbit.
+
+```text
+A = Σ dt κ max(Tf − T, 0)
+growth = Σ (h_after_heat − h_after_transport)
+M = Σ dt [basal heat at full cover + H max(T − Tf, 0)]
+loss = M + ρ L max(growth − Δh, 0)
+h_balance = A / loss − κ / H
+```
+
+Here κ is ice conductivity, H the air transfer coefficient and Δh the
+total thickness change over the orbit. The difference between growth
+and Δh measures net export independently of phase changes. Imports
+cannot erase melt or justify seeding ice in a locally melting cell.
+Leave up to 20 orbits of losses for the seasonal solver to resolve.
+Only increase the starting inventory, bounded by the local
+water mass. This prevents the estimate from replacing ordinary seasonal
+ice with thick ice. The initialization adds no latent heat pulse. The
+final circulation years use ordinary transport and thermodynamics.
+
+### Ice drift on fixed terrain
+
+Orbital mean volume in km³ at publication and year 200. References
+disable early stopping and retain the production steering schedule.
+The four synthetic surfaces use the same continent as the
+[rainfall study](#rainfall-and-ocean-feedback). For the three seed 7
+surfaces, both solvers used the original elevations and ocean mask
+at n = 256. The temperature columns give the largest and area-weighted
+RMS same-month changes in K at publication.
+
+| Surface | Previous volume | New volume | Previous peak / RMS | New peak / RMS |
+| --- | ---: | ---: | ---: | ---: |
+| Cold | 6,857,464 → 23,106,876 | 393,710,352 → 393,722,134 | 0.1169 / 0.0831 | 0.0039 / 0.0001 |
+| Temperate | 28,885 → 25,141 | 25,652 → 22,598 | 0.4025 / 0.0346 | 0.4089 / 0.0358 |
+| Fast | 103 → 102 | 101 → 100 | 0.0107 / 0.0042 | 0.0107 / 0.0042 |
+| Slow | 0 → 0 | 0 → 0 | 0.0062 / 0.0041 | 0.0062 / 0.0041 |
+| Frozen | 436,287 → 1,071,600 | 2,371,876 → 2,461,549 | 0.3552 / 0.0181 | 0.5377 / 0.0133 |
+| Earthlike | 72,414 → 74,886 | 69,619 → 70,489 | 0.4333 / 0.0185 | 0.4313 / 0.0183 |
+| Shattered | 933 → 985 | 921 → 968 | 0.1353 / 0.0027 | 0.1350 / 0.0027 |
+
+The cold surface published at year 14 instead of 20. At year 60 the
+old and new volumes were 12,367,932 and 393,713,270 km³. This ocean has
+1 km of water and no summer thaw. Much of it can now freeze to the bed.
+The estimate describes an established cold climate. It cannot predict
+how long freezing took. The model has no deep circulation, ice dynamics
+for kilometre-thick sheets, snow insulation or light penetration into
+the ice. Residuals in air temperature alone still cannot establish
+storage equilibrium.
+
+The short- and long-orbit test compares each cell and month with
+year 80, weighting by area and time and summing absolute changes.
+The change stayed below 1% of the published volume at 0.5 and 2 AU
+with eccentricity 0.2 and luminosity scaled to maintain the same
+irradiance at the semimajor axis. The short orbit also ran with a
+2,000 km radius, 8-hour rotation and 35° tilt. The long orbit also
+ran with a 12,000 km radius, 72-hour rotation and 50° tilt.
+
+### Regeneration and cost of pack initialization
+
+The first implementation estimated persistent ice before diagnosing
+seasonal currents and could mistake ice imported by drift for local
+growth. On fixed Frozen 7, correcting those assumptions changed the
+volume increase from 3.1% to 3.8%. On the completely cold ocean it
+fell from 0.014% to 0.003%. These comparisons measure numerical drift,
+not the accuracy of the absolute inventory.
+
+On regenerated Frozen 7, volume rose from 2,332,336 km³ to 2,422,939
+by year 200 (+3.9%). The peak same-month temperature change at publication
+fell from 0.639 K in the first implementation to 0.146 K after review.
+The peak at year 200 was 0.0013 K.
+
+Shattered 7 remains sensitive to geography. The first regenerated
+surface gained ice from 5,881 to 22,281 km³. The previous solver on
+that same terrain gave 6,147 → 23,372 km³. After review, regeneration
+gave 6,027 → 22,241 km³ and mean cover rose from 2.18 to 2.83 million
+km². Follow the late expansion of these fronts separately. The
+perennial estimate cannot initialize ice that forms after the predictor.
+
+Five alternating runs per build with six threads, release CLI, no
+layers, medians from the CLI and macOS `time -l`. All are n = 256
+seed 7 except Earthlike 5 at n = 512. The long orbit uses 0.25 solar
+masses and eccentricity 0.3. Values compare `78233f8` with the new
+solver, including regeneration.
+
+| World | Published km³ | Coarse climate ms | Total ms | Peak RSS MiB |
+| --- | ---: | ---: | ---: | ---: |
+| Earthlike | 72,414 → 70,285 | 191.9 → 195.8 | 760.7 → 754.3 | 118.1 → 117.3 |
+| Frozen | 436,287 → 2,332,336 | 214.2 → 213.2 | 800.4 → 807.1 | 118.0 → 117.9 |
+| Desert | 1,158 → 1,231 | 177.3 → 175.4 | 887.0 → 874.6 | 118.7 → 119.7 |
+| Long orbit | 1,950 → 1,891 | 147.6 → 150.2 | 710.0 → 709.6 | 117.8 → 116.5 |
+| Earthlike 5 | 27,758 → 25,328 | 188.9 → 199.3 | 1,139.5 → 1,157.6 | 260.9 → 262.6 |
+
+The first comparison showed increases across all five cases. After
+review, total time ranged from −1.4% to +1.6% and peak RSS from −1.3
+to +1.7 MiB. Individual run ranges overlap. Repeating the two slower
+cases brought the sample to ten runs per build for each. Frozen
+measured 804.1 → 805.5 ms and 118.6 → 117.3 MiB. Earthlike 5 measured
+1,163.8 → 1,158.3 ms and 259.1 → 260.7 MiB. The latter still showed
+a small increase in median peak memory.
+
+The solver now limits ice-albedo work to the affected neighbourhoods
+when cover is sparse. It reuses the circulation seam geometry and row
+offsets, defers monthly snow storage, and releases the older temperature
+year and ice budgets before constructing the final circulation. No
+additional years, persistent fields or source bytes are required.
+
 ## Recommended experiments
 
-1. **Seasonal transport.** Follow cold pack thickness on fixed surfaces
-   beyond year 60. Measure the cost and accuracy of updating only the
-   parts of the circulation that still change.
+1. **Seasonal transport.** Check pack sensitivity to interior heating,
+   deep heat redistribution and late migration of regional ice fronts.
+   Measure the cost and accuracy of updating only the parts of the
+   circulation that still change.
 2. **Rainfall.** Repeat the coast and interior comparisons on other basin
    shapes. Check the [orbital rate thresholds](#open-issue--precipitation-thresholds-in-biomes-and-hazards)
    separately in biomes and hazards.

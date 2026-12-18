@@ -99,7 +99,8 @@ impl Maritime {
             offsets[i + 1] += offsets[i];
         }
         let count = offsets[n] as usize;
-        let mut next = offsets[..n].to_vec();
+        // Advance row starts as write cursors. They finish at row ends,
+        // so a one-slot shift recovers the starts without another table.
         let mut neighbor = vec![0; count];
         let mut watts = vec![0.0; count];
         // Preserve the original fetch order at both endpoints, so that
@@ -109,7 +110,7 @@ impl Maritime {
                 (link.land, link.sea as u16 | LAND_END),
                 (link.sea, link.land as u16),
             ] {
-                let slot = &mut next[cell as usize];
+                let slot = &mut offsets[cell as usize];
                 neighbor[*slot as usize] = other;
                 // Both ends use the same rounded coefficient. Exchange
                 // and reductions still run in double precision.
@@ -117,6 +118,8 @@ impl Maritime {
                 *slot += 1;
             }
         }
+        offsets.copy_within(..n, 1);
+        offsets[0] = 0;
         Self {
             offsets,
             neighbor,

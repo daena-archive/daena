@@ -2598,11 +2598,11 @@ mod tests {
             derived_geojson: generated.derived_geojson().to_string(),
             hashes: generated.hashes(),
         };
-        // Basin heat exchange and wind-dependent evaporation change
-        // the n=64 rainfall, erosion pass and derived products.
+        // Geothermal heat and perennial pack initialization change
+        // the n=64 climate, erosion pass and derived products.
         assert_eq!(
             digest(&derived),
-            3_160_860_541_797_268_288,
+            3_757_296_674_524_870_638,
             "build_world_products output changed; regenerate only with a written reason"
         );
     }
@@ -2739,14 +2739,14 @@ mod tests {
         let world_settings = settings(32).world_settings().unwrap();
         let world = worldgen::generate(&world_settings, &mut worldgen::NoProgress).unwrap();
         let hashes = world.generation_hashes();
-        // Basin mixing of liquid heat, corrected steering and evaporation
-        // change climate and its consumers. Terrain at n=32 is unchanged.
+        // Seafloor heating and perennial ice storage affect climate
+        // and its consumers. Terrain at n=32 is unchanged.
         assert_eq!(hashes.elevation_mm, 16_041_704_525_638_824_014);
         assert_eq!(hashes.tectonics, 3_145_871_657_912_579_708);
-        assert_eq!(hashes.climate, 13_956_565_037_611_674_405);
-        assert_eq!(hashes.hydrology, 6_961_001_943_600_150_862);
-        assert_eq!(hashes.biome, 9_138_204_843_580_674_399);
-        assert_eq!(hashes.hazards, 2_928_825_147_892_303_163);
+        assert_eq!(hashes.climate, 11_385_184_218_724_363_616);
+        assert_eq!(hashes.hydrology, 8_290_119_902_616_307_116);
+        assert_eq!(hashes.biome, 8_017_861_443_559_176_559);
+        assert_eq!(hashes.hazards, 781_959_800_642_154_992);
     }
 
     #[test]

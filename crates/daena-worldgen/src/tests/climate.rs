@@ -516,7 +516,7 @@ fn temperature_offset_is_monotonic() {
 }
 
 #[test]
-fn a_cold_shelf_freezes_through_while_deeper_water_keeps_growing() {
+fn a_cold_shelf_freezes_through_while_deep_pack_stays_afloat() {
     let grid = CubeSphere::new(16, RADIUS).unwrap();
     let n = grid.cell_count();
     let ocean = vec![1; n];
@@ -526,7 +526,7 @@ fn a_cold_shelf_freezes_through_while_deeper_water_keeps_growing() {
         eccentricity: 0.0,
         ..earth_orbit()
     };
-    let mut elevation = vec![-500.0; n];
+    let mut elevation = vec![-4000.0; n];
     let shelf = grid.cell_at(crate::direction_from_lat_lon(80.0, 0.0)) as usize;
     let deep = grid.cell_at(crate::direction_from_lat_lon(-80.0, 0.0)) as usize;
     elevation[shelf] = -0.125;
@@ -546,8 +546,62 @@ fn a_cold_shelf_freezes_through_while_deeper_water_keeps_growing() {
         assert!((field.sea_ice_thickness_m[i] - cap).abs() < 1e-6);
         assert_eq!(field.s_ocean[i], 1.0);
         assert_eq!(field.ocean_current_ms[i], [0.0; 2]);
-        assert!(field.sea_ice_thickness_m[m * n + deep] > 1.0);
+        let thickness = field.sea_ice_thickness_m[m * n + deep];
+        assert!((1.0..4000.0 * 1025.0 / 910.0).contains(&thickness));
         assert_eq!(field.s_land[i], 0.0);
+    }
+}
+
+#[test]
+fn cold_pack_storage_is_stable_across_short_and_long_orbits() {
+    for (orbit, radius, rotation_hours, axial_tilt_deg) in [
+        (0.5, RADIUS, 24., 23.44),
+        (2.0, RADIUS, 24., 23.44),
+        (0.5, 2e6, 8., 35.),
+        (2.0, 12e6, 72., 50.),
+    ] {
+        let grid = CubeSphere::new(16, radius).unwrap();
+        let n = grid.cell_count();
+        let ocean = vec![1; n];
+        let elevation = vec![-3000.0; n];
+        let planet = PlanetSettings {
+            orbit_au: orbit,
+            star_luminosity: orbit * orbit,
+            rotation_hours,
+            axial_tilt_deg,
+            temperature_offset_c: -30.0,
+            eccentricity: 0.2,
+            ..earth_orbit()
+        };
+        planet.validate().unwrap();
+        let run =
+            |options| coarse_with(&grid, &elevation, &ocean, &planet, &options, &|| false).unwrap();
+        let published = run(ClimateOptions::published());
+        let reference = run(ClimateOptions {
+            spinup_limit: 80,
+            stop_rms_k: 0.0,
+            ..ClimateOptions::published()
+        });
+        let weights = planet.orbital_month_weights();
+        let mut volume = 0.;
+        let mut drift = 0.;
+        for (i, (&h, &later)) in published
+            .sea_ice_thickness_m
+            .iter()
+            .zip(&reference.sea_ice_thickness_m)
+            .enumerate()
+        {
+            let area = weights[i / n] * grid.area_m2((i % n) as u32);
+            assert!(h > 0. && h <= 3000. * 1025. / 910.);
+            volume += area * f64::from(h);
+            // Opposing changes cannot cancel between cells or seasons.
+            drift += area * f64::from((later - h).abs());
+        }
+        assert!(
+            drift < 0.01 * volume,
+            "orbit {orbit}, radius {radius}, drift {}",
+            drift / volume
+        );
     }
 }
 
@@ -986,6 +1040,29 @@ fn ice_front_drift_on_published_surfaces() {
         assert_eq!(at_limit[1], published.spinup_rms_k);
         let late = drift_at(&field, 160).unwrap();
         let end = drift_at(&field, 200).unwrap();
+        let volume = |f: &ClimateField| {
+            let weights = world.settings.planet.orbital_month_weights();
+            let n = f.grid.cell_count();
+            f.sea_ice_thickness_m
+                .iter()
+                .enumerate()
+                .map(|(index, &h)| {
+                    let i = index % n;
+                    f64::from(h)
+                        * f64::from(f.ocean_fraction[i])
+                        * f.grid.area_m2(i as u32)
+                        * weights[index / n]
+                        / (12.0 * 1e9)
+                })
+                .sum::<f64>()
+        };
+        let initial = volume(published);
+        let extended = volume(&field);
+        println!("{preset:?} ice volume {initial:.0} -> {extended:.0} km3");
+        if matches!(preset, Preset::Frozen) {
+            // A settled ice edge used to conceal >100% volume growth.
+            assert!((extended - initial).abs() < 0.05 * initial);
+        }
         println!("{preset:?} year {year} {at_limit:?}, 160 {late:?}, 200 {end:?}");
         assert!(
             at_limit[0] < 1.0 && at_limit[1] < 0.05,

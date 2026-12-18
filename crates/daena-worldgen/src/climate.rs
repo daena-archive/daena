@@ -296,6 +296,7 @@ struct Frame {
 }
 
 struct Spinup {
+    rings: SeamRings,
     temperature: Vec<f64>,
     /// End-of-month land snow cover for the final spin-up year.
     s_land: Vec<f32>,
@@ -486,6 +487,8 @@ pub(crate) fn coarse_with(
     let n = geo.len();
     let rotation = rotation_of(planet.rotation_hours);
     let (maritime, index) = Maritime::annual(&grid, &geo, &land, &rotation);
+    let maritime_index = to_f32(&index);
+    drop(index);
     let insolation = monthly_insolation(&geo, planet);
     let mut wind = MonthlyWind::default();
     let spin = spin_up(
@@ -507,9 +510,8 @@ pub(crate) fn coarse_with(
         options,
         cancelled,
     )?;
-    let maritime_index = to_f32(&index);
-    drop(index);
     let itcz = diagnose_circulation(
+        &spin.rings,
         &mut wind,
         &grid,
         &geo,
@@ -518,6 +520,7 @@ pub(crate) fn coarse_with(
         &rotation,
     );
 
+    drop(spin.rings);
     let p_mm = precipitate(
         &PrecipIn {
             planet,
@@ -1140,7 +1143,9 @@ fn spin_up(
     let mut regional = vec![f64::NEG_INFINITY; n];
     let annual_step = cover_step(planet.year_seconds());
     let mut temperature = vec![15.0; MONTHS * n];
-    let mut s_land = vec![0.0; MONTHS * n];
+    // The predictor uses snow directly. Materialize monthly snow only
+    // once a year can be returned (or sampled by the drift diagnostic).
+    let mut s_land = Vec::new();
     let mut thickness_m = vec![0.0; MONTHS * n];
     let mut previous_t = temperature.clone();
     // Band geometry and the per-month buffers stay fixed for the whole spin-up.
@@ -1194,6 +1199,7 @@ fn spin_up(
                     insolation: &annual,
                     dt: EQUILIBRIUM_DT_S,
                     evolve_ice: false,
+                    nearby_ice: None,
                     a_coeff,
                     diffusion: rotation.diffusion,
                 },
@@ -1278,6 +1284,7 @@ fn spin_up(
     } else {
         first_steering
     };
+    let refine_pack = (first_steering + final_steering) / 2;
     let rings = SeamRings::new(grid, geo);
     let mut paths = vec![maritime];
     let mixed = land.iter().any(|c| c.land_frac > 0.0) && land.iter().any(|c| c.land_frac < 1.0);
@@ -1291,6 +1298,8 @@ fn spin_up(
             std::array::from_fn(|k| u * g.east[k] + v * g.north[k])
         }));
     }
+    let mut pack_budget = Vec::new();
+    let mut nearby_ice = vec![false; n];
     let mut transport = ice_drift::Transport::default();
     let mut transport_m3 = 0.0;
     let mut years = 0;
@@ -1309,6 +1318,9 @@ fn spin_up(
         let quarterly = seasonal && year < final_steering;
         let build_paths = seasonal && (year == first_steering || year == final_steering);
         if build_paths {
+            if year == final_steering {
+                pack_budget = Vec::new();
+            }
             // Release the preceding links before building monthly paths.
             if mixed {
                 paths.clear();
@@ -1326,6 +1338,12 @@ fn spin_up(
                 record.ice.clone_from(&thickness_m);
             }
 
+            // Only previous_t is read during path construction. Release
+            // the older year at the peak of the monthly circulation solve
+            // and reuse the space freed by the basin for the next output.
+            if year == final_steering {
+                temperature = Vec::new();
+            }
             // All steering comes from the preceding predictor year. Prepare
             // independent months in small batches, preserving calendar order
             // and a cancellation point between batches. Reuse their
@@ -1405,9 +1423,29 @@ fn spin_up(
             if year == final_steering {
                 coast = None;
                 basin = None;
+                temperature.resize(MONTHS * n, 0.);
             }
         }
 
+        // Use seasonally steered ocean heat before estimating a long-lived
+        // pack. Revisit it halfway through the intermediate years, after
+        // the surface has responded. Short erosion passes have only the
+        // annual-wind predictor before their final circulation diagnosis.
+        let seed = has_ocean
+            && ((final_steering == first_steering && year == predictor_years)
+                || (quarterly && (year == first_steering || year == refine_pack)))
+            && options.start == SpinupStart::AnnualEquilibrium
+            && year < options.spinup_limit;
+        if seed {
+            for (i, &h) in scratch.thickness_m.iter().enumerate() {
+                if h > 0. && h < land[i].max_ice_m {
+                    pack_budget.push((i, sea_ice::PackBalance::new(h)));
+                }
+            }
+        }
+        let keep_snow =
+            cfg!(test) || year >= options.spinup_limit || !has_ocean || year > final_steering;
+        s_land.resize(if keep_snow { MONTHS * n } else { n }, 0.);
         let mut max_change = 0.0f64;
         for month in 0..MONTHS {
             if cancelled() {
@@ -1436,6 +1474,9 @@ fn spin_up(
                     &mut scratch,
                 );
             }
+            for (i, item) in &mut pack_budget {
+                item.before_heat(scratch.thickness_m[*i]);
+            }
             step_temperature(
                 &EnergyIn {
                     geo,
@@ -1453,6 +1494,7 @@ fn spin_up(
                     insolation: &insolation[month * n..(month + 1) * n],
                     dt,
                     evolve_ice: true,
+                    nearby_ice: transport.nearby_ice(geo, &mut nearby_ice),
                     a_coeff,
                     diffusion: rotation.diffusion,
                 },
@@ -1462,6 +1504,10 @@ fn spin_up(
                 &mut next,
                 options.sea_ice_albedo_smoothed,
             );
+            for (index, item) in &mut pack_budget {
+                let i = *index;
+                item.record(dt, next[i], scratch.thickness_m[i], scratch.local[i].ocean);
+            }
             // Snow and the annual peak use the regional temperature.
             // Sea ice already exchanged latent heat in the energy pass.
             // Publish its volume and update cover for next month's fluxes.
@@ -1474,12 +1520,13 @@ fn spin_up(
                 thickness_m: &scratch.thickness_m,
                 cover_step: cover_step(dt),
             };
+            let snow_base = if keep_snow { base } else { 0 };
             let month_change = if n >= FUSED_PARALLEL_CELLS {
                 regional
                     .par_iter_mut()
                     .with_min_len((n / FUSED_TASKS).max(1))
                     .zip(temperature[base..base + n].par_iter_mut())
-                    .zip(s_land[base..base + n].par_iter_mut())
+                    .zip(s_land[snow_base..snow_base + n].par_iter_mut())
                     .zip(thickness_m[base..base + n].par_iter_mut())
                     .zip(snow.par_iter_mut())
                     .zip(ice.par_iter_mut())
@@ -1497,7 +1544,7 @@ fn spin_up(
                         cell,
                         &mut regional[cell],
                         &mut temperature[base + cell],
-                        &mut s_land[base + cell],
+                        &mut s_land[snow_base + cell],
                         &mut thickness_m[base + cell],
                         &mut snow[cell],
                         &mut ice[cell],
@@ -1508,6 +1555,24 @@ fn spin_up(
             };
             max_change = max_change.max(month_change);
             std::mem::swap(&mut state, &mut next);
+        }
+        let mut seeded = false;
+        for (i, item) in pack_budget.drain(..) {
+            let limit = land[i].max_ice_m;
+            let h = &mut scratch.thickness_m[i];
+            let seed_m = item.seed(*h, limit);
+            if seed_m > *h {
+                // The next circulation diagnosis must also see grounded
+                // shelves. Retain the predictor's seasonal deviations.
+                if year == predictor_years {
+                    for month in thickness_m.chunks_exact_mut(n) {
+                        month[i] = (f64::from(month[i]) + (seed_m - *h)).min(limit) as f32;
+                    }
+                }
+                seeded = true;
+                *h = seed_m;
+                ice[i] = sea_ice::cover(*h, limit);
+            }
         }
         // Permanent ice depends on a complete summer. Freeze its albedo
         // through the year, then use the warmest month at each land height
@@ -1534,7 +1599,8 @@ fn spin_up(
             (!(mixed || has_ocean) || year > final_steering) && max_change < options.stop_max_k;
         // If the intermediate circulation has settled already, start the
         // full monthly correction early. Never publish the predictor.
-        let can_refresh = quarterly && year > first_steering && max_change < PUBLISHED_STOP_MAX_K;
+        let can_refresh =
+            quarterly && !seeded && year > first_steering && max_change < PUBLISHED_STOP_MAX_K;
         if !cfg!(test) && !can_stop && !can_refresh && year < options.spinup_limit {
             continue;
         }
@@ -1604,6 +1670,7 @@ fn spin_up(
 
     let published = publish_spin(temperature, &previous_t, converged);
     Ok(Spinup {
+        rings,
         temperature: published.temperature,
         s_land,
         thickness_m,
@@ -1703,6 +1770,7 @@ struct EnergyIn<'a> {
     insolation: &'a [f64],
     dt: f64,
     evolve_ice: bool,
+    nearby_ice: Option<&'a [bool]>,
     a_coeff: f64,
     diffusion: f64,
 }
@@ -1840,7 +1908,10 @@ fn step_temperature(
                 let land_frac = input.land[cell].land_frac;
                 // The 3×3 cover mean is computed here, from `ice`, which this pass
                 // never writes. Fusing it in saves a separate per-month pass.
-                let ice_albedo = if smooth_ice && land_frac < 1.0 {
+                let ice_albedo = if smooth_ice
+                    && land_frac < 1.0
+                    && input.nearby_ice.is_none_or(|flags| flags[cell])
+                {
                     ocean_ice_mean(
                         &input.geo[cell].neighbors,
                         input.ice,
@@ -1872,7 +1943,9 @@ fn step_temperature(
                             band_geo.ocean_by_cell[cell],
                         )
                     });
-                    item.num += w * current;
+                    // Add seafloor heat once, independently of horizontal
+                    // heat exchange. The covered share goes to the ice base.
+                    item.num += w * (current + sea_ice::GEOTHERMAL);
                     item.ocean = current;
                     sea.add(
                         offset,
@@ -2511,6 +2584,7 @@ type MonthlyWind = [Vec<[f64; 3]>; MONTHS];
 
 /// Re-diagnose rainfall and published winds from the final temperatures.
 fn diagnose_circulation(
+    rings: &SeamRings,
     wind: &mut MonthlyWind,
     grid: &CubeSphere,
     geo: &[Geo],
@@ -2519,7 +2593,6 @@ fn diagnose_circulation(
     rotation: &Rotation,
 ) -> [[f64; LON_BINS]; MONTHS] {
     let n = geo.len();
-    let rings = SeamRings::new(grid, geo);
     let mut itcz = [[0.0; LON_BINS]; MONTHS];
     wind.par_iter_mut()
         .with_min_len(3)
@@ -2527,7 +2600,7 @@ fn diagnose_circulation(
         .zip(temperature.par_chunks(n))
         .for_each(|((out, lat), slice)| {
             out.resize(n, [0.0; 3]);
-            *lat = monthly_circulation(&rings, out, grid, geo, slice, tilt_deg, rotation);
+            *lat = monthly_circulation(rings, out, grid, geo, slice, tilt_deg, rotation);
         });
     itcz
 }

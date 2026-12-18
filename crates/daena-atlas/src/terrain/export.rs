@@ -162,7 +162,9 @@ pub(crate) fn render(
         built = prepare(source, identity, forcing, request.offset_years, progress)?;
         (&built.0, &built.1)
     };
-    let terrain = &terrain.for_month(request.season_month);
+    let terrain = &terrain
+        .for_month(request.season_month)
+        .with_marine_temperature(request.layer_enabled("sea-temperature"));
     let mut output = Pixmap::new(request.width_px, request.height_px)
         .ok_or_else(|| AtlasError::limit("invalid regional PNG dimensions"))?;
     let total = (view.tiles(0).len() * view.tiles(1).len()) as u32;
@@ -296,6 +298,7 @@ impl TileRegion<'_> {
             ("streams", Layer::Streams),
             ("rivers", Layer::Rivers),
             ("ice-edge", Layer::IceEdge),
+            ("ocean-currents", Layer::Currents),
             ("wind", Layer::Wind),
         ] {
             if !request.layer_enabled(role) || (layer == Layer::Streams && view.zoom() <= 7.99) {
@@ -378,6 +381,7 @@ fn line_style(layer: Layer, props: &Props, view: &View) -> ([u8; 4], f32) {
         }
         Props::Contour { index, .. } => ([110, 80, 50, 140], if *index { 1.25 } else { 0.7 }),
         Props::Empty if layer == Layer::IceEdge => ([26, 155, 189, 255], 1.5),
+        Props::Empty if layer == Layer::Currents => ([211, 246, 255, 255], 1.8),
         Props::Empty if layer == Layer::Wind => ([237, 174, 76, 255], 1.6),
         Props::Empty if layer == Layer::Lakes => ([58, 111, 150, 255], 1.),
         Props::Empty => ([28, 36, 42, 255], 1.),
@@ -558,6 +562,8 @@ mod tests {
     /// Select nine sites independently of the renderer. ATLAS_CLIMATE
     /// samples cold and temperate land at coastlines and in the interior.
     /// Use "thin" or "dense" to vary radius, pressure and tilt together.
+    /// ATLAS_MARINE selects ocean sites. ATLAS_MARINE_LAYERS enables
+    /// sea temperature and adds the currents to regional exports.
     #[test]
     #[ignore = "release material rendering measurements"]
     fn material_render_profile() {
@@ -600,6 +606,8 @@ mod tests {
         let terrain = AtlasTerrain::from_source(&source, Some(epoch))
             .unwrap()
             .for_month(month);
+        let overlays = std::env::var_os("ATLAS_MARINE_LAYERS").is_some();
+        let terrain = terrain.with_marine_temperature(overlays);
         let vectors = TerrainVectors::new(&terrain);
         let surface = terrain.surface();
         println!(
@@ -607,17 +615,27 @@ mod tests {
             start.elapsed().as_secs_f64() * 1000.,
             surface.heap_bytes()
         );
+        // Exercise island margins, shelves, continental slopes and deep basins.
+        let marine = std::env::var_os("ATLAS_MARINE").is_some();
         let sites: Vec<_> = (0..9)
             .filter_map(|k| {
                 let count = surface.cell_count();
                 let i = (k * count / 9..(k + 1) * count / 9)
                     .filter(|&i| {
+                        if marine {
+                            return surface.ocean(i as u32) && !surface.ice(i as u32);
+                        }
                         !surface.ocean(i as u32)
                             && !surface.wet_lake(i as u32)
                             && !surface.ice(i as u32)
                             && (climate.is_some() || surface.temperature_centi_c[i] > 300)
                     })
                     .max_by_key(|&i| {
+                        if marine {
+                            let depth = surface.sea_level_mm - surface.elevation_mm[i];
+                            let target = [20, 100, 200, 500, 1200, 2300, 3700, 5000, 10000][k] * 1000;
+                            return u64::from(u32::MAX - depth.abs_diff(target));
+                        }
                         if climate.is_some() {
                             let delta =
                                 surface.temperature_centi_c[i].abs_diff([-800, 200, 1200][k % 3]);
@@ -642,7 +660,13 @@ mod tests {
                 let point = surface.cell_lat_lon_degrees(i as u32);
                 let direction = surface.direction_of(i as u32);
                 let rock = surface.geology_at(direction);
-                let climate = terrain.local_climate(direction, [i as u32;4], [0.25;4], f64::from(terrain.elevation_m[i]));
+                let height = if marine { terrain.sea_m } else { f64::from(terrain.elevation_m[i]) };
+                let climate = terrain.local_climate(direction, [i as u32; 4], [0.25; 4], height);
+                if marine {
+                    let water = surface.marine_temperature_c(direction, month);
+                    let flow = surface.ocean_current_ms(direction, month);
+                    println!("marine={k} temperature={water:?} current={flow:?}");
+                }
                 println!(
                     "site={k} {point:?} {rock:?} biome={} annual={} p={} pet={} warm={:.2} cold={:.2} coastal={} height={:.0}",
                     surface.biome_class[i],
@@ -651,7 +675,7 @@ mod tests {
                     surface.pet_mm[i],
                     climate.warm_c,
                     climate.cold_c,
-                    surface.neighbors(i as u32).into_iter().any(|n| surface.ocean(n)),
+                    surface.neighbors(i as u32).into_iter().any(|n| surface.ocean(n) != marine),
                     (surface.elevation_mm[i] - surface.sea_level_mm) as f64 / 1000.
                 );
                 if let Some(s)=climate.season {
@@ -665,7 +689,7 @@ mod tests {
             !sites.is_empty(),
             "no suitable exposed terrain on this planet"
         );
-        for z in [5, 9, 12] {
+        for z in if marine { [3, 6, 9] } else { [5, 9, 12] } {
             let mut times = [Vec::new(), Vec::new(), Vec::new()];
             for &(i, (lat, lon)) in &sites {
                 let (x, y) = super::super::lon_lat_to_tile(lon, lat, z);
@@ -683,6 +707,10 @@ mod tests {
                 }
                 let mut request = tile_request(z, x, y);
                 request.season_month = month;
+                if overlays {
+                    request.active_layer_ids =
+                        vec!["ocean-currents".into(), "sea-temperature".into()];
+                }
                 let start = Instant::now();
                 let _ = render(
                     &request,
@@ -994,6 +1022,116 @@ mod tests {
     }
 
     #[test]
+    fn regional_marine_selection_isolated_in_cache_and_rejected_on_legacy_exports() {
+        let root = std::env::temp_dir().join(format!(
+            "atlas-marine-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let cache = crate::cache::AtlasDiskCache::open(&root).unwrap();
+        let terrain = terrain_fixture();
+        let vectors = TerrainVectors::new(terrain);
+        let export = |request: &AtlasRenderRequest| {
+            crate::render_captured(
+                &[],
+                b"marine",
+                request,
+                None,
+                None,
+                &[],
+                Some(&cache),
+                Some(crate::RenderCapture {
+                    content_generation: 1,
+                    terrain: Some((terrain, &vectors)),
+                }),
+                &mut NoopProgress,
+            )
+        };
+        let mut request = tile_request(3, 7, 3);
+        let base = export(&request).unwrap();
+        for layer in ["sea-temperature", "ocean-currents"] {
+            request.active_layer_ids = vec![layer.into()];
+            let cold = export(&request).unwrap();
+            assert_eq!(cold.artifact_cache, crate::cache::CacheLookup::Miss);
+            assert!(cold.rgba != base.rgba);
+            let hit = export(&request).unwrap();
+            assert_eq!(hit.artifact_cache, crate::cache::CacheLookup::Hit);
+            assert!(hit.png == cold.png);
+            let mut world = AtlasRenderRequest::spike_png(256, 128).unwrap();
+            world.schema_version = TERRAIN_SELECTION_VERSION;
+            world.style_id = IMAGERY_STYLE_ID.into();
+            world.active_layer_ids = request.active_layer_ids.clone();
+            assert_eq!(
+                export(&world).err().unwrap().code,
+                crate::CODE_REQUEST_INVALID
+            );
+        }
+        drop(cache);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn regional_marine_layers_match_studio_for_each_season() {
+        let terrain = terrain_fixture();
+        let vectors = TerrainVectors::new(terrain);
+        let (z, x, y) = (3, 7, 3);
+        let mut temperatures = Vec::new();
+        for month in [
+            None,
+            Some(4.try_into().unwrap()),
+            Some(10.try_into().unwrap()),
+        ] {
+            let view = terrain.for_month(month);
+            let studio = view.clone().with_marine_temperature(true);
+            let mut request = tile_request(z, x, y);
+            request.season_month = month;
+            request.active_layer_ids.push("sea-temperature".into());
+            let export = |r: &AtlasRenderRequest| {
+                crate::render_captured(
+                    &[],
+                    b"marine-fixture",
+                    r,
+                    None,
+                    None,
+                    &[],
+                    None,
+                    Some(crate::RenderCapture {
+                        content_generation: 1,
+                        terrain: Some((terrain, &vectors)),
+                    }),
+                    &mut NoopProgress,
+                )
+                .unwrap()
+            };
+            let tinted = export(&request);
+            let png = render_terrain_tile_png(&studio, TerrainStyle::Imagery, z, x, y, 1).unwrap();
+            assert!(encode::decode_png(&png).unwrap().rgba == tinted.rgba);
+            assert_ne!(
+                png,
+                render_terrain_tile_png(&view, TerrainStyle::Imagery, z, x, y, 1).unwrap()
+            );
+            temperatures.push(tinted.rgba);
+            request.active_layer_ids.push("ocean-currents".into());
+            let combined = export(&request);
+            assert!(combined.rgba != *temperatures.last().unwrap());
+            let meta: serde_json::Value =
+                serde_json::from_str(&encode::decode_png(&combined.png).unwrap().comment.unwrap())
+                    .unwrap();
+            assert_eq!(
+                meta["active_layer_ids"],
+                serde_json::json!(["ocean-currents", "sea-temperature"])
+            );
+            if let Ok(dir) = std::env::var("ATLAS_REVIEW_DIR") {
+                let m = month.map_or(0, u8::from);
+                std::fs::write(format!("{dir}/ocean-{m}.png"), combined.png).unwrap();
+            }
+        }
+        assert!(temperatures[1] != temperatures[2]);
+    }
+
+    #[test]
     fn regional_pixels_match_studio_imagery_and_visible_vector_paths() {
         let terrain = terrain_fixture();
         let vectors = TerrainVectors::new(terrain);
@@ -1017,6 +1155,7 @@ mod tests {
         let (rx, ry) = super::super::lon_lat_to_tile(lon, lat, 8);
         for (z, x, y, role, layer) in [
             (2, 0, 2, "coastlines", Layer::Coastline),
+            (3, 7, 3, "ocean-currents", Layer::Currents),
             (8, rx, ry, "rivers", Layer::Rivers),
             (7, 125, 74, "lakes", Layer::Lakes),
             (9, 265, 294, "contours", Layer::Contours),

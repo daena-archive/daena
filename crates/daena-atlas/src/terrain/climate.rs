@@ -164,6 +164,18 @@ mod tests {
             let terrain = AtlasTerrain::from_source(generated.source(), Some(epoch)).unwrap();
             let s = terrain.surface();
             assert_eq!(s.axial_tilt_deg, f64::from(tilt) / 1000.);
+            // Different orbital speeds must weight the monthly liquid
+            // estimates and both current components before rounding.
+            let sea = (0..s.cell_count() as u32)
+                .filter(|&i| s.ocean(i))
+                .map(|i| s.direction_of(i))
+                .find(|&p| s.ocean_current_ms(p, None).is_some())
+                .unwrap();
+            let marine = |m| {
+                let [u, v] = s.ocean_current_ms(sea, m).unwrap();
+                [u, v, s.marine_temperature_c(sea, m).unwrap()]
+            };
+            let mut mean = [0.; 3];
             let mut sum_days = 0.;
             let mut sum_temp = 0.;
             let mut days = Vec::new();
@@ -182,8 +194,14 @@ mod tests {
                 assert!((0.0..=1.).contains(&now.snow));
                 assert!(now.precipitation_mm >= 0.);
                 days.push(now.days);
+                for (avg, now_value) in mean.iter_mut().zip(marine(Some(month))) {
+                    *avg += now_value * now.days / s.orbital_days;
+                }
                 sum_days += now.days;
                 sum_temp += now.days * now.temperature_c;
+            }
+            for (avg, annual) in mean.into_iter().zip(marine(None)) {
+                assert!((avg - annual).abs() < 1e-8);
             }
             assert!((sum_days - s.orbital_days).abs() < 1e-8);
             assert_eq!(days.windows(2).any(|w| w[0] != w[1]), eccentricity != 0);
@@ -253,6 +271,18 @@ mod tests {
                     let first = read(&a);
                     let second = read(&b);
                     assert_eq!(first.elevation_mm, second.elevation_mm);
+                    for sample in [&first, &second] {
+                        if let Some(sea) = sample.terrain_climate.as_ref().unwrap().marine.as_ref()
+                        {
+                            assert_eq!(
+                                sea.depth_mm,
+                                sample.elevation_mm.abs_diff(sample.water_surface_mm)
+                            );
+                            if let Some(t) = sea.temperature_centi_c {
+                                assert!(t >= if salt == 0 { 0 } else { -240 });
+                            }
+                        }
+                    }
                     let first = first.terrain_climate.unwrap().season.unwrap();
                     let second = second.terrain_climate.unwrap().season.unwrap();
                     assert_eq!(first.duration_milli_days, second.duration_milli_days);

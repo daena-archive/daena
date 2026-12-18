@@ -813,7 +813,20 @@ pub struct AtlasSeasonSample {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct AtlasMarineSample {
+    pub depth_mm: u32,
+    pub setting: String,
+    pub temperature_centi_c: Option<i32>,
+    /// Interpolated east and north in micrometres per second. Preserve
+    /// direction until the UI rounds the speed of a slow current.
+    pub current_um_s: Option<[i32; 2]>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct AtlasTerrainClimate {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub marine: Option<AtlasMarineSample>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub season: Option<AtlasSeasonSample>,
     pub warmest_month_centi_c: i32,

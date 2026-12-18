@@ -201,6 +201,9 @@ pub struct ClimateField {
     /// Wind-driven upper-ocean velocity `[east, north]` in m/s, indexed
     /// by `month * cell_count + cell`. Zero on land and closed cells.
     pub ocean_current_ms: Vec<[f32; 2]>,
+    /// Open faces in CubeSphere::edge_neighbors order, one bit per side.
+    /// This includes barriers inside mixed coastal cells.
+    pub ocean_open_faces: Vec<u8>,
     /// Fraction of each coarse cell occupied by ocean, constant across months.
     pub ocean_fraction: Vec<f32>,
     /// Maritime index from land, sea, and the annual band wind. One value per cell.
@@ -312,6 +315,7 @@ struct Spinup {
     thickness_m: Vec<f32>,
     transport_m3: f64,
     ocean_current_ms: Vec<[f32; 2]>,
+    ocean_open_faces: Vec<u8>,
     years: u32,
     delta_k: f64,
     rms_k: f64,
@@ -610,6 +614,7 @@ pub(crate) fn coarse_with(
         sea_ice_thickness_m: spin.thickness_m,
         sea_ice_transport_m3: spin.transport_m3,
         ocean_current_ms: spin.ocean_current_ms,
+        ocean_open_faces: spin.ocean_open_faces,
         ocean_fraction,
         maritime: maritime_index,
     };
@@ -1278,6 +1283,24 @@ fn spin_up(
     let cover_supply = land_cover_supply(land, geo);
     let mut coast =
         has_ocean.then(|| ocean::Coast::new(grid, relief, land, &scratch.edges, planet));
+    // Retain only the open-face bits for sampling the published fields.
+    // The solver releases the circulation graph after final steering.
+    let ocean_open_faces = if options.water_only {
+        Vec::new()
+    } else if let Some(coast) = &coast {
+        coast
+            .sides
+            .iter()
+            .map(|sides| {
+                sides
+                    .iter()
+                    .enumerate()
+                    .fold(0u8, |mask, (k, &slot)| mask | (u8::from(slot != 0) << k))
+            })
+            .collect()
+    } else {
+        vec![0; n]
+    };
     let mut basin = coast
         .as_ref()
         .map(|c| ocean::Basin::new(c, grid, geo, land, &scratch.edges, planet.rotation_hours));
@@ -1833,6 +1856,7 @@ fn spin_up(
         thickness_m,
         transport_m3,
         ocean_current_ms,
+        ocean_open_faces,
         years,
         delta_k,
         rms_k,

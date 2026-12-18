@@ -710,6 +710,12 @@ export interface AtlasStudioInspectHit {
 }
 export interface AtlasStudioSurfaceSample {
   terrainClimate?: {
+    marine?: {
+      depthMm: number;
+      setting: string;
+      temperatureCentiC: number | null;
+      currentUmS: [number, number] | null;
+    };
     season?: {
       month: number;
       durationMilliDays: number;

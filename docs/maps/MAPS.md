@@ -398,14 +398,17 @@ Imagery and Elevation use request schema 2 for Studio layer selections.
 The `atlasPresets` container stays at schema 1. Each new terrain recipe
 marks `layerSelectionVersion: 2` and stores explicit `activeLayerIds`.
 An empty array keeps only the base map. The allowed roles are `rivers`,
-`streams`, `coastlines`, `lakes`, `contours` and `graticule`. Authored
-overlays use UUIDs. Only tile URLs use the singular `coastline`.
+`streams`, `coastlines`, `lakes`, `contours`, `graticule`, `ice-edge`,
+`wind` and `ocean-currents`. Imagery also accepts `sea-temperature`.
+An optional `seasonMonth` selects orbital month 1 through 12 independently
+of the epoch. Omit it for the annual view. Authored overlays use UUIDs.
+Only tile URLs use the singular `coastline`.
 Older recipes retain legacy export controls and use terrain style defaults
 in Studio.
 
 Terrain sessions also serve `ice-edge` GeoJSON from the same 50% cover
-threshold used by the raster and inspect. The tile endpoint adds no
-selectable role to existing recipes. Lake shores combine the canonical
+threshold used by the raster and inspect. Wind and ocean arrows point in
+the direction of flow. Lake shores combine the canonical
 lake level with interpolated support from cells of the same basin.
 Streams follow the displayed terrain, with fewer small branches in very
 flat or dry cells. These tributaries carry no physical or authored claims.
@@ -422,7 +425,9 @@ Detail follows the output scale through zoom 12, so the preview and print
 can differ. Text labels remain pending.
 World views, legacy recipes, other styles and other formats still use the
 older renderer. The panel warns when Imagery uses Elevation colours or
-the requested Studio streams will be omitted.
+the requested Studio streams will be omitted. World and legacy prints
+omit seasonal views, ice edges, wind arrows and marine layers from
+terrain recipes.
 
 Styles are declarative, versioned, offline resources. They control palette,
 strokes, symbols, labels, relief, and decorations without changing geographic

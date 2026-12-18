@@ -116,6 +116,18 @@ impl AtlasTerrain {
         let [east, north] = surface.wind_ms(direction, self.month);
         AtlasSurfaceSample {
             terrain_climate: Some(AtlasTerrainClimate {
+                marine: (sample.cover == TerrainCover::Ocean).then(|| {
+                    crate::overlay::AtlasMarineSample {
+                        depth_mm: sea_level_mm.abs_diff(elevation_mm),
+                        setting: AtlasGeologySample::from(surface.geology_at(direction)).setting,
+                        temperature_centi_c: surface
+                            .marine_temperature_c(direction, self.month)
+                            .map(|c| (100. * c).round() as i32),
+                        current_um_s: surface
+                            .ocean_current_ms(direction, self.month)
+                            .map(|v| v.map(|c| (1e6 * c).round() as i32)),
+                    }
+                }),
                 season: self.month.zip(local.season).map(|(month, s)| {
                     let land = sample.cover == TerrainCover::Land;
                     let sea = sample.cover == TerrainCover::Ocean;
@@ -203,6 +215,7 @@ mod tests {
             if surface.wet_lake(cell) {
                 let sample = terrain.inspect_sample(lon, lat, 5);
                 assert_eq!(sample.surface, "lake");
+                assert!(sample.terrain_climate.unwrap().marine.is_none());
                 assert!(sample.river.is_none());
                 assert!(sample.geology.is_none());
                 let level = surface.lake(surface.lake_id(cell)).unwrap().level_mm;
@@ -212,6 +225,7 @@ mod tests {
                 let sample = terrain.inspect_sample(lon, lat, 5);
                 if sample.elevation_mm < surface.sea_level_mm {
                     assert_eq!(sample.surface, "land", "dry basin cell {cell}");
+                    assert!(sample.terrain_climate.unwrap().marine.is_none());
                     dry += 1;
                 }
             }
@@ -256,6 +270,10 @@ mod tests {
             assert_eq!(sample.geology.is_some(), sample.surface == "land");
             if sample.surface == "ice" {
                 if surface.ocean(cell) {
+                    let sea = sample.terrain_climate.unwrap().marine.unwrap();
+                    if let Some(t) = sea.temperature_centi_c {
+                        assert!(t >= -30, "5 g/kg water below freezing: {t}");
+                    }
                     pack += 1;
                 } else {
                     land_ice += 1;
@@ -273,14 +291,25 @@ mod tests {
         let ocean = super::super::seasonal_pack_site(annual);
         let (lon, lat) = micro(surface.direction_of(ocean));
         let mean = annual.inspect_sample(lon, lat, 6);
-        assert!(mean.terrain_climate.unwrap().season.is_none());
+        let climate = mean.terrain_climate.unwrap();
+        assert!(climate.season.is_none());
+        let sea = climate.marine.unwrap();
+        let mut ocean_means = [0.; 3];
         let mut winds = [0.; 2];
         for m in 1..=12 {
             let month = m.try_into().unwrap();
             let view = annual.for_month(Some(month));
             assert!(std::sync::Arc::ptr_eq(&annual.data, &view.data));
             let sample = view.inspect_sample(lon, lat, 6);
-            let now = sample.terrain_climate.unwrap().season.unwrap();
+            let climate = sample.terrain_climate.unwrap();
+            let reading = climate.marine.unwrap();
+            assert_eq!(reading.depth_mm, sea.depth_mm);
+            let [u, v] = reading.current_um_s.unwrap();
+            let t = reading.temperature_centi_c.unwrap();
+            for (avg, value) in ocean_means.iter_mut().zip([u, v, t]) {
+                *avg += surface.month_days(month) / surface.orbital_days * f64::from(value);
+            }
+            let now = climate.season.unwrap();
             assert_eq!(now.month, month);
             assert!(now.land_snow_ppm.is_none());
             assert_eq!(sample.temperature_centi_c, mean.temperature_centi_c);
@@ -291,6 +320,13 @@ mod tests {
             let w = surface.month_days(month) / surface.orbital_days;
             winds[0] += w * f64::from(sample.wind_east_milli);
             winds[1] += w * f64::from(sample.wind_north_milli);
+        }
+        let [u, v] = sea.current_um_s.unwrap();
+        for (avg, value) in ocean_means
+            .into_iter()
+            .zip([u, v, sea.temperature_centi_c.unwrap()])
+        {
+            assert!((avg - f64::from(value)).abs() < 1.);
         }
         assert!((winds[0] - f64::from(mean.wind_east_milli)).abs() < 1.);
         assert!((winds[1] - f64::from(mean.wind_north_milli)).abs() < 1.);
@@ -320,6 +356,7 @@ mod tests {
         );
         assert!(sample.elevation_mm >= sample.water_surface_mm);
         let climate = sample.terrain_climate.unwrap();
+        assert!(climate.marine.is_none());
         let index = land as usize;
         let adjustment = surface.cooling_k(f64::from(surface.elevation_mm[index]) / 1000.)
             - surface.cooling_k(f64::from(sample.elevation_mm) / 1000.);
@@ -350,10 +387,14 @@ mod tests {
         let (lon, lat) = micro(surface.direction_of(ocean));
         let sample = terrain.inspect_sample(lon, lat, 6);
         assert_eq!(sample.surface, "ocean");
+        let climate = sample.terrain_climate.unwrap();
+        assert_eq!(climate.elevation_adjustment_centi_c, 0);
+        let sea = climate.marine.unwrap();
         assert_eq!(
-            sample.terrain_climate.unwrap().elevation_adjustment_centi_c,
-            0
+            sea.depth_mm,
+            sample.water_surface_mm.abs_diff(sample.elevation_mm)
         );
+        assert!(sea.temperature_centi_c.is_some() && sea.current_um_s.is_some());
         assert!(sample.geology.is_none());
         assert_eq!(sample.water_surface_mm, terrain.sea_level_mm());
         assert!(sample.elevation_mm < sample.water_surface_mm);

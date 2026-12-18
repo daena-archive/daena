@@ -769,6 +769,7 @@ fn tile_cache_kind(layer: Option<TerrainVectorLayer>) -> u8 {
         Some(TerrainVectorLayer::Streams) => 5,
         Some(TerrainVectorLayer::IceEdge) => 6,
         Some(TerrainVectorLayer::Wind) => 7,
+        Some(TerrainVectorLayer::Currents) => 8,
     }
 }
 
@@ -1345,7 +1346,17 @@ pub async fn project_atlas_studio_open(
         };
         // Keep the cached epoch independent of the immutable session month.
         SessionBody::Terrain {
-            terrain: Arc::new(terrain.for_month(capture.scene.season_month)),
+            terrain: Arc::new(
+                terrain
+                    .for_month(capture.scene.season_month)
+                    .with_marine_temperature(
+                        capture
+                            .scene
+                            .active_layer_ids
+                            .iter()
+                            .any(|id| id == "sea-temperature"),
+                    ),
+            ),
             vectors,
             style: terrain_style,
         }
@@ -1807,7 +1818,11 @@ mod tests {
         )))
         .unwrap();
         assert!(prefetched.prefetch);
-        for layer in [TerrainVectorLayer::Wind, TerrainVectorLayer::IceEdge] {
+        for layer in [
+            TerrainVectorLayer::Wind,
+            TerrainVectorLayer::IceEdge,
+            TerrainVectorLayer::Currents,
+        ] {
             let tile = parse_studio_tile_request(&get(&format!(
                 "atlas-studio://localhost/{token}/3/2/1.{}.json",
                 layer.id()

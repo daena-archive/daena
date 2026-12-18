@@ -1455,7 +1455,10 @@ fn build_tool_surface_with_cancel(
             &world.climate_field.grid,
             &world.climate_field.t_c,
         ),
-        seasons: seasons::SeasonalFields::new(world.climate_field),
+        seasons: seasons::SeasonalFields::new(
+            world.climate_field,
+            world.settings.planet.ocean_properties().freezing_c,
+        ),
         orbital_month_weights: world.settings.planet.orbital_month_weights(),
         atmosphere: world.settings.planet.atmosphere(radius_m),
         orbital_days: world.settings.planet.year_seconds() / 86_400.,
@@ -3060,7 +3063,7 @@ mod tests {
         let surface = build_tool_surface(world.clone(), 0);
         let field = &world.climate_field;
         let n = field.grid.cell_count();
-        assert!(surface.seasons.heap_bytes() < 6 * 1024 * 1024);
+        assert!(surface.seasons.heap_bytes() < 7 * 1024 * 1024);
         for m in 1..=12 {
             let month = OrbitalMonth::try_from(m).unwrap();
             for i in (0..n).step_by(67) {
@@ -3068,6 +3071,16 @@ mod tests {
                 let j = month.index() * n + i;
                 if field.ocean_fraction[i] > 0. {
                     let [cover, h] = surface.sea_ice(p, month);
+                    let t = surface.marine_temperature_c(p, Some(month)).unwrap();
+                    let freezing = world.settings.planet.ocean_properties().freezing_c;
+                    assert!((t - f64::from(field.t_c[j]).max(freezing)).abs() < 1e-6);
+                    let v = surface.ocean_current_ms(p, Some(month));
+                    assert_eq!(v.is_some(), field.ocean_open_faces[i] != 0);
+                    if let Some(v) = v {
+                        for (value, source) in v.into_iter().zip(field.ocean_current_ms[j]) {
+                            assert!((value - f64::from(source)).abs() < 0.000051);
+                        }
+                    }
                     assert!((cover - f64::from(field.s_ocean[j])).abs() < 1e-6);
                     assert!((h - f64::from(field.sea_ice_thickness_m[j])).abs() < 1e-5);
                 }

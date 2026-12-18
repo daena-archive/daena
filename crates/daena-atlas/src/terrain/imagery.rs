@@ -129,6 +129,7 @@ pub(super) fn render_window(
                     cells,
                     weights,
                     Shade {
+                        point,
                         height,
                         cover: centre.cover,
                         ice: centre.ice,
@@ -158,6 +159,7 @@ pub(super) fn render_window(
 }
 
 struct Shade {
+    point: CubePoint,
     ice: super::IceSample,
     lake: Option<super::LakeSample>,
     height: f64,
@@ -215,11 +217,7 @@ fn shade_pixel(
     };
     let depth = shade.sea_m - shade.height;
     if shade.cover == TerrainCover::Ocean && depth > slope * shade.ground + 0.5 {
-        let colour = haze_colour(
-            ocean_linear(terrain, &shade, cells, weights, lighting(1.)),
-            shade.z,
-        );
-        return encode(colour);
+        return encode(ocean_linear(terrain, &shade, cells, weights, lighting(1.)));
     }
     // A shoreline pixel can mix land and water. Use the same air height
     // as inspection for the visible fraction of the bank.
@@ -290,9 +288,10 @@ fn shade_pixel(
     }
     let exposed = bare * (1. - ice_cover) * (1. - fringe);
     let light = lighting(1. + exposed * (relief - 1.));
-    let mut colour = mul_light(albedo, light);
-    colour = blend_water(terrain, colour, &shade, cells, weights, slope, light);
-    encode(haze_colour(colour, shade.z))
+    let land = haze_colour(mul_light(albedo, light), shade.z);
+    encode(blend_water(
+        terrain, land, &shade, cells, weights, slope, light,
+    ))
 }
 
 struct Field {
@@ -550,7 +549,7 @@ fn blend_water(
         };
         (
             lake_land_coverage(lake, slope, shade.ground, terrain.cell_size_m()),
-            colour,
+            haze_colour(colour, shade.z),
         )
     } else {
         return land;
@@ -565,31 +564,80 @@ fn ocean_linear(
     weights: [f64; 4],
     light: [f64; 3],
 ) -> [f64; 3] {
-    let (shelf, reef) = shelf_reef_weight(terrain, cells, weights);
-    let water = ocean_colour(shade.sea_m - shade.height, light, shelf, reef);
-    apply_sea_ice(terrain, shade, water, light)
+    if terrain.marine_temperature {
+        // The legend describes a physical quantity. Seabed shadows and
+        // zoom-dependent atmospheric haze would create false gradients.
+        let water = terrain
+            .surface()
+            .marine_temperature_c(shade.point, terrain.month)
+            .map_or_else(|| srgb_to_linear([102, 112, 122]), temperature_colour);
+        return apply_sea_ice(terrain, shade, water, light);
+    }
+    let depth = (shade.sea_m - shade.height).max(0.);
+    let mut water = bathymetry(depth);
+    if depth < 200. {
+        let (shelf, reef) = shelf_reef_weight(terrain, cells, weights);
+        let coast = smoothstep(200., 0., depth);
+        water = lerp3(
+            water,
+            srgb_to_linear(OCEAN_SHELF_SRGB),
+            0.38 * shelf * coast,
+        );
+        water = lerp3(
+            water,
+            srgb_to_linear(REEF_SRGB),
+            reef * smoothstep(65., 0., depth),
+        );
+    }
+    // Retain subdued relief on the seabed. Shelf width and the steepness
+    // of island flanks follow the bed, without displacing the coastline.
+    for (channel, illumination) in water.iter_mut().zip(light) {
+        *channel *= 1. + (illumination - 1.).clamp(-0.4, 0.4) * 0.8;
+    }
+    haze_colour(apply_sea_ice(terrain, shade, water, light), shade.z)
 }
 
-fn ocean_colour(depth: f64, light: [f64; 3], shelf_w: f64, reef_w: f64) -> [f64; 3] {
-    let depth = depth.max(0.0);
-    let deep_w = 1.0 - (-depth / 40.0).exp();
-    let mut colour = lerp3(
-        srgb_to_linear(OCEAN_MID_SRGB),
-        srgb_to_linear(OCEAN_DEEP_SRGB),
-        deep_w,
-    );
-    let class_w = (shelf_w + reef_w).clamp(0.0, 1.0);
-    let tint_w = 0.8 * class_w * (-depth / 12.0).exp();
-    if tint_w > 0.0 {
-        let reef_t = reef_w / class_w.max(1e-6);
-        let tint = lerp3(
-            srgb_to_linear(OCEAN_SHELF_SRGB),
-            srgb_to_linear(REEF_SRGB),
-            reef_t.clamp(0.0, 1.0),
-        );
-        colour = lerp3(colour, tint, tint_w);
+// Continuous depth ramp in metres relative to this epoch's sea level.
+// Keep gradient through the shelf break and below the engine's 6 km
+// trench threshold. These colours describe bathymetry, not water clarity.
+fn bathymetry(depth: f64) -> [f64; 3] {
+    let shelf = srgb_to_linear([28, 81, 110]);
+    let mid = srgb_to_linear(OCEAN_MID_SRGB);
+    let deep = srgb_to_linear(OCEAN_DEEP_SRGB);
+    if depth < 200. {
+        lerp3(srgb_to_linear([49, 127, 142]), shelf, depth / 200.)
+    } else if depth < 1800. {
+        lerp3(shelf, mid, (depth - 200.) / 1600.)
+    } else if depth < 6000. {
+        lerp3(mid, deep, (depth - 1800.) / 4200.)
+    } else {
+        lerp3(
+            deep,
+            srgb_to_linear([4, 8, 28]),
+            ((depth - 6000.) / 5000.).min(1.),
+        )
     }
-    shade_water(colour, depth, light)
+}
+
+// Fixed physical scale so switching epochs or hemispheres preserves meaning.
+fn temperature_colour(c: f64) -> [f64; 3] {
+    let temperate = srgb_to_linear([42, 167, 166]);
+    let warm = srgb_to_linear([230, 205, 112]);
+    if c < 12. {
+        lerp3(
+            srgb_to_linear([47, 65, 151]),
+            temperate,
+            ((c + 3.) / 15.).clamp(0., 1.),
+        )
+    } else if c < 27. {
+        lerp3(temperate, warm, (c - 12.) / 15.)
+    } else {
+        lerp3(
+            warm,
+            srgb_to_linear([188, 57, 45]),
+            ((c - 27.) / 18.).min(1.),
+        )
+    }
 }
 
 fn shelf_reef_weight(terrain: &AtlasTerrain, cells: [u32; 4], weights: [f64; 4]) -> (f64, f64) {
@@ -710,7 +758,7 @@ fn salt_lake_colour(depth: f64, light: [f64; 3]) -> [f64; 3] {
     shade_water(colour, depth, mild)
 }
 
-/// Seafloor relief fades with depth. Deep water keeps at most ±5% shade.
+/// Lake bed relief fades with depth. Deep water keeps at most ±5% shade.
 fn shade_water(colour: [f64; 3], depth: f64, light: [f64; 3]) -> [f64; 3] {
     let relief = (-depth.max(0.0) / 25.0).exp();
     let mut out = [0.0; 3];
@@ -1243,6 +1291,7 @@ mod tests {
 
     fn outcrop(direction: [f64; 3]) -> Shade {
         Shade {
+            point: direction.into(),
             direction,
             cover: TerrainCover::Land,
             lake: None,
@@ -1392,6 +1441,57 @@ mod tests {
         assert_eq!(coverage(-10.), 1.);
         assert_eq!(coverage(0.), 0.5);
         assert_eq!(coverage(10.), 0.);
+    }
+
+    #[test]
+    fn marine_temperature_matches_the_legend_at_different_depths_and_zooms() {
+        let terrain = super::super::terrain_fixture()
+            .clone()
+            .with_marine_temperature(true);
+        let s = terrain.surface();
+        let cell = (0..s.cell_count() as u32)
+            .find(|&i| {
+                s.ocean(i) && !s.ice(i) && s.marine_temperature_c(s.direction_of(i), None).is_some()
+            })
+            .unwrap();
+        let p = s.direction_of(cell);
+        let (cells, weights) = s.bilinear_stencil(p);
+        for month in [
+            None,
+            Some(4.try_into().unwrap()),
+            Some(10.try_into().unwrap()),
+        ] {
+            let terrain = terrain.for_month(month);
+            let t = s.marine_temperature_c(p, month).unwrap();
+            for (z, depth) in [(2, 100.), (6, 3000.), (12, 9000.)] {
+                let mut shade = outcrop(p);
+                shade.cover = TerrainCover::Ocean;
+                shade.z = z;
+                shade.height = -depth;
+                shade.east = -depth + 30.;
+                shade.west = -depth - 30.;
+                shade.north = -depth;
+                shade.south = -depth;
+                let pixel = shade_pixel(&terrain, cells, weights, shade, |_| panic!("open water"));
+                assert_eq!(pixel, encode(temperature_colour(t)));
+            }
+        }
+    }
+
+    #[test]
+    fn marine_ramps_distinguish_shelves_basins_and_trenches() {
+        let shades =
+            [0., 100., 200., 1000., 3000., 6000., 9000., 11000.].map(|d| encode(bathymetry(d)));
+        for pair in shades.windows(2) {
+            assert!(pair[0][1] > pair[1][1] && pair[0][2] > pair[1][2]);
+        }
+        for d in [200., 1800., 6000.] {
+            assert_eq!(encode(bathymetry(d - 0.001)), encode(bathymetry(d + 0.001)));
+        }
+        assert_eq!(encode(temperature_colour(-20.)), [47, 65, 151]);
+        assert_eq!(encode(temperature_colour(12.)), [42, 167, 166]);
+        assert_eq!(encode(temperature_colour(27.)), [230, 205, 112]);
+        assert_eq!(encode(temperature_colour(60.)), [188, 57, 45]);
     }
 
     #[test]

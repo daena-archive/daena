@@ -46,6 +46,7 @@ pub enum TerrainCover {
 pub struct AtlasTerrain {
     data: Arc<TerrainData>,
     month: Option<daena_physical::engine::OrbitalMonth>,
+    marine_temperature: bool,
 }
 
 // All immutable geography and derived stream caches are shared across
@@ -160,7 +161,15 @@ impl AtlasTerrain {
         Self {
             data: self.data.clone(),
             month,
+            marine_temperature: self.marine_temperature,
         }
+    }
+
+    /// Select the optional sea temperature tint without copying the epoch.
+    #[must_use]
+    pub fn with_marine_temperature(mut self, enabled: bool) -> Self {
+        self.marine_temperature = enabled;
+        self
     }
 
     /// Snapshot `surface` and seed the terrain domain from `identity` bytes.
@@ -261,6 +270,7 @@ impl AtlasTerrain {
             .collect();
         Self {
             month: None,
+            marine_temperature: false,
             data: Arc::new(TerrainData {
                 sea_m,
                 sea_level_mm: surface.sea_level_mm,
@@ -1607,7 +1617,7 @@ mod tests {
     }
 
     const IMAGERY_RASTER_SHA256: &str =
-        "60b486971d302f382e8f97f2362781c715a5f9f912058c35018531d061ddbbc2";
+        "6004509c6afd2a2ee3f56ec6ac3f9031e296903bdcc039be74b0bb06db0b3c61";
     const RELIEF_RASTER_SHA256: &str =
         "223abfacf775f7e0b51e0ee5d81f67aefa03bed6d85073e2c43741fd99704ee5";
 

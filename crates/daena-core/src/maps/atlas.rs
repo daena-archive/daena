@@ -324,12 +324,15 @@ fn terrain_capability(style_id: &str) -> Option<TerrainStyleCapability> {
     let style = terrain_style_for(style_id)?;
     let layers = TERRAIN_LAYER_ROLES
         .into_iter()
+        .filter(|role| *role != "sea-temperature" || style == TerrainStyle::Imagery)
         .map(|role| AtlasLayerChoice {
             id: role.into(),
             role: role.into(),
             name: match role {
                 "ice-edge" => "Ice edge".into(),
                 "wind" => "Wind".into(),
+                "ocean-currents" => "Ocean currents".into(),
+                "sea-temperature" => "Sea temperature".into(),
                 "streams" => "Streams".into(),
                 "coastlines" => "Coastline".into(),
                 "contours" => "Contours".into(),
@@ -1823,7 +1826,7 @@ mod tests {
             })
         };
         let mut value = serde_json::json!({"schemaVersion": 1, "presets": [
-            preset(vec![]), preset(vec!["contours","ice-edge","wind", "rivers", "00000000-0000-4000-8000-000000000002"]),
+            preset(vec![]), preset(vec!["contours","ice-edge","wind","ocean-currents","sea-temperature", "rivers", "00000000-0000-4000-8000-000000000002"]),
         ]});
         value["presets"][1]["seasonMonth"] = serde_json::json!(10);
         for bad in [
@@ -1898,7 +1901,15 @@ mod tests {
         for roles in [
             vec!["contours", "rivers", overlay],
             vec![],
-            vec!["streams", "coastlines", "graticule", "ice-edge", "wind"],
+            vec![
+                "streams",
+                "coastlines",
+                "graticule",
+                "ice-edge",
+                "wind",
+                "ocean-currents",
+                "sea-temperature",
+            ],
         ] {
             session.active_layer_ids = roles.iter().map(|id| id.to_string()).collect();
             let normalized = session.clone().normalize().unwrap();
@@ -1916,12 +1927,19 @@ mod tests {
                 "graticule",
                 "ice-edge",
                 "wind",
+                "sea-temperature",
+                "ocean-currents",
                 overlay,
             ] {
                 assert_eq!(render.layer_enabled(role), roles.contains(&role));
             }
             assert_eq!(render.clone().normalize().unwrap(), render);
         }
+        session.style_id = "daena-atlas-relief".into();
+        session.active_layer_ids = vec!["ocean-currents".into()];
+        assert!(session.clone().normalize().is_ok());
+        session.active_layer_ids.push("sea-temperature".into());
+        assert!(session.clone().normalize().is_err());
         session.active_layer_ids = vec!["winds".into()];
         assert!(session.clone().normalize().is_err());
         session.style_id = "daena-atlas-biome".into();

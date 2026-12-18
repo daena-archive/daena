@@ -15,7 +15,7 @@ pub const TILE_HALO: u32 = 0;
 /// V2 lists only visible optional terrain roles and authored layer UUIDs.
 /// The base terrain is always present, even with an explicit empty list.
 pub const TERRAIN_SELECTION_VERSION: u32 = 2;
-pub const TERRAIN_LAYER_ROLES: [&str; 8] = [
+pub const TERRAIN_LAYER_ROLES: [&str; 10] = [
     "rivers",
     "streams",
     "coastlines",
@@ -24,6 +24,8 @@ pub const TERRAIN_LAYER_ROLES: [&str; 8] = [
     "graticule",
     "ice-edge",
     "wind",
+    "ocean-currents",
+    "sea-temperature",
 ];
 
 pub fn validate_terrain_layers(style_id: &str, ids: &[String]) -> Result<(), AtlasError> {
@@ -33,6 +35,9 @@ pub fn validate_terrain_layers(style_id: &str, ids: &[String]) -> Result<(), Atl
         ));
     }
     for id in ids {
+        if id == "sea-temperature" && style_id != crate::style::IMAGERY_STYLE_ID {
+            return Err(AtlasError::invalid("sea temperature requires Imagery"));
+        }
         if !TERRAIN_LAYER_ROLES.contains(&id.as_str()) && !looks_like_uuid(id) {
             return Err(AtlasError::invalid(format!(
                 "unsupported terrain layer: {id}"
@@ -200,6 +205,18 @@ pub struct AtlasRenderRequest {
 }
 
 impl AtlasRenderRequest {
+    // Studio accepts these selections in a terrain session. The legacy
+    // renderer cannot honour them or claim them in export provenance.
+    pub(crate) fn requires_terrain_renderer(&self) -> bool {
+        self.season_month.is_some()
+            || self.active_layer_ids.iter().any(|id| {
+                matches!(
+                    id.as_str(),
+                    "ocean-currents" | "sea-temperature" | "wind" | "ice-edge"
+                )
+            })
+    }
+
     /// Phase 5a covers the regional Studio recipe only. Legacy presets, world
     /// renders and other output formats keep their existing renderer.
     #[must_use]

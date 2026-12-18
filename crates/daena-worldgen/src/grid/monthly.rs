@@ -62,6 +62,15 @@ impl MonthlyGrid {
         std::mem::size_of_val(&*self.years) + std::mem::size_of_val(&*self.bounds)
     }
 
+    /// Native monthly means before interpolation. Use these for fields
+    /// that require different weights or a nonlinear transform per cell.
+    #[inline]
+    pub fn cell_year(&self, cell: u32) -> &[f64; 12] {
+        let (face, x, y) = self.grid.decode(cell);
+        let width = self.grid.n + 2;
+        &self.years[((face * width + y + 1) * width + x + 1) as usize]
+    }
+
     /// All monthly means at a direction, before correcting for local height.
     #[inline]
     pub fn sample(&self, direction: impl Into<super::CubePoint>) -> Year {

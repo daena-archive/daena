@@ -102,6 +102,7 @@ let timeKind = $state<"physical-offset-year" | "calendar-year">("physical-offset
 let authoredYear = $state(1);
 let presetName = $state("Atlas preset");
 let layers = $state<LayerRow[]>([]);
+const regionalLayers = ["ice-edge", "wind", "ocean-currents", "sea-temperature"];
 let useTerrain = $state(false);
 const terrainStyle = $derived(capabilities?.terrainStyles.find((style) => style.styleId === styleId));
 const selection = $derived(layerSelection(layers, [], useTerrain));
@@ -264,7 +265,7 @@ function request(width: number, height: number): AtlasRenderRequest {
     // image provenance should only claim layers the renderer accepts.
     activeLayerIds:
       useTerrain && !regionalImagery
-        ? selection.activeLayerIds.filter((id) => id !== "wind" && id !== "ice-edge")
+        ? selection.activeLayerIds.filter((id) => !regionalLayers.includes(id))
         : selection.activeLayerIds,
     ...(regionalImagery && seasonMonth ? { seasonMonth } : {}),
     offsetYears,
@@ -544,8 +545,9 @@ onDestroy(() => {
           Streams appear from zoom 8. Text labels are omitted.
         {:else}
           Preview and export use the older terrain renderer.
-          {#if useTerrain && (seasonMonth || selection.activeLayerIds.some((id) => ["ice-edge", "wind"].includes(id)))}
-            Presets keep the season, ice edge and wind settings. Only regional Imagery PNGs show them.
+          {#if useTerrain && (seasonMonth || selection.activeLayerIds.some((id) => regionalLayers.includes(id)))}
+            Presets keep season, ice edge, wind, sea temperature and current settings. Only regional Imagery PNGs show
+            them.
           {/if}
           {#if styleId === TERRAIN_IMAGERY_STYLE_ID}Imagery prints in Elevation colours.{/if}
           {#if streamsRequested}Studio streams are saved in presets but omitted from the image.{/if}

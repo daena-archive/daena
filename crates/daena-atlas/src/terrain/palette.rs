@@ -49,8 +49,8 @@ pub(super) const FOREST_TROPICAL_SRGB: [u8; 3] = [32, 60, 28];
 pub(super) const SAND_BARE_SRGB: [u8; 3] = [204, 172, 124];
 pub(super) const OCEAN_SHELF_SRGB: [u8; 3] = [38, 96, 116];
 pub(super) const REEF_SRGB: [u8; 3] = [52, 128, 124];
-pub(super) const OCEAN_MID_SRGB: [u8; 3] = [14, 50, 88];
-pub(super) const OCEAN_DEEP_SRGB: [u8; 3] = [8, 24, 58];
+pub(super) const OCEAN_MID_SRGB: [u8; 3] = [18, 58, 99];
+pub(super) const OCEAN_DEEP_SRGB: [u8; 3] = [9, 29, 67];
 pub(super) const LAKE_SHALLOW_SRGB: [u8; 3] = [40, 78, 84];
 pub(super) const LAKE_DEEP_SRGB: [u8; 3] = [18, 42, 58];
 pub(super) const SALT_LAKE_SRGB: [u8; 3] = [128, 156, 146];
@@ -81,7 +81,7 @@ pub(super) fn srgb_channel_to_linear(channel: u8) -> f64 {
     }
 }
 
-pub(super) fn linear_channel_to_srgb(value: f64) -> u8 {
+fn encode_channel(value: f64) -> u8 {
     let u = value.clamp(0.0, 1.0);
     let encoded = if u <= 0.003_130_8 {
         12.92 * u
@@ -100,11 +100,38 @@ pub(super) fn srgb_to_linear(rgb: [u8; 3]) -> [f64; 3] {
 }
 
 pub(super) fn linear_to_srgb(rgb: [f64; 3]) -> [u8; 3] {
-    [
-        linear_channel_to_srgb(rgb[0]),
-        linear_channel_to_srgb(rgb[1]),
-        linear_channel_to_srgb(rgb[2]),
-    ]
+    // The steepest sRGB segment spans 12.92 * 255 codes per linear
+    // unit. A 1/4096 interval can therefore cross at most one rounding
+    // boundary. Locate that boundary exactly with the original encoder
+    // once, instead of raising three channels to a power for every pixel.
+    const N: usize = 4096;
+    static TABLE: std::sync::OnceLock<([u8; N], [f64; 256])> = std::sync::OnceLock::new();
+    let (codes, thresholds) = TABLE.get_or_init(|| {
+        let mut thresholds = [f64::INFINITY; 256];
+        let codes = std::array::from_fn(|i| {
+            let x = i as f64 / N as f64;
+            let code = encode_channel(x);
+            if code > 0 && thresholds[usize::from(code - 1)].is_infinite() {
+                let mut lo = ((i - 1) as f64 / N as f64).to_bits();
+                let mut hi = x.to_bits();
+                while hi - lo > 1 {
+                    let mid = lo + (hi - lo) / 2;
+                    if encode_channel(f64::from_bits(mid)) < code {
+                        lo = mid;
+                    } else {
+                        hi = mid;
+                    }
+                }
+                thresholds[usize::from(code - 1)] = f64::from_bits(hi);
+            }
+            code
+        });
+        (codes, thresholds)
+    });
+    rgb.map(|u| {
+        let code = codes[((u * N as f64) as usize).min(N - 1)];
+        code.saturating_add(u8::from(u >= thresholds[usize::from(code)]))
+    })
 }
 
 /// Vegetation fraction and forest share a biome stands for.
@@ -175,6 +202,25 @@ mod tests {
             HAZE_SRGB,
             ALPINE_SRGB,
         ])
+    }
+
+    #[test]
+    fn imagery_channels_match_srgb_including_rounding_boundaries() {
+        let check = |u| assert_eq!(linear_to_srgb([u; 3]), [encode_channel(u); 3]);
+        for i in 0..=65536 {
+            check(f64::from(i) / 65536.);
+        }
+        for i in 0..255 {
+            let s = (f64::from(i) + 0.5) / 255.;
+            let u = if s <= 0.04045 {
+                s / 12.92
+            } else {
+                ((s + 0.055) / 1.055).powf(2.4)
+            };
+            for bits in (u.to_bits() - 8)..=(u.to_bits() + 8) {
+                check(f64::from_bits(bits));
+            }
+        }
     }
 
     #[test]

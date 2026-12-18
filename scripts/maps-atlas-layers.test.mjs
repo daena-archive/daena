@@ -38,7 +38,18 @@ assert.equal(
 const imagery = {
   styleId: "daena-atlas-imagery",
   maxZoom: 12,
-  layers: ["rivers", "streams", "coastlines", "lakes", "contours", "graticule", "ice-edge", "wind"].map((id) => ({
+  layers: [
+    "rivers",
+    "streams",
+    "coastlines",
+    "lakes",
+    "contours",
+    "graticule",
+    "ice-edge",
+    "wind",
+    "ocean-currents",
+    "sea-temperature",
+  ].map((id) => ({
     id,
     name: id,
     role: id,
@@ -48,10 +59,12 @@ const imagery = {
 const elevation = {
   ...imagery,
   styleId: "daena-atlas-relief",
-  layers: imagery.layers.map((layer) => ({
-    ...layer,
-    defaultVisible: !["ice-edge", "wind", "graticule"].includes(layer.id),
-  })),
+  layers: imagery.layers
+    .filter((l) => l.id !== "sea-temperature")
+    .map((layer) => ({
+      ...layer,
+      defaultVisible: !["ice-edge", "wind", "graticule", "ocean-currents"].includes(layer.id),
+    })),
 };
 const overlay = "00000000-0000-4000-8000-000000000002";
 const initial = terrainLayers(imagery);
@@ -206,6 +219,7 @@ const toggle = async (label) => {
 await toggle("Hide streams");
 await toggle("Show contours");
 await toggle("Show wind");
+await toggle("Show ocean-currents");
 await toggle("Show ice-edge");
 assert.equal(opens.length, 2);
 assert.equal(left.api.exportView().seasonMonth, undefined);
@@ -218,13 +232,17 @@ assert.deepEqual(
   left.map
     .getLayers()
     .getArray()
-    .slice(7, 9)
+    .slice(7, 10)
     .map((l) => l.getVisible()),
-  [true, true],
+  [true, true, true],
 );
 assert.equal(right.api.exportView().seasonMonth, undefined);
 await toggle("Hide ice-edge");
 await toggle("Hide wind");
+await toggle("Show sea-temperature");
+await settle();
+assert.ok(left.target.querySelector(".sea-scale"));
+assert.ok(opens.at(-1).activeLayerIds.includes("sea-temperature"));
 let finishStatus;
 project.atlasStudioStatus = () => new Promise((resolve) => (finishStatus = resolve));
 polls[0]();
@@ -256,10 +274,13 @@ assert.equal(fit.selected, true);
 assert.match(fit.textContent, /Fit .*102[34]×409[26]/);
 await unmount(narrow.component);
 left.map.setSize([512, 384]);
-for (const expected of [[overlay, "contours", "rivers"], [overlay], []]) {
+for (const expected of [[overlay, "contours", "ocean-currents", "rivers", "sea-temperature"], [overlay], []]) {
   if (expected.length === 1) {
     await toggle("Hide rivers");
     await toggle("Hide contours");
+    await toggle("Hide ocean-currents");
+    await toggle("Hide sea-temperature");
+    await settle();
   } else if (!expected.length) {
     await toggle("Hide Borders");
   }
@@ -356,7 +377,10 @@ for (const expected of [[overlay, "contours", "rivers"], [overlay], []]) {
   assert.equal(renders.at(-1).projection, "equirectangular");
   assert.equal(renders.at(-1).seasonMonth, undefined);
   assert.equal(renders.at(-1).schemaVersion, 2);
-  assert.deepEqual(renders.at(-1).activeLayerIds, expected);
+  assert.deepEqual(
+    renders.at(-1).activeLayerIds,
+    expected.filter((id) => !["sea-temperature", "ocean-currents"].includes(id)),
+  );
   await choose(world.target.querySelector('[aria-label="Export preset"]'), preset.id);
   render.click();
   await settle();
@@ -477,6 +501,7 @@ project.atlasStudioInspect = async () => ({
     elevationMm: -2050000,
     terrainClimate: {
       ...inland.surface.terrainClimate,
+      marine: { depthMm: 2050000, temperatureCentiC: -180, currentUmS: [-130000, 0], setting: "Subduction margin" },
       season: {
         month: 10,
         durationMilliDays: 32500,
@@ -490,7 +515,15 @@ project.atlasStudioInspect = async () => ({
 right.target.querySelector("#atlas-studio-map").dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter" }));
 await settle();
 const marine = right.target.querySelector("#atlas-pane-inspect .place");
-for (const value of ["2050 m below water", "1.56 m", "82%", "-22.3 °C"]) {
+for (const value of [
+  "2050 m below water",
+  "1.56 m",
+  "82%",
+  "-22.3 °C",
+  "-1.8 °C",
+  "0.130 m/s toward 270°",
+  "Subduction margin",
+]) {
   assert.ok(marine.textContent.includes(value), marine.textContent);
 }
 assert.ok(!marine.textContent.includes("Regional snow"));
@@ -506,6 +539,7 @@ project.atlasStudioInspect = async (token, lng, lat) => {
       surface: "ocean",
       terrainClimate: {
         ...winterSample.surface.terrainClimate,
+        marine: { ...winterSample.surface.terrainClimate.marine, currentUmS: samples.length === 1 ? [700, 700] : null },
         season: {
           ...winterSample.surface.terrainClimate.season,
           month: 4,
@@ -520,10 +554,12 @@ project.atlasStudioInspect = async (token, lng, lat) => {
 const rightSeason = right.target.querySelector('[aria-label="Season"]');
 await choose(rightSeason, "4");
 assert.ok(marine.textContent.includes("6.2 °C"));
+assert.ok(marine.textContent.includes("Below 0.001 m/s"));
 assert.ok(!marine.textContent.includes("1.56 m"));
 assert.ok(right.target.querySelector(".pick-overlay"));
 await choose(rightSeason, "5");
 assert.equal(samples.length, 2);
+assert.ok(marine.textContent.includes("Unresolved"));
 assert.notEqual(samples[0].token, samples[1].token);
 assert.equal(samples[0].lng, samples[1].lng);
 assert.equal(samples[0].lat, samples[1].lat);

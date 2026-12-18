@@ -34,6 +34,7 @@ pub enum TerrainVectorLayer {
     Coastline,
     IceEdge,
     Wind,
+    Currents,
     Lakes,
     Rivers,
     Contours,
@@ -41,12 +42,13 @@ pub enum TerrainVectorLayer {
 }
 
 impl TerrainVectorLayer {
-    /// Parse a tile suffix: `coastline`, `ice-edge`, `wind`, `lakes`, `rivers`, `streams`, or `contours`.
+    /// Parse a tile suffix: `coastline`, `ice-edge`, `wind`, `ocean-currents`, `lakes`, `rivers`, `streams`, or `contours`.
     #[must_use]
     pub fn from_id(id: &str) -> Option<Self> {
         match id {
             "ice-edge" => Some(Self::IceEdge),
             "wind" => Some(Self::Wind),
+            "ocean-currents" => Some(Self::Currents),
             "coastline" => Some(Self::Coastline),
             "lakes" => Some(Self::Lakes),
             "rivers" => Some(Self::Rivers),
@@ -62,6 +64,7 @@ impl TerrainVectorLayer {
         match self {
             Self::IceEdge => "ice-edge",
             Self::Wind => "wind",
+            Self::Currents => "ocean-currents",
             Self::Coastline => "coastline",
             Self::Lakes => "lakes",
             Self::Rivers => "rivers",
@@ -166,7 +169,8 @@ pub(super) fn draw_tile(
 ) -> Result<Vec<Drawn>, AtlasError> {
     validate_tile(z, x, y)?;
     let drawn = match layer {
-        TerrainVectorLayer::Wind => wind_arrows(terrain, z, x, y),
+        TerrainVectorLayer::Wind => flow_arrows(terrain, z, x, y, false),
+        TerrainVectorLayer::Currents => flow_arrows(terrain, z, x, y, true),
         TerrainVectorLayer::IceEdge => ice_edge(terrain, z, x, y),
         TerrainVectorLayer::Coastline => coastline(terrain, z, x, y),
         TerrainVectorLayer::Lakes => lakes(terrain, z, x, y),
@@ -317,21 +321,35 @@ fn coastline(terrain: &AtlasTerrain, z: u32, x: u32, y: u32) -> Vec<Drawn> {
 
 // A world-aligned lattice keeps whole arrows within a tile. Mercator
 // preserves angles, with north pointing towards decreasing pixel y.
-fn wind_arrows(terrain: &AtlasTerrain, z: u32, x: u32, y: u32) -> Vec<Drawn> {
+fn flow_arrows(terrain: &AtlasTerrain, z: u32, x: u32, y: u32, ocean: bool) -> Vec<Drawn> {
     let mut arrows = Vec::with_capacity(16);
     let world = mercator_world_px(z);
     for row in 0..4 {
         for col in 0..4 {
-            let gx = f64::from(x) * TILE_PX + f64::from(32 + 64 * col);
-            let gy = f64::from(y) * TILE_PX + f64::from(32 + 64 * row);
+            // Offset the grids so both can be enabled at once.
+            let offset = if ocean { 16 } else { 32 };
+            let gx = f64::from(x) * TILE_PX + f64::from(offset + 64 * col);
+            let gy = f64::from(y) * TILE_PX + f64::from(offset + 64 * row);
             let p =
                 direction_from_lon_lat(mercator_longitude(gx, world), mercator_latitude(gy, world));
-            let [east, north] = terrain.surface().wind_ms(p, terrain.month);
+            let [east, north] = if ocean {
+                let Some(flow) = terrain.surface().ocean_current_ms(p, terrain.month) else {
+                    continue;
+                };
+                flow
+            } else {
+                terrain.surface().wind_ms(p, terrain.month)
+            };
             let speed = east.hypot(north);
-            if speed < 0.1 {
+            let (threshold, span, scale) = if ocean {
+                (0.001, 9., 0.05)
+            } else {
+                (0.1, 15., 6.)
+            };
+            if speed < threshold {
                 continue;
             }
-            let half = 5. + 15. * speed / (speed + 6.);
+            let half = 5. + span * speed / (speed + scale);
             let (dx, dy) = (east / speed, -north / speed);
             let point = |along: f64, across: f64| {
                 px_to_lonlat(
@@ -340,6 +358,28 @@ fn wind_arrows(terrain: &AtlasTerrain, z: u32, x: u32, y: u32) -> Vec<Drawn> {
                     gy + along * dy + across * dx,
                 )
             };
+            if ocean {
+                // A wet climate cell can include an island, a closed
+                // basin or a thin isthmus. Check the drawn shaft and both
+                // wings against the same detailed mask as the raster.
+                let open = |along, across| {
+                    let [lon, lat] = point(along, across).map(f64::to_radians);
+                    let (_, cover, ice) = terrain.sample_pixel(
+                        direction_from_lon_lat(lon, lat),
+                        ground_metres_per_pixel(z, lat, terrain.radius_m()),
+                    );
+                    cover == TerrainCover::Ocean && !ice
+                };
+                let steps = half.ceil() as i32;
+                if !(-steps..=steps).all(|i| open(half * f64::from(i) / f64::from(steps), 0.))
+                    || !(1..=6).all(|i| {
+                        let t = f64::from(i) / 6.;
+                        open(half - 5. * t, 3. * t) && open(half - 5. * t, -3. * t)
+                    })
+                {
+                    continue;
+                }
+            }
             let ring = round_ring(&[
                 point(-half, 0.),
                 point(half, 0.),
@@ -1610,6 +1650,7 @@ mod tests {
             TerrainVectorLayer::Coastline,
             TerrainVectorLayer::IceEdge,
             TerrainVectorLayer::Wind,
+            TerrainVectorLayer::Currents,
             TerrainVectorLayer::Lakes,
             TerrainVectorLayer::Rivers,
             TerrainVectorLayer::Contours,
@@ -1751,7 +1792,7 @@ mod tests {
             Some(10.try_into().unwrap()),
         ] {
             let terrain = fixture().for_month(month);
-            let arrows = wind_arrows(&terrain, 3, 7, 3);
+            let arrows = flow_arrows(&terrain, 3, 7, 3, false);
             assert!(!arrows.is_empty());
             for arrow in arrows {
                 let [[a, b], [c, d], ..] = arrow.ring[..] else {
@@ -1768,6 +1809,45 @@ mod tests {
                     ((u - x) * east - (v - y) * north) / ((u - x).hypot(v - y) * east.hypot(north));
                 assert!(cos > 0.99999, "wind at {lon},{lat}");
             }
+        }
+    }
+
+    #[test]
+    fn current_arrows_follow_open_water_and_projected_flow() {
+        for month in [
+            None,
+            Some(4.try_into().unwrap()),
+            Some(10.try_into().unwrap()),
+        ] {
+            let terrain = fixture().for_month(month);
+            let mut count = 0;
+            for x in [0, 7] {
+                for arrow in flow_arrows(&terrain, 3, x, 3, true) {
+                    for &[lon, lat] in &arrow.ring {
+                        let sample = terrain.inspect_sample(
+                            (lon * 1e6).round() as i32,
+                            (lat * 1e6).round() as i32,
+                            3,
+                        );
+                        assert_eq!(sample.surface, "ocean");
+                    }
+                    let [ax, ay] = lonlat_to_px(arrow.ring[0][0], arrow.ring[0][1], 3, x);
+                    let [bx, by] = lonlat_to_px(arrow.ring[1][0], arrow.ring[1][1], 3, x);
+                    let [lon, lat] = px_to_lonlat(3, (ax + bx) / 2., (ay + by) / 2.);
+                    let [u, v] = terrain
+                        .surface()
+                        .ocean_current_ms(
+                            direction_from_lon_lat(lon.to_radians(), lat.to_radians()),
+                            month,
+                        )
+                        .unwrap();
+                    let alignment =
+                        ((bx - ax) * u - (by - ay) * v) / ((bx - ax).hypot(by - ay) * u.hypot(v));
+                    assert!(alignment > 0.99999);
+                    count += 1;
+                }
+            }
+            assert!(count > 0);
         }
     }
 
@@ -2265,6 +2345,7 @@ mod tests {
             TerrainVectorLayer::Coastline,
             TerrainVectorLayer::IceEdge,
             TerrainVectorLayer::Wind,
+            TerrainVectorLayer::Currents,
             TerrainVectorLayer::Lakes,
             TerrainVectorLayer::Rivers,
             TerrainVectorLayer::Contours,

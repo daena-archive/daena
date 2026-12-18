@@ -224,6 +224,18 @@ const TERRAIN_GUIDE = [
     help: "End-of-month cover on the climate grid. Local slopes and melt change visible snow. The ice edge follows 50% ice cover. Sea ice thickness is volume per ocean area, including open leads.",
   },
   {
+    term: "Ocean depth",
+    help: "Imagery follows the seafloor from pale shelves through darker basins to the deepest trenches. The shoreline and island slopes follow the terrain at the chosen epoch.",
+  },
+  {
+    term: "Sea temperature",
+    help: "Estimated liquid temperature at the surface. The model uses the regional climate with a lower bound at the ocean’s freezing point. Grey marks unresolved water. Ice can hide the water underneath. Annual values weight each month by its duration.",
+  },
+  {
+    term: "Ocean currents",
+    help: "Pale arrows show upper-ocean flow over open water. Longer arrows mean faster currents. The annual view averages directions and speeds as vectors. Small seas may be unresolved on the climate grid.",
+  },
+  {
     term: "Wind",
     help: "Arrows point downwind. Longer arrows indicate faster flow. The annual view averages vectors by month duration. Opposing winds can cancel.",
   },
@@ -330,6 +342,8 @@ let tileSource: XYZ | null = null;
 type TerrainVectorSource = VectorTileSource<Feature>;
 type TerrainVectorLayer = VectorTileLayer<TerrainVectorSource>;
 let iceSource: TerrainVectorSource | null = null;
+let currentSource: TerrainVectorSource | null = null;
+let currentLayer: TerrainVectorLayer | null = null;
 let windSource: TerrainVectorSource | null = null;
 let iceLayer: TerrainVectorLayer | null = null;
 let windLayer: TerrainVectorLayer | null = null;
@@ -699,7 +713,8 @@ async function openSession() {
       previous.mapEntityId === next.mapEntityId &&
       previous.offsetYears === next.offsetYears &&
       previous.styleId === next.styleId &&
-      (previous.seasonMonth ?? 0) !== (next.seasonMonth ?? 0);
+      ((previous.seasonMonth ?? 0) !== (next.seasonMonth ?? 0) ||
+        previous.activeLayerIds.includes("sea-temperature") !== next.activeLayerIds.includes("sea-temperature"));
     const location = compare ? (picked ?? sampledPoint) : null;
     const pinned = Boolean(picked);
     ++inspectSeq;
@@ -729,8 +744,9 @@ async function openSession() {
       streamSource?.dispose();
       iceSource?.dispose();
       windSource?.dispose();
-      iceSource = windSource = null;
-      iceLayer = windLayer = null;
+      currentSource?.dispose();
+      iceSource = windSource = currentSource = null;
+      iceLayer = windLayer = currentLayer = null;
       coastSource?.dispose();
       lakeSource?.dispose();
       contourSource?.dispose();
@@ -782,6 +798,7 @@ function scheduleSession() {
 function syncTerrainVisibility() {
   const terrain = session?.kind === "terrain";
   iceLayer?.setVisible(Boolean(terrain && visibleRoles.has("ice-edge")));
+  currentLayer?.setVisible(Boolean(terrain && visibleRoles.has("ocean-currents")));
   windLayer?.setVisible(Boolean(terrain && visibleRoles.has("wind")));
   coastLayer?.setVisible(Boolean(terrain && visibleRoles.has("coastlines")));
   riverLayer?.setVisible(Boolean(terrain && visibleRoles.has("rivers")));
@@ -806,6 +823,7 @@ function syncTerrainStyles() {
   riverLayer?.setStyle(riverVectorStyle(relief, zoomForResolution, riverLabel));
   streamLayer?.setStyle(streamVectorStyle(relief, zoomForResolution));
   iceLayer?.setStyle(new Style({ stroke: new Stroke({ color: "#1a9bbd", width: 1.5 }) }));
+  currentLayer?.setStyle(new Style({ stroke: new Stroke({ color: "#d3f6ff", width: 1.8 }) }));
   windLayer?.setStyle(new Style({ stroke: new Stroke({ color: "#edae4c", width: 1.6 }) }));
   coastLayer?.setStyle(coastVectorStyle());
   lakeLayer?.setStyle(lakeVectorStyle());
@@ -887,6 +905,8 @@ function applySessionView(status: AtlasStudioSessionStatus) {
   windSource = bindVectorSource(windSource, status, "wind");
   iceLayer?.setSource(iceSource);
   windLayer?.setSource(windSource);
+  currentSource = bindVectorSource(currentSource, status, "ocean-currents");
+  currentLayer?.setSource(currentSource);
   coastSource = bindVectorSource(coastSource, status, "coastline");
   lakeSource = bindVectorSource(lakeSource, status, "lakes");
   contourSource = bindVectorSource(contourSource, status, "contours");
@@ -967,6 +987,12 @@ function mountMap(status: AtlasStudioSessionStatus, initial?: { center: [number,
     zIndex: 4.5,
   });
   iceSource = makeVectorSource(status, "ice-edge");
+  currentSource = makeVectorSource(status, "ocean-currents");
+  currentLayer = new VectorTileLayer({
+    source: currentSource,
+    visible: terrain && visibleRoles.has("ocean-currents"),
+    zIndex: 5.3,
+  });
   windSource = makeVectorSource(status, "wind");
   iceLayer = new VectorTileLayer({ source: iceSource, visible: terrain && visibleRoles.has("ice-edge"), zIndex: 5.2 });
   windLayer = new VectorTileLayer({ source: windSource, visible: terrain && visibleRoles.has("wind"), zIndex: 5.4 });
@@ -1006,6 +1032,7 @@ function mountMap(status: AtlasStudioSessionStatus, initial?: { center: [number,
         graticuleLayer,
         iceLayer,
         windLayer,
+        currentLayer,
         authoredOverlayLayer(),
         landmassSelectionLayer(),
         routeOverlayLayer(),
@@ -1161,6 +1188,7 @@ function prefetchVectorRing(
     visibleRoles.has("streams") ? "streams" : "",
     visibleRoles.has("ice-edge") ? "ice-edge" : "",
     visibleRoles.has("wind") ? "wind" : "",
+    visibleRoles.has("ocean-currents") ? "ocean-currents" : "",
     visibleRoles.has("coastlines") ? "coastline" : "",
     visibleRoles.has("lakes") ? "lakes" : "",
     visibleRoles.has("contours") ? "contours" : "",
@@ -1303,7 +1331,12 @@ function formatMetres(mm: number) {
 function formatElevation({ elevationMm, waterSurfaceMm, surface, terrainClimate }: AtlasStudioSurfaceSample) {
   const relative = elevationMm - waterSurfaceMm;
   const height = formatMetres(relative);
-  if (surface === "ocean" || surface === "lake" || terrainClimate?.season?.seaIcePpm != null) {
+  if (
+    surface === "ocean" ||
+    surface === "lake" ||
+    terrainClimate?.marine ||
+    terrainClimate?.season?.seaIcePpm != null
+  ) {
     return relative < 0 ? `${formatMetres(-relative)} below water` : `${height} at water`;
   }
   return relative < 0 ? `${formatMetres(-relative)} below water level` : `${height} above water`;
@@ -1321,12 +1354,11 @@ function riverUnits(milli: number) {
   return (milli / 1000).toLocaleString("en-US", { maximumFractionDigits: 3 });
 }
 
-function terrainWind(sample: AtlasStudioSurfaceSample) {
-  const { windEastMilli: e, windNorthMilli: n } = sample;
-  const speed = Math.hypot(e, n) / 1000;
-  if (speed < 0.1) return "Below 0.1 m/s";
+function flowReading(e: number, n: number, precision: number) {
+  const speed = Math.hypot(e, n);
+  if (speed < 10 ** -precision) return `Below ${10 ** -precision} m/s`;
   const bearing = Math.round((Math.atan2(e, n) * 180) / Math.PI + 360) % 360;
-  return `${speed.toFixed(1)} m/s toward ${bearing}°`;
+  return `${speed.toFixed(precision)} m/s toward ${bearing}°`;
 }
 
 function formatWind(eastMilli: number, northMilli: number) {
@@ -2666,8 +2698,9 @@ onDestroy(() => {
   riverSource?.dispose();
   iceSource?.dispose();
   windSource?.dispose();
-  iceSource = windSource = null;
-  iceLayer = windLayer = null;
+  currentSource?.dispose();
+  iceSource = windSource = currentSource = null;
+  iceLayer = windLayer = currentLayer = null;
   coastSource?.dispose();
   lakeSource?.dispose();
   contourSource?.dispose();
@@ -2697,6 +2730,27 @@ onDestroy(() => {
 
 {#snippet seasonFields(sample: AtlasStudioSurfaceSample)}
   {@const season = sample.terrainClimate?.season}
+  {@const marine = sample.terrainClimate?.marine}
+  {#if marine}
+    <div>
+      <dt>Seafloor</dt>
+      <dd>{marine.setting}</dd>
+    </div>
+    <div>
+      <dt>Water depth</dt>
+      <dd>{formatMetres(marine.depthMm)}</dd>
+    </div>
+    <div>
+      <dt>{season ? "Sea temperature" : "Mean sea temperature"} (est.)</dt>
+      <dd>{marine.temperatureCentiC == null ? "Unresolved" : formatTemperature(marine.temperatureCentiC)}</dd>
+    </div>
+    <div>
+      <dt>{season ? "Ocean current" : "Mean ocean current"}</dt>
+      <dd>
+        {marine.currentUmS ? flowReading(marine.currentUmS[0] / 1e6, marine.currentUmS[1] / 1e6, 3) : "Unresolved"}
+      </dd>
+    </div>
+  {/if}
   {#if season}
     <div>
       <dt>Month {season.month}</dt>
@@ -2729,7 +2783,7 @@ onDestroy(() => {
   {/if}
   <div>
     <dt>{season ? "Wind" : "Mean wind"}</dt>
-    <dd>{terrainWind(sample)}</dd>
+    <dd>{flowReading(sample.windEastMilli / 1000, sample.windNorthMilli / 1000, 1)}</dd>
   </div>
 {/snippet}
 
@@ -3101,6 +3155,11 @@ onDestroy(() => {
               onToggle={(id) => {
                 if (terrainRows.some((row) => row.id === id)) {
                   terrainRows = toggleLayer(terrainRows, id);
+                  if (id === "sea-temperature") {
+                    if (debounce) clearTimeout(debounce);
+                    void openSession();
+                    return;
+                  }
                   syncTerrainVisibility();
                   return;
                 }
@@ -3112,6 +3171,14 @@ onDestroy(() => {
                 layers = layers.map((layer) => (layer.id === id ? { ...layer, enabled: !layer.enabled } : layer));
                 scheduleSession();
               }} />
+            {#if terrainStyle && visibleRoles.has("sea-temperature")}
+              <div
+                class="sea-scale"
+                role="img"
+                aria-label="Estimated sea temperature in degrees Celsius, from −3 or colder through 12 and 27 to 45 or warmer">
+                <span>≤ −3°</span><span>12°</span><span>27°</span><span>≥ 45 °C</span>
+              </div>
+            {/if}
           </div>
         {:else if sidebarPane === "find"}
           <div class="sidebar-pane find-pane" id="atlas-pane-find" role="tabpanel" aria-labelledby="atlas-tab-find">
@@ -3518,6 +3585,20 @@ onDestroy(() => {
   overflow: hidden;
   background: #15211d;
   font: 12px/1.4 system-ui;
+}
+.sea-scale {
+  display: grid;
+  grid-template-columns: 31.25% 31.25% 1fr auto;
+  margin: 8px 12px;
+  font-size: 11px;
+  padding-top: 12px;
+  background: linear-gradient(to right in srgb-linear, #2f4197, #2aa7a6 31.25%, #e6cd70 62.5%, #bc392d) top / 100% 8px
+    no-repeat;
+}
+.sea-scale span:nth-child(2),
+.sea-scale span:nth-child(3) {
+  justify-self: start;
+  transform: translateX(-50%);
 }
 .sidebar-head {
   display: grid;

@@ -943,9 +943,9 @@ pub fn prepare_from_source_with_structure(
     progress.report(AtlasPhase::Validating, 0, 1)?;
     progress.check_cancelled()?;
     let request = request.clone().normalize()?;
-    if request.season_month.is_some() {
+    if request.requires_terrain_renderer() {
         return Err(AtlasError::invalid(
-            "season selection requires the terrain renderer",
+            "season and marine selections require the terrain renderer",
         ));
     }
     let (style, style_raw) = style::load_style(&request.style_id)?;
@@ -1237,9 +1237,9 @@ pub fn render_captured(
     progress.report(AtlasPhase::Validating, 0, 1)?;
     progress.check_cancelled()?;
     let request = request.clone().normalize()?;
-    if request.season_month.is_some() && !request.regional_imagery() {
+    if request.requires_terrain_renderer() && !request.regional_imagery() {
         return Err(AtlasError::invalid(
-            "seasonal exports require regional Imagery PNG",
+            "seasonal and marine exports require regional Imagery PNG",
         ));
     }
     let (style, style_raw) = style::load_style(&request.style_id)?;
@@ -1258,7 +1258,7 @@ pub fn render_captured(
     let forcing_fingerprint = fingerprint_forcing(forcing.as_ref());
     let artifact_key = cache::cache_key(&[
         if request.regional_imagery() {
-            b"atlas-cache-regional-imagery-v3"
+            b"atlas-cache-regional-imagery-v4"
         } else {
             b"atlas-cache-artifact-v2"
         },

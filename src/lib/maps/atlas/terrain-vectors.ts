@@ -15,6 +15,7 @@ export const TERRAIN_VECTOR_LAYERS = [
   "contours",
   "ice-edge",
   "wind",
+  "ocean-currents",
 ] as const;
 export type TerrainVectorLayerId = (typeof TERRAIN_VECTOR_LAYERS)[number];
 

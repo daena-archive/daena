@@ -79,7 +79,7 @@ pub fn render_terrain_tile_png(
             "atlas terrain tile has the wrong pixel count",
         ));
     }
-    encode_rgba_png(side, side, &rgba)
+    encode_rgba_png(side, side, &rgba, style)
 }
 
 fn relief_style() -> Result<&'static AtlasStyle, AtlasError> {
@@ -95,11 +95,21 @@ fn relief_style() -> Result<&'static AtlasStyle, AtlasError> {
     }
 }
 
-fn encode_rgba_png(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, AtlasError> {
+fn encode_rgba_png(
+    width: u32,
+    height: u32,
+    rgba: &[u8],
+    style: TerrainStyle,
+) -> Result<Vec<u8>, AtlasError> {
     let mut bytes = Vec::new();
     let mut encoder = png::Encoder::new(&mut bytes, width, height);
     encoder.set_color(png::ColorType::Rgba);
     encoder.set_depth(png::BitDepth::Eight);
+    if style == TerrainStyle::Imagery {
+        // The depth ramp is correlated in both axes. Predict from both
+        // neighbours to reduce cache and tile transfer bytes.
+        encoder.set_filter(png::FilterType::Paeth);
+    }
     let mut writer = encoder.write_header().map_err(|error| {
         AtlasError::new(
             CODE_ENCODER_FAILED,

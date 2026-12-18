@@ -24,9 +24,10 @@ makes geography, not who owns it.
 ## Delivery order
 
 [Atlas 8a](#8a-river-geometry), [8b](#8b-material-and-structure),
-[8c](#8c-vegetation-snow-and-treelines) and [8d](#8d-seasons) bring river
-geometry, geology, local climate and seasons to Studio and regional
-Imagery exports. Continue with [8e, oceans](#atlas-and-studio-priorities).
+[8c](#8c-vegetation-snow-and-treelines), [8d](#8d-seasons) and
+[8e](#8e-oceans) bring rivers, geology, local climate, seasons and oceans
+to Studio and regional Imagery exports. Continue with
+[8f, tributaries and lake outlets](#atlas-and-studio-priorities).
 The next three sections record the earlier deliveries.
 
 ### 3c. Preserve the visible layers
@@ -140,7 +141,7 @@ and use the same captured world, epoch and layer selection throughout.
 | [8b](#8b-material-and-structure) | Let exposed material and tectonic structure guide rock colour, texture and relief detail. | Compare shields, volcanic arcs, sandstone, shale and sediment under comparable climate. Preserve canonical elevations and drainage. |
 | [8c](#8c-vegetation-snow-and-treelines) | Use the planet's temperature extremes, elevation response and moisture for vegetation, snow and treelines. | Compare worlds with different gravity, pressure, tilt and maritime exposure. |
 | [8d](#8d-seasons) | Add a season control independent of epoch, seasonal snow, sea ice cover and thickness, ice edges, vegetation and wind. | Match local seasons to orbital timing. Keep river dimensions at orbital mean until seasonal flows exist. |
-| 8e | Show bathymetric structure, contrasting margins, islands, currents and marine temperature. | Preserve water connectivity and distinguish shelves, trenches and deep basins. Defer regional salinity colours until regional budgets exist. |
+| [8e](#8e-oceans) | Show bathymetric structure, contrasting margins, islands, currents and marine temperature. | Preserve water connectivity and distinguish shelves, trenches and deep basins. Defer regional salinity colours until regional budgets exist. |
 | 8f | Tie tributary density to runoff and terrain. Distinguish lake outlets, closed basins, salt flats and meltwater. | Keep connections stable across zooms. Defer depositional features until sediment transport can support them. |
 | 9 | Complete inspection and thematic layers, beginning with biome, geology, hydrology and seasonal climate. | Show unavailable measurements explicitly. Match point readings, units and legends to the captured epoch and season. |
 | 10 | Complete cartography, exports and renderer consolidation. | Preserve saved selections, layer order, native save and cancellation, and existing authored work. |
@@ -257,6 +258,35 @@ Terrain presets retain the selection. Regional Imagery PNGs use the
 same month and optional vectors as Studio and record the month in
 provenance. World prints and legacy renderers omit these seasonal
 features until renderer consolidation.
+
+### 8e. Oceans
+
+Imagery colours the existing bed by depth below the captured sea level.
+The continuous scale distinguishes shelves down to 200 m, basin slopes,
+deep water and trenches below 6 km. The bed determines the width of
+continental margins and the flanks of islands. Keep the same elevations,
+ocean connections, lake boundaries and ice cover across views.
+
+Ocean currents show upper-ocean velocity on Imagery and Elevation.
+Longer arrows mean faster flow. Omit arrows that cross land, lakes or
+the 50% ice edge. Inspect can still report the flow under ice, together
+with water depth and the seafloor tectonic setting. Where the model
+has no open connection, mark flow as unresolved. Show speeds below
+0.001 m/s without a bearing.
+
+Sea temperature replaces the depth colours in Imagery. Open water
+follows the legend at every zoom without seabed shading or haze.
+Estimate liquid temperature using the same lower bound as ocean heat
+transport.
+Apply the planet's freezing point to each monthly climate cell before
+averaging. Weight the regional temperature estimate by ocean area.
+Restrict current interpolation to locally connected water and average
+velocity as a vector. Weight annual means by orbital duration. Grey
+water indicates missing regional temperature data.
+
+Keep both layers optional and preserve them in terrain presets and
+regional Imagery PNGs. Independent sea surface temperatures, deep
+currents and local salinity await the corresponding engine fields.
 
 ### Earlier roadmap commitments
 
@@ -578,13 +608,14 @@ served by the terrain renderer up to zoom 12. A Studio session is either
 - **Inspect and region proposal** read the terrain's `ToolSurface`. The
   inspect readout shows the detailed elevation, local climate,
   geology on ice-free land and nearby engine river measurements.
-  It includes monthly climate and wind. Storms, generated stream
+  It includes monthly climate, wind and marine conditions. Storms, generated stream
   measurements and orometry remain outstanding.
 - **Vectors** include the phase 3b coastline, lakes, rivers and contours,
   phase 2b streams and the existing graticule. Imagery turns rivers and
   streams on. Elevation also turns on coastline, lakes and contours.
-  The graticule, ice edge and wind arrows start hidden. Layer toggles
-  do not reopen the session.
+  The graticule, ice edge, wind and current arrows start hidden. Vector
+  toggles reuse the session. Sea temperature changes the Imagery raster
+  and opens a new view of the same terrain.
 - **Not on terrain styles yet:**
   - labels;
   - authored lines and points drawn by the server (the frontend still draws
@@ -599,7 +630,7 @@ served by the terrain renderer up to zoom 12. A Studio session is either
 
 **Phase 3b (vector tiles).** Terrain sessions serve
 `/{z}/{x}/{y}.{layer}.json` for `coastline`, `lakes`, `rivers`, `contours`,
-`streams`, `ice-edge` and `wind`.
+`streams`, `ice-edge`, `wind` and `ocean-currents`.
 Each tile is a GeoJSON `FeatureCollection` in lon/lat. Coast, lakes, ice
 edges and contours are marching squares on a lattice of one node every two scale-1
 pixels, with a one-node halo, sampled the same way as the raster. Rivers are

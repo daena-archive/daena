@@ -14,9 +14,10 @@ The next climate question is
 The [core priorities after ocean currents](#core-priorities-after-ocean-currents)
 record the preceding work and its measurements.
 
+The next engine priority after [uniform ocean salinity](#b3-uniform-ocean-salinity)
+is [river width, depth and flow velocity](#b4-river-width-depth-and-flow-velocity).
 The [planetary diversity roadmap](#planetary-diversity-roadmap) covers
-geological materials, gravity, atmosphere, ocean composition and the
-feedbacks between them.
+these changes and their interactions with geology and climate.
 
 ## Evidence and scope
 
@@ -2196,7 +2197,8 @@ the [production budgets](world-engine.md#release-checks).
 
 ## Planetary diversity roadmap
 
-**Phases A and B implemented. Phase C planned.** The phase letters below are local to this roadmap.
+**Phase A and B1–B3 implemented. B4 is next, followed by phase C.**
+The phase letters below are local to this roadmap.
 The [original engine phases](world-engine.md) retain their historical
 meaning. Start with rocky planets, an atmosphere and a water cycle. Defer
 airless worlds, methane or magma oceans and arbitrary chemical mixtures.
@@ -2215,7 +2217,8 @@ a new field must survive reconstruction.
 | Phase | Deliverable | Estimated effort |
 | --- | --- | ---: |
 | [A](#phase-a-geological-diversity) | Material-dependent incision and slope stability | 1–2 weeks |
-| [B](#phase-b-planetary-physics) | Gravity, surface pressure and uniform ocean salinity | 2–4 weeks |
+| [B1–B3](#phase-b-planetary-physics) | Gravity, surface pressure and uniform ocean salinity | 2–4 weeks |
+| [B4](#b4-river-width-depth-and-flow-velocity) | River width, depth and flow velocity | To estimate |
 | [C](#phase-c-interacting-physical-systems) | Weathering, sediment, regional salinity and atmospheric composition | 4–8 weeks |
 
 | Step | Depends on | First independently verifiable result |
@@ -2225,20 +2228,21 @@ a new field must survive reconstruction.
 | B1 Gravity | Existing radius and mean density | One gravity value shared by generation and reconstruction |
 | B2 Atmospheric pressure | B1 | Pressure and heat storage respond to gravity and height |
 | B3 Ocean properties | Monthly sea ice thickness and latent heat | Salinity changes freezing and mixed-layer storage |
+| B4 River hydraulics | B1, routed discharge, terrain and bed material | Width, mean depth and velocity reproduce local discharge |
 | C1 Weathering and soil | A2, B2, existing seasonal climate | A bounded mobile surface layer |
 | C2 Sediment | C1, B1, [lake balance experiment 3](#recommended-experiments) | Eroded mass reaches deposits or a measured outlet |
 | C3 Regional salinity | B3, monthly freshwater fluxes, ocean connectivity | Independent salt budgets for isolated seas |
 | C4 Atmospheric composition | B2, validated radiation and moisture baselines | Composition affects heat storage and radiation consistently |
 | C5 Coupled validation | C1–C4 | Reproducible worlds under combined changes |
 
-A1, A2 and B1–B3 are implemented. C1 can proceed independently.
+Prioritize B4 immediately after B3. C1 can proceed independently.
 C3 can start with prescribed river inflows while C2 is in
 progress. Use the final routed inflows for C5. C4 can proceed independently
 of the sediment and ocean work.
 
-The phase ranges total roughly **7–14 developer-weeks** if done in
-sequence. They cover generation, reconstruction and verification. They
-exclude new authoring interfaces and geological playback.
+The original estimates total roughly **7–14 developer-weeks** for A,
+B1–B3 and C in sequence. They cover generation, reconstruction and
+verification. They exclude B4, new authoring interfaces and geological playback.
 
 ### Shared implementation rules
 
@@ -2775,6 +2779,47 @@ after. The other three timing ranges overlapped. Default peak RSS at
 disabled, peak RSS fell by 11.28 MiB there and 1–3 MiB on smaller runs.
 The n = 512 cancellation checks had maximum gaps of 35 ms during
 generation and 26 ms during reconstruction.
+
+#### B4. River width, depth and flow velocity
+
+**Next engine priority after B3.** [Hydrology](../../crates/daena-worldgen/src/hydrology.rs)
+already routes water and reports mean discharge per cell in m³/s.
+The [physical surface](../../crates/daena-physical/src/engine.rs) retains
+river paths and Strahler order. Two rivers of the same order can carry
+very different flows. Derive channel properties along each path from
+local discharge, including changes at tributaries and lake outlets.
+
+1. **Solve a representative cross section.** On fixed terrain, estimate
+   wetted width and mean depth in metres and mean flow velocity in m/s.
+   Require `Q = A × v`, where wetted area `A` is width times mean depth.
+   Discharge alone cannot determine all three quantities. Document the
+   channel shape and flow resistance assumptions, using reach slope,
+   planetary gravity, bed roughness, material and valley confinement.
+   Use [observed hydraulic geometry](https://www.usgs.gov/publications/hydraulic-geometry-stream-channels-and-some-physiographic-implications)
+   to check Earthlike cases. Keep width independent of terrain cell size.
+2. **Preserve the water budget.** Start with orbital mean flow. Keep the
+   routed volumes, erosion and receivers fixed. Handle dry reaches, flat
+   beds, lake boundaries and ocean mouths without inventing flow or
+   double-counting a shared outlet. Defer seasonal widths and bankfull
+   geometry until flow variability can constrain them.
+3. **Carry the results into physical products.** Store or reconstruct
+   samples along river paths so width and depth can vary downstream.
+   Avoid three additional full terrain grids. Check generation, reload,
+   cache rebuilds and epoch changes against the same routed discharge.
+
+Compare matched reaches at equal flow in confined valleys and open
+plains, then vary discharge, gravity, slope and roughness independently.
+Measure discharge residuals, changes through confluences and sensitivity
+to resolution. Include dry and glacial catchments. Record runtime and
+peak memory using the [measurement rules](#measurements-and-release-checks).
+Investigate feedback into incision, bank erosion, sediment deposition
+and floodplains separately once the fixed-terrain results are stable.
+
+**Rendering is deferred until Atlas and Studio resume.** Keep a readable
+line at overview scales. At closer zooms use local ground metres per
+pixel and the engine's wetted width to show both banks, with continuous
+joins at tributaries. Evaluate depth shading then. A 500 m channel
+should span 50 pixels at 10 ground metres per pixel.
 
 ### Phase C. Interacting physical systems
 

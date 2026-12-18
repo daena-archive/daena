@@ -194,7 +194,8 @@ pub struct WorldSettings {
     pub resolution: u32,
     /// Planet radius in metres.
     pub radius_m: f64,
-    /// Target fraction of the sphere above sea level.
+    /// Target fraction of the sphere above sea level. With
+    /// [`generate_with_water_inventory`] this sets only the continental core area.
     pub land_fraction: f64,
     /// Number of plates, in `2..=48`.
     pub plate_count: u32,
@@ -724,8 +725,11 @@ impl World {
 
     /// Reference water inventory: all cells below sea level, in cubic metres.
     pub fn reference_water_inventory_m3(&self) -> u64 {
-        let elevation_mm = self.source_elevation_mm();
-        ocean_volume_at(&self.grid, &elevation_mm, 0).unwrap_or(0)
+        sealevel::volume_from_heights(
+            &self.grid,
+            self.elevation_m.iter().copied().map(elevation_mm_from_m),
+            0,
+        )
     }
 
     /// Hash of the tectonic field stored by the source.
@@ -1294,11 +1298,40 @@ pub fn generate(
     settings: &WorldSettings,
     progress: &mut dyn Progress,
 ) -> Result<World, WorldError> {
-    rayon::scope(|_| generate_inner(settings, progress))
+    rayon::scope(|_| {
+        generate_inner(
+            settings,
+            sealevel::Target::LandFraction(settings.land_fraction),
+            progress,
+        )
+    })
+}
+
+/// Experimental generation with a prescribed reference capacity in m³.
+/// Uses the same all-cell capacity as [`ocean_volume_at`], including isolated
+/// depressions. The ocean mask still requires connectivity. The land setting
+/// controls the supply of continental crust only. Erosion retains its original
+/// rock datum while the climate passes and final surface use the inventory.
+/// The steady lake model settles independently. Ocean plus lake storage
+/// can exceed this reference, especially for a very small remnant ocean.
+/// Keep the volume with the settings to reproduce this experiment.
+pub fn generate_with_water_inventory(
+    settings: &WorldSettings,
+    inventory_m3: u64,
+    progress: &mut dyn Progress,
+) -> Result<World, WorldError> {
+    rayon::scope(|_| {
+        generate_inner(
+            settings,
+            sealevel::Target::InventoryM3(inventory_m3),
+            progress,
+        )
+    })
 }
 
 fn generate_inner(
     settings: &WorldSettings,
+    target: sealevel::Target,
     progress: &mut dyn Progress,
 ) -> Result<World, WorldError> {
     settings.validate()?;
@@ -1314,7 +1347,7 @@ fn generate_inner(
     timings.push(("tectonics", elapsed_ms(t0)));
     progress.report(Stage::Tectonics, 1, 1);
 
-    let evolved = evolution::evolve(settings, &tectonics, progress)?;
+    let evolved = evolution::evolve(settings, &tectonics, target, progress)?;
     timings.extend(evolved.timings);
 
     if progress.cancelled() {
@@ -1325,12 +1358,9 @@ fn generate_inner(
     let mut fields = evolved.fields;
     let mut elevation = std::mem::take(&mut fields.h);
     let domain = std::mem::take(&mut fields.domain);
-    let shift = sealevel::apply_threshold(
-        &fields.grid,
-        &mut elevation,
-        settings.land_fraction,
-        &|| progress.cancelled(),
-    )?;
+    let shift = sealevel::apply_threshold(&fields.grid, &mut elevation, target, &|| {
+        progress.cancelled()
+    })?;
     canonicalize_elevation_m(&mut elevation);
     let sea = sealevel::finish(&fields.grid, &elevation, &domain, shift, &|| {
         progress.cancelled()

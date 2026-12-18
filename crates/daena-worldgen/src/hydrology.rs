@@ -72,6 +72,9 @@ pub struct Hydrology {
     pub lake_id: Vec<u32>,
     /// Discharge after lake settlement, m³/s. Ocean cells hold what flowed in.
     pub discharge_m3s: Vec<f64>,
+    /// Melt of ice supplied by upstream glaciers, m³ per orbit, in
+    /// addition to local runoff in the climate summary.
+    pub glacier_melt_m3: f64,
     /// `0` none, `1` glacier, `2` ice sheet.
     pub ice_cover: Vec<u8>,
     /// Water receiver after settlement. Closed lakes and ocean outlets have self roots.
@@ -169,7 +172,7 @@ pub(crate) fn build(
     // final water discharge survives. Route the land ice first so the
     // two full-resolution f64 volumes never overlap.
     let mut discharge = vec![0.0; n];
-    let ice_cover = cover_ice(
+    let (ice_cover, glacier_melt_m3) = cover_ice(
         grid,
         ocean,
         &climate.ice_balance_mm,
@@ -210,6 +213,7 @@ pub(crate) fn build(
         rivers,
         lake_id: water.lake_id,
         discharge_m3s: discharge,
+        glacier_melt_m3,
         ice_cover,
         receiver: flood.receiver,
         filled_m: flood.filled,
@@ -476,6 +480,7 @@ impl BasinClimate<'_> {
             self.climate.runoff_mm[i],
             self.climate.p_annual_mm[i],
             self.climate.pet_annual_mm[i],
+            self.climate.ice_balance_mm[i],
         );
         depth / 1000.0 * self.grid.area_m2(cell)
     }
@@ -1079,8 +1084,10 @@ fn cover_ice(
     flood: &Flood,
     q: &mut [f64],
     cancelled: &dyn Fn() -> bool,
-) -> Result<Vec<u8>, WorldError> {
+) -> Result<(Vec<u8>, f64), WorldError> {
     let n = grid.cell_count();
+    let mut cover = vec![0u8; n];
+    let mut total_melt = 0.0;
     for (index, &cell) in flood.pop_order.iter().rev().enumerate() {
         if index.is_multiple_of(4096) && cancelled() {
             return Err(WorldError::Cancelled);
@@ -1089,21 +1096,20 @@ fn cover_ice(
         if ocean[c] == 1 {
             continue;
         }
-        q[c] += f64::from(ice_balance_mm[c]) / 1000.0 * grid.area_m2(cell);
-        if q[c] > 0.0 {
+        let balance = f64::from(ice_balance_mm[c]) / 1000.0 * grid.area_m2(cell);
+        let (ice, melt) = crate::water::route_ice(q[c], balance);
+        if ice > 0.0 {
+            cover[c] = 1;
             let dest = flood.receiver[c];
-            if dest != cell {
-                q[dest as usize] += q[c];
+            if dest != cell && ocean[dest as usize] == 0 {
+                q[dest as usize] += ice;
             }
         }
+        // All donors precede this cell. Reuse its slot for the liquid
+        // source that settlement will route alongside local runoff.
+        q[c] = melt;
+        total_melt += melt;
     }
-    // Only the sign survives. Clear the shared buffer as we read it so
-    // runoff starts at zero, including at the ocean mouths.
-    let mut cover: Vec<u8> = q
-        .iter_mut()
-        .zip(ocean)
-        .map(|(flux, &sea)| u8::from(std::mem::take(flux) > 0.0 && sea == 0))
-        .collect();
     // A positive-balance cell is already glaciated. Mark visited
     // regions in the cover buffer until the final classification.
     const VISITED: u8 = 3;
@@ -1144,7 +1150,7 @@ fn cover_ice(
             *v = 1;
         }
     }
-    Ok(cover)
+    Ok((cover, total_melt))
 }
 
 /// Convert settled volumes to mean flow and trace the river network.

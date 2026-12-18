@@ -306,7 +306,13 @@ fn relief_stays_bounded_at_different_radii_and_support_heights() {
         settings.tectonic_activity = 2.0;
         settings.erosion.max_elevation_m = limit;
         let t = generate_tectonics(&settings, &mut NoProgress).unwrap();
-        let evolved = crate::evolution::evolve(&settings, &t, &mut NoProgress).unwrap();
+        let evolved = crate::evolution::evolve(
+            &settings,
+            &t,
+            crate::sealevel::Target::LandFraction(settings.land_fraction),
+            &mut NoProgress,
+        )
+        .unwrap();
         for level in evolved.stats {
             println!(
                 "{preset:?} n={} maximum {} clamped {}",

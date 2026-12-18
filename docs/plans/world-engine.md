@@ -11,7 +11,9 @@ work spans presentation, authored history and physical modelling.
 
 ### Current priority
 
-Next, investigate [freeze and thaw integration](world-engine-realism.md#improving-freeze-and-thaw-integration).
+[Planetary water and coasts](world-engine-realism.md#planetary-water-tectonic-boundaries-and-coasts)
+now include an inventory experiment and plate-dependent margins.
+The next climate investigation is [freeze and thaw integration](world-engine-realism.md#improving-freeze-and-thaw-integration).
 The [Shattered study](world-engine-realism.md#shattered-regional-ice-expansion)
 found that changing the heat timestep reversed regional ice growth.
 The [work since ocean currents](world-engine-realism.md#core-priorities-after-ocean-currents)
@@ -65,9 +67,9 @@ Disabling either plugin must leave accepted records intact.
 | --- | --- | --- |
 | Epoch response | Compare imposed forcing with realised global temperature and sea level across seeds. Check short offsets and the ice lag at the playback limits. | Replay offsets in both orders, including zero and −21,000 years. Preserve source bytes and report freeze-outs by seed. |
 | Climate | [Cold-world pack storage](world-engine-realism.md#cold-world-pack-storage) uses seafloor heat and a perennial ice estimate. The [Shattered study](world-engine-realism.md#shattered-regional-ice-expansion) found strong timestep sensitivity. | Check freeze and thaw integration, interior heat sensitivity, winter and summer bias, dry belts, storm tracks, polar rain and coastal asymmetry. |
-| Lakes and terrain | Trace the largest lakes across inner saddles and outlet cuts. Check rift channels and lake elongation. Prototype irregular plate boundaries before changing island arcs. | Record lake area, depth, volume, outline shape, island sizes and highland share. Review seed 5 for flooded rift traces. |
+| Lakes and terrain | Trace the largest lakes across inner saddles and outlet cuts. Check rift channels and lake elongation on the revised plate boundaries. | Record lake area, depth, volume, outline shape, island sizes and highland share. Review seed 5 for flooded rift traces. |
 | Other [D2 fields](#hazards-phase-d) | Add severe convection and tornado potential, landslide risk and avalanche risk separately. | Test moist versus dry interiors, wet versus dry slopes and snowy versus bare slopes. Measure generation cost and check hashes across thread counts. |
-| Planet settings | Prototype sea level from a water inventory alongside the current land-fraction solver. | Sweep inventory at fixed terrain, check monotonic inundation and compare all eight presets before proposing a settings change. |
+| Planet settings | Separate continental supply from the land target before promoting the inventory prototype. | Reconcile isolated depressions and ice with the liquid budget and test a moving erosion datum. |
 
 Continental drift, crustal loading by spatial ice sheets and slow geological
 climate drivers remain research questions. Moving accepted terrain during
@@ -417,16 +419,14 @@ items below are open but do not block that order.
       climate and hydrology fields;
    3. tectonics and the fine-grid stages;
    4. fewer erosion iterations on the small levels.
-2. **Sea level from a water inventory** (planned for phase C). Sea level is
-   still solved from a target land fraction, so presets set land share
-   directly instead of it following from how much water the planet has.
+2. **Sea level from a water inventory** is available in the engine and
+   CLI for experiments. It fixes all-cell capacity below the datum.
+   [Lake storage can exceed the inventory](world-engine-realism.md#fixed-water-inventory).
+   Product generation still uses a land target.
 3. **Open physics gaps**:
-   - rifts follow plate boundaries that are smoother than Earth's and show as
-     long thin troughs (phase A);
-   - continental shelves are tuned by one crust-margin constant (phase A);
-   - continental crust is placed independently of plates, so on one seed
-     Archipelago and Water world share their continents, and island arcs
-     stay modest at low land fractions (phase A);
+   - [Regional bends, continental cores and shelf widths](world-engine-realism.md#planetary-water-tectonic-boundaries-and-coasts)
+     respond to plate layout. Rifts and shelves remain grid-sensitive,
+     and some seeds have few large islands.
    - dry-belt edges over the ocean are sharper than Earth's (phase B);
    - [sea ice thickness and latent heat](world-engine-realism.md#sea-ice-thickness-and-latent-heat)
      now include [wind-driven ice export](world-engine-realism.md#lateral-sea-ice-movement).
@@ -475,8 +475,8 @@ settings + seed
        flow routing -> depression routing -> drainage -> implicit stream power
        -> threshold hillslopes -> smoothing
        climate pass 2 at n = 256 (or the final level if smaller)
-  -> sea level: from the target land fraction (a water inventory is still to
-       come), shift so sea level = 0
+  -> sea level: target land fraction or experimental water inventory,
+       shift so sea level = 0
   -> climate pass 3 on the final surface, downscaled to N
   -> hydrology: oceans, lakes by water balance, rivers, glaciers, sea ice
   -> biomes
@@ -495,10 +495,10 @@ which add detail noise above `n_t`'s resolution.
   partition (weights give a few large plates and many small ones; the warp
   gives irregular boundaries). Each plate has an Euler pole and angular speed,
   so velocity at a point is `ω × p`.
-- **Continental crust is independent of plates**, as on Earth: a field made
-  of continent blobs (count and sizes from the layout: pangea, few, many) with
-  warped fBm, thresholded so its area matches the continental fraction implied
-  by the target land fraction.
+- **Continental crust.** Layout controls the number and size of cores.
+  Each is biased toward a weighted plate site. Warped outlines can cross
+  boundaries. The preliminary perimeter and planet area determine how
+  much extra continental crust is available for submerged margins.
 - **Boundaries.** Cells with a 4-neighbour on another plate. Relative velocity
   against the boundary normal gives convergence and shear; classification is
   convergent, divergent or transform, then by the crust on each side.
@@ -509,9 +509,8 @@ which add detail noise above `n_t`'s resolution.
 - **Base surface** (what the world looks like before erosion):
   - oceanic crust deepens with age, `−2600 m` at ridges to about `−5500 m`
     on old floor (`∝ sqrt(distance / spreading rate)`);
-  - continental margins slope from the continent edge down to abyssal depth
-    over 100–200 km, and the continental surface rises from ~0 m at its edge
-    to a few hundred metres inland;
+  - continental margins slope to abyssal depth over 80–200 km. Inland
+    relief rises over 140–400 km. Both transitions narrow near plate edges.
   - trenches (−7 to −10 km) on the subducting side of ocean–continent and
     ocean–ocean convergence; island arcs ~150 km behind ocean–ocean trenches;
   - hotspots with trails opposite to plate motion: seamount and island chains
@@ -582,8 +581,8 @@ Default schedule (tunable): 30 iterations at `n ≤ 64`, 20 at 128, 12 at 256,
 Stream power uses metres, years and m². The smoothing parameter `kappa`
 is a dimensionless fraction per iteration at the level's mean cell area.
 
-Sea level is solved after the last level from the target land fraction (a
-water inventory is planned; see "Remaining work"), then all elevations shift
+Sea level is solved after the last level from the target land fraction
+or the experimental water inventory, then all elevations shift
 so sea level is 0 m. Sea rising over the eroded margins drowns valleys and lowlands: shelves,
 rias, islands and straits come from the landscape itself. Ocean is water at or
 below sea level connected to the open ocean; enclosed depressions below sea
@@ -648,10 +647,15 @@ windward/leeward corrections.
   condensation where vapour exceeds saturation (including orographic cooling
   on windward slopes; descending lee air dries, giving rain shadows),
   convection in the ITCZ and suppression under the subtropical highs.
+  The column starts empty and fills from evaporation during warm-up.
+  Recycling is bounded by potential evaporation and 65% of recent rain.
   Vapour and soil water carry from month to month, and storm-track eddies
   carry vapour poleward from the Hadley edge to the pole.
-- **Water balance**: potential evaporation from temperature, actual
-  evaporation by the Budyko curve (Fu's equation), runoff = P − AET.
+- **Water balance** uses precipitation less positive snow storage for
+  the Budyko curve (Fu's equation). Local runoff is this liquid supply
+  minus actual evaporation. Ice arriving from uphill melts up to the
+  remaining local ablation capacity. The melt adds to stream power and
+  lake and river inflow. Unmelted ice stays out of liquid discharge.
 - **Ice**: monthly snow accumulation against positive-degree-day melt gives a
   surface mass balance; ice is routed downhill along the drainage tree like
   water, so glaciers extend below the equilibrium line and ice sheets cover
@@ -732,16 +736,20 @@ on the tectonic grid: `λ · ℓ · exp(−(d/w)²) / (π w²)` per km² inside 
 `λ` is the kind weight (convergent 1, transform 0.45, divergent 0.12) times
 `hypot(convergence, shear) / 50 mm/yr`, clamped to `[0.2, 2.0]` of the reference
 speed; `ℓ` is the tectonic cell edge and `d` the true great-circle distance.
-`w` is 150 km for ocean–continent and ocean–ocean convergence, 400 km for
+Physical width is 150 km for ocean–continent and ocean–ocean convergence, 400 km for
 continent–continent collision, 60 km for transform and 40 km for divergent.
+The sampled `w²` adds `ℓ²/6` to the squared physical width to approximate
+the mean over a tectonic cell.
 Both sides of an interface carry records (verified reciprocal for every record),
 so each side carries half the rate and the belt integral stays `λ`. The
-tectonic density is sampled bilinearly at each final cell, an intraplate floor
+tectonic density is sampled bilinearly at each final cell and rescaled
+to recover the integrated boundary rate. An intraplate floor
 of 2 % of the boundary rate mass is added, and hazard is
 `1 − exp(−density / D_sat)`. `D_sat` is set so a 50 mm/yr convergent centre
 reads 0.9. `A` is calibrated once on Earthlike seed 7, `n = 512`:
-0.013880390 per km per year. The M ≥ 5 total is then 1 500 per year; the
-convolution is resolution-independent and has no nearest-cell wedges.
+0.013880390 per km per year. The original M ≥ 5 total was 1,500 per year.
+The [revised plate boundaries](world-engine-realism.md#boundary-geometry-and-coastal-response)
+produce about 1,542 with the same calibration.
 
 **Volcanoes.** A source is a volcanic centre that stands for several volcanoes:
 arc sources are the occupied jittered-lattice sites

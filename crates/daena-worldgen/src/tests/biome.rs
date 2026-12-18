@@ -31,9 +31,7 @@ fn default_earth_has_the_expected_land_biomes() {
 
 #[test]
 fn dry_world_has_more_desert_and_salt() {
-    // Seed 1's two basins still overflow at 0.3× rain, so the saline share
-    // stays zero. Seed 6 has a closed basin that is endorheic when dry and
-    // fresh when wet. n = 64 holds only a handful of depressions.
+    // Seed 6 has both overflowing and closed basins at this resolution.
     let dry = build_seed(6, 0.0, 0.3);
     let wet = build_seed(6, 0.0, 2.0);
     let dry_desert = desert_fraction(&dry);
@@ -42,15 +40,13 @@ fn dry_world_has_more_desert_and_salt() {
         dry_desert > wet_desert,
         "dry desert {dry_desert} wet {wet_desert}"
     );
-    // The lake area is compared instead of its saline share: at n = 64 a lake
-    // is one or two cells, and after the outlet rule drains overflowing basins
-    // a single fresh cell can dominate the share even when the dry world holds
-    // far more salt. At n = 128 and 256 the dry saline share is also larger.
-    let dry_salt = saline_area(&dry);
-    let wet_salt = saline_area(&wet);
+    // More inflow can expand a saline lake without reaching the spill.
+    // Measure exposed salt flats separately from standing water.
+    let dry_salt = salt_flat_area(&dry);
+    let wet_salt = salt_flat_area(&wet);
     assert!(
         dry_salt > wet_salt,
-        "dry saline area {dry_salt} wet {wet_salt}"
+        "dry salt flat area {dry_salt} wet {wet_salt}"
     );
 }
 
@@ -76,10 +72,10 @@ fn desert_fraction(world: &World) -> f64 {
     }
 }
 
-fn saline_area(world: &World) -> f64 {
+fn salt_flat_area(world: &World) -> f64 {
     let mut salt = 0.0;
     for lake in &world.hydrology.lakes {
-        if lake.kind != LakeKind::Fresh {
+        if lake.kind == LakeKind::SaltFlat {
             salt += lake.area_m2;
         }
     }

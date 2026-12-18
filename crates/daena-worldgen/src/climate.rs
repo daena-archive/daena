@@ -52,8 +52,7 @@ const EROSION_SPINUP_LIMIT: u32 = 10;
 const EROSION_STOP_RMS_K: f64 = 0.01;
 /// Erosion pass: 0.5 K largest change, the same flicker bound as published.
 const EROSION_STOP_MAX_K: f64 = 0.5;
-/// Erosion pass: 12 warm-up months. Shorter warm-ups bias erosion rain wet
-/// with start-up vapour that has not rained out yet.
+/// Erosion pass: 12 warm-up months to establish vapour and soil water.
 const EROSION_MOISTURE_WARMUP_MONTHS: usize = 12;
 /// Sea-ice albedo from the 3x3 cover mean. Step 4's R3 keeps Earthlike sea
 /// ice at 19.9 M km2 against 20.7 for R0 and halves the tail.
@@ -235,7 +234,7 @@ pub struct ClimateSummary {
     pub p_dry_month_mm: Vec<f32>,
     /// Annual potential evapotranspiration, mm.
     pub pet_annual_mm: Vec<f32>,
-    /// Annual runoff, mm.
+    /// Annual liquid runoff after net snow retention and evaporation, mm.
     pub runoff_mm: Vec<f32>,
     /// Annual ice mass balance, mm water equivalent.
     pub ice_balance_mm: Vec<f32>,
@@ -685,7 +684,7 @@ pub(crate) fn surface_water(
                 }
                 let row = downscale_cell(&ctx, cell as usize, None);
                 let runoff = f64::from(row.runoff).max(0.0) * orbits_per_year;
-                let loss = crate::water::lake_loss_mm(row.runoff, row.p_annual, row.pet);
+                let loss = crate::water::lake_loss_mm(row.runoff, row.p_annual, row.pet, row.ice);
                 *weight = runoff_weight(runoff);
                 *runoff_m = (runoff / 1000.0) as f32;
                 *evap = (loss * orbits_per_year / 1000.0) as f32;
@@ -1074,9 +1073,30 @@ fn glacier_target(warm: f64, height: f64) -> f64 {
 
 /// Snow and glacier cover have a fixed physical half-life (one
 /// twelfth of a Julian year), independent of orbital speed.
+const COVER_HALF_LIFE_S: f64 = crate::planet::JULIAN_YEAR_SECONDS / 12.0;
+
 fn cover_step(seconds: f64) -> f64 {
-    const HALF_LIFE_S: f64 = 31_557_600.0 / 12.0;
-    1.0 - (-seconds / HALF_LIFE_S).exp2()
+    1.0 - (-seconds / COVER_HALF_LIFE_S).exp2()
+}
+
+// Snow albedo is predicted before rain. A tiny remnant sea should not
+// instantaneously brighten an entire cold continent. Estimate the maximum
+// area that can receive a reflective layer in one cover response time.
+// The 10 mm water equivalent is a model scale for optically thick snow.
+fn land_cover_supply(land: &[CoarseLand], geo: &[Geo]) -> f64 {
+    let mut supply = 0.0;
+    let mut area = 0.0;
+    let exchange_mm = EVAP_MM_PER_6H * COVER_HALF_LIFE_S / STEP_SECONDS;
+    for (cell, place) in land.iter().zip(geo) {
+        let depth_mm = 1000.0 * cell.max_ice_m / sea_ice::limit_m(1.0);
+        supply += place.area * (1.0 - cell.land_frac) * depth_mm.min(exchange_mm);
+        area += place.area * cell.land_frac;
+    }
+    if area > 0.0 {
+        (supply / (10.0 * area)).min(1.0)
+    } else {
+        0.0
+    }
 }
 
 /// Shared inputs of the one per-month cover pass.
@@ -1088,6 +1108,7 @@ struct CoverCtx<'a> {
     base: usize,
     thickness_m: &'a [f64],
     cover_step: f64,
+    cover_supply: f64,
 }
 
 impl CoverCtx<'_> {
@@ -1111,7 +1132,7 @@ impl CoverCtx<'_> {
         if land_cell.land_frac > 0.0 {
             let regional_now = neighbourhood_mean(&place.neighbors, self.next, cell);
             let t_elev = regional_now - LAPSE_K_PER_M * land_cell.elev_mean;
-            let land_target = smoothstep(-2.0, LAND_SNOW_RAMP_C, t_elev);
+            let land_target = self.cover_supply * smoothstep(-2.0, LAND_SNOW_RAMP_C, t_elev);
             *snow_slot += self.cover_step * (land_target - *snow_slot);
             *regional_slot = regional_slot.max(regional_now);
             *s_land_slot = *snow_slot as f32;
@@ -1160,6 +1181,7 @@ fn spin_up(
     let band_geo = band_geo(geo, land);
     let mut scratch = StepScratch::new(grid, geo, &band_geo, &state);
     let has_ocean = land.iter().any(|c| c.max_ice_m > 0.0);
+    let cover_supply = land_cover_supply(land, geo);
     let mut coast = has_ocean.then(|| ocean::Coast::new(grid, relief, land, &scratch.edges));
     let mut basin = coast
         .as_ref()
@@ -1242,7 +1264,7 @@ fn spin_up(
                     let ocean_target =
                         smoothstep(sea_ice::FREEZE_C, options.sea_ice_ramp_end_c, regional_now);
                     if land_cell.land_frac > 0.0 {
-                        *snow_slot += 0.5 * (land_target - *snow_slot);
+                        *snow_slot += 0.5 * (cover_supply * land_target - *snow_slot);
                     }
                     if land_cell.max_ice_m > 0.0 {
                         *ice_slot += 0.5 * (ocean_target - *ice_slot);
@@ -1542,6 +1564,7 @@ fn spin_up(
                 base,
                 thickness_m: &scratch.thickness_m,
                 cover_step: cover_step(dt),
+                cover_supply,
             };
             let snow_base = if keep_snow { base } else { 0 };
             let month_change = if n >= FUSED_PARALLEL_CELLS {
@@ -1615,7 +1638,7 @@ fn spin_up(
                         Some(surface) => surface.glacier_fraction(grid, cell, &land[cell], warm),
                         None => glacier_target(warm, land[cell].elev_mean),
                     };
-                    *cover += annual_step * (target - *cover);
+                    *cover += annual_step * (cover_supply * target - *cover);
                 }
             });
         // A large local change rules out stopping on its own. Avoid
@@ -2828,18 +2851,13 @@ fn precipitate(input: &PrecipIn<'_>, cancelled: &dyn Fn() -> bool) -> Result<Vec
     let weights = input.planet.orbital_month_weights();
     let warmup_months = input.warmup_months;
     let mut monthly = vec![0.0; MONTHS * n];
-    // Vapour and soil water carry from month to month. Restarting each month
-    // at half saturation left that start-up vapour still raining out in the
-    // dry belt after 48 sweeps, a floor of about 200 mm a year that the
-    // evaporation supply could not lower. Warm-up months from the last month's
-    // saturation are discarded; each published month is the mean rain of its
-    // sweeps. The month of a step is `(step - warmup) mod 12`, so 12 warm-up
-    // months reproduce the old discarded year exactly.
-    let last = &input.temperature[(MONTHS - 1) * n..];
-    let mut column: Vec<f64> = last
-        .iter()
-        .map(|value| 0.5 * saturation_mm(*value))
-        .collect();
+    // The only external vapour supply in this model is open water. A
+    // half-saturated initial column can still be raining over a dry planet
+    // after the entire discarded year. Build it up from evaporation instead.
+    if !input.land.iter().any(|c| c.max_ice_m > 0.0) {
+        return Ok(monthly);
+    }
+    let mut column = vec![0.0; n];
     // Soil-water memory per cell. Land evaporation reads the mean of previous
     // steps, then the mean takes in the step that just fell.
     let mut p_mean = vec![0.0; n];
@@ -2957,13 +2975,19 @@ fn moisture_cell(
         upwind,
         // Never supply more than the local deficit, even at maximum
         // precipitation scaling with a strong opposing current.
-        ocean_factor: (EVAP_MM_PER_6H / 50. * ventilation(place, wind, current) * ctx.precip_scale)
-            .min(1.)
-            * (1. - ice)
-            * (1. - land.land_frac),
+        ocean_factor: if land.max_ice_m > 0. {
+            (EVAP_MM_PER_6H / 50. * ventilation(place, wind, current) * ctx.precip_scale).min(1.)
+                * (1. - ice)
+                * (1. - land.land_frac)
+        } else {
+            0.
+        },
         w_sat,
         land_pet: pet_mm(STEP_SECONDS / 86_400.0, temperature, insolation),
-        land_weight: land.land_frac * ctx.precip_scale,
+        // The wetness control can increase the ocean supply. On land
+        // the only source is recycled rain, bounded by both PET and the
+        // stored fraction of previous precipitation.
+        land_weight: land.land_frac * ctx.precip_scale.min(1.0),
         convect,
         rain_threshold: rh_crit * saturation_mm(temperature - LAPSE_K_PER_M * land.elev_barrier),
     }
@@ -3111,7 +3135,12 @@ fn downscale_cell(ctx: &DownCtx<'_>, cell: usize, stats: Option<&mut [Accum; 6]>
     let t_annual = t_sum / MONTHS as f64;
     let pet = pet_sum.max(0.0);
     let rain = p_sum.max(0.0);
-    let aet = fu_aet(rain, pet);
+    // Positive snow balance stays in the ice budget. Only the portion
+    // melted this orbit is available to runoff. Negative balance measures
+    // potential ablation, not a supply of untracked old ice.
+    let ice = snow - MELT_MM_PER_PDD * degree_days;
+    let liquid = (rain - ice.max(0.0)).max(0.0);
+    let aet = fu_aet(liquid, pet);
     let publish_ice = stats.is_some();
     if let Some(stats) = stats {
         add_stats(
@@ -3130,8 +3159,8 @@ fn downscale_cell(ctx: &DownCtx<'_>, cell: usize, stats: Option<&mut [Accum; 6]>
         p_annual: rain as f32,
         p_dry: p_dry.max(0.0) as f32,
         pet: pet as f32,
-        runoff: (rain - aet).max(0.0) as f32,
-        ice: (snow - MELT_MM_PER_PDD * degree_days) as f32,
+        runoff: (liquid - aet).max(0.0) as f32,
+        ice: ice as f32,
         sea_ice: if publish_ice && ocean == 1 {
             sea_ice::months(&ctx.field.ocean_fraction, &ctx.field.s_ocean, stencil)
         } else {

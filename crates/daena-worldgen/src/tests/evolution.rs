@@ -150,8 +150,12 @@ fn cell_and_chunk_basin_modes_agree() {
         .collect();
     let ice_m_yr: Vec<f32> = (0..n)
         .map(|cell| {
-            if domain[cell] == 1 && grid.position(cell as u32)[2] > 0.4 {
-                2.0e-4
+            if domain[cell] == 1 {
+                if grid.position(cell as u32)[2] > 0.4 {
+                    2.0e-4
+                } else {
+                    -1.0e-3
+                }
             } else {
                 0.0
             }
@@ -207,6 +211,10 @@ fn cell_and_chunk_basin_modes_agree() {
         "ice path did not run"
     );
     assert_eq!(cell_h, chunk_h);
+    assert!(
+        cell_report.q_ice.iter().any(|value| *value < 0.0),
+        "melt path did not run"
+    );
     assert_eq!(cell_report.q_ice, chunk_report.q_ice);
 }
 
@@ -367,6 +375,42 @@ fn rift_subsidence_stops_at_floor() {
 }
 
 #[test]
+fn sea_frame_selects_the_same_terrace_as_descending_area_order() {
+    let grid = CubeSphere::new(16, 2e7).unwrap();
+    let bed: Vec<_> = (0..grid.cell_count())
+        .map(|cell| match cell % 9 {
+            0 => -50.0,
+            1 => -0.0,
+            2..=4 => 450.0,
+            5 => 512.0,
+            _ => cell as f32 * 0.47,
+        })
+        .collect();
+    let mut order: Vec<_> = (0..bed.len()).collect();
+    order.sort_unstable_by(|&a, &b| bed[b].total_cmp(&bed[a]).then(b.cmp(&a)));
+    let area = |&cell: &usize| grid.area_m2(cell as u32);
+    for fraction in [0.02, 0.13, 0.29, 0.51, 0.64, 0.9] {
+        let target = fraction * order.iter().map(area).sum::<f64>();
+        let mut sum = 0.0;
+        let last = order
+            .iter()
+            .position(|cell| {
+                sum += area(cell);
+                sum >= target
+            })
+            .unwrap();
+        let shift = crate::sealevel::apply_threshold(
+            &grid,
+            &mut bed.clone(),
+            crate::sealevel::Target::LandFraction(fraction),
+            &|| false,
+        )
+        .unwrap();
+        assert_eq!(shift, -bed[order[last + 1]].max(0.0));
+    }
+}
+
+#[test]
 fn sea_frame_matches_solve_and_does_not_write() {
     let grid = CubeSphere::new(8, 6_371_000.0).unwrap();
     let n = grid.cell_count();
@@ -380,7 +424,14 @@ fn sea_frame_matches_solve_and_does_not_write() {
         }
     }
     let before = h.clone();
-    let (frame, ocean) = crate::sealevel::sea_frame(&grid, &h, &domain, 0.29, &|| false).unwrap();
+    let (frame, ocean) = crate::sealevel::sea_frame(
+        &grid,
+        &h,
+        &domain,
+        crate::sealevel::Target::LandFraction(0.29),
+        &|| false,
+    )
+    .unwrap();
     assert_eq!(h, before);
     let mut shifted = before.clone();
     let solved = crate::sealevel::solve(&grid, &mut shifted, &domain, 0.29);

@@ -127,6 +127,10 @@ fn carve(
     let (runoff, loss) = water_rates(field);
     let runoff: Vec<_> = slots.iter().map(|&c| runoff[c as usize]).collect();
     let loss: Vec<_> = slots.iter().map(|&c| loss[c as usize]).collect();
+    let balance: Vec<_> = slots
+        .iter()
+        .map(|&c| field.ice_balance_mm[c as usize] / 1000.0)
+        .collect();
     RoutingScratch::with_index(&index)
         .carve_overflow_outlets(
             grid,
@@ -140,6 +144,7 @@ fn carve(
                 balance: BasinBalance {
                     runoff_m_yr: &runoff,
                     lake_loss_m_yr: &loss,
+                    ice_m_yr: &balance,
                 },
             },
             &|| false,
@@ -151,8 +156,12 @@ fn water_rates(field: &ClimateSummary) -> (Vec<f32>, Vec<f32>) {
     (0..field.runoff_mm.len())
         .map(|i| {
             let runoff = field.runoff_mm[i];
-            let loss =
-                crate::water::lake_loss_mm(runoff, field.p_annual_mm[i], field.pet_annual_mm[i]);
+            let loss = crate::water::lake_loss_mm(
+                runoff,
+                field.p_annual_mm[i],
+                field.pet_annual_mm[i],
+                field.ice_balance_mm[i],
+            );
             (runoff / 1000.0, (loss / 1000.0) as f32)
         })
         .unzip()
@@ -178,6 +187,7 @@ fn check_outlet(
     let n = grid.cell_count();
     let (runoff, loss) = water_rates(field);
     let mut scratch = RoutingScratch::new(n);
+    let ice: Vec<_> = field.ice_balance_mm.iter().map(|v| v / 1000.0).collect();
     let routed = route(
         grid,
         h,
@@ -187,6 +197,7 @@ fn check_outlet(
         Some(&BasinBalance {
             runoff_m_yr: &runoff,
             lake_loss_m_yr: &loss,
+            ice_m_yr: &ice,
         }),
     );
     let closed = expected == 0.0;
@@ -206,6 +217,29 @@ fn check_outlet(
     let (land, sea, lost) = balance(grid, &ocean, &field.runoff_mm, &hydro, YEAR);
     assert!((land - sea - lost).abs() <= land * 1e-10);
     hydro
+}
+
+#[test]
+fn routed_glacier_melt_can_open_a_lake_only_up_to_the_ice_supply() {
+    let (grid, mut h, domain) = synthetic_basin(50.);
+    let [pit, side_a, source, side_b] = basin_cells(&grid);
+    // A single channel carries ice from the source to the warm pit.
+    h[side_a as usize] = 800.;
+    h[side_b as usize] = 800.;
+    let mut field = climate(grid.cell_count(), 0., 0., 0.);
+    field.p_annual_mm[source as usize] = 500.;
+    field.ice_balance_mm[source as usize] = 500.;
+    let supply = 0.5 * grid.area_m2(source);
+    let area = grid.area_m2(pit);
+    for (ablation_mm, pet_mm) in [(100., 50.), (2000., 50.), (2000., 1000.)] {
+        field.ice_balance_mm[pit as usize] = -ablation_mm;
+        field.pet_annual_mm[pit as usize] = pet_mm;
+        let melt = supply.min(f64::from(ablation_mm) * area / 1000.);
+        let spill = (melt - f64::from(pet_mm) * area / 1000.).max(0.);
+        let hydro = check_outlet(&grid, &h, &domain, &field, pit, spill);
+        assert!((hydro.glacier_melt_m3 - melt).abs() < melt * 1e-10);
+        assert!((hydro.lakes[0].inflow_m3 - melt).abs() < melt * 1e-10);
+    }
 }
 
 #[test]
@@ -638,7 +672,7 @@ fn balance(
     hydro: &crate::Hydrology,
     orbit_seconds: f64,
 ) -> (f64, f64, f64) {
-    let mut land = 0.0;
+    let mut land = hydro.glacier_melt_m3;
     let mut into_ocean = 0.0;
     for cell in 0..grid.cell_count() {
         let q = hydro.discharge_m3s[cell] * orbit_seconds;
@@ -729,6 +763,7 @@ fn zero_threshold_excludes_dry_cells_and_routed_ice() {
     field.ice_balance_mm.fill(500.0);
     let dry = hydrology::build(&grid, &h, &ocean, &field, &settings, None, &|| false).unwrap();
     assert_ne!(dry.ice_cover[spill as usize], 0);
+    assert_eq!(dry.glacier_melt_m3, 0.0);
     assert!(dry.discharge_m3s.iter().all(|&q| q == 0.0));
     assert!(dry.rivers.is_empty());
     assert!(dry.lake_id.iter().all(|&id| id == NONE));
@@ -753,6 +788,43 @@ fn zero_river_threshold_does_not_paint_dry_land() {
     let dry = render(&world);
     world.settings.river_min_m3s = 0.0;
     assert!(render(&world) == dry);
+}
+
+#[test]
+fn orbital_lake_loss_excludes_retained_snow_and_unrealized_melt() {
+    use crate::water::lake_loss_mm;
+    assert_eq!(lake_loss_mm(200., 1000., 500., 600.), 300.);
+    assert_eq!(lake_loss_mm(600., 1000., 500., -600.), 100.);
+}
+
+#[test]
+fn glacier_ablation_releases_only_delivered_ice_along_a_river() {
+    let (grid, h, ocean, spill) = bowl();
+    let first = grid.id(0, 2, 0);
+    let second = grid.id(0, 1, 0);
+    let mut field = climate(grid.cell_count(), 0., 0., 0.);
+    field.ice_balance_mm[first as usize] = -100.;
+    field.ice_balance_mm[second as usize] = -2000.;
+    let dry = settle(&grid, &h, &ocean, &field);
+    assert_eq!(dry.glacier_melt_m3, 0.);
+    assert!(dry.discharge_m3s.iter().all(|&q| q == 0.));
+
+    field.p_annual_mm[spill as usize] = 500.;
+    field.ice_balance_mm[spill as usize] = 500.;
+    let wet = settle(&grid, &h, &ocean, &field);
+    let source = 0.5 * grid.area_m2(spill);
+    let release = 0.1 * grid.area_m2(first);
+    assert_eq!(wet.discharge_m3s[spill as usize], 0.);
+    assert_ne!(wet.ice_cover[first as usize], 0);
+    assert_eq!(wet.ice_cover[second as usize], 0);
+    assert!((wet.glacier_melt_m3 - source).abs() < source * 1e-12);
+    for (cell, volume) in [
+        (first, release),
+        (second, source),
+        (grid.id(0, 0, 0), source),
+    ] {
+        assert!((wet.discharge_m3s[cell as usize] * YEAR - volume).abs() < volume * 1e-12);
+    }
 }
 
 #[test]

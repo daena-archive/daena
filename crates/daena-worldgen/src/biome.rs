@@ -294,6 +294,15 @@ fn classify_cell(
     let cold = f64::from(climate.t_cold_c[cell]);
     let annual = f64::from(climate.t_annual_c[cell]);
     let precip = f64::from(climate.p_annual_mm[cell]).max(0.0);
+    // Freezing temperatures alone cannot sustain a sheet of ice on
+    // bare, waterless rock. Preserve any ice transported from upstream.
+    if precip == 0.0 && hydro.ice_cover[cell] == 0 {
+        return if annual >= 18.0 {
+            Biome::HotDesert
+        } else {
+            Biome::ColdDesert
+        };
+    }
     let dry = f64::from(climate.p_dry_month_mm[cell]).max(0.0);
     let pet = f64::from(climate.pet_annual_mm[cell]).max(0.0);
     let aridity = if pet <= 0.0 {

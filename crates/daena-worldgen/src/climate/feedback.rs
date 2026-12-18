@@ -314,6 +314,17 @@ fn leads_supply_moisture_at_freezing_and_exchange_cannot_exceed_the_deficit() {
         precip_scale: 4.,
         eddy_scale: 1.,
     };
+    for land_frac in [0., 1.] {
+        let dry = CoarseLand {
+            land_frac,
+            max_ice_m: 0.,
+            ..sea
+        };
+        let cell = moisture_cell(&ctx, g, &dry, 30., 300., [0.; 3], [0.; 2], 0.);
+        assert_eq!(column_step(&cell, 0., 0.), (0., 0.));
+        let (stored, rain) = column_step(&cell, 0., 0.5);
+        assert!(stored + rain <= 0.65 * 0.5 * land_frac);
+    }
     for t in [-50., sea_ice::FREEZE_C, 30., 80., 1200.] {
         let cell = moisture_cell(
             &ctx,

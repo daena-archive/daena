@@ -1,8 +1,8 @@
 //! Analytic plates, crust, boundaries and the pre-erosion surface.
 //!
 //! Evaluated on the tectonic grid `n_t = min(N, 256)`. Finer levels sample
-//! these fields and add detail. Plate assignment warps by 0.18 at frequency 2,
-//! then by 0.06 at frequency 6, before the weighted Voronoi. Continent shape
+//! these fields and add detail. Plate assignment includes two global warps
+//! and a resolved regional warp before the weighted Voronoi. Continent shape
 //! warps by 0.35 at frequency 1.5, then 0.12 at frequency 4, then 0.04 at
 //! frequency 12, plus fBm of amplitude 0.5 with 6 octaves.
 
@@ -298,12 +298,13 @@ pub fn build(
     if cancelled() {
         return Err(WorldError::Cancelled);
     }
-    let fragments_reassigned =
-        enforce_connectivity(&grid, &mut plate, &plates).map_err(WorldError::Internal)?;
-    if cancelled() {
-        return Err(WorldError::Cancelled);
-    }
-    let (crust, resolved, crust_fraction) = make_crust(&grid, settings, seed);
+    // Continental cores depend on plate sites, independent of how the
+    // connectivity flood reassigns fragments of the warped partition.
+    let (fragments, (crust, resolved, crust_fraction)) = rayon::join(
+        || enforce_connectivity(&grid, &mut plate, &plates),
+        || make_crust(&grid, settings, &plates, seed),
+    );
+    let fragments_reassigned = fragments.map_err(WorldError::Internal)?;
     if cancelled() {
         return Err(WorldError::Cancelled);
     }
@@ -340,6 +341,7 @@ pub fn build(
         boundaries: &boundaries,
         hotspots: &hotspots,
         crust: &crust,
+        d_boundary: &d_boundary,
         d_ridge: &d_ridge,
         d_edge: &d_edge,
         collision: &classes.collision,
@@ -415,6 +417,7 @@ struct FieldCtx<'a> {
     boundaries: &'a [BoundaryRecord],
     hotspots: &'a [Hotspot],
     crust: &'a [u8],
+    d_boundary: &'a [f32],
     d_ridge: &'a [f32],
     d_edge: &'a [f32],
     collision: &'a SeedDist,
@@ -469,27 +472,44 @@ fn split_u32(seed: u64, i: u64) -> u32 {
 fn assign_plates(grid: &CubeSphere, plates: &[Plate], seed: u64) -> Vec<u8> {
     let warp_seed = derive_seed(seed, SeedDomain::PlateWarp);
     let warp_seed_b = derive_seed_salt(seed, SeedDomain::PlateWarp, 1);
+    let regional_seed = derive_seed_salt(seed, SeedDomain::PlateWarp, 2);
+    // Resolve bends over at least six cells. Fade out detail we cannot
+    // resolve instead of moving the large plates farther on coarse grids.
+    let scale = 350_000.0_f64.min(0.12 * grid.radius_m);
+    let resolved = scale.max(6.0 * grid.cell_size_m());
+    let amplitude = 0.42 * (scale / grid.radius_m) * (scale / resolved);
     let mut plate = vec![0u8; grid.cell_count()];
     plate.par_iter_mut().enumerate().for_each(|(cell, slot)| {
         let p = warp(warp_seed, grid.position(cell as u32), 0.18, 2.0);
         let p = warp(warp_seed_b, p, 0.06, 6.0);
-        let mut best = f64::INFINITY;
-        let mut best_k = 0u8;
-        for (k, plate_k) in plates.iter().enumerate() {
-            let score = angle_between(p, plate_k.site) - plate_k.weight_rad;
-            let replace = match score.total_cmp(&best) {
-                Ordering::Less => true,
-                Ordering::Equal => (k as u8) < best_k,
-                Ordering::Greater => false,
-            };
-            if replace {
-                best = score;
-                best_k = k as u8;
-            }
-        }
-        *slot = best_k;
+        let p = warp(regional_seed, p, amplitude, grid.radius_m / resolved);
+        *slot = nearest_plate(plates, p);
     });
     plate
+}
+
+fn nearest_plate(plates: &[Plate], p: [f64; 3]) -> u8 {
+    let mut best = f64::INFINITY;
+    let mut best_k = 0u8;
+    for (k, plate_k) in plates.iter().enumerate() {
+        // Chord length bounds the angle from below on a unit sphere.
+        // Avoid atan2 for sites that cannot beat the weighted winner.
+        let limit = best + plate_k.weight_rad;
+        if beyond_angle(p, plate_k.site, limit) {
+            continue;
+        }
+        let score = angle_between(p, plate_k.site) - plate_k.weight_rad;
+        let replace = match score.total_cmp(&best) {
+            Ordering::Less => true,
+            Ordering::Equal => (k as u8) < best_k,
+            Ordering::Greater => false,
+        };
+        if replace {
+            best = score;
+            best_k = k as u8;
+        }
+    }
+    best_k
 }
 
 fn enforce_connectivity(
@@ -509,7 +529,11 @@ fn enforce_connectivity(
             if p >= plate_count {
                 continue;
             }
-            let ang = angle_between(grid.position(c as u32), plates[p].site);
+            let pos = grid.position(c as u32);
+            if beyond_angle(pos, plates[p].site, best_ang[p]) {
+                continue;
+            }
+            let ang = angle_between(pos, plates[p].site);
             let better = match ang.total_cmp(&best_ang[p]) {
                 Ordering::Less => true,
                 Ordering::Equal => (c as u32) < best_cell[p],
@@ -668,10 +692,22 @@ struct Blob {
 fn make_crust(
     grid: &CubeSphere,
     settings: &WorldSettings,
+    plates: &[Plate],
     seed: u64,
 ) -> (Vec<u8>, ContinentLayout, f64) {
     let resolved = resolve_layout(settings.continent_layout, seed);
-    let blobs = layout_blobs(resolved, seed);
+    let mut blobs = layout_blobs(resolved, seed);
+    // Bias stable continental cores toward the interior of their host
+    // plates. The independent outlines can still straddle a suture or rift.
+    for blob in &mut blobs {
+        // Use the broad, unwarped partition so a finer grid resolving
+        // a bend cannot transfer an entire core to a different plate.
+        let host = &plates[nearest_plate(plates, blob.centre) as usize];
+        let offset = 0.3 * angle_between(blob.centre, host.site).min(blob.radius);
+        if offset > 1e-10 {
+            blob.centre = step_gc(blob.centre, tangent_toward(blob.centre, host.site), offset);
+        }
+    }
     let warp_seed = derive_seed(seed, SeedDomain::ContinentWarp);
     let warp_seed_b = derive_seed_salt(seed, SeedDomain::ContinentWarp, 1);
     let warp_seed_c = derive_seed_salt(seed, SeedDomain::ContinentWarp, 2);
@@ -685,6 +721,9 @@ fn make_crust(
         let warped = warp(warp_seed_c, warped, 0.04, 12.0);
         let mut best = f64::NEG_INFINITY;
         for blob in &blobs {
+            if beyond_angle(warped, blob.centre, (1.0 - best) * blob.radius) {
+                continue;
+            }
             let v = 1.0 - angle_between(warped, blob.centre) / blob.radius;
             if v > best {
                 best = v;
@@ -693,9 +732,6 @@ fn make_crust(
         let noise = fbm(fbm_seed, p, 3.0, 6, 2.0, 0.5);
         *slot = (best + 0.5 * noise) as f32;
     });
-    // Continental crust that ends below sea level is shelf: +0.06 of the sphere
-    // gives Earth-like shelves (about 6 %).
-    let crust_fraction = (settings.land_fraction + 0.06).clamp(0.03, 0.95);
     let mut total = 0.0f64;
     let mut order = Vec::with_capacity(n);
     for c in 0..n {
@@ -707,11 +743,38 @@ fn make_crust(
             .total_cmp(&field[b as usize])
             .then(a.cmp(&b))
     });
-    let target = crust_fraction * total;
+    let target = settings.land_fraction * total;
     let mut acc = 0.0f64;
     let mut crust = vec![0u8; n];
-    for &c in order.iter().rev() {
-        if acc >= target {
+    let mut ranked = order.iter().rev().copied();
+    while acc < target {
+        let Some(c) = ranked.next() else { break };
+        crust[c as usize] = 1;
+        acc += grid.area_m2(c);
+    }
+    // Estimate the area of a drowned margin from the exposed perimeter
+    // of the provisional cores. π/4 corrects the mean axial staircase
+    // length for an isotropic coastline. Limit overlap on small bodies.
+    let mut perimeter = 0.0;
+    for (cell, &core) in crust.iter().enumerate() {
+        if core == 0 {
+            continue;
+        }
+        let c = cell as u32;
+        let exposed = grid
+            .edge_neighbors(c)
+            .iter()
+            .filter(|&&nb| crust[nb as usize] == 0)
+            .count();
+        if exposed > 0 {
+            perimeter += exposed as f64 * grid.area_m2(c).sqrt();
+        }
+    }
+    perimeter *= std::f64::consts::FRAC_PI_4;
+    let margin = (perimeter * 125_000.0).min(0.25 * (total - acc));
+    let crust_fraction = (target + margin) / total;
+    for c in ranked {
+        if acc >= crust_fraction * total {
             break;
         }
         crust[c as usize] = 1;
@@ -809,18 +872,13 @@ fn make_boundaries(
     let mut out = Vec::new();
     for c in 0..n {
         let pa = plate[c];
-        let nbs = grid.neighbors(c as u32);
-        let mut chosen = NONE;
-        for slot in [0usize, 2, 4, 6] {
-            let nb = nbs[slot];
-            if nb != NONE && plate[nb as usize] != pa {
-                chosen = nb;
-                break;
-            }
-        }
-        if chosen == NONE {
+        let Some(chosen) = grid
+            .edge_neighbors(c as u32)
+            .into_iter()
+            .find(|&nb| plate[nb as usize] != pa)
+        else {
             continue;
-        }
+        };
         let pb = plate[chosen as usize];
         let pc = grid.position(c as u32);
         let pk = grid.position(chosen);
@@ -1306,14 +1364,12 @@ fn ridge_and_edge(
     heap.clear();
     for c in 0..n {
         let nbs = grid.neighbors(c as u32);
-        let mut edge_cell = false;
-        for nb in nbs {
-            if nb != NONE && crust[nb as usize] != crust[c] {
-                edge_cell = true;
-                break;
-            }
-        }
-        if edge_cell {
+        // Retain the shelf break in the first offshore cell, even when
+        // a single coarse cell spans the whole continental slope.
+        if nbs
+            .into_iter()
+            .any(|nb| nb != NONE && crust[nb as usize] != crust[c])
+        {
             edge[c] = 0.0;
             heap.push(std::cmp::Reverse(HeapItem {
                 key: f32_key(0.0),
@@ -1402,12 +1458,15 @@ fn eval_cell(ctx: &FieldCtx<'_>, i: usize) -> (f32, f32, f32, Material) {
     let d_ridge = f64::from(ctx.d_ridge[i]);
     let d_edge = f64::from(ctx.d_edge[i]);
     let ocean_floor = -2600.0 - 2900.0 * (d_ridge / 3.0e6).clamp(0.0, 1.0).sqrt();
+    // Active margins have less room for a wide, low shelf. Taper the
+    // transition on both sides of the crust edge, before trench relief.
+    let passive = smoothstep(0.0, 400_000.0, f64::from(ctx.d_boundary[i]));
     let mut base = if crust == 1 {
-        let inland = smoothstep(0.0, 4.0e5, d_edge.max(0.0));
+        let inland = smoothstep(0.0, lerp(140_000.0, 400_000.0, passive), d_edge.max(0.0));
         let noise = fbm(ctx.surface_seed, p, 4.0, 5, 2.0, 0.5);
         (30.0 + 270.0 * inland + 120.0 * noise).max(5.0)
     } else if d_edge.is_finite() {
-        let t = smoothstep(0.0, 150_000.0, d_edge.abs());
+        let t = smoothstep(0.0, lerp(80_000.0, 200_000.0, passive), d_edge.abs());
         -150.0 + (ocean_floor + 150.0) * t
     } else {
         ocean_floor
@@ -1637,6 +1696,12 @@ fn step_gc(p: [f64; 3], tangent: [f64; 3], angle: f64) -> [f64; 3] {
         p[1] * c + tangent[1] * s,
         p[2] * c + tangent[2] * s,
     ])
+}
+
+// The chord is shorter than the arc. Leave room for rounding in the
+// unit vectors and use the exact angle for all possible ties.
+fn beyond_angle(a: [f64; 3], b: [f64; 3], limit: f64) -> bool {
+    2.0 * (1.0 - dot3(a, b)) > limit * limit + 1e-12
 }
 
 fn angle_between(a: [f64; 3], b: [f64; 3]) -> f64 {

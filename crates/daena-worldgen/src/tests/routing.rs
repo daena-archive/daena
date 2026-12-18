@@ -144,6 +144,7 @@ fn balance_closes_pits_and_zero_evap_closes_none() {
         Some(&BasinBalance {
             runoff_m_yr: &runoff,
             lake_loss_m_yr: &dry,
+            ice_m_yr: &dry,
         }),
     );
     assert_eq!(zero.closed_basins, 0);
@@ -162,6 +163,7 @@ fn balance_closes_pits_and_zero_evap_closes_none() {
         Some(&BasinBalance {
             runoff_m_yr: &trickle,
             lake_loss_m_yr: &wet_air,
+            ice_m_yr: &dry,
         }),
     );
     validate_routing(&scratch.receiver, &scratch.stack).unwrap();
@@ -183,6 +185,7 @@ fn bowl_stays_closed_until_runoff_exceeds_evaporation() {
     let mut scratch = RoutingScratch::new(n);
     let trickle = vec![1.0e-8f32; n];
     let arid = vec![1.0e6f32; n];
+    let none = vec![0.0f32; n];
     let shut = route(
         &grid,
         &h,
@@ -192,6 +195,7 @@ fn bowl_stays_closed_until_runoff_exceeds_evaporation() {
         Some(&BasinBalance {
             runoff_m_yr: &trickle,
             lake_loss_m_yr: &arid,
+            ice_m_yr: &none,
         }),
     );
     validate_routing(&scratch.receiver, &scratch.stack).unwrap();
@@ -200,7 +204,6 @@ fn bowl_stays_closed_until_runoff_exceeds_evaporation() {
     assert!(shut.carved < shut.pits);
 
     let flood = vec![5.0f32; n];
-    let none = vec![0.0f32; n];
     let open = route(
         &grid,
         &h,
@@ -210,6 +213,7 @@ fn bowl_stays_closed_until_runoff_exceeds_evaporation() {
         Some(&BasinBalance {
             runoff_m_yr: &flood,
             lake_loss_m_yr: &none,
+            ice_m_yr: &none,
         }),
     );
     validate_routing(&scratch.receiver, &scratch.stack).unwrap();

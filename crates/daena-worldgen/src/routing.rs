@@ -149,6 +149,8 @@ pub struct BasinBalance<'a> {
     pub runoff_m_yr: &'a [f32],
     /// Additional evaporation over water, PET − AET, metres per Julian year.
     pub lake_loss_m_yr: &'a [f32],
+    /// Signed ice balance in metres of water equivalent per Julian year.
+    pub ice_m_yr: &'a [f32],
 }
 
 /// Frozen inputs for the final geological cut. Elevation, glacier
@@ -381,8 +383,9 @@ impl RoutingScratch {
 
 /// Production chunk target for the basin passes.
 pub(crate) const BASIN_CHUNK_CELLS: usize = 16_384;
-/// Below this cell count the basin passes run in cell order, in place.
-pub(crate) const PARALLEL_BASIN_MIN_CELLS: usize = 131_072;
+/// Six chunks keep the compact coastal domains at n = 256 parallel.
+/// Smaller domains run in cell order, in place.
+pub(crate) const PARALLEL_BASIN_MIN_CELLS: usize = 6 * BASIN_CHUNK_CELLS;
 
 /// Cell-to-slot mapping for a basin kernel.
 ///
@@ -791,7 +794,9 @@ fn route_pits(
 ) -> Result<RouteStats, crate::WorldError> {
     let n = index.len();
     if elev.len() != n
-        || balance.is_some_and(|b| b.runoff_m_yr.len() != n || b.lake_loss_m_yr.len() != n)
+        || balance.is_some_and(|b| {
+            b.runoff_m_yr.len() != n || b.lake_loss_m_yr.len() != n || b.ice_m_yr.len() != n
+        })
     {
         return Err(crate::WorldError::Internal(
             "pit inputs do not match the slot count".to_string(),
@@ -1362,6 +1367,7 @@ fn depress(
                 elev,
                 edges: &scratch.edges,
                 stack: &scratch.stack,
+                receiver: &scratch.receiver,
                 pit: &node_pit,
                 start: &node_start,
                 end: &node_end,
@@ -1371,6 +1377,7 @@ fn depress(
             &queue,
             &mut pools,
             &mut levels,
+            &mut scratch.area,
             cancelled,
         )?,
         None => (vec![0u8; node_count], 0, Vec::new()),
@@ -1457,6 +1464,7 @@ struct ClosureIn<'a> {
     elev: &'a [f32],
     edges: &'a [PassEdge],
     stack: &'a [u32],
+    receiver: &'a [u32],
     pit: &'a [u32],
     start: &'a [u32],
     end: &'a [u32],
@@ -1472,6 +1480,7 @@ fn close_basins(
     order: &[u32],
     pools: &mut [u32],
     levels: &mut [f32],
+    ice: &mut [f64],
     cancelled: Cancel<'_>,
 ) -> Result<(Vec<u8>, u32, Vec<u32>), crate::WorldError> {
     let nodes = input.pit.len();
@@ -1497,12 +1506,36 @@ fn close_basins(
         let (inflow, demand) = &mut budgets[pools[node] as usize];
         let start = input.start[node] as usize;
         let end = input.end[node] as usize;
-        for &cell in &input.stack[start..end] {
+        let cells = &input.stack[start..end];
+        let mut has_ice = false;
+        for &cell in cells {
             let slot = cell as usize;
             let area = input.grid.area_m2(input.index.cell(slot));
+            // Drainage has not run yet. Reuse its storage for this
+            // isolated catchment, before any outlet reversals.
+            ice[slot] = 0.0;
+            has_ice |= input.balance.ice_m_yr[slot] > 0.0;
             *inflow += f64::from(input.balance.runoff_m_yr[slot].max(0.0)) * area;
             if crate::water::below_spill(input.elev[slot], levels[node]) {
                 *demand += f64::from(input.balance.lake_loss_m_yr[slot].max(0.0)) * area;
+            }
+        }
+        if has_ice {
+            for &cell in cells.iter().rev() {
+                let slot = cell as usize;
+                let balance = f64::from(input.balance.ice_m_yr[slot]);
+                if ice[slot] == 0.0 && balance <= 0.0 {
+                    continue;
+                }
+                let (out, melt) = crate::water::route_ice(
+                    ice[slot],
+                    balance * input.grid.area_m2(input.index.cell(slot)),
+                );
+                *inflow += melt;
+                let dest = input.receiver[slot] as usize;
+                if dest != slot {
+                    ice[dest] += out;
+                }
             }
         }
     }

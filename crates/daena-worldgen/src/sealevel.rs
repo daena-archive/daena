@@ -1,13 +1,12 @@
 //! Sea level, the elevation shift, and ocean connectivity.
 //!
-//! `S` is chosen so the area with elevation strictly above `S` matches the
-//! requested land fraction. The scan walks cells from high to low. If `S` is
+//! By default `S` is chosen so the area with elevation strictly above `S` matches the
+//! requested land fraction. Selection uses area-weighted height bins. If `S` is
 //! negative the surface is left unshifted and the achieved fraction is the
-//! area that already stands above 0 m.
+//! area that already stands above 0 m. The inventory prototype instead
+//! solves the volume integral and can expose the continental slope.
 
 use std::collections::VecDeque;
-
-use rayon::prelude::*;
 
 use crate::grid::{CubeSphere, NONE};
 use crate::WorldError;
@@ -32,14 +31,26 @@ pub fn ocean_volume_at(
             "ocean volume input does not match the grid".to_string(),
         ));
     }
+    Ok(volume_from_heights(
+        grid,
+        elevation_mm.iter().copied(),
+        sea_level_mm,
+    ))
+}
+
+pub(crate) fn volume_from_heights(
+    grid: &CubeSphere,
+    elevation_mm: impl Iterator<Item = i32>,
+    sea_level_mm: i32,
+) -> u64 {
     let mut volume = 0.0f64;
-    for (cell, height) in elevation_mm.iter().enumerate() {
-        let depth_mm = i64::from(sea_level_mm) - i64::from(*height);
+    for (cell, height) in elevation_mm.enumerate() {
+        let depth_mm = i64::from(sea_level_mm) - i64::from(height);
         if depth_mm > 0 {
             volume += grid.area_m2(cell as u32) * depth_mm as f64 / 1000.0;
         }
     }
-    Ok(volume.round().clamp(0.0, u64::MAX as f64) as u64)
+    volume.round().clamp(0.0, u64::MAX as f64) as u64
 }
 
 /// Monotonic samples from the lowest to the highest cell elevation.
@@ -161,7 +172,7 @@ pub fn sea_level_for_ocean_volume(
 
 /// Outcome of the sea-level solve. Elevations in the caller's buffer are shifted.
 pub(crate) struct SeaLevel {
-    /// Metres added to every cell. `0` when the solved level was below 0.
+    /// Metres added to every cell.
     pub shift_m: f32,
     /// Area fraction with elevation strictly above 0 after the shift.
     pub achieved_land_fraction: f64,
@@ -171,7 +182,90 @@ pub(crate) struct SeaLevel {
     pub ocean: Vec<u8>,
 }
 
-/// Find the sea-level threshold and shift `elevation` by `-S` when `S >= 0`.
+#[derive(Clone, Copy)]
+pub(crate) enum Target {
+    LandFraction(f64),
+    InventoryM3(u64),
+}
+
+impl Target {
+    fn shift(
+        self,
+        grid: &CubeSphere,
+        elevation: &[f32],
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<f32, WorldError> {
+        match self {
+            Self::LandFraction(fraction) => {
+                Ok(-find_threshold(grid, elevation, fraction, cancelled)?)
+            }
+            Self::InventoryM3(volume) => inventory_shift(grid, elevation, volume, cancelled),
+        }
+    }
+}
+
+// V(s) = sum A_i max(s - h_i, 0) is convex and piecewise linear.
+// Solve the fully submerged line first. Ignoring the dry cells' negative
+// depths can only raise its capacity, so this gives an upper bound.
+// Each tangent step then removes excess water divided by wet area.
+// No sort or per-cell scratch is required.
+fn inventory_shift(
+    grid: &CubeSphere,
+    elevation: &[f32],
+    volume: u64,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<f32, WorldError> {
+    let mut min = f32::INFINITY;
+    let mut total = 0.0;
+    let mut moment = 0.0;
+    for (i, &h) in elevation.iter().enumerate() {
+        if i.is_multiple_of(4096) && cancelled() {
+            return Err(WorldError::Cancelled);
+        }
+        min = min.min(h);
+        let area = grid.area_m2(i as u32);
+        total += area;
+        moment += area * f64::from(h);
+    }
+    // Flood includes cells at exactly zero. If even the deepest column
+    // rounds to zero millimetres, keep the surface strictly dry instead.
+    let dry_shift = -min + 0.002;
+    if volume == 0 {
+        return Ok(dry_shift);
+    }
+    let target = volume as f64;
+    let mut level = ((moment + target) / total).max(f64::from(min));
+    for _ in 0..48 {
+        let mut wet_area = 0.0;
+        let mut capacity = 0.0;
+        for (i, &h) in elevation.iter().enumerate() {
+            if i.is_multiple_of(4096) && cancelled() {
+                return Err(WorldError::Cancelled);
+            }
+            let depth = level - f64::from(h);
+            if depth >= 0.0 {
+                let area = grid.area_m2(i as u32);
+                wet_area += area;
+                capacity += area * depth;
+            }
+        }
+        let excess = (capacity - target) / wet_area;
+        level = (level - excess).max(f64::from(min));
+        if excess.abs() < 1e-5 {
+            let shift = -level as f32;
+            return Ok(if crate::elevation_mm_from_m(min + shift) == 0 {
+                dry_shift
+            } else {
+                shift
+            });
+        }
+    }
+    Err(WorldError::Internal(
+        "water inventory solve did not converge".into(),
+    ))
+}
+
+/// Find the sea-level threshold and shift `elevation` by the solved offset.
 ///
 /// The caller may rewrite `elevation` between this step and [`finish`], for
 /// example to canonicalise it to whole millimetres. The shift stays valid
@@ -179,13 +273,13 @@ pub(crate) struct SeaLevel {
 pub(crate) fn apply_threshold(
     grid: &CubeSphere,
     elevation: &mut [f32],
-    land_fraction: f64,
+    target: Target,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<f32, WorldError> {
     if cancelled() {
         return Err(WorldError::Cancelled);
     }
-    let shift = shift_for(find_threshold(grid, elevation, land_fraction));
+    let shift = target.shift(grid, elevation, cancelled)?;
     if cancelled() {
         return Err(WorldError::Cancelled);
     }
@@ -208,25 +302,30 @@ pub(crate) fn solve(
     domain: &[u8],
     land_fraction: f64,
 ) -> SeaLevel {
-    let shift =
-        apply_threshold(grid, elevation, land_fraction, &|| false).expect("no cancellation");
+    let shift = apply_threshold(
+        grid,
+        elevation,
+        Target::LandFraction(land_fraction),
+        &|| false,
+    )
+    .expect("no cancellation");
     finish(grid, elevation, domain, shift, &|| false).expect("no cancellation")
 }
 
 /// Copy of `elevation` shifted onto sea level, plus the ocean flood.
 ///
-/// The caller's buffer is not written. `S < 0` leaves the copy unshifted, matching [`solve`].
+/// The caller's buffer is not written. Use the same target as the final pass.
 pub(crate) fn sea_frame(
     grid: &CubeSphere,
     elevation: &[f32],
     domain: &[u8],
-    land_fraction: f64,
+    target: Target,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<(Vec<f32>, Vec<u8>), WorldError> {
     if cancelled() {
         return Err(WorldError::Cancelled);
     }
-    let shift = shift_for(find_threshold(grid, elevation, land_fraction));
+    let shift = target.shift(grid, elevation, cancelled)?;
     let mut frame = elevation.to_vec();
     if shift != 0.0 {
         for value in &mut frame {
@@ -240,43 +339,68 @@ pub(crate) fn sea_frame(
     Ok((frame, ocean))
 }
 
-fn find_threshold(grid: &CubeSphere, elevation: &[f32], land_fraction: f64) -> f32 {
-    let n = elevation.len();
-    let mut total = 0.0f64;
-    let mut order = Vec::with_capacity(n);
-    for cell in 0..n {
-        total += grid.area_m2(cell as u32);
-        order.push(cell as u32);
-    }
-    order.par_sort_unstable_by(|&a, &b| {
-        elevation[a as usize]
-            .total_cmp(&elevation[b as usize])
-            .then(a.cmp(&b))
-    });
-    let target = land_fraction * total;
-    let mut acc = 0.0f64;
-    let mut threshold = if order.is_empty() {
-        0.0
-    } else {
-        elevation[order[0] as usize]
-    };
-    for &cell in order.iter().rev() {
-        if acc >= target {
-            threshold = elevation[cell as usize];
-            break;
+// Select the area-weighted quantile 11 bits at a time. Nonnegative
+// floats sort as unsigned bits. The land-target solver cannot lower the
+// sea below the erosion datum, so all nonpositive beds share bucket zero.
+// This avoids sorting a terrain-sized array at every climate pass.
+fn find_threshold(
+    grid: &CubeSphere,
+    elevation: &[f32],
+    land_fraction: f64,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<f32, WorldError> {
+    let mut prefix = 0;
+    let mut mask = 0;
+    let mut remaining = 0.0;
+    for shift in [22, 11, 0] {
+        let mut areas = [0.0; 2048];
+        for (cell, &height) in elevation.iter().enumerate() {
+            if cell.is_multiple_of(16384) && cancelled() {
+                return Err(WorldError::Cancelled);
+            }
+            // Map negative zero to the same key as positive zero.
+            let bits = (height.to_bits() as i32).max(0) as u32;
+            if bits & mask == prefix {
+                areas[((bits >> shift) & 2047) as usize] += grid.area_m2(cell as u32);
+            }
         }
-        acc += grid.area_m2(cell);
-        threshold = elevation[cell as usize];
+        if mask == 0 {
+            remaining = land_fraction * areas.iter().sum::<f64>();
+        }
+        // A different grouping of the area sum in a finer pass can
+        // round the residual up to the entire bucket. In that case keep
+        // the lowest populated bin, never an unoccupied elevation.
+        let lowest = areas.iter().position(|&a| a > 0.0).unwrap_or(0);
+        for (bin, &area) in areas.iter().enumerate().rev() {
+            if remaining <= area || bin == lowest {
+                prefix |= (bin as u32) << shift;
+                break;
+            }
+            remaining -= area;
+        }
+        mask |= 2047 << shift;
     }
-    threshold
-}
-
-fn shift_for(threshold: f32) -> f32 {
-    if threshold < 0.0 {
-        0.0
-    } else {
-        -threshold
+    // The last included cell stands above the threshold. Use the next
+    // cell in descending (height, id) order, including ties on a terrace.
+    let last = f32::from_bits(prefix);
+    if last == 0.0 {
+        return Ok(0.0);
     }
+    let mut below = 0.0_f32;
+    for (cell, &height) in elevation.iter().enumerate().rev() {
+        if cell.is_multiple_of(16384) && cancelled() {
+            return Err(WorldError::Cancelled);
+        }
+        if height == last {
+            if remaining <= 0.0 {
+                return Ok(last);
+            }
+            remaining -= grid.area_m2(cell as u32);
+        } else if height < last {
+            below = below.max(height);
+        }
+    }
+    Ok(below)
 }
 
 pub(crate) fn finish(

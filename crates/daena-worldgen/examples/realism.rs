@@ -4,6 +4,7 @@
 //!   realism <preset> <seed> [n]   one world
 //!   realism suite [n]             Earthlike seeds 1-7, then Pangea,
 //!                                 Shattered and Archipelago seed 7
+//!   realism margins [n] [seed]   all presets on the same seed
 //!
 //! Metric definitions follow the review in `.agents/realism-check.md`:
 //! land is every cell with `ocean == 0` (lakes included), every value is
@@ -76,8 +77,19 @@ const EARTH_ARID_THIRDS: [f64; 3] = [78.0, 58.0, 41.0];
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.len() < 2 {
-        eprintln!("usage: realism <preset> <seed> [n] | realism suite [n]");
+        eprintln!(
+            "usage: realism <preset> <seed> [n] | realism suite [n] | realism margins [n] [seed]"
+        );
         std::process::exit(2);
+    }
+    if args[1] == "margins" {
+        let n = args.get(2).map_or(256, |s| s.parse().unwrap());
+        let seed = args.get(3).map_or(7, |s| s.parse().unwrap());
+        for preset in Preset::ALL {
+            let w = run(preset.as_str(), seed, n);
+            print_metrics(preset.as_str(), seed, n, &w);
+        }
+        return;
     }
     if args[1] == "suite" {
         let n: u32 = args.get(2).map(|s| s.parse().unwrap()).unwrap_or(512);
@@ -120,6 +132,18 @@ fn print_metrics(preset: &str, seed: u64, n: u32, w: &World) {
         w.timings_total_ms()
     );
     println!("layout: {:?}", w.tectonics.resolved_layout);
+    let t = &w.tectonics;
+    let contacts = t
+        .boundaries
+        .iter()
+        .filter(|b| b.crust_a != b.crust_b)
+        .count();
+    let volume = w.reference_water_inventory_m3();
+    let area = std::f64::consts::TAU * 2.0 * w.grid.radius_m.powi(2);
+    println!(
+        "margins {preset} {seed} boundary cells {} mixed {} mean shelf km near/far {:.1}/{:.1} global water m {:.3}",
+        t.boundaries.len(), contacts, m.margin_width[0], m.margin_width[1], volume as f64 / area
+    );
     println!(
         "land: {:.2} Mkm2  {:.3} fraction   Earth {:.3}",
         m.land_area / 1e6,
@@ -313,6 +337,7 @@ struct Metrics {
     shelf_share: f64,
     shelf_p50: f64,
     shelf_p90: f64,
+    margin_width: [f64; 2],
     max_lake_km: f64,
     max_lake_elong: f64,
 }
@@ -784,6 +809,9 @@ impl Metrics {
         }
         let csz = g.cell_size_m() / 1000.0;
         let mut widths: Vec<f64> = Vec::new();
+        let tect_grid = daena_worldgen::CubeSphere::new(w.tectonics.n, g.radius_m).unwrap();
+        let mut width_sum = [0.0; 2];
+        let mut coast_count = [0; 2];
         for c in 0..nc {
             if land[c] || hop[c] == u32::MAX {
                 continue;
@@ -791,6 +819,16 @@ impl Metrics {
             let nb = g.neighbors(c as u32);
             if axis.iter().any(|&k| nb[k] != NONE && land[nb[k] as usize]) {
                 widths.push(hop[c] as f64 * csz);
+                // Sample once per coastal water cell adjoining continental land.
+                if g.edge_neighbors(c as u32)
+                    .iter()
+                    .any(|&i| land[i as usize] && w.crust[i as usize] == 1)
+                {
+                    let tc = tect_grid.cell_at(g.position(c as u32)) as usize;
+                    let far = usize::from(w.tectonics.d_boundary[tc] > 250_000.0);
+                    width_sum[far] += hop[c] as f64 * csz;
+                    coast_count[far] += 1;
+                }
             }
         }
         widths.sort_by(|a, b| a.partial_cmp(b).unwrap());
@@ -846,6 +884,7 @@ impl Metrics {
             shelf_share: 100.0 * shelf / ocean_area,
             shelf_p50: pct(0.5),
             shelf_p90: pct(0.9),
+            margin_width: std::array::from_fn(|i| width_sum[i] / f64::from(coast_count[i])),
             max_lake_km,
             max_lake_elong,
         }

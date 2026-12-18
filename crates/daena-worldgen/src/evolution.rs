@@ -127,7 +127,7 @@ pub(crate) struct ErodeReport {
     pub max_domain_m: f32,
     /// Area-weighted mean domain elevation after the last iteration.
     pub mean_domain_m: f32,
-    /// Ice discharge of the last iteration. Compared by the mode test.
+    /// Remaining ice flux, or negative melt where all incoming ice melted.
     #[cfg(test)]
     pub q_ice: Vec<f64>,
 }
@@ -140,6 +140,7 @@ pub(crate) struct ErodeReport {
 pub(crate) fn evolve(
     settings: &WorldSettings,
     tectonics: &Tectonics,
+    target: sealevel::Target,
     progress: &mut dyn Progress,
 ) -> Result<Evolved, WorldError> {
     let seed = settings.seed;
@@ -203,7 +204,7 @@ pub(crate) fn evolve(
                         &source.grid,
                         &source.h,
                         &source.domain,
-                        settings.land_fraction,
+                        target,
                         &|| progress.cancelled(),
                     )?;
                     let field = climate::coarse_with(
@@ -263,13 +264,10 @@ pub(crate) fn evolve(
         let domain_index = DomainIndex::active(&grid, &prepared.domain);
         let surface = match driving.as_ref() {
             Some(field) => {
-                let (frame, ocean) = sealevel::sea_frame(
-                    &grid,
-                    &prepared.h,
-                    &prepared.domain,
-                    settings.land_fraction,
-                    &|| progress.cancelled(),
-                )?;
+                let (frame, ocean) =
+                    sealevel::sea_frame(&grid, &prepared.h, &prepared.domain, target, &|| {
+                        progress.cancelled()
+                    })?;
                 if progress.cancelled() {
                     return Err(WorldError::Cancelled);
                 }
@@ -340,6 +338,7 @@ pub(crate) fn evolve(
                     balance: BasinBalance {
                         runoff_m_yr: water.runoff_m_yr,
                         lake_loss_m_yr: water.lake_loss_m_yr,
+                        ice_m_yr: water.ice_m_yr,
                     },
                 },
                 &|| progress.cancelled(),
@@ -832,6 +831,7 @@ pub(crate) fn erode(
         let balance = water.map(|water| BasinBalance {
             runoff_m_yr: water.runoff_m_yr,
             lake_loss_m_yr: water.lake_loss_m_yr,
+            ice_m_yr: water.ice_m_yr,
         });
         let weight = water.map(|water| water.weight);
         let routed = route_with_cancel(
@@ -860,8 +860,7 @@ pub(crate) fn erode(
                 index,
                 &job.buffers.domain,
                 job.scratch,
-                water.ice_m_yr,
-                water.weight,
+                water,
                 &mut IceBuf {
                     boosted: &mut job.buffers.work,
                     q_ice: &mut job.buffers.q_ice,
@@ -981,32 +980,36 @@ fn ice_kernel<const COMPUTE_BASE: bool, S: SlotIndex>(
         let value_slot = slots.current(idx, slot);
         let s = donor_offset[slot] as usize;
         let e = donor_offset[slot + 1] as usize;
-        let mut sum = if COMPUTE_BASE {
+        let balance = if COMPUTE_BASE {
             f64::from(ice_m_yr.get(slot).copied().unwrap_or(0.0)) * grid.area_m2(index.cell(slot))
         } else {
             values[value_slot]
         };
+        let mut incoming = 0.0;
         for &donor in &donors[s..e] {
-            sum += values[slots.at(donor as usize)].max(0.0);
+            incoming += values[slots.at(donor as usize)].max(0.0);
         }
-        values[value_slot] = sum;
+        let (out, melt) = crate::water::route_ice(incoming, balance);
+        // Positive flux passes downhill. Once the glacier ends we
+        // only need its melt, so keep that in the same slot.
+        values[value_slot] = if out > 0.0 { out } else { -melt };
     }
     0
 }
 
 /// Ice discharge on the current receivers, then glacier weights.
 ///
-/// `q_ice = balance·area + Σ donors max(q_ice, 0)`, leaves first.
+/// Only positive donor flux supplies ice to the next cell, leaves first.
 fn apply_ice(
     grid: &CubeSphere,
     index: &DomainIndex,
     domain: &[u8],
     scratch: &mut RoutingScratch,
-    ice_m_yr: &[f32],
-    base_weight: &[f32],
+    water: WaterIn<'_>,
     buf: &mut IceBuf<'_>,
 ) -> u32 {
     debug_assert_eq!(buf.boosted.len(), buf.glaciated.len());
+    let ice_m_yr = water.ice_m_yr;
     let parallel = scratch.parallel_basins();
     let RoutingScratch {
         stack_f64,
@@ -1050,18 +1053,29 @@ fn apply_ice(
         |slot, boosted_slot, glaciated_slot| {
             let ice = domain[slot] == 1 && q_ice[slot] > 0.0;
             *glaciated_slot = u8::from(ice);
-            let mut weight = base_weight[slot];
+            let mut weight = water.weight[slot];
             let mut counted = 0u32;
-            let mut raised = false;
+            // If ice survives, the full local melt capacity was used.
+            // At the terminus use only the volume actually delivered.
+            let melt = if ice {
+                f64::from((-ice_m_yr[slot]).max(0.0))
+            } else if q_ice[slot] < 0.0 {
+                -q_ice[slot] / grid.area_m2(index.cell(slot))
+            } else {
+                0.0
+            };
+            if melt > 0.0 {
+                let runoff = f64::from(water.runoff_m_yr[slot]) + melt;
+                weight = weight.max(climate::runoff_weight(runoff * 1000.0));
+            }
             if ice {
                 counted = 1;
                 if weight < GLACIER_WEIGHT {
                     weight = GLACIER_WEIGHT;
-                    raised = true;
                 }
             }
             *boosted_slot = weight;
-            (counted, raised)
+            (counted, weight > water.weight[slot])
         },
         |a, b| (a.0 + b.0, a.1 || b.1),
     );

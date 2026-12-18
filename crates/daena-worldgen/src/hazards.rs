@@ -449,12 +449,20 @@ fn earthquakes(input: &HazardIn<'_>) -> Result<(Vec<f32>, Vec<u8>, QuakeOut), Wo
     // The monthly climate fields are still live. Evaluate positions on
     // demand rather than allocating another three doubles per grid cell.
     let edge_km = tgrid.cell_size_m() / 1000.0;
+    // Approximate the cell mean by matching the variance of the physical
+    // belt (w²/2 per axis) convolved with the cell footprint (edge²/12).
+    // Use the same width for support, density and normalization. Narrow
+    // belts otherwise alias at regional bends on the tectonic grid.
     let kernels = [
-        QuakeKernel::new(QUAKE_WIDTH_DIVERGENT_KM, grid.radius_m),
-        QuakeKernel::new(QUAKE_WIDTH_TRANSFORM_KM, grid.radius_m),
-        QuakeKernel::new(QUAKE_WIDTH_CONVERGENT_KM, grid.radius_m),
-        QuakeKernel::new(QUAKE_WIDTH_COLLISION_KM, grid.radius_m),
-    ];
+        QUAKE_WIDTH_DIVERGENT_KM,
+        QUAKE_WIDTH_TRANSFORM_KM,
+        QUAKE_WIDTH_CONVERGENT_KM,
+        QUAKE_WIDTH_COLLISION_KM,
+    ]
+    .map(|width| {
+        let sampled = (width * width + edge_km * edge_km / 6.0).sqrt();
+        QuakeKernel::new(sampled, grid.radius_m)
+    });
     let chunk_count = 12.min(tectonics.boundaries.len().max(1));
     let chunk_size = tectonics.boundaries.len().div_ceil(chunk_count);
     let partials: Vec<Vec<f32>> = tectonics
@@ -474,8 +482,7 @@ fn earthquakes(input: &HazardIn<'_>) -> Result<(Vec<f32>, Vec<u8>, QuakeOut), Wo
                     visited.fill(0);
                     generation = 1;
                 }
-                let width_km = quake_width(rec);
-                let kernel = &kernels[quake_kernel_index(width_km)];
+                let kernel = &kernels[quake_kernel_index(quake_width(rec))];
                 // Both sides of an interface carry records, so each side carries
                 // half the per-km rate. The belt integral is then the record rate
                 // itself.
@@ -484,8 +491,6 @@ fn earthquakes(input: &HazardIn<'_>) -> Result<(Vec<f32>, Vec<u8>, QuakeOut), Wo
                     &tgrid,
                     rec.cell,
                     tgrid.position(rec.cell),
-                    3.0 * width_km * 1000.0,
-                    width_km,
                     kernel,
                     strength,
                     &mut density,
@@ -529,7 +534,20 @@ fn earthquakes(input: &HazardIn<'_>) -> Result<(Vec<f32>, Vec<u8>, QuakeOut), Wo
             (boundary_mass, planet_area)
         })
         .collect();
-    let boundary_mass: f64 = sums.iter().map(|(mass, _)| *mass).sum();
+    // The planar Gaussian integral differs from the discrete spherical
+    // sum, especially when a belt is narrower than a cell. Preserve the
+    // rate implied by the actual plate contacts across sampling densities.
+    let boundary_mass: f64 = tectonics
+        .boundaries
+        .iter()
+        .map(|rec| 0.5 * quake_unit_rate(rec) * edge_km)
+        .sum();
+    let sampled_mass: f64 = sums.iter().map(|(mass, _)| *mass).sum();
+    let rate_scale = if sampled_mass > 0.0 {
+        QUAKE_CONVERGENT_RATE_KM * boundary_mass / sampled_mass
+    } else {
+        0.0
+    };
     let planet_area_km2: f64 = sums.iter().map(|(_, area)| *area).sum();
     let floor = if planet_area_km2 > 0.0 {
         QUAKE_FLOOR_SHARE * QUAKE_CONVERGENT_RATE_KM * boundary_mass / planet_area_km2
@@ -553,7 +571,7 @@ fn earthquakes(input: &HazardIn<'_>) -> Result<(Vec<f32>, Vec<u8>, QuakeOut), Wo
             let mut near = 0.0;
             for (offset, (rate, hazard)) in rates.iter_mut().zip(hazards).enumerate() {
                 let cell = start + offset;
-                let density = QUAKE_CONVERGENT_RATE_KM * f64::from(*rate) + floor;
+                let density = rate_scale * f64::from(*rate) + floor;
                 *rate = density as f32;
                 *hazard = quantize(1.0 - (-density / saturation).exp());
                 let mass = density * grid.area_m2(cell as u32) / 1.0e6;
@@ -587,8 +605,6 @@ fn splat_quake(
     grid: &CubeSphere,
     start: u32,
     centre: [f64; 3],
-    cutoff: f64,
-    width_km: f64,
     kernel: &QuakeKernel,
     strength: f64,
     density: &mut [f32],
@@ -599,11 +615,13 @@ fn splat_quake(
     queue.clear();
     queue.push_back((start, 0.0f64));
     visited[start as usize] = generation;
+    let width_km = kernel.width_km;
+    let cutoff = 3.0 * width_km * 1000.0;
     let scale = strength / (std::f64::consts::PI * width_km * width_km);
     while let Some((cell, path)) = queue.pop_front() {
         let pos = grid.position(cell);
         let dot = (centre[0] * pos[0] + centre[1] * pos[1] + centre[2] * pos[2]).clamp(-1.0, 1.0);
-        if dot.acos() * grid.radius_m <= cutoff {
+        if dot >= kernel.min_dot {
             let u = (2.0 * (1.0 - dot)).max(0.0).sqrt();
             let index = ((u * kernel.inv_step) as usize).min(kernel.table.len() - 1);
             density[cell as usize] += (scale * kernel.table[index]) as f32;
@@ -628,15 +646,23 @@ fn splat_quake(
 const QUAKE_KERNEL_SAMPLES: usize = 65_536;
 
 struct QuakeKernel {
+    width_km: f64,
+    min_dot: f64,
     table: Vec<f64>,
     inv_step: f64,
 }
 
 impl QuakeKernel {
     fn new(width_km: f64, radius_m: f64) -> Self {
-        let mut table = Vec::with_capacity(QUAKE_KERNEL_SAMPLES);
+        // Chord length is monotonic up to the antipode. Only tabulate
+        // distances inside this belt's support.
+        let max_angle = (3000.0 * width_km / radius_m).min(std::f64::consts::PI);
+        let min_dot = max_angle.cos();
         let step = 2.0 / QUAKE_KERNEL_SAMPLES as f64;
-        for index in 0..QUAKE_KERNEL_SAMPLES {
+        let samples =
+            (((2.0 * (1.0 - min_dot)).sqrt() / step) as usize + 1).min(QUAKE_KERNEL_SAMPLES);
+        let mut table = Vec::with_capacity(samples);
+        for index in 0..samples {
             let u = index as f64 * step;
             let theta = 2.0 * (u * 0.5).asin();
             let distance_km = theta * radius_m / 1000.0;
@@ -648,6 +674,8 @@ impl QuakeKernel {
             table.push(value);
         }
         Self {
+            width_km,
+            min_dot,
             table,
             inv_step: 1.0 / step,
         }

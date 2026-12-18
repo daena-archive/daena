@@ -199,6 +199,125 @@ fn epoch_sanity_more_land_colder_more_ice_and_deterministic() {
 }
 
 #[test]
+fn water_inventory_sweeps_fixed_beds_and_exposes_the_seafloor() {
+    use crate::sealevel::{sea_frame, Target};
+
+    for radius in [1e6, 6_371_000.0, 2e7] {
+        let grid = crate::CubeSphere::new(16, radius).unwrap();
+        let bed: Vec<f32> = (0..grid.cell_count())
+            .map(|i| {
+                // Include tied elevations and a small, deep basin.
+                if i == 0 {
+                    -8000.0
+                } else {
+                    ((i % 11) as f32 - 5.0) * 250.0
+                }
+            })
+            .collect();
+        let domain = vec![0; bed.len()];
+        let mm: Vec<i32> = bed
+            .iter()
+            .copied()
+            .map(crate::elevation_mm_from_m)
+            .collect();
+        let mut previous = vec![0; bed.len()];
+        let (_, tiny) = sea_frame(&grid, &bed, &domain, Target::InventoryM3(1), &|| false).unwrap();
+        assert_eq!(tiny, previous);
+        for level in [-8001, -6000, -750, -50, 0, 390, 1800] {
+            let volume = ocean_volume_at(&grid, &mm, level * 1000).unwrap();
+            let (frame, ocean) =
+                sea_frame(&grid, &bed, &domain, Target::InventoryM3(volume), &|| false).unwrap();
+            assert!(previous.iter().zip(&ocean).all(|(old, new)| old <= new));
+            if volume == 0 {
+                assert!(frame.iter().all(|h| *h > 0.0));
+            } else {
+                for (h, source) in frame.iter().zip(&bed) {
+                    assert!((h - (source - level as f32)).abs() < 0.001);
+                }
+            }
+            previous = ocean;
+        }
+        assert!(previous.iter().all(|&o| o == 1));
+        let progress = CountingProgress::new(3);
+        assert!(matches!(
+            sea_frame(&grid, &bed, &domain, Target::InventoryM3(1), &|| progress
+                .cancelled()),
+            Err(WorldError::Cancelled)
+        ));
+    }
+}
+
+#[test]
+fn water_inventory_extremes_respect_surface_water_availability() {
+    let mut planet = settings(Preset::Frozen, 7, 32);
+    planet.radius_m = 1e6;
+    planet.planet.precipitation_scale = 4.0;
+    planet.planet.axial_tilt_deg = 80.0;
+    let build = |settings: &WorldSettings, target| {
+        crate::generate_with_water_inventory(settings, target, &mut NoProgress).unwrap()
+    };
+    let dry = build(&planet, 0);
+    assert_same_world(&dry, &build(&planet, 1));
+    assert_eq!(dry.reference_water_inventory_m3(), 0);
+    assert!(dry.ocean.iter().all(|&o| o == 0));
+    assert!(dry.climate.p_annual_mm.iter().all(|&p| p == 0.0));
+    assert!(dry.climate_field.s_land.iter().all(|&s| s == 0.0));
+    assert!(dry.hydrology.ice_cover.iter().all(|&i| i == 0));
+    assert!(dry.hydrology.lakes.is_empty() && dry.hydrology.rivers.is_empty());
+    assert!(dry
+        .biome
+        .iter()
+        .all(|&b| crate::biome::Biome::from_u8(b).unwrap().is_desert()));
+
+    for (radius, depth) in [(1e6_f64, 12_000.0), (2e7, 2500.0)] {
+        planet.radius_m = radius;
+        planet.planet.rotation_hours = 72.0;
+        let area = 4.0 * std::f64::consts::PI * radius.powi(2);
+        let target = (area * depth).round() as u64;
+        let wet = build(&planet, target);
+        assert!(wet.reference_water_inventory_m3().abs_diff(target) as f64 / area < 0.002);
+        if depth == 12_000.0 {
+            assert!(wet.ocean.iter().all(|&o| o == 1));
+            assert!(wet.hydrology.lakes.is_empty() && wet.hydrology.rivers.is_empty());
+        }
+    }
+}
+
+#[test]
+fn water_inventory_drives_generation_and_reconstructs_from_the_surface() {
+    let settings = settings(Preset::Earthlike, 7, 64);
+    let area = 4.0 * std::f64::consts::PI * settings.radius_m.powi(2);
+    let build = |depth: f64, threads| {
+        let target = (depth * area).round() as u64;
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .unwrap();
+        let world = pool.install(|| {
+            crate::generate_with_water_inventory(&settings, target, &mut NoProgress).unwrap()
+        });
+        let actual = world.reference_water_inventory_m3();
+        assert!(actual.abs_diff(target) as f64 / area < 0.001);
+        world
+    };
+    let exposed = build(2500.0, 1);
+    let flooded = build(3500.0, 4);
+    assert!(exposed.sea_level_shift_m > 0.0 && flooded.sea_level_shift_m < 0.0);
+    assert_eq!(exposed.tectonics_hash(), flooded.tectonics_hash());
+    assert!(exposed.stats.achieved_land_fraction > flooded.stats.achieved_land_fraction);
+    assert_same_world(&exposed, &build(2500.0, 4));
+    let tectonics = generate_tectonics(&settings, &mut NoProgress).unwrap();
+    let replay = derive_world(
+        &settings,
+        &tectonics,
+        &flooded.source_elevation_mm(),
+        &mut NoProgress,
+    )
+    .unwrap();
+    assert_same_world(&flooded, &replay);
+}
+
+#[test]
 fn cube_inventory_solver_round_trips_millimetres() {
     for resolution in [64, 256] {
         let settings = settings(Preset::Earthlike, 7, resolution);

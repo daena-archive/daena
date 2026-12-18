@@ -49,12 +49,17 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         ..base
     };
     let mut progress = NoProgress;
-    let world = generate(&settings, &mut progress)?;
+    let world = match args.water_m3 {
+        Some(volume) => {
+            daena_worldgen::generate_with_water_inventory(&settings, volume, &mut progress)?
+        }
+        None => generate(&settings, &mut progress)?,
+    };
     // `--hash` is accepted. The elevation hash is always part of the JSON line.
     let _ = args.hash;
     std::fs::create_dir_all(&args.out)?;
     if args.layers.is_empty() {
-        println!("{}", report_json(&world, args.preset));
+        println!("{}", report_json(&world, args.preset, args.water_m3));
         return Ok(());
     }
     let need_shade = args.globe || args.layers.iter().any(|layer| layer.shaded());
@@ -84,7 +89,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             write_png(&args.out.join(name), size, size, &rgb)?;
         }
     }
-    println!("{}", report_json(&world, args.preset));
+    println!("{}", report_json(&world, args.preset, args.water_m3));
     Ok(())
 }
 
@@ -94,6 +99,7 @@ struct Args {
     seed: Option<u64>,
     resolution: Option<u32>,
     land_fraction: Option<f64>,
+    water_m3: Option<u64>,
     plate_count: Option<u32>,
     layout: Option<ContinentLayout>,
     activity: Option<f64>,
@@ -114,6 +120,7 @@ impl Args {
         let mut seed: Option<u64> = None;
         let mut resolution: Option<u32> = None;
         let mut land_fraction: Option<f64> = None;
+        let mut water_m3 = None;
         let mut plate_count: Option<u32> = None;
         let mut layout: Option<ContinentLayout> = None;
         let mut activity: Option<f64> = None;
@@ -162,6 +169,15 @@ impl Args {
                                 WorldError::InvalidSettings("--n is not a u32".to_string())
                             })?,
                     )
+                }
+                "--water-m3" => {
+                    let value = take_value(&mut tokens, &mut index, "--water-m3")?;
+                    water_m3 = Some(value.parse().map_err(|_| {
+                        WorldError::InvalidSettings(
+                            "--water-m3 must be a nonnegative integer volume in cubic metres"
+                                .into(),
+                        )
+                    })?);
                 }
                 "--land" => {
                     land_fraction = Some(
@@ -279,6 +295,7 @@ impl Args {
             seed,
             resolution,
             land_fraction,
+            water_m3,
             plate_count,
             layout,
             activity,
@@ -390,7 +407,7 @@ fn default_layers() -> Vec<Layer> {
     ]
 }
 
-fn report_json(world: &World, preset: Option<Preset>) -> String {
+fn report_json(world: &World, preset: Option<Preset>, water_m3: Option<u64>) -> String {
     let mut out = String::new();
     out.push('{');
     out.push_str("\"settings\":{");
@@ -401,6 +418,10 @@ fn report_json(world: &World, preset: Option<Preset>) -> String {
     push_f64(&mut out, "radius_m", world.settings.radius_m);
     out.push(',');
     push_f64(&mut out, "land_fraction", world.settings.land_fraction);
+    if let Some(volume) = water_m3 {
+        out.push(',');
+        push_u64(&mut out, "water_m3", volume);
+    }
     out.push(',');
     push_u32(&mut out, "plate_count", world.settings.plate_count);
     out.push(',');
@@ -465,6 +486,14 @@ fn report_json(world: &World, preset: Option<Preset>) -> String {
         "sea_level_shift_m",
         f64::from(world.sea_level_shift_m),
     );
+    if water_m3.is_some() {
+        out.push(',');
+        push_u64(
+            &mut out,
+            "reference_capacity_m3",
+            world.reference_water_inventory_m3(),
+        );
+    }
     out.push(',');
     push_f64(
         &mut out,
@@ -570,7 +599,7 @@ fn report_json(world: &World, preset: Option<Preset>) -> String {
     }
     out.push(']');
     out.push(',');
-    push_climate(&mut out, world);
+    push_climate(&mut out, world, water_m3);
     out.push(',');
     push_str(
         &mut out,
@@ -581,7 +610,7 @@ fn report_json(world: &World, preset: Option<Preset>) -> String {
     out
 }
 
-fn push_climate(out: &mut String, world: &World) {
+fn push_climate(out: &mut String, world: &World, water_m3: Option<u64>) {
     let stats = &world.climate.stats;
     out.push_str("\"climate\":{");
     push_f64(out, "t_global_c", stats.t_global_c);
@@ -619,7 +648,7 @@ fn push_climate(out: &mut String, world: &World) {
     out.push_str("},");
     push_str(out, "climate_hash", &world.climate_hash().to_string());
     out.push(',');
-    push_water(out, world);
+    push_water(out, world, water_m3);
     out.push(',');
     push_str(out, "hydrology_hash", &world.hydrology_hash().to_string());
     out.push(',');
@@ -687,7 +716,7 @@ fn push_hazards(out: &mut String, world: &World) {
     out.push('}');
 }
 
-fn push_water(out: &mut String, world: &World) {
+fn push_water(out: &mut String, world: &World, water_m3: Option<u64>) {
     let hydro = &world.hydrology;
     let mut fresh = 0u32;
     let mut saline = 0u32;
@@ -725,7 +754,7 @@ fn push_water(out: &mut String, world: &World) {
             endorheic += lake.inflow_m3;
         }
     }
-    let mut runoff = 0.0;
+    let mut runoff = hydro.glacier_melt_m3;
     let mut glacier = 0.0;
     let mut sheet = 0.0;
     let mut perennial = 0.0;
@@ -735,10 +764,12 @@ fn push_water(out: &mut String, world: &World) {
         max_q = max_q.max(river.max_discharge_m3s);
     }
     let mut land_area = 0.0;
+    let mut ocean_volume = 0.0;
     let mut land_class = [0.0; 26];
     for cell in 0..world.grid.cell_count() {
         let area = world.grid.area_m2(cell as u32);
         if world.ocean.get(cell).copied().unwrap_or(1) == 1 {
+            ocean_volume -= area * f64::from(world.elevation_m[cell]);
             let months = world.climate.sea_ice_months.get(cell).copied().unwrap_or(0);
             if months >= 11 {
                 perennial += area;
@@ -790,6 +821,22 @@ fn push_water(out: &mut String, world: &World) {
     push_f64(out, "salt_flat_area_km2", flat_area / 1.0e6);
     out.push(',');
     push_f64(out, "lake_volume_km3", volume / 1.0e9);
+    out.push(',');
+    push_f64(out, "ocean_volume_km3", ocean_volume / 1.0e9);
+    out.push(',');
+    push_f64(
+        out,
+        "glacier_melt_km3_per_orbit",
+        hydro.glacier_melt_m3 / 1.0e9,
+    );
+    if let Some(reference) = water_m3 {
+        out.push(',');
+        push_f64(
+            out,
+            "ocean_and_lakes_minus_target_km3",
+            (ocean_volume + volume - reference as f64) / 1.0e9,
+        );
+    }
     out.push(',');
     push_f64(out, "max_lake_depth_m", deepest);
     out.push(',');

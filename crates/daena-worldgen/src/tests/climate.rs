@@ -879,6 +879,10 @@ fn orbital_depths_drive_erosion_at_fixed_physical_rates() {
     // Prescribe 1 mm/day in unequal sectors. Cold cells accumulate snow,
     // warm cells have a net evaporative deficit and negative ice balance.
     field.q_wm2.fill(400.0);
+    // One warm rain-fed cell with zero PET isolates the runoff weighting.
+    for month in field.q_wm2.chunks_mut(n) {
+        month[n / 2] = 0.0;
+    }
     for month in field.t_c.chunks_mut(n) {
         month[..n / 2].fill(-20.0);
         month[n / 2..].fill(20.0);
@@ -895,7 +899,9 @@ fn orbital_depths_drive_erosion_at_fixed_physical_rates() {
         ..earth_orbit()
     };
     let base = water(&reference, &mut field);
-    assert!((base.weight[0] - 365.25 / 400.0).abs() < 1e-6);
+    assert!((base.weight[n / 2] - 365.25 / 400.0).abs() < 1e-6);
+    assert!((base.runoff_m_yr[0] + base.ice_m_yr[0] - 0.36525).abs() < 1e-6);
+    assert!(base.runoff_m_yr[0] < 0.001);
     assert!(base.ice_m_yr[0] > 0.0 && base.ice_m_yr[n - 1] < 0.0);
     assert!(base.lake_loss_m_yr[n - 1] > 0.0);
     for orbit_au in [0.5, 2.0] {

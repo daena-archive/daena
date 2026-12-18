@@ -388,6 +388,28 @@ fn boundary_records_cover_both_sides() {
 }
 
 #[test]
+fn quake_rate_integrates_to_plate_sources_across_radii() {
+    for radius_m in [1e6, 2e7] {
+        let settings = WorldSettings {
+            resolution: 32,
+            radius_m,
+            ..Preset::Shattered.settings()
+        };
+        let world = generate(&settings, &mut NoProgress).unwrap();
+        let grid = crate::CubeSphere::new(world.tectonics.n, radius_m).unwrap();
+        let source = world
+            .tectonics
+            .boundaries
+            .iter()
+            .map(crate::hazards::quake_unit_rate)
+            .sum::<f64>();
+        // Two sides per contact, calibrated rate per km and 2% background.
+        let expected = 0.5 * source * grid.cell_size_m() / 1000.0 * 0.013_880_390 * 1.02;
+        assert!((world.hazards.stats.quakes_per_yr / expected - 1.0).abs() < 1e-6);
+    }
+}
+
+#[test]
 fn quake_density_is_smooth_along_belts() {
     let earth = earth_512();
     let rate = &earth.hazards.quake_rate_km2;

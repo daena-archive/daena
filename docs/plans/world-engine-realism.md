@@ -7,7 +7,9 @@ direction reverses. A desert fraction, mean temperature or ice area is never
 a quota. Additional hazards, Atlas and Studio are paused. See the
 [engine plan](world-engine.md) for the wider project.
 
-The next climate question is [how to integrate freeze and thaw](#improving-freeze-and-thaw-integration).
+The [water inventory and margin study](#planetary-water-tectonic-boundaries-and-coasts)
+compares all eight presets. The next climate question is
+[how to integrate freeze and thaw](#improving-freeze-and-thaw-integration).
 The [core priorities after ocean currents](#core-priorities-after-ocean-currents)
 record the preceding work and its measurements.
 
@@ -1195,7 +1197,8 @@ stack had been reordered.
 
 For a given sill and catchment, accumulate local runoff times cell area
 plus the surplus from upstream lakes. Land runoff R already contains
-precipitation P minus actual evapotranspiration AET. A flooded cell
+liquid supply P minus actual evapotranspiration AET. P excludes positive
+snow storage in the [revised budget](#fixed-water-inventory). A flooded cell
 contributes P − PET, so its additional loss is R + PET − P, or PET − AET.
 Charge this loss once, weighted by the area below the sill. Both stages
 ignore elevation differences of 1 mm or less. Only a positive balance
@@ -1792,6 +1795,247 @@ is where the coarse and refined energy budgets begin to diverge.
    time, peak memory, cancellation, worker counts and reconstruction
    before adopting a production schedule.
 
+## Planetary water, tectonic boundaries and coasts
+
+Baseline `0e87a8d`. The terrain changes apply to ordinary generation.
+The water experiment is opt-in. Keep the current product inputs, presets
+and source versions. Reproduce the comparisons from the workspace root with
+
+```sh
+rtk cargo run --release --locked --offline -p daena-worldgen --example realism -- margins 256 7
+rtk cargo run --release --locked --offline -p daena-worldgen --example realism -- earthlike 5 256
+rtk cargo run --release --locked --offline -p daena-worldgen --bin worldgen -- --n 256 --seed 7 --preset earthlike --threads 6 --water-m3 1500000000000000000 --layers none --out /tmp/daena-water
+```
+
+### Fixed water inventory
+
+[`generate_with_water_inventory`](../../crates/daena-worldgen/src/lib.rs)
+takes cubic metres as a separate input. Save that value with the settings
+to repeat a generation. The default solver still targets exposed land.
+In inventory runs the land setting determines the area of continental
+cores. The same water volume controls both erosion climate passes, their
+downscaled surface water and the final sea level. This allows the sea to
+recede below the original rock datum. The published surface retains the
+usual zero at sea level and reconstructs from canonical millimetres.
+
+The [solver](../../crates/daena-worldgen/src/sealevel.rs) integrates
+`area × max(level − bed, 0)` across the cube sphere. Start at the
+area-weighted mean bed height plus the global equivalent water depth.
+Dividing excess volume by wet area lowers the level until the next change
+is under 0.01 mm. The solve uses constant extra storage. Final elevations
+still have millimetre rounding and floating-point limits. A dry world or
+one with less than half a millimetre at the deepest point has no ocean
+cells after rounding.
+
+The [fixed-bed sweep](../../crates/daena-worldgen/src/tests/e2.rs)
+checks inundation from empty to fully submerged, including equal-height
+terraces, a deep pit and radii of 1,000, 6,371 and 20,000 km. Water never
+retreated as the inventory increased. The generated test also compares
+one and four workers and reconstructs the flooded terrain.
+
+All runs below use seed 7 at n = 256 and radius 6,371 km. The first
+two columns show the global equivalent depth in metres implied by the
+same preset land target before and after the terrain changes. The last
+two use a common inventory of 1.5 × 10¹⁸ m³ (about 2,941 m) on the new
+terrain. Land here means area strictly above sea level. The signed
+residual is achieved minus requested capacity divided by planet area.
+
+| Preset | Before m | After m | Land at common volume | Residual mm |
+| --- | ---: | ---: | ---: | ---: |
+| Earthlike | 3,055 | 3,203 | 31.90% | −0.009 |
+| Frozen | 2,925 | 3,064 | 34.56% | −0.012 |
+| Hothouse | 3,195 | 3,383 | 28.01% | +0.143 |
+| Desert | 1,639 | 1,794 | 10.04% | −0.007 |
+| Archipelago | 3,641 | 3,703 | 13.65% | +0.097 |
+| Water world | 4,492 | 4,386 | 4.25% | +0.102 |
+| Pangea | 3,098 | 3,268 | 32.11% | +0.125 |
+| Shattered | 2,449 | 2,543 | 21.57% | +0.042 |
+
+This is the epoch model's **all-cell capacity**. The ocean flood still
+excludes isolated depressions, so some of that capacity can be dry or
+occupied by lakes. For example, Frozen retained 461 disconnected cells
+at or below sea level. The CLI reports `reference_capacity_m3` separately
+from connected ocean and settled lake volumes. Positive
+`ocean_and_lakes_minus_target_km3` means these two stores exceed the
+target. For the common volume above, the largest excess was about
+426,200 km³ on Hothouse (0.028%). A sparse ocean can do much worse.
+Earthlike 7 at n = 64 and 10¹² m³ has a 1,000 km³ target but predicts
+24.81 million km³ of equilibrium lakes. Even a small inflow can fill a
+cold basin over unlimited time. A closed planetary budget needs finite
+[filling times](#open-investigation--basin-geometry-sediment-infill-and-filling-times),
+exchange with the ocean, ice storage and atmospheric water.
+
+At zero inventory, half-saturation initialization previously left
+0.239 mm of precipitation per orbit and 17 river segments on Earthlike
+7 at n = 64. Starting with an empty column and requiring positive water
+depth removes rain, lakes and rivers on all five dry checks (Earthlike,
+Frozen, Hothouse, Desert and Water world). Land recycling cannot exceed
+65% of recent rain or potential evaporation even at 4× precipitation.
+Local runoff draws on liquid precipitation and melted seasonal snow.
+Positive snow balance supplies downhill ice. A cell with a negative
+balance melts the smaller of its remaining melt capacity and the volume
+of ice actually received. Only the surviving ice continues downhill
+as ice. The erosion pass uses this melt in stream power and in the
+pre-cut catchment budget. Published drainage repeats the calculation on
+the final flood receivers before settling lakes. These routes can differ.
+The approximation assumes steady transport within one orbit and has
+no multi-year glacier reservoir. The CLI reports the additional liquid
+supply as `glacier_melt_km3_per_orbit`. At the common volume it was
+803 km³ for Earthlike, 3,055 km³ for Frozen and zero for Hothouse.
+
+Before precipitation is available, the snow albedo model limits land
+cover using ocean area and depth, nominal evaporation over one cover
+half-life and a 10 mm water-equivalent reflective layer. This is a
+global supply estimate. It does not locate individual snow storms.
+On Earthlike 7 at n = 64 the dry and 10¹² m³ temperatures now differ
+by 1.7 K. Previously a tiny ocean could trigger near-global snow cover.
+
+The erosion domain and its base level also remain fixed. An exposed
+abyssal plain has no history of subaerial incision. Separate the supply
+of continental crust from the land setting before proposing a product
+control. Very large wet planets can exceed the existing u64 m³ range.
+
+### Boundary geometry and coastal response
+
+[Tectonics](../../crates/daena-worldgen/src/tectonics.rs) adds regional
+bends to the weighted plate partition. Their scale is at most 350 km
+or 12% of planet radius. When that scale spans fewer than six cells,
+the warp weakens and its wavelength increases. Boundary contacts use
+edge neighbours across cube corners. Continental cores move 30% of the
+way toward their unwarped plate site, capped at 30% of core radius.
+The outlines can cross plate boundaries. Changing the plate count alone
+now moves continental cores on the Archipelago test.
+
+The previous six percentage point allowance for submerged crust is now
+an estimate from the perimeter of the provisional continental mask.
+Count exposed edges, approximate their lengths with the square root of
+cell area and apply π/4 for grid orientation. A nominal 125 km band
+sets the extra crust area, capped at a quarter of the remaining sphere.
+The ranked crust field distributes that area. Near plate boundaries,
+the offshore slope narrows from 200 to 80 km and the inland rise from
+400 to 140 km. These are model parameters. Distance to a boundary is
+only a proxy for activity and sediment supply remains unmodelled.
+
+The [realism example](../../crates/daena-worldgen/examples/realism.rs)
+counts boundary cells at the same resolution as a proxy for trace
+length. Shelf width is the mean grid distance to water at least 200 m
+deep from coastal ocean cells adjoining continental land. Near means
+within 250 km of a plate boundary. Far includes the remaining continental
+coasts. Enclosed bays and straits can produce long paths. One grid step
+is about 39 km. Each pair below compares the default land-target runs.
+
+| Preset | Boundary cells | Near km | Far km | Shallow share of ocean |
+| --- | ---: | ---: | ---: | ---: |
+| Earthlike | 7,724 → 7,981 | 503 → 240 | 816 → 411 | 8.8 → 4.0% |
+| Frozen | 7,724 → 7,981 | 220 → 117 | 616 → 349 | 8.8 → 4.1% |
+| Hothouse | 7,724 → 7,981 | 402 → 227 | 878 → 391 | 8.6 → 3.6% |
+| Desert | 7,724 → 7,981 | 166 → 125 | 790 → 439 | 14.7 → 5.8% |
+| Archipelago | 11,347 → 11,749 | 282 → 144 | 689 → 418 | 7.5 → 3.3% |
+| Water world | 9,238 → 9,561 | 61 → 362 | 75 → 243 | 1.4 → 1.3% |
+| Pangea | 5,971 → 6,167 | 543 → 100 | 1,076 → 357 | 8.6 → 2.9% |
+| Shattered | 13,293 → 13,713 | 357 → 313 | 612 → 472 | 10.3 → 5.4% |
+
+Small islands cover 10,000 to <100,000 km² and large islands cover
+100,000 to <3 million km². The rift column measures the longest connected
+subsiding continental trough. Highland share includes land above 1,000 m.
+
+| Preset | Small islands | Large islands | Rift km | Highland share |
+| --- | ---: | ---: | ---: | ---: |
+| Earthlike | 7 → 4 | 0 → 0 | 523 → 500 | 21.1 → 24.4% |
+| Frozen | 6 → 5 | 0 → 0 | 523 → 507 | 28.7 → 28.9% |
+| Hothouse | 12 → 9 | 0 → 0 | 483 → 500 | 12.9 → 11.4% |
+| Desert | 12 → 2 | 1 → 1 | 901 → 630 | 49.3 → 52.2% |
+| Archipelago | 17 → 45 | 0 → 0 | 551 → 397 | 19.5 → 13.1% |
+| Water world | 12 → 22 | 6 → 5 | 178 → 136 | 22.3 → 9.2% |
+| Pangea | 8 → 4 | 0 → 1 | 534 → 555 | 26.5 → 34.8% |
+| Shattered | 36 → 60 | 3 → 0 | 588 → 588 | 32.2 → 35.7% |
+
+These shifts vary with the world. Water world reverses the near/far
+width difference. Shattered loses its three large islands while gaining
+small ones. No island quotas or new volcanic platforms were added.
+Earthlike 7's longest qualifying rift lake shrank from 740 to 551 km,
+but its elongation range fell from 7.4–10.1 to 1.3–5.8. Earthlike 5
+went from zero to five qualifying rift lakes, the longest 323 km.
+Its largest lake overall grew from 2.54 to 2.81 million km² even as
+lake share fell from 6.6% to 5.1%. Investigate interior sills and
+basin geometry before interpreting those outlines.
+
+Moving the shelf break half a cell offshore in a trial removed shallow
+water from coarse cells wider than the slope. At n = 64 the Frozen
+and Earthlike temperature difference fell below the existing 8 K
+preset check. Retaining the first offshore cell at the shelf break
+restored the contrast. Resolving the slope within a cell remains open.
+
+The revised boundaries also exposed a sampling problem in the existing
+earthquake belts. At n = 512, two adjacent high-rate cells had a density
+ratio of 2.617, exceeding the smoothness check of 2.6. The tectonic grid
+has a nominal 39 km cell at this radius and the narrowest belt has
+a 40 km Gaussian width. Approximate cell averaging by adding the cell
+footprint variance to the Gaussian variance on each axis. The resulting
+squared width is the physical squared width plus cell size squared
+divided by six. Use it for the kernel, cutoff and normalization.
+The smoothness, rate calibration and resolution checks pass. On
+Earthlike 7 at n = 256, revised plate geometry raised the estimated
+annual M ≥ 5 rate from 1,500.0 to 1,537.5. Cell averaging alone gave
+1,537.4. Normalizing the sampled density to the integrated contact
+rate gives 1,541.6. At both 1,000 and 20,000 km radius the integral
+including the 2% background agrees with the sources to one part per
+million. The physical rate coefficients stay fixed.
+
+### Generation cost with revised margins
+
+Alternating release CLI runs on macOS with six workers and no layers.
+Each pair gives medians for `0e87a8d` and the land-target generator
+before routing glacier melt. The timing columns use the CLI report. Peak RSS comes from
+`time -l`. Earthlike 7 at n = 256 has seven runs per build to check a
+small initial slowdown. The other land targets have three per build.
+
+| Preset, seed, n | Tectonics ms | Final sea level ms | Generation ms | Peak RSS MiB |
+| --- | ---: | ---: | ---: | ---: |
+| Earthlike 7, 256 | 130 → 125 | 5.3 → 4.8 | 744 → 737 | 119.3 → 117.1 |
+| Shattered 7, 256 | 172 → 145 | 5.6 → 4.8 | 822 → 811 | 120.1 → 117.3 |
+| Earthlike 5, 512 | 134 → 127 | 21.9 → 19.2 | 1,144 → 1,094 | 258.4 → 249.3 |
+| Earthlike 7, 1024 | 131 → 127 | 92.1 → 73.1 | 2,670 → 2,605 | 894.5 → 842.0 |
+
+For the experimental path the baseline is the initial implementation
+before review. Earthlike 7 with zero inventory at n = 512 fell from
+1,075 to 885 ms and 284.0 to 255.5 MiB over three pairs. At n = 1024
+with 1.63 × 10¹⁸ m³, seven pairs gave 2,555 to 2,550 ms and 841.3 to
+838.4 MiB. The latter differences are within run-to-run variation.
+The largest observed cancellation gaps at n = 512 were 52 ms during
+generation and 26 ms during reconstruction against a 100 ms budget.
+
+After routing glacier melt, repeat the comparison against `0e87a8d`
+with the same release settings. The ice and water passes reuse
+existing discharge and drainage storage. The optimized erosion pass
+reproduced the field hashes from the first melt implementation in
+all three cases.
+
+| Preset, seed, n | Runs per build | Melt km³ per orbit | Generation ms | Peak RSS MiB |
+| --- | ---: | ---: | ---: | ---: |
+| Earthlike 7, 256 | 5 | 270 | 767 → 747 | 118.2 → 113.6 |
+| Frozen 7, 256 | 3 | 2,565 | 791 → 779 | 118.6 → 116.7 |
+| Earthlike 7, 1024 | 3 | 969 | 2,653 → 2,545 | 892.4 → 836.9 |
+
+The melt total is sensitive to resolution. Finer terrain changes the
+accumulation area, available downhill paths and the locations where
+ice reaches water. Check the balance on a fixed bed at multiple
+resolutions before using the totals for long-term ice storage.
+
+The first terrain pass pushed a smaller Earthlike erosion domain below
+the parallel threshold at n = 256. One matched generation spent 124 ms
+on that level. Starting parallel work at six 16,384-cell chunks instead
+of eight brought it to 76 ms with matching field hashes. The plate
+search rejects distant sites using a chord bound before evaluating the
+exact angle. The connectivity flood and crust construction run together.
+The land-target solve selects weighted height bins in three passes and
+resolves terraces in descending cell order. Its 16 KiB histogram replaces
+a 24 MiB cell index at n = 1024. The inventory solver uses repeated
+area sums in place of sorting.
+Reporting the canonical inventory also avoids a second elevation buffer.
+These figures include changed geography and subsequent climate work and
+measure generation only. The extra inventory report follows the CLI timer.
+
 ## Recommended experiments
 
 1. **Seasonal transport.** Start with [freeze and thaw integration](#improving-freeze-and-thaw-integration).
@@ -1804,9 +2048,10 @@ is where the coarse and refined energy budgets begin to diverge.
 3. **Lakes.** Follow the [basin geometry, sediment infill and filling
    times investigation](#open-investigation--basin-geometry-sediment-infill-and-filling-times).
    Protect deep glacial and tectonic lakes.
-4. **Tectonics and coasts.** Inspect boundary curvature and crust placement
-   before another island experiment. Measure both island size classes,
-   rift shapes, shelf widths by margin type and highland area together.
+4. **Tectonics and coasts.** Repeat the [margin measurements](#boundary-geometry-and-coastal-response)
+   across seeds and resolutions. Check Water world's near-boundary
+   shelves, Shattered's large islands and rift lake elongation. Separate
+   long distances through straits from wide open shelves.
 5. **Ice, epochs and planet settings.** Measure the gap between scheduled
    and settled ice area across rotation rates and orbital periods.
    Compare imposed and realised temperature change,
@@ -1814,8 +2059,9 @@ is where the coarse and refined energy budgets begin to diverge.
    [history.rs](../../crates/daena-physical/src/history.rs), investigate
    offsets shorter than one integration step and longer than the 4,096-step
    limit. The first can overshoot the requested year and the second can
-   collapse the remaining history into one update. Compare generation
-   from a water inventory with the current target land fraction.
+   collapse the remaining history into one update. Extend the
+   [inventory experiment](#fixed-water-inventory) to account for
+   disconnected basins, ice and an evolving erosion base level.
    [Epoch limitations](world-engine.md#epochs) also cover plate motion,
    spatial ice loading and slow geological drivers.
 

@@ -345,6 +345,7 @@ project.atlasStudioInspect = async () => ({
   hits: [{ kind: "physical-river", id: reading.id, label: "North Fork", layerId: "rivers", derived: false }],
   surface: {
     river: reading,
+    geology: { material: "Volcanic rock", setting: "Volcanic arc" },
     surface: "land",
     climate: "forest",
     elevationMm: 20000,
@@ -358,7 +359,7 @@ await tick();
 right.target.querySelector("#atlas-studio-map").dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter" }));
 await settle();
 const place = right.target.querySelector("#atlas-pane-inspect .place");
-for (const value of ["120 m", "2.3 m", "0.75 m/s", "207 m³/s", "90° from north"]) {
+for (const value of ["120 m", "2.3 m", "0.75 m/s", "207 m³/s", "90° from north", "Volcanic rock", "Volcanic arc"]) {
   assert.ok(place.textContent.includes(value), value);
 }
 assert.equal(place.querySelector(".flow-arrow").style.transform, "rotate(90deg)");
@@ -371,6 +372,7 @@ right.target.querySelector("#atlas-tab-inspect").click();
 await tick();
 assert.equal(right.target.querySelector(".flow-arrow"), null);
 assert.ok(!right.target.textContent.includes("North Fork"));
+assert.ok(right.target.textContent.includes("Volcanic arc"));
 await unmount(left.component);
 await unmount(right.component);
 // A feature inserted later (or reinserted during an edit) cannot cover a higher layer.

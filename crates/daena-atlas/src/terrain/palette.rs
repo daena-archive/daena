@@ -47,8 +47,6 @@ pub(super) const FOREST_BOREAL_SRGB: [u8; 3] = [38, 54, 36];
 pub(super) const FOREST_TEMPERATE_SRGB: [u8; 3] = [50, 70, 38];
 pub(super) const FOREST_TROPICAL_SRGB: [u8; 3] = [32, 60, 28];
 pub(super) const SAND_BARE_SRGB: [u8; 3] = [204, 172, 124];
-pub(super) const RED_BROWN_SRGB: [u8; 3] = [170, 118, 82];
-pub(super) const GREY_ROCK_SRGB: [u8; 3] = [120, 112, 104];
 pub(super) const OCEAN_SHELF_SRGB: [u8; 3] = [38, 96, 116];
 pub(super) const REEF_SRGB: [u8; 3] = [52, 128, 124];
 pub(super) const OCEAN_MID_SRGB: [u8; 3] = [14, 50, 88];
@@ -135,9 +133,14 @@ pub(super) fn vegetation_targets(id: u8) -> (f64, f64) {
 }
 
 pub(super) fn biome_linear(id: u8) -> [f64; 3] {
-    let biome = Biome::from_u8(id);
-    let srgb = biome.and_then(land_albedo_srgb).unwrap_or(ROCK_SRGB);
-    srgb_to_linear(srgb)
+    // Four biome taps per land pixel. Convert the byte palette once.
+    static LINEAR: std::sync::LazyLock<[[f64; 3]; 256]> = std::sync::LazyLock::new(|| {
+        std::array::from_fn(|id| {
+            let biome = Biome::from_u8(id as u8);
+            srgb_to_linear(biome.and_then(land_albedo_srgb).unwrap_or(ROCK_SRGB))
+        })
+    });
+    LINEAR[id as usize]
 }
 
 #[cfg(test)]
@@ -161,8 +164,6 @@ mod tests {
             FOREST_TEMPERATE_SRGB,
             FOREST_TROPICAL_SRGB,
             SAND_BARE_SRGB,
-            RED_BROWN_SRGB,
-            GREY_ROCK_SRGB,
             OCEAN_SHELF_SRGB,
             REEF_SRGB,
             OCEAN_MID_SRGB,

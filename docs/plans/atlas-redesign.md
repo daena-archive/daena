@@ -23,10 +23,10 @@ makes geography, not who owns it.
 
 ## Delivery order
 
-[Atlas 8a](#8a-river-geometry) brings the engine's river sections to
-Studio and regional Imagery exports. Continue with [8b, material and
-structure](#atlas-and-studio-priorities). The next three sections
-record the earlier deliveries.
+[Atlas 8a](#8a-river-geometry) and [8b](#8b-material-and-structure)
+bring river geometry and geology to Studio and regional Imagery exports.
+Continue with [8c, vegetation and snow](#atlas-and-studio-priorities).
+The next three sections record the earlier deliveries.
 
 ### 3c. Preserve the visible layers
 
@@ -136,7 +136,7 @@ and use the same captured world, epoch and layer selection throughout.
 | Order | Outcome | What to verify |
 | --- | --- | --- |
 | [8a](#8a-river-geometry) | Draw the [engine’s river sections](world-engine-realism.md#river-geometry). Vary width and depth along each channel. Show speed, direction and discharge in Studio. | At close zoom use local metres per pixel, including planetary radius and latitude. Keep overview lines legible and joins continuous at tributaries, mouths, tile edges and the antimeridian. |
-| 8b | Let exposed material and tectonic structure guide rock colour, texture and relief detail. | Compare shields, volcanic arcs, sandstone, shale and sediment under comparable climate. Preserve canonical elevations and drainage. |
+| [8b](#8b-material-and-structure) | Let exposed material and tectonic structure guide rock colour, texture and relief detail. | Compare shields, volcanic arcs, sandstone, shale and sediment under comparable climate. Preserve canonical elevations and drainage. |
 | 8c | Use the planet's temperature extremes, elevation response and moisture for vegetation, snow and treelines. | Compare worlds with different gravity, pressure, tilt and maritime exposure. |
 | 8d | Add a season control independent of epoch, seasonal snow, sea ice cover and thickness, ice edges, vegetation and wind. | Match local seasons to orbital timing. Keep river dimensions at orbital mean until seasonal flows exist. |
 | 8e | Show bathymetric structure, contrasting margins, islands, currents and marine temperature. | Preserve water connectivity and distinguish shelves, trenches and deep basins. Defer regional salinity colours until regional budgets exist. |
@@ -164,6 +164,29 @@ and bearing follow the local downstream tangent of the displayed curve.
 The source cell identifies the river for naming. Small generated streams
 remain illustrative. Seasonal flow, surveyed bank profiles and floodplain
 dynamics remain outside this stage.
+
+### 8b. Material and structure
+
+Use the engine's static material map across epochs. In Imagery, distinguish
+crystalline basement, dark volcanic rock, warmer sandstone, muted shale
+and loose sediment on exposed ground. Let moisture darken rock. Suggest
+bedding on resolved sandstone and shale slopes. These colours and textures
+are illustrative. The model does not resolve individual minerals, beds
+or local weathering history.
+
+Use plate motion and distance from the local contact or overriding
+volcanic front to accentuate broken rock. Where belts overlap, use the
+stronger influence for shading and report the local contact at the plate
+edge. Loose fill softens relief.
+Keep this shading separate from elevation, slope, drainage, shorelines
+and ice extent. Elevation retains its height palette. Regional Imagery
+uses the same ground colours, texture and shading as Studio.
+
+Inspect reports the native material and regional tectonic setting on
+ice-free land. Imagery blends contacts, so a point near a boundary can
+show a mixture. Crystalline rock also occurs in collisions, and volcanic
+rock occurs away from arcs. Reserve a categorical geology layer for
+stage 9.
 
 ### Earlier roadmap commitments
 
@@ -474,12 +497,15 @@ served by the terrain renderer up to zoom 12. A Studio session is either
 
 - **Terrain sessions** build `AtlasTerrain` from the physical tools' shared
   `ToolSurface` LRU. They cache at most two terrains, one per (map, identity,
-  generation, epoch), and imagery and relief share one. At n=1024 a terrain
-  owns about 246 MiB. Terrain sessions never run the legacy prepare, which
+  generation, epoch), and imagery and relief share one. At n=1024 the
+  terrain's per-cell arrays use 216 MiB, excluding river geometry and
+  caches. Biomes, lake IDs and the native geology grid stay on the shared
+  tool surface. Terrain sessions never run the legacy prepare, which
   peaks at about 1.6 GB.
 - **Inspect and region proposal** read the terrain's `ToolSurface`. The
-  inspect readout shows the detailed elevation, the cell's climate and
-  nearby engine river measurements. It has no winds, seasonal climate,
+  inspect readout shows the detailed elevation, the cell's climate,
+  geology on ice-free land and nearby engine river measurements.
+  It has no winds, seasonal climate,
   storms, generated stream measurements or orometry.
 - **Vectors** include the phase 3b coastline, lakes, rivers and contours,
   phase 2b streams and the existing graticule. Imagery turns rivers and

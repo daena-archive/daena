@@ -6,14 +6,11 @@ use super::noise::sample_octave;
 use super::palette::{
     biome_linear, is_ice_biome, linear_to_srgb, srgb_to_linear, ALPINE_SRGB, BARE_ICE_SRGB,
     BEACH_SRGB, BLUE_ICE_SRGB, FOREST_BOREAL_SRGB, FOREST_TEMPERATE_SRGB, FOREST_TROPICAL_SRGB,
-    GRASS_DRY_SRGB, GRASS_LUSH_SRGB, GREY_ROCK_SRGB, HAZE_SRGB, ICE_DIRT_SRGB, LAKE_DEEP_SRGB,
-    LAKE_SHALLOW_SRGB, MORAINE_SRGB, OCEAN_DEEP_SRGB, OCEAN_MID_SRGB, OCEAN_SHELF_SRGB,
-    PACK_ICE_SRGB, RED_BROWN_SRGB, REEF_SRGB, SALT_CRUST_SRGB, SALT_LAKE_SRGB, SAND_BARE_SRGB,
-    SNOW_SRGB, TREE_CLUMP_SRGB, TUNDRA_SRGB,
+    GRASS_DRY_SRGB, GRASS_LUSH_SRGB, HAZE_SRGB, ICE_DIRT_SRGB, LAKE_DEEP_SRGB, LAKE_SHALLOW_SRGB,
+    MORAINE_SRGB, OCEAN_DEEP_SRGB, OCEAN_MID_SRGB, OCEAN_SHELF_SRGB, PACK_ICE_SRGB, REEF_SRGB,
+    SALT_CRUST_SRGB, SALT_LAKE_SRGB, SNOW_SRGB, TREE_CLUMP_SRGB, TUNDRA_SRGB,
 };
-use super::render::{
-    direction_from_lon_lat, mercator_latitude, mercator_longitude, mercator_world_px,
-};
+use super::render::{longitude_axes, mercator_latitude, mercator_world_px};
 use super::{octave_fade, smoothstep, unit, AtlasTerrain, TerrainCover};
 use daena_physical::products::Biome;
 
@@ -24,7 +21,6 @@ const SUN_ALTITUDE_DEG: f64 = 35.0;
 const SUN_AZIMUTH_DEG: f64 = 315.0;
 const LAPSE_C_PER_KM: f64 = 6.5;
 const HUE_WAVELENGTHS_M: [f64; 3] = [4_000.0, 600.0, 80.0];
-const LITHOLOGY_WAVELENGTHS_M: [f64; 2] = [30_000.0, 6_000.0];
 const SNOW_WAVELENGTHS_M: [f64; 2] = [2_000.0, 400.0];
 /// Warmest dithered snow line, plus the smoothstep shoulder.
 const SNOW_SKIP_C: f64 = 2.2;
@@ -77,7 +73,7 @@ pub(super) fn render_window(
     let sun = sun_direction();
     let radius = terrain.radius_m();
     let sea_m = terrain.sea_level_m();
-    let gx0_f = f64::from(gx0);
+    let columns = longitude_axes(f64::from(gx0), buf_w, scale, world);
     let gy0_f = f64::from(gy0);
     let scale_f = scale as f64;
 
@@ -90,14 +86,14 @@ pub(super) fn render_window(
         .for_each(|(row, row_samples)| {
             let gy = gy0_f + (row as f64 - halo as f64 + 0.5) / scale_f;
             let lat = mercator_latitude(gy, world);
+            let (sin_lat, cos_lat) = lat.sin_cos();
             let ground = ground_or_zero(z, lat, radius);
             let mut detail = super::RowDetail::default();
             for (col, sample) in row_samples.iter_mut().enumerate() {
-                let gx = gx0_f + (col as f64 - halo as f64 + 0.5) / scale_f;
-                let lon = mercator_longitude(gx, world);
+                let [x, y] = columns[col];
                 *sample = terrain
                     .elevation_parts(
-                        unit(direction_from_lon_lat(lon, lat)),
+                        unit([cos_lat * x, cos_lat * y, sin_lat]),
                         ground,
                         true,
                         &mut detail,
@@ -113,6 +109,7 @@ pub(super) fn render_window(
             let buf_row = y + halo;
             let gy = gy0_f + (y as f64 + 0.5) / scale_f;
             let lat = mercator_latitude(gy, world);
+            let (sin_lat, cos_lat) = lat.sin_cos();
             let ground = ground_or_zero(z, lat, radius).max(1e-6);
             for x in 0..out_w {
                 let col = x + halo;
@@ -121,9 +118,8 @@ pub(super) fn render_window(
                 let west = samples[buf_row * buf_w + col - halo];
                 let north = samples[(buf_row - halo) * buf_w + col];
                 let south = samples[(buf_row + halo) * buf_w + col];
-                let gx = gx0_f + (x as f64 + 0.5) / scale_f;
-                let lon = mercator_longitude(gx, world);
-                let direction = unit(direction_from_lon_lat(lon, lat));
+                let [cx, cy] = columns[col];
+                let direction = unit([cos_lat * cx, cos_lat * cy, sin_lat]);
                 let (cells, weights) = terrain.surface().bilinear_stencil(direction);
                 let centre = terrain.classify_weights(direction, height, cells, weights, ground);
                 let rgb = shade_pixel(
@@ -176,6 +172,18 @@ struct Shade {
     sea_m: f64,
 }
 
+impl Shade {
+    // Central differences can cancel at ridges and valley bottoms. Fade
+    // bedding when either side of the pixel spans too much of a layer.
+    fn vertical_span(&self, slope: f64) -> f64 {
+        (slope * self.ground)
+            .max((self.east - self.height).abs())
+            .max((self.west - self.height).abs())
+            .max((self.north - self.height).abs())
+            .max((self.south - self.height).abs())
+    }
+}
+
 fn shade_pixel(
     terrain: &AtlasTerrain,
     cells: [u32; 4],
@@ -191,16 +199,25 @@ fn shade_pixel(
     let ice_w = super::ice_weight_of(terrain, cells, weights);
     // Valley occlusion reads as a dark ring on the ice edge. Drop it there.
     let ao_scale = 1.0 - smoothstep(0.04, 0.40, ice_w);
-    let light = imagery_light(dzdx, dzdy, shade.exaggeration, bowl, shade.sun, ao_scale);
+    let lighting = |gain| {
+        imagery_light(
+            dzdx,
+            dzdy,
+            shade.exaggeration * gain,
+            bowl,
+            shade.sun,
+            ao_scale,
+        )
+    };
     let depth = shade.sea_m - shade.height;
     if shade.cover == TerrainCover::Ocean && depth > slope * shade.ground + 0.5 {
         let colour = haze_colour(
-            ocean_linear(terrain, &shade, cells, weights, light),
+            ocean_linear(terrain, &shade, cells, weights, lighting(1.)),
             shade.z,
         );
         return encode(colour);
     }
-    let mut albedo = land_albedo(terrain, &shade, p, slope, bowl, ice_w);
+    let (mut albedo, relief) = land_albedo(terrain, &shade, p, slope, bowl, ice_w);
     let climate = bilinear_climate(terrain, cells, weights);
     let summer = summer_temperature(climate.temp_c, shade.lat, climate.elevation_m, shade.height);
     let extent = if shade.cover == TerrainCover::Land {
@@ -244,6 +261,8 @@ fn shade_pixel(
         let ice_alb = ice_surface(terrain, p, shade.ground, summer, cells, weights);
         albedo = lerp3(albedo, ice_alb, ice_cover);
     }
+    let exposed = bare * (1. - ice_cover) * (1. - fringe);
+    let light = lighting(1. + exposed * (relief - 1.));
     let mut colour = mul_light(albedo, light);
     colour = blend_water(terrain, colour, &shade, cells, weights, slope, light);
     encode(haze_colour(colour, shade.z))
@@ -306,7 +325,7 @@ fn bilinear_field(terrain: &AtlasTerrain, cells: [u32; 4], weights: [f64; 4]) ->
         field.temp_c += weight * f64::from(terrain.temp_c[index]);
         field.moisture += weight * f64::from(terrain.moisture[index]);
         field.elevation_m += weight * f64::from(terrain.elevation_m[index]);
-        let biome_id = terrain.biome[index];
+        let biome_id = terrain.surface.biome_class[index];
         let palette = biome_linear(biome_id);
         field.palette[0] += weight * palette[0];
         field.palette[1] += weight * palette[1];
@@ -345,7 +364,7 @@ fn land_albedo(
     slope: f64,
     bowl: f64,
     ice_w: f64,
-) -> [f64; 3] {
+) -> ([f64; 3], f64) {
     let warped = warp_direction(terrain, p, shade.ground);
     let (cells, weights) = terrain.surface().bilinear_stencil(warped);
     let field = bilinear_field(terrain, cells, weights);
@@ -379,17 +398,32 @@ fn land_albedo(
         treeline * forest_share,
     );
     let bare_w = 1.0 - veg;
-    let bare = if bare_w > 0.02 {
-        bare_colour(terrain, warped, shade.ground, summer, moisture)
+    let (broad, canopy, canopy_on) = grain_noise(terrain, warped, shade.ground);
+    let (bare, relief) = if bare_w > 0.02 {
+        let rock = super::geology::Rock::sample(terrain.surface(), warped);
+        let relief = if shade.cover == TerrainCover::Land {
+            1. + (rock.relief - 1.) * bare_w * (1. - field.salt_w)
+        } else {
+            1.
+        };
+        (
+            rock.bare(
+                shade.height,
+                slope,
+                shade.vertical_span(slope),
+                moisture,
+                (broad + 0.6 * breakup).clamp(-1., 1.),
+            ),
+            relief,
+        )
     } else {
-        vegetation
+        (vegetation, 1.)
     };
     let mut albedo = lerp3(bare, vegetation, veg);
     albedo = lerp3(albedo, field.palette, 0.20);
     if field.wet_w > 0.0 {
         albedo = scale3(albedo, 1.0 - 0.25 * field.wet_w);
     }
-    let (broad, canopy, canopy_on) = grain_noise(terrain, warped, shade.ground);
     if field.salt_w > 0.0 {
         let crust = scale3(srgb_to_linear(SALT_CRUST_SRGB), 1.0 + 0.04 * broad);
         albedo = lerp3(albedo, crust, field.salt_w);
@@ -414,9 +448,9 @@ fn land_albedo(
     } else {
         broad
     };
-    // Bare and sparse ground carries ±12%. Closed canopy stays near ±7%.
+    // Bare grain is already in the material albedo.
     let sparse = 1.0 - smoothstep(0.25, 0.70, veg);
-    let amp = 0.07 + 0.05 * sparse.max(forest_share);
+    let amp = (0.07 + 0.05 * sparse.max(forest_share)) * veg;
     let hue = faded_noise(
         &terrain.green_hue_octaves,
         &HUE_WAVELENGTHS_M,
@@ -432,7 +466,7 @@ fn land_albedo(
     if field.open_w > 0.35 {
         albedo = apply_patches(terrain, albedo, warped, shade.ground, field.open_w, veg);
     }
-    albedo
+    (albedo, relief)
 }
 
 fn forest_colour(summer_c: f64) -> [f64; 3] {
@@ -442,35 +476,6 @@ fn forest_colour(summer_c: f64) -> [f64; 3] {
     let warm = smoothstep(10.0, 18.0, summer_c);
     let hot = smoothstep(18.0, 26.0, summer_c);
     lerp3(lerp3(boreal, temperate, warm), tropical, hot)
-}
-
-fn bare_colour(
-    terrain: &AtlasTerrain,
-    p: [f64; 3],
-    ground: f64,
-    summer_c: f64,
-    moisture: f64,
-) -> [f64; 3] {
-    let lith = faded_noise(
-        &terrain.lithology_octaves,
-        &LITHOLOGY_WAVELENGTHS_M,
-        p,
-        ground,
-        terrain.radius_m(),
-    );
-    let mut t = (lith * 0.5 + 0.5).clamp(0.0, 1.0);
-    let cold = smoothstep(8.0, -2.0, summer_c) * (1.0 - smoothstep(0.15, 0.7, moisture));
-    t *= 1.0 - 0.8 * cold;
-    let grey = srgb_to_linear(GREY_ROCK_SRGB);
-    let red = srgb_to_linear(RED_BROWN_SRGB);
-    let sand = srgb_to_linear(SAND_BARE_SRGB);
-    // Sand is the middle of the range; red-brown only reaches 60% at the far
-    // end, so a continent does not read as one orange slab.
-    if t < 0.5 {
-        lerp3(grey, sand, t * 2.0)
-    } else {
-        lerp3(sand, red, (t - 0.5) * 1.2)
-    }
 }
 
 fn apply_beach(
@@ -520,7 +525,7 @@ fn blend_water(
             ocean_linear(terrain, shade, cells, weights, light),
         )
     } else if let Some(lake) = shade.lake {
-        let biome = Biome::from_u8(terrain.biome[lake.cell]);
+        let biome = Biome::from_u8(terrain.surface.biome_class[lake.cell]);
         let colour = if matches!(biome, Some(Biome::SaltLake | Biome::SaltFlat)) {
             salt_lake_colour(lake.depth, light)
         } else {
@@ -578,7 +583,7 @@ fn shelf_reef_weight(terrain: &AtlasTerrain, cells: [u32; 4], weights: [f64; 4])
         if terrain.ocean[index] == 0 {
             continue;
         }
-        match Biome::from_u8(terrain.biome[index]) {
+        match Biome::from_u8(terrain.surface.biome_class[index]) {
             Some(Biome::Shelf) => shelf += weights[slot],
             Some(Biome::Reef) => reef += weights[slot],
             _ => {}
@@ -601,7 +606,7 @@ pub(super) fn pack_ice(
         if terrain.ocean[index] == 0 {
             continue;
         }
-        let biome = Biome::from_u8(terrain.biome[index]);
+        let biome = Biome::from_u8(terrain.surface.biome_class[index]);
         if terrain.ice[index] != 0 || biome == Some(Biome::SeaIcePerennial) {
             perennial += weights[slot];
         }
@@ -873,7 +878,7 @@ fn ice_classes(terrain: &AtlasTerrain, cells: [u32; 4], weights: [f64; 4]) -> (f
     for slot in 0..4 {
         let index = cells[slot] as usize;
         let weight = weights[slot];
-        if Biome::from_u8(terrain.biome[index]) == Some(Biome::IceSheet) {
+        if Biome::from_u8(terrain.surface.biome_class[index]) == Some(Biome::IceSheet) {
             sheet += weight;
         }
         if terrain.ice_interior[index] != 0 {
@@ -1220,6 +1225,91 @@ fn scale3(rgb: [f64; 3], factor: f64) -> [f64; 3] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn outcrop(direction: [f64; 3]) -> Shade {
+        Shade {
+            direction,
+            cover: TerrainCover::Land,
+            lake: None,
+            ice: Default::default(),
+            height: 960.,
+            east: 962.,
+            west: 958.,
+            north: 960.,
+            south: 960.,
+            ground: 10.,
+            lat: direction[2].asin(),
+            exaggeration: 1.,
+            sun: sun_direction(),
+            z: 12,
+            sea_m: 0.,
+        }
+    }
+
+    #[test]
+    fn bedding_fades_at_unresolved_ridges_and_valleys() {
+        let mut face = outcrop([1., 0., 0.]);
+        assert_eq!(face.vertical_span(0.2), 2.);
+        // The east-west gradient stays the same even on a narrow crest.
+        for height in [870., 1050.] {
+            face.height = height;
+            assert!(face.vertical_span(0.2) >= 90.);
+        }
+    }
+
+    #[test]
+    fn exposed_rocks_remain_distinct_in_imagery_and_disappear_under_snow() {
+        use daena_physical::engine::{Material::*, TectonicSetting::*};
+        let fixture = super::super::terrain_fixture();
+        let mut terrain = AtlasTerrain::new(fixture.surface.clone(), b"matched outcrops");
+        // Keep real material contacts. Give every outcrop the same warm,
+        // dry climate, exposure, slope, height and illumination.
+        terrain.moisture.fill(0.1);
+        terrain.veg_smooth.fill([0, 0]);
+        terrain.elevation_m.fill(960.);
+        let mut samples: [Vec<[u8; 3]>; 5] = Default::default();
+        let mut snow = None;
+        for temperature in [30., -80.] {
+            terrain.temp_c.fill(temperature);
+            for cell in 0..terrain.surface.cell_count() as u32 {
+                let surface = terrain.surface();
+                if surface.ocean(cell) || surface.ice(cell) || surface.wet_lake(cell) {
+                    continue;
+                }
+                let p = surface.direction_of(cell);
+                let rock = surface.geology_at(p);
+                let group = match (rock.material, rock.setting) {
+                    (Crystalline, ContinentalInterior) => 0,
+                    (Volcanic, VolcanicArc) => 1,
+                    (Sandstone, _) => 2,
+                    (Shale, _) => 3,
+                    (Sediment, _) => 4,
+                    _ => continue,
+                };
+                let (cells, weights) = surface.bilinear_stencil(p);
+                let pixel = shade_pixel(&terrain, cells, weights, outcrop(p));
+                if temperature > 0. {
+                    samples[group].push(pixel);
+                } else {
+                    assert_eq!(pixel, *snow.get_or_insert(pixel));
+                }
+            }
+        }
+        let brightness = |pixel: &[u8; 3]| pixel.iter().copied().map(u16::from).sum::<u16>();
+        let medians = samples.map(|mut values| {
+            assert!(!values.is_empty(), "missing exposed rock group");
+            values.sort_by_key(brightness);
+            values[values.len() / 2]
+        });
+        println!(
+            "Matched shield, arc, sandstone, shale and sediment pixels {medians:?}, snow {snow:?}"
+        );
+        let [shield, arc, sandstone, shale, sediment] = medians.each_ref().map(brightness);
+        assert!(
+            arc < shale && shale < shield && shield < sandstone && sandstone < sediment,
+            "shield {shield}, arc {arc}, sandstone {sandstone}, shale {shale}, sediment {sediment}"
+        );
+    }
 
     #[test]
     fn steep_slopes_do_not_extend_lakes_beyond_the_bank() {

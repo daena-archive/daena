@@ -2,9 +2,10 @@
 //!
 //! Elevations stay on the reference datum. Detail is hash-addressed gradient
 //! noise in the `"terrain"` domain and fades with the scale-1 ground pixel.
-//! Imagery adds per-cell climate (9 bytes: `f32` temperature, `f32` moisture, `u8` biome).
+//! Imagery adds per-cell climate (`f32` temperature and moisture) and shares the surface biome ids.
 
 pub(crate) mod export;
+mod geology;
 mod imagery;
 mod inspect;
 mod noise;
@@ -49,14 +50,11 @@ pub struct AtlasTerrain {
     ocean: Vec<u8>,
     ice: Vec<u8>,
     wet: Vec<u8>,
-    lake_id: Vec<u32>,
     lake_level_mm: Vec<i32>,
     /// Annual temperature, °C. Four bytes per cell.
     temp_c: Vec<f32>,
     /// `P / PET`, clamped to `0..4`. Four bytes per cell.
     moisture: Vec<f32>,
-    /// Biome id. One byte per cell. With the two floats above, 9 bytes.
-    biome: Vec<u8>,
     /// Vegetation fraction and forest share the biome stands for, averaged
     /// with the cell's neighbours and quantized to `/255`. Single odd cells in
     /// the biome map would otherwise paint as cell-sized blocks at low zoom.
@@ -96,8 +94,6 @@ pub struct AtlasTerrain {
     grain_octaves: Vec<Octave>,
     /// Three octaves in `"greenness-hue"`.
     green_hue_octaves: Vec<Octave>,
-    /// Two octaves in `"lithology"`.
-    lithology_octaves: Vec<Octave>,
     /// Two octaves in `"snow"`.
     snow_octaves: Vec<Octave>,
     /// One octave in `"beach"`.
@@ -148,28 +144,15 @@ impl AtlasTerrain {
     pub fn new(surface: Arc<ToolSurface>, identity: &[u8]) -> Self {
         let count = surface.cell_count();
         let mut elevation_m = Vec::with_capacity(count);
-        let mut relief_m = Vec::with_capacity(count);
         let mut ocean = Vec::with_capacity(count);
         let mut ice = Vec::with_capacity(count);
         let mut wet = Vec::with_capacity(count);
-        let mut lake_id = Vec::with_capacity(count);
         let mut lake_level_mm = Vec::with_capacity(count);
         let mut temp_c = Vec::with_capacity(count);
         let mut moisture = Vec::with_capacity(count);
-        let mut biome = Vec::with_capacity(count);
         for cell in 0..count as u32 {
             let mm = surface.elevation_mm[cell as usize];
             elevation_m.push(mm as f32 / 1000.0);
-            let mut max_delta = 0.0f64;
-            for neighbor in surface.neighbors(cell) {
-                if neighbor == TOOL_SURFACE_NONE {
-                    continue;
-                }
-                let delta = (i64::from(mm) - i64::from(surface.elevation_mm[neighbor as usize]))
-                    .unsigned_abs() as f64;
-                max_delta = max_delta.max(delta);
-            }
-            relief_m.push((max_delta / 1000.0) as f32);
             ocean.push(u8::from(surface.ocean(cell)));
             ice.push(u8::from(surface.ice(cell)));
             let is_wet = surface.wet_lake(cell);
@@ -177,10 +160,8 @@ impl AtlasTerrain {
             if is_wet {
                 let id = surface.lake_id(cell);
                 let level_mm = surface.lake(id).map(|lake| lake.level_mm).unwrap_or(mm);
-                lake_id.push(id);
                 lake_level_mm.push(level_mm);
             } else {
-                lake_id.push(TOOL_SURFACE_NONE);
                 lake_level_mm.push(0);
             }
             let index = cell as usize;
@@ -197,10 +178,25 @@ impl AtlasTerrain {
                 (precip / pet).clamp(0.0, 4.0)
             };
             moisture.push(moist as f32);
-            biome.push(surface.biome_class[index]);
         }
         let sea_m = f64::from(surface.sea_level_mm) / 1000.0;
+        // Keep the eight-neighbour relief pass off the serial climate path.
+        let relief_m: Vec<f32> = (0..count as u32)
+            .into_par_iter()
+            .map(|cell| {
+                let mm = surface.elevation_mm[cell as usize];
+                let mut max_delta = 0;
+                for neighbor in surface.neighbors(cell) {
+                    if neighbor != TOOL_SURFACE_NONE {
+                        max_delta =
+                            max_delta.max(mm.abs_diff(surface.elevation_mm[neighbor as usize]));
+                    }
+                }
+                (f64::from(max_delta) / 1000.) as f32
+            })
+            .collect();
         let amplitude_m: Vec<f32> = (0..count)
+            .into_par_iter()
             .map(|cell| {
                 cell_amplitude(
                     f64::from(elevation_m[cell]),
@@ -221,14 +217,13 @@ impl AtlasTerrain {
         let patch_octaves = build_octaves(domain_seed(seed, "patch"), 2);
         let micro_octaves = build_octaves(domain_seed(seed, "micro"), 3);
         let ice_interior = ice_interior_mask(&surface, &ice, &ocean, &wet);
-        let veg_smooth = smoothed_vegetation(&surface, &biome, &ocean, &wet);
+        let veg_smooth = smoothed_vegetation(&surface, &surface.biome_class, &ocean, &wet);
         let gully_octaves = build_octaves(domain_seed(seed, "gully"), octave_count);
         let cover_warp = build_octaves(domain_seed(seed, "cover-warp"), 2 * COVER_WARP_OCTAVES);
         let cover_octaves = build_octaves(domain_seed(seed, "cover"), 3);
         let grain_octaves =
             build_octaves(domain_seed(seed, "grain"), grain_octave_count(cell_size_m));
         let green_hue_octaves = build_octaves(domain_seed(seed, "greenness-hue"), 3);
-        let lithology_octaves = build_octaves(domain_seed(seed, "lithology"), 2);
         let snow_octaves = build_octaves(domain_seed(seed, "snow"), 2);
         let beach_octaves = build_octaves(domain_seed(seed, "beach"), 1);
         let half = (0..octave_count).map(|k| 0.5f64.powi(k as i32)).collect();
@@ -267,11 +262,9 @@ impl AtlasTerrain {
             ocean,
             ice,
             wet,
-            lake_id,
             lake_level_mm,
             temp_c,
             moisture,
-            biome,
             veg_smooth,
             slope_q,
             cell_size_m,
@@ -289,7 +282,6 @@ impl AtlasTerrain {
             cover_octaves,
             grain_octaves,
             green_hue_octaves,
-            lithology_octaves,
             snow_octaves,
             beach_octaves,
             half,
@@ -373,8 +365,13 @@ impl AtlasTerrain {
     }
 
     fn lake_support(&self, cell: usize, cells: [u32; 4], weights: [f64; 4]) -> f64 {
+        // The shared lake ids include dry basin cells. Count only wet taps.
+        let lake = self.surface.lake_id[cell];
         (0..4)
-            .filter(|&i| self.lake_id[cells[i] as usize] == self.lake_id[cell])
+            .filter(|&i| {
+                let tap = cells[i] as usize;
+                self.wet[tap] != 0 && self.surface.lake_id[tap] == lake
+            })
             .map(|i| weights[i])
             .sum()
     }
@@ -706,7 +703,7 @@ impl AtlasTerrain {
     /// that biome.
     #[must_use]
     pub fn biome_site_cell(&self, biome: u8) -> Option<u32> {
-        let count = self.biome.len();
+        let count = self.surface.biome_class.len();
         let mut stamp = vec![0u32; count];
         let mut mark = 1u32;
         let mut best: Option<(u32, u32)> = None;
@@ -714,7 +711,10 @@ impl AtlasTerrain {
         let mut dist = Vec::with_capacity(96);
         for cell in 0..count as u32 {
             let index = cell as usize;
-            if self.biome[index] != biome || self.ocean[index] != 0 || self.wet[index] != 0 {
+            if self.surface.biome_class[index] != biome
+                || self.ocean[index] != 0
+                || self.wet[index] != 0
+            {
                 continue;
             }
             let score = self.count_biome_disk(cell, biome, &mut stamp, mark, &mut nodes, &mut dist);
@@ -756,7 +756,7 @@ impl AtlasTerrain {
             let cell = nodes[cursor];
             let depth = dist[cursor];
             cursor += 1;
-            if self.biome[cell as usize] == biome {
+            if self.surface.biome_class[cell as usize] == biome {
                 score += 1;
             }
             if depth == 2 {
@@ -2233,38 +2233,43 @@ mod tests {
     #[test]
     fn sea_ice_z2_has_no_pixel_scale_noise() {
         let terrain = fixture();
-        let mut site = None;
-        for cell in 0..terrain.biome.len() as u32 {
-            if !is_pack_ice(terrain, cell) {
-                continue;
-            }
-            let mut interior = true;
-            for neighbor in terrain.surface().neighbors(cell) {
-                if neighbor == TOOL_SURFACE_NONE || !is_pack_ice(terrain, neighbor) {
-                    interior = false;
-                    break;
+        let z = 2;
+        let world = render::mercator_world_px(z);
+        let size = 48;
+        // At z2 a 48 px crop can span several cells. A one-cell ring around
+        // its centre is insufficient to exclude shorelines and open water.
+        // Choose the crop using the source mask, independent of its colours.
+        let (cell, gx0, gy0) = (0..terrain.surface.cell_count() as u32)
+            .filter(|&cell| is_pack_ice(terrain, cell))
+            .find_map(|cell| {
+                let (lat, lon) = terrain.surface.cell_lat_lon_degrees(cell);
+                let gx = (lon / 360. + 0.5) * world;
+                let gy = (0.5 - lat.to_radians().tan().asinh() / std::f64::consts::TAU) * world;
+                let gx0 = (gx as u32).saturating_sub(size / 2);
+                let gy0 = (gy as u32).checked_sub(size / 2)?;
+                if gy0 + size > world as u32 {
+                    return None;
                 }
-            }
-            if interior {
-                site = Some(cell);
-                break;
-            }
-        }
-        let cell = site.expect("fixture has no interior perennial sea-ice cell");
-        let (lat_deg, lon_deg) = terrain.surface().cell_lat_lon_degrees(cell);
-        let z = 2u32;
-        let world = 256.0 * f64::from(1u32 << z);
-        let gx = (lon_deg + 180.0) / 360.0 * world;
-        let lat = lat_deg.clamp(-85.051_128_78, 85.051_128_78).to_radians();
-        let gy = (std::f64::consts::PI - lat.tan().asinh()) / std::f64::consts::TAU * world;
-        let size = 48u32;
-        let gx0 = (gx as u32).saturating_sub(size / 2);
-        let gy0 = (gy as u32).saturating_sub(size / 2);
+                for y in gy0..gy0 + size {
+                    let lat = render::mercator_latitude(f64::from(y) + 0.5, world);
+                    for x in gx0..gx0 + size {
+                        let lon = render::mercator_longitude(f64::from(x) + 0.5, world);
+                        let p = render::direction_from_lon_lat(lon, lat);
+                        let (cells, _) = terrain.surface.bilinear_stencil(p);
+                        if !cells.into_iter().all(|c| is_pack_ice(terrain, c)) {
+                            return None;
+                        }
+                    }
+                }
+                Some((cell, gx0, gy0))
+            })
+            .expect("fixture has no interior perennial sea-ice window");
         let rgba = render_imagery_pixels(terrain, z, gx0, gy0, size, size, 1);
         let ratios = window_luminance_ratios(&rgba, size as usize, 8, |mean| mean > 0.45);
-        assert!(
-            !ratios.is_empty(),
-            "no bright pack-ice window at cell {cell}"
+        assert_eq!(
+            ratios.len(),
+            36,
+            "expected a full pack-ice crop at cell {cell}"
         );
         for ratio in &ratios {
             assert!(
@@ -2282,7 +2287,7 @@ mod tests {
             return false;
         }
         terrain.ice[index] != 0
-            || Biome::from_u8(terrain.biome[index]) == Some(Biome::SeaIcePerennial)
+            || Biome::from_u8(terrain.surface.biome_class[index]) == Some(Biome::SeaIcePerennial)
     }
 
     fn window_luminance_ratios(

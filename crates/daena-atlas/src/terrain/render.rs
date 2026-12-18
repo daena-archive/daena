@@ -14,6 +14,7 @@ struct Sample {
     height: f64,
     cover: u8,
     ice: u8,
+    relief: f32,
 }
 
 /// Ground metres of one scale-1 pixel. Web Mercator is conformal, so east and
@@ -70,7 +71,7 @@ pub fn render_pixels(
     let radius = terrain.radius_m();
     let sea_m = terrain.sea_level_m();
     let sea_mm = terrain.sea_level_mm();
-    let gx0_f = f64::from(gx0);
+    let columns = longitude_axes(f64::from(gx0), buf_w, scale, world);
     let gy0_f = f64::from(gy0);
     let scale_f = scale as f64;
 
@@ -79,6 +80,7 @@ pub fn render_pixels(
             height: 0.0,
             cover: 0,
             ice: 0,
+            relief: 1.0,
         };
         buf_w * buf_h
     ];
@@ -90,15 +92,24 @@ pub fn render_pixels(
             let lat = mercator_latitude(gy, world);
             let ground = ground_metres_per_pixel(z, lat, radius);
             let mut detail = super::RowDetail::default();
+            let mut rock = super::geology::relief_row(terrain.surface(), world, lat);
+            let (sin_lat, cos_lat) = lat.sin_cos();
             for (col, sample) in row_samples.iter_mut().enumerate() {
-                let gx = gx0_f + (col as f64 - halo as f64 + 0.5) / scale_f;
-                let lon = mercator_longitude(gx, world);
-                let fields =
-                    terrain.row_fields(direction_from_lon_lat(lon, lat), ground, &mut detail);
+                let gx = f64::from(gx0) + (col as f64 - halo as f64 + 0.5) / scale_f;
+                let [x, y] = columns[col];
+                let p = [cos_lat * x, cos_lat * y, sin_lat];
+                let fields = terrain.row_fields(p, ground, &mut detail);
+                let ice = fields.ice.extent >= 0.5;
+                let relief = if fields.cover == TerrainCover::Land && !ice {
+                    rock(gx) as f32
+                } else {
+                    1.
+                };
                 *sample = Sample {
                     height: fields.height,
                     cover: cover_byte(fields.cover),
-                    ice: u8::from(fields.ice.extent >= 0.5),
+                    ice: u8::from(ice),
+                    relief,
                 };
             }
         });
@@ -120,7 +131,8 @@ pub fn render_pixels(
                 let south = samples[(buf_row + halo) * buf_w + col].height;
                 let dzdx = (east - west) / (2.0 * ground);
                 let dzdy = (north - south) / (2.0 * ground);
-                let shade = combined_shade(dzdx, dzdy, exaggeration, &suns);
+                let shade =
+                    combined_shade(dzdx, dzdy, exaggeration * f64::from(centre.relief), &suns);
                 let cover = cover_from_byte(centre.cover);
                 let rgb = paint(style, cover, centre.ice != 0, centre.height, sea_m, sea_mm);
                 let factor = match cover {
@@ -216,6 +228,17 @@ fn combined_shade(dzdx: f64, dzdy: f64, exaggeration: f64, suns: &[[f64; 3]; 4])
 
 pub(super) fn mercator_world_px(z: u32) -> f64 {
     256.0 * (1u64 << z.min(30)) as f64
+}
+
+/// The same meridian is used in every row, including the elevation halo.
+pub(super) fn longitude_axes(origin: f64, width: usize, scale: usize, world: f64) -> Vec<[f64; 2]> {
+    (0..width)
+        .map(|col| {
+            let gx = origin + (col as f64 - scale as f64 + 0.5) / scale as f64;
+            let (sin, cos) = mercator_longitude(gx, world).sin_cos();
+            [cos, sin]
+        })
+        .collect()
 }
 
 pub(super) fn mercator_longitude(gx: f64, world: f64) -> f64 {

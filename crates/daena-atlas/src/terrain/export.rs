@@ -543,6 +543,99 @@ mod tests {
         request.normalize().unwrap()
     }
 
+    /// Select nine dry, steep sites independently of the rock map.
+    #[test]
+    #[ignore = "release material rendering measurements"]
+    fn material_render_profile() {
+        use daena_physical::{
+            engine::{generate, Settings, WorldPreset},
+            planetary::PlanetaryConfiguration,
+        };
+        use std::time::Instant;
+        let n = std::env::var("ATLAS_N").map_or(512, |s| s.parse().unwrap());
+        let preset = std::env::var("ATLAS_PRESET").unwrap_or_else(|_| "earthlike".into());
+        let epoch = std::env::var("ATLAS_EPOCH").map_or(0, |s| s.parse().unwrap());
+        let planet = PlanetaryConfiguration::earth_like();
+        let settings = Settings::from_parts(
+            831429,
+            WorldPreset::parse(&preset).unwrap(),
+            n,
+            planet.radius_metres,
+            0,
+            planet,
+        );
+        let source = generate(settings, &mut daena_physical::NoopProgress)
+            .unwrap()
+            .source()
+            .to_vec();
+        let start = Instant::now();
+        let terrain = AtlasTerrain::from_source(&source, Some(epoch)).unwrap();
+        let vectors = TerrainVectors::new(&terrain);
+        let surface = terrain.surface();
+        println!(
+            "prepare={:.2} surface={}",
+            start.elapsed().as_secs_f64() * 1000.,
+            surface.heap_bytes()
+        );
+        let sites: Vec<_> = (0..9)
+            .filter_map(|k| {
+                let count = surface.cell_count();
+                let i = (k * count / 9..(k + 1) * count / 9)
+                    .filter(|&i| {
+                        !surface.ocean(i as u32)
+                            && !surface.wet_lake(i as u32)
+                            && !surface.ice(i as u32)
+                            && surface.temperature_centi_c[i] > 300
+                    })
+                    .max_by_key(|&i| {
+                        u64::from(surface.slope_ppm[i]) * 1000
+                            / (100 + u64::from(surface.precipitation_mm[i]))
+                    })?;
+                let point = surface.cell_lat_lon_degrees(i as u32);
+                let rock = surface.geology_at(surface.direction_of(i as u32));
+                println!("site={k} {point:?} {rock:?}");
+                Some((k, point))
+            })
+            .collect();
+        assert!(!sites.is_empty(), "no warm exposed terrain on this planet");
+        for z in [5, 9, 12] {
+            let mut times = [Vec::new(), Vec::new(), Vec::new()];
+            for &(i, (lat, lon)) in &sites {
+                let (x, y) = super::super::lon_lat_to_tile(lon, lat, z);
+                for (k, style) in [TerrainStyle::Imagery, TerrainStyle::Relief]
+                    .into_iter()
+                    .enumerate()
+                {
+                    let start = Instant::now();
+                    let bytes = render_terrain_tile_png(&terrain, style, z, x, y, 1).unwrap();
+                    times[k].push(start.elapsed().as_secs_f64() * 1000.);
+                    if let Ok(dir) = std::env::var("ATLAS_REVIEW_DIR") {
+                        std::fs::write(format!("{dir}/{n}-{preset}-{z}-{i}-{style:?}.png"), bytes)
+                            .unwrap();
+                    }
+                }
+                let request = tile_request(z, x, y);
+                let start = Instant::now();
+                let _ = render(
+                    &request,
+                    &[],
+                    b"",
+                    None,
+                    Some((&terrain, &vectors)),
+                    &[],
+                    &mut NoopProgress,
+                )
+                .unwrap();
+                times[2].push(start.elapsed().as_secs_f64() * 1000.);
+            }
+            let [imagery, relief, regional] = times.map(|mut v| {
+                v.sort_by(f64::total_cmp);
+                v[v.len() / 2]
+            });
+            println!("z={z} imagery={imagery:.2} relief={relief:.2} regional={regional:.2}");
+        }
+    }
+
     #[test]
     #[ignore = "release river rendering and inspection measurements"]
     fn river_render_profile() {

@@ -706,6 +706,7 @@ export interface AtlasStudioInspectHit {
   derived: boolean;
 }
 export interface AtlasStudioSurfaceSample {
+  geology?: { material: string; setting: string };
   river?: {
     id: string;
     widthMm: number;

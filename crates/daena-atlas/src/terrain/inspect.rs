@@ -3,7 +3,34 @@
 use super::render::{direction_from_lon_lat, ground_metres_per_pixel};
 use super::{AtlasTerrain, TerrainCover};
 use crate::control;
-use crate::overlay::AtlasSurfaceSample;
+use crate::overlay::{AtlasGeologySample, AtlasSurfaceSample};
+use daena_physical::engine::{Material, SurfaceGeology, TectonicSetting};
+
+impl From<SurfaceGeology> for AtlasGeologySample {
+    fn from(rock: SurfaceGeology) -> Self {
+        let material = match rock.material {
+            Material::Crystalline => "Crystalline basement",
+            Material::Volcanic => "Volcanic rock",
+            Material::Sandstone => "Sandstone",
+            Material::Shale => "Shale",
+            Material::Sediment => "Loose sediment",
+        };
+        let setting = match rock.setting {
+            TectonicSetting::ContinentalInterior => "Continental interior",
+            TectonicSetting::OceanicInterior => "Oceanic interior",
+            TectonicSetting::Collision => "Continental collision",
+            TectonicSetting::Subduction => "Subduction margin",
+            TectonicSetting::VolcanicArc => "Volcanic arc",
+            TectonicSetting::Rift => "Continental rift",
+            TectonicSetting::Spreading => "Spreading margin",
+            TectonicSetting::Transform => "Transform boundary",
+        };
+        Self {
+            material: material.into(),
+            setting: setting.into(),
+        }
+    }
+}
 
 impl AtlasTerrain {
     /// Inspect readout at a point, as the terrain tiles paint it at zoom `z`.
@@ -61,6 +88,8 @@ impl AtlasTerrain {
             None
         };
         AtlasSurfaceSample {
+            geology: (sample.cover == TerrainCover::Land && !ice)
+                .then(|| surface.geology_at(direction).into()),
             river,
             lon_micro,
             lat_micro,
@@ -126,6 +155,7 @@ mod tests {
                 let sample = terrain.inspect_sample(lon, lat, 5);
                 assert_eq!(sample.surface, "lake");
                 assert!(sample.river.is_none());
+                assert!(sample.geology.is_none());
                 let level = surface.lake(surface.lake_id(cell)).unwrap().level_mm;
                 assert_eq!(sample.water_surface_mm, level);
                 wet += 1;
@@ -141,6 +171,52 @@ mod tests {
     }
 
     #[test]
+    fn cold_water_world_reports_geology_only_on_ice_free_land() {
+        use daena_physical::{
+            engine::{generate, Settings, WorldPreset},
+            planetary::{PlanetaryConfiguration, PlanetaryPreset},
+            NoopProgress,
+        };
+        let planet = PlanetaryConfiguration {
+            preset: PlanetaryPreset::Custom,
+            retained_heat_centi_c: -2_000,
+            rotation_period_seconds: 259_200,
+            ocean_salinity_mg_kg: 5_000,
+            ..PlanetaryConfiguration::earth_like()
+        };
+        let settings = Settings::from_parts(
+            831_429,
+            WorldPreset::WaterWorld,
+            32,
+            planet.radius_metres,
+            0,
+            planet,
+        );
+        let generated = generate(settings, &mut NoopProgress).unwrap();
+        let terrain = super::AtlasTerrain::from_source(generated.source(), None).unwrap();
+        let surface = terrain.surface();
+        let mut land_ice = 0;
+        let mut pack = 0;
+        for cell in 0..surface.cell_count() as u32 {
+            let p = surface.direction_of(cell);
+            let (lon, lat) = micro(p);
+            if lat.abs() > 85_000_000 {
+                continue;
+            }
+            let sample = terrain.inspect_sample(lon, lat, 7);
+            assert_eq!(sample.geology.is_some(), sample.surface == "land");
+            if sample.surface == "ice" {
+                if surface.ocean(cell) {
+                    pack += 1;
+                } else {
+                    land_ice += 1;
+                }
+            }
+        }
+        assert!(pack > 0 && land_ice > 0, "pack {pack}, land ice {land_ice}");
+    }
+
+    #[test]
     fn inspect_sample_reads_land_and_ocean_cells() {
         let terrain = fixture();
         let surface = terrain.surface();
@@ -152,6 +228,10 @@ mod tests {
         let (lon, lat) = micro(surface.direction_of(land));
         let sample = terrain.inspect_sample(lon, lat, 6);
         assert_eq!(sample.surface, "land");
+        assert_eq!(
+            sample.geology,
+            Some(surface.geology_at(surface.direction_of(land)).into())
+        );
         assert!(sample.elevation_mm >= sample.water_surface_mm);
         assert_eq!(
             sample.temperature_centi_c,
@@ -162,6 +242,7 @@ mod tests {
         let (lon, lat) = micro(surface.direction_of(ocean));
         let sample = terrain.inspect_sample(lon, lat, 6);
         assert_eq!(sample.surface, "ocean");
+        assert!(sample.geology.is_none());
         assert_eq!(sample.water_surface_mm, terrain.sea_level_mm());
         assert!(sample.elevation_mm < sample.water_surface_mm);
     }

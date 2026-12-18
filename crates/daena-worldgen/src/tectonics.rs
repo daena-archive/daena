@@ -144,6 +144,14 @@ pub struct Tectonics {
 }
 
 impl Tectonics {
+    /// Connected overriding-plate contact and distance from its volcanic
+    /// front in local arc widths, if the plate has a source within range.
+    pub fn arc_front(&self, cell: usize) -> Option<(&BoundaryRecord, f64)> {
+        let record = self.boundaries.get(*self.arc_record.get(cell)? as usize)?;
+        let (axis, width) = arc_band(record);
+        Some((record, (f64::from(self.d_arc[cell]) - axis).abs() / width))
+    }
+
     /// FNV-1a over every tectonic field, in declaration order.
     pub fn hash_bits(&self) -> u64 {
         let mut h = 0xcbf2_9ce4_8422_2325u64;

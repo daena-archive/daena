@@ -17,7 +17,9 @@ use crate::{
     ProgressPhase, ProgressSink, ValidationReport, GENERATOR_ID, GENERATOR_VERSION,
 };
 
-pub use worldgen::WORLD_ENGINE_VERSION;
+mod geology;
+pub use geology::{SurfaceGeology, TectonicSetting};
+pub use worldgen::{Material, WORLD_ENGINE_VERSION};
 
 /// Magic bytes of the canonical product source.
 pub const SOURCE_MAGIC: [u8; 8] = *b"DAENAPW2";
@@ -785,6 +787,7 @@ pub struct SurfaceRiver {
 #[derive(Debug)]
 pub struct ToolSurface {
     grid: worldgen::CubeSphere,
+    geology: geology::GeologyMap,
     pub sea_level_mm: i32,
     /// Reference elevation in millimetres, canonical cell order.
     pub elevation_mm: Vec<i32>,
@@ -1089,6 +1092,7 @@ impl ToolSurface {
 
     pub fn heap_bytes(&self) -> usize {
         std::mem::size_of::<Self>()
+            + self.geology.heap_bytes()
             + self.elevation_mm.capacity() * std::mem::size_of::<i32>()
             + self.flags.capacity() * std::mem::size_of::<u8>()
             + self.slope_ppm.capacity() * std::mem::size_of::<u32>()
@@ -1406,8 +1410,9 @@ fn build_tool_surface_with_cancel(
     }
     let mut surface = ToolSurface {
         grid: world.grid.clone(),
+        geology: geology::GeologyMap::new(&world.tectonics, world.grid.radius_m),
         sea_level_mm,
-        elevation_mm: elevation_mm.clone(),
+        elevation_mm,
         flags,
         slope_ppm,
         lake_id: world.hydrology.lake_id.clone(),
@@ -1626,6 +1631,7 @@ impl ToolSurface {
         let grid = worldgen::CubeSphere::new(n, 6_371_000.0).expect("test grid");
         let count = grid.cell_count();
         Self {
+            geology: geology::GeologyMap::synthetic(&grid),
             grid,
             sea_level_mm: 0,
             elevation_mm: vec![0; count],
@@ -3002,6 +3008,29 @@ mod tests {
         assert_eq!(surface.cell_count(), world.grid.cell_count());
         assert_eq!(surface.elevation_mm, world.source_elevation_mm());
         assert_eq!(surface.lake_id, world.hydrology.lake_id);
+        let mut active_arc = false;
+        let mut other_volcanic = false;
+        let t = &world.tectonics;
+        assert_eq!(surface.geology_resolution(), surface.resolution());
+        for (cell, &material) in world.material.iter().enumerate() {
+            let rock = surface.geology_at(surface.direction_of(cell as u32));
+            assert_eq!(rock.material, material);
+            match rock.setting {
+                TectonicSetting::VolcanicArc => {
+                    let front = &t.boundaries[t.arc_record[cell] as usize];
+                    assert_eq!(front.kind, worldgen::BoundaryKind::Convergent);
+                    assert_eq!(front.subducts, worldgen::SubductSide::Other);
+                    assert_eq!(t.plate[cell], front.plate_a);
+                    active_arc |= rock.emphasis > 0 && material == Material::Volcanic;
+                }
+                TectonicSetting::OceanicInterior | TectonicSetting::ContinentalInterior => {
+                    assert_eq!(rock.emphasis, 0);
+                    other_volcanic |= material == Material::Volcanic;
+                }
+                _ => assert!(t.d_boundary[cell].is_finite()),
+            }
+        }
+        assert!(active_arc && other_volcanic);
         assert_eq!(surface.biome_class, world.biome);
         assert_eq!(surface.earthquake_hazard, world.hazards.quake_hazard);
         assert_eq!(surface.volcanic_hazard, world.hazards.volcanic_hazard);
@@ -3219,6 +3248,13 @@ mod tests {
             )
             .unwrap();
         assert_eq!(surface.sea_level_mm, solved.sea_level_mm);
+        let present = decoded
+            .derive_tool_surface_present(&mut NoopProgress)
+            .unwrap();
+        for cell in 0..surface.cell_count() as u32 {
+            let p = surface.direction_of(cell);
+            assert_eq!(surface.geology_at(p), present.geology_at(p));
+        }
         let epoch_products = decoded
             .derive_epoch_products(
                 solved.sea_level_mm,

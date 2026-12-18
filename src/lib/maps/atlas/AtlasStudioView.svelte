@@ -2594,6 +2594,17 @@ onDestroy(() => {
 });
 </script>
 
+{#snippet geologyFields(geology: NonNullable<AtlasStudioSurfaceSample["geology"]>)}
+  <div>
+    <dt>Material</dt>
+    <dd>{geology.material}</dd>
+  </div>
+  <div>
+    <dt>Tectonic setting</dt>
+    <dd>{geology.setting}</dd>
+  </div>
+{/snippet}
+
 {#snippet riverFields(river: NonNullable<AtlasStudioSurfaceSample["river"]>)}
   <div>
     <dt>Channel width</dt>
@@ -2632,6 +2643,12 @@ onDestroy(() => {
     </div>
   </dl>
   <div class="place-sheet">
+    {#if sample.geology}
+      <section aria-label="Geology">
+        <h3>Geology</h3>
+        <dl>{@render geologyFields(sample.geology)}</dl>
+      </section>
+    {/if}
     {#if sample.river && visibleRoles.has("rivers")}
       <section aria-label="River">
         <h3>River · orbital mean</h3>
@@ -3008,6 +3025,10 @@ onDestroy(() => {
                     <dd>{surface.precipitationMm.toLocaleString("en-US")} mm/year</dd>
                   </div>
                 </dl>
+                {#if surface.geology}
+                  <strong>Geology</strong>
+                  <dl class="place-summary">{@render geologyFields(surface.geology)}</dl>
+                {/if}
                 {#if surface.river && visibleRoles.has("rivers")}
                   <strong>River · orbital mean</strong>
                   <dl class="place-summary">{@render riverFields(surface.river)}</dl>

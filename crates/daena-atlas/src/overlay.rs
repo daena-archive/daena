@@ -794,7 +794,16 @@ pub struct AtlasRiverSample {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct AtlasGeologySample {
+    pub material: String,
+    pub setting: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct AtlasSurfaceSample {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub geology: Option<AtlasGeologySample>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub river: Option<AtlasRiverSample>,
     pub lon_micro: i32,

@@ -97,10 +97,7 @@ fn plates_are_connected(world: &World) -> bool {
         queue.push_back(cell as u32);
         seen[cell] = 1;
         while let Some(current) = queue.pop_front() {
-            for nb in world.grid.neighbors(current) {
-                if nb == NONE {
-                    continue;
-                }
+            for nb in world.grid.edge_neighbors(current) {
                 let j = nb as usize;
                 if seen[j] == 0 && world.plate[j] == world.plate[cell] {
                     seen[j] = 1;

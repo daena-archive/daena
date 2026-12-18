@@ -199,6 +199,36 @@ fn epoch_sanity_more_land_colder_more_ice_and_deterministic() {
 }
 
 #[test]
+fn submerged_margins_reproduce_the_open_ocean_flood() {
+    let grid = crate::CubeSphere::new(16, 6_371_000.).unwrap();
+    let mut bed = vec![-1.; grid.cell_count()];
+    // A submerged face with a dry rim and one channel across a face seam.
+    // Leave an isolated depression and an exposed cell outside the domain.
+    let mut domain = vec![0; bed.len()];
+    for i in 0..16 {
+        for j in 0..16 {
+            let c = grid.id(0, i, j) as usize;
+            domain[c] = 1;
+            if i == 0 || i == 15 || j == 0 || j == 15 {
+                bed[c] = 1.;
+            }
+        }
+    }
+    let inland = grid.id(0, 7, 7) as usize;
+    let exposed = grid.id(3, 4, 5) as usize;
+    bed[exposed] = 1.;
+    let solve = |bed: &[f32]| crate::sealevel::finish(&grid, bed, &domain, 0., &|| false).unwrap();
+    let closed = solve(&bed);
+    assert_eq!(closed.dry_depressions, 14 * 14);
+    assert_eq!(closed.ocean[inland], 0);
+    bed[grid.id(0, 0, 7) as usize] = 0.;
+    let open = solve(&bed);
+    assert_eq!(open.dry_depressions, 0);
+    assert_eq!(open.ocean[inland], 1);
+    assert_eq!(open.ocean[exposed], 0);
+}
+
+#[test]
 fn water_inventory_sweeps_fixed_beds_and_exposes_the_seafloor() {
     use crate::sealevel::{sea_frame, Target};
 

@@ -7,8 +7,9 @@ direction reverses. A desert fraction, mean temperature or ice area is never
 a quota. Additional hazards, Atlas and Studio are paused. See the
 [engine plan](world-engine.md) for the wider project.
 
-The [water inventory and margin study](#planetary-water-tectonic-boundaries-and-coasts)
-compares all eight presets. The next climate question is
+The [geological history study](#tectonic-boundary-geometry-and-geological-history)
+builds on the [water inventory and margin study](#planetary-water-tectonic-boundaries-and-coasts).
+The next climate question is
 [how to integrate freeze and thaw](#improving-freeze-and-thaw-integration).
 The [core priorities after ocean currents](#core-priorities-after-ocean-currents)
 record the preceding work and its measurements.
@@ -2027,7 +2028,7 @@ the parallel threshold at n = 256. One matched generation spent 124 ms
 on that level. Starting parallel work at six 16,384-cell chunks instead
 of eight brought it to 76 ms with matching field hashes. The plate
 search rejects distant sites using a chord bound before evaluating the
-exact angle. The connectivity flood and crust construction run together.
+exact angle. In that version the connectivity flood and crust construction ran together.
 The land-target solve selects weighted height bins in three passes and
 resolves terraces in descending cell order. Its 16 KiB histogram replaces
 a 24 MiB cell index at n = 1024. The inventory solver uses repeated
@@ -2035,6 +2036,126 @@ area sums in place of sorting.
 Reporting the canonical inventory also avoids a second elevation buffer.
 These figures include changed geography and subsequent climate work and
 measure generation only. The extra inventory report follows the CLI timer.
+
+## Tectonic boundary geometry and geological history
+
+Baseline `5a21981`. The experiment reconstructs an earlier continental
+pattern from today's plate geometry. It changes generation and the
+terrain reproduced from a seed. Epochs still use fixed tectonics.
+
+### Contacts and motion
+
+Each plate is connected through shared edges. At a junction each
+boundary cell chooses the other plate sharing the most edges and then
+the closest neighbouring centre. The normal at the edge midpoint
+uses area-weighted centroids of the two plates in overlapping local
+stencils. Both velocities are evaluated at that same midpoint.
+After the 250 km along-boundary average, opposite records of the same
+edge agree on opening, closing and shear. Collision, rift, transform,
+trench and volcanic arc fields propagate on the plate that holds their
+source. Arc uplift, exposed rock and eruptive sources share the
+overriding contact's axis and width. A cell still represents only
+one contact. Junctions can have additional unrecorded edges.
+
+With fixed Euler poles, rotate the sites and sample positions back
+five million years. Sample the ancestral continental pattern, basement
+relief, old belts and lithology variation at those positions. Relative
+motion offsets material across contacts while the present partition
+stays fixed. The crust area ranking and margin allowance still apply.
+The reconstruction does not close a crustal mass budget, resolve
+individual terranes or simulate plate births, mergers and changing poles.
+
+Treat plumes as stationary. Older centres move with the host plate,
+as in the [USGS explanation of volcanic trails](https://www.usgs.gov/observatories/hvo/evolution-hawaiian-volcanoes).
+Sample every six million years, stopping at the first detected exit
+from the host plate. Within a trail take the strongest local contribution
+so slow motion cannot stack overlapping volcanoes indefinitely. Older
+centres leave fading relief on the host plate. Only the current plume
+drives dome uplift and contributes a volcanic source, consistent with
+the [USGS description of a migrating volcanic chain](https://www.usgs.gov/geology-and-ecology-of-national-parks/geology-hawaii-volcanoes).
+The age interval and the five-million-year reconstruction are model choices.
+
+For oceanic crust, average half the positive opening speed along each
+connected basin's ridges, weighted by estimated segment length. Separate
+basins on one plate cannot exchange rates across continental crust or
+a corner contact. Use distance to a ridge through connected oceanic
+crust on that plate. At 1,000 km,
+full opening speeds of 40 and 80 mm/year imply ages of 50 and 25 Myr.
+Apply [square-root cooling subsidence](https://moodle2.units.it/pluginfile.php/571535/mod_forum/attachment/48585/ThePhysicalStateLithosphere.pdf#page=22)
+until the existing mature floor depth is reached at 100 Myr. The
+volcanic exposure window is nominally 12 Myr with local lithology
+variation. A basin without a ridge source defaults to mature crust.
+This estimates age from present spreading. Distances are shortest
+paths, and rates can differ between segments on the same plate.
+
+### Measurements against the previous margins
+
+Run the following in a release build with seed 7. The history example
+overrides each preset's activity. The margins example retains it.
+
+```sh
+rtk cargo run --release --locked --offline -p daena-worldgen --example realism -- history 256 7
+rtk cargo run --release --locked --offline -p daena-worldgen --example realism -- margins 256 7
+```
+
+At unit activity, count opposing records once per mutual edge.
+Mixed records place continental and oceanic crust on opposite sides.
+The last columns give mean depth in metres at 0.5×, 1× and 2× activity
+for oceanic cells 500–1,000 km from a ridge and more than 250 km from
+the crust edge. Depth is measured before erosion and sea-level shifts.
+The sampled areas change as the continental pattern moves.
+
+| Layout | Conflicting pairs | Mixed records | Previous depths | Revised depths |
+| --- | ---: | ---: | ---: | ---: |
+| Earthlike | 36 → 0 | 59 → 387 | 4,027 / 4,017 / 4,005 | 4,764 / 4,136 / 3,673 |
+| Archipelago | 32 → 0 | 33 → 450 | 4,022 / 4,011 / 3,999 | 4,909 / 4,299 / 3,798 |
+| Shattered | 29 → 0 | 82 → 930 | 4,014 / 3,997 / 3,983 | 4,896 / 4,250 / 3,769 |
+| Pangea | 18 → 0 | 47 → 344 | 4,035 / 4,025 / 4,015 | 5,065 / 4,521 / 4,005 |
+
+All 29 trails with a surviving second point across the twelve revised
+cases initially followed the host plate. Previously zero of 32 did.
+The counts include repeated plume origins across different layouts.
+Island outcomes differ. Shattered gained two 100,000–3 million km²
+islands while its 10,000–100,000 km² count fell from 60 to 50. Earthlike
+went from four to five small islands and retained zero in the larger bin.
+Use shared edges to count land bridges, including at cube corners.
+
+### Generation cost
+
+Compare release CLI medians against `5a21981` in rotating order with
+`--threads 6 --layers none`. The generation column is the engine's
+`total` timer. Peak resident memory comes from macOS `/usr/bin/time -l`
+for the whole process. Geography and downstream climate work change
+with the reconstruction.
+
+| Preset, seed, n | Runs per build | Tectonics ms | Generation ms | Peak RSS MiB |
+| --- | ---: | ---: | ---: | ---: |
+| Earthlike 7, 256 | 3 | 128.3 → 111.6 | 749 → 735 | 113.3 → 112.5 |
+| Shattered 7, 256 | 3 | 143.8 → 121.5 | 760 → 721 | 118.4 → 110.5 |
+| Earthlike 5, 512 | 3 | 128.5 → 112.5 | 1,106 → 1,077 | 251.1 → 233.9 |
+| Earthlike 7, 1024 | 5 | 126.7 → 111.7 | 2,542 → 2,525 | 840.8 → 825.9 |
+
+An earlier run at n = 1024 showed a 4.5 MiB peak increase. To check
+the fix, the five runs at this size also included the pre-review build
+(841.3 MiB and 2,521 ms). The revised grid reflects interior edges and
+reverses endpoints to share distance entries. Each resolution retains
+`n²` floats in place of `4n²`, saving 12 MiB at n = 1024 and nearly
+16 MiB across the cached levels through 1024. Border links keep their
+own distances. The grid change alone preserved the reported output
+hashes across all four cases. The basin, deformation and hotspot
+corrections intentionally change the terrain and hazard products.
+
+Plate connectivity now precedes crust construction. The local contact
+stencils replace a wider flood, and ridge and crust-edge distances run
+in parallel. Seismic density uses batches of six with the original
+summation order. When a weighted site is completely hidden there may
+be no contacts and the seismic source rate is zero.
+
+The ocean flood marks all submerged external seeds but queues only the
+first submerged ring inside the erosion domain. The discharge conversion
+skips ocean cells with no inflow and still converts river mouths. These
+two optimizations preserved the elevation, climate, hydrology, biome and
+hazard hashes in all four cases.
 
 ## Recommended experiments
 

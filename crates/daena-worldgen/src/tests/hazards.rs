@@ -103,6 +103,16 @@ fn volcano_ids_are_unique_and_stable_across_resolution() {
             .collect()
     };
     assert_eq!(key(small), key(large));
+    let active: Vec<_> = small
+        .hazards
+        .volcanic_sources
+        .iter()
+        .filter(|s| s.origin == VolcanicOrigin::Hotspot)
+        .collect();
+    assert_eq!(active.len(), small.tectonics.hotspots.len());
+    for plume in &small.tectonics.hotspots {
+        assert!(active.iter().any(|s| s.pos == plume.origin));
+    }
     let mut ids: Vec<u64> = small
         .hazards
         .volcanic_sources

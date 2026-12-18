@@ -17,6 +17,9 @@ use crate::noise::{
 };
 use crate::{ContinentLayout, Material, WorldError, WorldSettings};
 
+#[cfg(test)]
+mod history_tests;
+
 /// One rigid plate.
 #[derive(Clone, Debug)]
 pub struct Plate {
@@ -56,7 +59,7 @@ pub enum SubductSide {
     Other,
 }
 
-/// One boundary cell and the first axis-neighbour on another plate.
+/// One boundary cell and its representative contact across a shared edge.
 #[derive(Clone, Debug)]
 pub struct BoundaryRecord {
     /// Boundary cell.
@@ -90,7 +93,7 @@ pub struct BoundaryRecord {
 pub struct Hotspot {
     /// Active centre, unit vector.
     pub origin: [f64; 3],
-    /// Trail points, youngest first, including the origin.
+    /// Trail points at six Myr intervals, youngest first, including the origin.
     pub points: Vec<[f64; 3]>,
 }
 
@@ -123,7 +126,8 @@ pub struct Tectonics {
     pub material: std::sync::Arc<[Material]>,
     /// Metres to the nearest boundary of this plate. Infinite when a plate has none.
     pub d_boundary: Vec<f32>,
-    /// Metres to the nearest oceanic ridge. Infinite when there is no ridge.
+    /// Metres to an ocean ridge through oceanic crust on this plate.
+    /// Infinite on continents and in basins with no connected source.
     pub d_ridge: Vec<f32>,
     /// Signed metres to the crust edge. Positive on continental crust.
     pub d_edge: Vec<f32>,
@@ -291,6 +295,14 @@ pub fn build(
     let ncells = grid.cell_count();
     let seed = settings.seed;
     let plates = make_plates(settings);
+    let back: Vec<_> = plates
+        .iter()
+        .map(|p| Rotation::new(p, -RECONSTRUCTION_YR))
+        .collect();
+    let mut ancestral = plates.clone();
+    for (p, rotation) in ancestral.iter_mut().zip(&back) {
+        p.site = rotation.apply(p.site);
+    }
     if cancelled() {
         return Err(WorldError::Cancelled);
     }
@@ -298,13 +310,12 @@ pub fn build(
     if cancelled() {
         return Err(WorldError::Cancelled);
     }
-    // Continental cores depend on plate sites, independent of how the
-    // connectivity flood reassigns fragments of the warped partition.
-    let (fragments, (crust, resolved, crust_fraction)) = rayon::join(
-        || enforce_connectivity(&grid, &mut plate, &plates),
-        || make_crust(&grid, settings, &plates, seed),
-    );
-    let fragments_reassigned = fragments.map_err(WorldError::Internal)?;
+    let fragments_reassigned =
+        enforce_connectivity(&grid, &mut plate, &plates).map_err(WorldError::Internal)?;
+    if cancelled() {
+        return Err(WorldError::Cancelled);
+    }
+    let (crust, resolved, crust_fraction) = make_crust(&grid, settings, &ancestral, &plate, &back);
     if cancelled() {
         return Err(WorldError::Cancelled);
     }
@@ -313,17 +324,21 @@ pub fn build(
     if cancelled() {
         return Err(WorldError::Cancelled);
     }
-    // The distance fields and hotspots read the same finished inputs and do
-    // not read each other, so they run side by side.
-    let ((d_boundary, boundary_record), ((d_ridge, d_edge), (classes, hotspots))) = rayon::join(
+    // Distance fields and basin rates share the finished contact geometry.
+    let ((d_boundary, boundary_record), ((d_ridge, d_edge), (classes, spreading))) = rayon::join(
         || distance_on_plate(&grid, &plate, &boundaries),
         || {
             rayon::join(
-                || ridge_and_edge(&grid, &crust, &boundaries),
+                || {
+                    rayon::join(
+                        || ridge_distance(&grid, &plate, &crust, &boundaries),
+                        || edge_distance(&grid, &crust),
+                    )
+                },
                 || {
                     rayon::join(
                         || class_fields(&grid, &plate, &boundaries),
-                        || make_hotspots(&grid, settings, &plates, &plate),
+                        || half_spreading_rates(&grid, &boundaries, &plate, &crust),
                     )
                 },
             )
@@ -336,13 +351,21 @@ pub fn build(
     let mut uplift_m_yr = vec![0.0f32; ncells];
     let mut k_rock = vec![0.0f32; ncells];
     let mut material = vec![Material::Crystalline; ncells];
+    let hotspots = make_hotspots(&grid, settings, &plates, &plate);
+    let hosted: Vec<_> = hotspots
+        .iter()
+        .map(|h| (plate[grid.cell_at(h.origin) as usize], h))
+        .collect();
     let ctx = FieldCtx {
         grid: &grid,
         boundaries: &boundaries,
-        hotspots: &hotspots,
+        hotspots: &hosted,
         crust: &crust,
         d_boundary: &d_boundary,
         d_ridge: &d_ridge,
+        plate: &plate,
+        spreading: &spreading,
+        back: &back,
         d_edge: &d_edge,
         collision: &classes.collision,
         arc: &classes.arc,
@@ -415,10 +438,13 @@ pub fn build(
 struct FieldCtx<'a> {
     grid: &'a CubeSphere,
     boundaries: &'a [BoundaryRecord],
-    hotspots: &'a [Hotspot],
+    hotspots: &'a [(u8, &'a Hotspot)],
     crust: &'a [u8],
     d_boundary: &'a [f32],
     d_ridge: &'a [f32],
+    plate: &'a [u8],
+    spreading: &'a Spreading,
+    back: &'a [Rotation],
     d_edge: &'a [f32],
     collision: &'a SeedDist,
     arc: &'a SeedDist,
@@ -436,6 +462,33 @@ struct FieldCtx<'a> {
     mod_seed: u64,
     rift_seed: u64,
     rift_offset_seed: u64,
+}
+
+// Reconstruct from the present partition over one interval with fixed
+// Euler poles. Changing speed alone should not redraw today's plates.
+const RECONSTRUCTION_YR: f64 = 5.0e6;
+
+struct Rotation {
+    axis: [f64; 3],
+    sin: f64,
+    cos: f64,
+}
+
+impl Rotation {
+    fn new(plate: &Plate, years: f64) -> Self {
+        let (sin, cos) = (plate.omega_rad_yr * years).sin_cos();
+        Self {
+            axis: plate.axis,
+            sin,
+            cos,
+        }
+    }
+
+    fn apply(&self, p: [f64; 3]) -> [f64; 3] {
+        let tangent = crate::grid::cross(self.axis, p);
+        let parallel = (1.0 - self.cos) * dot3(self.axis, p);
+        std::array::from_fn(|i| self.cos * p[i] + self.sin * tangent[i] + parallel * self.axis[i])
+    }
 }
 
 fn make_plates(settings: &WorldSettings) -> Vec<Plate> {
@@ -556,10 +609,7 @@ fn enforce_connectivity(
             keep[s] = 1;
             queue.push_back(seed);
             while let Some(c) = queue.pop_front() {
-                for nb in grid.neighbors(c) {
-                    if nb == NONE {
-                        continue;
-                    }
+                for nb in grid.edge_neighbors(c) {
                     let u = nb as usize;
                     if keep[u] == 0 && plate[u] as usize == p {
                         keep[u] = 1;
@@ -583,10 +633,7 @@ fn enforce_connectivity(
             seen[start] = 1;
             while let Some(c) = queue.pop_front() {
                 cells.push(c);
-                for nb in grid.neighbors(c) {
-                    if nb == NONE {
-                        continue;
-                    }
+                for nb in grid.edge_neighbors(c) {
                     let u = nb as usize;
                     if seen[u] == 0 && plate[u] == origin {
                         seen[u] = 1;
@@ -596,10 +643,7 @@ fn enforce_connectivity(
             }
             let mut counts = vec![0u32; plate_count];
             for &c in &cells {
-                for nb in grid.neighbors(c) {
-                    if nb == NONE {
-                        continue;
-                    }
+                for nb in grid.edge_neighbors(c) {
                     let u = nb as usize;
                     if keep[u] == 0 {
                         continue;
@@ -635,10 +679,7 @@ fn enforce_connectivity(
         local[start] = 1;
         while let Some(c) = queue.pop_front() {
             cells.push(c);
-            for nb in grid.neighbors(c) {
-                if nb == NONE {
-                    continue;
-                }
+            for nb in grid.edge_neighbors(c) {
                 let u = nb as usize;
                 if local[u] == 0 && keep[u] == 0 && plate[u] == origin {
                     local[u] = 1;
@@ -648,10 +689,7 @@ fn enforce_connectivity(
         }
         let mut counts = vec![0u32; plate_count];
         for &c in &cells {
-            for nb in grid.neighbors(c) {
-                if nb == NONE {
-                    continue;
-                }
+            for nb in grid.edge_neighbors(c) {
                 let other = plate[nb as usize] as usize;
                 if other != origin as usize && other < plate_count {
                     counts[other] += 1;
@@ -693,8 +731,10 @@ fn make_crust(
     grid: &CubeSphere,
     settings: &WorldSettings,
     plates: &[Plate],
-    seed: u64,
+    plate: &[u8],
+    back: &[Rotation],
 ) -> (Vec<u8>, ContinentLayout, f64) {
+    let seed = settings.seed;
     let resolved = resolve_layout(settings.continent_layout, seed);
     let mut blobs = layout_blobs(resolved, seed);
     // Bias stable continental cores toward the interior of their host
@@ -715,7 +755,7 @@ fn make_crust(
     let n = grid.cell_count();
     let mut field = vec![0.0f32; n];
     field.par_iter_mut().enumerate().for_each(|(cell, slot)| {
-        let p = grid.position(cell as u32);
+        let p = back[plate[cell] as usize].apply(grid.position(cell as u32));
         let warped = warp(warp_seed, p, 0.35, 1.5);
         let warped = warp(warp_seed_b, warped, 0.12, 4.0);
         let warped = warp(warp_seed_c, warped, 0.04, 12.0);
@@ -866,38 +906,35 @@ fn make_boundaries(
     radius: f64,
 ) -> Vec<BoundaryRecord> {
     let n = plate.len();
-    let mut seen = vec![0u32; n];
-    let mut generation = 0u32;
-    let mut queue = VecDeque::new();
     let mut out = Vec::new();
     for c in 0..n {
         let pa = plate[c];
-        let Some(chosen) = grid
-            .edge_neighbors(c as u32)
-            .into_iter()
-            .find(|&nb| plate[nb as usize] != pa)
-        else {
+        let edges = grid.edge_neighbors(c as u32);
+        let mut contacts = edges.iter().copied().filter(|&nb| plate[nb as usize] != pa);
+        let Some(first) = contacts.next() else {
             continue;
         };
-        let pb = plate[chosen as usize];
+        // Prefer the longer shared interface at junctions, then the
+        // closest centre. A fixed compass priority biases face seams.
         let pc = grid.position(c as u32);
+        let rank = |nb: u32| {
+            let count = edges
+                .iter()
+                .filter(|&&i| plate[i as usize] == plate[nb as usize])
+                .count();
+            (
+                count,
+                dot3(pc, grid.position(nb)).to_bits(),
+                std::cmp::Reverse(nb),
+            )
+        };
+        let chosen = contacts.fold(first, |a, b| if rank(a) >= rank(b) { a } else { b });
+        let pb = plate[chosen as usize];
         let pk = grid.position(chosen);
-        let axis = tangent_toward(pc, pk);
-        let n_hat = pair_normal(
-            grid,
-            plate,
-            c as u32,
-            pa,
-            pb,
-            &mut NormalScratch {
-                seen: &mut seen,
-                generation: &mut generation,
-                queue: &mut queue,
-            },
-        )
-        .unwrap_or(axis);
-        let va = velocity(&plates[pa as usize], pc, radius);
-        let vb = velocity(&plates[pb as usize], pc, radius);
+        let mid = normalize(std::array::from_fn(|i| pc[i] + pk[i]));
+        let n_hat = pair_normal(grid, plate, c as u32, chosen, mid);
+        let va = velocity(&plates[pa as usize], mid, radius);
+        let vb = velocity(&plates[pb as usize], mid, radius);
         let vrel = [va[0] - vb[0], va[1] - vb[1], va[2] - vb[2]];
         let convergence = dot3(vrel, n_hat);
         let tangential = [
@@ -938,79 +975,43 @@ fn make_boundaries(
     out
 }
 
-struct NormalScratch<'a> {
-    seen: &'a mut [u32],
-    generation: &'a mut u32,
-    queue: &'a mut VecDeque<(u32, u8)>,
-}
-
-fn pair_normal(
-    grid: &CubeSphere,
-    plate: &[u8],
-    cell: u32,
-    plate_a: u8,
-    plate_b: u8,
-    scratch: &mut NormalScratch<'_>,
-) -> Option<[f64; 3]> {
-    *scratch.generation = scratch.generation.wrapping_add(1);
-    if *scratch.generation == 0 {
-        scratch.seen.fill(0);
-        *scratch.generation = 1;
-    }
-    let gen = *scratch.generation;
-    scratch.queue.clear();
-    scratch.seen[cell as usize] = gen;
-    scratch.queue.push_back((cell, 0));
-    let mut sum_a = [0.0f64; 3];
-    let mut sum_b = [0.0f64; 3];
-    let mut count_a = 0u32;
-    let mut count_b = 0u32;
-    while let Some((current, depth)) = scratch.queue.pop_front() {
-        let pid = plate[current as usize];
-        let p = grid.position(current);
-        if pid == plate_a {
-            sum_a[0] += p[0];
-            sum_a[1] += p[1];
-            sum_a[2] += p[2];
-            count_a += 1;
-        } else if pid == plate_b {
-            sum_b[0] += p[0];
-            sum_b[1] += p[1];
-            sum_b[2] += p[2];
-            count_b += 1;
-        }
-        if depth >= 3 {
-            continue;
-        }
-        for nb in grid.neighbors(current) {
-            if nb == NONE || scratch.seen[nb as usize] == gen {
+// A symmetric stencil around the shared edge gives both sides the
+// same normal with opposite signs. Area weights account for cube
+// distortion. Ignore other plates at triple junctions.
+fn pair_normal(grid: &CubeSphere, plate: &[u8], a: u32, b: u32, mid: [f64; 3]) -> [f64; 3] {
+    let mut sums = [[0.0; 3]; 2];
+    let mut areas = [0.0; 2];
+    for centre in [a.min(b), a.max(b)] {
+        for c in std::iter::once(centre).chain(grid.neighbors(centre)) {
+            if c == NONE {
                 continue;
             }
-            scratch.seen[nb as usize] = gen;
-            scratch.queue.push_back((nb, depth + 1));
+            let side = if plate[c as usize] == plate[a as usize] {
+                0
+            } else if plate[c as usize] == plate[b as usize] {
+                1
+            } else {
+                continue;
+            };
+            // Cells in both stencils get twice the weight.
+            let area = grid.area_m2(c);
+            areas[side] += area;
+            let p = grid.position(c);
+            for k in 0..3 {
+                sums[side][k] += area * p[k];
+            }
         }
     }
-    if count_a == 0 || count_b == 0 {
-        return None;
-    }
-    let centroid_a = normalize(sum_a);
-    let centroid_b = normalize(sum_b);
-    let delta = [
-        centroid_b[0] - centroid_a[0],
-        centroid_b[1] - centroid_a[1],
-        centroid_b[2] - centroid_a[2],
-    ];
-    let pc = grid.position(cell);
-    let radial = dot3(delta, pc);
-    let tangent = [
-        delta[0] - pc[0] * radial,
-        delta[1] - pc[1] * radial,
-        delta[2] - pc[2] * radial,
-    ];
-    if norm(tangent) < 1.0e-8 {
-        None
+    let delta = std::array::from_fn(|i| sums[1][i] / areas[1] - sums[0][i] / areas[0]);
+    let radial = dot3(delta, mid);
+    let tangent = std::array::from_fn(|i| delta[i] - radial * mid[i]);
+    let pa = grid.position(a);
+    let pb = grid.position(b);
+    let axis = std::array::from_fn(|i| pb[i] - pa[i]);
+    if dot3(tangent, axis) <= 1.0e-14 {
+        normalize(axis)
     } else {
-        Some(normalize(tangent))
+        normalize(tangent)
     }
 }
 
@@ -1099,6 +1100,19 @@ fn smooth_along_boundary(grid: &CubeSphere, records: &mut [BoundaryRecord]) {
         smoothed_c[src] = (sum_c / count) as f32;
         smoothed_s[src] = (sum_s / count) as f32;
     }
+    // A bend has different along-strike neighbourhoods on each bank.
+    // Reconcile only records that actually refer to the same edge.
+    for (i, rec) in records.iter().enumerate() {
+        let j = cell_record[rec.neighbor as usize] as usize;
+        if i < j && records[j].neighbor == rec.cell {
+            let c = 0.5 * (smoothed_c[i] + smoothed_c[j]);
+            let s = 0.5 * (smoothed_s[i] + smoothed_s[j]);
+            smoothed_c[i] = c;
+            smoothed_c[j] = c;
+            smoothed_s[i] = s;
+            smoothed_s[j] = s;
+        }
+    }
     for (rec, (conv, shear)) in records
         .iter_mut()
         .zip(smoothed_c.into_iter().zip(smoothed_s))
@@ -1153,16 +1167,15 @@ struct ClassFields {
 }
 
 fn class_fields(grid: &CubeSphere, plate: &[u8], boundaries: &[BoundaryRecord]) -> ClassFields {
-    let run = |own_plate: bool, pred: fn(&BoundaryRecord) -> bool| {
-        let mut heap = BinaryHeap::new();
-        seed_distance(grid, plate, boundaries, &mut heap, own_plate, pred)
-    };
+    // Each contact has seeds on its own side. A nearby third plate
+    // cannot inherit a collision, rift or transform across the junction.
+    let run = |pred: fn(&BoundaryRecord) -> bool| seed_distance(grid, plate, boundaries, pred);
     let ((collision, arc), (trench, (rift, transform))) = rayon::join(
-        || rayon::join(|| run(false, is_collision), || run(true, is_arc)),
+        || rayon::join(|| run(is_collision), || run(is_arc)),
         || {
             rayon::join(
-                || run(true, is_trench),
-                || rayon::join(|| run(false, is_rift), || run(false, is_transform)),
+                || run(is_trench),
+                || rayon::join(|| run(is_rift), || run(is_transform)),
             )
         },
     );
@@ -1203,14 +1216,12 @@ fn seed_distance(
     grid: &CubeSphere,
     plate: &[u8],
     boundaries: &[BoundaryRecord],
-    heap: &mut BinaryHeap<std::cmp::Reverse<HeapItem>>,
-    own_plate: bool,
     pred: fn(&BoundaryRecord) -> bool,
 ) -> SeedDist {
     let n = grid.cell_count();
     let mut dist = vec![f32::INFINITY; n];
     let mut seed = vec![NONE; n];
-    heap.clear();
+    let mut heap = BinaryHeap::new();
     for (i, rec) in boundaries.iter().enumerate() {
         if !pred(rec) {
             continue;
@@ -1238,7 +1249,7 @@ fn seed_distance(
             if nb == NONE {
                 continue;
             }
-            if own_plate && plate[nb as usize] != plate_limit {
+            if plate[nb as usize] != plate_limit {
                 continue;
             }
             let step = grid.neighbor_distance(item.cell, k);
@@ -1342,17 +1353,84 @@ fn distance_on_plate(
     (dist, record)
 }
 
-fn ridge_and_edge(
+fn is_ridge(b: &BoundaryRecord) -> bool {
+    b.kind == BoundaryKind::Divergent && b.crust_a == 0 && b.crust_b == 0
+}
+
+struct Spreading {
+    basin: Vec<u32>,
+    speed: Vec<f64>,
+}
+
+impl Spreading {
+    fn at(&self, cell: usize) -> f64 {
+        self.speed[self.basin[cell] as usize]
+    }
+}
+
+// The normal separation speed feeds both flanks. Average along the
+// spreading margins of each connected oceanic region on a single plate.
+// Using the nearest individual record's speed far offshore would put a
+// depth step at every switch of the nearest ridge segment.
+fn half_spreading_rates(
     grid: &CubeSphere,
+    boundaries: &[BoundaryRecord],
+    plate: &[u8],
+    crust: &[u8],
+) -> Spreading {
+    // Region zero covers continents and ridge-free basins.
+    let mut basin = vec![0; plate.len()];
+    let mut flux = vec![0.];
+    let mut length = vec![0.];
+    let mut queue = VecDeque::new();
+    for b in boundaries.iter().filter(|b| is_ridge(b)) {
+        if basin[b.cell as usize] == 0 {
+            let label = flux.len() as u32;
+            flux.push(0.);
+            length.push(0.);
+            basin[b.cell as usize] = label;
+            queue.push_back(b.cell);
+            while let Some(c) = queue.pop_front() {
+                for nb in grid.edge_neighbors(c) {
+                    let i = nb as usize;
+                    if basin[i] == 0 && plate[i] == b.plate_a && crust[i] == 0 {
+                        basin[i] = label;
+                        queue.push_back(nb);
+                    }
+                }
+            }
+        }
+        let p = basin[b.cell as usize] as usize;
+        let edge = grid.area_m2(b.cell).sqrt();
+        flux[p] += -0.5 * f64::from(b.convergence_m_yr) * edge;
+        length[p] += edge;
+    }
+    for (speed, len) in flux.iter_mut().zip(length) {
+        if len > 0. {
+            *speed /= len;
+        }
+    }
+    Spreading { basin, speed: flux }
+}
+
+fn crust_age_myr(distance_m: f32, speed_m_yr: f64) -> f64 {
+    if speed_m_yr > 0.0 {
+        f64::from(distance_m) / (speed_m_yr * 1e6)
+    } else {
+        f64::INFINITY
+    }
+}
+
+fn ridge_distance(
+    grid: &CubeSphere,
+    plate: &[u8],
     crust: &[u8],
     boundaries: &[BoundaryRecord],
-) -> (Vec<f32>, Vec<f32>) {
-    let n = grid.cell_count();
-    let mut ridge = vec![f32::INFINITY; n];
-    let mut edge = vec![f32::INFINITY; n];
+) -> Vec<f32> {
+    let mut ridge = vec![f32::INFINITY; grid.cell_count()];
     let mut heap = BinaryHeap::new();
     for b in boundaries {
-        if b.kind == BoundaryKind::Divergent && b.crust_a == 0 && b.crust_b == 0 {
+        if is_ridge(b) {
             ridge[b.cell as usize] = 0.0;
             heap.push(std::cmp::Reverse(HeapItem {
                 key: f32_key(0.0),
@@ -1360,8 +1438,16 @@ fn ridge_and_edge(
             }));
         }
     }
-    relax_everywhere(grid, &mut ridge, &mut heap);
-    heap.clear();
+    relax(grid, &mut ridge, &mut heap, |c, nb| {
+        plate[c] == plate[nb] && crust[nb] == 0
+    });
+    ridge
+}
+
+fn edge_distance(grid: &CubeSphere, crust: &[u8]) -> Vec<f32> {
+    let n = grid.cell_count();
+    let mut edge = vec![f32::INFINITY; n];
+    let mut heap = BinaryHeap::new();
     for c in 0..n {
         let nbs = grid.neighbors(c as u32);
         // Retain the shelf break in the first offshore cell, even when
@@ -1377,19 +1463,20 @@ fn ridge_and_edge(
             }));
         }
     }
-    relax_everywhere(grid, &mut edge, &mut heap);
+    relax(grid, &mut edge, &mut heap, |_, _| true);
     for (c, d) in edge.iter_mut().enumerate() {
         if crust[c] == 0 {
             *d = -*d;
         }
     }
-    (ridge, edge)
+    edge
 }
 
-fn relax_everywhere(
+fn relax(
     grid: &CubeSphere,
     dist: &mut [f32],
     heap: &mut BinaryHeap<std::cmp::Reverse<HeapItem>>,
+    accessible: impl Fn(usize, usize) -> bool,
 ) {
     while let Some(std::cmp::Reverse(item)) = heap.pop() {
         let c = item.cell as usize;
@@ -1398,11 +1485,23 @@ fn relax_everywhere(
         }
         let nbs = grid.neighbors(item.cell);
         for (k, &nb) in nbs.iter().enumerate() {
-            if nb == NONE {
+            if nb == NONE || dist[c] >= dist[nb as usize] || !accessible(c, nb as usize) {
                 continue;
             }
             let nd = dist[c] + grid.neighbor_distance(item.cell, k);
             if nd < dist[nb as usize] {
+                // Diagonals shorten paths in open water. They may not
+                // cross a point contact between two isolated basins.
+                if k % 2 == 1 {
+                    let left = nbs[k - 1];
+                    let right = nbs[(k + 1) % 8];
+                    if (left == NONE || !accessible(c, left as usize))
+                        && (right == NONE || !accessible(c, right as usize))
+                        && !grid.edge_neighbors(item.cell).contains(&nb)
+                    {
+                        continue;
+                    }
+                }
                 dist[nb as usize] = nd;
                 heap.push(std::cmp::Reverse(HeapItem {
                     key: f32_key(nd),
@@ -1429,41 +1528,54 @@ fn make_hotspots(
     for i in 0..count {
         let origin = random_unit(seed, i as u64 + 1);
         let npts = 4 + (split_u32(trail_seed, i as u64) % 5);
-        let spacing = lerp(300_000.0, 500_000.0, hash_u01(trail_seed, i as u64, 1));
+        let host = plate[grid.cell_at(origin) as usize];
+        let source = &plates[host as usize];
+        // A stationary plume builds a new centre every six Myr.
+        // Carry earlier centres forward on the host's small circle.
+        // Stop at the first plate exit, including between samples.
+        let period = 6.0e6;
+        let arc = source.omega_rad_yr * period * grid.radius_m;
+        let steps = (arc / (0.5 * grid.cell_size_m())).ceil().max(1.0) as u32;
+        let advance = Rotation::new(source, period / f64::from(steps));
         let mut pos = origin;
-        let mut points = Vec::with_capacity(npts as usize);
-        for k in 0..npts {
-            points.push(pos);
-            if k + 1 == npts {
-                break;
+        let mut points = vec![origin];
+        'trail: for _ in 1..npts {
+            for _ in 0..steps {
+                pos = advance.apply(pos);
+                if plate[grid.cell_at(pos) as usize] != host {
+                    break 'trail;
+                }
             }
-            let cell = grid.cell_at(pos);
-            let pid = plate[cell as usize] as usize;
-            let vel = if pid < plates.len() {
-                velocity(&plates[pid], pos, settings.radius_m)
-            } else {
-                [0.0, 0.0, 0.0]
-            };
-            let dir = opposite_tangent(pos, vel);
-            pos = step_gc(pos, dir, spacing / settings.radius_m);
+            points.push(normalize(pos));
         }
         hotspots.push(Hotspot { origin, points });
     }
     hotspots
 }
 
+/// Volcanic front offset and Gaussian width on the overriding plate, metres.
+pub(crate) fn arc_band(rec: &BoundaryRecord) -> (f64, f64) {
+    if rec.crust_a == 1 {
+        (200_000., 120_000.)
+    } else {
+        (150_000., 60_000.)
+    }
+}
+
 fn eval_cell(ctx: &FieldCtx<'_>, i: usize) -> (f32, f32, f32, Material) {
     let p = ctx.grid.position(i as u32);
+    let original = ctx.back[ctx.plate[i] as usize].apply(p);
     let crust = ctx.crust[i];
-    let d_ridge = f64::from(ctx.d_ridge[i]);
+    let age = crust_age_myr(ctx.d_ridge[i], ctx.spreading.at(i));
     let d_edge = f64::from(ctx.d_edge[i]);
-    let ocean_floor = -2600.0 - 2900.0 * (d_ridge / 3.0e6).clamp(0.0, 1.0).sqrt();
+    // Square-root subsidence with a mature floor after 100 Myr.
+    let ocean_floor = -2600.0 - 2900.0 * (age / 100.0).min(1.0).sqrt();
     // Active margins have less room for a wide, low shelf. Taper the
     // transition on both sides of the crust edge, before trench relief.
     let passive = smoothstep(0.0, 400_000.0, f64::from(ctx.d_boundary[i]));
     let mut base = if crust == 1 {
         let inland = smoothstep(0.0, lerp(140_000.0, 400_000.0, passive), d_edge.max(0.0));
-        let noise = fbm(ctx.surface_seed, p, 4.0, 5, 2.0, 0.5);
+        let noise = fbm(ctx.surface_seed, original, 4.0, 5, 2.0, 0.5);
         (30.0 + 270.0 * inland + 120.0 * noise).max(5.0)
     } else if d_edge.is_finite() {
         let t = smoothstep(0.0, lerp(80_000.0, 200_000.0, passive), d_edge.abs());
@@ -1479,7 +1591,8 @@ fn eval_cell(ctx: &FieldCtx<'_>, i: usize) -> (f32, f32, f32, Material) {
         if rec.crust_a == 0 && rec.crust_b == 0 {
             let s_trench = (f64::from(rec.convergence_m_yr) / 0.05).clamp(0.4, 1.5);
             let arc = ridged(ctx.arc_seed, p, 12.0, 5, 2.0, 0.5);
-            let band = bump((d - 150_000.0) / 60_000.0);
+            let (axis, width) = arc_band(rec);
+            let band = bump((d - axis) / width);
             let platform = 2500.0 * s_trench * band * (0.35 + 0.65 * arc);
             // The 125-site search only matters inside the arc band.
             let cones = if band > 1.0e-4 {
@@ -1504,11 +1617,11 @@ fn eval_cell(ctx: &FieldCtx<'_>, i: usize) -> (f32, f32, f32, Material) {
             }
         }
     }
-    let before_hotspots = base;
-    add_hotspot_base(ctx, p, crust, &mut base);
-    let uplift = uplift_at(ctx, i, p, crust, d_edge);
-    let lith = fbm(ctx.lith_seed, p, 6.0, 8, 2.0, 0.55);
-    let material = exposed_material(ctx, i, lith, base - before_hotspots, uplift);
+    let (hotspot_m, dome) = hotspot_relief(ctx.hotspots, ctx.plate[i], crust == 1, ctx.radius, p);
+    base += hotspot_m;
+    let uplift = uplift_at(ctx, i, p, original, crust, d_edge) + dome;
+    let lith = fbm(ctx.lith_seed, original, 6.0, 8, 2.0, 0.55);
+    let material = exposed_material(ctx, i, lith, hotspot_m, uplift, age);
     let k = material.incision() * (0.18 * lith).exp() as f32;
     (base as f32, uplift as f32, k, material)
 }
@@ -1522,13 +1635,15 @@ fn exposed_material(
     lith: f64,
     hotspot_m: f64,
     uplift: f64,
+    age_myr: f64,
 ) -> Material {
     let oceanic = ctx.crust[i] == 0;
-    let arc_axis = if oceanic { 150_000.0 } else { 200_000.0 };
-    let arc_width = if oceanic { 65_000.0 } else { 120_000.0 };
-    let volcanic = (f64::from(ctx.arc.dist[i]) - arc_axis).abs() < arc_width * (1.0 + lith)
-        || hotspot_m > 100.0;
-    if volcanic || (oceanic && f64::from(ctx.d_ridge[i]) < 400_000.0 * (1.0 + lith)) {
+    let volcanic = hotspot_m > 100.0
+        || seeded(ctx.boundaries, ctx.arc, i).is_some_and(|(d, rec)| {
+            let (axis, width) = arc_band(rec);
+            (d - axis).abs() < width * (1.0 + lith)
+        });
+    if volcanic || (oceanic && age_myr < 12.0 * (1.0 + lith)) {
         return Material::Volcanic;
     }
     if oceanic || (uplift < 0.0 && ctx.rift.dist[i] < 120_000.0) {
@@ -1550,26 +1665,57 @@ fn exposed_material(
     }
 }
 
-fn add_hotspot_base(ctx: &FieldCtx<'_>, p: [f64; 3], crust: u8, base: &mut f64) {
-    for hs in ctx.hotspots {
+fn hotspot_relief(
+    hotspots: &[(u8, &Hotspot)],
+    plate: u8,
+    continental: bool,
+    radius: f64,
+    p: [f64; 3],
+) -> (f64, f64) {
+    let (sigma, amp) = if continental {
+        (250_000., 300.)
+    } else {
+        (70_000., 6800.)
+    };
+    let min_dot = (8.0 * sigma / radius).cos();
+    let mut base = 0.;
+    let mut dome = 0.;
+    for &(host, hs) in hotspots {
+        // Overlapping ages on a slow plate describe the same edifice.
+        let mut relief = 0.0_f64;
         for (k, point) in hs.points.iter().enumerate() {
-            let sigma = if crust == 0 { 70_000.0 } else { 250_000.0 };
-            let amp = if crust == 0 { 6800.0 } else { 300.0 };
-            let min_dot = (8.0 * sigma / ctx.radius).cos();
+            // The present plume can affect both sides of a boundary.
+            // Older edifices travel only on their original plate.
+            if k > 0 && plate != host {
+                break;
+            }
             if dot3(p, *point) < min_dot {
                 continue;
             }
-            let dist = angle_between(p, *point) * ctx.radius;
+            let dist = angle_between(p, *point) * radius;
             let r2 = (dist / sigma) * (dist / sigma);
             if r2 > 64.0 {
                 continue;
             }
-            *base += amp * 0.62f64.powi(k as i32) * (-r2).exp();
+            let weight = (-r2).exp();
+            relief = relief.max(amp * 0.62f64.powi(k as i32) * weight);
+            if k == 0 && continental {
+                dome += 6.0e-4 * weight;
+            }
         }
+        base += relief;
     }
+    (base, dome)
 }
 
-fn uplift_at(ctx: &FieldCtx<'_>, i: usize, p: [f64; 3], crust: u8, d_edge: f64) -> f64 {
+fn uplift_at(
+    ctx: &FieldCtx<'_>,
+    i: usize,
+    p: [f64; 3],
+    original: [f64; 3],
+    crust: u8,
+    d_edge: f64,
+) -> f64 {
     let mut boundary = 0.0;
     if let Some((d, rec)) = seeded(ctx.boundaries, ctx.collision, i) {
         let s = (f64::from(rec.convergence_m_yr) / 0.05).clamp(0.3, 1.5);
@@ -1580,11 +1726,12 @@ fn uplift_at(ctx: &FieldCtx<'_>, i: usize, p: [f64; 3], crust: u8, d_edge: f64) 
     }
     if let Some((d, rec)) = seeded(ctx.boundaries, ctx.arc, i) {
         let s = (f64::from(rec.convergence_m_yr) / 0.05).clamp(0.3, 1.5);
+        let (axis, width) = arc_band(rec);
         if rec.crust_a == 1 && rec.crust_b == 0 {
-            boundary += 3.0e-3 * s * bump((d - 200_000.0) / 120_000.0);
+            boundary += 3.0e-3 * s * bump((d - axis) / width);
             boundary += 1.0e-3 * s * bump((d - 450_000.0) / 400_000.0);
         } else if rec.crust_a == 0 && rec.crust_b == 0 {
-            boundary += 1.5e-3 * s * bump((d - 150_000.0) / 60_000.0);
+            boundary += 1.5e-3 * s * bump((d - axis) / width);
         }
     }
     if let Some((d, _)) = seeded(ctx.boundaries, ctx.rift, i) {
@@ -1622,26 +1769,10 @@ fn uplift_at(ctx: &FieldCtx<'_>, i: usize, p: [f64; 3], crust: u8, d_edge: f64) 
     }
     let mut old = 0.0;
     if crust == 1 && d_edge > 300_000.0 {
-        let r = ridged(ctx.old_seed, p, 3.0, 5, 2.0, 0.5);
+        let r = ridged(ctx.old_seed, original, 3.0, 5, 2.0, 0.5);
         old = 4.0e-4 * (r - 0.6).max(0.0) / 0.4;
     }
-    let mut dome = 0.0;
-    if crust == 1 {
-        for hs in ctx.hotspots {
-            for point in &hs.points {
-                let min_dot = (8.0 * 250_000.0 / ctx.radius).cos();
-                if dot3(p, *point) < min_dot {
-                    continue;
-                }
-                let dist = angle_between(p, *point) * ctx.radius;
-                let r2 = (dist / 250_000.0) * (dist / 250_000.0);
-                if r2 <= 64.0 {
-                    dome += 6.0e-4 * (-r2).exp();
-                }
-            }
-        }
-    }
-    boundary + background + old + dome
+    boundary + background + old
 }
 
 pub(crate) fn velocity(plate: &Plate, p: [f64; 3], radius: f64) -> [f64; 3] {
@@ -1656,26 +1787,6 @@ fn tangent_toward(from: [f64; 3], to: [f64; 3]) -> [f64; 3] {
         to[0] - from[0] * d,
         to[1] - from[1] * d,
         to[2] - from[2] * d,
-    ])
-}
-
-fn opposite_tangent(p: [f64; 3], velocity: [f64; 3]) -> [f64; 3] {
-    let speed = norm(velocity);
-    let raw = if speed < 1e-16 {
-        let alt = crate::grid::cross(p, [0.0, 0.0, 1.0]);
-        if norm(alt) < 1e-8 {
-            crate::grid::cross(p, [1.0, 0.0, 0.0])
-        } else {
-            alt
-        }
-    } else {
-        [-velocity[0], -velocity[1], -velocity[2]]
-    };
-    let radial = dot3(raw, p);
-    normalize([
-        raw[0] - p[0] * radial,
-        raw[1] - p[1] * radial,
-        raw[2] - p[2] * radial,
     ])
 }
 

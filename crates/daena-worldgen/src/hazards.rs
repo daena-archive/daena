@@ -46,9 +46,6 @@ const QUAKE_CENTRE_HAZARD: f64 = 0.9;
 /// depend on the thread count.
 const HAZARD_CHUNK: usize = 4096;
 
-/// Distance from the arc platform centre to the volcanic front, metres.
-const ARC_BAND_CENTRE_M: f64 = 150_000.0;
-const ARC_BAND_WIDTH_M: f64 = 60_000.0;
 /// Minimum arc-platform bump for a lattice site to be a source.
 const ARC_SOURCE_BUMP: f64 = 0.3;
 /// A rift site must sit this close to a divergent boundary, metres.
@@ -463,49 +460,50 @@ fn earthquakes(input: &HazardIn<'_>) -> Result<(Vec<f32>, Vec<u8>, QuakeOut), Wo
         let sampled = (width * width + edge_km * edge_km / 6.0).sqrt();
         QuakeKernel::new(sampled, grid.radius_m)
     });
-    let chunk_count = 12.min(tectonics.boundaries.len().max(1));
-    let chunk_size = tectonics.boundaries.len().div_ceil(chunk_count);
-    let partials: Vec<Vec<f32>> = tectonics
-        .boundaries
-        .par_chunks(chunk_size)
-        .map(|records| {
-            let mut density = vec![0.0f32; n_t];
-            // These temporary visit stamps overlap the published monthly
-            // climate. Keep them narrow across the twelve parallel chunks.
-            // The existing wrap check clears stale stamps before reuse.
-            let mut visited = vec![0u16; n_t];
-            let mut queue = VecDeque::new();
-            let mut generation = 0u16;
-            for rec in records {
-                generation = generation.wrapping_add(1);
-                if generation == 0 {
-                    visited.fill(0);
-                    generation = 1;
-                }
-                let kernel = &kernels[quake_kernel_index(quake_width(rec))];
-                // Both sides of an interface carry records, so each side carries
-                // half the per-km rate. The belt integral is then the record rate
-                // itself.
-                let strength = 0.5 * quake_unit_rate(rec) * edge_km;
-                splat_quake(
-                    &tgrid,
-                    rec.cell,
-                    tgrid.position(rec.cell),
-                    kernel,
-                    strength,
-                    &mut density,
-                    &mut visited,
-                    &mut queue,
-                    generation,
-                );
-            }
-            density
-        })
-        .collect();
+    // Keep the original twelve reduction ranges and addition order.
+    // Only six full tectonic density planes need to coexist with climate.
+    // A weighted site can be entirely hidden, leaving no contacts.
+    let chunk_size = tectonics.boundaries.len().div_ceil(12).max(1);
     let mut combined = vec![0.0f64; n_t];
-    for part in partials {
-        for (total, value) in combined.iter_mut().zip(part) {
-            *total += f64::from(value);
+    for batch in tectonics.boundaries.chunks(6 * chunk_size) {
+        let partials: Vec<Vec<f32>> = batch
+            .par_chunks(chunk_size)
+            .map(|records| {
+                let mut density = vec![0.0f32; n_t];
+                // Clear stale stamps on wrap before reuse.
+                let mut visited = vec![0u16; n_t];
+                let mut queue = VecDeque::new();
+                let mut generation = 0u16;
+                for rec in records {
+                    generation = generation.wrapping_add(1);
+                    if generation == 0 {
+                        visited.fill(0);
+                        generation = 1;
+                    }
+                    let kernel = &kernels[quake_kernel_index(quake_width(rec))];
+                    // Both sides of an interface carry records, so each side carries
+                    // half the per-km rate. The belt integral is then the record rate
+                    // itself.
+                    let strength = 0.5 * quake_unit_rate(rec) * edge_km;
+                    splat_quake(
+                        &tgrid,
+                        rec.cell,
+                        tgrid.position(rec.cell),
+                        kernel,
+                        strength,
+                        &mut density,
+                        &mut visited,
+                        &mut queue,
+                        generation,
+                    );
+                }
+                density
+            })
+            .collect();
+        for part in partials {
+            for (total, value) in combined.iter_mut().zip(part) {
+                *total += f64::from(value);
+            }
         }
     }
     let density_t: Vec<f32> = combined.into_iter().map(|value| value as f32).collect();
@@ -795,11 +793,14 @@ fn volcanoes(input: &HazardIn<'_>) -> Result<VolcanoOut, WorldError> {
             continue;
         }
         let distance = f64::from(tectonics.d_arc[tcell]);
-        let bump = (-((distance - ARC_BAND_CENTRE_M) / ARC_BAND_WIDTH_M).powi(2)).exp();
+        let rec = &tectonics.boundaries[record as usize];
+        // Match the inland arc axis and breadth used by uplift and
+        // rock exposure on the overriding side of a continental margin.
+        let (axis, width) = crate::tectonics::arc_band(rec);
+        let bump = (-((distance - axis) / width).powi(2)).exp();
         if bump < ARC_SOURCE_BUMP {
             continue;
         }
-        let rec = &tectonics.boundaries[record as usize];
         let id = hash3(arc_seed ^ 0xA7C0_0001, lattice[0], lattice[1], lattice[2]);
         let u = hash_u01(id, 0, 0);
         let s = (f64::from(rec.convergence_m_yr) / REF_SPEED_M_YR).clamp(0.4, 1.5);
@@ -860,26 +861,18 @@ fn volcanoes(input: &HazardIn<'_>) -> Result<VolcanoOut, WorldError> {
 
     let hotspot_seed = derive_seed(input.settings.seed, SeedDomain::Hotspots);
     for (index, hotspot) in tectonics.hotspots.iter().enumerate() {
-        for (trail, point) in hotspot.points.iter().copied().take(3).enumerate() {
-            let activity = match trail {
-                0 => VolcanicActivity::Vigorous,
-                1 => VolcanicActivity::Moderate,
-                _ => VolcanicActivity::Dormant,
-            };
-            let id = splitmix64(
-                hotspot_seed
-                    ^ (index as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15)
-                    ^ (trail as u64).wrapping_mul(0xBF58_476D_1CE4_E5B9),
-            );
-            sources.push(VolcanicSource {
-                id,
-                pos: point,
-                cell: grid.cell_at(point),
-                origin: VolcanicOrigin::Hotspot,
-                activity,
-                eruptions_per_yr: activity.eruptions_per_yr() as f32,
-            });
-        }
+        // Only the plume is active. Old trail samples record terrain,
+        // including when the plate barely moved between samples.
+        let activity = VolcanicActivity::Vigorous;
+        let id = splitmix64(hotspot_seed ^ (index as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15));
+        sources.push(VolcanicSource {
+            id,
+            pos: hotspot.origin,
+            cell: grid.cell_at(hotspot.origin),
+            origin: VolcanicOrigin::Hotspot,
+            activity,
+            eruptions_per_yr: activity.eruptions_per_yr() as f32,
+        });
     }
 
     sources.sort_by_key(|source| source.id);

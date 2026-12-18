@@ -1174,6 +1174,11 @@ fn trace_rivers(
     // Convert once after lake losses, including discharges at ocean mouths.
     let orbit_seconds = settings.planet.year_seconds();
     for (cell, q) in discharge.iter_mut().enumerate() {
+        // Leave untouched ocean pages zeroed. River mouths with inflow
+        // still need the same orbital conversion as their tributaries.
+        if *q == 0.0 && ocean[cell] == 1 {
+            continue;
+        }
         *q /= orbit_seconds;
         if ocean[cell] == 0 && lake_id[cell] == NONE && settings.is_river_flow(*q) {
             reach[cell] = Reach::Head;

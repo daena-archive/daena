@@ -75,7 +75,7 @@ fn cell_at_roundtrip_and_children() {
 }
 
 #[test]
-fn opposite_distance_planes_match_direct_rounding() {
+fn reflected_distance_planes_match_direct_rounding() {
     // The lookup uses face 0 for every interior. Check even the final
     // f32 rounding in metres, including the ring next to the border.
     for n in [8, 32, 64, 256] {
@@ -84,7 +84,7 @@ fn opposite_distance_planes_match_direct_rounding() {
             for i in 1..n - 1 {
                 let cell = grid.id(0, i, j);
                 let p = grid.position(cell);
-                for (k, q) in grid.neighbors(cell).into_iter().enumerate().skip(4) {
+                for (k, q) in grid.neighbors(cell).into_iter().enumerate() {
                     let radians = great_circle(p, grid.position(q), 1.0) as f32;
                     assert_eq!(
                         grid.neighbor_distance(cell, k),

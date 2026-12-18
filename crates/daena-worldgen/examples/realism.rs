@@ -5,6 +5,7 @@
 //!   realism suite [n]             Earthlike seeds 1-7, then Pangea,
 //!                                 Shattered and Archipelago seed 7
 //!   realism margins [n] [seed]   all presets on the same seed
+//!   realism history [n] [seed]   plate contacts, ridge flanks and hotspot trails
 //!
 //! Metric definitions follow the review in `.agents/realism-check.md`:
 //! land is every cell with `ocean == 0` (lakes included), every value is
@@ -78,9 +79,24 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.len() < 2 {
         eprintln!(
-            "usage: realism <preset> <seed> [n] | realism suite [n] | realism margins [n] [seed]"
+            "usage: realism <preset> <seed> [n] | realism suite [n] | realism <margins|history> [n] [seed]"
         );
         std::process::exit(2);
+    }
+    if args[1] == "history" {
+        let n = args.get(2).map_or(256, |s| s.parse().unwrap());
+        let seed = args.get(3).map_or(7, |s| s.parse().unwrap());
+        for preset in [
+            Preset::Earthlike,
+            Preset::Archipelago,
+            Preset::Shattered,
+            Preset::Pangea,
+        ] {
+            for activity in [0.5, 1., 2.] {
+                history(preset, seed, n, activity);
+            }
+        }
+        return;
     }
     if args[1] == "margins" {
         let n = args.get(2).map_or(256, |s| s.parse().unwrap());
@@ -116,6 +132,54 @@ fn main() {
     let n: u32 = args.get(3).map(|s| s.parse().unwrap()).unwrap_or(512);
     let world = run(preset.as_str(), seed, n);
     print_metrics(preset.as_str(), seed, n, &world);
+}
+
+fn history(preset: Preset, seed: u64, resolution: u32, tectonic_activity: f64) {
+    let settings = daena_worldgen::WorldSettings {
+        seed,
+        resolution,
+        tectonic_activity,
+        ..preset.settings()
+    };
+    let t = daena_worldgen::generate_tectonics(&settings, &mut NoProgress).unwrap();
+    let grid = daena_worldgen::CubeSphere::new(t.n, settings.radius_m).unwrap();
+    let mut flank = 0.;
+    let mut area = 0.;
+    let mut mixed = 0;
+    let mut opposed = 0;
+    let mut pairs = 0;
+    for b in &t.boundaries {
+        mixed += usize::from(b.crust_a != b.crust_b);
+        let other = &t.boundaries[t.boundary_record[b.neighbor as usize] as usize];
+        if other.neighbor == b.cell && b.cell < b.neighbor {
+            pairs += 1;
+            opposed += usize::from(b.kind != other.kind);
+        }
+    }
+    for i in 0..grid.cell_count() {
+        if t.d_edge[i] < -250_000. && (500_000.0..1_000_000.0).contains(&t.d_ridge[i]) {
+            let a = grid.area_m2(i as u32);
+            area += a;
+            flank -= a * f64::from(t.base_m[i]);
+        }
+    }
+    let mut forward = 0;
+    let mut trails = 0;
+    for h in &t.hotspots {
+        if let Some(&[x, y, z]) = h.points.get(1) {
+            let [a, b, c] = t.plates[t.plate[grid.cell_at(h.origin) as usize] as usize].axis;
+            let [u, v, w] = h.origin;
+            forward +=
+                usize::from(x * (b * w - c * v) + y * (c * u - a * w) + z * (a * v - b * u) > 0.);
+            trails += 1;
+        }
+    }
+    let depth = if area > 0. {
+        format!("{:.1}", flank / area)
+    } else {
+        "n/a".to_owned()
+    };
+    println!("{} {tectonic_activity} contacts {} mixed {mixed} disagree {opposed}/{pairs} forward {forward}/{trails} flank_m {depth}", preset.as_str(), t.boundaries.len());
 }
 
 fn run(preset: &str, seed: u64, n: u32) -> World {
@@ -607,7 +671,6 @@ impl Metrics {
         let max_lake_elong = lakes.iter().map(|l| l.elong).fold(0.0, f64::max);
 
         // 4-connected land components.
-        let axis: [usize; 4] = [0, 2, 4, 6];
         let mut comp = vec![NONE; nc];
         let mut comps: Vec<f64> = Vec::new();
         for s in 0..nc {
@@ -621,10 +684,8 @@ impl Metrics {
             q.push_back(s);
             while let Some(c) = q.pop_front() {
                 comps[id as usize] += area_km2[c];
-                let nb = g.neighbors(c as u32);
-                for &k in &axis {
-                    let m = nb[k];
-                    if m != NONE && land[m as usize] && comp[m as usize] == NONE {
+                for m in g.edge_neighbors(c as u32) {
+                    if land[m as usize] && comp[m as usize] == NONE {
                         comp[m as usize] = id;
                         q.push_back(m as usize);
                     }
@@ -798,10 +859,8 @@ impl Metrics {
             }
         }
         while let Some(c) = q.pop_front() {
-            let nb = g.neighbors(c as u32);
-            for &k in &axis {
-                let m = nb[k];
-                if m != NONE && !land[m as usize] && hop[m as usize] == u32::MAX {
+            for m in g.edge_neighbors(c as u32) {
+                if !land[m as usize] && hop[m as usize] == u32::MAX {
                     hop[m as usize] = hop[c] + 1;
                     q.push_back(m as usize);
                 }
@@ -816,11 +875,11 @@ impl Metrics {
             if land[c] || hop[c] == u32::MAX {
                 continue;
             }
-            let nb = g.neighbors(c as u32);
-            if axis.iter().any(|&k| nb[k] != NONE && land[nb[k] as usize]) {
+            let nb = g.edge_neighbors(c as u32);
+            if nb.iter().any(|&m| land[m as usize]) {
                 widths.push(hop[c] as f64 * csz);
                 // Sample once per coastal water cell adjoining continental land.
-                if g.edge_neighbors(c as u32)
+                if nb
                     .iter()
                     .any(|&i| land[i as usize] && w.crust[i as usize] == 1)
                 {

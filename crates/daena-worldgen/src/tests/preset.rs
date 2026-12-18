@@ -1,4 +1,3 @@
-use crate::grid::NONE;
 use crate::{generate, NoProgress, Preset, World, WorldSettings};
 
 fn build(preset: Preset) -> World {
@@ -14,6 +13,7 @@ fn build(preset: Preset) -> World {
 }
 
 /// Area in square metres of each land component with at least four cells.
+/// As in the realism example, a point contact has no land bridge.
 fn landmass_areas(world: &World) -> Vec<f64> {
     let n = world.grid.cell_count();
     let mut seen = vec![false; n];
@@ -29,8 +29,8 @@ fn landmass_areas(world: &World) -> Vec<f64> {
         while let Some(cell) = stack.pop() {
             cells += 1;
             area += world.grid.area_m2(cell);
-            for nb in world.grid.neighbors(cell) {
-                if nb == NONE || seen[nb as usize] || world.ocean[nb as usize] != 0 {
+            for nb in world.grid.edge_neighbors(cell) {
+                if seen[nb as usize] || world.ocean[nb as usize] != 0 {
                     continue;
                 }
                 seen[nb as usize] = true;

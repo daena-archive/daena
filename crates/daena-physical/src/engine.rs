@@ -2598,11 +2598,12 @@ mod tests {
             derived_geojson: generated.derived_geojson().to_string(),
             hashes: generated.hashes(),
         };
-        // Geothermal heat and perennial pack initialization change
-        // the n=64 climate, erosion pass and derived products.
+        // Reconstructed crust, basin-dependent seafloor age, plate-local
+        // deformation and glacier runoff change the n=64 terrain. Only
+        // current plumes contribute hotspot sources to the hazard hash.
         assert_eq!(
             digest(&derived),
-            3_757_296_674_524_870_638,
+            9_590_228_893_793_500_560,
             "build_world_products output changed; regenerate only with a written reason"
         );
     }

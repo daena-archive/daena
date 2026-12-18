@@ -454,7 +454,19 @@ fn flood(
         if i.is_multiple_of(4096) && cancelled() {
             return Err(WorldError::Cancelled);
         }
-        if domain[i] == 0 && elevation[i] <= 0.0 {
+        if elevation[i] > 0.0 {
+            continue;
+        }
+        // All submerged cells outside the erosion domain are seeds.
+        // Neighbour links are reciprocal, so only the first submerged
+        // ring inside the domain needs to enter the queue.
+        if domain[i] == 0 {
+            ocean[i] = 1;
+        } else if grid
+            .neighbors(i as u32)
+            .into_iter()
+            .any(|nb| nb != NONE && domain[nb as usize] == 0 && elevation[nb as usize] <= 0.0)
+        {
             ocean[i] = 1;
             queue.push_back(i as u32);
         }

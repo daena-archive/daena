@@ -1,6 +1,6 @@
-use crate::grid::{normalize, NONE};
+use crate::grid::normalize;
 use crate::noise::{derive_seed, random_unit, SeedDomain};
-use crate::tectonics::volcano_field;
+use crate::tectonics::{volcano_field, SubductSide};
 use crate::{generate, NoProgress, Preset, World, WorldSettings};
 
 const RADIUS_M: f64 = 6_371_000.0;
@@ -34,6 +34,20 @@ fn continental_margins_follow_plate_layout_and_physical_scale() {
             assert_ne!(b.plate_a, b.plate_b);
             assert_eq!(b.crust_a, t.crust[b.cell as usize]);
             assert_eq!(b.crust_b, t.crust[b.neighbor as usize]);
+            let other = &t.boundaries[t.boundary_record[b.neighbor as usize] as usize];
+            if other.neighbor == b.cell {
+                assert_eq!(b.kind, other.kind);
+                assert_eq!(b.convergence_raw_m_yr, other.convergence_raw_m_yr);
+                assert_eq!(b.shear_raw_m_yr, other.shear_raw_m_yr);
+                assert_eq!(b.convergence_m_yr, other.convergence_m_yr);
+                assert_eq!(b.shear_m_yr, other.shear_m_yr);
+                let opposite = match b.subducts {
+                    SubductSide::None => SubductSide::None,
+                    SubductSide::This => SubductSide::Other,
+                    SubductSide::Other => SubductSide::This,
+                };
+                assert_eq!(opposite, other.subducts);
+            }
         }
         t
     };
@@ -63,10 +77,7 @@ fn land_component_sizes(world: &World) -> Vec<usize> {
         let mut size = 0usize;
         while let Some(cell) = stack.pop() {
             size += 1;
-            for nb in world.grid.neighbors(cell) {
-                if nb == NONE {
-                    continue;
-                }
+            for nb in world.grid.edge_neighbors(cell) {
                 let nb = nb as usize;
                 if world.ocean[nb] == 0 && !seen[nb] {
                     seen[nb] = true;

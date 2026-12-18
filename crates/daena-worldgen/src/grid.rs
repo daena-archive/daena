@@ -35,8 +35,8 @@ const AXIS_NEIGHBORS: [usize; 4] = [0, 2, 4, 6];
 struct GridTables {
     /// Steradians, one face, index `j * n + i`.
     area_sr: Vec<f64>,
-    /// Interior distances in radians. Four planes cover E through NW.
-    /// A half-turn of the face gives the four opposite directions.
+    /// Interior distances in radians. A quadrant each for E and N,
+    /// then half a face for NE. Borders have independent tables.
     dist_rad: Vec<f32>,
     /// Global neighbour ids. Length `6 * (4n − 4)`.
     border_nb: Vec<[u32; 8]>,
@@ -213,12 +213,33 @@ impl CubeSphere {
         assert!(k < 8, "neighbor index out of range");
         let (face, i, j) = self.decode(cell);
         let radians = if is_interior(self.n, i, j) {
-            // The face angles are symmetric around zero. A half-turn
-            // negates both tangents and maps (i, j) to (n-1-i, n-1-j)
-            // without changing either endpoint's angular separation.
-            let offset = j * self.n + i;
-            let at = if k < 4 { offset } else { self.nn - 1 - offset };
-            self.tables.dist_rad[(k % 4) * self.nn as usize + at as usize]
+            // Reflect either tangent and reverse endpoints without swapping
+            // axes. This preserves the arithmetic order of the dot product.
+            let last = self.n - 1;
+            let half = self.n / 2;
+            let index = match k {
+                0 | 4 => {
+                    let x = i - u32::from(k == 4);
+                    j.min(last - j) * half + x.min(last - 1 - x)
+                }
+                2 | 6 => {
+                    let y = j - u32::from(k == 6);
+                    self.nn / 4 + y.min(last - 1 - y) * half + i.min(last - i)
+                }
+                _ => {
+                    // Map the step to NE. A half-turn about the face
+                    // centre followed by reversal keeps the step NE.
+                    let x = if NEIGHBOR_DI[k] < 0 { last - i } else { i };
+                    let y = if NEIGHBOR_DJ[k] < 0 { last - j } else { j };
+                    let (x, y) = if y >= half {
+                        (last - 1 - x, last - 1 - y)
+                    } else {
+                        (x, y)
+                    };
+                    self.nn / 2 + y * self.n + x
+                }
+            };
+            self.tables.dist_rad[index as usize]
         } else {
             self.tables.border_dist[self.border_index(face, i, j)][k]
         };
@@ -1057,24 +1078,21 @@ fn build_tables(n: u32) -> GridTables {
             *slot = cell_solid_angle(n, i as u32, j as u32);
         }
     });
-    let mut dist_rad = vec![0.0f32; 4 * nn];
-    if n >= 3 {
-        dist_rad
-            .par_chunks_mut(nn)
+    let mut dist_rad = vec![0.0f32; nn];
+    let (axes, ne) = dist_rad.split_at_mut(nn / 2);
+    let (east, north) = axes.split_at_mut(nn / 4);
+    // Reversing a step next to the border can put its first endpoint
+    // on row or column zero. Include these in the reflected tables.
+    for (plane, stride, di, dj) in [(east, nu / 2, 1, 0), (north, nu / 2, 0, 1), (ne, nu, 1, 1)] {
+        plane
+            .par_chunks_mut(stride)
             .enumerate()
-            .for_each(|(k, plane)| {
-                plane.par_chunks_mut(nu).enumerate().for_each(|(j, row)| {
-                    if j == 0 || j + 1 == nu {
-                        return;
-                    }
-                    for i in 1..nu - 1 {
-                        let p = unit_from_tangents(0, tan_centre[i], tan_centre[j]);
-                        let ii = (i as i32 + NEIGHBOR_DI[k]) as usize;
-                        let jj = (j as i32 + NEIGHBOR_DJ[k]) as usize;
-                        let q = unit_from_tangents(0, tan_centre[ii], tan_centre[jj]);
-                        row[i] = angular_sep(p, q) as f32;
-                    }
-                });
+            .for_each(|(j, row)| {
+                for (i, slot) in row.iter_mut().enumerate().take(nu - 1) {
+                    let p = unit_from_tangents(0, tan_centre[i], tan_centre[j]);
+                    let q = unit_from_tangents(0, tan_centre[i + di], tan_centre[j + dj]);
+                    *slot = angular_sep(p, q) as f32;
+                }
             });
     }
     let bcount = border_count(n) as usize;

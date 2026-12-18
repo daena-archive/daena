@@ -494,27 +494,37 @@ which add detail noise above `n_t`'s resolution.
 - **Plates.** `P` sites on the sphere with a weighted, domain-warped Voronoi
   partition (weights give a few large plates and many small ones; the warp
   gives irregular boundaries). Each plate has an Euler pole and angular speed,
-  so velocity at a point is `ω × p`.
+  so velocity at a point is `ω × p`. Each occupied plate is connected
+  through shared edges. The [geological history model](world-engine-realism.md#tectonic-boundary-geometry-and-geological-history)
+  takes this partition as the present day.
 - **Continental crust.** Layout controls the number and size of cores.
   Each is biased toward a weighted plate site. Warped outlines can cross
   boundaries. The preliminary perimeter and planet area determine how
   much extra continental crust is available for submerged margins.
-- **Boundaries.** Cells with a 4-neighbour on another plate. Relative velocity
-  against the boundary normal gives convergence and shear; classification is
-  convergent, divergent or transform, then by the crust on each side.
+  Inverse Euler rotations sample the continental outlines, basement
+  texture, lithology variation and old ranges in their plate's frame
+  five million years earlier.
+- **Boundaries.** Each boundary cell represents one shared edge with
+  another plate. Relative velocity at the midpoint against a symmetric
+  normal gives convergence and shear. After smoothing along the same
+  plate pair, reciprocal records share one classification and rates.
 - **Distance fields** by multi-source Dijkstra on the tectonic level: to the
   nearest boundary (with that boundary's type, rates and the side the cell is
-  on), to the nearest divergent oceanic boundary (sea-floor age), and to the
+  on), to a spreading ridge through oceanic crust on the same plate, and to the
   continent edge (margins).
 - **Base surface** (what the world looks like before erosion):
   - oceanic crust deepens with age, `−2600 m` at ridges to about `−5500 m`
-    on old floor (`∝ sqrt(distance / spreading rate)`);
+    on old floor. Divide ridge distance by the mean half-opening speed
+    of the connected oceanic region on that plate and use square-root
+    subsidence up to 100 Myr. Basins with no ridge
+    take the mature depth. Young volcanic exposure also follows age.
   - continental margins slope to abyssal depth over 80–200 km. Inland
     relief rises over 140–400 km. Both transitions narrow near plate edges.
   - trenches (−7 to −10 km) on the subducting side of ocean–continent and
     ocean–ocean convergence; island arcs ~150 km behind ocean–ocean trenches;
-  - hotspots with trails opposite to plate motion: seamount and island chains
-    that sink with age on oceanic crust, broad domes on continents.
+  - older hotspot centres move with the plate along the small circle
+    around its Euler pole. Relief decays with age along oceanic island
+    chains and continental domes.
 - **Rock uplift `U`** (m/yr) drives erosion:
   - collision orogens (continent–continent): wide, strong, with a plateau
     component (a broad 750 km crustal-thickening term and a 720 km base
@@ -740,24 +750,26 @@ Physical width is 150 km for ocean–continent and ocean–ocean convergence, 40
 continent–continent collision, 60 km for transform and 40 km for divergent.
 The sampled `w²` adds `ℓ²/6` to the squared physical width to approximate
 the mean over a tectonic cell.
-Both sides of an interface carry records (verified reciprocal for every record),
-so each side carries half the rate and the belt integral stays `λ`. The
+Both sides of an interface carry records. Each contributes half the
+rate. At bends and junctions two cells can select different edges. The
 tectonic density is sampled bilinearly at each final cell and rescaled
 to recover the integrated boundary rate. An intraplate floor
 of 2 % of the boundary rate mass is added, and hazard is
 `1 − exp(−density / D_sat)`. `D_sat` is set so a 50 mm/yr convergent centre
 reads 0.9. `A` is calibrated once on Earthlike seed 7, `n = 512`:
 0.013880390 per km per year. The original M ≥ 5 total was 1,500 per year.
-The [revised plate boundaries](world-engine-realism.md#boundary-geometry-and-coastal-response)
-produce about 1,542 with the same calibration.
+The [shared contact geometry](world-engine-realism.md#tectonic-boundary-geometry-and-geological-history)
+produces about 1,531 with the same calibration.
 
 **Volcanoes.** A source is a volcanic centre that stands for several volcanoes:
 arc sources are the occupied jittered-lattice sites
 (`SeedDomain::ArcVolcano`, 140 km spacing) whose `d_arc` bump is at least 0.3.
+The volcanic front uses the terrain model's offset and Gaussian width,
+150 and 60 km over oceanic crust or 200 and 120 km over continental crust.
 Activity uses `u = hash_u01(id)` and `s = clamp(convergence/50 mm/yr, 0.4, 1.5)`:
-vigorous below `0.06 s`, moderate below `0.36 s`, otherwise dormant. Hotspot
-trail indices 0, 1 and 2 are vigorous, moderate and dormant; older points are
-extinct and not sources. Rift sites use a separate 140 km lattice
+vigorous below `0.06 s`, moderate below `0.36 s`, otherwise dormant. Each
+hotspot has one vigorous source at its present plume. The trail records
+past volcanism. Rift sites use a separate 140 km lattice
 (`SeedDomain::RiftVolcano`); a site is a source when its nearest boundary is
 divergent within 50 km. Continental rifts are moderate with probability 0.3 and
 otherwise dormant; ocean ridges are dormant. Rates are 1.5, 0.15 and 0.009

@@ -10,6 +10,8 @@ mod ice_drift;
 mod maritime;
 mod mixing;
 mod ocean;
+#[cfg(test)]
+pub(crate) mod regional_ice;
 mod sea_ice;
 
 use crate::par::for_each_cell_mut;
@@ -421,6 +423,8 @@ pub(crate) struct ClimateOptions {
     pub sea_ice_ramp_end_c: f64,
     /// Use the 3×3 neighbourhood mean of sea-ice cover for its albedo.
     pub sea_ice_albedo_smoothed: bool,
+    #[cfg(test)]
+    pub(crate) ice_study: regional_ice::Experiment,
 }
 
 impl ClimateOptions {
@@ -436,6 +440,8 @@ impl ClimateOptions {
             moisture_warmup_months: PUBLISHED_MOISTURE_WARMUP_MONTHS,
             sea_ice_ramp_end_c: SEA_ICE_RAMP_END_C,
             sea_ice_albedo_smoothed: SEA_ICE_ALBEDO_SMOOTHED,
+            #[cfg(test)]
+            ice_study: regional_ice::Experiment::Control,
         }
     }
 
@@ -450,6 +456,8 @@ impl ClimateOptions {
             moisture_warmup_months: EROSION_MOISTURE_WARMUP_MONTHS,
             sea_ice_ramp_end_c: SEA_ICE_RAMP_END_C,
             sea_ice_albedo_smoothed: SEA_ICE_ALBEDO_SMOOTHED,
+            #[cfg(test)]
+            ice_study: regional_ice::Experiment::Control,
         }
     }
 }
@@ -1156,6 +1164,10 @@ fn spin_up(
     let mut basin = coast
         .as_ref()
         .map(|c| ocean::Basin::new(c, grid, geo, land, &scratch.edges, planet.rotation_hours));
+    #[cfg(test)]
+    let mut held = options
+        .ice_study
+        .albedo(coast.as_ref().zip(basin.as_ref()), n);
     let mut mixing = mixing::Mixing::new(coast.as_ref().zip(basin.as_ref()), &band_geo);
     let mut next = vec![0.0; n];
     #[cfg(test)]
@@ -1200,6 +1212,8 @@ fn spin_up(
                     dt: EQUILIBRIUM_DT_S,
                     evolve_ice: false,
                     nearby_ice: None,
+                    #[cfg(test)]
+                    albedo_override: None,
                     a_coeff,
                     diffusion: rotation.diffusion,
                 },
@@ -1447,12 +1461,19 @@ fn spin_up(
             cfg!(test) || year >= options.spinup_limit || !has_ocean || year > final_steering;
         s_land.resize(if keep_snow { MONTHS * n } else { n }, 0.);
         let mut max_change = 0.0f64;
-        for month in 0..MONTHS {
+        // The diagnostic repeats the same forcing and steering for each
+        // substep. Monthly outputs always retain the sector endpoint.
+        #[cfg(not(test))]
+        let steps = 1;
+        #[cfg(test)]
+        let steps = options.ice_study.steps(year);
+        for step in 0..MONTHS * steps {
             if cancelled() {
                 return Err(WorldError::Cancelled);
             }
+            let month = step / steps;
             let base = month * n;
-            let dt = mean_dt * weights[month];
+            let dt = mean_dt * weights[month] / steps as f64;
             let phase = if quarterly {
                 ((month + 1) % MONTHS) / 3
             } else if seasonal {
@@ -1495,6 +1516,8 @@ fn spin_up(
                     dt,
                     evolve_ice: true,
                     nearby_ice: transport.nearby_ice(geo, &mut nearby_ice),
+                    #[cfg(test)]
+                    albedo_override: held.as_mut().and_then(|h| h.sample(year, month, &ice)),
                     a_coeff,
                     diffusion: rotation.diffusion,
                 },
@@ -1553,7 +1576,10 @@ fn spin_up(
                 }
                 max_change
             };
-            max_change = max_change.max(month_change);
+            // Compare like phases only, even with multiple heat steps.
+            if (step + 1).is_multiple_of(steps) {
+                max_change = max_change.max(month_change);
+            }
             std::mem::swap(&mut state, &mut next);
         }
         let mut seeded = false;
@@ -1771,6 +1797,8 @@ struct EnergyIn<'a> {
     dt: f64,
     evolve_ice: bool,
     nearby_ice: Option<&'a [bool]>,
+    #[cfg(test)]
+    albedo_override: Option<&'a [f64]>,
     a_coeff: f64,
     diffusion: f64,
 }
@@ -1897,6 +1925,11 @@ fn step_temperature(
     // edge does not take a step.
     let t_bar = band_means_compact(band_geo, &scratch.totals);
     let ocean_exchange = ocean_zonal(input.dt);
+    let (reflecting_ice, nearby) = (input.ice, input.nearby_ice);
+    #[cfg(test)]
+    let (reflecting_ice, nearby) = input
+        .albedo_override
+        .map_or((reflecting_ice, nearby), |held| (held, None));
     let fill =
         |chunk: usize,
          ((local, sums), sea): ((&mut [LocalBalance], &mut BandSums), &mut mixing::Chunk)| {
@@ -1908,19 +1941,17 @@ fn step_temperature(
                 let land_frac = input.land[cell].land_frac;
                 // The 3×3 cover mean is computed here, from `ice`, which this pass
                 // never writes. Fusing it in saves a separate per-month pass.
-                let ice_albedo = if smooth_ice
-                    && land_frac < 1.0
-                    && input.nearby_ice.is_none_or(|flags| flags[cell])
-                {
-                    ocean_ice_mean(
-                        &input.geo[cell].neighbors,
-                        input.ice,
-                        &band_geo.ocean_by_cell,
-                        cell,
-                    )
-                } else {
-                    input.ice[cell]
-                };
+                let ice_albedo =
+                    if smooth_ice && land_frac < 1.0 && nearby.is_none_or(|flags| flags[cell]) {
+                        ocean_ice_mean(
+                            &input.geo[cell].neighbors,
+                            reflecting_ice,
+                            &band_geo.ocean_by_cell,
+                            cell,
+                        )
+                    } else {
+                        reflecting_ice[cell]
+                    };
                 let albedo =
                     cover_albedo(land_frac, input.snow[cell], ice_albedo, input.glacier[cell]);
                 let band_mean = band_geo.samples[cell].read(&t_bar);

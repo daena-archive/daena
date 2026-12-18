@@ -7,8 +7,9 @@ direction reverses. A desert fraction, mean temperature or ice area is never
 a quota. Additional hazards, Atlas and Studio are paused. See the
 [engine plan](world-engine.md) for the wider project.
 
-See [core priorities after ocean currents](#core-priorities-after-ocean-currents)
-for the next implementation steps.
+The next climate question is [how to integrate freeze and thaw](#improving-freeze-and-thaw-integration).
+The [core priorities after ocean currents](#core-priorities-after-ocean-currents)
+record the preceding work and its measurements.
 
 The [planetary diversity roadmap](#planetary-diversity-roadmap) covers
 geological materials, gravity, atmosphere, ocean composition and the
@@ -1673,10 +1674,128 @@ offsets, defers monthly snow storage, and releases the older temperature
 year and ice budgets before constructing the final circulation. No
 additional years, persistent fields or source bytes are required.
 
+## Shattered regional ice expansion
+
+On `1c031cd`, Shattered seed 7 at n = 256 gains 16,215 km³ of ice
+between publication at orbit 20 and orbit 200. **One northern sea
+accounts for 91% of that gain. The direction of change reverses when
+the solver takes shorter steps.** Extending the monthly solve alone
+would reinforce a result that depends on the timestep.
+
+The [opt-in study](../../crates/daena-worldgen/src/climate/regional_ice.rs)
+generates one surface, ranks connected seas by volume gain and follows
+the same cells in every comparison. Run it separately from routine tests.
+
+```sh
+rtk cargo test --locked --offline -p daena-worldgen --lib shattered_regional_ice -- --ignored --nocapture --test-threads=1
+```
+
+### Where ice grows
+
+The leading sea spans 97 climate cells from 59.32° to 77.13° N,
+roughly 140° to 68° W. Its wet area is 1.600 million km². A separate
+flood of submerged ocean cells sharing fine-grid edges placed this
+sea in a 1.752 million km² body disconnected from the main ocean.
+Closing split coastal cells reduces its resolved area but does not
+explain the isolation. A diagonal touch alone carries no heat or ice.
+
+At orbit 20 the sea already has 849,707 km² of ice. Across the world,
+cells that retained some ice every month at orbit 20 account for
+about 85% of the subsequent volume increase. Virtually all the rest
+comes from cells that already froze seasonally. Only five previously
+ice-free cells acquire ice, together contributing less than 0.1 km³.
+The change is mainly thickening and the closing of open water between
+floes. In this sea, extent above 15% cover in every month grows from
+736,287 to 1,507,724 km².
+
+### Matched interventions after orbit 20
+
+Every branch reproduced the control's drift record through publication.
+Refinement divides each sector's physical duration into equal steps
+and updates heat, snow and ice each step. The stellar forcing and
+steering plans stay fixed within a sector. All runs sample the same
+twelve sector endpoints and weight them by wet area and orbital duration.
+The last column is one six-thread test-profile coarse climate run
+through orbit 200, excluding terrain generation.
+
+| Treatment | Regional ice km² | Regional km³ | Global km³ | Seconds |
+| --- | ---: | ---: | ---: | ---: |
+| Starting point, orbit 20 | 849,707 | 3,178 | 6,027 | — |
+| Monthly control | 1,439,574 | 17,937 | 22,241 | 1.27 |
+| Hold regional albedo input at orbit 20 | 886,305 | 4,839 | 8,393 | 1.36 |
+| Two steps per sector | 707,369 | 2,246 | 4,396 | 2.10 |
+| Four steps per sector | 671,636 | 1,668 | 3,584 | 3.97 |
+| Eight steps per sector | 647,818 | 1,396 | 3,255 | 9.20 |
+
+Replaying the regional post-transport cover only for reflected sunlight
+removes 94% of the regional area gain and 89% of the volume gain.
+Insulation, latent heat, drift and the surrounding seas still respond
+to live ice. This identifies ice-albedo feedback as a strong amplifier.
+It does not establish which term first introduces the timestep bias.
+
+In separate one-off controls, refreshing steering at orbits 21, 41,
+61 and 121 left 16,934 km³ in the sea at orbit 200. Disabling drift
+after orbit 20 gave 20,342 km³. Omitting the perennial estimate from
+the outset gave 17,936 km³. Two heat steps with one full drift step
+per sector after orbit 20 still gave 2,213 km³. None of the first
+three changes produced the reversal seen with shorter heat steps.
+
+### Implications for publication
+
+With two steps from the start, regional volume rose from 1,955 to
+2,181 km³ between orbits 20 and 200. Four steps gave 1,565 to
+1,643 km³. The corresponding global increases were 8.0% and 2.4%,
+compared with 269% in the control. The refined integrations agree
+on the absence of a large late expansion but still differ on thickness.
+Even four to eight steps after orbit 20 reduce final regional volume
+by another 16%.
+
+## Improving freeze and thaw integration
+
+**Planned.** Production still takes one heat step per orbital sector.
+The [Shattered study](#shattered-regional-ice-expansion) shows that the
+step length can reverse the trend in regional ice volume. The first question
+is where the coarse and refined energy budgets begin to diverge.
+
+1. **Locate the first error.** Reuse the fixed Shattered 7 surface at
+   n = 256 and the common state at orbit 20. Compare one, two, four and
+   eight steps per sector with the same steering, elapsed time and
+   incident solar energy. In cells that start freezing or finish melting,
+   record the timing of the transition and integrate absorbed sunlight,
+   outgoing heat, ocean exchange, basal heat and latent heat separately.
+   Compare temperatures and thickness at matching sector boundaries.
+   Vary the timing of radiation, heat exchange and ice transport one at
+   a time to separate the initial error from later albedo feedback.
+2. **Test a cheaper correction.** Compare splitting a step at the predicted
+   onset of freezing or exhaustion of ice with estimating mean reflective
+   cover over the step. Keep albedo interactive. Account for latent heat
+   only on local freezing and melting after transport, apply basal heat
+   over the actual elapsed time and return any energy left after complete
+   melt to the water. Respect the depth limit. If neighbours use different
+   steps, their integrated heat and ice transfers must still cancel across
+   each shared edge. Prevent transport across disconnected seas and drift
+   of grounded ice.
+3. **Establish convergence.** Repeat from initialization and from orbit 20
+   through orbit 200. Refine beyond eight steps where the last two runs
+   still disagree materially. Use successive refinements to set tolerances
+   for regional and global volume, ice area, perennial extent at 15% cover,
+   transition timing, peak and area-weighted RMS temperature errors, and
+   energy and mass residuals. A smaller global drift alone can hide
+   compensating regional errors.
+4. **Check other worlds and cost.** Start with focused freeze, complete
+   melt and mixed coastal cells. Repeat on other fragmented coasts, warm
+   open water, seasonal ice and fully frozen oceans across short and long
+   years, eccentricity, tilt, rotation and radius. Compare fixed surfaces
+   first, then regenerated worlds. Keep monthly outputs and measure the
+   erosion and publication passes separately against the monthly control.
+   Apply the [release checks](#measurements-and-release-checks) for elapsed
+   time, peak memory, cancellation, worker counts and reconstruction
+   before adopting a production schedule.
+
 ## Recommended experiments
 
-1. **Seasonal transport.** Check pack sensitivity to interior heating,
-   deep heat redistribution and late migration of regional ice fronts.
+1. **Seasonal transport.** Start with [freeze and thaw integration](#improving-freeze-and-thaw-integration).
+   Check sensitivity to interior heating and deep heat redistribution.
    Measure the cost and accuracy of updating only the parts of the
    circulation that still change.
 2. **Rainfall.** Repeat the coast and interior comparisons on other basin
@@ -1707,16 +1826,15 @@ the [production budgets](world-engine.md#release-checks).
 
 ## Planetary diversity roadmap
 
-**Planned work.** The phase letters below are local to this roadmap.
+**Phase A implemented. Phases B and C planned.** The phase letters below are local to this roadmap.
 The [original engine phases](world-engine.md) retain their historical
 meaning. Start with rocky planets, an atmosphere and a water cycle. Defer
 airless worlds, methane or magma oceans and arbitrary chemical mixtures.
 Atlas, Studio and additional hazards remain outside this work.
 
-The first deliverable is a pair of landscapes with the same uplift,
-rainfall and initial relief. Change only the bedrock and measure how their
-valleys and slopes diverge. Apply the same method to planetary settings
-before allowing several processes to interact.
+To isolate bedrock effects, hold uplift, rainfall and initial relief
+fixed and compare valleys and slopes. Apply the same method to planetary
+settings before allowing several processes to interact.
 
 ### Sequence and dependencies
 

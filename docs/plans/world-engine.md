@@ -11,11 +11,15 @@ work spans presentation, authored history and physical modelling.
 
 ### Current priority
 
-Follow the [core realism priorities after ocean currents](world-engine-realism.md#core-priorities-after-ocean-currents).
-Orbital water balance, the shared lake and outlet budget,
-[material-dependent erosion](world-engine-realism.md#phase-a-geological-diversity)
-and the first [rainfall and ocean feedback pass](world-engine-realism.md#rainfall-and-ocean-feedback)
-are implemented. Planetary inputs and further climate checks remain open. Additional hazards, Atlas and Studio are paused.
+Next, investigate [freeze and thaw integration](world-engine-realism.md#improving-freeze-and-thaw-integration).
+The [Shattered study](world-engine-realism.md#shattered-regional-ice-expansion)
+found that changing the heat timestep reversed regional ice growth.
+The [work since ocean currents](world-engine-realism.md#core-priorities-after-ocean-currents)
+covers orbital water balance, lake and outlet budgets, material-dependent
+erosion, rainfall and ocean feedback, and cold-world ice storage.
+[Planetary diversity](world-engine-realism.md#planetary-diversity-roadmap)
+continues with gravity, atmospheric pressure and ocean salinity.
+Additional hazards, Atlas and Studio are paused.
 
 ### Product work after the realism pass
 
@@ -60,7 +64,7 @@ Disabling either plugin must leave accepted records intact.
 | Work | First experiment | Evidence to keep |
 | --- | --- | --- |
 | Epoch response | Compare imposed forcing with realised global temperature and sea level across seeds. Check short offsets and the ice lag at the playback limits. | Replay offsets in both orders, including zero and −21,000 years. Preserve source bytes and report freeze-outs by seed. |
-| Climate | [Cold-world pack storage](world-engine-realism.md#cold-world-pack-storage) uses seafloor heat and a perennial ice estimate. Compare matched surfaces and regenerated worlds. | Check regional ice-front drift, interior heat sensitivity, winter and summer bias, dry belts, storm tracks, polar rain and coastal asymmetry. |
+| Climate | [Cold-world pack storage](world-engine-realism.md#cold-world-pack-storage) uses seafloor heat and a perennial ice estimate. The [Shattered study](world-engine-realism.md#shattered-regional-ice-expansion) found strong timestep sensitivity. | Check freeze and thaw integration, interior heat sensitivity, winter and summer bias, dry belts, storm tracks, polar rain and coastal asymmetry. |
 | Lakes and terrain | Trace the largest lakes across inner saddles and outlet cuts. Check rift channels and lake elongation. Prototype irregular plate boundaries before changing island arcs. | Record lake area, depth, volume, outline shape, island sizes and highland share. Review seed 5 for flooded rift traces. |
 | Other [D2 fields](#hazards-phase-d) | Add severe convection and tornado potential, landslide risk and avalanche risk separately. | Test moist versus dry interiors, wet versus dry slopes and snowy versus bare slopes. Measure generation cost and check hashes across thread counts. |
 | Planet settings | Prototype sea level from a water inventory alongside the current land-fraction solver. | Sweep inventory at fixed terrain, check monotonic inundation and compare all eight presets before proposing a settings change. |

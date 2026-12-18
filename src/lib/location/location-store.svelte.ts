@@ -1488,23 +1488,9 @@ export class LocationStore {
       );
       if (!isCurrent()) return;
       this.hintDateCalendarsFromEras(this.eraContexts, false);
-      this.assets = context.module.capabilities.includes("asset.read:self")
-        ? (await context.assets.list(entityId as UUID)).map((asset) => ({
-            id: asset.id,
-            entity_id: asset.entityId,
-            namespace: asset.namespace,
-            filename: asset.filename,
-            content_hash: asset.contentHash,
-            size: asset.size,
-            mime_type: asset.mimeType,
-            path: asset.path,
-            created_at: asset.createdAt,
-            role: asset.role,
-            reference_scope: asset.referenceScope,
-            revision: asset.revision,
-          }))
-        : [];
+      const assets = await this.inspectorAssets(entityId);
       if (!isCurrent()) return;
+      this.assets = assets;
       const nextMapLocations = entityId && this.ctx.mapsEnabled() ? await project.listMapLocations(entityId) : [];
       if (!isCurrent()) return;
       this.mapLocations = nextMapLocations;
@@ -1717,15 +1703,23 @@ export class LocationStore {
 
   // ---- Assets ------------------------------------------------------------------------------------------------
 
-  async refreshSelectedAssets() {
-    if (!this.selected) {
-      this.assets = [];
-      return;
-    }
+  // The trusted shell can also display core-owned import attachments on
+  // this entry. Keep module RPC and access to other namespaces unchanged.
+  private async inspectorAssets(entityId: string): Promise<Asset[]> {
+    if (!this.ctx.contextFor().module.capabilities.includes("asset.read:self")) return [];
     const namespaces = new Set(this.ctx.activeManifest()?.schemas.map((schema) => schema.namespace) ?? []);
-    this.assets = (await this.ctx.project.listAssets(this.selected.id)).filter((asset) =>
-      namespaces.has(asset.namespace),
+    return (await this.ctx.project.listAssets(entityId)).filter(
+      (asset) =>
+        asset.entity_id === entityId &&
+        (namespaces.has(asset.namespace) || (asset.namespace === "daena.core" && asset.role === "attachment")),
     );
+  }
+
+  async refreshSelectedAssets() {
+    const entityId = this.selected?.id;
+    const token = this.selectedLoadToken;
+    const assets = entityId ? await this.inspectorAssets(entityId) : [];
+    if (token === this.selectedLoadToken && entityId === this.selected?.id) this.assets = assets;
   }
 
   attachAsset = async () => {

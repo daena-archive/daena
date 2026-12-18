@@ -185,6 +185,7 @@ pub struct ExternalImportValidationSummary {
     pub skip_count: usize,
     pub map_count: usize,
     pub asset_count: usize,
+    pub reused_asset_count: usize,
     pub relationship_count: usize,
     pub warning_count: usize,
     pub error_count: usize,
@@ -978,7 +979,7 @@ pub async fn project_external_import_validate(
         .map_err(|error| format!("external import validation worker failed: {error}"))??;
     let plugins = plugins.inner().clone();
     let candidate_session_id = validation_session_id.clone();
-    let outcome = with_read_project(core, move |project| {
+    let (outcome, reused_asset_count) = with_read_project(core, move |project| {
         let host = plugins
             .lock()
             .map_err(|_| CoreError::Conflict("plugin host lock poisoned".into()))?;
@@ -1037,7 +1038,11 @@ pub async fn project_external_import_validate(
                 Err(error) => return Err(error),
             }
         }
-        Ok(outcome)
+        let reused = match &outcome.plan {
+            Some(plan) => project.reused_import_assets(plan)?.len(),
+            None => 0,
+        };
+        Ok((outcome, reused))
     })
     .await?;
     let plan = outcome.plan;
@@ -1081,7 +1086,8 @@ pub async fn project_external_import_validate(
         create_count,
         skip_count,
         map_count,
-        asset_count,
+        asset_count: asset_count - reused_asset_count,
+        reused_asset_count,
         relationship_count,
         warning_count,
         error_count,
@@ -1157,16 +1163,17 @@ fn import_mapping_catalog(
         .map_err(|error| CoreError::Serialization(error.to_string()))?;
     let fingerprint = format!("sha256:{:x}", Sha256::digest(bytes));
     let mut entity_types = BTreeSet::new();
+    let mut asset_namespaces = BTreeMap::new();
     let mut fields = BTreeMap::new();
     let mut relationship_types = BTreeSet::new();
     for manifest in manifests {
         for schema in manifest.schemas {
-            entity_types.extend(
-                schema
-                    .entity_types
-                    .into_iter()
-                    .map(|entity_type| entity_type.id),
-            );
+            for entity_type in schema.entity_types {
+                // Use the same namespace as a manual attachment. Importers
+                // cannot nominate an arbitrary plugin to receive the bytes.
+                asset_namespaces.insert(entity_type.id.clone(), schema.namespace.clone());
+                entity_types.insert(entity_type.id);
+            }
             for field in schema.fields {
                 let id = format!("{}:{}", schema.namespace, field.key);
                 let requires_metadata = field.metadata_fields.as_ref().is_some_and(|fields| {
@@ -1221,6 +1228,7 @@ fn import_mapping_catalog(
         );
     }
     Ok(ImportMappingCatalog {
+        asset_namespaces,
         fingerprint,
         entity_types,
         fields,

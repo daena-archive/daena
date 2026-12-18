@@ -535,6 +535,13 @@ pub fn validate_import_candidate_plan(
     if has_errors {
         return Ok(ImportValidationOutcome { plan: None, issues });
     }
+    let asset_namespaces = validated
+        .iter()
+        .filter_map(|object| {
+            let namespace = catalog.asset_namespaces.get(object.entity_type.as_ref()?)?;
+            Some((object.staged_object_id.as_str(), namespace))
+        })
+        .collect::<BTreeMap<_, _>>();
     let mut validated_assets = Vec::new();
     for asset in staged_assets {
         let Some(owner_id) = asset.owner_object_id.as_deref() else {
@@ -588,6 +595,7 @@ pub fn validate_import_candidate_plan(
             continue;
         };
         validated_assets.push(ValidatedImportAsset {
+            namespace: asset_namespaces.get(owner_id).copied().cloned(),
             staged_asset_id: asset.id,
             owner_staged_object_id: owner_id.into(),
             source_path: asset.source_path,

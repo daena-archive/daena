@@ -60,10 +60,13 @@ const filtered = $derived.by(() => {
           .skippedSourcePaths.length} skipped
       </p>
       <p>
-        {importCount(report.assets.length, "attachment")} · {importCount(report.fields.length, "field")} · {importCount(
-          report.relationships.length,
-          "relationship",
-        )}
+        {importCount(
+          report.assets.length,
+          "attachment",
+        )}{#if report.reusedAssetCount}{" added · "}{report.reusedAssetCount} reused{/if} · {importCount(
+          report.fields.length,
+          "field",
+        )} · {importCount(report.relationships.length, "relationship")}
       </p>
     </div>
   </header>

@@ -761,6 +761,7 @@ fn html_commit_preserves_converted_markdown_after_clean_rebuild() {
         staged_assets: staged.assets,
         staged_unsupported: staged.unsupported,
         catalog: ImportMappingCatalog {
+            asset_namespaces: BTreeMap::new(),
             fingerprint: "manifest-v1".into(),
             entity_types: BTreeSet::from(["note".into()]),
             fields: BTreeMap::new(),
@@ -971,6 +972,7 @@ fn docx_commit_preserves_markdown_and_image_after_clean_rebuild() {
         staged_assets: staged.assets,
         staged_unsupported: staged.unsupported,
         catalog: ImportMappingCatalog {
+            asset_namespaces: BTreeMap::new(),
             fingerprint: "manifest-v1".into(),
             entity_types: BTreeSet::from(["note".into()]),
             fields: BTreeMap::new(),
@@ -1327,6 +1329,7 @@ fn obsidian_vault_commit_preserves_markdown_and_attachment_after_clean_rebuild()
         staged_assets: staged.assets,
         staged_unsupported: staged.unsupported,
         catalog: ImportMappingCatalog {
+            asset_namespaces: BTreeMap::new(),
             fingerprint: "manifest-v1".into(),
             entity_types: BTreeSet::from(["note".into()]),
             fields: BTreeMap::new(),
@@ -1699,6 +1702,7 @@ fn mediawiki_commit_preserves_latest_wikitext_after_clean_rebuild() {
         staged_assets: staged.assets,
         staged_unsupported: staged.unsupported,
         catalog: ImportMappingCatalog {
+            asset_namespaces: BTreeMap::new(),
             fingerprint: "manifest-v1".into(),
             entity_types: BTreeSet::from(["note".into()]),
             fields: BTreeMap::from([(
@@ -1960,6 +1964,7 @@ fn zip_attachment_commit_survives_checkpoint_rebuild() {
         staged_assets: staged.assets,
         staged_unsupported: staged.unsupported,
         catalog: ImportMappingCatalog {
+            asset_namespaces: BTreeMap::new(),
             fingerprint: "manifest-v1".into(),
             entity_types: BTreeSet::from(["note".into()]),
             fields: BTreeMap::new(),
@@ -2058,6 +2063,7 @@ fn validation_enforces_mapped_field_types_and_required_fields() {
         staged_assets: staged.assets.clone(),
         staged_unsupported: staged.unsupported.clone(),
         catalog: ImportMappingCatalog {
+            asset_namespaces: BTreeMap::new(),
             fingerprint: "manifest-v1".into(),
             entity_types: BTreeSet::from(["note".into()]),
             fields: BTreeMap::from([("core:count".into(), target)]),
@@ -2170,6 +2176,7 @@ fn validation_requires_explicit_duplicate_decision_and_uses_enabled_catalog() {
         }],
         staged_unsupported: Vec::new(),
         catalog: ImportMappingCatalog {
+            asset_namespaces: BTreeMap::new(),
             fingerprint: "manifest-v1".into(),
             entity_types: BTreeSet::from(["note".into()]),
             fields: BTreeMap::new(),
@@ -2259,6 +2266,7 @@ fn review_import(store: &ProjectStore, staged: StagedImport) -> ImportValidation
         staged_assets: staged.assets,
         staged_unsupported: staged.unsupported,
         catalog: ImportMappingCatalog {
+            asset_namespaces: BTreeMap::new(),
             fingerprint: "catalog".into(),
             entity_types: BTreeSet::from(["note".into()]),
             fields: BTreeMap::new(),
@@ -2268,6 +2276,97 @@ fn review_import(store: &ProjectStore, staged: StagedImport) -> ImportValidation
         existing_targets: BTreeMap::new(),
         duplicate_targets,
     }
+}
+
+#[test]
+fn zip_references_survive_rebuild_and_mapped_import_reuses_only_identical_attachments() {
+    let source = TestDirectory::new();
+    let project = TestDirectory::new();
+    let archive = source.path().join("Notebook.zip");
+    let write = |image: &[u8]| {
+        write_zip(&archive, &[
+        ("Notebook/Arrival.md", b"# Arrival\n\nRead [Departure](Departure.md).\n\n![Map](map.png \"Harbor\")\n\n\x60![Map](map.png)\x60\n\n![Map][ref]\n\n[ref]: map.png\n"),
+        ("Notebook/Departure.md", b"# Departure\n"),
+        ("Notebook/map.png", image),
+    ])
+    };
+    let original = b"\x89PNG\r\n\x1a\noriginal";
+    write(original);
+    let review = |store: &ProjectStore, owner: Option<&String>| {
+        let staged = analyze_generic_documents(&archive, Default::default()).unwrap();
+        let mut build = review_import(store, staged);
+        build
+            .catalog
+            .asset_namespaces
+            .insert("note".into(), "writing".into());
+        if let Some(owner) = owner {
+            build.existing_targets = store
+                .external_import_existing_targets(&BTreeSet::from([owner.clone()]))
+                .unwrap();
+            for object in &build.staged_objects {
+                let decision = if object.source_path.ends_with("Arrival.md") {
+                    ImportObjectDecision::MapToExisting {
+                        entity_id: owner.clone(),
+                        expected_revision: build.existing_targets[owner].revision.clone(),
+                    }
+                } else {
+                    ImportObjectDecision::Skip
+                };
+                build.decisions.insert(object.id.clone(), decision);
+            }
+        }
+        validate_import_candidate_plan(build).unwrap().plan.unwrap()
+    };
+    let commit = |store: &ProjectStore, plan: &ValidatedImportPlan| {
+        store.commit_external_import(plan, Some(&archive), true, &Uuid::new_v4().to_string())
+    };
+    let store = ProjectStore::open_directory(project.path()).unwrap();
+    let first = commit(&store, &review(&store, None)).unwrap();
+    let arrival = &first.assets[0].entity_id;
+    let departure = &first
+        .created
+        .iter()
+        .find(|o| o.source_path.ends_with("Departure.md"))
+        .unwrap()
+        .entity_id;
+    let asset = store.list_assets(arrival.clone()).unwrap().remove(0);
+    assert_eq!(asset.namespace, "writing");
+    let body = store
+        .list_documents(arrival.clone())
+        .unwrap()
+        .remove(0)
+        .body;
+    assert!(
+        body.contains(&format!("[Departure](daena://entity/{departure})")),
+        "{body}"
+    );
+    assert!(
+        body.contains(&format!("![Map]({} \"Harbor\")", asset.path)),
+        "{body}"
+    );
+    assert!(body.contains("\x60![Map](map.png)\x60"));
+    assert!(body.contains(&format!("[ref]: {}", asset.path)), "{body}");
+    store.flush_checkpoint("ZIP reference test").unwrap();
+    drop(store);
+    fs::remove_dir_all(project.path().join(".daena")).unwrap();
+    let store = ProjectStore::open_directory(project.path()).unwrap();
+    assert_eq!(store.list_documents(arrival.clone()).unwrap()[0].body, body);
+    assert_eq!(store.asset_bytes(asset.id.clone()).unwrap(), original);
+    let mapped = review(&store, Some(arrival));
+    assert_eq!(store.reused_import_assets(&mapped).unwrap().len(), 1);
+    let again = commit(&store, &mapped).unwrap();
+    assert_eq!(again.reused_asset_count, 1);
+    assert!(again.assets.is_empty());
+    assert_eq!(store.list_assets(arrival.clone()).unwrap().len(), 1);
+    assert_eq!(store.list_documents(arrival.clone()).unwrap()[0].body, body);
+    let other = commit(&store, &review(&store, Some(departure))).unwrap();
+    assert_eq!(other.assets.len(), 1);
+    let stale = review(&store, Some(arrival));
+    write(b"\x89PNG\r\n\x1a\nmodified");
+    assert!(commit(&store, &stale).is_err());
+    let changed = commit(&store, &review(&store, Some(arrival))).unwrap();
+    assert_eq!(changed.assets.len(), 1);
+    assert_eq!(store.list_assets(arrival.clone()).unwrap().len(), 2);
 }
 
 #[test]

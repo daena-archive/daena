@@ -1402,6 +1402,7 @@ export interface ExternalImportValidationSummary {
   skipCount: number;
   mapCount: number;
   assetCount: number;
+  reusedAssetCount: number;
   relationshipCount: number;
   warningCount: number;
   errorCount: number;
@@ -1455,6 +1456,7 @@ export interface ExternalImportCommitReport {
   created: ImportedObjectReport[];
   mapped: ImportedObjectReport[];
   assets: ImportedAssetReport[];
+  reusedAssetCount: number;
   relationships: ImportedRelationshipReport[];
   fields: ImportedFieldReport[];
   decisions: ImportDecisionReport[];

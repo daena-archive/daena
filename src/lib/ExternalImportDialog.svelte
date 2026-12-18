@@ -716,7 +716,10 @@ onMount(() => {
               {#if !validation.errorCount}
                 <span
                   >{validation.createCount} create · {validation.mapCount} map to existing · {validation.skipCount} skip ·
-                  {importCount(validation.assetCount, "attachment")} · {importCount(
+                  {importCount(
+                    validation.assetCount,
+                    "attachment",
+                  )}{#if validation.reusedAssetCount}{" added · "}{validation.reusedAssetCount} reused{/if} · {importCount(
                     validation.relationshipCount,
                     "relationship",
                   )} · {importCount(validation.warningCount, "warning")}</span>

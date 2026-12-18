@@ -69,6 +69,7 @@ const validation = {
   mapCount: 0,
   skipCount: 0,
   assetCount: 0,
+  reusedAssetCount: 0,
   relationshipCount: 0,
   warningCount: 0,
   errorCount: 0,
@@ -160,6 +161,7 @@ mockIPC(
           skippedSourcePaths: ["A.md"],
           decisions: [],
           assets: [],
+          reusedAssetCount: 1,
           fields: [],
           relationships: [],
           unsupported: [],
@@ -353,12 +355,17 @@ try {
   assert.equal(commits.length, 0);
   button("Validate plan").click();
   await settle();
-  finishValidation({ ...validation, validationId: "last-plan" });
+  finishValidation({ ...validation, reusedAssetCount: 1, validationId: "last-plan" });
   await settle();
   button("Review commit").click();
   await settle();
+  assert.match(document.querySelector(".validation-panel").textContent, /0 attachments added · 1 reused/);
   button("Commit import").click();
   await settle();
+  assert.match(
+    document.querySelector('section[aria-label="Import report"]').textContent,
+    /0 attachments added · 1 reused/,
+  );
   assert.equal(commits.length, 1);
   assert.equal(commits[0].validationId, "last-plan");
   choose('select[aria-label="Report category"]', "Mapped");

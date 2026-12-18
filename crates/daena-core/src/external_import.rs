@@ -51,6 +51,107 @@ pub(crate) use self::archive::{
 use self::generic::*;
 use self::html::*;
 
+/// Bind only destinations resolved by analysis and included in the commit.
+/// Keep source labels, titles, code, frontmatter and unresolved references intact.
+pub(crate) fn bind_import_destinations(
+    object: &ValidatedImportObject,
+    body: &str,
+    entities: &BTreeMap<String, String>,
+    assets: &BTreeMap<(&str, &str), String>,
+) -> Option<String> {
+    if !matches!(
+        object.source_context.source_kind.as_str(),
+        "markdown" | "html"
+    ) || object.source_context.links.is_empty()
+    {
+        return None;
+    }
+    let mut targets = BTreeMap::new();
+    for link in &object.source_context.links {
+        if link.raw.is_some()
+            || link.target.contains(['#', '?'])
+            || is_external_markdown_target(&link.target)
+        {
+            continue;
+        }
+        if let Some(id) = link
+            .resolved_object_id
+            .as_ref()
+            .and_then(|id| entities.get(id))
+        {
+            targets.insert(link.target.as_str(), format!("daena://entity/{id}"));
+        } else if let Some(path) = resolve_relative_source_path(&object.source_path, &link.target) {
+            if let Some(destination) =
+                assets.get(&(object.staged_object_id.as_str(), path.as_str()))
+            {
+                targets.insert(link.target.as_str(), destination.clone());
+            }
+        }
+    }
+    if targets.is_empty() {
+        return None;
+    }
+    let markdown = markdown_body_after_frontmatter(body);
+    let mut edits = BTreeMap::new();
+    let parser = Parser::new_ext(markdown, Options::all());
+    let offset = body.len() - markdown.len();
+    // Parser offsets cover a complete link or definition, including the label
+    // and optional title. Replace just its literal destination.
+    let mut bind = |dest: &str, end: usize, value: &str| {
+        let Some(target) = targets.get(dest) else {
+            return;
+        };
+        let tail = value.trim_start().trim_start_matches('<');
+        if tail.starts_with(dest) {
+            let start = offset + end - tail.len();
+            edits.insert(start, (start + dest.len(), target));
+        }
+    };
+    for (_, definition) in parser.reference_definitions().iter() {
+        let span = &definition.span;
+        if let Some((_, value)) = markdown[span.clone()].split_once("]:") {
+            bind(&definition.dest, span.end, value);
+        }
+    }
+    for (event, span) in parser.into_offset_iter() {
+        let Event::Start(
+            Tag::Link {
+                dest_url,
+                link_type,
+                ..
+            }
+            | Tag::Image {
+                dest_url,
+                link_type,
+                ..
+            },
+        ) = event
+        else {
+            continue;
+        };
+        if link_type == pulldown_cmark::LinkType::Inline {
+            if let Some((_, value)) = markdown[span.clone()].rsplit_once("](") {
+                bind(&dest_url, span.end, value);
+            }
+        }
+    }
+    if edits.is_empty() {
+        return None;
+    }
+    let mut result = String::with_capacity(body.len());
+    let mut cursor = 0;
+    for (start, (end, target)) in edits {
+        if start < cursor {
+            continue;
+        }
+        result.push_str(&body[cursor..start]);
+        result.push_str(target);
+        cursor = end;
+    }
+    result.push_str(&body[cursor..]);
+    Some(result)
+}
+
 pub fn analyze_generic_documents(
     source: impl AsRef<Path>,
     limits: GenericDocumentImportLimits,

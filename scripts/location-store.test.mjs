@@ -325,6 +325,41 @@ async function openEntry(fixture, id = "a") {
   timers.clear();
 }
 
+// The inspector and its refresh path must agree about imported attachments.
+{
+  const capabilities = ["asset.read:self"];
+  const asset = (id, namespace, entity_id = "a", role = "attachment") => ({ id, namespace, entity_id, role });
+  const files = [
+    asset("own", "writing"),
+    asset("legacy", "daena.core"),
+    asset("foreign", "other"),
+    asset("different-entry", "daena.core", "b"),
+    asset("other-role", "daena.core", "a", "profile"),
+  ];
+  const fixture = createFixture({
+    ctx: {
+      activeManifest: () => ({ schemas: [{ namespace: "writing", entityTypes: [] }] }),
+      contextFor: () => ({ module: { capabilities } }),
+    },
+    project: { listAssets: async () => files },
+  });
+  const { store } = fixture;
+  await openEntry(fixture);
+  assert.deepEqual(
+    plain(store.assets).map((a) => a.id),
+    ["own", "legacy"],
+  );
+  await store.refreshSelectedAssets();
+  assert.deepEqual(
+    plain(store.assets).map((a) => a.id),
+    ["own", "legacy"],
+  );
+  capabilities.pop();
+  await store.refreshSelectedAssets();
+  assert.deepEqual(plain(store.assets), []);
+  store.destroy();
+}
+
 // ---- Class shape: what is reactive and what is a plain field --------------------------------------------------
 {
   const { store } = createFixture();

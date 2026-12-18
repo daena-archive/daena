@@ -114,9 +114,18 @@ function applyHeadingIds(tree: Root): void {
   });
 }
 
+/** Keep the closing YAML delimiter from turning metadata into a Setext heading. */
+export function yamlFrontmatter(markdown: string): string {
+  const block = markdown.match(/^---\r?\n[\s\S]*?\r?\n(?:---|\.\.\.)(?=\r?\n|$)/)?.[0];
+  return block && /^[^\s:]+:/m.test(block) ? block : "";
+}
+
 export function parseMarkdown(markdown: string): Root {
-  const hast = toHast.runSync(toHast.parse(markdown.replace(/\r\n?/g, "\n"))) as HastRoot;
+  const source = markdown.replace(/\r\n?/g, "\n");
+  const header = yamlFrontmatter(source);
+  const hast = toHast.runSync(toHast.parse(source.slice(header.length))) as HastRoot;
   const tree = fromHast.runSync(hast) as Root;
+  if (header) tree.children.unshift({ type: "code", lang: "yaml", value: header });
   applyHeadingIds(tree);
   return tree;
 }

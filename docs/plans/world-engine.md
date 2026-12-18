@@ -1,9 +1,23 @@
 # World engine
 
-Focus on [Atlas and Studio](atlas-redesign.md#atlas-and-studio-priorities)
-before adding hazards. The next planetary diversity work is
-[weathering and soil](world-engine-realism.md#c1-weathering-and-soil).
-The next climate question is [when water freezes and ice melts](world-engine-realism.md#improving-freeze-and-thaw-integration).
+## Priorities
+
+Keep [Atlas compatibility and desktop verification](atlas-redesign.md#atlas-and-studio-priorities)
+ahead of new hazards. In particular, an author must be able to reopen an
+older world and recover its named features, layers and constraints before
+we remove the compatible view. Move the physical editor last.
+
+The next physics questions can be investigated independently.
+
+- **Climate.** [Resolve freeze and thaw timing](world-engine-realism.md#improving-freeze-and-thaw-integration)
+  before interpreting regional ice expansion on Shattered worlds.
+- **Planetary diversity.** Start with [weathering and soil](world-engine-realism.md#c1-weathering-and-soil).
+  Establish how much water and mobile material a slope can hold before
+  using it to predict runoff or deposits.
+
+See [remaining work](#remaining-work) for epoch behavior, resource limits
+and hazards. The [physical-world roadmap](PHYSICAL_WORLD_ROADMAP.md) covers
+the author’s decisions about events, consequences and roads.
 
 ## Decisions
 
@@ -34,8 +48,8 @@ The next climate question is [when water freezes and ice melts](world-engine-rea
   surface areas and ground distances across seams, at the poles and on
   planets of different sizes. Product resolutions are 512 cells per face
   edge by default and 1024 for high detail.
-- `daena-worldgen` owns physical causes and outcomes. `daena-physical`
-  is the product boundary. Publish only quantities the model supports.
+- The world engine owns physical causes and outcomes. Maps and Atlas
+  may present estimates, but must distinguish them from modelled values.
   Keep physical inputs separate from artistic offsets and display choices.
 - Find Place, routes, claims, regions and event locations use canonical
   cells. Raster resolution and zoom cannot change feature identity. A
@@ -80,32 +94,45 @@ edits and malformed input.
 
 ### Epoch response and resource limits
 
-- Check short offsets for overshoot and very long offsets for loss of ice
-  history at the integration limit. Compare both signs, direct seeks,
-  epoch zero, −21,000 years and the playback limits. Distinguish imposed
-  forcing from realized temperature, freeze-out, land ice lag and sea level.
-- Decide how to represent spatial ice sheets, crustal loading, mountain
-  building, changing ocean gateways and long-term greenhouse forcing.
+- [ ] Compare a short seek with a longer playback that stops at the same
+  year. Check for overshoot near zero and loss of ice history at the
+  playback limits. Include both directions, zero and −21,000 years.
+  For each seed, compare imposed forcing with realized temperature,
+  freeze-out, lag in land ice storage and sea level. Confirm the accepted source
+  remains unchanged.
+- [ ] Verify [peak and retained memory](atlas-redesign.md#performance-and-memory)
+  during generation, epoch changes, rendering and two live panes on
+  Windows and macOS. Keep the 1.5 GiB limit. Investigate repeated route
+  searches at high resolution and cancellation while switching climate
+  views if these delay interaction.
+- [ ] Before offering higher resolutions, check whether an accepted world
+  still fits the source and recovery budgets. Revisit compatibility before
+  distributing worlds that authors need to retain.
+- [ ] Treat spatial ice sheets, crustal loading, mountain building, changing
+  ocean gateways and long-term greenhouse forcing as research questions.
   Moving plates during playback requires a separate time model and
   reconsideration of ADR 0004.
-- Resolve the high-resolution Atlas epoch memory overrun. Check generation,
-  epoch preparation and rendering separately, including two open panes
-  and retained memory on Windows and macOS.
 
 ### Product work after the realism pass
 
-The [Atlas plan](atlas-redesign.md) and [physical-world roadmap](PHYSICAL_WORLD_ROADMAP.md)
-own the detailed scope. The following decisions govern their interaction
-with the engine.
+#### D2. Additional hazard fields
 
-| Work | Next outcome |
-| --- | --- |
-| Atlas and Studio | Extend the shared rendering and layer choices to remaining styles, world views, older recipes and vector exports. Complete labels, thematic fields, and inspection before retiring the older renderer. |
-| D2 hazard fields | Start with tsunami exposure on ocean-connected low coasts. Compare sheltered and elevated sites. Assess severe convection, tornadoes, landslides and avalanches separately. Revisit storm shear, track concentration and volcanic activity. |
-| D7 consequences | Allow eligible accepted events to propose explained, dated effects such as shaking, tsunami exposure, landslides or damage. Rejection leaves no writes and repeat acceptance creates no duplicates. Volcanic cooling must end and allow recovery. |
-| L5 event presentation | Start with a recorded earthquake. Distinguish accepted events from hazard layers and retain the viewed epoch when navigating to Timeline or Lore. Draw only recorded geometry, even when only a point survives. |
-| L3 road history | Share validity dates, closure and reopening rules between display and routing. Respect undated roads and optional Timeline links. Authors control status changes. |
+- [ ] Start with tsunami exposure. Compare low coasts connected by ocean to
+  a subduction source with elevated, sheltered and disconnected sites.
+  Keep the exposure field separate from any recorded tsunami or damage.
+- [ ] Assess severe convection and tornado potential on moist and dry
+  interiors, landslides on wet and dry slopes, and avalanche potential
+  on snowy and bare slopes. Vary each cause separately. Check the
+  [release limits](#release-checks) and reproducibility for each field.
+- [ ] Investigate whether wind shear changes storm formation and whether
+  sharp wind transitions concentrate tracks artificially. Recheck drought,
+  extreme rain and floods after the [rainfall review](world-engine-realism.md#rainfall-and-seasonal-circulation).
+  Assess how volcanic activity should depend on local geological causes.
 
-Road history can proceed independently of new hazards. Event presentation
-can start from existing records. Disabling a plugin must preserve those
-records and their links.
+#### Authored history
+
+Use the [physical-world roadmap](PHYSICAL_WORLD_ROADMAP.md#1-remaining-milestones)
+for the acceptance criteria for D7, L5 and L3. A recorded earthquake can
+support shaking proposals and event navigation before new hazard fields
+exist. Road validity can proceed independently. An exposure field alone
+cannot establish that an event happened or that a road closed.

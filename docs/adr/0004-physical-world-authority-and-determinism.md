@@ -116,6 +116,7 @@ changes.
   The former 128 MB working-memory figure was below the engine's measured peak
   and was not kept.
 
-  An Atlas epoch prepare at `n = 1024` peaks above the working budget
-  (1.64 GB live). This is a known gap, not an accepted envelope. See the
-  [remaining epoch memory work](../plans/world-engine.md#epoch-response-and-resource-limits).
+  The earlier high-resolution Atlas memory overrun did not change the
+  working limit. Recent checks stayed within budget. See the
+  [remaining epoch memory work](../plans/world-engine.md#epoch-response-and-resource-limits)
+  for desktop verification across multiple views.

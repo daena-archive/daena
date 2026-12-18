@@ -81,59 +81,89 @@ affect flow speed. Equivalent rectangular sections, flat-reach gradients,
 bed roughness and freshwater viscosity are estimates. A terrain cell's
 width cannot determine the width of a channel.
 
-Defer seasonal and bankfull dimensions until flow variability can
-constrain them. Investigate backwater, braiding, bank erosion, channel
-incision, deposition and floodplain feedback separately. [Atlas 8a](atlas-redesign.md#8a-river-geometry)
-uses these sections for channel scale, depth shading and inspection.
+[Atlas river views](atlas-redesign.md#8a-river-geometry) use these sections
+for channel scale, depth shading and inspection. A seasonal change of snow
+or ice leaves these orbital mean dimensions in place.
 
 ## Remaining work
 
 ### Planetary diversity roadmap
 
-Phases A and B are complete for the assumptions above. Start phase C
-with weathering and soil. Regional salinity can proceed with prescribed
-inflows while sediment work continues. Atmospheric composition is
-independent. Reserve combined validation for the coupled results.
+Start with C1. Use the [lake investigation](#basin-geometry-sediment-infill-and-filling-times)
+to establish storage and spill levels before testing C2. C3 can use
+prescribed river inflows while C2 is in progress. C4 can proceed
+independently once radiation and moisture have a reliable baseline.
+Use the final routed inflows when testing all four together in C5.
 
 #### C1. Weathering and soil
 
-Determine how exposed rock, temperature, water and freeze–thaw cycles
-create mobile soil. Track dry mass and water storage. Check bare, frozen,
-arid and saturated ground. Infiltrated water cannot also count as
-immediate runoff. Decide what soil history must survive reconstruction
-before making later processes depend on it.
+- [ ] Estimate how material, temperature, available water and freeze–thaw
+  exposure turn rock into mobile soil. Relate thickness to dry mass and
+  bulk density. Check that loss of loose material exposes the bedrock.
+- [ ] Hold climate fixed first. Compare bare, saturated, frozen and arid
+  slopes. Balance stored water, evaporation, runoff and drainage. Water
+  that infiltrates cannot also supply immediate runoff.
+- [ ] Decide what soil history a saved world needs to reproduce storage,
+  permeability and the exposed surface after recovery.
 
 #### C2. Sediment transport and deposition
 
-Follow eroded material through channels, floodplains and lakes to the
-ocean. Balance bedrock loss against storage, remobilization and export.
-Check how deposits change drainage, lake capacity and spill elevations.
-Distinguish deposition from tectonic subsidence and glacial excavation.
-Address coastal deposition after ocean export is accounted for.
+- [ ] Limit sediment transport by flow, slope and material. Follow excess
+  deposits through channels, floodplains and lakes. Recheck drainage and
+  spill levels whenever a deposit changes the bed.
+- [ ] Account separately for bedrock removed, deposits retained or
+  remobilized and material exported to the ocean. Separate infill from
+  tectonic subsidence and glacial excavation. Establish ocean export
+  before tackling coastal deposition.
+- [ ] Compare a closed basin, an overflowing lake, a river entering a
+  low-gradient plain and the large seed 5 lakes. Report changes in
+  storage, first spill and downstream sediment yield.
 
 #### C3. Regional salinity
 
-Balance salt and water separately across connected seas, including
-rain, evaporation, river inflow, lake retention, freezing and melt.
-Reconcile seasonal outlet totals with routed discharge. Check river-mouth
-dilution, salt rejection during freezing, isolated seas and long-term
-drift. Decide how newly flooded or exposed coastlines redistribute salt
-before extending this to epochs.
+- [ ] Start with two connected seas and an isolated control. Reconcile
+  monthly precipitation, evaporation and river inputs with the annual
+  water budget, including retention in lakes and closed basins.
+- [ ] Balance salt and water separately. Explain what compensates for added
+  or removed water if the mixed layer stays at a fixed depth. Heat exchange
+  alone cannot establish how much water moved.
+- [ ] Test dilution at a river mouth, salt rejection during freezing and
+  reversal during melt. Check conservation across each connection and
+  nonnegative inventories over long intervals. Track salinity drift
+  separately from temperature drift and check the effect on freezing.
+- [ ] Decide how to redistribute salt as coasts flood or emerge before
+  extending regional salinity to epoch playback.
 
 #### C4. Atmospheric composition
 
-Assess a bounded set of dry gas mixtures. Separate changes to heat
-storage from changes to radiation. Keep water vapour in the moisture
-cycle. Resolve the roles of Bond albedo, greenhouse forcing and retained
-heat so the same effect cannot count twice. Compare mixtures at equal
-pressure and pressure changes at fixed composition.
+- [ ] Compare a reference atmosphere with a small set of dry gas mixtures.
+  Reject invalid proportions. Compare mixtures at equal pressure, then
+  vary pressure while holding composition fixed.
+- [ ] Separate effects on heat storage, incoming sunlight and outgoing
+  radiation. Keep water vapour in the moisture cycle. Document the reliable
+  range of each choice and prevent Bond albedo, greenhouse forcing and
+  retained heat from counting the same effect twice.
 
 #### C5. Combined validation
 
-Compare individual effects with weak rock under heavy rain, cold saline
-oceans under high pressure and dry enclosed basins. Check short, long and
-eccentric years. Report water, sediment, salt and energy balances
-independently so errors cannot cancel across systems.
+- [ ] Compare individual effects with weak rock under heavy rain, cold
+  saline oceans under high pressure and dry enclosed basins. Check short,
+  long and eccentric years and identify which responses lag their causes.
+- [ ] Report water, sediment, salt and energy balances independently.
+  Compare ordinary and extended runs and set tolerances from sensitivity
+  to elapsed time, step length and resolution. Reproduce the results from
+  the accepted world before relying on them in Atlas.
+
+### River research beyond orbital means
+
+- [ ] Wait for flow variability before estimating seasonal and bankfull
+  dimensions. Compare backwater, waterfalls, braided channels and
+  sediment-covered beds with the current single-channel estimate.
+- [ ] For very small flows, investigate how capillarity, infiltration and
+  water temperature affect the minimum depth that can carry a discharge.
+- [ ] Separate channel incision, bank erosion, sediment deposition and
+  floodplain feedback. Check the effect on width and flow before changing
+  the [appearance of banks and tributaries](atlas-redesign.md#work-that-depends-on-the-world-engine).
 
 ### Improving freeze and thaw integration
 
@@ -142,56 +172,96 @@ of regional ice change depended on the heat timestep. Establish when
 freezing starts and melting finishes before attributing expansion to
 geography or adjusting albedo.
 
-- Compare the same terrain and forcing over equal elapsed time. Check
-  both initial conditions and a mature pack. Require regional and global
-  convergence in ice area, thickness, volume, transition timing and heat
-  balance. Neighbouring heat and ice transfers must balance.
-- Repeat across fragmented coasts, open water, seasonal ice and frozen
-  oceans. Vary year length, eccentricity, tilt, rotation, radius and
-  interior heat. Check the difference between scheduled and settled ice.
-- Later, assess snow on the pack, compression and ridging, multi-year land
-  ice storage, deep circulation and independent sea surface temperatures.
+- [ ] **Find the first divergence.** Start from the same Shattered seed 7
+  terrain at resolution 256 and the same state at orbit 20. Compare one,
+  two, four and eight intervals per orbital month with equal elapsed time
+  and sunlight. At the first freeze or complete melt, compare absorbed
+  sunlight, outgoing heat, ocean exchange, basal heat and latent heat.
+  Separate errors in timing from later changes in reflectivity.
+- [ ] **Test corrections.** Compare resolving the instant of transition
+  with estimating average reflective cover over the interval. Account for
+  the energy left in water after complete melt and the available water
+  depth. Moving ice must conserve volume without counting it as local
+  freezing or thaw. Exchanges between neighbours must balance.
+- [ ] **Establish convergence.** Compare runs from initialization and from
+  orbit 20 through orbit 200. Refine further where results still disagree.
+  Check regional and global area, thickness, volume, perennial extent at
+  15% cover, transition dates, peak and area-weighted temperature errors,
+  and the remaining heat and mass imbalance.
+- [ ] **Check other planets.** Include mixed coastal cells, fragmented
+  seas, warm open water, seasonal ice and frozen oceans. Vary year length,
+  eccentricity, tilt, rotation, radius and interior heat. Compare the
+  usual run with settled ice and measure the cost of the correction.
+- [ ] **Later research.** Assess snow on the pack, compression and ridging,
+  multi-year land ice storage, deep heat redistribution and independent
+  sea surface temperature. Deep circulation remains a research question
+  outside the current [product scope](PHYSICAL_WORLD_ROADMAP.md#5-not-in-this-roadmap).
 
 ### Rainfall and seasonal circulation
 
-- Review biome, drought, extreme-rain and flood thresholds that compare
-  rainfall totals over unequal intervals. Identical rates should give
-  consistent rate-based classifications. Model dry-spell duration
-  explicitly. Preserve the actual water totals used for lake budgets.
-- Compare coastal and interior rainfall across basin shapes. Revisit
-  winter and summer temperature bias, dry-belt edges, storm tracks,
-  polar rain and east–west coastal contrasts. Assess when changes in
-  ice and ocean temperature warrant refreshing seasonal circulation.
+- [ ] **Separate rates from totals.** Test the same 2 mm per 24 hours on
+  circular orbits lasting a quarter, one and two reference years. Then use
+  an eccentric orbit where the shortest month has less total rain but a
+  higher rate than a longer month. Identify the driest and wettest rates
+  over comparable time intervals. Preserve actual totals for lake budgets.
+- [ ] Check tropical and temperate rainforest, Mediterranean versus
+  grassland, drought, extreme rain and flood thresholds on both sides of
+  each boundary. A change of interval alone should leave a rate-based
+  classification unchanged. Model the length of a dry spell explicitly.
+- [ ] Compare maritime and inland winter and summer temperatures at
+  20–40° latitude, east and west coastal rainfall at 15–35° and dry
+  high latitudes at 60–70°. Review hot versus cold deserts, rainforest
+  extent, ocean dry-belt edges, storm tracks and polar precipitation.
+  Repeat across basin shapes, including Earthlike seeds 5 and 7, before
+  changing a global assumption.
+- [ ] Test when changes in ice and ocean temperature justify updating
+  seasonal circulation. Compare local changes, accuracy and cost before
+  adding a separate sea surface temperature or deep circulation.
 
 ### Basin geometry, sediment infill and filling times
 
 Start with the two largest Earthlike seed 5 lakes at resolution 512.
 Compare a cold glacial basin, a subsiding rift and an arid closed basin.
+Hold climate and water supply fixed first. Match basins by location and
+overlap when their identifiers change.
 
-1. **Geometry.** Check divides, inner saddles, connected shorelines,
-   area, depth, elongation and storage against level. Compare resolutions
-   to identify artificial barriers, cuts or narrow sea channels.
-2. **Infill.** Use the [sediment budget](#c2-sediment-transport-and-deposition)
-   to separate retained sediment from exported mass. Determine how infill
-   changes storage, outlet location and downstream yield.
-3. **Filling time.** Compare empty and partly filled basins across wet
-   and dry intervals. Track time to first spill, equilibrium or dry-out in
-   both planetary orbits and elapsed years. Today's overflow alone cannot
-   establish how long a lake took to fill.
+- [ ] **Geometry.** Compare the bed before and after outlet cuts and a
+  sea-level change. Trace divides, inner saddles, connected shores and the
+  lowest route to the ocean. Compare area and storage against level, depth,
+  elongation and spill elevation at neighbouring resolutions. Look for
+  artificial barriers, cuts and narrow sea channels.
+- [ ] **Infill.** Start with a fixed bed and prescribed sediment input.
+  Then use the [sediment budget](#c2-sediment-transport-and-deposition).
+  Relate retained mass to bed height using bulk density. Check changes to
+  storage, outlet location and downstream yield.
+- [ ] **Filling time.** Start empty and partly filled. Account for
+  catchment inflow, evaporation over the changing water surface and
+  shoreline changes at saddles. Pass only overflow downstream. Compare
+  time to first spill, equilibrium or dry-out with the duration of wet
+  and dry intervals in both planetary orbits and elapsed years. Check
+  water balance and convergence with smaller time steps. Today’s overflow
+  cannot establish a lake’s filling history.
 
 ### Planetary water, tectonic boundaries and coasts
 
-- Before offering inventory-driven generation, separate continental crust
-  supply from the land target. Reconcile connected ocean, lakes, isolated
-  depressions, land ice and atmospheric water. Check very small and very
-  large inventories, moving erosion base levels and newly exposed seabeds.
-- Review Water world's shelves, Shattered's large islands and seed 5's
-  flooded rifts. Distinguish wide shelves from long paths through narrow
-  straits. Check highland extent and rift-lake shape across resolutions.
-- Longer-term questions include multiple contacts at plate junctions,
-  crustal mass balance, changing plate boundaries and motion, exhumation,
-  stratigraphy and underground drainage. Keep these distinct from
-  [historical playback](world-engine.md#epochs).
+- [ ] **Inventory-driven generation.** Hold crust fixed while varying
+  water supply. Separate continental crust supply from the land target.
+  Reconcile connected oceans, lakes, isolated depressions, land ice and
+  atmospheric water. Check cases where lakes alone exceed the inventory.
+  Include dry worlds, tiny seas, large inventories, moving erosion base
+  levels and newly exposed seabeds before offering an author control.
+- [ ] **Coasts and relief.** Compare Water world’s near-boundary shelves,
+  Shattered’s large islands and seed 5’s flooded rifts across seeds and
+  resolutions. Distinguish long paths through straits from wide shelves.
+  Investigate shelf slopes narrower than a cell. Compare highland area,
+  rift-lake elongation and island size with erosion and plate geometry
+  varied separately. Look for arcs and continental fragments explained by
+  subduction and rifting.
+- [ ] **Longer-term research.** Investigate multiple contacts at plate
+  junctions, crustal mass balance, changing plate motion and boundaries,
+  exhumation, stratigraphy and underground karst drainage. Assess bedding,
+  pore pressure and soil creep before revising slope stability. Keep these
+  questions separate from [historical playback](world-engine.md#epochs).
 
 ### Evidence for future decisions
 

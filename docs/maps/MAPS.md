@@ -299,168 +299,115 @@ climate, hydrology, or another physical product.
 
 ### Relationship to Maps and the physical world
 
-Atlas consumes a validated map snapshot and creates detailed cartographic
-presentation. It does not create another map provider or another physical
-authority.
+Atlas presents the accepted world at a selected epoch. The physical map
+determines continents, ocean connections, mountains, watersheds, lake levels,
+river mouths and ice. Atlas can show finer detail while preserving those facts
+and the identities used for claims, names and links.
 
-```text
-accepted map and selected epoch
-        -> validated immutable snapshot
-        -> deterministic Atlas geography and composition
-        -> interactive Studio tiles or static export
-```
-
-The physical map defines planetary-scale truth. Atlas may refine terrain,
-coastlines, relief, drainage, labels, and presentation at geographic scale, but
-it must preserve canonical continents, oceans, mountain systems, watersheds,
-river mouths, lakes, ice, and other physical constraints.
-
-Atlas geography is addressed in world space. Zoom level, output dimensions,
-format, style, tile order, worker count, and cache state must not move a ridge,
-tributary, coastline detail, label anchor, or other geographic result.
-
-Atlas terrain is three layers that must not share a PRF:
-
-1. **Structure residual** from accepted elevation, crust, and mountain
-   influence. It is independent of epoch, forcing, climate, sea, ice, and lakes.
-   Its cache key must not include the physical offset or forcing.
-2. **Epoch operators** for local erosion, channels, lakes, shoreline, and
-   roughness. Magnitudes come from climate and hydrology at the selected offset
-   (and lagged ice), never from elapsed years or a sequential walk to that
-   offset.
-3. **Presentation** — style, shade, thematic tints, paper grain, and labels.
-   Presentation must not invent geography.
-
-Worked elevation, drainage, and artifacts may be keyed by epoch and forcing.
-Deleting those caches must not change pixels when canonical inputs are
-unchanged. PRF domains stay isolated (structure/orometry, relief, erosion,
-drainage, sediment, vegetation, style texture). Climate owns vegetation cover;
-Atlas vegetation PRF only grains fluvial resistance and biome presentation.
-
-Feature identity uses physical river/basin spines and coarse-stable orometry
-IDs, not pixel coordinates or finest-lattice indexes. Map-owned constraints
-(lock path, force lake, freeze erosion, pin shoreline) survive residual
-regeneration without mutating the physical source. Painting-only GeoJSON
-overlays do not move rivers. Ordinary Studio pan must not build print-scale
-lattices. Algorithm replacement is a new explicit version; removed versions are
-not revived behind a project flag.
+Geographic features and label anchors stay in the same places across zooms,
+styles, print sizes, projections and cache rebuilds. More detail can become
+visible at larger scales. Painting a region or changing hillshade cannot move
+a river. [ADR 0005](../adr/0005-atlas-derived-rendering-and-studio.md) records
+the authority and reproducibility decisions.
 
 ### Atlas Studio
 
-Atlas Studio is the interactive detailed-map workspace. When a map reports the
-capability, the author can:
+Studio displays local Web Mercator maps through zoom 12 in all
+[20 terrain styles](atlas/styles/README.md). Authors can change epoch, season,
+style and layers, inspect a point and open export with the current view.
+Panes keep independent selections. Moving the view or switching sessions
+must prevent obsolete requests from painting over the current map.
+If the queue fills, Studio retries visible tiles up to three times.
+Moving the map stops advance loading. Closing a view ends its retries.
 
-- pan and zoom through locally rendered Atlas tiles;
-- select a supported epoch, style, detail level, and layer set;
-- view physical, authored, semantic, and labeled content together;
-- inspect bounded feature information;
-- refresh a stale captured project generation;
-- regenerate disposable Atlas caches; and
-- open static export with the current geographic view and presentation choices.
+A session captures a world and epoch. Studio can refresh saved names and
+overlays when that world and epoch still match. A change to the underlying
+world requires a fresh view. Physical features and generated detail remain
+read-only. Drawing, naming, editing and saving overlays follow the shared
+Maps authoring rules. Unsaved edits remain separate from a print.
 
-A Studio session represents one captured project generation. Project changes
-make it stale; they do not silently mix new labels or layers into existing
-tiles. Viewport, hover, selection, panel, session, and tile state are local UI
-state unless the user invokes a separately defined save action.
+### Layers and inspection
 
-Physical and Atlas-derived features remain read-only in Studio. Authored overlay
-regions may be drawn, labeled, and refined in Studio, but they use the shared
-Maps authoring and persistence contracts rather than a Studio-specific mutation
-model. Live overlay vectors sit above baked tiles; saving still goes through
-the map edit revision path, and a later refresh captures overlays for export.
+Imagery, Elevation, Political and Antique allow independent control of
+hillshade and ice tint. Hiding a tint leaves the ice edge and measurements
+available. Optional layers include rivers, streams, coastlines, lakes,
+contours, the graticule, ice edges, wind, currents and labels. Imagery also
+offers sea temperature in place of depth colours.
+
+With default settings, Imagery shows rivers and streams. Elevation also
+shows coasts, lakes and contours. Small streams appear from zoom 8.
+Wind, currents, the ice edge and the graticule start hidden. Switching
+off an overlay leaves the underlying measurements available in Inspect.
+
+Thematic views pair a legend with the class or value at the selected point.
+Colours can reach the end of a scale while inspection retains the measured
+value. Grey indicates unavailable data. Zero is a valid measurement.
+
+| Subject | How to read the map |
+| --- | --- |
+| Terrain and vegetation | Exposed materials and tectonic setting influence the appearance of rock. Snow and treelines respond to local climate and relief. Where colours blend, inspection distinguishes the displayed class from the underlying material or biome. |
+| Rivers | Close views show channel width at local ground scale and shade relative depth. Overview lines stay legible. Width, depth, speed and discharge are orbital means, even in a seasonal view. |
+| Streams and lakes | Small streams illustrate local runoff and relief and carry no claims. Teal marks lake outlets and cyan marks local glacier melt inputs. An overflowing lake can drain to a closed basin. Inspection distinguishes the local water body or salt flat from the final drainage destination. |
+| Climate | Runoff is mean depth per 24 hours over one orbit. Precipitation shows land totals per orbit or regional totals for the selected month. Freeze and aridity describe the full orbit. |
+| Ocean and ice | Depth is relative to sea level at the selected epoch. Estimated sea temperature accounts for the planet’s freezing point. The ice edge marks 50% cover. Sea ice thickness is volume per ocean area, including open water. |
+| Motion | Arrows point downwind or along upper-ocean flow. Longer arrows indicate faster movement. Currents under ice can be inspected even where arrows are hidden. |
+| Hazards | Storm formation and passage use separate annual maxima for this world. Earthquake and volcanic colours show a share of the full hazard index. These scales do not predict event probabilities. |
+
+Studio opens on an annual view. Each of the 12 orbital months covers 30°
+of solar longitude. Their durations can differ. Months 4 and 10 centre on
+the northern summer and winter solstices. Solstice styles fix the month.
+Other seasonal views can change independently of epoch and calendar year.
+Annual winds reflect both the direction and duration of seasonal winds.
+Opposing winds can produce a weak annual average even where individual
+seasons have strong winds.
+
+A calendar year uses the map’s calendar binding and the validity dates of
+linked names. A name valid from 12 BCE through 7 CE appears in both
+boundary years. Outside that interval the name no longer overrides the
+generated label.
 
 ### Static Atlas rendering
 
-Static rendering uses the same validated world, epoch, layers, styles, labels,
-and deterministic detail as Studio. It captures one bounded immutable snapshot
-before expensive work and never queries live project state while composing the
-artifact.
+A print captures one project revision with its saved overlays and names.
+World and regional prints use the same terrain, style, epoch, season and
+layer order as Studio. Equirectangular prints can include both poles.
+Web Mercator ends near 85.05° north and south. Regional views can cross
+the date line. A short route from 179° east to 179° west crosses the
+date line in both Studio and print. The saved coordinates stay unchanged.
+A preview can show less detail than the final print.
 
-The author may choose a supported extent, projection, style, layer set,
-dimensions, print metadata, format, and deterministic detail variant. Available
-formats and limits come from provider capabilities. Supported outputs include
-PNG, self-contained SVG, and single-page PDF; an encoder or format must not be
-advertised until it is available and validated.
+The top authored layer paints last. Linked names take precedence over
+generated landmass, river and lake names. A sheet can show up to 256
+non-overlapping labels. A selection over 2,048 overlay parts fails before
+a partial image can be saved.
 
-Export creates an application-owned temporary artifact. Saving uses an explicit
-host-owned destination choice and safe replacement behavior. Rendering and
-saving an external file do not mutate the project. Registering an export as a
-Daena asset is a separate explicit import action.
+PNG flattens the map. Self-contained SVG and single-page PDF preserve
+vector paths and label outlines over a terrain image. The author chooses
+the destination after rendering. Cancelling the file picker keeps the
+completed render available. Changing output settings requires a new render.
+Saving a file leaves the project unchanged. Adding it as a project asset
+requires a separate import.
 
 ### Presets, styles, and provenance
 
-Atlas render presets are portable, revisioned map-owned recipes. They may store
-the map-relative render choices needed to reproduce a request, but never a
-destination filesystem path, session token, temporary file, or generated image
-bytes.
+Presets belong to the map and travel with the project. They preserve style,
+epoch, season, selected layers, projection, region when applicable, format
+and output size. An explicitly empty selection keeps the base map alone.
+Saving a preset leaves the map’s overlay defaults unchanged. Presets exclude
+destination paths, temporary files, session credentials and generated images.
 
-Imagery, Elevation, Political, Antique and thematic styles use request schema 2
-for Studio layer selections.
-The `atlasPresets` container stays at schema 1. Each new terrain recipe
-marks `layerSelectionVersion: 2` and stores explicit `activeLayerIds`.
-An empty array keeps only the base map. The allowed roles are `rivers`,
-`streams`, `coastlines`, `lakes`, `contours`, `graticule`, `ice-edge`,
-`wind`, `ocean-currents` and `labels`. Imagery also accepts `sea-temperature`.
-The four non-thematic styles include hillshade and ice tint by default.
-`no-hillshade` and `no-ice` switch them off independently. Ice extent and
-physical readings stay available.
-An optional `seasonMonth` selects orbital month 1 through 12 independently
-of the epoch. Omit it for the annual view. Authored overlays use UUIDs.
-Only tile URLs use the singular `coastline`.
-Older Imagery and Elevation recipes use terrain style defaults in Studio.
-Older thematic recipes keep their legacy layers. Studio also allows
-switching back to these layers for diagnostics.
+Older Imagery and Elevation presets use terrain defaults in Studio. Older
+thematic recipes retain their legacy layers. The compatibility view supports
+zoom 8 and preserves diagnostic layers and named mountain features. Legacy
+prints use flattened output. Stored path, lake, erosion and shoreline
+constraints require compatible export settings. Unsupported combinations
+must fail explicitly and preserve the author’s work.
 
-Thematic maps share the captured terrain through zoom 12. A legend and
-point swatch show the displayed class or measurement. Thematic prints
-sample each output pixel at its centre to preserve categorical boundaries.
-The native biome may differ from a warped group boundary. Temperature and precipitation
-follow the selected orbital month. Northern summer and winter recipes
-fix the month to 4 and 10 respectively. Freeze and aridity use the full
-orbit. Grey indicates an unavailable measurement. Storm formation and
-passage densities are relative to their respective annual peaks on
-this world. Seismic and volcanic colours measure the share of the full
-hazard index. The scales do not represent event probabilities.
-
-Terrain sessions also serve `ice-edge` GeoJSON from the same 50% cover
-threshold used by the raster and inspect. Wind and ocean arrows point in
-the direction of flow. Lake shores combine the canonical
-lake level with interpolated support from cells of the same basin.
-Streams follow the displayed terrain. Their density responds to the
-epoch’s mean runoff and relief. They carry no physical or authored claims.
-Teal channels mark lake outlets and cyan channels mark local glacier
-melt inputs. Inspect distinguishes overflowing lakes, closed saline lakes
-and dry salt flats from the ultimate destination of the drainage network.
-Runoff is an estimated local depth per 24 hours averaged over one orbit.
-
-World and regional schema 2 prints use Studio terrain, vector geometry
-and layer order in Web Mercator or equirectangular projection. Presets
-record the projection, region when applicable, format and output size.
-Each render captures saved overlays and names with the project generation.
-The top layer in Studio’s layer list paints last. A selection over 2,048
-overlay parts fails before a partial image can be saved. Label anchors
-use world coordinates. Names from linked features take priority over
-generated landmass, river and lake names. The print uses the bundled
-bitmap glyphs and places up to 256 non-overlapping labels on the sheet.
-
-PNG is flattened. SVG and PDF embed the terrain raster and draw vector
-paths and outlined labels above it. Provenance includes the generation,
-terrain zoom and overlay digest. Detail follows output scale through
-zoom 12, so a preview can have less detail than the final print.
-
-Schema 1 prints retain the legacy renderer, including its diagnostic
-layers and flattened output. Stored constraints require this path.
-Terrain exports reject unsupported combinations and leave the map intact.
-
-Styles are declarative, versioned, offline resources. They control palette,
-strokes, symbols, labels, relief, and decorations without changing geographic
-identity. Missing or unavailable styles are reported explicitly rather than
-silently rebound to another style.
-
-Every export carries bounded provenance sufficient to identify its captured
-map generation, physical identity where applicable, epoch, style, layer set,
-detail contract, and output settings. Provenance must not expose local paths or
-secrets.
+Styles are versioned offline resources. Missing styles are reported
+explicitly. Export provenance identifies the captured project generation,
+physical world, epoch, season where applicable, style, layers, level of
+detail and output settings. Terrain prints also identify the saved overlay
+content. Provenance excludes secrets and local paths.
 
 ## Daena ecosystem integration
 
@@ -558,40 +505,23 @@ lifecycle, persistence, recovery, deterministic rendering, or output safety.
 
 ## Current physical-world product
 
-The world engine (`crates/daena-worldgen`) generates the world on an
-equiangular cube sphere of `6·n²` cells. Two resolutions are offered:
-`n = 512` (about 20 km cells, the default) and `n = 1024` (about 10 km).
-`crates/daena-physical` is the only crate the product calls: it encodes the
-source, validates it, and adapts engine fields into the products below. See the
-[world engine decisions and remaining work](../plans/world-engine.md).
+Physical worlds use a cube sphere with 512 cells per face edge by default
+or 1024 for high detail. Ground resolution depends on planetary radius.
+See the [world engine decisions and remaining work](../plans/world-engine.md).
 
 ### Source and budgets
 
-The accepted source is `DAENAPW2`. It records:
+The accepted `DAENAPW2` source preserves the seed, resolved world and
+planet settings, tectonic record, elevations and verification hashes for
+terrain, tectonics, climate, hydrology, biomes and hazards. Rebuilding must
+reproduce those hashes. Reject incompatible sources, including `DAENAPW1`,
+and discard incompatible derived products.
 
-- the resolved settings: preset, planet, seed, `n` and every engine setting;
-- the tectonic record;
-- the canonical elevation of every cube cell;
-- the hashes of the generated elevation, tectonics, climate, hydrology, biomes
-  and hazards.
+Find Place, routes, regions, claims, Studio terrain and its prints refer to
+the same physical cells. Display resolution cannot change a feature’s
+identity or the location of a claim.
 
-A fresh derivation from the source must reproduce every stored hash before
-its products are used, and a cached product is used only when it carries the
-same hashes. `DAENAPW1` sources are rejected as an unsupported
-version.
-
-Climate, hydrology and hazard products are drawn on a fixed 1024×512
-cell-centred equirectangular view. Tools (Find Place, routes, regions,
-claims), schema 2 Studio views and their prints use the canonical
-cube cells. The compatibility renderer still uses a 384×192 view. The [Atlas redesign plan](../plans/atlas-redesign.md)
-tracks the remaining differences between Studio and export.
-
-Derived products are disposable and cached under `.daena/`. Every derivation
-version is part of the cache key, so a version change misses the cache and
-refills it instead of mixing semantics.
-
-The bounded contracts in `crates/daena-physical/src/lib.rs` are set from the
-measured E8 envelopes (macOS, M4 Pro):
+The physical-world resource limits apply at both supported resolutions.
 
 | Limit                               | Value   |
 | ----------------------------------- | ------- |
@@ -620,30 +550,29 @@ for the planetary cause.
 
 ### Climate, biomes, and storms
 
-Climate is a seasonal energy balance on a coarse climate grid. It runs after
-terrain and does not rewrite elevation or bathymetry, and it carries lagged
-snow and sea-ice cover, meridional heat transport and maritime heat capacity
-from geography. Prevailing winds are diagnosed from that state and carry
-moisture, so rainfall follows winds, mountains and warmer seas. The result is
-lapsed onto the terrain.
+Seasonal climate responds to the planet’s orbit, rotation, atmosphere,
+terrain and connected seas. Mountains change temperature and rainfall.
+Heat carried inland from the sea can moderate coastal winters. Coastal
+and inland locations at the same latitude can therefore have different
+biomes. The 26 biome classes reflect local temperature, water availability
+and seasonality.
 
-Water follows the climate:
+Water supply limits what can persist. A cold slope needs moisture or
+incoming ice to support a glacier. Lakes can retain water, overflow or
+dry into salt flats. Only surplus water reaches an outlet. River flow
+follows the drainage network at the selected epoch.
 
-- lakes settle by water balance (fresh, salt and salt flat);
-- rivers trace the drainage;
-- glaciers, ice sheets and sea ice form where the climate allows.
+The climate views cover annual and solstice temperature, freezing,
+wind, rainfall, aridity, biomes, storm formation and storm tracks.
+Authors can also display ice, lakes, volcanic centres and the hazard
+fields for earthquakes and eruptions. Inspection reports conditions at
+a point.
 
-The 26 biome classes are a reading of temperature, aridity and seasonality,
-not an independent paint. Storm genesis, tracks and intensity are climatology
-of the seasonal state, not a weather forecast; materialized storms remain
-explicit natural events. Earthquake and volcanic hazard and the volcanic
-sources come from the tectonic record.
-
-Climate views may show annual and solstice temperature, freeze, wind,
-rainfall, aridity, biome, storm genesis and storm tracks. Map layers add ice, lakes,
-earthquake hazard, volcanic hazard and volcanoes. Toggling a view does not
-change physical truth. Cell inspection shows the biome class and the sampled
-temperature, rainfall, aridity and hazards.
+Storm formation, tracks and intensity describe patterns over time.
+Earthquake and volcanic hazard reflect the tectonic record. Changing
+these views cannot create a historical event. A storm that an author
+accepts remains a separate event even if a later model changes the
+hazard map.
 
 ### Find Place
 
@@ -656,8 +585,10 @@ Pinning a result or creating an entity is a separate authored action.
 
 The author can ask for route suggestions between two points. Suggestions respect
 terrain and hydrology and may use biome cost. Accepting a suggestion stores
-ordinary authored road geometry. The suggestion itself is not canon. Epoch-aware
-road validity, abandonment, and historical routing are not part of this product.
+ordinary authored road geometry. A proposed route has no effect until
+accepted. Changing the viewed epoch leaves the accepted road in place.
+[Road validity and historical routing](../plans/PHYSICAL_WORLD_ROADMAP.md#4-l3-epoch-aware-road-history)
+are planned separately.
 
 ### Landmass selection
 
@@ -668,8 +599,9 @@ The selection must say which epoch it came from.
 
 ## Future work
 
-Remaining physical-world product work — extended natural-event consequences,
-natural-event map presentation, and epoch-aware road history — is maintained in
-[`plans/PHYSICAL_WORLD_ROADMAP.md`](../plans/PHYSICAL_WORLD_ROADMAP.md). That roadmap may
-extend this product, but it must preserve the authority, authorship,
-detachment, persistence, offline, and recovery boundaries above.
+The [Atlas roadmap](../plans/atlas-redesign.md#atlas-and-studio-priorities)
+tracks compatibility, desktop verification and the physical editor.
+The [physical-world roadmap](../plans/PHYSICAL_WORLD_ROADMAP.md) covers
+natural-event consequences, event presentation and road history. Both
+must preserve the authority, authorship, detachment, persistence, offline
+and recovery boundaries above.

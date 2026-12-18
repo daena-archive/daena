@@ -6660,7 +6660,7 @@ fn atlas_studio_legacy_zoom_stops_at_eight_and_terrain_styles_select_terrain() {
     );
     assert_eq!(
         crate::atlas_studio::studio_render_kind("daena-atlas-antique"),
-        "legacy"
+        "terrain"
     );
     assert!(crate::atlas_studio::studio_zoom_allowed("legacy", 8));
     assert!(!crate::atlas_studio::studio_zoom_allowed("legacy", 9));

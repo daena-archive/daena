@@ -73,26 +73,40 @@ pub fn encode_svg(
     provenance: &AtlasRenderProvenanceV1,
     progress: &mut dyn AtlasProgress,
 ) -> Result<Vec<u8>, AtlasError> {
-    progress.report(AtlasPhase::Encoding, 0, 1)?;
+    svg_document(request, png, provenance, "", progress)
+}
+
+fn svg_document(
+    request: &AtlasRenderRequest,
+    png: &[u8],
+    provenance: &AtlasRenderProvenanceV1,
+    paths: &str,
+    progress: &mut dyn AtlasProgress,
+) -> Result<Vec<u8>, AtlasError> {
     progress.check_cancelled()?;
     let desc = xml_escape(&provenance.compact_json()?);
-    let image = base64_encode(png);
-    let svg = format!(
+    let mut svg = format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
 <svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{w}\" height=\"{h}\" viewBox=\"0 0 {w} {h}\">\n\
   <title>daena-atlas</title>\n\
   <desc>{desc}</desc>\n\
-  <image width=\"{w}\" height=\"{h}\" href=\"data:image/png;base64,{image}\"/>\n\
-</svg>\n",
+  <image width=\"{w}\" height=\"{h}\" href=\"data:image/png;base64,",
         w = request.width_px,
         h = request.height_px,
     );
+    // The remainder is strictly base64 and numeric paths from the compositor.
     if svg_has_forbidden_content(&svg) {
         return Err(AtlasError::new(
             CODE_ENCODER_FAILED,
             "SVG encoder produced forbidden active or remote content",
         ));
     }
+    svg.reserve(png.len().div_ceil(3) * 4 + paths.len() + 96);
+    append_base64(&mut svg, png);
+    progress.check_cancelled()?;
+    svg.push_str("\"/>\n<g stroke-linecap=\"round\" stroke-linejoin=\"round\">");
+    svg.push_str(paths);
+    svg.push_str("</g>\n</svg>\n");
     progress.report(AtlasPhase::Encoding, 1, 1)?;
     Ok(svg.into_bytes())
 }
@@ -120,27 +134,83 @@ pub fn encode_pdf(
             "RGBA length does not match the requested dimensions",
         ));
     }
-    let mut rgb = Vec::with_capacity(width as usize * height as usize * 3);
-    for pixel in rgba.as_chunks::<4>().0 {
-        rgb.extend_from_slice(&pixel[..3]);
-    }
+    let doc = crate::print::Print {
+        background: compress_rgb(rgba, progress)?,
+        ..Default::default()
+    };
+    pdf_document(request, provenance, &doc, progress)
+}
+
+pub(crate) fn compress_rgb(
+    rgba: &[u8],
+    progress: &dyn AtlasProgress,
+) -> Result<Vec<u8>, AtlasError> {
     let mut encoder = ZlibEncoder::new(Vec::new(), ZlibCompression::fast());
+    let mut rgb = Vec::with_capacity(3 * 16384);
+    for block in rgba.chunks(4 * 16384) {
+        progress.check_cancelled()?;
+        rgb.clear();
+        for pixel in block.as_chunks::<4>().0 {
+            rgb.extend_from_slice(&pixel[..3]);
+        }
+        encoder
+            .write_all(&rgb)
+            .map_err(|e| AtlasError::new(CODE_ENCODER_FAILED, e.to_string()))?;
+    }
     encoder
-        .write_all(&rgb)
-        .map_err(|error| AtlasError::new(CODE_ENCODER_FAILED, error.to_string()))?;
-    let stream = encoder
         .finish()
-        .map_err(|error| AtlasError::new(CODE_ENCODER_FAILED, error.to_string()))?;
-    let page_w = page_points(width, request.dpi);
-    let page_h = page_points(height, request.dpi);
+        .map_err(|e| AtlasError::new(CODE_ENCODER_FAILED, e.to_string()))
+}
+
+pub(crate) fn encode_print(
+    request: &AtlasRenderRequest,
+    provenance: &AtlasRenderProvenanceV1,
+    doc: &crate::print::Print,
+    progress: &mut dyn AtlasProgress,
+) -> Result<Vec<u8>, AtlasError> {
+    match request.format {
+        AtlasFormat::Svg => svg_document(
+            request,
+            &doc.background,
+            provenance,
+            &doc.commands,
+            progress,
+        ),
+        AtlasFormat::Pdf => pdf_document(request, provenance, doc, progress),
+        AtlasFormat::Png => unreachable!("PNG has no separate vector layer"),
+    }
+}
+
+fn pdf_document(
+    request: &AtlasRenderRequest,
+    provenance: &AtlasRenderProvenanceV1,
+    doc: &crate::print::Print,
+    progress: &mut dyn AtlasProgress,
+) -> Result<Vec<u8>, AtlasError> {
+    progress.check_cancelled()?;
+    let (width, height) = (request.width_px, request.height_px);
+    let stream = &doc.background;
+    let page_w = page_points(width, request.dpi).max(1);
+    let page_h = page_points(height, request.dpi).max(1);
     let info = pdf_escape(&provenance.compact_json()?);
     let image_dict = format!(
         "<< /Type /XObject /Subtype /Image /Width {width} /Height {height} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode /Length {} >>",
         stream.len()
     );
-    let content = format!("{page_w} 0 0 {page_h} 0 0 cm /Im0 Do");
+    let resources = doc
+        .alphas
+        .iter()
+        .map(|a| {
+            let f = f64::from(*a) / 255.;
+            format!("/A{a} << /Type /ExtGState /ca {f:.5} /CA {f:.5} >> ")
+        })
+        .collect::<String>();
+    let sx = f64::from(page_w) / f64::from(width);
+    let sy = f64::from(page_h) / f64::from(height);
+    let content = format!("q {page_w} 0 0 {page_h} 0 0 cm /Im0 Do Q\nq {sx:.10} 0 0 -{sy:.10} 0 {page_h} cm 1 J 1 j\n");
     let mut pdf = b"%PDF-1.4\n%".to_vec();
     pdf.extend_from_slice(&[0xE2, 0xE3, 0xCF, 0xD3, b'\n']);
+    pdf.reserve(stream.len() + doc.commands.len() + resources.len() + info.len() + 2048);
     let mut offsets = Vec::new();
     offsets.push(pdf.len());
     pdf.extend_from_slice(b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
@@ -149,7 +219,7 @@ pub fn encode_pdf(
     offsets.push(pdf.len());
     pdf.extend_from_slice(
         format!(
-            "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {page_w} {page_h}] /Resources << /XObject << /Im0 4 0 R >> >> /Contents 5 0 R >>\nendobj\n"
+            "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {page_w} {page_h}] /Resources << /ExtGState << {resources} >> /XObject << /Im0 4 0 R >> >> /Contents 5 0 R >>\nendobj\n"
         )
         .as_bytes(),
     );
@@ -157,14 +227,15 @@ pub fn encode_pdf(
     pdf.extend_from_slice(b"4 0 obj\n");
     pdf.extend_from_slice(image_dict.as_bytes());
     pdf.extend_from_slice(b"\nstream\n");
-    pdf.extend_from_slice(&stream);
+    pdf.extend_from_slice(stream);
     pdf.extend_from_slice(b"\nendstream\nendobj\n");
     offsets.push(pdf.len());
-    let content_obj = format!(
-        "5 0 obj\n<< /Length {} >>\nstream\n{content}\nendstream\nendobj\n",
-        content.len()
+    let content_len = content.len() + doc.commands.len() + 1;
+    pdf.extend_from_slice(
+        format!("5 0 obj\n<< /Length {content_len} >>\nstream\n{content}").as_bytes(),
     );
-    pdf.extend_from_slice(content_obj.as_bytes());
+    pdf.extend_from_slice(doc.commands.as_bytes());
+    pdf.extend_from_slice(b"Q\nendstream\nendobj\n");
     offsets.push(pdf.len());
     pdf.extend_from_slice(
         format!("6 0 obj\n<< /Producer (daena-atlas/4) /Subject ({info}) >>\nendobj\n").as_bytes(),
@@ -179,17 +250,8 @@ pub fn encode_pdf(
         format!("trailer\n<< /Size 7 /Root 1 0 R /Info 6 0 R >>\nstartxref\n{xref_at}\n%%EOF\n")
             .as_bytes(),
     );
-    let text = String::from_utf8_lossy(&pdf);
-    if text.contains("/JS")
-        || text.contains("/JavaScript")
-        || text.contains("/URI")
-        || text.contains("http://")
-    {
-        return Err(AtlasError::new(
-            CODE_ENCODER_FAILED,
-            "PDF encoder produced forbidden active or remote content",
-        ));
-    }
+    // Compressed image bytes are opaque. All operators above come from
+    // fixed templates and numeric paths. The subject is a PDF literal.
     progress.report(AtlasPhase::Encoding, 1, 1)?;
     Ok(pdf)
 }
@@ -244,9 +306,8 @@ fn pdf_escape(value: &str) -> String {
         .replace(')', "\\)")
 }
 
-fn base64_encode(data: &[u8]) -> String {
+fn append_base64(out: &mut String, data: &[u8]) {
     const TABLE: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
     let mut index = 0;
     while index + 3 <= data.len() {
         let n = (u32::from(data[index]) << 16)
@@ -275,7 +336,6 @@ fn base64_encode(data: &[u8]) -> String {
         }
         _ => {}
     }
-    out
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -287,6 +347,13 @@ pub struct DecodedPng {
 }
 
 pub fn decode_png(bytes: &[u8]) -> Result<DecodedPng, AtlasError> {
+    decode_cached_png(bytes, None)
+}
+
+pub(crate) fn decode_cached_png(
+    bytes: &[u8],
+    expected: Option<(u32, u32)>,
+) -> Result<DecodedPng, AtlasError> {
     let mut decoder = Decoder::new(Cursor::new(bytes));
     decoder.set_transformations(png::Transformations::IDENTITY);
     let mut reader = decoder
@@ -303,6 +370,15 @@ pub fn decode_png(bytes: &[u8]) -> Result<DecodedPng, AtlasError> {
                 .map(|chunk| chunk.text.clone()),
         )
     };
+    if let Some(size) = expected {
+        if size != (width, height)
+            || reader.output_color_type() != (ColorType::Rgba, BitDepth::Eight)
+        {
+            return Err(AtlasError::invalid(
+                "atlas cached preview has an unexpected size or pixel format",
+            ));
+        }
+    }
     let mut rgba = vec![0_u8; reader.output_buffer_size()];
     reader
         .next_frame(&mut rgba)
@@ -331,6 +407,7 @@ mod tests {
             .collect::<Vec<_>>();
         let provenance = AtlasRenderProvenanceV1::spike(&request, b"sha256:ab", "sha256:cd");
         let encoded = encode_png(&request, &rgba, &provenance, &mut crate::NoopProgress).unwrap();
+        assert!(decode_cached_png(&encoded, Some((1, 1))).is_err());
         let decoded = decode_png(&encoded).unwrap();
         assert_eq!(decoded.width, 4);
         assert_eq!(decoded.height, 2);

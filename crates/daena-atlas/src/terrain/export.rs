@@ -1,4 +1,4 @@
-//! Regional Imagery PNGs use Studio's world pixel grid and vector tile geometry.
+//! Terrain prints share Studio's sampler and project vector geometry onto the output grid.
 //! Composite each tile into its own output rectangle so its halo never paints
 //! a neighbouring tile twice. Graticule and authored paths are drawn once.
 use std::sync::{Arc, Mutex};
@@ -9,18 +9,21 @@ use tiny_skia::{FillRule, LineCap, LineJoin, Paint, PathBuilder, Pixmap, Stroke,
 use super::vectors::{draw_tile, Props, WEB_MERCATOR_CIRCUMFERENCE};
 use super::{imagery, AtlasTerrain, TerrainVectorLayer as Layer, TerrainVectors, TERRAIN_MAX_ZOOM};
 use crate::overlay::AuthoredFeature;
+use crate::print::Print;
 use crate::projection::wrap_lon_micro;
 use crate::request::AtlasRenderRequest;
 use crate::{AtlasError, AtlasPhase, AtlasProgress};
 
 const TILE: u32 = 256;
 
+#[cfg(test)]
 fn world_y(lat: f64) -> f64 {
     (0.5 - lat.clamp(-85.051129, 85.051129).to_radians().tan().asinh() / std::f64::consts::TAU)
         .clamp(0., 1.)
 }
 
 struct View {
+    projection: crate::projection::AtlasProjection,
     z: u32,
     world: f64,
     origin: [f64; 2],
@@ -36,15 +39,20 @@ impl View {
             || size[1] > crate::request::PREVIEW_MAX_HEIGHT * 4
         {
             return Err(AtlasError::limit(
-                "regional PNG dimensions exceed 8192 × 4096 pixels",
+                "terrain print dimensions exceed 8192 × 4096 pixels",
             ));
         }
         let west = f64::from(wrap_lon_micro(i64::from(e.west_lon_micro))) / 360_000_000. + 0.5;
-        let north = world_y(f64::from(e.north_lat_micro) / 1e6);
+        let north = request
+            .projection
+            .y_fraction(f64::from(e.north_lat_micro) / 1e6);
         let dx = e.lon_span_micro() as f64 / 360_000_000.;
-        let dy = world_y(f64::from(e.south_lat_micro) / 1e6) - north;
+        let dy = request
+            .projection
+            .y_fraction(f64::from(e.south_lat_micro) / 1e6)
+            - north;
         if dy <= 0. {
-            return Err(AtlasError::invalid("empty Mercator window"));
+            return Err(AtlasError::invalid("empty projected window"));
         }
         let pixels = [f64::from(size[0]) / dx, f64::from(size[1]) / dy];
         // Use the coarser axis for explicitly unlocked, stretched output.
@@ -66,12 +74,17 @@ impl View {
             }
         }
         Ok(Self {
+            projection: request.projection,
             z,
             world,
             size,
             origin,
             scale,
         })
+    }
+
+    fn aligned(&self) -> bool {
+        self.scale == [1., 1.] && self.origin.iter().all(|v| v.fract() == 0.)
     }
 
     fn zoom(&self) -> f64 {
@@ -92,7 +105,7 @@ impl View {
         ((x - 0.5).ceil() as u32).min(self.size[axis])
     }
 
-    fn project(&self, [lon, lat]: [f64; 2], near_x: f64) -> [f64; 2] {
+    fn project_x(&self, lon: f64, near_x: f64) -> f64 {
         let x = (lon / 360. + 0.5) * self.world;
         // At zoom zero ±180° are both half a world from the tile
         // centre. Preserve the side selected by the dateline split.
@@ -101,9 +114,12 @@ impl View {
         } else {
             x + ((near_x - x) / self.world).round() * self.world
         };
+        (wrapped - self.origin[0]) * self.scale[0]
+    }
+    fn project(&self, [lon, lat]: [f64; 2], near_x: f64) -> [f64; 2] {
         [
-            (wrapped - self.origin[0]) * self.scale[0],
-            (world_y(lat) * self.world - self.origin[1]) * self.scale[1],
+            self.project_x(lon, near_x),
+            (self.projection.y_fraction(lat) * self.world - self.origin[1]) * self.scale[1],
         ]
     }
 }
@@ -144,6 +160,7 @@ fn prepare(
     Ok((terrain, vectors))
 }
 
+#[cfg(test)]
 pub(crate) fn render(
     request: &AtlasRenderRequest,
     source: &[u8],
@@ -153,6 +170,34 @@ pub(crate) fn render(
     overlays: &[AuthoredFeature],
     progress: &mut dyn AtlasProgress,
 ) -> Result<(Vec<u8>, u32), AtlasError> {
+    let mut provenance =
+        crate::provenance::AtlasRenderProvenanceV1::for_request(request, identity, "", "");
+    let rgba = render_print(
+        request,
+        source,
+        identity,
+        forcing,
+        cached,
+        overlays,
+        progress,
+        &mut Print::default(),
+        &mut provenance,
+    )?;
+    Ok((rgba, provenance.terrain_zoom.unwrap()))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn render_print(
+    request: &AtlasRenderRequest,
+    source: &[u8],
+    identity: &[u8],
+    forcing: Option<HistoricalForcingParameters>,
+    cached: Option<(&AtlasTerrain, &TerrainVectors)>,
+    overlays: &[AuthoredFeature],
+    progress: &mut dyn AtlasProgress,
+    print: &mut Print,
+    provenance: &mut crate::provenance::AtlasRenderProvenanceV1,
+) -> Result<Vec<u8>, AtlasError> {
     let view = View::new(request)?;
     progress.report(AtlasPhase::Validating, 1, 1)?;
     let built;
@@ -162,57 +207,98 @@ pub(crate) fn render(
         built = prepare(source, identity, forcing, request.offset_years, progress)?;
         (&built.0, &built.1)
     };
-    let terrain = &terrain
+    let mut terrain = terrain
         .for_month(request.season_month)
-        .with_marine_temperature(request.layer_enabled("sea-temperature"));
+        .with_layers(&request.active_layer_ids);
+    terrain.projection = request.projection;
+    let terrain = &terrain;
+    let style = super::terrain_style_for(&request.style_id)
+        .ok_or_else(|| AtlasError::invalid("unknown terrain style"))?;
+    let palette = super::tile::relief_style(style)?;
     let mut output = Pixmap::new(request.width_px, request.height_px)
-        .ok_or_else(|| AtlasError::limit("invalid regional PNG dimensions"))?;
-    let total = (view.tiles(0).len() * view.tiles(1).len()) as u32;
+        .ok_or_else(|| AtlasError::limit("invalid terrain print dimensions"))?;
+    provenance.terrain_zoom = Some(view.z);
+    // Vector documents need a clean background and a flattened preview.
+    // Encode between passes to avoid holding two full-size framebuffers.
+    let passes = if print.vector() { 2 } else { 1 };
+    let total = (view.tiles(0).len() * view.tiles(1).len()) as u32 * passes;
     let mut completed = 0;
-    for y in view.tiles(1) {
-        for x in view.tiles(0) {
-            progress.check_cancelled()?;
-            let left = view.edge(0, x);
-            let top = view.edge(1, y);
-            let w = view.edge(0, x + 1) - left;
-            let h = view.edge(1, y + 1) - top;
-            if w == 0 || h == 0 {
-                completed += 1;
-                continue;
-            }
-            let mut tile =
-                Pixmap::new(w, h).ok_or_else(|| AtlasError::limit("invalid regional tile"))?;
-            let tx = x % (1 << view.z);
-            let ty = y.min((1 << view.z) - 1);
-            let region = TileRegion {
-                view: &view,
-                x,
-                y,
-                tx,
-                ty,
-                left,
-                top,
+    for pass in 0..passes {
+        if pass == 1 {
+            print.background = match request.format {
+                crate::request::AtlasFormat::Svg => crate::encode::encode_png(
+                    request,
+                    output.data(),
+                    provenance,
+                    &mut crate::NoopProgress,
+                )?,
+                crate::request::AtlasFormat::Pdf => {
+                    crate::encode::compress_rgb(output.data(), progress)?
+                }
+                _ => unreachable!(),
             };
-            region.paint_base(&mut tile, terrain, super::Theme::for_id(&request.style_id));
-            region.paint_paths(&mut tile, terrain, vectors, request, progress)?;
-            for (row, pixels) in tile.data().chunks_exact(w as usize * 4).enumerate() {
-                let start = ((top as usize + row) * request.width_px as usize + left as usize) * 4;
-                output.data_mut()[start..start + pixels.len()].copy_from_slice(pixels);
+        }
+        for y in view.tiles(1) {
+            for x in view.tiles(0) {
+                progress.check_cancelled()?;
+                let left = view.edge(0, x);
+                let top = view.edge(1, y);
+                let w = view.edge(0, x + 1) - left;
+                let h = view.edge(1, y + 1) - top;
+                if w == 0 || h == 0 {
+                    completed += 1;
+                    continue;
+                }
+                let mut tile =
+                    Pixmap::new(w, h).ok_or_else(|| AtlasError::limit("invalid print tile"))?;
+                let tx = x % (1 << view.z);
+                let ty = y.min((1 << view.z) - 1);
+                let region = TileRegion {
+                    view: &view,
+                    x,
+                    y,
+                    tx,
+                    ty,
+                    left,
+                    top,
+                };
+                if pass == 0 {
+                    region.paint_base(&mut tile, terrain, style, palette);
+                } else {
+                    for (row, pixels) in
+                        tile.data_mut().chunks_exact_mut(w as usize * 4).enumerate()
+                    {
+                        let start =
+                            ((top as usize + row) * request.width_px as usize + left as usize) * 4;
+                        pixels.copy_from_slice(&output.data()[start..start + pixels.len()]);
+                    }
+                }
+                if pass + 1 == passes {
+                    region.paint_paths(&mut tile, terrain, vectors, request, progress, print)?;
+                }
+                for (row, pixels) in tile.data().chunks_exact(w as usize * 4).enumerate() {
+                    let start =
+                        ((top as usize + row) * request.width_px as usize + left as usize) * 4;
+                    output.data_mut()[start..start + pixels.len()].copy_from_slice(pixels);
+                }
+                completed += 1;
+                progress.report(AtlasPhase::Rendering, completed, total)?;
             }
-            completed += 1;
-            progress.report(AtlasPhase::Rendering, completed, total)?;
         }
     }
     if request.layer_enabled("graticule") {
-        graticule(&mut output, &view);
+        graticule(&mut output, &view, print);
     }
     for feature in overlays {
         progress.check_cancelled()?;
-        if request.layer_enabled(&feature.layer_id) {
-            authored(&mut output, &view, feature);
+        if feature.kind != "map-label" && request.layer_enabled(&feature.layer_id) {
+            authored(&mut output, &view, feature, print);
         }
     }
-    Ok((output.take(), view.z))
+    if request.layer_enabled("labels") {
+        labels(&mut output, &view, overlays, request, print, terrain);
+    }
+    Ok(output.take())
 }
 
 // x is unwrapped in output space. tx wraps into the source tile grid.
@@ -227,7 +313,13 @@ struct TileRegion<'a> {
 }
 
 impl TileRegion<'_> {
-    fn paint_base(&self, tile: &mut Pixmap, terrain: &AtlasTerrain, theme: Option<super::Theme>) {
+    fn paint_base(
+        &self,
+        tile: &mut Pixmap,
+        terrain: &AtlasTerrain,
+        style: super::TerrainStyle,
+        palette: &crate::style::AtlasStyle,
+    ) {
         let Self {
             view,
             x,
@@ -238,7 +330,7 @@ impl TileRegion<'_> {
             top,
         } = *self;
         let (w, h) = (tile.width(), tile.height());
-        if let Some(theme) = theme {
+        if let Some(theme) = style.theme() {
             // Sample the actual output pixel centres. Blending already
             // coloured neighbours would invent classes at every contact.
             let origin = [
@@ -256,10 +348,30 @@ impl TileRegion<'_> {
             );
             return;
         }
+        // Aligned output can copy the rendered window directly. The sampler
+        // already evaluates a halo for slope, even at a crop boundary.
+        if view.aligned() {
+            let origin = [
+                (view.origin[0] as u32 + left) % (TILE << view.z),
+                view.origin[1] as u32 + top,
+            ]
+            .map(|v| v as i32);
+            let base = if style == super::TerrainStyle::Imagery {
+                imagery::render_window(terrain, view.z, origin, w, h, 1)
+            } else {
+                super::render::render_window(terrain, palette, view.z, origin, w, h, 1)
+            };
+            tile.data_mut().copy_from_slice(&base);
+            return;
+        }
         // The extra pixel on each side keeps bilinear interpolation
         // continuous across tile boundaries, including the antimeridian.
         let origin = [(tx * TILE) as i32 - 1, (ty * TILE) as i32 - 1];
-        let base = imagery::render_window(terrain, view.z, origin, TILE + 2, TILE + 2, 1);
+        let base = if style == super::TerrainStyle::Imagery {
+            imagery::render_window(terrain, view.z, origin, TILE + 2, TILE + 2, 1)
+        } else {
+            super::render::render_window(terrain, palette, view.z, origin, TILE + 2, TILE + 2, 1)
+        };
         let samples = |axis: usize, start: u32, count: u32, index: u32| {
             (start..start + count)
                 .map(|pixel| {
@@ -293,6 +405,7 @@ impl TileRegion<'_> {
         vectors: &TerrainVectors,
         request: &AtlasRenderRequest,
         progress: &dyn AtlasProgress,
+        print: &mut Print,
     ) -> Result<(), AtlasError> {
         let Self {
             view,
@@ -303,6 +416,39 @@ impl TileRegion<'_> {
             top,
             ..
         } = *self;
+        // Stroke in full tile coordinates before cropping. Clipping a curve
+        // to the sheet first changes antialiasing and can lose an edge pixel.
+        let aligned = view.aligned() && (tile.width() < TILE || tile.height() < TILE);
+        let (left, top) = if aligned {
+            (
+                (x * TILE) as i32 - view.origin[0] as i32,
+                (self.y * TILE) as i32 - view.origin[1] as i32,
+            )
+        } else {
+            (left as i32, top as i32)
+        };
+        let dx = self.left as i32 - left;
+        let dy = self.top as i32 - top;
+        let mut padded = if aligned {
+            Some(Pixmap::new(TILE, TILE).ok_or_else(|| AtlasError::limit("invalid print tile"))?)
+        } else {
+            None
+        };
+        let sheet = tile;
+        let tile = if let Some(buffer) = padded.as_mut() {
+            buffer.draw_pixmap(
+                dx,
+                dy,
+                sheet.as_ref(),
+                &Default::default(),
+                Transform::identity(),
+                None,
+            );
+            buffer
+        } else {
+            &mut *sheet
+        };
+        print.begin_tile(left, top, tile.width(), tile.height());
         for (role, layer) in [
             ("contours", Layer::Contours),
             ("lakes", Layer::Lakes),
@@ -339,21 +485,31 @@ impl TileRegion<'_> {
                         let margin =
                             (width - 3.).clamp(0., 1.) * (width * 0.12).clamp(0.75, 3.) * bank;
                         if margin > 0. {
-                            stroke(tile, &path, [81, 135, 144, 255], width);
+                            stroke(print, tile, &path, [81, 135, 144, 255], width);
                         }
                         if width > 3. {
                             interiors.push((path, color, width - 2. * margin));
                             continue;
                         }
                     }
-                    stroke(tile, &path, color, width);
+                    stroke(print, tile, &path, color, width);
                 }
             }
             for (path, color, width) in interiors {
-                stroke(tile, &path, color, width);
+                stroke(print, tile, &path, color, width);
             }
         }
-
+        print.end_tile();
+        if let Some(buffer) = padded {
+            sheet.draw_pixmap(
+                -dx,
+                -dy,
+                buffer.as_ref(),
+                &Default::default(),
+                Transform::identity(),
+                None,
+            );
+        }
         Ok(())
     }
 }
@@ -423,10 +579,17 @@ fn paint([r, g, b, a]: [u8; 4]) -> Paint<'static> {
     paint
 }
 
-fn stroke(output: &mut Pixmap, path: &tiny_skia::Path, color: [u8; 4], width: f32) {
+fn stroke(
+    print: &mut Print,
+    output: &mut Pixmap,
+    path: &tiny_skia::Path,
+    color: [u8; 4],
+    width: f32,
+) {
     if width <= 0. || color[3] == 0 {
         return;
     }
+    print.path(path, color, Some(width));
     let stroke = Stroke {
         width,
         line_cap: LineCap::Round,
@@ -436,10 +599,10 @@ fn stroke(output: &mut Pixmap, path: &tiny_skia::Path, color: [u8; 4], width: f3
     output.stroke_path(path, &paint(color), &stroke, Transform::identity(), None);
 }
 
-fn graticule(output: &mut Pixmap, view: &View) {
+fn graticule(output: &mut Pixmap, view: &View, print: &mut Print) {
     // OpenLayers' default target spacing is 100 pixels.
     let target = 100. / (view.world * view.scale[0]);
-    let Some(step) = [
+    let step = [
         90.,
         45.,
         30.,
@@ -463,12 +626,12 @@ fn graticule(output: &mut Pixmap, view: &View) {
     ]
     .into_iter()
     .take_while(|interval: &f64| {
-        let dy = world_y(-interval / 2.) - world_y(interval / 2.);
+        let dy =
+            view.projection.y_fraction(-interval / 2.) - view.projection.y_fraction(interval / 2.);
         (interval / 360.).hypot(dy) > target
     })
-    .last() else {
-        return;
-    };
+    .last()
+    .unwrap_or(90.);
     let mut path = PathBuilder::new();
     let west = view.origin[0] / view.world * 360. - 180.;
     let east = west + f64::from(view.size[0]) * 360. / (view.world * view.scale[0]);
@@ -478,21 +641,21 @@ fn graticule(output: &mut Pixmap, view: &View) {
         path.move_to(x, 0.);
         path.line_to(x, output.height() as f32);
     }
-    let limit = (85.051129 / step).floor() as i32;
+    let limit = (view.projection.latitude(0., 1.).to_degrees() / step).floor() as i32;
     for i in -limit..=limit {
-        let y =
-            ((world_y(f64::from(i) * step) * view.world - view.origin[1]) * view.scale[1]) as f32;
+        let y = ((view.projection.y_fraction(f64::from(i) * step) * view.world - view.origin[1])
+            * view.scale[1]) as f32;
         if (0.0..=output.height() as f32).contains(&y) {
             path.move_to(0., y);
             path.line_to(output.width() as f32, y);
         }
     }
     if let Some(path) = path.finish() {
-        stroke(output, &path, [80, 88, 96, 140], 1.);
+        stroke(print, output, &path, [80, 88, 96, 140], 1.);
     }
 }
 
-fn authored(output: &mut Pixmap, view: &View, feature: &AuthoredFeature) {
+fn authored(output: &mut Pixmap, view: &View, feature: &AuthoredFeature, print: &mut Print) {
     let Some(first) = feature.path.first() else {
         return;
     };
@@ -503,10 +666,24 @@ fn authored(output: &mut Pixmap, view: &View, feature: &AuthoredFeature) {
     let outline = [r, g, b, style.map_or(255, |p| p.stroke_alpha)];
     let width = style.map_or(1.5, |p| p.stroke_width_milli as f32 / 1000.);
     let centre = view.origin[0] + f64::from(view.size[0]) / (2. * view.scale[0]);
-    let project = |p: [i32; 2], near| view.project(p.map(|v| f64::from(v) / 1e6), near);
+    let project = |p: [i32; 2], near| {
+        let [lon, lat] = p.map(|v| f64::from(v) / 1e6);
+        let x = view.project_x(lon, near);
+        [
+            x,
+            (view.projection.unclipped_y_fraction(lat) * view.world - view.origin[1])
+                * view.scale[1],
+        ]
+    };
     let [x, y] = project(*first, centre);
     let mut path = PathBuilder::new();
     let point = feature.path.len() == 1;
+    if point
+        && view.projection == crate::projection::AtlasProjection::WebMercator
+        && first[1].unsigned_abs() > crate::projection::WEB_MERCATOR_MAX_LAT_MICRO as u32
+    {
+        return;
+    }
     if point {
         path.push_circle(x as f32, y as f32, 3.);
     } else {
@@ -526,9 +703,11 @@ fn authored(output: &mut Pixmap, view: &View, feature: &AuthoredFeature) {
             }
         };
         add_ring(&feature.path);
-        if let Some(style) = style {
-            for hole in &style.holes {
-                add_ring(hole);
+        if feature.closed {
+            if let Some(style) = style {
+                for hole in &style.holes {
+                    add_ring(hole);
+                }
             }
         }
     }
@@ -555,6 +734,7 @@ fn authored(output: &mut Pixmap, view: &View, feature: &AuthoredFeature) {
             &shifted
         };
         if feature.closed || point {
+            print.path(path, fill, None);
             output.fill_path(
                 path,
                 &paint(fill),
@@ -563,7 +743,108 @@ fn authored(output: &mut Pixmap, view: &View, feature: &AuthoredFeature) {
                 None,
             );
         }
-        stroke(output, path, outline, width);
+        stroke(print, output, path, outline, width);
+    }
+}
+
+// Lay out once for the full sheet. A multipart feature retains one
+// anchor, and its stable id decides ties independently of tile order.
+fn labels(
+    output: &mut Pixmap,
+    view: &View,
+    overlays: &[AuthoredFeature],
+    request: &AtlasRenderRequest,
+    print: &mut Print,
+    terrain: &AtlasTerrain,
+) {
+    let mut ordered: Vec<_> = overlays
+        .iter()
+        .filter(|f| {
+            f.kind != "map-label"
+                && request.layer_enabled(&f.layer_id)
+                && f.label.is_some()
+                && !f.path.is_empty()
+        })
+        .collect();
+    ordered.sort_by_key(|f| (&f.layer_id, &f.id));
+    let mut placed = std::collections::BTreeSet::new();
+    let mut occupied: Vec<tiny_skia::Rect> = Vec::new();
+    let mid = view.origin[0] + f64::from(view.size[0]) / (2. * view.scale[0]);
+    let natural = terrain.map_labels(overlays);
+    let anchors = ordered
+        .into_iter()
+        .map(|f| {
+            (
+                (f.layer_id.as_str(), f.id.as_str()),
+                f.label.as_deref().unwrap(),
+                f.path[0],
+            )
+        })
+        .chain(
+            natural
+                .iter()
+                .map(|l| (("labels", l.id.as_str()), l.text.as_str(), l.point)),
+        );
+    for (id, text, anchor) in anchors {
+        if occupied.len() == 256 {
+            break;
+        }
+        if !placed.insert(id) {
+            continue;
+        }
+        let text = text.trim();
+        if text.is_empty() {
+            continue;
+        }
+        if view.projection == crate::projection::AtlasProjection::WebMercator
+            && anchor[1].unsigned_abs() > crate::projection::WEB_MERCATOR_MAX_LAT_MICRO as u32
+        {
+            continue;
+        }
+        let [x, y] = view.project(anchor.map(|v| f64::from(v) / 1e6), mid);
+        let (x, y) = (x.round() as f32 + 5., y.round() as f32 - 10.);
+        let w = (text.chars().take(80).count() * 6) as f32;
+        let Some(bounds) = tiny_skia::Rect::from_xywh(x - 2., y - 2., w + 4., 11.) else {
+            continue;
+        };
+        if x < 0.
+            || y < 0.
+            || x + w > output.width() as f32
+            || y + 7. > output.height() as f32
+            || occupied.iter().any(|b| b.intersect(&bounds).is_some())
+        {
+            continue;
+        }
+        let mut glyphs = PathBuilder::new();
+        for (i, ch) in text.chars().take(80).enumerate() {
+            for (row, bits) in crate::labels::glyph_for(ch).into_iter().enumerate() {
+                for col in 0..5 {
+                    if bits & (16 >> col) != 0 {
+                        if let Some(rect) = tiny_skia::Rect::from_xywh(
+                            x + (i * 6 + col) as f32,
+                            y + row as f32,
+                            1.,
+                            1.,
+                        ) {
+                            glyphs.push_rect(rect);
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(path) = glyphs.finish() {
+            stroke(print, output, &path, [250, 248, 231, 235], 2.);
+            let ink = [24, 34, 44, 255];
+            print.path(&path, ink, None);
+            output.fill_path(
+                &path,
+                &paint(ink),
+                FillRule::EvenOdd,
+                Transform::identity(),
+                None,
+            );
+            occupied.push(bounds);
+        }
     }
 }
 
@@ -586,6 +867,130 @@ mod tests {
         request.height_px = current_view_export_height(request.extent, 256);
         request.active_layer_ids.clear();
         request.normalize().unwrap()
+    }
+
+    /// Matched before/after captures. Use a separate process per profile
+    /// to measure peak RSS without an earlier world's allocations.
+    #[test]
+    #[ignore = "release Studio and print measurements"]
+    fn cartography_profile() {
+        use daena_physical::{
+            engine::{generate, Settings, WorldPreset},
+            planetary::PlanetaryConfiguration,
+        };
+        use std::time::Instant;
+        let n = std::env::var("ATLAS_N").map_or(512, |v| v.parse().unwrap());
+        let preset = std::env::var("ATLAS_PRESET").unwrap_or_else(|_| "earthlike".into());
+        let offset = std::env::var("ATLAS_EPOCH").map_or(0, |v| v.parse().unwrap());
+        let planet = PlanetaryConfiguration::earth_like();
+        let source = generate(
+            Settings::from_parts(
+                831429,
+                WorldPreset::parse(&preset).unwrap(),
+                n,
+                planet.radius_metres,
+                0,
+                planet,
+            ),
+            &mut daena_physical::NoopProgress,
+        )
+        .unwrap()
+        .source()
+        .to_vec();
+        let identity = crate::spike_identity_from_source(&source);
+        let start = Instant::now();
+        let (t, v) = prepare(&source, &identity, None, offset, &mut NoopProgress).unwrap();
+        let other = t.for_month(Some(4.try_into().unwrap()));
+        assert!(Arc::ptr_eq(&t.data, &other.data));
+        println!(
+            "prepare={:.2} surface={} rivers={} vectors={}",
+            start.elapsed().as_secs_f64() * 1e3,
+            t.surface().heap_bytes(),
+            t.river_geometry_bytes(),
+            v.storage_bytes()
+        );
+        let (lon, lat) = t.river_site(None).unwrap_or((0., 0.));
+        for z in [2, 5, 8, 10, 12] {
+            let (x, y) = crate::terrain::lon_lat_to_tile(lon, lat, z);
+            for col in [x, (x + 1) % (1 << z), 0, (1 << z) - 1] {
+                for (pane, scale) in [(&t, 1), (&other, 2)] {
+                    let start = Instant::now();
+                    let png =
+                        render_terrain_tile_png(pane, TerrainStyle::Imagery, z, col, y, scale)
+                            .unwrap();
+                    println!(
+                        "raster {z} {scale} {:.3} {}",
+                        start.elapsed().as_secs_f64() * 1e3,
+                        png.len()
+                    );
+                }
+                for layer in [Layer::Coastline, Layer::Rivers, Layer::Streams] {
+                    let start = Instant::now();
+                    let bytes = render_terrain_vector_tile(&t, &v, layer, z, col, y).unwrap();
+                    println!(
+                        "vector {z} {} {:.3} {}",
+                        layer.id(),
+                        start.elapsed().as_secs_f64() * 1e3,
+                        bytes.len()
+                    );
+                }
+            }
+        }
+        let mut region = tile_request(5, 31, 14);
+        region.extent.east_lon_micro = xyz_extent(5, 0, 14).unwrap().east_lon_micro;
+        region.width_px = 512;
+        let width = std::env::var("ATLAS_PRINT_WIDTH").map_or(512, |s| s.parse().unwrap());
+        let mut world = AtlasRenderRequest::spike_png(width, width / 2).unwrap();
+        world.style_id = IMAGERY_STYLE_ID.into();
+        world.schema_version = TERRAIN_SELECTION_VERSION;
+        for (name, mut req) in [("region", region), ("world", world)] {
+            req.offset_years = offset;
+            req.active_layer_ids = vec!["coastlines".into(), "rivers".into(), "graticule".into()];
+            if width > 512 {
+                req.active_layer_ids.push("labels".into());
+            }
+            for format in [
+                crate::request::AtlasFormat::Png,
+                crate::request::AtlasFormat::Svg,
+                crate::request::AtlasFormat::Pdf,
+            ] {
+                req.format = format;
+                let root = std::env::temp_dir().join(format!(
+                    "atlas-profile-{}-{name}-{format:?}",
+                    std::process::id()
+                ));
+                let cache = crate::cache::AtlasDiskCache::open(&root).unwrap();
+                for pass in ["cold", "hit"] {
+                    let start = Instant::now();
+                    let out = crate::render_captured(
+                        &source,
+                        &identity,
+                        &req,
+                        None,
+                        None,
+                        &[],
+                        Some(&cache),
+                        Some(crate::RenderCapture {
+                            content_generation: 1,
+                            terrain: Some((&t, &v)),
+                        }),
+                        &mut NoopProgress,
+                    )
+                    .unwrap();
+                    println!(
+                        "print {name} {format:?} {pass} {:.3} {}",
+                        start.elapsed().as_secs_f64() * 1e3,
+                        out.artifact.len()
+                    );
+                    if let Ok(dir) = std::env::var("ATLAS_REVIEW_DIR") {
+                        std::fs::write(format!("{dir}/{name}.{}", format.as_str()), &out.artifact)
+                            .unwrap();
+                    }
+                }
+                drop(cache);
+                std::fs::remove_dir_all(root).unwrap();
+            }
+        }
     }
 
     fn save_review_tile(path: String, pixels: &[u8]) {
@@ -1141,7 +1546,7 @@ mod tests {
     }
 
     #[test]
-    fn regional_marine_selection_isolated_in_cache_and_rejected_on_legacy_exports() {
+    fn regional_marine_selection_isolated_in_cache_and_supported_in_world_exports() {
         let root = std::env::temp_dir().join(format!(
             "atlas-marine-{}",
             std::time::SystemTime::now()
@@ -1182,10 +1587,7 @@ mod tests {
             world.schema_version = TERRAIN_SELECTION_VERSION;
             world.style_id = IMAGERY_STYLE_ID.into();
             world.active_layer_ids = request.active_layer_ids.clone();
-            assert_eq!(
-                export(&world).err().unwrap().code,
-                crate::CODE_REQUEST_INVALID
-            );
+            assert_eq!(export(&world).unwrap().provenance.terrain_zoom, Some(0));
         }
         drop(cache);
         std::fs::remove_dir_all(root).unwrap();
@@ -1261,7 +1663,7 @@ mod tests {
             r.style_id = id.into();
             r.season_month = Some(7.try_into().unwrap());
             let r = r.normalize().unwrap();
-            assert!(r.regional_imagery());
+            assert!(r.uses_terrain());
             assert_eq!(
                 r.season_month,
                 theme.fixed_month().or(Some(7.try_into().unwrap()))
@@ -1553,7 +1955,7 @@ mod tests {
         r.width_px = 512;
         let v = View::new(&r).unwrap();
         let mut output = Pixmap::new(512, 256).unwrap();
-        graticule(&mut output, &v);
+        graticule(&mut output, &v, &mut Print::default());
         let background = output.clone();
         assert!(background.data().iter().any(|&c| c != 0));
         let rect = |w, e, s, n| vec![[w, s], [e, s], [e, n], [w, n], [w, s]];
@@ -1573,7 +1975,7 @@ mod tests {
                 holes: vec![rect(179_800_000, -179_800_000, 500_000, 900_000)],
             }),
         };
-        authored(&mut output, &v, &feature);
+        authored(&mut output, &v, &feature, &mut Print::default());
         for x in [255, 256] {
             assert_eq!(output.pixel(x, 128), background.pixel(x, 128));
             assert_eq!(output.pixel(x, 60).unwrap().red(), 250);
@@ -1587,15 +1989,321 @@ mod tests {
         let mut edges = Pixmap::new(1024, 256).unwrap();
         let mut island = feature;
         island.path = rect(175_000_000, -175_000_000, -10_000_000, 10_000_000);
-        authored(&mut edges, &View::new(&wide).unwrap(), &island);
+        authored(
+            &mut edges,
+            &View::new(&wide).unwrap(),
+            &island,
+            &mut Print::default(),
+        );
         for x in [0, 1023] {
             assert_eq!(edges.pixel(x, 128).unwrap().red(), 250);
         }
         assert_eq!(edges.pixel(512, 128).unwrap().alpha(), 0);
+        let mut cap = Pixmap::new(256, 256).unwrap();
+        let mercator = View::new(&tile_request(0, 0, 0)).unwrap();
+        island.closed = false;
+        island.paint = None;
+        island.path = vec![[0, 86_000_000]];
+        authored(&mut cap, &mercator, &island, &mut Print::default());
+        island.path.push([75_000_000, 87_000_000]);
+        authored(&mut cap, &mercator, &island, &mut Print::default());
+        assert!(cap.data().iter().all(|&byte| byte == 0));
         let mut polar = tile_request(12, 0, 0);
         polar.width_px = 512;
         polar.height_px = 512;
         assert_eq!(View::new(&polar).unwrap().z, 12);
+    }
+
+    #[test]
+    fn cartography_world_and_dateline_documents_share_geometry_and_provenance() {
+        use crate::request::AtlasFormat;
+        let t = terrain_fixture();
+        let v = TerrainVectors::new(t);
+        let mut region = tile_request(5, 31, 15);
+        region.extent.east_lon_micro = xyz_extent(5, 0, 15).unwrap().east_lon_micro;
+        region.width_px = 512;
+        let layer = "cee69606-c5e2-4bc2-bb11-8b27032425ef";
+        for mut r in [AtlasRenderRequest::spike_png(512, 256).unwrap(), region] {
+            r.schema_version = TERRAIN_SELECTION_VERSION;
+            r.active_layer_ids = vec!["labels".into(), "graticule".into(), layer.into()];
+            r.season_month = Some(4.try_into().unwrap());
+            let point = if r.projection == AtlasProjection::Equirectangular {
+                [0, 0]
+            } else {
+                [180_000_000, 5_000_000]
+            };
+            let feature = AuthoredFeature {
+                id: "city".into(),
+                layer_id: layer.into(),
+                kind: "vector".into(),
+                label: Some("West".into()),
+                path: vec![point],
+                fill: Some([5, 6, 7]),
+                closed: false,
+                paint: None,
+            };
+            let mut line = feature.clone();
+            line.path = vec![
+                [point[0] - 3_000_000, point[1]],
+                [point[0] - 2_000_000, point[1] + 1_000_000],
+            ];
+            let render = |format| {
+                let mut req = r.clone();
+                req.format = format;
+                crate::render_captured(
+                    &[],
+                    b"print",
+                    &req,
+                    None,
+                    None,
+                    &[feature.clone(), line.clone()],
+                    None,
+                    Some(crate::RenderCapture {
+                        content_generation: 7,
+                        terrain: Some((t, &v)),
+                    }),
+                    &mut NoopProgress,
+                )
+                .unwrap()
+            };
+            let png = render(AtlasFormat::Png);
+            let svg = render(AtlasFormat::Svg);
+            let pdf = render(AtlasFormat::Pdf);
+            assert!(png.rgba == svg.rgba && png.rgba == pdf.rgba);
+            assert_eq!(pdf.provenance.content_generation, Some(7));
+            assert_eq!(svg.provenance.overlay_sha256, png.provenance.overlay_sha256);
+            let xml = std::str::from_utf8(&svg.artifact).unwrap();
+            assert!(xml.contains("<clipPath") && xml.contains("data:image/png;base64,"));
+            assert_eq!(xml.matches("#050607").count(), 1);
+            assert!(xml.contains("#18222c") && xml.contains("svg-terrain-paths"));
+            let pdf = String::from_utf8_lossy(&pdf.artifact);
+            assert!(
+                pdf.contains("/ExtGState")
+                    && pdf.contains(" re W n")
+                    && pdf.contains(" c ")
+                    && pdf.contains("pdf-terrain-paths")
+            );
+        }
+    }
+
+    #[test]
+    fn cartography_cancel_and_cache_rebuild_for_vector_documents() {
+        use crate::cache::{AtlasDiskCache, CacheLookup, KIND_ARTIFACT};
+        use crate::request::AtlasFormat;
+        struct Cancel;
+        impl AtlasProgress for Cancel {
+            fn report(&mut self, phase: AtlasPhase, done: u32, _: u32) -> Result<(), AtlasError> {
+                if matches!(phase, AtlasPhase::Rendering) && done == 1 {
+                    return Err(AtlasError::cancelled());
+                }
+                Ok(())
+            }
+        }
+        let root = std::env::temp_dir().join(format!(
+            "atlas-print-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let cache = AtlasDiskCache::open(&root).unwrap();
+        let t = terrain_fixture();
+        let v = TerrainVectors::new(t);
+        let mut request = AtlasRenderRequest::spike_png(256, 128).unwrap();
+        request.schema_version = TERRAIN_SELECTION_VERSION;
+        request.style_id = crate::style::GEOLOGY_STYLE_ID.into();
+        request.active_layer_ids = vec!["labels".into(), "graticule".into()];
+        for format in [AtlasFormat::Svg, AtlasFormat::Pdf] {
+            request.format = format;
+            let render = |progress: &mut dyn AtlasProgress| {
+                crate::render_captured(
+                    &[],
+                    b"cartography",
+                    &request,
+                    None,
+                    None,
+                    &[],
+                    Some(&cache),
+                    Some(crate::RenderCapture {
+                        content_generation: 3,
+                        terrain: Some((t, &v)),
+                    }),
+                    progress,
+                )
+            };
+            assert_eq!(
+                render(&mut Cancel).err().unwrap().code,
+                crate::CODE_RENDER_CANCELLED
+            );
+            let cold = render(&mut NoopProgress).unwrap();
+            assert_eq!(cold.artifact_cache, CacheLookup::Miss);
+            let warm = render(&mut NoopProgress).unwrap();
+            assert_eq!(warm.artifact_cache, CacheLookup::Hit);
+            assert!(cold.artifact == warm.artifact);
+            cache.delete_kinds(&[KIND_ARTIFACT]).unwrap();
+            let rebuilt = render(&mut NoopProgress).unwrap();
+            assert_eq!(rebuilt.artifact_cache, CacheLookup::Miss);
+            assert!(cold.artifact == rebuilt.artifact);
+        }
+        drop(cache);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn cartography_palettes_and_switches_match_studio_without_changing_the_shared_view() {
+        use crate::style::*;
+        let t = terrain_fixture();
+        let v = TerrainVectors::new(t);
+        let mut r = tile_request(2, 1, 1);
+        for (style_id, style) in [
+            (RELIEF_STYLE_ID, TerrainStyle::Relief),
+            (IMAGERY_STYLE_ID, TerrainStyle::Imagery),
+            (POLITICAL_STYLE_ID, TerrainStyle::Political),
+            (ANTIQUE_STYLE_ID, TerrainStyle::Antique),
+        ] {
+            r.style_id = style_id.into();
+            r.active_layer_ids = vec!["no-hillshade".into(), "no-ice".into()];
+            let pane = t.clone().with_layers(&r.active_layer_ids);
+            assert!(!pane.hillshade && !pane.ice_tint && t.hillshade && t.ice_tint);
+            let pixels = render(&r, &[], b"", None, Some((t, &v)), &[], &mut NoopProgress)
+                .unwrap()
+                .0;
+            let tile = render_terrain_tile_png(&pane, style, 2, 1, 1, 1).unwrap();
+            assert!(
+                pixels == encode::decode_png(&tile).unwrap().rgba,
+                "{style_id}"
+            );
+        }
+    }
+
+    #[test]
+    fn cartography_planetary_extremes_use_identical_studio_and_print_samples() {
+        use daena_physical::{
+            engine::{generate, Settings, WorldPreset},
+            planetary::{PlanetaryConfiguration, PlanetaryPreset},
+        };
+        for (preset, planet, offset) in [
+            (
+                WorldPreset::Frozen,
+                PlanetaryConfiguration {
+                    preset: PlanetaryPreset::Custom,
+                    radius_metres: 2_800_000,
+                    axial_tilt_milli_deg: 65_000,
+                    ocean_salinity_mg_kg: 0,
+                    surface_pressure_pa: 45_000,
+                    ..PlanetaryConfiguration::earth_like()
+                },
+                -8000,
+            ),
+            (
+                WorldPreset::Hothouse,
+                PlanetaryConfiguration {
+                    preset: PlanetaryPreset::Custom,
+                    radius_metres: 11_800_000,
+                    axial_tilt_milli_deg: 3_000,
+                    rotation_period_seconds: 259_200,
+                    surface_pressure_pa: 210_000,
+                    ocean_salinity_mg_kg: 42_000,
+                    ..PlanetaryConfiguration::earth_like()
+                },
+                0,
+            ),
+        ] {
+            let generated = generate(
+                Settings::from_parts(831429, preset, 32, planet.radius_metres, 0, planet),
+                &mut daena_physical::NoopProgress,
+            )
+            .unwrap();
+            let source = generated.source();
+            let identity = crate::spike_identity_from_source(source);
+            let (t, v) = prepare(source, &identity, None, offset, &mut NoopProgress).unwrap();
+            assert_eq!(t.radius_m(), planet.radius_metres as f64);
+            let render_request = |request: &AtlasRenderRequest| {
+                render(
+                    request,
+                    source,
+                    &identity,
+                    None,
+                    Some((&t, &v)),
+                    &[],
+                    &mut NoopProgress,
+                )
+                .unwrap()
+                .0
+            };
+            for id in crate::style::bundled_style_ids() {
+                let mut r = tile_request(0, 0, 0);
+                r.style_id = id.into();
+                r.offset_years = offset;
+                r.season_month = Some(7.try_into().unwrap());
+                r = r.normalize().unwrap();
+                let pane = t.for_month(r.season_month);
+                let style = crate::terrain::terrain_style_for(id).unwrap();
+                let tile = render_terrain_tile_png(&pane, style, 0, 0, 0, 1).unwrap();
+                let rgba = render_request(&r);
+                assert!(
+                    rgba == encode::decode_png(&tile).unwrap().rgba,
+                    "{preset:?} {id}"
+                );
+                assert!(rgba.as_chunks::<4>().0.iter().all(|p| p[3] == 255));
+            }
+            let mut r = AtlasRenderRequest::spike_png(512, 256).unwrap();
+            r.schema_version = TERRAIN_SELECTION_VERSION;
+            r.style_id = IMAGERY_STYLE_ID.into();
+            r.offset_years = offset;
+            r.season_month = Some(10.try_into().unwrap());
+            r.active_layer_ids = [
+                "rivers",
+                "wind",
+                "coastlines",
+                "ice-edge",
+                "ocean-currents",
+                "sea-temperature",
+            ]
+            .map(String::from)
+            .to_vec();
+            let world = render_request(&r);
+            // A full-height dateline strip includes both poles and portions
+            // of two adjacent tiles. Every pixel should match the full sheet.
+            r.extent.west_lon_micro = 135_000_000;
+            r.extent.east_lon_micro = -135_000_000;
+            r.width_px = 128;
+            let crop = render_request(&r);
+            for (row, full) in crop
+                .as_chunks::<{ 128 * 4 }>()
+                .0
+                .iter()
+                .zip(world.as_chunks::<{ 512 * 4 }>().0)
+            {
+                assert!(
+                    row[..64 * 4] == full[448 * 4..] && row[64 * 4..] == full[..64 * 4],
+                    "{preset:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn cartography_anchors_are_stable_and_named_pins_win() {
+        let t = terrain_fixture();
+        let original = t.map_labels(&[]);
+        let named = AuthoredFeature {
+            id: original[0].id.clone(),
+            layer_id: "labels".into(),
+            kind: "map-label".into(),
+            label: Some("Named".into()),
+            path: vec![[45, 90]],
+            fill: None,
+            closed: false,
+            paint: None,
+        };
+        let updated = t
+            .for_month(Some(1.try_into().unwrap()))
+            .map_labels(&[named.clone(), named]);
+        assert_eq!(updated.len(), original.len());
+        assert_eq!(updated[0].text, "Named");
+        assert_eq!(updated[0].point, [45, 90]);
+        for (a, b) in original.iter().zip(updated.iter()).skip(1) {
+            assert_eq!((&a.id, a.point), (&b.id, b.point));
+        }
     }
 
     #[test]

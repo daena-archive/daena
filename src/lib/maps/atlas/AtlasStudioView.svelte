@@ -15,6 +15,7 @@ import VectorTileLayer from "ol/layer/VectorTile.js";
 import VectorSource from "ol/source/Vector.js";
 import VectorTileSource from "ol/source/VectorTile.js";
 import XYZ from "ol/source/XYZ.js";
+import { prefetchTiles, studioTileLoader } from "./tile-requests.ts";
 import CircleStyle from "ol/style/Circle.js";
 import Fill from "ol/style/Fill.js";
 import Stroke from "ol/style/Stroke.js";
@@ -359,6 +360,13 @@ let routeRequest = 0;
 let unlisten: UnlistenFn | undefined;
 let map: Map | null = null;
 let tileSource: XYZ | null = null;
+let tileRequests = new AbortController();
+let prefetchRequests = new AbortController();
+function stopPrefetch() {
+  if (prefetchTimer) clearTimeout(prefetchTimer);
+  prefetchRequests.abort();
+  prefetchRequests = new AbortController();
+}
 type TerrainVectorSource = VectorTileSource<Feature>;
 type TerrainVectorLayer = VectorTileLayer<TerrainVectorSource>;
 let iceSource: TerrainVectorSource | null = null;
@@ -652,7 +660,13 @@ function selectedLayers() {
 
 function selectStyle(id: string, explicitIds?: string[], legacy = false) {
   styleId = id;
-  legacyTheme = Boolean(legacy && styleChoice?.legend && !styleChoice.terrainOnly);
+  legacyTheme = Boolean(
+    legacy &&
+    styleChoice &&
+    styleId !== TERRAIN_IMAGERY_STYLE_ID &&
+    styleId !== TERRAIN_RELIEF_STYLE_ID &&
+    !styleChoice.terrainOnly,
+  );
   terrainRows = terrainStyle ? terrainLayers(terrainStyle, explicitIds) : [];
 }
 
@@ -724,12 +738,17 @@ async function openSession() {
     const keepZoom = map?.getView().getZoom();
     const request = studioRequest();
     const next = await project.atlasStudioOpen(request, deviceScale());
+    const current = studioRequest();
     if (
       !mounted ||
       reopenPending ||
       request.styleId !== styleId ||
-      request.schemaVersion !== studioRequest().schemaVersion ||
-      request.seasonMonth !== studioRequest().seasonMonth
+      request.mapEntityId !== current.mapEntityId ||
+      request.offsetYears !== current.offsetYears ||
+      request.timeKind !== current.timeKind ||
+      request.authoredYear !== current.authoredYear ||
+      request.schemaVersion !== current.schemaVersion ||
+      request.seasonMonth !== current.seasonMonth
     ) {
       void project.atlasStudioClose(next.sessionToken).catch(() => undefined);
       return;
@@ -743,7 +762,9 @@ async function openSession() {
       previous.offsetYears === next.offsetYears &&
       (previous.styleId !== next.styleId ||
         (previous.seasonMonth ?? 0) !== (next.seasonMonth ?? 0) ||
-        previous.activeLayerIds.includes("sea-temperature") !== next.activeLayerIds.includes("sea-temperature"));
+        ["sea-temperature", "no-ice", "no-hillshade", "labels"].some(
+          (id) => previous.activeLayerIds.includes(id) !== next.activeLayerIds.includes(id),
+        ));
     const location = compare ? (picked ?? sampledPoint) : null;
     const pinned = Boolean(picked);
     ++inspectSeq;
@@ -756,6 +777,9 @@ async function openSession() {
     modalSample = null;
     placeModal = false;
     clearPicked();
+    tileRequests.abort();
+    tileRequests = new AbortController();
+    stopPrefetch();
     session = next;
     if (request.offsetYears === offsetYears) offsetYears = next.offsetYears;
     if (map && tileSource) {
@@ -842,7 +866,7 @@ function zoomForResolution(resolution: number) {
 }
 
 function riverLabel(id: string) {
-  if (!id) return "";
+  if (!id || session?.kind === "terrain") return "";
   const pin = namedWaterPins.find((entry) => entry.featureId === id);
   return pin?.label?.trim() ?? "";
 }
@@ -883,6 +907,7 @@ function makeVectorSource(status: AtlasStudioSessionStatus, layer: TerrainVector
     wrapX: true,
     transition: 0,
     overlaps: true,
+    tileLoadFunction: studioTileLoader(tileRequests.signal, true),
   });
   source.setTileUrlFunction(vectorUrlFunction(status, layer));
   return source;
@@ -893,12 +918,6 @@ function bindVectorSource(
   status: AtlasStudioSessionStatus,
   layer: TerrainVectorLayerId,
 ): TerrainVectorSource {
-  const maxZoom = current?.getTileGrid()?.getMaxZoom();
-  if (current && maxZoom === status.maxZoom) {
-    current.setTileUrlFunction(vectorUrlFunction(status, layer));
-    current.refresh();
-    return current;
-  }
   current?.dispose();
   return makeVectorSource(status, layer);
 }
@@ -919,6 +938,7 @@ function makeRasterSource(status: AtlasStudioSessionStatus) {
     maxZoom: status.maxZoom,
     wrapX: true,
     interpolate: interpolateRaster(status),
+    tileLoadFunction: studioTileLoader(tileRequests.signal, false),
   });
 }
 
@@ -931,16 +951,13 @@ function applySessionView(status: AtlasStudioSessionStatus) {
     view.setZoom(status.maxZoom);
     viewZoom = status.maxZoom;
   }
-  const gridMax = tileSource?.getTileGrid()?.getMaxZoom();
-  if (!tileSource || gridMax !== status.maxZoom || tileSource.getInterpolate() !== interpolateRaster(status)) {
-    const nextSource = makeRasterSource(status);
-    configureTileSource(nextSource, status);
-    tileSource = nextSource;
-    const layer = map.getLayers().item(0);
-    if (layer instanceof TileLayer) layer.setSource(nextSource);
-  } else {
-    configureTileSource(tileSource, status);
-  }
+  // Use a fresh source identity to prevent stale interim parent tiles.
+  const previous = tileSource;
+  tileSource = makeRasterSource(status);
+  configureTileSource(tileSource, status);
+  const layer = map.getLayers().item(0);
+  if (layer instanceof TileLayer) layer.setSource(tileSource);
+  previous?.dispose();
   riverSource = bindVectorSource(riverSource, status, "rivers");
   streamSource = bindVectorSource(streamSource, status, "streams");
   iceSource = bindVectorSource(iceSource, status, "ice-edge");
@@ -1170,6 +1187,7 @@ function mountMap(status: AtlasStudioSessionStatus, initial?: { center: [number,
     pickedSample.surface.stream = stream;
     surface.stream = stream;
   });
+  map.on("movestart", stopPrefetch);
   map.on("moveend", () => {
     if (!map) return;
     const zoom = mapZoom();
@@ -1204,38 +1222,13 @@ function prefetchRing(status: AtlasStudioSessionStatus) {
   const visibleMaxX = lonToX(east);
   const visibleMinY = Math.max(0, latToY(north));
   const visibleMaxY = Math.min(n - 1, latToY(south));
-  const minX = visibleMinX - 1;
-  const maxX = visibleMaxX + 1;
-  const minY = Math.max(0, visibleMinY - 1);
-  const maxY = Math.min(n - 1, visibleMaxY + 1);
-  const template = status.tileUrlTemplate;
-  let requested = 0;
-  for (let x = minX; x <= maxX; x += 1) {
-    const wrapped = ((x % n) + n) % n;
-    for (let y = minY; y <= maxY; y += 1) {
-      if (x >= visibleMinX && x <= visibleMaxX && y >= visibleMinY && y <= visibleMaxY) continue;
-      const url = `${template.replace("{z}", String(z)).replace("{x}", String(wrapped)).replace("{y}", String(y))}&priority=prefetch`;
-      void fetch(url).catch(() => undefined);
-      requested += 1;
-      if (requested >= 8) return;
-    }
+  const ring = prefetchTiles(n, visibleMinX, visibleMaxX, visibleMinY, visibleMaxY);
+  for (const [x, y] of ring) {
+    const url = `${status.tileUrlTemplate.replace("{z}", String(z)).replace("{x}", String(x)).replace("{y}", String(y))}&priority=prefetch`;
+    if (tileUrlAllowed(url, status.sessionToken))
+      void fetch(url, { signal: prefetchRequests.signal }).catch(() => undefined);
   }
-  prefetchVectorRing(status, z, minX, maxX, minY, maxY, visibleMinX, visibleMaxX, visibleMinY, visibleMaxY, n);
-}
-
-function prefetchVectorRing(
-  status: AtlasStudioSessionStatus,
-  z: number,
-  minX: number,
-  maxX: number,
-  minY: number,
-  maxY: number,
-  visibleMinX: number,
-  visibleMaxX: number,
-  visibleMinY: number,
-  visibleMaxY: number,
-  n: number,
-) {
+  if (!ring.length || ring.length === 8) return;
   const template = status.vectorUrlTemplate;
   if (!template || status.kind !== "terrain") return;
   const layers = [
@@ -1250,20 +1243,16 @@ function prefetchVectorRing(
   ].filter((layer) => layer.length > 0);
   let requested = 0;
   for (const layer of layers) {
-    for (let x = minX; x <= maxX; x += 1) {
-      const wrapped = ((x % n) + n) % n;
-      for (let y = minY; y <= maxY; y += 1) {
-        if (x >= visibleMinX && x <= visibleMaxX && y >= visibleMinY && y <= visibleMaxY) continue;
-        const url = `${template
-          .replace("{z}", String(z))
-          .replace("{x}", String(wrapped))
-          .replace("{y}", String(y))
-          .replace("{layer}", layer)}?priority=prefetch`;
-        if (!tileUrlAllowed(url, status.sessionToken)) continue;
-        void fetch(url).catch(() => undefined);
-        requested += 1;
-        if (requested >= 8) return;
-      }
+    for (const [wrapped, y] of ring) {
+      const url = `${template
+        .replace("{z}", String(z))
+        .replace("{x}", String(wrapped))
+        .replace("{y}", String(y))
+        .replace("{layer}", layer)}?priority=prefetch`;
+      if (!tileUrlAllowed(url, status.sessionToken)) continue;
+      void fetch(url, { signal: prefetchRequests.signal }).catch(() => undefined);
+      requested += 1;
+      if (requested >= 8) return;
     }
   }
 }
@@ -1752,27 +1741,32 @@ function namedWaterOverlayLayer() {
   namedWaterSource = new VectorSource();
   namedWaterLayer = new VectorLayer({
     source: namedWaterSource,
+    declutter: true,
     zIndex: 21,
     style: (feature) =>
       new Style({
-        image: new CircleStyle({
-          radius: 5,
-          fill: new Fill({
-            color:
-              feature.get("kind") === PHYSICAL_LANDMASS_FEATURE_KIND
-                ? "#d5ab6c"
-                : feature.get("kind") === ATLAS_OROMETRY_FEATURE_KIND
-                  ? "#c4a882"
-                  : "#7ec8e3",
-          }),
-          stroke: new Stroke({ color: "#1b2822", width: 1.2 }),
-        }),
+        image: feature.get("cartographic")
+          ? undefined
+          : new CircleStyle({
+              radius: 5,
+              fill: new Fill({
+                color:
+                  feature.get("kind") === PHYSICAL_LANDMASS_FEATURE_KIND
+                    ? "#d5ab6c"
+                    : feature.get("kind") === ATLAS_OROMETRY_FEATURE_KIND
+                      ? "#c4a882"
+                      : "#7ec8e3",
+              }),
+              stroke: new Stroke({ color: "#1b2822", width: 1.2 }),
+            }),
         text: new Text({
           text: String(feature.get("label") ?? ""),
           fill: new Fill({ color: "#edf2ec" }),
           stroke: new Stroke({ color: "#1b2822", width: 3 }),
           font: "700 12px system-ui",
-          offsetY: -12,
+          offsetY: feature.get("cartographic") ? -6 : -12,
+          textAlign: feature.get("cartographic") ? "left" : "center",
+          offsetX: feature.get("cartographic") ? 5 : 0,
         }),
       }),
   });
@@ -1780,12 +1774,29 @@ function namedWaterOverlayLayer() {
   return namedWaterLayer;
 }
 
+let pinRequest = 0;
 async function syncNamedWater() {
+  const request = ++pinRequest;
+  const token = session?.sessionToken;
+  // The terrain snapshot already includes the names for this epoch.
+  // Never leave old labels on screen while pin metadata is loading.
+  namedWaterSource?.clear();
+  if (namedWaterSource && session?.kind === "terrain" && visibleRoles.has("labels")) {
+    for (const { id, text, point } of session.labels ?? []) {
+      const feature = new Feature({
+        geometry: new Point(fromLonLat(point.map((n) => n / 1e6))),
+        label: text,
+        cartographic: true,
+      });
+      feature.setId("label:" + id);
+      namedWaterSource.addFeature(feature);
+    }
+  }
   const pins = await project.listMapPins(mapId).catch(() => []);
+  if (!mounted || request !== pinRequest || session?.sessionToken !== token) return;
   namedPlacePins = pins;
   namedWaterPins = pins.filter((pin) => isLoreBindableFeatureKind(pin.featureKind));
-  namedWaterSource?.clear();
-  if (!namedWaterSource) return;
+  if (!namedWaterSource || session?.kind === "terrain") return;
   for (const pin of namedWaterPins) {
     const anchor = pin.anchor as MapAnchor | undefined;
     const fallback =
@@ -1936,30 +1947,75 @@ function authoredOverlayStyle(feature: Feature) {
   const fillOpacity = (layer?.opacity ?? 1) * (override.fillOpacity ?? layer?.style.fillOpacity ?? 0.35);
   const strokeWidth = override.strokeWidth ?? layer?.style.strokeWidth ?? 1.5;
   const selected = id === overlaySelectedId;
-  const name = vector?.properties.daena.name;
-  return new Style({
+  const outline = hexToRgba(stroke, override.strokeOpacity ?? layer?.style.strokeOpacity ?? 1);
+  const name = session?.kind === "terrain" && !visibleRoles.has("labels") ? undefined : vector?.properties.daena.name;
+  const paint = new Style({
     // The layer book is sorted top first, independent of feature insertion order.
     zIndex: index < 0 ? 0 : book.length - index,
+    image: new CircleStyle({
+      declutterMode: "none",
+      radius: 3,
+      fill: new Fill({ color: hexToRgba(fill, fillOpacity) }),
+      stroke: new Stroke({ color: outline, width: strokeWidth }),
+    }),
     fill: new Fill({ color: hexToRgba(fill, selected ? Math.min(1, fillOpacity + 0.18) : fillOpacity) }),
     stroke: new Stroke({
-      color: selected ? "#f3d39a" : hexToRgba(stroke, override.strokeOpacity ?? layer?.style.strokeOpacity ?? 1),
+      color: selected ? "#f3d39a" : outline,
       width: selected ? Math.max(2.4, strokeWidth) : strokeWidth,
     }),
-    text: name
-      ? new Text({
-          text: name,
-          font: "600 12px system-ui",
-          fill: new Fill({ color: "#f7f0e5" }),
-          stroke: new Stroke({ color: "#0d1b2a", width: 3 }),
-        })
-      : undefined,
   });
+  if (!name) return paint;
+  // Match the print anchor once per feature, including multipart lines.
+  const geometry = feature.getGeometry();
+  if (!geometry || !("getFirstCoordinate" in geometry) || typeof geometry.getFirstCoordinate !== "function")
+    return paint;
+  return [
+    paint,
+    new Style({
+      geometry: new Point(geometry.getFirstCoordinate()),
+      zIndex: book.length + 1,
+      text: new Text({
+        text: name,
+        font: "600 12px system-ui",
+        offsetX: 5,
+        offsetY: -6,
+        textAlign: "left",
+        fill: new Fill({ color: "#18222c" }),
+        stroke: new Stroke({ color: "#faf8e7", width: 2 }),
+      }),
+    }),
+  ];
+}
+
+// Match print's shortest longitudinal segments without changing saved coordinates.
+// Keep polygon holes on the same copy of the world as their exterior.
+function displayGeometry(geometry: VectorFeature["geometry"]): VectorFeature["geometry"] {
+  function path(points: number[][], near = points[0]?.[0]) {
+    return points.map((position) => {
+      const lon = position[0];
+      near = Math.abs(near - lon) <= 180 ? lon : lon + 360 * Math.round((near - lon) / 360);
+      return near === lon ? position : [near, ...position.slice(1)];
+    });
+  }
+  const polygon = (rings: number[][][]) => rings.map((ring) => path(ring, rings[0]?.[0]?.[0]));
+  switch (geometry.type) {
+    case "LineString":
+      return { type: geometry.type, coordinates: path(geometry.coordinates) };
+    case "MultiLineString":
+      return { type: geometry.type, coordinates: geometry.coordinates.map((line) => path(line)) };
+    case "Polygon":
+      return { type: geometry.type, coordinates: polygon(geometry.coordinates) };
+    case "MultiPolygon":
+      return { type: geometry.type, coordinates: geometry.coordinates.map(polygon) };
+    default:
+      return geometry;
+  }
 }
 
 function readOlOverlayFeature(feature: VectorFeature): Feature | null {
   try {
     const read = overlayGeoJson.readFeature(
-      { type: "Feature", id: feature.id, geometry: feature.geometry, properties: {} },
+      { type: "Feature", id: feature.id, geometry: displayGeometry(feature.geometry), properties: {} },
       overlayGeoJsonOptions,
     );
     const olFeature = (Array.isArray(read) ? read[0] : read) as Feature | undefined;
@@ -1984,6 +2040,7 @@ function authoredOverlayLayer() {
   overlaySource = new VectorSource();
   overlayLayer = new VectorLayer({
     source: overlaySource,
+    declutter: true,
     zIndex: 10,
     style: (feature) => authoredOverlayStyle(feature as Feature),
   });
@@ -2000,7 +2057,6 @@ function syncAuthoredOverlays() {
     for (const layer of authoring.layers) {
       if (!layer.defaultVisible) continue;
       for (const feature of overlayFeaturesForLayer(authoring.features, layer.id)) {
-        if (feature.geometry.type !== "Polygon" && feature.geometry.type !== "MultiPolygon") continue;
         const olFeature = readOlOverlayFeature(feature);
         if (olFeature) overlaySource.addFeature(olFeature);
       }
@@ -2457,7 +2513,8 @@ function acceptRoute(suggestion: RouteSuggestion) {
   clearRouting();
 }
 
-function routeLineGeometry(geometry: VectorFeature["geometry"]) {
+function routeLineGeometry(saved: VectorFeature["geometry"]) {
+  const geometry = displayGeometry(saved);
   if (geometry.type === "LineString") {
     return new LineString(geometry.coordinates.map((point) => fromLonLat([point[0], point[1]])));
   }
@@ -2523,8 +2580,10 @@ function syncRouteOverlay() {
   routeSource?.clear();
   if (!routeSource) return;
   const hidden = new Set(overlayAuthoring?.layers.filter((layer) => !layer.defaultVisible).map((layer) => layer.id));
+  // Routes in authored layers already use their layer's style, order and label.
+  const authored = new Set(overlayAuthoring?.features.map((feature) => feature.id));
   for (const feature of overlayAuthoring?.routeFeatures ?? []) {
-    if (hidden.has(feature.properties.daena.layerId)) continue;
+    if (authored.has(feature.id) || hidden.has(feature.properties.daena.layerId)) continue;
     const geometry = feature.geometry;
     const line = routeLineGeometry(geometry);
     if (!line) continue;
@@ -2673,17 +2732,28 @@ onMount(() => {
     if (mounted) unlisten = fn;
     else fn();
   });
+  // Only the poll that advances the generation carries refreshed labels.
+  let polling = false;
   statusTimer = setInterval(() => {
     const token = session?.sessionToken;
-    if (!token) return;
+    if (!token || polling || opening) return;
+    polling = true;
     void project
       .atlasStudioStatus(token)
       .then((next) => {
-        if (mounted && !opening && session?.sessionToken === token && next.errorCode === "atlas.studio.stale") {
+        if (!mounted || opening || session?.sessionToken !== token) return;
+        if (next.errorCode === "atlas.studio.stale") {
           stale = next.error ?? "The project changed after this Atlas session.";
+        } else if (next.capturedContentGeneration > session.capturedContentGeneration) {
+          session.capturedContentGeneration = next.capturedContentGeneration;
+          session.labels = next.labels;
+          session.hasLegacyConstraints = next.hasLegacyConstraints;
         }
       })
-      .catch(() => undefined);
+      .catch(() => undefined)
+      .finally(() => {
+        polling = false;
+      });
   }, 2000);
   onready?.({
     updatePresets: (presets) => {
@@ -2733,6 +2803,7 @@ $effect(() => {
 $effect(() => {
   mapId;
   session?.capturedContentGeneration;
+  session?.sessionToken;
   untrack(() => {
     if (landmassSelection || landGeometryCache || landmassHover) {
       clearLandmassSelection("Landmass selection cleared because the map changed.");
@@ -2743,12 +2814,15 @@ $effect(() => {
 
 $effect(() => {
   overlaySelectedId;
+  visibleRoles.has("labels");
   overlayAuthoring?.layers;
   overlayAuthoring?.features;
   untrack(() => overlayLayer?.changed());
 });
 
 $effect(() => {
+  overlayAuthoring?.layers.map((layer) => layer.defaultVisible);
+  overlayAuthoring?.features;
   overlayAuthoring?.routeFeatures.map((feature: VectorFeature) => feature.id).join();
   routeResult;
   routeSelectedId;
@@ -2786,6 +2860,8 @@ $effect(() => {
 
 onDestroy(() => {
   mounted = false;
+  tileRequests.abort();
+  stopPrefetch();
   renderCompletion.invalidate();
   unlisten?.();
   if (debounce) clearTimeout(debounce);
@@ -3341,7 +3417,7 @@ onDestroy(() => {
       <div class="sidebar-body">
         {#if sidebarPane === "layers"}
           <div class="sidebar-pane" id="atlas-pane-layers" role="tabpanel" aria-labelledby="atlas-tab-layers">
-            {#if styleChoice?.legend && !styleChoice.terrainOnly}
+            {#if styleChoice && styleId !== TERRAIN_IMAGERY_STYLE_ID && styleId !== TERRAIN_RELIEF_STYLE_ID && !styleChoice.terrainOnly}
               <button
                 type="button"
                 onclick={() => {
@@ -3350,6 +3426,9 @@ onDestroy(() => {
                 }}>
                 {legacyTheme ? "Use terrain layers · zoom 12" : "Use legacy layers · zoom 8"}
               </button>
+            {/if}
+            {#if session?.kind === "terrain" && session.hasLegacyConstraints}
+              <p>Stored constraints only apply to legacy layers. Choose a legacy style to include them in a print.</p>
             {/if}
             <MapLayerVisibilityList
               variant="studio"
@@ -3362,7 +3441,7 @@ onDestroy(() => {
               onToggle={(id) => {
                 if (terrainRows.some((row) => row.id === id)) {
                   terrainRows = toggleLayer(terrainRows, id);
-                  if (id === "sea-temperature") {
+                  if (["sea-temperature", "no-ice", "no-hillshade", "labels"].includes(id)) {
                     if (debounce) clearTimeout(debounce);
                     void openSession();
                     return;

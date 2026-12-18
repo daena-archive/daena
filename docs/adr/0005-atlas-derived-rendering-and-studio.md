@@ -51,6 +51,19 @@ when the encoder exists and is validated. Rendering creates a temporary
 application-owned artifact; saving to an external destination and registering
 an export as a project asset are separate explicit actions.
 
+Renderer version 3 uses the same physical terrain and vector geometry for
+schema 2 Studio views and prints. Equirectangular and Web Mercator are
+output transforms. PNG flattens the composition. SVG and PDF embed a
+terrain image and preserve paths and label outlines above it. Cache keys
+include the renderer version and captured generation. A change to a
+presentation switch leaves the physical epoch reusable.
+
+Schema 1 remains the compatibility path for diagnostics, named mountain
+features and stored constraints. A terrain print with constraints must
+fail explicitly until their effects can be reproduced on the shared
+terrain. Removing this path requires parity for these recipes and
+verification of existing projects.
+
 Styles are declarative, versioned, bundled offline resources. Relief,
 political, biome, temperature, precipitation, bathymetry, hydrology, and other
 styles select presentation from the same captured data; they do not create

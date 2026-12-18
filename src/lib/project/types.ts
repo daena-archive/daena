@@ -683,6 +683,8 @@ export interface AtlasStudioSessionRequest {
   authoredYear: number | null;
 }
 export interface AtlasStudioSessionStatus {
+  labels?: Array<{ id: string; text: string; point: [number, number] }>;
+  hasLegacyConstraints?: boolean;
   seasonMonth?: number | null;
   sessionToken: string;
   mapEntityId: string;

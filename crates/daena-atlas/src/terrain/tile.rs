@@ -2,7 +2,9 @@
 
 use std::sync::OnceLock;
 
-use crate::style::{load_style, AtlasStyle, IMAGERY_STYLE_ID, RELIEF_STYLE_ID};
+use crate::style::{
+    load_style, AtlasStyle, ANTIQUE_STYLE_ID, IMAGERY_STYLE_ID, POLITICAL_STYLE_ID, RELIEF_STYLE_ID,
+};
 use crate::terrain::{render_imagery_pixels, render_pixels, AtlasTerrain};
 use crate::{AtlasError, CODE_ENCODER_FAILED, CODE_REQUEST_INVALID};
 
@@ -16,6 +18,8 @@ const TILE_PX: u32 = 256;
 pub enum TerrainStyle {
     Imagery,
     Relief,
+    Antique,
+    Political,
     Thematic(super::Theme),
 }
 
@@ -36,6 +40,8 @@ impl TerrainStyle {
 pub fn terrain_style_for(style_id: &str) -> Option<TerrainStyle> {
     match style_id {
         IMAGERY_STYLE_ID => Some(TerrainStyle::Imagery),
+        POLITICAL_STYLE_ID => Some(TerrainStyle::Political),
+        ANTIQUE_STYLE_ID => Some(TerrainStyle::Antique),
         RELIEF_STYLE_ID => Some(TerrainStyle::Relief),
         _ => super::Theme::for_id(style_id).map(TerrainStyle::Thematic),
     }
@@ -83,8 +89,8 @@ pub fn render_terrain_tile_png(
             TILE_PX,
             device_scale,
         ),
-        TerrainStyle::Relief => {
-            let relief = relief_style()?;
+        TerrainStyle::Relief | TerrainStyle::Political | TerrainStyle::Antique => {
+            let relief = relief_style(style)?;
             render_pixels(terrain, relief, z, gx, gy, TILE_PX, TILE_PX, device_scale)
         }
     };
@@ -101,10 +107,18 @@ pub fn render_terrain_tile_png(
     encode_rgba_png(side, side, &rgba, style)
 }
 
-fn relief_style() -> Result<&'static AtlasStyle, AtlasError> {
-    static STYLE: OnceLock<Result<AtlasStyle, String>> = OnceLock::new();
-    let cached = STYLE.get_or_init(|| {
-        load_style(RELIEF_STYLE_ID)
+pub(super) fn relief_style(style: TerrainStyle) -> Result<&'static AtlasStyle, AtlasError> {
+    type Slot = OnceLock<Result<AtlasStyle, String>>;
+    static RELIEF: Slot = Slot::new();
+    static ANTIQUE: Slot = Slot::new();
+    static POLITICAL: Slot = Slot::new();
+    let (slot, id) = match style {
+        TerrainStyle::Political => (&POLITICAL, POLITICAL_STYLE_ID),
+        TerrainStyle::Antique => (&ANTIQUE, ANTIQUE_STYLE_ID),
+        _ => (&RELIEF, RELIEF_STYLE_ID),
+    };
+    let cached = slot.get_or_init(|| {
+        load_style(id)
             .map(|(style, _)| style)
             .map_err(|error| error.message)
     });
@@ -176,7 +190,7 @@ mod tests {
     }
 
     #[test]
-    fn terrain_style_for_keeps_cartographic_fallbacks() {
+    fn terrain_styles_include_cartographic_palettes() {
         assert_eq!(
             terrain_style_for(IMAGERY_STYLE_ID),
             Some(TerrainStyle::Imagery)
@@ -189,8 +203,14 @@ mod tests {
             terrain_style_for("daena-atlas-biome"),
             Some(TerrainStyle::Thematic(super::super::Theme::Biome))
         );
-        assert_eq!(terrain_style_for("daena-atlas-political"), None);
-        assert_eq!(terrain_style_for("daena-atlas-antique"), None);
+        assert_eq!(
+            terrain_style_for("daena-atlas-political"),
+            Some(TerrainStyle::Political)
+        );
+        assert_eq!(
+            terrain_style_for("daena-atlas-antique"),
+            Some(TerrainStyle::Antique)
+        );
         assert_eq!(terrain_style_for("daena-atlas-relief-spike"), None);
         assert_eq!(terrain_style_for(""), None);
     }

@@ -744,6 +744,23 @@ impl RiverGeometry {
         })
     }
 
+    /// Unit tangent components in the local east/north frame. Sample a
+    /// fixed span around the reach centre, independent of clipping and zoom.
+    pub(super) fn reach_tangent(&self, run: u32, reach: &Reach) -> Option<[f64; 2]> {
+        let index = run as usize;
+        let mid = (reach.start + reach.end) * 0.5;
+        let delta = ((reach.end - reach.start) * 0.5).min(5.);
+        let p = self.displaced_direction(index, mid)?;
+        let a = self.displaced_direction(index, mid - delta)?;
+        let b = self.displaced_direction(index, mid + delta)?;
+        let flow = sub(b, a);
+        let east = cross([0., 0., 1.], p);
+        let north = cross(p, east);
+        let (e, n) = (dot(flow, east), dot(flow, north));
+        let length = e.hypot(n);
+        (length > 0.).then(|| [e / length, n / length])
+    }
+
     /// Intersect the terminal curve with the same epoch and zoom dependent
     /// water mask as the imagery. Always bracket on the full reach so a tile
     /// that contains only its wet tail cannot produce a second mouth.

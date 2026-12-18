@@ -11,7 +11,7 @@ use super::palette::{
     MORAINE_SRGB, OCEAN_DEEP_SRGB, OCEAN_MID_SRGB, OCEAN_SHELF_SRGB, PACK_ICE_SRGB, REEF_SRGB,
     SALT_CRUST_SRGB, SALT_LAKE_SRGB, SNOW_SRGB, TREE_CLUMP_SRGB, TUNDRA_SRGB,
 };
-use super::render::{longitude_axes, mercator_latitude, mercator_world_px};
+use super::render::{longitude_axes, mercator_world_px};
 use super::{octave_fade, smoothstep, unit, AtlasTerrain, TerrainCover};
 use daena_physical::{engine::CubePoint, products::Biome};
 
@@ -85,7 +85,7 @@ pub(super) fn render_window(
         .enumerate()
         .for_each(|(row, row_samples)| {
             let gy = gy0_f + (row as f64 - halo as f64 + 0.5) / scale_f;
-            let lat = mercator_latitude(gy, world);
+            let lat = terrain.projection.latitude(gy, world);
             let (sin_lat, cos_lat) = lat.sin_cos();
             let ground = ground_or_zero(z, lat, radius);
             let mut detail = super::RowDetail::default();
@@ -108,7 +108,7 @@ pub(super) fn render_window(
         .for_each(|(y, row)| {
             let buf_row = y + halo;
             let gy = gy0_f + (y as f64 + 0.5) / scale_f;
-            let lat = mercator_latitude(gy, world);
+            let lat = terrain.projection.latitude(gy, world);
             let (sin_lat, cos_lat) = lat.sin_cos();
             let ground = ground_or_zero(z, lat, radius).max(1e-6);
             for x in 0..out_w {
@@ -132,7 +132,11 @@ pub(super) fn render_window(
                         point,
                         height,
                         cover: centre.cover,
-                        ice: centre.ice,
+                        ice: if terrain.ice_tint {
+                            centre.ice
+                        } else {
+                            super::IceSample::default()
+                        },
                         lake: centre.lake,
                         east,
                         west,
@@ -197,7 +201,8 @@ fn shade_pixel(
     climate_at: impl FnOnce(f64) -> Climate,
 ) -> [u8; 3] {
     let dzdx = (shade.east - shade.west) / (2.0 * shade.ground);
-    let dzdy = (shade.north - shade.south) / (2.0 * shade.ground);
+    let dzdy = (shade.north - shade.south) / (2.0 * shade.ground)
+        * terrain.projection.north_scale(shade.lat);
     let slope = (dzdx * dzdx + dzdy * dzdy).sqrt();
     let bowl = (shade.east + shade.west + shade.north + shade.south - 4.0 * shade.height)
         / (4.0 * shade.ground);
@@ -206,6 +211,9 @@ fn shade_pixel(
     // Valley occlusion reads as a dark ring on the ice edge. Drop it there.
     let ao_scale = 1.0 - smoothstep(0.04, 0.40, ice_w);
     let lighting = |gain| {
+        if !terrain.hillshade {
+            return [1.; 3];
+        }
         imagery_light(
             dzdx,
             dzdy,

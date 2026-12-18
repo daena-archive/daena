@@ -9,6 +9,76 @@ import { Window } from "happy-dom";
 import { build } from "vite";
 import { svelte } from "@sveltejs/vite-plugin-svelte";
 
+import { visibleTile, studioTileLoader, prefetchTiles } from "../src/lib/maps/atlas/tile-requests.ts";
+import TileState from "ol/TileState.js";
+import VectorTile from "ol/VectorTile.js";
+import GeoJSON from "ol/format/GeoJSON.js";
+
+{
+  assert.deepEqual(prefetchTiles(1, 0, 0, 0, 0), []);
+  assert.deepEqual(prefetchTiles(2, -1, 0, 0, 0), [
+    [0, 1],
+    [1, 1],
+  ]);
+  const ring = prefetchTiles(4, 3, 4, 1, 2);
+  assert.equal(ring.length, 8);
+  assert.ok(ring.every(([x, y]) => ![0, 3].includes(x) || ![1, 2].includes(y)));
+  const saved = globalThis.fetch;
+  const session = new AbortController();
+  const loadTile = () =>
+    new VectorTile([1, 0, 0], TileState.IDLE, "test", new GeoJSON(), studioTileLoader(session.signal, true));
+  try {
+    let calls = 0;
+    globalThis.fetch = async () => new Response(null, { status: ++calls === 1 ? 503 : 200 });
+    assert.ok((await visibleTile("test", session.signal)).ok);
+    assert.equal(calls, 2);
+    for (const [status, total] of [
+      [404, 1],
+      [409, 1],
+      [500, 1],
+      [429, 4],
+    ]) {
+      calls = 0;
+      globalThis.fetch = async () => {
+        calls++;
+        return new Response(null, { status });
+      };
+      await assert.rejects(visibleTile("test", session.signal), /unavailable/);
+      assert.equal(calls, total);
+    }
+    const data = JSON.stringify({
+      type: "FeatureCollection",
+      features: [{ type: "Feature", geometry: { type: "Point", coordinates: [36, 0] }, properties: {} }],
+    });
+    globalThis.fetch = async () => new Response(data);
+    const live = loadTile();
+    live.load();
+    await new Promise((done) => setImmediate(done));
+    assert.equal(live.getState(), TileState.LOADED);
+    assert.ok(live.getFeatures()[0].getGeometry().getCoordinates()[0] > 4e6);
+    for (const close of [false, true]) {
+      let signal, finish;
+      globalThis.fetch = (_, options) => {
+        signal = options.signal;
+        return new Promise((resolve) => {
+          finish = resolve;
+        });
+      };
+      const stale = loadTile();
+      stale.load();
+      if (close) session.abort();
+      else stale.release();
+      assert.equal(signal.aborted, true);
+      finish(new Response(data));
+      await new Promise((done) => setImmediate(done));
+      assert.equal(stale.getState(), TileState.EMPTY);
+      assert.equal(stale.getFeatures(), null);
+    }
+  } finally {
+    globalThis.fetch = saved;
+  }
+}
+
 const riverStyle = riverVectorStyle(
   false,
   () => 12,
@@ -108,6 +178,15 @@ const geology = {
   legend: { title: "Exposed material", unit: "", stops: [], classes: [["Shale", [100, 142, 134]]] },
 };
 const overlay = "00000000-0000-4000-8000-000000000002";
+const switches = {
+  ...imagery,
+  layers: ["no-ice", "no-hillshade"].map((id) => ({ id, name: id, defaultVisible: false })),
+};
+const lit = terrainLayers(switches, []);
+assert.ok(lit.every((row) => row.enabled));
+assert.deepEqual(layerSelection(lit, [], true).activeLayerIds, []);
+assert.deepEqual(layerSelection(toggleLayer(lit, "no-ice"), [], true).activeLayerIds, ["no-ice"]);
+assert.equal(terrainLayers(switches, ["no-hillshade"])[1].enabled, false);
 const initial = terrainLayers(imagery);
 const mixed = toggleLayer(toggleLayer(initial, "streams"), "contours");
 const off = terrainLayers(imagery, []);
@@ -177,6 +256,7 @@ globalThis.setInterval = (callback, ms, ...args) => {
 };
 const opens = [];
 const renders = [];
+let readyExport;
 let presets = [];
 Object.assign(project, {
   atlasCapabilities: async () => ({
@@ -194,6 +274,9 @@ Object.assign(project, {
     opens.push(request);
     return {
       ...request,
+      labels: request.activeLayerIds.includes("labels")
+        ? [{ id: "river:c7", text: "North Fork", point: [0, 0] }]
+        : undefined,
       kind: "terrain",
       sessionToken: crypto.randomUUID(),
       maxZoom: 12,
@@ -211,7 +294,8 @@ Object.assign(project, {
   },
   atlasRenderBegin: async (mapEntityId, request, requestId) => {
     renders.push(request);
-    return { mapEntityId, requestId, jobId: crypto.randomUUID(), kind: "export", state: "ready-to-save" };
+    readyExport = { mapEntityId, requestId, jobId: crypto.randomUUID(), kind: "export", state: "ready-to-save" };
+    return readyExport;
   },
   atlasArtifactDiscard: async () => {},
   atlasJobCancel: async () => {},
@@ -231,7 +315,7 @@ const choose = async (select, id) => {
   select.dispatchEvent(new window.Event("change", { bubbles: true }));
   await settle();
 };
-const openStudio = async (mapId, layers = [overlayLayer], features = []) => {
+const openStudio = async (mapId, layers = [overlayLayer], features = [], routeFeatures = []) => {
   let api;
   const view = await attach(Studio, {
     mapId,
@@ -241,7 +325,7 @@ const openStudio = async (mapId, layers = [overlayLayer], features = []) => {
     overlayAuthoring: {
       layers,
       features,
-      routeFeatures: [],
+      routeFeatures,
       setVisible: () => assert.fail("map changed"),
     },
   });
@@ -287,6 +371,9 @@ assert.ok(opens.at(-1).activeLayerIds.includes("sea-temperature"));
 let finishStatus;
 project.atlasStudioStatus = () => new Promise((resolve) => (finishStatus = resolve));
 polls[0]();
+const pendingStatus = finishStatus;
+polls[0]();
+assert.equal(finishStatus, pendingStatus, "overlapping polls can lose a label update");
 left.api.refresh();
 await settle();
 finishStatus({ errorCode: "atlas.studio.stale" });
@@ -335,7 +422,7 @@ for (const expected of [[overlay, "contours", "ocean-currents", "rivers", "sea-t
   assert.equal(seed.projection, "web-mercator");
   assert.deepEqual(seed.activeLayerIds, expected);
   const panel = await attach(Panel, { mapId: "left", seed, onpresetssaved: left.api.updatePresets });
-  assert.match(panel.target.textContent, /Regional Imagery uses Studio terrain/);
+  assert.match(panel.target.textContent, /Regional\s+Imagery uses Studio terrain/);
   assert.doesNotMatch(panel.target.textContent, /Imagery prints in Elevation/);
   assert.equal(seed.heightPx, 1536);
   const sizes = panel.target.querySelector(".output-row select");
@@ -436,38 +523,67 @@ for (const expected of [[overlay, "contours", "ocean-currents", "rivers", "sea-t
   const worldSeed = left.api.exportView();
   worldSeed.activeLayerIds = [...worldSeed.activeLayerIds, "wind", "ice-edge"];
   const world = await attach(Panel, { mapId: "left", seed: worldSeed });
-  assert.match(world.target.textContent, /Regional terrain PNGs/);
-  assert.match(world.target.textContent, /Imagery prints in Elevation/);
+  assert.match(world.target.textContent, /World\s+Imagery uses Studio terrain/);
+  await choose(world.target.querySelector('[aria-label="Export format"]'), "pdf");
   const render = [...world.target.querySelectorAll("button")].find((button) => button.textContent.trim() === "Render");
   render.click();
   await settle();
   assert.equal(renders.at(-1).projection, "equirectangular");
-  assert.equal(renders.at(-1).seasonMonth, undefined);
+  assert.equal(renders.at(-1).seasonMonth, 4);
+  assert.equal(renders.at(-1).format, "pdf");
+  const savePdf = [...world.target.querySelectorAll("button")].find((button) => button.textContent.trim() === "Save");
+  const pdfJob = readyExport;
+  const saveAttempts = [];
+  project.atlasArtifactSave = async (id) => {
+    saveAttempts.push(id);
+    return saveAttempts.length === 1 ? pdfJob : { ...pdfJob, state: "saved" };
+  };
+  savePdf.click();
+  await settle();
+  assert.equal(savePdf.disabled, false, "cancelling the picker keeps the rendered document available");
+  assert.doesNotMatch(world.target.textContent, /Saved atlas PDF/);
+  savePdf.click();
+  await settle();
+  assert.deepEqual(saveAttempts, [pdfJob.jobId, pdfJob.jobId]);
+  assert.match(world.target.textContent, /Saved atlas PDF/);
   assert.equal(renders.at(-1).schemaVersion, 2);
-  assert.deepEqual(
-    renders.at(-1).activeLayerIds,
-    expected.filter((id) => !["sea-temperature", "ocean-currents"].includes(id)),
-  );
+  assert.deepEqual(renders.at(-1).activeLayerIds, [...new Set(worldSeed.activeLayerIds)].sort());
   const outputStyle = Array.from(world.target.querySelectorAll("select")).find((select) =>
     Array.from(select.options).some((option) => option.value === geology.styleId),
   );
   await choose(outputStyle, geology.styleId);
-  assert.equal(render.disabled, true);
-  assert.match(world.target.textContent, /needs a regional Web Mercator view/);
+  assert.equal(render.disabled, false);
+  assert.match(world.target.textContent, /World\s+Geology uses Studio terrain/);
   assert.doesNotMatch(world.target.textContent, /Use legacy export layers/);
   await choose(world.target.querySelector('[aria-label="Export preset"]'), preset.id);
   render.click();
   await settle();
+  assert.equal(renders.at(-1).format, "png");
   assert.deepEqual(renders.at(-1).extent, seed.extent);
   assert.equal(renders.at(-1).projection, "web-mercator");
   assert.equal(renders.at(-1).heightPx, 3072);
   await choose(outputStyle, geology.styleId);
   assert.equal(render.disabled, false);
+  await choose(world.target.querySelector('[aria-label="Export format"]'), "svg");
   render.click();
   await settle();
   assert.equal(renders.at(-1).styleId, geology.styleId);
+  assert.equal(renders.at(-1).format, "svg");
   assert.equal(renders.at(-1).schemaVersion, 2);
   assert.equal(renders.at(-1).seasonMonth, 4);
+  const projection = world.target.querySelector('[aria-label="Print view"]');
+  await choose(projection, "region-equirectangular");
+  render.click();
+  await settle();
+  assert.equal(renders.at(-1).projection, "equirectangular");
+  assert.deepEqual(renders.at(-1).extent, seed.extent);
+  assert.ok(renders.at(-1).heightPx < 3072);
+  await choose(projection, "world-web-mercator");
+  render.click();
+  await settle();
+  assert.equal(renders.at(-1).projection, "web-mercator");
+  assert.equal(renders.at(-1).heightPx, renders.at(-1).widthPx);
+  assert.equal(renders.at(-1).extent.westLonMicro, -180_000_000);
   await unmount(world.component);
 }
 // Legacy presets did not record terrain switches. Studio uses that style's defaults.
@@ -745,14 +861,72 @@ const polygon = (layer) => ({
     ],
   },
 });
-const polygons = [polygon(top), polygon(bottom)];
-const stacked = await openStudio("stacked", [top, bottom], polygons);
+const point = { ...polygon(top), geometry: { type: "Point", coordinates: [2, 3] } };
+const line = {
+  ...polygon(bottom),
+  geometry: {
+    type: "LineString",
+    coordinates: [
+      [179, 2],
+      [-179, 5],
+    ],
+  },
+};
+line.properties.daena.name = "East road";
+imagery.layers.push(
+  ...["no-ice", "no-hillshade", "labels"].map((id) => ({ id, name: id, role: id, defaultVisible: false })),
+);
+const polygons = [polygon(top), polygon(bottom), point, line];
+const stacked = await openStudio("stacked", [top, bottom], polygons, [line]);
 const authored = stacked.map
   .getLayers()
   .getArray()
   .find((layer) => layer.getZIndex() === 10);
 const styleFor = (id) => authored.getStyleFunction()(authored.getSource().getFeatureById(id), 1);
+assert.ok(authored.getSource().getFeatureById(point.id));
+const [west, , east] = authored.getSource().getFeatureById(line.id).getGeometry().getExtent();
+assert.ok(east - west < 300000, "a short route must cross the date line without spanning the map");
+assert.equal(line.geometry.coordinates[1][0], -179);
+assert.equal(
+  stacked.map
+    .getLayers()
+    .getArray()
+    .find((layer) => layer.getZIndex() === 15)
+    .getSource()
+    .getFeatures().length,
+  0,
+);
+assert.ok(styleFor(point.id).getImage());
 assert.ok(styleFor(polygons[0].id).getZIndex() > styleFor(polygons[1].id).getZIndex());
+const toggleStacked = async (label) => {
+  stacked.target.querySelector('[aria-label="' + label + '"]').click();
+  await settle();
+};
+await toggleStacked("Hide no-hillshade");
+assert.ok(stacked.api.exportView().activeLayerIds.includes("no-hillshade"));
+const delayedPins = Promise.withResolvers();
+project.listMapPins = () => delayedPins.promise;
+await toggleStacked("Show labels");
+const names = stacked.map
+  .getLayers()
+  .getArray()
+  .find((layer) => layer.getZIndex() === 21)
+  .getSource();
+assert.equal(names.getFeatures().length, 1);
+assert.equal(names.getFeatures()[0].get("label"), "North Fork");
+const [pathStyle, nameStyle] = styleFor(line.id);
+assert.ok(pathStyle.getStroke());
+assert.equal(nameStyle.getText().getText(), "East road");
+assert.deepEqual(
+  nameStyle.getGeometry().getCoordinates(),
+  authored.getSource().getFeatureById(line.id).getGeometry().getFirstCoordinate(),
+);
+await toggleStacked("Hide labels");
+assert.equal(names.getFeatures().length, 0);
+delayedPins.resolve([]);
+await settle();
+assert.equal(names.getFeatures().length, 0);
+assert.equal(styleFor(line.id).getText(), null);
 await unmount(stacked.component);
 globalThis.setInterval = interval;
 await window.happyDOM.close();

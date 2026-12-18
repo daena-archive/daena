@@ -489,7 +489,9 @@ pub(super) fn paint(
         .par_chunks_mut(4 * width)
         .enumerate()
         .for_each(|(j, line)| {
-            let lat = render::mercator_latitude(origin[1] + (j as f64 + 0.5) / scale[1], world);
+            let lat = t
+                .projection
+                .latitude(origin[1] + (j as f64 + 0.5) / scale[1], world);
             let (sin, cos) = lat.sin_cos();
             let ground = render::ground_metres_per_pixel(z, lat, t.radius_m());
             let mut row = RowDetail::default();

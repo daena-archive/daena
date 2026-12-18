@@ -15,6 +15,7 @@ pub mod encode;
 pub mod erosion;
 pub mod labels;
 pub mod overlay;
+mod print;
 pub mod projection;
 pub mod provenance;
 pub mod refine;
@@ -32,7 +33,7 @@ pub const ATLAS_VIEW_HEIGHT: u32 = 192;
 pub const ATLAS_DETAIL_ALGORITHM_VERSION: u32 = 3;
 pub const ATLAS_DERIVED_DRAINAGE_VERSION: u32 = 3;
 pub const ATLAS_SEED_POLICY_VERSION: u32 = 1;
-pub const ATLAS_RENDERER_VERSION: u32 = 2;
+pub const ATLAS_RENDERER_VERSION: u32 = 3;
 pub const ATLAS_PROVENANCE_SCHEMA_VERSION: u32 = 1;
 pub const SPIKE_STYLE_ID: &str = "daena-atlas-relief-spike";
 
@@ -1237,14 +1238,14 @@ pub fn render_captured(
     progress.report(AtlasPhase::Validating, 0, 1)?;
     progress.check_cancelled()?;
     let request = request.clone().normalize()?;
-    if request.requires_terrain_renderer() && !request.regional_imagery() {
+    if request.requires_terrain_renderer() && !request.uses_terrain() {
         return Err(AtlasError::invalid(
-            "this selection requires a regional terrain PNG",
+            "this selection requires a terrain recipe",
         ));
     }
     let (style, style_raw) = style::load_style(&request.style_id)?;
-    let style_hash = if request.regional_imagery() && terrain::Theme::for_id(&style.id).is_some() {
-        // Regional thematic provenance covers both the recipe and its ramps.
+    let style_hash = if request.uses_terrain() && terrain::Theme::for_id(&style.id).is_some() {
+        // Thematic provenance covers both the recipe and its ramps.
         style.content_hash(&format!("{style_raw}\n{}", style::TERRAIN_RAMPS_JSON))
     } else {
         style.content_hash(style_raw)
@@ -1254,18 +1255,16 @@ pub fn render_captured(
         format!("sha256:{:x}", Sha256::digest(source_bytes))
     };
     let overlay_bytes = cache_json(overlays)?;
-    let request_bytes = if request.regional_imagery() {
-        // The PNG embeds the captured generation, even when an edit leaves pixels unchanged.
+    let request_bytes = if request.uses_terrain() {
+        // Each format embeds the captured generation, even when an edit leaves pixels unchanged.
         cache_json(&(&request, capture.as_ref().map(|c| c.content_generation)))?
     } else {
         cache_json(&request)?
     };
     let forcing_fingerprint = fingerprint_forcing(forcing.as_ref());
     let artifact_key = cache::cache_key(&[
-        if request.regional_imagery() && terrain::Theme::for_id(&style.id).is_some() {
-            b"atlas-cache-regional-thematic"
-        } else if request.regional_imagery() {
-            b"atlas-cache-regional-imagery-v5"
+        if request.uses_terrain() {
+            b"atlas-cache-terrain-print-v2"
         } else {
             b"atlas-cache-artifact-v2"
         },
@@ -1282,45 +1281,50 @@ pub fn render_captured(
     let mut artifact_cache = cache::CacheLookup::Off;
     if let Some(cache) = cache {
         progress.check_cancelled()?;
-        match cache.get(cache::KIND_ARTIFACT, &artifact_key) {
-            cache::CacheLookupResult::Hit(payload) => {
-                let usable = cache::decode_artifact(&payload).ok().and_then(
-                    |(png, artifact, provenance_json)| {
-                        let provenance =
-                            serde_json::from_str::<provenance::AtlasRenderProvenanceV1>(
-                                &provenance_json,
-                            )
-                            .ok()?;
-                        let decoded = encode::decode_png(&png).ok()?;
-                        if provenance.renderer_version != ATLAS_RENDERER_VERSION
-                            || decoded.width != request.width_px
-                            || decoded.height != request.height_px
-                        {
+        let usable =
+            cache
+                .get_artifact(&artifact_key)
+                .and_then(|(png, artifact, provenance_json)| {
+                    let provenance = serde_json::from_str::<provenance::AtlasRenderProvenanceV1>(
+                        &provenance_json,
+                    )
+                    .ok()?;
+                    let decoded = encode::decode_cached_png(
+                        &png,
+                        Some((request.width_px, request.height_px)),
+                    )
+                    .ok()?;
+                    if provenance.renderer_version != ATLAS_RENDERER_VERSION {
+                        return None;
+                    }
+                    // PNG prints share their preview bytes on disk.
+                    let artifact =
+                        if artifact.is_empty() && request.format == request::AtlasFormat::Png {
+                            png.clone()
+                        } else if artifact.is_empty() {
                             return None;
-                        }
-                        Some((png, artifact, provenance, decoded.rgba))
-                    },
-                );
-                if let Some((png, artifact, provenance, rgba)) = usable {
-                    artifact_cache = cache::CacheLookup::Hit;
-                    progress.report(AtlasPhase::Validating, 1, 1)?;
-                    progress.report(AtlasPhase::Encoding, 1, 1)?;
-                    return Ok(RenderedAtlas {
-                        png,
-                        artifact,
-                        rgba,
-                        provenance: provenance.clone(),
-                        request,
-                        residual_cache: cache::CacheLookup::Off,
-                        drainage_cache: cache::CacheLookup::Off,
-                        artifact_cache,
-                        tributary_count: provenance.tributary_count,
-                    });
-                }
-                artifact_cache = cache::CacheLookup::Miss;
-            }
-            cache::CacheLookupResult::Miss => artifact_cache = cache::CacheLookup::Miss,
+                        } else {
+                            artifact
+                        };
+                    Some((png, artifact, provenance, decoded.rgba))
+                });
+        if let Some((png, artifact, provenance, rgba)) = usable {
+            artifact_cache = cache::CacheLookup::Hit;
+            progress.report(AtlasPhase::Validating, 1, 1)?;
+            progress.report(AtlasPhase::Encoding, 1, 1)?;
+            return Ok(RenderedAtlas {
+                png,
+                artifact,
+                rgba,
+                provenance: provenance.clone(),
+                request,
+                residual_cache: cache::CacheLookup::Off,
+                drainage_cache: cache::CacheLookup::Off,
+                artifact_cache,
+                tributary_count: provenance.tributary_count,
+            });
         }
+        artifact_cache = cache::CacheLookup::Miss;
     }
     let mut provenance = provenance::AtlasRenderProvenanceV1::for_request(
         &request,
@@ -1328,9 +1332,17 @@ pub fn render_captured(
         &source_sha256,
         &style_hash,
     );
-    let (rgba, residual_cache, drainage_cache) = if request.regional_imagery() {
+    let mut print = print::Print::default();
+    let (rgba, residual_cache, drainage_cache) = if request.uses_terrain() {
         use sha2::{Digest, Sha256};
-        let (rgba, zoom) = terrain::export::render(
+        print = print::Print::for_format(request.format);
+        provenance.content_generation = capture.as_ref().map(|c| c.content_generation);
+        provenance.overlay_sha256 = Some(format!("sha256:{:x}", Sha256::digest(&overlay_bytes)));
+        provenance.derived_drainage_version = 0;
+        if print.vector() {
+            provenance.encoder = format!("{}-terrain-paths", request.format.as_str());
+        }
+        let rgba = terrain::export::render_print(
             &request,
             source_bytes,
             identity,
@@ -1338,11 +1350,9 @@ pub fn render_captured(
             capture.as_ref().and_then(|c| c.terrain),
             overlays,
             progress,
+            &mut print,
+            &mut provenance,
         )?;
-        provenance.content_generation = capture.map(|c| c.content_generation);
-        provenance.terrain_zoom = Some(zoom);
-        provenance.overlay_sha256 = Some(format!("sha256:{:x}", Sha256::digest(&overlay_bytes)));
-        provenance.derived_drainage_version = 0;
         (rgba, cache::CacheLookup::Off, cache::CacheLookup::Off)
     } else {
         let scene =
@@ -1387,14 +1397,22 @@ pub fn render_captured(
     let tributary_count = provenance.tributary_count;
     progress.check_cancelled()?;
     let png = encode::encode_png(&request, &rgba, &provenance, progress)?;
-    let artifact = encode::encode_artifact(&request, &rgba, &png, &provenance, progress)?;
+    let artifact = if print.vector() {
+        encode::encode_print(&request, &provenance, &print, progress)?
+    } else {
+        encode::encode_artifact(&request, &rgba, &png, &provenance, progress)?
+    };
+    drop(print);
+    progress.check_cancelled()?;
     if let Some(cache) = cache {
         if let Ok(json) = provenance.compact_json() {
-            let _ = cache.put(
-                cache::KIND_ARTIFACT,
-                &artifact_key,
-                &cache::encode_artifact(&png, &artifact, &json),
-            );
+            let document = if request.uses_terrain() && request.format == request::AtlasFormat::Png
+            {
+                &[][..]
+            } else {
+                artifact.as_slice()
+            };
+            let _ = cache.put_artifact(&artifact_key, &png, document, &json);
         }
         if artifact_cache == cache::CacheLookup::Off {
             artifact_cache = cache::CacheLookup::Miss;
@@ -1631,7 +1649,8 @@ mod tests {
         request.schema_version = request::TERRAIN_SELECTION_VERSION;
         request.active_layer_ids.clear();
         let empty = render(&request);
-        assert_eq!(empty.rgba, base.rgba);
+        assert_ne!(empty.rgba, base.rgba);
+        assert!(empty.provenance.terrain_zoom.is_some());
         assert!(empty.provenance.active_layer_ids.is_empty());
         assert_eq!(empty.provenance.request_schema_version, 2);
         request.active_layer_ids = vec!["graticule".into(), "streams".into()];

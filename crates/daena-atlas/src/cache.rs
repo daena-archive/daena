@@ -3,6 +3,7 @@
 
 use std::collections::HashMap;
 use std::fs;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -139,23 +140,46 @@ impl AtlasDiskCache {
     }
 
     pub fn get(&self, kind: u16, key: &[u8; 32]) -> CacheLookupResult {
+        self.get_with(kind, key, |file, len, digest| {
+            let mut payload = vec![0; len];
+            file.read_exact(&mut payload).map_err(io_error)?;
+            digest.update(&payload);
+            Ok(payload)
+        })
+        .map_or(CacheLookupResult::Miss, CacheLookupResult::Hit)
+    }
+
+    // Read directly into the returned buffers, without a second copy of
+    // the combined preview and document while checking the entry.
+    pub(crate) fn get_artifact(&self, key: &[u8; 32]) -> Option<(Vec<u8>, Vec<u8>, String)> {
+        self.get_with(KIND_ARTIFACT, key, |file, len, digest| {
+            read_artifact(file, len, Some(digest))
+        })
+    }
+
+    fn get_with<T>(
+        &self,
+        kind: u16,
+        key: &[u8; 32],
+        read: impl FnOnce(&mut fs::File, usize, &mut Sha256) -> Result<T, AtlasError>,
+    ) -> Option<T> {
         let _guard = self
             .io_lock
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let hex = hex_key(key);
         let path = self.root.join(format!("{hex}.bin"));
-        if let Ok(payload) = read_entry(&path, kind, key) {
-            self.touch(&hex, kind, payload.len() as u64);
+        if let Ok((payload, len)) = read_entry(&path, kind, key, self.max_entry_bytes, read) {
+            self.touch(&hex, kind, len);
             let _ = self.persist_index();
-            CacheLookupResult::Hit(payload)
+            Some(payload)
         } else {
             if path.exists() {
                 let _ = fs::remove_file(&path);
                 self.drop_entry(&hex);
                 let _ = self.persist_index();
             }
-            CacheLookupResult::Miss
+            None
         }
     }
 
@@ -188,13 +212,41 @@ impl AtlasDiskCache {
     }
 
     pub fn put(&self, kind: u16, key: &[u8; 32], payload: &[u8]) -> Result<(), AtlasError> {
+        self.put_parts(kind, key, &[payload])
+    }
+
+    // Keep the existing length-prefixed layout, but write from the encoder's
+    // buffers. In particular, an oversized 8K print needs no scratch copy.
+    pub(crate) fn put_artifact(
+        &self,
+        key: &[u8; 32],
+        png: &[u8],
+        artifact: &[u8],
+        json: &str,
+    ) -> Result<(), AtlasError> {
+        self.put_parts(
+            KIND_ARTIFACT,
+            key,
+            &[
+                &(json.len() as u32).to_le_bytes(),
+                json.as_bytes(),
+                &(png.len() as u32).to_le_bytes(),
+                png,
+                &(artifact.len() as u32).to_le_bytes(),
+                artifact,
+            ],
+        )
+    }
+
+    fn put_parts(&self, kind: u16, key: &[u8; 32], parts: &[&[u8]]) -> Result<(), AtlasError> {
+        let payload_len = parts.iter().map(|part| part.len() as u64).sum::<u64>();
+        if payload_len > self.max_entry_bytes {
+            return Ok(());
+        }
         let _guard = self
             .io_lock
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if payload.len() as u64 > self.max_entry_bytes {
-            return Ok(());
-        }
         let hex = hex_key(key);
         if hex.bytes().any(|byte| !byte.is_ascii_hexdigit()) {
             return Err(AtlasError::invalid("atlas cache key must be hex"));
@@ -210,13 +262,28 @@ impl AtlasDiskCache {
         file.extend_from_slice(&CACHE_FORMAT_VERSION.to_le_bytes());
         file.extend_from_slice(&kind.to_le_bytes());
         file.extend_from_slice(key);
-        file.extend_from_slice(&(payload.len() as u64).to_le_bytes());
-        file.extend_from_slice(&Sha256::digest(payload));
-        file.extend_from_slice(payload);
-        let partial = dest.with_extension("bin.part");
-        fs::write(&partial, &file).map_err(io_error)?;
-        fs::rename(&partial, &dest).map_err(io_error)?;
-        self.touch(&hex, kind, payload.len() as u64);
+        file.extend_from_slice(&payload_len.to_le_bytes());
+        let mut digest = Sha256::new();
+        for part in parts {
+            digest.update(part);
+        }
+        file.extend_from_slice(&digest.finalize());
+        let partial = dest.with_extension(format!("bin.{}.part", std::process::id()));
+        // A failed write must not replace a complete cached document.
+        let mut output = fs::File::create_new(&partial).map_err(io_error)?;
+        (|| {
+            output.write_all(&file)?;
+            for part in parts {
+                output.write_all(part)?;
+            }
+            drop(output);
+            fs::rename(&partial, &dest)
+        })()
+        .map_err(|err| {
+            let _ = fs::remove_file(&partial);
+            io_error(err)
+        })?;
+        self.touch(&hex, kind, payload_len);
         self.evict()?;
         self.persist_index()
     }
@@ -331,17 +398,22 @@ fn read_index(root: &Path) -> Option<CacheIndex> {
     serde_json::from_slice(&bytes).ok()
 }
 
-fn read_entry(path: &Path, kind: u16, key: &[u8; 32]) -> Result<Vec<u8>, AtlasError> {
+fn read_entry<T>(
+    path: &Path,
+    kind: u16,
+    key: &[u8; 32],
+    max_payload: u64,
+    read: impl FnOnce(&mut fs::File, usize, &mut Sha256) -> Result<T, AtlasError>,
+) -> Result<(T, u64), AtlasError> {
     if path
         .symlink_metadata()
         .is_ok_and(|meta| meta.file_type().is_symlink())
     {
         return Err(AtlasError::invalid("atlas cache refused a symlink"));
     }
-    let bytes = fs::read(path).map_err(io_error)?;
-    if bytes.len() < 8 + 4 + 2 + 32 + 8 + 32 {
-        return Err(AtlasError::invalid("atlas cache entry is truncated"));
-    }
+    let mut file = fs::File::open(path).map_err(io_error)?;
+    let mut bytes = [0u8; 86];
+    file.read_exact(&mut bytes).map_err(io_error)?;
     if &bytes[0..8] != MAGIC {
         return Err(AtlasError::invalid("atlas cache magic mismatch"));
     }
@@ -357,18 +429,26 @@ fn read_entry(path: &Path, kind: u16, key: &[u8; 32]) -> Result<Vec<u8>, AtlasEr
     if &stored_key != key {
         return Err(AtlasError::invalid("atlas cache key mismatch"));
     }
-    let payload_len = u64::from_le_bytes(bytes[46..54].try_into().expect("u64")) as usize;
+    let payload_len = u64::from_le_bytes(bytes[46..54].try_into().expect("u64"));
     let checksum: [u8; 32] = bytes[54..86].try_into().expect("sha");
-    let payload = bytes
-        .get(86..86 + payload_len)
-        .ok_or_else(|| AtlasError::invalid("atlas cache entry is truncated"))?;
-    if bytes.len() != 86 + payload_len {
-        return Err(AtlasError::invalid("atlas cache entry has trailing bytes"));
+    if payload_len > max_payload
+        || file
+            .metadata()
+            .map_err(io_error)?
+            .len()
+            .checked_sub(bytes.len() as u64)
+            != Some(payload_len)
+    {
+        return Err(AtlasError::invalid("invalid atlas cache payload length"));
     }
-    if checksum != Sha256::digest(payload).as_slice() {
+    let len = usize::try_from(payload_len)
+        .map_err(|_| AtlasError::limit("atlas cache exceeds address space"))?;
+    let mut digest = Sha256::new();
+    let payload = read(&mut file, len, &mut digest)?;
+    if checksum != digest.finalize().as_slice() {
         return Err(AtlasError::invalid("atlas cache checksum mismatch"));
     }
-    Ok(payload.to_vec())
+    Ok((payload, payload_len))
 }
 
 #[must_use]
@@ -426,50 +506,38 @@ pub fn encode_artifact(png: &[u8], artifact: &[u8], provenance_json: &str) -> Ve
 }
 
 pub fn decode_artifact(bytes: &[u8]) -> Result<(Vec<u8>, Vec<u8>, String), AtlasError> {
-    let mut offset = 0;
-    let provenance_len = read_u32(bytes, &mut offset)? as usize;
-    let end = offset
-        .checked_add(provenance_len)
-        .ok_or_else(|| AtlasError::invalid("artifact cache is truncated"))?;
-    let provenance = bytes
-        .get(offset..end)
-        .ok_or_else(|| AtlasError::invalid("artifact cache is truncated"))?;
-    offset = end;
-    let png_len = read_u32(bytes, &mut offset)? as usize;
-    let end = offset
-        .checked_add(png_len)
-        .ok_or_else(|| AtlasError::invalid("artifact cache is truncated"))?;
-    let png = bytes
-        .get(offset..end)
-        .ok_or_else(|| AtlasError::invalid("artifact cache is truncated"))?
-        .to_vec();
-    offset = end;
-    let artifact_len = read_u32(bytes, &mut offset)? as usize;
-    let end = offset
-        .checked_add(artifact_len)
-        .ok_or_else(|| AtlasError::invalid("artifact cache is truncated"))?;
-    let artifact = bytes
-        .get(offset..end)
-        .ok_or_else(|| AtlasError::invalid("artifact cache is truncated"))?
-        .to_vec();
-    offset = end;
-    if offset != bytes.len() {
-        return Err(AtlasError::invalid("artifact cache has trailing bytes"));
-    }
-    let provenance = String::from_utf8(provenance.to_vec())
-        .map_err(|_| AtlasError::invalid("artifact cache provenance is not UTF-8"))?;
-    Ok((png, artifact, provenance))
+    read_artifact(bytes, bytes.len(), None)
 }
 
-fn read_u32(bytes: &[u8], offset: &mut usize) -> Result<u32, AtlasError> {
-    let end = offset
-        .checked_add(4)
-        .ok_or_else(|| AtlasError::invalid("artifact cache is truncated"))?;
-    let slice = bytes
-        .get(*offset..end)
-        .ok_or_else(|| AtlasError::invalid("artifact cache is truncated"))?;
-    *offset = end;
-    Ok(u32::from_le_bytes(slice.try_into().expect("u32")))
+fn read_artifact(
+    mut input: impl Read,
+    mut remaining: usize,
+    mut digest: Option<&mut Sha256>,
+) -> Result<(Vec<u8>, Vec<u8>, String), AtlasError> {
+    let mut field = || -> Result<Vec<u8>, AtlasError> {
+        let mut length = [0; 4];
+        input.read_exact(&mut length).map_err(io_error)?;
+        let len = u32::from_le_bytes(length) as usize;
+        remaining = remaining
+            .checked_sub(4)
+            .and_then(|n| n.checked_sub(len))
+            .ok_or_else(|| AtlasError::invalid("artifact cache is truncated"))?;
+        let mut bytes = vec![0; len];
+        input.read_exact(&mut bytes).map_err(io_error)?;
+        if let Some(digest) = digest.as_mut() {
+            digest.update(length);
+            digest.update(&bytes);
+        }
+        Ok(bytes)
+    };
+    let provenance = String::from_utf8(field()?)
+        .map_err(|_| AtlasError::invalid("artifact cache provenance is not UTF-8"))?;
+    let png = field()?;
+    let artifact = field()?;
+    if remaining != 0 {
+        return Err(AtlasError::invalid("artifact cache has trailing bytes"));
+    }
+    Ok((png, artifact, provenance))
 }
 
 #[cfg(test)]
@@ -504,6 +572,39 @@ mod tests {
             CacheLookupResult::Miss => {}
             CacheLookupResult::Hit(_) => panic!("corrupt cache must miss"),
         }
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn split_artifact_writes_respect_the_budget_and_reject_corrupt_lengths() {
+        let (cache, root) = temp_cache();
+        let key = cache_key(&[b"print"]);
+        cache.put_artifact(&key, b"png", b"svg", "{}").unwrap();
+        let expected = encode_artifact(b"png", b"svg", "{}");
+        cache
+            .put_artifact(&key, &[0; 600], &[1; 600], "{}")
+            .unwrap();
+        let CacheLookupResult::Hit(hit) = cache.get(KIND_ARTIFACT, &key) else {
+            panic!("lost valid entry")
+        };
+        assert_eq!(hit, expected);
+        assert_eq!(
+            cache.get_artifact(&key).unwrap(),
+            decode_artifact(&expected).unwrap()
+        );
+        cache
+            .put(KIND_ARTIFACT, &key, &u32::MAX.to_le_bytes())
+            .unwrap();
+        assert!(cache.get_artifact(&key).is_none());
+        cache.put(KIND_ARTIFACT, &key, &expected).unwrap();
+        let path = root.join(format!("{}.bin", hex_key(&key)));
+        let mut bytes = fs::read(&path).unwrap();
+        bytes[46..54].copy_from_slice(&u64::MAX.to_le_bytes());
+        fs::write(&path, bytes).unwrap();
+        assert!(matches!(
+            cache.get(KIND_ARTIFACT, &key),
+            CacheLookupResult::Miss
+        ));
         let _ = fs::remove_dir_all(root);
     }
 

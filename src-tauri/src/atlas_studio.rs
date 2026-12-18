@@ -108,6 +108,9 @@ pub struct AtlasStudioSessionStatus {
     pub tile_url_template: String,
     /// `None` on legacy sessions. Terrain sessions end in `{z}/{x}/{y}.{layer}.json`.
     pub vector_url_template: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub labels: Vec<daena_atlas::terrain::MapLabel>,
+    pub has_legacy_constraints: bool,
     pub max_zoom: u32,
     /// `"terrain"` or `"legacy"`.
     pub kind: String,
@@ -341,6 +344,7 @@ impl AtlasStudioManager {
         for session in self.sessions.values_mut() {
             deleted = deleted.saturating_add(session.tile_cache.len() as u32);
             session.tile_cache.clear();
+            session.tile_cache_bytes = 0;
         }
         deleted
     }
@@ -592,10 +596,26 @@ impl AtlasStudioManager {
         if session.physical_identity != identity || session.offset_years != offset_years {
             return Ok(false);
         }
+        if content_generation < session.captured_content_generation {
+            return Ok(true);
+        }
         session.overlays = Arc::new(overlays);
         session.captured_content_generation = content_generation;
         session.last_used = Instant::now();
         Ok(true)
+    }
+}
+
+fn include_labels(session: &StudioSession, status: &mut AtlasStudioSessionStatus) {
+    if let SessionBody::Terrain { terrain, .. } = &session.body {
+        if session
+            .scene
+            .active_layer_ids
+            .iter()
+            .any(|role| role == "labels")
+        {
+            status.labels = terrain.map_labels(&session.overlays);
+        }
     }
 }
 
@@ -607,6 +627,8 @@ fn status_from(
         session_token: session.token.clone(),
         map_entity_id: session.map_entity_id.clone(),
         tile_url_template: tile_url_template(&session.token, session.device_scale),
+        labels: Vec::new(),
+        has_legacy_constraints: false,
         vector_url_template: (session.kind_name() == "terrain")
             .then(|| vector_url_template(&session.token)),
         max_zoom: session.max_zoom(),
@@ -954,20 +976,48 @@ fn tile_index_in_range(z: u32, x: u32, y: u32) -> bool {
     x < n && y < n
 }
 
+fn validate_tile_session(
+    manager: &AtlasStudioManager,
+    parsed: &ParsedStudioTile,
+    project: &str,
+) -> Result<(), AtlasError> {
+    let session = manager
+        .sessions
+        .get(&parsed.token)
+        .filter(|s| !s.cancel.is_cancelled())
+        .ok_or_else(|| AtlasError::new(CODE_STUDIO_EXPIRED, "atlas studio session expired"))?;
+    if session.project_id != project {
+        return Err(protocol_denied(
+            "atlas studio token does not match the open project",
+        ));
+    }
+    if parsed.layer.is_none() && parsed.device_scale != session.device_scale {
+        return Err(studio_tile_invalid(
+            "atlas studio device scale does not match the session",
+        ));
+    }
+    reject_session_tile(session, parsed)
+}
+
 fn serve_studio_tile(
     studio: &Arc<Mutex<AtlasStudioManager>>,
     core: &SharedCore,
     request: &tauri::http::Request<Vec<u8>>,
 ) -> Result<ServedTile, AtlasError> {
     let parsed = parse_studio_tile_request(request)?;
+    let current_project = current_info(core)
+        .ok()
+        .flatten()
+        .map(|info| info.root)
+        .unwrap_or_default();
     {
         let mut manager = studio
             .lock()
             .map_err(|_| AtlasError::new(CODE_STUDIO_TILE_FAILED, "atlas studio lock poisoned"))?;
         manager.reap();
-        if let Some(session) = manager.sessions.get(&parsed.token) {
-            reject_session_tile(session, &parsed)?;
-        }
+        // Apply the same session rules before both cache lookups. A closed
+        // session should not consume a queue slot or trigger a 503 retry.
+        validate_tile_session(&manager, &parsed, &current_project)?;
         if let Some(bytes) = manager.tile_from_cache(
             &parsed.token,
             parsed.z,
@@ -1031,16 +1081,12 @@ fn serve_studio_tile(
     let permit = tile_gate.acquire(parsed.prefetch, max_active);
     drop(waiting_guard);
     let _permit = permit?;
-    let current_project = current_info(core)
-        .ok()
-        .flatten()
-        .map(|info| info.root)
-        .unwrap_or_default();
     let job = {
         let mut manager = studio
             .lock()
             .map_err(|_| AtlasError::new(CODE_STUDIO_TILE_FAILED, "atlas studio lock poisoned"))?;
         manager.reap();
+        validate_tile_session(&manager, &parsed, &current_project)?;
         if let Some(bytes) = manager.tile_from_cache(
             &parsed.token,
             parsed.z,
@@ -1057,23 +1103,6 @@ fn serve_studio_tile(
             .sessions
             .get_mut(&parsed.token)
             .ok_or_else(|| AtlasError::new(CODE_STUDIO_EXPIRED, "atlas studio session expired"))?;
-        if current_project != session.project_id {
-            return Err(protocol_denied(
-                "atlas studio token does not match the open project",
-            ));
-        }
-        if session.cancel.is_cancelled() {
-            return Err(AtlasError::new(
-                CODE_STUDIO_EXPIRED,
-                "atlas studio session expired",
-            ));
-        }
-        if parsed.layer.is_none() && parsed.device_scale != session.device_scale {
-            return Err(studio_tile_invalid(
-                "atlas studio device scale does not match the session",
-            ));
-        }
-        reject_session_tile(session, &parsed)?;
         session.last_used = Instant::now();
         match &session.body {
             SessionBody::Legacy {
@@ -1145,9 +1174,7 @@ fn serve_studio_tile(
                     || error.code == daena_atlas::CODE_RENDER_CANCELLED
                 {
                     AtlasError::new(CODE_STUDIO_CANCELLED, error.message)
-                } else if error.code == CODE_STUDIO_TILE_INVALID
-                    || error.code == CODE_STUDIO_RESOURCE_LIMIT
-                {
+                } else if error.code == CODE_STUDIO_TILE_INVALID {
                     error
                 } else {
                     AtlasError::new(CODE_STUDIO_TILE_FAILED, error.message)
@@ -1190,9 +1217,11 @@ fn serve_studio_tile(
             bytes
         }
     };
+    // Only admission failures are transient (503). A deterministic renderer
+    // or size failure will not improve if the same visible tile retries.
     if rendered_png.len() > MAX_TILE_PNG_BYTES {
         return Err(AtlasError::new(
-            CODE_STUDIO_RESOURCE_LIMIT,
+            CODE_STUDIO_TILE_FAILED,
             "atlas studio tile exceeded the encoded-byte budget",
         ));
     }
@@ -1353,13 +1382,7 @@ pub async fn project_atlas_studio_open(
                             .and_then(|t| t.fixed_month())
                             .or(capture.scene.season_month),
                     )
-                    .with_marine_temperature(
-                        capture
-                            .scene
-                            .active_layer_ids
-                            .iter()
-                            .any(|id| id == "sea-temperature"),
-                    ),
+                    .with_layers(&capture.scene.active_layer_ids),
             ),
             vectors,
             style: terrain_style,
@@ -1429,7 +1452,9 @@ pub async fn project_atlas_studio_open(
         tile_cache: BTreeMap::new(),
         tile_cache_bytes: 0,
     };
-    let status = status_from(&session, Some(capture.snapshot.content_generation));
+    let mut status = status_from(&session, Some(capture.snapshot.content_generation));
+    include_labels(&session, &mut status);
+    status.has_legacy_constraints = !capture.snapshot.constraints.is_empty();
     studio
         .lock()
         .map_err(|_| "atlas studio state is unavailable".to_string())?
@@ -1481,7 +1506,11 @@ pub async fn project_atlas_studio_status(
             session
                 .scene
                 .as_render_request(STUDIO_TILE_SIZE)
-                .and_then(daena_atlas::request::AtlasRenderRequest::normalize)
+                .and_then(|mut request| {
+                    request.time_kind = session.time_kind.clone();
+                    request.authored_year = session.authored_year;
+                    request.normalize()
+                })
                 .map_err(|error| format!("{}: {}", error.code, error.message))?,
         )
     };
@@ -1503,7 +1532,10 @@ pub async fn project_atlas_studio_status(
             .sessions
             .get(&session_token)
             .ok_or_else(|| format!("{CODE_STUDIO_EXPIRED}: atlas studio session expired"))?;
-        return Ok(status_from(session, Some(snapshot.content_generation)));
+        let mut refreshed = status_from(session, Some(snapshot.content_generation));
+        refreshed.has_legacy_constraints = !snapshot.constraints.is_empty();
+        include_labels(session, &mut refreshed);
+        return Ok(refreshed);
     }
     status.error_code = Some(CODE_STUDIO_STALE.into());
     status.error = Some("The project changed after this Atlas session.".into());
@@ -2097,6 +2129,32 @@ mod tests {
                 .as_deref(),
             Some([9_u8, 8, 7].as_slice())
         );
+        let project = manager.sessions[&overlay_token].project_id.clone();
+        let mut tile = ParsedStudioTile {
+            token: overlay_token.clone(),
+            z: 3,
+            x: 1,
+            y: 2,
+            device_scale: 1,
+            prefetch: false,
+            layer: None,
+        };
+        validate_tile_session(&manager, &tile, &project).unwrap();
+        assert_eq!(
+            validate_tile_session(&manager, &tile, "another project")
+                .unwrap_err()
+                .code,
+            CODE_STUDIO_PROTOCOL_DENIED
+        );
+        tile.device_scale = 2;
+        assert_eq!(
+            validate_tile_session(&manager, &tile, &project)
+                .unwrap_err()
+                .code,
+            CODE_STUDIO_TILE_INVALID
+        );
+        assert_eq!(manager.clear_visible_tiles(), 1);
+        assert_eq!(manager.sessions[&overlay_token].tile_cache_bytes, 0);
         let legacy = manager.sessions.values().next().unwrap();
         assert_eq!(legacy.kind_name(), "legacy");
         assert_eq!(legacy.max_zoom(), STUDIO_MAX_ZOOM);

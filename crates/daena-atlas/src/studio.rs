@@ -161,7 +161,12 @@ impl AtlasStudioSceneRequestV1 {
     /// layers and labels. Those layers must not disappear on reopen.
     pub fn terrain_style(&self) -> Option<crate::terrain::TerrainStyle> {
         let style = crate::terrain::terrain_style_for(&self.style_id)?;
-        if self.schema_version != TERRAIN_SELECTION_VERSION && style.theme().is_some() {
+        if self.schema_version != TERRAIN_SELECTION_VERSION
+            && !matches!(
+                style,
+                crate::terrain::TerrainStyle::Imagery | crate::terrain::TerrainStyle::Relief
+            )
+        {
             return None;
         }
         Some(style)

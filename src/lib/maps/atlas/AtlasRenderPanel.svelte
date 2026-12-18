@@ -102,7 +102,7 @@ let timeKind = $state<"physical-offset-year" | "calendar-year">("physical-offset
 let authoredYear = $state(1);
 let presetName = $state("Atlas preset");
 let layers = $state<LayerRow[]>([]);
-const regionalLayers = ["ice-edge", "wind", "ocean-currents", "sea-temperature"];
+let format = $state<AtlasRenderRequest["format"]>("png");
 let useTerrain = $state(false);
 const terrainStyle = $derived(capabilities?.terrainStyles.find((style) => style.styleId === styleId));
 const selection = $derived(layerSelection(layers, [], useTerrain));
@@ -125,23 +125,20 @@ const exportChanged = $derived(
 let seedProjection = $state<"equirectangular" | "web-mercator">("equirectangular");
 let seedExtent = $state<AtlasRenderRequest["extent"] | null>(null);
 let seedUnlock = $state(false);
-const regionalTerrain = $derived(
-  useTerrain &&
-    (styleId === TERRAIN_IMAGERY_STYLE_ID || Boolean(terrainStyle?.legend)) &&
-    seedProjection === "web-mercator",
-);
-const needsRegion = $derived(terrainStyle?.terrainOnly && !regionalTerrain);
 const selectedMonth = $derived(terrainStyle?.fixedMonth ?? seasonMonth);
 const outputSizes = $derived.by(() => {
-  const extent = seedProjection === "web-mercator" ? seedExtent : null;
+  const extent = seedExtent;
   const sizes = PRESETS.map(({ label, width, height }) => ({
     label,
     width,
-    height: extent ? mercatorHeight(extent, width) : height,
+    height: extent ? mercatorHeight(extent, width, seedProjection) : seedProjection === "web-mercator" ? width : height,
   }));
   // A narrow split pane can be too tall even at the smallest preset width.
   if (extent && capabilities && sizes[0].height > capabilities.maxHeightPx) {
-    return [{ label: "Fit", ...fitMercatorSize(extent, sizes[0].width, capabilities.maxHeightPx) }, ...sizes];
+    return [
+      { label: "Fit", ...fitMercatorSize(extent, sizes[0].width, capabilities.maxHeightPx, seedProjection) },
+      ...sizes,
+    ];
   }
   return sizes;
 });
@@ -155,19 +152,40 @@ function exceedsBudget(width: number, height: number) {
 }
 const oversized = $derived(exceedsBudget(widthPx, heightPx));
 
+function isWorld(e: AtlasRenderRequest["extent"], projection: AtlasRenderRequest["projection"]) {
+  const limit = projection === "web-mercator" ? 85_051_129 : 90_000_000;
+  return (
+    e.westLonMicro === -180_000_000 &&
+    e.eastLonMicro === 180_000_000 &&
+    e.northLatMicro === limit &&
+    e.southLatMicro === -limit
+  );
+}
+let region = $state<AtlasRenderRequest["extent"] | null>(null);
+function changeView(value: string) {
+  seedProjection = value.endsWith("web-mercator") ? "web-mercator" : "equirectangular";
+  seedExtent = value.startsWith("region") ? region : null;
+  seedUnlock = !!seedExtent;
+  const size = outputSizes.find((s) => s.width === widthPx && !exceedsBudget(s.width, s.height)) ?? outputSizes[0];
+  widthPx = size.width;
+  heightPx = size.height;
+  schedulePreview();
+}
 function applySeed(next: AtlasRenderRequest | null) {
   if (!next) return;
   styleId = next.styleId;
   widthPx = next.widthPx;
   heightPx = next.heightPx;
   dpi = next.dpi;
+  format = next.format;
   offsetYears = next.offsetYears;
   seasonMonth = next.seasonMonth ?? 0;
   timeKind = next.timeKind;
   if (typeof next.authoredYear === "number") authoredYear = next.authoredYear;
   configureLayers(next.schemaVersion === TERRAIN_SELECTION_VERSION, next.activeLayerIds);
   seedProjection = next.projection;
-  seedExtent = next.extent;
+  seedExtent = isWorld(next.extent, next.projection) ? null : next.extent;
+  region = seedExtent;
   seedUnlock = next.unlockAspect;
   if (oversized && outputSizes[0].width < PRESETS[0].width) {
     widthPx = outputSizes[0].width;
@@ -249,7 +267,7 @@ function formatEpoch(offset: number) {
 function previewDimensions(): { width: number; height: number } {
   const maxWidth = PREVIEW_WIDTH;
   const maxHeight = PREVIEW_HEIGHT;
-  if (widthPx > 0 && heightPx > 0 && (seedUnlock || seedProjection === "web-mercator")) {
+  if (widthPx > 0 && heightPx > 0) {
     const aspect = widthPx / heightPx;
     let width = maxWidth;
     let height = Math.max(1, Math.round(width / aspect));
@@ -265,13 +283,7 @@ function previewDimensions(): { width: number; height: number } {
 function request(width: number, height: number): AtlasRenderRequest {
   return {
     ...selection,
-    // Legacy prints can preserve the selection in a preset, but their
-    // image provenance should only claim layers the renderer accepts.
-    activeLayerIds:
-      useTerrain && !regionalTerrain
-        ? selection.activeLayerIds.filter((id) => !regionalLayers.includes(id))
-        : selection.activeLayerIds,
-    ...(regionalTerrain && selectedMonth ? { seasonMonth: selectedMonth } : {}),
+    ...(useTerrain && selectedMonth ? { seasonMonth: selectedMonth } : {}),
     offsetYears,
     algorithmVersion: ATLAS_DETAIL_ALGORITHM_VERSION,
     level: "detailed",
@@ -280,7 +292,7 @@ function request(width: number, height: number): AtlasRenderRequest {
     widthPx: width,
     heightPx: height,
     dpi,
-    format: "png",
+    format,
     projection: seedProjection,
     extent: seedExtent ?? {
       westLonMicro: -180_000_000,
@@ -354,12 +366,6 @@ function schedulePreview() {
 }
 
 async function runPreview() {
-  if (needsRegion) {
-    busyPreview = false;
-    previewUrl = "";
-    previewJob = null;
-    return;
-  }
   if (!capabilities?.supported) return;
   const id = crypto.randomUUID();
   previewRequestId = id;
@@ -377,7 +383,7 @@ async function runPreview() {
 }
 
 async function runExport() {
-  if (needsRegion || oversized || startingExport || exportBusy()) return;
+  if (oversized || startingExport || exportBusy()) return;
   const snapshot = request(widthPx, heightPx);
   startingExport = true;
   notice = "";
@@ -398,7 +404,7 @@ async function saveExport() {
   try {
     const status = await project.atlasArtifactSave(exportJob.jobId);
     applyStatus(status);
-    if (status.state === "saved") notice = "Saved atlas PNG.";
+    if (status.state === "saved") notice = `Saved atlas ${format.toUpperCase()}.`;
   } catch (error) {
     notice = error instanceof Error ? error.message : String(error);
   }
@@ -418,11 +424,10 @@ async function savePreset() {
       style: { id: styleId, version: 1 },
       ...presetSelection(selection),
       ...(useTerrain && selectedMonth ? { seasonMonth: selectedMonth } : {}),
-      viewport:
-        seedProjection === "web-mercator"
-          ? { kind: "region", projection: seedProjection, extent: seedExtent }
-          : { kind: "world", projection: "equirectangular" },
-      output: { widthPx, heightPx, dpi, format: "png" },
+      viewport: seedExtent
+        ? { kind: "region", projection: seedProjection, extent: seedExtent }
+        : { kind: "world", projection: seedProjection },
+      output: { widthPx, heightPx, dpi, format },
     };
     const fields = await project.listFields(mapId);
     const current = fields.find((field) => field.namespace === "maps" && field.key === "atlasPresets");
@@ -464,19 +469,31 @@ async function applyPreset(id: string) {
   if (style?.id) styleId = style.id;
   const viewport = preset.viewport as
     { kind?: string; projection?: string; extent?: AtlasRenderRequest["extent"] } | undefined;
-  if (viewport?.kind === "region" && viewport.projection === "web-mercator" && viewport.extent) {
+  if (
+    viewport?.kind === "region" &&
+    (viewport.projection === "web-mercator" || viewport.projection === "equirectangular") &&
+    viewport.extent
+  ) {
     seedExtent = viewport.extent;
-    seedProjection = "web-mercator";
+    region = seedExtent;
+    seedProjection = viewport.projection;
     seedUnlock = true;
   } else {
     // Earlier presets stored a world placeholder even when opened from a region.
-    seedProjection = seed?.projection ?? "equirectangular";
-    seedExtent = seed?.extent ?? null;
-    seedUnlock = seed?.unlockAspect ?? false;
+    const world = viewport?.kind === "world" && preset.layerSelectionVersion === TERRAIN_SELECTION_VERSION;
+    seedProjection = world
+      ? viewport.projection === "web-mercator"
+        ? "web-mercator"
+        : "equirectangular"
+      : (seed?.projection ?? "equirectangular");
+    seedExtent = world ? null : (seed?.extent ?? null);
+    seedUnlock = world ? false : (seed?.unlockAspect ?? false);
   }
-  const output = preset.output as { widthPx?: number; heightPx?: number; dpi?: number } | undefined;
+  const output = preset.output as
+    { widthPx?: number; heightPx?: number; dpi?: number; format?: AtlasRenderRequest["format"] } | undefined;
+  format = output?.format ?? "png";
   if (typeof output?.widthPx === "number") widthPx = output.widthPx;
-  if (seedProjection === "web-mercator" && seedExtent) heightPx = mercatorHeight(seedExtent, widthPx);
+  if (seedExtent) heightPx = mercatorHeight(seedExtent, widthPx, seedProjection);
   else if (typeof output?.heightPx === "number") heightPx = output.heightPx;
   if (typeof output?.dpi === "number") dpi = output.dpi;
   configureLayers(
@@ -550,21 +567,16 @@ onDestroy(() => {
     </div>
     {#if terrainStyle}
       <div class="preview-note">
-        {#if needsRegion}
-          This map needs a regional Web Mercator view. Zoom in on the desired region in Studio before exporting.
-        {:else if regionalTerrain}
-          Regional {terrainStyle.legend ? styleLabel(styleId) : "Imagery"} uses Studio terrain and saved overlays. Detail
-          follows the output scale up to zoom 12. Streams appear from zoom 8. Text labels are omitted.
+        {#if useTerrain}
+          {seedExtent ? "Regional" : "World"}
+          {styleLabel(styleId)} uses Studio terrain and saved overlays. Detail follows the output scale up to zoom 12. Streams
+          appear from zoom 8.
+          {#if format !== "png"}Terrain is a raster with vector paths and label outlines.{/if}
         {:else}
           Preview and export use the older terrain renderer.
-          {#if useTerrain && (seasonMonth || selection.activeLayerIds.some((id) => regionalLayers.includes(id)))}
-            Presets keep season, ice edge, wind, sea temperature and current settings. Regional terrain PNGs show them.
-          {/if}
+          {#if format !== "png"}Legacy exports embed a flattened image.{/if}
           {#if styleId === TERRAIN_IMAGERY_STYLE_ID}Imagery prints in Elevation colours.{/if}
           {#if streamsRequested}Studio streams are saved in presets but omitted from the image.{/if}
-          {#if useTerrain && selection.activeLayerIds.includes("rivers")}Rivers include the older renderer’s
-            tributaries.{/if}
-          {#if useTerrain && selection.activeLayerIds.includes("contours")}Contours show underwater depths only.{/if}
           River paths, shorelines and detail can differ from Studio.
         {/if}
         {#if !terrainStyle.terrainOnly}<button type="button" onclick={() => changeStyle(styleId, !useTerrain)}>
@@ -572,7 +584,7 @@ onDestroy(() => {
           </button>{/if}
       </div>
     {/if}
-    {#if regionalTerrain}
+    {#if useTerrain}
       <label
         >Season
         <select
@@ -682,6 +694,36 @@ onDestroy(() => {
         </select>
       </label>
       <label>
+        Print view
+        <select
+          aria-label="Print view"
+          value={(seedExtent ? "region-" : "world-") + seedProjection}
+          onchange={(event) => changeView(event.currentTarget.value)}>
+          <option value="world-equirectangular">World · Equirectangular</option>
+          <option value="world-web-mercator">World · Web Mercator</option>
+          {#if region}
+            <option
+              value="region-web-mercator"
+              disabled={region.northLatMicro > 85_051_129 || region.southLatMicro < -85_051_129}
+              >Region · Web Mercator</option>
+            <option value="region-equirectangular">Region · Equirectangular</option>
+          {/if}
+        </select>
+      </label>
+      <label>
+        File format
+        <select
+          aria-label="Export format"
+          value={format}
+          onchange={(event) => {
+            format = event.currentTarget.value as AtlasRenderRequest["format"];
+          }}>
+          {#each capabilities?.formats ?? ["png", "svg", "pdf"] as type}
+            <option value={type}>{type.toUpperCase()}</option>
+          {/each}
+        </select>
+      </label>
+      <label>
         DPI metadata
         <input type="number" min="72" max="2400" bind:value={dpi} />
         <small>{(widthPx / dpi).toFixed(2)} × {(heightPx / dpi).toFixed(2)} in</small>
@@ -701,7 +743,7 @@ onDestroy(() => {
       <button
         type="button"
         class="primary"
-        disabled={!capabilities?.supported || needsRegion || oversized || startingExport || exportBusy()}
+        disabled={!capabilities?.supported || oversized || startingExport || exportBusy()}
         onclick={() => void runExport()}>Render</button>
       <button type="button" onclick={() => void cancel(exportJob ?? previewJob)}>Cancel render</button>
       <button

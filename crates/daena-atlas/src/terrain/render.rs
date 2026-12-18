@@ -1,9 +1,50 @@
-//! Relief and multi-directional hillshade in Web Mercator pixel space.
+//! Relief and multi-directional hillshade in projected pixel space.
 
 use rayon::prelude::*;
 
 use super::{AtlasTerrain, TerrainCover};
 use crate::style::{hypsometric, AtlasStyle};
+
+use crate::projection::AtlasProjection;
+
+impl AtlasProjection {
+    // Both grids use the circumference as the horizontal pixel span.
+    // The equirectangular grid extends from y = 0 to half that span.
+    pub(super) fn latitude(self, y: f64, world: f64) -> f64 {
+        match self {
+            Self::WebMercator => mercator_latitude(y, world),
+            Self::Equirectangular => (0.25 - (y / world).clamp(0., 0.5)) * std::f64::consts::TAU,
+        }
+    }
+
+    pub(super) fn y_fraction(self, lat_deg: f64) -> f64 {
+        self.unclipped_y_fraction(lat_deg).clamp(0., 1.)
+    }
+
+    // Project whole segments before clipping. Pinning each vertex to the
+    // Mercator latitude limit draws spurious lines along the frame.
+    pub(super) fn unclipped_y_fraction(self, lat_deg: f64) -> f64 {
+        match self {
+            Self::WebMercator => {
+                0.5 - lat_deg
+                    .clamp(-89.999999, 89.999999)
+                    .to_radians()
+                    .tan()
+                    .asinh()
+                    / std::f64::consts::TAU
+            }
+            Self::Equirectangular => (90. - lat_deg) / 360.,
+        }
+    }
+
+    pub(super) fn north_scale(self, lat: f64) -> f64 {
+        if self == Self::Equirectangular {
+            lat.cos().max(0.)
+        } else {
+            1.
+        }
+    }
+}
 
 const ALTITUDE_DEG: f64 = 45.0;
 const AZIMUTHS_DEG: [f64; 4] = [315.0, 270.0, 0.0, 225.0];
@@ -56,6 +97,26 @@ pub fn render_pixels(
     height: u32,
     device_scale: u32,
 ) -> Vec<u8> {
+    render_window(
+        terrain,
+        style,
+        z,
+        [gx0 as i32, gy0 as i32],
+        width,
+        height,
+        device_scale,
+    )
+}
+
+pub(super) fn render_window(
+    terrain: &AtlasTerrain,
+    style: &AtlasStyle,
+    z: u32,
+    [gx0, gy0]: [i32; 2],
+    width: u32,
+    height: u32,
+    device_scale: u32,
+) -> Vec<u8> {
     if width == 0 || height == 0 {
         return Vec::new();
     }
@@ -89,7 +150,7 @@ pub fn render_pixels(
         .enumerate()
         .for_each(|(row, row_samples)| {
             let gy = gy0_f + (row as f64 - halo as f64 + 0.5) / scale_f;
-            let lat = mercator_latitude(gy, world);
+            let lat = terrain.projection.latitude(gy, world);
             let ground = ground_metres_per_pixel(z, lat, radius);
             let mut detail = super::RowDetail::default();
             let mut rock = super::geology::relief_row(terrain.surface(), world, lat);
@@ -99,7 +160,7 @@ pub fn render_pixels(
                 let [x, y] = columns[col];
                 let p = [cos_lat * x, cos_lat * y, sin_lat];
                 let fields = terrain.row_fields(p, ground, &mut detail);
-                let ice = fields.ice.extent >= 0.5;
+                let ice = terrain.ice_tint && fields.ice.extent >= 0.5;
                 let relief = if fields.cover == TerrainCover::Land && !ice {
                     rock(gx) as f32
                 } else {
@@ -120,7 +181,7 @@ pub fn render_pixels(
         .for_each(|(y, row)| {
             let buf_row = y + halo;
             let gy = gy0_f + (y as f64 + 0.5) / scale_f;
-            let lat = mercator_latitude(gy, world);
+            let lat = terrain.projection.latitude(gy, world);
             let ground = ground_metres_per_pixel(z, lat, radius).max(1e-6);
             for x in 0..out_w {
                 let col = x + halo;
@@ -130,12 +191,13 @@ pub fn render_pixels(
                 let north = samples[(buf_row - halo) * buf_w + col].height;
                 let south = samples[(buf_row + halo) * buf_w + col].height;
                 let dzdx = (east - west) / (2.0 * ground);
-                let dzdy = (north - south) / (2.0 * ground);
+                let dzdy = (north - south) / (2.0 * ground) * terrain.projection.north_scale(lat);
                 let shade =
                     combined_shade(dzdx, dzdy, exaggeration * f64::from(centre.relief), &suns);
                 let cover = cover_from_byte(centre.cover);
                 let rgb = paint(style, cover, centre.ice != 0, centre.height, sea_m, sea_mm);
                 let factor = match cover {
+                    _ if !terrain.hillshade => 1.0,
                     TerrainCover::Lake => 1.0,
                     TerrainCover::Ocean => 0.85 + 0.15 * shade,
                     TerrainCover::Land => 0.30 + 0.70 * shade,

@@ -10,12 +10,12 @@ use std::collections::BTreeMap;
 use rayon::prelude::*;
 
 use super::render::{
-    direction_from_lon_lat, ground_metres_per_pixel, mercator_latitude, mercator_longitude,
-    mercator_world_px,
+    direction_from_lon_lat, ground_metres_per_pixel, mercator_longitude, mercator_world_px,
 };
 use super::rivers::{ExportedPiece as RiverPiece, ExportedRiver as PreparedRiver};
 use super::streams::{self, StreamLine};
 use super::{AtlasTerrain, TerrainCover};
+use crate::projection::AtlasProjection;
 use crate::AtlasError;
 
 const TILE_PX: f64 = 256.0;
@@ -246,7 +246,7 @@ fn sample_nodes(terrain: &AtlasTerrain, z: u32, x: u32, y: u32) -> Vec<Node> {
         .enumerate()
         .for_each(|(row, chunk)| {
             let gy = node_gy(y, row);
-            let lat = mercator_latitude(gy, world);
+            let lat = terrain.projection.latitude(gy, world);
             let ground = ground_metres_per_pixel(z, lat, radius);
             for (col, node) in chunk.iter_mut().enumerate() {
                 let gx = node_gx(x, col);
@@ -269,7 +269,7 @@ fn any_lake_in_stencils(terrain: &AtlasTerrain, z: u32, x: u32, y: u32) -> bool 
     let world = mercator_world_px(z);
     for row in 0..NODE_SPAN {
         let gy = node_gy(y, row);
-        let lat = mercator_latitude(gy, world);
+        let lat = terrain.projection.latitude(gy, world);
         for col in 0..NODE_SPAN {
             let gx = node_gx(x, col);
             let lon = mercator_longitude(gx, world);
@@ -318,7 +318,14 @@ fn coastline(terrain: &AtlasTerrain, z: u32, x: u32, y: u32) -> Vec<Drawn> {
     if !saw_ocean || !saw_other {
         return Vec::new();
     }
-    finish_lattice(z, x, y, &march(&nodes, &fields), Props::Empty)
+    finish_lattice(
+        terrain.projection,
+        z,
+        x,
+        y,
+        &march(&nodes, &fields),
+        Props::Empty,
+    )
 }
 
 // A world-aligned lattice keeps whole arrows within a tile. Mercator
@@ -332,8 +339,11 @@ fn flow_arrows(terrain: &AtlasTerrain, z: u32, x: u32, y: u32, ocean: bool) -> V
             let offset = if ocean { 16 } else { 32 };
             let gx = f64::from(x) * TILE_PX + f64::from(offset + 64 * col);
             let gy = f64::from(y) * TILE_PX + f64::from(offset + 64 * row);
-            let p =
-                direction_from_lon_lat(mercator_longitude(gx, world), mercator_latitude(gy, world));
+            if terrain.projection == AtlasProjection::Equirectangular && gy >= world * 0.5 {
+                continue;
+            }
+            let latitude = terrain.projection.latitude(gy, world);
+            let p = direction_from_lon_lat(mercator_longitude(gx, world), latitude);
             let [east, north] = if ocean {
                 let Some(flow) = terrain.surface().ocean_current_ms(p, terrain.month) else {
                     continue;
@@ -352,9 +362,12 @@ fn flow_arrows(terrain: &AtlasTerrain, z: u32, x: u32, y: u32, ocean: bool) -> V
                 continue;
             }
             let half = 5. + span * speed / (speed + scale);
-            let (dx, dy) = (east / speed, -north / speed);
+            let north = north * terrain.projection.north_scale(latitude);
+            let projected = east.hypot(north).max(1e-12);
+            let (dx, dy) = (east / projected, -north / projected);
             let point = |along: f64, across: f64| {
                 px_to_lonlat(
+                    terrain.projection,
                     z,
                     gx + along * dx - across * dy,
                     gy + along * dy + across * dx,
@@ -411,7 +424,14 @@ fn ice_edge(terrain: &AtlasTerrain, z: u32, x: u32, y: u32) -> Vec<Drawn> {
             }
         })
         .collect();
-    finish_lattice(z, x, y, &march(&nodes, &fields), Props::Empty)
+    finish_lattice(
+        terrain.projection,
+        z,
+        x,
+        y,
+        &march(&nodes, &fields),
+        Props::Empty,
+    )
 }
 
 fn lakes(terrain: &AtlasTerrain, z: u32, x: u32, y: u32) -> Vec<Drawn> {
@@ -437,7 +457,14 @@ fn lakes(terrain: &AtlasTerrain, z: u32, x: u32, y: u32) -> Vec<Drawn> {
     if !saw_lake || !saw_other {
         return Vec::new();
     }
-    finish_lattice(z, x, y, &march(&nodes, &fields), Props::Empty)
+    finish_lattice(
+        terrain.projection,
+        z,
+        x,
+        y,
+        &march(&nodes, &fields),
+        Props::Empty,
+    )
 }
 
 fn contours(terrain: &AtlasTerrain, z: u32, x: u32, y: u32) -> Vec<Drawn> {
@@ -468,6 +495,7 @@ fn contours(terrain: &AtlasTerrain, z: u32, x: u32, y: u32) -> Vec<Drawn> {
         let lines = march_land(&nodes, &fields);
         let index = level.rem_euclid(interval.saturating_mul(5)) == 0;
         drawn.extend(finish_lattice(
+            terrain.projection,
             z,
             x,
             y,
@@ -510,10 +538,14 @@ fn rivers(terrain: &AtlasTerrain, vectors: &TerrainVectors, z: u32, x: u32, y: u
     let min_order = min_strahler_order(z);
     // The piece bounds already include both banks. Expand the final
     // pixel clip separately for each reach, even if its axis is off tile.
-    let bounds = tile_lonlat_bounds(z, x, y, HALO_PX);
+    let bounds = tile_lonlat_bounds(terrain.projection, z, x, y, HALO_PX);
     let world = mercator_world_px(z);
     let gy = (f64::from(y) + 0.5) * TILE_PX;
-    let lat = mercator_latitude(gy, world);
+    let lat = if z == 0 && terrain.projection == AtlasProjection::Equirectangular {
+        0.
+    } else {
+        terrain.projection.latitude(gy, world)
+    };
     let ground = super::ground_metres_per_pixel(z, lat, terrain.radius_m()).max(1.0);
     let coarse = (terrain.cell_size_m() / 8.0).clamp(250.0, 2_000.0);
     let mut drawn: Vec<Drawn> = Vec::new();
@@ -546,14 +578,43 @@ fn rivers(terrain: &AtlasTerrain, vectors: &TerrainVectors, z: u32, x: u32, y: u
                 });
                 let expanded = expanded_rect(x, y, HALO_PX + half);
                 let lonlat = terrain.rivers.sample_run_span(run, step, a, b);
-                clip_river(&mut drawn, river, channel, &lonlat, expanded, z, x);
+                clip_river(
+                    terrain.projection,
+                    &mut drawn,
+                    river,
+                    channel,
+                    &lonlat,
+                    expanded,
+                    z,
+                    x,
+                );
             };
             for (reach, latitude) in
                 terrain
                     .rivers
                     .section_spans(terrain.surface(), run, start, end)
             {
-                let projection = projected_width(1., latitude, terrain.radius_m());
+                let projection = match terrain.projection {
+                    AtlasProjection::WebMercator => {
+                        projected_width(1., latitude, terrain.radius_m())
+                    }
+                    AtlasProjection::Equirectangular => {
+                        // Hairlines use the same minimum stroke in either direction.
+                        let cos = latitude.cos().abs().max(1e-6);
+                        let upper = reach.max_width() * world
+                            / (std::f64::consts::TAU * terrain.radius_m() * cos);
+                        let tangent = if upper > 0.35 {
+                            terrain.rivers.reach_tangent(run, &reach)
+                        } else {
+                            None
+                        };
+                        equirectangular_width_scale(
+                            cos,
+                            terrain.radius_m(),
+                            tangent.unwrap_or([1., 0.]),
+                        )
+                    }
+                };
                 let metres_per_pixel = WEB_MERCATOR_CIRCUMFERENCE / (projection * world);
                 let width = reach.section.width_m();
                 let pixels = width / metres_per_pixel;
@@ -728,7 +789,9 @@ fn river_parts(line: &[[f64; 2]]) -> impl Iterator<Item = std::borrow::Cow<'_, [
         .chain(split.into_iter().flatten().map(Cow::Owned))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn clip_river(
+    projection: AtlasProjection,
     drawn: &mut Vec<Drawn>,
     river: &PreparedRiver,
     channel: Option<RiverChannel>,
@@ -740,7 +803,7 @@ fn clip_river(
     for part in river_parts(lonlat) {
         let pixels = part
             .iter()
-            .map(|point| lonlat_to_px(point[0], point[1], z, x))
+            .map(|point| lonlat_to_px(projection, point[0], point[1], z, x))
             .collect::<Vec<_>>();
         let paths = if pixels.iter().all(|p| out_code(*p, expanded) == 0) {
             vec![pixels]
@@ -751,7 +814,7 @@ fn clip_river(
             let simplified = douglas_peucker(&clipped, RIVER_SIMPLIFY_PX);
             let lonlat = simplified
                 .iter()
-                .map(|px| px_to_lonlat(z, px[0], px[1]))
+                .map(|px| px_to_lonlat(projection, z, px[0], px[1]))
                 .collect::<Vec<_>>();
             for ring in river_parts(&lonlat) {
                 let ring = round_ring(&ring);
@@ -789,6 +852,13 @@ fn join_overview(drawn: &mut [Drawn], river_id: &str, ring: &[[f64; 2]]) -> bool
 
 pub(super) const WEB_MERCATOR_CIRCUMFERENCE: f64 = std::f64::consts::TAU * 6_378_137.0;
 
+// For a unit reach tangent (east, north), the scale perpendicular to
+// its projected path is the area scale divided by the tangent scale.
+// In equirectangular space only the east axis stretches with latitude.
+fn equirectangular_width_scale(cos_lat: f64, radius_m: f64, [east, north]: [f64; 2]) -> f64 {
+    6_378_137. / (radius_m * east.hypot(north * cos_lat).max(1e-6))
+}
+
 // OpenLayers uses the EPSG:3857 equatorial radius even on other planets.
 // Project at the full reach midpoint so adjoining tiles get identical widths.
 fn projected_width(width: f64, latitude_rad: f64, radius_m: f64) -> f64 {
@@ -814,6 +884,7 @@ fn streams(terrain: &AtlasTerrain, z: u32, x: u32, y: u32) -> Vec<Drawn> {
         let (cell, tree) = entry;
         for line in tree.lines(cell, z) {
             drawn.extend(draw_stream(
+                terrain.projection,
                 z,
                 x,
                 &line,
@@ -826,12 +897,13 @@ fn streams(terrain: &AtlasTerrain, z: u32, x: u32, y: u32) -> Vec<Drawn> {
 }
 
 fn cells_touching(terrain: &AtlasTerrain, z: u32, x: u32, y: u32) -> Vec<u32> {
-    let (lon0, lat0, lon1, lat1) = tile_lonlat_bounds(z, x, y, HALO_PX);
+    let (lon0, lat0, lon1, lat1) = tile_lonlat_bounds(terrain.projection, z, x, y, HALO_PX);
     let cell_deg = (terrain.cell_size_m() / terrain.radius_m()).to_degrees();
     let margin = cell_deg * 0.75;
     let step = (cell_deg * 0.45).max(1e-4);
-    let lat_start = (lat0 - margin).max(-85.0);
-    let lat_end = (lat1 + margin).min(85.0);
+    let limit = terrain.projection.latitude(0., 1.).to_degrees();
+    let lat_start = (lat0 - margin).max(-limit);
+    let lat_end = (lat1 + margin).min(limit);
     let lon_start = lon0 - margin;
     let lon_end = lon1 + margin;
     let mut cells = Vec::new();
@@ -857,6 +929,7 @@ fn cells_touching(terrain: &AtlasTerrain, z: u32, x: u32, y: u32) -> Vec<u32> {
 }
 
 fn draw_stream(
+    projection: AtlasProjection,
     z: u32,
     x: u32,
     line: &StreamLine,
@@ -867,13 +940,13 @@ fn draw_stream(
     for part in split_dateline(&line.lonlat) {
         let pixels = part
             .iter()
-            .map(|point| lonlat_to_px(point[0], point[1], z, x))
+            .map(|point| lonlat_to_px(projection, point[0], point[1], z, x))
             .collect::<Vec<_>>();
         for clipped in clip_polyline(&pixels, rect) {
             let simplified = douglas_peucker(&clipped, RIVER_SIMPLIFY_PX);
             let lonlat = simplified
                 .iter()
-                .map(|px| px_to_lonlat(z, px[0], px[1]))
+                .map(|px| px_to_lonlat(projection, z, px[0], px[1]))
                 .collect::<Vec<_>>();
             for ring in split_dateline(&lonlat) {
                 let ring = round_ring(&ring);
@@ -903,14 +976,21 @@ fn river_sample_step(ground_m: f64, width_m: f64) -> f64 {
     pixel.min(lambda / 8.0)
 }
 
-fn finish_lattice(z: u32, x: u32, y: u32, lines: &[Vec<[f64; 2]>], props: Props) -> Vec<Drawn> {
+fn finish_lattice(
+    projection: AtlasProjection,
+    z: u32,
+    x: u32,
+    y: u32,
+    lines: &[Vec<[f64; 2]>],
+    props: Props,
+) -> Vec<Drawn> {
     let strict = strict_rect(x, y);
     let mut drawn = Vec::new();
     for line in lines {
         for part in split_on_rect(line, strict) {
             let lonlat = part
                 .iter()
-                .map(|px| px_to_lonlat(z, px[0], px[1]))
+                .map(|px| px_to_lonlat(projection, z, px[0], px[1]))
                 .collect::<Vec<_>>();
             for ring in split_dateline(&lonlat) {
                 let ring = round_ring(&ring);
@@ -1254,14 +1334,14 @@ fn boundary_cross(a: [f64; 2], b: [f64; 2], rect: [f64; 4]) -> Option<[f64; 2]> 
     best.map(|(_, point)| point)
 }
 
-fn px_to_lonlat(z: u32, gx: f64, gy: f64) -> [f64; 2] {
+fn px_to_lonlat(projection: AtlasProjection, z: u32, gx: f64, gy: f64) -> [f64; 2] {
     let world = mercator_world_px(z);
     let lon = wrap_lon(180.0 * (2.0 * gx / world - 1.0));
-    let lat = mercator_latitude(gy, world).to_degrees();
+    let lat = projection.latitude(gy, world).to_degrees();
     [lon, lat]
 }
 
-fn lonlat_to_px(lon: f64, lat: f64, z: u32, tile_x: u32) -> [f64; 2] {
+fn lonlat_to_px(projection: AtlasProjection, lon: f64, lat: f64, z: u32, tile_x: u32) -> [f64; 2] {
     let world = mercator_world_px(z);
     let mut gx = (lon + 180.0) / 360.0 * world;
     // Wrap relative to the tile centre. Using its left edge folds
@@ -1271,6 +1351,9 @@ fn lonlat_to_px(lon: f64, lat: f64, z: u32, tile_x: u32) -> [f64; 2] {
         gx -= world;
     } else if tile_gx - gx > world * 0.5 {
         gx += world;
+    }
+    if projection == AtlasProjection::Equirectangular {
+        return [gx, projection.y_fraction(lat) * world];
     }
     let lat = lat.clamp(-85.051_128_78, 85.051_128_78);
     let mercator_y = lat.to_radians().tan().asinh();
@@ -1348,7 +1431,13 @@ fn round_1e6(value: f64) -> f64 {
     (value * COORD_SCALE).round() / COORD_SCALE
 }
 
-fn tile_lonlat_bounds(z: u32, x: u32, y: u32, halo_px: f64) -> (f64, f64, f64, f64) {
+fn tile_lonlat_bounds(
+    projection: AtlasProjection,
+    z: u32,
+    x: u32,
+    y: u32,
+    halo_px: f64,
+) -> (f64, f64, f64, f64) {
     let world = mercator_world_px(z);
     let gx0 = f64::from(x) * TILE_PX - halo_px;
     let gx1 = (f64::from(x) + 1.0) * TILE_PX + halo_px;
@@ -1356,8 +1445,8 @@ fn tile_lonlat_bounds(z: u32, x: u32, y: u32, halo_px: f64) -> (f64, f64, f64, f
     let gy1 = (f64::from(y) + 1.0) * TILE_PX + halo_px;
     let lon0 = 180.0 * (2.0 * gx0 / world - 1.0);
     let lon1 = 180.0 * (2.0 * gx1 / world - 1.0);
-    let lat_north = mercator_latitude(gy0, world).to_degrees();
-    let lat_south = mercator_latitude(gy1, world).to_degrees();
+    let lat_north = projection.latitude(gy0, world).to_degrees();
+    let lat_south = projection.latitude(gy1, world).to_degrees();
     (
         lon0,
         lat_south.min(lat_north),
@@ -1655,6 +1744,7 @@ fn push_coord(out: &mut String, value: f64) {
 
 #[cfg(test)]
 mod tests {
+    use super::super::render::mercator_latitude;
     use super::*;
     use crate::terrain::terrain_fixture as fixture;
 
@@ -1831,9 +1921,10 @@ mod tests {
                 let [[a, b], [c, d], ..] = arrow.ring[..] else {
                     panic!("missing shaft")
                 };
-                let [x, y] = lonlat_to_px(a, b, 3, 7);
-                let [u, v] = lonlat_to_px(c, d, 3, 7);
-                let [lon, lat] = px_to_lonlat(3, (x + u) / 2., (y + v) / 2.);
+                let [x, y] = lonlat_to_px(AtlasProjection::WebMercator, a, b, 3, 7);
+                let [u, v] = lonlat_to_px(AtlasProjection::WebMercator, c, d, 3, 7);
+                let [lon, lat] =
+                    px_to_lonlat(AtlasProjection::WebMercator, 3, (x + u) / 2., (y + v) / 2.);
                 let [east, north] = terrain.surface().wind_ms(
                     direction_from_lon_lat(lon.to_radians(), lat.to_radians()),
                     month,
@@ -1864,9 +1955,26 @@ mod tests {
                         );
                         assert_eq!(sample.surface, "ocean");
                     }
-                    let [ax, ay] = lonlat_to_px(arrow.ring[0][0], arrow.ring[0][1], 3, x);
-                    let [bx, by] = lonlat_to_px(arrow.ring[1][0], arrow.ring[1][1], 3, x);
-                    let [lon, lat] = px_to_lonlat(3, (ax + bx) / 2., (ay + by) / 2.);
+                    let [ax, ay] = lonlat_to_px(
+                        AtlasProjection::WebMercator,
+                        arrow.ring[0][0],
+                        arrow.ring[0][1],
+                        3,
+                        x,
+                    );
+                    let [bx, by] = lonlat_to_px(
+                        AtlasProjection::WebMercator,
+                        arrow.ring[1][0],
+                        arrow.ring[1][1],
+                        3,
+                        x,
+                    );
+                    let [lon, lat] = px_to_lonlat(
+                        AtlasProjection::WebMercator,
+                        3,
+                        (ax + bx) / 2.,
+                        (ay + by) / 2.,
+                    );
                     let [u, v] = terrain
                         .surface()
                         .ocean_current_ms(
@@ -1921,7 +2029,15 @@ mod tests {
                     .as_array()
                     .unwrap()
                     .iter()
-                    .map(|p| lonlat_to_px(p[0].as_f64().unwrap(), p[1].as_f64().unwrap(), z, x))
+                    .map(|p| {
+                        lonlat_to_px(
+                            AtlasProjection::WebMercator,
+                            p[0].as_f64().unwrap(),
+                            p[1].as_f64().unwrap(),
+                            z,
+                            x,
+                        )
+                    })
                     .collect();
                 for pair in points.windows(2) {
                     let mid = [
@@ -1963,7 +2079,13 @@ mod tests {
             let pixels = coords
                 .iter()
                 .map(|pair| {
-                    lonlat_to_px(pair[0].as_f64().unwrap(), pair[1].as_f64().unwrap(), z, x)
+                    lonlat_to_px(
+                        AtlasProjection::WebMercator,
+                        pair[0].as_f64().unwrap(),
+                        pair[1].as_f64().unwrap(),
+                        z,
+                        x,
+                    )
                 })
                 .collect::<Vec<_>>();
             for pair in pixels.windows(2) {
@@ -2051,6 +2173,7 @@ mod tests {
         };
         let mut lines = vec![];
         clip_river(
+            AtlasProjection::WebMercator,
             &mut lines,
             &river,
             None,
@@ -2066,6 +2189,17 @@ mod tests {
         assert_eq!(lines[1].ring.last().unwrap()[0], -170.);
         assert!(lon_ranges_overlap(179.9, 180.1, -180., -179.));
         assert!(!lon_ranges_overlap(165., 178., -180., -179.));
+    }
+
+    #[test]
+    fn river_projection_accounts_for_orientation_on_equirectangular_prints() {
+        for radius in [1_000_000., 6_378_137., 20_000_000.] {
+            let w =
+                |tangent| equirectangular_width_scale(0.5, radius, tangent) * radius / 6_378_137.;
+            assert!((w([1., 0.]) - 1.).abs() < 1e-12);
+            assert!((w([0., 1.]) - 2.).abs() < 1e-12);
+            assert!((w([-0.6, 0.8]) - 1. / 0.52_f64.sqrt()).abs() < 1e-12);
+        }
     }
 
     #[test]
@@ -2145,7 +2279,7 @@ mod tests {
                 for pair in feature["geometry"]["coordinates"].as_array().unwrap() {
                     let lon = pair[0].as_f64().unwrap();
                     let lat = pair[1].as_f64().unwrap();
-                    let px = lonlat_to_px(lon, lat, z, x);
+                    let px = lonlat_to_px(AtlasProjection::WebMercator, lon, lat, z, x);
                     assert!(
                         inside_rect(
                             px,
@@ -2268,8 +2402,10 @@ mod tests {
                 .sample_run_span(piece.run, 1000., piece.s0, piece.s1)
                 .windows(2)
                 .flat_map(|pair| {
-                    let a = lonlat_to_px(pair[0][0], pair[0][1], z, 0);
-                    let b = lonlat_to_px(pair[1][0], pair[1][1], z, 0);
+                    let a =
+                        lonlat_to_px(AtlasProjection::WebMercator, pair[0][0], pair[0][1], z, 0);
+                    let b =
+                        lonlat_to_px(AtlasProjection::WebMercator, pair[1][0], pair[1][1], z, 0);
                     let steps = ((a[0] - b[0]).abs().max((a[1] - b[1]).abs()) / 32.0)
                         .ceil()
                         .max(1.0) as usize;

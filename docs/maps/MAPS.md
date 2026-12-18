@@ -394,13 +394,16 @@ the map-relative render choices needed to reproduce a request, but never a
 destination filesystem path, session token, temporary file, or generated image
 bytes.
 
-Imagery, Elevation and terrain thematic styles use request schema 2
+Imagery, Elevation, Political, Antique and thematic styles use request schema 2
 for Studio layer selections.
 The `atlasPresets` container stays at schema 1. Each new terrain recipe
 marks `layerSelectionVersion: 2` and stores explicit `activeLayerIds`.
 An empty array keeps only the base map. The allowed roles are `rivers`,
 `streams`, `coastlines`, `lakes`, `contours`, `graticule`, `ice-edge`,
-`wind` and `ocean-currents`. Imagery also accepts `sea-temperature`.
+`wind`, `ocean-currents` and `labels`. Imagery also accepts `sea-temperature`.
+The four non-thematic styles include hillshade and ice tint by default.
+`no-hillshade` and `no-ice` switch them off independently. Ice extent and
+physical readings stay available.
 An optional `seasonMonth` selects orbital month 1 through 12 independently
 of the epoch. Omit it for the annual view. Authored overlays use UUIDs.
 Only tile URLs use the singular `coastline`.
@@ -409,7 +412,7 @@ Older thematic recipes keep their legacy layers. Studio also allows
 switching back to these layers for diagnostics.
 
 Thematic maps share the captured terrain through zoom 12. A legend and
-point swatch show the displayed class or measurement. Thematic PNGs
+point swatch show the displayed class or measurement. Thematic prints
 sample each output pixel at its centre to preserve categorical boundaries.
 The native biome may differ from a warped group boundary. Temperature and precipitation
 follow the selected orbital month. Northern summer and winter recipes
@@ -430,22 +433,24 @@ melt inputs. Inspect distinguishes overflowing lakes, closed saline lakes
 and dry salt flats from the ultimate destination of the drainage network.
 Runoff is an estimated local depth per 24 hours averaged over one orbit.
 
-Regional Web Mercator Imagery and thematic PNGs with schema 2 share Studio's terrain,
-vector geometry and layer order. The panel preserves the projected aspect
-ratio when changing output width. Regional presets record the geographic
-extent and restore it in the export panel. Each render uses the saved
-overlays at capture time. The top layer in Studio's layer list paints last.
-If the selection exceeds 2,048 overlay parts, the render reports the limit
-instead of saving a partial image. PNG provenance records the captured
-project generation, terrain zoom and a digest of the overlay snapshot.
-Detail follows the output scale through zoom 12, so the preview and print
-can differ. Text labels remain pending.
-Geology, Earthquake hazard and Volcanic hazard require a regional PNG
-for export. Other world views, legacy recipes and formats still use the
-older renderer. The panel warns when Imagery uses Elevation colours or
-the requested Studio streams will be omitted. World and legacy prints
-omit seasonal views, ice edges, wind arrows and marine layers from
-terrain recipes.
+World and regional schema 2 prints use Studio terrain, vector geometry
+and layer order in Web Mercator or equirectangular projection. Presets
+record the projection, region when applicable, format and output size.
+Each render captures saved overlays and names with the project generation.
+The top layer in Studio’s layer list paints last. A selection over 2,048
+overlay parts fails before a partial image can be saved. Label anchors
+use world coordinates. Names from linked features take priority over
+generated landmass, river and lake names. The print uses the bundled
+bitmap glyphs and places up to 256 non-overlapping labels on the sheet.
+
+PNG is flattened. SVG and PDF embed the terrain raster and draw vector
+paths and outlined labels above it. Provenance includes the generation,
+terrain zoom and overlay digest. Detail follows output scale through
+zoom 12, so a preview can have less detail than the final print.
+
+Schema 1 prints retain the legacy renderer, including its diagnostic
+layers and flattened output. Stored constraints require this path.
+Terrain exports reject unsupported combinations and leave the map intact.
 
 Styles are declarative, versioned, offline resources. They control palette,
 strokes, symbols, labels, relief, and decorations without changing geographic
@@ -577,9 +582,8 @@ version.
 
 Climate, hydrology and hazard products are drawn on a fixed 1024×512
 cell-centred equirectangular view. Tools (Find Place, routes, regions,
-claims) and Atlas Studio's Imagery and Elevation styles use the canonical
-cube cells, as do regional Studio Imagery PNGs. The legacy Atlas renderer
-still uses a 384×192 view for other Studio styles and the remaining exports. The [Atlas redesign plan](../plans/atlas-redesign.md)
+claims), schema 2 Studio views and their prints use the canonical
+cube cells. The compatibility renderer still uses a 384×192 view. The [Atlas redesign plan](../plans/atlas-redesign.md)
 tracks the remaining differences between Studio and export.
 
 Derived products are disposable and cached under `.daena/`. Every derivation

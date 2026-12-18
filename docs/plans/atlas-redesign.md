@@ -1,9 +1,8 @@
 # Atlas redesign: layered maps on the world engine
 
-Studio serves Imagery, Elevation and the natural-world thematic maps
-from canonical terrain through zoom 12. Imagery and thematic views also
-share their terrain with regional Web Mercator PNGs. Older thematic
-recipes retain the zoom 8 renderer and its diagnostic layers.
+Studio serves all schema 2 styles from canonical terrain through zoom 12.
+World and regional PNG, SVG and PDF prints share that terrain. Older
+recipes retain the zoom 8 renderer for diagnostics and stored constraints.
 See the [remaining world engine work](world-engine.md#remaining-work)
 for work outside Atlas.
 
@@ -27,8 +26,8 @@ makes geography, not who owns it.
 [8e](#8e-oceans) and [8f](#8f-tributaries-and-lake-outlets) bring rivers,
 geology, local climate, seasons, oceans and inland drainage to Studio
 and regional Imagery exports. [Phase 9](#9-inspection-and-thematic-layers)
-adds thematic views and inspection. Continue with phase 10 cartography
-and exports.
+adds thematic views and inspection. [Phase 10](#10-cartography-and-exports)
+extends Studio terrain to printed maps and keeps compatibility for older recipes.
 The next three sections record the earlier deliveries.
 
 ### 3c. Preserve the visible layers
@@ -66,7 +65,7 @@ It reuses matching Studio terrain by project, map, physical identity and
 epoch, or derives it from the captured source and forcing. The nearest
 output zoom sets the detail up to zoom 12. The preview can therefore show
 less detail than the full print. Authored paths draw above the graticule.
-Labels and the remaining styles and formats are still open.
+Phase 10 extends this to labels and the other styles and formats.
 
 **Evidence.** On seed 831429 at `n = 64`, matched base pixels agree with
 Studio tiles. Visible paths land on the exported pixels at the river mouth
@@ -147,7 +146,7 @@ and use the same captured world, epoch and layer selection throughout.
 | [8e](#8e-oceans) | Show bathymetric structure, contrasting margins, islands, currents and marine temperature. | Preserve water connectivity and distinguish shelves, trenches and deep basins. Defer regional salinity colours until regional budgets exist. |
 | [8f](#8f-tributaries-and-lake-outlets) | Tie tributary density to runoff and terrain. Distinguish lake outlets, closed basins, salt flats and meltwater. | Keep connections stable across zooms. Defer depositional features until sediment transport can support them. |
 | [9](#9-inspection-and-thematic-layers) | Inspect and map biome, geology, hydrology, seasonal climate, bathymetry and hazards. | Match point readings, units and legends to the captured epoch and season. Show unavailable measurements explicitly. |
-| 10 | Complete cartography, exports and renderer consolidation. | Preserve saved selections, layer order, native save and cancellation, and existing authored work. |
+| [10](#10-cartography-and-exports) | Complete cartography, exports and renderer consolidation. | Preserve saved selections, layer order, native save and cancellation, and existing authored work. |
 
 ### 8a. River geometry
 
@@ -259,8 +258,7 @@ flows exist.
 
 Terrain presets retain the selection. Regional Imagery PNGs use the
 same month and optional vectors as Studio and record the month in
-provenance. World prints and legacy renderers omit these seasonal
-features until renderer consolidation.
+provenance. Phase 10 extends the same choices to world prints, SVG and PDF.
 
 ### 8e. Oceans
 
@@ -288,7 +286,7 @@ velocity as a vector. Weight annual means by orbital duration. Grey
 water indicates missing regional temperature data.
 
 Keep both layers optional and preserve them in terrain presets and
-regional Imagery PNGs. Independent sea surface temperatures, deep
+Imagery prints. Independent sea surface temperatures, deep
 currents and local salinity await the corresponding engine fields.
 
 ### 8f. Tributaries and lake outlets
@@ -321,7 +319,7 @@ engine can account for sediment supply and transport.
 ### 9. Inspection and thematic layers
 
 Use one captured terrain for all 16 thematic styles. The active legend,
-point reading and regional PNG use the same categories and colour stops.
+point reading and prints use the same categories and colour stops.
 Clamp colours at the ends of a scale and retain the measured value in
 Inspect. Grey indicates unavailable data. A zero hazard index is valid.
 
@@ -348,11 +346,21 @@ Inspect. Grey indicates unavailable data. A zero hazard index is valid.
 Keep legacy thematic recipes available for named mountain features,
 labels, plate lines, volcanic centres, watersheds and the residual,
 erosion, sediment, runoff, drainage, sea-level, ice and feature debug
-views. Wind arrows use the seasonal terrain field. The older winds
-layer, Political and Antique also remain available. No diagnostic is
-retired. Resolve stable range and peak identities before removing the
-old renderer. Geology and the two hazard maps require Studio or a
-regional PNG until phase 10 covers other extents and formats.
+views. Wind arrows use the seasonal terrain field. The older winds layer, Political and Antique also remain available.
+
+### 10. Cartography and exports
+
+Schema 2 shares one terrain across Studio and every print style, extent,
+projection and format. See the [Maps contract](../maps/MAPS.md#presets-styles-and-provenance)
+for the layer choices and compatibility rules. Visible tiles retry temporary
+queue saturation three times. Releasing a tile or replacing a session cancels
+pending work. Prefetch stops when the map moves.
+
+Keep schema 1 preparation until named ranges and peaks, plate and volcano
+symbols, diagnostics and all stored constraints have terrain equivalents.
+Check their identities, appearance, resource costs and cancellation before
+removing the compatibility renderer. Existing projects must retain their
+authored constraints throughout.
 
 ### Earlier roadmap commitments
 
@@ -681,17 +689,10 @@ served by the terrain renderer up to zoom 12. A Studio session is either
   The graticule, ice edge, wind and current arrows start hidden. Vector
   toggles reuse the session. Sea temperature changes the Imagery raster
   and opens a new view of the same terrain.
-- **Not on terrain styles yet:**
-  - labels;
-  - authored lines and points drawn by the server (the frontend still draws
-    authored overlays);
-  - plate boundaries, volcano symbols and debug layers. Their toggles are hidden on
-    terrain sessions.
-- **Still legacy:**
-  - Political, Antique and earlier thematic recipes, capped at zoom 8;
-  - world and legacy Imagery exports, which use the relief palette.
-  - Capabilities still report `studio_max_zoom` 8. The view reads the
-    session's `max_zoom` instead.
+- **Cartography** includes authored polygons, lines and points, labels,
+  hillshade and ice tint. Studio composes live edits above the tiles.
+  Prints use the saved snapshot. Legacy recipes retain their zoom 8
+  limit and diagnostics. Studio reads the session's zoom limit.
 
 **Phase 3b (vector tiles).** Terrain sessions serve
 `/{z}/{x}/{y}.{layer}.json` for `coastline`, `lakes`, `rivers`, `contours`,
@@ -702,8 +703,7 @@ pixels, with a one-node halo, sampled the same way as the raster. Rivers are
 the displaced centre-line from phase 2a, the same curve carved into `h(p)`.
 Rivers end on the centre of the first ocean or lake cell, so they reach the
 water. Vector tiles have their own render gate and queue, 4 renders and 128
-waiting, so they never crowd out the raster tiles. Neither queue retries a
-rejected tile yet.
+waiting, so they never crowd out the raster tiles. Phase 10 adds bounded retries for visible tiles.
 Legacy sessions reject the vector URL. On a release n=512 world, z12 median
 tile time was 2.1 ms for the coastline, 0.7 ms for lakes, 0.004 ms for rivers
 and 5.4 ms for contours (3.3 ms at the highest land site), all under the

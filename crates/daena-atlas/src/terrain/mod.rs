@@ -4,6 +4,8 @@
 //! noise in the `"terrain"` domain and fades with the scale-1 ground pixel.
 //! Imagery shares monthly temperatures, water budgets and biome ids with the surface.
 
+mod cartography;
+pub use cartography::MapLabel;
 mod climate;
 pub(crate) mod export;
 mod geology;
@@ -49,6 +51,9 @@ pub struct AtlasTerrain {
     data: Arc<TerrainData>,
     month: Option<daena_physical::engine::OrbitalMonth>,
     marine_temperature: bool,
+    projection: crate::projection::AtlasProjection,
+    hillshade: bool,
+    ice_tint: bool,
 }
 
 // All immutable geography and derived stream caches are shared across
@@ -109,6 +114,7 @@ pub struct TerrainData {
     rivers: rivers::RiverGeometry,
     /// Per-cell tributary trees. Zoom, cache state, and thread count do not
     /// change a tree.
+    labels: std::sync::OnceLock<Vec<MapLabel>>,
     stream_cache: Mutex<streams::StreamCache>,
 }
 
@@ -158,9 +164,8 @@ impl AtlasTerrain {
     #[must_use]
     pub fn for_month(&self, month: Option<daena_physical::engine::OrbitalMonth>) -> Self {
         Self {
-            data: self.data.clone(),
             month,
-            marine_temperature: self.marine_temperature,
+            ..self.clone()
         }
     }
 
@@ -168,6 +173,15 @@ impl AtlasTerrain {
     #[must_use]
     pub fn with_marine_temperature(mut self, enabled: bool) -> Self {
         self.marine_temperature = enabled;
+        self
+    }
+
+    /// Presentation switches never change climate, surface classes or ice edges.
+    #[must_use]
+    pub fn with_layers(mut self, roles: &[String]) -> Self {
+        self.marine_temperature = roles.iter().any(|r| r == "sea-temperature");
+        self.hillshade = !roles.iter().any(|r| r == "no-hillshade");
+        self.ice_tint = !roles.iter().any(|r| r == "no-ice");
         self
     }
 
@@ -259,6 +273,9 @@ impl AtlasTerrain {
         Self {
             month: None,
             marine_temperature: false,
+            projection: crate::projection::AtlasProjection::WebMercator,
+            hillshade: true,
+            ice_tint: true,
             data: Arc::new(TerrainData {
                 sea_m,
                 sea_level_mm: surface.sea_level_mm,
@@ -290,6 +307,7 @@ impl AtlasTerrain {
                 beach_octaves,
                 half,
                 rivers,
+                labels: Default::default(),
                 stream_cache: Mutex::new(streams::StreamCache::new()),
             }),
         }

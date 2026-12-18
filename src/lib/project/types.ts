@@ -607,6 +607,7 @@ export interface AtlasRenderCapabilities {
   presets: Array<{ id: string; name: string }>;
 }
 export interface AtlasRenderRequest {
+  seasonMonth?: number | null;
   schemaVersion: number;
   offsetYears: number;
   algorithmVersion: number;
@@ -658,6 +659,7 @@ export interface AtlasJobStatus {
   } | null;
 }
 export interface AtlasStudioSessionRequest {
+  seasonMonth?: number | null;
   schemaVersion: number;
   mapEntityId: string;
   offsetYears: number;
@@ -671,6 +673,7 @@ export interface AtlasStudioSessionRequest {
   authoredYear: number | null;
 }
 export interface AtlasStudioSessionStatus {
+  seasonMonth?: number | null;
   sessionToken: string;
   mapEntityId: string;
   tileUrlTemplate: string;
@@ -707,6 +710,15 @@ export interface AtlasStudioInspectHit {
 }
 export interface AtlasStudioSurfaceSample {
   terrainClimate?: {
+    season?: {
+      month: number;
+      durationMilliDays: number;
+      temperatureCentiC: number;
+      landSnowPpm: number | null;
+      landPrecipitationMm: number | null;
+      seaIcePpm: number | null;
+      seaIceThicknessMm: number | null;
+    };
     warmestMonthCentiC: number;
     coldestMonthCentiC: number;
     elevationAdjustmentCentiC: number;

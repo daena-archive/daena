@@ -18,7 +18,9 @@ use crate::{
 };
 
 mod geology;
+mod seasons;
 pub use geology::{SurfaceGeology, TectonicSetting};
+pub use seasons::OrbitalMonth;
 pub use worldgen::{CubePoint, Material, WORLD_ENGINE_VERSION};
 
 /// Magic bytes of the canonical product source.
@@ -800,6 +802,7 @@ pub struct ToolSurface {
     /// Engine biome id `0..=25`.
     pub biome_class: Vec<u8>,
     pub temperature_centi_c: Vec<i32>,
+    seasons: seasons::SeasonalFields,
     /// Sea-level air temperatures on the native climate grid.
     monthly_sea_level_c: worldgen::MonthlyGrid,
     pub orbital_month_weights: [f64; 12],
@@ -939,7 +942,7 @@ impl ToolSurface {
     }
 
     /// Catmull-Rom canonical cell ids and weights at a direction.
-    pub fn bicubic_stencil(&self, direction: [f64; 3]) -> ([u32; 16], [f64; 16]) {
+    pub fn bicubic_stencil(&self, direction: impl Into<CubePoint>) -> ([u32; 16], [f64; 16]) {
         self.grid.bicubic_stencil(direction)
     }
 
@@ -1126,6 +1129,7 @@ impl ToolSurface {
             + self.biome_class.capacity() * std::mem::size_of::<u8>()
             + self.temperature_centi_c.capacity() * std::mem::size_of::<i32>()
             + self.monthly_sea_level_c.heap_bytes()
+            + self.seasons.heap_bytes()
             + self.precipitation_mm.capacity() * std::mem::size_of::<u32>()
             + self.pet_mm.capacity() * std::mem::size_of::<u32>()
             + self.earthquake_hazard.capacity() * std::mem::size_of::<u8>()
@@ -1451,6 +1455,7 @@ fn build_tool_surface_with_cancel(
             &world.climate_field.grid,
             &world.climate_field.t_c,
         ),
+        seasons: seasons::SeasonalFields::new(world.climate_field),
         orbital_month_weights: world.settings.planet.orbital_month_weights(),
         atmosphere: world.settings.planet.atmosphere(radius_m),
         orbital_days: world.settings.planet.year_seconds() / 86_400.,
@@ -1683,6 +1688,7 @@ impl ToolSurface {
                 &climate,
                 &vec![0.; 12 * climate.cell_count()],
             ),
+            seasons: seasons::SeasonalFields::empty(climate),
             orbital_month_weights: [1.; 12],
             atmosphere: worldgen::PlanetSettings::default().atmosphere(6_371_000.),
             orbital_days: 365.25,
@@ -3052,6 +3058,35 @@ mod tests {
         )
         .unwrap();
         let surface = build_tool_surface(world.clone(), 0);
+        let field = &world.climate_field;
+        let n = field.grid.cell_count();
+        assert!(surface.seasons.heap_bytes() < 6 * 1024 * 1024);
+        for m in 1..=12 {
+            let month = OrbitalMonth::try_from(m).unwrap();
+            for i in (0..n).step_by(67) {
+                let p = field.grid.position(i as u32);
+                let j = month.index() * n + i;
+                if field.ocean_fraction[i] > 0. {
+                    let [cover, h] = surface.sea_ice(p, month);
+                    assert!((cover - f64::from(field.s_ocean[j])).abs() < 1e-6);
+                    assert!((h - f64::from(field.sea_ice_thickness_m[j])).abs() < 1e-5);
+                }
+                if field.ocean_fraction[i] < 1. {
+                    let [snow, rain] = surface.land_season(p, month);
+                    assert!((snow - f64::from(field.s_land[j])).abs() < 1e-5);
+                    assert!((rain - f64::from(field.p_mm[j])).abs() < 1e-5);
+                }
+                let [east, north] = surface.wind_ms(p, Some(month));
+                let (lat, lon) = field.grid.lat_lon(i as u32);
+                let [x, y, z] =
+                    std::array::from_fn(|a| f64::from(field.wind[(month.index() * 3 + a) * n + i]));
+                assert!((east - (-lon.sin() * x + lon.cos() * y)).abs() < 0.001);
+                assert!(
+                    (north - (lat.cos() * z - lat.sin() * (lon.cos() * x + lon.sin() * y))).abs()
+                        < 0.001
+                );
+            }
+        }
         assert_eq!(surface.cell_count(), world.grid.cell_count());
         assert_eq!(surface.elevation_mm, world.source_elevation_mm());
         assert_eq!(surface.lake_id, world.hydrology.lake_id);

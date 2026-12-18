@@ -10,6 +10,15 @@ pub(super) struct Climate {
     pub precipitation_mm: f64,
     pub pet_mm: f64,
     pub annual_c: f64,
+    pub season: Option<Season>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Season {
+    pub temperature_c: f64,
+    pub snow: f64,
+    pub precipitation_mm: f64,
+    pub days: f64,
 }
 
 impl AtlasTerrain {
@@ -24,6 +33,7 @@ impl AtlasTerrain {
         let s = self.surface();
         // Sample temperatures on the climate grid before computing extrema.
         // Only the displayed height enters the engine's capped lapse profile.
+        let direction = direction.into();
         let months = s.monthly_air_c(direction, height - self.sea_m);
         let mut climate = Climate {
             warm_c: months.into_iter().fold(f64::NEG_INFINITY, f64::max),
@@ -42,6 +52,15 @@ impl AtlasTerrain {
             climate.precipitation_mm += w * f64::from(s.precipitation_mm[i]);
             climate.pet_mm += w * f64::from(s.pet_mm[i]);
         }
+        climate.season = self.month.map(|month| {
+            let [snow, precipitation_mm] = s.land_season(direction, month);
+            Season {
+                temperature_c: months[month.index()],
+                snow,
+                precipitation_mm,
+                days: s.month_days(month),
+            }
+        });
         climate
     }
 
@@ -64,6 +83,32 @@ fn moisture(precipitation: f64, pet: f64) -> f64 {
 }
 
 impl Climate {
+    // Regional snow carries memory of earlier months. Allow local
+    // snowfall on colder ridges and melt in warm valleys. The model
+    // publishes cover, not snow depth or a daily melt history.
+    pub fn seasonal_snow(self, supply: f64) -> f64 {
+        let Some(season) = self.season else {
+            return 0.;
+        };
+        let snowfall = smoothstep(2., -2., season.temperature_c)
+            * smoothstep(0., 0.5, season.precipitation_mm / season.days);
+        let retention = smoothstep(6., 0., season.temperature_c);
+        supply * retention * (season.snow + (1. - season.snow) * snowfall)
+    }
+
+    // Seasonal colour only. Dormant plants and evergreen canopy remain
+    // present. Use a daily rate because orbital months vary in duration.
+    pub fn greenness(self, forest_share: f64) -> f64 {
+        let Some(season) = self.season else {
+            return 1.;
+        };
+        let warmth = smoothstep(-3., 10., season.temperature_c);
+        let water = smoothstep(0., 2., season.precipitation_mm / season.days);
+        let active = warmth * (0.45 + 0.55 * water);
+        let evergreen = forest_share * smoothstep(0., -8., self.cold_c);
+        active + (1. - active) * (0.2 + 0.55 * evergreen)
+    }
+
     pub fn moisture(self) -> f64 {
         moisture(self.precipitation_mm, self.pet_mm)
     }
@@ -119,6 +164,37 @@ mod tests {
             let terrain = AtlasTerrain::from_source(generated.source(), Some(epoch)).unwrap();
             let s = terrain.surface();
             assert_eq!(s.axial_tilt_deg, f64::from(tilt) / 1000.);
+            let mut sum_days = 0.;
+            let mut sum_temp = 0.;
+            let mut days = Vec::new();
+            let cell = terrain.auto_site_cell();
+            let p = s.direction_of(cell);
+            let height = f64::from(terrain.elevation_m[cell as usize]);
+            let months = s.monthly_air_c(p, height - terrain.sea_m);
+            for m in 1..=12 {
+                let month = m.try_into().unwrap();
+                let view = terrain.for_month(Some(month));
+                let now = view
+                    .local_climate(p, [cell; 4], [0.25; 4], height)
+                    .season
+                    .unwrap();
+                assert_eq!(now.temperature_c, months[month.index()]);
+                assert!((0.0..=1.).contains(&now.snow));
+                assert!(now.precipitation_mm >= 0.);
+                days.push(now.days);
+                sum_days += now.days;
+                sum_temp += now.days * now.temperature_c;
+            }
+            assert!((sum_days - s.orbital_days).abs() < 1e-8);
+            assert_eq!(days.windows(2).any(|w| w[0] != w[1]), eccentricity != 0);
+            assert!(
+                (sum_temp / sum_days
+                    - terrain
+                        .local_climate(p, [cell; 4], [0.25; 4], height)
+                        .annual_c)
+                    .abs()
+                    < 1e-8
+            );
             let lapse = 6.5 * radius as f64 / 6_371_000. * f64::from(density) / 5514.;
             for i in 0..s.cell_count() {
                 let at = |height| {
@@ -145,6 +221,81 @@ mod tests {
                 assert!((sea.warm_c - at(terrain.sea_m + 25_000.).warm_c - 71.5).abs() < 1e-6);
             }
         }
+    }
+
+    #[test]
+    fn solstice_views_follow_the_simulated_hemispheres_and_year_length() {
+        for (preset, tilt, mass, salt) in [
+            (WorldPreset::WaterWorld, 85_000, 500_000, 0),
+            (WorldPreset::Desert, 0, 2_000_000, 42_000),
+        ] {
+            let planet = PlanetaryConfiguration {
+                preset: PlanetaryPreset::Custom,
+                star_mass_ppm: mass,
+                axial_tilt_milli_deg: tilt,
+                eccentricity_ppm: 0,
+                ocean_salinity_mg_kg: salt,
+                rotation_period_seconds: 43_200,
+                ..PlanetaryConfiguration::earth_like()
+            };
+            let settings =
+                Settings::from_parts(831429, preset, 32, planet.radius_metres, 0, planet);
+            let generated = generate(settings, &mut NoopProgress).unwrap();
+            let terrain = AtlasTerrain::from_source(generated.source(), None).unwrap();
+            let a = terrain.for_month(Some(4.try_into().unwrap()));
+            let b = terrain.for_month(Some(10.try_into().unwrap()));
+            let mut delta = [0.; 2];
+            for lat in [-70, 70] {
+                for lon in (-180..180).step_by(15) {
+                    let read = |view: &AtlasTerrain| {
+                        view.inspect_sample(lon * 1_000_000, lat * 1_000_000, 5)
+                    };
+                    let first = read(&a);
+                    let second = read(&b);
+                    assert_eq!(first.elevation_mm, second.elevation_mm);
+                    let first = first.terrain_climate.unwrap().season.unwrap();
+                    let second = second.terrain_climate.unwrap().season.unwrap();
+                    assert_eq!(first.duration_milli_days, second.duration_milli_days);
+                    assert!(
+                        (f64::from(first.duration_milli_days) * 0.012
+                            - terrain.surface().orbital_days)
+                            .abs()
+                            <= 0.0061
+                    );
+                    delta[usize::from(lat > 0)] +=
+                        f64::from(first.temperature_centi_c - second.temperature_centi_c) / 2400.;
+                }
+            }
+            if tilt == 0 {
+                assert!(delta.into_iter().all(|v| v.abs() < 0.1), "{delta:?}");
+            } else {
+                assert!(delta[0] < 0. && delta[1] > 0., "{delta:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn snow_and_dormancy_follow_local_conditions_and_month_duration() {
+        let month = |temperature_c, snow, rate: f64, days| Climate {
+            season: Some(Season {
+                temperature_c,
+                snow,
+                precipitation_mm: rate * days,
+                days,
+            }),
+            cold_c: -20.,
+            ..Climate::default()
+        };
+        let winter = month(-5., 0.8, 0., 12.);
+        assert_eq!(winter.seasonal_snow(1.), 0.8);
+        assert_eq!(winter.seasonal_snow(0.), 0.);
+        assert_eq!(month(8., 0.8, 1., 20.).seasonal_snow(1.), 0.);
+        assert_eq!(
+            month(-5., 0., 0.2, 8.).seasonal_snow(1.),
+            month(-5., 0., 0.2, 80.).seasonal_snow(1.)
+        );
+        assert!(winter.greenness(1.) > winter.greenness(0.));
+        assert!(month(25., 0., 2., 8.).greenness(0.) > month(25., 0., 0., 8.).greenness(0.));
     }
 
     #[test]

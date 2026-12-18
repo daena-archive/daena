@@ -19,6 +19,8 @@ pub struct AtlasRenderProvenanceV1 {
     pub physical_identity: String,
     pub source_sha256: String,
     pub offset_years: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub season_month: Option<daena_physical::engine::OrbitalMonth>,
     pub detail_level: String,
     pub detail_variant: u32,
     pub projection: String,
@@ -62,6 +64,7 @@ impl AtlasRenderProvenanceV1 {
             physical_identity: String::from_utf8_lossy(physical_identity).into_owned(),
             source_sha256: source_sha256.to_string(),
             offset_years: request.offset_years,
+            season_month: request.season_month,
             detail_level: request.level.as_str().to_string(),
             detail_variant: request.variant,
             projection: request.projection.as_str().to_string(),

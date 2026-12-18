@@ -943,6 +943,11 @@ pub fn prepare_from_source_with_structure(
     progress.report(AtlasPhase::Validating, 0, 1)?;
     progress.check_cancelled()?;
     let request = request.clone().normalize()?;
+    if request.season_month.is_some() {
+        return Err(AtlasError::invalid(
+            "season selection requires the terrain renderer",
+        ));
+    }
     let (style, style_raw) = style::load_style(&request.style_id)?;
     let style_hash = style.content_hash(style_raw);
     let source_sha256 = {
@@ -1232,6 +1237,11 @@ pub fn render_captured(
     progress.report(AtlasPhase::Validating, 0, 1)?;
     progress.check_cancelled()?;
     let request = request.clone().normalize()?;
+    if request.season_month.is_some() && !request.regional_imagery() {
+        return Err(AtlasError::invalid(
+            "seasonal exports require regional Imagery PNG",
+        ));
+    }
     let (style, style_raw) = style::load_style(&request.style_id)?;
     let style_hash = style.content_hash(style_raw);
     let source_sha256 = {

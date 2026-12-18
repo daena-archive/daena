@@ -801,7 +801,21 @@ pub struct AtlasGeologySample {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct AtlasSeasonSample {
+    pub month: daena_physical::engine::OrbitalMonth,
+    pub duration_milli_days: u32,
+    pub temperature_centi_c: i32,
+    pub land_snow_ppm: Option<u32>,
+    pub land_precipitation_mm: Option<u32>,
+    pub sea_ice_ppm: Option<u32>,
+    pub sea_ice_thickness_mm: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct AtlasTerrainClimate {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub season: Option<AtlasSeasonSample>,
     pub warmest_month_centi_c: i32,
     pub coldest_month_centi_c: i32,
     pub elevation_adjustment_centi_c: i32,

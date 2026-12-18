@@ -113,8 +113,25 @@ impl AtlasTerrain {
         } else {
             None
         };
+        let [east, north] = surface.wind_ms(direction, self.month);
         AtlasSurfaceSample {
             terrain_climate: Some(AtlasTerrainClimate {
+                season: self.month.zip(local.season).map(|(month, s)| {
+                    let land = sample.cover == TerrainCover::Land;
+                    let sea = sample.cover == TerrainCover::Ocean;
+                    crate::overlay::AtlasSeasonSample {
+                        month,
+                        duration_milli_days: (1000. * s.days).round() as u32,
+                        temperature_centi_c: (100. * s.temperature_c).round() as i32,
+                        land_snow_ppm: land.then(|| (s.snow * 1e6).round() as u32),
+                        land_precipitation_mm: land.then(|| s.precipitation_mm.round() as u32),
+                        sea_ice_ppm: sea.then(|| (sample.ice.extent * 1e6).round() as u32),
+                        sea_ice_thickness_mm: sample
+                            .ice
+                            .thickness_m
+                            .map(|h| (h * 1000.).round() as u32),
+                    }
+                }),
                 warmest_month_centi_c: warm,
                 coldest_month_centi_c: cold,
                 elevation_adjustment_centi_c: (adjustment * 100.).round() as i32,
@@ -132,8 +149,8 @@ impl AtlasTerrain {
             temperature_nh_winter_centi_c: 0,
             seasonal_range_centi_c: warm.abs_diff(cold),
             freeze: freeze.into(),
-            wind_east_milli: 0,
-            wind_north_milli: 0,
+            wind_east_milli: (east * 1000.).round() as i32,
+            wind_north_milli: (north * 1000.).round() as i32,
             wind_east_nh_summer_milli: 0,
             wind_north_nh_summer_milli: 0,
             wind_east_nh_winter_milli: 0,
@@ -246,6 +263,43 @@ mod tests {
             }
         }
         assert!(pack > 0 && land_ice > 0, "pack {pack}, land ice {land_ice}");
+    }
+
+    #[test]
+    fn inspect_tracks_the_selected_pack_without_changing_the_epoch() {
+        let annual = fixture();
+        let surface = annual.surface();
+        let a = 4.try_into().unwrap();
+        let ocean = super::super::seasonal_pack_site(annual);
+        let (lon, lat) = micro(surface.direction_of(ocean));
+        let mean = annual.inspect_sample(lon, lat, 6);
+        assert!(mean.terrain_climate.unwrap().season.is_none());
+        let mut winds = [0.; 2];
+        for m in 1..=12 {
+            let month = m.try_into().unwrap();
+            let view = annual.for_month(Some(month));
+            assert!(std::sync::Arc::ptr_eq(&annual.data, &view.data));
+            let sample = view.inspect_sample(lon, lat, 6);
+            let now = sample.terrain_climate.unwrap().season.unwrap();
+            assert_eq!(now.month, month);
+            assert!(now.land_snow_ppm.is_none());
+            assert_eq!(sample.temperature_centi_c, mean.temperature_centi_c);
+            let [cover, h] = surface.sea_ice(surface.direction_of(ocean), month);
+            assert!((f64::from(now.sea_ice_ppm.unwrap()) - cover * 1e6).abs() < 2.);
+            assert!((f64::from(now.sea_ice_thickness_mm.unwrap()) - h * 1000.).abs() < 1.);
+            assert_eq!(sample.surface == "ice", cover >= 0.5);
+            let w = surface.month_days(month) / surface.orbital_days;
+            winds[0] += w * f64::from(sample.wind_east_milli);
+            winds[1] += w * f64::from(sample.wind_north_milli);
+        }
+        assert!((winds[0] - f64::from(mean.wind_east_milli)).abs() < 1.);
+        assert!((winds[1] - f64::from(mean.wind_north_milli)).abs() < 1.);
+        let (lon, lat) = micro(surface.direction_of(annual.auto_site_cell()));
+        let land = annual.for_month(Some(a)).inspect_sample(lon, lat, 6);
+        let now = land.terrain_climate.unwrap().season.unwrap();
+        assert!(now.land_snow_ppm.unwrap() <= 1_000_000);
+        assert!(now.land_precipitation_mm.is_some());
+        assert_eq!(now.sea_ice_thickness_mm, None);
     }
 
     #[test]

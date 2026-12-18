@@ -15,13 +15,15 @@ pub const TILE_HALO: u32 = 0;
 /// V2 lists only visible optional terrain roles and authored layer UUIDs.
 /// The base terrain is always present, even with an explicit empty list.
 pub const TERRAIN_SELECTION_VERSION: u32 = 2;
-pub const TERRAIN_LAYER_ROLES: [&str; 6] = [
+pub const TERRAIN_LAYER_ROLES: [&str; 8] = [
     "rivers",
     "streams",
     "coastlines",
     "lakes",
     "contours",
     "graticule",
+    "ice-edge",
+    "wind",
 ];
 
 pub fn validate_terrain_layers(style_id: &str, ids: &[String]) -> Result<(), AtlasError> {
@@ -169,6 +171,8 @@ fn default_extent() -> AtlasExtent {
 pub struct AtlasRenderRequest {
     pub schema_version: u32,
     pub offset_years: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub season_month: Option<daena_physical::engine::OrbitalMonth>,
     pub algorithm_version: u32,
     pub level: DetailLevel,
     pub variant: u32,
@@ -210,6 +214,7 @@ impl AtlasRenderRequest {
         Self::normalize(Self {
             schema_version: ATLAS_REQUEST_SCHEMA_VERSION,
             offset_years: 0,
+            season_month: None,
             algorithm_version: ATLAS_DETAIL_ALGORITHM_VERSION,
             level: DetailLevel::Detailed,
             variant: 0,
@@ -256,6 +261,11 @@ impl AtlasRenderRequest {
         }
         if self.algorithm_version != ATLAS_DETAIL_ALGORITHM_VERSION {
             return Err(AtlasError::invalid("unsupported atlas detail algorithm"));
+        }
+        if self.season_month.is_some() && self.schema_version != TERRAIN_SELECTION_VERSION {
+            return Err(AtlasError::invalid(
+                "season selection requires terrain layers",
+            ));
         }
         let canonical = resolve_style_id(&self.style_id)?;
         self.style_id = canonical.to_string();
@@ -407,6 +417,21 @@ fn looks_like_uuid(value: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn orbital_month_is_optional_and_validated_on_input() {
+        let mut value =
+            serde_json::to_value(AtlasRenderRequest::spike_png(64, 32).unwrap()).unwrap();
+        assert!(value.get("seasonMonth").is_none());
+        for n in [0, 13, 255] {
+            value["seasonMonth"] = serde_json::json!(n);
+            assert!(serde_json::from_value::<AtlasRenderRequest>(value.clone()).is_err());
+        }
+        value["seasonMonth"] = serde_json::json!(12);
+        let legacy = serde_json::from_value::<AtlasRenderRequest>(value).unwrap();
+        assert_eq!(legacy.season_month.unwrap().index(), 11);
+        assert!(legacy.normalize().is_err());
+    }
 
     #[test]
     fn rejects_non_two_to_one_and_over_budget_dimensions() {

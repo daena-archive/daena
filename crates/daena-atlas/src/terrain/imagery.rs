@@ -122,7 +122,8 @@ pub(super) fn render_window(
                 let direction = unit([cos_lat * cx, cos_lat * cy, sin_lat]);
                 let point = CubePoint::from(direction);
                 let (cells, weights) = terrain.surface().bilinear_stencil(point);
-                let centre = terrain.classify_weights(direction, height, cells, weights, ground);
+                let centre =
+                    terrain.classify_weights(direction, point, height, cells, weights, ground);
                 let rgb = shade_pixel(
                     terrain,
                     cells,
@@ -238,7 +239,9 @@ fn shade_pixel(
     };
     let ice_cover = smoothstep(0.47, 0.53, extent);
     // Warmer than the dithered snow line, or already accumulation ice. Skip the samples.
-    let snow = if climate.warm_c >= SNOW_SKIP_C || ice_cover >= 1. || supply == 0. {
+    let snow = if climate.season.is_some() {
+        climate.seasonal_snow(supply) * smoothstep(1.05, 0.8, slope)
+    } else if climate.warm_c >= SNOW_SKIP_C || ice_cover >= 1. || supply == 0. {
         0.0
     } else {
         let snow_n = faded_noise(
@@ -272,11 +275,17 @@ fn shade_pixel(
             terrain,
             p,
             shade.ground,
+            // Keep the annual accumulation zone underneath transient snow.
             climate.warm_c,
             supply,
             cells,
             weights,
         );
+        let ice_alb = if climate.season.is_some() {
+            lerp3(ice_alb, srgb_to_linear(SNOW_SRGB), snow)
+        } else {
+            ice_alb
+        };
         albedo = lerp3(albedo, ice_alb, ice_cover);
     }
     let exposed = bare * (1. - ice_cover) * (1. - fringe);
@@ -377,6 +386,16 @@ fn land_albedo(
         smoothstep(13.0, 6.0, climate.warm_c),
     );
     let vegetation = lerp3(lerp3(grass, forest, forest_share), alpine, treeline * woody);
+    let vegetation = if climate.season.is_some() {
+        let dormant = lerp3(
+            srgb_to_linear(GRASS_DRY_SRGB),
+            srgb_to_linear(TUNDRA_SRGB),
+            forest_share,
+        );
+        lerp3(dormant, vegetation, climate.greenness(forest_share))
+    } else {
+        vegetation
+    };
     let bare_w = 1.0 - veg;
     let (broad, canopy, canopy_on) = grain_noise(terrain, warped, shade.ground);
     let (bare, relief) = if bare_w > 0.02 {
@@ -548,7 +567,7 @@ fn ocean_linear(
 ) -> [f64; 3] {
     let (shelf, reef) = shelf_reef_weight(terrain, cells, weights);
     let water = ocean_colour(shade.sea_m - shade.height, light, shelf, reef);
-    apply_sea_ice(shade, water, light)
+    apply_sea_ice(terrain, shade, water, light)
 }
 
 fn ocean_colour(depth: f64, light: [f64; 3], shelf_w: f64, reef_w: f64) -> [f64; 3] {
@@ -593,11 +612,22 @@ fn shelf_reef_weight(terrain: &AtlasTerrain, cells: [u32; 4], weights: [f64; 4])
 pub(super) fn pack_ice(
     terrain: &AtlasTerrain,
     p: [f64; 3],
+    point: CubePoint,
     ground: f64,
     cells: [u32; 4],
     weights: [f64; 4],
 ) -> super::IceSample {
-    // Summer view: seasonal sea ice has melted. Only perennial ice paints.
+    if let Some(month) = terrain.month {
+        let [extent, thickness] = terrain.surface().sea_ice(point, month);
+        // Only Imagery needs floe texture. Keep the solver's cover and
+        // thickness for Elevation, vectors and inspection at every zoom.
+        return super::IceSample {
+            extent,
+            thickness_m: Some(thickness),
+            ..Default::default()
+        };
+    }
+    // The annual view shows perennial ice.
     let mut perennial = 0.0;
     for (slot, cell) in cells.iter().enumerate() {
         let index = *cell as usize;
@@ -613,22 +643,44 @@ pub(super) fn pack_ice(
         return Default::default();
     }
     let (extent, lead, floe) = pack_structure(terrain, p, ground, perennial);
-    super::IceSample { extent, lead, floe }
+    super::IceSample {
+        extent,
+        lead,
+        floe,
+        thickness_m: None,
+    }
 }
 
-fn apply_sea_ice(shade: &Shade, water: [f64; 3], light: [f64; 3]) -> [f64; 3] {
+fn apply_sea_ice(
+    terrain: &AtlasTerrain,
+    shade: &Shade,
+    water: [f64; 3],
+    light: [f64; 3],
+) -> [f64; 3] {
     if shade.cover != TerrainCover::Ocean {
         return water;
     }
     let super::IceSample {
         extent: cover,
         lead,
-        floe: floe_n,
+        floe: mut floe_n,
+        thickness_m,
     } = shade.ice;
     if cover <= 0.0 {
         return water;
     }
     let mut pack = srgb_to_linear(PACK_ICE_SRGB);
+    if let Some(h) = thickness_m {
+        floe_n = faded_octave(
+            &terrain.sea_ice_octaves,
+            1,
+            shade.direction,
+            shade.ground,
+            2500.,
+            terrain.radius_m(),
+        );
+        pack = lerp3(srgb_to_linear(BLUE_ICE_SRGB), pack, smoothstep(0., 1.5, h));
+    }
     pack = scale3(pack, 1.0 + 0.04 * floe_n);
     pack = scale3(pack, 1.0 - 0.62 * lead);
     let lum = 0.2126 * light[0] + 0.7152 * light[1] + 0.0722 * light[2];
@@ -1226,7 +1278,10 @@ mod tests {
         let mut terrain = outcrop_terrain();
         // Keep real material contacts. Give every outcrop the same warm,
         // dry climate, exposure, slope, height and illumination.
-        terrain.veg_smooth.fill([0, 0]);
+        std::sync::Arc::get_mut(&mut terrain.data)
+            .unwrap()
+            .veg_smooth
+            .fill([0, 0]);
         let mut samples: [Vec<[u8; 3]>; 5] = Default::default();
         let mut snow = None;
         for temperature in [30., -80.] {
@@ -1250,6 +1305,7 @@ mod tests {
                     warm_c: temperature,
                     cold_c: temperature,
                     annual_c: temperature,
+                    season: None,
                     precipitation_mm: 100.,
                     pet_mm: 1000.,
                 });
@@ -1286,12 +1342,16 @@ mod tests {
             .unwrap();
         let p = terrain.surface.direction_of(cell);
         let (cells, weights) = terrain.surface.bilinear_stencil(p);
-        terrain.veg_smooth.fill([255, 255]);
+        std::sync::Arc::get_mut(&mut terrain.data)
+            .unwrap()
+            .veg_smooth
+            .fill([255, 255]);
         let render = |mean, range, rain| {
             shade_pixel(&terrain, cells, weights, outcrop(p), |_| Climate {
                 warm_c: mean + range,
                 cold_c: mean - range,
                 annual_c: mean,
+                season: None,
                 precipitation_mm: rain,
                 pet_mm: 600.,
             })

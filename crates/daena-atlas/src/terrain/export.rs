@@ -162,6 +162,7 @@ pub(crate) fn render(
         built = prepare(source, identity, forcing, request.offset_years, progress)?;
         (&built.0, &built.1)
     };
+    let terrain = &terrain.for_month(request.season_month);
     let mut output = Pixmap::new(request.width_px, request.height_px)
         .ok_or_else(|| AtlasError::limit("invalid regional PNG dimensions"))?;
     let total = (view.tiles(0).len() * view.tiles(1).len()) as u32;
@@ -294,6 +295,8 @@ impl TileRegion<'_> {
             ("coastlines", Layer::Coastline),
             ("streams", Layer::Streams),
             ("rivers", Layer::Rivers),
+            ("ice-edge", Layer::IceEdge),
+            ("wind", Layer::Wind),
         ] {
             if !request.layer_enabled(role) || (layer == Layer::Streams && view.zoom() <= 7.99) {
                 continue;
@@ -374,6 +377,8 @@ fn line_style(layer: Layer, props: &Props, view: &View) -> ([u8; 4], f32) {
             ([46, 88, 104, 179], width as f32)
         }
         Props::Contour { index, .. } => ([110, 80, 50, 140], if *index { 1.25 } else { 0.7 }),
+        Props::Empty if layer == Layer::IceEdge => ([26, 155, 189, 255], 1.5),
+        Props::Empty if layer == Layer::Wind => ([237, 174, 76, 255], 1.6),
         Props::Empty if layer == Layer::Lakes => ([58, 111, 150, 255], 1.),
         Props::Empty => ([28, 36, 42, 255], 1.),
     }
@@ -589,7 +594,12 @@ mod tests {
             .source()
             .to_vec();
         let start = Instant::now();
-        let terrain = AtlasTerrain::from_source(&source, Some(epoch)).unwrap();
+        let month = std::env::var("ATLAS_MONTH").ok().map(|m| {
+            daena_physical::engine::OrbitalMonth::try_from(m.parse::<u8>().unwrap()).unwrap()
+        });
+        let terrain = AtlasTerrain::from_source(&source, Some(epoch))
+            .unwrap()
+            .for_month(month);
         let vectors = TerrainVectors::new(&terrain);
         let surface = terrain.surface();
         println!(
@@ -644,6 +654,10 @@ mod tests {
                     surface.neighbors(i as u32).into_iter().any(|n| surface.ocean(n)),
                     (surface.elevation_mm[i] - surface.sea_level_mm) as f64 / 1000.
                 );
+                if let Some(s)=climate.season {
+                    let [east,north]=surface.wind_ms(direction, month);
+                    println!("season={k} air={:.2} snow={:.3} rain={:.2} days={:.3} east={east:.2} north={north:.2}", s.temperature_c,s.snow,s.precipitation_mm,s.days);
+                }
                 Some((k, point))
             })
             .collect();
@@ -667,7 +681,8 @@ mod tests {
                             .unwrap();
                     }
                 }
-                let request = tile_request(z, x, y);
+                let mut request = tile_request(z, x, y);
+                request.season_month = month;
                 let start = Instant::now();
                 let _ = render(
                     &request,
@@ -914,6 +929,68 @@ mod tests {
         let pixels = rgba.as_chunks::<4>().0;
         assert!(pixels.contains(&center));
         assert!(pixels.contains(&[81, 135, 144, 255]));
+    }
+
+    #[test]
+    fn regional_seasons_share_the_cached_epoch_and_match_studio() {
+        let terrain = terrain_fixture();
+        let vectors = TerrainVectors::new(terrain);
+        let a = Some(4.try_into().unwrap());
+        let b = Some(10.try_into().unwrap());
+        let z = 3;
+        let site = super::super::seasonal_pack_site(terrain);
+        let (lat, lon) = terrain.surface().cell_lat_lon_degrees(site);
+        let (x, y) = super::super::lon_lat_to_tile(lon, lat, z);
+
+        // Deliberately supply a different view of the cached terrain.
+        let cached = terrain.for_month(a);
+        let export = |r: &AtlasRenderRequest| {
+            crate::render_captured(
+                &[],
+                b"season-fixture",
+                r,
+                None,
+                None,
+                &[],
+                None,
+                Some(crate::RenderCapture {
+                    content_generation: 1,
+                    terrain: Some((&cached, &vectors)),
+                }),
+                &mut NoopProgress,
+            )
+            .unwrap()
+        };
+        let mut bases = Vec::new();
+        let mut edges = Vec::new();
+        for month in [None, a, b] {
+            let mut r = tile_request(z, x, y);
+            r.season_month = month;
+            let view = terrain.for_month(month);
+            let tile = render_terrain_tile_png(&view, TerrainStyle::Imagery, z, x, y, 1).unwrap();
+            let base = export(&r).rgba;
+            assert!(base == encode::decode_png(&tile).unwrap().rgba);
+            r.active_layer_ids.push("ice-edge".into());
+            let edge = export(&r).rgba;
+            edges.push(base != edge);
+            r.active_layer_ids.push("wind".into());
+            let arrows = export(&r);
+            assert!(arrows.rgba != edge);
+            let decoded = encode::decode_png(&arrows.png).unwrap();
+            let provenance: serde_json::Value =
+                serde_json::from_str(&decoded.comment.unwrap()).unwrap();
+            assert_eq!(
+                provenance.get("season_month").and_then(|v| v.as_u64()),
+                month.map(|m| u64::from(u8::from(m)))
+            );
+            if let Ok(dir) = std::env::var("ATLAS_REVIEW_DIR") {
+                let m = month.map_or(0, u8::from);
+                std::fs::write(format!("{dir}/polar-{m}.png"), arrows.png).unwrap();
+            }
+            bases.push(base);
+        }
+        assert!(bases[1] != bases[2]);
+        assert!(edges[1] || edges[2]);
     }
 
     #[test]

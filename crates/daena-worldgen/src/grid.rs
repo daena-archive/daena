@@ -329,8 +329,8 @@ impl CubeSphere {
     /// A tap that leaves through a cube corner does not exist: inside that
     /// corner the stencil is bilinear, and it blends across the last cell
     /// before the corner so the value and the slope stay continuous.
-    pub fn bicubic_stencil(&self, p: [f64; 3]) -> ([u32; 16], [f64; 16]) {
-        let (face, fx, fy) = self.face_coords(p);
+    pub fn bicubic_stencil(&self, p: impl Into<CubePoint>) -> ([u32; 16], [f64; 16]) {
+        let (face, fx, fy) = p.into().coords(self.n);
         let alpha = corner_bicubic_weight(fx, fy, self.n as f64);
         if alpha <= 0.0 {
             return pack_bilinear(self.bilinear_stencil_at(face, fx, fy));

@@ -38,7 +38,7 @@ assert.equal(
 const imagery = {
   styleId: "daena-atlas-imagery",
   maxZoom: 12,
-  layers: ["rivers", "streams", "coastlines", "lakes", "contours", "graticule"].map((id) => ({
+  layers: ["rivers", "streams", "coastlines", "lakes", "contours", "graticule", "ice-edge", "wind"].map((id) => ({
     id,
     name: id,
     role: id,
@@ -48,7 +48,10 @@ const imagery = {
 const elevation = {
   ...imagery,
   styleId: "daena-atlas-relief",
-  layers: imagery.layers.map((layer) => ({ ...layer, defaultVisible: layer.id !== "graticule" })),
+  layers: imagery.layers.map((layer) => ({
+    ...layer,
+    defaultVisible: !["ice-edge", "wind", "graticule"].includes(layer.id),
+  })),
 };
 const overlay = "00000000-0000-4000-8000-000000000002";
 const initial = terrainLayers(imagery);
@@ -202,7 +205,26 @@ const toggle = async (label) => {
 };
 await toggle("Hide streams");
 await toggle("Show contours");
+await toggle("Show wind");
+await toggle("Show ice-edge");
 assert.equal(opens.length, 2);
+assert.equal(left.api.exportView().seasonMonth, undefined);
+const seasons = left.target.querySelector('[aria-label="Season"]');
+assert.equal(seasons.options.length, 13);
+assert.match(seasons.options[4].textContent, /90°/);
+await choose(seasons, "4");
+assert.equal(opens.at(-1).seasonMonth, 4);
+assert.deepEqual(
+  left.map
+    .getLayers()
+    .getArray()
+    .slice(7, 9)
+    .map((l) => l.getVisible()),
+  [true, true],
+);
+assert.equal(right.api.exportView().seasonMonth, undefined);
+await toggle("Hide ice-edge");
+await toggle("Hide wind");
 let finishStatus;
 project.atlasStudioStatus = () => new Promise((resolve) => (finishStatus = resolve));
 polls[0]();
@@ -264,20 +286,29 @@ for (const expected of [[overlay, "contours", "rivers"], [overlay], []]) {
   await click("Save preset");
   const preset = presets.at(-1);
   assert.equal(preset.time.offsetYears, -8000);
+  assert.equal(seed.seasonMonth, 4);
+  assert.equal(preset.seasonMonth, 4);
   assert.equal(preset.layerSelectionVersion, 2);
   assert.deepEqual(preset.viewport.extent, seed.extent);
   assert.deepEqual(preset.activeLayerIds, expected);
   await click("Use legacy export layers");
   assert.match(panel.target.textContent, /Imagery prints in Elevation/);
-  await choose(panel.target.querySelector(".atlas-panel label select"), preset.id);
+  await choose(panel.target.querySelector('[aria-label="Export preset"]'), preset.id);
   assert.ok(panel.target.querySelector('[aria-label="Show streams"]'));
   await click("Render");
+  assert.equal(renders.at(-1).seasonMonth, 4);
   assert.equal(renders.at(-1).widthPx, 4096);
   assert.equal(renders.at(-1).heightPx, 3072);
   assert.equal(renders.at(-1).projection, "web-mercator");
   assert.equal(renders.at(-1).schemaVersion, 2);
   assert.deepEqual(renders.at(-1).activeLayerIds, expected);
   const save = [...panel.target.querySelectorAll("button")].find((button) => button.textContent.trim() === "Save");
+  assert.ok(!save.disabled);
+  const exportSeason = panel.target.querySelector('[aria-label="Export season"]');
+  assert.equal(exportSeason.value, "4");
+  await choose(exportSeason, "10");
+  assert.ok(save.disabled);
+  await choose(exportSeason, "4");
   assert.ok(!save.disabled);
   panel.target.querySelector('[aria-label="Show streams"]').click();
   await tick();
@@ -292,6 +323,7 @@ for (const expected of [[overlay, "contours", "rivers"], [overlay], []]) {
   assert.equal(left.api.exportView().styleId, elevation.styleId);
   await choose(presetChooser, preset.id);
   assert.equal(opens.at(-1).styleId, imagery.styleId);
+  assert.equal(opens.at(-1).seasonMonth, 4);
   assert.deepEqual(opens.at(-1).activeLayerIds, expected);
   left.api.refresh();
   await settle();
@@ -313,15 +345,19 @@ for (const expected of [[overlay, "contours", "rivers"], [overlay], []]) {
   ]);
   assert.deepEqual(right.api.exportView().activeLayerIds, [overlay, "rivers", "streams"]);
   left.map.getView().setZoom(0);
-  const world = await attach(Panel, { mapId: "left", seed: left.api.exportView() });
+  const worldSeed = left.api.exportView();
+  worldSeed.activeLayerIds = [...worldSeed.activeLayerIds, "wind", "ice-edge"];
+  const world = await attach(Panel, { mapId: "left", seed: worldSeed });
+  assert.match(world.target.textContent, /Only regional Imagery PNGs/);
   assert.match(world.target.textContent, /Imagery prints in Elevation/);
   const render = [...world.target.querySelectorAll("button")].find((button) => button.textContent.trim() === "Render");
   render.click();
   await settle();
   assert.equal(renders.at(-1).projection, "equirectangular");
+  assert.equal(renders.at(-1).seasonMonth, undefined);
   assert.equal(renders.at(-1).schemaVersion, 2);
   assert.deepEqual(renders.at(-1).activeLayerIds, expected);
-  await choose(world.target.querySelector(".atlas-panel label select"), preset.id);
+  await choose(world.target.querySelector('[aria-label="Export preset"]'), preset.id);
   render.click();
   await settle();
   assert.deepEqual(renders.at(-1).extent, seed.extent);
@@ -332,11 +368,14 @@ for (const expected of [[overlay, "contours", "rivers"], [overlay], []]) {
 // Legacy presets did not record terrain switches. Studio uses that style's defaults.
 const legacy = { ...presets[0], id: crypto.randomUUID(), activeLayerIds: ["ocean", "relief"] };
 delete legacy.layerSelectionVersion;
+delete legacy.seasonMonth;
 presets.push(legacy);
 left.api.updatePresets(presets);
 await tick();
 await choose(left.target.querySelectorAll(".style-field select")[1], legacy.id);
 assert.deepEqual(left.api.exportView().activeLayerIds, [overlay, "rivers", "streams"]);
+assert.equal(left.api.exportView().seasonMonth, undefined);
+await choose(right.target.querySelector('[aria-label="Season"]'), "10");
 // Inspect a channel via the same Enter key path as the desktop map.
 right.map.getPixelFromCoordinate = () => [200, 120];
 const reading = {
@@ -356,7 +395,16 @@ project.atlasStudioInspect = async () => ({
     climate: "forest",
     elevationMm: 20000,
     waterSurfaceMm: 0,
+    windEastMilli: 3200,
+    windNorthMilli: 0,
     terrainClimate: {
+      season: {
+        month: 10,
+        durationMilliDays: 22500,
+        temperatureCentiC: -150,
+        landSnowPpm: 400000,
+        landPrecipitationMm: 24,
+      },
       warmestMonthCentiC: 2750,
       coldestMonthCentiC: -350,
       elevationAdjustmentCentiC: -180,
@@ -377,7 +425,18 @@ const place = right.target.querySelector("#atlas-pane-inspect .place");
 for (const value of ["120 m", "2.3 m", "0.75 m/s", "207 m³/s", "90° from north", "Volcanic rock", "Volcanic arc"]) {
   assert.ok(place.textContent.includes(value), value);
 }
-for (const value of ["27.5 °C", "-3.5 °C", "-1.8 °C", "700 mm/orbit", "1,400 mm/orbit", "0.50"]) {
+for (const value of [
+  "22.5 days",
+  "24 mm/month",
+  "3.2 m/s toward 90°",
+  "-1.5 °C",
+  "27.5 °C",
+  "-3.5 °C",
+  "-1.8 °C",
+  "700 mm/orbit",
+  "1,400 mm/orbit",
+  "0.50",
+]) {
   assert.ok(place.textContent.includes(value), value);
 }
 assert.equal(place.querySelector(".flow-arrow").style.transform, "rotate(90deg)");
@@ -387,7 +446,7 @@ Array.from(right.target.querySelectorAll(".pick-overlay button"))
   .click();
 await tick();
 const details = right.target.querySelector(".place-sheet");
-for (const value of ["Warmest month", "-3.5 °C", "31.0 °C", "Seasonal", "0.50"]) {
+for (const value of ["Month 10", "Regional snow", "Warmest month", "-3.5 °C", "31.0 °C", "Seasonal", "0.50"]) {
   assert.ok(details.textContent.includes(value), value);
 }
 assert.ok(!details.textContent.includes("solstice"));
@@ -407,6 +466,67 @@ await tick();
 assert.equal(right.target.querySelector(".flow-arrow"), null);
 assert.ok(!right.target.textContent.includes("North Fork"));
 assert.ok(right.target.textContent.includes("Volcanic arc"));
+const inland = await project.atlasStudioInspect();
+project.atlasStudioInspect = async () => ({
+  hits: [],
+  surface: {
+    ...inland.surface,
+    river: undefined,
+    geology: undefined,
+    surface: "ice",
+    elevationMm: -2050000,
+    terrainClimate: {
+      ...inland.surface.terrainClimate,
+      season: {
+        month: 10,
+        durationMilliDays: 32500,
+        temperatureCentiC: -2230,
+        seaIcePpm: 815000,
+        seaIceThicknessMm: 1560,
+      },
+    },
+  },
+});
+right.target.querySelector("#atlas-studio-map").dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter" }));
+await settle();
+const marine = right.target.querySelector("#atlas-pane-inspect .place");
+for (const value of ["2050 m below water", "1.56 m", "82%", "-22.3 °C"]) {
+  assert.ok(marine.textContent.includes(value), marine.textContent);
+}
+assert.ok(!marine.textContent.includes("Regional snow"));
+// Keep the pinned site and re-read it through the new session token.
+const winterSample = await project.atlasStudioInspect();
+const samples = [];
+project.atlasStudioInspect = async (token, lng, lat) => {
+  samples.push({ token, lng, lat });
+  return {
+    hits: [],
+    surface: {
+      ...winterSample.surface,
+      surface: "ocean",
+      terrainClimate: {
+        ...winterSample.surface.terrainClimate,
+        season: {
+          ...winterSample.surface.terrainClimate.season,
+          month: 4,
+          temperatureCentiC: 620,
+          seaIcePpm: 0,
+          seaIceThicknessMm: 0,
+        },
+      },
+    },
+  };
+};
+const rightSeason = right.target.querySelector('[aria-label="Season"]');
+await choose(rightSeason, "4");
+assert.ok(marine.textContent.includes("6.2 °C"));
+assert.ok(!marine.textContent.includes("1.56 m"));
+assert.ok(right.target.querySelector(".pick-overlay"));
+await choose(rightSeason, "5");
+assert.equal(samples.length, 2);
+assert.notEqual(samples[0].token, samples[1].token);
+assert.equal(samples[0].lng, samples[1].lng);
+assert.equal(samples[0].lat, samples[1].lat);
 await unmount(left.component);
 await unmount(right.component);
 // A feature inserted later (or reinserted during an edit) cannot cover a higher layer.

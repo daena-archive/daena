@@ -19,7 +19,7 @@ mod vectors;
 
 use std::sync::{Arc, Mutex};
 
-use daena_physical::engine::{decode_source, ToolSurface, TOOL_SURFACE_NONE};
+use daena_physical::engine::{decode_source, CubePoint, ToolSurface, TOOL_SURFACE_NONE};
 use daena_physical::PhysicalError;
 use rayon::prelude::*;
 
@@ -42,7 +42,16 @@ pub enum TerrainCover {
 }
 
 /// Canonical elevations, relief, and the terrain-domain octaves for one surface.
+#[derive(Clone)]
 pub struct AtlasTerrain {
+    data: Arc<TerrainData>,
+    month: Option<daena_physical::engine::OrbitalMonth>,
+}
+
+// All immutable geography and derived stream caches are shared across
+// simultaneous Studio views and exports of different orbital months.
+#[doc(hidden)]
+pub struct TerrainData {
     surface: Arc<ToolSurface>,
     elevation_m: Vec<f32>,
     relief_m: Vec<f32>,
@@ -125,6 +134,7 @@ struct IceSample {
     extent: f64,
     lead: f64,
     floe: f64,
+    thickness_m: Option<f64>,
 }
 
 #[derive(Clone, Copy)]
@@ -135,7 +145,24 @@ struct TerrainSample {
     lake: Option<LakeSample>,
 }
 
+impl std::ops::Deref for AtlasTerrain {
+    type Target = TerrainData;
+    fn deref(&self) -> &TerrainData {
+        &self.data
+    }
+}
+
 impl AtlasTerrain {
+    /// A view of the same epoch. Shares terrain, vectors' source data and
+    /// the surface across all months. None restores the annual overview.
+    #[must_use]
+    pub fn for_month(&self, month: Option<daena_physical::engine::OrbitalMonth>) -> Self {
+        Self {
+            data: self.data.clone(),
+            month,
+        }
+    }
+
     /// Snapshot `surface` and seed the terrain domain from `identity` bytes.
     #[must_use]
     pub fn new(surface: Arc<ToolSurface>, identity: &[u8]) -> Self {
@@ -233,39 +260,42 @@ impl AtlasTerrain {
             })
             .collect();
         Self {
-            sea_m,
-            sea_level_mm: surface.sea_level_mm,
-            radius_m,
-            surface,
-            elevation_m,
-            relief_m,
-            amplitude_m,
-            ocean,
-            ice,
-            wet,
-            lake_level_mm,
-            veg_smooth,
-            slope_q,
-            cell_size_m,
-            seed,
-            octaves,
-            ice_interior,
-            ice_octaves,
-            ice_sheet_octaves,
-            ice_surface_octaves,
-            sea_ice_octaves,
-            patch_octaves,
-            micro_octaves,
-            gully_octaves,
-            cover_warp,
-            cover_octaves,
-            grain_octaves,
-            green_hue_octaves,
-            snow_octaves,
-            beach_octaves,
-            half,
-            rivers,
-            stream_cache: Mutex::new(streams::StreamCache::new()),
+            month: None,
+            data: Arc::new(TerrainData {
+                sea_m,
+                sea_level_mm: surface.sea_level_mm,
+                radius_m,
+                surface,
+                elevation_m,
+                relief_m,
+                amplitude_m,
+                ocean,
+                ice,
+                wet,
+                lake_level_mm,
+                veg_smooth,
+                slope_q,
+                cell_size_m,
+                seed,
+                octaves,
+                ice_interior,
+                ice_octaves,
+                ice_sheet_octaves,
+                ice_surface_octaves,
+                sea_ice_octaves,
+                patch_octaves,
+                micro_octaves,
+                gully_octaves,
+                cover_warp,
+                cover_octaves,
+                grain_octaves,
+                green_hue_octaves,
+                snow_octaves,
+                beach_octaves,
+                half,
+                rivers,
+                stream_cache: Mutex::new(streams::StreamCache::new()),
+            }),
         }
     }
 
@@ -435,7 +465,14 @@ impl AtlasTerrain {
     fn row_fields(&self, direction: [f64; 3], ground_m: f64, row: &mut RowDetail) -> TerrainSample {
         let p = unit(direction);
         let parts = self.elevation_parts(p, ground_m, true, row);
-        self.classify_weights(p, parts.height, parts.cells, parts.weights, ground_m)
+        self.classify_weights(
+            p,
+            parts.point,
+            parts.height,
+            parts.cells,
+            parts.weights,
+            ground_m,
+        )
     }
 
     fn elevation_parts(
@@ -500,8 +537,10 @@ impl AtlasTerrain {
     }
 
     fn sample_parts(&self, p: [f64; 3], ground_m: f64, row: &mut RowDetail) -> SampleParts {
-        let (canon, amplitude) = self.base_fields(p);
-        let (cells, weights) = self.surface.bilinear_stencil(p);
+        // Share a projection across the elevation, cover and climate grids.
+        let point = CubePoint::from(p);
+        let (canon, amplitude) = self.base_fields(p, point);
+        let (cells, weights) = self.surface.bilinear_stencil(point);
         let mut relief = 0.0;
         let mut nearest = cells[0];
         let mut nearest_w = -1.0;
@@ -528,6 +567,7 @@ impl AtlasTerrain {
                     row,
                 );
         SampleParts {
+            point,
             height,
             canon,
             amplitude,
@@ -549,8 +589,9 @@ impl AtlasTerrain {
     #[must_use]
     pub fn classify(&self, direction: [f64; 3], height: f64) -> (TerrainCover, bool) {
         let p = unit(direction);
-        let (cells, weights) = self.surface.bilinear_stencil(p);
-        let sample = self.classify_weights(p, height, cells, weights, 0.0);
+        let point = CubePoint::from(p);
+        let (cells, weights) = self.surface.bilinear_stencil(point);
+        let sample = self.classify_weights(p, point, height, cells, weights, 0.0);
         (sample.cover, sample.ice.extent >= 0.5)
     }
 
@@ -561,6 +602,7 @@ impl AtlasTerrain {
     fn classify_weights(
         &self,
         p: [f64; 3],
+        point: CubePoint,
         height: f64,
         cells: [u32; 4],
         weights: [f64; 4],
@@ -576,7 +618,7 @@ impl AtlasTerrain {
             TerrainCover::Land
         };
         let ice = match cover {
-            TerrainCover::Ocean => imagery::pack_ice(self, p, ground_m, cells, weights),
+            TerrainCover::Ocean => imagery::pack_ice(self, p, point, ground_m, cells, weights),
             TerrainCover::Lake => IceSample::default(),
             TerrainCover::Land => {
                 let weight = ice_weight_of(self, cells, weights);
@@ -774,8 +816,9 @@ impl AtlasTerrain {
     }
 
     fn canon_and_relief(&self, p: [f64; 3]) -> (f64, f64) {
-        let (canon, _) = self.base_fields(p);
-        let (cells, weights) = self.surface.bilinear_stencil(p);
+        let point = p.into();
+        let (canon, _) = self.base_fields(p, point);
+        let (cells, weights) = self.surface.bilinear_stencil(point);
         let mut relief = 0.0;
         for slot in 0..4 {
             relief += weights[slot] * f64::from(self.relief_m[cells[slot] as usize]);
@@ -783,8 +826,8 @@ impl AtlasTerrain {
         (canon, relief)
     }
 
-    fn base_fields(&self, p: [f64; 3]) -> (f64, f64) {
-        blend_face_samples(&self.surface, p, |q| {
+    fn base_fields(&self, p: [f64; 3], point: CubePoint) -> (f64, f64) {
+        blend_face_samples(&self.surface, p, point, |q| {
             let (cells, weights) = self.surface.bicubic_stencil(q);
             let mut height = 0.;
             for slot in 0..16 {
@@ -809,7 +852,7 @@ impl AtlasTerrain {
 
     #[cfg(test)]
     fn amplitude_at(&self, p: [f64; 3]) -> f64 {
-        self.base_fields(p).1
+        self.base_fields(p, p.into()).1
     }
 
     fn detail(&self, p: [f64; 3], ground_m: f64, input: DetailInput, row: &mut RowDetail) -> f64 {
@@ -879,7 +922,7 @@ impl AtlasTerrain {
     #[cfg(test)]
     fn terrain_detail_pair(&self, direction: [f64; 3], ground_m: f64) -> (f64, f64) {
         let p = unit(direction);
-        let amplitude = self.base_fields(p).1;
+        let amplitude = self.base_fields(p, p.into()).1;
         let (cells, weights) = self.surface.bilinear_stencil(p);
         let mut relief = 0.0;
         for slot in 0..4 {
@@ -1185,14 +1228,15 @@ fn quantized_uphill(
 fn blend_face_samples(
     surface: &ToolSurface,
     p: [f64; 3],
-    sample: impl Fn([f64; 3]) -> (f64, f64),
+    point: CubePoint,
+    sample: impl Fn(CubePoint) -> (f64, f64),
 ) -> (f64, f64) {
     let a = p.map(f64::abs);
     let band = 0.65 / f64::from(surface.resolution());
     let largest = a[0].max(a[1]).max(a[2]);
     let second = a[0].min(a[1]).max(a[0].max(a[1]).min(a[2]));
     if largest - second >= band {
-        return sample(p);
+        return sample(point);
     }
     let mut sum = (0., 0.);
     let mut total = 0.;
@@ -1214,7 +1258,7 @@ fn blend_face_samples(
             q[i] += shift.copysign(p[i]);
             q[j] -= shift.copysign(p[j]);
         }
-        let (height, amplitude) = sample(unit(q));
+        let (height, amplitude) = sample(unit(q).into());
         sum.0 += weight * height;
         sum.1 += weight * amplitude;
         total += weight;
@@ -1223,7 +1267,7 @@ fn blend_face_samples(
 }
 
 fn canonical_height(surface: &ToolSurface, elevation_m: &[f32], p: [f64; 3]) -> f64 {
-    blend_face_samples(surface, p, |q| {
+    blend_face_samples(surface, p, p.into(), |q| {
         let (cells, weights) = surface.bicubic_stencil(q);
         let mut canon = 0.;
         for slot in 0..16 {
@@ -1491,6 +1535,7 @@ struct RowDetail {
 }
 
 struct SampleParts {
+    point: CubePoint,
     height: f64,
     canon: f64,
     amplitude: f64,
@@ -1508,6 +1553,21 @@ fn unit(p: [f64; 3]) -> [f64; 3] {
     } else {
         [p[0] / len, p[1] / len, p[2] / len]
     }
+}
+
+#[cfg(test)]
+fn seasonal_pack_site(terrain: &AtlasTerrain) -> u32 {
+    let surface = terrain.surface();
+    let a = 4.try_into().unwrap();
+    let b = 10.try_into().unwrap();
+    (0..surface.cell_count() as u32)
+        .find(|&i| {
+            let p = surface.direction_of(i);
+            surface.ocean(i)
+                && p[2].abs() < 0.99
+                && (surface.sea_ice(p, a)[0] >= 0.5) != (surface.sea_ice(p, b)[0] >= 0.5)
+        })
+        .expect("pack crossing between solstices")
 }
 
 #[cfg(test)]

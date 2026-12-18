@@ -118,6 +118,7 @@ pub struct AtlasStudioSessionStatus {
     pub current_content_generation: Option<i64>,
     pub style_id: String,
     pub offset_years: i64,
+    pub season_month: Option<daena_physical::engine::OrbitalMonth>,
     pub time_kind: String,
     pub authored_year: Option<i64>,
     pub active_layer_ids: Vec<String>,
@@ -187,8 +188,27 @@ struct TerrainKey {
     project_id: String,
     map_entity_id: String,
     physical_identity: String,
-    content_generation: i64,
     normalized_epoch: i64,
+}
+
+impl TerrainKey {
+    // The validated identity includes the source, planet and historical
+    // forcing. Layers, presets and month belong to the view. Saving a
+    // preset advances the project generation without changing terrain.
+    fn from_snapshot(
+        project: &str,
+        snapshot: &daena_core::maps::atlas::AtlasRenderSnapshot,
+    ) -> Result<Self, String> {
+        Ok(Self {
+            project_id: project.into(),
+            map_entity_id: snapshot.map_entity_id.clone(),
+            physical_identity: snapshot.identity.clone(),
+            normalized_epoch: daena_physical::history::normalize_epoch_offset(
+                snapshot.request.offset_years,
+            )
+            .map_err(|error| error.to_string())?,
+        })
+    }
 }
 
 struct CachedTerrain {
@@ -429,19 +449,7 @@ impl AtlasStudioManager {
         project: &str,
         snapshot: &daena_core::maps::atlas::AtlasRenderSnapshot,
     ) -> Option<(Arc<AtlasTerrain>, Arc<TerrainVectors>)> {
-        let epoch =
-            daena_physical::history::normalize_epoch_offset(snapshot.request.offset_years).ok()?;
-        let key = self
-            .terrains
-            .keys()
-            .rev()
-            .find(|key| {
-                key.project_id == project
-                    && key.map_entity_id == snapshot.map_entity_id
-                    && key.physical_identity == snapshot.identity
-                    && key.normalized_epoch == epoch
-            })?
-            .clone();
+        let key = TerrainKey::from_snapshot(project, snapshot).ok()?;
         self.terrain(&key)
     }
 
@@ -613,6 +621,7 @@ fn status_from(
         time_kind: session.time_kind.clone(),
         authored_year: session.authored_year,
         active_layer_ids: session.scene.active_layer_ids.clone(),
+        season_month: session.scene.season_month,
         projection: daena_atlas::studio::STUDIO_PROJECTION_ID.to_string(),
         stage: "ready".into(),
         error: None,
@@ -759,6 +768,7 @@ fn tile_cache_kind(layer: Option<TerrainVectorLayer>) -> u8 {
         Some(TerrainVectorLayer::Contours) => 4,
         Some(TerrainVectorLayer::Streams) => 5,
         Some(TerrainVectorLayer::IceEdge) => 6,
+        Some(TerrainVectorLayer::Wind) => 7,
     }
 }
 
@@ -1294,16 +1304,7 @@ pub async fn project_atlas_studio_open(
         let generation = generation.ok_or_else(|| {
             format!("{CODE_STUDIO_TILE_FAILED}: atlas studio terrain generation is missing")
         })?;
-        let normalized_epoch =
-            daena_physical::history::normalize_epoch_offset(capture.session.offset_years)
-                .map_err(|error| error.to_string())?;
-        let terrain_key = TerrainKey {
-            project_id: project_id.clone(),
-            map_entity_id: capture.session.map_entity_id.clone(),
-            physical_identity: capture.snapshot.identity.clone(),
-            content_generation: capture.snapshot.content_generation,
-            normalized_epoch,
-        };
+        let terrain_key = TerrainKey::from_snapshot(&project_id, &capture.snapshot)?;
         let cached = studio
             .lock()
             .map_err(|_| "atlas studio state is unavailable".to_string())?
@@ -1342,8 +1343,9 @@ pub async fn project_atlas_studio_open(
             studio.remember_terrain(terrain_key, built.0.clone(), built.1.clone());
             built
         };
+        // Keep the cached epoch independent of the immutable session month.
         SessionBody::Terrain {
-            terrain,
+            terrain: Arc::new(terrain.for_month(capture.scene.season_month)),
             vectors,
             style: terrain_style,
         }
@@ -1805,6 +1807,15 @@ mod tests {
         )))
         .unwrap();
         assert!(prefetched.prefetch);
+        for layer in [TerrainVectorLayer::Wind, TerrainVectorLayer::IceEdge] {
+            let tile = parse_studio_tile_request(&get(&format!(
+                "atlas-studio://localhost/{token}/3/2/1.{}.json",
+                layer.id()
+            )))
+            .unwrap();
+            assert_eq!(tile.layer, Some(layer));
+            assert_ne!(tile_cache_kind(tile.layer), tile_cache_kind(None));
+        }
 
         let post = tauri::http::Request::builder()
             .method("POST")
@@ -1862,6 +1873,62 @@ mod tests {
         );
         drop(prefetch);
         assert_eq!(*gate.active.lock().unwrap(), 0);
+    }
+
+    #[test]
+    fn seasonal_views_reuse_terrain_after_a_project_edit_but_isolate_other_epochs() {
+        use daena_physical::{
+            engine::{generate, Settings, WorldPreset},
+            NoopProgress,
+        };
+        let settings = Settings::from_parts(
+            831_429,
+            WorldPreset::Earthlike,
+            32,
+            daena_physical::DEFAULT_RADIUS_METRES,
+            290_000,
+            daena_physical::planetary::PlanetaryConfiguration::earth_like(),
+        );
+        let world = generate(settings, &mut NoopProgress).unwrap();
+        let root = std::env::temp_dir().join(format!("daena-season-cache-{}", Uuid::new_v4()));
+        let project = root.to_str().unwrap();
+        let store = daena_core::ProjectStore::open_directory(&root).unwrap();
+        let accepted = store
+            .accept_physical_map(
+                "Seasonal view".into(),
+                world.source().to_vec(),
+                world.generation().unwrap().clone(),
+                None,
+            )
+            .unwrap();
+        let map = accepted.entity.id;
+        let mut request = AtlasStudioSessionRequestV1::iteration_1(&map);
+        request.schema_version = daena_atlas::request::TERRAIN_SELECTION_VERSION;
+        request.active_layer_ids = vec!["wind".into()];
+        let annual = capture_studio_session(&store, request.clone())
+            .unwrap()
+            .snapshot;
+        let key = TerrainKey::from_snapshot(project, &annual).unwrap();
+        let terrain = Arc::new(AtlasTerrain::from_source(&annual.source_bytes, None).unwrap());
+        let vectors = Arc::new(TerrainVectors::new(&terrain));
+        let mut manager = AtlasStudioManager::default();
+        manager.remember_terrain(key, terrain.clone(), vectors.clone());
+        store
+            .update_entity(map, Some("Renamed".into()), None)
+            .unwrap();
+        request.season_month = Some(10.try_into().unwrap());
+        let mut seasonal = capture_studio_session(&store, request).unwrap().snapshot;
+        assert!(seasonal.content_generation > annual.content_generation);
+        let (cached, lines) = manager.export_terrain(project, &seasonal).unwrap();
+        assert!(Arc::ptr_eq(&cached, &terrain));
+        assert!(Arc::ptr_eq(&lines, &vectors));
+        seasonal.request.offset_years = -21_000;
+        assert!(manager.export_terrain(project, &seasonal).is_none());
+        seasonal.request.offset_years = 0;
+        seasonal.identity.push_str("-changed");
+        assert!(manager.export_terrain(project, &seasonal).is_none());
+        drop(store);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

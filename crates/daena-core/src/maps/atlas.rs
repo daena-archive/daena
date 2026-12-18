@@ -75,6 +75,8 @@ pub struct AtlasStudioSessionRequestV1 {
     pub schema_version: u32,
     pub map_entity_id: String,
     pub offset_years: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub season_month: Option<daena_physical::engine::OrbitalMonth>,
     pub algorithm_version: u32,
     pub level: DetailLevel,
     pub variant: u32,
@@ -91,6 +93,7 @@ impl AtlasStudioSessionRequestV1 {
             schema_version: ATLAS_STUDIO_SESSION_SCHEMA_VERSION,
             map_entity_id: map_entity_id.into(),
             offset_years: 0,
+            season_month: None,
             algorithm_version: daena_atlas::ATLAS_DETAIL_ALGORITHM_VERSION,
             level: DetailLevel::Standard,
             variant: 0,
@@ -157,6 +160,9 @@ impl AtlasStudioSessionRequestV1 {
             }
             _ => return Err(studio_invalid("unsupported atlas studio time kind")),
         }
+        if self.season_month.is_some() && self.schema_version != TERRAIN_SELECTION_VERSION {
+            return Err(studio_invalid("season selection requires terrain layers"));
+        }
         let mut layers = self.active_layer_ids.clone();
         if self.schema_version == TERRAIN_SELECTION_VERSION {
             validate_terrain_layers(&self.style_id, &layers)
@@ -173,6 +179,7 @@ impl AtlasStudioSessionRequestV1 {
             schema_version: self.schema_version,
             map_entity_id: self.map_entity_id,
             offset_years: self.offset_years,
+            season_month: self.season_month,
             algorithm_version: daena_atlas::ATLAS_DETAIL_ALGORITHM_VERSION,
             level: self.level,
             variant: 0,
@@ -201,6 +208,7 @@ impl AtlasStudioSessionRequestV1 {
         AtlasStudioSceneRequestV1 {
             schema_version: self.schema_version,
             offset_years: self.offset_years,
+            season_month: self.season_month,
             algorithm_version: self.algorithm_version,
             level: self.level,
             variant: self.variant,
@@ -320,13 +328,16 @@ fn terrain_capability(style_id: &str) -> Option<TerrainStyleCapability> {
             id: role.into(),
             role: role.into(),
             name: match role {
+                "ice-edge" => "Ice edge".into(),
+                "wind" => "Wind".into(),
                 "streams" => "Streams".into(),
                 "coastlines" => "Coastline".into(),
                 "contours" => "Contours".into(),
                 _ => role_name(role),
             },
             default_visible: matches!(role, "rivers" | "streams")
-                || (style == TerrainStyle::Relief && role != "graticule"),
+                || (style == TerrainStyle::Relief
+                    && matches!(role, "coastlines" | "lakes" | "contours")),
         })
         .collect();
     Some(TerrainStyleCapability {
@@ -534,6 +545,15 @@ pub fn validate_presets(value: &Value) -> Result<(), CoreError> {
             _ => {
                 return Err(CoreError::Validation(
                     "unsupported atlas preset time kind".into(),
+                ));
+            }
+        }
+        if let Some(month) = object.get("seasonMonth") {
+            if !object.contains_key("layerSelectionVersion")
+                || !matches!(month.as_u64(), Some(1..=12))
+            {
+                return Err(CoreError::Validation(
+                    "terrain presets require an orbital month from 1 to 12".into(),
                 ));
             }
         }
@@ -1729,6 +1749,18 @@ mod tests {
         .unwrap();
         assert_eq!(studio.session.offset_years, 0);
         assert_eq!(studio.scene.style_id, "daena-atlas-relief");
+        let mut seasonal = studio.session;
+        seasonal.schema_version = TERRAIN_SELECTION_VERSION;
+        seasonal.active_layer_ids = vec!["ice-edge".into(), "wind".into()];
+        seasonal.season_month = Some(10.try_into().unwrap());
+        seasonal.offset_years = -21_000;
+        let historical = capture_studio_session(&store, seasonal.clone()).unwrap();
+        assert_eq!(historical.scene.season_month, seasonal.season_month);
+        assert_eq!(
+            historical.snapshot.request.season_month,
+            seasonal.season_month
+        );
+        assert_eq!(historical.scene.offset_years, seasonal.offset_years);
         assert_eq!(store.content_generation().unwrap(), after);
         let mut foreign = AtlasStudioSessionRequestV1::iteration_1(&accepted.entity.id);
         foreign.style_id = "daena-atlas-antique".into();
@@ -1790,9 +1822,19 @@ mod tests {
                 "output": {"format": "png"}
             })
         };
-        let value = serde_json::json!({"schemaVersion": 1, "presets": [
-            preset(vec![]), preset(vec!["contours", "rivers", "00000000-0000-4000-8000-000000000002"]),
+        let mut value = serde_json::json!({"schemaVersion": 1, "presets": [
+            preset(vec![]), preset(vec!["contours","ice-edge","wind", "rivers", "00000000-0000-4000-8000-000000000002"]),
         ]});
+        value["presets"][1]["seasonMonth"] = serde_json::json!(10);
+        for bad in [
+            serde_json::json!(0),
+            serde_json::json!(13),
+            serde_json::json!(1.5),
+        ] {
+            let mut invalid = value.clone();
+            invalid["presets"][1]["seasonMonth"] = bad;
+            assert!(validate_presets(&invalid).is_err());
+        }
         let mut invalid = value.clone();
         invalid["presets"][0]["viewport"]["extent"]["northLatMicro"] =
             serde_json::json!(90_000_000);
@@ -1850,15 +1892,18 @@ mod tests {
             .unwrap()
             .active_layer_ids
             .is_empty());
+        session.season_month = Some(4.try_into().unwrap());
+        assert!(session.clone().normalize().is_err());
         session.schema_version = 2;
         for roles in [
             vec!["contours", "rivers", overlay],
             vec![],
-            vec!["streams", "coastlines", "graticule"],
+            vec!["streams", "coastlines", "graticule", "ice-edge", "wind"],
         ] {
             session.active_layer_ids = roles.iter().map(|id| id.to_string()).collect();
             let normalized = session.clone().normalize().unwrap();
             let render = normalized.as_render_request().unwrap();
+            assert_eq!(render.season_month, session.season_month);
             assert_eq!(render.active_layer_ids, normalized.active_layer_ids);
             assert_eq!(render.active_layer_ids.len(), roles.len());
             assert!(render.layer_enabled("relief"));
@@ -1869,6 +1914,8 @@ mod tests {
                 "rivers",
                 "coastlines",
                 "graticule",
+                "ice-edge",
+                "wind",
                 overlay,
             ] {
                 assert_eq!(render.layer_enabled(role), roles.contains(&role));

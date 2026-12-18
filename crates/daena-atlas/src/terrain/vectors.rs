@@ -33,6 +33,7 @@ const COORD_SCALE: f64 = 1_000_000.0;
 pub enum TerrainVectorLayer {
     Coastline,
     IceEdge,
+    Wind,
     Lakes,
     Rivers,
     Contours,
@@ -40,11 +41,12 @@ pub enum TerrainVectorLayer {
 }
 
 impl TerrainVectorLayer {
-    /// Parse a tile suffix: `coastline`, `ice-edge`, `lakes`, `rivers`, `streams`, or `contours`.
+    /// Parse a tile suffix: `coastline`, `ice-edge`, `wind`, `lakes`, `rivers`, `streams`, or `contours`.
     #[must_use]
     pub fn from_id(id: &str) -> Option<Self> {
         match id {
             "ice-edge" => Some(Self::IceEdge),
+            "wind" => Some(Self::Wind),
             "coastline" => Some(Self::Coastline),
             "lakes" => Some(Self::Lakes),
             "rivers" => Some(Self::Rivers),
@@ -59,6 +61,7 @@ impl TerrainVectorLayer {
     pub fn id(self) -> &'static str {
         match self {
             Self::IceEdge => "ice-edge",
+            Self::Wind => "wind",
             Self::Coastline => "coastline",
             Self::Lakes => "lakes",
             Self::Rivers => "rivers",
@@ -163,6 +166,7 @@ pub(super) fn draw_tile(
 ) -> Result<Vec<Drawn>, AtlasError> {
     validate_tile(z, x, y)?;
     let drawn = match layer {
+        TerrainVectorLayer::Wind => wind_arrows(terrain, z, x, y),
         TerrainVectorLayer::IceEdge => ice_edge(terrain, z, x, y),
         TerrainVectorLayer::Coastline => coastline(terrain, z, x, y),
         TerrainVectorLayer::Lakes => lakes(terrain, z, x, y),
@@ -309,6 +313,47 @@ fn coastline(terrain: &AtlasTerrain, z: u32, x: u32, y: u32) -> Vec<Drawn> {
         return Vec::new();
     }
     finish_lattice(z, x, y, &march(&nodes, &fields), Props::Empty)
+}
+
+// A world-aligned lattice keeps whole arrows within a tile. Mercator
+// preserves angles, with north pointing towards decreasing pixel y.
+fn wind_arrows(terrain: &AtlasTerrain, z: u32, x: u32, y: u32) -> Vec<Drawn> {
+    let mut arrows = Vec::with_capacity(16);
+    let world = mercator_world_px(z);
+    for row in 0..4 {
+        for col in 0..4 {
+            let gx = f64::from(x) * TILE_PX + f64::from(32 + 64 * col);
+            let gy = f64::from(y) * TILE_PX + f64::from(32 + 64 * row);
+            let p =
+                direction_from_lon_lat(mercator_longitude(gx, world), mercator_latitude(gy, world));
+            let [east, north] = terrain.surface().wind_ms(p, terrain.month);
+            let speed = east.hypot(north);
+            if speed < 0.1 {
+                continue;
+            }
+            let half = 5. + 15. * speed / (speed + 6.);
+            let (dx, dy) = (east / speed, -north / speed);
+            let point = |along: f64, across: f64| {
+                px_to_lonlat(
+                    z,
+                    gx + along * dx - across * dy,
+                    gy + along * dy + across * dx,
+                )
+            };
+            let ring = round_ring(&[
+                point(-half, 0.),
+                point(half, 0.),
+                point(half - 5., 3.),
+                point(half, 0.),
+                point(half - 5., -3.),
+            ]);
+            arrows.push(Drawn {
+                ring,
+                props: Props::Empty,
+            });
+        }
+    }
+    arrows
 }
 
 fn ice_edge(terrain: &AtlasTerrain, z: u32, x: u32, y: u32) -> Vec<Drawn> {
@@ -1564,6 +1609,7 @@ mod tests {
         for layer in [
             TerrainVectorLayer::Coastline,
             TerrainVectorLayer::IceEdge,
+            TerrainVectorLayer::Wind,
             TerrainVectorLayer::Lakes,
             TerrainVectorLayer::Rivers,
             TerrainVectorLayer::Contours,
@@ -1633,44 +1679,61 @@ mod tests {
         let vectors = vectors();
         let z = 2u32;
         let n = 1u32 << z;
-        // Reuse each tile for all four joins, including the wrap at ±180°.
-        let tiles: Vec<_> = (0..n * n)
-            .map(|i| render_terrain_vector_tile(terrain, &vectors, layer, z, i % n, i / n).unwrap())
-            .collect();
-        let tile = |x: u32, y: u32| &tiles[(y * n + x) as usize];
-        let check = |a: Vec<[f64; 2]>, b: Vec<[f64; 2]>| {
-            assert_eq!(a.len(), b.len(), "{layer:?} endpoint counts");
-            for (ends, other) in [(&a, &b), (&b, &a)] {
-                for end in ends {
-                    assert!(
-                        other
-                            .iter()
-                            .any(|p| lon_close(end[0], p[0]) && (end[1] - p[1]).abs() <= 1e-6),
-                        "{layer:?} unmatched endpoint {end:?}"
-                    );
-                }
-            }
-            a.len()
-        };
         let (mut vertical, mut dateline, mut horizontal) = (0, 0, 0);
-        for y in 0..n {
-            for x in 0..n {
-                let edge = shared_edge_lon(z, x);
-                let joins = check(
-                    endpoints_on_edge(tile(x, y), edge),
-                    endpoints_on_edge(tile((x + 1) % n, y), edge),
-                );
-                if x + 1 == n {
-                    dateline += joins;
-                } else {
-                    horizontal += joins;
+        let mut views = vec![terrain.for_month(None)];
+        if layer == TerrainVectorLayer::IceEdge {
+            views.push(terrain.for_month(Some(4.try_into().unwrap())));
+            views.push(terrain.for_month(Some(10.try_into().unwrap())));
+            // This seed's pack misses the dateline. Ensure a crossing there
+            // independently of the simulated ice extent.
+            let mut cap = AtlasTerrain::new(terrain.surface.clone(), b"seam");
+            let data = std::sync::Arc::get_mut(&mut cap.data).unwrap();
+            for (i, v) in data.ice.iter_mut().enumerate() {
+                *v = u8::from(data.surface.direction_of(i as u32)[2].abs() > 0.7);
+            }
+            views.push(cap);
+        }
+        for terrain in &views {
+            // Reuse each tile for all four joins, including the wrap at ±180°.
+            let tiles: Vec<_> = (0..n * n)
+                .map(|i| {
+                    render_terrain_vector_tile(terrain, &vectors, layer, z, i % n, i / n).unwrap()
+                })
+                .collect();
+            let tile = |x: u32, y: u32| &tiles[(y * n + x) as usize];
+            let check = |a: Vec<[f64; 2]>, b: Vec<[f64; 2]>| {
+                assert_eq!(a.len(), b.len(), "{layer:?} endpoint counts");
+                for (ends, other) in [(&a, &b), (&b, &a)] {
+                    for end in ends {
+                        assert!(
+                            other
+                                .iter()
+                                .any(|p| lon_close(end[0], p[0]) && (end[1] - p[1]).abs() <= 1e-6),
+                            "{layer:?} unmatched endpoint {end:?}"
+                        );
+                    }
                 }
-                if y + 1 < n {
-                    let lat = shared_edge_lat(z, y);
-                    vertical += check(
-                        endpoints_on_lat(tile(x, y), lat),
-                        endpoints_on_lat(tile(x, y + 1), lat),
+                a.len()
+            };
+            for y in 0..n {
+                for x in 0..n {
+                    let edge = shared_edge_lon(z, x);
+                    let joins = check(
+                        endpoints_on_edge(tile(x, y), edge),
+                        endpoints_on_edge(tile((x + 1) % n, y), edge),
                     );
+                    if x + 1 == n {
+                        dateline += joins;
+                    } else {
+                        horizontal += joins;
+                    }
+                    if y + 1 < n {
+                        let lat = shared_edge_lat(z, y);
+                        vertical += check(
+                            endpoints_on_lat(tile(x, y), lat),
+                            endpoints_on_lat(tile(x, y + 1), lat),
+                        );
+                    }
                 }
             }
         }
@@ -1681,15 +1744,51 @@ mod tests {
     }
 
     #[test]
+    fn wind_arrows_follow_the_projected_monthly_velocity() {
+        for month in [
+            None,
+            Some(4.try_into().unwrap()),
+            Some(10.try_into().unwrap()),
+        ] {
+            let terrain = fixture().for_month(month);
+            let arrows = wind_arrows(&terrain, 3, 7, 3);
+            assert!(!arrows.is_empty());
+            for arrow in arrows {
+                let [[a, b], [c, d], ..] = arrow.ring[..] else {
+                    panic!("missing shaft")
+                };
+                let [x, y] = lonlat_to_px(a, b, 3, 7);
+                let [u, v] = lonlat_to_px(c, d, 3, 7);
+                let [lon, lat] = px_to_lonlat(3, (x + u) / 2., (y + v) / 2.);
+                let [east, north] = terrain.surface().wind_ms(
+                    direction_from_lon_lat(lon.to_radians(), lat.to_radians()),
+                    month,
+                );
+                let cos =
+                    ((u - x) * east - (v - y) * north) / ((u - x).hypot(v - y) * east.hypot(north));
+                assert!(cos > 0.99999, "wind at {lon},{lat}");
+            }
+        }
+    }
+
+    #[test]
     fn ice_and_lake_vectors_follow_raster_transitions() {
         let terrain = fixture();
         let vectors = vectors();
         let z = 5;
-        let world = mercator_world_px(z);
-        for (layer, x, y) in [
-            (TerrainVectorLayer::IceEdge, 1, 20),
-            (TerrainVectorLayer::Lakes, 31, 13),
+        let lake = terrain.wet.iter().position(|&v| v != 0).expect("wet lake");
+        let (lat, lon) = terrain.surface().cell_lat_lon_degrees(lake as u32);
+        let (lx, ly) = super::super::lon_lat_to_tile(lon, lat, z);
+        let ice = super::super::seasonal_pack_site(terrain);
+        let (lat, lon) = terrain.surface().cell_lat_lon_degrees(ice);
+        let (ix, iy) = super::super::lon_lat_to_tile(lon, lat, 3);
+        let seasonal = terrain.for_month(Some(4.try_into().unwrap()));
+        for (terrain, layer, z, x, y) in [
+            (terrain, TerrainVectorLayer::IceEdge, z, 1, 20),
+            (terrain, TerrainVectorLayer::Lakes, z, lx, ly),
+            (&seasonal, TerrainVectorLayer::IceEdge, 3, ix, iy),
         ] {
+            let world = mercator_world_px(z);
             let bytes = render_terrain_vector_tile(terrain, &vectors, layer, z, x, y).unwrap();
             let inside = |col, row| {
                 let lat = mercator_latitude(node_gy(y, row), world);
@@ -2165,6 +2264,7 @@ mod tests {
         for layer in [
             TerrainVectorLayer::Coastline,
             TerrainVectorLayer::IceEdge,
+            TerrainVectorLayer::Wind,
             TerrainVectorLayer::Lakes,
             TerrainVectorLayer::Rivers,
             TerrainVectorLayer::Contours,

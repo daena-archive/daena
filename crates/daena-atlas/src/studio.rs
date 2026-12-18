@@ -146,6 +146,8 @@ pub fn lore_bindable_feature_kind(kind: &str) -> bool {
 pub struct AtlasStudioSceneRequestV1 {
     pub schema_version: u32,
     pub offset_years: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub season_month: Option<daena_physical::engine::OrbitalMonth>,
     pub algorithm_version: u32,
     pub level: DetailLevel,
     pub variant: u32,
@@ -160,6 +162,7 @@ impl AtlasStudioSceneRequestV1 {
         Self {
             schema_version: ATLAS_STUDIO_SESSION_SCHEMA_VERSION,
             offset_years: 0,
+            season_month: None,
             algorithm_version: ATLAS_DETAIL_ALGORITHM_VERSION,
             level: DetailLevel::Standard,
             variant: 0,
@@ -189,6 +192,7 @@ impl AtlasStudioSceneRequestV1 {
         Ok(Self {
             schema_version: self.schema_version,
             offset_years: request.offset_years,
+            season_month: request.season_month,
             algorithm_version: request.algorithm_version,
             level: request.level,
             variant: request.variant,
@@ -217,6 +221,7 @@ impl AtlasStudioSceneRequestV1 {
                 ATLAS_REQUEST_SCHEMA_VERSION
             },
             offset_years: self.offset_years,
+            season_month: self.season_month,
             algorithm_version: self.algorithm_version,
             level: self.level,
             variant: self.variant,

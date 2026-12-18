@@ -80,6 +80,7 @@ import MapLayerVisibilityList from "../MapLayerVisibilityList.svelte";
 import { ATLAS_DETAIL_ALGORITHM_VERSION, atlasStyleLabel, isAtlasLayerEnabledByDefault } from "./constants.ts";
 import {
   coastVectorStyle,
+  ORBITAL_MONTHS,
   contourVectorStyle,
   lakeVectorStyle,
   riverVectorStyle,
@@ -172,6 +173,7 @@ let stale = $state("");
 let cursor = $state("—");
 let loading = $state(true);
 let styleId = $state(TERRAIN_IMAGERY_STYLE_ID);
+let seasonMonth = $state(0);
 let terrainRows = $state<LayerRow[]>([]);
 const terrainStyle = $derived(capabilities?.terrainStyles.find((style) => style.styleId === styleId));
 const visibleRoles = $derived(new Set(terrainRows.filter((row) => row.enabled).map((row) => row.id)));
@@ -212,6 +214,18 @@ const TERRAIN_GUIDE = [
   {
     term: "Mean temperature",
     help: "Average over a full orbit. Longer months have more weight when the planet moves at different speeds along its orbit.",
+  },
+  {
+    term: "Season",
+    help: "Each month spans 30° of solar longitude. Month 1 centres on the northern spring equinox. Months 4 and 10 centre on opposite solstices. Local temperatures can peak later. Duration uses 24-hour days.",
+  },
+  {
+    term: "Snow and sea ice",
+    help: "End-of-month cover on the climate grid. Local slopes and melt change visible snow. The ice edge follows 50% ice cover. Sea ice thickness is volume per ocean area, including open leads.",
+  },
+  {
+    term: "Wind",
+    help: "Arrows point downwind. Longer arrows indicate faster flow. The annual view averages vectors by month duration. Opposing winds can cancel.",
   },
   {
     term: "Monthly extremes",
@@ -315,6 +329,10 @@ let map: Map | null = null;
 let tileSource: XYZ | null = null;
 type TerrainVectorSource = VectorTileSource<Feature>;
 type TerrainVectorLayer = VectorTileLayer<TerrainVectorSource>;
+let iceSource: TerrainVectorSource | null = null;
+let windSource: TerrainVectorSource | null = null;
+let iceLayer: TerrainVectorLayer | null = null;
+let windLayer: TerrainVectorLayer | null = null;
 let coastSource: TerrainVectorSource | null = null;
 let coastLayer: TerrainVectorLayer | null = null;
 let riverSource: TerrainVectorSource | null = null;
@@ -605,6 +623,7 @@ function studioRequest() {
     variant: 0,
     styleId,
     ...selectedLayers(),
+    ...(terrainStyle && seasonMonth ? { seasonMonth } : {}),
     projection: "web-mercator",
     timeKind,
     authoredYear: timeKind === "calendar-year" ? authoredYear : null,
@@ -663,11 +682,26 @@ async function openSession() {
     const keepZoom = map?.getView().getZoom();
     const request = studioRequest();
     const next = await project.atlasStudioOpen(request, deviceScale());
-    if (!mounted || reopenPending || request.styleId !== styleId) {
+    if (
+      !mounted ||
+      reopenPending ||
+      request.styleId !== styleId ||
+      request.seasonMonth !== studioRequest().seasonMonth
+    ) {
       void project.atlasStudioClose(next.sessionToken).catch(() => undefined);
       return;
     }
-    // The channel shape and even the river id may change with the epoch.
+    // Re-sample the same point across months, including a pinned place.
+    // A new epoch can move the shoreline or change the river id.
+    const compare =
+      previous?.kind === "terrain" &&
+      next.kind === "terrain" &&
+      previous.mapEntityId === next.mapEntityId &&
+      previous.offsetYears === next.offsetYears &&
+      previous.styleId === next.styleId &&
+      (previous.seasonMonth ?? 0) !== (next.seasonMonth ?? 0);
+    const location = compare ? (picked ?? sampledPoint) : null;
+    const pinned = Boolean(picked);
     ++inspectSeq;
     if (inspectHover) clearTimeout(inspectHover);
     surface = null;
@@ -693,6 +727,10 @@ async function openSession() {
       tileSource = null;
       riverSource?.dispose();
       streamSource?.dispose();
+      iceSource?.dispose();
+      windSource?.dispose();
+      iceSource = windSource = null;
+      iceLayer = windLayer = null;
       coastSource?.dispose();
       lakeSource?.dispose();
       contourSource?.dispose();
@@ -718,6 +756,10 @@ async function openSession() {
       const zoom = Math.min(keepZoom ?? overview, next.maxZoom);
       mountMap(next, { center, zoom });
     }
+    if (location) {
+      if (pinned) setPicked(location.lng, location.lat, false);
+      inspectAt(location.lng, location.lat, pinned);
+    }
     if (previous && previous.sessionToken !== next.sessionToken) {
       void project.atlasStudioClose(previous.sessionToken).catch(() => undefined);
     }
@@ -739,6 +781,8 @@ function scheduleSession() {
 
 function syncTerrainVisibility() {
   const terrain = session?.kind === "terrain";
+  iceLayer?.setVisible(Boolean(terrain && visibleRoles.has("ice-edge")));
+  windLayer?.setVisible(Boolean(terrain && visibleRoles.has("wind")));
   coastLayer?.setVisible(Boolean(terrain && visibleRoles.has("coastlines")));
   riverLayer?.setVisible(Boolean(terrain && visibleRoles.has("rivers")));
   streamLayer?.setVisible(Boolean(terrain && visibleRoles.has("streams")));
@@ -761,6 +805,8 @@ function syncTerrainStyles() {
   const relief = session?.styleId === TERRAIN_RELIEF_STYLE_ID;
   riverLayer?.setStyle(riverVectorStyle(relief, zoomForResolution, riverLabel));
   streamLayer?.setStyle(streamVectorStyle(relief, zoomForResolution));
+  iceLayer?.setStyle(new Style({ stroke: new Stroke({ color: "#1a9bbd", width: 1.5 }) }));
+  windLayer?.setStyle(new Style({ stroke: new Stroke({ color: "#edae4c", width: 1.6 }) }));
   coastLayer?.setStyle(coastVectorStyle());
   lakeLayer?.setStyle(lakeVectorStyle());
   contourLayer?.setStyle(contourVectorStyle(zoomForResolution));
@@ -837,6 +883,10 @@ function applySessionView(status: AtlasStudioSessionStatus) {
   }
   riverSource = bindVectorSource(riverSource, status, "rivers");
   streamSource = bindVectorSource(streamSource, status, "streams");
+  iceSource = bindVectorSource(iceSource, status, "ice-edge");
+  windSource = bindVectorSource(windSource, status, "wind");
+  iceLayer?.setSource(iceSource);
+  windLayer?.setSource(windSource);
   coastSource = bindVectorSource(coastSource, status, "coastline");
   lakeSource = bindVectorSource(lakeSource, status, "lakes");
   contourSource = bindVectorSource(contourSource, status, "contours");
@@ -916,6 +966,10 @@ function mountMap(status: AtlasStudioSessionStatus, initial?: { center: [number,
     minZoom: 7.99,
     zIndex: 4.5,
   });
+  iceSource = makeVectorSource(status, "ice-edge");
+  windSource = makeVectorSource(status, "wind");
+  iceLayer = new VectorTileLayer({ source: iceSource, visible: terrain && visibleRoles.has("ice-edge"), zIndex: 5.2 });
+  windLayer = new VectorTileLayer({ source: windSource, visible: terrain && visibleRoles.has("wind"), zIndex: 5.4 });
   coastLayer = new VectorTileLayer({
     source: coasts,
     visible: terrain && visibleRoles.has("coastlines"),
@@ -950,6 +1004,8 @@ function mountMap(status: AtlasStudioSessionStatus, initial?: { center: [number,
         streamLayer,
         riverLayer,
         graticuleLayer,
+        iceLayer,
+        windLayer,
         authoredOverlayLayer(),
         landmassSelectionLayer(),
         routeOverlayLayer(),
@@ -1103,6 +1159,8 @@ function prefetchVectorRing(
   const layers = [
     visibleRoles.has("rivers") ? "rivers" : "",
     visibleRoles.has("streams") ? "streams" : "",
+    visibleRoles.has("ice-edge") ? "ice-edge" : "",
+    visibleRoles.has("wind") ? "wind" : "",
     visibleRoles.has("coastlines") ? "coastline" : "",
     visibleRoles.has("lakes") ? "lakes" : "",
     visibleRoles.has("contours") ? "contours" : "",
@@ -1151,6 +1209,7 @@ function worldExportRequest(): AtlasRenderRequest {
       northLatMicro: 90_000_000,
     },
     unlockAspect: false,
+    ...(terrainStyle && seasonMonth ? { seasonMonth } : {}),
     ...selectedLayers(),
     timeKind,
     authoredYear: timeKind === "calendar-year" ? authoredYear : null,
@@ -1183,6 +1242,7 @@ function currentViewExport(): AtlasRenderRequest | null {
     format: "png",
     projection: "web-mercator",
     extent,
+    ...(terrainStyle && seasonMonth ? { seasonMonth } : {}),
     unlockAspect: true,
     ...selectedLayers(),
     timeKind,
@@ -1240,13 +1300,13 @@ function formatMetres(mm: number) {
   return `${metres < 0 ? "−" : ""}${text} m`;
 }
 
-function formatElevation(elevationMm: number, waterSurfaceMm: number, surface: string) {
+function formatElevation({ elevationMm, waterSurfaceMm, surface, terrainClimate }: AtlasStudioSurfaceSample) {
   const relative = elevationMm - waterSurfaceMm;
   const height = formatMetres(relative);
-  if (surface === "ocean" || surface === "lake") {
+  if (surface === "ocean" || surface === "lake" || terrainClimate?.season?.seaIcePpm != null) {
     return relative < 0 ? `${formatMetres(-relative)} below water` : `${height} at water`;
   }
-  return `${height} above water`;
+  return relative < 0 ? `${formatMetres(-relative)} below water level` : `${height} above water`;
 }
 
 function formatPrecipitation(sample: AtlasStudioSurfaceSample, legacyUnit = "mm/year") {
@@ -1259,6 +1319,14 @@ function formatTemperature(centiC: number) {
 
 function riverUnits(milli: number) {
   return (milli / 1000).toLocaleString("en-US", { maximumFractionDigits: 3 });
+}
+
+function terrainWind(sample: AtlasStudioSurfaceSample) {
+  const { windEastMilli: e, windNorthMilli: n } = sample;
+  const speed = Math.hypot(e, n) / 1000;
+  if (speed < 0.1) return "Below 0.1 m/s";
+  const bearing = Math.round((Math.atan2(e, n) * 180) / Math.PI + 360) % 360;
+  return `${speed.toFixed(1)} m/s toward ${bearing}°`;
 }
 
 function formatWind(eastMilli: number, northMilli: number) {
@@ -2450,6 +2518,7 @@ async function applyPreset(id: string) {
   const ids = (preset.activeLayerIds as string[] | undefined) ?? [];
   const explicit = preset.layerSelectionVersion === TERRAIN_SELECTION_VERSION;
   selectStyle(style?.id ?? styleId, explicit ? ids : undefined);
+  seasonMonth = explicit ? Number(preset.seasonMonth ?? 0) : 0;
   if (!terrainStyle) layers = layers.map((layer) => ({ ...layer, enabled: ids.includes(layer.id) }));
   visibility = explicit
     ? Object.fromEntries((editorOverlays?.layers ?? []).map(({ id }) => [id, ids.includes(id)]))
@@ -2595,6 +2664,10 @@ onDestroy(() => {
   streamSource = null;
   streamLayer = null;
   riverSource?.dispose();
+  iceSource?.dispose();
+  windSource?.dispose();
+  iceSource = windSource = null;
+  iceLayer = windLayer = null;
   coastSource?.dispose();
   lakeSource?.dispose();
   contourSource?.dispose();
@@ -2621,6 +2694,44 @@ onDestroy(() => {
   }
 });
 </script>
+
+{#snippet seasonFields(sample: AtlasStudioSurfaceSample)}
+  {@const season = sample.terrainClimate?.season}
+  {#if season}
+    <div>
+      <dt>Month {season.month}</dt>
+      <dd>{(season.durationMilliDays / 1000).toLocaleString("en-US", { maximumFractionDigits: 3 })} days</dd>
+    </div>
+    <div>
+      <dt>Monthly air</dt>
+      <dd>{formatTemperature(season.temperatureCentiC)}</dd>
+    </div>
+    {#if season.landSnowPpm != null}
+      <div>
+        <dt>Regional snow</dt>
+        <dd>{formatShare(season.landSnowPpm)}</dd>
+      </div>
+      <div>
+        <dt>Regional precipitation</dt>
+        <dd>{season.landPrecipitationMm?.toLocaleString("en-US")} mm/month</dd>
+      </div>
+    {/if}
+    {#if season.seaIcePpm != null && season.seaIceThicknessMm != null}
+      <div>
+        <dt>Sea ice</dt>
+        <dd>{formatShare(season.seaIcePpm)}</dd>
+      </div>
+      <div>
+        <dt>Mean ice thickness</dt>
+        <dd>{(season.seaIceThicknessMm / 1000).toLocaleString("en-US", { maximumFractionDigits: 3 })} m</dd>
+      </div>
+    {/if}
+  {/if}
+  <div>
+    <dt>{season ? "Wind" : "Mean wind"}</dt>
+    <dd>{terrainWind(sample)}</dd>
+  </div>
+{/snippet}
 
 {#snippet monthlyFields(local: NonNullable<AtlasStudioSurfaceSample["terrainClimate"]>)}
   <div>
@@ -2710,6 +2821,12 @@ onDestroy(() => {
       <section aria-label="River">
         <h3>River · orbital mean</h3>
         <dl>{@render riverFields(sample.river)}</dl>
+      </section>
+    {/if}
+    {#if sample.terrainClimate}
+      <section aria-label="Local conditions">
+        <h3>{sample.terrainClimate.season ? "Season" : "Orbital mean"}</h3>
+        <dl>{@render seasonFields(sample)}</dl>
       </section>
     {/if}
     <section aria-label="Temperature">
@@ -2870,6 +2987,26 @@ onDestroy(() => {
               <option value="">Saved presets</option>
               {#each capabilities?.presets ?? [] as preset}
                 <option value={preset.id}>{preset.name}</option>
+              {/each}
+            </select>
+          </label>
+        {/if}
+        {#if terrainStyle}
+          <label
+            class="style-field"
+            title="Orbital months follow solar longitude. Seasons reverse across the equator. River sizes are orbital means.">
+            Season
+            <select
+              aria-label="Season"
+              value={String(seasonMonth)}
+              onchange={(event) => {
+                seasonMonth = Number(event.currentTarget.value);
+                if (debounce) clearTimeout(debounce);
+                void openSession();
+              }}>
+              <option value="0">Annual overview</option>
+              {#each ORBITAL_MONTHS as label, i}
+                <option value={String(i + 1)}>{label}</option>
               {/each}
             </select>
           </label>
@@ -3083,7 +3220,7 @@ onDestroy(() => {
                   </div>
                   <div>
                     <dt>Surface</dt>
-                    <dd>{formatElevation(surface.elevationMm, surface.waterSurfaceMm, surface.surface)}</dd>
+                    <dd>{formatElevation(surface)}</dd>
                   </div>
                   <div>
                     <dt>{surface.terrainClimate ? "Mean temperature" : "Temperature"}</dt>
@@ -3097,6 +3234,7 @@ onDestroy(() => {
                 {#if surface.terrainClimate}
                   <strong>Local climate</strong>
                   <dl class="place-summary">
+                    {@render seasonFields(surface)}
                     {@render monthlyFields(surface.terrainClimate)}
                     {@render moistureFields(surface)}
                   </dl>
@@ -3293,12 +3431,7 @@ onDestroy(() => {
           {#if modalSurface}
             <span class="place-kicker">Place details</span>
             <strong id="place-modal-title">{titleCase(modalSurface.climate)}</strong>
-            <span class="place-sub"
-              >{modalCoords} · {formatElevation(
-                modalSurface.elevationMm,
-                modalSurface.waterSurfaceMm,
-                modalSurface.surface,
-              )}</span>
+            <span class="place-sub">{modalCoords} · {formatElevation(modalSurface)}</span>
           {:else}
             <span class="place-kicker">Place details</span>
             <strong id="place-modal-title">No sample yet</strong>
@@ -3388,6 +3521,9 @@ onDestroy(() => {
 }
 .sidebar-head {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  max-height: 60%;
+  overflow-y: auto;
   gap: 10px;
   padding: 12px 12px 10px;
   border-bottom: 1px solid rgb(255 255 255 / 8%);
@@ -3441,6 +3577,7 @@ onDestroy(() => {
 }
 .atlas-sidebar select,
 .atlas-sidebar input[type="number"] {
+  min-width: 0;
   border: 1px solid var(--theme-neutral-border-strong, #405047);
   border-radius: 7px;
   padding: 7px 8px;

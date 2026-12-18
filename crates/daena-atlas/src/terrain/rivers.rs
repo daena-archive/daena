@@ -2312,6 +2312,10 @@ mod tests {
                     continue;
                 }
                 let reading = sample.river.expect("land channel is inspectable");
+                let seasonal = terrain
+                    .for_month(Some(4.try_into().unwrap()))
+                    .inspect_sample((lon * 1e6).round() as i32, (lat * 1e6).round() as i32, 12);
+                assert_eq!(seasonal.river.as_ref(), Some(&reading));
                 assert_eq!(
                     reading.id,
                     canonical_river_id(g.rivers[run.river as usize].source_cell)

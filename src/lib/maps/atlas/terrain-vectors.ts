@@ -7,8 +7,23 @@ import Text from "ol/style/Text.js";
 export const TERRAIN_IMAGERY_STYLE_ID = "daena-atlas-imagery";
 export const TERRAIN_RELIEF_STYLE_ID = "daena-atlas-relief";
 
-export const TERRAIN_VECTOR_LAYERS = ["rivers", "streams", "coastline", "lakes", "contours"] as const;
+export const TERRAIN_VECTOR_LAYERS = [
+  "rivers",
+  "streams",
+  "coastline",
+  "lakes",
+  "contours",
+  "ice-edge",
+  "wind",
+] as const;
 export type TerrainVectorLayerId = (typeof TERRAIN_VECTOR_LAYERS)[number];
+
+// The engine samples 30° solar-longitude sectors. Month 1 centres
+// on the northern spring equinox, independently of the authored calendar.
+export const ORBITAL_MONTHS = Array.from({ length: 12 }, (_, index) => {
+  const event = ["N spring equinox", "N summer solstice", "N autumn equinox", "N winter solstice"][index / 3];
+  return `${index + 1} · ${index * 30}°${event ? " · " + event : ""}`;
+});
 
 /** Highest Strahler order the engine produces on Earthlike worlds. */
 const MAX_RIVER_ORDER = 5;

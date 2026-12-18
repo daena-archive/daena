@@ -22,7 +22,7 @@ import {
   type LayerRow,
 } from "./layer-selection.ts";
 import { fitMercatorSize, mercatorHeight } from "./export-size.ts";
-import { TERRAIN_IMAGERY_STYLE_ID } from "./terrain-vectors.ts";
+import { ORBITAL_MONTHS, TERRAIN_IMAGERY_STYLE_ID } from "./terrain-vectors.ts";
 
 let {
   mapId,
@@ -94,6 +94,7 @@ let widthPx = $state(2048);
 let heightPx = $state(1024);
 let dpi = $state(300);
 let offsetYears = $state(0);
+let seasonMonth = $state(0);
 $effect(() => {
   if (!seed) offsetYears = epochOffsetYears;
 });
@@ -156,6 +157,7 @@ function applySeed(next: AtlasRenderRequest | null) {
   heightPx = next.heightPx;
   dpi = next.dpi;
   offsetYears = next.offsetYears;
+  seasonMonth = next.seasonMonth ?? 0;
   timeKind = next.timeKind;
   if (typeof next.authoredYear === "number") authoredYear = next.authoredYear;
   configureLayers(next.schemaVersion === TERRAIN_SELECTION_VERSION, next.activeLayerIds);
@@ -258,6 +260,13 @@ function previewDimensions(): { width: number; height: number } {
 function request(width: number, height: number): AtlasRenderRequest {
   return {
     ...selection,
+    // Legacy prints can preserve the selection in a preset, but their
+    // image provenance should only claim layers the renderer accepts.
+    activeLayerIds:
+      useTerrain && !regionalImagery
+        ? selection.activeLayerIds.filter((id) => id !== "wind" && id !== "ice-edge")
+        : selection.activeLayerIds,
+    ...(regionalImagery && seasonMonth ? { seasonMonth } : {}),
     offsetYears,
     algorithmVersion: ATLAS_DETAIL_ALGORITHM_VERSION,
     level: "detailed",
@@ -397,6 +406,7 @@ async function savePreset() {
       detail: { algorithmVersion: ATLAS_DETAIL_ALGORITHM_VERSION, level: "detailed", variant: 0 },
       style: { id: styleId, version: 1 },
       ...presetSelection(selection),
+      ...(useTerrain && seasonMonth ? { seasonMonth } : {}),
       viewport:
         seedProjection === "web-mercator"
           ? { kind: "region", projection: seedProjection, extent: seedExtent }
@@ -430,6 +440,7 @@ async function applyPreset(id: string) {
   const presets = (current?.value as { presets?: Array<Record<string, unknown>> } | undefined)?.presets ?? [];
   const preset = presets.find((item) => item.id === id);
   if (!preset) return;
+  seasonMonth = preset.layerSelectionVersion === TERRAIN_SELECTION_VERSION ? Number(preset.seasonMonth ?? 0) : 0;
   const time = preset.time as { kind?: string; offsetYears?: number; authoredYear?: number } | undefined;
   if (time?.kind === "calendar-year" && typeof time.authoredYear === "number") {
     timeKind = "calendar-year";
@@ -533,6 +544,9 @@ onDestroy(() => {
           Streams appear from zoom 8. Text labels are omitted.
         {:else}
           Preview and export use the older terrain renderer.
+          {#if useTerrain && (seasonMonth || selection.activeLayerIds.some((id) => ["ice-edge", "wind"].includes(id)))}
+            Presets keep the season, ice edge and wind settings. Only regional Imagery PNGs show them.
+          {/if}
           {#if styleId === TERRAIN_IMAGERY_STYLE_ID}Imagery prints in Elevation colours.{/if}
           {#if streamsRequested}Studio streams are saved in presets but omitted from the image.{/if}
           {#if useTerrain && selection.activeLayerIds.includes("rivers")}Rivers include the older renderer’s
@@ -544,6 +558,23 @@ onDestroy(() => {
           {useTerrain ? "Use legacy export layers" : "Use Studio layer defaults"}
         </button>
       </div>
+    {/if}
+    {#if regionalImagery}
+      <label
+        >Season
+        <select
+          aria-label="Export season"
+          value={String(seasonMonth)}
+          onchange={(event) => {
+            seasonMonth = Number(event.currentTarget.value);
+            schedulePreview();
+          }}>
+          <option value="0">Annual overview</option>
+          {#each ORBITAL_MONTHS as label, i}
+            <option value={String(i + 1)}>{label}</option>
+          {/each}
+        </select>
+      </label>
     {/if}
     <div class="epoch-control" aria-label="World epoch">
       <input
@@ -584,6 +615,7 @@ onDestroy(() => {
       <label>
         Preset
         <select
+          aria-label="Export preset"
           onchange={(event) => {
             void applyPreset(event.currentTarget.value);
             event.currentTarget.value = "";

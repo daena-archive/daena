@@ -110,6 +110,7 @@ fn main() -> Result<(), String> {
         let scene_request = AtlasStudioSceneRequestV1 {
             schema_version: daena_atlas::studio::ATLAS_STUDIO_SESSION_SCHEMA_VERSION,
             offset_years: request.offset_years,
+            season_month: request.season_month,
             algorithm_version: request.algorithm_version,
             level: request.level,
             variant: request.variant,

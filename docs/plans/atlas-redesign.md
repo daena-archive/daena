@@ -5,7 +5,7 @@ Studio. Imagery and Elevation use canonical terrain through zoom 12.
 Thematic styles still use the older renderer through zoom 8. Phase 5a
 brings Studio terrain to regional Web Mercator Imagery PNGs. Other
 exports still use the older renderer.
-See the [world engine delivery plan](world-engine.md#delivery-plan-after-e8)
+See the [remaining world engine work](world-engine.md#remaining-work)
 for work outside Atlas.
 
 Original design decisions (2026-11-21):
@@ -142,9 +142,8 @@ For each renderer change, use seed 831429 and two contrasting worlds at
 raster and vector timings separately by device scale. Compare the original
 50 ms raster goal with the later scale-2 median/worst figures below and
 check the 15 ms vector budget. Measure the shared tool surface, terrain,
-stream cache and two live panes together. The [E8 peak](world-engine.md#e8-notes)
-of 1.64 GB live was for legacy epoch preparation. Remeasure against the
-1.5 GiB working limit on the new path.
+stream cache and two live panes together. Recheck the [epoch preparation memory overrun](world-engine.md#epoch-response-and-resource-limits)
+against the 1.5 GiB working limit on the new path.
 
 ## Original rendering problems
 

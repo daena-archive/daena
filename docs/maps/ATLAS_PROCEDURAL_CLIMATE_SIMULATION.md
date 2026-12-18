@@ -2,7 +2,7 @@
 
 ## Purpose
 
-This document describes the climate model of the retired `daena-physical` generator, which was deleted in phase E8 of the world engine. It is kept as design background. The live climate is the world engine (`crates/daena-worldgen/src/climate.rs`), described in [`plans/world-engine.md`](../plans/world-engine.md). Product behavior is in [`MAPS.md`](./MAPS.md). It is not a delivery plan.
+This document describes the climate model of the retired `daena-physical` generator, which was deleted in phase E8 of the world engine. It is kept as design background. The live climate is the world engine (`crates/daena-worldgen/src/climate.rs`), covered by the [climate and ice decisions](../plans/world-engine-realism.md#climate-and-ice). Product behavior is in [`MAPS.md`](./MAPS.md). It is not a delivery plan.
 
 Atlas generates climate as the result of interacting physical processes rather than independently generating temperature, wind, rainfall, humidity, and biomes as unrelated procedural fields.
 

@@ -534,9 +534,8 @@ The world engine (`crates/daena-worldgen`) generates the world on an
 equiangular cube sphere of `6·n²` cells. Two resolutions are offered:
 `n = 512` (about 20 km cells, the default) and `n = 1024` (about 10 km).
 `crates/daena-physical` is the only crate the product calls: it encodes the
-source, validates it, and adapts engine fields into the products below. The
-engine design and its measured results are in
-[`plans/world-engine.md`](../plans/world-engine.md).
+source, validates it, and adapts engine fields into the products below. See the
+[world engine decisions and remaining work](../plans/world-engine.md).
 
 ### Source and budgets
 
@@ -586,7 +585,8 @@ Archipelago, Water world, Pangea, Shattered and Custom; only Custom sets the
 land fraction directly.
 
 Advanced controls expose star luminosity, orbital distance, eccentricity,
-axial tilt, rotation period, retained heat, bond albedo, radius and density.
+axial tilt, rotation period, retained heat, Bond albedo, radius, density,
+surface pressure and ocean salinity.
 Secondary values such as year length, sunlight and surface gravity are
 derived. A preset's temperature offset is an artistic shift, not a substitute
 for the planetary cause.

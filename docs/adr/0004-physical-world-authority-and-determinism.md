@@ -96,8 +96,7 @@ changes.
   - Climate, hydrology, hazards, epochs, tools, Atlas and the frontend read
     engine products. Humidity, ocean currents, terrain age and the evolution
     products were removed rather than synthesized.
-  - The record of that work is
-    [`plans/world-engine.md`](../plans/world-engine.md), phase E.
+  - See the [world identity and ownership decisions](../plans/world-engine.md#world-identity-and-ownership).
 - 2026-11-21: the bounded product contracts were re-set from measured engine
   envelopes, and the old generator was deleted.
 
@@ -118,6 +117,5 @@ changes.
   and was not kept.
 
   An Atlas epoch prepare at `n = 1024` peaks above the working budget
-  (1.64 GB live). This is a known gap, not an accepted envelope. The budget
-  table is in the E8 notes of
-  [`plans/world-engine.md`](../plans/world-engine.md).
+  (1.64 GB live). This is a known gap, not an accepted envelope. See the
+  [remaining epoch memory work](../plans/world-engine.md#epoch-response-and-resource-limits).

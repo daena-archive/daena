@@ -2598,11 +2598,11 @@ mod tests {
             derived_geojson: generated.derived_geojson().to_string(),
             hashes: generated.hashes(),
         };
-        // Material-dependent erosion, load-limited uplift and coastal
-        // slope limits change the n=64 terrain and derived products.
+        // Basin heat exchange and wind-dependent evaporation change
+        // the n=64 rainfall, erosion pass and derived products.
         assert_eq!(
             digest(&derived),
-            840_396_630_721_542_192,
+            3_160_860_541_797_268_288,
             "build_world_products output changed; regenerate only with a written reason"
         );
     }
@@ -2739,14 +2739,14 @@ mod tests {
         let world_settings = settings(32).world_settings().unwrap();
         let world = worldgen::generate(&world_settings, &mut worldgen::NoProgress).unwrap();
         let hashes = world.generation_hashes();
-        // The tectonic hash includes material IDs and revised incision.
-        // Load-limited uplift and coastal base levels also affect terrain.
+        // Basin mixing of liquid heat, corrected steering and evaporation
+        // change climate and its consumers. Terrain at n=32 is unchanged.
         assert_eq!(hashes.elevation_mm, 16_041_704_525_638_824_014);
         assert_eq!(hashes.tectonics, 3_145_871_657_912_579_708);
-        assert_eq!(hashes.climate, 8_949_716_072_424_136_495);
-        assert_eq!(hashes.hydrology, 18_130_728_550_567_571_213);
-        assert_eq!(hashes.biome, 2_394_529_920_052_454_251);
-        assert_eq!(hashes.hazards, 9_935_315_501_440_993_386);
+        assert_eq!(hashes.climate, 13_956_565_037_611_674_405);
+        assert_eq!(hashes.hydrology, 6_961_001_943_600_150_862);
+        assert_eq!(hashes.biome, 9_138_204_843_580_674_399);
+        assert_eq!(hashes.hazards, 2_928_825_147_892_303_163);
     }
 
     #[test]

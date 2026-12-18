@@ -30,7 +30,7 @@ const LAND_END: u16 = 1 << 15;
 pub(super) struct Maritime {
     offsets: Vec<u32>,
     neighbor: Vec<u16>,
-    watts: Vec<f64>,
+    watts: Vec<f32>,
 }
 
 const CHUNK: usize = 256;
@@ -111,7 +111,9 @@ impl Maritime {
             ] {
                 let slot = &mut next[cell as usize];
                 neighbor[*slot as usize] = other;
-                watts[*slot as usize] = link.watts_per_k;
+                // Both ends use the same rounded coefficient. Exchange
+                // and reductions still run in double precision.
+                watts[*slot as usize] = link.watts_per_k as f32;
                 *slot += 1;
             }
         }
@@ -139,7 +141,7 @@ impl Maritime {
             } else {
                 i
             };
-            g += self.watts[k] * (1.0 - ice[sea]);
+            g += f64::from(self.watts[k]) * (1.0 - ice[sea]);
         }
         g
     }
@@ -164,7 +166,7 @@ impl Maritime {
                     let id = self.neighbor[k];
                     let j = (id & !LAND_END) as usize;
                     let (land, sea) = if id & LAND_END != 0 { (i, j) } else { (j, i) };
-                    power += self.watts[k] * (1.0 - ice[sea]) * (t[j] - t[i])
+                    power += f64::from(self.watts[k]) * (1.0 - ice[sea]) * (t[j] - t[i])
                         / (1.0 + load[land] + load[sea]);
                 }
                 *out = t[i] + response[i] * power;
@@ -259,7 +261,47 @@ struct FetchStep {
     tap: Option<(f64, f64)>,
 }
 
+/// Each trajectory visits many cells between weighted samples. Classify
+/// the two chart slopes with a short table instead of taking two inverse
+/// tangents at every half step. A slope interval of width 1/n contains
+/// at most one cell boundary because d(tan θ)/dθ ≥ 1.
+struct Locator(Vec<(u32, f64)>);
+
+impl Locator {
+    fn new(n: u32) -> Self {
+        let nf = f64::from(n);
+        let entries = (0..2 * n)
+            .map(|k| {
+                let s = f64::from(k) / nf - 1.;
+                let i = ((s.atan() / std::f64::consts::FRAC_PI_2 + 0.5) * nf) as u32;
+                let next = ((f64::from(i + 1) / nf - 0.5) * std::f64::consts::FRAC_PI_2).tan();
+                (i, next)
+            })
+            .collect();
+        Self(entries)
+    }
+
+    fn cell(&self, grid: &CubeSphere, p: [f64; 3]) -> u32 {
+        let face = crate::grid::face_of(p);
+        let [normal, u, v] = crate::grid::FACE_BASIS[face as usize];
+        let inv = 1. / dot3(normal, p);
+        let coordinate = |axis| {
+            let s = dot3(axis, p) * inv;
+            let n = f64::from(grid.n);
+            let (i, cut) = self.0[(((s + 1.) * n) as usize).min(self.0.len() - 1)];
+            // Match the chart convention at floating-point ties.
+            if (s - cut).abs() < 1e-13 || s.abs() < 1e-13 {
+                (((s.atan() / std::f64::consts::FRAC_PI_2 + 0.5) * n) as u32).min(grid.n - 1)
+            } else {
+                i + u32::from(s > cut)
+            }
+        };
+        grid.id(face, coordinate(u), coordinate(v))
+    }
+}
+
 struct Fetch {
+    locator: Locator,
     steps: Vec<FetchStep>,
     budget_s: f64,
 }
@@ -287,6 +329,7 @@ impl Fetch {
         // Travel time is integrated at surface speed. Scale the available
         // time to account for faster winds in the steering layer.
         Self {
+            locator: Locator::new(grid.n),
             steps,
             budget_s: month_s * super::STEERING_SPEED_FACTOR,
         }
@@ -320,7 +363,7 @@ fn trace_month(
     let mut ridge = 0.0_f64;
     for step in &fetch.steps {
         p = super::advance_upwind(p, flow, step.cosine, step.sine);
-        let id = grid.cell_at(p) as usize;
+        let id = fetch.locator.cell(grid, p) as usize;
         let upstream = wind[id];
         if dot3(flow, upstream) <= 0.0 {
             return;
@@ -346,7 +389,15 @@ fn trace_month(
                 let along = dot3(flow, wind[sea]) / speed;
                 scale * mean_speed * (along / speed).clamp(0.0, 1.0)
             };
-            add_sources(grid, land, cell, p, conductance, first, links);
+            // A bilinear tap can reach at most the adjacent cells.
+            if land[id].land_frac < 1.
+                || geo[id]
+                    .neighbors
+                    .iter()
+                    .any(|&j| j == crate::grid::NONE || land[j as usize].land_frac < 1.)
+            {
+                add_sources(grid, land, cell, p, conductance, first, links);
+            }
         }
         if id != cell {
             ridge = ridge.max(land[id].elev_barrier);
@@ -401,6 +452,27 @@ mod tests {
         elev_barrier: 0.0,
         max_ice_m: 0.0,
     };
+
+    #[test]
+    fn trajectory_lookup_matches_grid_across_faces_and_boundary_ties() {
+        for n in [8, 16, 32, 64] {
+            let grid = CubeSphere::new(n, 6.371e6).unwrap();
+            let locator = Locator::new(n);
+            for [normal, u, v] in crate::grid::FACE_BASIS {
+                for j in 0..=n {
+                    let slope =
+                        ((f64::from(j) / f64::from(n) - 0.5) * std::f64::consts::FRAC_PI_2).tan();
+                    for dx in [-0.1, -1e-14, 0., 1e-14, 0.1] {
+                        for b in [-1., -0.3, 0., 0.4, 1.] {
+                            let p =
+                                std::array::from_fn(|i| normal[i] + (slope + dx) * u[i] + b * v[i]);
+                            assert_eq!(locator.cell(&grid, p), grid.cell_at(p), "n={n}, p={p:?}");
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn exchange_needs_both_land_and_sea() {

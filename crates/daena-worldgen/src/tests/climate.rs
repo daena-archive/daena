@@ -632,6 +632,20 @@ fn climate_matches_across_thread_counts() {
     assert_eq!(one.climate_hash(), four.climate_hash());
     assert_eq!(one.climate.t_annual_c, four.climate.t_annual_c);
     assert_eq!(one.climate.p_annual_mm, four.climate.p_annual_mm);
+    assert_eq!(
+        one.climate.stats.p_global_mm,
+        four.climate.stats.p_global_mm
+    );
+    assert_eq!(one.climate.stats.t_global_c, four.climate.stats.t_global_c);
+    // Independently reduce the published fine cells in serial order.
+    let mut weighted = 0.;
+    let mut area = 0.;
+    for (i, &rain) in one.climate.p_annual_mm.iter().enumerate() {
+        let a = one.grid.area_m2(i as u32);
+        weighted += a * f64::from(rain);
+        area += a;
+    }
+    assert!((one.climate.stats.p_global_mm - weighted / area).abs() < 1e-8);
     assert_eq!(one.climate.sea_ice_months, four.climate.sea_ice_months);
     assert_eq!(one.climate_field.t_c, four.climate_field.t_c);
     assert_eq!(one.climate_field.p_mm, four.climate_field.p_mm);

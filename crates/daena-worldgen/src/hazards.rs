@@ -855,9 +855,11 @@ fn volcanoes(input: &HazardIn<'_>) -> Result<VolcanoOut, WorldError> {
     }
 
     sources.sort_by_key(|source| source.id);
-    let mut value = vec![0.0f32; grid.cell_count()];
-    let mut visited = vec![0u32; grid.cell_count()];
-    let mut generation = 0u32;
+    // Keep only the published bytes alongside the full climate fields.
+    // Quantization is monotone, so it commutes with the per-cell maximum.
+    let mut hazard = vec![0u8; grid.cell_count()];
+    let mut visited = vec![0u16; grid.cell_count()];
+    let mut generation = 0u16;
     for source in &sources {
         generation = generation.wrapping_add(1);
         if generation == 0 {
@@ -871,15 +873,11 @@ fn volcanoes(input: &HazardIn<'_>) -> Result<VolcanoOut, WorldError> {
             VOLCANO_CUTOFF_M,
             VOLCANO_DECAY_M,
             source.activity.weight(),
-            &mut value,
+            &mut hazard,
             &mut visited,
             generation,
         );
     }
-    let hazard = value
-        .into_iter()
-        .map(|value| quantize(f64::from(value)))
-        .collect();
     Ok(VolcanoOut { sources, hazard })
 }
 
@@ -936,9 +934,9 @@ fn splat(
     cutoff: f64,
     decay: f64,
     weight: f64,
-    value: &mut [f32],
-    visited: &mut [u32],
-    generation: u32,
+    hazard: &mut [u8],
+    visited: &mut [u16],
+    generation: u16,
 ) {
     let mut queue = VecDeque::new();
     queue.push_back((start, 0.0f64));
@@ -948,9 +946,8 @@ fn splat(
         let distance = angle_between(centre, pos) * grid.radius_m;
         if distance <= cutoff {
             let contribution = (weight * (-(distance / decay).powi(2)).exp()) as f32;
-            if contribution > value[cell as usize] {
-                value[cell as usize] = contribution;
-            }
+            let slot = &mut hazard[cell as usize];
+            *slot = (*slot).max(quantize(f64::from(contribution)));
         }
         if path >= cutoff {
             continue;

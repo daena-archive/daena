@@ -947,12 +947,11 @@ than the local heat storage in a sector. Integrating those nonnegative
 slopes gives a thermal streamfunction. Its differences conserve heat,
 preserve flow direction and leave unaffected intervals at full strength.
 Separate loops in the same interval can still share a limit. Very
-long orbital sectors can strongly limit transport. The existing
-diffusive terms still represent background mixing and can exchange
-heat between separate seas. Ocean heat convergence also contributes
-to basal melt. The model has no independent sea surface temperature,
-deep overturning or salinity, and later pack changes do not update
-the predicted currents.
+long orbital sectors can strongly limit transport. Ocean heat convergence
+also contributes to basal melt. The [rainfall and ocean feedback pass](#rainfall-and-ocean-feedback)
+later separated background mixing by water connectivity and added a
+steering correction. Independent sea surface temperature, deep overturning
+and salinity remain open.
 
 `ClimateField.ocean_current_ms` stores monthly east and north velocity
 in m/s. The reconstruction inverts the two local normal projections.
@@ -1347,11 +1346,10 @@ reference until a transient model has a defensible starting inventory.
    diffusion. [The erosion review](#uplift-and-coastal-review) covers
    elevation clipping and coastal erosion. Check island and shelf geometry
    separately from erosion.
-2. **Rainfall and ocean feedback.** Repeat the seasonal and rainfall
-   experiments below with currents enabled. Measure predicted versus
-   settled winds, ice and coastal heat transport. Test exchange between
-   disconnected seas in the background mixing terms before adding an
-   independent sea surface temperature or deeper circulation.
+2. **Rainfall and ocean feedback implemented.** See the
+   [fixed surfaces and release comparisons](#rainfall-and-ocean-feedback).
+   Check cold-world ice storage and the cost of refreshing circulation
+   before adding a separate sea surface temperature or deeper circulation.
 3. **Planetary inputs.** Follow [B1–B3](#phase-b-planetary-physics).
    Gravity and uniform ocean salinity can be isolated independently.
    For inventory-driven generation, hold crust fixed first. Today
@@ -1369,15 +1367,191 @@ Use the [measurement rules](#measurements-and-release-checks) for each
 change. Start with the affected units and matched fixtures. Record runtime
 and peak memory alongside the physical results. Keep versions unchanged.
 
+## Rainfall and ocean feedback
+
+Baseline `de70ee0` with currents enabled. This pass changes the atmospheric
+moisture source and the heat and ice that steer it. No input, source
+layout or version changed.
+
+- [Ocean mixing](../../crates/daena-worldgen/src/climate/mixing.rs) uses
+  the current solver's connected water components. Previously two equal
+  areas of isolated water at 10 and 20 °C in the same band would exchange
+  20 W/m² each through the 4 W/m²/K zonal term alone on a 30-day step.
+  In the two-sea fixture both background terms together now give less
+  than 1e−10 W/m² in either isothermal sea. With a gradient in one sea,
+  net power there is below 1e−10 of gross exchange and the other remains
+  unaffected. This includes fractional coasts and an isolated wet cell.
+- Air can transport heat across land. Current advection and background
+  ocean mixing both use the liquid anomaly above −1.8 °C. The first
+  implementation let subfreezing air over ice pull heat through water.
+  That artificially warmed the ice pack. The correction mixes the
+  incoming liquid anomaly after current advection, using the local
+  thermal response and identical wet-area weights in both directions.
+  A band that needs more cooling than zonal exchange provides draws
+  from cells in proportion to remaining liquid heat. The ice calculation
+  receives exactly the ocean convergence used in the energy step.
+  Narrow straits can still connect entire bands.
+- [Seasonal steering](../../crates/daena-worldgen/src/climate.rs) first
+  uses four seasonal paths centred on equinoxes and solstices. Each
+  three-sector group uses the shortest duration to limit travel and the
+  longest to bound current heat export. Insolation, ice, temperature
+  and water depths retain the actual duration of every sector. The
+  published pass corrects all twelve circulation paths together from the
+  preceding complete year by the midpoint of seasonal transport, sooner
+  when the predictor settles. Short erosion runs use one twelve-sector
+  diagnosis. The final solve must compare two years with the same steering.
+- Open-water exchange scales with
+  `sqrt((|wind − current|² + 3²) / (4² + 3²))` for velocities in m/s.
+  The gust and reference speeds are modelling assumptions. Evaporation
+  cannot exceed the available vapour deficit, even at maximum precipitation
+  scaling. Open leads use saturation over liquid water at or above freezing.
+  Condensation uses air temperature. The exponential stops at 100 °C for
+  the model's fixed pressure. This is a numerical guard. Steam atmospheres,
+  independent ocean surface temperatures, evaporative cooling and deep
+  overturning are outside the model.
+
+### Fixed continent with currents
+
+Run the [matched diagnostic](../../crates/daena-worldgen/src/climate/feedback.rs)
+with `rtk cargo test -p daena-worldgen --locked --offline --lib feedback_study -- --ignored --nocapture`.
+At n = 32 the same 100 m continent sits above a 1,000 m ocean. Temperate
+uses radius 6,371 km, 24 h rotation and 23.44° tilt. Cold adds −15 °C.
+Fast uses 2,000 km, 8 h, 35° and eccentricity 0.1. Slow uses 12,000 km,
+72 h, 50° and 0.3. All other inputs use the default planet.
+
+Compare the year used for steering against the published state, weighting
+by area and sector duration. Reversals count land winds over 1 m/s in
+both states with a negative dot product. The edge is within 8° of the
+local moving Hadley boundary. Ice RMS is the local cover difference in
+percentage points over water. Coastal heat is mean absolute advective
+convergence in W/m² on water touching land. Recompute both currents on
+the same published temperatures within each run.
+
+| Surface | Edge reversals % before → after | Elsewhere % | Ice RMS pp | Coastal heat steering / final before → after | Final land to upwind water contrast, open / ice K |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Temperate | 0.660 → 0 | 0 → 0 | 10.92 → 2.99 | 1.30 / 1.32 → 1.33 / 1.33 | 3.34 / 10.23 |
+| Cold | 0.021 → 0 | 0.007 → 0 | 3.88 → 0.87 | 0 / 0 → 0 / 0 | 7.03 / 7.04 |
+| Fast | 0.783 → 0.094 | 0.248 → 0.166 | 3.89 → 0.56 | 1.29 / 1.29 → 1.49 / 1.48 | 6.70 / 11.06 |
+| Slow | 0.891 → 0.137 | 0.053 → 0 | 0 → 0 | 1.43 / 1.40 → 1.43 / 1.43 | 8.44 / no ice |
+
+Contrast uses the absolute temperature difference to water 500 km
+upwind, split by open and frozen area. With an annual-only predictor
+the temperate and fast cases had 0.625% and 0.849% edge reversals.
+Using four seasonal phases retains much of the benefit of two full
+monthly diagnoses. The original feedback pass had lower temperate ice
+RMS (0.70 pp) but mixed air below freezing as water.
+
+A 60-year reference keeps the same correction schedule and disables
+early stopping. Temperature changes compare the last two complete years.
+
+| Surface | Published → year 60 peak / RMS change K | Ice volume km³ | Wet area covered % |
+| --- | ---: | ---: | ---: |
+| Temperate | 0.4025 / 0.0346 → 0.0516 / 0.0034 | 28,885 → 25,766 | 4.53 → 4.04 |
+| Cold | 0.1169 / 0.0831 → 0.0209 / 0.0146 | 6,857,464 → 12,367,932 | 97.30 → 98.49 |
+| Fast | 0.0107 / 0.0042 → <0.0001 / <0.0001 | 103 → 102 | 0.33 → 0.32 |
+| Slow | 0.0062 / 0.0041 → <0.0001 / <0.0001 | 0 → 0 | 0 → 0 |
+
+Cold pack thickness keeps increasing under nearly complete cover.
+Temperate ice retreats slowly. A small air temperature residual alone
+cannot establish equilibrium. Investigate deep heat supply and pack
+storage separately from steering frequency before interpreting volumes
+as long-term inventories.
+
+### Rainfall sensitivity
+
+Rain is mm per orbit on land. Polar samples cover 60–70° N. West and
+east strips lie within 500 km of the coast at 15–35° absolute latitude.
+Interior samples are over 1,000 km inland at those latitudes. The dry
+belt sample uses ±5° around the nominal Hadley edge.
+
+| Surface | Polar before → after | West | East | Interior | Dry belt | Final polar at 0.5× / 1.5× eddy speed |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Temperate | 217 → 218 | 1,148 → 1,052 | 812 → 801 | 987 → 948 | 900 → 857 | 154 / 284 |
+| Cold | 1.3 → 2.5 | 2.3 → 8.0 | 3.6 → 10.9 | 2.8 → 7.0 | 2.5 → 6.7 | 1.9 / 3.4 |
+| Fast | 337 → 353 | 2,657 → 2,592 | 1,577 → 1,452 | 1,302 → 1,162 | 1,439 → 1,343 | 226 / 525 |
+| Slow | 347 → 340 | 922 → 866 | 2,965 → 2,693 | 631 → 643 | 552 → 573 | 329 / 348 |
+
+Keep the existing 3 m/s peak eddy speed. Increasing it affects polar
+moisture and continental interiors very differently across rotations.
+At 15–35° N, temperate west/east coastal water has northward winds
+−0.60 / −0.98 m/s, currents −0.024 / +0.293 m/s and temperatures
+20.78 / 24.17 °C. The cool eastern boundary of the ocean lies off the
+continent's west coast. The slow world's weak temperature contrast
+(25.97 / 25.95 °C) still accompanies strong rainfall asymmetry.
+Setting only the water velocity in evaporation to zero changes temperate
+east coast rain from 801.0 to 803.1 mm. Most of the change involves
+wind exposure and the thermal and circulation response.
+
+### Regenerated worlds and runtime
+
+Matched release CLI, six threads, no layers. Seed 7 at n = 256 except
+Earthlike seed 5 at n = 512 and 1024. The two-year orbit uses stellar
+mass 0.25 and eccentricity 0.3. Rain is mm per orbit. The following
+changes include the effect of rainfall on erosion and drainage.
+
+| World | Global rain | Land rain | Midlatitude land | Mean ice volume km³ | Peak temperature change K |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Earthlike | 1,066.5 → 1,040.3 | 640.7 → 598.9 | 552.9 → 521.0 | 18,908 → 72,414 | 0.13 → 0.43 |
+| Desert | 460.3 → 447.2 | 243.6 → 246.5 | 251.7 → 252.4 | 802 → 1,158 | 0.10 → 0.27 |
+| Frozen | 694.4 → 723.8 | 349.8 → 372.9 | 235.4 → 263.9 | 136,887 → 436,287 | 0.16 → 0.36 |
+| Two-year orbit | 4,454.6 → 4,431.6 | 3,553.6 → 3,534.2 | 2,836.2 → 2,737.5 | 1,668 → 1,950 | 0.02 → 0.02 |
+| Earthlike 512 | 982.6 → 965.0 | 775.4 → 743.1 | 639.4 → 646.1 | 7,520 → 27,758 | 0.17 → 0.55 |
+| Earthlike 1024 | 985.0 → 966.7 | 779.3 → 744.5 | 659.9 → 682.5 | 7,563 → 29,196 | 0.20 → 0.58 |
+| Hothouse | 2,050.2 → 2,021.7 | 1,448.2 → 1,359.1 | 1,386.3 → 1,317.3 | 14 → 27 | 0.01 → 0.02 |
+| Archipelago | 1,572.9 → 1,571.6 | 1,153.2 → 1,168.0 | 1,903.6 → 2,001.5 | 140 → 223 | 0.02 → 0.02 |
+
+The larger ice inventories and higher local temperature residuals on
+some surfaces warrant follow-up. The Earthlike seed 7 ice-free desert
+share rose from 23% to 32%, while seed 5 at 512 moved from 9% to 10%.
+Check more coast geometries before changing a global coefficient.
+
+The table gives medians of three runs per build. Each sequence is
+`de70ee0` → initial feedback implementation → reviewed implementation.
+The first two builds alternated in the initial comparison. The final
+build ran separately after the memory change. Small differences can
+reflect machine load.
+
+| World | Coarse climate ms | Downscale ms | Total generation ms | Peak RSS MiB |
+| --- | ---: | ---: | ---: | ---: |
+| Earthlike | 186.6 → 220.1 → 199.6 | 29.7 → 29.6 → 25.6 | 756.4 → 790.1 → 752.1 | 121.0 → 121.4 → 116.7 |
+| Desert | 159.5 → 215.8 → 182.1 | 32.3 → 31.8 → 28.9 | 870.3 → 919.0 → 870.6 | 123.8 → 122.2 → 117.5 |
+| Frozen | 224.8 → 251.5 → 216.7 | 29.5 → 29.3 → 26.5 | 832.6 → 837.0 → 790.0 | 121.3 → 121.2 → 116.4 |
+| Two-year orbit | 137.9 → 190.6 → 155.5 | 30.0 → 29.7 → 25.5 | 712.2 → 758.2 → 733.0 | 120.9 → 122.4 → 118.0 |
+| Earthlike 512 | 199.6 → 233.1 → 185.0 | 116.8 → 116.7 → 99.4 | 1,182.0 → 1,223.6 → 1,129.4 | 269.0 → 266.2 → 263.6 |
+| Earthlike 1024 | 217.5 → 265.7 → 234.4 | 475.9 → 487.4 → 441.5 | 2,730.4 → 2,760.3 → 2,696.2 | 913.1 → 918.9 → 887.0 |
+| Hothouse | 132.5 → 173.9 → 147.0 | 29.1 → 29.6 → 25.6 | 717.8 → 775.7 → 742.2 | 117.5 → 118.4 → 116.8 |
+| Archipelago | 128.0 → 159.6 → 140.0 | 27.6 → 27.3 → 23.4 | 640.4 → 671.0 → 652.2 | 118.6 → 123.6 → 115.4 |
+
+A further four alternating pairs against `de70ee0` gave median total
+times of 748.5 → 743.8 ms for Hothouse and 724.3 → 720.3 ms for the
+two-year orbit. Both ranges overlapped. Their coarse climate stages
+still rose by 5.7 and 7.4 ms respectively. Across the eight settings
+the reviewed build reduced total generation time and peak memory
+relative to the first feedback implementation. The correction still
+costs time on rapidly settling climates.
+
+The reviewed pass reuses seam neighbourhoods across wind solves, bounds
+the cost of the first steering estimate and uses chart slope lookups
+to trace wind paths. Both ends of each maritime link read the same
+single-precision coefficient. Heat sums use double precision. Nested
+grids share exact cell-centre coordinates, and fixed-order area totals
+are collected while writing the fine climate fields.
+
+Peak memory occurred after publishing the full climate. The volcanic
+hazard traversal now stores the maximum directly in output bytes and
+uses 16-bit visitation stamps with a clear on wrap. Quantization
+preserves the ordering of the contributions. Before and after that
+storage change the elevation, climate, hydrology, biome and hazard
+hashes matched for all eight settings.
+
 ## Recommended experiments
 
-1. **Seasonal transport.** Map the remaining differences between predicted
-   and final winds near moving belt edges. Separate open and ice-covered
-   upwind water and check local ice fluctuations on fixed surfaces.
-2. **Rainfall.** Recheck high-latitude rain after winter changes. Then vary
-   the storm-track moisture flux and examine basin-specific subtropical
-   winds and cool eastern-boundary currents. Check both coastal strips and
-   the continental interior, including dry-belt edges.
+1. **Seasonal transport.** Follow cold pack thickness on fixed surfaces
+   beyond year 60. Measure the cost and accuracy of updating only the
+   parts of the circulation that still change.
+2. **Rainfall.** Repeat the coast and interior comparisons on other basin
+   shapes. Check the [orbital rate thresholds](#open-issue--precipitation-thresholds-in-biomes-and-hazards)
+   separately in biomes and hazards.
 3. **Lakes.** Follow the [basin geometry, sediment infill and filling
    times investigation](#open-investigation--basin-geometry-sediment-infill-and-filling-times).
    Protect deep glacial and tectonic lakes.

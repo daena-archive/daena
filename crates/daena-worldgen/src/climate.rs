@@ -4,8 +4,11 @@
 //! do not write elevation. Reductions use fixed cell and chunk order.
 //! Worker count never determines the grouping of floating-point sums.
 
+#[cfg(test)]
+mod feedback;
 mod ice_drift;
 mod maritime;
+mod mixing;
 mod ocean;
 mod sea_ice;
 
@@ -65,8 +68,6 @@ const B_FEEDBACK: f64 = 2.09;
 /// Ocean heat transport between bands, W/m²/K in `sin φ` units like the
 /// atmospheric diffusivity, scaled by the sea the two bands share.
 const OCEAN_DIFFUSION: f64 = 0.12;
-/// Alternating atmosphere and ocean solves per month.
-const TRANSPORT_SWEEPS: usize = 3;
 /// Packed ice decouples most of the deep mixed layer from the air.
 /// Open leads retain the full heat capacity. The remaining tenth under
 /// ice represents surface storage in addition to latent heat.
@@ -113,9 +114,7 @@ const LAND_ALBEDO_COLD: f64 = 0.45;
 const LAND_SNOW_RAMP_C: f64 = -22.0;
 /// Ice-sheet albedo at the climate-cell scale (ice, firn, margins and cloud).
 const LAND_ICE_ALBEDO: f64 = 0.5;
-// Spec evaporation is 9/4 mm per 6 h at a unit deficit and 25 °C (9 mm/day).
-// That equilibrium is about 500 mm/yr here, short of 600–1400. 4 mm per 6 h
-// is 16 mm/day at full deficit and lands near the middle of the range.
+// Six-hour exchange at full deficit, 50 mm saturation and reference wind.
 const EVAP_MM_PER_6H: f64 = 4.0;
 
 /// Area-weighted climate numbers for the JSON report and the calibration tests.
@@ -322,7 +321,7 @@ enum Upwind {
     #[default]
     Calm,
     Interior {
-        ids: [u32; 4],
+        left: [u16; 2],
         weights: [f64; 4],
         sum: f64,
     },
@@ -343,12 +342,9 @@ impl Upwind {
         let (u, v) = (x - 0.5, y - 0.5);
         let (i, j) = (u as u32, v as u32);
         let (tx, ty) = (u - i as f64, v - j as f64);
-        let ids = [
-            grid.id(face, i, j),
-            grid.id(face, i + 1, j),
-            grid.id(face, i, j + 1),
-            grid.id(face, i + 1, j + 1),
-        ];
+        // Each row is contiguous. At n ≤ 64 all six faces fit in u16.
+        debug_assert!(grid.n <= 64);
+        let left = [grid.id(face, i, j) as u16, grid.id(face, i, j + 1) as u16];
         let weights = [
             (1.0 - tx) * (1.0 - ty),
             tx * (1.0 - ty),
@@ -356,7 +352,7 @@ impl Upwind {
             tx * ty,
         ];
         Self::Interior {
-            ids,
+            left,
             weights,
             sum: weights.iter().sum(),
         }
@@ -366,13 +362,14 @@ impl Upwind {
         match self {
             Self::Calm => column[cell],
             Self::Edge { face, x, y } => halo.sample(column, *face, *x, *y).max(0.0),
-            Self::Interior { ids, weights, sum } => {
+            Self::Interior { left, weights, sum } => {
                 // Same corner order as sample_chart. Vapour and bilinear
                 // weights are nonnegative and finite, including zero weights.
-                let mut acc = 0.0;
-                for k in 0..4 {
-                    acc += column[ids[k] as usize] * weights[k];
-                }
+                let [a, b] = left.map(usize::from);
+                let acc = column[a] * weights[0]
+                    + column[a + 1] * weights[1]
+                    + column[b] * weights[2]
+                    + column[b + 1] * weights[3];
                 if *sum == 1.0 {
                     acc
                 } else {
@@ -386,9 +383,9 @@ impl Upwind {
 #[derive(Clone, Copy, Default)]
 struct MoistureCell {
     upwind: Upwind,
-    /// `2.25 · (W_sat(T) / 50) · (1 − ice) · (1 − land_frac) · precipitation_scale`.
+    /// Fraction of the open-water vapour deficit supplied in a sweep.
     ocean_factor: f64,
-    /// Sea-level saturation, mm. The deficit ratio divides by this.
+    /// Saturation over liquid water, mm. The air can be colder than this.
     w_sat: f64,
     land_pet: f64,
     land_weight: f64,
@@ -493,6 +490,8 @@ pub(crate) fn coarse_with(
     let mut wind = MonthlyWind::default();
     let spin = spin_up(
         &mut wind,
+        #[cfg(test)]
+        None,
         Some(&Relief {
             fine,
             elevation,
@@ -529,10 +528,12 @@ pub(crate) fn coarse_with(
             thickness_m: &spin.thickness_m,
             insolation: &insolation,
             wind: &wind,
+            current: &spin.ocean_current_ms,
             itcz: &itcz,
             phi_h_deg: rotation.phi_h_deg,
             phi_f_deg: rotation.phi_f_deg,
             warmup_months: options.moisture_warmup_months,
+            eddy_scale: 1.0,
         },
         cancelled,
     )?;
@@ -602,6 +603,7 @@ pub(crate) fn spin_up_on_land(
     spin_up(
         &mut MonthlyWind::default(),
         None,
+        None,
         grid,
         planet,
         &geo,
@@ -670,7 +672,7 @@ pub(crate) fn surface_water(
                 if domain[cell as usize] == 0 {
                     return;
                 }
-                let row = downscale_cell(&ctx, cell as usize, false);
+                let row = downscale_cell(&ctx, cell as usize, None);
                 let runoff = f64::from(row.runoff).max(0.0) * orbits_per_year;
                 let loss = crate::water::lake_loss_mm(row.runoff, row.p_annual, row.pet);
                 *weight = runoff_weight(runoff);
@@ -748,13 +750,15 @@ pub(crate) fn downscale(
         },
     };
     let batch_cells = crate::scaled_chunk(DOWNSCALE_COLUMNS) * DOWNSCALE_COLUMN;
+    // Keep reduction order independent of both thread and batch count.
+    let mut totals = [Accum::default(); 6];
     for start in (0..n).step_by(batch_cells) {
         if cancelled() {
             return Err(WorldError::Cancelled);
         }
         let end = (start + batch_cells).min(n);
         let col = DOWNSCALE_COLUMN;
-        summary.t_annual_c[start..end]
+        let partial: Vec<_> = summary.t_annual_c[start..end]
             .par_chunks_mut(col)
             .zip(summary.t_warm_c[start..end].par_chunks_mut(col))
             .zip(summary.t_cold_c[start..end].par_chunks_mut(col))
@@ -765,7 +769,7 @@ pub(crate) fn downscale(
             .zip(summary.ice_balance_mm[start..end].par_chunks_mut(col))
             .zip(summary.sea_ice_months[start..end].par_chunks_mut(col))
             .enumerate()
-            .for_each(
+            .map(
                 |(
                     column,
                     (
@@ -774,8 +778,10 @@ pub(crate) fn downscale(
                     ),
                 )| {
                     let first = start + column * col;
+                    let mut stats = [Accum::default(); 6];
                     for offset in 0..t_annual.len() {
-                        let row = downscale_cell(&ctx, first + offset, true);
+                        let cell = first + offset;
+                        let row = downscale_cell(&ctx, cell, Some(&mut stats));
                         t_annual[offset] = row.t_annual;
                         t_warm[offset] = row.t_warm;
                         t_cold[offset] = row.t_cold;
@@ -786,14 +792,35 @@ pub(crate) fn downscale(
                         ice[offset] = row.ice;
                         sea_ice[offset] = row.sea_ice;
                     }
+                    stats
                 },
-            );
+            )
+            .collect();
+        for chunk in partial {
+            for (total, part) in totals.iter_mut().zip(chunk) {
+                total.area += part.area;
+                total.sum += part.sum;
+            }
+        }
     }
     if cancelled() {
         return Err(WorldError::Cancelled);
     }
-    summary.stats = area_stats(fine, ocean, &summary, field, cancelled)?;
+    summary.stats = area_stats(totals, field);
     Ok(summary)
+}
+
+/// Climate and terrain faces share the same equiangular chart. Scale
+/// cell centres directly, avoiding a round trip through spherical angles
+/// (and tiny spurious contributions at coincident cell centres).
+fn climate_stencil(fine: &CubeSphere, coarse: &CubeSphere, cell: usize) -> ChartStencil {
+    let (face, i, j) = fine.decode(cell as u32);
+    let scale = f64::from(coarse.n) / f64::from(fine.n);
+    coarse.chart_stencil(
+        face,
+        (f64::from(i) + 0.5) * scale,
+        (f64::from(j) + 0.5) * scale,
+    )
 }
 
 /// One month of the downscaled surface at one fine cell.
@@ -816,8 +843,7 @@ pub(crate) fn month_at(
         |index| f64::from(elevation[index as usize].max(0.0)),
         |index| fine.position(index),
     );
-    let (face, fx, fy) = field.grid.face_coords(pos);
-    let stencil = field.grid.chart_stencil(face, fx, fy);
+    let stencil = climate_stencil(fine, &field.grid, cell);
     let value = downscale_month(
         field,
         &stencil,
@@ -1090,6 +1116,7 @@ impl CoverCtx<'_> {
 #[allow(clippy::too_many_arguments)]
 fn spin_up(
     steering: &mut MonthlyWind,
+    #[cfg(test)] mut capture: Option<&mut feedback::Prediction>,
     relief: Option<&Relief<'_>>,
     grid: &CubeSphere,
     planet: &PlanetSettings,
@@ -1119,6 +1146,12 @@ fn spin_up(
     // Band geometry and the per-month buffers stay fixed for the whole spin-up.
     let band_geo = band_geo(geo, land);
     let mut scratch = StepScratch::new(grid, geo, &band_geo, &state);
+    let has_ocean = land.iter().any(|c| c.max_ice_m > 0.0);
+    let mut coast = has_ocean.then(|| ocean::Coast::new(grid, relief, land, &scratch.edges));
+    let mut basin = coast
+        .as_ref()
+        .map(|c| ocean::Basin::new(c, grid, geo, land, &scratch.edges, planet.rotation_hours));
+    let mut mixing = mixing::Mixing::new(coast.as_ref().zip(basin.as_ref()), &band_geo);
     let mut next = vec![0.0; n];
     #[cfg(test)]
     let mut drift = Vec::with_capacity(options.spinup_limit as usize);
@@ -1165,6 +1198,7 @@ fn spin_up(
                     diffusion: rotation.diffusion,
                 },
                 &band_geo,
+                &mut mixing,
                 &mut scratch,
                 &mut next,
                 options.sea_ice_albedo_smoothed,
@@ -1221,7 +1255,7 @@ fn spin_up(
     }
 
     // Let the mixed layer develop a seasonal cycle before diagnosing
-    // the winds. Hold those twelve paths fixed for the remaining years:
+    // the winds. Refresh once after seasonal currents have developed, with
     // no same-step feedback from heat transport into its own steering.
     // Three local mixed-layer relaxation times leave about 5% of a
     // starting anomaly in the continuous balance. Reserve at least half
@@ -1231,10 +1265,22 @@ fn spin_up(
         1.0,
         f64::from((options.spinup_limit.min(PUBLISHED_SPINUP_LIMIT) / 2).max(1)),
     ) as u32;
+    // Correct by the midpoint of the seasonally steered years, sooner
+    // when the intermediate solution settles. Short erosion runs retain
+    // one diagnosis. Reference runs keep the published steering schedule.
+    let seasonal_years = options
+        .spinup_limit
+        .min(PUBLISHED_SPINUP_LIMIT)
+        .saturating_sub(predictor_years);
+    let first_steering = predictor_years + 1;
+    let mut final_steering = if options.spinup_limit >= PUBLISHED_SPINUP_LIMIT {
+        first_steering + seasonal_years / 2
+    } else {
+        first_steering
+    };
+    let rings = SeamRings::new(grid, geo);
     let mut paths = vec![maritime];
     let mixed = land.iter().any(|c| c.land_frac > 0.0) && land.iter().any(|c| c.land_frac < 1.0);
-    let has_ocean = land.iter().any(|c| c.max_ice_m > 0.0);
-    let mut coast = has_ocean.then(|| ocean::Coast::new(grid, relief, land, &scratch.edges));
     let mut currents = Vec::new();
     let mut ocean_current_ms = vec![[0.0; 2]; MONTHS * n];
     let mut plans = Vec::new();
@@ -1258,28 +1304,38 @@ fn spin_up(
         years = year;
         transport_m3 = 0.0;
         let seasonal = (mixed || has_ocean) && year > predictor_years;
-        let build_paths = seasonal && year == predictor_years + 1;
+        // Equinox and solstice steering is sufficient for the intermediate
+        // predictor. Resolve every sector for the final circulation.
+        let quarterly = seasonal && year < final_steering;
+        let build_paths = seasonal && (year == first_steering || year == final_steering);
         if build_paths {
-            // Release the annual links before building monthly paths.
+            // Release the preceding links before building monthly paths.
             if mixed {
                 paths.clear();
             }
             plans.clear();
+            currents.clear();
         }
         // Each month overwrites its entire slice. Retain the preceding year
         // for the convergence check and two-year publication without copying.
         std::mem::swap(&mut temperature, &mut previous_t);
         if build_paths {
-            let coast = coast.take();
-            let basin = coast.as_ref().map(|c| {
-                ocean::Basin::new(c, grid, geo, land, &scratch.edges, planet.rotation_hours)
-            });
+            #[cfg(test)]
+            if let Some(record) = capture.as_deref_mut() {
+                record.temperature.clone_from(&previous_t);
+                record.ice.clone_from(&thickness_m);
+            }
+
             // All steering comes from the preceding predictor year. Prepare
             // independent months in small batches, preserving calendar order
             // and a cancellation point between batches. Reuse their
             // wind buffers here and for the final moisture calculation.
             const BATCH: usize = 6;
-            for (group, outputs) in ocean_current_ms.chunks_mut(BATCH * n).enumerate() {
+            let count = if quarterly { 4 } else { MONTHS };
+            for (group, outputs) in ocean_current_ms[..count * n]
+                .chunks_mut(BATCH * n)
+                .enumerate()
+            {
                 if cancelled() {
                     return Err(WorldError::Cancelled);
                 }
@@ -1288,11 +1344,21 @@ fn spin_up(
                     .zip(steering[..BATCH].par_iter_mut())
                     .enumerate()
                     .map(|(offset, (velocity, wind))| {
-                        let month = group * BATCH + offset;
+                        let month = (group * BATCH + offset) * if quarterly { 3 } else { 1 };
                         let base = month * n;
                         let dt = mean_dt * weights[month];
+                        let (travel, storage) = if quarterly {
+                            // Shortest sector sets the fetch time and longest
+                            // sector the explicit heat-transport bound.
+                            let a = mean_dt * weights[(month + MONTHS - 1) % MONTHS];
+                            let b = mean_dt * weights[month + 1];
+                            (a.min(b).min(dt), a.max(b).max(dt))
+                        } else {
+                            (dt, dt)
+                        };
                         wind.resize(n, [0.0; 3]);
                         monthly_circulation(
+                            &rings,
                             wind,
                             grid,
                             geo,
@@ -1301,7 +1367,7 @@ fn spin_up(
                             rotation,
                         );
                         let heat_path =
-                            mixed.then(|| Maritime::seasonal(grid, geo, land, wind, dt));
+                            mixed.then(|| Maritime::seasonal(grid, geo, land, wind, travel));
                         let ocean_plan = coast.as_ref().zip(basin.as_ref()).map(|(c, b)| {
                             let cover: Vec<_> = land
                                 .iter()
@@ -1314,7 +1380,7 @@ fn spin_up(
                                 wind,
                                 &cover,
                                 &band_geo.ocean_by_cell,
-                                dt,
+                                storage,
                                 velocity,
                             );
                             (
@@ -1336,6 +1402,10 @@ fn spin_up(
                     }
                 }
             }
+            if year == final_steering {
+                coast = None;
+                basin = None;
+            }
         }
 
         let mut max_change = 0.0f64;
@@ -1345,10 +1415,17 @@ fn spin_up(
             }
             let base = month * n;
             let dt = mean_dt * weights[month];
+            let phase = if quarterly {
+                ((month + 1) % MONTHS) / 3
+            } else if seasonal {
+                month
+            } else {
+                0
+            };
             // Transport before the energy balance so imported ice can
             // melt this month. Only phase changes exchange latent heat.
             if has_ocean {
-                let plan = &plans[if seasonal { month } else { 0 }];
+                let plan = &plans[phase];
                 transport_m3 += transport.advance(
                     plan,
                     dt,
@@ -1363,9 +1440,9 @@ fn spin_up(
                 &EnergyIn {
                     geo,
                     land,
-                    maritime: &paths[if mixed && seasonal { month } else { 0 }],
+                    maritime: &paths[if mixed { phase } else { 0 }],
                     current: if has_ocean && seasonal {
-                        Some(&currents[month])
+                        Some(&currents[phase])
                     } else {
                         None
                     },
@@ -1380,6 +1457,7 @@ fn spin_up(
                     diffusion: rotation.diffusion,
                 },
                 &band_geo,
+                &mut mixing,
                 &mut scratch,
                 &mut next,
                 options.sea_ice_albedo_smoothed,
@@ -1452,9 +1530,12 @@ fn spin_up(
         // A large local change rules out stopping on its own. Avoid
         // rereading both full years unless the RMS can affect the stop
         // decision, is due for publication or is part of the drift study.
-        let can_stop = (!(mixed || has_ocean) || year >= predictor_years + 2)
-            && max_change < options.stop_max_k;
-        if !cfg!(test) && !can_stop && year < options.spinup_limit {
+        let can_stop =
+            (!(mixed || has_ocean) || year > final_steering) && max_change < options.stop_max_k;
+        // If the intermediate circulation has settled already, start the
+        // full monthly correction early. Never publish the predictor.
+        let can_refresh = quarterly && year > first_steering && max_change < PUBLISHED_STOP_MAX_K;
+        if !cfg!(test) && !can_stop && !can_refresh && year < options.spinup_limit {
             continue;
         }
         let mut sum_sq = 0.0;
@@ -1467,6 +1548,9 @@ fn spin_up(
         }
         let denom = area_sum * MONTHS as f64;
         let rms_change = (sum_sq / denom).sqrt();
+        if can_refresh && rms_change < SPINUP_TOLERANCE_K {
+            final_steering = year + 1;
+        }
         #[cfg(test)]
         {
             let mut sum_t = 0.0;
@@ -1672,9 +1756,9 @@ impl HeatEdges {
     }
 }
 
-/// Limit the explicit ocean exchange to half the smallest possible
+/// Limit zonal exchange to half the smallest possible
 /// mixed-layer storage term. Even full ice leaves this much inertia.
-/// A common coefficient keeps the area-weighted heat flux zero.
+/// Reserve the other half for explicit current advection.
 fn ocean_zonal(dt: f64) -> f64 {
     OCEAN_ZONAL.min(0.5 * insulated_capacity(0.0, 1.0) / dt)
 }
@@ -1709,7 +1793,14 @@ impl StepScratch {
             response: vec![0.0; n],
             load: vec![0.0; n],
             exchange: vec![0.0; n],
-            local: vec![LocalBalance { num: 0.0, k: 1.0 }; n],
+            local: vec![
+                LocalBalance {
+                    ocean: 0.0,
+                    num: 0.0,
+                    k: 1.0
+                };
+                n
+            ],
             band: vec![[BandTerm::default(); BANDS]; n.div_ceil(BALANCE_CHUNK)],
             solve: BandSolve::new(BANDS),
         }
@@ -1719,6 +1810,7 @@ impl StepScratch {
 fn step_temperature(
     input: &EnergyIn<'_>,
     band_geo: &BandGeo,
+    mixing: &mut mixing::Mixing,
     scratch: &mut StepScratch,
     out: &mut [f64],
     smooth_ice: bool,
@@ -1735,72 +1827,75 @@ fn step_temperature(
     // `dt / g`, which gives `F` for every band at once. Zonal mixing reads the
     // incoming band mean. Both are interpolated in sin φ so a cell on a band
     // edge does not take a step.
-    let (t_bar, ocean_mean) = band_means_compact(band_geo, &scratch.totals);
+    let t_bar = band_means_compact(band_geo, &scratch.totals);
     let ocean_exchange = ocean_zonal(input.dt);
-    let fill = |chunk: usize, (local, sums): (&mut [LocalBalance], &mut BandSums)| {
-        sums.fill(BandTerm::default());
-        for (offset, slot) in local.iter_mut().enumerate() {
-            let cell = chunk * BALANCE_CHUNK + offset;
-            let band = band_geo.band_by_cell[cell] as usize;
-            let land_frac = input.land[cell].land_frac;
-            // The 3×3 cover mean is computed here, from `ice`, which this pass
-            // never writes. Fusing it in saves a separate per-month pass.
-            let ice_albedo = if smooth_ice && land_frac < 1.0 {
-                ocean_ice_mean(
-                    &input.geo[cell].neighbors,
-                    input.ice,
-                    &band_geo.ocean_by_cell,
-                    cell,
-                )
-            } else {
-                input.ice[cell]
-            };
-            let albedo = cover_albedo(land_frac, input.snow[cell], ice_albedo, input.glacier[cell]);
-            let band_mean = band_geo.samples[cell].read(&t_bar);
-            let mut item = local_balance(
-                insulated_capacity(land_frac, input.ice[cell]),
-                input.temperature[cell],
-                input.insolation[cell],
-                albedo,
-                band_mean,
-                input.dt,
-                input.a_coeff,
-            );
-            let w = 1.0 - land_frac;
-            item.num += ocean_exchange * w * (ocean_mean[band] - input.temperature[cell]);
-            if let Some(current) = input.current {
-                if w > 0.0 {
-                    item.num += w * current.convergence(
+    let fill =
+        |chunk: usize,
+         ((local, sums), sea): ((&mut [LocalBalance], &mut BandSums), &mut mixing::Chunk)| {
+            sea.reset();
+            sums.fill(BandTerm::default());
+            for (offset, slot) in local.iter_mut().enumerate() {
+                let cell = chunk * BALANCE_CHUNK + offset;
+                let band = band_geo.band_by_cell[cell] as usize;
+                let land_frac = input.land[cell].land_frac;
+                // The 3×3 cover mean is computed here, from `ice`, which this pass
+                // never writes. Fusing it in saves a separate per-month pass.
+                let ice_albedo = if smooth_ice && land_frac < 1.0 {
+                    ocean_ice_mean(
+                        &input.geo[cell].neighbors,
+                        input.ice,
+                        &band_geo.ocean_by_cell,
                         cell,
-                        &scratch.edges[cell],
-                        input.temperature,
+                    )
+                } else {
+                    input.ice[cell]
+                };
+                let albedo =
+                    cover_albedo(land_frac, input.snow[cell], ice_albedo, input.glacier[cell]);
+                let band_mean = band_geo.samples[cell].read(&t_bar);
+                let mut item = local_balance(
+                    insulated_capacity(land_frac, input.ice[cell]),
+                    input.temperature[cell],
+                    input.insolation[cell],
+                    albedo,
+                    band_mean,
+                    input.dt,
+                    input.a_coeff,
+                );
+                let w = 1.0 - land_frac;
+                if w > 0.0 {
+                    let current = input.current.map_or(0.0, |c| {
+                        c.convergence(
+                            cell,
+                            &scratch.edges[cell],
+                            input.temperature,
+                            band_geo.ocean_by_cell[cell],
+                        )
+                    });
+                    item.num += w * current;
+                    item.ocean = current;
+                    sea.add(
+                        offset,
+                        band_geo.samples[cell].frac,
                         band_geo.ocean_by_cell[cell],
+                        w / item.k,
+                        liquid_heat(input.temperature[cell], current, w / item.k),
+                        ocean_exchange,
                     );
                 }
+                *slot = item;
+                let term = &mut sums[band];
+                let g = band_geo.area_by_cell[cell] / item.k;
+                term.a += g * item.num;
+                term.g += g;
             }
-            *slot = item;
-            let sea_area = band_geo.sea_area[band];
-            let share = if sea_area > 0.0 {
-                w * band_geo.area[band] / sea_area
-            } else {
-                0.0
-            };
-            let term = &mut sums[band];
-            let g = band_geo.area_by_cell[cell] / item.k;
-            let g_o = w * g;
-            term.a += g * item.num;
-            term.g += g;
-            term.h += g * share;
-            term.a_o += g_o * item.num;
-            term.g_o += g_o;
-            term.h_o += g_o * share;
-        }
-    };
+        };
     if input.geo.len() >= FILL_PARALLEL_CELLS {
         scratch
             .local
             .par_chunks_mut(BALANCE_CHUNK)
             .zip(scratch.band.par_iter_mut())
+            .zip(mixing.chunks.par_iter_mut())
             .enumerate()
             .for_each(|(chunk, pair)| fill(chunk, pair));
     } else {
@@ -1808,6 +1903,7 @@ fn step_temperature(
             .local
             .chunks_mut(BALANCE_CHUNK)
             .zip(&mut scratch.band)
+            .zip(&mut mixing.chunks)
             .enumerate()
         {
             fill(chunk, pair);
@@ -1820,21 +1916,25 @@ fn step_temperature(
         band_geo,
         &mut scratch.solve,
     );
+    mixing.solve(ocean_exchange);
     scratch
         .provisional
         .par_iter_mut()
         .zip(scratch.response.par_iter_mut())
         .zip(scratch.load.par_iter_mut())
+        .zip(scratch.local.par_iter_mut())
         .with_min_len((input.geo.len() / FUSED_TASKS).max(1024))
         .enumerate()
-        .for_each(|(cell, ((slot, response), load))| {
-            let item = scratch.local[cell];
+        .for_each(|(cell, (((slot, response), load), item))| {
             *response = 1.0 / (band_geo.area_by_cell[cell] * item.k);
             let sample = band_geo.samples[cell];
             let sea_share = 1.0 - input.land[cell].land_frac;
-            let air = sample.read(&flux.air);
-            let sea = sea_share * sample.read(&flux.sea);
-            *slot = (item.num + air + sea) / item.k;
+            let num = item.num + sample.read(&flux);
+            let r = sea_share / item.k;
+            let heat = liquid_heat(input.temperature[cell], item.ocean, r);
+            let background = mixing.flux(cell, sample.frac, heat, r);
+            item.ocean += background;
+            *slot = (num + sea_share * background) / item.k;
             *load = input.maritime.load(cell, input.ice) * *response;
         });
     input.maritime.exchange(
@@ -1863,17 +1963,7 @@ fn step_temperature(
                         1.0 - input.land[cell].land_frac,
                         scratch.local[cell].k,
                         input.dt,
-                        band_geo.samples[cell].read(&flux.sea)
-                            + input.current.map_or(0.0, |c| {
-                                c.convergence(
-                                    cell,
-                                    &scratch.edges[cell],
-                                    input.temperature,
-                                    band_geo.ocean_by_cell[cell],
-                                )
-                            })
-                            + ocean_exchange
-                                * (ocean_mean[input.geo[cell].band] - input.temperature[cell]),
+                        scratch.local[cell].ocean,
                         input.land[cell].max_ice_m,
                     )
                 } else {
@@ -1884,9 +1974,16 @@ fn step_temperature(
         });
 }
 
+/// A cold atmosphere above an ice pack cannot export a liquid anomaly
+/// below freezing. Use the same lower bound as current advection.
+fn liquid_heat(t: f64, current: f64, response: f64) -> f64 {
+    (t - sea_ice::FREEZE_C).max(0.0) + response * current
+}
+
 /// Implicit month for one cell, before transport: `T = (num + F) / k`.
 #[derive(Clone, Copy)]
 struct LocalBalance {
+    ocean: f64,
     num: f64,
     k: f64,
 }
@@ -1902,17 +1999,10 @@ fn local_balance(
 ) -> LocalBalance {
     let c_dt = capacity / dt;
     LocalBalance {
+        ocean: 0.0,
         num: c_dt * incoming + insolation * (1.0 - albedo) - a_coeff + GAMMA_ZONAL * band_mean,
         k: c_dt + B_FEEDBACK + GAMMA_ZONAL,
     }
-}
-
-/// Meridional heat convergence per band, W/m².
-struct BandFlux {
-    /// Atmosphere, per unit of band area. Every cell takes the same flux.
-    air: [f64; BANDS],
-    /// Ocean, per unit of ocean area. A cell takes it times its ocean share.
-    sea: [f64; BANDS],
 }
 
 /// Contributions of one chunk to one band.
@@ -1920,20 +2010,12 @@ struct BandFlux {
 struct BandTerm {
     a: f64,
     g: f64,
-    h: f64,
-    a_o: f64,
-    g_o: f64,
-    h_o: f64,
 }
 
-/// Per-band geometry that stays fixed for a whole spin-up: area, sea area, sea
-/// fraction, occupancy and the ocean conductance. Built once per climate pass.
+/// Per-band geometry fixed for a whole spin-up.
 struct BandGeo {
     area: [f64; BANDS],
-    sea_area: [f64; BANDS],
-    sea_frac: [f64; BANDS],
     occupied: [bool; BANDS],
-    sea_conductance: Vec<f64>,
     /// Packed per-cell geometry for the monthly means and interpolation.
     area_by_cell: Vec<f64>,
     ocean_by_cell: Vec<f64>,
@@ -1943,30 +2025,12 @@ struct BandGeo {
 
 fn band_geo(geo: &[Geo], land: &[CoarseLand]) -> BandGeo {
     let mut area = [0.0; BANDS];
-    let mut sea_area = [0.0; BANDS];
-    let mut occupied = [false; BANDS];
-    for (place, cell) in geo.iter().zip(land) {
+    for place in geo {
         area[place.band] += place.area;
-        sea_area[place.band] += place.area * (1.0 - cell.land_frac);
-        occupied[place.band] = true;
-    }
-    let mut sea_frac = [0.0; BANDS];
-    for b in 0..BANDS {
-        if area[b] > 0.0 {
-            sea_frac[b] = sea_area[b] / area[b];
-        }
-    }
-    let mut sea_conductance = meridional_conductance(BANDS, OCEAN_DIFFUSION);
-    for i in 0..BANDS - 1 {
-        // Ocean heat moves only as far as the sea between the bands reaches.
-        sea_conductance[i] *= sea_frac[i].min(sea_frac[i + 1]);
     }
     BandGeo {
         area,
-        sea_area,
-        sea_frac,
-        occupied,
-        sea_conductance,
+        occupied: area.map(|a| a > 0.0),
         ocean_by_cell: geo
             .iter()
             .zip(land)
@@ -1981,46 +2045,27 @@ fn band_geo(geo: &[Geo], land: &[CoarseLand]) -> BandGeo {
     }
 }
 
-/// Atmosphere and ocean transport, solved implicitly with the local balances.
-///
-/// A cell is `T = (num + F_air + w F_sea) / k`, with `w` its ocean share. Band
-/// means are then linear in the two fluxes, so each channel is one implicit
-/// band exchange; the two are coupled by a few alternating solves.
+/// Atmospheric heat convergence in W/m². Ocean mixing acts on this
+/// solution separately so disconnected water never shares a band solve.
 fn band_transport(
     terms: &[BandSums],
     t_bar: &[f64; BANDS],
     diffusion: f64,
     band_geo: &BandGeo,
     solve: &mut BandSolve,
-) -> BandFlux {
-    // Area means: T_bar = a + g F_air + h F_sea. Ocean means (weights A w):
-    // T_sea = a_o + g_o F_air + h_o F_sea, with F_sea per unit of band area.
+) -> [f64; BANDS] {
     let mut a = [0.0; BANDS];
     let mut g = [0.0; BANDS];
-    let mut h = [0.0; BANDS];
-    let mut a_o = [0.0; BANDS];
-    let mut g_o = [0.0; BANDS];
-    let mut h_o = [0.0; BANDS];
     for chunk in terms {
         for (b, term) in chunk.iter().enumerate() {
             a[b] += term.a;
             g[b] += term.g;
-            h[b] += term.h;
-            a_o[b] += term.a_o;
-            g_o[b] += term.g_o;
-            h_o[b] += term.h_o;
         }
     }
     for b in 0..BANDS {
         if band_geo.area[b] > 0.0 {
             a[b] /= band_geo.area[b];
             g[b] /= band_geo.area[b];
-            h[b] /= band_geo.area[b];
-        }
-        if band_geo.sea_area[b] > 0.0 {
-            a_o[b] /= band_geo.sea_area[b];
-            g_o[b] /= band_geo.sea_area[b];
-            h_o[b] /= band_geo.sea_area[b];
         }
     }
     fill_empty_band(&mut a, &band_geo.occupied);
@@ -2037,52 +2082,11 @@ fn band_transport(
     for b in 0..BANDS {
         air_inertia[b] = 1.0 / g[b].max(1e-12);
     }
-    let mut has_sea = [false; BANDS];
-    let mut sea_inertia = [0.0; BANDS];
-    for b in 0..BANDS {
-        has_sea[b] = band_geo.sea_area[b] > 0.0 && h_o[b] > 0.0;
-        sea_inertia[b] = if has_sea[b] { 1.0 / h_o[b] } else { 1.0 };
+    if exchange_bands_into(&air_inertia, &a, &air_conductance[..BANDS - 1], solve) {
+        std::array::from_fn(|b| (solve.out[b] - a[b]) * air_inertia[b])
+    } else {
+        [0.0; BANDS]
     }
-    let mut air = [0.0; BANDS];
-    let mut sea_band = [0.0; BANDS];
-    for _ in 0..TRANSPORT_SWEEPS {
-        let mut base = [0.0; BANDS];
-        for b in 0..BANDS {
-            base[b] = a[b] + h[b] * sea_band[b];
-        }
-        let mixed_air =
-            exchange_bands_into(&air_inertia, &base, &air_conductance[..BANDS - 1], solve);
-        for b in 0..BANDS {
-            air[b] = if mixed_air {
-                (solve.out[b] - base[b]) * air_inertia[b]
-            } else {
-                0.0
-            };
-        }
-        let mut base = [0.0; BANDS];
-        for b in 0..BANDS {
-            base[b] = if has_sea[b] {
-                a_o[b] + g_o[b] * air[b]
-            } else {
-                0.0
-            };
-        }
-        let mixed_sea = exchange_bands_into(&sea_inertia, &base, &band_geo.sea_conductance, solve);
-        for b in 0..BANDS {
-            sea_band[b] = if has_sea[b] && mixed_sea {
-                (solve.out[b] - base[b]) * sea_inertia[b]
-            } else {
-                0.0
-            };
-        }
-    }
-    let mut sea = [0.0; BANDS];
-    for b in 0..BANDS {
-        if band_geo.sea_frac[b] > 0.0 {
-            sea[b] = sea_band[b] / band_geo.sea_frac[b];
-        }
-    }
-    BandFlux { air, sea }
 }
 
 /// `D (1 − x²) / dx²` at the `n − 1` inner interfaces of `n` equal-area bands.
@@ -2246,15 +2250,14 @@ fn band_means(geo: &[Geo], temperature: &[f64]) -> [f64; BANDS] {
     t_bar
 }
 
-type BandTotals = [[f64; 2]; BANDS];
+type BandTotals = [f64; BANDS];
 
 fn band_chunk(bands: &BandGeo, start: usize, values: &[f64]) -> BandTotals {
-    let mut totals = [[0.0; 2]; BANDS];
+    let mut totals = [0.0; BANDS];
     for (offset, &value) in values.iter().enumerate() {
         let cell = start + offset;
         let b = bands.band_by_cell[cell] as usize;
-        totals[b][0] += bands.area_by_cell[cell] * value;
-        totals[b][1] += bands.ocean_by_cell[cell] * value;
+        totals[b] += bands.area_by_cell[cell] * value;
     }
     totals
 }
@@ -2267,27 +2270,20 @@ fn band_totals(bands: &BandGeo, temperature: &[f64]) -> Vec<BandTotals> {
         .collect()
 }
 
-/// Area means over all cells and over just the ocean. Use the same
-/// ocean area in the mean and in the return flux, including mixed cells.
-fn band_means_compact(band_geo: &BandGeo, totals: &[BandTotals]) -> ([f64; BANDS], [f64; BANDS]) {
+fn band_means_compact(band_geo: &BandGeo, totals: &[BandTotals]) -> [f64; BANDS] {
     let mut air = [0.0; BANDS];
-    let mut sea = [0.0; BANDS];
     for chunk in totals {
         for (b, sum) in chunk.iter().enumerate() {
-            air[b] += sum[0];
-            sea[b] += sum[1];
+            air[b] += sum;
         }
     }
     for b in 0..BANDS {
         if band_geo.area[b] > 0.0 {
             air[b] /= band_geo.area[b];
         }
-        if band_geo.sea_area[b] > 0.0 {
-            sea[b] /= band_geo.sea_area[b];
-        }
     }
     fill_empty_band(&mut air, &band_geo.occupied);
-    (air, sea)
+    air
 }
 
 fn fill_empty_band(values: &mut [f64; BANDS], occupied: &[bool; BANDS]) {
@@ -2378,6 +2374,7 @@ impl<'a> PrecipIn<'a> {
             phi_h_deg: self.phi_h_deg,
             phi_f_deg: self.phi_f_deg,
             precip_scale: self.planet.precipitation_scale,
+            eddy_scale: self.eddy_scale,
         };
         let temperature = &self.temperature[month * n..(month + 1) * n];
         let insolation = &self.insolation[month * n..(month + 1) * n];
@@ -2389,6 +2386,7 @@ impl<'a> PrecipIn<'a> {
                 temperature[cell],
                 insolation[cell],
                 self.wind[month][cell],
+                self.current[month * n + cell],
                 f64::from(self.land[cell].ice_cover(self.thickness_m[month * n + cell])),
             );
         });
@@ -2486,6 +2484,7 @@ fn interpolate_itcz(bins: &[f64; LON_BINS], lon: f64) -> f64 {
 /// Both the heat predictor and published moisture winds use the same
 /// moving thermal equator, rotation-dependent belts and thermal gradients.
 fn monthly_circulation(
+    rings: &SeamRings,
     wind: &mut [[f64; 3]],
     grid: &CubeSphere,
     geo: &[Geo],
@@ -2499,7 +2498,7 @@ fn monthly_circulation(
     let window = (tilt_deg + 10.0).min(rotation.phi_h_deg);
     let itcz = itcz_latitudes(geo, temperature, window, tilt_deg);
     let anomaly = zonal_anomaly(geo, temperature);
-    let smooth = smooth_two_rings(grid, geo, &anomaly);
+    let smooth = rings.smooth(grid, &anomaly);
     wind.par_iter_mut()
         .enumerate()
         .for_each(|(cell, out)| *out = surface_wind(grid, geo, &smooth, cell, &itcz, rotation));
@@ -2520,6 +2519,7 @@ fn diagnose_circulation(
     rotation: &Rotation,
 ) -> [[f64; LON_BINS]; MONTHS] {
     let n = geo.len();
+    let rings = SeamRings::new(grid, geo);
     let mut itcz = [[0.0; LON_BINS]; MONTHS];
     wind.par_iter_mut()
         .with_min_len(3)
@@ -2527,7 +2527,7 @@ fn diagnose_circulation(
         .zip(temperature.par_chunks(n))
         .for_each(|((out, lat), slice)| {
             out.resize(n, [0.0; 3]);
-            *lat = monthly_circulation(out, grid, geo, slice, tilt_deg, rotation);
+            *lat = monthly_circulation(&rings, out, grid, geo, slice, tilt_deg, rotation);
         });
     itcz
 }
@@ -2541,23 +2541,22 @@ fn zonal_anomaly(geo: &[Geo], temperature: &[f64]) -> Vec<f64> {
         .collect()
 }
 
-/// Equal average of the cell and every unique neighbour within two rings.
-fn smooth_two_rings(grid: &CubeSphere, geo: &[Geo], field: &[f64]) -> Vec<f64> {
-    (0..field.len())
-        .into_par_iter()
-        .map(|cell| {
-            // Away from face edges the unique two-ring neighbourhood is
-            // exactly a 5×5 square. Only seams need the graph walk.
+/// At face seams a two-ring neighbourhood is a graph walk. Cache the
+/// unique indices once for all monthly winds, in the same summation order.
+struct SeamRings {
+    slot: Vec<u16>,
+    rings: Vec<([u16; 32], usize)>,
+}
+
+impl SeamRings {
+    fn new(grid: &CubeSphere, geo: &[Geo]) -> Self {
+        assert!(grid.n <= 64);
+        let mut rings = Vec::new();
+        let mut slot = vec![u16::MAX; geo.len()];
+        for (cell, index) in slot.iter_mut().enumerate() {
             let (_, x, y) = grid.decode(cell as u32);
             if x >= 2 && y >= 2 && x + 2 < grid.n && y + 2 < grid.n {
-                let stride = grid.n as usize;
-                let top = cell - 2 * stride - 2;
-                let mut total = 0.0;
-                for row in 0..5 {
-                    let start = top + row * stride;
-                    total += field[start..start + 5].iter().sum::<f64>();
-                }
-                return total / 25.0;
+                continue;
             }
             // Two rings plus the centre never exceed 32 unique cells. Checked
             // exhaustively on n = 8 and n = 64, every face, including all cube
@@ -2579,13 +2578,36 @@ fn smooth_two_rings(grid: &CubeSphere, geo: &[Geo], field: &[f64]) -> Vec<f64> {
                 }
                 start = end;
             }
-            let mut sum = 0.0;
-            for id in &ids[..len] {
-                sum += field[*id as usize];
-            }
-            sum / len as f64
-        })
-        .collect()
+            *index = rings.len() as u16;
+            rings.push((ids.map(|v| v as u16), len));
+        }
+        Self { slot, rings }
+    }
+
+    fn smooth(&self, grid: &CubeSphere, field: &[f64]) -> Vec<f64> {
+        self.slot
+            .par_iter()
+            .enumerate()
+            .map(|(cell, &index)| {
+                if index == u16::MAX {
+                    let stride = grid.n as usize;
+                    let top = cell - 2 * stride - 2;
+                    let mut total = 0.0;
+                    for row in 0..5 {
+                        let start = top + row * stride;
+                        total += field[start..start + 5].iter().sum::<f64>();
+                    }
+                    return total / 25.0;
+                }
+                let (ids, len) = &self.rings[index as usize];
+                ids[..*len]
+                    .iter()
+                    .map(|&id| field[id as usize])
+                    .sum::<f64>()
+                    / *len as f64
+            })
+            .collect()
+    }
 }
 
 /// Latitude relative to this month's convergence zone. The displacement
@@ -2688,10 +2710,12 @@ struct PrecipIn<'a> {
     thickness_m: &'a [f32],
     insolation: &'a [f64],
     wind: &'a MonthlyWind,
+    current: &'a [[f32; 2]],
     itcz: &'a [[f64; LON_BINS]; MONTHS],
     phi_h_deg: f64,
     phi_f_deg: f64,
     warmup_months: usize,
+    eddy_scale: f64,
 }
 
 fn precipitate(input: &PrecipIn<'_>, cancelled: &dyn Fn() -> bool) -> Result<Vec<f32>, WorldError> {
@@ -2741,7 +2765,7 @@ fn precipitate(input: &PrecipIn<'_>, cancelled: &dyn Fn() -> bool) -> Result<Vec
                 .zip(rain.par_chunks_mut(TILE))
                 .zip(p_mean.par_chunks_mut(TILE))
                 .zip(prep.par_chunks(TILE))
-                .with_min_len((n / (TILE * 24)).max(1))
+                .with_min_len((n / (TILE * 16)).max(1))
                 .enumerate()
                 .for_each(|(chunk, (((next, rain), pm), cells))| {
                     for (offset, item) in cells.iter().enumerate() {
@@ -2771,8 +2795,20 @@ struct MoistureCtx<'a> {
     phi_h_deg: f64,
     phi_f_deg: f64,
     precip_scale: f64,
+    eddy_scale: f64,
 }
 
+/// Bulk evaporation depends on the wind relative to the moving water.
+/// Unresolved gusts sustain exchange even at zero monthly mean wind.
+fn ventilation(place: &Geo, wind: [f64; 3], current: [f32; 2]) -> f64 {
+    const GUST_MS: f64 = 3.0;
+    const REFERENCE_MS: f64 = 4.0;
+    let u = dot3(wind, place.east) - f64::from(current[0]);
+    let v = dot3(wind, place.north) - f64::from(current[1]);
+    ((u * u + v * v + GUST_MS * GUST_MS) / (REFERENCE_MS * REFERENCE_MS + GUST_MS * GUST_MS)).sqrt()
+}
+
+#[allow(clippy::too_many_arguments)]
 fn moisture_cell(
     ctx: &MoistureCtx<'_>,
     place: &Geo,
@@ -2780,6 +2816,7 @@ fn moisture_cell(
     temperature: f64,
     insolation: f64,
     wind: [f64; 3],
+    current: [f32; 2],
     ice: f64,
 ) -> MoistureCell {
     let phi_p = circulation_latitude(
@@ -2787,7 +2824,7 @@ fn moisture_cell(
         interpolate_itcz(ctx.itcz, place.lon),
     );
     let (convect, rh_crit) = regime(phi_p, ctx.phi_h_deg);
-    let w_sat = saturation_mm(temperature);
+    let w_sat = saturation_mm(temperature.max(sea_ice::FREEZE_C));
     // The 850–700 hPa layer carries vapour faster than the surface wind.
     // Surface winds stored on the field are left unchanged. Storm-track eddies
     // add a poleward flux from the Hadley edge to the pole; stopping it at the
@@ -2799,7 +2836,7 @@ fn moisture_cell(
     } else {
         0.0
     };
-    let eddy = sign * storm_track_eddy(phi_p.abs(), ctx.phi_h_deg, ctx.phi_f_deg);
+    let eddy = ctx.eddy_scale * sign * storm_track_eddy(phi_p.abs(), ctx.phi_h_deg, ctx.phi_f_deg);
     let steered = [
         wind[0] * STEERING_SPEED_FACTOR + eddy * place.north[0],
         wind[1] * STEERING_SPEED_FACTOR + eddy * place.north[1],
@@ -2814,11 +2851,12 @@ fn moisture_cell(
     };
     MoistureCell {
         upwind,
-        ocean_factor: EVAP_MM_PER_6H
-            * (w_sat / 50.0)
-            * (1.0 - ice)
-            * (1.0 - land.land_frac)
-            * ctx.precip_scale,
+        // Never supply more than the local deficit, even at maximum
+        // precipitation scaling with a strong opposing current.
+        ocean_factor: (EVAP_MM_PER_6H / 50. * ventilation(place, wind, current) * ctx.precip_scale)
+            .min(1.)
+            * (1. - ice)
+            * (1. - land.land_frac),
         w_sat,
         land_pet: pet_mm(STEP_SECONDS / 86_400.0, temperature, insolation),
         land_weight: land.land_frac * ctx.precip_scale,
@@ -2828,7 +2866,7 @@ fn moisture_cell(
 }
 
 fn column_step(item: &MoistureCell, w_up: f64, p_mean: f64) -> (f64, f64) {
-    let deficit = (1.0 - w_up / item.w_sat).max(0.0);
+    let deficit = (item.w_sat - w_up).max(0.0);
     let land_evap = item.land_pet.min(0.65 * p_mean.max(0.0));
     let evap = item.ocean_factor * deficit + land_evap * item.land_weight;
     let w_prime = (w_up + evap).max(0.0);
@@ -2919,7 +2957,7 @@ fn downscale_month(
 
 // Erosion reads only the water balance. Sample monthly sea ice on the
 // terrain grid once, when publishing the final climate.
-fn downscale_cell(ctx: &DownCtx<'_>, cell: usize, publish_ice: bool) -> Downscaled {
+fn downscale_cell(ctx: &DownCtx<'_>, cell: usize, stats: Option<&mut [Accum; 6]>) -> Downscaled {
     let fine = ctx.fine;
     let elevation = ctx.elevation;
     let pos = fine.position(cell as u32);
@@ -2932,8 +2970,7 @@ fn downscale_cell(ctx: &DownCtx<'_>, cell: usize, publish_ice: bool) -> Downscal
         |index| f64::from(elevation[index as usize].max(0.0)),
         |nb| fine.position(nb),
     );
-    let (face, fx, fy) = ctx.field.grid.face_coords(pos);
-    let stencil = ctx.field.grid.chart_stencil(face, fx, fy);
+    let stencil = climate_stencil(fine, &ctx.field.grid, cell);
     let stencil = &stencil;
     let h = f64::from(elevation[cell].max(0.0));
     let n = ctx.field.grid.cell_count();
@@ -2971,6 +3008,17 @@ fn downscale_cell(ctx: &DownCtx<'_>, cell: usize, publish_ice: bool) -> Downscal
     let pet = pet_sum.max(0.0);
     let rain = p_sum.max(0.0);
     let aet = fu_aet(rain, pet);
+    let publish_ice = stats.is_some();
+    if let Some(stats) = stats {
+        add_stats(
+            stats,
+            pos[2].abs(),
+            fine.area_m2(cell as u32),
+            ocean == 0,
+            t_annual as f32,
+            rain as f32,
+        );
+    }
     Downscaled {
         t_annual: t_annual as f32,
         t_warm: t_warm as f32,
@@ -3102,51 +3150,27 @@ fn upwind_ocean_m(grid: &CubeSphere, ocean: &[u8], pos: [f64; 3], wind: [f64; 3]
     f64::INFINITY
 }
 
-fn area_stats(
-    fine: &CubeSphere,
-    ocean: &[u8],
-    summary: &ClimateSummary,
-    field: &ClimateField,
-    cancelled: &dyn Fn() -> bool,
-) -> Result<ClimateStats, WorldError> {
-    let mut global_t = Accum::default();
-    let mut equator_t = Accum::default();
-    let mut polar_t = Accum::default();
-    let mut global_p = Accum::default();
-    let mut equator_p = Accum::default();
-    let mut subtrop_p = Accum::default();
-    // Unit vector z is sin(latitude), monotone between the poles.
-    let equator = 10.0_f64.to_radians().sin();
-    let polar = 70.0_f64.to_radians().sin();
-    let subtropics = 15.0_f64.to_radians().sin()..=35.0_f64.to_radians().sin();
-    for (cell, (temperature, precip)) in summary
-        .t_annual_c
-        .iter()
-        .zip(&summary.p_annual_mm)
-        .enumerate()
-    {
-        let pos = fine.position(cell as u32);
-        if cell.is_multiple_of(65_536) && cancelled() {
-            return Err(WorldError::Cancelled);
-        }
-        let z = pos[2].abs();
-        let area = fine.area_m2(cell as u32);
-        let temperature = f64::from(*temperature);
-        let precip = f64::from(*precip);
-        global_t.add(temperature, area);
-        global_p.add(precip, area);
-        if z < equator {
-            equator_t.add(temperature, area);
-            equator_p.add(precip, area);
-        }
-        if z > polar {
-            polar_t.add(temperature, area);
-        }
-        if subtropics.contains(&z) && ocean.get(cell).copied().unwrap_or(1) == 0 {
-            subtrop_p.add(precip, area);
-        }
+fn add_stats(stats: &mut [Accum; 6], z: f64, area: f64, land: bool, temperature: f32, precip: f32) {
+    let [global_t, equator_t, polar_t, global_p, equator_p, subtrop_p] = stats;
+    let t = f64::from(temperature);
+    let p = f64::from(precip);
+    global_t.add(t, area);
+    global_p.add(p, area);
+    if z < 10.0_f64.to_radians().sin() {
+        equator_t.add(t, area);
+        equator_p.add(p, area);
     }
-    Ok(ClimateStats {
+    if z > 70.0_f64.to_radians().sin() {
+        polar_t.add(t, area);
+    }
+    if land && (15.0_f64.to_radians().sin()..=35.0_f64.to_radians().sin()).contains(&z) {
+        subtrop_p.add(p, area);
+    }
+}
+
+fn area_stats(totals: [Accum; 6], field: &ClimateField) -> ClimateStats {
+    let [global_t, equator_t, polar_t, global_p, equator_p, subtrop_p] = totals;
+    ClimateStats {
         t_global_c: global_t.mean(),
         t_equator_c: equator_t.mean(),
         t_polar_c: polar_t.mean(),
@@ -3157,7 +3181,7 @@ fn area_stats(
         spinup_converged: field.converged,
         spinup_residual_k: field.spinup_residual_k,
         phi_h_deg: field.phi_h_deg,
-    })
+    }
 }
 
 #[derive(Clone, Copy, Default)]
@@ -3217,7 +3241,9 @@ fn hour_angle(phi: f64, delta: f64) -> f64 {
 }
 
 fn saturation_mm(temperature: f64) -> f64 {
-    (50.0 * (0.068 * (temperature - 25.0)).exp()).max(1.0e-6)
+    // The liquid-water column model ceases to apply above boiling.
+    // Stop extrapolating its exponential at the model's fixed pressure.
+    (50.0 * (0.068 * (temperature.min(100.0) - 25.0)).exp()).max(1.0e-6)
 }
 
 fn pet_mm(days: f64, temperature: f64, insolation: f64) -> f64 {
@@ -3581,52 +3607,6 @@ mod heat_exchange_tests {
                     gross += power.abs();
                 }
                 assert!(gross > 0.0 && net.abs() < 1e-10 * gross, "{net} / {gross}");
-            }
-        }
-    }
-
-    #[test]
-    fn zonal_ocean_exchange_conserves_each_band_and_excludes_land() {
-        let grid = CubeSphere::new(16, 6_371_000.0).unwrap();
-        let geo = build_geo(&grid);
-        let land: Vec<_> = geo
-            .iter()
-            .enumerate()
-            .map(|(i, g)| CoarseLand {
-                land_frac: if g.lat < 0.0 {
-                    1.0
-                } else {
-                    (i % 3) as f64 / 2.0
-                },
-                elev_mean: 0.0,
-                elev_barrier: 0.0,
-                max_ice_m: 1000.0,
-            })
-            .collect();
-        let bands = band_geo(&geo, &land);
-        let temp: Vec<_> = land
-            .iter()
-            .enumerate()
-            .map(|(i, l)| {
-                if l.land_frac == 1.0 {
-                    100.0
-                } else {
-                    (i % 17) as f64 - 8.0
-                }
-            })
-            .collect();
-        let (_, sea) = band_means_compact(&bands, &band_totals(&bands, &temp));
-        for dt in [100_000.0, EQUILIBRIUM_DT_S] {
-            let g = ocean_zonal(dt);
-            assert!(g > 0.0 && g * dt <= 0.5 * insulated_capacity(0.0, 1.0));
-            let mut power = [0.0; BANDS];
-            for (i, place) in geo.iter().enumerate() {
-                let b = place.band;
-                assert!(sea[b].abs() <= 8.0);
-                power[b] += g * bands.ocean_by_cell[i] * (sea[b] - temp[i]);
-            }
-            for (b, net) in power.iter().enumerate() {
-                assert!(net.abs() <= 1e-12 * g * bands.sea_area[b]);
             }
         }
     }

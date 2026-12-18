@@ -12,10 +12,10 @@ work spans presentation, authored history and physical modelling.
 ### Current priority
 
 Follow the [core realism priorities after ocean currents](world-engine-realism.md#core-priorities-after-ocean-currents).
-Orbital water balance, the shared lake and outlet budget and
+Orbital water balance, the shared lake and outlet budget,
 [material-dependent erosion](world-engine-realism.md#phase-a-geological-diversity)
-are implemented. Rainfall, ocean feedback and planetary inputs remain
-open. Additional hazards, Atlas and Studio are paused.
+and the first [rainfall and ocean feedback pass](world-engine-realism.md#rainfall-and-ocean-feedback)
+are implemented. Planetary inputs and further climate checks remain open. Additional hazards, Atlas and Studio are paused.
 
 ### Product work after the realism pass
 
@@ -239,8 +239,10 @@ Climate, water, ice and biomes, coupled back into erosion:
   [Maritime exchange](world-engine-realism.md#maritime-heat-exchange)
   has since replaced that approximation. The first years estimate a
   [monthly circulation](world-engine-realism.md#seasonal-wind-circulation)
-  that steers subsequent heat exchange. Winds diagnosed from the finished
-  temperatures drive moisture transport
+  that steers subsequent heat exchange. The published pass updates that
+  steering once after seasonal ocean currents develop. Winds diagnosed
+  from the finished temperatures drive open-water evaporation relative
+  to the current and carry moisture
   (steering wind 1.6× the surface wind, poleward eddy transport in the
   westerlies, land recycling). Every pass spins up from the same warm
   start (15 °C, no ice), so a bistable cold planet does not inherit its branch
@@ -309,11 +311,10 @@ settings). Calibrating them exposed four climate faults, fixed here:
   flatten their pole-to-equator contrast and cold planets sharpen it.
   Hothouse went from a 36 K to a 27 K contrast (equator 40 → 37 °C, poles
   4 → 10 °C).
-- **Ocean heat transport.** A second band exchange on ocean-mean
-  temperature, scaled by the sea two bands share, deposits heat on ocean
-  only, and is solved with the atmosphere by alternating implicit solves.
-  The ocean takes about a fifth of the transport (diffusivity 0.12 against
-  0.375 for the atmosphere, which together keep Earth's total).
+- **Ocean heat transport.** The initial model alternated implicit
+  atmospheric and ocean band solves. [Basin mixing](world-engine-realism.md#rainfall-and-ocean-feedback)
+  now follows the atmospheric solve and restricts background ocean
+  exchange to connected seas.
 - **Insulating sea ice.** In this early experiment ice hid 70 % of the ocean's extra heat capacity
   from the air, so winters over the pack are cold and the ice melts back in
   summer. Earthlike's sea ice went from 53 M km² perennial and 2 M km²

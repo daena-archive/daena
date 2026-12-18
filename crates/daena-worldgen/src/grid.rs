@@ -1248,7 +1248,7 @@ fn cell_at_n(n: u32, p: [f64; 3]) -> u32 {
     face * n * n + (j as u32) * n + (i as u32)
 }
 
-fn face_of(p: [f64; 3]) -> u32 {
+pub(crate) fn face_of(p: [f64; 3]) -> u32 {
     let ax = p[0].abs();
     let ay = p[1].abs();
     let az = p[2].abs();

@@ -257,6 +257,16 @@ fn ends(i: usize, k: usize) -> (usize, usize) {
 }
 
 impl Basin {
+    /// Background mixing follows the same open faces as the current.
+    /// A single isolated wet cell has no neighbour to exchange with.
+    pub(super) fn component(&self, coast: &Coast, i: usize) -> u32 {
+        if coast.sides[i] == [0; 4] {
+            super::NONE
+        } else {
+            u32::from(self.vertex_basin[self.corners[i][0] as usize])
+        }
+    }
+
     pub(super) fn new(
         coast: &Coast,
         grid: &CubeSphere,
@@ -507,7 +517,7 @@ impl Basin {
             c.low = c.low.min(x);
             c.high = c.high.max(x);
         }
-        // Even under a fully insulated pack, the two explicit exchanges
+        // Even under a fully insulated pack, the current and zonal exchange
         // together cannot use more than the incoming heat storage.
         let budget = super::insulated_capacity(0.0, 1.0) / dt - super::ocean_zonal(dt);
         for (i, sides) in coast.sides.iter().enumerate() {

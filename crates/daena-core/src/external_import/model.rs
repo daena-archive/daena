@@ -345,6 +345,9 @@ pub struct ImportFieldVariant {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct ImportMappingCatalog {
+    /// Owning schema of each entity type, supplied by the trusted host.
+    #[serde(default)]
+    pub asset_namespaces: BTreeMap<String, String>,
     pub fingerprint: String,
     pub entity_types: BTreeSet<String>,
     pub fields: BTreeMap<String, ImportFieldTarget>,
@@ -437,6 +440,8 @@ pub struct ValidatedImportRelationship {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct ValidatedImportAsset {
+    #[serde(default)]
+    pub namespace: Option<String>,
     pub staged_asset_id: String,
     pub owner_staged_object_id: String,
     pub source_path: String,
@@ -539,6 +544,8 @@ pub struct ExternalImportCommitReport {
     pub mapped: Vec<ImportedObjectReport>,
     #[serde(default)]
     pub assets: Vec<ImportedAssetReport>,
+    #[serde(default)]
+    pub reused_asset_count: usize,
     #[serde(default)]
     pub relationships: Vec<ImportedRelationshipReport>,
     #[serde(default)]

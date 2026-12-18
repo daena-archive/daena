@@ -74,6 +74,14 @@ Only currently available importers are shown. The project-level `Import`
 action owns source choice, analysis progress, preview, mapping, validation,
 warning acknowledgement, commit confirmation, and the result report.
 
+The first candidate plan can include a review index with duplicate matches,
+source tags, unresolved links, diagnostic locations and paths for attachments
+and unsupported items. The list uses stable offsets in the staged result to
+search and filter across pages. Opening a row or a validation issue fetches
+one complete item. Bulk actions apply only to the selected documents, even
+when the selection spans pages. Changing the search or filter clears the
+selection. Editing a decision invalidates validation and warning acceptance.
+
 ### Validation and conflicts
 
 Before commit, core produces an immutable import plan and validates at least:

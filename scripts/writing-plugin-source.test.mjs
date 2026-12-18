@@ -733,6 +733,13 @@ assert.deepEqual(
   ),
   ["id-1", "a b"],
 );
+assert.deepEqual(
+  entityIdsInMarkdown(
+    "Read [[Departure]](id-2), [again](daena://entity/id-2), [[]](id-3), [[wiki]], [[web]](https://example.com).",
+  ),
+  ["id-2", "id-3"],
+  "references still resolve after the editor saves imported links in native syntax",
+);
 assert.deepEqual(entityIdsInMarkdown("No links, only [web](https://example.com)."), []);
 assert.deepEqual(entityIdsInMarkdown("[bad](daena://entity/%E0%A4%A)"), [], "a malformed escape is skipped");
 
@@ -831,6 +838,11 @@ assert.deepEqual(entityIdsInMarkdown("[bad](daena://entity/%E0%A4%A)"), [], "a m
   const workspace = fs.readFileSync("packages/modules/writing/src/WritingWorkspace.svelte", "utf8");
   assert.match(workspace, /border-bottom: 0;/, "the panel runs flush to the window's bottom edge");
   assert.match(workspace, /case "writing\.load"/);
+  assert.match(
+    workspace,
+    /\{#key source\}\s+<MarkdownArticle/,
+    "following an entity link replaces the previous article",
+  );
   assert.match(workspace, /<RichTextEditor/, "the webview edits with the shared rich-text editor");
   assert.match(workspace, /case "writing\.flush"/);
   assert.match(workspace, /chooseConflict\("reload"\)/);

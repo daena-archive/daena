@@ -661,31 +661,128 @@ impl ProjectStore {
         importer_id: &str,
         objects: &[(String, String)],
     ) -> Result<BTreeMap<String, Vec<String>>, CoreError> {
-        let mut duplicates = BTreeMap::new();
-        for (object_id, source_id) in objects {
-            let key = external_import_source_key(importer_id, source_id);
-            let mut statement = self.connection.prepare(
-                "SELECT f.entity_id,f.value FROM entity_fields f JOIN entities e ON e.id=f.entity_id WHERE f.namespace=?1 AND f.key=?2 AND e.deleted=0 ORDER BY f.entity_id",
-            )?;
-            let rows = statement
-                .query_map(params![EXTERNAL_IMPORT_SOURCE_NAMESPACE, key], |row| {
-                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-                })?;
-            let mut entity_ids = Vec::new();
-            for row in rows {
-                let (entity_id, encoded) = row?;
-                let value = decode_field_value(encoded);
-                if value.get("importerId").and_then(serde_json::Value::as_str) == Some(importer_id)
-                    && value.get("sourceId").and_then(serde_json::Value::as_str) == Some(source_id)
-                {
-                    entity_ids.push(entity_id);
-                }
-            }
-            if !entity_ids.is_empty() {
-                duplicates.insert(object_id.clone(), entity_ids);
+        self.match_import_sources(
+            importer_id,
+            objects
+                .iter()
+                .map(|(id, source)| (source.as_str(), id.as_str()))
+                .collect(),
+            BTreeMap::new(),
+        )
+    }
+
+    pub fn external_import_duplicate_candidates(
+        &self,
+        importer_id: &str,
+        objects: &[crate::StagedObject],
+    ) -> Result<BTreeMap<String, Vec<String>>, CoreError> {
+        // Built-in source IDs include the selected root. Keep exact matching for
+        // edits, and recognize an unchanged relative file after a move as well.
+        let mut locations = BTreeMap::new();
+        if matches!(
+            importer_id,
+            crate::GENERIC_DOCUMENT_IMPORTER_ID
+                | crate::OBSIDIAN_IMPORTER_ID
+                | crate::MEDIAWIKI_IMPORTER_ID
+        ) {
+            for object in objects {
+                locations.insert(
+                    (object.source_path.as_str(), object.content_hash.as_str()),
+                    object.id.as_str(),
+                );
             }
         }
-        Ok(duplicates)
+        self.match_import_sources(
+            importer_id,
+            objects
+                .iter()
+                .map(|o| (o.source_id.as_str(), o.id.as_str()))
+                .collect(),
+            locations,
+        )
+    }
+
+    fn match_import_sources(
+        &self,
+        importer_id: &str,
+        by_id: BTreeMap<&str, &str>,
+        by_location: BTreeMap<(&str, &str), &str>,
+    ) -> Result<BTreeMap<String, Vec<String>>, CoreError> {
+        let mut matches = BTreeMap::<String, BTreeSet<String>>::new();
+        let mut statement = self.connection.prepare(
+            "SELECT f.entity_id,f.value FROM entity_fields f JOIN entities e ON e.id=f.entity_id
+             WHERE f.namespace=?1 AND f.key GLOB ?2 AND e.deleted=0",
+        )?;
+        let mut rows = statement.query(params![
+            EXTERNAL_IMPORT_SOURCE_NAMESPACE,
+            format!("{EXTERNAL_IMPORT_SOURCE_KEY_PREFIX}*")
+        ])?;
+        while let Some(row) = rows.next()? {
+            let value = decode_field_value(row.get(1)?);
+            if value["importerId"].as_str() != Some(importer_id) {
+                continue;
+            }
+            let exact = value["sourceId"].as_str().and_then(|id| by_id.get(id));
+            let moved = value["sourcePath"]
+                .as_str()
+                .zip(value["contentHash"].as_str())
+                .and_then(|key| by_location.get(&key));
+            for &object_id in exact.into_iter().chain(moved) {
+                matches
+                    .entry(object_id.to_owned())
+                    .or_default()
+                    .insert(row.get(0)?);
+            }
+        }
+        Ok(matches
+            .into_iter()
+            .map(|(id, targets)| (id, targets.into_iter().collect()))
+            .collect())
+    }
+
+    /// Validation and commit must agree about which files will be added.
+    /// A fresh entity always receives its own attachments. For a mapping,
+    /// include previous core-owned imports and earlier mappings in this batch.
+    pub fn reused_import_assets(
+        &self,
+        plan: &ValidatedImportPlan,
+    ) -> Result<BTreeSet<String>, CoreError> {
+        let mapped = plan
+            .objects
+            .iter()
+            .filter_map(|object| match &object.decision {
+                ImportObjectDecision::MapToExisting { entity_id, .. } => {
+                    Some((&object.staged_object_id, entity_id))
+                }
+                _ => None,
+            })
+            .collect::<BTreeMap<_, _>>();
+        let mut seen = BTreeSet::new();
+        let mut reused = BTreeSet::new();
+        let mut existing = self.connection.prepare_cached(
+            "SELECT EXISTS(SELECT 1 FROM assets WHERE entity_id=?1 AND filename=?2 AND content_hash=?3 AND namespace IN (?4,?5) AND role='attachment')"
+        )?;
+        for asset in &plan.assets {
+            let Some(&owner) = mapped.get(&asset.owner_staged_object_id) else {
+                continue;
+            };
+            let filename = validated_asset_filename(&asset.filename)?;
+            if !seen.insert((owner, filename.clone(), &asset.content_hash))
+                || existing.query_row(
+                    params![
+                        owner,
+                        filename,
+                        asset.content_hash,
+                        EXTERNAL_IMPORT_SOURCE_NAMESPACE,
+                        asset.namespace
+                    ],
+                    |row| row.get::<_, bool>(0),
+                )?
+            {
+                reused.insert(asset.staged_asset_id.clone());
+            }
+        }
+        Ok(reused)
     }
 
     pub fn commit_external_import(
@@ -733,6 +830,7 @@ impl ProjectStore {
             source_value: String,
         }
         struct PreparedAsset {
+            namespace: String,
             id: String,
             entity_id: String,
             filename: String,
@@ -866,6 +964,8 @@ impl ProjectStore {
             .iter()
             .map(|object| (object.source_path.as_str(), object))
             .collect::<BTreeMap<_, _>>();
+        // The transaction rechecks the generation before writing this graph.
+        self.validate_external_import_relationships(plan, &self.relationship_constraints)?;
         let mut prepared_relationships = Vec::with_capacity(plan.relationships.len());
         let mut relationship_report = Vec::with_capacity(plan.relationships.len());
         for relationship in &plan.relationships {
@@ -885,6 +985,11 @@ impl ProjectStore {
                     )
                 })?
                 .clone();
+            let (source_entity_id, target_entity_id) = self.canonicalize_relationship_endpoints(
+                &relationship.relationship_type,
+                &source_entity_id,
+                &target_entity_id,
+            )?;
             validate_relationship_metadata(
                 &relationship.relationship_type,
                 &serde_json::json!({}),
@@ -906,6 +1011,8 @@ impl ProjectStore {
                 relationship_type: relationship.relationship_type.clone(),
             });
         }
+        let reused_assets = self.reused_import_assets(plan)?;
+        let mut asset_destinations = BTreeMap::new();
         let mut prepared_assets = Vec::new();
         let mut asset_report = Vec::new();
         let mut asset_install_guard = RuntimeAssetInstallGuard::default();
@@ -993,9 +1100,23 @@ impl ProjectStore {
                 )));
             }
             let filename = validated_asset_filename(&asset.filename)?;
+            // Even a reused file must still match the validated source bytes.
+            if reused_assets.contains(&asset.staged_asset_id) {
+                continue;
+            }
             let category = imported_asset_category(&filename, &asset.mime_type);
             let id = Uuid::new_v4().to_string();
             let path = format!("assets/{category}/{id}-{filename}");
+            asset_destinations.insert(
+                (
+                    asset.owner_staged_object_id.as_str(),
+                    asset.source_path.as_str(),
+                ),
+                format!(
+                    "assets/{category}/{id}-{}",
+                    markdown_export_target(&filename)
+                ),
+            );
             affected_prefixes.push(format!("entities/{entity_id}/"));
             affected_prefixes.push(path.clone());
             asset_report.push(ImportedAssetReport {
@@ -1007,6 +1128,10 @@ impl ProjectStore {
                 content_hash: content_hash.clone(),
             });
             prepared_assets.push(PreparedAsset {
+                namespace: asset
+                    .namespace
+                    .clone()
+                    .unwrap_or_else(|| EXTERNAL_IMPORT_SOURCE_NAMESPACE.into()),
                 id,
                 entity_id,
                 filename,
@@ -1046,6 +1171,7 @@ impl ProjectStore {
             created: created_report,
             mapped: mapped_report,
             assets: asset_report,
+            reused_asset_count: reused_assets.len(),
             relationships: relationship_report,
             fields: field_report,
             decisions: decision_report,
@@ -1055,6 +1181,20 @@ impl ProjectStore {
             skipped_source_paths,
             warnings: plan.warnings.clone(),
         };
+        let bound_bodies = creates
+            .iter()
+            .map(|prepared| {
+                let object = &plan.objects[prepared.object_index];
+                object.document.as_ref().and_then(|document| {
+                    crate::external_import::bind_import_destinations(
+                        object,
+                        &document.body,
+                        &entity_by_staged_object,
+                        &asset_destinations,
+                    )
+                })
+            })
+            .collect::<Vec<_>>();
         let result = serde_json::to_value(&report)?;
         let request_id = self.request_id(Some(request_id))?;
         let transaction = self.begin_mutation_with_fingerprint(
@@ -1074,7 +1214,7 @@ impl ProjectStore {
             ));
         }
         let now = chrono_like_now();
-        for prepared in &creates {
+        for (prepared, body) in creates.iter().zip(bound_bodies) {
             let object = &plan.objects[prepared.object_index];
             transaction.execute(
                 "INSERT INTO entities(id,name,entity_type,created_at,updated_at) VALUES (?1,?2,?3,?4,?4)",
@@ -1083,7 +1223,7 @@ impl ProjectStore {
             if let Some(document) = &object.document {
                 transaction.execute(
                     "INSERT INTO documents(id,entity_id,format,body,updated_at) VALUES (?1,?2,?3,?4,?5)",
-                    params![Uuid::new_v4().to_string(), prepared.entity_id, document.format, document.body, now],
+                    params![Uuid::new_v4().to_string(), prepared.entity_id, document.format, body.as_deref().unwrap_or(&document.body), now],
                 )?;
             }
             for (namespace, key, encoded) in &prepared.fields {
@@ -1114,7 +1254,7 @@ impl ProjectStore {
                 params![
                     asset.id,
                     asset.entity_id,
-                    EXTERNAL_IMPORT_SOURCE_NAMESPACE,
+                    asset.namespace,
                     asset.filename,
                     asset.content_hash,
                     asset.size,

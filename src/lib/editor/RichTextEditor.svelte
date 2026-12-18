@@ -80,6 +80,7 @@ import { looksLikeWebUrl, normalizeHref } from "$lib/editor/link-href";
 import { AssetImage } from "$lib/editor/AssetImageExtension";
 import { directionsForEditor, taskListsForEditor, taskListsForMarkdown } from "$lib/editor/markdownRoundTrip";
 import { AlignedTableCell, AlignedTableHeader } from "$lib/editor/editorTable";
+import { ImportSource, sourceAwareHtml } from "./importSource";
 import { LanguageCodeBlock } from "$lib/editor/editorCodeBlock";
 import { DEFAULT_TEXT_COLOR, TextColor } from "$lib/editor/textColor";
 import { normalizeHexColor } from "$lib/markdown/color.ts";
@@ -269,7 +270,9 @@ $: if (typeof window !== "undefined") {
 }
 
 function editorHtmlFromMarkdown(markdown: string) {
-  return hydrateEntityReferences(directionsForEditor(taskListsForEditor(sanitizeHtml(markdownToHtml(markdown)))));
+  return sourceAwareHtml(markdown, (body) =>
+    hydrateEntityReferences(directionsForEditor(taskListsForEditor(sanitizeHtml(markdownToHtml(body))))),
+  );
 }
 
 function emitChange() {
@@ -1958,6 +1961,7 @@ onMount(() => {
       Code,
       Heading,
       Blockquote,
+      ImportSource,
       LanguageCodeBlock,
       HorizontalRule,
       HardBreak,

@@ -34,10 +34,15 @@ export interface WritingDocument {
   revision: string;
 }
 
-/** Entity ids that Markdown text links to as `daena://entity/<id>`, in first-seen order. */
+/** Collect both imported URLs and the native [[label]](id) form saved by the editor. */
 export function entityIdsInMarkdown(markdown: string): string[] {
   const ids = new Set<string>();
-  for (const match of markdown.matchAll(/daena:\/\/entity\/([^)\s"'<>]+)/g)) {
+  const references = /daena:\/\/entity\/([^)\s"'<>]+)|\[\[[^\]\n]*\]\]\(([^)\s:]+)\)/g;
+  for (const match of markdown.matchAll(references)) {
+    if (match[2]) {
+      ids.add(match[2]);
+      continue;
+    }
     try {
       ids.add(decodeURIComponent(match[1]));
     } catch {

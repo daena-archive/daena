@@ -1401,7 +1401,16 @@ export interface ImportCandidatePlanObject {
   };
   issues: ImportCandidateIssue[];
 }
+export interface ImportReviewIndex {
+  duplicates: Record<string, string[]>;
+  tags: Record<string, string[]>;
+  unresolved: string[];
+  diagnosticOffsets: number[];
+  assets: string[];
+  unsupported: string[];
+}
 export interface ImportCandidatePlan {
+  review?: ImportReviewIndex;
   schemaVersion: number;
   planId: string;
   sessionId: string;
@@ -1433,6 +1442,7 @@ export interface ExternalImportValidationSummary {
   skipCount: number;
   mapCount: number;
   assetCount: number;
+  reusedAssetCount: number;
   relationshipCount: number;
   warningCount: number;
   errorCount: number;
@@ -1486,6 +1496,7 @@ export interface ExternalImportCommitReport {
   created: ImportedObjectReport[];
   mapped: ImportedObjectReport[];
   assets: ImportedAssetReport[];
+  reusedAssetCount: number;
   relationships: ImportedRelationshipReport[];
   fields: ImportedFieldReport[];
   decisions: ImportDecisionReport[];

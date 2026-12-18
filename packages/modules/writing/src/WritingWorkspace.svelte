@@ -562,15 +562,17 @@ onMount(() => {
       {#if mode === "read"}
         <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
         <div class="writing-scroll" onclick={handleArticleClick}>
-          <MarkdownArticle
-            markdown={source.markdown}
-            entities={mentioned}
-            onOpenEntity={(entityId, intent) =>
-              void bridge.publish(
-                intent === "new-tab"
-                  ? { kind: "open-entity", entityId, newTab: true }
-                  : { kind: "open-entity", entityId },
-              )} />
+          {#key source}
+            <MarkdownArticle
+              markdown={source.markdown}
+              entities={mentioned}
+              onOpenEntity={(entityId, intent) =>
+                void bridge.publish(
+                  intent === "new-tab"
+                    ? { kind: "open-entity", entityId, newTab: true }
+                    : { kind: "open-entity", entityId },
+                )} />
+          {/key}
         </div>
       {:else}
         <div class="writing-editor">

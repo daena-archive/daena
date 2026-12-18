@@ -155,9 +155,14 @@ export const project = {
     invoke<ExternalImportAnalysisStatus>("project_external_import_analysis_cancel", { sessionId }),
   externalImportAnalysisPage: (sessionId: string, offset: number, limit: number) =>
     invoke<ExternalImportPage>("project_external_import_analysis_page", { sessionId, offset, limit }),
-  externalImportCandidatePlan: (sessionId: string, manifestFingerprint: string, mappings: ImportMappingOverrides) =>
+  externalImportCandidatePlan: (
+    sessionId: string,
+    manifestFingerprint: string,
+    mappings: ImportMappingOverrides,
+    includeReview = false,
+  ) =>
     invoke<ImportCandidatePlan>("project_external_import_candidate_plan", {
-      input: { sessionId, manifestFingerprint, mappings },
+      input: { sessionId, manifestFingerprint, mappings, includeReview },
     }),
   externalImportValidate: (
     sessionId: string,

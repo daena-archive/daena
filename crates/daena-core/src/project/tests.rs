@@ -708,6 +708,7 @@ fn external_import_commit_is_idempotent_and_survives_clean_rebuild() {
             source_target: "Mapped".into(),
         }],
         assets: vec![ValidatedImportAsset {
+            namespace: None,
             staged_asset_id: "asset-object".into(),
             owner_staged_object_id: "create-object".into(),
             source_path: "assets/map.png".into(),

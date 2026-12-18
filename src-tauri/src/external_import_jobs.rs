@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, OpenOptions};
-use std::io::{BufRead, BufReader, BufWriter, Write};
+use std::io::{BufRead, BufReader, BufWriter, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -161,6 +161,8 @@ pub struct ExternalImportCandidatePlanInput {
     pub session_id: String,
     pub manifest_fingerprint: String,
     #[serde(default)]
+    pub include_review: bool,
+    #[serde(default)]
     pub mappings: ImportMappingOverrides,
 }
 
@@ -183,6 +185,7 @@ pub struct ExternalImportValidationSummary {
     pub skip_count: usize,
     pub map_count: usize,
     pub asset_count: usize,
+    pub reused_asset_count: usize,
     pub relationship_count: usize,
     pub warning_count: usize,
     pub error_count: usize,
@@ -215,6 +218,7 @@ enum ImportResultStorage {
     Spill {
         metadata: ExternalImportResultMetadata,
         path: PathBuf,
+        offsets: Vec<u64>,
     },
 }
 
@@ -240,7 +244,10 @@ impl ImportResultStorage {
                 let end = offset.saturating_add(limit).min(items.len());
                 Ok(items[offset..end].to_vec())
             }
-            Self::Spill { path, .. } => read_spill_page(path, offset, limit),
+            Self::Spill { path, offsets, .. } => match offsets.get(offset) {
+                Some(position) => read_spill_page(path, *position, limit),
+                None => Ok(Vec::new()),
+            },
         }
     }
 
@@ -359,6 +366,11 @@ impl ExternalImportJobManager {
 
     fn ensure_can_begin(&mut self, project_id: &str) -> Result<(), String> {
         self.reap()?;
+        // Preserve terminal status for polling until another analysis needs
+        // the slot. Never evict a live preview or a job needing spill cleanup.
+        self.jobs.retain(|_, job| {
+            job.result.is_some() || !matches!(job.status.state.as_str(), "cancelled" | "failed")
+        });
         if self.jobs.len() >= MAX_ANALYSIS_SESSIONS {
             return Err("external_import.resource_limit: too many analysis sessions".into());
         }
@@ -763,18 +775,82 @@ pub async fn project_external_import_analysis_page(
     .map_err(|error| format!("external import paging worker failed: {error}"))?
 }
 
+#[derive(Serialize)]
+pub struct ExternalImportPreview {
+    #[serde(flatten)]
+    plan: ImportCandidatePlan,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    review: Option<ImportReviewIndex>,
+}
+
+// Object titles, paths and diagnostics already travel in the candidate plan.
+// This extra, immutable metadata is requested once per session. Never send
+// bodies, raw source data or asset bytes with the review index.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ImportReviewIndex {
+    duplicates: BTreeMap<String, Vec<String>>,
+    tags: BTreeMap<String, Vec<String>>,
+    unresolved: BTreeSet<String>,
+    diagnostic_offsets: Vec<usize>,
+    assets: Vec<String>,
+    unsupported: Vec<String>,
+}
+
+fn build_review_index(
+    project: &daena_core::ProjectStore,
+    importer: &str,
+    objects: &[StagedObject],
+    assets: &[StagedAsset],
+    unsupported: &[UnsupportedSourceData],
+) -> Result<ImportReviewIndex, CoreError> {
+    use daena_core::StagedLinkResolution::{Ambiguous, Missing, Unresolved};
+    Ok(ImportReviewIndex {
+        duplicates: project.external_import_duplicate_candidates(importer, objects)?,
+        tags: objects
+            .iter()
+            .filter(|o| !o.tags.is_empty())
+            .map(|o| (o.id.clone(), o.tags.clone()))
+            .collect(),
+        unresolved: objects
+            .iter()
+            .filter(|o| {
+                o.links
+                    .iter()
+                    .any(|link| matches!(link.resolution, Missing | Ambiguous | Unresolved))
+            })
+            .map(|o| o.id.clone())
+            .collect(),
+        // Item diagnostics are nested on their owners, unlike session diagnostics.
+        diagnostic_offsets: objects
+            .iter()
+            .map(|object| &object.diagnostics)
+            .chain(assets.iter().map(|asset| &asset.diagnostics))
+            .enumerate()
+            .filter_map(|(offset, diagnostics)| (!diagnostics.is_empty()).then_some(offset))
+            .collect(),
+        assets: assets
+            .iter()
+            .map(|asset| asset.source_path.clone())
+            .collect(),
+        unsupported: unsupported
+            .iter()
+            .map(|item| item.source_path.clone())
+            .collect(),
+    })
+}
+
 #[tauri::command]
 pub async fn project_external_import_candidate_plan(
     core: tauri::State<'_, SharedCore>,
     imports: tauri::State<'_, SharedExternalImports>,
     input: ExternalImportCandidatePlanInput,
-) -> Result<ImportCandidatePlan, String> {
+) -> Result<ExternalImportPreview, String> {
     let project_id = current_project_id(core.inner())?;
-    let current_content_generation =
-        with_read_project(core, daena_core::ProjectStore::content_generation).await?;
     let plan_session_id = input.session_id.clone();
     let imports = imports.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || {
+    with_read_project(core, move |project| {
+        let current_content_generation = project.content_generation()?;
         let panic_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let mut manager = imports
                 .lock()
@@ -788,13 +864,29 @@ pub async fn project_external_import_candidate_plan(
                 "external_import.not_ready: analysis result is missing".to_string()
             })?;
             let metadata = result.metadata().clone();
-            let (objects, _, _, diagnostics) = result.candidate_material()?;
-            build_import_candidate_plan(
+            let captured_content_generation = job.status.captured_content_generation;
+            let (objects, assets, unsupported, diagnostics) = result.candidate_material()?;
+            drop(manager);
+            let review = if input.include_review {
+                Some(
+                    build_review_index(
+                        project,
+                        &metadata.importer.id,
+                        &objects,
+                        &assets,
+                        &unsupported,
+                    )
+                    .map_err(|error| error.to_string())?,
+                )
+            } else {
+                None
+            };
+            let plan = build_import_candidate_plan(
                 ImportCandidatePlanBuild {
                     session_id: input.session_id,
                     importer: metadata.importer,
                     source: metadata.source,
-                    captured_content_generation: job.status.captured_content_generation,
+                    captured_content_generation,
                     current_content_generation,
                     manifest_fingerprint: input.manifest_fingerprint,
                     objects,
@@ -803,7 +895,8 @@ pub async fn project_external_import_candidate_plan(
                 },
                 &input.mappings,
             )
-            .map_err(|error| format!("external_import.invalid_candidate_plan: {error}"))
+            .map_err(|error| format!("external_import.invalid_candidate_plan: {error}"))?;
+            Ok(ExternalImportPreview { plan, review })
         }));
         match panic_result {
             Ok(res) => res,
@@ -819,9 +912,9 @@ pub async fn project_external_import_candidate_plan(
                 Err("worker panicked during candidate planning".into())
             }
         }
+        .map_err(CoreError::Validation)
     })
     .await
-    .map_err(|error| format!("external import planning worker failed: {error}"))?
 }
 
 #[tauri::command]
@@ -886,11 +979,13 @@ pub async fn project_external_import_validate(
         .map_err(|error| format!("external import validation worker failed: {error}"))??;
     let plugins = plugins.inner().clone();
     let candidate_session_id = validation_session_id.clone();
-    let outcome = with_read_project(core, move |project| {
+    let (outcome, reused_asset_count) = with_read_project(core, move |project| {
         let host = plugins
             .lock()
             .map_err(|_| CoreError::Conflict("plugin host lock poisoned".into()))?;
         let catalog = import_mapping_catalog(project, &host)?;
+        let constraints = super::relationship_constraints_for_project(project, &host)?;
+        drop(host);
         let current_generation = project.content_generation()?;
         let candidate = build_import_candidate_plan(
             ImportCandidatePlanBuild {
@@ -914,13 +1009,9 @@ pub async fn project_external_import_validate(
             })
             .collect::<BTreeSet<_>>();
         let existing_targets = project.external_import_existing_targets(&existing_ids)?;
-        let duplicate_sources = objects
-            .iter()
-            .map(|object| (object.id.clone(), object.source_id.clone()))
-            .collect::<Vec<_>>();
         let duplicate_targets =
-            project.external_import_duplicate_targets(&metadata.importer.id, &duplicate_sources)?;
-        validate_import_candidate_plan(ImportValidationBuild {
+            project.external_import_duplicate_candidates(&metadata.importer.id, &objects)?;
+        let mut outcome = validate_import_candidate_plan(ImportValidationBuild {
             candidate,
             staged_objects: objects,
             staged_assets: assets,
@@ -929,7 +1020,29 @@ pub async fn project_external_import_validate(
             decisions,
             existing_targets,
             duplicate_targets,
-        })
+        })?;
+        if let Some(plan) = &outcome.plan {
+            match project.validate_external_import_relationships(plan, &constraints) {
+                Ok(()) => {}
+                Err(CoreError::Broker { code, message }) => {
+                    outcome.issues.push(ImportValidationIssue {
+                        severity: ImportValidationSeverity::Error,
+                        code,
+                        message,
+                        source_path: None,
+                        object_id: None,
+                        existing_entity_id: None,
+                    });
+                    outcome.plan = None;
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        let reused = match &outcome.plan {
+            Some(plan) => project.reused_import_assets(plan)?.len(),
+            None => 0,
+        };
+        Ok((outcome, reused))
     })
     .await?;
     let plan = outcome.plan;
@@ -962,7 +1075,10 @@ pub async fn project_external_import_validate(
             .ok_or_else(|| {
                 "external_import.session_not_found: analysis session was not found".to_string()
             })?;
-        job.validated.clone_from(&plan);
+        if job.status.state != "ready" || job.cancel.load(Ordering::Relaxed) {
+            return Err("external_import.cancelled: import was cancelled during validation".into());
+        }
+        job.validated = plan;
     }
     Ok(ExternalImportValidationSummary {
         validation_id: validation_id.clone(),
@@ -970,7 +1086,8 @@ pub async fn project_external_import_validate(
         create_count,
         skip_count,
         map_count,
-        asset_count,
+        asset_count: asset_count - reused_asset_count,
+        reused_asset_count,
         relationship_count,
         warning_count,
         error_count,
@@ -1046,16 +1163,17 @@ fn import_mapping_catalog(
         .map_err(|error| CoreError::Serialization(error.to_string()))?;
     let fingerprint = format!("sha256:{:x}", Sha256::digest(bytes));
     let mut entity_types = BTreeSet::new();
+    let mut asset_namespaces = BTreeMap::new();
     let mut fields = BTreeMap::new();
     let mut relationship_types = BTreeSet::new();
     for manifest in manifests {
         for schema in manifest.schemas {
-            entity_types.extend(
-                schema
-                    .entity_types
-                    .into_iter()
-                    .map(|entity_type| entity_type.id),
-            );
+            for entity_type in schema.entity_types {
+                // Use the same namespace as a manual attachment. Importers
+                // cannot nominate an arbitrary plugin to receive the bytes.
+                asset_namespaces.insert(entity_type.id.clone(), schema.namespace.clone());
+                entity_types.insert(entity_type.id);
+            }
             for field in schema.fields {
                 let id = format!("{}:{}", schema.namespace, field.key);
                 let requires_metadata = field.metadata_fields.as_ref().is_some_and(|fields| {
@@ -1063,11 +1181,10 @@ fn import_mapping_catalog(
                         .iter()
                         .any(|metadata| metadata.required.unwrap_or(false))
                 });
-                if let Some(relationship_type) = field
-                    .relationship_type
-                    .as_ref()
-                    .filter(|_| !requires_metadata)
-                {
+                if let Some(relationship_type) = field.relationship_type.as_ref().filter(|_| {
+                    !requires_metadata
+                        && field.relationship_direction.as_deref() != Some("incoming")
+                }) {
                     relationship_types.insert(relationship_type.clone());
                 }
                 if field.field_type != "relationship" {
@@ -1111,6 +1228,7 @@ fn import_mapping_catalog(
         );
     }
     Ok(ImportMappingCatalog {
+        asset_namespaces,
         fingerprint,
         entity_types,
         fields,
@@ -1490,8 +1608,16 @@ fn spill_result(
         .open(&path)
         .map_err(|error| format!("external_import.local_storage_failed: {error}"))?;
     let mut writer = BufWriter::new(file);
+    // Keep only byte positions in memory so jumping to a late search match
+    // doesn't require reading every preceding document in the JSONL file.
+    let mut offsets = Vec::with_capacity(items.len());
     let result = (|| -> Result<(), String> {
         for item in items {
+            let position = writer
+                .get_ref()
+                .stream_position()
+                .map_err(|error| format!("external_import.local_storage_failed: {error}"))?;
+            offsets.push(position + writer.buffer().len() as u64);
             serde_json::to_writer(&mut writer, item)
                 .map_err(|error| format!("external_import.local_storage_failed: {error}"))?;
             writer
@@ -1509,7 +1635,11 @@ fn spill_result(
             Err(cleanup_error) => Err(format!("{error}; cleanup also failed: {cleanup_error}")),
         };
     }
-    Ok(ImportResultStorage::Spill { metadata, path })
+    Ok(ImportResultStorage::Spill {
+        metadata,
+        path,
+        offsets,
+    })
 }
 
 fn secure_spill_directory(project_root: &Path) -> Result<PathBuf, String> {
@@ -1539,7 +1669,7 @@ fn ensure_real_directory(path: &Path, create: bool) -> Result<(), String> {
 
 fn read_spill_page(
     path: &Path,
-    offset: usize,
+    position: u64,
     limit: usize,
 ) -> Result<Vec<ExternalImportPageItem>, String> {
     let metadata = fs::symlink_metadata(path)
@@ -1549,11 +1679,12 @@ fn read_spill_page(
             "external_import.local_storage_failed: staging result is not a real file".into(),
         );
     }
-    let file = fs::File::open(path)
+    let mut file = fs::File::open(path)
+        .map_err(|error| format!("external_import.local_storage_failed: {error}"))?;
+    file.seek(SeekFrom::Start(position))
         .map_err(|error| format!("external_import.local_storage_failed: {error}"))?;
     BufReader::new(file)
         .lines()
-        .skip(offset)
         .take(limit)
         .map(|line| {
             let line =
@@ -1706,6 +1837,38 @@ mod tests {
     }
 
     #[test]
+    fn terminal_jobs_do_not_exhaust_session_slots() {
+        let mut manager = ExternalImportJobManager::default();
+        for i in 0..MAX_ANALYSIS_SESSIONS {
+            let id = i.to_string();
+            let mut status = test_status(&id);
+            status.state = if i == 0 {
+                "ready"
+            } else if i % 2 == 0 {
+                "failed"
+            } else {
+                "cancelled"
+            }
+            .into();
+            manager.jobs.insert(
+                id,
+                ExternalImportJob {
+                    project_id: "project".into(),
+                    source_root: PathBuf::new(),
+                    expires_at: Instant::now() + ANALYSIS_SESSION_TTL,
+                    cancel: Arc::new(AtomicBool::new(false)),
+                    status,
+                    result: None,
+                    validated: None,
+                },
+            );
+        }
+        manager.ensure_can_begin("project").unwrap();
+        assert_eq!(manager.jobs.len(), 1);
+        assert!(manager.jobs.contains_key("0"));
+    }
+
+    #[test]
     fn source_handles_are_project_bound_and_single_use() {
         let directory = TestDirectory::new();
         let source_path = directory.path().join("notes.md");
@@ -1727,6 +1890,49 @@ mod tests {
         assert!(manager
             .take_source("project-a", &handle.source_handle)
             .is_err());
+    }
+
+    #[test]
+    fn review_index_matches_staged_pages_without_document_content() {
+        let vault = TestDirectory::new();
+        fs::write(
+            vault.path().join("A.md"),
+            "---\ntags: [north]\n---\nprivate body [[Missing]] ![[map.png]]",
+        )
+        .unwrap();
+        fs::write(vault.path().join("map.png"), b"\x89PNG\r\n\x1a\nfixture").unwrap();
+        fs::write(vault.path().join("other.xyz"), "unsupported").unwrap();
+        let staged = daena_core::analyze_obsidian_vault(
+            vault.path(),
+            GenericDocumentImportLimits::default(),
+        )
+        .unwrap();
+        let storage = prepare_result(vault.path().to_str().unwrap(), "review", staged).unwrap();
+        let (objects, assets, unsupported, _) = storage.candidate_material().unwrap();
+        let project = daena_core::ProjectStore::in_memory().unwrap();
+        let review = build_review_index(
+            &project,
+            &storage.metadata().importer.id,
+            &objects,
+            &assets,
+            &unsupported,
+        )
+        .unwrap();
+        assert_eq!(review.tags[&objects[0].id], ["north"]);
+        assert!(review.unresolved.contains(&objects[0].id));
+        assert!(review.duplicates.is_empty());
+        assert_eq!(review.assets, ["map.png"]);
+        assert_eq!(review.unsupported, ["other.xyz"]);
+        let page = storage.page(objects.len(), 2).unwrap();
+        assert!(
+            matches!(&page[0], ExternalImportPageItem::Asset(a) if a.source_path == review.assets[0])
+        );
+        assert!(
+            matches!(&page[1], ExternalImportPageItem::Unsupported(u) if u.source_path == review.unsupported[0])
+        );
+        let payload = serde_json::to_string(&review).unwrap();
+        assert!(!payload.contains("private body"));
+        assert!(!payload.contains("content_hash"));
     }
 
     #[test]
@@ -1773,6 +1979,13 @@ mod tests {
 
         let page = storage.page(1, 1).unwrap();
         assert_eq!(page.len(), 1);
+        assert!(
+            matches!(&page[0], ExternalImportPageItem::Object(object) if object.source_path == "two.md")
+        );
+        assert!(storage.page(2, 1).unwrap().is_empty());
+        assert!(
+            matches!(&storage.page(0, 1).unwrap()[0], ExternalImportPageItem::Object(object) if object.source_path == "one.md")
+        );
         let spill_path = match &storage {
             ImportResultStorage::Spill { path, .. } => path.clone(),
             _ => panic!("expected spilled result"),

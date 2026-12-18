@@ -1,4 +1,7 @@
 <script lang="ts">
+import ImportReviewList from "./ImportReviewList.svelte";
+import ImportReport from "./ImportReport.svelte";
+import { reviewRows, reviewLookup, type BulkChange } from "./externalImportReview";
 import { onMount, tick } from "svelte";
 import { listen } from "@tauri-apps/api/event";
 import { FileText, FolderOpen, X, AlertTriangle, CircleCheck, LoaderCircle } from "@lucide/svelte";
@@ -8,7 +11,8 @@ import {
   type ExternalImporterDescriptor,
   type ExternalImportAnalysisStatus,
   type ExternalImportCommitReport,
-  type ExternalImportPage,
+  type ImportReviewIndex,
+  type ImportValidationIssue,
   type ExternalImportPageItem,
   type ExternalImportValidationSummary,
   type Entity,
@@ -19,11 +23,15 @@ import {
   type ProjectModuleManifest,
   type StagedObject,
 } from "$lib/project/client";
-import { buildExternalImportMappingCatalog, importFolderFor, type ImportFieldChoice } from "$lib/externalImport";
 import {
+  buildExternalImportMappingCatalog,
+  importFolderFor,
+  relationshipFits,
+  type ImportFieldChoice,
+} from "$lib/externalImport";
+import {
+  importCount,
   displayError,
-  pageItemSubtitle,
-  pageItemTitle,
   previewValue,
   relationshipSources,
   stagedDocumentFormat,
@@ -41,22 +49,26 @@ let {
   onClose: () => void;
 } = $props();
 
-const pageSize = 50;
 let dialogElement = $state<HTMLDivElement | null>(null);
 let importers = $state<ExternalImporterDescriptor[]>([]);
 let importerKey = $state("");
 let sourceKind = $state<"file" | "folder">("folder");
 let sourceName = $state("");
 let status = $state<ExternalImportAnalysisStatus | null>(null);
-let page = $state<ExternalImportPage | null>(null);
-let pageOffset = $state(0);
-let selectedItemIndex = $state(0);
-let inspectedItem = $derived.by(() => page?.items[selectedItemIndex] ?? null);
-let plan = $state<ImportCandidatePlan | null>(null);
+let inspector = $state<HTMLElement>();
+let reviewList = $state<ImportReviewList>();
+let index = $state.raw<ImportReviewIndex | null>(null);
+let selectedOffset = $state(-1);
+let inspectedItem = $state.raw<ExternalImportPageItem | null>(null);
+let previewRequest = 0;
+let targetSearch = $state("");
+let issueOffset = $state(0);
+const issuePageSize = 20;
+let plan = $state.raw<ImportCandidatePlan | null>(null);
 let mappings = $state<ImportMappingOverrides>({ global: {}, categories: {}, folders: {}, items: {} });
 let decisions = $state<Record<string, ImportObjectDecision>>({});
-let validation = $state<ExternalImportValidationSummary | null>(null);
-let report = $state<ExternalImportCommitReport | null>(null);
+let validation = $state.raw<ExternalImportValidationSummary | null>(null);
+let report = $state.raw<ExternalImportCommitReport | null>(null);
 let acknowledgeWarnings = $state(false);
 let confirmCommit = $state(false);
 let commitRequestId = $state("");
@@ -69,27 +81,93 @@ let previewLoading = $state(false);
 let planLoading = $state(false);
 let error = $state("");
 let planRequest = 0;
+let validationVersion = 0;
 let planTimer: number | null = null;
 let pollTimer: number | null = null;
 let unlistenProgress: (() => void) | null = null;
 let lastFocused: Element | null = null;
 
-const catalog = () => buildExternalImportMappingCatalog(modules);
+const catalog = $derived(buildExternalImportMappingCatalog(modules));
+const rows = $derived(plan && index ? reviewRows(plan, index, decisions) : []);
+const lookup = $derived(reviewLookup(rows));
+const typeNames = $derived(new Map(catalog.entityTypes.map((choice) => [choice.id, choice.label])));
+const liveEntities = $derived(entities.filter((entity) => !entity.deleted));
+const entityById = $derived(new Map(liveEntities.map((entity) => [entity.id, entity])));
+const targetMatches = $derived(
+  liveEntities.filter((entity) =>
+    [entity.name, entity.entity_type ?? "", entity.id].some((value) =>
+      value.toLowerCase().includes(targetSearch.trim().toLowerCase()),
+    ),
+  ),
+);
+const counts = $derived.by(() => {
+  const result = { create: 0, map_to_existing: 0, skip: 0, needsType: 0, duplicates: 0, pending: 0 };
+  for (const row of rows) {
+    if (!row.objectId || !row.action) continue;
+    if (!row.duplicates?.length || row.explicit) result[row.action]++;
+    if (row.needsType) result.needsType++;
+    if (row.duplicates?.length && !row.explicit) result.duplicates++;
+    if (row.missingTarget) result.pending++;
+  }
+  return result;
+});
+const phase = $derived(
+  report
+    ? "Import complete"
+    : confirmCommit
+      ? "Confirm import"
+      : status?.state === "ready"
+        ? "Review and map"
+        : !status
+          ? "Choose source"
+          : status.state === "failed"
+            ? "Analysis failed"
+            : status.state === "cancelled"
+              ? "Analysis cancelled"
+              : "Analyzing source",
+);
+const issuePage = $derived(validation?.issues.slice(issueOffset, issueOffset + issuePageSize) ?? []);
+function entityName(id: string) {
+  const entity = entityById.get(id);
+  return entity
+    ? entity.name + (entity.entity_type ? " · " + (typeNames.get(entity.entity_type) ?? entity.entity_type) : "")
+    : id;
+}
+function applyBulk(ids: string[], change: BulkChange) {
+  if (committing || !ids.length) return;
+  if (change.action === "type") {
+    const items = { ...mappings.items };
+    for (const id of ids) items[id] = { ...items[id], entityType: change.entityType };
+    mappings = { ...mappings, items };
+    schedulePlanRefresh();
+  } else {
+    const next = { ...decisions };
+    for (const id of ids) {
+      if (change.action === "default") delete next[id];
+      else next[id] = { kind: change.action };
+    }
+    decisions = next;
+  }
+  invalidateValidation();
+}
+function inspectIssue(issue: ImportValidationIssue) {
+  const row = lookup.locate(issue);
+  if (!row) return;
+  confirmCommit = false;
+  acknowledgeWarnings = false;
+  reviewList?.reveal(row.offset);
+  void inspect(row.offset, true);
+}
+
 const importerKeyOf = (importer: ExternalImporterDescriptor) => `${importer.pluginId ?? ""}:${importer.id}`;
 const activeImporter = () => importers.find((importer) => importerKeyOf(importer) === importerKey) ?? null;
 const importerSupports = (kind: "file" | "folder") => activeImporter()?.sourceKinds.includes(kind) ?? false;
-const selectedPageItem = () => inspectedItem;
 const selectedObject = (): StagedObject | null => {
-  const item = selectedPageItem();
+  const item = inspectedItem;
   return item?.kind === "object" ? item.value : null;
 };
 const selectedFolder = () => (selectedObject() ? importFolderFor(selectedObject()!.source_path) : "");
 const selectedCategories = () => selectedObject()?.tags ?? [];
-
-function pageItemKey(item: ExternalImportPageItem, index: number): string {
-  if (item.kind === "object" || item.kind === "asset") return item.value.id;
-  return `${item.kind}:${pageOffset + index}`;
-}
 
 function normalizeSourceKind() {
   const importer = activeImporter();
@@ -97,9 +175,10 @@ function normalizeSourceKind() {
   sourceKind = importer.sourceKinds.includes("folder") ? "folder" : "file";
 }
 
-function selectPageItem(index: number) {
-  selectedItemIndex = index;
-  const item = page?.items[index];
+function setInspector(item: ExternalImportPageItem) {
+  inspectedItem = item;
+  targetSearch = "";
+  if (inspector) inspector.scrollTop = 0;
   if (mappingScope === "folder" && (item?.kind !== "object" || importFolderFor(item.value.source_path) === "")) {
     mappingScope = "global";
   }
@@ -121,6 +200,8 @@ function currentDecision(): ImportMappingDecision {
 }
 
 function invalidateValidation() {
+  validationVersion += 1;
+  issueOffset = 0;
   validation = null;
   acknowledgeWarnings = false;
   confirmCommit = false;
@@ -136,12 +217,18 @@ function existingTargetId(object: StagedObject): string {
   return decision.kind === "map_to_existing" ? decision.entity_id : "";
 }
 
-function setObjectAction(object: StagedObject, kind: ImportObjectDecision["kind"]) {
+function setObjectAction(object: StagedObject, kind: ImportObjectDecision["kind"] | "") {
+  if (!kind) {
+    // Default creation still requires a decision if the source is a duplicate.
+    delete decisions[object.id];
+    invalidateValidation();
+    return;
+  }
   let decision: ImportObjectDecision;
   if (kind === "map_to_existing") {
-    const target = entities[0];
-    if (!target) return;
-    decision = { kind, entity_id: target.id, expected_revision: target.revision };
+    targetSearch = "";
+    // Mapping changes an existing project entity. Require an explicit target.
+    decision = { kind, entity_id: "", expected_revision: "" };
   } else {
     decision = { kind };
   }
@@ -150,7 +237,7 @@ function setObjectAction(object: StagedObject, kind: ImportObjectDecision["kind"
 }
 
 function setExistingTarget(object: StagedObject, entityId: string) {
-  const target = entities.find((entity) => entity.id === entityId);
+  const target = entityById.get(entityId);
   if (!target) return;
   decisions = {
     ...decisions,
@@ -197,28 +284,50 @@ function setFieldMapping(sourceKey: string, target: string, relationship = false
 
 function effectiveEntityType(object: StagedObject | null): string {
   if (!object) return "";
-  return plan?.objects.find((candidate) => candidate.stagedObjectId === object.id)?.mapping.entityType ?? "";
+  return lookup.objects.get(object.id)?.entityType ?? "";
+}
+
+function endpointType(id: string) {
+  const decision = decisions[id];
+  return decision?.kind === "map_to_existing"
+    ? entityById.get(decision.entity_id)?.entity_type
+    : lookup.objects.get(id)?.entityType;
+}
+
+function relationshipsFor(object: StagedObject, kind: string) {
+  const targets = (object.links ?? [])
+    .filter((link) => link.kind === kind && link.resolution === "resolved")
+    .flatMap(({ resolved_object_id: id }) => (id && decisions[id]?.kind !== "skip" ? [endpointType(id)] : []));
+  const from = endpointType(object.id);
+  return targets.length
+    ? catalog.relationships.filter((choice) => relationshipFits(choice.definition, from, targets))
+    : [];
 }
 
 function fieldsForEntity(entityType: string): ImportFieldChoice[] {
-  return catalog().fields.filter((choice) => {
+  return catalog.fields.filter((choice) => {
     const scopes = choice.definition.entityTypes ?? [];
     return scopes.length === 0 || scopes.includes(entityType);
   });
 }
 
 function schedulePlanRefresh() {
+  ++planRequest;
+  planLoading = true;
   if (planTimer !== null) window.clearTimeout(planTimer);
   planTimer = window.setTimeout(() => void refreshPlan(), 180);
 }
 
 async function refreshPlan() {
-  if (status?.state !== "ready") return;
+  if (status?.state !== "ready" || report || committing) return;
   const request = ++planRequest;
   planLoading = true;
   try {
-    const next = await project.externalImportCandidatePlan(status.sessionId, catalog().fingerprint, mappings);
-    if (request === planRequest) plan = next;
+    const next = await project.externalImportCandidatePlan(status.sessionId, catalog.fingerprint, mappings, !index);
+    if (request !== planRequest) return;
+    if (next.review) index = next.review;
+    if (!index) throw new Error("Could not load the review index. Try preparing the preview again.");
+    plan = next;
   } catch (cause) {
     if (request === planRequest) error = displayError(cause);
   } finally {
@@ -227,23 +336,33 @@ async function refreshPlan() {
 }
 
 async function validatePlan() {
-  if (status?.state !== "ready") return;
+  if (status?.state !== "ready" || validating || committing || counts.pending || !index) return;
+  invalidateValidation();
+  const version = validationVersion;
   validating = true;
   error = "";
-  confirmCommit = false;
   try {
-    validation = await project.externalImportValidate(status.sessionId, mappings, decisions);
-    commitRequestId = validation.validationId ? crypto.randomUUID() : "";
+    const result = await project.externalImportValidate(status.sessionId, mappings, decisions);
+    if (version !== validationVersion) return;
+    validation = result;
+    commitRequestId = result.validationId ? crypto.randomUUID() : "";
   } catch (cause) {
-    validation = null;
-    error = displayError(cause);
+    if (version === validationVersion) error = displayError(cause);
   } finally {
     validating = false;
   }
 }
 
 async function commitPlan() {
-  if (!status || !validation?.validationId) return;
+  if (
+    !status ||
+    !validation?.validationId ||
+    !confirmCommit ||
+    validating ||
+    committing ||
+    (validation.warningCount > 0 && !acknowledgeWarnings)
+  )
+    return;
   committing = true;
   error = "";
   try {
@@ -253,8 +372,8 @@ async function commitPlan() {
       acknowledgeWarnings,
       commitRequestId,
     );
+    resetPreview();
     await onCommitted(report);
-    confirmCommit = false;
   } catch (cause) {
     error = displayError(cause);
   } finally {
@@ -262,30 +381,62 @@ async function commitPlan() {
   }
 }
 
-async function loadPage(offset: number) {
-  if (status?.state !== "ready") return;
+async function inspect(offset: number, focus = false) {
+  if (status?.state !== "ready" || committing || report) return;
+  const request = ++previewRequest;
+  selectedOffset = offset;
+  inspectedItem = null;
   previewLoading = true;
   error = "";
   try {
-    page = await project.externalImportAnalysisPage(status.sessionId, offset, pageSize);
-    pageOffset = offset;
-    selectedItemIndex = 0;
-    mappingScope = "global";
+    const page = await project.externalImportAnalysisPage(status.sessionId, offset, 1);
+    if (request !== previewRequest) return;
+    const item = page.items[0];
+    if (!item) throw new Error("This preview item is unavailable.");
+    setInspector(item);
+    if (focus) {
+      await tick();
+      inspector?.focus();
+    }
   } catch (cause) {
-    error = displayError(cause);
+    if (request === previewRequest) error = displayError(cause);
   } finally {
-    previewLoading = false;
+    if (request === previewRequest) previewLoading = false;
   }
 }
 
+function resetPreview() {
+  ++planRequest;
+  ++previewRequest;
+  if (planTimer !== null) window.clearTimeout(planTimer);
+  planLoading = false;
+  previewLoading = false;
+  selectedOffset = -1;
+  inspectedItem = null;
+  plan = null;
+  index = null;
+  mappingScope = "global";
+  mappingCategory = "";
+  targetSearch = "";
+  invalidateValidation();
+}
 async function preparePreview() {
-  if (previewLoading || page) return;
-  await loadPage(0);
+  if (planLoading || index || report || committing) return;
+  error = "";
   await refreshPlan();
+  if (rows.length && selectedOffset < 0) await inspect(0);
 }
 
 function applyStatus(next: ExternalImportAnalysisStatus) {
-  if (status && next.sessionId !== status.sessionId) return;
+  if (report || committing) return;
+  if (
+    status &&
+    (next.sessionId !== status.sessionId ||
+      next.sequence < status.sequence ||
+      (status.state === "cancelled" && next.state !== "cancelled") ||
+      (status.state === "ready" && ["queued", "analyzing"].includes(next.state)))
+  )
+    return;
   status = next;
   if (next.state === "ready") void preparePreview();
   if (next.state === "failed") error = next.error ? displayError(next.error) : "Analysis failed.";
@@ -294,9 +445,10 @@ function applyStatus(next: ExternalImportAnalysisStatus) {
 async function pollStatus() {
   if (!status || !["queued", "analyzing"].includes(status.state)) return;
   try {
-    applyStatus(await project.externalImportAnalysisStatus(status.sessionId));
+    const next = await project.externalImportAnalysisStatus(status.sessionId);
+    if (status?.sessionId === next.sessionId) applyStatus(next);
   } catch (cause) {
-    error = displayError(cause);
+    if (status && ["queued", "analyzing"].includes(status.state)) error = displayError(cause);
   }
 }
 
@@ -305,11 +457,9 @@ async function chooseAndAnalyze() {
   if (!importer || !importer.sourceKinds.includes(sourceKind)) return;
   busy = true;
   error = "";
-  page = null;
-  plan = null;
+  resetPreview();
   mappings = { global: {}, categories: {}, folders: {}, items: {} };
   decisions = {};
-  validation = null;
   report = null;
   try {
     const source = await project.externalImportSelectSource(
@@ -333,9 +483,8 @@ async function cancelAnalysis() {
   busy = true;
   try {
     applyStatus(await project.externalImportAnalysisCancel(status.sessionId));
-    page = null;
-    plan = null;
-    validation = null;
+    error = "";
+    resetPreview();
   } catch (cause) {
     error = displayError(cause);
   } finally {
@@ -344,19 +493,21 @@ async function cancelAnalysis() {
 }
 
 async function startOver() {
-  if (status && status.state !== "cancelled") await cancelAnalysis();
+  if (status && !report && !["cancelled", "failed"].includes(status.state)) {
+    await cancelAnalysis();
+    if (status.state !== "cancelled") return;
+  }
   status = null;
   sourceName = "";
-  page = null;
-  plan = null;
+  resetPreview();
   decisions = {};
-  validation = null;
   report = null;
   error = "";
 }
 
 async function closeDialog() {
-  if (status && !["cancelled", "failed"].includes(status.state)) {
+  if (committing || busy) return;
+  if (!report && status && !["cancelled", "failed"].includes(status.state)) {
     try {
       await project.externalImportAnalysisCancel(status.sessionId);
     } catch {}
@@ -369,7 +520,7 @@ function focusableElements(): HTMLElement[] {
     dialogElement?.querySelectorAll<HTMLElement>(
       'button:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])',
     ) ?? [],
-  );
+  ).filter((element) => !element.closest("[hidden], [inert]"));
 }
 
 onMount(() => {
@@ -416,6 +567,8 @@ onMount(() => {
   window.addEventListener("keydown", handleKeydown, true);
   return () => {
     disposed = true;
+    ++previewRequest;
+    ++planRequest;
     unlistenProgress?.();
     if (pollTimer !== null) window.clearInterval(pollTimer);
     if (planTimer !== null) window.clearTimeout(planTimer);
@@ -429,6 +582,7 @@ onMount(() => {
   <div
     bind:this={dialogElement}
     class="import-dialog"
+    class:wide={status?.state === "ready"}
     role="dialog"
     aria-modal="true"
     aria-labelledby="external-import-title"
@@ -437,11 +591,26 @@ onMount(() => {
     onkeydown={(event) => event.stopPropagation()}>
     <header class="import-header">
       <div>
-        <span class="kicker">PROJECT IMPORT</span>
-        <h2 id="external-import-title">Import external material</h2>
-        <p>Analyze, inspect, and map source material before anything is added to this project.</p>
+        <span class="kicker">PROJECT IMPORT{sourceName ? "  /  " + sourceName : ""}</span>
+        <h2 id="external-import-title">{phase}</h2>
+        {#if !status}<p>
+            Choose an importer and a source. You can review everything before it changes your project.
+          </p>{/if}
       </div>
-      <button class="icon-button" type="button" aria-label="Close import" onclick={() => void closeDialog()}>
+      {#if status?.result && !report}
+        {@const stats = status.result.summary}
+        <small class="source-stats">
+          {importCount(stats.folder_count, "folder")} · {importCount(stats.warning_count, "warning")} · {importCount(
+            stats.error_count,
+            "error",
+          )}</small>
+      {/if}
+      <button
+        class="icon-button"
+        type="button"
+        disabled={busy || committing}
+        aria-label="Close import"
+        onclick={() => void closeDialog()}>
         <X size={17} strokeWidth={1.8} />
       </button>
     </header>
@@ -465,12 +634,16 @@ onMount(() => {
             <label class:active={sourceKind === "folder" && importerSupports("folder")}>
               <input type="radio" bind:group={sourceKind} value="folder" disabled={!importerSupports("folder")} />
               <FolderOpen size={19} strokeWidth={1.7} /><span
-                ><strong>Folder</strong><small>Analyze supported files recursively</small></span>
+                ><strong>Folder</strong><small>Include supported files in subfolders</small></span>
             </label>
             <label class:active={sourceKind === "file" && importerSupports("file")}>
               <input type="radio" bind:group={sourceKind} value="file" disabled={!importerSupports("file")} />
               <FileText size={19} strokeWidth={1.7} /><span
-                ><strong>Single file</strong><small>Documents, ZIP archives, or MediaWiki XML</small></span>
+                ><strong>Single file</strong><small
+                  >{activeImporter()
+                    ?.extensions.map((ext) => "." + ext)
+                    .join(", ") || "Choose a supported file"}</small
+                ></span>
             </label>
           </div>
         </fieldset>
@@ -486,8 +659,8 @@ onMount(() => {
       <section class="analysis-step" aria-live="polite" aria-busy="true">
         <LoaderCircle class="spinner" size={28} strokeWidth={1.7} />
         <div>
-          <span class="kicker">ANALYZING</span>
-          <h3>{sourceName || "Selected source"}</h3>
+          <h3>{status.state === "queued" ? "Waiting to start" : "Reading " + sourceName}</h3>
+          <p>Building a preview. Cancelling discards this analysis and leaves the project unchanged.</p>
         </div>
         <div class="progress-grid">
           <div><strong>{status.processedEntries}</strong><span>Entries inspected</span></div>
@@ -496,7 +669,8 @@ onMount(() => {
           <div><strong>{Math.round(status.sourceBytes / 1024).toLocaleString()}</strong><span>KB read</span></div>
         </div>
         {#if status.currentSourcePath}<p class="current-path">{status.currentSourcePath}</p>{/if}
-        <button class="secondary-button" type="button" disabled={busy} onclick={cancelAnalysis}>Cancel analysis</button>
+        <button class="secondary-button" type="button" disabled={busy} onclick={cancelAnalysis}
+          >{busy ? "Cancelling…" : "Cancel analysis"}</button>
       </section>
     {:else if status.state === "cancelled" || status.state === "failed"}
       <section class="empty-step">
@@ -506,161 +680,132 @@ onMount(() => {
         <button class="primary-button" type="button" onclick={startOver}>Choose another source</button>
       </section>
     {:else if report}
-      <section class="result-step" aria-live="polite">
-        <CircleCheck size={32} strokeWidth={1.6} />
-        <div>
-          <span class="kicker">IMPORT COMPLETE</span>
-          <h3>Project content was updated</h3>
-          <p>
-            Created {report.created.length}, mapped {report.mapped.length}, and skipped
-            {report.skippedSourcePaths.length} source {report.skippedSourcePaths.length === 1 ? "item" : "items"}.
-            Imported {report.assets.length}
-            {report.assets.length === 1 ? "attachment" : "attachments"} and {report.relationships.length}
-            {report.relationships.length === 1 ? "relationship" : "relationships"}. Converted
-            {report.fields.length}
-            {report.fields.length === 1 ? "field" : "fields"}; reported
-            {report.unsupported.length} unsupported {report.unsupported.length === 1 ? "item" : "items"} and
-            {report.missingReferences.length} missing
-            {report.missingReferences.length === 1 ? "reference" : "references"}.
-          </p>
-        </div>
-        {#if report.decisions.length || report.assets.length || report.relationships.length || report.unsupported.length}
-          <div class="result-list">
-            {#each [...report.created, ...report.mapped] as item}
-              <div>
-                <strong>{item.sourcePath}</strong><span>{item.entityType ?? "Existing entity"} · {item.entityId}</span>
-              </div>
-            {/each}
-            {#each report.assets as asset}
-              <div><strong>{asset.sourcePath}</strong><span>Attachment · {asset.filename}</span></div>
-            {/each}
-            {#each report.relationships as relationship}
-              <div>
-                <strong>{relationship.relationshipType}</strong><span
-                  >Relationship · {relationship.sourceEntityId} → {relationship.targetEntityId}</span>
-              </div>
-            {/each}
-            {#each report.fields as field}
-              <div>
-                <strong>{field.sourcePath} · {field.sourceKey}</strong><span
-                  >Field · {field.namespace}:{field.key}</span>
-              </div>
-            {/each}
-            {#each report.decisions.filter((decision) => decision.decision === "skip") as decision}
-              <div><strong>{decision.sourcePath}</strong><span>Decision · skipped</span></div>
-            {/each}
-            {#each report.unsupported as item}
-              <div><strong>{item.source_path}</strong><span>Unsupported · {item.reason}</span></div>
-            {/each}
-            {#each report.missingReferences as reference}
-              <div>
-                <strong>{reference.sourcePath}</strong><span>Missing {reference.kind} · {reference.target}</span>
-              </div>
-            {/each}
-            {#each report.diagnostics as diagnostic}
-              <div><strong>{diagnostic.code}</strong><span>{diagnostic.message}</span></div>
-            {/each}
-          </div>
-        {/if}
-        {#if report.warnings.length}
-          <div class="message warning-message">
-            <AlertTriangle size={15} strokeWidth={1.8} />
-            <span
-              >Imported with {report.warnings.length} acknowledged warning{report.warnings.length === 1
-                ? ""
-                : "s"}.</span>
-          </div>
-        {/if}
-      </section>
+      <ImportReport {report} {entityName} />
     {:else if status.result}
-      <div class="preview-shell">
+      {@const summary = status.result.summary}
+      <div class="preview-shell" class:confirming={confirmCommit}>
         <section class="summary-row" aria-label="Analysis summary">
-          <div><strong>{status.result.summary.document_count}</strong><span>Documents</span></div>
-          <div><strong>{status.result.summary.folder_count}</strong><span>Folders</span></div>
-          <div><strong>{status.result.summary.asset_count}</strong><span>Assets</span></div>
-          <div><strong>{status.result.summary.unsupported_count}</strong><span>Unsupported</span></div>
-          <div>
-            <strong>{status.result.summary.warning_count + status.result.summary.error_count}</strong><span
-              >Diagnostics</span>
+          <div><strong>{summary.document_count}</strong><span>Documents</span></div>
+          <div><strong>{summary.asset_count}</strong><span>Attachments</span></div>
+          <div><strong>{summary.unsupported_count}</strong><span>Unsupported</span></div>
+          <div class:needs-attention={summary.unresolved_link_count > 0}>
+            <strong>{summary.unresolved_link_count} / {summary.link_count}</strong><span>Unresolved links</span>
           </div>
-          <div class:needs-attention={(plan?.unresolvedDecisionCount ?? 0) > 0}>
-            <strong>{plan?.unresolvedDecisionCount ?? "—"}</strong><span>Unresolved mappings</span>
+          <div class:needs-attention={counts.duplicates > 0}>
+            <strong>{index ? counts.duplicates : "—"}</strong><span>Open duplicates</span>
+          </div>
+          <div class:needs-attention={counts.needsType > 0}>
+            <strong>{index && !planLoading ? counts.needsType : "—"}</strong><span>Needs a type</span>
           </div>
         </section>
-
-        {#if catalog().entityTypes.length === 0}
-          <p class="message error-message">
-            No enabled plugin currently contributes an entity type. Enable a plugin before mapping imported items.
-          </p>
+        {#if !catalog.entityTypes.length}
+          <p class="message error-message">Enable a module that provides entity types to create new entities.</p>
         {/if}
         {#if plan?.issues.length}<div class="message warning-message" role="status">
-            <AlertTriangle size={15} strokeWidth={1.8} />
-            <span>{plan.issues[0].message}</span>
+            <AlertTriangle size={15} /><span>{plan.issues[0].message}</span>
           </div>{/if}
         {#if validation}
           <section class:invalid={validation.errorCount > 0} class="validation-panel" aria-live="polite">
             <div>
-              <strong>{validation.errorCount > 0 ? "Resolve validation errors" : "Plan validated"}</strong>
-              <span>
-                {validation.createCount} create · {validation.mapCount} map · {validation.skipCount} skip ·
-                {validation.assetCount} assets · {validation.relationshipCount} relationships ·
-                {validation.warningCount} warnings
-              </span>
+              <strong
+                >{validation.errorCount
+                  ? validation.errorCount + " blocking " + (validation.errorCount === 1 ? "issue" : "issues")
+                  : confirmCommit
+                    ? "Apply these changes together?"
+                    : "Plan validated"}</strong>
+              {#if !validation.errorCount}
+                <span
+                  >{validation.createCount} create · {validation.mapCount} map to existing · {validation.skipCount} skip ·
+                  {importCount(
+                    validation.assetCount,
+                    "attachment",
+                  )}{#if validation.reusedAssetCount}{" added · "}{validation.reusedAssetCount} reused{/if} · {importCount(
+                    validation.relationshipCount,
+                    "relationship",
+                  )} · {importCount(validation.warningCount, "warning")}</span>
+              {/if}
             </div>
             {#if validation.issues.length}
-              <ul>
-                {#each validation.issues as issue}
-                  <li class={issue.severity}><strong>{issue.code}</strong> {issue.message}</li>
-                {/each}
-              </ul>
+              {#key issueOffset}
+                <ul aria-label="Validation issues">
+                  {#each issuePage as issue}
+                    {@const target = lookup.locate(issue)}
+                    <li class={issue.severity}>
+                      {#if target}<button type="button" disabled={committing} onclick={() => inspectIssue(issue)}
+                          >{target.path || target.title}</button>
+                      {:else if issue.sourcePath}<strong>{issue.sourcePath}</strong>{/if}
+                      <span title={issue.code}>{issue.message}</span>
+                      {#if issue.existingEntityId}<strong> · {entityName(issue.existingEntityId)}</strong>{/if}
+                    </li>
+                  {/each}
+                </ul>
+              {/key}
+              {#if validation.issues.length > issuePageSize}
+                <div class="issue-pages">
+                  <button type="button" disabled={!issueOffset} onclick={() => (issueOffset -= issuePageSize)}
+                    >Previous issues</button>
+                  <span>{issueOffset + 1}–{issueOffset + issuePage.length} of {validation.issues.length}</span>
+                  <button
+                    type="button"
+                    disabled={issueOffset + issuePageSize >= validation.issues.length}
+                    onclick={() => (issueOffset += issuePageSize)}>Next issues</button>
+                </div>
+              {/if}
             {/if}
             {#if confirmCommit && validation.validationId}
               <div class="commit-confirmation">
-                <strong>Commit this validated plan?</strong>
-                <span>The changes are applied as one atomic project mutation.</span>
-                {#if validation.warningCount > 0}
-                  <label>
-                    <input type="checkbox" bind:checked={acknowledgeWarnings} />
-                    I reviewed and accept the {validation.warningCount} warning{validation.warningCount === 1
-                      ? ""
-                      : "s"}.
-                  </label>
+                <strong>Import from {sourceName}</strong>
+                <span>Daena saves these changes in a single transaction. Your source files stay untouched.</span>
+                {#if validation.mapCount}<span
+                    >Mapped items add source information, attachments and selected relationships. Their text and fields
+                    will not replace existing content.</span
+                  >{/if}
+                {#if validation.warningCount}
+                  <label
+                    ><input type="checkbox" disabled={committing} bind:checked={acknowledgeWarnings} />
+                    I reviewed and accept the {importCount(validation.warningCount, "warning")}.</label>
                 {/if}
+                <button
+                  type="button"
+                  disabled={committing}
+                  onclick={() => {
+                    confirmCommit = false;
+                    acknowledgeWarnings = false;
+                  }}>Back to mapping</button>
               </div>
             {/if}
           </section>
         {/if}
-
-        <div class="preview-grid">
-          <section class="item-list" aria-label="Staged items">
-            <div class="panel-heading">
-              <div><span class="kicker">STAGED ITEMS</span><strong>{page?.totalItems ?? 0} total</strong></div>
-              {#if previewLoading}<LoaderCircle class="spinner" size={16} />{/if}
-            </div>
-            <div class="item-scroll">
-              {#each page?.items ?? [] as item, index (pageItemKey(item, index))}
-                <button class:active={selectedItemIndex === index} type="button" onclick={() => selectPageItem(index)}>
-                  <span class={`item-kind ${item.kind}`}>{item.kind.slice(0, 1).toUpperCase()}</span>
-                  <span><strong>{pageItemTitle(item)}</strong><small>{pageItemSubtitle(item)}</small></span>
-                </button>
-              {/each}
-            </div>
-            <div class="pager">
-              <button
-                type="button"
-                disabled={pageOffset === 0 || previewLoading}
-                onclick={() => loadPage(Math.max(0, pageOffset - pageSize))}>Previous</button>
-              <span>{pageOffset + 1}–{Math.min(pageOffset + pageSize, page?.totalItems ?? 0)}</span>
-              <button
-                type="button"
-                disabled={!page || pageOffset + pageSize >= page.totalItems || previewLoading}
-                onclick={() => loadPage(pageOffset + pageSize)}>Next</button>
-            </div>
-          </section>
-
-          <section class="item-inspector" aria-label="Selected staged item">
-            {#if inspectedItem?.kind === "object"}
+        <div class="preview-grid" hidden={confirmCommit} inert={committing || confirmCommit}>
+          <ImportReviewList
+            bind:this={reviewList}
+            {rows}
+            selected={selectedOffset}
+            types={catalog.entityTypes}
+            onSelect={inspect}
+            onApply={applyBulk}
+            loading={planLoading} />
+          <section
+            class="item-inspector"
+            bind:this={inspector}
+            tabindex="-1"
+            aria-label="Selected staged item"
+            aria-busy={previewLoading}>
+            {#if previewLoading || (!index && planLoading)}
+              <div class="empty-inspector" role="status">
+                <LoaderCircle class="spinner" size={20} />{index ? "Loading item…" : "Preparing preview…"}
+              </div>
+            {:else if !index || (!inspectedItem && error)}
+              <div class="empty-inspector">
+                <button
+                  type="button"
+                  class="secondary-button"
+                  onclick={() => (index ? inspect(selectedOffset) : preparePreview())}>Retry preview</button>
+              </div>
+            {:else if inspectedItem?.kind === "object"}
               {@const object = selectedObject()!}
+              {@const matches = index.duplicates[object.id] ?? []}
+              {@const selectedTarget = existingTargetId(object)}
               <div class="inspector-heading">
                 <div>
                   <span class="kicker">DOCUMENT</span>
@@ -669,44 +814,88 @@ onMount(() => {
                 </div>
                 <span class="format-badge">{stagedDocumentFormat(object)}</span>
               </div>
+              {#if matches.length}
+                <div class="match">
+                  <strong
+                    >{decisions[object.id] ? "Previously imported" : "Choose how to handle this duplicate"}</strong>
+                  {#each matches as id}
+                    <div>
+                      <span>{entityName(id)}</span>
+                      <button
+                        type="button"
+                        disabled={!entityById.has(id) || selectedTarget === id}
+                        onclick={() => setExistingTarget(object, id)}
+                        >{selectedTarget === id ? "Selected" : "Map to this entity"}</button>
+                    </div>
+                  {/each}
+                </div>
+              {/if}
               <div class="decision-card">
                 <label>
                   <span>Import action</span>
                   <select
                     value={decisions[object.id]?.kind ?? ""}
                     onchange={(event) => {
-                      const kind = event.currentTarget.value as ImportObjectDecision["kind"];
-                      if (kind) setObjectAction(object, kind);
+                      setObjectAction(object, event.currentTarget.value as ImportObjectDecision["kind"] | "");
                     }}>
-                    <option value="">Create (default)</option>
+                    <option value="">{matches.length ? "Choose an action" : "Create (default)"}</option>
                     <option value="create">Create new entity</option>
                     <option value="skip">Skip this item</option>
-                    <option value="map_to_existing" disabled={entities.length === 0}>Map to existing entity</option>
+                    <option value="map_to_existing" disabled={!liveEntities.length}>Map to existing entity</option>
                   </select>
                 </label>
                 {#if objectDecision(object).kind === "map_to_existing"}
                   <label>
+                    <span>Find an existing entity</span>
+                    <input type="search" placeholder="Name, type or ID" bind:value={targetSearch} />
+                  </label>
+                  <label class="full">
                     <span>Existing entity</span>
                     <select
-                      value={existingTargetId(object)}
+                      value={selectedTarget}
                       onchange={(event) => setExistingTarget(object, event.currentTarget.value)}>
-                      {#each entities.filter((entity) => !entity.deleted) as entity}
-                        <option value={entity.id}>{entity.name} · {entity.entity_type}</option>
+                      <option value="" disabled>Choose an entity</option>
+                      {#if selectedTarget && !targetMatches.slice(0, 100).some((e) => e.id === selectedTarget)}
+                        <option value={selectedTarget}>{entityName(selectedTarget)}</option>
+                      {/if}
+                      {#each targetMatches.slice(0, 100) as entity}
+                        <option value={entity.id}>{entityName(entity.id)} · {entity.id.slice(0, 8)}</option>
                       {/each}
                     </select>
+                    {#if targetMatches.length > 100}<small
+                        >Showing 100 of {targetMatches.length}. Narrow the search to find more.</small>
+                    {:else if !targetMatches.length}<small>No matching entities</small>{/if}
                   </label>
+                  <p class="full">
+                    Keeps the existing name, body and fields. Adds source information, attachments and any mapped
+                    relationships. The source text will not be imported.
+                  </p>
+                {:else if objectDecision(object).kind === "skip"}
+                  <p>This document and its attachments will be skipped. Links to it won’t create relationships.</p>
+                {:else if matches.length && !decisions[object.id]}
+                  <p>Choose whether to create a new copy, skip this document or use an existing entity.</p>
+                {:else}
+                  <p>Creates a separate entity with this document and its mapped fields.</p>
                 {/if}
               </div>
-              {#if objectDecision(object).kind === "create"}
+              {@const creating = objectDecision(object).kind === "create"}
+              {@const linkKinds = relationshipSources(object)}
+              {#if creating || (selectedTarget && linkKinds.length)}
                 <div class="mapping-card">
                   <div class="mapping-heading">
                     <div>
                       <span class="kicker">MAPPING</span><strong
-                        >{planLoading
-                          ? "Updating candidate plan…"
-                          : effectiveEntityType(object) || "Needs a type"}</strong>
+                        >{!creating
+                          ? "Relationships for " + entityName(selectedTarget)
+                          : planLoading
+                            ? "Updating candidate plan…"
+                            : typeNames.get(effectiveEntityType(object)) ||
+                              effectiveEntityType(object) ||
+                              "Needs a type"}</strong>
                     </div>
-                    {#if !planLoading && effectiveEntityType(object)}<CircleCheck size={17} strokeWidth={1.8} />{/if}
+                    {#if creating && !planLoading && effectiveEntityType(object)}<CircleCheck
+                        size={17}
+                        strokeWidth={1.8} />{/if}
                   </div>
                   <div class="scope-tabs" role="group" aria-label="Mapping override scope">
                     <button
@@ -729,6 +918,14 @@ onMount(() => {
                     <button class:active={mappingScope === "item"} type="button" onclick={() => (mappingScope = "item")}
                       >This item</button>
                   </div>
+                  <small
+                    >{mappingScope === "global"
+                      ? "Applies to every document, including those outside the current filter. More specific choices take priority."
+                      : mappingScope === "item"
+                        ? "Only this document. Item choices override folder, category and global mappings."
+                        : mappingScope === "folder"
+                          ? "Applies to this folder and its subfolders, unless an item has its own mapping."
+                          : "Category mappings override global choices. Folder and item mappings take priority."}</small>
                   {#if mappingScope === "category" && selectedCategories().length > 0}
                     <label>
                       <span>Source category</span>
@@ -737,53 +934,75 @@ onMount(() => {
                       </select>
                     </label>
                   {/if}
-                  <label
-                    ><span>Entity type</span><select
-                      value={currentDecision().entityType ?? ""}
-                      onchange={(event) => setEntityType(event.currentTarget.value)}>
-                      <option value=""
-                        >{mappingScope === "global" ? "Choose a type" : "Inherit broader mapping"}</option>
-                      {#each catalog().entityTypes as choice}<option value={choice.id}
-                          >{choice.moduleName} · {choice.label}</option
-                        >{/each}
-                    </select></label>
-                  {#if Object.keys(object.fields ?? {}).length > 0}
+                  {#if creating}
+                    <label
+                      ><span>Entity type</span><select
+                        value={currentDecision().entityType ?? ""}
+                        onchange={(event) => setEntityType(event.currentTarget.value)}>
+                        <option value=""
+                          >{mappingScope === "global" ? "Choose a type" : "Inherit broader mapping"}</option>
+                        {#each catalog.entityTypes as choice}<option value={choice.id}
+                            >{choice.moduleName} · {choice.label}</option
+                          >{/each}
+                      </select></label>
+                    {#each object.mapping_hints ?? [] as hint}
+                      {#if hint.kind === "entity_type" && typeof hint.suggested_value === "string"}
+                        <small>Source suggests {hint.suggested_value}{hint.reason ? " · " + hint.reason : ""}</small>
+                      {/if}
+                    {/each}
+                    {#if Object.keys(object.fields ?? {}).length > 0}
+                      <div class="mapping-fields">
+                        <span>Source fields</span>{#each Object.keys(object.fields ?? {}).sort() as sourceKey}<label
+                            ><span class="source-field"
+                              ><code>{sourceKey}</code><small>{previewValue(object.fields?.[sourceKey])}</small></span
+                            ><select
+                              value={currentDecision().fieldMappings?.[sourceKey] ?? ""}
+                              onchange={(event) => setFieldMapping(sourceKey, event.currentTarget.value)}
+                              ><option value=""
+                                >{mappingScope === "global"
+                                  ? "Preserve as unmapped metadata"
+                                  : "Inherit broader mapping"}</option
+                              >{#each fieldsForEntity(effectiveEntityType(object)) as choice}<option value={choice.id}
+                                  >{choice.moduleName} · {choice.label}</option
+                                >{/each}</select
+                            ></label
+                          >{/each}
+                      </div>
+                    {/if}
+                  {/if}
+                  {#if linkKinds.length}
                     <div class="mapping-fields">
-                      <span>Source fields</span>{#each Object.keys(object.fields ?? {}).sort() as sourceKey}<label
-                          ><span class="source-field"
-                            ><code>{sourceKey}</code><small>{previewValue(object.fields?.[sourceKey])}</small></span
-                          ><select
-                            value={currentDecision().fieldMappings?.[sourceKey] ?? ""}
-                            onchange={(event) => setFieldMapping(sourceKey, event.currentTarget.value)}
-                            ><option value=""
+                      <span>Resolved source links</span>
+                      <small
+                        >Choices match the known types of this document and its linked targets. Skipped targets are
+                        excluded.</small>
+                      {#each linkKinds as sourceKey}
+                        {@const choices = relationshipsFor(object, sourceKey)}
+                        {@const selected = currentDecision().relationshipMappings?.[sourceKey] ?? ""}
+                        {@const incompatible = selected && !choices.some((choice) => choice.id === selected)}
+                        <label>
+                          <code>{sourceKey}</code>
+                          <select
+                            value={selected}
+                            disabled={planLoading || (!choices.length && !selected)}
+                            onchange={(event) => setFieldMapping(sourceKey, event.currentTarget.value, true)}>
+                            <option value=""
                               >{mappingScope === "global"
-                                ? "Preserve as unmapped metadata"
-                                : "Inherit broader mapping"}</option
-                            >{#each fieldsForEntity(effectiveEntityType(object)) as choice}<option value={choice.id}
+                                ? "Do not create relationships"
+                                : "Inherit broader mapping"}</option>
+                            {#if incompatible}<option value={selected} disabled>{selected} · Check mapping</option>{/if}
+                            {#each choices as choice}<option value={choice.id}
                                 >{choice.moduleName} · {choice.label}</option
-                              >{/each}</select
-                          ></label
-                        >{/each}
+                              >{/each}
+                          </select>
+                        </label>
+                        {#if !planLoading && incompatible}
+                          <small>Check the selected relationship against this document’s current targets.</small>
+                        {:else if !planLoading && !choices.length}
+                          <small>No compatible relationship is available for these links.</small>
+                        {/if}
+                      {/each}
                     </div>
-                  {/if}
-                  {#if relationshipSources(object).length > 0}
-                    <div class="mapping-fields">
-                      <span>Resolved source links</span>{#each relationshipSources(object) as sourceKey}<label
-                          ><code>{sourceKey}</code><select
-                            value={currentDecision().relationshipMappings?.[sourceKey] ?? ""}
-                            onchange={(event) => setFieldMapping(sourceKey, event.currentTarget.value, true)}
-                            ><option value=""
-                              >{mappingScope === "global" ? "Leave unresolved" : "Inherit broader mapping"}</option
-                            >{#each catalog().relationships as choice}<option value={choice.id}
-                                >{choice.moduleName} · {choice.label}</option
-                              >{/each}</select
-                          ></label
-                        >{/each}
-                    </div>
-                  {/if}
-                  {#if catalog().relationships.length === 0 && relationshipSources(object).length > 0}
-                    <small
-                      >No enabled relationship type without required metadata can accept resolved source links.</small>
                   {/if}
                   {#if mappingScope === "folder" && selectedFolder()}<small
                       >Overrides items under <code>{selectedFolder()}</code>.</small
@@ -813,7 +1032,20 @@ onMount(() => {
                   {#each object.links ?? [] as link}
                     <p class={link.resolution === "missing" ? "error" : ""}>
                       <strong>{link.kind}</strong>{link.target} · {link.resolution}
-                      {#if link.resolved_object_id}<small>target {link.resolved_object_id.slice(0, 12)}</small>{/if}
+                      {#if link.resolved_object_id}
+                        {@const linked = lookup.objects.get(link.resolved_object_id)}
+                        {#if linked}<button
+                            type="button"
+                            onclick={() => {
+                              reviewList?.reveal(linked.offset);
+                              void inspect(linked.offset, true);
+                            }}>{linked.path}</button
+                          >{/if}
+                      {/if}
+                      {#each link.candidate_object_ids ?? [] as id}
+                        {@const candidate = lookup.objects.get(id)}
+                        {#if candidate}<small>{candidate.path}</small>{/if}
+                      {/each}
                     </p>
                   {/each}
                 </div>
@@ -838,7 +1070,7 @@ onMount(() => {
             {:else if inspectedItem?.kind === "diagnostic"}
               <div class="unsupported-detail">
                 <AlertTriangle size={24} strokeWidth={1.7} /><span class="kicker">{inspectedItem.value.severity}</span>
-                <h3>{inspectedItem.value.code}</h3>
+                <h3>{inspectedItem.value.source_path ?? inspectedItem.value.code}</h3>
                 <p>{inspectedItem.value.message}</p>
               </div>
             {:else if inspectedItem?.kind === "asset"}
@@ -849,6 +1081,18 @@ onMount(() => {
                   {inspectedItem.value.source_path} · {inspectedItem.value.size.toLocaleString()} bytes ·
                   {inspectedItem.value.mime_type ?? "unknown media type"}
                 </p>
+                {#if inspectedItem.value.owner_object_id}
+                  {@const owner = lookup.objects.get(inspectedItem.value.owner_object_id)}
+                  {#if owner}<button
+                      type="button"
+                      class="secondary-button"
+                      onclick={() => {
+                        reviewList?.reveal(owner.offset);
+                        void inspect(owner.offset, true);
+                      }}>View owner · {owner.path}</button
+                    >{/if}
+                {:else}<p>Unreferenced attachment. This file will be skipped.</p>{/if}
+                {#each inspectedItem.value.diagnostics ?? [] as diagnostic}<p>{diagnostic.message}</p>{/each}
                 <pre>{JSON.stringify(
                     {
                       contentHash: inspectedItem.value.content_hash,
@@ -867,19 +1111,31 @@ onMount(() => {
 
     <footer class="import-footer">
       <div>
-        <strong>{report ? "Import committed" : "No project changes yet"}</strong><span
+        <strong
+          >{report
+            ? "Import committed"
+            : committing
+              ? "Saving changes…"
+              : counts.pending
+                ? importCount(counts.pending, "missing target selection")
+                : "No project changes yet"}</strong>
+        <span
           >{report
             ? `Request ${report.requestId.slice(0, 12)}`
-            : plan
-              ? `Candidate ${plan.planId.slice(7, 19)}`
-              : "Analysis and mapping are preview-only."}</span>
+            : index
+              ? `${counts.create} create · ${counts.map_to_existing} map · ${counts.skip} skip` +
+                (counts.duplicates ? " · " + counts.duplicates + " undecided" : "")
+              : "Preview before importing"}</span>
       </div>
       <div>
         {#if status?.state === "ready" && !report}
-          <button class="secondary-button" type="button" disabled={validating || committing} onclick={startOver}
+          <button class="secondary-button" type="button" disabled={validating || committing || busy} onclick={startOver}
             >Start over</button>
-          <button class="secondary-button" type="button" disabled={validating || committing} onclick={validatePlan}
-            >{validating ? "Validating…" : "Validate plan"}</button>
+          <button
+            class={validation?.validationId ? "secondary-button" : "primary-button"}
+            type="button"
+            disabled={validating || committing || busy || !index || counts.pending > 0 || !plan?.objects.length}
+            onclick={validatePlan}>{validating ? "Validating…" : "Validate plan"}</button>
           {#if validation?.validationId && validation.errorCount === 0 && !confirmCommit}
             <button class="primary-button" type="button" onclick={() => (confirmCommit = true)}>Review commit</button>
           {:else if validation?.validationId && validation.errorCount === 0 && confirmCommit}
@@ -890,8 +1146,14 @@ onMount(() => {
               onclick={commitPlan}>{committing ? "Committing…" : "Commit import"}</button>
           {/if}
         {/if}
-        <button class={report ? "primary-button" : "secondary-button"} type="button" onclick={() => void closeDialog()}
-          >Close</button>
+        {#if report}<button class="secondary-button" type="button" disabled={committing} onclick={startOver}
+            >Import another source</button
+          >{/if}
+        <button
+          class={report ? "primary-button" : "secondary-button"}
+          type="button"
+          disabled={committing || busy}
+          onclick={() => void closeDialog()}>Close</button>
       </div>
     </footer>
   </div>
@@ -927,6 +1189,12 @@ onMount(() => {
   gap: 18px;
   padding: 18px 22px;
   border-bottom: 1px solid var(--line);
+}
+.source-stats {
+  margin: auto 0 auto auto;
+  color: var(--ink-soft);
+  flex-shrink: 0;
+  font-size: 12px;
 }
 .import-header h2 {
   margin: 3px 0 0;
@@ -1030,7 +1298,6 @@ onMount(() => {
 }
 .primary-button,
 .secondary-button,
-.pager button,
 .scope-tabs button {
   min-height: 36px;
   padding: 8px 13px;
@@ -1045,7 +1312,6 @@ onMount(() => {
   color: #fff;
 }
 .secondary-button,
-.pager button,
 .scope-tabs button {
   border: 1px solid var(--line);
   background: transparent;
@@ -1137,7 +1403,8 @@ button:disabled {
   border-radius: 9px;
   background: var(--theme-success-bg, #eef6f1);
   color: var(--accent-dark);
-  font-size: 11px;
+  flex: none;
+  font-size: 12px;
 }
 .validation-panel.invalid {
   border-color: var(--theme-danger-border, #dfb3a6);
@@ -1150,9 +1417,10 @@ button:disabled {
   gap: 3px;
 }
 .validation-panel ul {
-  max-height: 110px;
+  max-height: 95px;
+  list-style: none;
   margin: 0;
-  padding-left: 18px;
+  padding: 0;
   overflow: auto;
 }
 .validation-panel li.warning {
@@ -1166,40 +1434,6 @@ button:disabled {
   display: flex;
   align-items: center;
   font-weight: 600;
-}
-.result-step {
-  width: min(720px, calc(100% - 40px));
-  min-height: 0;
-  margin: auto;
-  display: grid;
-  justify-items: center;
-  gap: 16px;
-  padding: 30px;
-  text-align: center;
-  color: var(--accent-dark);
-}
-.result-step h3,
-.result-step p {
-  margin: 4px 0;
-}
-.result-step p,
-.result-list span {
-  color: var(--ink-soft);
-  font-size: 11px;
-}
-.result-list {
-  width: 100%;
-  max-height: 300px;
-  overflow: auto;
-  border: 1px solid var(--line);
-  border-radius: 9px;
-  text-align: left;
-}
-.result-list div {
-  display: grid;
-  gap: 2px;
-  padding: 9px 11px;
-  border-bottom: 1px solid var(--line);
 }
 .preview-shell {
   min-height: 0;
@@ -1221,20 +1455,12 @@ button:disabled {
 .preview-grid {
   min-height: 0;
   display: grid;
-  grid-template-columns: minmax(245px, 31%) 1fr;
+  grid-template-columns: minmax(300px, 32%) minmax(0, 1fr);
   flex: 1;
   border: 1px solid var(--line);
   border-radius: 11px 11px 0 0;
   overflow: hidden;
 }
-.item-list {
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-  border-right: 1px solid var(--line);
-  background: var(--canvas);
-}
-.panel-heading,
 .inspector-heading,
 .mapping-heading {
   display: flex;
@@ -1242,92 +1468,132 @@ button:disabled {
   justify-content: space-between;
   gap: 12px;
 }
-.panel-heading {
-  padding: 12px;
-  border-bottom: 1px solid var(--line);
+.preview-grid[hidden] {
+  display: none;
 }
-.panel-heading > div {
-  display: grid;
-  gap: 3px;
+.import-dialog:not(.wide) {
+  width: min(700px, 100%);
+  height: auto;
+  max-height: calc(100vh - 36px);
 }
-.item-scroll {
-  min-height: 0;
-  overflow: auto;
-  flex: 1;
-}
-.item-scroll > button {
-  width: 100%;
-  display: grid;
-  grid-template-columns: 25px 1fr;
-  gap: 9px;
-  padding: 10px 12px;
-  border: 0;
-  border-bottom: 1px solid var(--line);
-  background: transparent;
-  text-align: left;
-  cursor: pointer;
-}
-.item-scroll > button.active {
-  background: var(--theme-surface-bg, #fff);
-  border-left: 3px solid var(--accent);
-  padding-left: 9px;
-}
-.item-scroll > button > span:last-child {
+.import-header > div {
   min-width: 0;
-  display: grid;
-  gap: 3px;
 }
-.item-scroll strong,
-.item-scroll small {
+.import-header .kicker {
+  white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  white-space: nowrap;
 }
-.item-scroll strong {
-  color: var(--ink);
+.source-step,
+.analysis-step,
+.empty-step {
+  overflow: auto;
+}
+.source-kinds label:has(input:disabled) {
+  opacity: 0.52;
+  cursor: default;
+}
+.import-header,
+.import-footer {
+  flex: none;
+}
+.preview-shell > .message {
+  margin: 0 0 8px;
+}
+.message {
+  overflow: auto;
+  max-height: 95px;
+  flex: none;
+}
+.validation-panel li {
+  padding: 3px 0;
+  overflow-wrap: anywhere;
+}
+.validation-panel button,
+.match button,
+.diagnostics button {
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+  font: inherit;
+  font-weight: 650;
+  text-align: left;
+}
+.validation-panel li button {
+  margin-right: 7px;
+}
+.issue-pages {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+}
+.confirming {
+  overflow: auto;
+}
+.confirming .validation-panel {
+  padding: 24px;
+  margin: auto;
+  width: min(720px, 100%);
+  gap: 16px;
+  font-size: 14px;
+  line-height: 1.6;
+}
+.confirming .validation-panel ul {
+  max-height: 24vh;
+}
+.commit-confirmation {
+  gap: 8px;
+}
+.commit-confirmation label {
+  font-size: 13px;
+}
+.match {
+  margin-top: 12px;
+  padding: 12px;
+  background: var(--theme-warning-bg, #fff2d8);
+  color: var(--theme-warning-text, #79571e);
+  border-radius: 8px;
+  display: grid;
+  gap: 7px;
   font-size: 12px;
 }
-.item-scroll small {
-  color: var(--ink-faint);
-  font-size: 10px;
-}
-.item-kind {
-  width: 23px;
-  height: 23px;
-  display: grid;
-  place-items: center;
-  border-radius: 6px;
-  background: var(--theme-warning-bg, #e9e6de);
-  color: var(--theme-neutral-text-soft, #68675f);
-  font-size: 9px;
-  font-weight: 800;
-}
-.item-kind.object {
-  background: var(--theme-success-bg, #e4eee8);
-  color: var(--accent-dark);
-}
-.item-kind.unsupported,
-.item-kind.diagnostic {
-  background: var(--theme-warning-bg, #f9e7d8);
-  color: var(--theme-danger-text, #9b5738);
-}
-.pager {
+.match > div {
   display: flex;
-  align-items: center;
+  gap: 12px;
   justify-content: space-between;
-  gap: 5px;
-  padding: 8px;
-  border-top: 1px solid var(--line);
 }
-.pager button {
-  min-height: 30px;
-  padding: 5px 8px;
+.decision-card .full {
+  grid-column: 1/-1;
 }
-.pager span {
-  font-size: 10px;
+.decision-card p {
   color: var(--ink-soft);
+  font-size: 12px;
+  line-height: 1.5;
+  margin: auto 0;
+}
+.decision-card input {
+  min-height: 39px;
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--canvas);
+  color: var(--ink);
+  padding: 7px 10px;
+}
+.item-inspector:focus {
+  outline-offset: -3px;
+}
+.mapping-card label,
+.decision-card label,
+.mapping-card select,
+.decision-card select {
+  min-width: 0;
 }
 .item-inspector {
+  overflow-wrap: anywhere;
   min-width: 0;
   overflow: auto;
   padding: 16px 18px;
@@ -1541,12 +1807,15 @@ details summary {
     height: calc(100vh - 16px);
   }
   .preview-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(165px, 40%) 1fr;
   }
-  .item-list {
-    max-height: 240px;
-    border-right: 0;
-    border-bottom: 1px solid var(--line);
+  .import-footer,
+  .import-footer > div {
+    flex-wrap: wrap;
+  }
+  .import-footer > div:first-child {
+    display: none;
   }
   .summary-row {
     grid-template-columns: repeat(3, 1fr);

@@ -761,6 +761,7 @@ fn html_commit_preserves_converted_markdown_after_clean_rebuild() {
         staged_assets: staged.assets,
         staged_unsupported: staged.unsupported,
         catalog: ImportMappingCatalog {
+            asset_namespaces: BTreeMap::new(),
             fingerprint: "manifest-v1".into(),
             entity_types: BTreeSet::from(["note".into()]),
             fields: BTreeMap::new(),
@@ -971,6 +972,7 @@ fn docx_commit_preserves_markdown_and_image_after_clean_rebuild() {
         staged_assets: staged.assets,
         staged_unsupported: staged.unsupported,
         catalog: ImportMappingCatalog {
+            asset_namespaces: BTreeMap::new(),
             fingerprint: "manifest-v1".into(),
             entity_types: BTreeSet::from(["note".into()]),
             fields: BTreeMap::new(),
@@ -1327,6 +1329,7 @@ fn obsidian_vault_commit_preserves_markdown_and_attachment_after_clean_rebuild()
         staged_assets: staged.assets,
         staged_unsupported: staged.unsupported,
         catalog: ImportMappingCatalog {
+            asset_namespaces: BTreeMap::new(),
             fingerprint: "manifest-v1".into(),
             entity_types: BTreeSet::from(["note".into()]),
             fields: BTreeMap::new(),
@@ -1699,6 +1702,7 @@ fn mediawiki_commit_preserves_latest_wikitext_after_clean_rebuild() {
         staged_assets: staged.assets,
         staged_unsupported: staged.unsupported,
         catalog: ImportMappingCatalog {
+            asset_namespaces: BTreeMap::new(),
             fingerprint: "manifest-v1".into(),
             entity_types: BTreeSet::from(["note".into()]),
             fields: BTreeMap::from([(
@@ -1960,6 +1964,7 @@ fn zip_attachment_commit_survives_checkpoint_rebuild() {
         staged_assets: staged.assets,
         staged_unsupported: staged.unsupported,
         catalog: ImportMappingCatalog {
+            asset_namespaces: BTreeMap::new(),
             fingerprint: "manifest-v1".into(),
             entity_types: BTreeSet::from(["note".into()]),
             fields: BTreeMap::new(),
@@ -2058,6 +2063,7 @@ fn validation_enforces_mapped_field_types_and_required_fields() {
         staged_assets: staged.assets.clone(),
         staged_unsupported: staged.unsupported.clone(),
         catalog: ImportMappingCatalog {
+            asset_namespaces: BTreeMap::new(),
             fingerprint: "manifest-v1".into(),
             entity_types: BTreeSet::from(["note".into()]),
             fields: BTreeMap::from([("core:count".into(), target)]),
@@ -2102,15 +2108,31 @@ fn validation_enforces_mapped_field_types_and_required_fields() {
         .iter()
         .any(|issue| issue.code == "target_field_value_invalid"));
 
-    let valid = validate_import_candidate_plan(build(
+    let mut input = build(
         candidate_with_field,
         ImportFieldTarget {
             field_type: "text".into(),
             ..field_target
         },
-    ))
-    .unwrap();
-    assert!(valid.plan.is_some());
+    );
+    input.candidate.objects[0]
+        .mapping
+        .field_mappings
+        .insert("other".into(), "core:count".into());
+    // Sparse mappings conflict only when both source fields are present.
+    assert!(validate_import_candidate_plan(input.clone())
+        .unwrap()
+        .plan
+        .is_some());
+    input.staged_objects[0]
+        .fields
+        .insert("other".into(), "second".into());
+    let conflict = validate_import_candidate_plan(input).unwrap();
+    assert!(conflict.plan.is_none());
+    assert!(conflict
+        .issues
+        .iter()
+        .any(|issue| issue.code == "duplicate_target_field"));
 }
 
 #[test]
@@ -2154,6 +2176,7 @@ fn validation_requires_explicit_duplicate_decision_and_uses_enabled_catalog() {
         }],
         staged_unsupported: Vec::new(),
         catalog: ImportMappingCatalog {
+            asset_namespaces: BTreeMap::new(),
             fingerprint: "manifest-v1".into(),
             entity_types: BTreeSet::from(["note".into()]),
             fields: BTreeMap::new(),
@@ -2209,4 +2232,344 @@ fn folder_analysis_reports_symlinks_without_following_them() {
     assert!(error
         .to_string()
         .contains("import source root cannot be a symbolic link"));
+}
+
+fn review_import(store: &ProjectStore, staged: StagedImport) -> ImportValidationBuild {
+    let generation = store.content_generation().unwrap();
+    let mut mappings = ImportMappingOverrides::default();
+    mappings.global.entity_type = Some("note".into());
+    mappings
+        .global
+        .relationship_mappings
+        .insert("internal".into(), "part_of".into());
+    let duplicate_targets = store
+        .external_import_duplicate_candidates(&staged.importer.id, &staged.objects)
+        .unwrap();
+    let candidate = build_import_candidate_plan(
+        ImportCandidatePlanBuild {
+            session_id: "session".into(),
+            importer: staged.importer,
+            source: staged.source,
+            captured_content_generation: generation,
+            current_content_generation: generation,
+            manifest_fingerprint: "catalog".into(),
+            objects: staged.objects.clone(),
+            unsupported_count: staged.unsupported.len(),
+            diagnostics: staged.diagnostics,
+        },
+        &mappings,
+    )
+    .unwrap();
+    ImportValidationBuild {
+        candidate,
+        staged_objects: staged.objects,
+        staged_assets: staged.assets,
+        staged_unsupported: staged.unsupported,
+        catalog: ImportMappingCatalog {
+            asset_namespaces: BTreeMap::new(),
+            fingerprint: "catalog".into(),
+            entity_types: BTreeSet::from(["note".into()]),
+            fields: BTreeMap::new(),
+            relationship_types: BTreeSet::from(["part_of".into()]),
+        },
+        decisions: BTreeMap::new(),
+        existing_targets: BTreeMap::new(),
+        duplicate_targets,
+    }
+}
+
+#[test]
+fn zip_references_survive_rebuild_and_mapped_import_reuses_only_identical_attachments() {
+    let source = TestDirectory::new();
+    let project = TestDirectory::new();
+    let archive = source.path().join("Notebook.zip");
+    let write = |image: &[u8]| {
+        write_zip(&archive, &[
+        ("Notebook/Arrival.md", b"# Arrival\n\nRead [Departure](Departure.md).\n\n![Map](map.png \"Harbor\")\n\n\x60![Map](map.png)\x60\n\n![Map][ref]\n\n[ref]: map.png\n"),
+        ("Notebook/Departure.md", b"# Departure\n"),
+        ("Notebook/map.png", image),
+    ])
+    };
+    let original = b"\x89PNG\r\n\x1a\noriginal";
+    write(original);
+    let review = |store: &ProjectStore, owner: Option<&String>| {
+        let staged = analyze_generic_documents(&archive, Default::default()).unwrap();
+        let mut build = review_import(store, staged);
+        build
+            .catalog
+            .asset_namespaces
+            .insert("note".into(), "writing".into());
+        if let Some(owner) = owner {
+            build.existing_targets = store
+                .external_import_existing_targets(&BTreeSet::from([owner.clone()]))
+                .unwrap();
+            for object in &build.staged_objects {
+                let decision = if object.source_path.ends_with("Arrival.md") {
+                    ImportObjectDecision::MapToExisting {
+                        entity_id: owner.clone(),
+                        expected_revision: build.existing_targets[owner].revision.clone(),
+                    }
+                } else {
+                    ImportObjectDecision::Skip
+                };
+                build.decisions.insert(object.id.clone(), decision);
+            }
+        }
+        validate_import_candidate_plan(build).unwrap().plan.unwrap()
+    };
+    let commit = |store: &ProjectStore, plan: &ValidatedImportPlan| {
+        store.commit_external_import(plan, Some(&archive), true, &Uuid::new_v4().to_string())
+    };
+    let store = ProjectStore::open_directory(project.path()).unwrap();
+    let first = commit(&store, &review(&store, None)).unwrap();
+    let arrival = &first.assets[0].entity_id;
+    let departure = &first
+        .created
+        .iter()
+        .find(|o| o.source_path.ends_with("Departure.md"))
+        .unwrap()
+        .entity_id;
+    let asset = store.list_assets(arrival.clone()).unwrap().remove(0);
+    assert_eq!(asset.namespace, "writing");
+    let body = store
+        .list_documents(arrival.clone())
+        .unwrap()
+        .remove(0)
+        .body;
+    assert!(
+        body.contains(&format!("[Departure](daena://entity/{departure})")),
+        "{body}"
+    );
+    assert!(
+        body.contains(&format!("![Map]({} \"Harbor\")", asset.path)),
+        "{body}"
+    );
+    assert!(body.contains("\x60![Map](map.png)\x60"));
+    assert!(body.contains(&format!("[ref]: {}", asset.path)), "{body}");
+    store.flush_checkpoint("ZIP reference test").unwrap();
+    drop(store);
+    fs::remove_dir_all(project.path().join(".daena")).unwrap();
+    let store = ProjectStore::open_directory(project.path()).unwrap();
+    assert_eq!(store.list_documents(arrival.clone()).unwrap()[0].body, body);
+    assert_eq!(store.asset_bytes(asset.id.clone()).unwrap(), original);
+    let mapped = review(&store, Some(arrival));
+    assert_eq!(store.reused_import_assets(&mapped).unwrap().len(), 1);
+    let again = commit(&store, &mapped).unwrap();
+    assert_eq!(again.reused_asset_count, 1);
+    assert!(again.assets.is_empty());
+    assert_eq!(store.list_assets(arrival.clone()).unwrap().len(), 1);
+    assert_eq!(store.list_documents(arrival.clone()).unwrap()[0].body, body);
+    let other = commit(&store, &review(&store, Some(departure))).unwrap();
+    assert_eq!(other.assets.len(), 1);
+    let stale = review(&store, Some(arrival));
+    write(b"\x89PNG\r\n\x1a\nmodified");
+    assert!(commit(&store, &stale).is_err());
+    let changed = commit(&store, &review(&store, Some(arrival))).unwrap();
+    assert_eq!(changed.assets.len(), 1);
+    assert_eq!(store.list_assets(arrival.clone()).unwrap().len(), 2);
+}
+
+#[test]
+fn plain_text_and_markdown_commit_together_and_survive_rebuild() {
+    let source = TestDirectory::new();
+    let project = TestDirectory::new();
+    let text = "Plain UTF-8 — [not a link](missing.md)";
+    let file = source.path().join("Memo.txt");
+    fs::write(&file, text).unwrap();
+    fs::write(source.path().join("Other.md"), "# Other").unwrap();
+    let single = analyze_generic_documents(&file, Default::default()).unwrap();
+    let memo = &single.objects[0];
+    assert_eq!(memo.source_kind, "plain_text");
+    assert_eq!(memo.body.as_ref().unwrap().format, "markdown");
+    assert!(memo.links.is_empty());
+
+    let store = ProjectStore::open_directory(project.path()).unwrap();
+    let staged = analyze_generic_documents(source.path(), Default::default()).unwrap();
+    let plan = validate_import_candidate_plan(review_import(&store, staged))
+        .unwrap()
+        .plan
+        .unwrap();
+    let report = store
+        .commit_external_import(
+            &plan,
+            Some(source.path()),
+            false,
+            &Uuid::new_v4().to_string(),
+        )
+        .unwrap();
+    assert_eq!(report.created.len(), 2);
+    let memo = report
+        .created
+        .iter()
+        .find(|item| item.source_path == "Memo.txt")
+        .unwrap();
+    assert_eq!(
+        store.list_documents(memo.entity_id.clone()).unwrap()[0].body,
+        text
+    );
+    store.flush_checkpoint("mixed import").unwrap();
+    drop(store);
+    fs::remove_dir_all(project.path().join(".daena")).unwrap();
+    let rebuilt = ProjectStore::open_directory(project.path()).unwrap();
+    let documents = rebuilt.list_documents(memo.entity_id.clone()).unwrap();
+    assert_eq!(documents[0].format, "markdown");
+    assert_eq!(documents[0].body, crate::canonical_markdown(text));
+}
+
+#[test]
+fn moved_sources_require_a_duplicate_decision_after_rebuild() {
+    let source = TestDirectory::new();
+    let project = TestDirectory::new();
+    let original = source.path().join("original");
+    let moved = source.path().join("moved");
+    fs::create_dir(&original).unwrap();
+    fs::write(original.join("Same.md"), "body").unwrap();
+    fs::write(original.join("Different.md"), "old").unwrap();
+    let store = ProjectStore::open_directory(project.path()).unwrap();
+    let staged = analyze_generic_documents(&original, Default::default()).unwrap();
+    let plan = validate_import_candidate_plan(review_import(&store, staged))
+        .unwrap()
+        .plan
+        .unwrap();
+    store
+        .commit_external_import(&plan, Some(&original), false, &Uuid::new_v4().to_string())
+        .unwrap();
+    store.flush_checkpoint("before move").unwrap();
+    drop(store);
+    fs::remove_dir_all(project.path().join(".daena")).unwrap();
+    let rebuilt = ProjectStore::open_directory(project.path()).unwrap();
+    fs::rename(original, &moved).unwrap();
+    fs::write(moved.join("Different.md"), "new").unwrap();
+    fs::write(moved.join("Another.md"), "body").unwrap();
+    let staged = analyze_generic_documents(&moved, Default::default()).unwrap();
+    let build = review_import(&rebuilt, staged);
+    let result = validate_import_candidate_plan(build.clone()).unwrap();
+    assert!(result.plan.is_none());
+    assert_eq!(result.issues.len(), 1);
+    assert_eq!(result.issues[0].code, "duplicate_source_identity");
+    assert_eq!(result.issues[0].source_path.as_deref(), Some("Same.md"));
+    let mut accepted = build;
+    accepted.decisions.insert(
+        result.issues[0].object_id.clone().unwrap(),
+        ImportObjectDecision::Skip,
+    );
+    assert!(validate_import_candidate_plan(accepted)
+        .unwrap()
+        .plan
+        .is_some());
+}
+
+#[test]
+fn nested_diagnostics_block_or_require_acknowledgement_and_survive_reporting() {
+    let source = TestDirectory::new();
+    let store = ProjectStore::in_memory().unwrap();
+    fs::write(source.path().join("Note.md"), "Body").unwrap();
+    fs::write(source.path().join("map.png"), b"\x89PNG\r\n\x1a\nfixture").unwrap();
+    let mut staged = analyze_generic_documents(source.path(), Default::default()).unwrap();
+    let diagnostic = |severity, code: &str| ImportDiagnostic {
+        severity,
+        code: code.into(),
+        message: code.into(),
+        source_path: None,
+        object_id: None,
+    };
+    staged.objects[0].diagnostics.push(diagnostic(
+        ImportDiagnosticSeverity::Fatal,
+        "object_failure",
+    ));
+    staged.assets[0]
+        .diagnostics
+        .push(diagnostic(ImportDiagnosticSeverity::Error, "asset_failure"));
+    staged.validate().unwrap();
+    let mut build = review_import(&store, staged);
+    let blocked = validate_import_candidate_plan(build.clone()).unwrap();
+    assert!(blocked.plan.is_none());
+    for code in ["object_failure", "asset_failure"] {
+        assert!(blocked
+            .issues
+            .iter()
+            .any(|issue| issue.code == code && issue.severity == ImportValidationSeverity::Error));
+    }
+    build.staged_objects[0].diagnostics[0].severity = ImportDiagnosticSeverity::Warning;
+    build.staged_assets[0].diagnostics[0].severity = ImportDiagnosticSeverity::Warning;
+    let plan = validate_import_candidate_plan(build).unwrap().plan.unwrap();
+    assert_eq!(plan.diagnostics.len(), 2);
+    let request = Uuid::new_v4().to_string();
+    assert!(store
+        .commit_external_import(&plan, None, false, &request)
+        .is_err());
+    let report = store
+        .commit_external_import(&plan, None, true, &request)
+        .unwrap();
+    assert_eq!(report.diagnostics, plan.diagnostics);
+    for diagnostic in &report.diagnostics {
+        assert!(report
+            .warnings
+            .iter()
+            .any(|warning| warning.code == diagnostic.code));
+    }
+}
+
+#[test]
+fn relationship_cycles_are_rejected_in_preview_and_at_commit() {
+    use daena_plugin_api::{RelationshipConstraints, RelationshipUniqueness};
+    let source = TestDirectory::new();
+    fs::write(source.path().join("A.md"), "[B](B.md)").unwrap();
+    fs::write(source.path().join("B.md"), "[A](A.md)").unwrap();
+    let mut store = ProjectStore::in_memory().unwrap();
+    let constraints = BTreeMap::from([(
+        "part_of".into(),
+        RelationshipConstraints {
+            allow_self: false,
+            acyclic: true,
+            unique: RelationshipUniqueness::Directed,
+        },
+    )]);
+    store
+        .set_relationship_constraints(constraints.clone())
+        .unwrap();
+    let staged = analyze_generic_documents(source.path(), Default::default()).unwrap();
+    let mut plan = validate_import_candidate_plan(review_import(&store, staged))
+        .unwrap()
+        .plan
+        .unwrap();
+    assert_eq!(plan.relationships.len(), 2);
+    let request = Uuid::new_v4().to_string();
+    assert!(
+        matches!(store.validate_external_import_relationships(&plan, &constraints), Err(CoreError::Broker {code,..}) if code == "relationship.cycle")
+    );
+    assert!(
+        matches!(store.commit_external_import(&plan, None, true, &request), Err(CoreError::Broker {code,..}) if code == "relationship.cycle")
+    );
+    assert!(store.list_entities().unwrap().is_empty());
+
+    // A valid first edge may not be reversed, repeated, or collapsed onto a
+    // single existing target by a later import.
+    let reverse = plan.relationships.pop().unwrap();
+    let report = store
+        .commit_external_import(&plan, None, true, &request)
+        .unwrap();
+    assert_eq!(report.relationships.len(), 1);
+    for object in &mut plan.objects {
+        let id = &report
+            .created
+            .iter()
+            .find(|o| o.staged_object_id == object.staged_object_id)
+            .unwrap()
+            .entity_id;
+        object.decision = ImportObjectDecision::MapToExisting {
+            entity_id: id.clone(),
+            expected_revision: store.get_entity(id).unwrap().unwrap().revision,
+        };
+    }
+    plan.content_generation = store.content_generation().unwrap();
+    let check = |plan: &ValidatedImportPlan, expected: &str| {
+        let result = store.commit_external_import(plan, None, true, &Uuid::new_v4().to_string());
+        assert!(matches!(result, Err(CoreError::Broker {code,..}) if code == expected));
+    };
+    check(&plan, "relationship.duplicate");
+    plan.relationships[0] = reverse;
+    check(&plan, "relationship.cycle");
+    plan.objects[1].decision = plan.objects[0].decision.clone();
+    check(&plan, "relationship.self");
 }

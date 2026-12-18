@@ -359,6 +359,11 @@ impl ExternalImportJobManager {
 
     fn ensure_can_begin(&mut self, project_id: &str) -> Result<(), String> {
         self.reap()?;
+        // Preserve terminal status for polling until another analysis needs
+        // the slot. Never evict a live preview or a job needing spill cleanup.
+        self.jobs.retain(|_, job| {
+            job.result.is_some() || !matches!(job.status.state.as_str(), "cancelled" | "failed")
+        });
         if self.jobs.len() >= MAX_ANALYSIS_SESSIONS {
             return Err("external_import.resource_limit: too many analysis sessions".into());
         }
@@ -891,6 +896,8 @@ pub async fn project_external_import_validate(
             .lock()
             .map_err(|_| CoreError::Conflict("plugin host lock poisoned".into()))?;
         let catalog = import_mapping_catalog(project, &host)?;
+        let constraints = super::relationship_constraints_for_project(project, &host)?;
+        drop(host);
         let current_generation = project.content_generation()?;
         let candidate = build_import_candidate_plan(
             ImportCandidatePlanBuild {
@@ -914,13 +921,9 @@ pub async fn project_external_import_validate(
             })
             .collect::<BTreeSet<_>>();
         let existing_targets = project.external_import_existing_targets(&existing_ids)?;
-        let duplicate_sources = objects
-            .iter()
-            .map(|object| (object.id.clone(), object.source_id.clone()))
-            .collect::<Vec<_>>();
         let duplicate_targets =
-            project.external_import_duplicate_targets(&metadata.importer.id, &duplicate_sources)?;
-        validate_import_candidate_plan(ImportValidationBuild {
+            project.external_import_duplicate_candidates(&metadata.importer.id, &objects)?;
+        let mut outcome = validate_import_candidate_plan(ImportValidationBuild {
             candidate,
             staged_objects: objects,
             staged_assets: assets,
@@ -929,7 +932,25 @@ pub async fn project_external_import_validate(
             decisions,
             existing_targets,
             duplicate_targets,
-        })
+        })?;
+        if let Some(plan) = &outcome.plan {
+            match project.validate_external_import_relationships(plan, &constraints) {
+                Ok(()) => {}
+                Err(CoreError::Broker { code, message }) => {
+                    outcome.issues.push(ImportValidationIssue {
+                        severity: ImportValidationSeverity::Error,
+                        code,
+                        message,
+                        source_path: None,
+                        object_id: None,
+                        existing_entity_id: None,
+                    });
+                    outcome.plan = None;
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(outcome)
     })
     .await?;
     let plan = outcome.plan;
@@ -962,7 +983,10 @@ pub async fn project_external_import_validate(
             .ok_or_else(|| {
                 "external_import.session_not_found: analysis session was not found".to_string()
             })?;
-        job.validated.clone_from(&plan);
+        if job.status.state != "ready" || job.cancel.load(Ordering::Relaxed) {
+            return Err("external_import.cancelled: import was cancelled during validation".into());
+        }
+        job.validated = plan;
     }
     Ok(ExternalImportValidationSummary {
         validation_id: validation_id.clone(),
@@ -1063,11 +1087,10 @@ fn import_mapping_catalog(
                         .iter()
                         .any(|metadata| metadata.required.unwrap_or(false))
                 });
-                if let Some(relationship_type) = field
-                    .relationship_type
-                    .as_ref()
-                    .filter(|_| !requires_metadata)
-                {
+                if let Some(relationship_type) = field.relationship_type.as_ref().filter(|_| {
+                    !requires_metadata
+                        && field.relationship_direction.as_deref() != Some("incoming")
+                }) {
                     relationship_types.insert(relationship_type.clone());
                 }
                 if field.field_type != "relationship" {
@@ -1703,6 +1726,38 @@ mod tests {
         assert_eq!(obsidian.extensions, vec!["md", "markdown"]);
         assert_eq!(mediawiki.source_kinds, vec!["file"]);
         assert_eq!(mediawiki.extensions, vec!["xml"]);
+    }
+
+    #[test]
+    fn terminal_jobs_do_not_exhaust_session_slots() {
+        let mut manager = ExternalImportJobManager::default();
+        for i in 0..MAX_ANALYSIS_SESSIONS {
+            let id = i.to_string();
+            let mut status = test_status(&id);
+            status.state = if i == 0 {
+                "ready"
+            } else if i % 2 == 0 {
+                "failed"
+            } else {
+                "cancelled"
+            }
+            .into();
+            manager.jobs.insert(
+                id,
+                ExternalImportJob {
+                    project_id: "project".into(),
+                    source_root: PathBuf::new(),
+                    expires_at: Instant::now() + ANALYSIS_SESSION_TTL,
+                    cancel: Arc::new(AtomicBool::new(false)),
+                    status,
+                    result: None,
+                    validated: None,
+                },
+            );
+        }
+        manager.ensure_can_begin("project").unwrap();
+        assert_eq!(manager.jobs.len(), 1);
+        assert!(manager.jobs.contains_key("0"));
     }
 
     #[test]

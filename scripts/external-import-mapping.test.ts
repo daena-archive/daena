@@ -75,7 +75,15 @@ enabled.schemas[0].fields.push({
   relationshipType: "references",
   targetEntityTypes: ["person"],
 });
+enabled.schemas[0].fields.push({
+  key: "referencedBy",
+  label: "Referenced by",
+  type: "relationship",
+  relationshipType: "references",
+  relationshipDirection: "incoming",
+});
 const relationships = buildExternalImportMappingCatalog([enabled]);
+assert.equal(relationships.relationships[0].label, "References", "incoming labels cannot reverse the import direction");
 assert.equal(
   relationships.fields.some((choice) => choice.key === "references"),
   false,

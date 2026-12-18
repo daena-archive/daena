@@ -69,6 +69,7 @@ let previewLoading = $state(false);
 let planLoading = $state(false);
 let error = $state("");
 let planRequest = 0;
+let validationVersion = 0;
 let planTimer: number | null = null;
 let pollTimer: number | null = null;
 let unlistenProgress: (() => void) | null = null;
@@ -121,6 +122,7 @@ function currentDecision(): ImportMappingDecision {
 }
 
 function invalidateValidation() {
+  validationVersion += 1;
   validation = null;
   acknowledgeWarnings = false;
   confirmCommit = false;
@@ -136,7 +138,13 @@ function existingTargetId(object: StagedObject): string {
   return decision.kind === "map_to_existing" ? decision.entity_id : "";
 }
 
-function setObjectAction(object: StagedObject, kind: ImportObjectDecision["kind"]) {
+function setObjectAction(object: StagedObject, kind: ImportObjectDecision["kind"] | "") {
+  if (!kind) {
+    // Default creation still requires a decision if the source is a duplicate.
+    delete decisions[object.id];
+    invalidateValidation();
+    return;
+  }
   let decision: ImportObjectDecision;
   if (kind === "map_to_existing") {
     const target = entities[0];
@@ -227,23 +235,25 @@ async function refreshPlan() {
 }
 
 async function validatePlan() {
-  if (status?.state !== "ready") return;
+  if (status?.state !== "ready" || validating || committing) return;
+  invalidateValidation();
+  const version = validationVersion;
   validating = true;
   error = "";
-  confirmCommit = false;
   try {
-    validation = await project.externalImportValidate(status.sessionId, mappings, decisions);
-    commitRequestId = validation.validationId ? crypto.randomUUID() : "";
+    const result = await project.externalImportValidate(status.sessionId, mappings, decisions);
+    if (version !== validationVersion) return;
+    validation = result;
+    commitRequestId = result.validationId ? crypto.randomUUID() : "";
   } catch (cause) {
-    validation = null;
-    error = displayError(cause);
+    if (version === validationVersion) error = displayError(cause);
   } finally {
     validating = false;
   }
 }
 
 async function commitPlan() {
-  if (!status || !validation?.validationId) return;
+  if (!status || !validation?.validationId || validating || committing) return;
   committing = true;
   error = "";
   try {
@@ -309,7 +319,7 @@ async function chooseAndAnalyze() {
   plan = null;
   mappings = { global: {}, categories: {}, folders: {}, items: {} };
   decisions = {};
-  validation = null;
+  invalidateValidation();
   report = null;
   try {
     const source = await project.externalImportSelectSource(
@@ -335,7 +345,7 @@ async function cancelAnalysis() {
     applyStatus(await project.externalImportAnalysisCancel(status.sessionId));
     page = null;
     plan = null;
-    validation = null;
+    invalidateValidation();
   } catch (cause) {
     error = displayError(cause);
   } finally {
@@ -350,7 +360,7 @@ async function startOver() {
   page = null;
   plan = null;
   decisions = {};
-  validation = null;
+  invalidateValidation();
   report = null;
   error = "";
 }
@@ -631,7 +641,7 @@ onMount(() => {
           </section>
         {/if}
 
-        <div class="preview-grid">
+        <div class="preview-grid" inert={committing}>
           <section class="item-list" aria-label="Staged items">
             <div class="panel-heading">
               <div><span class="kicker">STAGED ITEMS</span><strong>{page?.totalItems ?? 0} total</strong></div>
@@ -675,8 +685,7 @@ onMount(() => {
                   <select
                     value={decisions[object.id]?.kind ?? ""}
                     onchange={(event) => {
-                      const kind = event.currentTarget.value as ImportObjectDecision["kind"];
-                      if (kind) setObjectAction(object, kind);
+                      setObjectAction(object, event.currentTarget.value as ImportObjectDecision["kind"] | "");
                     }}>
                     <option value="">Create (default)</option>
                     <option value="create">Create new entity</option>

@@ -661,31 +661,83 @@ impl ProjectStore {
         importer_id: &str,
         objects: &[(String, String)],
     ) -> Result<BTreeMap<String, Vec<String>>, CoreError> {
-        let mut duplicates = BTreeMap::new();
-        for (object_id, source_id) in objects {
-            let key = external_import_source_key(importer_id, source_id);
-            let mut statement = self.connection.prepare(
-                "SELECT f.entity_id,f.value FROM entity_fields f JOIN entities e ON e.id=f.entity_id WHERE f.namespace=?1 AND f.key=?2 AND e.deleted=0 ORDER BY f.entity_id",
-            )?;
-            let rows = statement
-                .query_map(params![EXTERNAL_IMPORT_SOURCE_NAMESPACE, key], |row| {
-                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-                })?;
-            let mut entity_ids = Vec::new();
-            for row in rows {
-                let (entity_id, encoded) = row?;
-                let value = decode_field_value(encoded);
-                if value.get("importerId").and_then(serde_json::Value::as_str) == Some(importer_id)
-                    && value.get("sourceId").and_then(serde_json::Value::as_str) == Some(source_id)
-                {
-                    entity_ids.push(entity_id);
-                }
-            }
-            if !entity_ids.is_empty() {
-                duplicates.insert(object_id.clone(), entity_ids);
+        self.match_import_sources(
+            importer_id,
+            objects
+                .iter()
+                .map(|(id, source)| (source.as_str(), id.as_str()))
+                .collect(),
+            BTreeMap::new(),
+        )
+    }
+
+    pub fn external_import_duplicate_candidates(
+        &self,
+        importer_id: &str,
+        objects: &[crate::StagedObject],
+    ) -> Result<BTreeMap<String, Vec<String>>, CoreError> {
+        // Built-in source IDs include the selected root. Keep exact matching for
+        // edits, and recognize an unchanged relative file after a move as well.
+        let mut locations = BTreeMap::new();
+        if matches!(
+            importer_id,
+            crate::GENERIC_DOCUMENT_IMPORTER_ID
+                | crate::OBSIDIAN_IMPORTER_ID
+                | crate::MEDIAWIKI_IMPORTER_ID
+        ) {
+            for object in objects {
+                locations.insert(
+                    (object.source_path.as_str(), object.content_hash.as_str()),
+                    object.id.as_str(),
+                );
             }
         }
-        Ok(duplicates)
+        self.match_import_sources(
+            importer_id,
+            objects
+                .iter()
+                .map(|o| (o.source_id.as_str(), o.id.as_str()))
+                .collect(),
+            locations,
+        )
+    }
+
+    fn match_import_sources(
+        &self,
+        importer_id: &str,
+        by_id: BTreeMap<&str, &str>,
+        by_location: BTreeMap<(&str, &str), &str>,
+    ) -> Result<BTreeMap<String, Vec<String>>, CoreError> {
+        let mut matches = BTreeMap::<String, BTreeSet<String>>::new();
+        let mut statement = self.connection.prepare(
+            "SELECT f.entity_id,f.value FROM entity_fields f JOIN entities e ON e.id=f.entity_id
+             WHERE f.namespace=?1 AND f.key GLOB ?2 AND e.deleted=0",
+        )?;
+        let mut rows = statement.query(params![
+            EXTERNAL_IMPORT_SOURCE_NAMESPACE,
+            format!("{EXTERNAL_IMPORT_SOURCE_KEY_PREFIX}*")
+        ])?;
+        while let Some(row) = rows.next()? {
+            let value = decode_field_value(row.get(1)?);
+            if value["importerId"].as_str() != Some(importer_id) {
+                continue;
+            }
+            let exact = value["sourceId"].as_str().and_then(|id| by_id.get(id));
+            let moved = value["sourcePath"]
+                .as_str()
+                .zip(value["contentHash"].as_str())
+                .and_then(|key| by_location.get(&key));
+            for &object_id in exact.into_iter().chain(moved) {
+                matches
+                    .entry(object_id.to_owned())
+                    .or_default()
+                    .insert(row.get(0)?);
+            }
+        }
+        Ok(matches
+            .into_iter()
+            .map(|(id, targets)| (id, targets.into_iter().collect()))
+            .collect())
     }
 
     pub fn commit_external_import(
@@ -866,6 +918,8 @@ impl ProjectStore {
             .iter()
             .map(|object| (object.source_path.as_str(), object))
             .collect::<BTreeMap<_, _>>();
+        // The transaction rechecks the generation before writing this graph.
+        self.validate_external_import_relationships(plan, &self.relationship_constraints)?;
         let mut prepared_relationships = Vec::with_capacity(plan.relationships.len());
         let mut relationship_report = Vec::with_capacity(plan.relationships.len());
         for relationship in &plan.relationships {
@@ -885,6 +939,11 @@ impl ProjectStore {
                     )
                 })?
                 .clone();
+            let (source_entity_id, target_entity_id) = self.canonicalize_relationship_endpoints(
+                &relationship.relationship_type,
+                &source_entity_id,
+                &target_entity_id,
+            )?;
             validate_relationship_metadata(
                 &relationship.relationship_type,
                 &serde_json::json!({}),

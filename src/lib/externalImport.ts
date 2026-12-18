@@ -59,6 +59,8 @@ export function buildExternalImportMappingCatalog(modules: ProjectModuleManifest
         if (
           field.type === "relationship" &&
           field.relationshipType &&
+          // Import creates edges from the referring document to its target.
+          field.relationshipDirection !== "incoming" &&
           !field.metadataFields?.some((metadataField) => metadataField.required)
         ) {
           relationships.set(field.relationshipType, {

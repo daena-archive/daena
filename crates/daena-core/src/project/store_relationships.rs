@@ -198,6 +198,17 @@ impl ProjectStore {
         if source_id == target_id {
             return Ok(true);
         }
+        let adjacency = Self::relationship_graph(conn, relationship_type, exclude_id)?;
+        Ok(Self::relationship_reachable(
+            &adjacency, target_id, source_id,
+        ))
+    }
+
+    fn relationship_graph(
+        conn: &Connection,
+        relationship_type: &str,
+        exclude_id: Option<&str>,
+    ) -> Result<BTreeMap<String, BTreeSet<String>>, CoreError> {
         let mut statement = conn.prepare(
             "SELECT id, source_id, target_id FROM relationships WHERE relationship_type=?1",
         )?;
@@ -208,33 +219,112 @@ impl ProjectStore {
                 row.get::<_, String>(2)?,
             ))
         })?;
-        let mut adjacency: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        let mut adjacency = BTreeMap::<String, BTreeSet<String>>::new();
         for row in rows {
             let (id, source, target) = row?;
-            if exclude_id == Some(id.as_str()) {
-                continue;
+            if exclude_id != Some(id.as_str()) {
+                adjacency.entry(source).or_default().insert(target);
             }
-            adjacency.entry(source).or_default().push(target);
         }
-        adjacency
-            .entry(source_id.to_owned())
-            .or_default()
-            .push(target_id.to_owned());
-        let mut stack = vec![target_id.to_owned()];
-        let mut seen = BTreeSet::from([target_id.to_owned()]);
+        Ok(adjacency)
+    }
+
+    fn relationship_reachable(
+        graph: &BTreeMap<String, BTreeSet<String>>,
+        start: &str,
+        end: &str,
+    ) -> bool {
+        let mut stack = vec![start];
+        let mut seen = BTreeSet::new();
         while let Some(current) = stack.pop() {
-            if current == source_id {
-                return Ok(true);
+            if current == end {
+                return true;
             }
-            if let Some(next) = adjacency.get(&current) {
-                for child in next {
-                    if seen.insert(child.clone()) {
-                        stack.push(child.clone());
-                    }
+            if seen.insert(current) {
+                if let Some(next) = graph.get(current) {
+                    stack.extend(next.iter().map(String::as_str));
                 }
             }
         }
-        Ok(false)
+        false
+    }
+
+    /// Check the entire batch against the current graph before installing assets.
+    /// Read-only preview connections receive the enabled constraints explicitly.
+    pub fn validate_external_import_relationships(
+        &self,
+        plan: &ValidatedImportPlan,
+        constraints: &BTreeMap<String, RelationshipConstraints>,
+    ) -> Result<(), CoreError> {
+        if plan.relationships.is_empty() {
+            return Ok(());
+        }
+        let mut endpoints = BTreeMap::new();
+        let mut uses_existing = false;
+        for object in &plan.objects {
+            let id = match &object.decision {
+                ImportObjectDecision::Skip => continue,
+                // Keep staged IDs separate from real UUIDs, including plugin-supplied IDs.
+                ImportObjectDecision::Create => format!("new:{}", object.staged_object_id),
+                ImportObjectDecision::MapToExisting { entity_id, .. } => {
+                    uses_existing = true;
+                    entity_id.clone()
+                }
+            };
+            endpoints.insert(&object.staged_object_id, id);
+        }
+        let mut groups = BTreeMap::new();
+        for edge in &plan.relationships {
+            groups
+                .entry(&edge.relationship_type)
+                .or_insert_with(Vec::new)
+                .push(edge);
+        }
+        for (kind, edges) in groups {
+            let Some(rule) = constraints.get(kind) else {
+                continue;
+            };
+            let mut graph =
+                if uses_existing && (rule.acyclic || rule.unique != RelationshipUniqueness::None) {
+                    Self::relationship_graph(&self.connection, kind, None)?
+                } else {
+                    BTreeMap::new()
+                };
+            for edge in edges {
+                let (Some(from), Some(to)) = (
+                    endpoints.get(&edge.source_staged_object_id),
+                    endpoints.get(&edge.target_staged_object_id),
+                ) else {
+                    return Err(CoreError::Validation(
+                        "Import relationship endpoint is missing".into(),
+                    ));
+                };
+                if !rule.allow_self && from == to {
+                    return Err(CoreError::broker(
+                        "relationship.self",
+                        format!("{kind} cannot target the same entity."),
+                    ));
+                }
+                if rule.unique != RelationshipUniqueness::None
+                    && (graph.get(from).is_some_and(|targets| targets.contains(to))
+                        || (rule.unique == RelationshipUniqueness::Undirected
+                            && graph.get(to).is_some_and(|targets| targets.contains(from))))
+                {
+                    return Err(CoreError::broker(
+                        "relationship.duplicate",
+                        format!("A {kind} relationship already exists for these entities."),
+                    ));
+                }
+                if rule.acyclic && Self::relationship_reachable(&graph, to, from) {
+                    return Err(CoreError::broker(
+                        "relationship.cycle",
+                        format!("Import would introduce a cycle in {kind}."),
+                    ));
+                }
+                graph.entry(from.clone()).or_default().insert(to.clone());
+            }
+        }
+        Ok(())
     }
 
     pub fn create_relationship(&self, input: RelationshipInput) -> Result<Relationship, CoreError> {

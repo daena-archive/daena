@@ -5,7 +5,6 @@
 //! receiver path. A [`BasinBalance`] may keep a pit closed. `None` carves
 //! every pit, which is the phase A behaviour.
 
-use std::collections::VecDeque;
 use std::ops::Range;
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -119,7 +118,6 @@ pub struct RoutingScratch {
     /// Target cell count of one basin chunk.
     pub(crate) chunk_cells: usize,
     segs: Vec<BasinSeg>,
-    cursor: Vec<u8>,
     dfs: Vec<u32>,
     edges: Vec<PassEdge>,
 }
@@ -127,6 +125,7 @@ pub struct RoutingScratch {
 #[derive(Clone, Copy)]
 struct BasinSeg {
     root: u32,
+    spill: f32,
     start: u32,
     end: u32,
 }
@@ -141,15 +140,25 @@ pub(crate) struct PassEdge {
     pub(crate) k: u32,
 }
 
-/// Per-cell water balance for depression closure. Length matches the grid.
+/// Per-cell water balance for depression closure, in active slot order.
 ///
 /// Runoff and evaporation are metres per year. `None` passed to [`route`]
 /// leaves every pit open.
 pub struct BasinBalance<'a> {
     /// Runoff depth, metres per year.
     pub runoff_m_yr: &'a [f32],
-    /// Net evaporation, metres per year. Lake loss is `max(0, PET − P)`.
-    pub evap_m_yr: &'a [f32],
+    /// Additional evaporation over water, PET − AET, metres per Julian year.
+    pub lake_loss_m_yr: &'a [f32],
+}
+
+/// Frozen inputs for the final geological cut. Elevation, glacier
+/// cover and balance use slots. Domain and uplift use full-grid IDs.
+pub(crate) struct OutletInputs<'a> {
+    pub elev: &'a [f32],
+    pub domain: &'a [u8],
+    pub uplift: &'a [f32],
+    pub glaciated: &'a [u8],
+    pub balance: BasinBalance<'a>,
 }
 
 /// Outcome of the final-level outlet cut, one count per rule.
@@ -157,15 +166,15 @@ pub struct BasinBalance<'a> {
 pub(crate) struct CarveStats {
     /// Overflowing basins whose outlet was cut.
     pub carved: u32,
-    /// Basins left because at least a fifth of their cells subside.
+    /// Basins left because at least a fifth of the flooded area subsides.
     pub kept_subsiding: u32,
     /// Basins left because the last level's ice covers them.
     pub kept_glacial: u32,
-    /// Basins left because evaporation beats inflow.
+    /// Closed pits, including exact balance and any terminal root.
     pub kept_arid: u32,
 }
 
-/// Basin cells that must be glaciated for the glacial exemption. Percent.
+/// Basin area that must be glaciated for the glacial exemption. Percent.
 const GLACIAL_KEEP_PERCENT: usize = 10;
 
 /// Pit count before carving, and how many basins were carved.
@@ -210,7 +219,6 @@ impl RoutingScratch {
             parallel_min_cells: PARALLEL_BASIN_MIN_CELLS,
             chunk_cells: BASIN_CHUNK_CELLS,
             segs: Vec::new(),
-            cursor: vec![0; len],
             dfs: Vec::new(),
             edges: Vec::new(),
         }
@@ -226,103 +234,117 @@ impl RoutingScratch {
         self.has_outside = domain.contains(&0);
     }
 
-    /// Carve a through-outlet for every overflowing closed basin left by the
-    /// last routing pass. `h` is the full-grid elevation; `runoff` and `evap`
-    /// are metres per year in slot order; `glaciated` is the last level's
-    /// glacier mask in slot order.
-    ///
-    /// This is the geological breach: the outlet is lowered through the rim to
-    /// below the basin floor, so the basin drains and the channel is visible.
-    /// Basins kept open by active subsidence or glacial overdeepening stay.
+    /// Rebuild pit catchments on the finished erosion surface. The last
+    /// erosion step changed the heights and replaced the pit stack with
+    /// the downstream traversal. Consume the new segments before reordering.
     pub(crate) fn carve_overflow_outlets(
-        &self,
+        &mut self,
+        grid: &CubeSphere,
         index: &DomainIndex,
         h: &mut [f32],
-        uplift: &[f32],
-        water: Option<(&[f32], &[f32])>,
-        glaciated: Option<&[u8]>,
-    ) -> CarveStats {
-        let mut stats = CarveStats::default();
-        for seg in &self.segs {
-            let start = seg.start as usize;
-            let end = seg.end as usize;
-            if start >= end {
+        input: OutletInputs<'_>,
+        cancelled: Cancel<'_>,
+    ) -> Result<CarveStats, crate::WorldError> {
+        let routed = route_pits(
+            grid,
+            input.elev,
+            input.domain,
+            index,
+            self,
+            Some(&input.balance),
+            cancelled,
+        )?;
+        let mut stats = CarveStats {
+            kept_arid: routed.closed_basins,
+            ..CarveStats::default()
+        };
+        // Only the submerged footprint informs geological exemptions.
+        // Keep decisions independent of edits to neighbouring outlets.
+        #[derive(Default, Clone, Copy)]
+        struct Footprint {
+            area: f64,
+            subsiding: f64,
+            glacial: f64,
+        }
+        let nodes = self.segs.len() + usize::from(self.has_outside);
+        let mut wet = vec![Footprint::default(); nodes];
+        let mut protected = vec![f32::NEG_INFINITY; nodes];
+        for (i, seg) in self.segs.iter().enumerate() {
+            check_stride(i, cancelled)?;
+            let root = seg.root as usize;
+            let node = self.basin[root] as usize;
+            if self.receiver[root] == seg.root {
+                protected[node] = seg.spill;
                 continue;
             }
-            let cells = &self.stack[start..end];
-            let mut floor = f32::INFINITY;
-            let mut spill = f32::NEG_INFINITY;
-            for &slot in cells {
-                let cell = index.cell(slot as usize);
-                let height = h[cell as usize];
-                floor = floor.min(height);
-                let level = self.lake_level[slot as usize];
-                if level.is_finite() {
-                    spill = spill.max(level);
-                }
-            }
-            if !spill.is_finite() {
-                continue;
-            }
-            // An actively subsiding rift basin outpaces its outlet; leave it.
-            let mut subsiding = 0usize;
-            let mut glacial = 0usize;
-            for &slot in cells {
-                let cell = index.cell(slot as usize);
-                if uplift[cell as usize] < 0.0 {
-                    subsiding += 1;
-                }
-                if glaciated.is_some_and(|mask| mask[slot as usize] != 0) {
-                    glacial += 1;
-                }
-            }
-            if subsiding * 5 >= cells.len() {
-                stats.kept_subsiding += 1;
-                continue;
-            }
-            // A basin under the last level's ice is glacially overdeepened.
-            if glacial * 100 >= cells.len() * GLACIAL_KEEP_PERCENT {
-                stats.kept_glacial += 1;
-                continue;
-            }
-            if let Some((runoff, evap)) = water {
-                let mut net = 0.0f64;
-                for &slot in cells {
-                    net += f64::from(runoff[slot as usize]) - f64::from(evap[slot as usize]);
-                }
-                if net <= 0.0 {
-                    stats.kept_arid += 1;
+            for &slot in &self.stack[seg.start as usize..seg.end as usize] {
+                let slot = slot as usize;
+                if !self.lake_level[slot].is_finite() {
                     continue;
                 }
-            }
-            // Follow the reversed receiver path from the pit through the spill
-            // and one cell beyond it, cutting a monotonic channel.
-            let mut slot = seg.root as usize;
-            let mut step = 0usize;
-            loop {
                 let cell = index.cell(slot);
+                let area = grid.area_m2(cell);
+                wet[node].area += area;
+                if input.uplift[cell as usize] < 0.0 {
+                    wet[node].subsiding += area;
+                }
+                if input.glaciated[slot] != 0 {
+                    wet[node].glacial += area;
+                }
+            }
+        }
+        let mut cuts = Vec::new();
+        for seg in &self.segs {
+            let root = seg.root as usize;
+            if !self.lake_level[root].is_finite() {
+                continue;
+            }
+            let node = self.basin[root] as usize;
+            let footprint = wet[node];
+            if footprint.subsiding * 5.0 >= footprint.area {
+                stats.kept_subsiding += 1;
+                protected[node] = seg.spill;
+            } else if footprint.glacial * 100.0 >= footprint.area * GLACIAL_KEEP_PERCENT as f64 {
+                stats.kept_glacial += 1;
+                protected[node] = seg.spill;
+            } else {
+                cuts.push(root);
+            }
+        }
+        for root in cuts {
+            let floor = input.elev[root];
+            let mut slot = root;
+            self.dfs.clear();
+            // Plan the whole cut first. A high saddle above a protected
+            // lake can drain into it, but do not lower its bed or leave a
+            // blind trench if the proposed channel has no lower endpoint.
+            for step in 0..index.len() {
+                check_stride(step, cancelled)?;
+                let cell = index.cell(slot) as usize;
                 let target = floor - 0.5 - 0.02 * step as f32;
-                if h[cell as usize] > target {
-                    h[cell as usize] = target;
-                }
-                let next = self.receiver[slot] as usize;
-                if next == slot || step >= 4096 {
-                    break;
-                }
-                let next_cell = index.cell(next);
-                if h[next_cell as usize] < floor {
-                    let target = floor - 0.5 - 0.02 * (step + 1) as f32;
-                    if h[next_cell as usize] > target {
-                        h[next_cell as usize] = target;
+                if h[cell] <= target {
+                    if !self.dfs.is_empty() {
+                        for (i, &c) in self.dfs.iter().enumerate() {
+                            h[c as usize] = floor - 0.5 - 0.02 * i as f32;
+                        }
+                        stats.carved += 1;
                     }
                     break;
                 }
+                if self.domain[slot] == 0
+                    || input.elev[slot] <= protected[self.basin[slot] as usize]
+                {
+                    break;
+                }
+                self.dfs.push(cell as u32);
+                let next = self.receiver[slot] as usize;
+                if next == slot {
+                    break;
+                }
                 slot = next;
-                step += 1;
             }
-            stats.carved += 1;
         }
-        stats
+        Ok(stats)
     }
 
     /// True when the basin passes use stack-order chunks in parallel.
@@ -340,7 +362,6 @@ impl RoutingScratch {
             self.pos.resize_with(n, || AtomicU32::new(0));
             self.chunks.clear();
             self.stack_f64.resize(n, 0.0);
-            self.cursor.resize(n, 0);
             self.donor_offset.resize(n + 1, 0);
         }
     }
@@ -721,25 +742,13 @@ pub(crate) fn route_with_cancel(
             "routing weight does not match the slot count".to_string(),
         ));
     }
-    scratch.resize(n);
-    scratch.set_domain(index, domain);
-    receivers(grid, index, elev, scratch);
+    let stats = route_pits(grid, elev, domain, index, scratch, balance, cancelled)?;
     if cancelled() {
         return Err(crate::WorldError::Cancelled);
     }
-    build_donors(grid, index, scratch, cancelled)?;
-    build_pit_stack(scratch, cancelled)?;
-    if cancelled() {
-        return Err(crate::WorldError::Cancelled);
-    }
-    let stats = depress(grid, index, elev, scratch, balance, cancelled)?;
-    if cancelled() {
-        return Err(crate::WorldError::Cancelled);
-    }
-    // Depression carving clears the donor graph. Rebuild it from the receivers
-    // that carving left, including the case where nothing was carved.
+    // Rebuild donor links only when pass reversal changed the receivers.
     if stats.carved > 0 {
-        build_donors(grid, index, scratch, cancelled)?;
+        build_donors(scratch, cancelled)?;
     }
     build_stack(scratch, cancelled)?;
     if cancelled() {
@@ -760,6 +769,39 @@ pub(crate) fn route_with_cancel(
         return Err(crate::WorldError::Cancelled);
     }
     Ok(stats)
+}
+
+/// Route pit basins but retain the original catchment membership until
+/// the caller is ready to rebuild the downstream stack.
+fn route_pits(
+    grid: &CubeSphere,
+    elev: &[f32],
+    domain: &[u8],
+    index: &DomainIndex,
+    scratch: &mut RoutingScratch,
+    balance: Option<&BasinBalance<'_>>,
+    cancelled: Cancel<'_>,
+) -> Result<RouteStats, crate::WorldError> {
+    let n = index.len();
+    if elev.len() != n
+        || balance.is_some_and(|b| b.runoff_m_yr.len() != n || b.lake_loss_m_yr.len() != n)
+    {
+        return Err(crate::WorldError::Internal(
+            "pit inputs do not match the slot count".to_string(),
+        ));
+    }
+    scratch.resize(n);
+    scratch.set_domain(index, domain);
+    receivers(grid, index, elev, scratch);
+    if cancelled() {
+        return Err(crate::WorldError::Cancelled);
+    }
+    build_donors(scratch, cancelled)?;
+    build_pit_stack(scratch, cancelled)?;
+    if cancelled() {
+        return Err(crate::WorldError::Cancelled);
+    }
+    depress(grid, index, elev, scratch, balance, cancelled)
 }
 
 #[cfg(debug_assertions)]
@@ -821,104 +863,34 @@ fn receivers(grid: &CubeSphere, index: &DomainIndex, elev: &[f32], scratch: &mut
 /// Cells per task in the donor fill and the stack build.
 const GRAPH_GROUP_CELLS: usize = 16_384;
 
-fn donor_count(grid: &CubeSphere, index: &DomainIndex, receiver: &[u32], slot: usize) -> u8 {
-    let mut count = 0u8;
-    for nb in grid.neighbors(index.cell(slot)) {
-        if nb != NONE && index.is_active(nb as usize) {
-            let nb_slot = index.slot(nb as usize);
-            if receiver[nb_slot] == slot as u32 {
-                count += 1;
-            }
-        }
-    }
-    count
-}
-
-fn fill_donor_group(
-    grid: &CubeSphere,
-    index: &DomainIndex,
-    receiver: &[u32],
-    offsets: &[u32],
-    out: &mut [u32],
-    start: usize,
-    end: usize,
-) {
-    let mut used = 0usize;
-    for slot in start..end {
-        let count = (offsets[slot + 1] - offsets[slot]) as usize;
-        if count == 0 {
-            continue;
-        }
-        let slice = &mut out[used..used + count];
-        used += count;
-        let mut position = 0usize;
-        for nb in grid.neighbors(index.cell(slot)) {
-            if nb != NONE && index.is_active(nb as usize) {
-                let nb_slot = index.slot(nb as usize);
-                if receiver[nb_slot] == slot as u32 {
-                    slice[position] = nb_slot as u32;
-                    position += 1;
-                }
-            }
-        }
-        slice.sort_unstable();
-    }
-}
-
-/// CSR donor lists. A donor is always one of the eight neighbours and
-/// neighbour links are symmetric, so each cell finds its own donors and the
-/// lists are written in ascending cell id.
+/// Count actual receiver links, then fill each CSR slice backwards.
+/// End offsets become start offsets in place. Descending slot order
+/// leaves each donor list sorted, without two further neighbour scans.
 fn build_donors(
-    grid: &CubeSphere,
-    index: &DomainIndex,
     scratch: &mut RoutingScratch,
     cancelled: Cancel<'_>,
 ) -> Result<(), crate::WorldError> {
-    let n = scratch.receiver.len();
-    let parallel = scratch.parallel_basins();
-    let receiver = scratch.receiver.as_slice();
-    if parallel {
-        scratch
-            .cursor
-            .par_iter_mut()
-            .enumerate()
-            .for_each(|(slot, count_slot)| {
-                *count_slot = donor_count(grid, index, receiver, slot);
-            });
-    } else {
-        for (slot, count_slot) in scratch.cursor.iter_mut().enumerate() {
-            check_stride(slot, cancelled)?;
-            *count_slot = donor_count(grid, index, receiver, slot);
+    let receiver = &scratch.receiver;
+    let offsets = &mut scratch.donor_offset;
+    offsets.fill(0);
+    for (slot, &r) in receiver.iter().enumerate() {
+        check_stride(slot, cancelled)?;
+        if r as usize != slot {
+            offsets[r as usize] += 1;
         }
     }
-    scratch.donor_offset[0] = 0;
-    for c in 0..n {
-        check_stride(c, cancelled)?;
-        scratch.donor_offset[c + 1] = scratch.donor_offset[c] + u32::from(scratch.cursor[c]);
+    let mut end = 0;
+    for count in offsets.iter_mut() {
+        end += *count;
+        *count = end;
     }
-    let total = scratch.donor_offset[n] as usize;
-    scratch.donors.clear();
-    scratch.donors.resize(total, 0);
-    let offsets = scratch.donor_offset.as_slice();
-    let mut rest = scratch.donors.as_mut_slice();
-    let mut jobs = Vec::with_capacity(n / GRAPH_GROUP_CELLS + 1);
-    for start in (0..n).step_by(GRAPH_GROUP_CELLS) {
-        let end = (start + GRAPH_GROUP_CELLS).min(n);
-        let len = (offsets[end] - offsets[start]) as usize;
-        let (head, tail) = std::mem::take(&mut rest).split_at_mut(len);
-        rest = tail;
-        jobs.push((start, end, head));
-    }
-    if parallel {
-        jobs.into_par_iter().for_each(|(start, end, out)| {
-            fill_donor_group(grid, index, receiver, offsets, out, start, end);
-        });
-    } else {
-        for (start, end, out) in jobs {
-            if cancelled() {
-                return Err(crate::WorldError::Cancelled);
-            }
-            fill_donor_group(grid, index, receiver, offsets, out, start, end);
+    scratch.donors.resize(end as usize, 0);
+    for (slot, &r) in receiver.iter().enumerate().rev() {
+        check_stride(slot, cancelled)?;
+        if r as usize != slot {
+            let at = &mut offsets[r as usize];
+            *at -= 1;
+            scratch.donors[*at as usize] = slot as u32;
         }
     }
     Ok(())
@@ -998,6 +970,7 @@ fn build_pit_stack(
         )?;
         scratch.segs.push(BasinSeg {
             root,
+            spill: f32::INFINITY,
             start,
             end: scratch.stack.len() as u32,
         });
@@ -1224,7 +1197,7 @@ fn depress(
     // a root outside the domain and is the one ocean node.
     let pits = scratch.segs.len() as u32;
     let has_ocean = scratch.has_outside;
-    let open = scratch.segs.clone();
+    let open = &scratch.segs;
     if open.is_empty() {
         release_edges(scratch);
         return Ok(route_stats(pits, 0, 0, 0, Vec::new()));
@@ -1339,7 +1312,7 @@ fn depress(
     }
     let mut parent_edge = vec![NONE; node_count];
     let mut seen = vec![0u8; node_count];
-    let mut queue = VecDeque::new();
+    let mut queue = Vec::with_capacity(node_count);
     let root0 = if has_ocean {
         Some(0u32)
     } else {
@@ -1372,6 +1345,8 @@ fn depress(
             cancelled,
         )?;
     }
+    let mut pools: Vec<u32> = (0..node_count as u32).collect();
+    let mut levels = vec![f32::NEG_INFINITY; node_count];
     let (closed, closed_basins, closed_pits) = match balance {
         Some(balance) => close_basins(
             &ClosureIn {
@@ -1386,6 +1361,9 @@ fn depress(
                 parent_edge: &parent_edge,
                 balance,
             },
+            &queue,
+            &mut pools,
+            &mut levels,
             cancelled,
         )?,
         None => (vec![0u8; node_count], 0, Vec::new()),
@@ -1393,19 +1371,25 @@ fn depress(
     let mut carved = 0u32;
     for node in 0..node_count {
         check_stride(node, cancelled)?;
-        if closed[node] == 1 {
-            continue;
-        }
         let ei = parent_edge[node];
         if ei == NONE {
             continue;
         }
         let edge = &scratch.edges[ei as usize];
+        scratch.segs[node - ocean_nodes].spill = levels[node];
+        if closed[node] == 1 {
+            continue;
+        }
         let node_u = node as u32;
-        let (c_in, c_out, pass) = if edge.a == node_u {
-            (edge.c, edge.k, edge.pass)
+        let (c_in, c_out) = if edge.a == node_u {
+            (edge.c, edge.k)
         } else {
-            (edge.k, edge.c, edge.pass)
+            (edge.k, edge.c)
+        };
+        let pass = if balance.is_some() {
+            levels[node]
+        } else {
+            edge.pass
         };
         let pit = node_pit[node];
         let mut prev = c_out;
@@ -1425,7 +1409,8 @@ fn depress(
         let end = node_end[node] as usize;
         for idx in start..end {
             let cell = scratch.stack[idx] as usize;
-            if elev[cell] < pass {
+            scratch.basin[cell] = pools[node];
+            if crate::water::below_spill(elev[cell], pass) {
                 scratch.lake_level[cell] = pass;
             }
         }
@@ -1472,122 +1457,74 @@ struct ClosureIn<'a> {
     balance: &'a BasinBalance<'a>,
 }
 
-/// Leaf-to-root water balance. A basin is closed when `e · A_lake >= inflow`.
+/// An inner saddle below the downstream sill is submerged at overflow.
+/// Its catchment must pay loss up to the common waterline, including
+/// any deficit on the far side, before the outer basin can export.
 fn close_basins(
     input: &ClosureIn<'_>,
+    order: &[u32],
+    pools: &mut [u32],
+    levels: &mut [f32],
     cancelled: Cancel<'_>,
 ) -> Result<(Vec<u8>, u32, Vec<u32>), crate::WorldError> {
     let nodes = input.pit.len();
-    let mut child_n = vec![0u32; nodes];
+    let mut budgets = vec![(0.0, 0.0); nodes];
     let mut parent = vec![NONE; nodes];
-    for (node, &ei) in input.parent_edge.iter().enumerate() {
-        check_stride(node, cancelled)?;
+    // The orientation queue already visits each parent before its donors.
+    for (i, &id) in order.iter().enumerate() {
+        check_stride(i, cancelled)?;
+        let node = id as usize;
+        let ei = input.parent_edge[node];
         if ei == NONE {
             continue;
         }
         let edge = &input.edges[ei as usize];
-        let up = if edge.a == node as u32 {
-            edge.b
+        let up = if edge.a == id { edge.b } else { edge.a } as usize;
+        parent[node] = pools[up];
+        if crate::water::below_spill(edge.pass, levels[up]) {
+            pools[node] = pools[up];
+            levels[node] = levels[up];
         } else {
-            edge.a
-        };
-        parent[node] = up;
-        child_n[up as usize] += 1;
-    }
-    let mut off = vec![0u32; nodes + 1];
-    for i in 0..nodes {
-        off[i + 1] = off[i] + child_n[i];
-    }
-    let mut cursor = off.clone();
-    let mut kids = vec![0u32; off[nodes] as usize];
-    for (node, &up) in parent.iter().enumerate() {
-        if up == NONE {
-            continue;
+            levels[node] = edge.pass;
         }
-        let slot = cursor[up as usize] as usize;
-        cursor[up as usize] += 1;
-        kids[slot] = node as u32;
-    }
-    let mut order = Vec::with_capacity(nodes);
-    let mut walk = Vec::new();
-    for (node, &up) in parent.iter().enumerate() {
-        if up == NONE {
-            walk.push((node as u32, 0u8));
-        }
-    }
-    while let Some((node, seen)) = walk.pop() {
-        check_stride(order.len(), cancelled)?;
-        if seen == 1 {
-            order.push(node);
-            continue;
-        }
-        walk.push((node, 1));
-        let s = off[node as usize] as usize;
-        let e = off[node as usize + 1] as usize;
-        for &kid in kids[s..e].iter().rev() {
-            walk.push((kid, 0));
-        }
-    }
-    let mut overflow = vec![0.0f64; nodes];
-    let mut open = vec![0u8; nodes];
-    let mut closed = vec![0u8; nodes];
-    let mut closed_pits = Vec::new();
-    let mut closed_basins = 0u32;
-    for (index, &node_u) in order.iter().enumerate() {
-        check_stride(index, cancelled)?;
-        let node = node_u as usize;
-        let pit = input.pit[node];
-        if pit == NONE {
-            continue;
-        }
+        let (inflow, demand) = &mut budgets[pools[node] as usize];
         let start = input.start[node] as usize;
         let end = input.end[node] as usize;
-        let mut q_local = 0.0f64;
-        for idx in start..end {
-            let slot = input.stack[idx] as usize;
-            let runoff =
-                f64::from(input.balance.runoff_m_yr.get(slot).copied().unwrap_or(0.0)).max(0.0);
-            q_local += runoff * input.grid.area_m2(input.index.cell(slot));
-        }
-        let mut a_lake = 0.0f64;
-        let ei = input.parent_edge[node];
-        if ei != NONE {
-            let pass = input.edges[ei as usize].pass;
-            for idx in start..end {
-                let slot = input.stack[idx] as usize;
-                if input.elev[slot] < pass {
-                    a_lake += input.grid.area_m2(input.index.cell(slot));
-                }
+        for &cell in &input.stack[start..end] {
+            let slot = cell as usize;
+            let area = input.grid.area_m2(input.index.cell(slot));
+            *inflow += f64::from(input.balance.runoff_m_yr[slot].max(0.0)) * area;
+            if crate::water::below_spill(input.elev[slot], levels[node]) {
+                *demand += f64::from(input.balance.lake_loss_m_yr[slot].max(0.0)) * area;
             }
-        }
-        let evap = f64::from(
-            input
-                .balance
-                .evap_m_yr
-                .get(pit as usize)
-                .copied()
-                .unwrap_or(0.0),
-        )
-        .max(0.0);
-        let mut inflow = q_local;
-        let s = off[node] as usize;
-        let e = off[node + 1] as usize;
-        for &kid in &kids[s..e] {
-            if open[kid as usize] == 1 {
-                inflow += overflow[kid as usize];
-            }
-        }
-        if evap * a_lake >= inflow {
-            closed[node] = 1;
-            overflow[node] = 0.0;
-            closed_basins = closed_basins.saturating_add(1);
-            closed_pits.push(pit);
-        } else {
-            open[node] = 1;
-            overflow[node] = inflow - evap * a_lake;
         }
     }
-    Ok((closed, closed_basins, closed_pits))
+    let mut closed = vec![0; nodes];
+    for &id in order.iter().rev() {
+        let node = id as usize;
+        if pools[node] != id || input.pit[node] == NONE {
+            continue;
+        }
+        let (inflow, demand) = budgets[node];
+        let net = crate::water::spill_balance_m3(inflow, demand);
+        if parent[node] == NONE || net <= 0.0 {
+            closed[node] = 1;
+        } else {
+            budgets[parent[node] as usize].0 += net;
+        }
+    }
+    #[allow(unused_mut)]
+    let mut closed_pits = Vec::new();
+    let mut count = 0;
+    for (node, &pool) in pools.iter().enumerate() {
+        if closed[pool as usize] != 0 {
+            closed[node] = 1;
+            count += 1;
+            #[cfg(test)]
+            closed_pits.push(input.pit[node]);
+        }
+    }
+    Ok((closed, count, closed_pits))
 }
 
 /// Replace drainage area using `weight`. Used after glacier weights are known.
@@ -1638,7 +1575,7 @@ fn orient(
     off: &[u32],
     parent_edge: &mut [u32],
     seen: &mut [u8],
-    queue: &mut VecDeque<u32>,
+    queue: &mut Vec<u32>,
     cancelled: Cancel<'_>,
 ) -> Result<(), crate::WorldError> {
     let r = root as usize;
@@ -1646,10 +1583,10 @@ fn orient(
         return Ok(());
     }
     seen[r] = 1;
-    queue.clear();
-    queue.push_back(root);
-    let mut steps = 0usize;
-    while let Some(node) = queue.pop_front() {
+    let mut steps = queue.len();
+    queue.push(root);
+    while steps < queue.len() {
+        let node = queue[steps];
         check_stride(steps, cancelled)?;
         steps += 1;
         let s = off[node as usize] as usize;
@@ -1660,7 +1597,7 @@ fn orient(
             if seen[other as usize] == 0 {
                 seen[other as usize] = 1;
                 parent_edge[other as usize] = ei;
-                queue.push_back(other);
+                queue.push(other);
             }
         }
     }

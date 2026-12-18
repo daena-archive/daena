@@ -1,6 +1,6 @@
 use crate::grid::{CubeSphere, NONE};
 use crate::hydrology::{self, LakeKind, RiverEnd};
-use crate::routing::{route, DomainIndex, RoutingScratch};
+use crate::routing::{route, BasinBalance, CarveStats, DomainIndex, OutletInputs, RoutingScratch};
 use crate::{generate, ClimateStats, ClimateSummary, NoProgress, PlanetSettings, WorldSettings};
 
 const RADIUS: f64 = 6_371_000.0;
@@ -86,26 +86,76 @@ fn bowl() -> (CubeSphere, Vec<f32>, Vec<u8>, u32) {
     (grid, h, ocean, spill)
 }
 
-/// A synthetic closed basin behind a 300 m spill. `floor` sets its depth.
-fn synthetic_basin(floor: f32) -> (CubeSphere, Vec<f32>, Vec<u8>, Vec<f32>, Vec<f32>) {
-    let grid = CubeSphere::new(16, RADIUS).unwrap();
-    let n = grid.cell_count();
-    let mut h = vec![800.0f32; n];
-    let mut domain = vec![1u8; n];
-    let id = |i, j| grid.id(0, i, j);
-    let mouth = id(0, 0);
-    domain[mouth as usize] = 0;
-    h[mouth as usize] = 0.0;
-    h[id(1, 0) as usize] = 100.0;
-    h[id(2, 0) as usize] = 200.0;
-    h[id(3, 0) as usize] = 300.0;
-    h[id(4, 0) as usize] = floor;
-    h[id(4, 1) as usize] = floor;
-    h[id(5, 0) as usize] = floor;
-    h[id(5, 1) as usize] = floor;
-    let runoff = vec![1000.0f32; n];
-    let evap = vec![0.0f32; n];
-    (grid, h, domain, runoff, evap)
+/// One pit with a 300 m spill. A high rim separates the channel from
+/// the surrounding ocean. The shallow slope gives all four cells one root.
+fn synthetic_basin(floor: f32) -> (CubeSphere, Vec<f32>, Vec<u8>) {
+    let (grid, mut h, _, _) = bowl();
+    let mut domain = vec![0; grid.cell_count()];
+    for c in 0..grid.cell_count() {
+        if h[c] < 800.0 && h[c] > 0.0 {
+            domain[c] = 1;
+            for nb in grid.neighbors(c as u32) {
+                if nb != NONE && h[nb as usize] == 800.0 {
+                    domain[nb as usize] = 1;
+                }
+            }
+        }
+    }
+    for (j, c) in basin_cells(&grid).into_iter().enumerate() {
+        h[c as usize] = floor + j as f32;
+    }
+    for (z, &land) in h.iter_mut().zip(&domain) {
+        if land == 0 {
+            *z = 0.0;
+        }
+    }
+    (grid, h, domain)
+}
+
+fn carve(
+    grid: &CubeSphere,
+    h: &mut [f32],
+    domain: &[u8],
+    field: &ClimateSummary,
+    uplift: &[f32],
+    glaciated: &[u8],
+) -> CarveStats {
+    let index = DomainIndex::active(grid, domain);
+    let slots = index.cells();
+    let elev: Vec<_> = slots.iter().map(|&c| h[c as usize]).collect();
+    let ice: Vec<_> = slots.iter().map(|&c| glaciated[c as usize]).collect();
+    let (runoff, loss) = water_rates(field);
+    let runoff: Vec<_> = slots.iter().map(|&c| runoff[c as usize]).collect();
+    let loss: Vec<_> = slots.iter().map(|&c| loss[c as usize]).collect();
+    RoutingScratch::with_index(&index)
+        .carve_overflow_outlets(
+            grid,
+            &index,
+            h,
+            OutletInputs {
+                elev: &elev,
+                domain,
+                uplift,
+                glaciated: &ice,
+                balance: BasinBalance {
+                    runoff_m_yr: &runoff,
+                    lake_loss_m_yr: &loss,
+                },
+            },
+            &|| false,
+        )
+        .unwrap()
+}
+
+fn water_rates(field: &ClimateSummary) -> (Vec<f32>, Vec<f32>) {
+    (0..field.runoff_mm.len())
+        .map(|i| {
+            let runoff = field.runoff_mm[i];
+            let loss =
+                crate::water::lake_loss_mm(runoff, field.p_annual_mm[i], field.pet_annual_mm[i]);
+            (runoff / 1000.0, (loss / 1000.0) as f32)
+        })
+        .unzip()
 }
 
 fn basin_cells(grid: &CubeSphere) -> [u32; 4] {
@@ -117,136 +167,461 @@ fn basin_cells(grid: &CubeSphere) -> [u32; 4] {
     ]
 }
 
-/// The breach rule: every overflowing basin drains with a visible outlet
-/// unless it subsides or was glacially overdeepened. Arid basins keep water.
+fn check_outlet(
+    grid: &CubeSphere,
+    h: &[f32],
+    domain: &[u8],
+    field: &ClimateSummary,
+    pit: u32,
+    expected: f64,
+) -> crate::Hydrology {
+    let n = grid.cell_count();
+    let (runoff, loss) = water_rates(field);
+    let mut scratch = RoutingScratch::new(n);
+    let routed = route(
+        grid,
+        h,
+        domain,
+        None,
+        &mut scratch,
+        Some(&BasinBalance {
+            runoff_m_yr: &runoff,
+            lake_loss_m_yr: &loss,
+        }),
+    );
+    let closed = expected == 0.0;
+    assert_eq!(routed.closed_pits.contains(&pit), closed);
+    let mut cut = h.to_vec();
+    let stats = carve(grid, &mut cut, domain, field, &vec![0.0; n], &vec![0; n]);
+    assert_eq!(stats.kept_arid, routed.closed_basins);
+    assert_eq!(cut[pit as usize] == h[pit as usize], closed);
+    let ocean: Vec<_> = domain.iter().map(|&v| 1 - v).collect();
+    let hydro = settle(grid, h, &ocean, field);
+    let lake = hydro.lakes.iter().find(|l| l.minimum_cell == pit).unwrap();
+    assert!(
+        (lake.outflow_m3 - expected).abs() <= 1e-10 * expected.max(1.0),
+        "{lake:?} expected {expected}"
+    );
+    assert_eq!(lake.kind == LakeKind::Fresh, !closed);
+    let (land, sea, lost) = balance(grid, &ocean, &field.runoff_mm, &hydro, YEAR);
+    assert!((land - sea - lost).abs() <= land * 1e-10);
+    hydro
+}
+
+#[test]
+fn same_spill_budget_weights_unequal_cells_and_ignores_dry_slopes() {
+    let (grid, h, domain) = synthetic_basin(50.0);
+    let cells = basin_cells(&grid);
+    let mut by_area = cells;
+    by_area.sort_by(|&a, &b| grid.area_m2(a).total_cmp(&grid.area_m2(b)));
+    let [small, _, _, large] = by_area;
+    let difference = grid.area_m2(large) - grid.area_m2(small);
+    assert!(difference > 0.0);
+    // Arid uplands do not consume lake water. On the floor the four
+    // unweighted net depths always sum to zero, even after swapping rain.
+    for sign in [0.0, 1.0, -1.0] {
+        let mut field = climate(grid.cell_count(), 0.0, 0.0, 50_000.0);
+        for c in cells {
+            let i = c as usize;
+            field.runoff_mm[i] = 1000.0;
+            field.p_annual_mm[i] = 1500.0;
+            field.pet_annual_mm[i] = 1500.0;
+        }
+        field.pet_annual_mm[large as usize] -= 500.0 * sign;
+        field.pet_annual_mm[small as usize] += 500.0 * sign;
+        let hydro = check_outlet(
+            &grid,
+            &h,
+            &domain,
+            &field,
+            cells[0],
+            if sign > 0.0 { 0.5 * difference } else { 0.0 },
+        );
+        if sign == 0.0 {
+            assert_eq!(hydro.lakes[0].level_m, 300.0);
+            assert_eq!(hydro.lakes[0].evaporated_m3, hydro.lakes[0].inflow_m3);
+        }
+    }
+}
+
+#[test]
+fn flat_basin_stays_at_the_sill_within_input_precision() {
+    let (grid, mut h, domain) = synthetic_basin(50.0);
+    let cells = basin_cells(&grid);
+    for cell in cells {
+        h[cell as usize] = 50.0;
+    }
+    let ocean: Vec<_> = domain.iter().map(|&v| 1 - v).collect();
+    for pet in [1000.0_f32.next_down(), 1000.0, 1000.0_f32.next_up()] {
+        let mut field = climate(grid.cell_count(), 0.0, 0.0, 0.0);
+        for c in cells {
+            field.runoff_mm[c as usize] = 1000.0;
+            field.p_annual_mm[c as usize] = 1000.0;
+            field.pet_annual_mm[c as usize] = pet;
+        }
+        let hydro = settle(&grid, &h, &ocean, &field);
+        assert_eq!(hydro.lakes.len(), 1);
+        let lake = &hydro.lakes[0];
+        assert_eq!(lake.kind, LakeKind::Saline);
+        assert_eq!(lake.level_m, 300.0);
+        assert_eq!(lake.outflow_m3, 0.0);
+    }
+}
+
+#[test]
+fn tied_shoreline_uses_only_the_remaining_water_at_local_loss_rates() {
+    let (grid, mut h, ocean, _) = bowl();
+    let [a, b, c, d] = basin_cells(&grid);
+    h[c as usize] = h[b as usize];
+    let mut field = climate(grid.cell_count(), 0.0, 0.0, 0.0);
+    field.runoff_mm[a as usize] = 1000.0;
+    field.p_annual_mm[a as usize] = 1250.0;
+    field.pet_annual_mm[a as usize] = 750.0;
+    field.pet_annual_mm[b as usize] = 1000.0;
+    field.pet_annual_mm[c as usize] = 2000.0;
+    // The floor supplies half a metre of water to the 70 m shoreline.
+    // A hotter slope above that line cannot consume any of it.
+    let floor = grid.area_m2(a);
+    let fraction = 0.5 * floor / (grid.area_m2(b) + 2.0 * grid.area_m2(c));
+    let area = floor + fraction * (grid.area_m2(b) + grid.area_m2(c));
+    for upland_pet in [0.0, 50_000.0] {
+        field.pet_annual_mm[d as usize] = upland_pet;
+        let hydro = settle(&grid, &h, &ocean, &field);
+        let lake = &hydro.lakes[0];
+        assert_eq!(lake.kind, LakeKind::Saline);
+        assert_eq!(lake.level_m, 70.0);
+        assert!((lake.area_m2 - area).abs() < 1e-12 * area);
+        assert_eq!(lake.volume_m3, 30.0 * floor);
+        assert_eq!(lake.evaporated_m3, floor);
+        assert_eq!(lake.outflow_m3, 0.0);
+        assert_eq!(hydro.lake_id[a as usize], lake.id);
+        for cell in [b, c, d] {
+            assert_eq!(hydro.lake_id[cell as usize], NONE);
+        }
+    }
+}
+
+#[test]
+fn upstream_lake_supplies_only_its_surplus_to_the_lower_basin() {
+    let grid = CubeSphere::new(16, RADIUS).unwrap();
+    let n = grid.cell_count();
+    let mut h = vec![0.0; n];
+    let mut domain = vec![0; n];
+    let id = |x| grid.id(0, x, 8);
+    for x in 1..=7 {
+        for y in 7..=9 {
+            let c = grid.id(0, x, y) as usize;
+            domain[c] = 1;
+            h[c] = 900.0;
+        }
+    }
+    for (x, z) in [40.0, 80.0, 120.0, 20.0, 300.0, 160.0]
+        .into_iter()
+        .enumerate()
+    {
+        h[id(x as u32 + 1) as usize] = z;
+    }
+    let upper = id(6);
+    let lower = id(4);
+    for pet in [200.0, 800.0] {
+        let mut field = climate(n, 0.0, 0.0, 0.0);
+        field.runoff_mm[upper as usize] = 1000.0;
+        field.p_annual_mm[upper as usize] = 1250.0;
+        field.pet_annual_mm[upper as usize] = 750.0;
+        field.pet_annual_mm[lower as usize] = pet;
+        let mut cut = h.clone();
+        let stats = carve(&grid, &mut cut, &domain, &field, &vec![0.0; n], &vec![0; n]);
+        assert_eq!(stats.carved, if pet == 200.0 { 2 } else { 1 });
+        assert!(cut[id(5) as usize] < cut[upper as usize]);
+        assert!(cut[id(5) as usize] > cut[lower as usize]);
+        let surplus = 0.5 * grid.area_m2(upper);
+        let expected = (surplus - f64::from(pet) / 1000.0 * grid.area_m2(lower)).max(0.0);
+        assert_eq!(expected > 0.0, pet == 200.0);
+        let hydro = check_outlet(&grid, &h, &domain, &field, lower, expected);
+        assert_eq!(hydro.lakes.len(), 2);
+        let parent = hydro
+            .lakes
+            .iter()
+            .find(|l| l.minimum_cell == lower)
+            .unwrap();
+        assert_eq!(parent.inflow_m3, surplus);
+        assert!((hydro.discharge_m3s[id(3) as usize] * YEAR - expected).abs() < 0.001);
+    }
+}
+
+#[test]
+fn outlet_without_a_lower_endpoint_leaves_the_bed_and_rim_intact() {
+    let (grid, mut h, domain) = synthetic_basin(0.25);
+    let n = grid.cell_count();
+    let field = climate(n, 1000.0, 1500.0, 750.0);
+    let before = h.clone();
+    let stats = carve(&grid, &mut h, &domain, &field, &vec![0.0; n], &vec![0; n]);
+    assert_eq!(stats.carved, 0);
+    assert_eq!(h, before);
+    let ocean: Vec<_> = domain.iter().map(|&v| 1 - v).collect();
+    assert!(settle(&grid, &h, &ocean, &field).lakes[0].outflow_m3 > 0.0);
+}
+
+fn assert_flow_paths(grid: &CubeSphere, h: &[f32], ocean: &[u8], hydro: &crate::Hydrology) {
+    let mut seen = vec![false; grid.cell_count()];
+    for &c in &hydro.pop_order {
+        let i = c as usize;
+        assert!(!seen[i]);
+        let r = hydro.receiver[i];
+        if r != c {
+            assert!(grid.neighbors(c).contains(&r));
+            assert!(seen[r as usize]);
+            if ocean[i] == 0 && hydro.lake_id[i] == NONE && hydro.discharge_m3s[i] > 0.0 {
+                assert!(h[r as usize] <= h[i] + 0.001, "uphill {c} -> {r}");
+            }
+        }
+        seen[i] = true;
+    }
+    assert!(seen.iter().zip(ocean).all(|(&seen, &sea)| seen || sea != 0));
+
+    // A dry saddle cannot join disconnected areas under one lake ID.
+    seen.fill(false);
+    let mut stack = Vec::new();
+    for lake in &hydro.lakes {
+        assert_eq!(hydro.lake_id[lake.minimum_cell as usize], lake.id);
+        stack.push(lake.minimum_cell);
+        seen[lake.minimum_cell as usize] = true;
+        while let Some(c) = stack.pop() {
+            for nb in grid.neighbors(c) {
+                if nb != NONE && !seen[nb as usize] && hydro.lake_id[nb as usize] == lake.id {
+                    seen[nb as usize] = true;
+                    stack.push(nb);
+                }
+            }
+        }
+    }
+    assert!(hydro
+        .lake_id
+        .iter()
+        .zip(seen)
+        .all(|(&id, visited)| id == NONE || visited));
+}
+
+// The inner saddle can be reached long before the combined lake can
+// reach the outer sill. Local runoff must stay on its side until then.
+#[test]
+fn inner_saddle_transfers_only_surplus_and_outer_sill_counts_both_beds() {
+    let grid = CubeSphere::new(16, RADIUS).unwrap();
+    let n = grid.cell_count();
+    let id = |x| grid.id(0, x, 8);
+    let mut h = vec![0.0; n];
+    let mut domain = vec![0; n];
+    for x in 1..=8 {
+        for y in 7..=9 {
+            let c = grid.id(0, x, y) as usize;
+            h[c] = 900.0;
+            domain[c] = 1;
+        }
+    }
+    for (x, z) in [40.0, 80.0, 300.0, 20.0, 140.0, 50.0, 40.0]
+        .into_iter()
+        .enumerate()
+    {
+        h[id(x as u32 + 1) as usize] = z;
+    }
+    let ocean: Vec<_> = domain.iter().map(|&v| 1 - v).collect();
+    let left = id(4);
+    let right = id(7);
+    let saddle = id(5);
+    for (wet, dry) in [(left, right), (right, left)] {
+        let mut field = climate(n, 0.0, 0.0, 0.0);
+        field.runoff_mm[wet as usize] = 1000.0;
+        field.p_annual_mm[wet as usize] = 1250.0;
+        field.pet_annual_mm[wet as usize] = 750.0;
+        field.pet_annual_mm[dry as usize] = 3000.0;
+        let hydro = settle(&grid, &h, &ocean, &field);
+        assert_flow_paths(&grid, &h, &ocean, &hydro);
+        let donor = hydro.lakes.iter().find(|l| l.minimum_cell == wet).unwrap();
+        let recipient = hydro.lakes.iter().find(|l| l.minimum_cell == dry).unwrap();
+        let excess = 0.5 * grid.area_m2(wet);
+        assert_eq!(donor.spill_cell, saddle);
+        assert_eq!(donor.level_m, 140.0);
+        assert_eq!(donor.outflow_m3, excess);
+        assert_eq!(recipient.inflow_m3, excess);
+        assert_eq!(recipient.kind, LakeKind::SaltFlat);
+        assert_eq!(hydro.discharge_m3s[id(3) as usize], 0.0);
+        let mut cut = h.clone();
+        let stats = carve(&grid, &mut cut, &domain, &field, &vec![0.0; n], &vec![0; n]);
+        assert_eq!(stats.carved, 0);
+        assert_eq!(cut, h);
+        // The saddle itself is underwater at the outer sill.
+        field.pet_annual_mm[dry as usize] = 0.0;
+        field.pet_annual_mm[saddle as usize] = 200.0;
+        let expected = excess - 0.2 * grid.area_m2(saddle);
+        let full = check_outlet(&grid, &h, &domain, &field, left, expected);
+        assert_eq!(full.lakes.len(), 1);
+        assert_eq!(full.lakes[0].level_m, 300.0);
+    }
+}
+
+#[test]
+fn separate_bowls_at_the_same_spill_do_not_share_runoff() {
+    let grid = CubeSphere::new(16, RADIUS).unwrap();
+    let n = grid.cell_count();
+    let mut h = vec![800.0; n];
+    let mut ocean = vec![0; n];
+    let mouth = grid.id(0, 0, 8);
+    ocean[mouth as usize] = 1;
+    h[mouth as usize] = 0.0;
+    let spill = grid.id(0, 1, 8);
+    h[spill as usize] = 300.0;
+    let wet = grid.id(0, 2, 7);
+    let dry = grid.id(0, 2, 9);
+    h[wet as usize] = 50.0;
+    h[dry as usize] = 10.0;
+    let mut field = climate(n, 0.0, 0.0, 0.0);
+    field.runoff_mm[wet as usize] = 1000.0;
+    field.p_annual_mm[wet as usize] = 1000.0;
+    field.pet_annual_mm[dry as usize] = 5000.0;
+    let hydro = settle(&grid, &h, &ocean, &field);
+    assert_eq!(hydro.lakes.len(), 1);
+    assert_eq!(hydro.lakes[0].minimum_cell, wet);
+    assert_eq!(hydro.lakes[0].outflow_m3, grid.area_m2(wet));
+    assert_eq!(hydro.lake_id[dry as usize], NONE);
+    assert_flow_paths(&grid, &h, &ocean, &hydro);
+}
+
+#[test]
+fn three_beds_on_tied_passes_share_only_the_available_overflow() {
+    let grid = CubeSphere::new(16, RADIUS).unwrap();
+    let n = grid.cell_count();
+    let id = |x| grid.id(0, x, 8);
+    let mut h = vec![800.0; n];
+    let mut ocean = vec![0; n];
+    ocean[id(0) as usize] = 1;
+    for (x, z) in [0.0, 300.0, 40.0, 100.0, 20.0, 100.0, 50.0]
+        .into_iter()
+        .enumerate()
+    {
+        h[id(x as u32) as usize] = z;
+    }
+    // One metre of loss per orbit on every flooded square metre.
+    // The centre feeds both sides and partly wets the flat passes.
+    let mut field = climate(n, 0.0, 0.0, 1000.0);
+    let centre = id(4) as usize;
+    field.runoff_mm[centre] = 3950.0;
+    field.p_annual_mm[centre] = 3950.0;
+    let hydro = settle(&grid, &h, &ocean, &field);
+    assert_flow_paths(&grid, &h, &ocean, &hydro);
+    assert_eq!(hydro.lakes.len(), 3);
+    let donor = &hydro.lakes[hydro.lake_id[centre] as usize];
+    let required = grid.area_m2(id(2)) + grid.area_m2(id(6));
+    assert!((donor.outflow_m3 - required).abs() < 1e-10 * required);
+    for lake in &hydro.lakes {
+        assert_eq!(lake.level_m, 100.0);
+        assert!((lake.area_m2 - lake.evaporated_m3).abs() < 1e-10 * lake.area_m2);
+    }
+    let (input, export, lost) = balance(&grid, &ocean, &field.runoff_mm, &hydro, YEAR);
+    assert_eq!(export, 0.0);
+    assert!((input - lost).abs() < 1e-10 * input);
+}
+
+#[test]
+fn tied_saddles_conserve_water_without_zero_depth_fresh_lakes() {
+    let grid = CubeSphere::new(8, RADIUS).unwrap();
+    let n = grid.cell_count();
+    // Quantized relief forces multiple saddles to meet at the same level.
+    let mut x = 1043u64;
+    let mut rand = || {
+        x = x.wrapping_mul(6364136223846793005).wrapping_add(1);
+        (x >> 32) as u32
+    };
+    for trial in 0..64 {
+        let mut h = vec![0.; n];
+        let mut ocean = vec![1; n];
+        let mut field = climate(n, 0., 0., 0.);
+        for i in 0..64 {
+            h[i] = if i % 8 == 0 || i % 8 == 7 || i / 8 == 0 || i / 8 == 7 {
+                12.0
+            } else {
+                1.0 + (rand() % 5) as f32
+            };
+            ocean[i] = 0;
+            field.runoff_mm[i] = (rand() % 3) as f32 * 50.;
+            field.p_annual_mm[i] = field.runoff_mm[i];
+            field.pet_annual_mm[i] = if trial < 32 {
+                200.0
+            } else {
+                (rand() % 5) as f32 * 150.0
+            };
+        }
+        let hydro = settle(&grid, &h, &ocean, &field);
+        assert!(
+            hydro
+                .lakes
+                .iter()
+                .all(|l| l.kind == LakeKind::SaltFlat || l.volume_m3 > 0.),
+            "zero-volume wet lake in terrain {trial}"
+        );
+        assert_flow_paths(&grid, &h, &ocean, &hydro);
+        if trial < 32 {
+            for lake in &hydro.lakes {
+                if lake.kind != LakeKind::SaltFlat {
+                    assert!(
+                        (0.2 * lake.area_m2 - lake.evaporated_m3).abs() < 1e-9 * lake.inflow_m3,
+                        "shoreline loss on terrain {trial}: {lake:?}"
+                    );
+                }
+            }
+        }
+        let (input, output, lost) = balance(&grid, &ocean, &field.runoff_mm, &hydro, YEAR);
+        assert!(
+            (input - output - lost).abs() < 1e-9 * input,
+            "{trial} input {input} export {output} losses {lost}"
+        );
+    }
+}
+
+/// A through-cut needs a surplus and no geological exemption.
 #[test]
 fn breach_rule_drains_overflowing_basins_only() {
-    // Wet and shallow: floor 200, spill 300, 100 m deep.
-    let (grid, mut h, domain, runoff, _) = synthetic_basin(200.0);
-    let n = grid.cell_count();
-    let index = DomainIndex::full(n);
-    let mut scratch = RoutingScratch::with_index(&index);
-    let _ = route(&grid, &h, &domain, None, &mut scratch, None);
-    let uplift = vec![0.0f32; n];
-    let carved = scratch.carve_overflow_outlets(
-        &index,
-        &mut h,
-        &uplift,
-        Some((&runoff, &vec![0.0f32; n])),
-        None,
-    );
-    assert_eq!(carved.carved, 1, "wet shallow basin should be breached");
-    let lowest = basin_cells(&grid)
-        .iter()
-        .map(|&cell| h[cell as usize])
-        .fold(f32::INFINITY, f32::min);
-    assert!(
-        lowest < 200.0,
-        "outlet must cut below the basin floor, got {lowest}"
-    );
-    let ocean: Vec<u8> = domain.iter().map(|flag| 1 - *flag).collect();
-    let climate = climate_runoff(&vec![1000.0f32; n], 100.0, 0.0);
-    let hydro = settle(&grid, &h, &ocean, &climate);
-    assert!(hydro.lakes.is_empty(), "drained basin must not hold a lake");
+    for floor in [200.0, 50.0] {
+        let (grid, mut h, domain) = synthetic_basin(floor);
+        let ocean: Vec<_> = domain.iter().map(|&v| 1 - v).collect();
+        let n = grid.cell_count();
+        let field = climate(n, 1000.0, 1500.0, 750.0);
+        let uplift = vec![0.0; n];
+        let ice = vec![0; n];
+        for glacial in [false, true] {
+            let mut shift = uplift.clone();
+            let mut cover = ice.clone();
+            let c = basin_cells(&grid)[0] as usize;
+            if glacial {
+                cover[c] = 1;
+            } else {
+                shift[c] = -1e-3;
+            }
+            let mut protected = h.clone();
+            let stats = carve(&grid, &mut protected, &domain, &field, &shift, &cover);
+            assert_eq!(stats.kept_glacial, u32::from(glacial));
+            assert_eq!(stats.kept_subsiding, u32::from(!glacial));
+            assert_eq!(stats.carved, 0);
+            assert_eq!(protected, h);
+            assert_eq!(settle(&grid, &protected, &ocean, &field).lakes.len(), 1);
+        }
+        let arid = climate(n, 5.0, 100.0, 3000.0);
+        let mut dry = h.clone();
+        let stats = carve(&grid, &mut dry, &domain, &arid, &uplift, &ice);
+        assert_eq!(stats.kept_arid, 1);
+        assert_eq!(stats.carved, 0);
+        assert_eq!(dry, h);
+        let hydro = settle(&grid, &dry, &ocean, &arid);
+        assert_eq!(hydro.lakes.len(), 1);
+        assert!(matches!(
+            hydro.lakes[0].kind,
+            LakeKind::Saline | LakeKind::SaltFlat
+        ));
 
-    // Wet and deep: floor 50, spill 300, 250 m deep. Depth is no defence.
-    let (grid, mut h, domain, runoff, _) = synthetic_basin(50.0);
-    let n = grid.cell_count();
-    let index = DomainIndex::full(n);
-    let mut scratch = RoutingScratch::with_index(&index);
-    let _ = route(&grid, &h, &domain, None, &mut scratch, None);
-    let uplift = vec![0.0f32; n];
-    let carved = scratch.carve_overflow_outlets(
-        &index,
-        &mut h,
-        &uplift,
-        Some((&runoff, &vec![0.0f32; n])),
-        None,
-    );
-    assert_eq!(
-        carved.carved, 1,
-        "wet deep basin must drain when it overflows"
-    );
-    let lowest = basin_cells(&grid)
-        .iter()
-        .map(|&cell| h[cell as usize])
-        .fold(f32::INFINITY, f32::min);
-    assert!(
-        lowest < 50.0,
-        "outlet must cut below the deep basin floor, got {lowest}"
-    );
-
-    // Wet and deep, but actively subsiding: keep the rift lake.
-    let (grid, mut h, domain, runoff, _) = synthetic_basin(50.0);
-    let n = grid.cell_count();
-    let index = DomainIndex::full(n);
-    let mut scratch = RoutingScratch::with_index(&index);
-    let _ = route(&grid, &h, &domain, None, &mut scratch, None);
-    let mut uplift = vec![0.0f32; n];
-    for cell in basin_cells(&grid) {
-        uplift[cell as usize] = -1.0e-3;
+        let stats = carve(&grid, &mut h, &domain, &field, &uplift, &ice);
+        assert_eq!(stats.carved, 1);
+        assert!(h[basin_cells(&grid)[0] as usize] < floor);
+        assert!(settle(&grid, &h, &ocean, &field).lakes.is_empty());
     }
-    let carved = scratch.carve_overflow_outlets(
-        &index,
-        &mut h,
-        &uplift,
-        Some((&runoff, &vec![0.0f32; n])),
-        None,
-    );
-    assert_eq!(carved.kept_subsiding, 1, "subsiding basin must be kept");
-    assert_eq!(carved.carved, 0);
-    let ocean: Vec<u8> = domain.iter().map(|flag| 1 - *flag).collect();
-    let climate = climate_runoff(&vec![1000.0f32; n], 100.0, 0.0);
-    let hydro = settle(&grid, &h, &ocean, &climate);
-    assert_eq!(hydro.lakes.len(), 1, "subsiding basin keeps its lake");
-
-    // Wet and deep, but glacially overdeepened: keep the glacial lake.
-    let (grid, mut h, domain, runoff, _) = synthetic_basin(50.0);
-    let n = grid.cell_count();
-    let index = DomainIndex::full(n);
-    let mut scratch = RoutingScratch::with_index(&index);
-    let _ = route(&grid, &h, &domain, None, &mut scratch, None);
-    let uplift = vec![0.0f32; n];
-    let mut glaciated = vec![0u8; n];
-    for cell in basin_cells(&grid) {
-        glaciated[cell as usize] = 1;
-    }
-    let carved = scratch.carve_overflow_outlets(
-        &index,
-        &mut h,
-        &uplift,
-        Some((&runoff, &vec![0.0f32; n])),
-        Some(&glaciated),
-    );
-    assert_eq!(carved.kept_glacial, 1, "glacial basin must be kept");
-    assert_eq!(carved.carved, 0);
-    let ocean: Vec<u8> = domain.iter().map(|flag| 1 - *flag).collect();
-    let climate = climate_runoff(&vec![1000.0f32; n], 100.0, 0.0);
-    let hydro = settle(&grid, &h, &ocean, &climate);
-    assert_eq!(hydro.lakes.len(), 1, "glacial basin keeps its lake");
-
-    // Arid and shallow: floor 200, spill 300, but evaporation wins.
-    let (grid, mut h, domain, _, _) = synthetic_basin(200.0);
-    let n = grid.cell_count();
-    let index = DomainIndex::full(n);
-    let mut scratch = RoutingScratch::with_index(&index);
-    let _ = route(&grid, &h, &domain, None, &mut scratch, None);
-    let runoff = vec![5.0f32; n];
-    let evap = vec![10.0f32; n];
-    let uplift = vec![0.0f32; n];
-    let carved =
-        scratch.carve_overflow_outlets(&index, &mut h, &uplift, Some((&runoff, &evap)), None);
-    assert_eq!(carved.kept_arid, 1, "arid basin must not be breached");
-    assert_eq!(carved.carved, 0);
-    let ocean: Vec<u8> = domain.iter().map(|flag| 1 - *flag).collect();
-    let climate = climate_runoff(&runoff, 100.0, 3000.0);
-    let hydro = settle(&grid, &h, &ocean, &climate);
-    assert_eq!(hydro.lakes.len(), 1, "arid basin keeps a lake");
-    assert!(
-        matches!(hydro.lakes[0].kind, LakeKind::Saline | LakeKind::SaltFlat),
-        "arid lake should be saline or a salt flat, got {:?}",
-        hydro.lakes[0].kind
-    );
 }
 
 fn balance(
@@ -382,7 +757,12 @@ fn orbital_lake_losses_are_subtracted_before_converting_to_discharge() {
             planet,
             ..WorldSettings::default()
         };
-        let mut field = climate(grid.cell_count(), 0.0, 0.0, (250.0 * years) as f32);
+        let mut field = climate(
+            grid.cell_count(),
+            0.0,
+            (1250.0 * years) as f32,
+            (500.0 * years) as f32,
+        );
         for cell in basin_cells(&grid) {
             field.runoff_mm[cell as usize] = (1000.0 * years) as f32;
         }
@@ -481,6 +861,7 @@ fn orbital_budget_closes_across_planet_sizes_and_climates() {
             .lake_id
             .iter()
             .all(|&id| id == NONE || (id as usize) < w.hydrology.lakes.len()));
+        assert_flow_paths(&w.grid, &w.elevation_m, &w.ocean, &w.hydrology);
         assert_discharge_monotone(&w.hydrology);
     }
 }
@@ -534,7 +915,7 @@ fn closed_basin_fills_drains_or_turns_saline() {
     for cell in pit {
         wet_mm[cell as usize] = 5000.0;
     }
-    let wet = climate_runoff(&wet_mm, 4000.0, 5000.0);
+    let wet = climate_runoff(&wet_mm, 6000.0, 2000.0);
     let full = settle(&grid, &h, &ocean, &wet);
     assert_eq!(full.lakes.len(), 1);
     let lake = &full.lakes[0];
@@ -554,7 +935,7 @@ fn closed_basin_fills_drains_or_turns_saline() {
     for cell in pit {
         low_mm[cell as usize] = 500.0;
     }
-    let low = climate_runoff(&low_mm, 0.0, 1000.0);
+    let low = climate_runoff(&low_mm, 500.0, 1000.0);
     let salt = settle(&grid, &h, &ocean, &low);
     assert_eq!(salt.lakes.len(), 1);
     let lake = &salt.lakes[0];
@@ -566,16 +947,8 @@ fn closed_basin_fills_drains_or_turns_saline() {
         "level {}",
         lake.level_m
     );
-    let target = lake.inflow_m3 / 1.0;
-    let slack = (0..n)
-        .filter(|cell| salt.lake_id[*cell] == lake.id)
-        .map(|cell| grid.area_m2(cell as u32))
-        .fold(0.0, f64::max);
-    assert!(
-        (lake.area_m2 - target).abs() <= slack + 1.0,
-        "area {} target {target} slack {slack}",
-        lake.area_m2
-    );
+    // Each square metre of open water costs one extra m³ per orbit.
+    assert!((lake.area_m2 - lake.inflow_m3).abs() <= 1e-12 * lake.inflow_m3);
     assert_eq!(lake.outflow_m3, 0.0);
 
     for (label, field, hydro) in [("wet", &wet, &full), ("salt", &low, &salt)] {
@@ -608,7 +981,7 @@ fn lake_minimum_cell_is_the_lowest_cell_not_the_smallest_id() {
     for cell in pit {
         wet_mm[cell as usize] = 5000.0;
     }
-    let wet = climate_runoff(&wet_mm, 4000.0, 5000.0);
+    let wet = climate_runoff(&wet_mm, 6000.0, 2000.0);
     let full = settle(&grid, &h, &ocean, &wet);
     assert_eq!(full.lakes.len(), 1);
     assert_eq!(full.lakes[0].spill_cell, spill);
@@ -627,7 +1000,7 @@ fn lake_minimum_cell_is_the_lowest_cell_not_the_smallest_id() {
     for cell in pit {
         low_mm[cell as usize] = 500.0;
     }
-    let low = climate_runoff(&low_mm, 0.0, 1000.0);
+    let low = climate_runoff(&low_mm, 500.0, 1000.0);
     let salt = settle(&grid, &h, &ocean, &low);
     assert_eq!(salt.lakes.len(), 1);
     assert_eq!(salt.lakes[0].minimum_cell, grid.id(0, 4, 1));

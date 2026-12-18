@@ -1288,35 +1288,46 @@ fn floods(input: &HazardIn<'_>, extreme_rain: &[u8]) -> Vec<u8> {
     let grid = input.grid;
     let hydro = input.hydrology;
     let n = grid.cell_count();
+    // Memoize each downstream path once. The settlement traversal
+    // can be released before the hazard fields are allocated.
+    // One-based IDs leave untouched ocean pages zeroed.
     let mut river = vec![0u32; n];
-    for &cell in &hydro.pop_order {
-        let c = cell as usize;
-        if c >= n {
+    for start in 0..n {
+        if input.ocean[start] == 1 || river[start] != 0 {
             continue;
         }
-        if input.ocean[c] == 1 {
-            river[c] = cell;
-            continue;
-        }
-        let discharge = hydro.discharge_m3s[c];
-        let is_river = hydro.lake_id[c] == NONE && input.settings.is_river_flow(discharge);
-        river[c] = if is_river {
-            cell
-        } else {
-            let receiver = hydro.receiver[c] as usize;
-            if receiver < n && receiver != c {
-                river[receiver]
-            } else {
-                cell
+        let mut c = start;
+        let source = loop {
+            if river[c] != 0 {
+                break river[c] - 1;
             }
+            if input.ocean[c] == 1
+                || (hydro.lake_id[c] == NONE
+                    && input.settings.is_river_flow(hydro.discharge_m3s[c]))
+            {
+                break c as u32;
+            }
+            let next = hydro.receiver[c] as usize;
+            if next >= n || next == c {
+                break c as u32;
+            }
+            c = next;
         };
+        c = start;
+        while river[c] == 0 {
+            river[c] = source + 1;
+            if c == source as usize {
+                break;
+            }
+            c = hydro.receiver[c] as usize;
+        }
     }
     let mut flood = vec![0u8; n];
     flood.par_iter_mut().enumerate().for_each(|(cell, slot)| {
         if input.ocean[cell] == 1 || hydro.lake_id[cell] != NONE {
             return;
         }
-        let source = river[cell] as usize;
+        let source = (river[cell] - 1) as usize;
         let delta = f64::from(input.elevation[cell]) - f64::from(input.elevation[source]);
         if delta < 0.0 {
             // Below the inherited drainage is a depression floor, not a river

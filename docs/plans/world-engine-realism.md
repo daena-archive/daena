@@ -1185,24 +1185,160 @@ through their duration.
 
 ### 2. Reconcile lake and outlet decisions
 
-Three decisions use different approximations. A matched-basin experiment
-can separate those differences from changes in terrain and rainfall.
+**Implemented.** [Erosion routing](../../crates/daena-worldgen/src/routing.rs),
+permanent outlet cuts and [lake settlement](../../crates/daena-worldgen/src/hydrology.rs)
+now share a [water budget](../../crates/daena-worldgen/src/water.rs).
+Previously routing sampled evaporation at the pit, carving summed depths
+over a catchment and settlement averaged the precipitation deficit by
+cell count. The outlet pass also read old pit ranges after the routing
+stack had been reordered.
 
-| Decision | Current calculation |
-| --- | --- |
-| [Depression routing](../../crates/daena-worldgen/src/routing.rs) | Area-weighted runoff plus upstream overflow, against pit evaporation times area below the pass. |
-| [Outlet carving](../../crates/daena-worldgen/src/routing.rs) | Sum of runoff depth minus evaporation depth over the segment, without cell areas. |
-| [Final lake settlement](../../crates/daena-worldgen/src/hydrology.rs) | Routed inflow against the mean precipitation deficit by cell count times the full depression area. |
+For a given sill and catchment, accumulate local runoff times cell area
+plus the surplus from upstream lakes. Land runoff R already contains
+precipitation P minus actual evapotranspiration AET. A flooded cell
+contributes P − PET, so its additional loss is R + PET − P, or PET − AET.
+Charge this loss once, weighted by the area below the sill. Both stages
+ignore elevation differences of 1 mm or less. Only a positive balance
+beyond input precision spills. Erosion compares volumes per Julian year
+and published lake fluxes cover one orbit. `Lake.evaporated_m3` reports
+the additional loss against the runoff budget.
 
-Use one fixed elevation, spill height and climate for all three. Compare
-local inflow, upstream overflow, loss over the flooded area and downstream
-outflow in m³ per orbit. Test unequal cell areas, dry slopes around a wet
-floor, nested basins and exact balance. Define where precipitation and
-runoff enter so flooded cells contribute water once. Agree on a shared
-overflow criterion before applying the separate geological decision to
-cut an outlet. Preserve subsiding and glacial basins. Revisit seed 5 with
-wet area, salt-flat footprint, volume, depth and outlet changes reported
-separately. Lake counts are diagnostics.
+A closed lake fills by elevation band with a fractional shoreline at zero
+depth. Its area can exceed the area of fully submerged cells in the mask.
+The salt-flat footprint represents one dry bottom cell with zero storage.
+Exact balance at the sill is closed. The fresh/saline label describes
+drainage, without tracking salt concentrations.
+
+An inner pass below the outer sill is submerged when the whole basin
+overflows. Routing charges loss on the combined footprint at that level,
+including deficits across the pass. A higher upstream lake supplies only
+its surplus. Before permanent cuts the engine rebuilds catchments on the
+finished erosion surface. It checks subsidence and ice by submerged area
+and requires a descending path to a lower cell without cutting protected
+beds. At n = 32 the erosion schedule has no climate input and leaves pits
+for settlement. The erosion and published stages use different terrain,
+sea levels and climate, so their outlet counts can differ.
+
+The priority flood now visits each connected bed below a sill as a block.
+Disconnected beds draining to the same cell keep separate budgets. For
+a partially filled depression, sweep cells from low to high and record
+the saddles that join local minima. Route runoff down exposed slopes.
+Resolve the highest divides first, delivering only available overflow
+into the receiving branch. A submerged divide permits a common lake.
+A dry pass can carry runoff without creating a zero-depth fresh lake.
+Closed lakes terminate the water receiver graph. The filled terrain
+still records the potential priority-flood surface.
+
+On a flat, start at cells with downhill neighbours and work inward.
+At equal-height passes, split the beds until the common shoreline is
+submerged. Compute fractional area from the entire connected elevation
+band. If one lake feeds multiple basins across a level divide, the
+receiver graph represents the primary outlet. The other transfers enter
+the receiving cells directly. The lake's reported outflow includes both.
+
+[Matched basin tests](../../crates/daena-worldgen/src/tests/hydrology.rs)
+cover unequal areas, dry slopes, exact balance, two-way transfer at an
+inner saddle, a shared outlet between disconnected beds, tied shorelines,
+blocked channels and geological exemptions. The review also checked
+connectivity and area against evaporation on 2,500 small terrains with
+uniform loss and 10,000 with variable loss. The focused suite retains
+64 small cases and a three-basin example with two equal-height passes.
+
+#### Lake and outlet measurements
+
+The following pairs compare **the first lake implementation → reviewed
+implementation** on the same orbital baseline (`6573bc9`). The release
+CLI ran with six threads and no rendered layers. Earthlike seed 5 uses
+n = 512. The other worlds use seed 7 at n = 256. The two-year Earthlike
+orbit has star mass 0.25 and eccentricity 0.3.
+
+| World | Wet area km² | Salt flats km² | Volume km³ | Maximum depth m |
+| --- | ---: | ---: | ---: | ---: |
+| Earthlike | 4,474,028 → 12,033,103 | 5,568 → 7,489 | 606,708 → 853,982 | 1,205 → 1,089 |
+| Desert | 5,176,783 → 5,924,416 | 142,987 → 208,319 | 869,832 → 1,058,493 | 1,609 → 1,630 |
+| Frozen | 1,280,839 → 3,979,556 | 58,977 → 73,297 | 194,034 → 643,886 | 1,651 → 1,547 |
+| Two-year orbit | 2,046,542 → 2,383,126 | 6,426 → 3,682 | 503,509 → 357,217 | 1,746 → 1,857 |
+
+| World | Permanent cuts | Lakes with outflow | Wet lakes ≥100,000 km² | Largest lake km² |
+| --- | ---: | ---: | ---: | ---: |
+| Earthlike | 676 → 674 | 48 → 91 | 5 → 18 | 1,853,018 → 4,150,375 |
+| Desert | 123 → 87 | 31 → 53 | 10 → 13 | 1,465,778 → 1,459,327 |
+| Frozen | 41 → 16 | 28 → 27 | 5 → 7 | 308,839 → 1,349,083 |
+| Two-year orbit | 87 → 78 | 17 → 27 | 4 → 5 | 632,667 → 821,796 |
+
+For comparison, the original orbital baseline had 7,347,507, 6,168,165,
+1,586,620 and 3,402,262 km² of wet area respectively. Its cut counts
+(88, 9, 0 and 15) included attempts without a through-channel.
+
+On seed 5 the first implementation grouped three disconnected bodies
+into its largest lake. Five lake IDs had multiple components, 14 links
+jumped to non-neighbours and 395 dry river cells at or above 100 m³/s
+routed uphill. All three counts fell to zero. The reviewed world's
+largest lake is connected and spills at 55.34 m. Of 3,861.8 km³/orbit
+of runoff entering its budget, 173.4 km³/orbit crosses the sill. The
+large change in wet area also reflects changed erosion. The steady
+flux balance does not establish whether the bed geometry, infill or
+time required to fill the lake is realistic.
+
+The nine-world diagnostic checked those three spatial conditions and
+ocean export plus lake losses against runoff. Maximum relative budget
+error was 2.11 × 10⁻¹⁴. It included Earthlike at both resolutions, Desert,
+Frozen, Hothouse and Archipelago, plus three n = 128 worlds varying
+radius (1,000–20,000 km), land fraction (0.1–0.8), rotation (8–96 hours),
+tilt (0–80°), temperature offset (−15 to +12 °C) and orbital period.
+All nine had connected lake masks, neighbouring links and no positive
+dry flow climbing more than 1 mm.
+
+Medians of three alternating release pairs per case and nine for the
+two-year orbit, measured before the follow-up fix for flat passes. Peak
+resident memory comes from macOS `/usr/bin/time -l` in decimal MB. The
+follow-up release check reproduced the same terrain and hydrology hashes
+and lake measurements in all four cases.
+
+| World | Generation ms | Final erosion level ms | Final routing ms | Hydrology ms | Peak MB |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Earthlike | 1,259.79 → 1,214.67 | 230.93 → 206.30 | 74.73 → 66.72 | 10.46 → 17.77 | 286.13 → 284.21 |
+| Desert | 939.72 → 865.59 | 155.70 → 141.47 | 36.05 → 30.77 | 4.05 → 6.61 | 130.11 → 126.86 |
+| Frozen | 856.53 → 816.76 | 96.83 → 88.46 | 20.84 → 18.86 | 2.49 → 3.55 | 127.71 → 126.68 |
+| Two-year orbit | 761.86 → 725.50 | 90.84 → 81.27 | 23.37 → 18.86 | 2.87 → 3.02 | 125.42 → 126.27 |
+
+Resolving inner saddles costs 0.15–7.31 ms in hydrology. Building donor
+lists directly from receiver links and reusing the pass traversal saves
+time across erosion levels. The flood heap stores only the dry frontier.
+The settlement order also serves as the bed queue and is released before
+hazards. For the two-year orbit the peak RSS ranges overlapped (122.60–128.79
+and 121.21–131.32 MB). The difference of medians was +0.85 MB and the
+median paired difference was −0.16 MB.
+
+#### Open investigation — basin geometry, sediment infill and filling times
+
+Use the two largest Earthlike seed 5 lakes at n = 512 as starting cases.
+Keep the accepted bed, sea datum, climate, spill paths and per-orbit
+budgets as controls. Repeat on a cold glacial basin, a subsiding rift
+and an arid closed depression. Report individual basins by location
+and overlap even if their IDs change.
+
+1. **Basin geometry.** Compare the bed before outlet cuts, after cuts
+   and after the sea-level shift. Trace divides, inner saddles, shoreline
+   connectivity and the lowest route to the ocean. Plot area and volume
+   against water level. Check depth, elongation and spill elevation at
+   adjacent resolutions to identify narrow artificial barriers or cuts.
+2. **Sediment infill.** Start with a fixed bed and prescribed sediment
+   input, then use [C2](#phase-c-interacting-physical-systems). Track dry
+   mass delivered, retained, remobilised and exported. Convert deposition
+   to bed height with explicit bulk density and recompute storage and
+   outlets. Separate infill from tectonic subsidence and glacial excavation.
+3. **Filling times.** Integrate stored volume from empty and partially
+   filled initial states with level-dependent evaporation and catchment
+   inflow. Update the wetted footprint at each saddle and pass only
+   overflow downstream. Compare first spill, equilibrium or dry-out
+   times against the duration of the forcing. Report planetary orbits
+   and elapsed years. A volume divided by today's spill rate cannot
+   recover a filling history.
+
+Check mass closure, convergence with smaller timesteps and sensitivity
+to wet and dry intervals. Keep the steady-state lake results as a
+reference until a transient model has a defensible starting inventory.
 
 ### 3. Next major feature and follow-up work
 
@@ -1242,11 +1378,9 @@ and peak memory alongside the physical results. Keep versions unchanged.
    the storm-track moisture flux and examine basin-specific subtropical
    winds and cool eastern-boundary currents. Check both coastal strips and
    the continental interior, including dry-belt edges.
-3. **Lake balance.** Compare the runoff-minus-evaporation sum used by
-   [outlet carving](../../crates/daena-worldgen/src/routing.rs) with
-   [lake settlement](../../crates/daena-worldgen/src/hydrology.rs) for the
-   same basins. Check seed 5, lake depth and elongation, then evaluate
-   sediment infill. Protect deep glacial and tectonic lakes.
+3. **Lakes.** Follow the [basin geometry, sediment infill and filling
+   times investigation](#open-investigation--basin-geometry-sediment-infill-and-filling-times).
+   Protect deep glacial and tectonic lakes.
 4. **Tectonics and coasts.** Inspect boundary curvature and crust placement
    before another island experiment. Measure both island size classes,
    rift shapes, shelf widths by margin type and highland area together.
@@ -1427,9 +1561,8 @@ and permeability partition rainfall into runoff, evaporation and drainage.
 Check mass and water balances on bare, saturated, frozen and arid slopes.
 Avoid counting infiltration as both immediate runoff and stored water.
 
-**C2. Sediment transport and deposition.** First reconcile the basin
-budgets used by [outlet carving](../../crates/daena-worldgen/src/routing.rs)
-and [lake settlement](../../crates/daena-worldgen/src/hydrology.rs).
+**C2. Sediment transport and deposition.** Start from the
+[shared lake and outlet budget](#2-reconcile-lake-and-outlet-decisions).
 Use the receiver graph in upstream-to-downstream order. Route mobile
 sediment under a transport limit based on flow, slope and material.
 Deposit excess in channels and lakes. Record ocean export explicitly

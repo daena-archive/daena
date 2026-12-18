@@ -2598,11 +2598,11 @@ mod tests {
             derived_geojson: generated.derived_geojson().to_string(),
             hashes: generated.hashes(),
         };
-        // Ocean currents redistribute heat and ice, changing rainfall,
-        // erosion and downstream products included in this n=64 digest.
+        // Area-weighted lake losses and rechecking the eroded spill
+        // geometry change the n=64 surface and its derived products.
         assert_eq!(
             digest(&derived),
-            1_631_020_282_713_384_433,
+            10_889_354_688_478_190_254,
             "build_world_products output changed; regenerate only with a written reason"
         );
     }
@@ -2739,14 +2739,16 @@ mod tests {
         let world_settings = settings(32).world_settings().unwrap();
         let world = worldgen::generate(&world_settings, &mut worldgen::NoProgress).unwrap();
         let hashes = world.generation_hashes();
-        assert_eq!(hashes.elevation_mm, 14_057_032_883_735_868_487);
+        // At n=32 no climate runs during erosion, so there is no measured
+        // surplus to justify a permanent cut. Leaving those pits intact
+        // changes elevation and all surface-derived hashes. Hydrology also
+        // routes closed beds to their own minima across exposed saddles.
+        assert_eq!(hashes.elevation_mm, 10_401_229_943_507_827_804);
         assert_eq!(hashes.tectonics, 2_178_534_385_459_862_412);
-        // At n=32 there is no climate-driven erosion pass. Upper-ocean
-        // currents change climate and its derived fields.
-        assert_eq!(hashes.climate, 17_186_103_644_649_667_922);
-        assert_eq!(hashes.hydrology, 14_084_552_599_350_618_893);
-        assert_eq!(hashes.biome, 3_863_366_539_183_396_428);
-        assert_eq!(hashes.hazards, 11_652_430_134_527_305_803);
+        assert_eq!(hashes.climate, 9_993_307_836_355_520_843);
+        assert_eq!(hashes.hydrology, 18_204_848_631_996_232_861);
+        assert_eq!(hashes.biome, 4_405_022_219_367_404_596);
+        assert_eq!(hashes.hazards, 5_377_135_840_388_558_076);
     }
 
     #[test]

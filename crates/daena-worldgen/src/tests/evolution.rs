@@ -117,7 +117,7 @@ fn cell_and_chunk_basin_modes_agree() {
         .map(|cell| if domain[cell] == 1 { 150.0 } else { 10.0 })
         .collect();
     let runoff_m_yr: Vec<f32> = runoff_mm.iter().map(|value| value / 1000.0).collect();
-    let evap_m_yr = vec![0.0f32; n];
+    let lake_loss_m_yr = vec![0.0f32; n];
     let weight: Vec<f32> = runoff_mm
         .iter()
         .map(|&mm| f64::from(mm))
@@ -135,7 +135,7 @@ fn cell_and_chunk_basin_modes_agree() {
     let water = WaterIn {
         weight: &weight,
         runoff_m_yr: &runoff_m_yr,
-        evap_m_yr: &evap_m_yr,
+        lake_loss_m_yr: &lake_loss_m_yr,
         ice_m_yr: &ice_m_yr,
     };
     let options = ErodeOptions {

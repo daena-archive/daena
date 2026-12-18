@@ -691,6 +691,12 @@ fn push_water(out: &mut String, world: &World) {
     let mut saline = 0u32;
     let mut flat = 0u32;
     let mut lake_area = 0.0;
+    let mut wet_area = 0.0;
+    let mut flat_area = 0.0;
+    let mut volume = 0.0;
+    let mut deepest = 0.0f64;
+    let mut giant = 0;
+    let mut overflowing = 0;
     let mut largest = 0.0f64;
     let mut endorheic = 0.0;
     let mut lake_in = 0.0;
@@ -701,6 +707,16 @@ fn push_water(out: &mut String, world: &World) {
             LakeKind::SaltFlat => flat += 1,
         }
         lake_area += lake.area_m2;
+        if lake.kind == LakeKind::SaltFlat {
+            flat_area += lake.area_m2;
+        } else {
+            wet_area += lake.area_m2;
+            volume += lake.volume_m3;
+            let floor = world.elevation_m[lake.minimum_cell as usize];
+            deepest = deepest.max(lake.level_m - f64::from(floor));
+            giant += u32::from(lake.area_m2 >= 1.0e11);
+            overflowing += u32::from(lake.outflow_m3 > 0.0);
+        }
         largest = largest.max(lake.area_m2);
         lake_in += lake.inflow_m3;
         if lake.kind != LakeKind::Fresh {
@@ -766,6 +782,18 @@ fn push_water(out: &mut String, world: &World) {
     push_u32(out, "lakes_salt_flat", flat);
     out.push(',');
     push_f64(out, "lake_area_km2", lake_area / 1.0e6);
+    out.push(',');
+    push_f64(out, "wet_lake_area_km2", wet_area / 1.0e6);
+    out.push(',');
+    push_f64(out, "salt_flat_area_km2", flat_area / 1.0e6);
+    out.push(',');
+    push_f64(out, "lake_volume_km3", volume / 1.0e9);
+    out.push(',');
+    push_f64(out, "max_lake_depth_m", deepest);
+    out.push(',');
+    push_u32(out, "wet_lakes_at_least_100k_km2", giant);
+    out.push(',');
+    push_u32(out, "overflowing_lakes", overflowing);
     out.push(',');
     push_f64(out, "largest_lake_km2", largest / 1.0e6);
     out.push(',');

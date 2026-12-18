@@ -212,8 +212,8 @@ pub(crate) struct SurfaceWater {
     pub weight: Vec<f32>,
     /// Runoff, m/yr.
     pub runoff_m_yr: Vec<f32>,
-    /// `max(0, PET − P)`, m/yr.
-    pub evap_m_yr: Vec<f32>,
+    /// Extra evaporation over flooded cells relative to land, m/yr.
+    pub lake_loss_m_yr: Vec<f32>,
     /// Ice balance, m water equivalent per year. Negative is ablation.
     pub ice_m_yr: Vec<f32>,
 }
@@ -648,7 +648,7 @@ pub(crate) fn surface_water(
     };
     let mut weight = vec![0.0f32; m];
     let mut runoff_m_yr = vec![0.0f32; m];
-    let mut evap_m_yr = vec![0.0f32; m];
+    let mut lake_loss_m_yr = vec![0.0f32; m];
     let mut ice_m_yr = vec![0.0f32; m];
     let batch_cells = crate::scaled_chunk(DOWNSCALE_COLUMNS) * DOWNSCALE_COLUMN;
     for start in (0..m).step_by(batch_cells) {
@@ -659,7 +659,7 @@ pub(crate) fn surface_water(
         weight[start..end]
             .par_iter_mut()
             .zip(runoff_m_yr[start..end].par_iter_mut())
-            .zip(evap_m_yr[start..end].par_iter_mut())
+            .zip(lake_loss_m_yr[start..end].par_iter_mut())
             .zip(ice_m_yr[start..end].par_iter_mut())
             .enumerate()
             .for_each(|(offset, (((weight, runoff_m), evap), ice))| {
@@ -672,18 +672,17 @@ pub(crate) fn surface_water(
                 }
                 let row = downscale_cell(&ctx, cell as usize, false);
                 let runoff = f64::from(row.runoff).max(0.0) * orbits_per_year;
-                let pet = f64::from(row.pet);
-                let rain = f64::from(row.p_annual);
+                let loss = crate::water::lake_loss_mm(row.runoff, row.p_annual, row.pet);
                 *weight = runoff_weight(runoff);
                 *runoff_m = (runoff / 1000.0) as f32;
-                *evap = ((pet - rain).max(0.0) * orbits_per_year / 1000.0) as f32;
+                *evap = (loss * orbits_per_year / 1000.0) as f32;
                 *ice = (f64::from(row.ice) * orbits_per_year / 1000.0) as f32;
             });
     }
     Ok(SurfaceWater {
         weight,
         runoff_m_yr,
-        evap_m_yr,
+        lake_loss_m_yr,
         ice_m_yr,
     })
 }

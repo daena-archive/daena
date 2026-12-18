@@ -24,6 +24,7 @@ mod render;
 mod routing;
 mod sealevel;
 mod tectonics;
+mod water;
 
 pub use biome::Biome;
 pub use climate::{
@@ -407,7 +408,7 @@ pub struct LevelStats {
     pub mean_elevation_m: f32,
     /// Cells clamped to the elevation cap in the last iteration.
     pub clamped_cells: u32,
-    /// Pit basins closed by evaporation in the last iteration.
+    /// Pit basins with no outlet flow in the last iteration.
     pub closed_basins: u32,
     /// Overflowing closed basins drained by the final-level outlet cut.
     pub breached_basins: u32,
@@ -415,7 +416,7 @@ pub struct LevelStats {
     pub kept_subsiding_basins: u32,
     /// Basins kept closed by glacial overdeepening.
     pub kept_glacial_basins: u32,
-    /// Basins kept closed because evaporation beats inflow.
+    /// Pits with no outlet flow on the finished erosion surface.
     pub kept_arid_basins: u32,
     /// Domain cells with positive ice discharge in the last iteration.
     pub glaciated_cells: u32,
@@ -1693,7 +1694,7 @@ fn summarize(elevation: &[f32], sea: &sealevel::SeaLevel, levels: Vec<LevelStats
         min_h = 0.0;
         max_h = 0.0;
     }
-    land.sort_by(|a, b| a.total_cmp(b));
+    land.sort_unstable_by(f32::total_cmp);
     WorldStats {
         achieved_land_fraction: sea.achieved_land_fraction,
         dry_depressions: sea.dry_depressions,

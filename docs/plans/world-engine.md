@@ -12,9 +12,9 @@ work spans presentation, authored history and physical modelling.
 ### Current priority
 
 Follow the [core realism priorities after ocean currents](world-engine-realism.md#core-priorities-after-ocean-currents).
-Orbital water balance is implemented. Reconcile lake and outlet water
-budgets next, before material-dependent erosion. Additional hazards,
-Atlas and Studio are paused.
+Orbital water balance and the shared lake and outlet budget are implemented.
+Next, compare bedrock fields across resolutions and reloads before adding
+material-dependent erosion. Additional hazards, Atlas and Studio are paused.
 
 ### Product work after the realism pass
 
@@ -60,7 +60,7 @@ Disabling either plugin must leave accepted records intact.
 | --- | --- | --- |
 | Epoch response | Compare imposed forcing with realised global temperature and sea level across seeds. Check short offsets and the ice lag at the playback limits. | Replay offsets in both orders, including zero and −21,000 years. Preserve source bytes and report freeze-outs by seed. |
 | Climate | Follow the [ice-front results](world-engine-realism.md#local-heat-exchange-and-ice-drift) with rainfall and spin-up checks. Compare matched surfaces and regenerated worlds. | Compare winter and summer bias, hot desert and rainforest shares, polar rain and coastal asymmetry. Check dry belts, storm tracks and cold-world ice drift across presets. |
-| Lakes and terrain | Compare outlet selection with routing's water balance on giant closed basins. Check rift channels and lake elongation. Prototype irregular plate boundaries before changing island arcs. | Record giant lake counts, lake area, outline shape, island sizes and highland share. Review seed 5 for flooded rift traces. |
+| Lakes and terrain | Trace the largest lakes across inner saddles and outlet cuts. Check rift channels and lake elongation. Prototype irregular plate boundaries before changing island arcs. | Record lake area, depth, volume, outline shape, island sizes and highland share. Review seed 5 for flooded rift traces. |
 | Other [D2 fields](#hazards-phase-d) | Add severe convection and tornado potential, landslide risk and avalanche risk separately. | Test moist versus dry interiors, wet versus dry slopes and snowy versus bare slopes. Measure generation cost and check hashes across thread counts. |
 | Planet settings | Prototype sea level from a water inventory alongside the current land-fraction solver. | Sweep inventory at fixed terrain, check monotonic inundation and compare all eight presets before proposing a settings change. |
 
@@ -648,20 +648,21 @@ windward/leeward corrections.
 
 ### Hydrology, cryosphere and biomes (phase B)
 
-- **Lakes by water balance**: a priority flood from the ocean finds every
-  depression and its spill level. Runoff is accumulated over the filled
-  surface; at each depression's outlet the inflow is compared with net
-  evaporation over the lake. A full lake spills and its outflow continues; a
-  partial lake settles at the level where inflow equals evaporation over its
-  area (from the depression's hypsometry), with no outflow (saline). Tiny
-  inflow gives a playa or salt flat. Rift and glacial basins become lakes in
-  wet climates and salt pans in dry ones. On the final erosion level, every
-  overflowing basin gets a visible outlet unless at least 20 % of its cells
-  subsides or at least 10 % were glaciated on that level: the reversed
-  depression path is cut through the rim to just below the basin floor, so the
-  basin drains and the channel is part of the canonical surface. Actively
-  subsiding rift basins are left alone, and arid basins keep their saline lake
-  or salt flat. There is no lake count or area cap.
+- **Lakes by water balance** use area-weighted runoff and upstream overflow.
+  Flooded cells replace land evaporation with potential evaporation. Only
+  the surplus crosses the sill. The final priority flood finds depressions
+  and spills on the published surface. A closed lake fills from the floor
+  until its water supply runs out. Dry divides separate local budgets and
+  submerged passes join them. A partially covered shoreline adds area
+  at zero depth. A supply too small to cover the floor gives a salt flat.
+  There is no lake count or area cap.
+- **Outlet carving** rechecks the same budget on the finished erosion
+  surface before the sea-level shift. A permanent cut requires a measured
+  surplus and a descending path to a lower endpoint. Preserve a basin when
+  at least 20% of its submerged area subsides or at least 10% was
+  glaciated. The n = 32 schedule lacks erosion climate and skips permanent
+  cuts. [Lake measurements](world-engine-realism.md#2-reconcile-lake-and-outlet-decisions)
+  distinguish these geological cuts from lakes that spill after generation.
 - **Rivers** use discharge in m³/s. Runoff and lake losses accumulate
   over one planetary orbit. Divide by the orbit duration in seconds
   before tracing positive flows at or above the discharge threshold from
@@ -3005,9 +3006,9 @@ the subtropical highs.
 the 8–20 target) because erosion rounds the segmented basins. Lakes still
 cover 2.3–5.9 % of land with 6–17 lakes over 100,000 km² (Earth: 1.8 % and
 one): most of the remaining giants are arid closed basins on flat continental
-interiors. The outlet rule calls a basin arid from its summed runoff minus
-evaporation; routing's own lake-balance closure test would be the consistent
-criterion, and erosion has no sediment infill to fill flat basins.
+interiors. At the time, the outlet rule classified a basin from its summed
+runoff minus evaporation. [The later water balance pass](world-engine-realism.md#2-reconcile-lake-and-outlet-decisions)
+uses routing's closure test. Sediment infill remains open.
 On some seeds thin, one-cell sea channels remain along continental rift
 traces (seed 5 at `n = 512`): rift-segment axes or carved outlets that end
 below sea level and flood from the ocean.

@@ -829,7 +829,7 @@ fn orbital_depths_drive_erosion_at_fixed_physical_rates() {
     let base = water(&reference, &mut field);
     assert!((base.weight[0] - 365.25 / 400.0).abs() < 1e-6);
     assert!(base.ice_m_yr[0] > 0.0 && base.ice_m_yr[n - 1] < 0.0);
-    assert!(base.evap_m_yr[n - 1] > 0.0);
+    assert!(base.lake_loss_m_yr[n - 1] > 0.0);
     for orbit_au in [0.5, 2.0] {
         let planet = PlanetSettings {
             orbit_au,
@@ -840,7 +840,7 @@ fn orbital_depths_drive_erosion_at_fixed_physical_rates() {
         for (a, b) in [
             (&base.weight, &other.weight),
             (&base.runoff_m_yr, &other.runoff_m_yr),
-            (&base.evap_m_yr, &other.evap_m_yr),
+            (&base.lake_loss_m_yr, &other.lake_loss_m_yr),
             (&base.ice_m_yr, &other.ice_m_yr),
         ] {
             for (&x, &y) in a.iter().zip(b) {

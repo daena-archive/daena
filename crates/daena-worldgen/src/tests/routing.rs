@@ -143,7 +143,7 @@ fn balance_closes_pits_and_zero_evap_closes_none() {
         &mut scratch,
         Some(&BasinBalance {
             runoff_m_yr: &runoff,
-            evap_m_yr: &dry,
+            lake_loss_m_yr: &dry,
         }),
     );
     assert_eq!(zero.closed_basins, 0);
@@ -161,7 +161,7 @@ fn balance_closes_pits_and_zero_evap_closes_none() {
         &mut scratch,
         Some(&BasinBalance {
             runoff_m_yr: &trickle,
-            evap_m_yr: &wet_air,
+            lake_loss_m_yr: &wet_air,
         }),
     );
     validate_routing(&scratch.receiver, &scratch.stack).unwrap();
@@ -191,7 +191,7 @@ fn bowl_stays_closed_until_runoff_exceeds_evaporation() {
         &mut scratch,
         Some(&BasinBalance {
             runoff_m_yr: &trickle,
-            evap_m_yr: &arid,
+            lake_loss_m_yr: &arid,
         }),
     );
     validate_routing(&scratch.receiver, &scratch.stack).unwrap();
@@ -209,7 +209,7 @@ fn bowl_stays_closed_until_runoff_exceeds_evaporation() {
         &mut scratch,
         Some(&BasinBalance {
             runoff_m_yr: &flood,
-            evap_m_yr: &none,
+            lake_loss_m_yr: &none,
         }),
     );
     validate_routing(&scratch.receiver, &scratch.stack).unwrap();

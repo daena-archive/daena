@@ -21,7 +21,7 @@ use crate::noise::{
 use crate::routing::{
     accumulate_with_weight, fold_cells_mut, fold_cells_zip_mut, route_with_cancel,
     run_basin_kernel_gather, run_basin_kernel_keep, BasinBalance, BasinView, CarveStats, CellIndex,
-    DomainIndex, RoutingScratch, SlotIndex,
+    DomainIndex, OutletInputs, RoutingScratch, SlotIndex,
 };
 use crate::sealevel;
 use crate::tectonics::Tectonics;
@@ -75,8 +75,8 @@ pub(crate) struct WaterIn<'a> {
     pub weight: &'a [f32],
     /// Runoff, m/yr.
     pub runoff_m_yr: &'a [f32],
-    /// Net lake evaporation, m/yr.
-    pub evap_m_yr: &'a [f32],
+    /// Additional evaporation relative to unflooded land, m/yr.
+    pub lake_loss_m_yr: &'a [f32],
     /// Ice balance, m water equivalent per year.
     pub ice_m_yr: &'a [f32],
 }
@@ -315,18 +315,25 @@ pub(crate) fn evolve(
             },
             progress,
         )?;
-        if index + 1 == levels.len() {
-            // The last routing pass already found every pit and its spill.
-            // Overflowing basins get a visible outlet before the sea-level
-            // shift, so the canonical surface is the breached one. Only active
-            // subsidence and glacial overdeepening keep a basin closed.
+        // The 32-only schedule has no climate pass to support a permanent
+        // breach. Leave those pits for the published water balance.
+        if let Some(water) = water.filter(|_| index + 1 == levels.len()) {
             carved = scratch.carve_overflow_outlets(
+                &grid,
                 &domain_index,
                 &mut prepared.h,
-                &prepared.uplift,
-                water.map(|water| (water.runoff_m_yr, water.evap_m_yr)),
-                Some(&buffers.glaciated),
-            );
+                OutletInputs {
+                    elev: &buffers.he,
+                    domain: &prepared.domain,
+                    uplift: &prepared.uplift,
+                    glaciated: &buffers.glaciated,
+                    balance: BasinBalance {
+                        runoff_m_yr: water.runoff_m_yr,
+                        lake_loss_m_yr: water.lake_loss_m_yr,
+                    },
+                },
+                &|| progress.cancelled(),
+            )?;
         }
         if index + 1 == levels.len() {
             final_scratch = Some(scratch);
@@ -402,7 +409,7 @@ fn water_in(surface: &SurfaceWater) -> WaterIn<'_> {
     WaterIn {
         weight: &surface.weight,
         runoff_m_yr: &surface.runoff_m_yr,
-        evap_m_yr: &surface.evap_m_yr,
+        lake_loss_m_yr: &surface.lake_loss_m_yr,
         ice_m_yr: &surface.ice_m_yr,
     }
 }
@@ -796,7 +803,7 @@ pub(crate) fn erode(
         }
         let balance = water.map(|water| BasinBalance {
             runoff_m_yr: water.runoff_m_yr,
-            evap_m_yr: water.evap_m_yr,
+            lake_loss_m_yr: water.lake_loss_m_yr,
         });
         let weight = water.map(|water| water.weight);
         let routed = route_with_cancel(

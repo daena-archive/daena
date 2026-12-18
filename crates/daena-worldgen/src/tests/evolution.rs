@@ -2,9 +2,20 @@ use crate::evolution::{
     erode, fill_single_cell_pits, ErodeJob, ErodeOptions, ErosionBuffers, WaterIn,
 };
 use crate::grid::{CubeSphere, NONE};
+use crate::material::{Hillslope, Slopes};
 use crate::noise::noise_on_sphere;
 use crate::routing::{DomainIndex, RoutingScratch};
 use crate::{ErosionParams, NoProgress};
+
+fn uniform_slopes(count: usize) -> Slopes {
+    Slopes::Mixed(vec![
+        Hillslope {
+            critical: 1.0,
+            diffusion: 1.0
+        };
+        count
+    ])
+}
 
 fn landscape(n: u32) -> (CubeSphere, Vec<f32>, Vec<u8>) {
     let grid = CubeSphere::new(n, 6_371_000.0).unwrap();
@@ -92,6 +103,7 @@ fn zero_uplift_does_not_raise_or_undercut() {
             domain: &domain,
             uplift: &uplift,
             k_rock: &k_rock,
+            slopes: &uniform_slopes(k_rock.len()),
             scratch: &mut scratch,
             options: &options,
             water: None,
@@ -112,6 +124,19 @@ fn cell_and_chunk_basin_modes_agree() {
     let (grid, h0, domain) = landscape(16);
     let n = h0.len();
     let uplift = vec![2.0e-4f32; n];
+    let slopes = Slopes::Resolved(crate::MaterialMap::new(
+        (0..n)
+            .map(|i| {
+                if i % 3 == 0 {
+                    crate::Material::Shale
+                } else {
+                    crate::Material::Crystalline
+                }
+            })
+            .collect(),
+        grid.n,
+        grid.n,
+    ));
     let k_rock = vec![1.0f32; n];
     let runoff_mm: Vec<f32> = (0..n)
         .map(|cell| if domain[cell] == 1 { 150.0 } else { 10.0 })
@@ -165,6 +190,7 @@ fn cell_and_chunk_basin_modes_agree() {
                 domain: &domain,
                 uplift: &uplift,
                 k_rock: &k_rock,
+                slopes: &slopes,
                 scratch: &mut scratch,
                 options: &options,
                 water: Some(water),
@@ -189,6 +215,19 @@ fn active_index_matches_full_index() {
     let (grid, h0, domain) = landscape(32);
     let n = h0.len();
     let uplift = vec![2.0e-4f32; n];
+    let slopes = Slopes::Resolved(crate::MaterialMap::new(
+        (0..n)
+            .map(|i| {
+                if i % 3 == 0 {
+                    crate::Material::Shale
+                } else {
+                    crate::Material::Crystalline
+                }
+            })
+            .collect(),
+        grid.n,
+        grid.n,
+    ));
     let k_rock = vec![1.0f32; n];
     let options = ErodeOptions {
         iterations: 6,
@@ -217,6 +256,7 @@ fn active_index_matches_full_index() {
                 domain: &domain,
                 uplift: &uplift,
                 k_rock: &k_rock,
+                slopes: &slopes,
                 scratch: &mut scratch,
                 options: &options,
                 water: None,
@@ -264,6 +304,7 @@ fn uniform_uplift_step_shrinks() {
             domain: &domain,
             uplift: &uplift,
             k_rock: &k_rock,
+            slopes: &uniform_slopes(k_rock.len()),
             scratch: &mut scratch,
             options: &options,
             water: None,
@@ -308,6 +349,7 @@ fn rift_subsidence_stops_at_floor() {
             domain: &domain,
             uplift: &uplift,
             k_rock: &k_rock,
+            slopes: &uniform_slopes(k_rock.len()),
             scratch: &mut scratch,
             options: &options,
             water: None,

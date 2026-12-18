@@ -15,7 +15,7 @@ use crate::grid::{dot3, normalize, CubeSphere, NONE};
 use crate::noise::{
     derive_seed, derive_seed_salt, fbm, hash3, hash_u01, random_unit, ridged, warp, SeedDomain,
 };
-use crate::{ContinentLayout, WorldError, WorldSettings};
+use crate::{ContinentLayout, Material, WorldError, WorldSettings};
 
 /// One rigid plate.
 #[derive(Clone, Debug)]
@@ -119,6 +119,8 @@ pub struct Tectonics {
     pub uplift_m_yr: Vec<f32>,
     /// Erodibility multiplier.
     pub k_rock: Vec<f32>,
+    /// Static exposed material at each tectonic cell.
+    pub material: std::sync::Arc<[Material]>,
     /// Metres to the nearest boundary of this plate. Infinite when a plate has none.
     pub d_boundary: Vec<f32>,
     /// Metres to the nearest oceanic ridge. Infinite when there is no ridge.
@@ -191,6 +193,9 @@ impl Tectonics {
             for value in field {
                 h = fnv_f32(h, *value);
             }
+        }
+        for value in self.material.iter() {
+            h = fnv_u8(h, *value as u8);
         }
         for value in &self.d_boundary {
             h = fnv_f32(h, *value);
@@ -329,6 +334,7 @@ pub fn build(
     let mut base_m = vec![0.0f32; ncells];
     let mut uplift_m_yr = vec![0.0f32; ncells];
     let mut k_rock = vec![0.0f32; ncells];
+    let mut material = vec![Material::Crystalline; ncells];
     let ctx = FieldCtx {
         grid: &grid,
         boundaries: &boundaries,
@@ -365,12 +371,14 @@ pub fn build(
         base.par_iter_mut()
             .zip(uplift.par_iter_mut())
             .zip(rock.par_iter_mut())
+            .zip(&mut material[start..end])
             .enumerate()
-            .for_each(|(offset, ((b, u), k))| {
-                let (bv, uv, kv) = eval_cell(&ctx, start + offset);
+            .for_each(|(offset, (((b, u), k), id))| {
+                let (bv, uv, kv, mv) = eval_cell(&ctx, start + offset);
                 *b = bv;
                 *u = uv;
                 *k = kv;
+                *id = mv;
             });
     }
     if cancelled() {
@@ -390,6 +398,7 @@ pub fn build(
         base_m,
         uplift_m_yr,
         k_rock,
+        material: material.into(),
         d_boundary,
         d_ridge,
         d_edge,
@@ -1387,7 +1396,7 @@ fn make_hotspots(
     hotspots
 }
 
-fn eval_cell(ctx: &FieldCtx<'_>, i: usize) -> (f32, f32, f32) {
+fn eval_cell(ctx: &FieldCtx<'_>, i: usize) -> (f32, f32, f32, Material) {
     let p = ctx.grid.position(i as u32);
     let crust = ctx.crust[i];
     let d_ridge = f64::from(ctx.d_ridge[i]);
@@ -1436,13 +1445,50 @@ fn eval_cell(ctx: &FieldCtx<'_>, i: usize) -> (f32, f32, f32) {
             }
         }
     }
+    let before_hotspots = base;
     add_hotspot_base(ctx, p, crust, &mut base);
     let uplift = uplift_at(ctx, i, p, crust, d_edge);
-    let mut k = (0.5 * fbm(ctx.lith_seed, p, 6.0, 8, 2.0, 0.55)).exp();
-    if d_edge > 800_000.0 {
-        k *= 0.7;
+    let lith = fbm(ctx.lith_seed, p, 6.0, 8, 2.0, 0.55);
+    let material = exposed_material(ctx, i, lith, base - before_hotspots, uplift);
+    let k = material.incision() * (0.18 * lith).exp() as f32;
+    (base as f32, uplift as f32, k, material)
+}
+
+/// Proxies for exposed rock, evaluated before elevation is evolved. The
+/// arc axes follow the same overriding-plate belts as uplift_at. Noise
+/// varies their width and the extent of exposure within other provinces.
+fn exposed_material(
+    ctx: &FieldCtx<'_>,
+    i: usize,
+    lith: f64,
+    hotspot_m: f64,
+    uplift: f64,
+) -> Material {
+    let oceanic = ctx.crust[i] == 0;
+    let arc_axis = if oceanic { 150_000.0 } else { 200_000.0 };
+    let arc_width = if oceanic { 65_000.0 } else { 120_000.0 };
+    let volcanic = (f64::from(ctx.arc.dist[i]) - arc_axis).abs() < arc_width * (1.0 + lith)
+        || hotspot_m > 100.0;
+    if volcanic || (oceanic && f64::from(ctx.d_ridge[i]) < 400_000.0 * (1.0 + lith)) {
+        return Material::Volcanic;
     }
-    (base as f32, uplift as f32, k as f32)
+    if oceanic || (uplift < 0.0 && ctx.rift.dist[i] < 120_000.0) {
+        return Material::Sediment;
+    }
+    // Collisional cores and continental shields expose basement. Low
+    // margins and interior basins retain cover or consolidated strata.
+    let inland = f64::from(ctx.d_edge[i]);
+    if ctx.collision.dist[i] < 350_000.0 || (inland > 800_000.0 && lith < 0.09) {
+        Material::Crystalline
+    } else if inland < 180_000.0 && lith > -0.04 && uplift < 3.0e-4 {
+        Material::Sediment
+    } else if lith > 0.16 {
+        Material::Shale
+    } else if lith < -0.14 {
+        Material::Crystalline
+    } else {
+        Material::Sandstone
+    }
 }
 
 fn add_hotspot_base(ctx: &FieldCtx<'_>, p: [f64; 3], crust: u8, base: &mut f64) {

@@ -1340,13 +1340,13 @@ Check mass closure, convergence with smaller timesteps and sensitivity
 to wet and dry intervals. Keep the steady-state lake results as a
 reference until a transient model has a defensible starting inventory.
 
-### 3. Next major feature and follow-up work
+### 3. Material-dependent erosion and follow-up work
 
-1. **Bedrock and erosion.** Start [A1 and A2](#phase-a-geological-diversity)
-   with the existing seeded `k_rock` and fine detail as controls. Compare
-   material maps across resolutions and reload before changing incision.
-   Hold uplift, runoff and starting relief fixed in the paired catchments.
-   Check island and shelf geometry separately from erosion.
+1. **Bedrock and erosion implemented.** [A1 and A2](#phase-a-geological-diversity)
+   cover the static material map, incision, slope stability and contact
+   diffusion. [The erosion review](#uplift-and-coastal-review) covers
+   elevation clipping and coastal erosion. Check island and shelf geometry
+   separately from erosion.
 2. **Rainfall and ocean feedback.** Repeat the seasonal and rainfall
    experiments below with currents enabled. Measure predicted versus
    settled winds, ice and coastal heat transport. Test exchange between
@@ -1439,7 +1439,7 @@ a new field must survive reconstruction.
 | C4 Atmospheric composition | B2, validated radiation and moisture baselines | Composition affects heat storage and radiation consistently |
 | C5 Coupled validation | C1–C4 | Reproducible worlds under combined changes |
 
-Prefer A1 → A2 first. B1 and B3 can proceed independently of A and
+A1 and A2 are implemented. B1 and B3 can proceed independently of
 each other. C3 can start with prescribed river inflows while C2 is in
 progress. Use the final routed inflows for C5. C4 can proceed independently
 of the sediment and ocean work.
@@ -1474,37 +1474,223 @@ exclude new authoring interfaces and geological playback.
 
 ### Phase A. Geological diversity
 
-**A1. Generate a material field.** Start in
-[tectonics.rs](../../crates/daena-worldgen/src/tectonics.rs) with the
-existing spatial rock erodibility field, `k_rock`. Define a small table
-of representative materials such as crystalline basement, volcanic rock,
-resistant sandstone, weak shale and loose sediment. Give each a stable ID,
-relative incision coefficient, critical slope and hillslope diffusivity.
-Document scale and uncertainty for each coefficient.
+**A1. Static material field implemented.** [Tectonics](../../crates/daena-worldgen/src/tectonics.rs)
+selects exposed material on the plate grid at `min(n, 256)`. Seeded
+spherical noise varies the extent of provinces. Overriding arcs, hotspot
+cores and young oceanic ridges favour volcanic rock. Older ocean floors
+and subsiding rift axes carry sediment. Continental collision cores and
+shields tend to expose basement. Low margins can retain loose sediment
+and the remaining continental cover includes sandstone and shale. These
+are proxies for initial exposure. Eroded elevation, sea level and climate
+do not select rock.
 
-1. Use crust type, tectonic setting, volcanic belts and basins to select
-   plausible materials. Use seeded spatial variation within these regions.
-   Keep the initial material independent of the final eroded elevation.
-2. Sample the same geological provinces at every erosion level and across
-   cube faces. Define how coarse cells combine mixed rock properties.
-   Derive the same final-grid IDs in `prepare_surface` on reload.
-3. Compare the current `k_rock` distribution with the new field. Report
-   material area by tectonic setting, boundary discontinuities and
-   agreement between resolutions. Check seed and thread determinism.
+The [material table](../../crates/daena-worldgen/src/material.rs) holds
+dimensionless multipliers. IDs are stable and occupy one byte per tectonic
+cell. The final surface shares this array and maps finer coordinates to
+their parent on demand.
 
-**A2. Apply material properties during erosion.** In
-[evolution.rs](../../crates/daena-worldgen/src/evolution.rs), feed rock
-resistance into the existing stream-power coefficient exactly once.
-Keep uplift, runoff and glacier effects separate. Apply local critical
-slopes in the hillslope pass and use a stable shared flux across contacts
-when diffusivity varies. Check the timestep against the fastest material.
+| ID | Material | Incision | Critical slope | Diffusivity |
+|---:|---|---:|---:|---:|
+| 0 | Crystalline basement | 0.70 | 1.25 | 0.65 |
+| 1 | Volcanic rock | 0.95 | 1.10 | 0.85 |
+| 2 | Resistant sandstone | 0.85 | 1.00 | 1.00 |
+| 3 | Weak shale | 1.25 | 0.80 | 1.35 |
+| 4 | Loose sediment | 1.60 | 0.60 | 1.80 |
 
-First give every material identical properties and reproduce the uniform
-control. Then erode paired catchments and a river crossing a rock contact.
-Measure incision depth, slope distribution, relief and drainage changes.
-Under identical discharge and slope, weaker rock should incise faster.
-Check that material boundaries alone create no artificial dams or seams.
-Leave stratigraphic stacks and underground karst drainage for later work.
+All five rows are model assumptions. Incision scales the world's stream
+power coefficient (default `4.2e−5` in the metre/year model). Fracturing
+and cementation can change the ordering. The critical slope scales
+rise/run (default 0.35, giving 0.21–0.4375). It approximates unresolved
+failure and omits bedding orientation and pore pressure. Diffusivity
+scales a numerical smoothing step (default fraction 0.02). Actual creep
+would depend on regolith, water and freezing. The numbers have no
+empirical confidence intervals. Compare causal responses before tuning
+any of them. Exhumation, stratigraphic stacks, evolving sediment cover
+and underground karst drainage remain open.
+
+`k_rock` combines the incision factor with `exp(0.18 × lithology noise)`.
+Coarser erosion grids take the spherical area mean of all three properties
+over the same tectonic children. Finer grids inherit their parent's ID
+and coefficient, then apply the existing fine incision detail
+`exp(0.25 × detail noise)`. The tectonic hash covers IDs and incision.
+Generation and `prepare_surface` use the same sampler. Reload and epoch
+playback keep the material fixed without adding bytes to the accepted
+source or changing versions.
+
+**A2. Material-dependent erosion implemented.** [Landscape evolution](../../crates/daena-worldgen/src/evolution.rs)
+uses `K × k_rock` once in stream power, independently of uplift, effective
+runoff and glacier enhancement. The upstream cell's rock limits its
+slope to the receiver. For diffusion, each of four reciprocal edges
+uses harmonic conductance `2 d_i d_j / (d_i + d_j)` and the old height
+difference. Opposite volume transfers divide by the respective cell
+areas. Ocean boundaries remain fixed. Edge length divided by centre
+distance is approximated by one. For uniform properties and equal cell
+areas this reduces to the original four-neighbour mean step. The old
+operator lacked area conservation on unequal cells and could skip an
+edge at cube corners.
+
+The integrated reference step in m² is
+`D dt = min(kappa × mean_area, min_area / max_diffusivity) / 4`.
+The fastest material bounds all harmonic contacts, so the sum of the
+four neighbour weights cannot exceed one. `kappa` already represents an
+iteration. Changing the years per iteration alone leaves this smoothing
+fraction unchanged. This limits interpretation as a physical creep rate.
+
+#### Uplift and coastal review
+
+High uplift with little incision repeatedly reached the hard ceiling,
+especially in cold and dry collision belts. Applying the ceiling only
+after the river solve also let an excessive receiver height propagate
+upstream. Keep the authored support height `H = erosion.max_elevation_m`
+(default 9,500 m above the erosion datum) and the safety check. Model
+resistance to further thickening with a quadratic dependence on the
+height fraction. This is a phenomenological load feedback. It does
+not derive crustal strength from planetary radius or assume a value
+for the gravity input planned in B1.
+
+For positive uplift `U` and a positive unconstrained result `b`, set
+`a = U dt / (1 + F)` and solve `z + a (z/H)² = b` for the new elevation.
+Here `b = (old_height + U dt + F × receiver_height) / (1 + F)` and
+`F` includes the material factor exactly once. The positive root is
+`b / (0.5 + sqrt(0.25 + (a/H)(b/H)))`. This reduces the uplift term
+as topography builds. It leaves zero uplift, subsidence and below-datum
+uplift unchanged. Lakes and roots use the same law with `F = 0`.
+The prescribed uplift map remains the unloaded rate. A smooth taper
+also constrains newly exposed initial heights above half the support
+scale and positive roughness above half the remaining headroom.
+Inherited relief does not go through the initial-height taper again.
+
+Channel incision and slope failure use the same receiving water level
+at lakes and coasts, with the existing −300 m fjord datum for glaciers.
+The fixed coastline uses the bank's diffusivity. A submerged substrate
+cannot supply a mobile hillslope or justify a through-cut below sea level.
+The deep-ocean outlet test now rejects a cut starting only 0.25 m above
+sea level. The existing test still accepts overflowing unprotected beds
+at 50 and 200 m.
+
+Keep the actual terrain gradient for choosing the downhill neighbour.
+Flattening the offshore ring before comparing slopes favoured short
+grid directions. In Archipelago seed 7 at `n = 128` it left 87 small
+islands, including only 67 with volcanic summits on oceanic crust.
+Preserving the gradient gave 98 and 77 respectively. The erosion base
+level remains independent of offshore depth.
+
+The CLI records `clamped_cells` for the last iteration of each level
+and `clamp_events` across every iteration of that level. Repeated clips
+of the same cell count separately. The focused high-activity test
+uses seed 7, activity 2 and `n = 64`. Across both erosion levels it
+recorded zero clips in all three cases.
+
+| Preset | Radius km | Support m | Highest final domain cell m |
+|---|---:|---:|---:|
+| Desert | 20,000 | 9,500 | 6,929 |
+| Frozen | 6,371 | 6,000 | 5,524 |
+| Shattered | 1,000 | 2,500 | 2,369 |
+
+#### Material measurements against `f3a0e7f`
+
+The [focused valley test](../../crates/daena-worldgen/src/tests/material.rs)
+uses the same starting valley, zero uplift, unit runoff weight and
+10,000-year steps. The reviewed fixture puts a 4 km offshore trench
+beside the mouth and measures drops to sea level. Moving the uniform
+incision coefficient into global `K` and giving every cell unit properties reproduced the same elevations,
+receivers and drainage areas exactly. With diffusion disabled and slope
+limits inactive, one step cut 47.74 m into crystalline rock and 62.00 m
+into shale at the mouth. Both matched the implicit one-step equation.
+Separate steep slopes met the local thresholds.
+
+After four default steps the 12-cell channel stayed strictly downhill
+in both contact directions. All four runs drained 43,044 km² at the
+mouth with no final pits. Relief measures head elevation above the outlet.
+
+| Lower / upper channel | Relief m | Channel slope p10 / p50 / p90, m/km |
+|---|---:|---|
+| Crystalline / crystalline | 1,142.5 | 1.16 / 6.12 / 6.86 |
+| Shale / shale | 1,094.1 | 0.41 / 5.24 / 7.85 |
+| Crystalline / shale | 1,095.6 | 1.16 / 4.98 / 7.14 |
+| Shale / crystalline | 1,142.2 | 0.41 / 6.71 / 8.60 |
+
+A cube-corner pulse across mixed rock conserved area-weighted volume
+within 1e−7 relative error, including at the stability limit. Flat
+contacts stayed flat. Compact and full routing and serial and chunked
+basins agreed. The seed 1 world at `n = 64` matched across one and four
+threads. Changing the seed changed the material map.
+
+Run `rtk cargo run --release --locked --offline -p daena-worldgen --example realism_materials`
+for the following comparisons. The baseline uses the same terrain
+statistics without the new material diagnostics. Earthlike seed 7 at
+`n = 256` gave these areas and percentages within each setting. The
+groups are disjoint in row order. The arc group uses the continental
+80–320 km belt and the margin extends 800 km inland.
+
+| Setting | Million km² | Basement % | Volcanic % | Sandstone % | Shale % | Sediment % |
+|---|---:|---:|---:|---:|---:|---:|
+| Oceanic crust | 331.54 | 0 | 12.8 | 0 | 0 | 87.2 |
+| Subsiding continental | 0.25 | 0 | 0 | 0 | 0 | 100 |
+| Continental arc | 0.64 | 5.8 | 94.2 | 0 | 0 | 0 |
+| Continental margin | 58.44 | 20.0 | 0.1 | 62.5 | 6.5 | 11.0 |
+| Continental interior | 119.20 | 78.0 | 0 | 12.9 | 9.0 | 0 |
+
+Independent 128 and 256 builds agreed on 96.41% of surface area.
+Every cell at `n = 512` inherited the correct parent ID from `n = 256`.
+Within faces, 3.82% of 783,360 edges crossed materials and mean absolute `k_rock`
+jump was 0.0195. Across faces, 3.97% of 3,072 edges crossed materials
+and mean jump was 0.0213. This sample checks for a large seam bias.
+
+The next table compares regenerated seed 7 worlds at `n = 256`. Percentiles
+count cells. Incision multipliers use the pre-erosion domain. Slopes use
+published non-ocean cells with a neighbouring receiver, with negative
+drops set to zero and the ocean at zero. Relief is p90 minus p10 of
+non-ocean elevation. Arrows show baseline → material erosion.
+
+| Preset | `k_rock` p10 / p50 / p90 | Median slope m/km | Relief m | River segments | Lakes |
+|---|---|---:|---:|---:|---:|
+| Earthlike | .663 / .733 / 1.036 → .683 / .708 / 1.291 | 2.63 → 2.63 | 1,366 → 1,326 | 2,668 → 3,012 | 55 → 68 |
+| Desert | .655 / .714 / .996 → .682 / .704 / 1.289 | 3.42 → 3.36 | 2,862 → 2,739 | 2,041 → 1,777 | 262 → 233 |
+| Frozen | .661 / .729 / 1.030 → .683 / .708 / 1.291 | 3.21 → 3.23 | 1,829 → 1,769 | 1,740 → 1,874 | 101 → 97 |
+
+The first material implementation still reached the 9,500 m ceiling.
+The following columns compare the lake commit, the initial material
+implementation and the reviewed solver. Clipped cells count the last
+iteration at 256, the common diagnostic. The reviewed solver also
+recorded **zero safety clips across all iterations at every level**
+for all six performance cases below. The ceiling is unchanged.
+
+| Preset | Clipped cells | Land p99 m | Reviewed pre-shift peak m |
+|---|---:|---:|---:|
+| Earthlike | 48 → 41 → 0 | 3,893 → 4,189 → 3,440 | 7,626 |
+| Desert | 2,398 → 2,520 → 0 | 9,366 → 9,360 → 7,034 | 9,208 |
+| Frozen | 461 → 994 → 0 | 6,457 → 8,353 → 5,658 | 8,797 |
+
+#### Material runtime and memory
+
+Matched release CLI runs with six threads and no rendering. Values are
+medians in the same order as above, alternating build order over seven
+runs per build at 256 and three at 512 and 1024. Timing uses engine
+stages and peak RSS uses macOS `/usr/bin/time -l`. The eccentric case
+uses Earthlike with stellar mass 0.25 and eccentricity 0.3. Each build
+reproduced its elevation and hydrology hashes across repeated runs.
+
+| Preset, seed, n | Tectonics ms | Last erosion level ms | Total ms | Peak MiB |
+|---|---:|---:|---:|---:|
+| Earthlike 7, 256 | 136.2 → 136.5 → 130.8 | 80.0 → 80.7 → 80.5 | 776.6 → 769.3 → 765.9 | 121.3 → 121.5 → 120.0 |
+| Desert 7, 256 | 143.6 → 142.7 → 136.2 | 145.6 → 146.1 → 144.3 | 883.6 → 882.7 → 888.0 | 119.6 → 120.0 → 120.5 |
+| Frozen 7, 256 | 139.2 → 139.3 → 132.5 | 90.3 → 89.4 → 89.9 | 832.2 → 830.1 → 821.7 | 120.5 → 120.7 → 123.0 |
+| Eccentric 7, 256 | 136.9 → 136.5 → 131.2 | 82.0 → 83.8 → 81.8 | 719.1 → 717.5 → 709.2 | 119.9 → 122.1 → 120.0 |
+| Earthlike 5, 512 | 139.8 → 141.2 → 135.1 | 209.0 → 215.9 → 212.7 | 1,197.8 → 1,208.6 → 1,196.6 | 269.2 → 270.0 → 268.0 |
+| Earthlike 5, 1024 | 140.4 → 142.7 → 135.5 | 710.9 → 708.9 → 686.7 | 2,850.3 → 2,862.9 → 2,761.8 | 938.6 → 949.5 → 916.6 |
+
+The shared material map retains at most 0.375 MiB of IDs. It removes
+the extra 6 MiB of repeated IDs at 1024. Only coarse cells need temporary
+mixed coefficients. Plate and crust arrays expand only on the final
+surface. Level constants are computed once, interior edge neighbours
+use direct offsets and diffusion counts safety clips during its write.
+Final routing frees the basin graph before expanding drainage fields.
+
+Both larger grids improved in time and peak memory. Small differences
+at 256 remain. Against the initial material build, Desert took 5.3 ms
+longer and used 0.5 MiB more. Frozen used 2.3 MiB more. Run ranges
+overlap, and the peak includes climate, routing and allocator behaviour.
 
 ### Phase B. Planetary physics
 

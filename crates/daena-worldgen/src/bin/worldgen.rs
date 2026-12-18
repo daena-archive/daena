@@ -524,6 +524,8 @@ fn report_json(world: &World, preset: Option<Preset>) -> String {
         out.push(',');
         push_u32(&mut out, "clamped_cells", level.clamped_cells);
         out.push(',');
+        push_u64(&mut out, "clamp_events", level.clamp_events);
+        out.push(',');
         push_u32(&mut out, "closed_basins", level.closed_basins);
         out.push(',');
         push_u32(&mut out, "breached_basins", level.breached_basins);

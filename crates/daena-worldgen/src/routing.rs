@@ -322,7 +322,14 @@ impl RoutingScratch {
                 check_stride(step, cancelled)?;
                 let cell = index.cell(slot) as usize;
                 let target = floor - 0.5 - 0.02 * step as f32;
-                if h[cell] <= target {
+                // Offshore bathymetry guides the flow direction but
+                // cannot supply fall below the sea surface.
+                let endpoint = if self.domain[slot] == 0 {
+                    h[cell].max(0.0)
+                } else {
+                    h[cell]
+                };
+                if endpoint <= target {
                     if !self.dfs.is_empty() {
                         for (i, &c) in self.dfs.iter().enumerate() {
                             h[c as usize] = floor - 0.5 - 0.02 * i as f32;

@@ -137,11 +137,11 @@ impl CubeSphere {
     /// `(face, i, j)` of a cell id.
     #[inline]
     pub fn decode(&self, cell: u32) -> (u32, u32, u32) {
-        let face = cell / self.nn;
-        let rem = cell % self.nn;
-        let j = rem / self.n;
-        let i = rem % self.n;
-        (face, i, j)
+        // Every valid face size is a power of two. The low two groups
+        // of bits are the column and row, followed by the face number.
+        let bits = self.n.trailing_zeros();
+        let mask = self.n - 1;
+        (cell >> (2 * bits), cell & mask, (cell >> bits) & mask)
     }
 
     /// Unit vector of the cell centre.
@@ -199,8 +199,11 @@ impl CubeSphere {
     /// Four cells sharing an edge. At cube corners a diagonal can alias
     /// an axis neighbour and claim its slot first in the eight-way list.
     /// Resolve the axes independently to keep each exchange reciprocal.
-    pub(crate) fn edge_neighbors(&self, cell: u32) -> [u32; 4] {
+    pub fn edge_neighbors(&self, cell: u32) -> [u32; 4] {
         let (face, i, j) = self.decode(cell);
+        if is_interior(self.n, i, j) {
+            return [cell + 1, cell + self.n, cell - 1, cell - self.n];
+        }
         AXIS_NEIGHBORS
             .map(|k| self.chart_cell(face, i as i32 + NEIGHBOR_DI[k], j as i32 + NEIGHBOR_DJ[k]))
     }
@@ -224,8 +227,7 @@ impl CubeSphere {
 
     /// Cell area in square metres.
     pub fn area_m2(&self, cell: u32) -> f64 {
-        let (_face, i, j) = self.decode(cell);
-        let sr = self.tables.area_sr[(j * self.n + i) as usize];
+        let sr = self.tables.area_sr[(cell & (self.nn - 1)) as usize];
         sr * self.radius_m * self.radius_m
     }
 
@@ -1019,11 +1021,6 @@ fn downsample_with_cancel(
             });
     }
     Ok(out)
-}
-
-/// Axis neighbour slots: E, N, W, S.
-pub fn axis_neighbor_slots() -> [usize; 4] {
-    AXIS_NEIGHBORS
 }
 
 fn is_interior(n: u32, i: u32, j: u32) -> bool {

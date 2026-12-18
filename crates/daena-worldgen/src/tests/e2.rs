@@ -60,6 +60,7 @@ fn assert_same_world(left: &World, right: &World) {
     assert_eq!(left.base_m, right.base_m);
     assert_eq!(left.uplift_m_yr, right.uplift_m_yr);
     assert_eq!(left.k_rock, right.k_rock);
+    assert_eq!(left.material, right.material);
     assert_eq!(left.plate, right.plate);
     assert_eq!(left.crust, right.crust);
     assert_eq!(left.ocean, right.ocean);
@@ -174,6 +175,8 @@ fn epoch_sanity_more_land_colder_more_ice_and_deterministic() {
         &mut NoProgress,
     )
     .unwrap();
+    assert_eq!(world.material, epoch.material);
+    assert_eq!(world.k_rock, epoch.k_rock);
     assert!(epoch.stats.achieved_land_fraction > world.stats.achieved_land_fraction);
     assert!(epoch.climate.stats.t_global_c < world.climate.stats.t_global_c);
     let epoch_ice = epoch
@@ -445,6 +448,14 @@ fn every_generation_hash_component_reacts_to_its_fields() {
         }),
         ("tectonics.k_rock", |w: &mut World| {
             w.tectonics.k_rock[0] += 1.0;
+        }),
+        ("tectonics.material", |w: &mut World| {
+            let id = &mut std::sync::Arc::make_mut(&mut w.tectonics.material)[0];
+            *id = if *id == crate::Material::Shale {
+                crate::Material::Sandstone
+            } else {
+                crate::Material::Shale
+            };
         }),
         ("tectonics.d_boundary", |w: &mut World| {
             let value = &mut w.tectonics.d_boundary[0];

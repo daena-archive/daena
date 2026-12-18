@@ -2598,11 +2598,11 @@ mod tests {
             derived_geojson: generated.derived_geojson().to_string(),
             hashes: generated.hashes(),
         };
-        // Area-weighted lake losses and rechecking the eroded spill
-        // geometry change the n=64 surface and its derived products.
+        // Material-dependent erosion, load-limited uplift and coastal
+        // slope limits change the n=64 terrain and derived products.
         assert_eq!(
             digest(&derived),
-            10_889_354_688_478_190_254,
+            840_396_630_721_542_192,
             "build_world_products output changed; regenerate only with a written reason"
         );
     }
@@ -2739,16 +2739,14 @@ mod tests {
         let world_settings = settings(32).world_settings().unwrap();
         let world = worldgen::generate(&world_settings, &mut worldgen::NoProgress).unwrap();
         let hashes = world.generation_hashes();
-        // At n=32 no climate runs during erosion, so there is no measured
-        // surplus to justify a permanent cut. Leaving those pits intact
-        // changes elevation and all surface-derived hashes. Hydrology also
-        // routes closed beds to their own minima across exposed saddles.
-        assert_eq!(hashes.elevation_mm, 10_401_229_943_507_827_804);
-        assert_eq!(hashes.tectonics, 2_178_534_385_459_862_412);
-        assert_eq!(hashes.climate, 9_993_307_836_355_520_843);
-        assert_eq!(hashes.hydrology, 18_204_848_631_996_232_861);
-        assert_eq!(hashes.biome, 4_405_022_219_367_404_596);
-        assert_eq!(hashes.hazards, 5_377_135_840_388_558_076);
+        // The tectonic hash includes material IDs and revised incision.
+        // Load-limited uplift and coastal base levels also affect terrain.
+        assert_eq!(hashes.elevation_mm, 16_041_704_525_638_824_014);
+        assert_eq!(hashes.tectonics, 3_145_871_657_912_579_708);
+        assert_eq!(hashes.climate, 8_949_716_072_424_136_495);
+        assert_eq!(hashes.hydrology, 18_130_728_550_567_571_213);
+        assert_eq!(hashes.biome, 2_394_529_920_052_454_251);
+        assert_eq!(hashes.hazards, 9_935_315_501_440_993_386);
     }
 
     #[test]

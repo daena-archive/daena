@@ -16,6 +16,7 @@ mod evolution;
 mod grid;
 mod hazards;
 mod hydrology;
+mod material;
 mod noise;
 mod par;
 mod planet;
@@ -36,6 +37,7 @@ pub use hazards::{
     VolcanicOrigin, VolcanicSource,
 };
 pub use hydrology::{Hydrology, Lake, LakeKind, RiverEnd, RiverSegment};
+pub use material::{Material, MaterialMap};
 pub use noise::{derive_seed, fbm, hash3, ridged, splitmix64, warp, SeedDomain};
 pub use planet::PlanetSettings;
 pub use preset::Preset;
@@ -164,9 +166,10 @@ pub struct ErosionParams {
     pub k: f64,
     /// Threshold slope `S_c`, dimensionless rise over run.
     pub s_c: f64,
-    /// Jacobi smoothing fraction per iteration.
+    /// Reference diffusion fraction per iteration (4 D dt / mean cell area).
     pub kappa: f64,
-    /// Elevation cap in metres.
+    /// Support height above the erosion datum in metres. Positive uplift
+    /// tapers to zero here. Also the numerical safety ceiling.
     pub max_elevation_m: f64,
 }
 
@@ -408,6 +411,8 @@ pub struct LevelStats {
     pub mean_elevation_m: f32,
     /// Cells clamped to the elevation cap in the last iteration.
     pub clamped_cells: u32,
+    /// Total safety clips across all iterations, including repeated cells.
+    pub clamp_events: u64,
     /// Pit basins with no outlet flow in the last iteration.
     pub closed_basins: u32,
     /// Overflowing closed basins drained by the final-level outlet cut.
@@ -479,6 +484,8 @@ pub struct World {
     pub uplift_m_yr: Vec<f32>,
     /// Erodibility multiplier on the final grid.
     pub k_rock: Vec<f32>,
+    /// Static exposed material on the final grid.
+    pub material: MaterialMap,
     /// Plate index per final cell.
     pub plate: Vec<u8>,
     /// `1` continental, `0` oceanic.
@@ -1169,6 +1176,8 @@ pub struct SurfaceContext {
     pub uplift_m_yr: Vec<f32>,
     /// Erodibility multiplier.
     pub k_rock: Vec<f32>,
+    /// Static exposed material on the final grid.
+    pub material: MaterialMap,
     /// Plate index per cell.
     pub plate: Vec<u8>,
     /// `1` continental, `0` oceanic.
@@ -1177,12 +1186,14 @@ pub struct SurfaceContext {
 
 impl SurfaceContext {
     /// Clone the borrowed parts into an owned context.
+    #[allow(clippy::too_many_arguments)]
     pub fn from_parts(
         grid: &CubeSphere,
         domain: &[u8],
         base_m: &[f32],
         uplift_m_yr: &[f32],
         k_rock: &[f32],
+        material: &MaterialMap,
         plate: &[u8],
         crust: &[u8],
     ) -> Self {
@@ -1192,6 +1203,7 @@ impl SurfaceContext {
             base_m: base_m.to_vec(),
             uplift_m_yr: uplift_m_yr.to_vec(),
             k_rock: k_rock.to_vec(),
+            material: material.clone(),
             plate: plate.to_vec(),
             crust: crust.to_vec(),
         }
@@ -1332,6 +1344,7 @@ fn generate_inner(
         base_m: fields.base,
         uplift_m_yr: fields.uplift,
         k_rock: fields.k_rock,
+        material: fields.material,
         plate: fields.plate,
         crust: fields.crust,
     };
@@ -1539,15 +1552,20 @@ fn derive_after_surface_inner(
             if progress.cancelled() {
                 return Err(WorldError::Cancelled);
             }
+            // Keep only the two compact fields needed for expansion. Free
+            // the basin graph and work buffers before allocating full grids.
+            let targets = std::mem::take(&mut scratch.receiver);
+            let areas = std::mem::take(&mut scratch.area);
+            drop((scratch, route_elev, route_domain));
             let mut receiver = vec![grid::NONE; n];
             let mut drainage_area_m2 = vec![0.0f32; n];
             for (slot, &cell) in route_index.cells().iter().enumerate() {
-                receiver[cell as usize] = route_index.cell(scratch.receiver[slot] as usize);
-                drainage_area_m2[cell as usize] = scratch.area[slot] as f32;
+                receiver[cell as usize] = route_index.cell(targets[slot] as usize);
+                drainage_area_m2[cell as usize] = areas[slot] as f32;
             }
             // The flood and coarse climate can now reuse the routing
             // storage. Only the two full-grid outputs survive the join.
-            drop((scratch, route_elev, route_domain, route_index));
+            drop((targets, areas, route_index));
             for (cell, target) in receiver.iter_mut().enumerate() {
                 if *target == grid::NONE {
                     *target = cell as u32;
@@ -1661,6 +1679,7 @@ fn derive_after_surface_inner(
         base_m: surface.base_m,
         uplift_m_yr: surface.uplift_m_yr,
         k_rock: surface.k_rock,
+        material: surface.material,
         plate: surface.plate,
         crust: surface.crust,
         ocean: sea.ocean,
@@ -1968,6 +1987,7 @@ mod tests {
     mod grid;
     mod hazards;
     mod hydrology;
+    mod material;
     mod noise;
     mod pipeline;
     mod preset;

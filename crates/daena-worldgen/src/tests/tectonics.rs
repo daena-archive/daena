@@ -42,8 +42,8 @@ fn land_component_sizes(world: &World) -> Vec<usize> {
 /// At n=128 on the archipelago preset `4d88ade` gave 132 (seed 1) and 133
 /// (seed 7) small components. Segmented rift sills and plateau uplift raise the
 /// land fraction, and the fixed land target lifts sea level over the lowest
-/// volcanoes, so the counts are now 119 and 104. The floor guards that arc
-/// volcanism still leaves many small islands.
+/// volcanoes. Material erosion leaves 130 and 98 small components. The
+/// floor guards that arc volcanism still leaves many small islands.
 #[test]
 fn arc_volcanoes_make_small_islands() {
     for seed in [1u64, 7] {

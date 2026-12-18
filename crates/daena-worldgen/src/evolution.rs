@@ -15,6 +15,7 @@ use rayon::prelude::*;
 
 use crate::climate::{self, ClimateOptions, SurfaceWater};
 use crate::grid::{resample_with_cancel, CubeSphere};
+use crate::material::Slopes;
 use crate::noise::{
     derive_seed, derive_seed_salt, fbm, fbm_fixed_norm, noise_on_sphere, SeedDomain,
 };
@@ -48,6 +49,7 @@ pub(crate) struct LevelFields {
     pub uplift: Vec<f32>,
     /// Erodibility multiplier.
     pub k_rock: Vec<f32>,
+    pub material: crate::MaterialMap,
     /// Plate index.
     pub plate: Vec<u8>,
     /// `1` continental, `0` oceanic.
@@ -110,6 +112,7 @@ pub(crate) struct ErodeReport {
     pub carved_last: u32,
     /// Cells clamped to the elevation cap in the last iteration.
     pub clamped_last: u32,
+    pub clamp_events: u64,
     /// Closed pit basins in the last iteration.
     pub closed_last: u32,
     /// Glaciated domain cells in the last iteration.
@@ -244,7 +247,13 @@ pub(crate) fn evolve(
             });
             driving = Some(field);
         }
-        prepared.h = initial_elevation(&grid, &prepared, parent.as_ref(), seed)?;
+        prepared.h = initial_elevation(
+            &grid,
+            &prepared,
+            parent.as_ref(),
+            seed,
+            settings.erosion.max_elevation_m,
+        )?;
         fill_single_cell_pits(&grid, &mut prepared.h, &prepared.domain);
         if progress.cancelled() {
             return Err(WorldError::Cancelled);
@@ -308,6 +317,7 @@ pub(crate) fn evolve(
                 domain: &prepared.domain,
                 uplift: &prepared.uplift,
                 k_rock: &prepared.k_rock,
+                slopes: &prepared.slopes,
                 buffers: &mut buffers,
                 scratch: &mut scratch,
                 options: &options,
@@ -351,6 +361,7 @@ pub(crate) fn evolve(
             max_elevation_m: report.max_domain_m,
             mean_elevation_m: report.mean_domain_m,
             clamped_cells: report.clamped_last,
+            clamp_events: report.clamp_events,
             closed_basins: report.closed_last,
             glaciated_cells: report.glaciated_last,
             breached_basins: carved.carved,
@@ -362,7 +373,7 @@ pub(crate) fn evolve(
         timings.push((level_timing_name(n), wall_ms));
         let is_last = index + 1 == levels.len();
         if is_last {
-            final_fields = Some(prepared.into_fields(grid));
+            final_fields = Some(prepared.into_fields(grid, tectonics));
         } else {
             let (grid_c, h_c, domain_c) = prepared.into_carry(grid);
             parent = Some(Carry {
@@ -393,13 +404,20 @@ pub(crate) fn prepare_surface(
         CubeSphere::new(settings.resolution, settings.radius_m).map_err(WorldError::Internal)?;
     let tect_grid =
         CubeSphere::new(tectonics.n, settings.radius_m).map_err(WorldError::Internal)?;
-    let prepared = prepare_fields(&tect_grid, tectonics, &grid, settings.seed, cancelled)?;
+    if tect_grid.n > grid.n {
+        return Err(WorldError::Internal(
+            "surface grid must resolve tectonic materials".into(),
+        ));
+    }
+    let prepared = prepare_fields(&tect_grid, tectonics, &grid, settings.seed, cancelled)?
+        .into_fields(grid, tectonics);
     Ok(crate::SurfaceContext {
-        grid,
+        grid: prepared.grid,
         domain: prepared.domain,
         base_m: prepared.base,
         uplift_m_yr: prepared.uplift,
         k_rock: prepared.k_rock,
+        material: prepared.material,
         plate: prepared.plate,
         crust: prepared.crust,
     })
@@ -436,12 +454,12 @@ struct Prepared {
     base: Vec<f32>,
     uplift: Vec<f32>,
     k_rock: Vec<f32>,
-    plate: Vec<u8>,
-    crust: Vec<u8>,
+    slopes: Slopes,
 }
 
 impl Prepared {
-    fn into_fields(self, grid: CubeSphere) -> LevelFields {
+    fn into_fields(self, grid: CubeSphere, tectonics: &Tectonics) -> LevelFields {
+        let material = self.slopes.into_ids();
         LevelFields {
             grid,
             h: self.h,
@@ -449,8 +467,9 @@ impl Prepared {
             base: self.base,
             uplift: self.uplift,
             k_rock: self.k_rock,
-            plate: self.plate,
-            crust: self.crust,
+            plate: material.expand_labels(&tectonics.plate),
+            crust: material.expand_labels(&tectonics.crust),
+            material,
         }
     }
 
@@ -477,7 +496,7 @@ fn prepare_fields(
     if cancelled() {
         return Err(WorldError::Cancelled);
     }
-    let mut k_rock = resample_with_cancel(tect_grid, &tectonics.k_rock, grid, cancelled)?;
+    let (mut k_rock, slopes) = crate::material::sample(tect_grid, tectonics, grid, cancelled)?;
     if cancelled() {
         return Err(WorldError::Cancelled);
     }
@@ -492,16 +511,13 @@ fn prepare_fields(
         cancelled,
     )?;
     let domain: Vec<u8> = base.iter().map(|v| u8::from(*v > 0.0)).collect();
-    let plate = sample_labels(tect_grid, &tectonics.plate, grid);
-    let crust = sample_labels(tect_grid, &tectonics.crust, grid);
     Ok(Prepared {
         h: Vec::new(),
         domain,
         base,
         uplift,
         k_rock,
-        plate,
-        crust,
+        slopes,
     })
 }
 
@@ -525,6 +541,14 @@ fn add_detail(
     let (detail_freq, detail_octaves) = detail_octaves(grid.n, n_t);
     let (uplift_freq, uplift_octaves) = uplift_octaves(grid.n);
     let finer = grid.n > n_t;
+    let base_octaves: Vec<_> = (0..detail_octaves)
+        .map(|oct| {
+            let freq = f64::from(n_t << oct) / std::f64::consts::PI;
+            let amp = 400.0 * (radius / freq / 80_000.0).powf(0.9);
+            let sample_seed = derive_seed_salt(seed, SeedDomain::BaseDetail, u64::from(oct));
+            (freq, amp, sample_seed)
+        })
+        .collect();
     let n = base.len();
     let chunk = crate::scaled_chunk(DETAIL_CHUNK);
     for start in (0..n).step_by(chunk) {
@@ -545,20 +569,8 @@ fn add_detail(
                 let p = grid.position(cell as u32);
                 if finer {
                     let mut acc = 0.0f64;
-                    let mut scale = n_t;
-                    let mut oct = 0u64;
-                    loop {
-                        let freq = f64::from(scale) / std::f64::consts::PI;
-                        let lambda = radius / freq;
-                        let amp = 400.0 * (lambda / 80_000.0).powf(0.9);
-                        let sample_seed = derive_seed_salt(seed, SeedDomain::BaseDetail, oct);
+                    for &(freq, amp, sample_seed) in &base_octaves {
                         acc += amp * noise_on_sphere(sample_seed, p, freq);
-                        if scale >= grid.n || oct > 32 {
-                            break;
-                        }
-                        let next = scale.saturating_mul(2);
-                        scale = if next > grid.n { grid.n } else { next };
-                        oct += 1;
                     }
                     let weight = (-f64::from(b.abs()) / 1500.0).exp();
                     *b = (f64::from(*b) + weight * acc) as f32;
@@ -598,30 +610,12 @@ fn uplift_octaves(n: u32) -> (f64, u32) {
     (f64::from(start) / std::f64::consts::PI, octaves)
 }
 
-fn sample_labels(src: &CubeSphere, labels: &[u8], dst: &CubeSphere) -> Vec<u8> {
-    if src.n == dst.n {
-        return labels.to_vec();
-    }
-    let mut out = vec![0u8; dst.cell_count()];
-    if dst.n > src.n {
-        let scale = dst.n / src.n;
-        out.par_iter_mut().enumerate().for_each(|(cell, slot)| {
-            let (face, i, j) = dst.decode(cell as u32);
-            *slot = labels[src.id(face, i / scale, j / scale) as usize];
-        });
-    } else {
-        out.par_iter_mut().enumerate().for_each(|(cell, slot)| {
-            *slot = labels[src.cell_at(dst.position(cell as u32)) as usize];
-        });
-    }
-    out
-}
-
 fn initial_elevation(
     grid: &CubeSphere,
     prepared: &Prepared,
     parent: Option<&Carry>,
     seed: u64,
+    limit: f64,
 ) -> Result<Vec<f32>, WorldError> {
     let n = grid.cell_count();
     let mut h = vec![0.0f32; n];
@@ -649,8 +643,10 @@ fn initial_elevation(
             let inherited = parent
                 .grid
                 .sample_face_masked(&parent.h, &parent.domain, face, fx, fy);
-            let mut value = f64::from(inherited.unwrap_or(prepared.base[cell]));
-            value += roughness(
+            let value = inherited
+                .map(f64::from)
+                .unwrap_or_else(|| initial_base(prepared.base[cell], limit));
+            let detail = roughness(
                 grid,
                 rough_seed,
                 freq,
@@ -658,7 +654,7 @@ fn initial_elevation(
                 cell as u32,
                 prepared.uplift[cell],
             );
-            *slot = value.max(0.5) as f32;
+            *slot = add_roughness(value, detail, limit);
         });
     } else {
         h.par_iter_mut().enumerate().for_each(|(cell, slot)| {
@@ -666,8 +662,8 @@ fn initial_elevation(
                 *slot = prepared.base[cell];
                 return;
             }
-            let mut value = f64::from(prepared.base[cell]);
-            value += roughness(
+            let value = initial_base(prepared.base[cell], limit);
+            let detail = roughness(
                 grid,
                 rough_seed,
                 freq,
@@ -675,10 +671,35 @@ fn initial_elevation(
                 cell as u32,
                 prepared.uplift[cell],
             );
-            *slot = value.max(0.5) as f32;
+            *slot = add_roughness(value, detail, limit);
         });
     }
     Ok(h)
+}
+
+// Apply only to newly exposed base, never to inherited terrain. A
+// high starting cone can exceed the support height on a small planet
+// or with a low authored limit. Preserve relief with a smooth shoulder.
+fn initial_base(base: f32, limit: f64) -> f64 {
+    let base = f64::from(base);
+    let half = limit * 0.5;
+    if base <= half {
+        base
+    } else {
+        limit - half * (half / base)
+    }
+}
+
+fn add_roughness(base: f64, detail: f64, limit: f64) -> f32 {
+    // Preserve small perturbations. Only taper a positive anomaly if
+    // it would consume more than half the remaining support.
+    let headroom = (limit - base).max(0.0);
+    let height = if detail > 0.5 * headroom {
+        limit - 0.25 * headroom * (headroom / detail)
+    } else {
+        base + detail
+    };
+    height.max(0.5_f64.min(limit * 0.5)) as f32
 }
 
 fn roughness(grid: &CubeSphere, seed: u64, freq: f64, amp: f64, cell: u32, uplift: f32) -> f64 {
@@ -725,6 +746,10 @@ impl ErosionBuffers {
         self.domain.resize(slots, 0);
         for (slot, &cell) in index.cells().iter().enumerate() {
             self.domain[slot] = full_domain[cell as usize];
+            // Preserve the offshore gradient for receiver selection. A
+            // flat ocean ring biases small islands toward the shortest
+            // grid direction. Incision and slope failure use the water
+            // datum independently in receiver_height.
             self.he[slot] = h[cell as usize];
         }
     }
@@ -746,6 +771,7 @@ pub(crate) struct ErodeJob<'a> {
     pub uplift: &'a [f32],
     /// Erodibility multiplier.
     pub k_rock: &'a [f32],
+    pub slopes: &'a Slopes,
     /// Routing buffers reused across iterations.
     pub scratch: &'a mut RoutingScratch,
     /// Step count, time step and checks.
@@ -773,8 +799,10 @@ pub(crate) fn erode(
     let mut edges_peak = 0u32;
     let mut carved_last = 0u32;
     let mut clamped_last = 0u32;
+    let mut clamp_events = 0u64;
     let mut closed_last = 0u32;
     let mut glaciated_last = 0u32;
+    let diffusion = diffusion_step(job.grid, job.options.params);
     let iterations = job.options.iterations;
     let record_steps = job.options.record_steps;
     let stage = job.options.stage;
@@ -860,34 +888,20 @@ pub(crate) fn erode(
         if progress.cancelled() {
             return Err(WorldError::Cancelled);
         }
-        hillslopes(
-            &job.buffers.domain,
-            &mut job.buffers.he,
-            &job.buffers.lake,
-            job.scratch,
-            job.options.params.s_c,
-            &mut job.buffers.work,
-        );
+        hillslopes(&mut job);
         if progress.cancelled() {
             return Err(WorldError::Cancelled);
         }
-        smooth(
+        clamped_last = smooth(
             job.grid,
             index,
             &job.buffers.domain,
             &mut job.buffers.he,
             &mut job.buffers.work,
-            job.options.params.kappa,
+            job.slopes,
+            diffusion,
         );
-        if progress.cancelled() {
-            return Err(WorldError::Cancelled);
-        }
-        clamped_last = clamp_elevation(
-            &mut job.buffers.he,
-            &job.buffers.domain,
-            job.options.params.max_elevation_m,
-            job.scratch.parallel_basins(),
-        );
+        clamp_events += u64::from(clamped_last);
         if progress.cancelled() {
             return Err(WorldError::Cancelled);
         }
@@ -915,6 +929,7 @@ pub(crate) fn erode(
         edges_peak,
         carved_last,
         clamped_last,
+        clamp_events,
         closed_last,
         glaciated_last,
         steps,
@@ -1199,6 +1214,7 @@ fn stream_power(job: &mut ErodeJob<'_>) -> u32 {
         area,
         m_exp,
         k_coeff,
+        limit: job.options.params.max_elevation_m,
         dt,
         check_bounds,
     };
@@ -1226,8 +1242,28 @@ struct StreamKernel<'a> {
     area: &'a [f64],
     m_exp: f64,
     k_coeff: f64,
+    limit: f64,
     dt: f64,
     check_bounds: bool,
+}
+
+/// Rivers and threshold failures grade to the same receiving surface.
+/// A submerged bed cannot pull a bank down to the lake bottom or the
+/// deep ocean. Glaciers may cut fjords and rift floors can subside.
+#[inline]
+fn receiver_height(bed: f32, domain: u8, lake: u8, level: f32, glaciated: u8, uplift: f64) -> f64 {
+    let height = if lake == 1 && level.is_finite() {
+        bed.max(level)
+    } else {
+        bed
+    };
+    if domain == 0 && glaciated == 1 {
+        FJORD_BASE_M
+    } else if domain == 0 || uplift >= 0.0 {
+        f64::from(height.max(0.0))
+    } else {
+        f64::from(height)
+    }
 }
 
 fn stream_kernel<S: SlotIndex>(
@@ -1253,29 +1289,21 @@ fn stream_kernel<S: SlotIndex>(
         let u_raw = f64::from(kernel.uplift[cell as usize]);
         let u_dt = subsidence_delta(u_raw, old, kernel.dt);
         if r == slot_cell || lake[slot_cell] == 1 {
-            values[value_slot] = hold_subsidence_floor(u_raw, old + u_dt) as f32;
+            values[value_slot] =
+                hold_subsidence_floor(u_raw, supported_height(old + u_dt, u_dt, kernel.limit))
+                    as f32;
             continue;
         }
-        let mut hr = f64::from(values[slots.at(r)]);
-        if lake[r] == 1 {
-            let level = f64::from(kernel.lake_level[r]);
-            if level.is_finite() {
-                hr = hr.max(level);
-            }
-        }
-        // A rift floor near −1000 m must not become the base level for the
-        // surrounding landscape. Cells with non-negative uplift grade to sea
-        // level (0 in this pre-shift frame) when their receiver lies below it.
-        // A glacier draining off the domain grades to −300 m instead.
-        let fjord = kernel.glaciated.get(slot_cell).copied().unwrap_or(0) == 1 && domain[r] == 0;
-        if domain[r] == 0 {
-            hr = if fjord { FJORD_BASE_M } else { hr.max(0.0) };
-        }
-        if u_raw >= 0.0 && !fjord {
-            hr = hr.max(0.0);
-        }
+        let hr = receiver_height(
+            values[slots.at(r)],
+            domain[r],
+            lake[r],
+            kernel.lake_level[r],
+            kernel.glaciated[slot_cell],
+            u_raw,
+        );
         let dist = f64::from(kernel.receiver_dist[slot_cell]).max(1.0e-6);
-        let k_scale = if kernel.glaciated.get(slot_cell).copied().unwrap_or(0) == 1 {
+        let k_scale = if kernel.glaciated[slot_cell] == 1 {
             GLACIER_K
         } else {
             1.0
@@ -1287,7 +1315,11 @@ fn stream_kernel<S: SlotIndex>(
             * kernel.dt
             * f64::from(am)
             / dist;
-        let new_h = hold_subsidence_floor(u_raw, (old + u_dt + f * hr) / (1.0 + f));
+        let free = (old + u_dt + f * hr) / (1.0 + f);
+        let new_h = hold_subsidence_floor(
+            u_raw,
+            supported_height(free, u_dt / (1.0 + f), kernel.limit),
+        );
         if kernel.check_bounds && u_dt.abs() <= 1.0e-15 && old + 1.0e-3 >= hr {
             let raised = new_h > old + 1.0e-2;
             let below = new_h < hr - 1.0e-2;
@@ -1298,6 +1330,19 @@ fn stream_kernel<S: SlotIndex>(
         values[value_slot] = new_h as f32;
     }
     violations
+}
+
+/// Couple load-limited thickening to the implicit channel solve. The
+/// configured height H represents support above the erosion datum. Positive
+/// uplift falls as 1 - (z/H)² for z > 0. For a free solution b and uplift
+/// contribution a = U dt / (1 + F), solve z + a (z/H)² = b using the
+/// positive root without subtraction. The same solve covers lakes (F=0).
+#[inline]
+pub(crate) fn supported_height(free: f64, uplift: f64, limit: f64) -> f64 {
+    if uplift <= 0.0 || free <= 0.0 {
+        return free;
+    }
+    free / (0.5 + (0.25 + (uplift / limit) * (free / limit)).sqrt())
 }
 
 /// Rift floors stop subsiding as they approach −1000 m. One explicit step can
@@ -1321,14 +1366,8 @@ fn hold_subsidence_floor(uplift_m_yr: f64, height_m: f64) -> f64 {
     }
 }
 
-fn hillslopes(
-    domain: &[u8],
-    h: &mut [f32],
-    lake: &[u8],
-    scratch: &RoutingScratch,
-    s_c: f64,
-    work: &mut [f32],
-) {
+fn hillslopes(job: &mut ErodeJob<'_>) {
+    let scratch = &job.scratch;
     let parallel = scratch.parallel_basins();
     let stack = scratch.stack.as_slice();
     let pos = scratch.pos.as_slice();
@@ -1339,13 +1378,18 @@ fn hillslopes(
         stack,
         receiver,
         distance,
-        domain,
-        lake,
-        s_c,
+        domain: &job.buffers.domain,
+        lake: &job.buffers.lake,
+        lake_level: &scratch.lake_level,
+        glaciated: &job.buffers.glaciated,
+        uplift: job.uplift,
+        index: job.index,
+        slopes: job.slopes,
+        s_c: job.options.params.s_c,
     };
     run_basin_kernel_keep(
-        h,
-        work,
+        &mut job.buffers.he,
+        &mut job.buffers.work,
         BasinView { stack, pos, chunks },
         parallel,
         |range, values| hillslope_kernel(&kernel, range, CellIndex, values),
@@ -1359,6 +1403,11 @@ struct HillslopeKernel<'a> {
     distance: &'a [f32],
     domain: &'a [u8],
     lake: &'a [u8],
+    lake_level: &'a [f32],
+    glaciated: &'a [u8],
+    uplift: &'a [f32],
+    index: &'a DomainIndex,
+    slopes: &'a Slopes,
     s_c: f64,
 }
 
@@ -1384,74 +1433,96 @@ fn hillslope_kernel<S: SlotIndex>(
         }
         let value_slot = slots.current(idx, slot_cell);
         let dist = f64::from(distance[slot_cell]).max(0.0);
-        let cap = f64::from(values[slots.at(r)]) + kernel.s_c * dist;
-        if f64::from(values[value_slot]) > cap {
-            values[value_slot] = cap as f32;
+        let cell = kernel.index.cell(slot_cell) as usize;
+        let local = kernel.slopes.at(cell);
+        let rise = kernel.s_c * f64::from(local.critical) * dist;
+        let bed = values[slots.at(r)];
+        // Skip water and uplift lookups if the slope cannot bind even
+        // at the lowest possible receiver (bed or fjord datum).
+        if f64::from(values[value_slot]) > f64::from(bed).min(FJORD_BASE_M) + rise {
+            let base = receiver_height(
+                bed,
+                domain[r],
+                lake[r],
+                kernel.lake_level[r],
+                kernel.glaciated[slot_cell],
+                f64::from(kernel.uplift[cell]),
+            );
+            values[value_slot] = values[value_slot].min((base + rise) as f32);
         }
     }
     0
 }
 
-fn smooth(
+#[derive(Clone, Copy)]
+pub(crate) struct DiffusionStep {
+    pub area_m2: f64,
+    ceiling_m: f32,
+}
+
+/// Kappa already integrates one scheduled step. Limit D dt [m²] once for
+/// the whole level so no cell exports more than its own weight, even at
+/// the fastest contact. All six cube faces have the same area table.
+pub(crate) fn diffusion_step(grid: &CubeSphere, params: ErosionParams) -> DiffusionStep {
+    let mean = 4.0 * std::f64::consts::PI * grid.radius_m.powi(2) / grid.cell_count() as f64;
+    let smallest = (0..grid.n * grid.n)
+        .map(|i| grid.area_m2(i))
+        .fold(f64::INFINITY, f64::min);
+    DiffusionStep {
+        area_m2: 0.25 * (params.kappa * mean).min(smallest / Slopes::fastest()),
+        ceiling_m: params.max_elevation_m as f32,
+    }
+}
+
+pub(crate) fn smooth(
     grid: &CubeSphere,
     index: &DomainIndex,
     domain: &[u8],
     h: &mut Vec<f32>,
     aux: &mut Vec<f32>,
-    kappa: f64,
-) {
-    let axis = crate::grid::axis_neighbor_slots();
-    {
-        let current = h.as_slice();
-        aux.par_iter_mut().enumerate().for_each(|(slot, dest)| {
+    slopes: &Slopes,
+    step: DiffusionStep,
+) -> u32 {
+    let clipped = aux
+        .par_iter_mut()
+        .enumerate()
+        .map(|(slot, dest)| {
             if domain[slot] == 0 {
-                *dest = current[slot];
-                return;
+                *dest = h[slot];
+                return 0;
             }
             let cell = index.cell(slot);
-            let nbs = grid.neighbors(cell);
-            let mut sum = 0.0f64;
-            let mut count = 0.0f64;
-            for slot_k in axis {
-                let nb = nbs[slot_k];
-                if nb == crate::grid::NONE {
+            let here = f64::from(h[slot]);
+            let d = f64::from(slopes.at(cell as usize).diffusion);
+            let mut flux = 0.0;
+            for nb in grid.edge_neighbors(cell) {
+                let nb_slot = index.slot(nb as usize);
+                let sample = f64::from(h[nb_slot]);
+                if domain[nb_slot] == 0 {
+                    // Only the bank is mobile at the fixed boundary.
+                    // The seabed material and depth do not govern creep.
+                    flux += d * (sample.max(0.0) - here);
                     continue;
                 }
-                let nb_slot = index.slot(nb as usize);
-                let mut sample = f64::from(current[nb_slot]);
-                if domain[nb_slot] == 0 {
-                    sample = sample.max(0.0);
-                }
-                sum += sample;
-                count += 1.0;
+                // Approximate edge length / centre distance by one. Both
+                // sides evaluate the same harmonic conductance, with opposite
+                // height differences, before dividing by their own area.
+                let other = f64::from(slopes.at(nb as usize).diffusion);
+                flux += (2.0 * d * other / (d + other)) * (sample - here);
             }
-            let mean = if count == 0.0 {
-                f64::from(current[slot])
-            } else {
-                sum / count
-            };
-            *dest = (f64::from(current[slot]) + kappa * (mean - f64::from(current[slot]))) as f32;
-        });
-    }
-    std::mem::swap(h, aux);
-}
-
-fn clamp_elevation(h: &mut [f32], domain: &[u8], max_elevation: f64, parallel: bool) -> u32 {
-    let cap = max_elevation as f32;
-    fold_cells_mut(
-        h,
-        parallel,
-        0u32,
-        |i, value| {
-            if domain[i] == 1 && *value > cap {
-                *value = cap;
+            let next = (here + (step.area_m2 / grid.area_m2(cell)) * flux) as f32;
+            // Fold the safety check into the write, avoiding another terrain pass.
+            if next > step.ceiling_m {
+                *dest = step.ceiling_m;
                 1
             } else {
+                *dest = next;
                 0
             }
-        },
-        |a, b| a + b,
-    )
+        })
+        .sum();
+    std::mem::swap(h, aux);
+    clipped
 }
 
 fn domain_stats(grid: &CubeSphere, h: &[f32], domain: &[u8]) -> (f32, f32) {

@@ -12,9 +12,10 @@ work spans presentation, authored history and physical modelling.
 ### Current priority
 
 Follow the [core realism priorities after ocean currents](world-engine-realism.md#core-priorities-after-ocean-currents).
-Orbital water balance and the shared lake and outlet budget are implemented.
-Next, compare bedrock fields across resolutions and reloads before adding
-material-dependent erosion. Additional hazards, Atlas and Studio are paused.
+Orbital water balance, the shared lake and outlet budget and
+[material-dependent erosion](world-engine-realism.md#phase-a-geological-diversity)
+are implemented. Rainfall, ocean feedback and planetary inputs remain
+open. Additional hazards, Atlas and Studio are paused.
 
 ### Product work after the realism pass
 
@@ -525,8 +526,10 @@ which add detail noise above `n_t`'s resolution.
     noise, so interiors keep freeboard instead of eroding to sea level;
   - old orogen belts as low ridged-noise uplift, for worn ranges inside
     continents.
-- **Rock erodibility** `K_rock` from lithology noise: resistant shields,
-  soft basins.
+- **Exposed material** from crust, tectonic setting and seeded lithology
+  variation. Each material supplies an incision multiplier, a local
+  critical slope and relative diffusivity. Coarse levels use area means.
+  Finer levels inherit the tectonic ID and add detail to incision.
 
 ### Landscape evolution (phase A)
 
@@ -556,16 +559,23 @@ whose bathymetry comes from tectonics.
    `A_eff = Σ cell_area × runoff_weight` (runoff weight is 1 in phase A and
    comes from climate in phase B).
 6. **Implicit stream power** (Braun & Willett 2013, `n = 1`) in stack order:
-   `h_i ← (h_i + U_i·dt + F·h_r) / (1 + F)`, `F = K_i·dt·A_eff^m / d_ir`.
-   Unconditionally stable, so `dt` can be large and each level approaches
-   steady state in tens of iterations. Lake cells only uplift.
-7. **Threshold hillslopes**: in stack order, `h_i ≤ h_r + S_c·d_ir`.
-8. **Smoothing**: a small explicit diffusion step for regularization.
+   `h_i ← (h_i + U_eff·dt + F·h_r) / (1 + F)`, `F = K_i·dt·A_eff^m / d_ir`.
+   For positive uplift above the erosion datum, load reduces thickening
+   by a factor `1 − (h_new / H)²`, solved implicitly with incision.
+   `H` is the configured support height. Lake cells use `F = 0`.
+   Offshore gradients guide routing, while the water surface sets the
+   base level for incision, threshold failure and permanent cuts. Glaciers
+   draining to sea can cut fjords.
+7. **Threshold hillslopes** use the local material in stack order,
+   `h_i ≤ h_r + S_c,i·d_ir`.
+8. **Smoothing** uses reciprocal four-edge diffusion with harmonic
+   contact coefficients. The integrated step is limited by the smallest
+   cell area and fastest material.
 
 Default schedule (tunable): 30 iterations at `n ≤ 64`, 20 at 128, 12 at 256,
 6 at 512, 4 at 1024, 3 at 2048, with `dt` shrinking at finer levels.
-Physical units throughout (metres, years, m²), so the same constants mean the
-same thing at every level.
+Stream power uses metres, years and m². The smoothing parameter `kappa`
+is a dimensionless fraction per iteration at the level's mean cell area.
 
 Sea level is solved after the last level from the target land fraction (a
 water inventory is planned; see "Remaining work"), then all elevations shift

@@ -352,6 +352,13 @@ fn upstream_lake_supplies_only_its_surplus_to_the_lower_basin() {
 #[test]
 fn outlet_without_a_lower_endpoint_leaves_the_bed_and_rim_intact() {
     let (grid, mut h, domain) = synthetic_basin(0.25);
+    // The proposed cut ends below the sea surface. A deep ocean floor
+    // cannot supply the extra fall required by the outlet.
+    for (height, &land) in h.iter_mut().zip(&domain) {
+        if land == 0 {
+            *height = -4000.0;
+        }
+    }
     let n = grid.cell_count();
     let field = climate(n, 1000.0, 1500.0, 750.0);
     let before = h.clone();

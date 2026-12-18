@@ -2328,6 +2328,53 @@ async function openEntry(fixture, id = "a") {
     fixture.store.destroy();
   }
 
+  // Physical previews have no entity. Only a confirmed discard of the same preview may leave.
+  {
+    const { store, ctx } = createFixture();
+    const draft = { preview: "first", creating: false };
+    store.physicalDraft = () => draft;
+    assert.equal(store.hasDirtyMap(), true);
+    ctx.confirmDialog = async (dialog) => {
+      assert.equal(dialog.confirmLabel, "Discard preview");
+      return false;
+    };
+    assert.equal(await store.resolveDirtyMapSession(), false);
+    ctx.confirmDialog = async () => true;
+    const leaving = store.resolveDirtyMapSession();
+    draft.preview = "replacement";
+    assert.equal(await leaving, false);
+    assert.equal(await store.resolveDirtyMapSession(), true);
+    draft.creating = true;
+    assert.equal(await store.resolveDirtyMapSession(), false);
+    store.destroy();
+  }
+
+  // Quick Open and location picking must ask before changing the keyed editor.
+  {
+    const { store, ctx, project } = createFixture();
+    const item = { renderer: "maps", plugin: { id: "daena.maps" }, view: { id: "maps" } };
+    store.section = "maps";
+    store.sandboxView = item;
+    store.mapsEditorMode = "physical";
+    store.mapsEditorKey = "draft";
+    store.physicalDraft = () => ({ preview: "first", creating: false });
+    project.getEntity = async () => worldMap();
+    ctx.mapsNavigationItem = () => item;
+    let prompts = 0;
+    ctx.confirmDialog = async () => {
+      prompts++;
+      return false;
+    };
+    assert.equal(await store.ensureMapEditorOpen("m"), false);
+    await store.beginMapPick({ mapEntityId: "m", kind: "rebind" });
+    assert.equal(prompts, 2);
+    assert.equal(store.mapPickPending, null);
+    assert.equal(store.mapsEditorMode, "physical");
+    assert.equal(store.mapsEditorKey, "draft");
+    assert.equal(store.selected, null);
+    store.destroy();
+  }
+
   // Dirty map, and the user declines the save and the discard.
   {
     const fixture = createFixture();

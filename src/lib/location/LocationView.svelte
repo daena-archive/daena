@@ -1842,7 +1842,14 @@ function observePanel(panel: HTMLElement) {
                 {#if loc.mapsEditorMode === "physical"}
                   {#key `${loc.mapsEditorKey}:${loc.mapReloadCounter}`}
                     <PhysicalMapEditor
+                      {focused}
                       session={loc.vectorSession}
+                      registerDraft={(read) => {
+                        loc.physicalDraft = read;
+                        return () => {
+                          if (loc.physicalDraft === read) loc.physicalDraft = null;
+                        };
+                      }}
                       mapId={loc.mapsEditorKey.startsWith("draft-") ? undefined : (mapId ?? undefined)}
                       onstate={(status, detail) => {
                         if (!mapId) return;

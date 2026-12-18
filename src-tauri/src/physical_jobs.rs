@@ -23,12 +23,38 @@ pub(super) struct PhysicalJobResult {
     pub(super) source: Vec<u8>,
     pub(super) generation: serde_json::Value,
     pub(super) physical_identity: String,
+    pub(super) preview: Option<PhysicalPreview>,
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct PhysicalPreview {
     pub(super) derived_geojson: String,
-    pub(super) climate: daena_physical::products::ClimateField,
-    pub(super) hydrology: daena_physical::products::HydrologyField,
-    /// E6 consumes the hazard field from the job result.
-    #[allow(dead_code)]
-    pub(super) hazards: daena_physical::products::HazardField,
+    pub(super) climate: Arc<daena_physical::products::ClimateField>,
+    pub(super) hydrology: Arc<daena_physical::products::HydrologyField>,
+    pub(super) hazards: Arc<daena_physical::products::HazardField>,
+}
+
+impl PhysicalJobResult {
+    pub(super) fn from_products(
+        products: daena_physical::engine::Products,
+    ) -> Result<Self, CoreError> {
+        let (source, generation, derived) = products.into_parts();
+        let generation = generation
+            .ok_or_else(|| CoreError::Validation("missing world generation settings".into()))?;
+        let physical_identity =
+            daena_core::maps::physical::validate_source(&source, &generation)?.identity;
+        Ok(Self {
+            source,
+            generation,
+            physical_identity,
+            preview: Some(PhysicalPreview {
+                derived_geojson: derived.derived_geojson,
+                climate: Arc::new(derived.climate),
+                hydrology: Arc::new(derived.hydrology),
+                hazards: Arc::new(derived.hazards),
+            }),
+        })
+    }
 }
 
 pub(super) struct PhysicalJob {
@@ -52,6 +78,71 @@ pub(super) struct PhysicalSession {
 }
 
 impl PhysicalJobManager {
+    fn active_job_mut(
+        &mut self,
+        project_id: &str,
+        job_id: &str,
+    ) -> Result<&mut PhysicalJob, String> {
+        self.reap_expired();
+        self.jobs
+            .get_mut(job_id)
+            .filter(|job| {
+                job.project_id == project_id
+                    && self.active_session.as_ref().is_some_and(|session| {
+                        session.project_id == project_id && session.id == job.session_id
+                    })
+            })
+            .ok_or_else(|| {
+                "physical job was not found, expired, or belongs to another session".into()
+            })
+    }
+
+    pub(super) fn finish_preview(&mut self, project_id: &str, job_id: &str) -> Result<u64, String> {
+        let job = self.active_job_mut(project_id, job_id)?;
+        // Acceptance needs only the canonical source, metadata and identity.
+        job.result
+            .as_mut()
+            .ok_or("physical preview is not ready")?
+            .preview = None;
+        Ok(job
+            .expires_at
+            .saturating_duration_since(Instant::now())
+            .as_millis() as u64)
+    }
+
+    pub(super) fn reviewed_result(
+        &mut self,
+        project_id: &str,
+        job_id: &str,
+    ) -> Result<&PhysicalJobResult, CoreError> {
+        let job = self
+            .active_job_mut(project_id, job_id)
+            .map_err(CoreError::Conflict)?;
+        job.result
+            .as_ref()
+            .filter(|result| job.status.state == "completed" && result.preview.is_none())
+            .ok_or_else(|| CoreError::Conflict("physical preview has not finished loading".into()))
+    }
+
+    pub(super) fn cancel_job(
+        &mut self,
+        project_id: &str,
+        job_id: &str,
+        discard: bool,
+    ) -> Result<PhysicalJobStatus, String> {
+        let job = self.active_job_mut(project_id, job_id)?;
+        if job.status.state == "running" {
+            job.cancel.store(true, Ordering::Relaxed);
+            job.status.state = "cancelling".into();
+        }
+        let status = job.status.clone();
+        // A discarded preview has no remaining poller, even if the worker is finishing.
+        if discard {
+            self.jobs.remove(job_id);
+        }
+        Ok(status)
+    }
+
     pub(super) fn reap_expired(&mut self) {
         let now = Instant::now();
         self.jobs.retain(|_, job| {

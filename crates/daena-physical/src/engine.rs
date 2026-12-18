@@ -1918,6 +1918,23 @@ pub struct DerivedProducts {
 }
 
 impl Products {
+    /// Separate the source and its metadata from the disposable preview without
+    /// duplicating the grid fields while both are in use.
+    pub fn into_parts(self) -> (Vec<u8>, Option<serde_json::Value>, DerivedProducts) {
+        (
+            self.source,
+            self.generation,
+            DerivedProducts {
+                view: self.view,
+                climate: self.climate,
+                hydrology: self.hydrology,
+                hazards: self.hazards,
+                derived_geojson: self.derived_geojson,
+                hashes: self.hashes,
+            },
+        )
+    }
+
     pub fn source(&self) -> &[u8] {
         &self.source
     }

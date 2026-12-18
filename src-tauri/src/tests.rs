@@ -22,28 +22,61 @@ fn physical_jobs_are_session_scoped_and_expire() {
     let mut manager = PhysicalJobManager::default();
     let first_session = manager.begin_session("project-a".into());
     let cancelled = Arc::new(AtomicBool::new(false));
-    manager.jobs.insert(
-        "job-a".into(),
-        PhysicalJob {
-            project_id: "project-a".into(),
-            session_id: first_session.clone(),
-            expires_at: Instant::now() - Duration::from_secs(1),
-            cancel: cancelled.clone(),
-            status: PhysicalJobStatus {
-                job_id: "job-a".into(),
-                request_id: "request-a".into(),
-                state: "running".into(),
-                stage: "Building terrain".into(),
-                completed: 0,
-                total: 1,
-                error: None,
-                error_code: None,
-                physical_identity: None,
-            },
-            result: None,
+    let job = |expires_at| PhysicalJob {
+        project_id: "project-a".into(),
+        session_id: first_session.clone(),
+        expires_at,
+        cancel: cancelled.clone(),
+        status: PhysicalJobStatus {
+            job_id: "job-a".into(),
+            request_id: "request-a".into(),
+            state: "running".into(),
+            stage: "Building terrain".into(),
+            completed: 0,
+            total: 1,
+            error: None,
+            error_code: None,
+            physical_identity: None,
         },
-    );
+        result: None,
+    };
+    manager
+        .jobs
+        .insert("job-a".into(), job(Instant::now() + PHYSICAL_JOB_TTL));
 
+    assert!(manager.cancel_job("project-b", "job-a", true).is_err());
+    assert!(manager.jobs.contains_key("job-a"));
+    assert_eq!(
+        manager
+            .cancel_job("project-a", "job-a", false)
+            .unwrap()
+            .state,
+        "cancelling"
+    );
+    assert!(cancelled.load(Ordering::Relaxed));
+    let products = engine_products(32);
+    let source = products.source().to_vec();
+    let completed = manager.jobs.get_mut("job-a").unwrap();
+    completed.status.state = "completed".into();
+    completed.result = Some(PhysicalJobResult::from_products(products).unwrap());
+    assert!(manager.finish_preview("project-b", "job-a").is_err());
+    assert!(manager.jobs["job-a"]
+        .result
+        .as_ref()
+        .unwrap()
+        .preview
+        .is_some());
+    assert!(manager.finish_preview("project-a", "job-a").unwrap() > 0);
+    let ready = manager.jobs["job-a"].result.as_ref().unwrap();
+    assert!(ready.preview.is_none());
+    assert_eq!(ready.source, source);
+    manager.cancel_job("project-a", "job-a", true).unwrap();
+    assert!(manager.jobs.is_empty());
+
+    cancelled.store(false, Ordering::Relaxed);
+    manager
+        .jobs
+        .insert("job-a".into(), job(Instant::now() - Duration::from_secs(1)));
     manager.reap_expired();
     assert!(cancelled.load(Ordering::Relaxed));
     assert!(!manager.jobs.contains_key("job-a"));
@@ -52,6 +85,61 @@ fn physical_jobs_are_session_scoped_and_expire() {
     assert_ne!(first_session, second_session);
     assert!(manager.active_session_matches("project-b", &second_session));
     assert!(!manager.active_session_matches("project-a", &second_session));
+}
+
+#[test]
+fn physical_preview_requires_loading_and_can_only_be_accepted_once() {
+    let root = std::env::temp_dir().join(format!("daena-mapper-{}", uuid::Uuid::new_v4()));
+    let mut core = CoreService::new();
+    core.open_directory(trusted_shell(), &root).unwrap();
+    let project_id = core.info().unwrap().root;
+    let mut manager = PhysicalJobManager::default();
+    let session_id = manager.begin_session(project_id.clone());
+    let result = PhysicalJobResult::from_products(engine_products(512)).unwrap();
+    let identity = result.physical_identity.clone();
+    manager.jobs.insert(
+        "draft".into(),
+        PhysicalJob {
+            project_id: project_id.clone(),
+            session_id,
+            expires_at: Instant::now() + PHYSICAL_JOB_TTL,
+            cancel: Arc::new(AtomicBool::new(false)),
+            status: PhysicalJobStatus {
+                job_id: "draft".into(),
+                request_id: uuid::Uuid::new_v4().to_string(),
+                state: "completed".into(),
+                stage: "Ready".into(),
+                completed: 1,
+                total: 1,
+                error: None,
+                error_code: None,
+                physical_identity: Some(identity.clone()),
+            },
+            result: Some(result),
+        },
+    );
+    let jobs = Arc::new(Mutex::new(manager));
+    let mut accept = |request: &str| {
+        accept_reviewed_world(&mut core, &jobs, "draft", "Reviewed".into(), Some(request))
+    };
+    let request = uuid::Uuid::new_v4().to_string();
+    assert!(accept(&request).is_err());
+    jobs.lock()
+        .unwrap()
+        .finish_preview(&project_id, "draft")
+        .unwrap();
+    let saved = accept(&request).unwrap();
+    assert_eq!(saved.physical_identity, identity);
+    assert!(accept(&uuid::Uuid::new_v4().to_string()).is_err());
+    let replay = core
+        .project(trusted_shell())
+        .unwrap()
+        .replay_accepted_physical_map(Some(&request))
+        .unwrap()
+        .unwrap();
+    assert_eq!(saved.entity.id, replay.entity.id);
+    drop(core);
+    std::fs::remove_dir_all(root).unwrap();
 }
 
 fn engine_products(resolution: u32) -> daena_physical::engine::Products {

@@ -141,6 +141,32 @@ accepted world. Authors place countries, settlements, routes, borders,
 annotations, raster overlays, and entity links in ordinary authored layers
 above the physical base.
 
+### Previewing and creating a world
+
+In **Maps → Generate physical world**, **Generate preview** uses the
+displayed settings and seed. **Reroll** in the same position tries a
+different seed with all other settings unchanged. Neither creates a map.
+
+- A preview keeps the seed and settings that generated it. Editing a
+  generation setting leaves the previous world visible and blocks review.
+  **Update preview** uses the edited values. **Restore settings** returns
+  to the visible world's inputs without running generation. Changing an
+  overlay or inspecting a place leaves generation settings alone.
+- Cancel stops a run and keeps the previous preview, as does a failed
+  replacement. Leaving a prepared preview asks for confirmation. Temporary
+  worlds belong to the open project session and expire 15 minutes after
+  generation starts. Regenerate an expired preview with the same inputs
+  and review it again before creating the map.
+- **Review map…** opens the name and settings summary beside the map.
+  Escape or **Back to preview** returns to exploration and keeps the name.
+  Enter in the name field does not save. Only **Create map** accepts the
+  reviewed world and opens it for authoring. When the save outcome is
+  uncertain, **Check creation** looks for the original result before
+  another save is available.
+
+See the [Mapper plan](../plans/mapper.md) for desktop checks and planned
+settings and preview improvements.
+
 ## Coordinates and anchors
 
 Authored maps declare their coordinate meaning explicitly:

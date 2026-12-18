@@ -319,6 +319,7 @@ type SectionWorkbench = {
 export class LocationStore {
   readonly ctx: LocationContext;
   readonly vectorSession = new NativeVectorSession();
+  physicalDraft: (() => { preview: string | null; creating: boolean }) | null = null;
   restoring = false;
   private readonly stopEffects: () => void;
 
@@ -2356,15 +2357,9 @@ export class LocationStore {
         const mapsWelcome = this.sandboxView.view === null;
         if ((mapId === null && mapsWelcome) || (mapId !== null && !mapsWelcome)) return;
       }
-      if (mapId) {
-        const mapField = (await this.ctx.project.listFields(mapId)).find(
-          (field) => field.namespace === "maps" && field.key === "map",
-        );
-        const descriptor = mapField?.value as { provider?: { id?: string } } | undefined;
-        this.mapsEditorMode = "vector";
-      }
-      this.clearMapFocus();
       if (!(await this.leavePluginView())) return;
+      if (mapId) this.mapsEditorMode = "vector";
+      this.clearMapFocus();
       this.ctx.recordShellDeparture(departure);
       this.projectHomeOpen = false;
       this.loreWikiOpen = false;
@@ -3170,6 +3165,8 @@ export class LocationStore {
   // ---- Map editor session ------------------------------------------------------------------------------------
 
   hasDirtyMap() {
+    const draft = this.physicalDraft?.();
+    if (draft?.preview || draft?.creating) return true;
     const id = this.currentMapId();
     return Boolean(
       id &&
@@ -3179,11 +3176,22 @@ export class LocationStore {
     );
   }
 
-  /**
-   * Asks before leaving a dirty vector map. No map, a clean map, or a physical map leaves without asking.
-   * Saving goes through the native vector session; declining the save asks whether to discard.
-   */
+  /** Physical drafts have no entity to save. Creation only happens in review. */
   async resolveDirtyMapSession(): Promise<boolean> {
+    const read = this.physicalDraft;
+    if (read) {
+      const { creating, preview } = read();
+      if (creating) return false;
+      if (!preview) return true;
+      const discard = await this.ctx.confirmDialog({
+        title: "Discard this world preview?",
+        message: "Leaving will discard the temporary world. Cancel to keep reviewing it.",
+        confirmLabel: "Discard preview",
+        danger: true,
+      });
+      const current = read();
+      return discard && this.physicalDraft === read && !current.creating && current.preview === preview;
+    }
     const mapId = this.currentMapId();
     if (!mapId || !this.hasDirtyMap()) return true;
     const session = this.vectorSession.current;
@@ -3223,6 +3231,7 @@ export class LocationStore {
 
   /** Clears the map session. `resetProjectSessionState` on the page calls this. Modes and the provider menu stay. */
   resetMapEditorSession() {
+    this.physicalDraft = null;
     this.mapSaveStates = {};
     this.mapsEditorKey = "welcome";
     this.mapReloadCounter = 0;
@@ -3305,30 +3314,34 @@ export class LocationStore {
     }
   }
 
-  async ensureMapEditorOpen(mapEntityId: string) {
-    if (this.ctx.redirectEntry(mapEntityId)) return;
+  async ensureMapEditorOpen(mapEntityId: string): Promise<boolean> {
+    if (this.ctx.redirectEntry(mapEntityId)) return false;
     const departure = this.currentShellLocation();
     const map =
       this.ctx.entities.find((entity) => entity.id === mapEntityId) ?? (await this.ctx.project.getEntity(mapEntityId));
     if (!map) throw new Error("map-unavailable: choose a saved map first");
     if (!(await this.flushAutoSave())) throw new Error("Save the current draft before opening the map editor.");
-    if (this.ctx.redirectEntry(mapEntityId)) return;
+    if (this.ctx.redirectEntry(mapEntityId)) return false;
     const mapsView = this.ctx.mapsNavigationItem();
+    if (!mapsView || !(await this.canLeaveLanguageSection())) return false;
+    // Changing the selection or key can unmount the draft before openPluginView runs.
+    if (this.physicalDraft || (this.sandboxView?.renderer === "maps" && this.currentMapId() !== mapEntityId)) {
+      if (!(await this.leavePluginView()) || this.ctx.redirectEntry(mapEntityId)) return false;
+    }
     this.selected = map;
     this.mapsEditorKey = map.id;
     await this.loadSelectedState(map);
-    if (mapsView) await this.openPluginView(mapsView, departure);
+    await this.openPluginView(mapsView, departure);
+    return this.sandboxView?.renderer === "maps" && this.currentMapId() === mapEntityId;
   }
 
   async beginMapPick(pending: MapPickPending) {
-    if (this.ctx.redirectEntry(pending.mapEntityId)) return;
+    if (!(await this.ensureMapEditorOpen(pending.mapEntityId))) return;
     this.mapPickPending = pending;
     this.mapPickNotice =
       pending.kind === "rebind"
         ? "Click the map to rebind this location."
         : "Click for a point, or use Path/Area to draw a route or region.";
-    await this.ensureMapEditorOpen(pending.mapEntityId);
-    if (this.mapsEditorMode === "vector") return;
   }
 
   async applyMapPick(anchor: unknown) {

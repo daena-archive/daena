@@ -389,10 +389,14 @@ export const project = {
     invoke<PhysicalJobStatus>("project_physical_generate", { input, requestId }),
   physicalMapStatus: (jobId: string) => invoke<PhysicalJobStatus>("project_physical_status", { jobId }),
   physicalMapPreview: (jobId: string) => invoke<string>("project_physical_preview", { jobId }),
+  physicalMapPreviewLoaded: (jobId: string) => invoke<number>("project_physical_preview_loaded", { jobId }),
   physicalMapClimate: (jobId: string) => invoke<PhysicalClimateProducts>("project_physical_climate", { jobId }),
   physicalMapHydrology: (jobId: string) => invoke<PhysicalHydrologyProducts>("project_physical_hydrology", { jobId }),
   physicalMapHazards: (jobId: string) => invoke<PhysicalHazardProducts>("project_physical_hazards", { jobId }),
-  cancelPhysicalMap: (jobId: string) => invoke<PhysicalJobStatus>("project_physical_cancel", { jobId }),
+  cancelPhysicalMap: (jobId: string, discard = false) =>
+    invoke<PhysicalJobStatus>("project_physical_cancel", { jobId, discard }),
+  physicalMapReceipt: (requestId: string) =>
+    invoke<AcceptedPhysicalMap | null>("project_physical_receipt", { requestId }),
   acceptPhysicalMap: (jobId: string, name: string, options?: MutationOptions) =>
     invoke<AcceptedPhysicalMap>("project_physical_accept", {
       jobId,

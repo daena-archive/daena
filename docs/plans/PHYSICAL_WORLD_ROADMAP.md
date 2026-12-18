@@ -1,6 +1,7 @@
 # Daena Physical World — Remaining Product Roadmap
 
-Use this plan for the author-facing work that follows physical generation.
+Start with [the Mapper creation experience](mapper.md) for new physical
+worlds. This roadmap covers the author-facing work that follows generation.
 [Maps](../maps/MAPS.md) defines current behavior for planetary settings,
 climate, biomes, storm climatology, Find Place, suggested routes and landmass
 selection. The [engine plan](world-engine.md#d2-additional-hazard-fields)

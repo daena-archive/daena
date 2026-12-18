@@ -14,7 +14,7 @@ let {
   showRaster = true,
   pickArmed = false,
   onMapPick,
-  onready,
+  onPreviewRendered,
 }: {
   collection: VectorFeatureCollection;
   layers: MapLayerDefinition[];
@@ -22,7 +22,7 @@ let {
   showRaster?: boolean;
   pickArmed?: boolean;
   onMapPick?: (anchor: MapAnchor) => void;
-  onready?: (editor: MapAdapter | null) => void;
+  onPreviewRendered: (canvas: HTMLCanvasElement) => void;
 } = $props();
 
 let host = $state<HTMLDivElement | null>(null);
@@ -36,6 +36,7 @@ function backgroundFrom(canvas: HTMLCanvasElement | null): RuntimeBackground | n
         id: "physical",
         url: "",
         canvas,
+        onPreviewRendered,
         width: canvas.width,
         height: canvas.height,
         extent: extentOf(PHYSICAL_COORDINATE_SPACE),
@@ -84,16 +85,13 @@ $effect(() => {
   );
   if ("error" in created) {
     notice = created.detail;
-    onready?.(null);
     return;
   }
   editor = created;
   created.setMode("static");
-  onready?.(created);
   return () => {
     created.dispose();
     if (editor === created) editor = null;
-    onready?.(null);
   };
 });
 
@@ -132,7 +130,7 @@ $effect(() => {
   display: flex;
   width: 100%;
   height: 100%;
-  min-height: 360px;
+  min-height: 0;
   min-width: 0;
   flex: 1;
   background: #0d1b2a;

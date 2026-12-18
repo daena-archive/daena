@@ -53,15 +53,6 @@ pub(super) async fn project_physical_generate(
     input: PhysicalGenerationInput,
     request_id: Option<String>,
 ) -> Result<PhysicalJobStatus, String> {
-    let project_id = current_info(state.inner())?
-        .ok_or_else(|| "open a project before generating a physical map".to_string())?
-        .root;
-    let session_id = {
-        let mut manager = jobs
-            .lock()
-            .map_err(|_| "physical job state is unavailable".to_string())?;
-        manager.ensure_session(&project_id)
-    };
     let job_id = uuid::Uuid::new_v4().to_string();
     let request_id = request_id.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
     uuid::Uuid::parse_str(&request_id)
@@ -101,10 +92,21 @@ pub(super) async fn project_physical_generate(
         error_code: None,
         physical_identity: None,
     };
-    jobs.lock()
-        .map_err(|_| "physical job state is unavailable".to_string())?
-        .jobs
-        .insert(
+    {
+        // Hold the project lease through insertion so a switch cannot orphan this job.
+        let session = current_session(state.inner())?;
+        let project_id = session
+            .core
+            .lock()
+            .map_err(|_| "core lock poisoned")?
+            .info()
+            .ok_or("open a project before generating a physical map")?
+            .root;
+        let mut manager = jobs
+            .lock()
+            .map_err(|_| "physical job state is unavailable")?;
+        let session_id = manager.ensure_session(&project_id);
+        manager.jobs.insert(
             job_id.clone(),
             PhysicalJob {
                 project_id,
@@ -115,6 +117,7 @@ pub(super) async fn project_physical_generate(
                 result: None,
             },
         );
+    }
     let jobs_for_worker = jobs.inner().clone();
     let worker_job_id = job_id.clone();
     tauri::async_runtime::spawn_blocking(move || {
@@ -147,25 +150,19 @@ pub(super) async fn project_physical_generate(
         };
         match outcome {
             Ok(products) => {
-                let generation = products
-                    .generation()
-                    .cloned()
-                    .expect("engine generation records its generation metadata");
-                let source = products.source().to_vec();
-                let physical_identity =
-                    match daena_core::maps::physical::validate_source(&source, &generation) {
-                        Ok(validated) => validated.identity,
-                        Err(error) => {
-                            job.status.state = "failed".into();
-                            job.status.stage = daena_physical::ProgressPhase::ValidatingWorld
-                                .label()
-                                .into();
-                            job.status.error = Some(error.to_string());
-                            job.status.error_code =
-                                Some(daena_core::maps::physical::CODE_INVALID_SOURCE.into());
-                            return;
-                        }
-                    };
+                let result = match PhysicalJobResult::from_products(products) {
+                    Ok(result) => result,
+                    Err(error) => {
+                        job.status.state = "failed".into();
+                        job.status.stage = daena_physical::ProgressPhase::ValidatingWorld
+                            .label()
+                            .into();
+                        job.status.error = Some(error.to_string());
+                        job.status.error_code =
+                            Some(daena_core::maps::physical::CODE_INVALID_SOURCE.into());
+                        return;
+                    }
+                };
                 job.status.state = "completed".into();
                 job.status.stage = daena_physical::ProgressPhase::ValidatingWorld
                     .label()
@@ -174,16 +171,8 @@ pub(super) async fn project_physical_generate(
                 job.status.total = 1;
                 job.status.error = None;
                 job.status.error_code = None;
-                job.status.physical_identity = Some(physical_identity.clone());
-                job.result = Some(PhysicalJobResult {
-                    source,
-                    generation,
-                    physical_identity,
-                    derived_geojson: products.derived_geojson().to_owned(),
-                    climate: products.climate().clone(),
-                    hydrology: products.hydrology().clone(),
-                    hazards: products.hazards().clone(),
-                });
+                job.status.physical_identity = Some(result.physical_identity.clone());
+                job.result = Some(result);
             }
             Err(daena_physical::PhysicalError::Cancelled) => {
                 job.status.state = "cancelled".into();
@@ -232,6 +221,7 @@ pub(super) fn project_physical_cancel(
     state: tauri::State<'_, SharedCore>,
     jobs: tauri::State<'_, SharedPhysicalJobs>,
     job_id: String,
+    discard: Option<bool>,
 ) -> Result<PhysicalJobStatus, String> {
     let project_id = current_info(state.inner())?
         .ok_or_else(|| "open a project before cancelling a physical job".to_string())?
@@ -239,23 +229,7 @@ pub(super) fn project_physical_cancel(
     let mut manager = jobs
         .lock()
         .map_err(|_| "physical job state is unavailable".to_string())?;
-    manager.reap_expired();
-    let session_matches = manager
-        .jobs
-        .get(&job_id)
-        .is_some_and(|job| manager.active_session_matches(&project_id, &job.session_id));
-    if !session_matches {
-        return Err("physical job was not found, expired, or belongs to another session".into());
-    }
-    let job = manager
-        .jobs
-        .get_mut(&job_id)
-        .ok_or_else(|| "physical job was not found or has expired".to_string())?;
-    if job.status.state == "running" {
-        job.cancel.store(true, Ordering::Relaxed);
-        job.status.state = "cancelling".into();
-    }
-    Ok(job.status.clone())
+    manager.cancel_job(&project_id, &job_id, discard.unwrap_or(false))
 }
 
 #[tauri::command]
@@ -278,53 +252,94 @@ pub(super) fn project_physical_preview(
         .ok_or("physical job was not found, expired, or belongs to another session")?;
     job.result
         .as_ref()
-        .map(|result| result.derived_geojson.clone())
+        .and_then(|result| result.preview.as_ref())
+        .map(|preview| preview.derived_geojson.clone())
         .ok_or_else(|| "physical job preview is not ready".to_string())
 }
 
 pub(super) fn engine_climate_products(
     climate: &daena_physical::products::ClimateField,
 ) -> serde_json::Value {
-    let mut products = serde_json::json!({
-        "derivationVersion": climate.derivation_version,
-        "width": climate.grid.width,
-        "height": climate.grid.height,
-        "temperatureCentiC": climate.temperature_centi_c,
-        "temperatureNhSummerCentiC": climate.temperature_nh_summer_centi_c,
-        "temperatureNhWinterCentiC": climate.temperature_nh_winter_centi_c,
-        "precipitationMmPerYear": climate.precipitation_mm_per_year,
-        "runoffMmPerYear": climate.runoff_mm_per_year,
-        "runoffVolumeM3PerYear": climate.runoff_volume_m3_per_year,
-        "maritimeFactorPpm": climate.maritime_factor_ppm,
-        "windEastMilli": climate.wind_east_milli,
-        "windNorthMilli": climate.wind_north_milli,
-        "windEastNhSummerMilli": climate.wind_east_nh_summer_milli,
-        "windNorthNhSummerMilli": climate.wind_north_nh_summer_milli,
-        "windEastNhWinterMilli": climate.wind_east_nh_winter_milli,
-        "windNorthNhWinterMilli": climate.wind_north_nh_winter_milli,
-        "windDivergenceNanoPerS": climate.wind_divergence_nano_per_s,
-        "windDivergenceNhSummerNanoPerS": climate.wind_divergence_nh_summer_nano_per_s,
-        "windDivergenceNhWinterNanoPerS": climate.wind_divergence_nh_winter_nano_per_s,
-        "windBand": climate.wind_band,
-        "windBandNhSummer": climate.wind_band_nh_summer,
-        "windBandNhWinter": climate.wind_band_nh_winter,
-        "aridityPpm": climate.aridity_ppm,
-        "precipitationNhSummerMm": climate.precipitation_nh_summer_mm,
-        "precipitationNhWinterMm": climate.precipitation_nh_winter_mm,
-        "biomeClass": climate.biome_class,
-        "stormSuitabilityPpm": climate.storm_suitability_ppm,
-        "stormTrackPpm": climate.storm_track_ppm,
-        "stormIntensityPpm": climate.storm_intensity_ppm,
-    });
-    products["biomeLegend"] = serde_json::json!(daena_physical::products::biome_legend()
-        .iter()
-        .map(|(id, name, fill)| serde_json::json!({
-            "id": id,
-            "name": name,
-            "fill": fill,
-        }))
-        .collect::<Vec<_>>());
-    products["metrics"] = serde_json::json!({
+    serde_json::to_value(ClimatePayload(climate)).expect("physical product fields are JSON values")
+}
+
+// Stream preview grids into the IPC serializer without a JSON Value per cell.
+// Other consumers use the same representation to build their saved view.
+pub(super) struct ClimatePayload<T>(T);
+
+impl<T: std::borrow::Borrow<daena_physical::products::ClimateField>> serde::Serialize
+    for ClimatePayload<T>
+{
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        let climate = self.0.borrow();
+        let mut map = serializer.serialize_map(None)?;
+
+        map.serialize_entry("derivationVersion", &climate.derivation_version)?;
+        map.serialize_entry("width", &climate.grid.width)?;
+        map.serialize_entry("height", &climate.grid.height)?;
+        map.serialize_entry("temperatureCentiC", &climate.temperature_centi_c)?;
+        map.serialize_entry(
+            "temperatureNhSummerCentiC",
+            &climate.temperature_nh_summer_centi_c,
+        )?;
+        map.serialize_entry(
+            "temperatureNhWinterCentiC",
+            &climate.temperature_nh_winter_centi_c,
+        )?;
+        map.serialize_entry("precipitationMmPerYear", &climate.precipitation_mm_per_year)?;
+        map.serialize_entry("runoffMmPerYear", &climate.runoff_mm_per_year)?;
+        map.serialize_entry("runoffVolumeM3PerYear", &climate.runoff_volume_m3_per_year)?;
+        map.serialize_entry("maritimeFactorPpm", &climate.maritime_factor_ppm)?;
+        map.serialize_entry("windEastMilli", &climate.wind_east_milli)?;
+        map.serialize_entry("windNorthMilli", &climate.wind_north_milli)?;
+        map.serialize_entry("windEastNhSummerMilli", &climate.wind_east_nh_summer_milli)?;
+        map.serialize_entry(
+            "windNorthNhSummerMilli",
+            &climate.wind_north_nh_summer_milli,
+        )?;
+        map.serialize_entry("windEastNhWinterMilli", &climate.wind_east_nh_winter_milli)?;
+        map.serialize_entry(
+            "windNorthNhWinterMilli",
+            &climate.wind_north_nh_winter_milli,
+        )?;
+        map.serialize_entry(
+            "windDivergenceNanoPerS",
+            &climate.wind_divergence_nano_per_s,
+        )?;
+        map.serialize_entry(
+            "windDivergenceNhSummerNanoPerS",
+            &climate.wind_divergence_nh_summer_nano_per_s,
+        )?;
+        map.serialize_entry(
+            "windDivergenceNhWinterNanoPerS",
+            &climate.wind_divergence_nh_winter_nano_per_s,
+        )?;
+        map.serialize_entry("windBand", &climate.wind_band)?;
+        map.serialize_entry("windBandNhSummer", &climate.wind_band_nh_summer)?;
+        map.serialize_entry("windBandNhWinter", &climate.wind_band_nh_winter)?;
+        map.serialize_entry("aridityPpm", &climate.aridity_ppm)?;
+        map.serialize_entry(
+            "precipitationNhSummerMm",
+            &climate.precipitation_nh_summer_mm,
+        )?;
+        map.serialize_entry(
+            "precipitationNhWinterMm",
+            &climate.precipitation_nh_winter_mm,
+        )?;
+        map.serialize_entry("biomeClass", &climate.biome_class)?;
+        map.serialize_entry("stormSuitabilityPpm", &climate.storm_suitability_ppm)?;
+        map.serialize_entry("stormTrackPpm", &climate.storm_track_ppm)?;
+        map.serialize_entry("stormIntensityPpm", &climate.storm_intensity_ppm)?;
+        let legend = serde_json::json!(daena_physical::products::biome_legend()
+            .iter()
+            .map(|(id, name, fill)| serde_json::json!({
+                "id": id,
+                "name": name,
+                "fill": fill,
+            }))
+            .collect::<Vec<_>>());
+        let metrics = serde_json::json!({
             "precipitationVolumeM3PerYear": climate.metrics.precipitation_volume_m3_per_year,
             "runoffVolumeM3PerYear": climate.metrics.runoff_volume_m3_per_year,
             "meanTemperatureCentiC": climate.metrics.mean_temperature_centi_c,
@@ -358,53 +373,82 @@ pub(super) fn engine_climate_products(
             "meanLandGrowingSeasonPpm": climate.metrics.mean_land_growing_season_ppm,
             "meanLandDrySeasonPpm": climate.metrics.mean_land_dry_season_ppm,
             "meanLandWetSeasonPpm": climate.metrics.mean_land_wet_season_ppm,
-    });
-    products
+        });
+        map.serialize_entry("biomeLegend", &legend)?;
+        map.serialize_entry("metrics", &metrics)?;
+
+        map.end()
+    }
 }
 
 pub(super) fn engine_hydrology_products(
     hydrology: &daena_physical::products::HydrologyField,
 ) -> serde_json::Value {
-    serde_json::json!({
-        "derivationVersion": hydrology.derivation_version,
-        "width": hydrology.grid.width,
-        "height": hydrology.grid.height,
-        "seaLevelMm": hydrology.sea_level_mm,
-        "waterLevelMm": hydrology.water_level_mm,
-        "lakeLevelMm": hydrology.lake_level_mm,
-        "slopePpm": hydrology.slope_ppm,
-        "hillshadePpm": hydrology.hillshade_ppm,
-        "bathymetryMm": hydrology.bathymetry_mm,
-        "watershedId": hydrology.watershed_id,
-        "basinByCell": hydrology.basin_by_cell,
-        "lakeCells": hydrology.lake_cells,
-        "iceCells": hydrology.ice_cells,
-        "shelfCells": hydrology.shelf_cells,
-        "islandId": hydrology.island_id,
-        "basins": hydrology.basins.iter().map(|basin| serde_json::json!({
-            "id": basin.id,
-            "minimumCell": basin.minimum_cell,
-            "minimumElevationMm": basin.minimum_elevation_mm,
-            "cellCount": basin.cell_count,
-            "spillCell": basin.spill_cell,
-            "spillElevationMm": basin.spill_elevation_mm,
-            "waterLevelMm": basin.water_level_mm,
-            "waterVolumeM3": basin.water_volume_m3,
-            "inflowM3PerYear": basin.inflow_m3_per_year,
-            "evaporationM3PerYear": basin.evaporation_m3_per_year,
-            "outflowM3PerYear": basin.outflow_m3_per_year,
-            "status": basin.status.label(),
-        })).collect::<Vec<_>>(),
-        "rivers": hydrology.rivers.iter().map(|river| serde_json::json!({
-            "id": river.id,
-            "sourceCell": river.source_cell,
-            "mouthCell": river.mouth_cell,
-            "strahlerOrder": river.strahler_order,
-            "destination": river.destination.label(),
-            "spillOutlet": river.spill_outlet,
-            "coordinateCount": river.coordinate_count,
-        })).collect::<Vec<_>>(),
-        "metrics": {
+    serde_json::to_value(HydrologyPayload(hydrology))
+        .expect("physical product fields are JSON values")
+}
+
+pub(super) struct HydrologyPayload<T>(T);
+
+impl<T: std::borrow::Borrow<daena_physical::products::HydrologyField>> serde::Serialize
+    for HydrologyPayload<T>
+{
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        let hydrology = self.0.borrow();
+        let mut map = serializer.serialize_map(None)?;
+
+        map.serialize_entry("derivationVersion", &hydrology.derivation_version)?;
+        map.serialize_entry("width", &hydrology.grid.width)?;
+        map.serialize_entry("height", &hydrology.grid.height)?;
+        map.serialize_entry("seaLevelMm", &hydrology.sea_level_mm)?;
+        map.serialize_entry("waterLevelMm", &hydrology.water_level_mm)?;
+        map.serialize_entry("lakeLevelMm", &hydrology.lake_level_mm)?;
+        map.serialize_entry("slopePpm", &hydrology.slope_ppm)?;
+        map.serialize_entry("hillshadePpm", &hydrology.hillshade_ppm)?;
+        map.serialize_entry("bathymetryMm", &hydrology.bathymetry_mm)?;
+        map.serialize_entry("watershedId", &hydrology.watershed_id)?;
+        map.serialize_entry("basinByCell", &hydrology.basin_by_cell)?;
+        map.serialize_entry("lakeCells", &hydrology.lake_cells)?;
+        map.serialize_entry("iceCells", &hydrology.ice_cells)?;
+        map.serialize_entry("shelfCells", &hydrology.shelf_cells)?;
+        map.serialize_entry("islandId", &hydrology.island_id)?;
+        let basins = hydrology
+            .basins
+            .iter()
+            .map(|basin| {
+                serde_json::json!({
+                    "id": basin.id,
+                    "minimumCell": basin.minimum_cell,
+                    "minimumElevationMm": basin.minimum_elevation_mm,
+                    "cellCount": basin.cell_count,
+                    "spillCell": basin.spill_cell,
+                    "spillElevationMm": basin.spill_elevation_mm,
+                    "waterLevelMm": basin.water_level_mm,
+                    "waterVolumeM3": basin.water_volume_m3,
+                    "inflowM3PerYear": basin.inflow_m3_per_year,
+                    "evaporationM3PerYear": basin.evaporation_m3_per_year,
+                    "outflowM3PerYear": basin.outflow_m3_per_year,
+                    "status": basin.status.label(),
+                })
+            })
+            .collect::<Vec<_>>();
+        let rivers = hydrology
+            .rivers
+            .iter()
+            .map(|river| {
+                serde_json::json!({
+                    "id": river.id,
+                    "sourceCell": river.source_cell,
+                    "mouthCell": river.mouth_cell,
+                    "strahlerOrder": river.strahler_order,
+                    "destination": river.destination.label(),
+                    "spillOutlet": river.spill_outlet,
+                    "coordinateCount": river.coordinate_count,
+                })
+            })
+            .collect::<Vec<_>>();
+        let metrics = serde_json::json!({
             "lakeCount": hydrology.metrics.lake_count,
             "riverCount": hydrology.metrics.river_count,
             "watershedCount": hydrology.metrics.watershed_count,
@@ -414,8 +458,12 @@ pub(super) fn engine_hydrology_products(
             "shelfCellCount": hydrology.metrics.shelf_cell_count,
             "bathymetryContourCount": hydrology.metrics.bathymetry_contour_count,
             "islandCount": hydrology.metrics.island_count,
-        },
-    })
+        });
+        map.serialize_entry("basins", &basins)?;
+        map.serialize_entry("rivers", &rivers)?;
+        map.serialize_entry("metrics", &metrics)?;
+        map.end()
+    }
 }
 
 pub(super) fn engine_hazard_products(
@@ -423,41 +471,68 @@ pub(super) fn engine_hazard_products(
     resolution: u32,
     radius_metres: f64,
 ) -> serde_json::Value {
-    let volcanic_sources = hazards
-        .volcanic_sources
-        .iter()
-        .map(|source| {
-            // Hazard sources come from a validated engine world, so the cell is
-            // always inside the canonical grid. Keep the command total anyway.
-            let [longitude_micro, latitude_micro] =
-                daena_physical::engine::canonical_cell_center_microdegrees(
-                    resolution,
-                    radius_metres,
-                    source.cell,
-                )
-                .unwrap_or([0, 0]);
-            serde_json::json!({
-                "stableId": source.stable_id.to_string(),
-                "cell": source.cell,
-                "longitudeMicro": longitude_micro,
-                "latitudeMicro": latitude_micro,
-                "origin": source.origin.label(),
-                "activityClass": source.activity_class.label(),
-                "eruptionsPerModelYearNano": source.eruptions_per_model_year_nano,
+    serde_json::to_value(HazardPayload(hazards, resolution, radius_metres))
+        .expect("physical product fields are JSON values")
+}
+
+pub(super) struct HazardPayload<T>(T, u32, f64);
+
+impl<T: std::borrow::Borrow<daena_physical::products::HazardField>> serde::Serialize
+    for HazardPayload<T>
+{
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        let hazards = self.0.borrow();
+        let resolution = self.1;
+        let radius_metres = self.2;
+        let volcanic_sources = hazards
+            .volcanic_sources
+            .iter()
+            .map(|source| {
+                // Hazard sources come from a validated engine world, so the cell is
+                // always inside the canonical grid. Keep the command total anyway.
+                let [longitude_micro, latitude_micro] =
+                    daena_physical::engine::canonical_cell_center_microdegrees(
+                        resolution,
+                        radius_metres,
+                        source.cell,
+                    )
+                    .unwrap_or([0, 0]);
+                serde_json::json!({
+                    "stableId": source.stable_id.to_string(),
+                    "cell": source.cell,
+                    "longitudeMicro": longitude_micro,
+                    "latitudeMicro": latitude_micro,
+                    "origin": source.origin.label(),
+                    "activityClass": source.activity_class.label(),
+                    "eruptionsPerModelYearNano": source.eruptions_per_model_year_nano,
+                })
             })
-        })
-        .collect::<Vec<_>>();
-    serde_json::json!({
-        "derivationVersion": hazards.metrics.derivation_version,
-        "volcanicSourceDerivationVersion": hazards.metrics.volcanic_source_derivation_version,
-        "earthquakeHazardPpm": hazards.earthquake_hazard_ppm,
-        "volcanicHazardPpm": hazards.volcanic_hazard_ppm,
-        "earthquakeAnnualRateNano": hazards.earthquake_annual_rate_nano,
-        "volcanicAnnualRateNano": hazards.volcanic_annual_rate_nano,
-        "earthquakeRatePerMillionYearsPpm": hazards.earthquake_rate_per_million_years_ppm,
-        "eruptionRatePerMillionYearsPpm": hazards.eruption_rate_per_million_years_ppm,
-        "volcanicSources": volcanic_sources,
-        "metrics": {
+            .collect::<Vec<_>>();
+        let mut map = serializer.serialize_map(None)?;
+
+        map.serialize_entry("derivationVersion", &hazards.metrics.derivation_version)?;
+        map.serialize_entry(
+            "volcanicSourceDerivationVersion",
+            &hazards.metrics.volcanic_source_derivation_version,
+        )?;
+        map.serialize_entry("earthquakeHazardPpm", &hazards.earthquake_hazard_ppm)?;
+        map.serialize_entry("volcanicHazardPpm", &hazards.volcanic_hazard_ppm)?;
+        map.serialize_entry(
+            "earthquakeAnnualRateNano",
+            &hazards.earthquake_annual_rate_nano,
+        )?;
+        map.serialize_entry("volcanicAnnualRateNano", &hazards.volcanic_annual_rate_nano)?;
+        map.serialize_entry(
+            "earthquakeRatePerMillionYearsPpm",
+            &hazards.earthquake_rate_per_million_years_ppm,
+        )?;
+        map.serialize_entry(
+            "eruptionRatePerMillionYearsPpm",
+            &hazards.eruption_rate_per_million_years_ppm,
+        )?;
+        map.serialize_entry("volcanicSources", &volcanic_sources)?;
+        let metrics = serde_json::json!({
             "volcanicSourceCount": hazards.metrics.volcanic_source_count,
             "nonDormantSourceCount": hazards.metrics.non_dormant_source_count,
             "earthquakeMeanPpm": hazards.metrics.earthquake_mean_ppm,
@@ -466,8 +541,10 @@ pub(super) fn engine_hazard_products(
             "volcanicMaxPpm": hazards.metrics.volcanic_max_ppm,
             "earthquakeRateMassNano": hazards.metrics.earthquake_rate_mass_nano,
             "volcanicRateMassNano": hazards.metrics.volcanic_rate_mass_nano,
-        },
-    })
+        });
+        map.serialize_entry("metrics", &metrics)?;
+        map.end()
+    }
 }
 
 pub(super) fn historical_forcing_from_generation(
@@ -893,7 +970,7 @@ pub(super) fn project_physical_climate(
     state: tauri::State<'_, SharedCore>,
     jobs: tauri::State<'_, SharedPhysicalJobs>,
     job_id: String,
-) -> Result<serde_json::Value, String> {
+) -> Result<ClimatePayload<Arc<daena_physical::products::ClimateField>>, String> {
     let project_id = current_info(state.inner())?
         .ok_or_else(|| "open a project before reading physical climate".to_string())?
         .root;
@@ -909,9 +986,10 @@ pub(super) fn project_physical_climate(
     let climate = job
         .result
         .as_ref()
-        .map(|result| &result.climate)
+        .and_then(|result| result.preview.as_ref())
+        .map(|preview| &preview.climate)
         .ok_or_else(|| "physical job climate is not ready".to_string())?;
-    Ok(engine_climate_products(climate))
+    Ok(ClimatePayload(climate.clone()))
 }
 
 #[tauri::command]
@@ -919,7 +997,7 @@ pub(super) fn project_physical_hydrology(
     state: tauri::State<'_, SharedCore>,
     jobs: tauri::State<'_, SharedPhysicalJobs>,
     job_id: String,
-) -> Result<serde_json::Value, String> {
+) -> Result<HydrologyPayload<Arc<daena_physical::products::HydrologyField>>, String> {
     let project_id = current_info(state.inner())?
         .ok_or_else(|| "open a project before reading physical hydrology".to_string())?
         .root;
@@ -935,8 +1013,9 @@ pub(super) fn project_physical_hydrology(
     let result = job
         .result
         .as_ref()
+        .and_then(|result| result.preview.as_ref())
         .ok_or_else(|| "physical job hydrology is not ready".to_string())?;
-    Ok(engine_hydrology_products(&result.hydrology))
+    Ok(HydrologyPayload(result.hydrology.clone()))
 }
 
 #[tauri::command]
@@ -944,7 +1023,7 @@ pub(super) fn project_physical_hazards(
     state: tauri::State<'_, SharedCore>,
     jobs: tauri::State<'_, SharedPhysicalJobs>,
     job_id: String,
-) -> Result<serde_json::Value, String> {
+) -> Result<HazardPayload<Arc<daena_physical::products::HazardField>>, String> {
     let project_id = current_info(state.inner())?
         .ok_or_else(|| "open a project before reading physical hazards".to_string())?
         .root;
@@ -962,11 +1041,37 @@ pub(super) fn project_physical_hazards(
         .as_ref()
         .ok_or_else(|| "physical job hazards are not ready".to_string())?;
     let (resolution, radius_metres) = generation_source_grid(&result.generation)?;
-    Ok(engine_hazard_products(
-        &result.hazards,
+    let preview = result.preview.as_ref().ok_or("physical preview released")?;
+    Ok(HazardPayload(
+        preview.hazards.clone(),
         resolution,
         radius_metres,
     ))
+}
+
+#[tauri::command]
+pub(super) fn project_physical_preview_loaded(
+    state: tauri::State<'_, SharedCore>,
+    jobs: tauri::State<'_, SharedPhysicalJobs>,
+    job_id: String,
+) -> Result<u64, String> {
+    let project = current_info(state.inner())?.ok_or("no open project")?;
+    let mut manager = jobs
+        .lock()
+        .map_err(|_| "physical job state is unavailable")?;
+    manager.finish_preview(&project.root, &job_id)
+}
+
+#[tauri::command]
+pub(super) async fn project_physical_receipt(
+    state: tauri::State<'_, SharedCore>,
+    request_id: String,
+) -> Result<Option<daena_core::AcceptedPhysicalMap>, String> {
+    with_core(state, move |core| {
+        core.project(trusted_shell())?
+            .replay_accepted_physical_map(Some(&request_id))
+    })
+    .await
 }
 
 #[tauri::command]
@@ -977,63 +1082,56 @@ pub(super) async fn project_physical_accept(
     name: String,
     request_id: Option<String>,
 ) -> Result<daena_core::AcceptedPhysicalMap, String> {
-    let project_id = current_info(state.inner())?
-        .ok_or_else(|| "open a project before accepting a physical map".to_string())?
+    let jobs = jobs.inner().clone();
+    with_core(state, move |core| {
+        accept_reviewed_world(core, &jobs, &job_id, name, request_id.as_deref())
+    })
+    .await
+}
+
+// Serialize lookup, persistence and consumption under the project core lock.
+// A second request must never get a copy of a world already being accepted.
+pub(super) fn accept_reviewed_world(
+    core: &mut CoreService,
+    jobs: &SharedPhysicalJobs,
+    job_id: &str,
+    name: String,
+    request_id: Option<&str>,
+) -> Result<daena_core::AcceptedPhysicalMap, CoreError> {
+    let project_id = core
+        .info()
+        .ok_or_else(|| CoreError::Conflict("no open project".into()))?
         .root;
-    let result = {
-        let mut manager = jobs
-            .lock()
-            .map_err(|_| "physical job state is unavailable".to_string())?;
-        manager.reap_expired();
-        let job = manager
-            .jobs
-            .get(&job_id)
-            .ok_or_else(|| "physical job was not found or has expired".to_string())?;
-        if job.project_id != project_id {
-            return Err("physical job belongs to a different project".into());
-        }
-        if !manager.active_session_matches(&project_id, &job.session_id) {
-            return Err("physical job belongs to another session".into());
-        }
-        if job.status.state != "completed" {
-            return Err("physical job is not ready for acceptance".into());
-        }
-        job.result
-            .clone()
-            .ok_or_else(|| "physical job result is missing".to_string())?
+    let lock_jobs = || {
+        jobs.lock()
+            .map_err(|_| CoreError::Conflict("physical job state is unavailable".into()))
     };
-    let expected_identity = result.physical_identity.clone();
-    let resolution = result
-        .generation
-        .get("settings")
-        .and_then(|settings| settings.get("resolution"))
-        .and_then(serde_json::Value::as_u64)
-        .ok_or_else(|| "physical generation is missing its resolution".to_string())?;
-    if !matches!(resolution, 512 | 1024) {
-        return Err(format!(
-            "{}: physical map resolution must be 512 or 1024",
-            daena_core::maps::physical::CODE_INVALID_SOURCE
+    let (source, generation, expected_identity) = {
+        let mut manager = lock_jobs()?;
+        let result = manager.reviewed_result(&project_id, job_id)?;
+        let (resolution, _) =
+            generation_source_grid(&result.generation).map_err(CoreError::Validation)?;
+        if !matches!(resolution, 512 | 1024) {
+            return Err(CoreError::Validation(format!(
+                "{}: physical map resolution must be 512 or 1024",
+                daena_core::maps::physical::CODE_INVALID_SOURCE
+            )));
+        }
+        (
+            result.source.clone(),
+            result.generation.clone(),
+            result.physical_identity.clone(),
+        )
+    };
+    let accepted = core
+        .project(trusted_shell())?
+        .accept_physical_map(name, source, generation, request_id)?;
+    if accepted.physical_identity != expected_identity {
+        return Err(CoreError::Validation(
+            "physical identity changed between generation and acceptance".into(),
         ));
     }
-    let accepted = with_core(state, move |core| {
-        let accepted = core.project(trusted_shell())?.accept_physical_map(
-            name,
-            result.source,
-            result.generation,
-            request_id.as_deref(),
-        )?;
-        if accepted.physical_identity != expected_identity {
-            return Err(CoreError::Validation(
-                "physical identity changed between generation and acceptance".into(),
-            ));
-        }
-        Ok(accepted)
-    })
-    .await?;
-    jobs.lock()
-        .map_err(|_| "physical job state is unavailable".to_string())?
-        .jobs
-        .remove(&job_id);
+    lock_jobs()?.jobs.remove(job_id);
     Ok(accepted)
 }
 

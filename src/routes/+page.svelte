@@ -3956,7 +3956,7 @@ async function selectQuickOpenItem(item: QuickOpenItem, intent: OpenIntent = "cu
       return;
     }
     if (action.kind === "map-feature") {
-      await loc.ensureMapEditorOpen(action.mapEntityId);
+      if (!(await loc.ensureMapEditorOpen(action.mapEntityId))) return;
       loc.mapFocusLinkId = null;
       loc.mapFocusFeatureId = null;
       await tick();

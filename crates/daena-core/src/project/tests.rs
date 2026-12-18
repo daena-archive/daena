@@ -405,6 +405,11 @@ fn physical_map_acceptance_is_atomic_and_request_idempotent() {
     let generation = products.generation().unwrap().clone();
     let root = std::env::temp_dir().join(format!("daena-physical-{}", Uuid::new_v4()));
     let store = ProjectStore::open_directory(&root).unwrap();
+    let request = "00000000-0000-4000-8000-000000000001";
+    assert!(store
+        .replay_accepted_physical_map(Some(request))
+        .unwrap()
+        .is_none());
     let accepted = store
         .accept_physical_map(
             "Physical test".into(),
@@ -417,6 +422,12 @@ fn physical_map_acceptance_is_atomic_and_request_idempotent() {
         .unwrap()
         .identity;
     assert_eq!(accepted.physical_identity, expected_identity);
+    let receipt = store
+        .replay_accepted_physical_map(Some(request))
+        .unwrap()
+        .unwrap();
+    assert_eq!(receipt.entity.id, accepted.entity.id);
+    assert_eq!(receipt.physical_identity, expected_identity);
     let replayed = store
         .accept_physical_map(
             "Physical test".into(),

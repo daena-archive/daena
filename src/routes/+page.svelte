@@ -1745,11 +1745,11 @@ async function openTreePerson(entityId: string, loc: LocationStore = focusedLoca
   }
   if (!entity || entity.deleted) return;
   if (!(await loc.flushAutoSave())) return;
+  const departure = loc.currentShellLocation();
   if (!(await loc.leavePluginView()) || locations.redirectEntry(loc, entityId)) return;
-  loc.section = "lore";
-  loc.projectHomeOpen = false;
-  loc.loreWikiOpen = false;
-  await loc.selectEntity(entity);
+  recordShellDeparture(departure, loc);
+  loc.showEntryWorkspace("lore");
+  await loc.selectEntity(entity, false);
 }
 
 function pluginViews(): PluginNavigationItem[] {

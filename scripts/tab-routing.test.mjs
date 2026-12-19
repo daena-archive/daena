@@ -29,6 +29,48 @@ function shell(names, overrides) {
   return context;
 }
 
+// Tree opens the person from the invoking group, which may not be the root.
+for (const scenario of ["open", "save refused", "leave refused", "redirect"]) {
+  const tree = {
+    kind: "workspace",
+    section: "houses",
+    view: "tree",
+    entityId: "root",
+    moduleState: { selectedPersonId: "parent", viewport: { x: 12, y: 20 } },
+  };
+  let current = tree;
+  const history = { back: [], forward: [] };
+  const store = {
+    currentShellLocation: () => current,
+    flushAutoSave: async () => scenario !== "save refused",
+    leavePluginView: async () => scenario !== "leave refused",
+    showEntryWorkspace: (section) => (current = { kind: "workspace", section, view: "library" }),
+    selectEntity: async (entity, record = true) => {
+      if (record) history.back.push(current);
+      current = { ...current, entityId: entity.id };
+    },
+  };
+  const route = shell(["openTreePerson"], {
+    entities: [{ id: "parent" }],
+    locations: { redirectEntry: () => scenario === "redirect" },
+    recordShellDeparture: (departure, owner) => {
+      assert.equal(owner, store);
+      history.back.push(departure);
+    },
+  });
+  await route.openTreePerson("parent", store);
+  if (scenario === "open") {
+    assert.deepEqual(history.back, [tree]);
+    assert.deepEqual(current, { kind: "workspace", section: "lore", view: "library", entityId: "parent" });
+    const back = shellHistoryBack(history, current);
+    assert.equal(back.target, tree);
+    assert.equal(shellHistoryForward(back.history, tree).target, current);
+  } else {
+    assert.equal(current, tree);
+    assert.deepEqual(history.back, []);
+  }
+}
+
 // A native checkpoint can fail after the editor guards approve departure.
 // Keep the active session usable and allow a second attempt.
 for (const name of ["closeProject", "openRecentProject", "pickAndOpenProject", "restoreRecoveryBackup"]) {

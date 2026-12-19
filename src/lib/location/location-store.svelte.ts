@@ -447,6 +447,11 @@ export class LocationStore {
   collectionQueryRestoring = false;
   /** Plain: the last scope the scope effect saw. */
   collectionScopeKey = "";
+  // A workbench keeps the same query while visiting other sections. History
+  // restores a new query with its own explicit scroll and page instead.
+  private beforeSearch = new WeakMap<CollectionQuery, { scope: string; page: number; scrollTop: number }>();
+  searchIndex = $state(0);
+  private revealRowId = $state<string | null>(null);
 
   // Houses collection.
   /** Bumped when kinship relationships or tree-relevant entities change outside TreeSurface. */
@@ -692,7 +697,14 @@ export class LocationStore {
         ]);
         if (this.collectionScopeKey && this.collectionScopeKey !== scopeKey && !this.collectionQueryRestoring) {
           this.collectionPage = emptyEntityPage();
-          if (this.collectionQuery.page !== 0) this.collectionQuery.page = 0;
+          const previous = this.beforeSearch.get(this.collectionQuery);
+          if (previous?.scope === scopeKey) {
+            this.collectionQuery.page = previous.page;
+            this.queueCollectionScroll(this.section, previous.scrollTop);
+          } else {
+            this.collectionQuery.page = 0;
+          }
+          if (!this.collectionQuery.textSearch.trim()) this.beforeSearch.delete(this.collectionQuery);
         }
         this.collectionScopeKey = scopeKey;
       });
@@ -712,6 +724,7 @@ export class LocationStore {
         const sortField = this.collectionQuery.sortField;
         const sortDirection = this.collectionQuery.sortDir;
         const request = ++this.collectionRequest;
+        this.searchIndex = 0;
         this.collectionError = "";
         const structureOutline =
           this.section === "writing" &&
@@ -773,7 +786,7 @@ export class LocationStore {
         this.languageListRefreshed = true;
         this.bumpCollectionRefresh();
         if (!this.selected && this.ctx.collectionResult().entities.length > 0)
-          void this.selectEntity(this.ctx.collectionResult().entities[0], false);
+          void this.selectEntity(this.ctx.collectionResult().entities[0], false, false);
       });
 
       // Keeps the Timeline and Writing tabs on a tab that exists.
@@ -968,6 +981,18 @@ export class LocationStore {
           if (!this.collectionListElement || this.section !== pending.section) return;
           this.collectionListElement.scrollTop = pending.scrollTop;
           this.collectionScrollBySection[pending.section] = this.collectionListElement.scrollTop;
+        });
+      });
+
+      // After a creation refresh restores the previous scroll, bring just
+      // the selected row into view. Never chase a selection across pages.
+      $effect(() => {
+        const id = this.revealRowId;
+        if (!id || this.collectionLoading || this.manuscriptOutlineLoading) return;
+        this.revealRowId = null;
+        void tick().then(() => {
+          if (this.selected?.id !== id || this.restoring) return;
+          this.collectionListElement?.querySelector(".collection-item.selected")?.scrollIntoView({ block: "nearest" });
         });
       });
 
@@ -1454,7 +1479,7 @@ export class LocationStore {
 
   // ---- Selection and load ------------------------------------------------------------------------------------
 
-  async selectEntity(entity: Entity, recordHistory = true) {
+  async selectEntity(entity: Entity, recordHistory = true, reveal = true) {
     const restoring = this.restoring;
     const instance = this.ctx.shownWebviewInstance;
     const lostTarget = () =>
@@ -1462,7 +1487,11 @@ export class LocationStore {
       (!restoring && (this.restoring || this.ctx.redirectEntry(entity.id)));
     // Home or Tree can cover this selection while another group saves the entry.
     // Restoring a tab must reload its content and revisions even when the id matches.
-    if ((!restoring && this.selected?.id === entity.id) || lostTarget()) return;
+    if (lostTarget()) return;
+    if (!restoring && this.selected?.id === entity.id) {
+      if (reveal) this.revealEntry(entity);
+      return;
+    }
     if (!(await this.flushAutoSave())) return;
     if (this.section === "language" && !(await this.canLeaveLanguageSection())) return;
     // A save or Language prompt may have let another group open this entry.
@@ -1476,6 +1505,7 @@ export class LocationStore {
     this.editorFullscreen = false;
     this.selected = entity;
     this.applyCollectionTabForEntityType(entity.entity_type);
+    if (!restoring && reveal) this.revealEntry(entity);
     this.hasUnsavedChanges = false;
     this.documentConflict = null;
     this.documentRevision = 0;
@@ -2051,6 +2081,7 @@ export class LocationStore {
   }
 
   resetProjectWorkbench() {
+    this.beforeSearch.delete(this.collectionQuery);
     this.inactiveWorkbenches.clear();
     this.lastVisiblePanes = null;
     this.collectionScrollBySection = {};
@@ -2061,6 +2092,30 @@ export class LocationStore {
     this.collectionQueryRestoring = false;
     this.collectionQuery.textSearch = "";
     this.restoredWorkspacePaneDimensions = null;
+  }
+
+  setCollectionSearch(text: string) {
+    const query = this.collectionQuery;
+    if (!query.textSearch.trim() && text.trim()) {
+      this.beforeSearch.set(query, {
+        scope: this.collectionScopeKey,
+        page: query.page,
+        scrollTop: this.currentWorkspaceCollectionLocation().scrollTop,
+      });
+    }
+    query.textSearch = text;
+  }
+
+  get searchMatch() {
+    if (!this.collectionQuery.textSearch.trim() || this.collectionLoading || this.collectionError) return null;
+    return this.collectionPage.items[this.searchIndex] ?? null;
+  }
+
+  clearCollectionFilters() {
+    this.collectionQuery.excludedTypes = [];
+    this.setCollectionSearch("");
+    this.filterOpen = false;
+    if (this.selected) this.revealCollectionRow(this.selected);
   }
 
   toggleGroup(type: string) {
@@ -2198,11 +2253,43 @@ export class LocationStore {
     this.persistWorkbenchLayout();
   }
 
+  canToggleWorkbenchPane(pane: WorkbenchPane) {
+    const visible = this.workbenchPaneVisibility;
+    return (
+      !visible[pane] ||
+      (pane !== "content" && visible.content) ||
+      (pane !== "collection" && visible.collection) ||
+      (pane !== "inspector" && this.section !== "language" && visible.inspector)
+    );
+  }
+
+  revealEntry(entity: Entity) {
+    if (!this.workbenchPaneVisibility.content) {
+      this.workbenchPaneVisibility = { ...this.workbenchPaneVisibility, content: true };
+      this.persistWorkbenchLayout();
+    }
+    this.revealCollectionRow(entity);
+  }
+
+  private revealCollectionRow(entity: Entity) {
+    const type = entity.entity_type ?? "__uncategorized";
+    this.revealRowId = entity.id;
+    if (
+      this.collectionQuery.viewMode === "grouped" &&
+      !this.collectionQuery.textSearch.trim() &&
+      !this.expandedGroups.has(type)
+    ) {
+      this.toggleGroup(type);
+    }
+  }
+
   async toggleWorkbenchPane(pane: WorkbenchPane) {
+    if (!this.canToggleWorkbenchPane(pane)) return;
     // Hiding the content column tears down the Language and Writing webviews, so save and ask them first.
     if (pane === "content" && this.workbenchPaneVisibility.content) {
       if (!(await this.flushAutoSave())) return;
       if (!(await this.canLeaveLanguageSection())) return;
+      if (!this.canToggleWorkbenchPane(pane)) return;
     }
     const visible = !this.workbenchPaneVisibility[pane];
     this.workbenchPaneVisibility = { ...this.workbenchPaneVisibility, [pane]: visible };

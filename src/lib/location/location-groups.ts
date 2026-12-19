@@ -182,6 +182,7 @@ export class LocationGroups {
       if (!other) return false;
       const store = this.get(other.id);
       if (departing.includes(store) || liveEntryId(store.currentShellLocation()) !== entityId) return false;
+      if (store.selected?.id === entityId && !store.workbenchPaneVisibility.content) store.revealEntry(store.selected);
       owner = other.id;
     }
     this.host.write(focusGroup(state, owner, Date.now()));

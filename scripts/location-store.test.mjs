@@ -88,6 +88,7 @@ const {
   inspectorPaneDefault,
   inspectorPaneMax,
   inspectorPaneMin,
+  loadWorkbenchLayout,
   workbenchLayoutStorageKey,
 } = await import("../src/lib/shell/workbench-persistence.ts");
 /** A snapshot free of Svelte proxies, for deep comparisons. */
@@ -1405,10 +1406,14 @@ for (const outcome of ["committed", "rejected", "competitor"]) {
   assert.equal(store.workbenchPaneVisibility.content, false);
   assert.equal(store.editorFullscreen, false, "hiding the content column leaves editor full screen");
   assert.equal(stored().visibility.content, false);
-  // A failed save keeps the column too.
+  // Explicit opens reveal content, including a repeated click on the same entry.
   await openEntry(fixture);
+  assert.equal(stored().visibility.content, true);
   await store.toggleWorkbenchPane("content");
-  assert.equal(store.workbenchPaneVisibility.content, true, "showing it again needs no guard");
+  assert.equal(store.workbenchPaneVisibility.content, false);
+  await openEntry(fixture);
+  assert.equal(store.workbenchPaneVisibility.content, true);
+  // A failed save keeps the column too.
   store.updateDocumentBody("unsaved");
   fixture.project.saveEntry = async () => {
     throw new Error("disk full");
@@ -1808,6 +1813,83 @@ for (const outcome of ["committed", "rejected", "competitor"]) {
   flushSync();
   assert.equal(store.collectionLoading, false);
   assert.equal(store.collectionPage.items.length, 0);
+  store.destroy();
+}
+
+// All pane combinations, including older preferences with no usable pane.
+for (const section of ["language", "lore"]) {
+  for (let mask = 0; mask < 8; mask++) {
+    const { store } = createFixture();
+    const visibility = { collection: !!(mask & 1), content: !!(mask & 2), inspector: !!(mask & 4) };
+    storage.set(workbenchLayoutStorageKey(section), JSON.stringify({ visibility }));
+    const loaded = loadWorkbenchLayout(section).visibility;
+    assert.equal(
+      loaded.content,
+      visibility.content || !(visibility.collection || (section === "lore" && visibility.inspector)),
+    );
+    store.section = section;
+    flushSync();
+    store.workbenchPaneVisibility = loaded;
+    for (const pane of ["collection", "content", "inspector"]) {
+      const others = Object.keys(loaded).filter(
+        (key) => key !== pane && (section !== "language" || key !== "inspector"),
+      );
+      assert.equal(store.canToggleWorkbenchPane(pane), !loaded[pane] || others.some((key) => loaded[key]));
+      if (!store.canToggleWorkbenchPane(pane)) {
+        await store.toggleWorkbenchPane(pane);
+        assert.equal(store.workbenchPaneVisibility[pane], true);
+      }
+    }
+    if (section === "lore") {
+      for (const action of ["create", "row", "quick"]) {
+        store.workbenchPaneVisibility = { ...loaded };
+        const target = store.ctx.entities[action === "quick" ? 1 : 0];
+        if (action === "quick") await store.selectSearchResult(target);
+        else await store.selectEntity(target, action === "row");
+        assert.equal(store.selected.id, target.id);
+        assert.equal(store.workbenchPaneVisibility.content, true, action);
+        assert.equal(store.workbenchPaneVisibility.collection, loaded.collection);
+        assert.equal(store.workbenchPaneVisibility.inspector, loaded.inspector);
+      }
+    }
+    store.destroy();
+  }
+}
+
+{
+  const fixture = createFixture();
+  const { store, state } = fixture;
+  await openEntry(fixture);
+  assert.equal(store.expandedGroups.has("daena.lore:character"), true);
+  store.toggleGroup("daena.lore:character");
+  store.collectionQuery.page = 2;
+  store.collectionListElement = { scrollTop: 145, querySelector: () => null };
+  store.projectHomeOpen = false;
+  flushSync();
+  store.setCollectionSearch("b");
+  flushSync();
+  assert.equal(store.collectionQuery.page, 0);
+  store.collectionPage = { ...emptyEntityPage(), items: [state.entities[1], state.entities[0]], total: 2 };
+  store.collectionLoading = true;
+  assert.equal(store.searchMatch, null, "never open stale results while loading");
+  store.collectionLoading = false;
+  assert.equal(store.searchMatch.id, "b");
+  assert.equal(store.selected.id, "a", "typing does not navigate");
+  store.searchIndex = 1;
+  assert.equal(store.searchMatch.id, "a");
+  await store.selectEntity(state.entities[1]);
+  store.collectionListElement.scrollTop = 0;
+  store.setCollectionSearch("");
+  flushSync();
+  await svelteTick();
+  assert.equal(store.collectionQuery.page, 2);
+  assert.equal(store.collectionListElement.scrollTop, 145);
+  assert.equal(store.expandedGroups.size, 0, "search leaves the underlying group state intact");
+  assert.equal(store.searchMatch, null);
+  store.collectionQuery.excludedTypes = ["daena.lore:character"];
+  store.clearCollectionFilters();
+  assert.equal(store.collectionQuery.excludedTypes.length, 0);
+  assert.ok(store.expandedGroups.has("daena.lore:character"));
   store.destroy();
 }
 

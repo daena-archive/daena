@@ -27,6 +27,15 @@ export function clampWorkbenchPaneWidth(value: number, min: number, max: number,
 }
 
 export function loadWorkbenchLayout(sec: WorkspaceSection): WorkbenchLayoutPrefs {
+  const layout = readWorkbenchLayout(sec);
+  const panes = layout.visibility;
+  if (!panes.collection && !panes.content && (sec === "language" || !panes.inspector)) {
+    panes.content = true;
+  }
+  return layout;
+}
+
+function readWorkbenchLayout(sec: WorkspaceSection): WorkbenchLayoutPrefs {
   try {
     const raw = localStorage.getItem(workbenchLayoutStorageKey(sec));
     if (raw) {

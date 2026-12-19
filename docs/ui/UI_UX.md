@@ -244,6 +244,27 @@ and New on one row. The title's tooltip and accessible description explain
 the workspace. Wiki, World graph, Chronology and Tree keep the view switcher
 beside the title in their own bars.
 
+### Opening entries and searching collections
+
+At least one usable pane stays visible. The last visible pane's toggle is
+disabled. An older layout with every available pane hidden opens with content
+visible. Language has no inspector, so its last pane is either the collection
+or the editor.
+
+Opening or creating an entry reveals its editor, even if the same entry is
+already selected. If the other group owns the editor, Daena focuses that
+group and reveals the editor there. Opening a row again preserves pending
+edits. In a grouped collection, opening an entry expands its type and brings
+the row into view when it is on the current page.
+
+While searching, the collection shows matching rows directly. Typing leaves
+the current document open. Once the page finishes loading, use Up and Down
+to highlight a match and Enter to open it. The [tab modifiers](TABS.md#open-a-location)
+also work with Enter. Escape in the search field clears the query. Clearing
+the query brings back the collection's groups and, if the scope and sort
+are unchanged, the previous page and scroll position. **Clear filters**
+removes both the search and type exclusions.
+
 ### Side-by-side tabs
 
 Each group has its own strip, workspace header and panel. The divider lines
@@ -262,7 +283,8 @@ See [Work side by side](TABS.md#work-side-by-side) for layout and sizing,
 
 New is visible from Library and defaults to a Lore template. Rows use the
 [collection row actions](#collection-rows). After opening a Person from Tree,
-use Back in the same tab to return to Tree. Identity edits refresh Library,
+use Back once in the same tab to return to the same Tree root and person
+dock. Forward opens the person in Lore again. Identity edits refresh Library,
 Wiki, Graph, Timeline and Tree labels without changing the entity ID.
 
 ### Timeline

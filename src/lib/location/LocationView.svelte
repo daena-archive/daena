@@ -1,5 +1,5 @@
 <script lang="ts">
-import { untrack } from "svelte";
+import { tick, untrack } from "svelte";
 import type { LocationStore } from "$lib/location/location-store.svelte";
 import { PROJECTION_SANDBOXES, type ProjectionSandboxKey } from "$lib/location/projection-sandboxes";
 import {
@@ -472,6 +472,42 @@ function dismissMapConflict() {
 
 function mapConflictDetail(detail: unknown): { path?: string } {
   return typeof detail === "object" && detail !== null ? (detail as { path?: string }) : {};
+}
+
+let searching = $derived(Boolean(loc.collectionQuery.textSearch.trim()));
+let searchFocused = $state(false);
+let activeMatch = $derived(searchFocused ? loc.searchMatch : null);
+let selectedTypeHidden = $derived(
+  !!loc.selected?.entity_type && loc.collectionQuery.excludedTypes.includes(loc.selected.entity_type),
+);
+let outsideResults = $derived(
+  searching &&
+    !loc.collectionLoading &&
+    !loc.collectionError &&
+    loc.selected &&
+    !loc.collectionPage.items.some((item) => item.id === loc.selected?.id),
+);
+
+function handleCollectionKey(event: KeyboardEvent) {
+  if (event.isComposing || !searching) return;
+  if (event.key === "Escape") {
+    event.preventDefault();
+    event.stopPropagation();
+    loc.setCollectionSearch("");
+    return;
+  }
+  if (!activeMatch || shellNavigationBusy) return;
+  if (event.key === "Enter") {
+    event.preventDefault();
+    if (!event.repeat) navigation.openEntityWithIntent(activeMatch, openIntent(event, workspace.isMac()));
+  } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+    event.preventDefault();
+    const count = loc.collectionPage.items.length;
+    loc.searchIndex = (loc.searchIndex + (event.key === "ArrowDown" ? 1 : -1) + count) % count;
+    void tick().then(() =>
+      loc.collectionListElement?.querySelector(".search-match")?.scrollIntoView({ block: "nearest" }),
+    );
+  }
 }
 
 function toggleTypeFilter(type: string) {
@@ -1345,6 +1381,7 @@ function observePanel(panel: HTMLElement) {
           <button
             type="button"
             aria-pressed={loc.workbenchPaneVisibility.collection}
+            disabled={!loc.canToggleWorkbenchPane("collection")}
             aria-label="Show collection pane"
             title="Show collection pane"
             onclick={() => void loc.toggleWorkbenchPane("collection")}
@@ -1352,6 +1389,7 @@ function observePanel(panel: HTMLElement) {
           <button
             type="button"
             aria-pressed={loc.workbenchPaneVisibility.content}
+            disabled={!loc.canToggleWorkbenchPane("content")}
             aria-label="Show content pane"
             title="Show content pane"
             onclick={() => void loc.toggleWorkbenchPane("content")}
@@ -1360,6 +1398,7 @@ function observePanel(panel: HTMLElement) {
             <button
               type="button"
               aria-pressed={loc.workbenchPaneVisibility.inspector}
+              disabled={!loc.canToggleWorkbenchPane("inspector")}
               aria-label="Show inspector pane"
               title="Show inspector pane"
               onclick={() => void loc.toggleWorkbenchPane("inspector")}
@@ -1395,10 +1434,16 @@ function observePanel(panel: HTMLElement) {
         <div class="collection-search">
           <span><Search size={16} strokeWidth={1.8} aria-hidden="true" /></span><input
             aria-label={`Search ${collectionLabel()}`}
-            bind:value={loc.collectionQuery.textSearch}
+            type="search"
+            value={loc.collectionQuery.textSearch}
+            oninput={(event) => loc.setCollectionSearch(event.currentTarget.value)}
+            onfocus={() => (searchFocused = true)}
+            onblur={() => (searchFocused = false)}
+            onkeydown={handleCollectionKey}
+            aria-describedby={searching ? `${panelId}-match` : undefined}
             placeholder={`Search ${collectionLabel()}`} /><button
             class="filter-toggle"
-            class:active={loc.filterOpen}
+            class:active={loc.filterOpen || loc.collectionQuery.excludedTypes.length > 0}
             aria-label="Filters"
             onclick={() => (loc.filterOpen = !loc.filterOpen)}>⫶</button>
           {#if loc.filterOpen}<div class="filter-popover" role="dialog" aria-label="Collection filters">
@@ -1465,8 +1510,21 @@ function observePanel(panel: HTMLElement) {
               </fieldset>
             </div>{/if}
         </div>
+        <div id={`${panelId}-match`} class="search-announcement" role="status">
+          {#if activeMatch}{activeMatch.name}, {workspace.entityTypeLabel(activeMatch.entity_type)}.
+            {loc.searchIndex + 1} of {loc.collectionPage.items.length} on this page. Enter to open.
+          {:else if searching && !loc.collectionLoading && !loc.collectionPage.total}No matches.{/if}
+        </div>
       {/snippet}
       {#snippet collectionItems()}
+        {#if selectedTypeHidden || outsideResults || (!loc.collectionLoading && workspace.collectionIsEmpty() && loc.collectionQuery.excludedTypes.length)}
+          <div class="filter-notice">
+            {#if selectedTypeHidden}The selected type is filtered out.
+            {:else if outsideResults}The open entry is outside these results.
+            {:else}No entries match these filters.{/if}
+            <button type="button" onclick={() => loc.clearCollectionFilters()}>Clear filters</button>
+          </div>
+        {/if}
         {#if loc.collectionError}<p class="collection-error" role="alert">{loc.collectionError}</p>{/if}
         {#if loc.collectionLoading && loc.collectionPage.items.length === 0 && !workspace.manuscriptStructureMode()}<div
             class="collection-loading"
@@ -1476,7 +1534,7 @@ function observePanel(panel: HTMLElement) {
             class="collection-loading"
             role="status">
             Loading {collectionLabel()}…
-          </div>{:else if workspace.collectionIsEmpty()}
+          </div>{:else if workspace.collectionIsEmpty() && !loc.collectionQuery.excludedTypes.length}
           {#if loc.section === "maps"}
             <EntityEmptyState
               title={loc.collectionQuery.textSearch
@@ -1605,10 +1663,14 @@ function observePanel(panel: HTMLElement) {
             {/each}
           {/snippet}
           {@render manuscriptOutlineTree(manuscriptOutlinePage().items, 0, false)}
-        {:else if loc.collectionQuery.viewMode === "grouped"}{#each workspace.collectionResult().groups ?? [] as group}{@const groupIcon =
+        {:else if loc.collectionQuery.viewMode === "grouped" && !searching}{#each workspace.collectionResult().groups ?? [] as group}{@const groupIcon =
               workspace.iconForEntityType(group.type === "__uncategorized" ? null : group.type)}
             <div class="collection-group">
-              <button type="button" class="collection-group-header" onclick={() => loc.toggleGroup(group.type)}
+              <button
+                type="button"
+                class="collection-group-header"
+                aria-expanded={loc.expandedGroups.has(group.type)}
+                onclick={() => loc.toggleGroup(group.type)}
                 ><span class="group-chevron"
                   >{#if loc.expandedGroups.has(group.type)}<ChevronDown
                       size={16}
@@ -1657,9 +1719,13 @@ function observePanel(panel: HTMLElement) {
                       onOpenTree={() => void navigation.openHouseTree(entity)}
                       contextHost=".collection-item" />
                   </div>{/each}{/if}
-            </div>{/each}{:else}{#each workspace.collectionResult().entities as entity}{@const rowIcon =
-              workspace.iconForEntityType(entity.entity_type)}
-            <div class:selected={loc.selected?.id === entity.id} class="collection-item">
+            </div>{/each}{:else}{#each loc.collectionPage.items as entity}{@const rowIcon = workspace.iconForEntityType(
+              entity.entity_type,
+            )}
+            <div
+              class:selected={loc.selected?.id === entity.id}
+              class:search-match={activeMatch?.id === entity.id}
+              class="collection-item">
               <button
                 type="button"
                 class="collection-item-main"
@@ -2962,6 +3028,10 @@ function observePanel(panel: HTMLElement) {
   color: var(--ink-faint);
   cursor: pointer;
 }
+.workbench-pane-toggles button:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
 .workbench-pane-toggles button:hover,
 .workbench-pane-toggles button[aria-pressed="true"] {
   border-color: var(--line-strong);
@@ -3910,6 +3980,30 @@ function observePanel(panel: HTMLElement) {
     align-items: flex-end;
     gap: 10px;
   }
+}
+.search-announcement {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+.filter-notice {
+  font-size: 12px;
+  color: var(--ink-soft);
+}
+.filter-notice button {
+  border: 0;
+  padding: 4px;
+  background: transparent;
+  color: var(--ink);
+  text-decoration: underline;
+  cursor: pointer;
+}
+.collection-item.search-match,
+.collection-search:focus-within {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
 }
 .collection-search {
   position: relative;

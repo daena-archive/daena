@@ -41,3 +41,20 @@ files in the inspector. Any intentional difference in scope should be clear.
 **Resolution** — New imports follow the [attachment ownership rules](./import/EXTERNAL_IMPORT_SYSTEM.md#attachments-on-mapped-entries).
 The inspector also includes eligible legacy attachments. Both desktop lists
 showed each imported PNG once, including after recovery and a repeat import.
+
+## OBS-003 — Writing paused for a checkpoint review with matching contents
+
+**Open · macOS development build**
+
+In a disposable project, the app returned to the welcome screen several
+times while the frontend was rebuilding. After reopening the project and
+creating a manuscript with the content pane hidden, Writing appeared and
+then became read-only. **Review portable files** reported that the file
+contents matched and recommended refreshing the checkpoint inventory.
+**Keep local** restored editing. The new text survived closing and reopening
+the project.
+
+**First check** — Repeat with a fresh project in the packaged app and again
+with a development server reload. Compare the checkpoint inventory and
+watcher events before resolving the warning. The cause and whether it
+occurs outside development are unknown.

@@ -146,7 +146,6 @@ let {
     border-radius: 11px;
   }
   .collection-list {
-    max-height: 320px;
     -webkit-overflow-scrolling: touch;
   }
   .panel-heading strong {

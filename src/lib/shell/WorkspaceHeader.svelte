@@ -21,7 +21,7 @@ let {
   guideLabel?: string;
 } = $props();
 
-const descriptionId = "workspace-heading-description";
+const descriptionId = $props.id();
 </script>
 
 <header class="workspace-heading" aria-describedby={description ? descriptionId : undefined}>
@@ -86,6 +86,7 @@ const descriptionId = "workspace-heading-description";
 }
 .heading-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 7px;
   margin-left: auto;
@@ -135,13 +136,15 @@ const descriptionId = "workspace-heading-description";
 
 @container workbench (max-width: 760px) {
   .workspace-heading {
-    padding-inline: 17px;
+    padding: 8px 17px;
+    gap: 7px 10px;
   }
-  .heading-title {
-    flex: 1 0 100%;
+  .overline {
+    display: none;
   }
   .workspace-heading h1 {
-    white-space: normal;
+    font-size: 19px;
+    margin: 0;
   }
 }
 </style>

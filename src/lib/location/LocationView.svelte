@@ -68,6 +68,7 @@ import ProjectHome from "$lib/shell/ProjectHome.svelte";
 import ProjectCenter from "$lib/ProjectCenter.svelte";
 import ProjectAiSettingsPanel from "$lib/ai/ProjectAiSettingsPanel.svelte";
 import { instructionFor, type PromptTemplate } from "$lib/ai/promptTemplates";
+import EntryActions from "$lib/editor/EntryActions.svelte";
 import WorkspaceHeader from "$lib/shell/WorkspaceHeader.svelte";
 import WorkspaceViewNav from "$lib/shell/WorkspaceViewNav.svelte";
 import CollectionPane from "$lib/shell/CollectionPane.svelte";
@@ -108,9 +109,9 @@ import {
   Map as MapIcon,
   PanelLeft,
   PanelRight,
+  LayoutGrid,
   Plus,
   Puzzle,
-  Square,
   ShieldCheck,
   X,
   Search,
@@ -138,7 +139,6 @@ import type { RelationshipFieldGroup } from "$lib/modules/contributed-fields";
 // opening a different surface never creates another copy of the project or its services.
 interface Props {
   loc: LocationStore;
-  constrained: boolean;
   focused: boolean;
   closingWebview: boolean;
   webviewVisible: boolean;
@@ -395,7 +395,6 @@ interface Props {
 
 let {
   loc,
-  constrained,
   focused,
   closingWebview,
   webviewVisible,
@@ -628,6 +627,64 @@ function emptyEditorKicker() {
   return tab.label.toUpperCase();
 }
 
+let layoutButton = $state<HTMLButtonElement>();
+let panelButton: HTMLButtonElement | undefined;
+
+function dismissLayoutOutside(menu: HTMLElement) {
+  function outside(event: Event) {
+    if (!menu.contains(event.target as Node) && !layoutButton?.contains(event.target as Node))
+      loc.layoutMenuOpen = false;
+  }
+  // In WebKit, keep the tabpanel from taking focus before a command's click.
+  const keepFocus = (event: MouseEvent) => event.preventDefault();
+  menu.addEventListener("mousedown", keepFocus);
+  document.addEventListener("pointerdown", outside);
+  document.addEventListener("focusin", outside);
+  return () => {
+    menu.removeEventListener("mousedown", keepFocus);
+    document.removeEventListener("pointerdown", outside);
+    document.removeEventListener("focusin", outside);
+  };
+}
+
+function chooseLayout(mode: "focus" | "browse" | null) {
+  loc.resetLayoutView();
+  if (!loc.workbenchPaneVisibility.content) void loc.toggleWorkbenchPane("content");
+  loc.layoutMode = mode;
+  layoutButton?.focus();
+}
+
+async function showPanel(pane: "collection" | "inspector", button: HTMLButtonElement) {
+  loc.layoutMenuOpen = false;
+  loc.togglePanel(pane);
+  panelButton = button;
+  button.focus();
+  if (loc.openPanel !== pane) return;
+  await tick();
+  if (pane === "collection") loc.collectionPaneElement?.querySelector("input")?.focus();
+  else loc.inspectorPaneElement?.querySelector<HTMLButtonElement>("button:not(:disabled)")?.focus();
+}
+
+function handlePaneKey(event: KeyboardEvent) {
+  if (event.key !== "Escape" || event.defaultPrevented || event.isComposing || loc.fieldsDialogOpen) return;
+  // The editor handles its own search, formatting disclosure and full screen on window.
+  if (event.target instanceof Element && event.target.closest(".editor-shell")) return;
+  if (loc.filterOpen) {
+    loc.filterOpen = false;
+    loc.collectionPaneElement?.querySelector<HTMLElement>(".filter-toggle")?.focus();
+  } else if (loc.layoutMenuOpen) {
+    loc.layoutMenuOpen = false;
+    layoutButton?.focus();
+  } else if (loc.openPanel) {
+    loc.openPanel = null;
+    panelButton?.focus();
+  } else if (loc.layoutMode && layoutButton?.isConnected) {
+    chooseLayout(null);
+  } else return;
+  event.preventDefault();
+  event.stopPropagation();
+}
+
 function observePanel(panel: HTMLElement) {
   const measure = () => loc.setPanelWidth(panel.getBoundingClientRect().width);
   untrack(measure);
@@ -645,7 +702,7 @@ function observePanel(panel: HTMLElement) {
 <div
   class="location-view"
   inert={loc.archivingEntityId !== null}
-  class:constrained
+  onkeydown={handlePaneKey}
   {@attach observePanel}
   onpointerdowncapture={onFocusGroup}
   onfocusin={onFocusGroup}
@@ -1377,32 +1434,48 @@ function observePanel(panel: HTMLElement) {
         {/if}
       {/snippet}
       {#snippet workbenchPaneToggles()}
+        {@const listLabel = loc.section === "writing" && loc.writingView === "manuscripts" ? "Manuscripts" : "Entries"}
         <div class="workbench-pane-toggles" role="group" aria-label="Workbench panes">
           <button
             type="button"
-            aria-pressed={loc.workbenchPaneVisibility.collection}
-            disabled={!loc.canToggleWorkbenchPane("collection")}
-            aria-label="Show collection pane"
-            title="Show collection pane"
-            onclick={() => void loc.toggleWorkbenchPane("collection")}
-            ><PanelLeft size={15} strokeWidth={1.8} aria-hidden="true" /></button>
-          <button
-            type="button"
-            aria-pressed={loc.workbenchPaneVisibility.content}
-            disabled={!loc.canToggleWorkbenchPane("content")}
-            aria-label="Show content pane"
-            title="Show content pane"
-            onclick={() => void loc.toggleWorkbenchPane("content")}
-            ><Square size={15} strokeWidth={1.8} aria-hidden="true" /></button>
+            aria-label={listLabel}
+            aria-pressed={loc.layout.collection}
+            disabled={loc.layout.collection && loc.layout.covered && !loc.openPanel}
+            title={`${loc.layout.collection ? "Hide" : "Show"} ${listLabel.toLowerCase()}`}
+            onclick={(event) => void showPanel("collection", event.currentTarget)}>
+            <PanelLeft size={15} strokeWidth={1.8} aria-hidden="true" /></button>
           {#if workspace.workbenchSupportsInspector()}
             <button
               type="button"
-              aria-pressed={loc.workbenchPaneVisibility.inspector}
-              disabled={!loc.canToggleWorkbenchPane("inspector")}
-              aria-label="Show inspector pane"
-              title="Show inspector pane"
-              onclick={() => void loc.toggleWorkbenchPane("inspector")}
-              ><PanelRight size={15} strokeWidth={1.8} aria-hidden="true" /></button>
+              aria-label="Details"
+              aria-pressed={loc.layout.inspector}
+              disabled={!loc.selected && !loc.layout.inspector}
+              title={loc.layout.inspector ? "Hide details" : "Show details"}
+              onclick={(event) => void showPanel("inspector", event.currentTarget)}>
+              <PanelRight size={15} strokeWidth={1.8} aria-hidden="true" /></button>
+          {/if}
+          <button
+            type="button"
+            aria-label="Layout"
+            title="Layout"
+            bind:this={layoutButton}
+            aria-expanded={loc.layoutMenuOpen}
+            onclick={() => {
+              layoutButton?.focus();
+              loc.layoutMenuOpen = !loc.layoutMenuOpen;
+            }}><LayoutGrid size={15} strokeWidth={1.8} aria-hidden="true" /></button>
+          {#if loc.layoutMenuOpen}
+            <div class="layout-choices" data-shell-popover="workspace-layout" {@attach dismissLayoutOutside}>
+              {#if loc.layoutMode || loc.openPanel || !loc.workbenchPaneVisibility.content}
+                <button type="button" onclick={() => chooseLayout(null)}>Restore layout</button>
+              {/if}
+              {#if loc.layoutMode !== "focus" && loc.selected}
+                <button type="button" onclick={() => chooseLayout("focus")}>Focus document</button>
+              {/if}
+              {#if loc.layoutMode !== "browse"}
+                <button type="button" onclick={() => chooseLayout("browse")}>Browse list only</button>
+              {/if}
+            </div>
           {/if}
         </div>
       {/snippet}
@@ -1428,6 +1501,7 @@ function observePanel(panel: HTMLElement) {
       class:map-surface-expanded={loc.mapSurfaceOpen}
       class:language-surface={languagePaneShown}
       class:writing-surface={writingWebviewShown}
+      class:covered={loc.layout.covered && !loc.mapSurfaceOpen}
       class="workspace-grid"
       style={workspace.workspaceGridStyle()}>
       {#snippet collectionControls()}
@@ -1792,24 +1866,24 @@ function observePanel(panel: HTMLElement) {
               onclick={() => (loc.collectionQuery.page += 1)}>Next</button>
           </nav>{/if}
       {/snippet}
-      {#if loc.workbenchPaneVisibility.collection}<CollectionPane
-          kicker={collectionKicker()}
-          count={collectionHeadingCount()}
-          label={collectionLabel()}
-          viewMode={loc.collectionQuery.viewMode}
-          groupedAriaLabel={loc.section === "writing" && loc.writingView === "manuscripts"
-            ? "Grouped by structure"
-            : "Grouped by type"}
-          allowOverflow={workspace.collectionIsEmpty()}
-          controls={collectionControls}
-          children={collectionItems}
-          footer={collectionFooter}
-          hidden={loc.mapSurfaceOpen}
-          bind:element={loc.collectionPaneElement}
-          bind:listElement={loc.collectionListElement}
-          onViewModeChange={(mode) => (loc.collectionQuery.viewMode = mode)}
-          onScroll={loc.rememberCollectionScroll} />{/if}
-      {#if !loc.mapSurfaceOpen && loc.workbenchPaneVisibility.collection && loc.workbenchPaneVisibility.content}<PaneResizeHandle
+      <CollectionPane
+        kicker={collectionKicker()}
+        count={collectionHeadingCount()}
+        label={collectionLabel()}
+        viewMode={loc.collectionQuery.viewMode}
+        groupedAriaLabel={loc.section === "writing" && loc.writingView === "manuscripts"
+          ? "Grouped by structure"
+          : "Grouped by type"}
+        allowOverflow={workspace.collectionIsEmpty()}
+        controls={collectionControls}
+        children={collectionItems}
+        footer={collectionFooter}
+        hidden={loc.mapSurfaceOpen || !loc.layout.collection}
+        bind:element={loc.collectionPaneElement}
+        bind:listElement={loc.collectionListElement}
+        onViewModeChange={(mode) => (loc.collectionQuery.viewMode = mode)}
+        onScroll={loc.rememberCollectionScroll} />
+      {#if !loc.mapSurfaceOpen && loc.layout.collection && loc.layout.resizable}<PaneResizeHandle
           label="Resize collection pane"
           value={loc.activePaneDimensions().collectionWidth}
           min={collectionPaneMin}
@@ -1996,30 +2070,21 @@ function observePanel(panel: HTMLElement) {
                     ondblclick={() => {
                       if (loc.selected) void entityActions.openEntityEditDialog();
                     }}
-                    title={loc.selected ? "Double-click to edit" : undefined}
+                    title={loc.selected?.name}
                     style={loc.selected ? "cursor:text" : undefined}>
                     {loc.selected?.name ?? (loc.section === "maps" ? "Choose a map" : "Choose an entry")}
                   </h2>
                   {#if loc.selected}
-                    <div class="editor-title-actions">
+                    {#if loc.section === "houses" && loc.selected.entity_type === HOUSE_TYPE}
+                      {@const houseEntity = loc.selected}
                       <button
                         class="quiet-button editor-title-icon"
                         type="button"
-                        aria-label={`${ENTITY_ACTIONS.editIdentity} for ${loc.selected.name}`}
-                        title={ENTITY_ACTIONS.editIdentity}
-                        onclick={() => void entityActions.openEntityEditDialog()}
-                        ><Pencil size={15} strokeWidth={1.8} aria-hidden="true" /></button>
-                      {#if loc.section === "houses" && loc.selected.entity_type === HOUSE_TYPE}
-                        {@const houseEntity = loc.selected}
-                        <button
-                          class="quiet-button editor-title-icon"
-                          type="button"
-                          aria-label={`${ENTITY_ACTIONS.openTree} for ${houseEntity.name}`}
-                          title={ENTITY_ACTIONS.openTree}
-                          onclick={() => void navigation.openHouseTree(houseEntity)}
-                          ><TreePine size={15} strokeWidth={1.8} aria-hidden="true" /></button>
-                      {/if}
-                    </div>
+                        aria-label={`${ENTITY_ACTIONS.openTree} for ${houseEntity.name}`}
+                        title={ENTITY_ACTIONS.openTree}
+                        onclick={() => void navigation.openHouseTree(houseEntity)}
+                        ><TreePine size={15} strokeWidth={1.8} aria-hidden="true" /></button>
+                    {/if}
                   {/if}
                 </div>
               </div>
@@ -2031,19 +2096,30 @@ function observePanel(panel: HTMLElement) {
                   >{/if}
               {/snippet}
               <div class="editor-header-controls">
-                {#if loc.selected}<div class="document-mode-toggle" aria-label="Document mode">
-                    <button
-                      type="button"
-                      class:active={loc.documentMode === "read"}
-                      aria-pressed={loc.documentMode === "read"}
-                      disabled={loc.selectedLoading || Boolean(loc.selectedLoadError)}
-                      onclick={() => void loc.setDocumentMode("read")}>Article</button
-                    ><button
-                      type="button"
-                      class:active={loc.documentMode === "edit"}
-                      aria-pressed={loc.documentMode === "edit"}
-                      disabled={loc.selectedLoading || Boolean(loc.selectedLoadError)}
-                      onclick={() => void loc.setDocumentMode("edit")}>Edit</button>
+                {#if loc.selected}
+                  <div class="document-actions">
+                    <div class="document-mode-toggle" aria-label="Document mode">
+                      <button
+                        type="button"
+                        class:active={loc.documentMode === "read"}
+                        aria-pressed={loc.documentMode === "read"}
+                        disabled={loc.selectedLoading || Boolean(loc.selectedLoadError)}
+                        onclick={() => void loc.setDocumentMode("read")}>Article</button
+                      ><button
+                        type="button"
+                        class:active={loc.documentMode === "edit"}
+                        aria-pressed={loc.documentMode === "edit"}
+                        disabled={loc.selectedLoading || Boolean(loc.selectedLoadError)}
+                        onclick={() => void loc.setDocumentMode("edit")}>Edit</button>
+                    </div>
+                    <EntryActions name={loc.selected.name} onEdit={() => void entityActions.openEntityEditDialog()}>
+                      <EntityArchiveAction
+                        entityName={loc.selected.name}
+                        busy={loc.entityMutation.busy}
+                        disabled={loc.selectedLoading || projectDiagnostics.length > 0}
+                        dangerClass="archive-command"
+                        onArchive={() => void entityActions.archiveSelected()} />
+                    </EntryActions>
                   </div>{/if}
                 <StatusSummary
                   visible={Boolean(loc.selected)}
@@ -2238,26 +2314,15 @@ function observePanel(panel: HTMLElement) {
                           : "Write the canonical story of this entry…"} />
                   {/key}
                 {/if}
-                <div class="editor-footer">
-                  <div>
-                    {#if loc.entityMutation.phase !== "idle"}
-                      <MutationStatus
-                        snapshot={loc.entityMutation.snapshot}
-                        onRetry={() => void entityActions.archiveSelected()}
-                        onReload={() => void entityActions.reloadEntityEditFromServer()}
-                        onReviewDraft={() => loc.entityMutation.reset()} />
-                    {/if}
+                {#if loc.entityMutation.phase !== "idle"}
+                  <div class="editor-footer">
+                    <MutationStatus
+                      snapshot={loc.entityMutation.snapshot}
+                      onRetry={() => void entityActions.archiveSelected()}
+                      onReload={() => void entityActions.reloadEntityEditFromServer()}
+                      onReviewDraft={() => loc.entityMutation.reset()} />
                   </div>
-                  <div>
-                    {#if loc.selected}
-                      <EntityArchiveAction
-                        entityName={loc.selected.name}
-                        busy={loc.entityMutation.busy}
-                        disabled={loc.selectedLoading || projectDiagnostics.length > 0}
-                        onArchive={() => void entityActions.archiveSelected()} />
-                    {/if}
-                  </div>
-                </div>
+                {/if}
               {/if}
             {:else}
               <WorkbenchState
@@ -2286,7 +2351,7 @@ function observePanel(panel: HTMLElement) {
           children={contentPaneBody} />
       {/if}
 
-      {#if !loc.mapSurfaceOpen && loc.workbenchPaneVisibility.content && loc.workbenchPaneVisibility.inspector && workspace.workbenchSupportsInspector()}<PaneResizeHandle
+      {#if !loc.mapSurfaceOpen && loc.layout.resizable && loc.layout.inspector && workspace.workbenchSupportsInspector()}<PaneResizeHandle
           label="Resize inspector pane"
           value={loc.activePaneDimensions().inspectorWidth}
           min={inspectorPaneMin}
@@ -2295,7 +2360,7 @@ function observePanel(panel: HTMLElement) {
           onResize={(delta) => loc.resizeWorkbenchPane("inspector", delta)}
           onReset={() => loc.resetWorkbenchPane("inspector")} />{/if}
 
-      {#if loc.workbenchPaneVisibility.inspector && workspace.workbenchSupportsInspector() && loc.selected}
+      {#if (loc.layout.inspector || loc.fieldsDialogOpen) && workspace.workbenchSupportsInspector() && loc.selected}
         {@const inspectedEntity = loc.selected}
         {#snippet inspectorBody()}
           <InspectorOverview
@@ -2695,12 +2760,12 @@ function observePanel(panel: HTMLElement) {
             </section>
           </div>
         {/snippet}
-        <InspectorPane
-          loading={loc.selectedLoading}
-          error={loc.selectedLoadError}
-          bind:element={loc.inspectorPaneElement}
-          children={inspectorBody}
-          onRetry={() => void loc.reloadSelectedFromDisk()} />
+        {#if loc.layout.inspector}<InspectorPane
+            loading={loc.selectedLoading}
+            error={loc.selectedLoadError}
+            bind:element={loc.inspectorPaneElement}
+            children={inspectorBody}
+            onRetry={() => void loc.reloadSelectedFromDisk()} />{/if}
         {#if loc.fieldsDialogOpen}
           <EntityFieldsDialog
             title={inspectedEntity.name}
@@ -2714,7 +2779,7 @@ function observePanel(panel: HTMLElement) {
             backlinks={fieldsBacklinks}
             onClose={() => (loc.fieldsDialogOpen = false)} />
         {/if}
-      {:else if loc.workbenchPaneVisibility.inspector && workspace.workbenchSupportsInspector()}
+      {:else if loc.layout.inspector && workspace.workbenchSupportsInspector()}
         <InspectorPane bind:element={loc.inspectorPaneElement} empty />
       {/if}
     </section>
@@ -2724,8 +2789,6 @@ function observePanel(panel: HTMLElement) {
 <style>
 .location-view {
   min-width: 0;
-}
-.location-view.constrained {
   container: workbench / inline-size;
 }
 /* Continue the app-main flex column through the panel so plugin bounds follow the available height. */
@@ -3011,32 +3074,64 @@ function observePanel(panel: HTMLElement) {
   cursor: pointer;
   font-size: 17px;
 }
+.document-actions,
 .workbench-pane-toggles {
+  position: relative;
   display: inline-flex;
   align-items: center;
   gap: 4px;
 }
-.workbench-pane-toggles button {
+.workbench-pane-toggles > button {
   display: grid;
+  place-items: center;
   width: 28px;
   height: 28px;
-  place-items: center;
   padding: 0;
   border: 1px solid var(--line);
   border-radius: 6px;
   background: transparent;
-  color: var(--ink-faint);
+  color: var(--ink-soft);
   cursor: pointer;
 }
 .workbench-pane-toggles button:disabled {
   cursor: default;
   opacity: 0.6;
 }
-.workbench-pane-toggles button:hover,
-.workbench-pane-toggles button[aria-pressed="true"] {
-  border-color: var(--line-strong);
-  background: var(--surface);
+.workbench-pane-toggles button:where(:hover:not(:disabled)) {
+  background: var(--surface-muted);
   color: var(--ink);
+}
+.workbench-pane-toggles > button:is([aria-expanded="true"], [aria-pressed="true"]) {
+  border-color: var(--accent);
+  background: var(--accent-dark);
+  color: var(--on-accent, white);
+}
+.workbench-pane-toggles button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.layout-choices {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: -64px;
+  z-index: 12;
+  display: grid;
+  width: 158px;
+  padding: 4px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--surface);
+  box-shadow: var(--shadow-sm);
+}
+.layout-choices button {
+  border: 0;
+  border-radius: 6px;
+  padding: 8px;
+  background: transparent;
+  color: var(--ink);
+  text-align: start;
+  font-size: 12px;
+  cursor: pointer;
 }
 .workspace-view-fallback {
   padding: 8px 40px;
@@ -3044,9 +3139,20 @@ function observePanel(panel: HTMLElement) {
 }
 .workspace-grid {
   display: grid;
-  grid-template-columns: var(--wide-columns);
+  position: relative;
   gap: 4px;
   padding: 0 40px 40px;
+}
+/* Keep editor state and native mount bounds while a panel occupies the track. */
+.workspace-grid.covered > .writing-content,
+.workspace-grid.covered > .language-mount,
+.workspace-grid.covered > :global(.editor-panel) {
+  position: absolute;
+  inset: 0;
+  min-height: 0;
+  overflow: hidden;
+  visibility: hidden;
+  pointer-events: none;
 }
 .workspace-grid.map-surface-expanded {
   display: grid;
@@ -3096,6 +3202,13 @@ function observePanel(panel: HTMLElement) {
 }
 .editor-header h2 {
   margin: 0;
+  min-width: 0;
+  display: -webkit-box;
+  line-clamp: 2;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
   font: 500 22px/1.1 var(--font-display);
 }
 .editor-title {
@@ -3108,12 +3221,6 @@ function observePanel(panel: HTMLElement) {
   gap: 8px;
   min-height: 30px;
   margin-top: 5px;
-}
-.editor-title-actions {
-  display: flex;
-  flex: none;
-  align-items: center;
-  gap: 4px;
 }
 .editor-title-icon {
   flex: none;
@@ -3342,10 +3449,6 @@ function observePanel(panel: HTMLElement) {
   padding-top: 14px;
   color: var(--ink-faint);
   font-size: 11px;
-}
-.editor-footer div {
-  display: flex;
-  gap: 4px;
 }
 .disabled-icon {
   display: grid;
@@ -3893,15 +3996,6 @@ function observePanel(panel: HTMLElement) {
   font-size: 13px;
   line-height: 1.6;
 }
-@container workbench (max-width: 1180px) {
-  .workspace-grid {
-    grid-template-columns: var(--compact-columns);
-  }
-  /* The inspector moves below the editor at compact widths. Its content must scroll inside its row. */
-  .workspace-grid.writing-surface :global(.inspector-panel) {
-    max-height: 22vh;
-  }
-}
 @container workbench (max-width: 760px) {
   .welcome {
     min-height: 720px;
@@ -3944,34 +4038,6 @@ function observePanel(panel: HTMLElement) {
     bottom: 48px;
     width: 235px;
     padding: 21px;
-  }
-  .workspace-grid {
-    display: flex;
-    flex-direction: column;
-    padding: 0 17px 25px;
-  }
-  .workspace-grid.language-surface,
-  .workspace-grid.writing-surface {
-    display: flex;
-    flex-direction: column;
-    padding-bottom: 0;
-  }
-  /* Stacked, the list sits above the webview, so only the webview reaches the bottom edge. */
-  .workspace-grid.language-surface :global(.collection-panel),
-  .workspace-grid.writing-surface :global(.collection-panel) {
-    flex: 0 0 auto;
-    max-height: 40vh;
-    border-bottom: 1px solid var(--line);
-    border-radius: 11px;
-  }
-  /* Leave room for the native editor between two independently scrolling panes. */
-  .workspace-grid.writing-surface :global(.collection-panel),
-  .workspace-grid.writing-surface :global(.inspector-panel) {
-    max-height: 23%;
-  }
-  .workspace-grid.writing-surface :global(.inspector-panel) {
-    border-bottom: 1px solid var(--line);
-    border-radius: 11px;
   }
   .editor-header h2 {
     font-size: 24px;
@@ -4387,10 +4453,6 @@ function observePanel(panel: HTMLElement) {
     align-items: flex-start;
     flex-wrap: wrap;
   }
-  .editor-footer > div {
-    width: 100%;
-    justify-content: flex-end;
-  }
 }
 
 @container workbench (max-width: 430px) {
@@ -4419,13 +4481,6 @@ function observePanel(panel: HTMLElement) {
   .art-card strong {
     margin: 13px 0 20px;
     font-size: 18px;
-  }
-  .editor-footer > div {
-    flex-direction: column-reverse;
-  }
-  .editor-footer > div .quiet-button {
-    width: 100%;
-    text-align: center;
   }
 }
 .map-reconcile-notice {

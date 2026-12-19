@@ -158,7 +158,16 @@ assert.match(
     clearSavedMutationTimer() {},
     loadSelectedState: () => assert.fail("a stale save cannot reload the new selection"),
   };
+  let focusCount = 0;
+  class Trigger {
+    focus() {
+      focusCount++;
+    }
+  }
   const context = {
+    HTMLElement: Trigger,
+    document: { activeElement: new Trigger() },
+    tick: async () => {},
     projectDiagnostics: [],
     shellNavigationBusy: true,
     projectTransitionBusy: false,
@@ -190,6 +199,10 @@ assert.match(
   assert.equal(context.entityEditDialog, null, "Back started during the lookup");
   context.shellNavigationBusy = false;
   await context.openEntityEditDialog(entity, loc);
+  context.closeEntityEditDialog();
+  await context.tick();
+  assert.equal(focusCount, 1, "cancelling Edit identity restores the header trigger");
+  await context.openEntityEditDialog(entity, loc);
   const original = context.entityEditDialog;
   original.name = "Renamed";
   const saving = context.saveEntityEditDialog();
@@ -200,6 +213,7 @@ assert.match(
   assert.equal(original.busy, false);
   assert.equal(context.entityEditDialog, null);
   assert.equal(loc.selected.id, "b");
+  assert.equal(focusCount, 1, "a stale dialog cannot take focus from the next entry");
 }
 assert.match(functionBody("toggleModule"), /await disableModule\(id\)/);
 assert.match(functionBody("togglePluginEnabled"), /await disableModule\(plugin\.id\)/);

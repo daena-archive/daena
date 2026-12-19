@@ -70,11 +70,11 @@ const modal = between(shell, "const modalOverlayOpen = $derived(", "\n);");
 assert.doesNotMatch(modal, /showProjectMenu|statusCenterOpen/, "the modal set leaves out the anchored popovers");
 assert.match(modal, /dialogState\.open/, "dialogs remain in the modal set");
 assert.match(modal, /showDiscardPrompt/, "the modal set keeps the discard prompt");
-assert.match(
-  shell,
-  /const anchoredPopoverOpen = \$derived\(showProjectMenu \|\| statusCenterOpen \|\| tabStripPopoverOpen \|\| railMenuOpen\);/,
-  "the anchored popovers are the project switcher, the status center, the tab strip, and the rail menu",
-);
+const anchored = between(shell, "const anchoredPopoverOpen = $derived(", "\n);");
+for (const flag of ["showProjectMenu", "statusCenterOpen", "tabStripPopoverOpen", "railMenuOpen", "layoutMenuOpen"]) {
+  assert.ok(anchored.includes(flag), flag);
+}
+assert.match(locationView, /data-shell-popover="workspace-layout"/);
 
 const measuring = between(shell, "async function measureAnchoredPopovers()", "\n}\n");
 assert.match(measuring, /await tick\(\)/, "measurement waits for the DOM to render the popover");

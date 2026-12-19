@@ -46,7 +46,7 @@ function readWorkbenchLayout(sec: WorkspaceSection): WorkbenchLayoutPrefs {
         visibility: {
           collection: parsed.visibility?.collection !== false,
           content: parsed.visibility?.content !== false,
-          inspector: parsed.visibility?.inspector !== false,
+          inspector: parsed.visibility?.inspector ?? sec !== "writing",
         },
         collectionWidth: clampWorkbenchPaneWidth(
           Number(parsed.collectionWidth),
@@ -69,7 +69,7 @@ function readWorkbenchLayout(sec: WorkspaceSection): WorkbenchLayoutPrefs {
     visibility: {
       collection: localStorage.getItem("daena:workbench-pane:collection") !== "false",
       content: localStorage.getItem("daena:workbench-pane:content") !== "false",
-      inspector: localStorage.getItem("daena:workbench-pane:inspector") !== "false",
+      inspector: (localStorage.getItem("daena:workbench-pane:inspector") ?? String(sec !== "writing")) !== "false",
     },
     collectionWidth: clampWorkbenchPaneWidth(
       Number(localStorage.getItem("daena:workbench-pane-width:collection")),

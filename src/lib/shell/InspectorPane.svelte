@@ -74,7 +74,6 @@ let {
 @container workbench (max-width: 1180px) {
   .inspector-panel {
     min-height: auto;
-    grid-column: 1 / -1;
   }
 }
 @container workbench (max-width: 760px) {

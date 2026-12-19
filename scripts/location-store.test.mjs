@@ -1816,6 +1816,55 @@ for (const outcome of ["committed", "rejected", "competitor"]) {
   store.destroy();
 }
 
+// A split changes presentation per group. Temporary panels must not mutate stored columns.
+{
+  const { store, calls } = createFixture();
+  const key = workbenchLayoutStorageKey("writing");
+  storage.delete(key);
+  assert.equal(loadWorkbenchLayout("writing").visibility.inspector, false);
+  storage.set(key, JSON.stringify({ visibility: { inspector: true } }));
+  assert.equal(loadWorkbenchLayout("writing").visibility.inspector, true);
+  storage.delete(key);
+  store.workbenchPaneVisibility = { collection: true, content: true, inspector: true };
+  store.resizeWorkbenchPane("inspector", 25);
+  const before = storage.get(workbenchLayoutStorageKey("lore"));
+  const visible = () => [store.layout.collection, !store.layout.covered, store.layout.inspector];
+  store.setPanelWidth(760);
+  assert.deepEqual(visible(), [true, false, false], "compact starts on the list when empty");
+  const entry = store.ctx.entities[0];
+  await store.selectEntity(entry, true);
+  assert.deepEqual(visible(), [false, true, false]);
+  const flushes = () => calls.filter(([name]) => name === "flushWritingWebview").length;
+  const afterSelection = flushes();
+  store.togglePanel("collection");
+  assert.deepEqual(visible(), [true, false, false]);
+  store.togglePanel("inspector");
+  assert.deepEqual(visible(), [false, false, true]);
+  store.togglePanel("inspector");
+  assert.deepEqual(visible(), [false, true, false]);
+  store.togglePanel("collection");
+  await store.selectEntity(entry, true);
+  assert.deepEqual(visible(), [false, true, false], "reselect returns to the same document");
+  store.setPanelWidth(761);
+  assert.deepEqual(visible(), [true, true, false]);
+  store.setPanelWidth(1180);
+  store.togglePanel("inspector");
+  assert.deepEqual(visible(), [false, true, true]);
+  store.setPanelWidth(0);
+  assert.deepEqual(visible(), [false, true, true], "folding preserves presentation");
+  store.setPanelWidth(1181);
+  assert.deepEqual(visible(), [true, true, true]);
+  store.layoutMode = "focus";
+  assert.deepEqual(visible(), [false, true, false]);
+  store.layoutMode = "browse";
+  assert.deepEqual(visible(), [true, false, false]);
+  store.revealEntry(entry);
+  assert.deepEqual(visible(), [true, true, true]);
+  assert.equal(storage.get(workbenchLayoutStorageKey("lore")), before);
+  assert.equal(flushes(), afterSelection, "changing presentation does not request a save");
+  store.destroy();
+}
+
 // All pane combinations, including older preferences with no usable pane.
 for (const section of ["language", "lore"]) {
   for (let mask = 0; mask < 8; mask++) {
@@ -2512,11 +2561,16 @@ for (const section of ["language", "lore"]) {
     pendingRequest = message.requestId;
     store.handleLanguageStateEvent({ kind: "leave-pending", requestId: pendingRequest });
   };
+  store.setPanelWidth(610);
+  store.layoutMode = "browse";
+  assert.equal(store.layout.covered, true);
   const leave = store.canLeaveLanguageSection();
+  assert.equal(store.layout.covered, false, "the list cannot cover a native confirmation");
   assert.equal(store.languageLeavePending, true, "a folded Language pane must expose a pending prompt");
   store.handleLanguageStateEvent({ kind: "leave-reply", requestId: pendingRequest, allowed: false });
   assert.equal(await leave, false);
   assert.equal(store.languageLeavePending, false, "a refused leave ends the temporary reveal");
+  assert.equal(store.layout.covered, true, "the list returns after the decision");
   store.destroy();
 }
 {

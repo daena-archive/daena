@@ -353,6 +353,7 @@ let entities = $state<Entity[]>([]);
 let createEraContexts = $state<EraContext[]>([]);
 let entityEditDialog = $state<{
   owner: LocationStore;
+  returnFocus: () => void;
   entity: Entity;
   name: string;
   entityType: string | null;
@@ -514,7 +515,7 @@ function createLocation(groupId: string): LocationStore {
       if (focusedLocation() === store) runShellShortcut(shortcut);
     },
     openEntityEditDialog: (entity) => {
-      void openEntityEditDialog(entity, store);
+      void openEntityEditDialog(entity, store, true);
     },
     confirmWritingArchive: (entityId) => {
       void confirmWritingArchive(entityId, store);
@@ -1365,11 +1366,17 @@ const modalOverlayOpen = $derived(
 
 /**
  * Anchored popovers: the project switcher (inline in the sidebar, or a flyout when the rail is collapsed),
- * the status center, the tab strip's context menu and tab list, and the rail's context menu, which opens
+ * the status center, the tab strip menus, workspace layout menu and rail context menu, which opens
  * beside the rail and can cover a plugin webview. They hide an embedded plugin webview only when their
  * rectangle overlaps its placeholder.
  */
-const anchoredPopoverOpen = $derived(showProjectMenu || statusCenterOpen || tabStripPopoverOpen || railMenuOpen);
+const anchoredPopoverOpen = $derived(
+  showProjectMenu ||
+    statusCenterOpen ||
+    tabStripPopoverOpen ||
+    railMenuOpen ||
+    locations.all().some((store) => store.layoutMenuOpen),
+);
 let coveredWebviews = $state<WebviewInstanceRef[]>([]);
 
 function shownWebviewFor(store: LocationStore): WebviewInstanceRef | undefined {
@@ -1399,6 +1406,7 @@ function webviewVisibleFor(store: LocationStore): boolean {
   const ref = shownWebviewFor(store);
   return (
     !!ref &&
+    !((ref.pluginId === WRITING_PLUGIN_ID || ref.pluginId === LANGUAGE_PLUGIN_ID) && store.layout.covered) &&
     (ref.pluginId !== WRITING_PLUGIN_ID || (store.writingLoadStatus === "sent" && !store.selectedLoading)) &&
     !store.webviewFrozen &&
     !finalizingClose &&
@@ -1430,6 +1438,7 @@ function focusWebview(payload: unknown) {
 
 const webviewFocus = createWebviewFocusRouter(visibleWebviewOwner, focusWebviewOwner, () => {
   // Native pointer events never reach the shell's outside-click handlers.
+  for (const store of locations.all()) store.layoutMenuOpen = false;
   popoverGroup = null;
   showProjectMenu = false;
   railMenuOpen = false;
@@ -1666,7 +1675,10 @@ async function confirmWritingArchive(entityId: string, loc: LocationStore = focu
     loc.entityMutation.busy
   )
     return;
-  if (!(await confirmDialog(archiveConfirmOptions(target.name)))) return;
+  if (!(await confirmDialog(archiveConfirmOptions(target.name)))) {
+    returnToWritingActions(loc, entityId);
+    return;
+  }
   // The confirmation is modal, but archiving acts on whatever is selected, so the entry is checked again.
   if (!locations.owner(loc) || loc.selected?.id !== entityId) return;
   await archiveSelected(loc);
@@ -1708,19 +1720,19 @@ function workspaceGridStyle(loc: LocationStore) {
   // Full screen hides the other panes, so the content column is the only track.
   if (writingFullscreenShown) return "grid-template-columns: minmax(0, 1fr)";
   const panes = loc.activePaneDimensions();
-  const collectionVisible = loc.workbenchPaneVisibility.collection;
-  const contentVisible = loc.workbenchPaneVisibility.content;
-  const inspectorVisible = loc.workbenchPaneVisibility.inspector && workbenchSupportsInspector(loc);
+  const { collection, inspector, covered, wide } = loc.layout;
+  const fluid = "minmax(0, 1fr)";
+  if (covered) return `grid-template-columns: ${fluid}`;
+  const details = inspector && workbenchSupportsInspector(loc);
+  // Keep at least 360px for the document, including at the largest saved widths.
   const columns: string[] = [];
-  let compact = "minmax(0, 1fr)";
-  if (collectionVisible && contentVisible) compact = "220px minmax(320px, 1fr)";
-  else if (collectionVisible && inspectorVisible) compact = "220px minmax(0, 1fr)";
-  if (collectionVisible) columns.push(`${Math.round(panes.collectionWidth)}px`);
-  if (collectionVisible && contentVisible) columns.push("10px");
-  if (contentVisible) columns.push("minmax(360px, 1fr)");
-  if (contentVisible && inspectorVisible) columns.push("10px");
-  if (inspectorVisible) columns.push(`${Math.round(panes.inspectorWidth)}px`);
-  return `--wide-columns: ${columns.join(" ") || "minmax(0, 1fr)"}; --compact-columns: ${compact}`;
+  if (collection) {
+    const available = panes.viewportWidth - 80 - 360 - 36 - (details ? panes.inspectorWidth : 0);
+    columns.push(wide ? `${Math.min(available, panes.collectionWidth)}px 10px` : "min(32%, 245px)");
+  }
+  columns.push(fluid);
+  if (details) columns.push(wide ? `10px ${panes.inspectorWidth}px` : "min(36%, 290px)");
+  return `grid-template-columns: ${columns.join(" ")}`;
 }
 
 function recordCurrentShellLocation(loc = focusedLocation()) {
@@ -2139,7 +2151,7 @@ async function handleLoreGuidePrimary(step: GuideStep) {
   if (step.action === "graph") await loc.openProjection();
   if (step.action === "inspector") {
     await loc.openLoreLibrary();
-    if (!loc.workbenchPaneVisibility.inspector) void loc.toggleWorkbenchPane("inspector");
+    if (!loc.layout.inspector) loc.togglePanel("inspector");
   }
 }
 
@@ -4114,12 +4126,28 @@ async function selectQuickOpenItem(item: QuickOpenItem, intent: OpenIntent = "cu
   else await run(loc);
 }
 
+function returnToWritingActions(loc: LocationStore, entityId: string) {
+  // Let the modal finish restoring shell focus before handing it back to the native child.
+  requestAnimationFrame(() => {
+    if (focusedLocation() !== loc || loc.selected?.id !== entityId || !writingShownFor(loc) || !webviewVisibleFor(loc))
+      return;
+    void focusActiveGroupPanel();
+  });
+}
+
 async function openEntityEditDialog(
   target: Entity | null = focusedLocation().selected,
   loc: LocationStore = focusedLocation(),
+  fromWriting = false,
 ) {
   if (shellNavigationBusy || projectTransitionBusy || projectDiagnostics.length > 0) return;
   if (!target || locations.redirectEntry(loc, target.id)) return;
+  const trigger = document.activeElement;
+  const returnFocus = () => {
+    if (loc.selected?.id !== target.id) return;
+    if (fromWriting) returnToWritingActions(loc, target.id);
+    else if (trigger instanceof HTMLElement) void tick().then(() => trigger.focus());
+  };
   const tabId = locations.tab(loc)?.id;
   const canOpen = () =>
     !shellNavigationBusy &&
@@ -4140,14 +4168,22 @@ async function openEntityEditDialog(
   } catch {}
   const current = entities.find((entity) => entity.id === target.id) ?? loc.selected ?? target;
   if (!canOpen()) return;
-  entityEditDialog = { owner: loc, entity: current, name: current.name, entityType: current.entity_type, busy: false };
+  entityEditDialog = {
+    owner: loc,
+    returnFocus,
+    entity: current,
+    name: current.name,
+    entityType: current.entity_type,
+    busy: false,
+  };
   loc.entityMutation.reset();
   setTimeout(() => document.getElementById("entity-edit-name")?.focus(), 0);
 }
 function closeEntityEditDialog() {
   if (!entityEditDialog) return;
-  const loc = entityEditDialog.owner;
+  const { owner: loc, returnFocus } = entityEditDialog;
   entityEditDialog = null;
+  returnFocus();
   loc.entityMutation.reset();
   loc.clearSavedMutationTimer();
 }
@@ -4219,6 +4255,7 @@ async function saveEntityEditDialog() {
     // Keep Saved chrome in the editor footer briefly; cancel path still resets via closeEntityEditDialog.
     if (entityEditDialog !== dialog) return;
     entityEditDialog = null;
+    dialog.returnFocus();
     loc.scheduleClearSavedMutation();
   } finally {
     dialog.busy = false;
@@ -4306,6 +4343,7 @@ async function reloadEntityEditFromServer() {
     if (loc.selected?.id === loaded.id) loc.selected = loaded;
     entityEditDialog = {
       owner: loc,
+      returnFocus: entityEditDialog.returnFocus,
       entity: loaded,
       name: loaded.name,
       entityType: loaded.entity_type,
@@ -5945,6 +5983,10 @@ async function runGroupShortcut(shortcut: "tab-move-to-side" | "tab-focus-left" 
     dismissTransientMenus();
     focusShellGroup(target.id);
   }
+  await focusActiveGroupPanel();
+}
+
+async function focusActiveGroupPanel() {
   const group = activeGroup(shellTabs);
   const store = focusedLocation();
   const now = Date.now();
@@ -6520,7 +6562,6 @@ function panelId(group: ShellTabGroup) {
             loc={store}
             panelId={panelId(group)}
             activeTabId={group.activeTabId}
-            constrained={splitAt !== null}
             focused={store === loc}
             onFocusGroup={() => focusShellGroup(group.id)}
             closingWebview={closingWebviews && !!shownWebviewFor(store)}
@@ -6764,7 +6805,7 @@ function panelId(group: ShellTabGroup) {
   font: inherit;
 }
 .studio-shell {
-  /* A single full-width workbench keeps the original shell breakpoints, including the rail. */
+  /* The outer shell includes the rail. Each location measures its own available width. */
   container: workbench / inline-size;
   --shell-topbar-height: 44px;
   min-height: 100vh;

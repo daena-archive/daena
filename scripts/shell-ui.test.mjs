@@ -86,12 +86,20 @@ assert.equal(
 );
 assert.doesNotMatch(shell + locationView, /blockedWebview|webviewOwner|Only one plugin view/);
 assert.match(shell, /webviewVisible=\{webviewVisibleFor\(store\)\}/);
-const stacked = locationView.slice(locationView.indexOf("@container workbench (max-width: 760px)"));
-assert.match(
-  stacked,
-  /\.workspace-grid\.writing-surface :global\(\.collection-panel\),\s*\.workspace-grid\.writing-surface :global\(\.inspector-panel\) \{\s*max-height: 23%;/,
-  "stacked panes must leave room for the native editor",
+assert.match(shell, /store\.layout\.covered/, "temporary panels hide the native editor without releasing it");
+assert.match(locationView, /class:covered=\{loc\.layout\.covered/);
+assert.doesNotMatch(locationView, /max-height: 23%|--compact-columns/);
+const paneControls = locationView.slice(
+  locationView.indexOf("{#snippet workbenchPaneToggles()}"),
+  locationView.indexOf("<WorkspaceHeader"),
 );
+assert.equal(paneControls.match(/<(PanelLeft|PanelRight|LayoutGrid) size=\{15\}[^>]*\/>\s*<\/button>/g)?.length, 3);
+assert.match(paneControls, /aria-label=\{listLabel\}/);
+assert.match(paneControls, /aria-label="Details"/);
+assert.match(paneControls, /aria-label="Layout"/);
+for (const command of ["Focus document", "Browse list only", "Restore layout"]) {
+  assert.ok(paneControls.includes(command));
+}
 assert.match(locationView, /onpointerdowncapture=\{onFocusGroup\}/);
 assert.match(locationView, /onfocusin=\{onFocusGroup\}/);
 assert.match(locationView, /onOpenToSide=/);
@@ -155,6 +163,8 @@ const quickOpen = components.get("src/lib/shell/QuickOpen.svelte");
 assert.match(quickOpen, /role="combobox"/);
 assert.match(quickOpen, /aria-activedescendant/);
 assert.match(quickOpen, /trapModalTab/);
+assert.match(quickOpen, /onSelect\(item, "side"\)/);
+assert.match(quickOpen, /isMac \? "Option\+Enter" : "Alt\+Enter"/);
 
 const resizeHandle = components.get("src/lib/shell/PaneResizeHandle.svelte");
 assert.match(resizeHandle, /ArrowLeft|ArrowRight/);
@@ -218,7 +228,10 @@ assert.ok(
   runItem.indexOf("action()") >= 0 && runItem.indexOf("action()") < runItem.indexOf("closePopover("),
   "menu items run before the popover closes, because closing clears the menu's tab",
 );
-assert.match(shell, /showProjectMenu \|\| statusCenterOpen \|\| tabStripPopoverOpen \|\| railMenuOpen/);
+assert.match(
+  shell.replace(/\s+/g, " "),
+  /showProjectMenu \|\| statusCenterOpen \|\| tabStripPopoverOpen \|\| railMenuOpen/,
+);
 assert.match(
   shell,
   /openInNewTab\(\(store\) => openNavigationItem\(item, store\), \{\s*dedupe: false,\s*group: intent === "side" \? "other" : "same"/,

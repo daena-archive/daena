@@ -491,6 +491,31 @@ export class LocationStore {
     collection: this.initialWorkbenchLayout.collectionWidth,
     inspector: this.initialWorkbenchLayout.inspectorWidth,
   });
+  // Transient views never change saved columns or release a mounted document.
+  layoutMenuOpen = $state(false);
+  layoutMode = $state<"focus" | "browse" | null>(null);
+  openPanel = $state<"collection" | "inspector" | null>(null);
+  private readonly groupSize = $derived(
+    this.panelWidth <= 760 ? "compact" : this.panelWidth <= 1180 ? "medium" : "wide",
+  );
+  readonly layout = $derived.by(() => {
+    const prefs = this.workbenchPaneVisibility;
+    const wide = this.groupSize === "wide";
+    const compact = this.groupSize === "compact";
+    // A native Language confirmation can wait indefinitely for its answer.
+    if (this.languageLeavePending) {
+      return { collection: false, inspector: false, covered: false, wide, compact, resizable: false };
+    }
+    const panel = this.openPanel;
+    const browsing = this.layoutMode === "browse" || !prefs.content;
+    const listOnly = !panel && (browsing || (compact && !this.selected));
+    const covered = panel ? compact || browsing : listOnly;
+    const normal = !panel && !listOnly && !this.layoutMode;
+    const collection = panel === "collection" || listOnly || (normal && !compact && prefs.collection);
+    const inspector = panel === "inspector" || (normal && wide && prefs.inspector);
+    return { collection, inspector, covered, wide, compact, resizable: wide && !covered };
+  });
+
   specializedSurfaceElement = $state<HTMLElement | null>(null);
   specializedSurfaceScrollByKey = $state<Record<string, number>>({});
   pendingSpecializedSurfaceScroll = $state<{ key: string; scrollTop: number } | null>(null);
@@ -2052,6 +2077,7 @@ export class LocationStore {
   private activateWorkbench(section: WorkspaceSection) {
     const previous = this.collectionQuery.section;
     if (section === previous) return;
+    this.resetLayoutView();
     this.lastVisiblePanes = null;
     this.inactiveWorkbenches.set(previous, {
       query: this.collectionQuery,
@@ -2081,6 +2107,7 @@ export class LocationStore {
   }
 
   resetProjectWorkbench() {
+    this.resetLayoutView();
     this.beforeSearch.delete(this.collectionQuery);
     this.inactiveWorkbenches.clear();
     this.lastVisiblePanes = null;
@@ -2174,15 +2201,16 @@ export class LocationStore {
     // Folding zeros every child rect. Keep the last visible tracks for history without changing preferences.
     this.panelFolded = next === 0;
     if (this.panelFolded) return;
+    const previous = this.groupSize;
     this.panelWidth = next;
+    if (previous !== this.groupSize) this.openPanel = null;
     if (this.restoredWorkspacePaneDimensions) this.restoredWorkspacePaneDimensions.viewportWidth = next;
     this.lastVisiblePanes = this.currentWorkspacePaneDimensions();
   }
 
   currentWorkspacePaneDimensions(): WorkspacePaneDimensions {
     if (this.panelFolded && this.lastVisiblePanes) return { ...this.lastVisiblePanes };
-    // Compact grids reflow the side panes into full-width rows. Only the flexible
-    // content track needs measuring. History keeps the preferred desktop widths.
+    // History keeps the preferred desktop widths even while a panel covers the editor.
     return {
       ...this.activePaneDimensions(),
       contentWidth: measuredPaneWidth(this.contentPaneElement, this.restoredWorkspacePaneDimensions?.contentWidth ?? 0),
@@ -2263,7 +2291,35 @@ export class LocationStore {
     );
   }
 
+  resetLayoutView() {
+    this.layoutMenuOpen = false;
+    this.openPanel = null;
+    this.layoutMode = null;
+  }
+
+  togglePanel(pane: "collection" | "inspector") {
+    if (this.openPanel === pane) {
+      this.openPanel = null;
+    } else if (this.layout.wide && !this.layoutMode && this.workbenchPaneVisibility.content) {
+      void this.toggleWorkbenchPane(pane);
+    } else if (
+      pane === "collection" &&
+      this.openPanel &&
+      !this.layout.compact &&
+      !this.layoutMode &&
+      this.workbenchPaneVisibility.collection
+    ) {
+      this.openPanel = null;
+    } else if (this.layout[pane]) {
+      this.layoutMode = "focus";
+    } else {
+      this.openPanel = pane;
+    }
+  }
+
   revealEntry(entity: Entity) {
+    this.openPanel = null;
+    if (this.layoutMode === "browse") this.layoutMode = null;
     if (!this.workbenchPaneVisibility.content) {
       this.workbenchPaneVisibility = { ...this.workbenchPaneVisibility, content: true };
       this.persistWorkbenchLayout();
@@ -2963,6 +3019,7 @@ export class LocationStore {
   async restoreShellLocation(target: ShellLocation): Promise<boolean> {
     const pluginItem = target.kind === "plugin" ? this.ctx.pluginNavigationItemByKey(target.key) : null;
     if (target.kind === "plugin" && !pluginItem) return false;
+    this.resetLayoutView();
     this.restoring = true;
     try {
       if (target.kind === "home") {

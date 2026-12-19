@@ -239,10 +239,38 @@ Quick Open and project status. Hover over a tab to see its full location.
 The status icon expands to show a label when work is in progress or needs
 attention. It reports save problems in either pane.
 
-Each workspace header keeps its title, view switcher, pane controls, Guide
-and New on one row. The title's tooltip and accessible description explain
-the workspace. Wiki, World graph, Chronology and Tree keep the view switcher
+Each workspace header groups its title, view switcher, pane controls, Guide
+and New. Controls wrap as space narrows. The title's tooltip and accessible
+description explain the workspace. Wiki, World graph, Chronology and Tree keep the view switcher
 beside the title in their own bars.
+
+### Workspace layout
+
+Each tab group uses its own available width. Its header has compact icons
+for the list (**Manuscripts** or **Entries**), **Details** where supported,
+and **Layout**. Hover for the action or use Tab to reach each button.
+A filled button marks an open pane or menu.
+
+- **Above 1180 px**, the list and Details are resizable. Writing starts with
+  the list and draft. Lore also shows Details. Toggling either side column
+  saves that preference for the workspace. Existing preferences take priority.
+- **761–1180 px**, a visible list stays beside the document. Opening Details
+  temporarily replaces the list. Close Details to bring the list back.
+- **760 px or less**, the selected document fills the group. With no selection
+  the list appears first. Open the list or Details in place of the document.
+  Selecting a row reveals its document. Escape dismisses a temporary panel
+  and returns focus to its button. A search query clears first.
+
+**Layout** offers **Focus document**, **Browse list only** and **Restore layout**
+as applicable. These views, resizing the window and moving the split divider
+leave saved column preferences intact. Opening a temporary panel keeps the
+draft and its undo history available.
+
+In Lore and Writing, the actions button beside Article and Edit offers
+**Edit identity** and **Archive**. Archive asks for confirmation. The formatting
+row keeps bold, italic, underline, links, lore mentions and Find visible.
+Open **More** and press Tab to reach the other commands. Escape closes the
+extra controls and returns focus to More.
 
 ### Opening entries and searching collections
 
@@ -266,6 +294,11 @@ are unchanged, the previous page and scroll position. **Clear filters**
 removes both the search and type exclusions.
 
 ### Side-by-side tabs
+
+For entries, map features and destinations, Quick Open offers **Open to the
+side** on the highlighted result. Use Option+Enter on macOS or Alt+Enter
+on Windows and Linux. Both routes follow the [same rules](TABS.md#open-a-location)
+for an entry already open in another group.
 
 Each group has its own strip, workspace header and panel. The divider lines
 up with the boundary between the strips. The outline around the active tab
@@ -297,7 +330,7 @@ filters show schema names, not raw type IDs.
 
 ### Writing Studio
 
-New defaults to Manuscript or Reference according to the active tab. Rename and
+New defaults to Manuscript or Reference according to the active tab. Edit identity and
 Archive remain available while document autosave is visible. Leaving for an
 identity action flushes or explicitly resolves unsaved text. Returning from
 Archive restores the entry to its correct tab.
@@ -306,7 +339,7 @@ The editor for manuscripts and reference pages runs in an isolated Writing
 webview inside the content pane: header (title, Article and Edit), editor,
 conflict banner, AI rewrite and generate dialog, and footer. The shell keeps the
 sidebar, collection tabs, outline, create flow, quick open, history, and the
-inspector. Rename, Archive, Cmd/Ctrl+K, Cmd/Ctrl+N, Alt+Left and Alt+Right from
+inspector. Edit identity, Archive, Cmd/Ctrl+K, Cmd/Ctrl+N, Alt+Left and Alt+Right from
 the editor run the shell's own dialogs and navigation, full screen fills the
 window, and errors and diagnostics show in a strip above the editor. Every
 exit from the pane saves first and stays put if the save fails. Other

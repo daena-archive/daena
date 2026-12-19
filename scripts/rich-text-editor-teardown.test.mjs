@@ -114,6 +114,37 @@ await scenario("watcher disables editing during a pending debounce", async () =>
   assert.deepEqual(records, [{ entityId: "A", value: "Last keystrokes\n" }]);
 });
 
+await scenario("More keeps the same document and selection and Escape closes only the focused toolbar", () => {
+  const { pm, editor } = mountEditor(harness.mountRunesParent);
+  const neighbour = mountEditor(harness.mountLegacyParent);
+  const toolbar = (node) => node.closest(".editor-shell").querySelector('[role="toolbar"]');
+  const more = (node) => [...toolbar(node).querySelectorAll("button")].find((button) => button.textContent === "More");
+  const style = (node) => toolbar(node).querySelector('[aria-label="Text style"]');
+  for (const label of ["Bold", "Italic", "Underline", "Link", "Link to lore entry", "Find and replace"]) {
+    assert.ok(toolbar(pm).querySelector(`[aria-label="${label}"]`), label);
+  }
+  assert.equal(style(pm), null);
+  harness.flushSync(() => more(neighbour.pm).click());
+  editor.commands.insertContent("Observatory");
+  editor.commands.setTextSelection({ from: 3, to: 7 });
+  const selection = editor.state.selection.toJSON();
+  const trigger = more(pm);
+  harness.flushSync(() => trigger.click());
+  assert.equal(trigger.getAttribute("aria-expanded"), "true");
+  style(pm).focus();
+  harness.flushSync(() =>
+    style(pm).dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true })),
+  );
+  assert.equal(style(pm), null);
+  assert.equal(document.activeElement, trigger);
+  assert.ok(style(neighbour.pm));
+  assert.equal(pm.editor, editor);
+  assert.deepEqual(editor.state.selection.toJSON(), selection);
+  assert.equal(editor.getText(), "Observatory");
+  assert.equal(editor.commands.undo(), true);
+  assert.equal(editor.getText(), "");
+});
+
 const contexts = {};
 for (const [parentKind, mountParent] of [
   ["runes parent", harness.mountRunesParent],

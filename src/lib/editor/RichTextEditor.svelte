@@ -364,9 +364,12 @@ function toggleFullscreen() {
   setFullscreen(!isFullscreen);
 }
 
+let moreOpen = false;
+let moreButton: HTMLButtonElement;
+
 function handleFullscreenKeydown(event: KeyboardEvent) {
   const activeElement = document.activeElement as HTMLElement | null;
-  if (!activeElement?.closest(".editor-shell")) return;
+  if (!moreButton?.closest(".editor-shell")?.contains(activeElement)) return;
   const blockingDialogOpen = entityReferenceDialogOpen || linkDialogOpen || insertAssetOpen || tableInsertOpen;
   if (blockingDialogOpen && event.key !== "Escape") return;
   const isMod = event.metaKey || event.ctrlKey;
@@ -432,6 +435,12 @@ function handleFullscreenKeydown(event: KeyboardEvent) {
   if (event.key === "Escape" && tableInsertOpen) {
     event.preventDefault();
     cancelInsertTable();
+    return;
+  }
+  if (event.key === "Escape" && moreOpen) {
+    event.preventDefault();
+    moreOpen = false;
+    moreButton.focus();
     return;
   }
   if (event.key === "Escape" && isFullscreen) {
@@ -2246,42 +2255,6 @@ $: inTable = editorState?.isActive("table") ?? false;
 <div class="editor-shell">
   <div class="editor-toolbar" role="toolbar" aria-label="Formatting tools">
     <div class="editor-toolbar-tools">
-      <div class="toolbar-group" aria-label="History">
-        <button
-          class="history-button"
-          type="button"
-          title="Undo (⌘/Ctrl + Z)"
-          aria-label="Undo"
-          disabled={!editorState?.can().undo()}
-          onclick={() => run((currentEditor) => currentEditor.chain().focus().undo().run())}
-          ><Undo2 size={14} strokeWidth={1.8} /></button>
-        <button
-          class="history-button"
-          type="button"
-          title="Redo (⌘/Ctrl + Shift + Z)"
-          aria-label="Redo"
-          disabled={!editorState?.can().redo()}
-          onclick={() => run((currentEditor) => currentEditor.chain().focus().redo().run())}
-          ><Redo2 size={14} strokeWidth={1.8} /></button>
-      </div>
-
-      <div class="toolbar-group">
-        <label class="sr-only" for="block-style">Text style</label>
-        <select
-          id="block-style"
-          class="style-select"
-          aria-label="Text style"
-          value={blockStyle()}
-          onchange={changeBlockStyle}>
-          <option value="paragraph">Normal text</option>
-          <option value="heading-1">Heading 1</option>
-          <option value="heading-2">Heading 2</option>
-          <option value="heading-3">Heading 3</option>
-          <option value="blockquote">Quote</option>
-          <option value="codeBlock">Code block</option>
-        </select>
-      </div>
-
       <div class="toolbar-group" aria-label="Text formatting">
         <button
           type="button"
@@ -2307,39 +2280,6 @@ $: inTable = editorState?.isActive("table") ?? false;
           class:active={editorState?.isActive("underline")}
           onclick={() => run((currentEditor) => currentEditor.chain().focus().toggleUnderline().run())}
           ><UnderlineIcon size={14} strokeWidth={1.8} /></button>
-        <button
-          type="button"
-          title="Strikethrough"
-          aria-label="Strikethrough"
-          aria-pressed={editorState?.isActive("strike") ?? false}
-          class:active={editorState?.isActive("strike")}
-          onclick={() => run((currentEditor) => currentEditor.chain().focus().toggleStrike().run())}
-          ><StrikethroughIcon size={14} strokeWidth={1.8} /></button>
-        <button
-          type="button"
-          title="Spoiler (hidden text)"
-          aria-label="Spoiler"
-          aria-pressed={editorState?.isActive("spoiler") ?? false}
-          class:active={editorState?.isActive("spoiler")}
-          onclick={() => run((currentEditor) => (currentEditor.chain().focus() as any).toggleSpoiler().run())}
-          ><EyeOff size={14} strokeWidth={1.8} /></button>
-        <label
-          class="color-control"
-          class:active={editorState?.isActive("textColor")}
-          title="Text color (right-click to remove)">
-          <Palette size={14} strokeWidth={1.8} />
-          <span class="color-swatch" style={`background: ${currentTextColor()}`}></span>
-          <input
-            type="color"
-            aria-label="Text color"
-            value={currentTextColor()}
-            disabled={!editable}
-            oninput={(event) => applyTextColor(event.currentTarget.value)}
-            oncontextmenu={(event) => {
-              event.preventDefault();
-              clearTextColor();
-            }} />
-        </label>
       </div>
       <div class="toolbar-group" aria-label="Links and media">
         <button
@@ -2365,153 +2305,7 @@ $: inTable = editorState?.isActive("table") ?? false;
             }
             editorState.chain().focus().insertContent("@").run();
           }}><AtSign size={14} strokeWidth={1.8} /></button>
-        {#if effectiveAssets}
-          <button
-            type="button"
-            title="Insert image or file"
-            aria-label="Insert image or file"
-            disabled={!editable}
-            onclick={openInsertAsset}><ImageIcon size={14} strokeWidth={1.8} /></button>
-        {/if}
       </div>
-      <div class="toolbar-group" aria-label="Text direction">
-        <button
-          type="button"
-          title="Left to right (⌘/Ctrl + Alt + L) — click again to auto"
-          aria-label="Left to right"
-          aria-pressed={isDirection("ltr")}
-          class:active={isDirection("ltr")}
-          onclick={() =>
-            run((currentEditor) =>
-              isDirection("ltr")
-                ? (currentEditor.chain().focus() as any).unsetTextDirection().run()
-                : (currentEditor.chain().focus() as any).setTextDirection("ltr").run(),
-            )}><ArrowRightToLine size={14} strokeWidth={1.8} /></button>
-        <button
-          type="button"
-          title="Right to left (⌘/Ctrl + Alt + R) — click again to auto"
-          aria-label="Right to left"
-          aria-pressed={isDirection("rtl")}
-          class:active={isDirection("rtl")}
-          onclick={() =>
-            run((currentEditor) =>
-              isDirection("rtl")
-                ? (currentEditor.chain().focus() as any).unsetTextDirection().run()
-                : (currentEditor.chain().focus() as any).setTextDirection("rtl").run(),
-            )}><ArrowLeftToLine size={14} strokeWidth={1.8} /></button>
-      </div>
-      <div class="toolbar-group" aria-label="Text alignment">
-        <button
-          type="button"
-          title="Align left"
-          aria-label="Align left"
-          aria-pressed={isAligned("left")}
-          class:active={isAligned("left")}
-          onclick={() => run((currentEditor) => currentEditor.chain().focus().setTextAlign("left").run())}
-          ><TextAlignStart size={14} strokeWidth={1.8} /></button>
-        <button
-          type="button"
-          title="Align center"
-          aria-label="Align center"
-          aria-pressed={isAligned("center")}
-          class:active={isAligned("center")}
-          onclick={() => run((currentEditor) => currentEditor.chain().focus().setTextAlign("center").run())}
-          ><TextAlignCenter size={14} strokeWidth={1.8} /></button>
-        <button
-          type="button"
-          title="Align right"
-          aria-label="Align right"
-          aria-pressed={isAligned("right")}
-          class:active={isAligned("right")}
-          onclick={() => run((currentEditor) => currentEditor.chain().focus().setTextAlign("right").run())}
-          ><TextAlignEnd size={14} strokeWidth={1.8} /></button>
-      </div>
-
-      <div class="toolbar-group" aria-label="Lists and blocks">
-        <button
-          type="button"
-          title="Bulleted list"
-          aria-label="Bulleted list"
-          aria-pressed={editorState?.isActive("bulletList") ?? false}
-          class:active={editorState?.isActive("bulletList")}
-          onclick={() => run((currentEditor) => currentEditor.chain().focus().toggleBulletList().run())}
-          ><List size={14} strokeWidth={1.8} /></button>
-        <button
-          type="button"
-          title="Numbered list"
-          aria-label="Numbered list"
-          aria-pressed={editorState?.isActive("orderedList") ?? false}
-          class:active={editorState?.isActive("orderedList")}
-          onclick={() => run((currentEditor) => currentEditor.chain().focus().toggleOrderedList().run())}
-          ><ListOrdered size={14} strokeWidth={1.8} /></button>
-        <button
-          type="button"
-          title="Quote"
-          aria-label="Quote"
-          aria-pressed={editorState?.isActive("blockquote") ?? false}
-          class:active={editorState?.isActive("blockquote")}
-          onclick={() => run((currentEditor) => currentEditor.chain().focus().toggleBlockquote().run())}
-          ><QuoteIcon size={14} strokeWidth={1.8} /></button>
-        <button
-          type="button"
-          title="Horizontal rule"
-          aria-label="Horizontal rule"
-          onclick={() => run((currentEditor) => currentEditor.chain().focus().setHorizontalRule().run())}
-          ><SeparatorHorizontal size={14} strokeWidth={1.8} /></button>
-        <button
-          type="button"
-          title="Insert table"
-          aria-label="Insert table"
-          aria-pressed={inTable}
-          class:active={inTable}
-          disabled={!editable}
-          onclick={openInsertTable}><TableIcon size={14} strokeWidth={1.8} /></button>
-        <button
-          type="button"
-          title="Clear formatting"
-          aria-label="Clear formatting"
-          onclick={() => run((currentEditor) => currentEditor.chain().focus().clearNodes().unsetAllMarks().run())}
-          ><Eraser size={14} strokeWidth={1.8} /></button>
-      </div>
-      {#if inTable}
-        <div class="toolbar-group" aria-label="Table">
-          <button
-            type="button"
-            title="Add row below"
-            aria-label="Add row below"
-            disabled={!editable || !editorState?.can().addRowAfter()}
-            onclick={() => runTableCommand((currentEditor) => currentEditor.chain().focus().addRowAfter().run())}
-            ><BetweenHorizontalEnd size={14} strokeWidth={1.8} /></button>
-          <button
-            type="button"
-            title="Delete row"
-            aria-label="Delete row"
-            disabled={!editable || !editorState?.can().deleteRow()}
-            onclick={() => runTableCommand((currentEditor) => currentEditor.chain().focus().deleteRow().run())}
-            ><BetweenHorizontalStart size={14} strokeWidth={1.8} /></button>
-          <button
-            type="button"
-            title="Add column after"
-            aria-label="Add column after"
-            disabled={!editable || !editorState?.can().addColumnAfter()}
-            onclick={() => runTableCommand((currentEditor) => currentEditor.chain().focus().addColumnAfter().run())}
-            ><BetweenVerticalEnd size={14} strokeWidth={1.8} /></button>
-          <button
-            type="button"
-            title="Delete column"
-            aria-label="Delete column"
-            disabled={!editable || !editorState?.can().deleteColumn()}
-            onclick={() => runTableCommand((currentEditor) => currentEditor.chain().focus().deleteColumn().run())}
-            ><BetweenVerticalStart size={14} strokeWidth={1.8} /></button>
-          <button
-            type="button"
-            title="Delete table"
-            aria-label="Delete table"
-            disabled={!editable || !editorState?.can().deleteTable()}
-            onclick={() => runTableCommand((currentEditor) => currentEditor.chain().focus().deleteTable().run())}
-            ><Trash2 size={14} strokeWidth={1.8} /></button>
-        </div>
-      {/if}
     </div>
     <div class="editor-toolbar-actions">
       {#if aiEnabled}
@@ -2560,7 +2354,237 @@ $: inTable = editorState?.isActive("table") ?? false;
         >{#if isFullscreen}<Minimize2 size={14} strokeWidth={1.8} />{:else}<Maximize2
             size={14}
             strokeWidth={1.8} />{/if}</button>
+      <button
+        type="button"
+        bind:this={moreButton}
+        aria-expanded={moreOpen}
+        class:active={moreOpen}
+        onclick={() => {
+          moreButton.focus();
+          moreOpen = !moreOpen;
+        }}>More</button>
     </div>
+    {#if moreOpen}
+      <div class="more-tools">
+        <div class="toolbar-group" aria-label="History">
+          <button
+            class="history-button"
+            type="button"
+            title="Undo (⌘/Ctrl + Z)"
+            aria-label="Undo"
+            disabled={!editorState?.can().undo()}
+            onclick={() => run((currentEditor) => currentEditor.chain().focus().undo().run())}
+            ><Undo2 size={14} strokeWidth={1.8} /></button>
+          <button
+            class="history-button"
+            type="button"
+            title="Redo (⌘/Ctrl + Shift + Z)"
+            aria-label="Redo"
+            disabled={!editorState?.can().redo()}
+            onclick={() => run((currentEditor) => currentEditor.chain().focus().redo().run())}
+            ><Redo2 size={14} strokeWidth={1.8} /></button>
+        </div>
+
+        <div class="toolbar-group">
+          <label class="sr-only" for="block-style">Text style</label>
+          <select
+            id="block-style"
+            class="style-select"
+            aria-label="Text style"
+            value={blockStyle()}
+            onchange={changeBlockStyle}>
+            <option value="paragraph">Normal text</option>
+            <option value="heading-1">Heading 1</option>
+            <option value="heading-2">Heading 2</option>
+            <option value="heading-3">Heading 3</option>
+            <option value="blockquote">Quote</option>
+            <option value="codeBlock">Code block</option>
+          </select>
+        </div>
+
+        <div class="toolbar-group" aria-label="Additional formatting">
+          <button
+            type="button"
+            title="Strikethrough"
+            aria-label="Strikethrough"
+            aria-pressed={editorState?.isActive("strike") ?? false}
+            class:active={editorState?.isActive("strike")}
+            onclick={() => run((currentEditor) => currentEditor.chain().focus().toggleStrike().run())}
+            ><StrikethroughIcon size={14} strokeWidth={1.8} /></button>
+          <button
+            type="button"
+            title="Spoiler (hidden text)"
+            aria-label="Spoiler"
+            aria-pressed={editorState?.isActive("spoiler") ?? false}
+            class:active={editorState?.isActive("spoiler")}
+            onclick={() => run((currentEditor) => (currentEditor.chain().focus() as any).toggleSpoiler().run())}
+            ><EyeOff size={14} strokeWidth={1.8} /></button>
+          <label
+            class="color-control"
+            class:active={editorState?.isActive("textColor")}
+            title="Text color (right-click to remove)">
+            <Palette size={14} strokeWidth={1.8} />
+            <span class="color-swatch" style={`background: ${currentTextColor()}`}></span>
+            <input
+              type="color"
+              aria-label="Text color"
+              value={currentTextColor()}
+              disabled={!editable}
+              oninput={(event) => applyTextColor(event.currentTarget.value)}
+              oncontextmenu={(event) => {
+                event.preventDefault();
+                clearTextColor();
+              }} />
+          </label>
+        </div>
+        {#if effectiveAssets}
+          <button
+            type="button"
+            title="Insert image or file"
+            aria-label="Insert image or file"
+            disabled={!editable}
+            onclick={openInsertAsset}><ImageIcon size={14} strokeWidth={1.8} /></button>
+        {/if}
+        <div class="toolbar-group" aria-label="Text direction">
+          <button
+            type="button"
+            title="Left to right (⌘/Ctrl + Alt + L) — click again to auto"
+            aria-label="Left to right"
+            aria-pressed={isDirection("ltr")}
+            class:active={isDirection("ltr")}
+            onclick={() =>
+              run((currentEditor) =>
+                isDirection("ltr")
+                  ? (currentEditor.chain().focus() as any).unsetTextDirection().run()
+                  : (currentEditor.chain().focus() as any).setTextDirection("ltr").run(),
+              )}><ArrowRightToLine size={14} strokeWidth={1.8} /></button>
+          <button
+            type="button"
+            title="Right to left (⌘/Ctrl + Alt + R) — click again to auto"
+            aria-label="Right to left"
+            aria-pressed={isDirection("rtl")}
+            class:active={isDirection("rtl")}
+            onclick={() =>
+              run((currentEditor) =>
+                isDirection("rtl")
+                  ? (currentEditor.chain().focus() as any).unsetTextDirection().run()
+                  : (currentEditor.chain().focus() as any).setTextDirection("rtl").run(),
+              )}><ArrowLeftToLine size={14} strokeWidth={1.8} /></button>
+        </div>
+        <div class="toolbar-group" aria-label="Text alignment">
+          <button
+            type="button"
+            title="Align left"
+            aria-label="Align left"
+            aria-pressed={isAligned("left")}
+            class:active={isAligned("left")}
+            onclick={() => run((currentEditor) => currentEditor.chain().focus().setTextAlign("left").run())}
+            ><TextAlignStart size={14} strokeWidth={1.8} /></button>
+          <button
+            type="button"
+            title="Align center"
+            aria-label="Align center"
+            aria-pressed={isAligned("center")}
+            class:active={isAligned("center")}
+            onclick={() => run((currentEditor) => currentEditor.chain().focus().setTextAlign("center").run())}
+            ><TextAlignCenter size={14} strokeWidth={1.8} /></button>
+          <button
+            type="button"
+            title="Align right"
+            aria-label="Align right"
+            aria-pressed={isAligned("right")}
+            class:active={isAligned("right")}
+            onclick={() => run((currentEditor) => currentEditor.chain().focus().setTextAlign("right").run())}
+            ><TextAlignEnd size={14} strokeWidth={1.8} /></button>
+        </div>
+
+        <div class="toolbar-group" aria-label="Lists and blocks">
+          <button
+            type="button"
+            title="Bulleted list"
+            aria-label="Bulleted list"
+            aria-pressed={editorState?.isActive("bulletList") ?? false}
+            class:active={editorState?.isActive("bulletList")}
+            onclick={() => run((currentEditor) => currentEditor.chain().focus().toggleBulletList().run())}
+            ><List size={14} strokeWidth={1.8} /></button>
+          <button
+            type="button"
+            title="Numbered list"
+            aria-label="Numbered list"
+            aria-pressed={editorState?.isActive("orderedList") ?? false}
+            class:active={editorState?.isActive("orderedList")}
+            onclick={() => run((currentEditor) => currentEditor.chain().focus().toggleOrderedList().run())}
+            ><ListOrdered size={14} strokeWidth={1.8} /></button>
+          <button
+            type="button"
+            title="Quote"
+            aria-label="Quote"
+            aria-pressed={editorState?.isActive("blockquote") ?? false}
+            class:active={editorState?.isActive("blockquote")}
+            onclick={() => run((currentEditor) => currentEditor.chain().focus().toggleBlockquote().run())}
+            ><QuoteIcon size={14} strokeWidth={1.8} /></button>
+          <button
+            type="button"
+            title="Horizontal rule"
+            aria-label="Horizontal rule"
+            onclick={() => run((currentEditor) => currentEditor.chain().focus().setHorizontalRule().run())}
+            ><SeparatorHorizontal size={14} strokeWidth={1.8} /></button>
+          <button
+            type="button"
+            title="Insert table"
+            aria-label="Insert table"
+            aria-pressed={inTable}
+            class:active={inTable}
+            disabled={!editable}
+            onclick={openInsertTable}><TableIcon size={14} strokeWidth={1.8} /></button>
+          <button
+            type="button"
+            title="Clear formatting"
+            aria-label="Clear formatting"
+            onclick={() => run((currentEditor) => currentEditor.chain().focus().clearNodes().unsetAllMarks().run())}
+            ><Eraser size={14} strokeWidth={1.8} /></button>
+        </div>
+        {#if inTable}
+          <div class="toolbar-group" aria-label="Table">
+            <button
+              type="button"
+              title="Add row below"
+              aria-label="Add row below"
+              disabled={!editable || !editorState?.can().addRowAfter()}
+              onclick={() => runTableCommand((currentEditor) => currentEditor.chain().focus().addRowAfter().run())}
+              ><BetweenHorizontalEnd size={14} strokeWidth={1.8} /></button>
+            <button
+              type="button"
+              title="Delete row"
+              aria-label="Delete row"
+              disabled={!editable || !editorState?.can().deleteRow()}
+              onclick={() => runTableCommand((currentEditor) => currentEditor.chain().focus().deleteRow().run())}
+              ><BetweenHorizontalStart size={14} strokeWidth={1.8} /></button>
+            <button
+              type="button"
+              title="Add column after"
+              aria-label="Add column after"
+              disabled={!editable || !editorState?.can().addColumnAfter()}
+              onclick={() => runTableCommand((currentEditor) => currentEditor.chain().focus().addColumnAfter().run())}
+              ><BetweenVerticalEnd size={14} strokeWidth={1.8} /></button>
+            <button
+              type="button"
+              title="Delete column"
+              aria-label="Delete column"
+              disabled={!editable || !editorState?.can().deleteColumn()}
+              onclick={() => runTableCommand((currentEditor) => currentEditor.chain().focus().deleteColumn().run())}
+              ><BetweenVerticalStart size={14} strokeWidth={1.8} /></button>
+            <button
+              type="button"
+              title="Delete table"
+              aria-label="Delete table"
+              disabled={!editable || !editorState?.can().deleteTable()}
+              onclick={() => runTableCommand((currentEditor) => currentEditor.chain().focus().deleteTable().run())}
+              ><Trash2 size={14} strokeWidth={1.8} /></button>
+          </div>
+        {/if}
+      </div>
+    {/if}
   </div>
   {#if searchOpen}
     <div class="search-bar" role="search" aria-label="Find and replace">
@@ -2881,6 +2905,7 @@ $: inTable = editorState?.isActive("table") ?? false;
   box-shadow: var(--shadow-sm, 0 2px 8px rgba(38, 42, 33, 0.05));
 }
 .editor-toolbar {
+  container: formatting / inline-size;
   grid-row: 1;
   position: relative;
   display: grid;
@@ -2893,7 +2918,13 @@ $: inTable = editorState?.isActive("table") ?? false;
   background: var(--surface-muted);
   overflow: visible;
 }
-.editor-toolbar-tools {
+.more-tools {
+  grid-column: 1 / -1;
+  max-height: 24vh;
+  overflow: auto;
+}
+.editor-toolbar-tools,
+.more-tools {
   display: flex;
   align-items: center;
   align-content: flex-start;
@@ -3778,6 +3809,16 @@ $: inTable = editorState?.isActive("table") ?? false;
   }
   .style-select {
     min-width: 88px;
+  }
+}
+@container formatting (max-width: 375px) {
+  .editor-toolbar button:not(.ai-toolbar-menu button) {
+    min-width: 25px;
+    flex-basis: auto;
+    padding-inline: 4px;
+  }
+  .editor-toolbar-tools {
+    gap: 2px;
   }
 }
 </style>

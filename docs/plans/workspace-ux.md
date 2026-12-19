@@ -1,8 +1,10 @@
 # Everyday authoring in Daena
 
 Phase 1 covers [opening entries and searching collections](../ui/UI_UX.md#opening-entries-and-searching-collections)
-and [returning from Lore to Tree](../ui/UI_UX.md#lore). The next proposal
-gives the document more space when an author puts two entries side by side.
+and [returning from Lore to Tree](../ui/UI_UX.md#lore). Phase 2 covers
+[workspace layout and editor controls](../ui/UI_UX.md#workspace-layout) and
+[Quick Open to the side](../ui/UI_UX.md#side-by-side-tabs). Phase 3 remains
+open for W7–W10.
 Keep the existing two tab groups, independent
 histories, resizable columns, visual theme and keyboard shortcuts.
 
@@ -23,13 +25,12 @@ survived closing and reopening the project.
 
 ### Original high-priority findings
 
-W1, W3 and W4 describe the original failures and their regression checks.
-W2 remains open for Phase 2.
+W1–W4 describe the original failures and their regression checks.
 
 | ID | Reproduction and impact | Proposed change and acceptance check |
 | --- | --- | --- |
 | W1 · Blocker | In Lore, hide content and click the selected row. The editor stays hidden. Hide the other two panes too, then create a person. The new name appears on the tab above an empty workspace. This looks like a failed save. | Keep content available by default. Reject or repair an all-hidden layout, including stored preferences. Explicit Open and successful Create reveal the target, even for the current ID. Verify row, Quick Open and New with every supported pane combination, then reopen the project. |
-| W2 · High | Open a manuscript and use Quick Open → Option+Enter on a person. Both groups stack a list, editor and inspector. The only manuscript row was nearly invisible. Reading a note beside a draft required managing both layouts. | Apply the [compact layout](#proposed-workspace-layout) independently to each group. Both texts should be visible immediately, with no manual pane changes. Closing the split should restore the wider layout. |
+| W2 · High | Open a manuscript and use Quick Open → Option+Enter on a person. Both groups stack a list, editor and inspector. The only manuscript row was nearly invisible. Reading a note beside a draft required managing both layouts. | Apply the [compact layout](#workspace-layout-checks) independently to each group. Both texts should be visible immediately, with no manual pane changes. Closing the split should restore the wider layout. |
 | W3 · High | With Person collapsed, search Lore for one existing person. The list showed **PERSON 1** and **1–1 of 1**. The name stayed hidden and Return did nothing. A newly created person's row was also hidden until the group was expanded. | Show matching rows during search, with type labels. Return opens the highlighted match after results settle. Clearing search restores grouping, expansion and scroll. Reveal a new selection on the current page. If filters exclude it, explain why and offer **Clear filters**. Never silently change the open editor as the author types. |
 | W4 · High | In Houses → Tree choose a root, then **Open in Lore**. Twice, Back led to an unselected Lore library. On the first pass a second Back showed the root picker. The author lost the family context. | Restore the [documented return path](../ui/UI_UX.md#lore). One Back restores the same root and person dock. Forward reopens the same character. Verify both groups, cancelled navigation and an entry already being edited on the other side. |
 
@@ -44,7 +45,7 @@ W2 remains open for Phase 2.
 | W9 | Home put summary counts and the workspace directory above **Recently updated**, duplicating destinations in the rail. One-item collections still showed disabled Previous and Next. Writing displayed **1 manuscripts**. | Put recent work first when available, or a first-entry action when empty. Keep project tools accessible. Hide pagination when there is only one page and fix singular counts. Verify zero, one, exactly one page and one extra item, including manuscript outlines. |
 | W10 | After archiving the only search result, focus went to the web content. The **View Archive** notification has a 3.5-second timer. Project → Archive still worked after it disappeared. Closing the fields dialog returned focus to the enclosing panel. | Return focus to the next row, search when empty, or the field-dialog trigger as appropriate. Pause dismissal during hover or focus and add Archive to Quick Open. Check the whole archive and restore path by keyboard. Keep permanent deletion exclusively in Project Center. |
 
-## Proposed workspace layout
+## Workspace layout checks
 
 At a 1440 px window width with the rail expanded, the divider reported
 610 px per side. In the same split, hiding both collections and both
@@ -68,23 +69,11 @@ Rail │ [Manuscripts]  The Observatory  [Details] │ [Entries]  Mara Venn  [De
      │                                           │
 ```
 
-- **Wide.** Keep resizable columns when the preferred widths fit. Start
-  Writing with the manuscript list and draft, and offer Details on demand.
-  Keep Details visible by default for a selected Lore entry with room.
-  Respect an existing explicit preference.
-- **Intermediate.** Keep the collection beside the editor while both fit.
-  Make Details available from the header instead of placing it below the
-  editor. Show a clear pressed state and an accurate action label.
-- **Compact.** At the existing 760 px group breakpoint, try the document
-  alone with labeled list and Details buttons. Open one auxiliary panel at
-  a time in the same group. Selecting an entry returns to its document.
-  Escape closes the innermost panel and restores focus. With no selection,
-  show the list or the creation action. Keep the other group usable.
-- **Recovery.** Replace the ambiguous center square with **Focus document**
-  and **Restore layout**. Keep deliberate list-only browsing in the layout
-  menu. A temporary width change must never overwrite preferred widths
-  or visibility. Leave the [existing folding rule](../ui/TABS.md#narrow-windows)
-  and tab limits intact.
+Use the [workspace layout contract](../ui/UI_UX.md#workspace-layout) for the
+current defaults and breakpoints. Repeat the split from Writing and Lore with
+custom column widths. Check that closing a group restores the wider layout,
+that Escape returns focus and that one group's panels leave the other usable.
+Check the [existing folding rule](../ui/TABS.md#narrow-windows) separately.
 
 ## Delivery order and checks
 
@@ -94,13 +83,17 @@ Rail │ [Manuscripts]  The Observatory  [Details] │ [Entries]  Mara Venn  [De
    groups. Recheck with a large collection and on Windows and Linux. Include
    stored layouts with every pane hidden and a blocked save before leaving
    Tree. Keep these checks independent of the layout redesign.
-2. **Test the split with real editors** (W2, W5, W6). Start with Writing
-   beside Lore. Reuse the [workspace view](../../src/lib/location/LocationView.svelte)
-   and [local layout preferences](../../src/lib/shell/workbench-persistence.ts).
-   Test compact controls before applying them elsewhere. If a native child
-   would cover a panel, use an in-flow panel or the existing visibility
-   handshake. Verify focus, caret, undo and unsaved text through resize,
-   switching sides, opening a dialog, folding and closing a group.
+2. **Test the split with real editors** (W2, W5, W6). On macOS, opening a
+   person beside a long-titled manuscript by pointer and Option+Enter showed
+   both texts immediately. The draft retained undo through temporary panels.
+   Both entries reopened together after restarting. The walkthrough covered
+   intermediate Details, closing the split, keyboard access to More and
+   cancelling both header actions with focus return. At 1100 × 720, changing
+   the rail folded and unfolded the split without losing a fresh edit or
+   its undo history. Repeat with caret movement across sides, a refused save
+   and long manuscripts. Keep the [workspace view](../../src/lib/location/LocationView.svelte)
+   and [local layout preferences](../../src/lib/shell/workbench-persistence.ts)
+   independent of the native editor lifetime.
 3. **Simplify the surrounding tasks** (W7–W10). Reuse the shared creation,
    fields and lifecycle controls. Repeat the walkthrough without a guide
    using keyboard alone, then pointer alone. Confirm a newly created person
@@ -126,6 +119,17 @@ Rail │ [Manuscripts]  The Observatory  [Details] │ [Entries]  Mara Venn  [De
   [save recovery checks](save-reliability.md) in place.
 
 ### Still to validate
+
+- **macOS paste and undo.** In Writing, paste multiple paragraphs, resize
+  the split and undo. Repeat without resizing. More → Undo and Redo worked
+  in the desktop walkthrough, but Command+Z sometimes left the paste intact.
+  Check the native Edit menu and keyboard path with the same selection and
+  verify one undo removes one paste without changing the neighboring entry.
+- **Restoring a split at startup.** Some development launches left Writing
+  showing “Loading plugin view…” beside an editable Lore entry. Two subsequent
+  cold starts restored both texts without a manual pane change. Check both
+  foreground and background launches in a packaged build and investigate
+  any delayed native mount.
 
 The walkthrough covered a small project on one Mac. Validate large collections,
 long manuscripts, zoom, screen readers, Windows and Linux before generalizing.

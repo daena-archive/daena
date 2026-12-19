@@ -1,5 +1,7 @@
 <script lang="ts">
 import { onMount } from "svelte";
+import EntryActions from "../../../../src/lib/editor/EntryActions.svelte";
+import { ENTITY_ACTIONS } from "../../../../src/lib/entity-lifecycle/vocabulary.ts";
 import RichTextEditor from "../../../../src/lib/editor/RichTextEditor.svelte";
 import MarkdownArticle from "../../../../src/lib/markdown/MarkdownArticle.svelte";
 import { aiActionRequest, instructionFor } from "../../../../src/lib/ai/promptTemplates.ts";
@@ -547,12 +549,8 @@ onMount(() => {
     {#if view}
       {@const source = view}
       <header class="writing-header">
-        <h2 title="Double-click to edit" ondblclick={requestRename}>{source.title}</h2>
+        <h2 title={source.title} ondblclick={requestRename}>{source.title}</h2>
         <div class="writing-controls">
-          <div class="writing-entity-actions">
-            <button type="button" aria-label={`Rename ${source.title}`} onclick={requestRename}>Rename</button>
-            <button type="button" aria-label={`Archive ${source.title}`} onclick={requestArchive}>Archive</button>
-          </div>
           <div class="writing-mode-toggle" aria-label="Document mode">
             <button
               type="button"
@@ -565,6 +563,9 @@ onMount(() => {
               aria-pressed={mode === "edit"}
               onclick={() => setMode("edit")}>Edit</button>
           </div>
+          <EntryActions name={source.title} onEdit={requestRename}>
+            <button type="button" onclick={requestArchive}>{ENTITY_ACTIONS.archive}</button>
+          </EntryActions>
           <span class="writing-status" role="status" aria-live="polite">{statusLabel}</span>
         </div>
       </header>
@@ -687,32 +688,23 @@ onMount(() => {
   font-family: var(--font-display, Georgia, serif);
   font-size: 28px;
   line-height: 1.2;
+  display: -webkit-box;
+  line-clamp: 2;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
   overflow-wrap: anywhere;
 }
 .writing-controls {
-  display: flex;
-  flex: 0 0 auto;
-  align-items: flex-end;
-  flex-direction: column;
-  gap: 7px;
+  display: grid;
+  grid-template-columns: auto auto;
+  flex: none;
+  align-items: center;
+  gap: 4px;
 }
-.writing-entity-actions {
-  display: flex;
-  gap: 6px;
-}
-.writing-entity-actions button {
-  padding: 5px 9px;
-  border: 1px solid var(--line);
-  border-radius: 7px;
-  background: var(--surface);
-  color: var(--ink-soft);
-  cursor: pointer;
-  font-size: 11px;
-  font-weight: 650;
-}
-.writing-entity-actions button:hover {
-  background: var(--surface-muted);
-  color: var(--ink);
+.writing-status {
+  grid-column: 1 / -1;
+  text-align: end;
 }
 .writing-mode-toggle {
   display: flex;
@@ -800,7 +792,12 @@ onMount(() => {
   flex: 1 1 auto;
   flex-direction: column;
 }
+.writing-editor :global(.editor-content) {
+  min-height: 0;
+  overflow: auto;
+}
 .writing-editor :global(.editor-shell) {
+  grid-template-rows: auto auto minmax(0, 1fr) auto;
   min-height: 0;
   flex: 1 1 auto;
 }
@@ -844,8 +841,15 @@ onMount(() => {
   color: var(--danger);
 }
 @media (max-width: 760px) {
+  .writing-header h2 {
+    font-size: 22px;
+  }
+  .writing-header {
+    gap: 8px;
+    padding-bottom: 8px;
+  }
   .writing-panel {
-    padding: 18px 14px 0;
+    padding: 12px 14px 0;
   }
 }
 </style>

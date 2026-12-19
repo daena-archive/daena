@@ -655,7 +655,7 @@ for (const outcome of ["success", "lost reply", "conflict"]) {
 
 // Each tab keeps its own mounted editor. The shell gives it a fresh token
 // on activation and both tabs read the same saved manuscript.
-function mountWritingTab(manuscript) {
+function mountWritingTab(manuscript, aiRpc) {
   const target = document.createElement("div");
   document.body.appendChild(target);
   const messages = [];
@@ -678,7 +678,11 @@ function mountWritingTab(manuscript) {
   const rpc = {
     async call(method) {
       if (method === "entity.get") return { id: "a", name: "Alpha" };
-      if (method === "document.list") return manuscript ? [{ ...manuscript, format: "markdown" }] : [];
+      if (method === "document.list") {
+        await aiRpc?.beforeRead?.();
+        return manuscript ? [{ ...manuscript, format: "markdown" }] : [];
+      }
+      if (aiRpc && method.startsWith("ai.")) return aiRpc.call(method);
       throw new Error(`Unexpected Writing RPC ${method}`);
     },
   };
@@ -717,6 +721,85 @@ function mountWritingTab(manuscript) {
       target.remove();
     },
   };
+}
+
+for (const outcome of [
+  "rewrite",
+  "generate",
+  "competing revision",
+  "discard during read",
+  "edit during read",
+  "AI disabled",
+]) {
+  await scenario("Writing AI acceptance with " + outcome, async () => {
+    const manuscript = { body: "First tide, second tide. End.\n", revision: "r1" };
+    const rpc = {
+      call(method) {
+        if (method === "ai.request.start") return { requestId: "test" };
+        if (method === "ai.request.poll") return [{ sequence: 0, phase: "completed", output: "GLOW" }];
+        if (method === "ai.request.result") return { output: "GLOW" };
+        if (method === "ai.request.citations") return [];
+        throw new Error(method);
+      },
+    };
+    const tab = mountWritingTab(manuscript, rpc);
+    const button = (name) => [...document.querySelectorAll("button")].find((b) => b.textContent.trim() === name);
+    const generate = outcome === "generate";
+    const template = {
+      id: generate ? "generate" : "rewrite",
+      label: "Test AI",
+      instruction: "Rewrite",
+      requiresSelection: !generate,
+    };
+    const aiState = { type: "writing.ai-state", enabled: true, providerName: "Fixture", templates: [template] };
+    try {
+      await tab.load("ai");
+      tab.send(aiState);
+      harness.flushSync();
+      const editor = tab.editor();
+      const from = editor.getText().lastIndexOf(generate ? "End" : "tide") + 1;
+      editor.commands.setTextSelection({ from, to: generate ? from : from + 4 });
+      harness.flushSync();
+      tab.target.querySelector(".ai-toolbar-button").click();
+      harness.flushSync();
+      button("Test AI").click();
+      harness.flushSync();
+      button(generate ? "Generate text" : "Generate rewrite").click();
+      for (let n = 0; n < 50 && !button("Accept proposal"); n++) await wait(10);
+      assert.ok(button("Accept proposal"), "a completed draft is reviewable");
+      if (outcome === "competing revision") manuscript.revision = "r2";
+      if (outcome === "AI disabled") {
+        tab.send({ ...aiState, enabled: false });
+        harness.flushSync();
+        assert.ok(!button("Accept proposal"));
+      } else {
+        let resume;
+        if (outcome.endsWith("during read")) rpc.beforeRead = () => new Promise((resolve) => (resume = resolve));
+        button("Accept proposal").click();
+        if (outcome === "discard during read") button("Discard").click();
+        if (outcome === "edit during read") {
+          const field = document.querySelector(".ai-proposal-editor");
+          field.value = "Changed";
+          field.dispatchEvent(new window.Event("input", { bubbles: true }));
+        }
+        resume?.();
+      }
+      await wait(30);
+      if (outcome === "rewrite" || generate) {
+        const expected = generate ? "First tide, second tide. GLOWEnd." : "First tide, second GLOW. End.";
+        assert.equal(editor.getText(), expected);
+        assert.ok(tab.messages.some((m) => m.kind === "draft" && m.draft.text === expected + "\n"));
+        assert.ok(editor.commands.undo());
+        assert.equal(editor.getText(), manuscript.body.trim());
+      } else {
+        assert.equal(editor.getText(), manuscript.body.trim());
+        assert.ok(!tab.messages.some((m) => m.kind === "draft"), "no stale draft reaches the shell");
+        if (outcome === "competing revision") assert.match(document.body.textContent, /document changed/);
+      }
+    } finally {
+      await tab.destroy();
+    }
+  });
 }
 
 await scenario("Writing delivers continuous edits to a large manuscript through text transfer", async () => {

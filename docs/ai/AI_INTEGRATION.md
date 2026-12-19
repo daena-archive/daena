@@ -960,8 +960,8 @@ plugin revocation cancel outstanding work.
 
 Contract tests cover event ordering, queue limits, cancellation and
 deadlines. [AI-6](../plans/ai.md#ai-6--desktop-and-live-provider-evidence)
-records the native Writing and local-provider checks separately from the
-remaining installed-editor and authenticated remote tests.
+records the native editor, integrated save, local-provider and authenticated
+remote checks, plus remaining platform coverage.
 
 ---
 
@@ -1059,9 +1059,13 @@ when the inspector mounts, opens, regains window focus or the author chooses
 **Check again**. These checks concern stored revisions, excluding unsaved drafts.
 
 Clearing the proposal text keeps the editor and evidence open. Acceptance
-requires a nonempty proposal. The shell rechecks the current stored document
-revision before inserting text at the captured position. After insertion,
-the edit follows the normal save queue. If saving fails, the accepted edit
+requires a nonempty proposal. Both the shell and Writing recheck the stored
+document revision before inserting text at the captured position. If another
+pane saved a change, the editor keeps its original text. Discard the stale
+proposal and reload before trying again. Editing or discarding a proposal
+during that check prevents insertion of the earlier version. Disabling AI
+closes the Writing dialog. After insertion, the edit follows the normal
+save queue. If saving fails, the accepted edit
 remains in the draft for retry or conflict resolution.
 
 Field suggestions are bound to the original project, entry, field definition

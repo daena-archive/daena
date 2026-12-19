@@ -38,7 +38,7 @@ let {
   /** Sends any unsent draft to the shell and resolves to the document text the run starts against, or null to stop. */
   prepare: () => Promise<string | null>;
   /** Applies a proposal to the editor. Resolves to the message to show when it cannot, or null once it did. */
-  accept: (proposal: string) => Promise<string | null>;
+  accept: (proposal: string, unchanged: () => boolean) => Promise<string | null>;
   onClose: () => void;
 } = $props();
 
@@ -142,7 +142,8 @@ async function acceptProposal() {
   accepting = true;
   notice = "";
   try {
-    const failure = await accept(proposal);
+    const submitted = proposal;
+    const failure = await accept(submitted, () => proposal === submitted);
     // A null result means the workspace applied the proposal and closes the dialog.
     if (failure) notice = failure;
   } finally {

@@ -6,8 +6,8 @@ This plan tracks deferred work and the remaining release checks.
 ## Text and retrieval priorities
 
 Text generation, proposal review and semantic indexing are integrated with
-the save system. **Next, verify the installed editors** and complete the
-[AI-6 release checks](#ai-6-checks-before-release).
+the save system. The macOS AI-6 checks passed. **Next, verify credential
+removal on Windows and Linux** using the [native check](#ai-6-checks-before-release).
 
 | Phase | Status | What authors can use |
 | --- | --- | --- |
@@ -16,13 +16,13 @@ the save system. **Next, verify the installed editors** and complete the
 | AI-3 — Retrieval | Implemented | Queries combine authorized keyword matches with compatible vectors. Excerpts fit the model budget and disclose omissions. |
 | [AI-4 — Generation](../ai/AI_INTEGRATION.md#53-normalized-events-and-errors) | Implemented | Text streams are cancellable. Structured suggestions require a complete validated result. Active requests retain their evidence when older results expire. |
 | AI-5 — Proposal review | Implemented | Authors can inspect sources, edit drafts and accept changes through revision-checked saves. |
-| AI-6 — Desktop verification | Local flows verified | Two local providers passed the native harness. Installed-editor and authenticated remote checks remain open. |
+| AI-6 — Desktop verification | macOS verified | Both editor paths, integrated saves and indexing, two local providers and authenticated OpenRouter requests were exercised. Windows and Linux credential checks remain open. |
 
 Focused verification passed for host and broker behavior, retrieval, streaming,
 rendered Writing proposals, snapshot scope and save conflicts. The Writing
 bundle matched its source. Desktop and frontend builds and Svelte type checks
-also passed. Repeat the native save and conflict cases with the integrated
-desktop app before release.
+also passed. Keep the rendered editor, late-listener and conflict cases in
+the regression suite.
 
 ### AI-2 — Embedding reliability and index lifecycle
 
@@ -43,8 +43,8 @@ panel covers consent, batch progress, cancellation and retry.
 
 Refresh still reads the live source inventory to find changes. Include
 that scan in the [AI-3 scale checks](#ai-3--retrieval-quality-and-scale).
-Repeat the [installed-app checks](#integrated-save-and-index-checks)
-before release, particularly when changing the storage or provider adapters.
+Repeat the [integrated checks](#integrated-save-and-index-checks)
+when changing storage or provider adapters.
 
 ### AI-3 — Retrieval quality and scale
 
@@ -80,16 +80,18 @@ preserving a newer draft after a failed save.
 Native checks covered source navigation, changing a cited document from
 another view, refreshing the highlight, retrying, editing, accepting and
 discarding. The store tests exercise **Accept all** with concurrent edits
-and a rejected second link. Earlier fields and links remain visible. Recheck
-revision handoff in both installed editors with the integrated save system.
+and a rejected second link. Earlier fields and links remain visible.
+The [integrated checks](#integrated-save-and-index-checks) also cover
+successful revision handoff with the desktop save system.
 
 ### AI-6 — Desktop and live-provider evidence
 
-A macOS Tauri harness used isolated settings and disposable projects. It
-exercised shell IPC and rendered proposal, source and settings controls.
-The embedded Writing webview used its authorized broker. The harness saved
-the accepted callbacks through normal document commands and checked the
-text after reopening the project.
+The macOS checks used disposable projects and isolated settings. The
+installed test bundles were instrumented debug builds. A native driver
+operated the rendered shell and the embedded Writing webview, including
+the real editor insertion callbacks. Writing used its authorized broker.
+A controlled loopback provider supplied repeatable outputs and delays.
+The live-provider checks below cover separate transport boundaries.
 
 | Boundary | Verified behavior |
 | --- | --- |
@@ -97,41 +99,45 @@ text after reopening the project.
 | Ollama with Qwen 2.5 0.5B and all-minilm | The same text and embedding flows, including fallback before indexing and hybrid retrieval after rebuilding. |
 | Connected project | A 2,501-chunk rebuild showed busy state and honored early cancellation. Rebuilding again, repeating searches, saving during a search and generating with and without embeddings succeeded. |
 | Provider failures and lifecycle | Malformed and interrupted local streams failed without a final draft. Disabling AI or switching projects during a stalled stream cancelled the request and removed buffered project content. Regression tests cover deadlines and redacted embedding failures. |
-| Remote privacy | Public OpenRouter discovery worked without claiming a credential. A disposable macOS Keychain entry was stored and removed. Switching endpoints blocked key reuse, stale writes and unapproved disclosure. Revocation denied subsequent generation. No remote generation was sent. |
+| Editor insertion | In both editors, rewriting the second of two identical phrases preserved the first. Undo restored the original text. Generation at a cursor preserved the text on either side and the exact insertion survived save and reopen. |
+| Competing changes | Switching tabs during a delayed Writing request left the newer shell draft intact. A competing document save prevented acceptance in both editors without changing the displayed text or overwriting the saved revision. |
+| Terminal states | Cancellation after a delta produced no final output. Incomplete structured output failed validation without exposing a partial result. Host and rendered tests cover marked text deadlines, failures and cancellation. |
+| Remote privacy | Public discovery works without claiming a credential. Changing endpoints prevents key reuse, stale writes and unapproved disclosure. |
+| Authenticated OpenRouter | With an isolated provider binding and synthetic text, `openrouter/free` passed discovery and generation. Revoking consent during streamed reasoning cancelled the request, cleared buffered content and denied the next request. A separate free model returned a normalized rate-limit error. Diagnostics disclosed no prompt or key. The temporary Keychain entry was removed and absence verified. |
+
+### Integrated save and index checks
+
+**Accept all** saved two fields and two relationships on one entry. Both
+fields and both links survived reopening. The shell and Writing rechecked
+stored revisions before replacing the selection.
+
+On a connected project, an edit and a Markdown import each superseded a
+running automatic build. The driver supplied a fixture path in place of
+the native file picker. The normal analysis, validation and commit commands
+handled the import. Batch progress was visible through the host status API.
+After cancellation during a model switch, reopening with the previous
+profile returned searchable results. Retrying the new model succeeded.
+Rebuilding with only `.daena/ai/` removed recovered all 409 chunks,
+including the edit and import. All 20 portable files matched byte for byte.
 
 ## Pending evidence
 
 ### AI-6 checks before release
 
-1. **Installed editors.** Use a disposable project in the installed desktop
-   app. In both the shell and Writing, select the second of two identical
-   phrases, rewrite it and accept. Verify only that occurrence changes.
-   Undo, generate at a cursor, accept, save and reopen. Check the exact
-   insertion position and text. The harness bypassed the editor insertion
-   callback. Keep the rendered dialog and late-listener regressions in the
-   automated checks.
-2. **Slow requests and conflicts.** Switch tabs while generating, then start
-   another draft. Confirm late events cannot replace it. Save a competing
-   edit from another pane before acceptance and confirm it survives. A text
-   deadline may retain a marked partial draft. Cancellation, failure and
-   incomplete structured output must leave nothing to accept.
-3. **Authenticated remote provider.** Use a dedicated authorized account and
-   synthetic content. Follow the [credential setup](../ai/AI_INTEGRATION.md#101-configuration-ownership)
-   for the intended endpoint. Check discovery, generation and revocation
-   mid-stream. Confirm the next request is denied, diagnostics contain no
-   secrets or prompt text and the test key can be removed on each supported
-   OS. Public discovery and a disposable local key covered separate parts
-   of this flow.
+**Windows and Linux credential stores.** Run the following explicit check
+in an interactive session on each OS. It writes a unique synthetic credential,
+verifies endpoint isolation, deletes the entry and verifies absence. It
+requires no provider account or network. It passed on macOS.
 
-### Integrated save and index checks
+```sh
+rtk cargo test -p daena --lib --locked --offline native_ai_credential_round_trip_and_removal -- --ignored
+```
 
-Recheck AI-5 revision handoff for document, field and multi-link acceptance.
-In an installed build, enable [automatic updates](#ai-2--embedding-reliability-and-index-lifecycle)
-on a disposable connected project. Edit and import during indexing, check
-progress and interrupt a model change mid-batch. Reopen with the old profile,
-confirm the last complete index is searchable, then retry. Compare portable
-files before and after rebuilding only the disposable AI index. The rendered
-panel and host tests exercise these boundaries separately.
+Repeat the authenticated check when changing adapters or credential handling.
+Use a dedicated authorized account, synthetic content and the
+[credential setup](../ai/AI_INTEGRATION.md#101-configuration-ownership).
+Verify discovery, generation, revocation during streaming, denial of the next
+request, redacted diagnostics and removal of the temporary credential.
 
 V1 ComfyUI image generation remains separate from the text workflow.
 

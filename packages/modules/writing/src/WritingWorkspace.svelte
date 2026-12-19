@@ -341,18 +341,44 @@ async function prepareAiRun(): Promise<string | null> {
  * Applies an accepted proposal to the editor, then hands the new text to the shell at once. Resolves to the
  * message to show when it cannot be applied, else null; the dialog closes.
  */
-async function acceptAiProposal(proposal: string): Promise<string | null> {
+async function acceptAiProposal(proposal: string, unchanged: () => boolean): Promise<string | null> {
   const dialog = aiDialog;
   const snapshot = aiSnapshot;
   if (!dialog || !snapshot || !view) return WRITING_AI_STALE_MESSAGE;
+  const token = view.token;
+  const current = () =>
+    view &&
+    view.token === token &&
+    aiDialog === dialog &&
+    aiSnapshot === snapshot &&
+    aiState.enabled &&
+    shellEditable &&
+    !loading &&
+    !conflict &&
+    !heldText &&
+    !saveError &&
+    !aiAcceptGuard({
+      source: snapshot,
+      current: { entityId: view.entityId, token: view.token, markdown: view.markdown },
+    });
   editorRef?.flushPendingChanges();
-  const stale = aiAcceptGuard({
-    source: snapshot,
-    current: { entityId: view.entityId, token: view.token, markdown: view.markdown },
-  });
-  if (stale) return stale;
+  if (!current()) return WRITING_AI_STALE_MESSAGE;
   const invalid = validateAiProposal(proposal);
   if (invalid) return invalid;
+
+  // Another pane may have committed without a reload reaching this webview.
+  // Check before consuming the captured selection. The shell still compares
+  // revisions atomically when it saves the accepted text.
+  let revision: string;
+  try {
+    const documents = await rpc.call<{ revision: string }[]>("document.list", { entityId: snapshot.entityId });
+    revision = documents[0]?.revision ?? "";
+  } catch {
+    return "Could not check the latest document. Try accepting again.";
+  }
+  editorRef?.flushPendingChanges();
+  if (!current() || revision !== view.shownRevision) return WRITING_AI_STALE_MESSAGE;
+  if (!unchanged()) return "The proposal changed. Review it and accept again.";
   const next =
     dialog.mode === "generate"
       ? editorRef?.insertAiTextAtRequest(proposal)
@@ -442,6 +468,7 @@ function handleHostMessage(message: WritingHostMessage) {
       saveError = message.message;
       return;
     case "writing.ai-state":
+      if (!message.enabled) closeAiDialog();
       aiState = { enabled: message.enabled, providerName: message.providerName, templates: message.templates };
       return;
     case "writing.fullscreen":

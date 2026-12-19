@@ -84,6 +84,56 @@ fn test_binding(
     }
 }
 
+/// Explicit release check for the actual credential backend on each desktop OS.
+/// Never uses a configured provider, a live token or the network.
+#[test]
+#[ignore = "requires the desktop user's native credential store"]
+fn native_ai_credential_round_trip_and_removal() {
+    let binding = test_binding(
+        &format!("ai6-{}", Uuid::new_v4()),
+        "https://example.org/v1",
+        "test",
+        vec![],
+    );
+    assert!(read_remote_api_key(&binding).unwrap().is_none());
+    let synthetic = Uuid::new_v4().to_string();
+    import_remote_api_key(&binding, &synthetic).unwrap();
+    let read_back = read_remote_api_key(&binding);
+    let mut other = binding.clone();
+    other.endpoint = "https://example.org/other".into();
+    let other_key = read_remote_api_key(&other);
+    // Clean up before evaluating the read assertions, including read errors.
+    assert!(delete_remote_api_key(&binding).unwrap());
+    assert!(read_remote_api_key(&binding).unwrap().is_none());
+    assert!(read_back.unwrap().as_deref() == Some(synthetic.as_str()));
+    assert!(other_key.unwrap().is_none());
+}
+
+#[test]
+fn deadlines_only_preserve_unstructured_text_and_cancel_discards_it() {
+    let contract = serde_json::json!({"type": "object"});
+    let partial = r#"{"title":"unfinished"#;
+    for (deadline, schema, expected) in [
+        (true, None, Some(partial)),
+        (true, Some(&contract), None),
+        (false, None, None),
+        (false, Some(&contract), None),
+    ] {
+        let terminal = terminal_event_with_partial_output("release-check", deadline, partial);
+        let event = validated_event(terminal, schema).unwrap();
+        assert_eq!(
+            event.phase,
+            if deadline {
+                "deadline_exceeded"
+            } else {
+                "cancelled"
+            }
+        );
+        assert_eq!(event.output.as_deref(), expected);
+        assert!(event.delta.is_none());
+    }
+}
+
 #[test]
 fn remote_provider_requires_exact_consent_before_transport() {
     let mut settings = crate::settings::AppSettings::default();

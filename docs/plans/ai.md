@@ -5,9 +5,24 @@ This plan tracks deferred work and the remaining release checks.
 
 ## Text and retrieval priorities
 
-[AI-1 permissions](../ai/AI_INTEGRATION.md#91-capabilities) and
-[AI-4 generation](../ai/AI_INTEGRATION.md#53-normalized-events-and-errors)
-are the baseline. AI-6 records desktop coverage and the remaining release checks.
+The text workflow is implemented in the shell and embedded Writing editor.
+**Next, verify the installed editors.** The [AI-6 release checks](#ai-6-checks-before-release)
+can proceed independently of the save-system work.
+
+| Phase | Status | What authors can use |
+| --- | --- | --- |
+| [AI-1 — Permissions](../ai/AI_INTEGRATION.md#91-capabilities) | Implemented | The host checks project access, plugin grants and source visibility. Remote context requires consent for the project, provider and endpoint. |
+| AI-2 — Index lifecycle | Deferred | Manual rebuilds and keyword fallback are available. Automatic refresh and safe replacement still depend on the save system. |
+| AI-3 — Retrieval | Implemented | Queries combine authorized keyword matches with compatible vectors. Excerpts fit the model budget and disclose omissions. |
+| [AI-4 — Generation](../ai/AI_INTEGRATION.md#53-normalized-events-and-errors) | Implemented | Text streams are cancellable. Structured suggestions require a complete validated result. Active requests retain their evidence when older results expire. |
+| AI-5 — Proposal review | Implemented | Authors can inspect sources, edit drafts and accept changes through revision-checked saves. |
+| AI-6 — Desktop verification | Local flows verified | Two local providers passed the native harness. Installed-editor and authenticated remote checks remain open. |
+
+Focused verification passed for host and broker behavior, retrieval, streaming,
+rendered Writing proposals, snapshot scope and save conflicts. The Writing
+bundle matched its source. Desktop and frontend builds and Svelte type checks
+also passed. These checks cover behavior on the AI branch. Repeat the save
+and conflict cases after integration.
 
 ### AI-2 — Embedding reliability and index lifecycle
 
@@ -81,18 +96,35 @@ text after reopening the project.
 
 ## Pending evidence
 
-- Before release, exercise the installed editor with real text selections,
-  undo, cursor placement and tab switches during a slow generation. Confirm
-  late events cannot replace a newer draft. Only a text deadline draft
-  should remain reviewable. The harness bypassed the editor's insertion
-  callback. Keep the automated late-listener and rendered dialog checks.
-- With a dedicated authorized test account, repeat authenticated remote
-  discovery, generation and revocation mid-stream using synthetic content.
-  Verify redaction and key removal on each supported OS. The public catalog
-  and a disposable local key cover separate boundaries.
-- After AI-2, repeat the connected-project checks with automatic refresh,
-  interruption, profile changes and recovery. Confirm progress beyond the
-  current busy indicator and preservation of the last complete generation.
+### AI-6 checks before release
+
+1. **Installed editors.** Use a disposable project in the installed desktop
+   app. In both the shell and Writing, select the second of two identical
+   phrases, rewrite it and accept. Verify only that occurrence changes.
+   Undo, generate at a cursor, accept, save and reopen. Check the exact
+   insertion position and text. The harness bypassed the editor insertion
+   callback. Keep the rendered dialog and late-listener regressions in the
+   automated checks.
+2. **Slow requests and conflicts.** Switch tabs while generating, then start
+   another draft. Confirm late events cannot replace it. Save a competing
+   edit from another pane before acceptance and confirm it survives. A text
+   deadline may retain a marked partial draft. Cancellation, failure and
+   incomplete structured output must leave nothing to accept.
+3. **Authenticated remote provider.** Use a dedicated authorized account and
+   synthetic content. Follow the [credential setup](../ai/AI_INTEGRATION.md#101-configuration-ownership)
+   for the intended endpoint. Check discovery, generation and revocation
+   mid-stream. Confirm the next request is denied, diagnostics contain no
+   secrets or prompt text and the test key can be removed on each supported
+   OS. Public discovery and a disposable local key covered separate parts
+   of this flow.
+
+### After the save system is ready
+
+Recheck AI-5 revision handoff for document, field and multi-link acceptance.
+Then implement [AI-2](#ai-2--embedding-reliability-and-index-lifecycle) and
+repeat the connected-project checks with automatic refresh, interruption,
+profile changes and recovery. Confirm progress beyond the current busy
+indicator and preservation of the last complete generation.
 
 V1 ComfyUI image generation remains separate from the text workflow.
 

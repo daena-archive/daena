@@ -20,7 +20,11 @@ If this document conflicts with those boundaries, the stricter authority and
 storage rule wins. AI must not become an alternative data model, plugin bridge,
 filesystem API, network capability, or mutation authority.
 
-Unfinished evidence is in [`plans/ai.md`](../plans/ai.md). The provider, consent, capability, indexing, and verification rules in this document are authoritative.
+The shell and embedded Writing editor support text generation, retrieval
+and proposal review. Semantic indexing currently requires a manual rebuild.
+See the [phase status](../plans/ai.md#text-and-retrieval-priorities) and
+[remaining release checks](../plans/ai.md#pending-evidence) for verification
+scope and dependencies.
 
 ### Current provider architecture
 
@@ -50,38 +54,31 @@ The shell and Writing webview share an [evidence inspector](#11-shared-user-expe
 The inspector shows the excerpts supplied to the model. A citation identifies
 context for the request and does not establish that every generated claim is true.
 
-The product goal is not a generic chatbot embedded in Daena. The goal is to make
-Daena's canonical documents, shared entity graph, structured fields,
-relationships, search, and assets available to focused authoring assistance in a
-permission-aware, provider-neutral, local-first way.
-
-The governing rule is:
-
-> Daena owns inference and context access; plugins own domain meaning; users own
-> every accepted change; canonical project files remain authoritative.
+Daena owns inference and context access. Plugins supply domain meaning.
+Authors choose which proposals to accept. Accepted changes go through the
+same revision-aware operations as manual edits. The [storage contract](../storage/STORAGE.md)
+defines the live runtime and portable checkpoints.
 
 ---
 
 ## 1. Current implementation baseline
 
-The AI design must extend the implementation that exists, not an imagined
-architecture. The following references are the relevant baseline. Line numbers
-are a 2026-08-08 navigation aid and may drift; symbol and filename are
-authoritative.
+These boundaries determine which data a request can read and how an
+accepted proposal reaches the project.
 
 | Existing boundary | Current source | Consequence for AI |
 | --- | --- | --- |
-| Shell/plugin authority distinction | `crates/daena-core/src/authority.rs:1-27` | `AuthorityContext` is intentionally coarse. It is not sufficient by itself to decide which fields or assets an AI request may retrieve. |
-| Core project service | `crates/daena-core/src/lib.rs:28-115` | Project lifecycle remains shell-owned; AI orchestration must use core services rather than read project files directly. |
-| Canonical directory open and disposable-index rebuild | `crates/daena-core/src/project.rs:313-444` | AI-derived state must be independently disposable and must never prevent a canonical project from opening. |
-| Current full-text entity search | `crates/daena-core/src/project.rs:2603-2630` | Existing FTS returns entities, not passage-level evidence. RAG needs a new retrieval API; it must not pretend current search is already a RAG index. |
-| Canonical asset registration | `crates/daena-core/src/project.rs:2831-2990` | Accepted generated images enter the existing revision-aware asset workflow; temporary generations are not canonical assets. |
-| Rust-owned capability registry | `crates/daena-plugin-api/src/lib.rs:15-65` | AI capabilities must be added here first and generated outward. They are not handwritten only in TypeScript. |
-| Canonical broker method catalog | `crates/daena-plugin-api/src/catalog.rs:210-243` | New plugin AI methods require Rust contract entries, schemas, payload limits, and grant mapping. |
-| Plugin RPC authorization and dispatch | `src-tauri/src/lib.rs:2026-2149` | The broker session, origin, project binding, plugin identity, and grants remain the plugin enforcement boundary. |
-| Browser SDK transport/client | `packages/plugin-sdk/src/index.ts:18-52` and `:145-288` | AI calls extend the broker-backed client; plugins never receive provider URLs or credentials. |
-| Generated RPC declarations | `packages/plugin-sdk/src/generated.ts:80-114` | Generated files are outputs. Change Rust types/generation sources, then regenerate them. |
-| Binary transfer lifecycle | `src-tauri/src/lib.rs:77-360` and `:992-1282` | Image results should use bounded, expiring handles rather than large base64 JSON responses. |
+| Shell and plugin authority | `crates/daena-core/src/authority.rs` and `src-tauri/src/host.rs` | Plugin requests retain the authorized session identity, grants and project scope. |
+| Core project service | `crates/daena-core/src/lib.rs` | The shell owns project lifecycle. Retrieval reads live project data through core services. |
+| Directory open and derived index | `crates/daena-core/src/project/store_open.rs` and `src-tauri/src/ai/index.rs` | A missing AI index allows the project to open and use keyword retrieval. |
+| Passage retrieval | `crates/daena-core/src/project/store_entities.rs` and `src-tauri/src/ai/retrieval.rs` | Full-text search scopes candidate documents before limiting results. The host ranks passages and verifies citations against live revisions. |
+| Canonical asset registration | `crates/daena-core/src/project/store_assets.rs` | Accepted generated images enter the existing revision-aware asset workflow; temporary generations are not canonical assets. |
+| Rust-owned capability registry | `crates/daena-plugin-api/src/lib.rs` | AI capabilities must be added here first and generated outward. They are not handwritten only in TypeScript. |
+| Canonical broker method catalog | `crates/daena-plugin-api/src/catalog.rs` | New plugin AI methods require Rust contract entries, schemas, payload limits, and grant mapping. |
+| Plugin RPC authorization and dispatch | `src-tauri/src/broker.rs` and `src-tauri/src/host.rs` | The broker session, origin, project binding, plugin identity, and grants remain the plugin enforcement boundary. |
+| Browser SDK transport/client | `packages/plugin-sdk/src/index.ts` | AI calls extend the broker-backed client; plugins never receive provider URLs or credentials. |
+| Generated RPC declarations | `packages/plugin-sdk/src/generated.ts` | Generated files are outputs. Change Rust types/generation sources, then regenerate them. |
+| Binary transfer lifecycle | `src-tauri/src/transfer.rs` | Image results should use bounded, expiring handles rather than large base64 JSON responses. |
 
 Important corrections to earlier proposals:
 
@@ -132,8 +129,8 @@ Important corrections to earlier proposals:
 5. **Plugins own domain semantics.** A Lore plugin knows which character fields
    matter; a Timeline plugin knows which chronological neighbors matter. Neither
    plugin talks directly to a model provider.
-6. **Project files remain canonical.** AI configuration, derived indexes, and
-   unaccepted output do not create Git noise.
+6. **Accepted changes follow project storage.** Provider settings, derived
+   indexes and unaccepted drafts stay out of portable checkpoints.
 7. **Provider features do not define public contracts.** Daena describes desired
    capabilities and normalizes provider-specific behavior.
 8. **Failure is non-destructive.** Provider errors, cancellation, invalid JSON,
@@ -737,12 +734,16 @@ If embeddings are unavailable, incompatible or yield no eligible results,
 generation can continue with keyword and relationship context. Project-wide
 keyword queries also match permitted fields and links when the index is
 missing. The same source-kind, namespace and capability checks apply to both
-retrieval paths. The inspector
-discloses the fallback. Standalone semantic search still requires a ready index.
+retrieval paths. The inspector discloses the fallback. Standalone semantic
+search still requires a ready index.
 
 ### 8.3 Chunking
 
-Canonical Markdown is chunked deterministically:
+The desktop indexer splits Markdown at blank lines, tracks heading ancestry
+and records UTF-8 byte ranges. It splits oversized blocks at a character
+boundary within 16 KiB. It does not target an exact token count.
+
+Richer Markdown chunking has eight design targets.
 
 1. parse the supported Markdown structure;
 2. preserve heading ancestry;
@@ -769,7 +770,7 @@ Use a separate derived database at:
 
 This is deliberately separate from `.daena/index.sqlite` so unavailable AI
 dependencies, model changes, or a long embedding rebuild cannot block normal
-project open or corrupt the core projection. The entire `.daena/` tree is
+project open or corrupt the live project database. The entire `.daena/` tree is
 machine-local and ignored under the storage plan.
 
 The AI index contains:
@@ -794,32 +795,36 @@ with deterministic rebuild and recall tests.
 
 ### 8.5 Incremental indexing and model changes
 
-On a published runtime/checkpoint source change:
+**Current behavior.** After editing or deleting sources, use **Build semantic
+index** to refresh vectors. Searches verify candidate excerpts against live
+data and skip stale matches. A rebuild probes the embedding dimension and
+checks provider and model IDs, capability identity, normalization, serializer
+and chunker versions before reusing vectors. Incompatible vectors are
+excluded from retrieval. Direct and keyword retrieval remain available.
+
+**[AI-2](../plans/ai.md#ai-2--embedding-reliability-and-index-lifecycle) is deferred.**
+The following update sequence depends on confirmed runtime changes from the
+save system.
 
 ```text
-source revision/hash changed
-      -> invalidate old chunks for that source
-      -> reparse and rechunk
-      -> reuse embeddings for identical normalized chunk hashes
+confirmed source revision or deletion
+      -> mark old chunks stale
+      -> reparse and rechunk changed sources
+      -> reuse compatible embeddings for identical normalized chunk hashes
       -> batch-embed missing chunks
-      -> atomically publish the new source generation
+      -> atomically publish a complete replacement
 ```
 
-Readers see either the previous complete generation marked stale or the new
-complete generation, never a partially replaced source. Indexing is cancellable,
-bounded, and lower priority than direct user generation.
-
-Embeddings are compatible only when provider/model ID, capability identity,
-dimension, normalization, serializer, and chunking version match. Rebuilds
-probe the current embedding dimension before reusing cached vectors, so a
-provider that changes dimensions without changing its model ID still invalidates
-the semantic index. Any incompatible change marks the semantic index unavailable
-and schedules a rebuild. Lexical and direct retrieval remain usable while
-embeddings rebuild.
+The previous complete generation must survive cancellation, restart and
+provider failure. Incompatible profile changes should schedule a replacement.
+Background indexing should be bounded, cancellable and lower priority than
+interactive generation.
 
 ### 8.6 Index lifecycle and failure states
 
-Expose explicit states:
+The index state model includes the following values. The current UI shows
+status and a busy indicator. Detailed progress and recovery actions belong
+to AI-2.
 
 ```text
 disabled | absent | indexing | ready | partially_stale | incompatible | failed
@@ -921,27 +926,29 @@ actions go through the same broker and proposal UI as executable plugin calls.
 
 ### 9.4 Streaming transport
 
-The current RPC is request/response. Do not keep a broker request open
-indefinitely or return an unbounded JSON string. Add a lifecycle that fits the
-existing session/event model:
+Writing uses short broker calls. The host owns the provider stream and
+binds each request ID to its project, plugin and session. The trusted shell
+receives live application events and can poll for events produced before
+its listener attached. Writing polls the same bounded event history.
 
 ```text
-ai.request.start -> { requestId }
-ai.request.poll or bounded host events -> ordered deltas/status
-ai.request.cancel -> terminal cancellation
-ai.request.result -> final normalized result
+ai.request.start     -> request ID
+ai.request.poll      -> ordered events, including a single terminal state
+ai.request.cancel    -> request cancellation
+ai.request.result    -> completed output
+ai.request.citations -> source references and release of the broker record
 ```
 
-The transport is short-lived `ai.request.start`, status/delta events or bounded
-polling, explicit cancel, and a final result. Trusted-shell requests use the
-same normalized events through host-owned application events. Requirements are
-fixed: origin/session binding, sequence numbers, bounded queues, backpressure,
-one terminal state, project/plugin revocation, and no cross-session polling.
-The broker never holds an unbounded provider stream open.
-`daena-ai::BoundedEventStream` and `FakeProvider` provide the contract-level
-evidence for sequence ordering, queue bounds, one terminal state, cancellation,
-and deadlines. Rendered Tauri and live local-provider checks remain in
-[`plans/ai.md`](../plans/ai.md).
+Sequence numbers let clients ignore repeated events. The bounded queue
+drops old deltas under load. The terminal snapshot carries the final
+proposal and evidence so Writing can recover a complete response after a
+polling gap. The broker rejects cross-session polling. Project closure and
+plugin revocation cancel outstanding work.
+
+Contract tests cover event ordering, queue limits, cancellation and
+deadlines. [AI-6](../plans/ai.md#ai-6--desktop-and-live-provider-evidence)
+records the native Writing and local-provider checks separately from the
+remaining installed-editor and authenticated remote tests.
 
 ---
 
@@ -949,25 +956,16 @@ and deadlines. Rendered Tauri and live local-provider checks remain in
 
 ### 10.1 Configuration ownership
 
-Provider endpoints and models are machine state keyed by project identity, not
-canonical project files or plugin state. Enablement and prompt-template overlays
-are project-scoped. The current clean-state settings shape is
-`AiSettings.projectBindings` plus `AiSettings.consents`. A binding includes:
+Provider bindings and consent records are machine-local and keyed by project.
+Enablement and prompt-template overlays are project-scoped. Each binding
+stores the provider ID, name, adapter, endpoint, selected model, optional
+embedding model, context window and configured capabilities. The host derives
+the local or remote classification from the validated endpoint and enforces
+timeouts, concurrency and output limits. Optional cost metadata remains a
+design target.
 
-- provider adapter kind;
-- endpoint after strict URL validation;
-- credential reference, never raw credential in ordinary settings;
-- enabled/discovered models;
-- model-level capabilities for the selected default model;
-- local/remote classification;
-- timeouts, concurrency, and host output limits;
-- optional user-visible cost metadata.
-
-The settings format is versioned and clean-state only. A project binding stores
-`id`, `name`, `adapter`, `endpoint`, `model`, optional `embeddingModel`, and
-configured model capabilities. An empty binding is valid; AI is not ready until
-the user connects a provider for that project. The host derives the
-local/remote boundary from the validated endpoint; it is not user-editable. A
+The settings format uses `AiSettings.projectBindings` and `AiSettings.consents`.
+An empty binding is valid. Generation requires a configured model. A
 malformed settings file or an older settings version fails closed with an
 actionable error; no legacy singleton-provider settings are converted.
 
@@ -1128,8 +1126,8 @@ disclosure because image bytes may reveal more than text metadata.
 
 ### 13.1 Deterministic test provider
 
-All core, broker, SDK, UI, and RAG tests use an injectable fake provider that
-can script:
+Automated checks use injected providers, synthetic loopback HTTP responses
+and scripted UI clients. The test matrix should exercise the following areas.
 
 - model discovery and capabilities;
 - text and structured streams;
@@ -1195,12 +1193,16 @@ CI. Record model/version because results drift.
 
 ### 13.5 Resource defaults
 
-Phase 0 must set tested conservative defaults for per-request input/output bytes,
-schema size/depth, stream queue length, concurrent requests per project/plugin
-scope, embedding batch size, image bytes/count, deadlines, and temporary-result
-TTL.
-Limits belong in host policy and are mirrored for early SDK feedback; Rust
-enforcement is authoritative.
+The desktop host bounds generation input at 128 KiB and output at 64 KiB.
+Structured requests have a 16 KiB schema limit and a maximum nesting depth
+of eight. Up to two generation requests can run concurrently in the desktop
+runtime. The indexer embeds up to eight chunks per batch. See
+[streaming and deadlines](#53-normalized-events-and-errors) for event
+retention and time limits.
+
+Rust enforces these limits. SDK checks can provide early feedback. Separate
+per-plugin quotas, image byte and count limits and temporary-result expiry
+require their own coverage.
 
 ---
 
@@ -1209,15 +1211,18 @@ enforcement is authoritative.
 ### 14.1 Rewrite selected prose
 
 ```text
-user selects Markdown-backed editor text
-  -> shell captures document ID, revision, and selection
-  -> host builds explicit-only prompt
-  -> configured text model streams a proposal
-  -> user sees source/proposal diff
-  -> user accepts
-  -> host rechecks revision
-  -> normal document.save mutation
+author selects Markdown-backed text
+  -> editor captures the target and selection
+  -> host resolves the project provider and applicable permissions
+  -> host adds authorized related excerpts within the context budget
+  -> model streams a proposal
+  -> author inspects sources, edits and accepts
+  -> editor checks the target and applies the change
+  -> normal revision-aware save handles persistence and conflicts
 ```
+
+The following reference flows describe design targets. Current verification
+covers the [text and retrieval workflows](../plans/ai.md#text-and-retrieval-priorities).
 
 ### 14.2 Plugin-generated character biography
 

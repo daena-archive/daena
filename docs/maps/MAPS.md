@@ -351,6 +351,16 @@ Negative and positive offsets must not be mislabeled as Gregorian dates. An
 optional validated calendar binding may translate authored calendar years into
 physical offsets without JavaScript date coercion or an assumed year zero.
 
+In Physical map, Studio and export, zero on the epoch slider is the
+reference epoch. Dragging previews the offset and releasing applies it.
+Arrow keys move by 10 years, or 1,000 with Shift. Enter a signed whole
+year for finer control. For example, `-8003` means 8,003 years before
+the reference epoch. Invalid entries and values outside −100,000 to
++100,000 leave the previous offset in place. Reset returns to zero.
+If Physical map cannot load an epoch, the control returns to the year
+still on the map.
+When using an authored calendar year, enter that year directly.
+
 Epoch changes may derive different climate, water, ice, coastlines, rivers,
 lakes, biomes, and hazard products. Stable terrain and other epoch-independent
 causes remain attached to the same physical identity.
@@ -397,6 +407,17 @@ overlays when that world and epoch still match. A change to the underlying
 world requires a fresh view. Physical features and generated detail remain
 read-only. Drawing, naming, editing and saving overlays follow the shared
 Maps authoring rules. Unsaved edits remain separate from a print.
+
+**Layers** holds the full view settings. Terrain styles are grouped by
+appearance, land and water, climate and hazards. The view summary shows
+the style, date and season where applicable. Select it to return to Layers.
+[Places](#find-place), [Routes](#suggested-routes), Draw and Inspect
+are available directly from the same strip.
+
+In a narrow pane, controls and spot actions move below the map so
+the selected point stays visible. Hide the controls for a larger map
+without cancelling the active tool. Select the same tab to reopen it.
+Zoom and **Fit world** remain on the map. Home or 0 also fits the world.
 
 ### Editing in Studio
 
@@ -450,6 +471,11 @@ offers sea temperature in place of depth colours.
 
 With default settings, Imagery shows rivers and streams. Elevation also
 shows coasts, lakes and contours. Small streams appear from zoom 8.
+Layers distinguishes zoom limits from missing features at this epoch.
+The first zoom for rivers depends on the largest river order present.
+A world with only small tributaries may have no visible rivers until
+zoom 11. Zooming in cannot reveal an ocean on a dry world. A frozen ocean
+can still have currents even when there is no open water for arrows.
 Wind, currents, the ice edge and the graticule start hidden. Switching
 off an overlay leaves the underlying measurements available in Inspect.
 
@@ -726,6 +752,12 @@ needs at least one criterion. Results are candidates with the field values and
 explanations that satisfied the query. Search does not write the project.
 Pinning a result or creating an entity is a separate authored action.
 
+In Studio, **Places** keeps the query when changing tabs. The summary
+distinguishes required ranges from preferences used for ranking. Select a
+match to inspect its location or choose **Pin** to open the location link
+options. Changing epoch clears matches and route suggestions so a late
+result cannot be mistaken for a feature of the new geography.
+
 ### Suggested routes
 
 The author can ask for route suggestions between two points. Suggestions respect
@@ -734,6 +766,12 @@ ordinary authored road geometry. A proposed route has no effect until
 accepted. Changing the viewed epoch leaves the accepted road in place.
 [Road validity and historical routing](../plans/PHYSICAL_WORLD_ROADMAP.md#4-l3-epoch-aware-road-history)
 are planned separately.
+
+In Studio, **Routes** shows the two chosen points, then the endpoints
+of the selected suggestion. Coordinates are longitude followed by latitude.
+Click on land or press Enter over the map to choose its centre. If no path
+connects the points, both remain visible for comparison. **Accept as road**
+adds the chosen route to the map draft. Use **Save map** to keep the edit.
 
 ### Landmass selection
 

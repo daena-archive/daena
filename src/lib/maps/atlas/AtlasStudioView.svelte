@@ -1,7 +1,19 @@
 <script lang="ts">
 import { onDestroy, onMount, tick, untrack } from "svelte";
 import { confirmDialog, dialogState } from "$lib/dialogs.svelte";
-import { Info, Layers, MapPin, Pencil, Route, Search, X, Undo2, Redo2, Save } from "@lucide/svelte";
+import {
+  Info,
+  Layers,
+  MapPin,
+  Pencil,
+  Route,
+  PanelLeftOpen,
+  PanelLeftClose,
+  X,
+  Undo2,
+  Redo2,
+  Save,
+} from "@lucide/svelte";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import Map from "ol/Map.js";
 import View from "ol/View.js";
@@ -40,6 +52,8 @@ import {
   type MapPin as ProjectMapPin,
 } from "$lib/project/client";
 import type { MapLayerDefinition } from "../native-vector/types";
+import EpochControl from "../native-vector/EpochControl.svelte";
+import { formatEpoch } from "../native-vector/epoch-utils";
 import MapViewControls from "../native-vector/MapViewControls.svelte";
 import MapLocationLinkPanel from "../native-vector/MapLocationLinkPanel.svelte";
 import FindPlacePanel from "../physical/FindPlacePanel.svelte";
@@ -130,9 +144,6 @@ import {
   type OverlayDrawTool,
 } from "./overlay-family.ts";
 
-const EPOCH_MIN = -100_000;
-const EPOCH_MAX = 100_000;
-const EPOCH_STEP = 10;
 const VIEWER_ROLE_ALIASES: Record<string, string[]> = {
   ocean: ["ocean"],
   ice: ["ice"],
@@ -210,7 +221,15 @@ let hits = $state<AtlasStudioInspectHit[]>([]);
 type LocalSample = AtlasStudioSurfaceSample & { stream?: { order: number; accumulation: number; melt: boolean } };
 let surface = $state<LocalSample | null>(null);
 let sampleFailed = $state(false);
-let picked = $state<{ lng: number; lat: number; x: number; y: number; flip: boolean } | null>(null);
+let picked = $state<{
+  lng: number;
+  lat: number;
+  x: number;
+  y: number;
+  pixelX: number;
+  pixelY: number;
+  flip: boolean;
+} | null>(null);
 let placeModal = $state(false);
 let guideOpen = $state(false);
 let pickedSample = $state<{ lng: number; lat: number; surface: LocalSample } | null>(null);
@@ -341,13 +360,14 @@ let pickPanel = $state<HTMLDivElement | null>(null);
 let placeHeading = $state<HTMLElement | null>(null);
 let confirmCache = $state(false);
 let showHelp = $state(false);
-type SidebarPane = "layers" | "find" | "draw" | "inspect";
-type FindTopic = "places" | "routes";
+type SidebarPane = "layers" | "places" | "routes" | "draw" | "inspect";
+let collapsed = $state(false);
 let sidebarPane = $state<SidebarPane>("layers");
-let findTopic = $state<FindTopic>("places");
+let sidebarBody = $state<HTMLDivElement>();
 const sidebarPanes: Array<{ id: SidebarPane; label: string }> = [
   { id: "layers", label: "Layers" },
-  { id: "find", label: "Find" },
+  { id: "places", label: "Places" },
+  { id: "routes", label: "Routes" },
   { id: "draw", label: "Draw" },
   { id: "inspect", label: "Inspect" },
 ];
@@ -363,7 +383,9 @@ let routeSearching = $state(false);
 let routeError = $state("");
 let routingArming = $state(false);
 let routingStart = $state<[number, number] | null>(null);
+let routingEnd = $state<[number, number] | null>(null);
 let routeRequest = 0;
+let placeRequest = 0;
 let unlisten: UnlistenFn | undefined;
 let map: Map | null = null;
 let tileSource: XYZ | null = null;
@@ -465,42 +487,27 @@ function deviceScale() {
   return 1;
 }
 
-function formatEpoch(offset: number) {
-  if (offset === 0) return "at epoch";
-  if (offset < 0) return "years before epoch";
-  return "years after epoch";
-}
-
-function parseEpochYears(raw: string) {
-  const digits = raw.replace(/[^\d]/g, "");
-  const value = digits ? Number(digits) : 0;
-  return Math.min(EPOCH_MAX, value);
-}
-
-function clampEpoch(offset: number, step = 1) {
-  const snapped = step > 1 ? Math.round(offset / step) * step : Math.round(offset);
-  return Math.min(EPOCH_MAX, Math.max(EPOCH_MIN, snapped));
-}
-
 function wrapLon(value: number) {
   return wrapLongitude(value);
 }
 
-function fillWidthZoom(width: number, tileSize: number) {
-  return Math.max(0, Math.log2(Math.max(1, width) / Math.max(1, tileSize)));
+function overviewZoom() {
+  if (!host || !session) return 0;
+  return Math.max(0, Math.log2(host.clientWidth / session.tileSize) - 1);
 }
 
-function overviewZoom(width: number, tileSize: number) {
-  return Math.max(0, fillWidthZoom(width, tileSize) - 1);
+function fitWorldZoom() {
+  if (!host || !session || !host.clientWidth || !host.clientHeight) return 0;
+  return Math.min(session.maxZoom, Math.log2(Math.min(host.clientWidth, host.clientHeight) / session.tileSize));
 }
 
-function applyWorldConstraints() {
-  const container = host;
-  const status = session;
-  worldMinZoom = 0;
-  map?.getView().setMinZoom(0);
-  if (!container || !status) return 0;
-  return overviewZoom(container.clientWidth, status.tileSize);
+function updateZoomLimit() {
+  // Short split panes can be smaller than a single tile. OpenLayers can
+  // shrink level zero on screen while the tile grid still starts at zero.
+  const minimum = Math.min(0, Math.floor(fitWorldZoom()));
+  if (minimum === worldMinZoom) return;
+  worldMinZoom = minimum;
+  map?.getView().setMinZoom(minimum);
 }
 
 function mapCenterLonLat(): [number, number] {
@@ -630,7 +637,12 @@ function styleLabel(id: string) {
 
 const selectedMonth = $derived(terrainStyle?.fixedMonth ?? seasonMonth);
 const displayedStyle = $derived(
-  session?.kind === "terrain" ? capabilities?.terrainStyles.find((s) => s.styleId === session?.styleId) : undefined,
+  session?.kind === "terrain" &&
+    session.styleId === styleId &&
+    epochReady() &&
+    (session.seasonMonth ?? 0) === selectedMonth
+    ? terrainStyle
+    : undefined,
 );
 const legend = $derived(
   session?.seasonMonth ? (displayedStyle?.monthlyLegend ?? displayedStyle?.legend) : displayedStyle?.legend,
@@ -638,6 +650,55 @@ const legend = $derived(
 const legacyStyleChoices = $derived(
   capabilities?.styles.filter((id) => !capabilities?.terrainStyles.some((style) => style.styleId === id)) ?? [],
 );
+const styleGroups = $derived.by(() => {
+  const choices = [
+    ...(capabilities?.terrainStyles ?? []),
+    ...legacyStyleChoices.map((styleId) => ({ styleId, maxZoom: capabilities?.studioMaxZoom })),
+  ];
+  const groups: Array<{ question: string; ids: string[]; styles: typeof choices }> = [
+    { question: "What does the world look like?", ids: ["imagery", "relief", "political", "antique"], styles: [] },
+    { question: "What shapes the land and water?", ids: ["geology", "biome", "hydrology", "bathymetry"], styles: [] },
+    { question: "How does climate vary?", ids: ["temperature", "precipitation", "freeze", "aridity"], styles: [] },
+    { question: "Where are the hazards?", ids: ["storms", "storm-tracks", "earthquake", "volcanic"], styles: [] },
+  ];
+  const other = { question: "Other styles", ids: [], styles: [] as typeof choices };
+  for (const style of choices) {
+    const name = style.styleId.replace(/^daena-atlas-/, "").replace(/-nh-(summer|winter)$/, "");
+    const group = groups.find(({ ids }) => ids.includes(name)) ?? other;
+    group.styles.push(style);
+  }
+  return [...groups, other].filter((group) => group.styles.length);
+});
+const viewSummary = $derived(
+  [
+    styleLabel(styleId),
+    timeKind === "calendar-year" ? "Year " + authoredYear : formatEpoch(offsetYears),
+    terrainStyle ? (selectedMonth ? "Month " + selectedMonth : "Annual") : "",
+  ]
+    .filter(Boolean)
+    .join(" · "),
+);
+const emptyReasons: Record<string, string> = {
+  "sea-temperature": "No ocean at this epoch",
+  "ocean-currents": "No ocean at this epoch",
+  coastlines: "No ocean coast at this epoch",
+  lakes: "No lakes with water at this epoch",
+  rivers: "No mapped rivers at this epoch",
+  streams: "No land for streams at this epoch",
+};
+function terrainHint(id: string) {
+  if (!epochReady()) return;
+  if (session?.emptyTerrainLayers?.includes(id)) return emptyReasons[id];
+  if (id === "streams" && viewZoom <= 7.99) return "Zoom to 8 for streams";
+  if (id === "rivers") {
+    const first = session?.firstRiverZoom;
+    const level = rasterZoom(viewZoom);
+    if (first != null && level < first) return "Zoom to " + first + " for rivers";
+    if (level < 11) return "Minor tributaries at zoom 11";
+  }
+  if (id === "ice-edge") return "Only where ice cover crosses 50%";
+  if (id === "ocean-currents") return "Arrows need open water and flow ≥ 0.001 m/s";
+}
 const studioLayerBook = $derived.by(() => {
   const terrain = Boolean(terrainStyle);
   type StudioLayer = {
@@ -668,7 +729,11 @@ const studioLayerBook = $derived.by(() => {
     },
   ];
   if (terrain) {
-    groups.push({ id: "terrain", label: `Terrain · zoom ${terrainStyle?.maxZoom}`, layers: terrainRows });
+    groups.push({
+      id: "terrain",
+      label: `Terrain · zoom ${terrainStyle?.maxZoom}`,
+      layers: terrainRows.map((row) => ({ ...row, meta: terrainHint(row.id) })),
+    });
   }
   if (physical.length > 0) groups.push({ id: "physical", label: "Physical", layers: physical });
   return groups;
@@ -791,6 +856,8 @@ function failSession(cause: unknown) {
 
 async function openSession() {
   if (!mounted) return;
+  if (debounce) clearTimeout(debounce);
+  debounce = undefined;
   if (opening) {
     reopenPending = true;
     return;
@@ -853,7 +920,11 @@ async function openSession() {
     tileRequests = new AbortController();
     stopPrefetch();
     session = next;
-    if (request.offsetYears === offsetYears) offsetYears = next.offsetYears;
+    if (request.offsetYears === offsetYears && offsetYears !== next.offsetYears) {
+      clearFindPlace();
+      clearRouting();
+      offsetYears = next.offsetYears;
+    }
     if (map && tileSource) {
       stage = "Updating map…";
       applySessionView(next);
@@ -892,7 +963,8 @@ async function openSession() {
       namedWaterSource = null;
       routeLayer = null;
       routeSource = null;
-      const overview = applyWorldConstraints();
+      updateZoomLimit();
+      const overview = overviewZoom();
       const center: MapPoint = resume?.camera?.center ?? [0, 20];
       const zoom = Math.min(resume?.camera?.zoom ?? overview, next.maxZoom);
       mountMap(next, { center, zoom });
@@ -907,7 +979,7 @@ async function openSession() {
     }
     queueMicrotask(() => map?.updateSize());
   } catch (cause) {
-    if (!reopenPending) failSession(cause);
+    if (!reopenPending && !debounce) failSession(cause);
   } finally {
     opening = false;
     if (mounted && reopenPending) queueMicrotask(() => void openSession());
@@ -1104,6 +1176,7 @@ function applyFocus() {
   if (feature) {
     visibility[feature.properties.daena.layerId] = true;
     overlaySelectedId = feature.id;
+    collapsed = false;
     sidebarPane = "draw";
   } else overlaySelectedId = null;
   if (center) {
@@ -1209,8 +1282,8 @@ function mountMap(status: AtlasStudioSessionStatus, initial?: { center: [number,
       view: new View({
         projection: "EPSG:3857",
         center: fromLonLat(initial ? [initial.center[0], Math.max(-85, Math.min(85, initial.center[1]))] : [0, 20]),
-        zoom: initial?.zoom ?? applyWorldConstraints(),
-        minZoom: 0,
+        zoom: initial?.zoom ?? overviewZoom(),
+        minZoom: worldMinZoom,
         maxZoom: status.maxZoom,
         multiWorld: true,
         constrainOnlyCenter: true,
@@ -1236,6 +1309,7 @@ function mountMap(status: AtlasStudioSessionStatus, initial?: { center: [number,
   });
   map.getViewport().addEventListener("pointerleave", () => clearLandmassHover());
   map.on("singleclick", (event) => {
+    cancelPendingFocus();
     if (inspectHover) clearTimeout(inspectHover);
     if (
       dialogState.open ||
@@ -1266,15 +1340,15 @@ function mountMap(status: AtlasStudioSessionStatus, initial?: { center: [number,
       );
       return;
     }
-    if (sidebarPane === "find") {
+    if (sidebarPane === "places" || sidebarPane === "routes") {
       const suggestionId = map?.forEachFeatureAtPixel(event.pixel, (feature) => feature.get("suggestionId"));
-      if (findTopic === "routes" && typeof suggestionId === "number") {
+      if (sidebarPane === "routes" && typeof suggestionId === "number") {
         const suggestion = routeResult?.suggestions.find((item: RouteSuggestion) => item.id === suggestionId);
         if (suggestion) selectRoute(suggestion);
         return;
       }
       const candidateId = map?.forEachFeatureAtPixel(event.pixel, (feature) => feature.get("candidateId"));
-      if (findTopic === "places" && typeof candidateId === "number") {
+      if (sidebarPane === "places" && typeof candidateId === "number") {
         const candidate = findPlaceResult?.candidates.find((item: FindPlaceCandidate) => item.id === candidateId);
         if (candidate) selectFindPlace(candidate);
         return;
@@ -1315,6 +1389,9 @@ function mountMap(status: AtlasStudioSessionStatus, initial?: { center: [number,
     pickedSample.surface.stream = stream;
     surface.stream = stream;
   });
+  map.on("postrender", () => {
+    if (picked) setPicked(picked.lng, picked.lat, false);
+  });
   map.on("movestart", stopPrefetch);
   map.on("moveend", () => {
     if (!map) return;
@@ -1330,7 +1407,23 @@ function mountMap(status: AtlasStudioSessionStatus, initial?: { center: [number,
   if (!pendingFocus && location) pendingFocus = { point: location, center: true };
   if (!pendingFocus && resume?.inspection) pendingFocus = { point: resume.inspection, center: false };
   watchRenderCompletion(status);
-  mapLifecycle = bindMapLifecycle(map, container, () => applyWorldConstraints());
+  // OpenLayers can resize before our ResizeObserver runs. Use its previous
+  // viewport so opening a panel keeps the selected point on the map without
+  // pulling the user back to a point they deliberately panned away from.
+  map.on("change:size", ({ oldValue }) => {
+    const size = map?.getSize();
+    if (!map || !picked || !oldValue || !size || size[0] < 32 || size[1] < 32) return;
+    const { pixelX, pixelY, lng, lat } = picked;
+    if (pixelX < 0 || pixelX > oldValue[0] || pixelY < 0 || pixelY > oldValue[1]) return;
+    const x = pixelX + (size[0] - oldValue[0]) / 2;
+    const y = pixelY + (size[1] - oldValue[1]) / 2;
+    const safeX = Math.min(size[0] - 16, Math.max(16, x));
+    const safeY = Math.min(size[1] - 16, Math.max(16, y));
+    if (x !== safeX || y !== safeY) {
+      map.getView().centerOn(pointOnView(lng, Math.max(-85, Math.min(85, lat))), size, [safeX, safeY]);
+    }
+  });
+  mapLifecycle = bindMapLifecycle(map, container, updateZoomLimit);
   if (!opening) applyFocus();
 }
 
@@ -1391,7 +1484,7 @@ function prefetchRing(status: AtlasStudioSessionStatus) {
 
 function isWorldOverviewView() {
   if (!map) return true;
-  return mapZoom() <= applyWorldConstraints() + 0.05;
+  return mapZoom() <= overviewZoom() + 0.05;
 }
 
 function worldExportRequest(): AtlasRenderRequest {
@@ -1488,10 +1581,11 @@ function shiftMap(longitudeDegrees: number, latitudeDegrees = 0) {
 }
 
 function resetView() {
-  const zoom = applyWorldConstraints();
-  viewZoom = zoom;
-  map?.getView().setCenter(fromLonLat([0, 20]));
-  map?.getView().setZoom(zoom);
+  if (!host || !session) return;
+  updateZoomLimit();
+  map?.getView().cancelAnimations();
+  map?.getView().setCenter(fromLonLat([0, 0]));
+  setViewZoom(fitWorldZoom());
 }
 
 function titleCase(value: string) {
@@ -1581,7 +1675,7 @@ const SIDEBAR_STORAGE_KEY = "daena:atlas-sidebar-width";
 function readSidebarWidth() {
   try {
     const raw = Number(localStorage.getItem(SIDEBAR_STORAGE_KEY));
-    if (!Number.isFinite(raw)) return SIDEBAR_DEFAULT;
+    if (!Number.isFinite(raw) || raw <= 0) return SIDEBAR_DEFAULT;
     return Math.min(SIDEBAR_MAX, Math.max(SIDEBAR_MIN, Math.round(raw)));
   } catch {
     return SIDEBAR_DEFAULT;
@@ -1589,9 +1683,12 @@ function readSidebarWidth() {
 }
 
 let sidebarWidth = $state(readSidebarWidth());
+let paneWidth = $state(0);
+const maxSidebarWidth = $derived(paneWidth > 690 ? Math.min(SIDEBAR_MAX, Math.floor(paneWidth * 0.45)) : SIDEBAR_MAX);
+const shownSidebarWidth = $derived(Math.min(sidebarWidth, maxSidebarWidth));
 
 function setSidebarWidth(next: number) {
-  sidebarWidth = Math.min(SIDEBAR_MAX, Math.max(SIDEBAR_MIN, Math.round(next)));
+  sidebarWidth = Math.min(maxSidebarWidth, Math.max(SIDEBAR_MIN, Math.round(next)));
   try {
     localStorage.setItem(SIDEBAR_STORAGE_KEY, String(sidebarWidth));
   } catch {
@@ -1605,30 +1702,32 @@ function startSidebarResize(event: PointerEvent) {
   event.preventDefault();
   handle.setPointerCapture(event.pointerId);
   const originX = event.clientX;
-  const originWidth = sidebarWidth;
+  const originWidth = shownSidebarWidth;
   const onMove = (move: PointerEvent) => {
     setSidebarWidth(originWidth + (move.clientX - originX));
   };
   const onUp = () => {
     handle.removeEventListener("pointermove", onMove);
     handle.removeEventListener("pointerup", onUp);
+    handle.removeEventListener("pointercancel", onUp);
   };
   handle.addEventListener("pointermove", onMove);
   handle.addEventListener("pointerup", onUp);
+  handle.addEventListener("pointercancel", onUp);
 }
 
 function onSidebarResizeKey(event: KeyboardEvent) {
   if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
   event.preventDefault();
-  setSidebarWidth(sidebarWidth + (event.key === "ArrowRight" ? 16 : -16));
+  setSidebarWidth(shownSidebarWidth + (event.key === "ArrowRight" ? 16 : -16));
 }
 
 // The inspector should use the same detail as the visible XYZ tile.
 // At fractional zoom OpenLayers chooses the closest grid resolution.
-function rasterZoom() {
+function rasterZoom(zoom = mapZoom()) {
   const view = map?.getView();
-  const resolution = view?.getResolution();
-  if (!view || !resolution || !tileSource) return Math.floor(mapZoom());
+  if (!view || !tileSource) return Math.max(0, Math.floor(zoom));
+  const resolution = view.getResolutionForZoom(zoom);
   return tileSource.getTileGridForProjection(view.getProjection()).getZForResolution(resolution, tileSource.zDirection);
 }
 
@@ -1718,8 +1817,23 @@ function setPicked(lng: number, lat: number, focus = true) {
   const side = Math.min(300, width);
   const x = flip ? Math.min(width, Math.max(side, pixel[0])) : Math.max(0, Math.min(width - side, pixel[0]));
   const y = Math.min(Math.max(pixel[1], 110), Math.max(110, height - 110));
-  picked = { lng, lat, x, y, flip };
+  if (
+    picked?.lng !== lng ||
+    picked.lat !== lat ||
+    picked.x !== x ||
+    picked.y !== y ||
+    picked.flip !== flip ||
+    picked.pixelX !== pixel[0] ||
+    picked.pixelY !== pixel[1]
+  ) {
+    picked = { lng, lat, x, y, pixelX: pixel[0], pixelY: pixel[1], flip };
+  }
   if (focus) void tick().then(() => pickPanel?.focus());
+}
+
+function cancelPendingFocus() {
+  pendingFocus = null;
+  ++focusSequence;
 }
 
 function clearPicked(focusMap = false) {
@@ -1787,6 +1901,7 @@ function pointAnchorFor(lng: number, lat: number): MapAnchor {
 }
 
 function openLinkPanel(lng: number, lat: number) {
+  cancelPendingFocus();
   linkAnchor = pointAnchorFor(lng, lat);
   linkArming = false;
   linking = true;
@@ -2012,18 +2127,23 @@ async function finishTool() {
   return true;
 }
 
-async function selectPane(next: SidebarPane, topic = findTopic) {
-  if (sidebarPane === next && topic === findTopic) return true;
+async function selectPane(next: SidebarPane) {
+  if (sidebarPane === next) {
+    collapsed = false;
+    return true;
+  }
   if (!(await finishTool())) return false;
   overlaySelectedId = null;
   sidebarPane = next;
-  findTopic = topic;
+  collapsed = false;
+  if (sidebarBody) sidebarBody.scrollTop = 0;
   return true;
 }
 
 async function selectTool(next: OverlayDrawTool, hint: string) {
   if (next === overlayTool && !linkArming && !linking) return;
   if (!(await finishTool())) return;
+  cancelPendingFocus();
   clearPicked();
   overlayTool = next;
   overlayDetectHint = hint;
@@ -2078,12 +2198,15 @@ function onViewportKey(event: KeyboardEvent) {
     map.getView().animate({ zoom: mapZoom() - 1, duration: reduced ? 0 : 200 });
   } else if (event.key === "0" || event.key === "Home") {
     event.preventDefault();
-    map.getView().setCenter(fromLonLat([0, 20]));
-    map.getView().setZoom(applyWorldConstraints());
+    resetView();
   } else if (event.key === "Enter") {
     event.preventDefault();
-    if (overlayTool !== "select" || routingArming || linkArming || linking) return;
+    if (overlayTool !== "select" || linkArming || linking) return;
     const center = mapCenterLonLat();
+    if (routingArming) {
+      if (!event.repeat) pickRoutingPoint(center[0], center[1]);
+      return;
+    }
     pickedSample = null;
     pickedHits = [];
     setPicked(center[0], center[1]);
@@ -2091,7 +2214,7 @@ function onViewportKey(event: KeyboardEvent) {
   } else if (event.key === "Escape") {
     if (overlayTool !== "select" || routingArming || linkArming || linking) return;
     event.preventDefault();
-    if (sidebarPane === "find" && findTopic === "routes" && (routeSearching || routeResult || routeError)) {
+    if (sidebarPane === "routes" && (routeSearching || routeResult || routeError)) {
       clearRouting();
       return;
     }
@@ -2122,21 +2245,40 @@ function onViewportKey(event: KeyboardEvent) {
 }
 
 async function toggleStudioHelp() {
-  if (sidebarPane !== "inspect") {
+  if (sidebarPane !== "inspect" || collapsed) {
     if (!(await selectPane("inspect"))) return;
     showHelp = true;
   } else showHelp = !showHelp;
 }
 
+function navigateTabs(event: KeyboardEvent, current: SidebarPane) {
+  const index = sidebarPanes.findIndex((pane) => pane.id === current);
+  const count = sidebarPanes.length;
+  const destinations: Record<string, number> = {
+    ArrowRight: (index + 1) % count,
+    ArrowLeft: (index + count - 1) % count,
+    Home: 0,
+    End: count - 1,
+  };
+  const next = destinations[event.key];
+  if (next === undefined) return;
+  event.preventDefault();
+  const tab = studioRoot?.querySelectorAll<HTMLButtonElement>(".sidebar-tabs button")[next];
+  tab?.focus();
+}
 function sidebarPaneBadge(id: SidebarPane) {
-  if (id === "find") {
-    return (findPlaceResult?.candidateCount ?? 0) + (routeResult?.suggestionCount ?? 0);
-  }
+  if (id === "places") return findPlaceResult?.candidateCount ?? 0;
+  if (id === "routes") return routeResult?.suggestionCount ?? 0;
   return 0;
 }
 
 function setOffsetYears(next: number) {
-  offsetYears = clampEpoch(next, EPOCH_STEP);
+  offsetYears = next;
+  changeTime();
+}
+
+function changeTime() {
+  cancelPendingFocus();
   clearFindPlace();
   clearRouting();
   scheduleSession();
@@ -2442,7 +2584,7 @@ function clearLandmassHover() {
 }
 
 function scheduleLandmassHover(longitude: number, latitude: number) {
-  if (overlayTool !== "landmass" || overlayDetectBusy || !landmassHydrologyReady()) return;
+  if (overlayTool !== "landmass" || overlayDetectBusy || !epochReady()) return;
   if (hoverCoversPoint(landmassHover, longitude, latitude)) return;
   if (hoverCoversPoint(landmassSelection, longitude, latitude)) {
     clearLandmassHover();
@@ -2456,7 +2598,7 @@ async function hoverLandmassAt(longitude: number, latitude: number) {
   const token = session?.sessionToken;
   const epoch = offsetYears;
   const generation = session?.capturedContentGeneration;
-  if (!token || overlayTool !== "landmass" || overlayDetectBusy || !landmassHydrologyReady() || generation == null) {
+  if (!token || overlayTool !== "landmass" || overlayDetectBusy || !epochReady() || generation == null) {
     return;
   }
   if (hoverCoversPoint(landmassHover, longitude, latitude)) return;
@@ -2469,7 +2611,7 @@ async function hoverLandmassAt(longitude: number, latitude: number) {
       session?.sessionToken !== token ||
       offsetYears !== epoch ||
       session?.capturedContentGeneration !== generation ||
-      !landmassHydrologyReady()
+      !epochReady()
     ) {
       return;
     }
@@ -2537,8 +2679,16 @@ function addFromLandmassSelection() {
   commitLandmassSelection(layerId, true);
 }
 
-function landmassHydrologyReady() {
-  return Boolean(session && session.mapEntityId === mapId && session.offsetYears === offsetYears);
+function epochReady(): boolean {
+  return Boolean(
+    !error &&
+    !stale &&
+    session &&
+    session.mapEntityId === mapId &&
+    session.offsetYears === offsetYears &&
+    session.timeKind === timeKind &&
+    (timeKind !== "calendar-year" || session.authoredYear === authoredYear),
+  );
 }
 
 async function invertLandmassSelection() {
@@ -2547,7 +2697,7 @@ async function invertLandmassSelection() {
   const epoch = offsetYears;
   const generation = session?.capturedContentGeneration;
   if (!selection || !token || overlayDetectBusy) return;
-  if (!landmassHydrologyReady() || generation == null) {
+  if (!epochReady() || generation == null) {
     overlayDetectHint = "Wait for the epoch to finish updating.";
     return;
   }
@@ -2568,7 +2718,7 @@ async function invertLandmassSelection() {
         session?.sessionToken !== token ||
         offsetYears !== epoch ||
         session?.capturedContentGeneration !== generation ||
-        !landmassHydrologyReady()
+        !epochReady()
       ) {
         return;
       }
@@ -2596,7 +2746,7 @@ async function selectDetectedRegion(longitude: number, latitude: number, shiftKe
   const epoch = offsetYears;
   const generation = session?.capturedContentGeneration;
   if (!token || overlayDetectBusy) return;
-  if (!landmassHydrologyReady() || generation == null) {
+  if (!epochReady() || generation == null) {
     overlayDetectHint = "Wait for the epoch to finish updating.";
     return;
   }
@@ -2610,7 +2760,7 @@ async function selectDetectedRegion(longitude: number, latitude: number, shiftKe
       session?.sessionToken !== token ||
       offsetYears !== epoch ||
       session?.capturedContentGeneration !== generation ||
-      !landmassHydrologyReady()
+      !epochReady()
     ) {
       return;
     }
@@ -2676,6 +2826,8 @@ function syncFindPlaceOverlay() {
 }
 
 function clearFindPlace() {
+  placeRequest++;
+  findPlaceSearching = false;
   findPlaceResult = null;
   findPlaceSelectedId = null;
   findPlaceError = "";
@@ -2684,6 +2836,7 @@ function clearFindPlace() {
 
 function clearRouting() {
   routeRequest += 1;
+  routingEnd = null;
   routingArming = false;
   routingStart = null;
   routeResult = null;
@@ -2703,9 +2856,9 @@ function armRouting() {
   overlayDetectHint = "";
   routeRequest += 1;
   routeSearching = false;
+  cancelPendingFocus();
   routingArming = true;
-  findTopic = "routes";
-  sidebarPane = "find";
+  routingEnd = null;
   routingStart = null;
   routeResult = null;
   routeSelectedId = null;
@@ -2722,7 +2875,8 @@ function pickRoutingPoint(longitude: number, latitude: number) {
   }
   const start = routingStart;
   routingArming = false;
-  void runSuggestRoutes(start, [longitude, latitude]);
+  routingEnd = [longitude, latitude];
+  void runSuggestRoutes(start, routingEnd);
 }
 
 function selectRoute(suggestion: RouteSuggestion) {
@@ -2824,7 +2978,7 @@ function syncRouteOverlay() {
     olFeature.setId(feature.id);
     routeSource.addFeature(olFeature);
   }
-  if (routeResult) {
+  if (routeResult?.suggestions.length) {
     for (const suggestion of routeResult.suggestions) {
       const geometry = routeGeometryFromSuggestion(suggestion);
       if (!geometry) continue;
@@ -2846,6 +3000,8 @@ function syncRouteOverlay() {
     }
   } else if (routingStart) {
     routeSource.addFeature(new Feature({ geometry: new Point(fromLonLat(routingStart)), routePoint: "start" }));
+    if (routingEnd)
+      routeSource.addFeature(new Feature({ geometry: new Point(fromLonLat(routingEnd)), routePoint: "end" }));
   }
   routeLayer?.changed();
 }
@@ -2864,12 +3020,12 @@ async function runSuggestRoutes(start: [number, number], end: [number, number]) 
       endLatitudeMicrodegrees: endLat,
       existingRoutes: existingRoutePolylines(overlayAuthoring?.routeFeatures ?? []),
     });
-    if (generation !== routeRequest) return;
+    if (!mounted || generation !== routeRequest) return;
     routeResult = next;
     routeSelectedId = next.suggestions[0]?.id ?? null;
     syncRouteOverlay();
   } catch (cause) {
-    if (generation !== routeRequest) return;
+    if (!mounted || generation !== routeRequest) return;
     routeError = cause instanceof Error ? cause.message : String(cause);
     routeResult = null;
     routeSelectedId = null;
@@ -2880,50 +3036,42 @@ async function runSuggestRoutes(start: [number, number], end: [number, number]) 
 }
 
 function selectFindPlace(candidate: FindPlaceCandidate) {
+  if (!epochReady()) return;
   findPlaceSelectedId = candidate.id;
   findPlaceLayer?.changed();
-  const [lng, lat] = candidatePoint(candidate);
-  if (map) {
-    const view = map.getView();
-    const zoom = Math.max(view.getZoom() ?? 3, 3);
-    if (prefersReducedMotion()) {
-      view.setCenter(fromLonLat([lng, lat]));
-      view.setZoom(zoom);
-    } else {
-      view.animate({ center: fromLonLat([lng, lat]), zoom, duration: 280 });
-    }
-  }
-  inspectAt(lng, lat, true);
+  focusLocation(candidatePoint(candidate));
 }
 
 function pinFindPlace(candidate: FindPlaceCandidate) {
-  selectFindPlace(candidate);
+  if (!epochReady()) return;
   const [lng, lat] = candidatePoint(candidate);
+  findPlaceSelectedId = candidate.id;
+  findPlaceLayer?.changed();
+  map?.getView().setCenter(pointOnView(lng, Math.max(-85, Math.min(85, lat))));
   openLinkPanel(lng, lat);
 }
 
 async function runFindPlace(query: FindPlaceQuery) {
+  clearFindPlace();
+  const generation = placeRequest;
+  if (sidebarBody) sidebarBody.scrollTop = 0;
   findPlaceSearching = true;
-  findPlaceError = "";
   try {
     const compact = Object.fromEntries(
       Object.entries(query).filter(([, value]) => value !== null && value !== undefined),
     ) as FindPlaceQuery;
     const next = await project.physicalFindPlace(mapId, offsetYears, compact);
+    if (!mounted || generation !== placeRequest) return;
     findPlaceResult = next;
-    findPlaceSelectedId = next.candidates[0]?.id ?? null;
+    const first = next.candidates[0];
     syncFindPlaceOverlay();
-    if (next.candidates[0]) selectFindPlace(next.candidates[0]);
+    if (sidebarPane === "places" && !picked && !pending && !linking && first) selectFindPlace(first);
   } catch (cause) {
+    if (!mounted || generation !== placeRequest) return;
     findPlaceError = cause instanceof Error ? cause.message : String(cause);
   } finally {
-    findPlaceSearching = false;
+    if (generation === placeRequest) findPlaceSearching = false;
   }
-}
-
-function setOffsetYearsAbs(raw: string) {
-  const magnitude = parseEpochYears(raw);
-  setOffsetYears(offsetYears < 0 ? -magnitude : magnitude);
 }
 
 async function applyPreset(id: string) {
@@ -2941,6 +3089,7 @@ async function applyPreset(id: string) {
     timeKind = "physical-offset-year";
     offsetYears = time.offsetYears;
   }
+  cancelPendingFocus();
   const style = preset.style as { id?: string } | undefined;
   const ids = (preset.activeLayerIds as string[] | undefined) ?? [];
   const explicit = preset.layerSelectionVersion === TERRAIN_SELECTION_VERSION;
@@ -2950,7 +3099,6 @@ async function applyPreset(id: string) {
   visibility = explicit
     ? Object.fromEntries((editorOverlays?.layers ?? []).map(({ id }) => [id, ids.includes(id)]))
     : {};
-  if (debounce) clearTimeout(debounce);
   clearFindPlace();
   clearRouting();
   await openSession();
@@ -3006,6 +3154,7 @@ onMount(() => {
     },
     requestRegenerate: async () => {
       if (!(await finishTool())) return;
+      collapsed = false;
       confirmCache = true;
     },
     toggleHelp: () => toggleStudioHelp(),
@@ -3065,6 +3214,7 @@ $effect(() => {
   routeResult;
   routeSelectedId;
   routingStart;
+  routingEnd;
   untrack(() => syncRouteOverlay());
 });
 
@@ -3520,7 +3670,7 @@ onDestroy(() => {
   </div>
 {/snippet}
 
-<section class="studio" aria-label="Atlas Studio" bind:this={studioRoot}>
+<section class="studio" aria-label="Atlas Studio" bind:this={studioRoot} bind:clientWidth={paneWidth}>
   {#if overlayAuthoring}
     {@const edits = overlayAuthoring}
     <div class="edit-bar" role="group" aria-label="Map edits">
@@ -3550,108 +3700,51 @@ onDestroy(() => {
         onclick={() => void edits.save()}><Save size={15} /> Save map</button>
     </div>
   {/if}
-  <div class="body" inert={overlayAuthoring?.busy} style={`--atlas-sidebar-width: ${sidebarWidth}px`}>
-    <aside class="atlas-sidebar" aria-label="Atlas Studio controls">
-      <header class="sidebar-head" inert={!!pending}>
-        <div class="sidebar-brand">
-          <span>Atlas</span>
-          <strong>{styleLabel(styleId)}</strong>
-        </div>
-        <label class="style-field">
-          Style
-          <select
-            value={styleId}
-            onchange={(event) => {
-              selectStyle(event.currentTarget.value);
-              scheduleSession();
-            }}>
-            {#each capabilities?.terrainStyles ?? [] as style}
-              <option value={style.styleId}>{styleLabel(style.styleId)} · zoom {style.maxZoom}</option>
-            {/each}
-            {#each legacyStyleChoices as id}
-              <option value={id}>{styleLabel(id)} · zoom {capabilities?.studioMaxZoom}</option>
-            {/each}
-          </select>
-        </label>
-        {#if (capabilities?.presets.length ?? 0) > 0}
-          <label class="style-field">
-            Preset
-            <select
-              onchange={(event) => {
-                void applyPreset(event.currentTarget.value);
-                event.currentTarget.value = "";
-              }}>
-              <option value="">Saved presets</option>
-              {#each capabilities?.presets ?? [] as preset}
-                <option value={preset.id}>{preset.name}</option>
-              {/each}
-            </select>
-          </label>
-        {/if}
-        {#if terrainStyle}
-          <label
-            class="style-field"
-            title="Orbital months follow solar longitude. Seasons reverse across the equator. River sizes are orbital means.">
-            Season
-            <select
-              aria-label="Season"
-              disabled={Boolean(terrainStyle.fixedMonth)}
-              value={String(selectedMonth)}
-              onchange={(event) => {
-                seasonMonth = Number(event.currentTarget.value);
-                if (debounce) clearTimeout(debounce);
-                void openSession();
-              }}>
-              <option value="0">Annual overview</option>
-              {#each ORBITAL_MONTHS as label, i}
-                <option value={String(i + 1)}>{label}</option>
-              {/each}
-            </select>
-          </label>
-        {/if}
-        <div class="epoch-card" aria-label="World epoch">
-          <div class="epoch-copy">
-            <span>Epoch</span>
-            <strong>{formatEpoch(offsetYears)}</strong>
-          </div>
-          <input
-            type="range"
-            min={EPOCH_MIN}
-            max={EPOCH_MAX}
-            step={EPOCH_STEP}
-            value={offsetYears}
-            aria-label="Epoch offset"
-            disabled={timeKind === "calendar-year"}
-            oninput={(event) => setOffsetYears(clampEpoch(Number(event.currentTarget.value), EPOCH_STEP))} />
-          <input
-            class="epoch-year"
-            type="text"
-            inputmode="numeric"
-            autocomplete="off"
-            spellcheck="false"
-            value={Math.abs(offsetYears).toLocaleString("en-US")}
-            aria-label="Years from epoch"
-            disabled={timeKind === "calendar-year"}
-            onchange={(event) => setOffsetYearsAbs(event.currentTarget.value)} />
-        </div>
-        {#if capabilities?.timeModes.includes("calendar-year")}
-          <div class="time-row">
-            <label>
-              Time
-              <select bind:value={timeKind} onchange={() => scheduleSession()}>
-                <option value="physical-offset-year">Physical offset</option>
-                <option value="calendar-year">Authored year</option>
-              </select>
-            </label>
-            {#if timeKind === "calendar-year"}
-              <label>
-                Year
-                <input type="number" bind:value={authoredYear} oninput={() => scheduleSession()} />
-              </label>
-            {/if}
-          </div>
-        {/if}
-      </header>
+  <div class="tool-strip" inert={overlayAuthoring?.busy}>
+    <button
+      type="button"
+      class="toggle-controls"
+      aria-expanded={!collapsed}
+      aria-controls={studioId + "-controls"}
+      title={collapsed ? "Show Atlas controls" : "Hide Atlas controls"}
+      aria-label={collapsed ? "Show Atlas controls" : "Hide Atlas controls"}
+      onclick={() => (collapsed = !collapsed)}>
+      {#if collapsed}<PanelLeftOpen size={16} />{:else}<PanelLeftClose size={16} />{/if}
+    </button>
+    <div class="sidebar-tabs" role="tablist" aria-label="Atlas tools">
+      {#each sidebarPanes as pane (pane.id)}
+        {@const badge = sidebarPaneBadge(pane.id)}
+        <button
+          type="button"
+          role="tab"
+          tabindex={sidebarPane === pane.id ? 0 : -1}
+          onkeydown={(event) => navigateTabs(event, pane.id)}
+          id={`${studioId}-atlas-tab-${pane.id}`}
+          aria-selected={sidebarPane === pane.id}
+          aria-controls={`${studioId}-atlas-pane-${pane.id}`}
+          class:active={sidebarPane === pane.id}
+          class:dirty={pane.id === "draw" && Boolean(overlayAuthoring?.dirty)}
+          onclick={() => void selectPane(pane.id)}>
+          {#if pane.id === "layers"}<Layers size={14} strokeWidth={1.8} />
+          {:else if pane.id === "places"}<MapPin size={14} strokeWidth={1.8} />
+          {:else if pane.id === "routes"}<Route size={14} strokeWidth={1.8} />
+          {:else if pane.id === "draw"}<Pencil size={14} strokeWidth={1.8} />
+          {:else}<Info size={14} strokeWidth={1.8} />{/if}
+          <span>{pane.label}</span>
+          {#if badge > 0}<em>{badge}</em>{/if}
+        </button>
+      {/each}
+    </div>
+
+    <button type="button" class="view-summary" title={viewSummary} onclick={() => void selectPane("layers")}
+      >{viewSummary}</button>
+  </div>
+  <div
+    class="body"
+    class:collapsed
+    inert={overlayAuthoring?.busy}
+    style={`--atlas-sidebar-width: ${shownSidebarWidth}px`}>
+    <aside id={studioId + "-controls"} class="atlas-sidebar" aria-label="Atlas Studio controls">
       {#if confirmCache}
         <div class="confirm" role="alertdialog" aria-labelledby="atlas-cache-title" aria-describedby="atlas-cache-copy">
           <strong id="atlas-cache-title">Regenerate disposable Atlas cache?</strong>
@@ -3664,34 +3757,176 @@ onDestroy(() => {
           </div>
         </div>
       {/if}
-      <div class="sidebar-tabs" role="tablist" aria-label="Atlas tools">
-        {#each sidebarPanes as pane (pane.id)}
-          {@const badge = sidebarPaneBadge(pane.id)}
-          <button
-            type="button"
-            role="tab"
-            id={`${studioId}-atlas-tab-${pane.id}`}
-            aria-selected={sidebarPane === pane.id}
-            aria-controls={`${studioId}-atlas-pane-${pane.id}`}
-            class:active={sidebarPane === pane.id}
-            class:dirty={pane.id === "draw" && Boolean(overlayAuthoring?.dirty)}
-            onclick={() => void selectPane(pane.id)}>
-            {#if pane.id === "layers"}<Layers size={14} strokeWidth={1.8} />
-            {:else if pane.id === "find"}<Search size={14} strokeWidth={1.8} />
-            {:else if pane.id === "draw"}<Pencil size={14} strokeWidth={1.8} />
-            {:else}<Info size={14} strokeWidth={1.8} />{/if}
-            <span>{pane.label}</span>
-            {#if badge > 0}<em>{badge}</em>{/if}
-          </button>
-        {/each}
-      </div>
-      <div class="sidebar-body" inert={linking || linkArming}>
+      <div class="sidebar-body" bind:this={sidebarBody} inert={linking || linkArming}>
+        <header class="sidebar-head" hidden={sidebarPane !== "layers"} inert={!!pending}>
+          <label class="style-field">
+            Style
+            <select
+              value={styleId}
+              onchange={(event) => {
+                selectStyle(event.currentTarget.value);
+                scheduleSession();
+              }}>
+              {#each styleGroups as group}
+                <optgroup label={group.question}>
+                  {#each group.styles as style}
+                    <option value={style.styleId}>{styleLabel(style.styleId)} · zoom {style.maxZoom}</option>
+                  {/each}
+                </optgroup>
+              {/each}
+            </select>
+          </label>
+          {#if (capabilities?.presets.length ?? 0) > 0}
+            <label class="style-field">
+              Preset
+              <select
+                onchange={(event) => {
+                  void applyPreset(event.currentTarget.value);
+                  event.currentTarget.value = "";
+                }}>
+                <option value="">Saved presets</option>
+                {#each capabilities?.presets ?? [] as preset}
+                  <option value={preset.id}>{preset.name}</option>
+                {/each}
+              </select>
+            </label>
+          {/if}
+          {#if terrainStyle}
+            <label
+              class="style-field"
+              title="Orbital months follow solar longitude. Seasons reverse across the equator. River sizes are orbital means.">
+              Season
+              <select
+                aria-label="Season"
+                disabled={Boolean(terrainStyle.fixedMonth)}
+                value={String(selectedMonth)}
+                onchange={(event) => {
+                  seasonMonth = Number(event.currentTarget.value);
+                  void openSession();
+                }}>
+                <option value="0">Annual overview</option>
+                {#each ORBITAL_MONTHS as label, i}
+                  <option value={String(i + 1)}>{label}</option>
+                {/each}
+              </select>
+            </label>
+          {/if}
+          {#if timeKind === "physical-offset-year"}
+            <EpochControl value={offsetYears} oncommit={setOffsetYears} />
+          {/if}
+          {#if capabilities?.timeModes.includes("calendar-year")}
+            <div class="time-row">
+              <label>
+                Time
+                <select
+                  aria-label="Time mode"
+                  value={timeKind}
+                  onchange={(event) => {
+                    timeKind = event.currentTarget.value === "calendar-year" ? "calendar-year" : "physical-offset-year";
+                    changeTime();
+                  }}>
+                  <option value="physical-offset-year">Physical offset</option>
+                  <option value="calendar-year">Authored year</option>
+                </select>
+              </label>
+              {#if timeKind === "calendar-year"}
+                <label>
+                  Year
+                  <input aria-label="Authored year" type="number" bind:value={authoredYear} oninput={changeTime} />
+                </label>
+              {/if}
+            </div>
+          {/if}
+        </header>
+
+        <div
+          hidden={sidebarPane !== "places"}
+          id={`${studioId}-atlas-pane-places`}
+          role="tabpanel"
+          aria-labelledby={`${studioId}-atlas-tab-places`}>
+          <FindPlacePanel
+            variant="studio"
+            disabled={loading || !epochReady()}
+            searching={findPlaceSearching}
+            error={findPlaceError}
+            result={findPlaceResult}
+            selectedId={findPlaceSelectedId}
+            onsearch={(query) => void runFindPlace(query)}
+            onselect={selectFindPlace}
+            onpin={pinFindPlace}
+            onclear={clearFindPlace} />
+        </div>
+        <div
+          hidden={sidebarPane !== "routes"}
+          id={`${studioId}-atlas-pane-routes`}
+          role="tabpanel"
+          aria-labelledby={`${studioId}-atlas-tab-routes`}>
+          <RouteSuggestPanel
+            variant="studio"
+            disabled={loading || !epochReady()}
+            searching={routeSearching}
+            error={routeError}
+            arming={routingArming}
+            startPicked={Boolean(routingStart)}
+            start={routingStart}
+            end={routingEnd}
+            result={routeResult}
+            selectedId={routeSelectedId}
+            onarm={armRouting}
+            onselect={selectRoute}
+            onaccept={acceptRoute}
+            oncancel={() => (routingArming ? void finishTool() : clearRouting())} />
+        </div>
         {#if sidebarPane === "layers"}
           <div
             class="sidebar-pane"
             id={`${studioId}-atlas-pane-layers`}
             role="tabpanel"
             aria-labelledby={`${studioId}-atlas-tab-layers`}>
+            {#if legend}
+              {@const reading = surface?.terrainClimate?.thematic}
+              <section class="theme-key" aria-label="Map legend">
+                <strong>{legend.title}{legend.unit ? " · " + legend.unit : ""}</strong>
+                <span class="key-reading">
+                  {#if reading}
+                    <i style:background={`rgb(${reading.color.join(",")})`}></i>
+                    {picked ? "Selected" : "Sample"} · {reading.value}
+                  {:else if sampledPoint}No reading here
+                  {:else}Select a spot to see its value{/if}
+                </span>
+                {#if legend.stops.length}
+                  <div class="key-stops">
+                    {#each legend.stops as [label, color]}
+                      <span><i style:background={`rgb(${color.join(",")})`}></i>{label}</span>
+                    {/each}
+                  </div>
+                {/if}
+                {#if legend.classes.length}
+                  <div class="key-classes">
+                    {#each legend.classes as [label, color]}
+                      <span><i style:background={`rgb(${color.join(",")})`}></i>{titleCase(label)}</span>
+                    {/each}
+                  </div>
+                {/if}
+              </section>
+            {/if}
+            {#if displayedStyle && visibleRoles.has("sea-temperature") && session?.activeLayerIds.includes("sea-temperature")}
+              {@const sea = surface?.terrainClimate?.marine?.temperatureCentiC}
+              <strong
+                >Sea temperature · {sea != null
+                  ? formatTemperature(sea)
+                  : session?.emptyTerrainLayers?.includes("sea-temperature")
+                    ? "No ocean at this epoch"
+                    : sampledPoint
+                      ? "No reading here"
+                      : "Select a spot"}</strong>
+              <div
+                class="sea-scale"
+                role="img"
+                aria-label="Estimated sea temperature in degrees Celsius, from −3 or colder through 12 and 27 to 45 or warmer">
+                <span>≤ −3°</span><span>12°</span><span>27°</span><span>≥ 45 °C</span>
+              </div>
+            {/if}
             {#if styleChoice && styleId !== TERRAIN_IMAGERY_STYLE_ID && styleId !== TERRAIN_RELIEF_STYLE_ID && !styleChoice.terrainOnly}
               <button
                 type="button"
@@ -3719,7 +3954,6 @@ onDestroy(() => {
                 if (terrainRows.some((row) => row.id === id)) {
                   terrainRows = toggleLayer(terrainRows, id);
                   if (["sea-temperature", "no-ice", "no-hillshade", "labels"].includes(id)) {
-                    if (debounce) clearTimeout(debounce);
                     void openSession();
                     return;
                   }
@@ -3734,103 +3968,6 @@ onDestroy(() => {
                 layers = layers.map((layer) => (layer.id === id ? { ...layer, enabled: !layer.enabled } : layer));
                 scheduleSession();
               }} />
-            {#if legend}
-              <section class="theme-key" aria-label="Map legend">
-                <strong>{legend.title}{legend.unit ? " · " + legend.unit : ""}</strong>
-                {#if legend.stops.length}
-                  <div class="key-stops">
-                    {#each legend.stops as [label, color]}
-                      <span><i style:background={`rgb(${color.join(",")})`}></i>{label}</span>
-                    {/each}
-                  </div>
-                {/if}
-                {#if legend.classes.length}
-                  <div class="key-classes">
-                    {#each legend.classes as [label, color]}
-                      <span><i style:background={`rgb(${color.join(",")})`}></i>{titleCase(label)}</span>
-                    {/each}
-                  </div>
-                {/if}
-              </section>
-            {/if}
-            {#if terrainStyle && visibleRoles.has("sea-temperature")}
-              <div
-                class="sea-scale"
-                role="img"
-                aria-label="Estimated sea temperature in degrees Celsius, from −3 or colder through 12 and 27 to 45 or warmer">
-                <span>≤ −3°</span><span>12°</span><span>27°</span><span>≥ 45 °C</span>
-              </div>
-            {/if}
-          </div>
-        {:else if sidebarPane === "find"}
-          <div
-            class="sidebar-pane find-pane"
-            id={`${studioId}-atlas-pane-find`}
-            role="tabpanel"
-            aria-labelledby={`${studioId}-atlas-tab-find`}>
-            <div class="find-topics" role="tablist" aria-label="Search">
-              <button
-                type="button"
-                role="tab"
-                id={`${studioId}-atlas-find-places`}
-                aria-selected={findTopic === "places"}
-                aria-controls={`${studioId}-atlas-find-places-panel`}
-                class:active={findTopic === "places"}
-                onclick={() => void selectPane("find", "places")}>
-                <MapPin size={13} strokeWidth={1.8} />
-                Places
-                {#if findPlaceResult}<em>{findPlaceResult.candidateCount}</em>{/if}
-              </button>
-              <button
-                type="button"
-                role="tab"
-                id={`${studioId}-atlas-find-routes`}
-                aria-selected={findTopic === "routes"}
-                aria-controls={`${studioId}-atlas-find-routes-panel`}
-                class:active={findTopic === "routes"}
-                onclick={() => void selectPane("find", "routes")}>
-                <Route size={13} strokeWidth={1.8} />
-                Routes
-                {#if routeResult}<em>{routeResult.suggestionCount}</em>{/if}
-              </button>
-            </div>
-            {#if findTopic === "places"}
-              <div
-                id={`${studioId}-atlas-find-places-panel`}
-                role="tabpanel"
-                aria-labelledby={`${studioId}-atlas-find-places`}>
-                <FindPlacePanel
-                  variant="studio"
-                  disabled={loading}
-                  searching={findPlaceSearching}
-                  error={findPlaceError}
-                  result={findPlaceResult}
-                  selectedId={findPlaceSelectedId}
-                  onsearch={(query) => void runFindPlace(query)}
-                  onselect={selectFindPlace}
-                  onpin={pinFindPlace}
-                  onclear={clearFindPlace} />
-              </div>
-            {:else}
-              <div
-                id={`${studioId}-atlas-find-routes-panel`}
-                role="tabpanel"
-                aria-labelledby={`${studioId}-atlas-find-routes`}>
-                <RouteSuggestPanel
-                  variant="studio"
-                  disabled={loading}
-                  searching={routeSearching}
-                  error={routeError}
-                  arming={routingArming}
-                  startPicked={Boolean(routingStart)}
-                  result={routeResult}
-                  selectedId={routeSelectedId}
-                  onarm={armRouting}
-                  onselect={selectRoute}
-                  onaccept={acceptRoute}
-                  oncancel={() => (routingArming ? void finishTool() : clearRouting())} />
-              </div>
-            {/if}
           </div>
         {:else if sidebarPane === "draw"}
           <div
@@ -3865,7 +4002,7 @@ onDestroy(() => {
               <p class="pane-empty">This map has no overlay authoring session.</p>
             {/if}
           </div>
-        {:else}
+        {:else if sidebarPane === "inspect"}
           <div
             class="sidebar-pane inspect-pane"
             id={`${studioId}-atlas-pane-inspect`}
@@ -3943,7 +4080,7 @@ onDestroy(() => {
                   <li>Arrows pan (Shift for a larger step)</li>
                   <li>+ / − zoom</li>
                   <li>Home or 0 resets the view</li>
-                  <li>Enter inspects the map center</li>
+                  <li>Enter inspects the map center or sets the next route point</li>
                   <li>Escape clears inspection, drawing, or suggested routing</li>
                   <li>⌘/Ctrl+Z undo overlay edits</li>
                   <li>⌘/Ctrl+S save overlay edits</li>
@@ -3973,100 +4110,110 @@ onDestroy(() => {
       aria-orientation="vertical"
       aria-label="Resize Atlas sidebar"
       aria-valuemin={SIDEBAR_MIN}
-      aria-valuemax={SIDEBAR_MAX}
-      aria-valuenow={sidebarWidth}
+      aria-valuemax={maxSidebarWidth}
+      aria-valuenow={shownSidebarWidth}
       title="Drag to resize · Double-click to reset"
       onpointerdown={startSidebarResize}
       ondblclick={() => setSidebarWidth(SIDEBAR_DEFAULT)}
       onkeydown={onSidebarResizeKey}></button>
     <div class="frame">
-      {#if error}
-        {@const diagnostic = explainStudioError(error)}
-        <p class="error" role="alert">
-          <strong>{diagnostic.title}</strong>
-          <span>{diagnostic.action}</span>
-          {#if diagnostic.code}<code>{diagnostic.code}</code>{/if}
-          <button
-            type="button"
-            onclick={async () => {
-              if (await finishTool()) void openSession();
-            }}>Retry</button>
-        </p>
-      {:else if stale}
-        {@const diagnostic = explainStudioError(
-          stale.includes("atlas.studio.stale") ? stale : `atlas.studio.stale: ${stale}`,
-        )}
-        <p class="stale" role="status">
-          <strong>{diagnostic.title}</strong>
-          <span>{diagnostic.action}</span>
-          {#if diagnostic.code}<code>{diagnostic.code}</code>{/if}
-          <button
-            type="button"
-            onclick={async () => {
-              if (await finishTool()) void openSession();
-            }}>Refresh Atlas</button>
-        </p>
-      {:else if loading}
-        <div class="map-busy" role="status">
-          <strong>{stage}</strong>
+      <div class="map-space">
+        {#if error}
+          {@const diagnostic = explainStudioError(error)}
+          <p class="error" role="alert">
+            <strong>{diagnostic.title}</strong>
+            <span>{diagnostic.action}</span>
+            {#if diagnostic.code}<code>{diagnostic.code}</code>{/if}
+            <button
+              type="button"
+              onclick={async () => {
+                if (await finishTool()) void openSession();
+              }}>Retry</button>
+          </p>
+        {:else if stale}
+          {@const diagnostic = explainStudioError(
+            stale.includes("atlas.studio.stale") ? stale : `atlas.studio.stale: ${stale}`,
+          )}
+          <p class="stale" role="status">
+            <strong>{diagnostic.title}</strong>
+            <span>{diagnostic.action}</span>
+            {#if diagnostic.code}<code>{diagnostic.code}</code>{/if}
+            <button
+              type="button"
+              onclick={async () => {
+                if (await finishTool()) void openSession();
+              }}>Refresh Atlas</button>
+          </p>
+        {:else if loading}
+          <div class="map-busy" role="status">
+            <strong>{stage}</strong>
+          </div>
+        {/if}
+        <!-- OpenLayers owns pointer events and Studio provides keyboard navigation on this surface. -->
+        <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+        <div
+          class="viewport"
+          role="application"
+          id={studioId + "-atlas-studio-map"}
+          bind:this={host}
+          tabindex="0"
+          aria-label="Atlas Studio map"
+          aria-keyshortcuts="ArrowLeft ArrowRight ArrowUp ArrowDown + - Home Enter Escape">
         </div>
-      {/if}
-      <!-- OpenLayers owns pointer events and Studio provides keyboard navigation on this surface. -->
-      <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-      <div
-        class="viewport"
-        role="application"
-        id={studioId + "-atlas-studio-map"}
-        bind:this={host}
-        tabindex="0"
-        aria-label="Atlas Studio map"
-        aria-keyshortcuts="ArrowLeft ArrowRight ArrowUp ArrowDown + - Home Enter Escape">
-      </div>
-      <MapViewControls
-        zoom={viewZoom}
-        min={worldMinZoom}
-        max={session?.maxZoom ?? 8}
-        onzoom={setViewZoom}
-        onpan={shiftMap} />
-      {#if linking && linkAnchor}
-        <MapLocationLinkPanel
-          {mapId}
-          bind:anchor={linkAnchor}
-          arming={linkArming}
-          onclose={() => closeLinkPanel(true)}
-          seedName={overlayLinkSeedName}
-          seedRole={overlayLinkSeedRole}
-          onlinked={() => void onPlaceLinked()}
-          onresnap={() => {
-            linkArming = true;
-            host?.focus();
-          }} />
-      {/if}
-      {#if routingArming || linkArming || overlayTool !== "select"}
-        <div class="pick-arming" role="status">
-          <span>
-            {#if routingArming}
-              <strong>Land route</strong> · {routingStart ? "Click the end on land" : "Click the start on land"}
-            {:else if linkArming}
-              <strong>Location link</strong> · Click the target point
-            {:else}
-              <strong>{activeOverlay?.name}</strong> ·
-              {#if overlayTool === "polygon"}
-                Click to add vertices. Double-click to finish
-              {:else if overlayTool === "freehand"}
-                Drag to draw. Release to finish
-              {:else if landmassSelection}
-                Choose Add to overlay or New overlay in Draw
+        <MapViewControls
+          zoom={viewZoom}
+          min={worldMinZoom}
+          max={session?.maxZoom ?? 8}
+          onzoom={setViewZoom}
+          onfit={resetView}
+          onpan={shiftMap} />
+        {#if linking && linkAnchor}
+          <MapLocationLinkPanel
+            {mapId}
+            bind:anchor={linkAnchor}
+            arming={linkArming}
+            onclose={() => closeLinkPanel(true)}
+            seedName={overlayLinkSeedName}
+            seedRole={overlayLinkSeedRole}
+            onlinked={() => void onPlaceLinked()}
+            onresnap={() => {
+              linkArming = true;
+              host?.focus();
+            }} />
+        {/if}
+        {#if routingArming}
+          <span class="route-centre" aria-hidden="true"></span>
+        {/if}
+        {#if routingArming || linkArming || overlayTool !== "select"}
+          <div class="pick-arming" role="status">
+            <span>
+              {#if routingArming}
+                <strong>Land route</strong> · {routingStart ? "Click the end on land" : "Click the start on land"} or press
+                Enter at the centre
+              {:else if linkArming}
+                <strong>Location link</strong> · Click the target point
               {:else}
-                Click land to select a landmass
+                <strong>{activeOverlay?.name}</strong> ·
+                {#if overlayTool === "polygon"}
+                  Click to add vertices. Double-click to finish
+                {:else if overlayTool === "freehand"}
+                  Drag to draw. Release to finish
+                {:else if landmassSelection}
+                  Choose Add to overlay or New overlay in Draw
+                {:else}
+                  Click land to select a landmass
+                {/if}
               {/if}
-            {/if}
-          </span>
-          <button type="button" onclick={() => void finishTool()}>Cancel · Esc</button>
-        </div>
-      {:else if routeSearching}
-        <p class="pick-arming" role="status">Finding land routes…</p>
-      {/if}
+            </span>
+            <button type="button" onclick={() => void finishTool()}>Cancel · Esc</button>
+          </div>
+        {:else if routeSearching}
+          <p class="pick-arming" role="status">Finding land routes…</p>
+        {/if}
+        {#if picked && !error && !stale}
+          <span class="spot-marker" style:left={picked.pixelX + "px"} style:top={picked.pixelY + "px"}></span>
+        {/if}
+      </div>
       {#if picked && !error && !stale}
         <div
           class="pick-overlay"
@@ -4257,10 +4404,42 @@ onDestroy(() => {
 .body {
   flex: 1;
   display: grid;
-  grid-template-columns: var(--atlas-sidebar-width, 312px) 6px minmax(0, 1fr);
+  grid-template-columns: var(--atlas-sidebar-width) 6px minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
   min-height: 0;
   height: 100%;
   width: 100%;
+}
+.sidebar-head[hidden],
+.body.collapsed .atlas-sidebar,
+.body.collapsed .sidebar-resizer {
+  display: none;
+}
+.body.collapsed {
+  grid-template-columns: minmax(0, 1fr);
+}
+@container (max-width:690px) {
+  .body:not(.collapsed) {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 56fr) minmax(0, 44fr);
+  }
+  .body .frame {
+    grid-row: 1;
+  }
+  .body .atlas-sidebar {
+    border-top: 1px solid #405047;
+  }
+  .body .sidebar-resizer,
+  .body .sidebar-foot {
+    display: none;
+  }
+}
+.key-reading {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: #f4dbb5;
+  font-variant-numeric: tabular-nums;
 }
 .sidebar-resizer {
   width: 6px;
@@ -4346,30 +4525,12 @@ onDestroy(() => {
 .sidebar-head {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  max-height: 60%;
-  overflow-y: auto;
+  margin: -10px -12px 10px;
   gap: 10px;
   padding: 12px 12px 10px;
   border-bottom: 1px solid rgb(255 255 255 / 8%);
   background: #1b2822;
 }
-.sidebar-brand {
-  display: grid;
-  gap: 1px;
-}
-.sidebar-brand span {
-  font-size: 10px;
-  font-weight: 700;
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
-  color: #d5ab6c;
-}
-.sidebar-brand strong {
-  font-size: 14px;
-  font-weight: 700;
-  letter-spacing: -0.01em;
-}
-.style-field,
 .atlas-sidebar label,
 .time-row label {
   display: grid;
@@ -4412,94 +4573,95 @@ onDestroy(() => {
   letter-spacing: 0;
   font-weight: 500;
 }
-.epoch-card {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) 5.6em;
-  gap: 6px 8px;
-  align-items: center;
-  padding: 8px;
-  border: 1px solid rgb(255 255 255 / 8%);
-  border-radius: 10px;
-  background: rgb(0 0 0 / 18%);
-}
-.epoch-copy {
-  grid-column: 1 / -1;
+.tool-strip {
   display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 8px;
-}
-.epoch-copy span {
-  font-size: 10px;
-  font-weight: 700;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-  color: #b8c8bc;
-}
-.epoch-copy strong {
-  font-size: 11px;
-  font-weight: 600;
-  color: #edf2ec;
-}
-.epoch-card input[type="range"] {
-  width: 100%;
-  accent-color: #d5ab6c;
-}
-.epoch-year {
-  width: 100%;
-  border: 1px solid var(--theme-neutral-border-strong, #405047);
-  border-radius: 6px;
-  padding: 4px 5px;
-  background: #0f1a16;
-  color: #edf2ec;
-  font: 12px system-ui;
-  font-variant-numeric: tabular-nums;
-  text-align: right;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  background: #1b2822;
+  padding: 5px 8px;
+  border-bottom: 1px solid #36483f;
 }
 .sidebar-tabs {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  display: flex;
+  flex-wrap: wrap;
   gap: 2px;
-  padding: 8px 8px 0;
-  background: #1b2822;
 }
-.sidebar-tabs button {
+.tool-strip button {
   position: relative;
-  display: grid;
-  justify-items: center;
-  gap: 3px;
-  min-height: 44px;
-  padding: 6px 4px 7px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-height: 32px;
+  padding: 4px 9px;
   border: 0;
-  border-radius: 9px 9px 0 0;
+  border-radius: 6px;
   background: transparent;
-  color: #aebdb1;
-  font: 650 10px/1.1 system-ui;
-  letter-spacing: 0.02em;
+  color: #c1cfc5;
+  font: 600 12px/1.3 system-ui;
 }
-.sidebar-tabs button:hover {
+.tool-strip .toggle-controls {
+  background: #304139;
+  color: #edf2ec;
+}
+.tool-strip .view-summary {
+  margin-left: auto;
+  font-weight: 500;
+  min-height: 24px;
+  overflow-wrap: anywhere;
+}
+@container (max-width: 810px) {
+  .tool-strip {
+    gap: 2px;
+  }
+  .tool-strip .view-summary {
+    font-size: 11px;
+    min-height: 20px;
+    padding: 2px 6px;
+  }
+  .sidebar-tabs button {
+    padding: 4px 6px;
+  }
+}
+@container (max-width: 490px) {
+  .tool-strip .view-summary {
+    flex-basis: 100%;
+    justify-content: flex-start;
+  }
+  .sidebar-tabs {
+    flex: 1;
+    justify-content: space-evenly;
+  }
+  .sidebar-tabs button {
+    font-size: 11px;
+    padding: 4px 3px;
+  }
+  .sidebar-tabs button :global(svg),
+  .sidebar-tabs button em {
+    display: none;
+  }
+}
+.tool-strip button:hover {
   color: #edf2ec;
   background: rgb(255 255 255 / 5%);
 }
 .sidebar-tabs button.active {
   background: #15211d;
   color: #edf2ec;
-  box-shadow: inset 0 2px 0 #d5ab6c;
+  box-shadow: inset 0 -2px 0 #d5ab6c;
 }
 .sidebar-tabs button.dirty::after {
   content: "";
   position: absolute;
-  top: 6px;
-  right: 8px;
+  top: 1px;
+  right: 1px;
   width: 6px;
   height: 6px;
   border-radius: 50%;
   background: #d5ab6c;
 }
 .sidebar-tabs em {
-  position: absolute;
-  top: 4px;
-  right: 6px;
   min-width: 14px;
   height: 14px;
   padding: 0 4px;
@@ -4518,51 +4680,10 @@ onDestroy(() => {
   background: #15211d;
 }
 .sidebar-pane,
-.find-pane,
 .inspect-pane {
   display: grid;
   gap: 12px;
   align-content: start;
-}
-.find-topics {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 6px;
-}
-.find-topics button {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  min-height: 32px;
-  padding: 4px 8px;
-  border: 1px solid var(--theme-neutral-border-strong, #405047);
-  border-radius: 8px;
-  background: #0f1a16;
-  color: #aebdb1;
-  font: 650 11px/1.1 system-ui;
-  cursor: pointer;
-  transition:
-    background 180ms ease,
-    border-color 180ms ease,
-    color 180ms ease;
-}
-.find-topics button.active {
-  border-color: #d5ab6c;
-  background: rgb(213 171 108 / 16%);
-  color: #edf2ec;
-}
-.find-topics em {
-  min-width: 14px;
-  height: 14px;
-  padding: 0 4px;
-  border-radius: 999px;
-  background: #d5ab6c;
-  color: #1b2822;
-  font: 700 9px/14px system-ui;
-  font-style: normal;
-  font-variant-numeric: tabular-nums;
 }
 .pane-empty {
   margin: 0;
@@ -4637,9 +4758,34 @@ onDestroy(() => {
   position: relative;
   display: flex;
   min-width: 0;
-  min-height: 360px;
-  height: 100%;
+  min-height: 0;
+  container-type: inline-size;
+  flex-direction: column;
   background: #0d1b2a;
+}
+.map-space {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+.route-centre {
+  left: 50%;
+  top: 50%;
+  background: radial-gradient(circle, #fff 1px, #172920 2px, transparent 3px);
+}
+.route-centre,
+.spot-marker {
+  position: absolute;
+  pointer-events: none;
+  transform: translate(-50%, -50%);
+  width: 12px;
+  height: 12px;
+  border: 2px solid white;
+  border-radius: 50%;
+  box-shadow:
+    0 0 0 2px #172920,
+    inset 0 0 0 1px #172920;
 }
 .pick-overlay {
   position: absolute;
@@ -4655,6 +4801,8 @@ onDestroy(() => {
   color: #edf2ec;
   font: 12px/1.4 system-ui;
   box-shadow: 0 8px 24px rgb(0 0 0 / 45%);
+  max-height: calc(100% - 24px);
+  overflow: auto;
   transform: translate(12px, -50%);
 }
 .pick-close {
@@ -4670,6 +4818,26 @@ onDestroy(() => {
 }
 .pick-overlay.flip {
   transform: translate(calc(-100% - 12px), -50%);
+}
+@container (max-width:610px) {
+  .map-space :global(.map-link-panel) {
+    top: 8px;
+    max-height: calc(100% - 16px);
+  }
+  .map-space :global(.pan-pad) {
+    display: none;
+  }
+  .frame .pick-overlay {
+    position: relative;
+    left: auto !important;
+    top: auto !important;
+    transform: none;
+    max-width: 100%;
+    max-height: 40%;
+    overflow: auto;
+    border-radius: 0;
+    box-shadow: none;
+  }
 }
 .pick-overlay span {
   color: #b8c8bc;
@@ -4919,6 +5087,8 @@ button {
   display: grid;
   gap: 4px;
   max-width: min(420px, calc(100% - 24px));
+  max-height: calc(100% - 24px);
+  overflow: auto;
 }
 .error button,
 .stale button {

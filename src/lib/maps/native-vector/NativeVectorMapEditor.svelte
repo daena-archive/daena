@@ -104,7 +104,8 @@ import {
   offsetGeometry,
   selectedMetadataSnapshot,
 } from "./feature-utils";
-import { EPOCH_MAX, EPOCH_MIN, EPOCH_STEP, clampEpoch, formatEpoch, parseEpochYears } from "./epoch-utils";
+import { formatEpoch } from "./epoch-utils";
+import EpochControl from "./EpochControl.svelte";
 import { wrapGeographicGeometry, wrapLongitude } from "../editor/coordinate-space";
 import { paintPhysicalSurface, type PhysicalRasterPaintOptions } from "../physical/raster";
 import type { ExportSelection } from "../atlas/layer-selection.ts";
@@ -297,7 +298,8 @@ let immutablePhysicalLayerIds = $state<Set<string>>(new Set());
 let epochOffsetYears = $state(0);
 let appliedEpochOffsetYears = $state(0);
 let epochBusy = $state(false);
-let epochNotice = $state("");
+let epochError = $state("");
+const epochPending = $derived(epochOffsetYears !== appliedEpochOffsetYears);
 let epochPhase = $state("");
 let epochProgress = $state<{ completed: number; total: number } | null>(null);
 let activeEpochRequestId = "";
@@ -366,8 +368,6 @@ const landmassWorldKey = $derived(
   ),
 );
 let historyCollapsed = $state(true);
-let epochEra = $state<"past" | "future">("past");
-let epochYearsAbs = $state(0);
 let sidebarWidth = $state(300);
 let detachLayerId = $state<string | null>(null);
 let detachError = $state("");
@@ -1212,7 +1212,9 @@ function destroyEditor() {
 let mountingEditor = false;
 let mountingPhysicalEditor = $state(false);
 
-const mapViewLoading = $derived(busy || epochBusy || mountingPhysicalEditor || (studioOpen && studioLoading));
+const mapViewLoading = $derived(
+  busy || epochBusy || epochPending || mountingPhysicalEditor || (studioOpen && studioLoading),
+);
 
 async function ensurePhysicalEditorMounted() {
   await tick();
@@ -1262,7 +1264,7 @@ async function finishPhysicalTool() {
 
 async function setStudioOpen(next: boolean) {
   if (next === studioOpen) return true;
-  if (busy || epochBusy || loadFailed || (next && picking)) return false;
+  if (busy || epochBusy || epochPending || loadFailed || (next && picking)) return false;
   if (next && !(await finishPhysicalTool())) return false;
   if (!next && studioApi && !(await studioApi.finishTool())) return false;
   if (next) {
@@ -1288,7 +1290,11 @@ async function setStudioOpen(next: boolean) {
     if (physicalSpot && (!camera || atPolarLimit)) {
       defaultView = { center: physicalSpot, zoom: camera?.zoom ?? Math.max(4, defaultView.zoom), rotation: 0 };
     } else if (camera) {
-      defaultView = { center: [wrapLongitude(camera.center[0]), camera.center[1]], zoom: camera.zoom, rotation: 0 };
+      defaultView = {
+        center: [wrapLongitude(camera.center[0]), camera.center[1]],
+        zoom: Math.max(0, camera.zoom),
+        rotation: 0,
+      };
     }
     mountingPhysicalEditor = true;
   }
@@ -1312,26 +1318,9 @@ async function retryAtlas() {
   }
 }
 
-function syncEpochFields(offset: number) {
-  epochOffsetYears = offset;
-  epochYearsAbs = Math.abs(offset);
-  if (offset < 0) epochEra = "past";
-  else if (offset > 0) epochEra = "future";
-}
-
 function commitEpoch(offset: number) {
   if (busy || epochBusy || dirty) return;
-  const next = clampEpoch(offset);
-  syncEpochFields(next);
-  scheduleEpoch(next);
-}
-
-function commitEpochFromExact(absYears: number, era: "past" | "future") {
-  if (busy || epochBusy || dirty) return;
-  const magnitude = Math.max(0, Math.round(Number.isFinite(absYears) ? absYears : 0));
-  epochYearsAbs = magnitude;
-  epochEra = era;
-  commitEpoch(era === "past" ? -magnitude : magnitude);
+  scheduleEpoch(offset);
 }
 
 function startSidebarResize(event: PointerEvent) {
@@ -1410,35 +1399,36 @@ function applyHistoricalProducts(products: PhysicalHistoricalProducts) {
   rebuildPhysicalRaster();
   epochOffsetYears = products.epochOffsetYears;
   appliedEpochOffsetYears = products.epochOffsetYears;
-  syncEpochFields(products.epochOffsetYears);
   draft = renderedCollection(commandStack.document.collection);
   editor?.syncDocument(draft, layers, runtimeLayerRasters());
   editor?.syncBackgrounds(runtimeBackgrounds());
 }
 
 async function loadPhysicalEpoch(offset: number) {
-  if (!mapId || !physicalMap || commandStack?.isDirty()) return;
+  if (!mapId || !physicalMap || studioOpen || busy || commandStack?.isDirty()) {
+    epochOffsetYears = appliedEpochOffsetYears;
+    return;
+  }
   const request = ++epochRequest;
   const requestId = crypto.randomUUID();
   activeEpochRequestId = requestId;
   epochBusy = true;
   epochPhase = "Starting historical derivation";
   epochProgress = { completed: 0, total: 1 };
-  epochNotice = "Deriving climate, water, and geography…";
+  epochError = "";
   try {
     const products = await project.physicalMapDerivedEpoch(mapId, offset, requestId);
     if (request !== epochRequest) return;
-    applyHistoricalProducts(products);
-    epochNotice = `Showing ${formatEpoch(products.epochOffsetYears)} · deterministic derived playback`;
+    if (commandStack && !commandStack.isDirty()) applyHistoricalProducts(products);
+    else epochOffsetYears = appliedEpochOffsetYears;
     epochPhase = "";
     epochProgress = null;
   } catch (cause) {
     if (request !== epochRequest) return;
     epochOffsetYears = appliedEpochOffsetYears;
-    syncEpochFields(appliedEpochOffsetYears);
     epochPhase = "";
     epochProgress = null;
-    epochNotice = cause instanceof Error ? cause.message : String(cause);
+    epochError = cause instanceof Error ? cause.message : String(cause);
   } finally {
     if (request === epochRequest) epochBusy = false;
   }
@@ -1492,7 +1482,12 @@ async function materializePhysicalEvents() {
 
 function scheduleEpoch(offset: number) {
   epochOffsetYears = offset;
+  epochError = "";
   if (epochTimer) clearTimeout(epochTimer);
+  if (offset === appliedEpochOffsetYears) {
+    epochTimer = undefined;
+    return;
+  }
   epochTimer = setTimeout(() => {
     epochTimer = undefined;
     void loadPhysicalEpoch(offset);
@@ -1620,6 +1615,10 @@ async function load() {
   const generation = ++loadGeneration;
   pinRequest += 1;
   epochRequest += 1;
+  if (epochTimer) clearTimeout(epochTimer);
+  epochTimer = undefined;
+  epochOffsetYears = appliedEpochOffsetYears;
+  epochError = "";
   epochBusy = false;
   epochPhase = "";
   epochProgress = null;
@@ -1695,7 +1694,7 @@ async function load() {
         "volcanic-hazard",
         "volcanic-centers",
       ]);
-      syncEpochFields(0);
+
       const requestId = crypto.randomUUID();
       activeEpochRequestId = requestId;
       epochBusy = true;
@@ -1710,7 +1709,6 @@ async function load() {
         layers,
         collection,
       });
-      epochNotice = `Showing ${formatEpoch(historical.epochOffsetYears)} · deterministic derived playback`;
       physicalHydrology = historical.hydrology;
       physicalClimate = historical.climate;
       physicalHazards = historical.hazards;
@@ -1721,7 +1719,6 @@ async function load() {
     } else {
       immutablePhysicalLayerIds = new Set();
       derivedPhysical = { type: "FeatureCollection", features: [] };
-      epochNotice = "";
       resetCommandStack({
         descriptor: mapField?.value ?? {},
         layers,
@@ -1816,7 +1813,7 @@ async function toggleExport() {
     atlasOpen = false;
     return;
   }
-  if (busy || loadFailed || picking) return;
+  if (busy || epochBusy || epochPending || loadFailed || picking) return;
   const generation = loadGeneration;
   if (studioOpen && studioApi?.pendingTask()) return;
   if (!studioOpen && physicalTask() && !(await finishPhysicalTool())) return;
@@ -3020,7 +3017,12 @@ onMount(() => {
               : dirty
                 ? "Save changes and preview export"
                 : "Export atlas"}
-            disabled={busy || loadFailed || picking || (studioOpen && !!studioApi?.pendingTask())}
+            disabled={busy ||
+              epochBusy ||
+              epochPending ||
+              loadFailed ||
+              picking ||
+              (studioOpen && !!studioApi?.pendingTask())}
             onclick={() => void toggleExport()}><Download {...iconProps} /></button>
         {/if}
         <button
@@ -3102,7 +3104,7 @@ onMount(() => {
     {#if atlasOpen && mapId}
       <AtlasRenderPanel
         {mapId}
-        {epochOffsetYears}
+        epochOffsetYears={appliedEpochOffsetYears}
         viewerLayers={layers}
         seed={studioExport}
         {lastExportSelection}
@@ -4201,38 +4203,13 @@ onMount(() => {
                 onpan={(x, y) => editor?.panCardinal(x > 0 ? 1 : x < 0 ? -1 : 0, y > 0 ? 1 : y < 0 ? -1 : 0)} />
             {/if}
             <div class="epoch-panel">
-              <div class="epoch-control" aria-label="World epoch">
-                <input
-                  id="physical-epoch"
-                  type="range"
-                  min={EPOCH_MIN}
-                  max={EPOCH_MAX}
-                  step={EPOCH_STEP}
-                  value={epochOffsetYears}
-                  aria-label="Epoch offset"
-                  disabled={busy || epochBusy || dirty || mountingPhysicalEditor}
-                  oninput={(event) => commitEpoch(clampEpoch(Number(event.currentTarget.value), EPOCH_STEP))} />
-                <input
-                  class="epoch-year"
-                  type="text"
-                  inputmode="numeric"
-                  autocomplete="off"
-                  spellcheck="false"
-                  value={epochYearsAbs.toLocaleString("en-US")}
-                  aria-label="Years from epoch"
-                  disabled={busy || epochBusy || dirty || mountingPhysicalEditor}
-                  onchange={(event) => commitEpochFromExact(parseEpochYears(event.currentTarget.value), epochEra)} />
-                <span>
-                  {#if epochOffsetYears === 0}
-                    at epoch
-                  {:else if epochOffsetYears < 0}
-                    years before epoch
-                  {:else}
-                    years after epoch
-                  {/if}
-                </span>
-              </div>
-              {#if dirty}
+              <EpochControl
+                value={epochOffsetYears}
+                disabled={busy || epochBusy || dirty || mountingPhysicalEditor}
+                oncommit={commitEpoch} />
+              {#if epochError && !dirty}
+                <p class="epoch-dirty-hint" role="alert">{epochError}</p>
+              {:else if dirty}
                 <p class="epoch-dirty-hint" role="status">
                   Save or undo authored changes before changing the physical epoch.
                 </p>
@@ -5548,25 +5525,14 @@ onMount(() => {
   z-index: 2;
   top: 10px;
   left: 10px;
-  max-width: min(28rem, calc(100% - 20px));
-}
-.epoch-control {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px 8px;
-  padding: 6px 8px;
-  border: 1px solid var(--theme-neutral-border-strong, #405047);
-  border-radius: 8px;
-  background: rgb(27 40 34 / 92%);
-  color: #d8e3d9;
-  font-size: 12px;
+  width: min(20rem, calc(100% - 20px));
 }
 .epoch-dirty-hint {
   position: absolute;
   top: calc(100% + 6px);
   left: 0;
-  width: max(100%, 16rem);
+  width: 100%;
+  box-sizing: border-box;
   margin: 0;
   padding: 6px 8px;
   border: 1px solid rgb(201 169 110 / 55%);
@@ -5576,11 +5542,6 @@ onMount(() => {
   font-size: 12px;
   line-height: 1.35;
   pointer-events: none;
-}
-.epoch-control input[type="range"] {
-  width: 140px;
-  min-width: 0;
-  accent-color: #d5ab6c;
 }
 .measure-readout {
   position: absolute;
@@ -5596,21 +5557,6 @@ onMount(() => {
   font-size: 13px;
   font-weight: 700;
   pointer-events: none;
-}
-.epoch-year {
-  width: 5.4em;
-  border: 1px solid var(--theme-neutral-border-strong, #405047);
-  border-radius: 6px;
-  padding: 4px 5px;
-  background: #0f1a16;
-  color: #edf2ec;
-  font: 12px system-ui;
-  font-variant-numeric: tabular-nums;
-  text-align: right;
-}
-.epoch-control span {
-  color: #d8e3d9;
-  font-size: 12px;
 }
 .navigation-notice {
   display: flex;

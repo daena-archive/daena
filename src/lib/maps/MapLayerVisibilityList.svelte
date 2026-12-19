@@ -318,6 +318,7 @@ button.layer-name {
   color: #edf2ec;
 }
 .studio .layer-name small {
+  white-space: normal;
   color: #aebdb1;
 }
 .studio .mini-icon {

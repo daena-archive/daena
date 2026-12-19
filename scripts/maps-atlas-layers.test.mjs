@@ -289,6 +289,11 @@ Object.assign(project, {
         ? [{ id: "river:c7", text: "North Fork", point: [0, 0] }]
         : undefined,
       kind: "terrain",
+      firstRiverZoom: request.mapEntityId === "dry" ? undefined : 5,
+      emptyTerrainLayers:
+        request.mapEntityId === "dry"
+          ? ["rivers", "lakes", "sea-temperature", "ocean-currents", "coastlines"]
+          : undefined,
       capturedContentGeneration: 1,
       sessionToken: crypto.randomUUID(),
       maxZoom: 12,
@@ -353,6 +358,48 @@ const toggle = async (label) => {
   button.click();
   await tick();
 };
+assert.match(left.target.querySelector(".atlas-sidebar").textContent, /Zoom to 8 for streams/);
+assert.ok(
+  left.target.querySelector(
+    '.style-field optgroup[label="How does climate vary?"] option[value="daena-atlas-precipitation"]',
+  ),
+);
+const layerTab = left.target.querySelector("[id$='atlas-tab-layers']");
+layerTab.focus();
+layerTab.dispatchEvent(new window.KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+assert.equal(document.activeElement, left.target.querySelector("[id$='atlas-tab-places']"));
+assert.equal(layerTab.getAttribute("aria-selected"), "true", "moving focus keeps an unfinished task active");
+await toggle("Hide Atlas controls");
+assert.ok(left.target.querySelector(".body.collapsed"));
+assert.ok(!right.target.querySelector(".body.collapsed"));
+assert.match(left.target.textContent, /Zoom to 5 for rivers/);
+const fitMap = left.target.querySelector('[aria-label="Fit world"]');
+const mapHost = left.target.querySelector(".viewport");
+Object.defineProperties(mapHost, {
+  clientWidth: { value: 320, configurable: true },
+  clientHeight: { value: 160, configurable: true },
+});
+left.map.getView().setZoom(7);
+left.map.getView().setCenter([2000000, 2000000]);
+fitMap.click();
+await tick();
+assert.ok(
+  Math.abs(256 * 2 ** left.map.getView().getZoom() - 160) < 0.01,
+  "fit includes both polar limits on a short map",
+);
+assert.equal(left.map.getView().getMaxZoom(), 12);
+assert.equal(left.api.exportView().projection, "equirectangular");
+assert.ok(
+  left.map
+    .getView()
+    .getCenter()
+    .every((n) => Math.abs(n) < 1e-6),
+);
+delete mapHost.clientHeight;
+delete mapHost.clientWidth;
+fitMap.click();
+await tick();
+await toggle("Show Atlas controls");
 await toggle("Hide streams");
 await toggle("Show contours");
 await toggle("Show wind");
@@ -392,6 +439,43 @@ finishStatus({ errorCode: "atlas.studio.stale" });
 await settle();
 assert.ok(!left.target.querySelector(".stale"), "late status cannot invalidate a newer session");
 const epoch = left.target.querySelector('input[type="range"]');
+const exactYear = left.target.querySelector('[aria-label="Years from epoch"]');
+await choose(exactYear, "−8,003");
+assert.equal(left.api.exportView().offsetYears, -8003);
+epoch.dispatchEvent(new window.KeyboardEvent("keydown", { key: "ArrowRight", shiftKey: true, bubbles: true }));
+await tick();
+assert.equal(left.api.exportView().offsetYears, -7003);
+await choose(exactYear, "100001");
+assert.ok(left.target.querySelector('.epoch [role="alert"]'));
+assert.equal(left.api.exportView().offsetYears, -7003);
+await toggle("Reset to reference epoch");
+assert.equal(left.api.exportView().offsetYears, 0);
+epoch.dispatchEvent(new window.PointerEvent("pointerdown", { bubbles: true }));
+epoch.value = "12340";
+epoch.dispatchEvent(new window.Event("input", { bubbles: true }));
+await tick();
+assert.match(epoch.getAttribute("aria-valuetext"), /12,340 years after/);
+assert.equal(left.api.exportView().offsetYears, 0);
+epoch.dispatchEvent(new window.Event("change", { bubbles: true }));
+assert.equal(left.api.exportView().offsetYears, 0, "early change during drag is still a preview");
+window.dispatchEvent(new window.PointerEvent("pointerup", { bubbles: true }));
+await tick();
+assert.equal(left.api.exportView().offsetYears, 12340);
+for (const how of ["Escape", "pointercancel"]) {
+  epoch.dispatchEvent(new window.PointerEvent("pointerdown", { bubbles: true }));
+  epoch.value = "-6000";
+  epoch.dispatchEvent(new window.Event("input", { bubbles: true }));
+  await tick();
+  if (how === "Escape") {
+    epoch.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    epoch.value = "-6050";
+    epoch.dispatchEvent(new window.Event("input", { bubbles: true }));
+    window.dispatchEvent(new window.PointerEvent("pointerup"));
+  } else window.dispatchEvent(new window.PointerEvent("pointercancel"));
+  await tick();
+  assert.equal(left.api.exportView().offsetYears, 12340);
+  assert.equal(epoch.value, "12340");
+}
 epoch.value = "-8000";
 epoch.dispatchEvent(new window.Event("input", { bubbles: true }));
 await tick();
@@ -576,11 +660,13 @@ for (const expected of [[overlay, "contours", "ocean-currents", "rivers", "sea-t
   assert.equal(renders.at(-1).heightPx, 3072);
   await choose(outputStyle, geology.styleId);
   assert.equal(render.disabled, false);
+  await choose(world.target.querySelector('[aria-label="Years from epoch"]'), "-8003");
   await choose(world.target.querySelector('[aria-label="Export format"]'), "svg");
   render.click();
   await settle();
   assert.equal(renders.at(-1).styleId, geology.styleId);
   assert.equal(renders.at(-1).format, "svg");
+  assert.equal(renders.at(-1).offsetYears, -8003);
   assert.equal(renders.at(-1).schemaVersion, 2);
   assert.equal(renders.at(-1).seasonMonth, 4);
   const projection = world.target.querySelector('[aria-label="Print view"]');
@@ -857,8 +943,151 @@ assert.ok(marine.textContent.includes("Unresolved"));
 assert.notEqual(samples[0].token, samples[1].token);
 assert.equal(samples[0].lng, samples[1].lng);
 assert.equal(samples[0].lat, samples[1].lat);
+// Keep the key tied to the same selected site when changing season and style on sea ice.
+right.target.querySelector("[id$='atlas-tab-layers']").click();
+await settle();
+project.atlasStudioInspect = async () => ({
+  hits: [],
+  surface: {
+    ...winterSample.surface,
+    terrainClimate: {
+      ...winterSample.surface.terrainClimate,
+      thematic: { title: "Regional precipitation", value: "17 mm/month", color: [45, 60, 99] },
+    },
+  },
+});
+await choose(right.target.querySelector(".style-field select"), rain.styleId);
+assert.ok(!right.target.querySelector(".key-reading"), "old readings cannot appear under a newly chosen style");
+await choose(rightSeason, "10");
+assert.match(right.target.querySelector(".key-reading").textContent, /Selected.*17 mm\/month/);
+assert.ok(right.target.querySelector(".spot-marker"));
+assert.match(right.target.querySelector(".view-summary").textContent, /Precipitation.*Month 10/);
 await unmount(left.component);
 await unmount(right.component);
+// Absence applies to the epoch, while zoom advice only depends on scale.
+{
+  const { map, component, target, api } = await openStudio("dry");
+  map.dispatchEvent("rendercomplete");
+  await settle();
+  assert.match(target.textContent, /No ocean at this epoch/);
+  assert.match(target.textContent, /No mapped rivers at this epoch/);
+  assert.doesNotMatch(target.textContent, /Minor tributaries/);
+  map.getView().setZoom(8);
+  map.dispatchEvent("moveend");
+  await tick();
+  assert.doesNotMatch(target.textContent, /Zoom to 8 for streams/);
+  const tab = async (id) => {
+    target.querySelector("[id$='atlas-tab-" + id + "']").click();
+    await settle();
+  };
+  const button = async (label) => {
+    const b = [...target.querySelectorAll(".find-place button")].find((el) => el.textContent.trim() === label);
+    assert.ok(b && !b.disabled, label);
+    b.click();
+    await settle();
+  };
+  await tab("places");
+  assert.ok(target.querySelector(".sidebar-head").hidden);
+  await button("Coastal");
+  const query = target.querySelector(".criteria");
+  assert.match(query.textContent, /coast ≤50 km/);
+  project.physicalFindPlace = async (id, epoch, q) => {
+    assert.equal(q.coastDistanceKmMax, 50);
+    return { candidates: [], candidateCount: 0, matchedCells: 0 };
+  };
+  await button("Search");
+  assert.match(target.textContent, /No region matches/);
+  await tab("layers");
+  await tab("places");
+  assert.match(query.textContent, /coast ≤50 km/);
+  await button("Clear");
+  const coastMin = [...target.querySelectorAll(".detail-grid label")]
+    .find((label) => label.textContent.includes("Coast min km"))
+    .querySelector("input");
+  coastMin.value = "0";
+  coastMin.dispatchEvent(new window.Event("input", { bubbles: true }));
+  await tick();
+  assert.match(query.textContent, /coast 0–50 km/);
+  assert.equal(
+    target.querySelector('.chips[aria-label="Water"] button.active')?.textContent.trim(),
+    "Custom",
+    "zero is an explicit lower bound",
+  );
+  const min = target.querySelector(".detail-grid input");
+  min.value = "-50";
+  min.dispatchEvent(new window.Event("input", { bubbles: true }));
+  const late = Promise.withResolvers();
+  let submitted;
+  project.physicalFindPlace = async (_id, _epoch, q) => {
+    submitted = q;
+    return late.promise;
+  };
+  await button("Search");
+  assert.equal(submitted.altitudeMMin, -50);
+  await tab("layers");
+  await choose(target.querySelector('[aria-label="Years from epoch"]'), "+17");
+  late.resolve({ candidateCount: 0, candidates: [], matchedCells: 0 });
+  await settle();
+  assert.equal(api.exportView().offsetYears, 17);
+  assert.doesNotMatch(target.textContent, /No region matches/);
+  await unmount(component);
+}
+// Calendar years are resolved by the project, including negative offsets.
+{
+  const capabilities = project.atlasCapabilities,
+    open = project.atlasStudioOpen;
+  project.atlasCapabilities = async () => ({
+    ...(await capabilities()),
+    timeModes: ["physical-offset-year", "calendar-year"],
+    calendarBinding: { calendarReferenceYear: 700 },
+  });
+  project.atlasStudioOpen = async (request) => ({
+    ...(await open(request)),
+    offsetYears: request.timeKind === "calendar-year" ? request.authoredYear - 700 : request.offsetYears,
+  });
+  const { target, api, component, map } = await openStudio("calendar");
+  const mode = target.querySelector(".time-row select");
+  await choose(mode, "calendar-year");
+  assert.ok(!target.querySelector(".epoch"), "calendar hides physical slider");
+  const year = target.querySelector(".time-row input");
+  year.value = "283";
+  year.dispatchEvent(new window.Event("input", { bubbles: true }));
+  await tick();
+  await choose(target.querySelector('[aria-label="Season"]'), "4");
+  map.dispatchEvent("rendercomplete");
+  await settle();
+  assert.equal(api.exportView().offsetYears, -417);
+  assert.equal(api.exportView().authoredYear, 283);
+  assert.match(target.querySelector(".view-summary").textContent, /Year 283/);
+  const panel = await attach(Panel, { mapId: "calendar", seed: api.exportView() });
+  const time = panel.target.querySelector('[aria-label="Time mode"]');
+  assert.ok(!panel.target.querySelector(".epoch"));
+  await choose(time, "physical-offset-year");
+  assert.equal(panel.target.querySelector(".epoch .year").value, "-417");
+  await choose(time, "calendar-year");
+  assert.ok(!panel.target.querySelector(".epoch"));
+  const render = [...panel.target.querySelectorAll("button")].find((b) => b.textContent.trim() === "Render");
+  render.click();
+  await settle();
+  assert.equal(renders.at(-1).timeKind, "calendar-year");
+  assert.equal(renders.at(-1).authoredYear, 283);
+  await unmount(panel.component);
+  await choose(mode, "physical-offset-year");
+  await choose(target.querySelector('[aria-label="Season"]'), "0");
+  assert.equal(target.querySelector(".epoch .year").value, "-417");
+  assert.equal(api.exportView().authoredYear, null);
+  // The map can resize before the host ResizeObserver. Simulate the spot
+  // actions docking beneath a selection close to the bottom edge.
+  map.getPixelFromCoordinate = () => [256, 374];
+  map.getView().setCenter([0, 0]);
+  map.dispatchEvent({ type: "singleclick", coordinate: [0, -182 * map.getView().getResolution()], pixel: [256, 374] });
+  await settle();
+  map.setSize([512, 256]);
+  assert.ok(map.getView().getCenter()[1] < 0, "dock keeps the selected spot above the panel");
+  await unmount(component);
+  project.atlasCapabilities = capabilities;
+  project.atlasStudioOpen = open;
+}
 // A feature inserted later (or reinserted during an edit) cannot cover a higher layer.
 const top = { ...overlayLayer, order: 15, opacity: 0.5, style: { fillOpacity: 0.5 } };
 const bottom = { ...overlayLayer, id: crypto.randomUUID(), order: 1, style: {} };
@@ -1081,15 +1310,78 @@ await unmount(fromMapper.component);
   key(view, "z", true);
   await click("Save map");
   assert.deepEqual(edits, ["Polygon", "save", "undo", "redo", "save"]);
-  await click("Find");
   await click("Routes");
   await click("Pick start and end");
   map.dispatchEvent({ type: "singleclick", coordinate: [0, 0], pixel: [1, 1] });
   await settle();
   assert.equal(api.pendingTask(), "route start");
+  assert.match(target.querySelector(".endpoints").textContent, /0.000°, 0.000°/);
+  assert.ok(target.querySelector(".route-centre"));
+  target.querySelector(".toggle-controls").click();
+  await settle();
+  assert.equal(api.pendingTask(), "route start");
+  assert.match(target.querySelector(".pick-arming").textContent, /end on land/);
+  assert.ok(target.querySelector(".body.collapsed"));
+  await click("Routes");
+  assert.equal(api.pendingTask(), "route start");
+  assert.ok(!target.querySelector(".body.collapsed"));
   await click("Layers");
   await dialogClick(".dialog-confirm");
   assert.equal(api.pendingTask(), null);
+  await click("Routes");
+  project.physicalSuggestRoutes = async () => ({ suggestionCount: 0, suggestions: [] });
+  await click("Pick start and end");
+  map.dispatchEvent({ type: "singleclick", coordinate: [0, 0], pixel: [1, 1] });
+  map.dispatchEvent({ type: "singleclick", coordinate: [1000000, 0], pixel: [5, 1] });
+  await settle();
+  assert.match(target.textContent, /No land path/);
+  assert.match(target.querySelector(".endpoints").textContent, /8.983°/);
+  project.physicalSuggestRoutes = async () => ({
+    suggestionCount: 1,
+    suggestions: [
+      {
+        id: 1,
+        label: "Pass",
+        lengthM: 10200,
+        climbM: 500,
+        tradeoff: "Short",
+        reasons: ["Short", "Steep"],
+        coordinates: [
+          [
+            [0, 0],
+            [8900000, 100000],
+          ],
+        ],
+      },
+    ],
+  });
+  await click("Pick start and end");
+  view.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter" }));
+  map.dispatchEvent({ type: "singleclick", coordinate: [1000000, 0], pixel: [5, 1] });
+  await settle();
+  assert.match(target.querySelector(".endpoints").textContent, /8.900°, 0.100°/);
+  assert.match(target.querySelector(".route-results").textContent, /Accept as road.*Route details/s);
+  assert.deepEqual(edits, ["Polygon", "save", "undo", "redo", "save"]);
+  await click("Places");
+  await click("Low-hazard coast");
+  const coast = {
+    id: 1,
+    latitudeMicrodegrees: 1500000,
+    longitudeMicrodegrees: 1000000,
+    areaKm2: 700,
+    means: { biomeClass: 3, temperatureCentiC: 1000, precipitationMm: 500, altitudeM: 12 },
+    risks: [],
+    reasons: ["Near coast"],
+    preferences: [],
+  };
+  project.physicalFindPlace = async () => ({ candidateCount: 1, matchedCells: 12, candidates: [coast] });
+  await click("Search");
+  map.dispatchEvent("postrender");
+  await settle();
+  assert.match(target.querySelector(".criteria").textContent, /coast ≤30 km/);
+  assert.match(target.querySelector(".find-results").textContent, /Near coast.*Pin/s);
+  assert.match(target.querySelector(".pick-overlay").textContent, /1.0000°, 1.5000°/);
+  assert.deepEqual(edits, ["Polygon", "save", "undo", "redo", "save"]);
   const land = Promise.withResolvers();
   project.atlasStudioProposeRegion = () => land.promise;
   await click("Draw");
@@ -1195,6 +1487,29 @@ await unmount(fromMapper.component);
   await frame();
   await settle();
   const physical = [...maps].at(-1);
+  const physicalYear = target.querySelector('.epoch [aria-label="Years from epoch"]');
+  assert.ok(physicalYear);
+  const derive = project.physicalMapDerivedEpoch;
+  const calls = [];
+  project.physicalMapDerivedEpoch = async (id, offset) => {
+    calls.push(offset);
+    if (offset === -23) throw new Error("Epoch unavailable");
+    return { ...(await derive(id, offset)), epochOffsetYears: offset };
+  };
+  await choose(physicalYear, "-17");
+  assert.ok(target.querySelector('[aria-label="Export atlas"]').disabled);
+  assert.ok([...target.querySelectorAll("button")].find((b) => b.textContent.trim() === "Atlas Studio").disabled);
+  assert.match(target.querySelector(".epoch").textContent, /17 years before epoch/);
+  await click(target, "Reset to reference epoch");
+  assert.equal(target.querySelector('[aria-label="Export atlas"]').disabled, false);
+  await choose(physicalYear, "-23");
+  await new Promise((done) => setTimeout(done, 210));
+  await settle();
+  assert.deepEqual(calls, [-23], "coalesced and reset epochs skip redundant work");
+  assert.equal(physicalYear.value, "0");
+  assert.match(target.querySelector(".epoch-panel").textContent, /Epoch unavailable/);
+  project.physicalMapDerivedEpoch = derive;
+  assert.equal(session.current.isDirty(), false);
   assert.notEqual(physical, studio);
   assert.equal(physical.getView().getZoom(), 4);
   physical.getView().setCenter([-179.75, 24]);

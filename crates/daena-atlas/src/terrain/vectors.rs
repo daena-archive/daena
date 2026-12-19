@@ -79,6 +79,10 @@ impl TerrainVectorLayer {
 /// Retain only bounds and arc intervals. Tiles sample the original curves.
 pub struct TerrainVectors {
     rivers: Vec<PreparedRiver>,
+    first_river_zoom: Option<u32>,
+    has_ocean: bool,
+    has_land: bool,
+    has_lakes: bool,
 }
 
 impl TerrainVectors {
@@ -87,7 +91,47 @@ impl TerrainVectors {
     pub fn new(terrain: &AtlasTerrain) -> Self {
         let step = (terrain.cell_size_m() / 8.0).clamp(250.0, 2_000.0);
         let rivers = terrain.rivers.export_rivers(step);
-        Self { rivers }
+        let max_order = rivers
+            .iter()
+            .filter(|river| !river.pieces.is_empty())
+            .map(|river| river.order)
+            .max();
+        Self {
+            rivers,
+            first_river_zoom: max_order.and_then(first_river_zoom),
+            has_ocean: terrain.ocean.contains(&1),
+            has_land: terrain.ocean.contains(&0),
+            has_lakes: terrain.wet.contains(&1),
+        }
+    }
+
+    /// Earliest level at which the order filter admits a river in this epoch.
+    #[must_use]
+    pub fn first_river_zoom(&self) -> Option<u32> {
+        self.first_river_zoom
+    }
+
+    /// Only report absences supported by the entire epoch. Ice and currents
+    /// may also depend on the month or local conditions.
+    #[must_use]
+    pub fn empty_terrain_layers(&self) -> Vec<&'static str> {
+        let mut empty = Vec::new();
+        if !self.has_ocean {
+            empty.extend(["sea-temperature", "ocean-currents"]);
+        }
+        if !self.has_ocean || !self.has_land {
+            empty.push("coastlines");
+        }
+        if !self.has_land {
+            empty.push("streams");
+        }
+        if !self.has_lakes {
+            empty.push("lakes");
+        }
+        if self.first_river_zoom.is_none() {
+            empty.push("rivers");
+        }
+        empty
     }
 
     /// Bytes retained by the smoothed polylines, including spare capacity.
@@ -196,6 +240,10 @@ fn validate_tile(z: u32, x: u32, y: u32) -> Result<(), AtlasError> {
         ));
     }
     Ok(())
+}
+
+fn first_river_zoom(order: u16) -> Option<u32> {
+    (0..=super::TERRAIN_MAX_ZOOM).find(|&zoom| order >= min_strahler_order(zoom))
 }
 
 /// Lowest Strahler order drawn at `z`.
@@ -1761,6 +1809,40 @@ mod tests {
 
     fn vectors() -> TerrainVectors {
         TerrainVectors::new(fixture())
+    }
+
+    #[test]
+    fn terrain_layer_availability_matches_water_and_river_order() {
+        let mut layers = TerrainVectors {
+            rivers: vec![],
+            first_river_zoom: None,
+            has_ocean: false,
+            has_land: true,
+            has_lakes: false,
+        };
+        assert_eq!(
+            layers.empty_terrain_layers(),
+            [
+                "sea-temperature",
+                "ocean-currents",
+                "coastlines",
+                "lakes",
+                "rivers"
+            ]
+        );
+        layers.has_land = false;
+        layers.has_ocean = true;
+        assert_eq!(
+            layers.empty_terrain_layers(),
+            ["coastlines", "streams", "lakes", "rivers"]
+        );
+        layers.has_land = true;
+        layers.has_lakes = true;
+        for (order, zoom) in [(1, 11), (2, 7), (3, 5), (4, 3), (5, 0)] {
+            layers.first_river_zoom = first_river_zoom(order);
+            assert_eq!(layers.first_river_zoom(), Some(zoom));
+            assert!(layers.empty_terrain_layers().is_empty());
+        }
     }
 
     #[test]

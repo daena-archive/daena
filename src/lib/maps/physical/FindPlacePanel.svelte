@@ -181,7 +181,7 @@ const climateOff = $derived(disabled || !climateAvailable);
 const hazardsOff = $derived(disabled || !hazardsAvailable);
 
 function parseOptional(value: string, label: string): number | undefined {
-  const trimmed = value.trim();
+  const trimmed = String(value ?? "").trim();
   if (!trimmed) return undefined;
   const parsed = Number(trimmed);
   if (!Number.isFinite(parsed)) throw new Error(`${label} must be a number`);
@@ -304,39 +304,45 @@ function applyHazard(value: string) {
   } else if (value === "stormy") stormMin = "20";
 }
 
-function matchChoice(min: string, max: string, buckets: Record<string, [string, string]>) {
-  for (const [id, [lo, hi]] of Object.entries(buckets)) {
-    if (min === lo && max === hi) return id;
+function matchChoice(values: string[], buckets: Record<string, string[]>) {
+  const bounds = values.map((value) => String(value ?? ""));
+  for (const [id, limits] of Object.entries(buckets)) {
+    if (bounds.every((bound, i) => bound === limits[i])) return id;
   }
-  return min || max ? "custom" : "";
+  return bounds.some(Boolean) ? "custom" : "";
 }
 
 function syncSimpleFromNumbers() {
-  simpleElevation = matchChoice(altitudeMin, altitudeMax, {
+  simpleElevation = matchChoice([altitudeMin, altitudeMax], {
     lowland: ["0", "400"],
     upland: ["400", "1500"],
     highland: ["1500", ""],
   });
-  simpleTemperature = matchChoice(tempMin, tempMax, {
+  simpleTemperature = matchChoice([tempMin, tempMax], {
     hot: ["18", ""],
     mild: ["8", "20"],
     cold: ["", "8"],
   });
-  simpleRain = matchChoice(rainMin, rainMax, {
+  simpleRain = matchChoice([rainMin, rainMax], {
     wet: ["800", ""],
     moderate: ["400", "800"],
     dry: ["", "400"],
   });
-  if (coastMax === "50" && !coastMin && !freshMax) simpleWater = "coastal";
-  else if (coastMin === "200" && !coastMax && !freshMax) simpleWater = "inland";
-  else if (freshMax === "40" && !coastMin && !coastMax) simpleWater = "freshwater";
-  else simpleWater = coastMin || coastMax || freshMin || freshMax ? "custom" : "";
-  if (quakeMax === "20" && volcanoMax === "20" && !stormMin) simpleHazard = "low";
-  else if (stormMin === "20" && !quakeMax && !volcanoMax) simpleHazard = "stormy";
-  else simpleHazard = quakeMin || quakeMax || volcanoMin || volcanoMax || stormMin || stormMax ? "custom" : "";
+  // Number fields bind as numbers (including zero), while presets supply
+  // strings. Only highlight a chip when every bound for that group matches.
+  simpleWater = matchChoice([coastMin, coastMax, freshMin, freshMax], {
+    coastal: ["", "50", "", ""],
+    inland: ["200", "", "", ""],
+    freshwater: ["", "", "", "40"],
+  });
+  simpleHazard = matchChoice([quakeMin, quakeMax, volcanoMin, volcanoMax, stormMin, stormMax], {
+    low: ["", "20", "", "20", "", ""],
+    stormy: ["", "", "", "", "20", ""],
+  });
 }
 
 function resetFilters() {
+  if (variant === "studio") clearResults();
   simpleElevation = "";
   simpleTemperature = "";
   simpleRain = "";
@@ -427,6 +433,42 @@ function applyPreset(preset: Preset) {
   syncSimpleFromNumbers();
 }
 
+let submitted = $state("");
+let filters = $state<HTMLDetailsElement>();
+function range(label: string, min: string, max: string, unit: string, soft: boolean) {
+  const low = String(min ?? ""),
+    high = String(max ?? "");
+  if (!low && !high) return "";
+  const bounds = low && high ? low + "–" + high : low ? "≥" + low : "≤" + high;
+  return (soft ? "prefer " : "") + label + " " + bounds + unit;
+}
+const criteria = $derived(
+  [
+    range("altitude", altitudeMin, altitudeMax, " m", altitudeSoft),
+    range("latitude", latitudeMin, latitudeMax, "°", latitudeSoft),
+    range("slope", slopeMin, slopeMax, "%", slopeSoft),
+    climateAvailable && range("temperature", tempMin, tempMax, " °C", tempSoft),
+    climateAvailable && range("rain", rainMin, rainMax, " mm", rainSoft),
+    climateAvailable && range("aridity", aridityMin, aridityMax, "%", ariditySoft),
+    range("coast", coastMin, coastMax, " km", coastSoft),
+    range("fresh water", freshMin, freshMax, " km", freshSoft),
+    hazardsAvailable && range("quake", quakeMin, quakeMax, "%", quakeSoft),
+    hazardsAvailable && range("volcano", volcanoMin, volcanoMax, "%", volcanoSoft),
+    climateAvailable && range("storm", stormMin, stormMax, "%", stormSoft),
+    biomeClass && climateAvailable && (biomeSoft ? "prefer " : "") + biomeName(Number(biomeClass)),
+    islandId && (islandSoft ? "prefer " : "") + "landmass " + islandId,
+    ice && (iceSoft ? "prefer " : "") + (ice === "yes" ? "ice" : "no ice"),
+  ].filter(Boolean),
+);
+const summary = $derived(
+  [
+    landOnly ? "Land only" : "Land and water",
+    ...criteria,
+    ...(String(minCells ?? "") && Number(minCells) !== 4 ? ["min " + minCells + " cells"] : []),
+    ...(String(maxCandidates ?? "") && Number(maxCandidates) !== 12 ? ["up to " + maxCandidates + " regions"] : []),
+  ].join(" · "),
+);
+
 function submit() {
   formError = "";
   try {
@@ -461,6 +503,11 @@ function submit() {
       minCells: parseOptional(minCells, "Min cells") ?? 4,
       soft: collectSoft(),
     };
+    if (variant === "studio" && !criteria.length) throw new Error("Choose a filter or starting search first.");
+    submitted = summary;
+    compareId = null;
+    expandedId = null;
+    if (filters) filters.open = false;
     onsearch(query);
   } catch (cause) {
     formError = cause instanceof Error ? cause.message : String(cause);
@@ -482,6 +529,7 @@ function toggleExpanded(id: number) {
 function clearResults() {
   compareId = null;
   expandedId = null;
+  formError = "";
   onclear();
 }
 
@@ -558,6 +606,8 @@ const HAZARD_CHIPS = [
       <button type="button" class="chip" {disabled} onclick={() => applyPreset(preset)}>{preset.label}</button>
     {/each}
   </div>
+{/snippet}
+{#snippet options()}
   <label class="find-check"><input type="checkbox" bind:checked={landOnly} {disabled} /> Land only</label>
   {#if !climateAvailable}
     <p class="section-note">Climate filters are unavailable until climate has been derived.</p>
@@ -568,7 +618,8 @@ const HAZARD_CHIPS = [
   {@render chips("Elevation", simpleElevation, ELEVATION_CHIPS, applyElevation, disabled)}
   {@render chips("Temperature", simpleTemperature, TEMP_CHIPS, applyTemperature, climateOff)}
   {@render chips("Rainfall", simpleRain, RAIN_CHIPS, applyRain, climateOff)}
-  {@render chips("Water", simpleWater, WATER_CHIPS, applyWater, disabled)}
+  {#if variant !== "studio" || result || searching}
+    {@render chips("Water", simpleWater, WATER_CHIPS, applyWater, disabled)}{/if}
   {@render chips(
     "Hazard",
     simpleHazard,
@@ -710,12 +761,14 @@ const HAZARD_CHIPS = [
       <label><input type="checkbox" bind:checked={stormSoft} disabled={climateOff} /> Storm</label>
     </div>
   </details>
+{/snippet}
+{#snippet actions()}
   <div class="actions">
     <button type="button" class="primary" disabled={disabled || searching} onclick={submit}>
       {searching ? "Searching…" : "Search"}
     </button>
     <button type="button" {disabled} onclick={resetFilters}>Reset</button>
-    <button type="button" disabled={disabled || (!result && !error && !formError)} onclick={clearResults}>
+    <button type="button" disabled={disabled || (!searching && !result && !error && !formError)} onclick={clearResults}>
       Clear
     </button>
   </div>
@@ -783,15 +836,30 @@ const HAZARD_CHIPS = [
 {#if variant === "studio"}
   <section class="find-place studio" aria-label="Find place">
     <div class="block">
-      <span class="kicker">Query</span>
-      {@render query()}
+      <span class="kicker">Find a place</span>
+      <p class="criteria">{summary}</p>
+      {#if !result && !searching}
+        {@render query()}
+        {@render chips("Water", simpleWater, WATER_CHIPS, applyWater, disabled)}
+      {/if}
+      {@render actions()}
     </div>
     {#if result}
       <div class="block">
         <span class="kicker">Matches</span>
+        {#if submitted && summary !== submitted}<p class="criteria">Previous search · {submitted}</p>{/if}
         {@render matches()}
       </div>
     {/if}
+    <details class="block" bind:this={filters}>
+      <summary>More filters and exact numbers</summary>
+      <div class="section-body">
+        {#if result || searching}{@render query()}{/if}
+        {@render options()}
+        <button type="button" class="chip" disabled={disabled || searching} onclick={submit}
+          >Search with filters</button>
+      </div>
+    </details>
   </section>
 {:else}
   <details class="find-place map-section-group">
@@ -804,12 +872,27 @@ const HAZARD_CHIPS = [
     </summary>
     <div class="section-body">
       {@render query()}
+      {@render options()}
+      {@render actions()}
       {@render matches()}
     </div>
   </details>
 {/if}
 
 <style>
+.criteria {
+  margin: 0;
+  color: #edf2ec;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.block summary {
+  cursor: pointer;
+  color: #d5ab6c;
+}
+details.block[open] summary {
+  margin-bottom: 8px;
+}
 .find-place.studio {
   display: grid;
   gap: 10px;
@@ -928,10 +1011,6 @@ const HAZARD_CHIPS = [
 }
 .advanced summary {
   cursor: pointer;
-  list-style: none;
-}
-.advanced summary::-webkit-details-marker {
-  display: none;
 }
 .detail-grid {
   display: grid;

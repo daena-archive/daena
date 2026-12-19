@@ -1,12 +1,10 @@
 # Maps and Studio usability
 
-[UX3](#ux3-give-the-map-and-current-task-more-room) is the **next design priority**.
-Make room for the map in narrow panes while keeping the active tool,
-save status and selected location visible.
-
-UX1 and UX2 have focused automated coverage. Their remaining checks below
-need the packaged desktop app with real project data, especially for
-keyboard focus across panes and saved content after reopening a project.
+The current priority is to verify editing, navigation and the
+[Studio layout](#ux3-give-the-map-and-current-task-more-room) together in
+the packaged desktop app. Use real projects to check keyboard focus across
+panes and saved content after reopening. The checklists below track this
+remaining work for UX1, UX2 and UX3.
 Keep the [Maps authoring rules](../maps/MAPS.md#commands-history-and-saving)
 and [Atlas compatibility checks](atlas-redesign.md#6-compatibility-and-retirement)
 in force.
@@ -74,23 +72,44 @@ failed lookups and late responses.
 
 ## UX3. Give the map and current task more room
 
-Style, season and epoch take space above every task. In split view even
-the narrowest sidebar can leave little room to select a feature.
+The [Studio layout](../maps/MAPS.md#atlas-studio) keeps the current task
+available while the author compares a location across seasons.
+Focused checks cover search and route results, the
+[legend and selected reading](../maps/MAPS.md#layers-and-inspection),
+signed year entry, cancelled drags, calendar changes and failed epoch
+loads. Rendered checks at pane widths from 320 to 1440 pixels verified
+that Fit world includes both polar limits and that opening the controls
+keeps a selection near the bottom edge visible.
 
-- [ ] Make controls collapse or move out of the way based on pane width.
-  Keep zoom, fit, active tool, save status and a way to reopen controls
-  visible. Use a compact summary of style, date and season outside Layers.
-- [ ] Group the [terrain styles](../maps/atlas/styles/README.md) by the
-  question they answer. Keep the legend, units and selected value together.
-  Explain when a layer needs more zoom or a world lacks a feature.
-- [ ] Make finding places and planning routes directly discoverable.
-  Show the current query or endpoints, the result and the action to keep
-  it before advanced options. Keep the selected spot visible.
+**Desktop verification** should cover a single pane and two panes side by
+side. Use a world with coasts and rivers, a dry world and an ice-covered
+world. On worlds without a suitable site, check the explanation and
+empty results.
 
-**Check** in a single pane and side by side. Find a coastal settlement,
-compare seasonal rainfall and plan a route without losing the selected
-area. Repeat on a dry world and an ice-covered world. Check empty results
-and that changing views leaves the map unmodified.
+- [ ] Resize the pane during an unfinished task. Hide and reopen controls.
+  Check zoom, Fit world, active tool, save status and the compact style,
+  date and season summary. Select a spot near the bottom edge and reopen
+  the controls. Check that the spot stays visible and that resizing after
+  panning away does not jump back to it.
+- [ ] Find a coastal settlement in [Places](../maps/MAPS.md#find-place).
+  Use the [terrain style groups](../maps/atlas/styles/README.md) to compare
+  seasonal rainfall there. Check the selected reading, units and legend
+  together. Check the first zoom for rivers on a world with only small
+  channels. Distinguish missing water from currents hidden by ice.
+- [ ] Plan a [route](../maps/MAPS.md#suggested-routes) without losing the
+  area. Confirm the query or endpoints, results and Pin or Accept as road
+  are available before advanced options. Pick endpoints by click and by
+  pressing Enter at the map centre. Try disconnected land. Check that
+  suggestions leave the map clean and only an accepted road enters the draft.
+- [ ] Try [epoch controls](../maps/MAPS.md#epochs-and-history) in Studio,
+  Physical map and export. Drag across zero, cancel and repeat, releasing
+  outside the slider. Enter `-8003` and verify the exact offset in export.
+  Reset to zero. On a map with a calendar binding, switch between authored
+  year and physical offset in Studio and export.
+- [ ] Force a Physical map epoch load to fail. Check the previous year and
+  geography agree, then retry. Change epoch while a search is in flight
+  and verify the old response cannot replace the new results. Check that
+  view changes leave the map clean.
 
 ## Later and open questions
 

@@ -110,6 +110,11 @@ pub struct AtlasStudioSessionStatus {
     pub vector_url_template: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub labels: Vec<daena_atlas::terrain::MapLabel>,
+    /// Epoch-wide absence is distinct from an empty tile or a zoom threshold.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub empty_terrain_layers: Vec<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub first_river_zoom: Option<u32>,
     pub has_legacy_constraints: bool,
     pub max_zoom: u32,
     /// `"terrain"` or `"legacy"`.
@@ -628,6 +633,8 @@ fn status_from(
         map_entity_id: session.map_entity_id.clone(),
         tile_url_template: tile_url_template(&session.token, session.device_scale),
         labels: Vec::new(),
+        empty_terrain_layers: Vec::new(),
+        first_river_zoom: None,
         has_legacy_constraints: false,
         vector_url_template: (session.kind_name() == "terrain")
             .then(|| vector_url_template(&session.token)),
@@ -1453,6 +1460,11 @@ pub async fn project_atlas_studio_open(
         tile_cache_bytes: 0,
     };
     let mut status = status_from(&session, Some(capture.snapshot.content_generation));
+    // The physical surface stays fixed through overlay refreshes and polling.
+    if let SessionBody::Terrain { vectors, .. } = &session.body {
+        status.empty_terrain_layers = vectors.empty_terrain_layers();
+        status.first_river_zoom = vectors.first_river_zoom();
+    }
     include_labels(&session, &mut status);
     status.has_legacy_constraints = !capture.snapshot.constraints.is_empty();
     studio
@@ -1982,6 +1994,13 @@ mod tests {
         let key = TerrainKey::from_snapshot(project, &annual).unwrap();
         let terrain = Arc::new(AtlasTerrain::from_source(&annual.source_bytes, None).unwrap());
         let vectors = Arc::new(TerrainVectors::new(&terrain));
+        let empty = vectors.empty_terrain_layers();
+        assert!(!empty.contains(&"coastlines"));
+        assert_eq!(empty.contains(&"rivers"), terrain.river_count() == 0);
+        assert_eq!(
+            empty.contains(&"lakes"),
+            !terrain.surface().lakes.iter().any(|lake| lake.has_water)
+        );
         let mut manager = AtlasStudioManager::default();
         manager.remember_terrain(key, terrain.clone(), vectors.clone());
         store

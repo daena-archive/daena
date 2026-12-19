@@ -10,6 +10,7 @@ import {
   type AtlasRenderRequest,
 } from "$lib/project/client";
 import type { MapLayerDefinition } from "../native-vector/types";
+import EpochControl from "../native-vector/EpochControl.svelte";
 import MapLayerVisibilityList from "../MapLayerVisibilityList.svelte";
 import { ATLAS_DETAIL_ALGORITHM_VERSION, atlasStyleLabel, isAtlasLayerEnabledByDefault } from "./constants.ts";
 import {
@@ -51,9 +52,6 @@ const PRESETS = [
   { label: "Print 4K", width: 4096, height: 2048 },
   { label: "Print 8K", width: 8192, height: 4096 },
 ] as const;
-const EPOCH_MIN = -100_000;
-const EPOCH_MAX = 100_000;
-const EPOCH_STEP = 10;
 
 const VIEWER_ROLE_ALIASES: Record<string, string[]> = {
   ocean: ["ocean"],
@@ -227,27 +225,6 @@ function notifyLayerSelection() {
   onlayerschange?.({ ...selection, styleId });
 }
 
-function parseEpochYears(raw: string) {
-  const digits = raw.replace(/[^\d]/g, "");
-  const value = digits ? Number(digits) : 0;
-  return Math.min(EPOCH_MAX, value);
-}
-
-function clampEpoch(offset: number, step = 1) {
-  const snapped = step > 1 ? Math.round(offset / step) * step : Math.round(offset);
-  return Math.min(EPOCH_MAX, Math.max(EPOCH_MIN, snapped));
-}
-
-function setOffsetYears(next: number) {
-  offsetYears = clampEpoch(next);
-  schedulePreview();
-}
-
-function setOffsetYearsAbs(raw: string) {
-  const magnitude = parseEpochYears(raw);
-  setOffsetYears(offsetYears < 0 ? -magnitude : magnitude);
-}
-
 function exportBusy() {
   return Boolean(
     exportJob &&
@@ -256,12 +233,6 @@ function exportBusy() {
     exportJob.state !== "failed" &&
     exportJob.state !== "cancelled",
   );
-}
-
-function formatEpoch(offset: number) {
-  if (offset === 0) return "at epoch";
-  if (offset < 0) return "years before epoch";
-  return "years after epoch";
 }
 
 function previewDimensions(): { width: number; height: number } {
@@ -602,30 +573,24 @@ onDestroy(() => {
         </select>
       </label>
     {/if}
-    <div class="epoch-control" aria-label="World epoch">
-      <input
-        type="range"
-        min={EPOCH_MIN}
-        max={EPOCH_MAX}
-        step={EPOCH_STEP}
+    {#if timeKind === "physical-offset-year"}
+      <EpochControl
         value={offsetYears}
-        aria-label="Epoch offset"
-        oninput={(event) => setOffsetYears(clampEpoch(Number(event.currentTarget.value), EPOCH_STEP))} />
-      <input
-        class="epoch-year"
-        type="text"
-        inputmode="numeric"
-        autocomplete="off"
-        spellcheck="false"
-        value={Math.abs(offsetYears).toLocaleString("en-US")}
-        aria-label="Years from epoch"
-        onchange={(event) => setOffsetYearsAbs(event.currentTarget.value)} />
-      <span>{formatEpoch(offsetYears)}</span>
-    </div>
+        oncommit={(next) => {
+          offsetYears = next;
+          schedulePreview();
+        }} />
+    {/if}
     {#if capabilities?.timeModes.includes("calendar-year")}
       <label>
         Time mode
-        <select bind:value={timeKind} onchange={() => schedulePreview()}>
+        <select
+          aria-label="Time mode"
+          value={timeKind}
+          onchange={(event) => {
+            timeKind = event.currentTarget.value === "calendar-year" ? "calendar-year" : "physical-offset-year";
+            schedulePreview();
+          }}>
           <option value="physical-offset-year">Physical offset</option>
           <option value="calendar-year">Authored year</option>
         </select>
@@ -633,7 +598,7 @@ onDestroy(() => {
       {#if timeKind === "calendar-year"}
         <label>
           Authored year
-          <input type="number" bind:value={authoredYear} oninput={() => schedulePreview()} />
+          <input aria-label="Authored year" type="number" bind:value={authoredYear} oninput={() => schedulePreview()} />
         </label>
       {/if}
     {/if}
@@ -843,27 +808,6 @@ img,
 .map-busy span {
   color: #d9d0c3;
   font-size: 0.8rem;
-}
-.epoch-control {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px 8px;
-}
-.epoch-control input[type="range"] {
-  width: 140px;
-  accent-color: #d5ab6c;
-}
-.epoch-year {
-  width: 5.4em;
-  border: 1px solid var(--theme-neutral-border-strong, #405047);
-  border-radius: 6px;
-  padding: 4px 5px;
-  background: #0f1a16;
-  color: #edf2ec;
-  font: 12px system-ui;
-  font-variant-numeric: tabular-nums;
-  text-align: right;
 }
 .style-row {
   display: flex;

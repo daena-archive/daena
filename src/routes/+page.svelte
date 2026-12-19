@@ -5,6 +5,8 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { appVersion, appVersionSyncFallback } from "$lib/appVersion";
 const logoUrl = "/branding/logo.png";
 import { revokeAllResolvedAssetUrls } from "$lib/assets/resolve";
+import CheckpointReviewDialog from "$lib/CheckpointReviewDialog.svelte";
+import type { CheckpointChoice, CheckpointReview } from "$lib/project/client";
 import LocationView from "$lib/location/LocationView.svelte";
 import { LocationStore, isRevisionConflict, type PluginNavigationItem } from "$lib/location/location-store.svelte";
 import { installShellEditorHost, setShellEntityOpener, shellEditorHost } from "$lib/editor/shell-host";
@@ -385,7 +387,9 @@ function createLocation(groupId: string): LocationStore {
       return entities;
     },
     get projectDiagnostics() {
-      return projectDiagnostics;
+      // The portable conflict still blocks export. During review, let both
+      // editors commit their revision-checked drafts to SQLite first.
+      return savingDraftsForReview ? [] : projectDiagnostics;
     },
     get calendarDefinitions() {
       return calendarDefinitions;
@@ -539,6 +543,10 @@ let createDocumentBody = $state("");
 let showDiscardPrompt = $state(false);
 let pendingCreateDiscard = $state<(() => void) | null>(null);
 let projectDiagnostics = $state<string[]>([]);
+let savingDraftsForReview = $state(false);
+let checkpointPrompt = $state<{ review: CheckpointReview; choose: (choice: CheckpointChoice | null) => void } | null>(
+  null,
+);
 let archivedCount = $state(0);
 let statusCenterOpen = $state(false);
 let popoverGroup = $state<string | null>(null);
@@ -3099,14 +3107,14 @@ function statusCenterItems(): StatusCenterItem[] {
 
   const sync = projectInfo.sync;
   items.push(
-    sync.export_error
+    sync.export_error || projectDiagnostics.length
       ? {
           id: "checkpoint",
-          label: "Checkpoint failed",
-          detail: sync.export_error,
+          label: "Checkpoint needs attention",
+          detail: sync.export_error || projectDiagnostics[0],
           tone: "danger",
           actionLabel: "Review",
-          onAction: () => openStatusDestination("advanced"),
+          onAction: () => void importPortableCheckpoint(),
         }
       : sync.state === "pending"
         ? {
@@ -3154,7 +3162,7 @@ function statusCenterItems(): StatusCenterItem[] {
           detail: diagnostic ?? "A map save or recovery task did not complete cleanly.",
           tone: "danger",
           actionLabel: diagnostic ? "Diagnostics" : undefined,
-          onAction: diagnostic ? () => openStatusDestination("advanced") : undefined,
+          onAction: diagnostic ? () => void importPortableCheckpoint() : undefined,
         }
       : backgroundBusy
         ? {
@@ -3199,6 +3207,7 @@ function statusCenterSummary() {
 async function finishOpening(info?: ProjectInfo) {
   projectInfo = info ?? (await project.info());
   if (!projectInfo) throw new Error("The project did not return an identity");
+  if (projectInfo.sync.export_error) handlePortableFilesChanged(["checkpoint.json"]);
   rememberProjectTheme(projectInfo);
   applyCurrentAppearance();
   await loadAiPromptTemplates();
@@ -3308,6 +3317,26 @@ async function prepareProjectClose(): Promise<boolean> {
   }
 }
 
+async function openExistingProject(path: string) {
+  try {
+    await project.openDirectory(path);
+  } catch (cause) {
+    const message = cause instanceof Error ? cause.message : String(cause);
+    if (!message.includes("Portable recovery available")) throw cause;
+    const approved = await confirmDialog({
+      title: "Recover a separate copy?",
+      message:
+        "The inventory does not match this folder. Daena can validate the remaining files in a new folder beside the original. Missing files cannot be recovered this way. Check the copy before using it.",
+      confirmLabel: "Recover a copy",
+    });
+    if (!approved) throw cause;
+    const copy = await project.recoverPortableCopy(path);
+    await project.openDirectory(copy);
+    error = `Opened the recovered project at ${copy}`;
+  }
+  await finishOpening();
+}
+
 async function pickAndOpenProject(intent: "create" | "open") {
   if (projectTransitionBusy) return;
   showProjectMenu = false;
@@ -3322,7 +3351,8 @@ async function pickAndOpenProject(intent: "create" | "open") {
     await runProjectTransition(intent === "create" ? "Creating project…" : "Opening project…", async () => {
       resetProjectSessionState();
       await project.close();
-      await finishOpening(intent === "create" ? await project.create(path) : await project.openDirectory(path));
+      if (intent === "create") await finishOpening(await project.create(path));
+      else await openExistingProject(path);
     });
   } catch (cause) {
     error = friendlyError(cause);
@@ -3344,7 +3374,7 @@ async function openRecentProject(path: string) {
   await runProjectTransition("Opening project…", async () => {
     resetProjectSessionState();
     await project.close();
-    await finishOpening(await project.openDirectory(path));
+    await openExistingProject(path);
   });
 }
 
@@ -3532,9 +3562,7 @@ async function openGraphEntity(payload: unknown) {
 
 function handlePortableFilesChanged(paths: string[]) {
   if (paths.length === 0) return;
-  projectDiagnostics = [
-    `Portable files changed externally (${paths.length}); review and import the checkpoint explicitly if needed.`,
-  ];
+  projectDiagnostics = ["Portable files changed. Review both versions before the next checkpoint."];
 }
 
 async function createWithOption(
@@ -5125,12 +5153,33 @@ async function rebuildSearchIndex() {
   }
 }
 async function importPortableCheckpoint() {
-  if (!(await prepareProjectClose())) return;
-  await runProjectTransition("Importing checkpoint…", async () => {
-    await project.importCheckpoint();
-    resetProjectSessionState();
-    await finishOpening();
+  if (projectTransitionBusy || shellNavigationBusy || savingDraftsForReview) return;
+  statusCenterOpen = false;
+  savingDraftsForReview = true;
+  try {
+    if (!(await prepareProjectClose())) return;
+  } finally {
+    savingDraftsForReview = false;
+  }
+  await runProjectTransition("Comparing checkpoint files…", async () => {
+    const review = await project.reviewCheckpoint();
+    const choice = await new Promise<CheckpointChoice | null>((choose) => {
+      checkpointPrompt = { review, choose };
+    });
+    checkpointPrompt = null;
+    if (!choice) return;
+    if (!locations.draftsClean()) throw new Error("New edits arrived. Save them and review the files again.");
+    projectTransitionMessage = "Preserving both project versions…";
+    const [archive, warning] = await project.resolveCheckpoint(review.token, choice);
     projectDiagnostics = [];
+    if (choice === "external") {
+      resetProjectSessionState();
+      await finishOpening();
+    } else {
+      await refreshProjectStatus();
+    }
+    const message = `Both project versions were saved in ${archive}`;
+    error = warning ? `${message}. Project refresh needs attention. ${warning}` : message;
   });
 }
 async function createPortableBackup() {
@@ -5310,7 +5359,9 @@ onMount(() => {
     })
     .catch(() => {});
   let unlisten: (() => void) | undefined;
-  void listen<string[]>("project-portable-files-changed", (event) => handlePortableFilesChanged(event.payload))
+  void listen<[string, string[]]>("project-portable-files-changed", ({ payload: [root, paths] }) => {
+    if (projectInfo?.root === root) handlePortableFilesChanged(paths);
+  })
     .then((cleanup) => {
       unlisten = cleanup;
     })
@@ -6591,6 +6642,9 @@ function panelId(group: ShellTabGroup) {
     onPrimary={handleTimelineGuidePrimary} />
 {/if}
 <DialogHost />
+{#if checkpointPrompt}
+  <CheckpointReviewDialog review={checkpointPrompt.review} choose={checkpointPrompt.choose} />
+{/if}
 
 <style>
 :global(*) {

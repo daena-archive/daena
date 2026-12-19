@@ -93,6 +93,14 @@ export {
   EXTERNAL_IMPORT_PROGRESS_EVENT,
 } from "./types";
 
+export interface CheckpointReview {
+  token: string;
+  differences: { path: string; local: string | null; external: string | null }[];
+  localError: string | null;
+  externalError: string | null;
+}
+export type CheckpointChoice = "local" | "external";
+
 export type SavedEntry = { document_revision: string; field_revisions: string[] };
 
 const requestId = (options?: MutationOptions) => options?.requestId ?? crypto.randomUUID();
@@ -136,6 +144,10 @@ export const project = {
   aiPromptsSet: (overlay: { templates?: Array<Record<string, unknown>> }) =>
     invoke<{ templates?: Array<Record<string, unknown>> }>("project_ai_prompts_set", { overlay }),
   importCheckpoint: () => invoke<ExternalChangeReport>("project_import_checkpoint"),
+  reviewCheckpoint: () => invoke<CheckpointReview>("project_review_checkpoint"),
+  resolveCheckpoint: (token: string, choice: CheckpointChoice) =>
+    invoke<[string, string | null]>("project_resolve_checkpoint", { token, choice }),
+  recoverPortableCopy: (path: string) => invoke<string>("project_recover_portable_copy", { path }),
   externalImporters: () => invoke<ExternalImporterDescriptor[]>("project_external_importers"),
   externalImportSelectSource: (sourceKind: "file" | "folder", extensions?: string[]) =>
     invoke<ExternalImportSourceHandle | null>("project_external_import_select_source", {

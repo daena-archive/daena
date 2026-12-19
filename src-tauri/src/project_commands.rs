@@ -50,6 +50,77 @@ pub(super) async fn project_set_ai_enabled(
 }
 
 #[tauri::command]
+pub(super) async fn project_review_checkpoint(
+    state: tauri::State<'_, SharedCore>,
+) -> Result<daena_core::CheckpointReview, String> {
+    with_core(state, |core| {
+        core.project(trusted_shell())?.review_checkpoint()
+    })
+    .await
+}
+
+#[tauri::command]
+pub(super) async fn project_resolve_checkpoint(
+    state: tauri::State<'_, SharedCore>,
+    plugins: tauri::State<'_, SharedPluginHost>,
+    jobs: tauri::State<'_, SharedPhysicalJobs>,
+    ai_runtime: tauri::State<'_, ai::SharedAiRuntime>,
+    token: String,
+    choice: daena_core::CheckpointChoice,
+) -> Result<(String, Option<String>), String> {
+    let shared = state.inner().clone();
+    let external = matches!(choice, daena_core::CheckpointChoice::External);
+    if external {
+        cancel_physical_jobs(jobs.inner())?;
+        cancel_external_import_jobs()?;
+    }
+    let session = current_session(&shared)?;
+    let path = with_core(state, move |core| {
+        session
+            .read_pool
+            .lock()
+            .map_err(|_| CoreError::Conflict("read connection pool poisoned".into()))?
+            .clear();
+        core.project_mut(trusted_shell())?
+            .resolve_checkpoint(&token, choice)
+    })
+    .await?;
+    // A failed module refresh after a successful swap must not leave
+    // the shell editing the previous epoch.
+    let mut warning = None;
+    if external {
+        warning = begin_current_physical_session(jobs.inner(), &shared).err();
+        if let Err(error) =
+            sync_project_usage_and_wait(shared.clone(), plugins.inner().clone()).await
+        {
+            warning = Some(error);
+        }
+        schedule_ai_index_refresh(&shared, ai_runtime.inner());
+    }
+    Ok((path, warning))
+}
+
+#[tauri::command]
+pub(super) async fn project_recover_portable_copy(
+    plugins: tauri::State<'_, SharedPluginHost>,
+    path: String,
+) -> Result<String, String> {
+    let records = {
+        let host = plugins
+            .lock()
+            .map_err(|_| "plugin host lock poisoned".to_owned())?;
+        super::broker::project_record_collections(&host)
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        ProjectStore::recover_portable_copy(std::path::Path::new(&path), &records)
+            .map(|copy| copy.to_string_lossy().into_owned())
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 pub(super) async fn project_import_checkpoint(
     state: tauri::State<'_, SharedCore>,
 ) -> Result<ExternalChangeReport, String> {
@@ -371,8 +442,7 @@ pub(super) async fn project_open_default(
     if result.is_ok() {
         begin_current_physical_session(jobs.inner(), &core)?;
         sync_project_usage_and_wait(core.clone(), sync_plugins).await?;
-        flush_project_checkpoint_for_shared_core(core.clone(), "project startup synchronization")
-            .await?;
+        startup_checkpoint(core.clone()).await?;
         schedule_ai_index_refresh(&core, &ai_runtime);
         start_project_watcher(&app, &core, watcher.inner())?;
     }

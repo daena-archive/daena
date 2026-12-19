@@ -428,6 +428,12 @@ impl ProjectStore {
         if self.root.is_some() {
             self.flush_checkpoint("runtime backup")?;
         }
+        self.runtime_snapshot_to(dir)
+    }
+
+    // A pre-migration snapshot must remain available even when unrelated
+    // external edits prevent the next portable checkpoint.
+    pub(super) fn runtime_snapshot_to(&self, dir: impl AsRef<Path>) -> Result<String, CoreError> {
         let export = self.export_json()?;
         let dir = dir.as_ref();
         std::fs::create_dir_all(dir).map_err(|e| CoreError::NotFound(e.to_string()))?;
@@ -690,11 +696,9 @@ impl ProjectStore {
             std::slice::from_ref(&relative_path),
         )?;
         self.insert_plugin_backup_index_on(&transaction, &backup)?;
-        transaction.commit()?;
         let mut exporter = crate::sync::SyncExporter::begin(&root, &request_id)?;
         exporter.stage_bytes(&relative_path, &payload)?;
-        exporter.commit(Some(&result))?;
-        self.export_latest_generation()?;
+        exporter.commit_checked(|| Ok(transaction.commit()?))?;
         Ok(backup)
     }
 

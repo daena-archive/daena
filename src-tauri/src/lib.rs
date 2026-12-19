@@ -10,14 +10,13 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use daena_core::{
-    read_json, set_checkpoint_export_status_listener, validate_checkpoint, Asset, AssetFileInput,
-    AssetFileReplaceInput, AssetInput, AssetMetadataUpdate, AssetReplaceInput, AuthorityContext,
-    CheckpointHandle, CheckpointManifest, CoreError, CoreService, CreateEntity, CreateEntry,
-    CreateEntryField, CreateEntryRelationship, Entity, EntityListQuery, EntityPage,
-    EntitySortDirection, EntitySortField, ExternalChangeReport, FieldValue, GitLogEntry,
-    GitPreflight, GitRemote, GitResetResult, GitStatus, GitToolInfo, Migration, Operation,
-    ProjectInfo, ProjectStore, Relationship, RelationshipInput, SaveDocument, SaveEntry,
-    WikiPageExportFormat,
+    set_checkpoint_export_status_listener, Asset, AssetFileInput, AssetFileReplaceInput,
+    AssetInput, AssetMetadataUpdate, AssetReplaceInput, AuthorityContext, CheckpointHandle,
+    CoreError, CoreService, CreateEntity, CreateEntry, CreateEntryField, CreateEntryRelationship,
+    Entity, EntityListQuery, EntityPage, EntitySortDirection, EntitySortField,
+    ExternalChangeReport, FieldValue, GitLogEntry, GitPreflight, GitRemote, GitResetResult,
+    GitStatus, GitToolInfo, Migration, Operation, ProjectInfo, ProjectStore, Relationship,
+    RelationshipInput, SaveDocument, SaveEntry, WikiPageExportFormat,
 };
 use daena_plugin_api::{
     expand_profile_change_targets, merge_module_manifest, parse_module_overlay,
@@ -432,6 +431,20 @@ async fn flush_project_checkpoint(
     flush_project_checkpoint_for_shared_core(state.inner().clone(), reason).await
 }
 
+async fn startup_checkpoint(core: SharedCore) -> Result<(), String> {
+    if let Err(error) =
+        flush_project_checkpoint_for_shared_core(core.clone(), "project startup synchronization")
+            .await
+    {
+        // A recorded export failure belongs in the open project's review UI.
+        // A failed session or unavailable worker still fails the open command.
+        if !current_info(&core)?.is_some_and(|info| info.sync.export_error.is_some()) {
+            return Err(error);
+        }
+    }
+    Ok(())
+}
+
 async fn flush_project_checkpoint_for_shared_core(
     core: SharedCore,
     reason: &'static str,
@@ -787,6 +800,9 @@ pub fn run() {
             app_close::app_close_cancel,
             project_info,
             project_import_checkpoint,
+            project_review_checkpoint,
+            project_resolve_checkpoint,
+            project_recover_portable_copy,
             external_import_jobs::project_external_importers,
             external_import_jobs::project_external_import_select_source,
             external_import_jobs::project_external_import_analyze_begin,

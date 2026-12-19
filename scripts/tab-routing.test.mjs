@@ -29,6 +29,54 @@ function shell(names, overrides) {
   return context;
 }
 
+// A watcher diagnostic can block the two editor groups. Only release the
+// portable guard while saving their drafts, then require a reviewed choice.
+for (const scenario of ["refused", "cancel", "new-input", "local", "external"]) {
+  const calls = [];
+  const route = shell(["importPortableCheckpoint", "runProjectTransition"], {
+    projectTransitionBusy: false,
+    savingDraftsForReview: false,
+    projectDiagnostics: ["external edit"],
+    friendlyError: String,
+    prepareProjectClose: async () => {
+      assert.equal(route.savingDraftsForReview, true);
+      calls.push("guard");
+      return scenario !== "refused";
+    },
+    locations: { draftsClean: () => scenario !== "new-input" },
+    project: {
+      reviewCheckpoint: () => {
+        assert.equal(route.savingDraftsForReview, false);
+        calls.push("review");
+        return { token: "reviewed" };
+      },
+      resolveCheckpoint: (token, choice) => {
+        assert.equal(token, "reviewed");
+        calls.push(choice);
+        return ["/copies", null];
+      },
+    },
+    resetProjectSessionState: () => calls.push("reset"),
+    finishOpening: () => calls.push("reopen"),
+    refreshProjectStatus: () => calls.push("refresh"),
+  });
+  const operation = route.importPortableCheckpoint();
+  await new Promise((resolve) => setImmediate(resolve));
+  if (scenario !== "refused")
+    route.checkpointPrompt.choose(scenario === "cancel" ? null : scenario === "local" ? "local" : "external");
+  await operation;
+  const expected = {
+    refused: ["guard"],
+    cancel: ["guard", "review"],
+    "new-input": ["guard", "review"],
+    local: ["guard", "review", "local", "refresh"],
+    external: ["guard", "review", "external", "reset", "reopen"],
+  };
+  assert.deepEqual(calls, expected[scenario]);
+  assert.equal(route.savingDraftsForReview, false);
+  assert.equal(route.projectDiagnostics.length, ["local", "external"].includes(scenario) ? 0 : 1);
+}
+
 const window = new Window();
 const { document } = window;
 Object.assign(globalThis, { document, Element: window.Element, MutationObserver: window.MutationObserver });

@@ -1,4 +1,4 @@
-// Filesystem watcher and portable snapshots.
+// Portable filesystem events are hints. The recorded checkpoint decides whether they are external.
 use super::*;
 
 #[derive(Default)]
@@ -41,15 +41,21 @@ pub(super) fn start_project_watcher(
     let root = current_info(state)?
         .ok_or_else(|| "project is not open".to_string())?
         .root;
-    let startup_snapshot = portable_tree_snapshot(std::path::Path::new(&root))?;
     let watched_root = root.clone();
     let callback_root = watched_root.clone();
     let mut filesystem = RecommendedWatcher::new(
         move |event: notify::Result<notify::Event>| {
+            let event = match event {
+                Ok(event) if !event.need_rescan() => event,
+                _ => {
+                    let _ =
+                        event_sender.send(vec![daena_core::CHECKPOINT_MANIFEST_FILE.to_owned()]);
+                    return;
+                }
+            };
             let paths = event
-                .ok()
+                .paths
                 .into_iter()
-                .flat_map(|event| event.paths)
                 .filter_map(|path| {
                     watched_portable_path(std::path::Path::new(&callback_root), &path)
                 })
@@ -74,123 +80,62 @@ pub(super) fn start_project_watcher(
         .filesystem = Some(filesystem);
     let app = app.clone();
     let watched_core = state.clone();
-    let startup_filter_until = Instant::now() + Duration::from_secs(1);
-    thread::spawn(move || loop {
-        match receiver.try_recv() {
-            Ok(()) | Err(mpsc::TryRecvError::Disconnected) => return,
-            Err(mpsc::TryRecvError::Empty) => {}
-        }
-        let mut paths = BTreeSet::new();
-        match event_receiver.recv_timeout(Duration::from_millis(500)) {
-            Ok(batch) => paths.extend(batch),
-            Err(mpsc::RecvTimeoutError::Timeout) => continue,
-            Err(mpsc::RecvTimeoutError::Disconnected) => return,
-        }
-        while let Ok(batch) = event_receiver.try_recv() {
-            paths.extend(batch);
-        }
-        // A lifecycle transition can stop this thread while it is draining a
-        // queued batch. Do not publish that stale batch after the next project
-        // has already become current.
-        match receiver.try_recv() {
-            Ok(()) | Err(mpsc::TryRecvError::Disconnected) => return,
-            Err(mpsc::TryRecvError::Empty) => {}
-        }
-        if Instant::now() < startup_filter_until {
-            paths.retain(|path| {
-                portable_path_fingerprint(std::path::Path::new(&watched_root), path)
-                    .ok()
-                    .flatten()
-                    != startup_snapshot.get(path).cloned()
-            });
-        }
-        // Mutations are committed to SQLite before the asynchronous exporter
-        // rewrites the portable tree. Do not classify that in-flight export
-        // as an external edit.
-        let app_export_pending = current_info(&watched_core)
-            .ok()
-            .flatten()
-            .is_some_and(|info| info.sync.state == "pending");
-        if !paths.is_empty() && app_export_pending {
-            continue;
-        }
-        if !paths.is_empty() && portable_checkpoint_is_current(std::path::Path::new(&watched_root))
-        {
-            continue;
-        }
-        if !paths.is_empty() {
-            let _ = app.emit("project-portable-files-changed", paths);
+    thread::spawn(move || {
+        // Check once after subscribing to cover the gap between startup
+        // export and watch registration. Keep events across pending exports.
+        let mut pending = BTreeSet::from([daena_core::CHECKPOINT_MANIFEST_FILE.to_string()]);
+        loop {
+            match event_receiver.recv_timeout(Duration::from_millis(350)) {
+                Ok(batch) => pending.extend(batch),
+                Err(mpsc::RecvTimeoutError::Timeout) => (),
+                Err(mpsc::RecvTimeoutError::Disconnected) => return,
+            }
+            while let Ok(batch) = event_receiver.try_recv() {
+                pending.extend(batch);
+            }
+            if !matches!(receiver.try_recv(), Err(mpsc::TryRecvError::Empty)) {
+                return;
+            }
+            if pending.is_empty() {
+                continue;
+            }
+            let Ok(Some(info)) = current_info(&watched_core) else {
+                continue;
+            };
+            if info.root != watched_root {
+                return;
+            }
+            let Some(paths) = check_pending_paths(
+                std::path::Path::new(&watched_root),
+                &mut pending,
+                info.sync.state == "pending",
+            ) else {
+                continue;
+            };
+            if !matches!(receiver.try_recv(), Err(mpsc::TryRecvError::Empty)) {
+                return;
+            }
+            let _ = app.emit("project-portable-files-changed", (&watched_root, paths));
         }
     });
     Ok(())
 }
 
-pub(super) fn portable_tree_snapshot(
+pub(super) fn check_pending_paths(
     root: &std::path::Path,
-) -> Result<BTreeMap<String, String>, String> {
-    let mut snapshot = BTreeMap::new();
-    for relative in ["project.json", "entities", "plugins", "assets"] {
-        let path = root.join(relative);
-        if path.exists() {
-            collect_portable_snapshot(root, &path, &mut snapshot)?;
-        }
+    pending: &mut BTreeSet<String>,
+    export_pending: bool,
+) -> Option<BTreeSet<String>> {
+    if pending.is_empty() || export_pending {
+        return None;
     }
-    Ok(snapshot)
-}
-
-pub(super) fn collect_portable_snapshot(
-    root: &std::path::Path,
-    path: &std::path::Path,
-    snapshot: &mut BTreeMap<String, String>,
-) -> Result<(), String> {
-    let relative = path
-        .strip_prefix(root)
-        .map_err(|error| format!("portable snapshot path: {error}"))?
-        .to_string_lossy()
-        .replace('\\', "/");
-    let metadata = fs::symlink_metadata(path)
-        .map_err(|error| format!("portable snapshot metadata: {error}"))?;
-    if metadata.is_dir() {
-        snapshot.insert(relative, "directory".into());
-        let entries =
-            fs::read_dir(path).map_err(|error| format!("portable snapshot directory: {error}"))?;
-        for entry in entries {
-            let entry = entry.map_err(|error| format!("portable snapshot entry: {error}"))?;
-            collect_portable_snapshot(root, &entry.path(), snapshot)?;
-        }
-    } else if metadata.is_file() {
-        let bytes = fs::read(path).map_err(|error| format!("portable snapshot file: {error}"))?;
-        snapshot.insert(relative, format!("file:{:x}", Sha256::digest(bytes)));
-    }
-    Ok(())
-}
-
-pub(super) fn portable_path_fingerprint(
-    root: &std::path::Path,
-    relative: &str,
-) -> Result<Option<String>, String> {
-    let path = root.join(relative);
-    let metadata = match fs::symlink_metadata(&path) {
-        Ok(metadata) => metadata,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(format!("portable path metadata: {error}")),
-    };
-    if metadata.is_dir() {
-        return Ok(Some("directory".into()));
-    }
-    if metadata.is_file() {
-        let bytes = fs::read(path).map_err(|error| format!("portable path file: {error}"))?;
-        return Ok(Some(format!("file:{:x}", Sha256::digest(bytes))));
-    }
-    Ok(Some("other".into()))
+    let current = portable_checkpoint_is_current(root);
+    let paths = std::mem::take(pending);
+    (!current).then_some(paths)
 }
 
 pub(super) fn portable_checkpoint_is_current(root: &std::path::Path) -> bool {
-    let checkpoint_path = root.join(daena_core::CHECKPOINT_MANIFEST_FILE);
-    let Ok(checkpoint) = read_json::<CheckpointManifest>(&checkpoint_path) else {
-        return false;
-    };
-    validate_checkpoint(root, &checkpoint).is_ok()
+    ProjectStore::open_read_only(root).is_ok_and(|store| store.portable_matches_runtime())
 }
 
 pub(super) fn watched_portable_path(
@@ -216,7 +161,10 @@ pub(super) fn watched_portable_path(
     {
         return None;
     }
-    if !matches!(first, "project.json" | "entities" | "plugins" | "assets") {
+    if !matches!(
+        first,
+        "project.json" | "checkpoint.json" | "entities" | "plugins" | "assets"
+    ) {
         return None;
     }
     Some(relative.to_string_lossy().replace('\\', "/"))

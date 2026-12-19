@@ -41,7 +41,7 @@ impl ProjectStore {
             .root
             .as_ref()
             .ok_or_else(|| CoreError::NotFound("no project is open".to_string()))?;
-        let path = root.join("project.json");
+        let path = crate::storage::normalized_project_path(root, "project.json")?;
         let mut manifest = crate::storage::read_json::<crate::storage::ProjectManifest>(&path)?;
         if let Some(enabled) = self.runtime_ai_enabled()? {
             manifest.ai_enabled = enabled;
@@ -1751,7 +1751,7 @@ impl ProjectStore {
             return Ok(backup);
         }
         let backup = self
-            .backup()
+            .runtime_snapshot_to(std::env::temp_dir())
             .map_err(|error| CoreError::Validation(error.to_string()))?;
         let request_id = self.request_id(request_id)?;
         let result = serde_json::to_value(&backup)

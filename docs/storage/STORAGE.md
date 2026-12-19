@@ -182,25 +182,58 @@ Export is one-way and generation-based. One project-scoped worker coalesces
 wakeups; a lost wake is recoverable because the generation comparison is
 durable.
 
-An export attempt:
+Each export captures generation `G` in a consistent SQLite read transaction.
+Before replacing files, Daena compares the project ID, generation and
+canonical digest of `checkpoint.json` with the last export recorded in SQLite.
+The portable paths, sizes and hashes must match that inventory. A missing
+inventory on a live project, an extra file under a portable root or a changed
+document blocks export. This check also applies to automatic retries on open.
 
-1. opens a consistent SQLite read transaction and captures generation `G`;
-2. renders a complete deterministic portable snapshot from that transaction;
-3. stages content-addressed runtime asset bytes and verifies their declared
-   hashes and sizes;
-4. validates the staged file inventory and builds the checkpoint manifest;
-5. installs portable files with safe replacement and removes stale
-   manifest-owned paths;
-6. writes `checkpoint.json` last; and
-7. records `exported_generation = G` and the manifest digest only after the
-   complete checkpoint succeeds.
+Daena renders the complete snapshot and verifies runtime asset bytes against
+their declared sizes and hashes. It checks each target against its previous
+hash or expected absence before installation. A stale attachment must also
+match a path and hash in the previous entity asset records. Purge removes
+only empty entity and field directories. An unexpected file can block purge.
+
+### Installation and interruption
+
+Daena records a pending installation in SQLite before moving portable
+files. It moves each old target into private staging and checks the bytes
+it actually acquired. A replacement uses a hard link that fails if another
+file has appeared at the destination. The project and staging area must be
+on the same local filesystem with hard-link support. The exporter checks
+link support before moving any original. On Unix, operations on portable
+targets use directory handles opened without following symlinks.
+
+Daena installs `checkpoint.json` last, checks the installed inventory and
+rechecks the displaced originals for writes through existing file handles.
+Recording `exported_generation = G` and the digest clears the pending
+installation in the same SQLite transaction. Readers outside Daena can
+observe a missing file or a mixture of generations during installation.
+Use a successful checkpoint barrier before copying the project.
+
+An error before acknowledgement triggers rollback. After an application
+interruption, reopening checks for a pending installation before reading
+portable metadata. It rolls back unacknowledged changes and retries from
+SQLite. Files changed by another writer are preserved for review. If a
+target cannot be restored safely, keep the recovery files under
+`.daena/checkpoints/`. In each retained folder, the entries in
+`changes.json` identify the paths for `backup/0`, `backup/1` and so on,
+starting at zero. Staging left after acknowledgement cannot authorize
+a rollback. Keep `.daena/` intact throughout recovery.
+
+The protocol assumes a private runtime directory and cooperative project
+ownership. Another process can still change a file after its last check or
+write to a detached file handle after publication. Filesystem notifications
+and the next export detect changes visible in the portable tree. Application
+restart recovery does not establish a power-loss guarantee.
 
 If newer mutations commit while export is running, the completed checkpoint
-still truthfully describes `G`; a later coalesced export handles the newer
+still describes `G`. A later coalesced export handles the newer
 generation. If export fails, the runtime remains authoritative, the error is
 persisted, and the next barrier or reopen retries the latest generation.
 
-The only barrier contract is:
+The checkpoint barrier returns the completed generation.
 
 ```text
 flush_checkpoint(reason) -> Result<Generation>
@@ -212,23 +245,62 @@ checkpoint is required.
 
 ## 6. Open, rebuild, and explicit import
 
-When a valid runtime database exists, opening it does not scan or hash the
-portable tree. If the runtime is missing or incompatible, Daena validates the
-complete portable tree, builds a new runtime database, rebuilds projections,
-initializes generation-zero metadata, and writes a clean checkpoint manifest.
+Opening a valid runtime checks the project layout. Desktop startup also
+runs the [checkpoint checks](#5-checkpoint-export) and verifies the
+inventory after subscribing to filesystem notifications.
+An incompatible runtime requires explicit recovery.
 
-External portable changes never mutate live runtime rows automatically. A
-user-requested import validates the project ID, paths, hashes, references,
-plugin ownership, schemas, and assets as one complete checkpoint. It then:
+When the runtime is missing, Daena checks any existing inventory before
+rebuilding. Missing, added or altered portable files stop the rebuild and
+leave that inventory intact. A fresh Git checkout can omit the generated
+inventory. In that case the portable files must still pass project, record
+and asset validation. There is no earlier inventory to detect an omitted
+entity. Daena rechecks the tree and inventory before publishing the new
+generation-zero checkpoint and database. Keep the original project until
+the rebuilt copy has been verified.
 
-1. rejects dirty runtime state unless the user first chooses a checkpoint
-   barrier or a destructive replacement;
-2. builds and validates `.daena/index.sqlite.next`;
-3. archives the current runtime for recovery;
-4. assigns a new database epoch; and
-5. atomically installs and reopens the candidate database.
+If the runtime is absent and its generated inventory is damaged, opening
+the folder offers **Recover a copy**. Daena validates the remaining portable
+files and opens a separate sibling folder. The original inventory stays
+intact. Missing entities cannot be inferred from surviving files. Check the
+copy against a known good backup before relying on it. Invalid references,
+missing required assets and unsafe paths still require repair.
 
-No valid subset is imported, and no path-level winner is selected silently.
+### Reviewing portable changes
+
+An external change cannot update live records automatically. A recorded
+startup export failure leaves the project open for review. Choose **Review
+portable files** from the warning or Project diagnostics. The shell first
+asks both editor groups and native views to finish pending edits. It allows
+revision-checked saves to SQLite while portable export is blocked. An
+unconfirmed save or a new draft stops the operation.
+
+The review compares the local snapshot with disk, including added and
+missing paths. Small text files show side-by-side content. Attachments and
+larger files show sizes and hashes. Cancel leaves the saved local drafts
+and external files in place. Either choice applies to the entire project.
+A changed runtime generation, database epoch, portable inventory or file
+requires another review.
+
+- **Keep local** exports the reviewed local version. Move untracked files
+  out of the way first if keeping local would remove them.
+- **Use portable files** requires a valid project with the same identity,
+  valid record ownership, references and matching asset bytes. Daena builds
+  and verifies a separate database, archives the current runtime and
+  installs the candidate with a new epoch. The ordinary import command
+  still rejects unexported runtime changes.
+
+Confirming **Save both and apply** preserves `local/` and `external/`
+under `.daena/conflicts/<id>/`, together with the original inventory when
+present. Allow disk space for both versions and their attachments. The
+external copy can contain damaged files and may need repair. Copy these
+archives out of `.daena/` before deleting the runtime or moving to another
+computer. Project-level metadata that lives only in `project.json` is shared
+by both views.
+
+Plugin backups and pre-migration snapshots read the runtime directly. They
+remain available when an unrelated external edit blocks portable export.
+Creating one does not certify a clean portable checkpoint.
 
 ## 7. Concurrency and filesystem notifications
 
@@ -239,9 +311,12 @@ serialized by the project writer boundary.
 Portable rendering, hashing, copying, Git, AI indexing, and event emission
 must not become hidden mutation or reconciliation work. A filesystem watcher,
 if enabled, watches only portable roots, excludes `.daena`, `.git`, temporary
-and editor paths, and reports possible portable changes to the UI. It does not
-scan, reconcile, import, export, open a write transaction, or wait for a
-long-running worker from its callback.
+and editor paths, and reports possible portable changes to the UI. The
+callback only queues paths. A separate worker checks the recorded inventory
+after subscribing and retains notifications while export is pending.
+Changes to `checkpoint.json` itself also trigger verification. A consistent
+external replacement still requires review when its inventory differs
+from the digest recorded in SQLite.
 
 ## 8. Git, backups, plugins, and derived data
 

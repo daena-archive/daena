@@ -35,6 +35,8 @@ struct ModuleSchemaOverlayReceipt {
 
 mod assets;
 mod checkpoint;
+mod conflicts;
+pub use conflicts::{CheckpointChoice, CheckpointReview};
 mod fields;
 mod fs_util;
 mod markdown;

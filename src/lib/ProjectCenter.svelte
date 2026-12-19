@@ -128,7 +128,7 @@ onMount(() => {
   return () => setSchemaEditorDiscardPrompt(null);
 });
 
-const checkpointCurrent = $derived(summary.sync.state === "clean" && !summary.sync.export_error);
+const checkpointCurrent = $derived(!diagnostics.length && summary.sync.state === "clean" && !summary.sync.export_error);
 
 async function goToSection(next: ProjectSection) {
   if (next === section) return;
@@ -266,6 +266,7 @@ async function seedExampleProject() {
             <span
               ><strong>{checkpointCurrent ? "Checkpoint current" : "Checkpoint needs attention"}</strong><small>
                 {summary.sync.export_error ??
+                  diagnostics[0] ??
                   (summary.sync.dirty_count > 0
                     ? `${summary.sync.dirty_count} portable change${summary.sync.dirty_count === 1 ? "" : "s"} pending`
                     : "Portable project files are up to date")}
@@ -419,7 +420,9 @@ async function seedExampleProject() {
           </div>
           {#if diagnostics.length > 0}<ul class="diagnostic-list">
               {#each diagnostics as diagnostic}<li>{diagnostic}</li>{/each}
-            </ul>{:else}<p class="healthy-copy"><CircleCheck size={14} /> No unresolved project diagnostics.</p>{/if}
+            </ul>{:else if !summary.sync.export_error}<p class="healthy-copy">
+              <CircleCheck size={14} /> No unresolved project diagnostics.
+            </p>{/if}
           {#if summary.sync.export_error}<p class="error-copy">{summary.sync.export_error}</p>{/if}
           <div class="action-row">
             <button
@@ -427,7 +430,7 @@ async function seedExampleProject() {
               class="quiet-button"
               disabled={actionBusy}
               onclick={() => void runAction(onImportCheckpoint, "")}
-              ><RefreshCw size={14} /> Import portable checkpoint</button>
+              ><RefreshCw size={14} /> Review portable files</button>
             <button
               type="button"
               class="quiet-button"

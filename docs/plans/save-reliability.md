@@ -35,9 +35,8 @@ Module-specific workflows need separate checks where they own a draft queue.
 
 ## Phase 1 — Protect editor drafts
 
-Phase 1 met the editor acceptance checks on macOS. Phase 2 is the next
-priority because an acknowledged runtime save can still be followed by an
-unsafe replacement of externally edited portable files.
+Phase 1 met the editor acceptance checks on macOS. Phase 2 now covers the
+portable files produced after a runtime save.
 
 The [shared editor contract](../storage/STORAGE.md#editor-saves) covers
 SAVE-01, SAVE-03, SAVE-04 and SAVE-10 for shell entry saves. A delayed save
@@ -113,17 +112,72 @@ conditions.
 
 ## Phase 2 — Protect portable files
 
-SAVE-02, SAVE-08 and SAVE-09. Compare changes with the last trusted export,
-preserve both copies on divergence and offer explicit resolution, including
-a way to keep a blocked draft. Restrict removal to validated, exporter-owned
-paths. Recover interrupted installs and verify existing inventories before
-rebuild. Keep an explicit path for Git checkouts without generated manifests
-and for intentional recovery of damaged projects.
+Phase 2 met its application-interruption and conflict checks on macOS.
+The [storage contract](../storage/STORAGE.md#5-checkpoint-export) defines
+the filesystem requirements. [Reviewing portable changes](../storage/STORAGE.md#reviewing-portable-changes)
+covers both author choices and recovery copies. Phase 3 is the next priority.
 
-Check external edits before open and during export, extra and missing files,
-untrusted paths, symlinks, interrupted installs and retry. A clean checkpoint
-must reconstruct equivalent authored data and asset hashes after removing
-`.daena/` in a disposable copy. No unrelated file may change.
+### Findings and regression coverage
+
+- **SAVE-02** — A dirty reopen replaced an externally edited Markdown file.
+  Export also absorbed an unexpected attachment into the next inventory.
+  Both now block export. Tests preserve the SQLite save, external file and
+  earlier inventory, then restore the baseline and retry. A forced SQLite
+  recording failure restores the previous files and inventory. A competing
+  edit during rollback survives and leaves recovery copies available.
+- **SAVE-08** — Removing an entity folder and the runtime allowed a smaller
+  checkpoint to replace the original. Rebuild now rejects that tree before
+  publishing a database. Tests also cover a fresh checkout without a
+  generated manifest, malformed plugin records and clean reconstruction of
+  authored text and asset bytes after deleting `.daena/` in a disposable copy.
+- **SAVE-09** — A forged inventory could authorize removal of a project-root
+  notes file. Tests cover that case, symlinked paths, loose files included
+  in older inventories, missing documents and edited files awaiting purge.
+  A plugin backup previously triggered an unrelated export. Recovery and
+  migration tests now keep the runtime snapshot available while the
+  unexpected external file remains untouched.
+
+### Resolution and interruption findings
+
+A startup checkpoint failure previously prevented access to review. The
+desktop startup test now opens that conflict and resolves it. Watcher tests
+hold external events through a pending export and distinguish a completed
+app export from a later edit. Shell checks cover a refused draft save,
+cancellation and new input during review. The rendered dialog requires a
+second confirmation and disables an invalid portable version.
+
+Testing both choices with divergent text and an attachment recovered each
+version independently from its archive. Removing the active runtime in a
+disposable copy rebuilt the chosen text and attachment. A later edit on
+either side invalidated the earlier choice. Altered attachment bytes were
+preserved separately while the verified runtime bytes were restored.
+Recovery from a broken inventory produced a sibling copy without rewriting
+the source inventory.
+
+Process-exit tests interrupted document and inventory replacement after
+moving the original and after publishing the replacement. Reopening
+recovered the SQLite save. An edit made after interruption survived and
+blocked retry. Exiting just after SQLite acknowledgement left the completed
+generation current. A staging folder alone cannot authorize recovery.
+
+Concurrent creation, a swapped parent directory and a write through an
+already open handle each reproduced a distinct race. Publication now fails
+on an occupied destination, Unix directory handles prevent redirection and
+a final check detects changes to displaced originals before acknowledgement.
+These checks cover the tested installation windows. External processes can
+still write after verification.
+
+### Limits carried forward
+
+- Phase 3 owns backup retention, disk exhaustion, abandoned staging,
+  shutdown after checkpoint failure and OS or power interruption. Keep
+  conflict copies until the author has verified both versions.
+- Phase 4 owns the cost of repeated hashing, complete snapshots and the
+  additional storage needed during review.
+- Phase 5 repeats the interruption matrix on Windows, Linux and packaged
+  builds. Include unsupported volumes, directory swaps and failures during
+  rollback itself. The native Rust checks and rendered shell checks do
+  not establish a full packaged desktop workflow.
 
 ## Phase 3 — Durability, backups and shutdown
 
@@ -145,8 +199,13 @@ restore leaves the previous runtime usable.
 
 After correctness checks are in place, measure document acknowledgement,
 startup, clean barriers and asset-heavy export. A small edit currently causes
-whole-project rendering and repeated asset hashing. Watcher startup reads
-entire files. Directory cleanup repeatedly scans all entities.
+whole-project rendering and repeated asset hashing. Watcher startup verifies
+the inventory with streamed reads. Cleanup now targets stale entity
+directories. The Phase 2 checks read the portable tree before and after
+installation. On the local macOS test build, three text edits with one
+unchanged 32 MiB attachment took 223–349 ms each to checkpoint. Separate
+inventory scans took 62–95 ms. Editor acknowledgement and p95 need separate
+measurements. Measure each verification pass before optimizing it.
 
 Evaluate transactional dirty-path tracking, reuse of verified immutable asset
 hashes, clean barrier shortcuts, indexed membership checks, bounded watcher

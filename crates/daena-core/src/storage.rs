@@ -199,78 +199,20 @@ pub fn build_checkpoint_manifest(
     content_generation: i64,
 ) -> Result<CheckpointManifest, CoreError> {
     let sources = collect_canonical_sources(root)?;
-    checkpoint_manifest_from_sources(root, content_generation, &sources)
+    checkpoint_manifest_from_sources(root, content_generation, &sources, |relative| {
+        normalized_project_path(root, relative)
+    })
 }
 
-/// Builds a checkpoint from hashes already verified by the exporter. Paths
-/// outside that verified set are still discovered and hashed so the manifest
-/// remains a complete portable-tree inventory.
-pub(crate) fn build_checkpoint_manifest_from_verified_sources(
-    root: &Path,
-    content_generation: i64,
-    verified_sources: &[CanonicalSource],
-) -> Result<CheckpointManifest, CoreError> {
-    let verified = verified_sources
-        .iter()
-        .map(|source| (source.path.as_str(), source))
-        .collect::<BTreeMap<_, _>>();
-    if verified.len() != verified_sources.len() {
-        return Err(codec_error(
-            root,
-            "checkpoint.sources",
-            "verified checkpoint sources contain duplicate paths",
-        ));
-    }
-    let mut sources = Vec::new();
-    let mut seen_verified = BTreeSet::new();
-    for path in collect_canonical_paths(root)? {
-        let relative = path
-            .strip_prefix(root)
-            .map_err(|error| codec_error(&path, "source.path", error))?
-            .to_string_lossy()
-            .replace('\\', "/");
-        let source = match verified.get(relative.as_str()) {
-            Some(source) => {
-                if source.format_version != PROJECT_FORMAT_VERSION {
-                    return Err(codec_error(
-                        &path,
-                        "checkpoint.format-version",
-                        "verified checkpoint source uses the wrong format version",
-                    ));
-                }
-                seen_verified.insert(relative);
-                (*source).clone()
-            }
-            None => CanonicalSource {
-                path: relative,
-                content_hash: digest_file(&path)?,
-                format_version: PROJECT_FORMAT_VERSION,
-            },
-        };
-        sources.push(source);
-    }
-    if let Some(missing) = verified_sources
-        .iter()
-        .find(|source| !seen_verified.contains(&source.path))
-    {
-        return Err(codec_error(
-            root,
-            "checkpoint.sources",
-            format!(
-                "verified checkpoint source is missing after export: {}",
-                missing.path
-            ),
-        ));
-    }
-    checkpoint_manifest_from_sources(root, content_generation, &sources)
-}
-
-fn checkpoint_manifest_from_sources(
+/// Resolve sizes from staged replacements or unchanged portable files.
+/// The full installed tree is checked again before acknowledging it.
+pub(crate) fn checkpoint_manifest_from_sources(
     root: &Path,
     content_generation: i64,
     sources: &[CanonicalSource],
+    resolve: impl Fn(&str) -> Result<PathBuf, CoreError>,
 ) -> Result<CheckpointManifest, CoreError> {
-    let manifest_path = root.join("project.json");
+    let manifest_path = resolve("project.json")?;
     let project: ProjectManifest = read_json(&manifest_path)?;
     project.validate(&manifest_path)?;
     if content_generation < 0 {
@@ -283,7 +225,7 @@ fn checkpoint_manifest_from_sources(
     let files = sources
         .iter()
         .map(|source| {
-            let path = normalized_project_path(root, &source.path)?;
+            let path = resolve(&source.path)?;
             let size = fs::metadata(&path)
                 .map_err(|error| codec_error(&path, "checkpoint.metadata", error))?
                 .len();
@@ -307,7 +249,9 @@ fn checkpoint_manifest_from_sources(
 pub fn validate_checkpoint(root: &Path, checkpoint: &CheckpointManifest) -> Result<(), CoreError> {
     let checkpoint_path = root.join(CHECKPOINT_MANIFEST_FILE);
     checkpoint.validate(&checkpoint_path)?;
-    let expected_project: ProjectManifest = read_json(&root.join("project.json"))?;
+    validate_canonical_layout(root)?;
+    let expected_project: ProjectManifest =
+        read_json(&normalized_project_path(root, "project.json")?)?;
     expected_project.validate(&root.join("project.json"))?;
     if checkpoint.project_id != expected_project.id {
         return Err(codec_error(
@@ -1953,7 +1897,7 @@ fn collect_canonical_sources(root: &Path) -> Result<Vec<CanonicalSource>, CoreEr
 fn collect_canonical_paths(root: &Path) -> Result<Vec<PathBuf>, CoreError> {
     let mut paths = Vec::new();
     for relative in ["project.json", "entities", "plugins", "assets"] {
-        let path = root.join(relative);
+        let path = normalized_project_path(root, relative)?;
         if path.is_dir() {
             collect_files(root, &path, &mut paths)?;
         } else if path.is_file() && relative == "project.json" {
@@ -2004,7 +1948,9 @@ pub fn normalized_project_path(root: &Path, relative: &str) -> Result<PathBuf, C
         || relative.contains('\\')
         || relative.contains('\0')
         || relative.starts_with('/')
-        || relative.split('/').any(str::is_empty)
+        || relative
+            .split('/')
+            .any(|part| matches!(part, "" | "." | ".."))
     {
         return Err(codec_error(
             root,

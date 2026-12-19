@@ -1255,7 +1255,7 @@ function observePanel(panel: HTMLElement) {
     {#if projectDiagnostics.length && !writingWebviewShown}<div class="project-diagnostics" role="alert">
         <span>{projectDiagnostics[0]}</span><button
           class="quiet-button"
-          onclick={() => void administration.importPortableCheckpoint()}>Import checkpoint</button>
+          onclick={() => void administration.importPortableCheckpoint()}>Review portable files</button>
       </div>{/if}
     {#if !loc.mapSurfaceOpen}
       {#snippet workspaceHeaderActions()}
@@ -1780,7 +1780,7 @@ function observePanel(panel: HTMLElement) {
                       >Save draft as recovery copy</button>
                   {/if}
                   <button class="quiet-button" onclick={() => void administration.importPortableCheckpoint()}
-                    >Import checkpoint</button>
+                    >Review portable files</button>
                 </div>{/if}
               {#if error}<div class="writing-notice" role="alert" aria-live="assertive">
                   <span>{error}</span><button aria-label="Dismiss" onclick={() => (error = "")}

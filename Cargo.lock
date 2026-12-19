@@ -999,6 +999,7 @@ dependencies = [
  "quick-xml 0.41.0",
  "roxmltree",
  "rusqlite",
+ "rustix 1.1.5",
  "serde",
  "serde_json",
  "sha2",

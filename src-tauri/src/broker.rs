@@ -1225,8 +1225,7 @@ pub(super) async fn project_open(
     if result.is_ok() {
         begin_current_physical_session(jobs.inner(), &core)?;
         sync_project_usage_and_wait(core.clone(), sync_plugins).await?;
-        flush_project_checkpoint_for_shared_core(core.clone(), "project startup synchronization")
-            .await?;
+        startup_checkpoint(core.clone()).await?;
         schedule_ai_index_refresh(&core, &ai_runtime);
         start_project_watcher(&app, &core, watcher.inner())?;
     }
@@ -1275,8 +1274,7 @@ pub(super) async fn project_open_directory(
     if result.is_ok() {
         begin_current_physical_session(jobs.inner(), &core)?;
         sync_project_usage_and_wait(core.clone(), sync_plugins).await?;
-        flush_project_checkpoint_for_shared_core(core.clone(), "project startup synchronization")
-            .await?;
+        startup_checkpoint(core.clone()).await?;
         schedule_ai_index_refresh(&core, &ai_runtime);
         start_project_watcher(&app, &core, watcher.inner())?;
     }
@@ -1325,8 +1323,7 @@ pub(super) async fn project_new(
     if result.is_ok() {
         begin_current_physical_session(jobs.inner(), &core)?;
         sync_project_usage_and_wait(core.clone(), sync_plugins).await?;
-        flush_project_checkpoint_for_shared_core(core.clone(), "project startup synchronization")
-            .await?;
+        startup_checkpoint(core.clone()).await?;
         schedule_ai_index_refresh(&core, &ai_runtime);
         start_project_watcher(&app, &core, watcher.inner())?;
     }

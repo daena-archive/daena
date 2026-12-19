@@ -597,27 +597,69 @@ fn watcher_filters_runtime_and_editor_paths_without_reconciliation() {
 }
 
 #[test]
-fn watcher_startup_snapshot_distinguishes_initial_state_from_external_changes() {
+fn startup_checkpoint_keeps_external_conflicts_reviewable() {
     let root =
-        std::env::temp_dir().join(format!("daena-watcher-snapshot-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(root.join("entities")).unwrap();
-    std::fs::write(root.join("project.json"), b"initial").unwrap();
+        std::env::temp_dir().join(format!("daena-startup-conflict-{}", uuid::Uuid::new_v4()));
+    let shared = new_shared_core();
+    let session = current_session(&shared).unwrap();
+    let id = {
+        let mut core = session.core.lock().unwrap();
+        core.open_directory(trusted_shell(), &root).unwrap();
+        let store = core.project(trusted_shell()).unwrap();
+        let id = store
+            .create_entity(CreateEntity {
+                name: "Review".into(),
+                entity_type: None,
+            })
+            .unwrap()
+            .id;
+        store
+            .save_document(SaveDocument {
+                entity_id: id.clone(),
+                body: "Local".into(),
+                format: None,
+            })
+            .unwrap();
+        store.flush_checkpoint("baseline").unwrap();
+        id
+    };
+    let path = root.join(format!("entities/{id}/document.md"));
+    std::fs::write(&path, "External\n").unwrap();
+    tauri::async_runtime::block_on(startup_checkpoint(shared.clone())).unwrap();
+    assert_eq!(current_info(&shared).unwrap().unwrap().sync.state, "failed");
+    let mut core = session.core.lock().unwrap();
+    let project = core.project_mut(trusted_shell()).unwrap();
+    let review = project.review_checkpoint().unwrap();
+    let json = serde_json::to_value(&review).unwrap();
+    assert_eq!(json["differences"][0]["external"], "External\n");
+    project
+        .resolve_checkpoint(&review.token, daena_core::CheckpointChoice::Local)
+        .unwrap();
+    assert_eq!(std::fs::read_to_string(path).unwrap(), "Local\n");
+    assert_eq!(project.sync_summary().unwrap().state, "clean");
+    drop(core);
+    drop(session);
+    drop(shared);
+    std::fs::remove_dir_all(root).unwrap();
+}
 
-    let snapshot = portable_tree_snapshot(&root).unwrap();
-    assert_eq!(
-        portable_path_fingerprint(&root, "project.json").unwrap(),
-        snapshot.get("project.json").cloned()
-    );
-
-    std::fs::write(root.join("project.json"), b"external").unwrap();
-    assert_ne!(
-        portable_path_fingerprint(&root, "project.json").unwrap(),
-        snapshot.get("project.json").cloned()
-    );
-    assert_eq!(
-        portable_path_fingerprint(&root, "entities/new/entity.json").unwrap(),
-        None
-    );
+#[test]
+fn watcher_defers_changes_until_export_settles() {
+    let root = std::env::temp_dir().join(format!("daena-watcher-{}", uuid::Uuid::new_v4()));
+    let store = ProjectStore::open_directory(&root).unwrap();
+    let mut pending = BTreeSet::from(["project.json".to_owned()]);
+    assert!(check_pending_paths(&root, &mut pending, true).is_none());
+    assert!(!pending.is_empty());
+    assert!(check_pending_paths(&root, &mut pending, false).is_none());
+    assert!(pending.is_empty());
+    std::fs::write(root.join("assets/files/foreign"), b"external").unwrap();
+    pending.insert("assets/files/foreign".into());
+    assert!(check_pending_paths(&root, &mut pending, true).is_none());
+    assert!(check_pending_paths(&root, &mut pending, false)
+        .unwrap()
+        .contains("assets/files/foreign"));
+    assert!(pending.is_empty());
+    drop(store);
     std::fs::remove_dir_all(root).unwrap();
 }
 

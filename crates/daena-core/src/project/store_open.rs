@@ -85,9 +85,15 @@ impl ProjectStore {
         // An interrupted replacement may have temporarily moved project.json.
         // Recover before reading any portable metadata or starting the worker.
         let index_path = crate::storage::normalized_project_path(root, ".daena/index.sqlite")?;
-        if index_path.is_file() {
-            let db = Connection::open_with_flags(&index_path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
-            crate::sync::recover(root, &db)?;
+        {
+            let lock = crate::sync::SyncLock::export(root)?;
+            if index_path.is_file() {
+                let db =
+                    Connection::open_with_flags(&index_path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+                db.pragma_update(None, "synchronous", "FULL")?;
+                crate::sync::recover(root, &db)?;
+            }
+            lock.prune_unpublished(root)?;
         }
         let repository = crate::storage::FilesystemRepository::open(root)?;
         for directory in [
@@ -297,7 +303,7 @@ impl ProjectStore {
             Self::validate_runtime_metadata(&connection, root.as_deref())?;
         }
         connection.pragma_update(None, "journal_mode", "WAL")?;
-        connection.pragma_update(None, "synchronous", "NORMAL")?;
+        connection.pragma_update(None, "synchronous", "FULL")?;
         let session_lock = match session_lock {
             Some(lock) => Some(lock),
             None if acquire_session_lock => root
@@ -524,8 +530,11 @@ impl ProjectStore {
     }
 
     pub(crate) fn verify_index(&self) -> Result<(), CoreError> {
-        let foreign_key_error: Option<String> = self
-            .connection
+        Self::verify_database(&self.connection)
+    }
+
+    pub(super) fn verify_database(connection: &Connection) -> Result<(), CoreError> {
+        let foreign_key_error: Option<String> = connection
             .query_row("PRAGMA foreign_key_check", [], |row| row.get(0))
             .optional()?;
         if let Some(error) = foreign_key_error {
@@ -533,9 +542,8 @@ impl ProjectStore {
                 "index foreign-key check failed: {error}"
             )));
         }
-        let integrity: String = self
-            .connection
-            .query_row("PRAGMA integrity_check", [], |row| row.get(0))?;
+        let integrity: String =
+            connection.query_row("PRAGMA integrity_check", [], |row| row.get(0))?;
         if integrity != "ok" {
             return Err(CoreError::Validation(format!(
                 "index integrity check failed: {integrity}"
@@ -625,7 +633,7 @@ impl ProjectStore {
         marker_hash: Option<String>,
     ) -> Result<ExternalChangeReport, CoreError> {
         let root = self.project_root()?.to_owned();
-        let archive = self.recovery_backup_to_quiesced(root.join(".daena/backups"))?;
+        let archive = self.archive_current_runtime()?;
         let marker = crate::storage::CHECKPOINT_MANIFEST_FILE;
         let mut batch = crate::sync::SyncExporter::begin(&root, &Uuid::new_v4().to_string())?;
         crate::storage::validate_checkpoint(&root, &checkpoint)?;
@@ -731,6 +739,7 @@ impl ProjectStore {
         let worker_result = self.restart_export_worker();
         sync_result?;
         worker_result?;
+        self.rotate_archives(&archive, None);
         Ok(ExternalChangeReport {
             changed: true,
             paths: checkpoint
@@ -764,8 +773,7 @@ impl ProjectStore {
         self.connection.busy_timeout(Duration::from_secs(2))?;
         self.connection.pragma_update(None, "foreign_keys", true)?;
         self.connection.pragma_update(None, "journal_mode", "WAL")?;
-        self.connection
-            .pragma_update(None, "synchronous", "NORMAL")?;
+        self.connection.pragma_update(None, "synchronous", "FULL")?;
         self.database_epoch = self.connection.query_row(
             "SELECT database_epoch FROM runtime_meta WHERE key='runtime'",
             [],
@@ -783,7 +791,7 @@ impl ProjectStore {
             let _ = self.connection.busy_timeout(Duration::from_secs(2));
             let _ = self.connection.pragma_update(None, "foreign_keys", true);
             let _ = self.connection.pragma_update(None, "journal_mode", "WAL");
-            let _ = self.connection.pragma_update(None, "synchronous", "NORMAL");
+            let _ = self.connection.pragma_update(None, "synchronous", "FULL");
             if let Ok(epoch) = self.connection.query_row(
                 "SELECT database_epoch FROM runtime_meta WHERE key='runtime'",
                 [],

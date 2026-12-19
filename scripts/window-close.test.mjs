@@ -111,7 +111,7 @@ for (const name of [
   const body = between(page, `async function ${name}(`, "\n}\n");
   assert.match(
     body,
-    /if \(!\(await prepareProjectClose\(\)\)\) return;[\s\S]*resetProjectSessionState\(\)/,
+    /if \(!\(await prepareProjectClose\(\)\)\) return(?: false)?;[\s\S]*resetProjectSessionState\(\)/,
     `${name} guards all editors before reset`,
   );
 }
@@ -140,7 +140,7 @@ const lib = await read("src-tauri/src/lib.rs");
 for (const command of ["app_close_ack", "app_close_confirm", "app_close_cancel"]) {
   assert.match(
     appClose,
-    new RegExp(`#\\[tauri::command\\]\\s*pub\\(crate\\) fn ${command}\\(`),
+    new RegExp(`#\\[tauri::command\\]\\s*pub\\(crate\\) (?:async )?fn ${command}\\(`),
     `${command} is a Tauri command`,
   );
   assert.match(lib, new RegExp(`app_close::${command},`), `${command} is registered with the invoke handler`);

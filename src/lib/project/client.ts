@@ -696,7 +696,7 @@ export const project = {
   exportWikiPage: (entityId: string, destination: string, format: WikiPageExportFormat, manifestId: string) =>
     invoke<string>("project_export_wiki_page", { entityId, destination, format, manifestId }),
   recoveryBackup: () => invoke<string>("project_recovery_backup"),
-  restoreRecoveryBackup: (path: string) => invoke<void>("project_restore_recovery_backup", { path }),
+  restoreRecoveryBackup: (path: string) => invoke<string | null>("project_restore_recovery_backup", { path }),
   restore: (path: string) => invoke<void>("project_restore", { path }),
   restorePayload: (payload: string, options?: MutationOptions) =>
     invoke<void>("project_restore_payload", { payload, request_id: requestId(options) }),

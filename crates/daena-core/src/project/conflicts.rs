@@ -30,19 +30,24 @@ pub enum CheckpointChoice {
     External,
 }
 
-fn copy_file(source: &Path, dir: &Path, relative: &str) -> Result<(), CoreError> {
+pub(super) fn copy_file(source: &Path, dir: &Path, relative: &str) -> Result<(), CoreError> {
     let target = normalized_project_path(dir, relative)?;
     fs::create_dir_all(target.parent().unwrap())?;
     let mut file = fs::OpenOptions::new()
         .create_new(true)
         .write(true)
-        .open(target)?;
+        .open(&target)?;
     std::io::copy(&mut fs::File::open(source)?, &mut file)?;
     file.sync_all()?;
+    crate::sync::sync_directory(target.parent().unwrap())?;
     Ok(())
 }
 
-fn copy_inventory(root: &Path, dir: &Path, tree: &CheckpointManifest) -> Result<(), CoreError> {
+pub(super) fn copy_inventory(
+    root: &Path,
+    dir: &Path,
+    tree: &CheckpointManifest,
+) -> Result<(), CoreError> {
     fs::create_dir(dir)?;
     for file in &tree.files {
         copy_file(&normalized_project_path(root, &file.path)?, dir, &file.path)?;

@@ -115,9 +115,11 @@ runtime.
 
 Normal reads and mutations use SQLite. A save acknowledges a committed
 runtime transaction independently of portable hashing and file export.
-Committed edits survive application crashes. With SQLite WAL and
-[NORMAL synchronization](https://www.sqlite.org/pragma.html#pragma_synchronous),
-a power loss or OS crash can roll back recent commits.
+Committed edits survive application crashes. Runtime writers use SQLite WAL
+with [FULL synchronization](https://www.sqlite.org/pragma.html#pragma_synchronous)
+so SQLite requests a WAL sync before acknowledging a commit. Survival of
+a power loss also depends on the filesystem and device honoring flushes.
+Text still waiting in an editor has no such guarantee.
 The same transaction records the mutation receipt, updates durable
 rows and revisions, and advances `content_generation` when portable content
 has changed. Derived-only maintenance does not create a portable generation.
@@ -172,6 +174,18 @@ A ready Language webview must confirm departure before navigation proceeds.
 A failed post, timeout or detached view cannot supply that confirmation.
 Quit and Close Window use the same save guards when multiple plugin webviews
 share the main window, including hidden tabs.
+
+If the shell has not acknowledged a close request after eight seconds,
+Daena asks before abandoning unconfirmed input. A late acknowledgement
+disarms that decision. Once acknowledged, the shell has time to run its
+save and leave prompts. If the shell then stalls, request Quit again after
+the eight-second grace period to choose whether to keep waiting or abandon
+unconfirmed edits. The timer alone never forces a close.
+Project close and switch retain the current session
+if the checkpoint fails. On quit, a failed checkpoint offers retry, a
+recovery copy in application data, or keeping the window open. Saving a
+recovery copy keeps the window open and includes only committed edits.
+The copy can fail too, for example when the destination is full.
 
 The [save reliability plan](../plans/save-reliability.md) tracks remaining
 module, recovery, durability and shutdown checks.
@@ -248,7 +262,10 @@ checkpoint is required.
 Opening a valid runtime checks the project layout. Desktop startup also
 runs the [checkpoint checks](#5-checkpoint-export) and verifies the
 inventory after subscribing to filesystem notifications.
-An incompatible runtime requires explicit recovery.
+An incompatible runtime requires explicit recovery. Under the project and
+export locks, startup removes abandoned checkpoint stages marked by Daena
+that have neither a change list nor a backup directory. Unknown directories
+and displaced originals are preserved for inspection.
 
 When the runtime is missing, Daena checks any existing inventory before
 rebuilding. Missing, added or altered portable files stop the rebuild and
@@ -324,6 +341,66 @@ Git operates on portable files only. Git commits, resets, branch changes,
 portable backups, and recovery actions are explicit user operations and use
 typed checkpoint or recovery errors. Runtime databases, runtime indexes,
 plugin grants, installed packages, and sessions remain machine-local.
+
+### Portable and recovery backups
+
+Use a **portable backup** to move a project. Daena pins a clean generation,
+copies its inventory and listed files, then verifies the destination and
+rechecks the source before publishing the folder. A concurrent export or
+change can require a retry. The folder excludes the runtime, local recovery
+archives and Git history. Choose a destination outside the project.
+A folder restore verifies its inventory when present and reads attachments
+from that folder even when the original project is no longer available.
+
+Use a **recovery backup** to return the same project to a committed runtime
+state, including edits still awaiting export. The folder contains a standalone
+`index.sqlite`, a versioned `recovery.json` with the database size and digest,
+and one copy of each referenced asset under `assets/`. Keep the entire folder
+together. Either backup uses the application data directory if no folder
+is selected. A failed publication may leave a staging folder or an unconfirmed
+copy. Check the result before removing any source.
+
+Restore requires a compatible open project and an intact portable baseline.
+Resolve external edits first. Daena checks project identity, database
+integrity and asset bytes before replacement. A missing runtime asset can
+be recovered from matching bytes in the backup. Database-only folders
+without `recovery.json` are rejected. Keep their original runtime assets
+and database together for manual recovery. Checksums detect corruption
+but cannot establish who created a backup. Use trusted copies only.
+
+The current runtime is archived under `.daena/backups/` before replacement.
+Allow space for the archive, a working database and staged portable files.
+Restore updates portable files, advances the generation and invalidates
+old revisions and request receipts. Metadata held only in `project.json`
+stays with the open project. Keep archives outside the project too if
+they must survive deleting `.daena/`.
+
+### Recovery retention
+
+After a successful replacement, Daena rotates only its own verified
+automatic rollback archives in `.daena/backups/` for this project. It
+keeps the newest five within a 2 GiB target for database, marker and
+asset bytes. It always keeps the newest two when available, even if they
+exceed the target. The copy selected for the current restore is also
+protected during that operation. Copy a rollback point elsewhere if
+you need it indefinitely. Leave space for a new archive before starting.
+Cleanup only runs after success, so it cannot free space for a failed save.
+
+Manual backups, copies made from Quit, plugin backups, conflict copies,
+legacy folders and archives with extra files or invalid checksums stay
+outside this policy. These can exceed the space target. Review them
+manually. For an older database-only backup, preserve the matching original
+runtime assets and use a compatible version on a separate copy to export
+a complete project. Never replace a live database file in isolation.
+
+An interrupted publication may leave a hidden `.daena-stage-*` directory.
+It is not a completed backup. Close all writers, retain the folder if
+it might contain the only copy, and verify a replacement before removing
+it. Keep displaced originals under `.daena/checkpoints/` for
+[checkpoint recovery](#5-checkpoint-export). Daena cannot infer ownership
+of arbitrary folders on a shared backup volume.
+
+### Plugins and derived data
 
 Plugins and bundled modules may own portable data through declared namespaces
 and schemas, but Rust remains the authority for validation, lifecycle,

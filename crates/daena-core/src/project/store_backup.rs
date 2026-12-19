@@ -444,79 +444,6 @@ impl ProjectStore {
         Ok(path.to_string_lossy().to_string())
     }
 
-    /// Create a files-only portable checkpoint.  Runtime SQLite state and
-    /// `.daena/` are intentionally excluded so the result can be restored or
-    /// copied using only the canonical project representation.
-    pub fn portable_backup_to(&self, dir: impl AsRef<Path>) -> Result<String, CoreError> {
-        self.flush_checkpoint("portable backup")?;
-        self.portable_backup_after_checkpoint(dir)
-    }
-
-    pub fn portable_backup_after_checkpoint(
-        &self,
-        dir: impl AsRef<Path>,
-    ) -> Result<String, CoreError> {
-        let root = self.project_root()?;
-        crate::storage::FilesystemRepository::open(root)?
-            .scan_with_project_records(&self.project_record_collections)?;
-
-        let dir = dir.as_ref();
-        std::fs::create_dir_all(dir).map_err(|source| CoreError::Io {
-            operation: "create portable backup directory",
-            source,
-        })?;
-        let destination = dir.join(format!(
-            "daena-portable-{}-{}",
-            chrono_like_now(),
-            Uuid::new_v4()
-        ));
-        copy_portable_project(root, &destination)?;
-        Ok(destination.to_string_lossy().into_owned())
-    }
-
-    /// Create a machine-local recovery artifact for the current runtime.
-    /// Unlike a portable backup, this deliberately preserves the SQLite
-    /// runtime state and any staged exporter payloads needed to resume it.
-    pub fn recovery_backup_to(&mut self, dir: impl AsRef<Path>) -> Result<String, CoreError> {
-        let stopped_worker = self.export_worker.take();
-        if let Some(worker) = stopped_worker {
-            worker.stop_without_drain()?;
-        }
-        let result = self.recovery_backup_to_quiesced(dir);
-        if self.export_worker.is_none() {
-            self.restart_export_worker()?;
-        }
-        result
-    }
-
-    pub(crate) fn recovery_backup_to_quiesced(
-        &self,
-        dir: impl AsRef<Path>,
-    ) -> Result<String, CoreError> {
-        let dir = dir.as_ref();
-        std::fs::create_dir_all(dir).map_err(|source| CoreError::Io {
-            operation: "create recovery backup directory",
-            source,
-        })?;
-        let recovery = dir.join(format!(
-            "daena-recovery-{}-{}",
-            chrono_like_now(),
-            Uuid::new_v4()
-        ));
-        std::fs::create_dir_all(&recovery).map_err(|source| CoreError::Io {
-            operation: "create recovery backup artifact",
-            source,
-        })?;
-        let database_path = recovery.join("index.sqlite");
-        {
-            let mut destination = Connection::open(&database_path)?;
-            let backup = rusqlite::backup::Backup::new(&self.connection, &mut destination)?;
-            backup.run_to_completion(5, Duration::from_millis(25), None)?;
-        }
-
-        Ok(recovery.to_string_lossy().into_owned())
-    }
-
     pub(crate) fn restart_export_worker(&mut self) -> Result<(), CoreError> {
         if self.export_worker.is_none() {
             if let Some(root) = self.root.as_deref() {
@@ -526,37 +453,6 @@ impl ProjectStore {
                 }
             }
         }
-        Ok(())
-    }
-
-    /// Restore a runtime recovery artifact. The current runtime is archived
-    /// before replacement; the next generation barrier recreates any files.
-    pub fn restore_recovery_backup(&mut self, path: impl AsRef<Path>) -> Result<(), CoreError> {
-        let artifact = path.as_ref();
-        let source_path = artifact.join("index.sqlite");
-        if !source_path.is_file() {
-            return Err(CoreError::NotFound(
-                "recovery backup is missing index.sqlite".into(),
-            ));
-        }
-        let root = self.project_root()?.to_path_buf();
-        let source = Connection::open(&source_path)?;
-        Self::validate_runtime_metadata(&source, Some(&root))?;
-        let backup_dir = root.join(".daena/backups");
-        if let Some(worker) = self.export_worker.take() {
-            worker.stop_without_drain()?;
-        }
-        if let Err(error) = self.recovery_backup_to_quiesced(&backup_dir) {
-            self.restart_export_worker()?;
-            return Err(error);
-        }
-
-        {
-            let backup = rusqlite::backup::Backup::new(&source, &mut self.connection)?;
-            backup.run_to_completion(5, Duration::from_millis(25), None)?;
-        }
-        Self::validate_runtime_metadata(&self.connection, Some(&root))?;
-        self.export_worker = Some(ExportWorker::start(&root, &project_database_path(&root))?);
         Ok(())
     }
 
@@ -768,8 +664,30 @@ impl ProjectStore {
     pub fn restore(&mut self, path: String) -> Result<(), CoreError> {
         let path_ref = Path::new(&path);
         if path_ref.is_dir() {
+            let marker = crate::storage::normalized_project_path(
+                path_ref,
+                crate::storage::CHECKPOINT_MANIFEST_FILE,
+            )?;
+            let checkpoint = if marker.try_exists()? {
+                let tree: crate::storage::CheckpointManifest = crate::storage::read_json(&marker)?;
+                crate::storage::validate_checkpoint(path_ref, &tree)?;
+                Some(tree)
+            } else {
+                None
+            };
             let canonical = crate::storage::FilesystemRepository::open(path_ref)?
                 .scan_with_project_records(&self.project_record_collections)?;
+            // The source folder owns these bytes. The target may never have
+            // seen any of the attachments from this portable backup.
+            if let Some(root) = self.root.as_deref() {
+                for asset in &canonical.snapshot.assets {
+                    let source = crate::storage::normalized_project_path(path_ref, &asset.path)?;
+                    store_runtime_asset_file(root, &source, Some(&asset.content_hash))?;
+                }
+            }
+            if let Some(tree) = checkpoint {
+                crate::storage::validate_checkpoint(path_ref, &tree)?;
+            }
             let payload = serde_json::to_string(&canonical.snapshot)
                 .map_err(|error| CoreError::Serialization(error.to_string()))?;
             self.restore_payload(&payload)?;
@@ -797,11 +715,15 @@ impl ProjectStore {
         {
             return Ok(());
         }
-        if self.root.is_some() && self.runtime_requires_recovery_archive()? {
-            let root = self.project_root()?.to_path_buf();
-            self.recovery_backup_to(root.join(".daena/backups"))?;
-        }
+        let archive = if self.root.is_some() && self.runtime_requires_recovery_archive()? {
+            Some(self.with_export_paused(|store| store.archive_current_runtime())?)
+        } else {
+            None
+        };
         self.import_json_with_mode_and_sync_with_request(payload, true, true, request_id)?;
+        if let Some(path) = archive {
+            self.rotate_archives(&path, None);
+        }
         Ok(())
     }
 }

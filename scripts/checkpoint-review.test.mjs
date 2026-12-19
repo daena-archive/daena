@@ -24,7 +24,7 @@ Object.assign(globalThis, { window, document });
 for (const key of Object.getOwnPropertyNames(window)) {
   if (!(key in globalThis)) Object.defineProperty(globalThis, key, { configurable: true, get: () => window[key] });
 }
-const { mount, unmount, flushSync, CheckpointReviewDialog } = await import(
+const { mount, unmount, flushSync, CheckpointReviewDialog, ProjectCenter, dialogState, resolveDialog } = await import(
   pathToFileURL(resolve(outDir, "dialog.js")).href
 );
 
@@ -74,3 +74,32 @@ click("Cancel");
 assert.deepEqual(choices, [null]);
 await unmount(blocked);
 console.log("Checkpoint review choices, confirmation, cancellation and invalid external files passed");
+
+for (const outcome of ["cancelled", "failed", "restored"]) {
+  const center = mount(ProjectCenter, {
+    target: document.body,
+    props: {
+      section: "data",
+      summary: { name: "Test", root: "/project", sync: { state: "clean" } },
+      onRecoveryBackup: async () => "/copies/safe",
+      onRestoreRecoveryBackup: async (path) => {
+        assert.equal(path, "/copies/safe");
+        if (outcome === "failed") throw new Error("Missing asset");
+        return outcome === "restored";
+      },
+    },
+  });
+  flushSync();
+  click("Create recovery backup");
+  await new Promise((resolve) => setImmediate(resolve));
+  flushSync();
+  click("Restore recovery backup");
+  assert.match(dialogState.current.message, /archive.*portable files/);
+  resolveDialog(true);
+  await new Promise((resolve) => setImmediate(resolve));
+  flushSync();
+  assert.equal(document.body.textContent.includes("Recovery backup restored."), outcome === "restored");
+  assert.equal(document.body.textContent.includes("Missing asset"), outcome === "failed");
+  await unmount(center);
+}
+console.log("Recovery confirmation and outcome feedback passed");

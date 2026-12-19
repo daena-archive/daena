@@ -15,12 +15,12 @@ const CHECKPOINT_ROOT: &str = ".daena/checkpoints";
 const LOCK_PATH: &str = ".daena/project.lock";
 const EXPORT_LOCK_PATH: &str = ".daena/export.lock";
 
-struct SyncLock {
+pub(crate) struct SyncLock {
     path: PathBuf,
     token: String,
     // Serialize stale-owner checks with creation and deletion. The OS releases
     // this guard on process exit, including on systems without POSIX signals.
-    _guard: File,
+    guard: File,
 }
 
 pub(crate) struct ProjectSessionLock {
@@ -36,6 +36,46 @@ impl ProjectSessionLock {
 }
 
 impl SyncLock {
+    pub(crate) fn export(root: &Path) -> Result<Self, CoreError> {
+        Self::acquire(root, EXPORT_LOCK_PATH, "project sync lock is already held")
+    }
+
+    // Called on open under both the project and export locks, after journal
+    // recovery. A directory that ever held originals needs separate review.
+    pub(crate) fn prune_unpublished(&self, root: &Path) -> Result<(), CoreError> {
+        let stages = normalized_project_path(root, CHECKPOINT_ROOT)?;
+        if !stages.is_dir() {
+            return Ok(());
+        }
+        for entry in fs::read_dir(stages)?.flatten() {
+            let Some(id) = entry.file_name().to_str().map(str::to_owned) else {
+                continue;
+            };
+            if Uuid::parse_str(&id).is_err() || !entry.file_type().is_ok_and(|t| t.is_dir()) {
+                continue;
+            }
+            let dir = entry.path();
+            let absent = |file: &str| {
+                matches!(
+                    fs::symlink_metadata(dir.join(file)),
+                    Err(error) if error.kind()==std::io::ErrorKind::NotFound
+                )
+            };
+            if !absent("backup") || !absent("changes.json") {
+                continue;
+            }
+            let Ok(marker) = normalized_project_path(&dir, "staging-id") else {
+                continue;
+            };
+            if fs::symlink_metadata(&marker).is_ok_and(|m| m.is_file() && m.len() == 36)
+                && fs::read_to_string(marker).ok().as_ref() == Some(&id)
+            {
+                let _ = fs::remove_dir_all(dir);
+            }
+        }
+        Ok(())
+    }
+
     fn acquire(root: &Path, relative: &str, conflict: &str) -> Result<Self, CoreError> {
         let guard_path = normalized_project_path(root, &format!("{relative}.guard"))?;
         let guard = OpenOptions::new()
@@ -65,23 +105,35 @@ impl SyncLock {
             .open(&path)?;
         writeln!(file, "{}\n{token}\nguarded", std::process::id())?;
         file.sync_all()?;
-        Ok(Self {
-            path,
-            token,
-            _guard: guard,
-        })
+        Ok(Self { path, token, guard })
     }
 }
 
 impl Drop for SyncLock {
     fn drop(&mut self) {
-        let Ok(contents) = fs::read_to_string(&self.path) else {
-            return;
-        };
-        if contents.lines().nth(1) == Some(self.token.as_str()) {
+        if fs::read_to_string(&self.path)
+            .is_ok_and(|contents| contents.lines().nth(1) == Some(self.token.as_str()))
+        {
             let _ = fs::remove_file(&self.path);
         }
+        // A concurrent fork may briefly hold another descriptor for the same
+        // open file. Release ownership now rather than waiting for its exec.
+        let _ = self.guard.unlock();
     }
+}
+
+#[cfg(all(unix, test))]
+#[test]
+fn session_lock_release_does_not_wait_for_a_duplicate_descriptor() {
+    let root = std::env::temp_dir().join(format!("daena-session-{}", Uuid::new_v4()));
+    fs::create_dir_all(root.join(".daena")).unwrap();
+    let lock = ProjectSessionLock::acquire(&root).unwrap();
+    let duplicate = lock._lock.guard.try_clone().unwrap();
+    assert!(ProjectSessionLock::acquire(&root).is_err());
+    drop(lock);
+    drop(ProjectSessionLock::acquire(&root).unwrap());
+    drop(duplicate);
+    fs::remove_dir_all(root).unwrap();
 }
 
 struct Replacement {
@@ -117,21 +169,21 @@ impl SyncExporter {
             operation: "create sync root",
             source,
         })?;
-        let lock = SyncLock::acquire(root, EXPORT_LOCK_PATH, "project sync lock is already held")?;
+        let lock = SyncLock::export(root)?;
         let directory = sync_root.join(request_id);
         fs::create_dir(&directory)?;
-        fs::create_dir(directory.join("new")).map_err(|source| CoreError::Io {
-            operation: "create sync staging directory",
-            source,
-        })?;
-        Ok(Self {
+        let exporter = Self {
             root: root.to_path_buf(),
             directory,
             replacements: BTreeMap::new(),
             id,
             _lock: lock,
             keep_backups: false,
-        })
+        };
+        File::create_new(exporter.directory.join("staging-id"))?
+            .write_all(request_id.as_bytes())?;
+        fs::create_dir(exporter.directory.join("new"))?;
+        Ok(exporter)
     }
 
     pub(crate) fn staging_root(&self) -> PathBuf {

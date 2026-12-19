@@ -345,7 +345,7 @@ interface Props {
     createPortableBackup: () => Promise<string>;
     exportMarkdownProject: () => Promise<void>;
     createRecoveryBackup: () => Promise<string>;
-    restoreRecoveryBackup: (path: string) => Promise<void>;
+    restoreRecoveryBackup: (path: string) => Promise<boolean>;
   };
   entityActions: {
     openEntityEditDialog: (target?: Entity | null) => Promise<void>;

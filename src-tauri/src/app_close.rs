@@ -4,11 +4,11 @@
 //! answers. It acknowledges first (`app_close_ack`), which shows it is alive and working on the request.
 //! It then ends the request with `app_close_confirm` (close the window now) or `app_close_cancel` (keep it
 //! open). Until the shell acknowledges, the request sits on a fallback timer of `CLOSE_CONFIRM_TIMEOUT`,
-//! so a shell that is hung or never loaded still lets the window close. An acknowledged request has no
-//! timer: it ends in confirm or cancel.
+//! which offers a native decision if the shell never responds. After acknowledgement only a repeated close
+//! request can offer the native override, never the timer alone.
 //!
 //! A request is only pending until the shell answers, so project saves keep working while the shell
-//! flushes. `CLOSE_IN_PROGRESS` is raised when the close starts (confirmed or timed out), and from then on
+//! flushes. `CLOSE_IN_PROGRESS` is raised when the close starts (confirmed by the shell or the author), and from then on
 //! project commands are refused, which is what stops a save from racing the project teardown.
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -17,6 +17,9 @@ use std::thread;
 use std::time::Duration;
 
 use tauri::{ExitRequestApi, Manager};
+use tauri_plugin_dialog::{
+    DialogExt, MessageDialogButtons, MessageDialogKind, MessageDialogResult,
+};
 
 use crate::ai::SharedAiRuntime;
 use crate::image_generation::SharedImageGeneration;
@@ -27,7 +30,7 @@ use crate::{
     CLOSE_IN_PROGRESS, ON_CLOSE_THREAD,
 };
 
-/// How long a held close request waits for the shell to acknowledge it before the window closes anyway.
+/// How long a held close request waits for the shell to acknowledge it before asking the author.
 pub(crate) const CLOSE_CONFIRM_TIMEOUT: Duration = Duration::from_secs(8);
 
 /// Set just before a confirmed close destroys the main window. The exit that follows (the last window going
@@ -43,13 +46,14 @@ enum Stage {
 
 /// The handshake as plain state, with no clock and no Tauri handles.
 ///
-/// `request` returns the generation that the fallback timer must carry back to `timed_out`. Each request
+/// `request` returns the generation that the fallback timer must carry back to `timeout_decision`. Each request
 /// gets a new generation, so a timer left over from a cancelled request cannot close a later one.
 #[derive(Debug)]
 pub(crate) struct CloseHandshake {
     stage: Stage,
     generation: u64,
     acknowledged: bool,
+    repeat_ready: bool,
 }
 
 impl CloseHandshake {
@@ -58,6 +62,7 @@ impl CloseHandshake {
             stage: Stage::Idle,
             generation: 0,
             acknowledged: false,
+            repeat_ready: false,
         }
     }
 
@@ -70,6 +75,7 @@ impl CloseHandshake {
         self.generation += 1;
         self.stage = Stage::Pending;
         self.acknowledged = false;
+        self.repeat_ready = false;
         Some(self.generation)
     }
 
@@ -101,10 +107,48 @@ impl CloseHandshake {
         }
     }
 
-    /// The fallback timer for `generation` fired. Returns true only when that request is still pending and
-    /// the shell has not acknowledged it.
-    pub(crate) fn timed_out(&mut self, generation: u64) -> bool {
-        if self.acknowledged {
+    pub(crate) fn awaiting_shell(&self, generation: u64) -> bool {
+        self.pending_generation() == Some(generation) && !self.acknowledged
+    }
+
+    // Allow an escape from an editor which acknowledged but then hung.
+    // A slow save or a leave prompt must never time out on its own.
+    pub(crate) fn timer_fired(&mut self, generation: u64) -> bool {
+        if self.pending_generation() == Some(generation) && self.acknowledged {
+            self.repeat_ready = true;
+        }
+        self.awaiting_shell(generation)
+    }
+
+    pub(crate) fn repeated_request(&mut self) -> Option<u64> {
+        if self.repeat_ready && self.stage == Stage::Pending && self.acknowledged {
+            self.repeat_ready = false;
+            return Some(self.generation);
+        }
+        None
+    }
+
+    pub(crate) fn repeated_decision(&mut self, generation: u64, discard: bool) -> bool {
+        if self.pending_generation() != Some(generation) || !self.acknowledged {
+            return false;
+        }
+        if discard {
+            self.start_close(generation)
+        } else {
+            self.repeat_ready = true;
+            false
+        }
+    }
+
+    // The shell may have acknowledged, cancelled or started a new request
+    // while the native dialog was visible.
+    pub(crate) fn timeout_decision(&mut self, generation: u64, discard: bool) -> bool {
+        if !self.awaiting_shell(generation) {
+            self.timer_fired(generation);
+            return false;
+        }
+        if !discard {
+            self.cancel();
             return false;
         }
         self.start_close(generation)
@@ -166,7 +210,7 @@ pub(crate) fn acknowledge_close() -> bool {
 
 pub(crate) fn confirm_close() -> bool {
     let mut state = handshake();
-    let started = state.confirm();
+    let started = state.acknowledged && state.confirm();
     if started {
         CLOSE_IN_PROGRESS.store(true, Ordering::Release);
     }
@@ -177,9 +221,13 @@ pub(crate) fn cancel_close() {
     handshake().cancel();
 }
 
-fn timed_out_close(generation: u64) -> bool {
+fn answer_timeout(generation: u64, discard: bool, repeated: bool) -> bool {
     let mut state = handshake();
-    let started = state.timed_out(generation);
+    let started = if repeated {
+        state.repeated_decision(generation, discard)
+    } else {
+        state.timeout_decision(generation, discard)
+    };
     if started {
         CLOSE_IN_PROGRESS.store(true, Ordering::Release);
     }
@@ -198,55 +246,162 @@ pub(crate) fn abandon_close() {
 /// Called from the window event handler after `prevent_close`. Holds the request open and arms the
 /// fallback unless the request is already pending or closing.
 pub(crate) fn on_close_requested(window: &tauri::Window) {
-    let Some(generation) = request_close() else {
-        return;
+    let (generation, repeated) = match request_close() {
+        Some(generation) => (generation, false),
+        None => match handshake().repeated_request() {
+            Some(generation) => (generation, true),
+            None => return,
+        },
     };
     let app = window.app_handle().clone();
     let window = window.clone();
     thread::spawn(move || {
-        thread::sleep(CLOSE_CONFIRM_TIMEOUT);
-        if timed_out_close(generation) {
-            run_confirmed_close(&app, window);
+        if !repeated {
+            thread::sleep(CLOSE_CONFIRM_TIMEOUT);
+            if !handshake().timer_fired(generation) {
+                return;
+            }
+        } else if handshake().pending_generation() != Some(generation) {
+            return;
+        }
+        const QUIT: &str = "Quit without drafts";
+        let answer = app.dialog()
+            .message("The editor has not confirmed that your drafts are saved. Quitting can lose unsaved text and plugin edits.")
+            .parent(&window)
+            .title("Editor not responding")
+            .kind(MessageDialogKind::Warning)
+            .buttons(MessageDialogButtons::YesNoCancelCustom(
+                if repeated {"Keep waiting"} else {"Keep open"}.into(),
+                QUIT.into(),
+                "Cancel".into(),
+            ))
+            .blocking_show_with_result();
+        let discard =
+            answer == MessageDialogResult::No || answer == MessageDialogResult::Custom(QUIT.into());
+        if answer_timeout(generation, discard, repeated) {
+            if let Err(error) = run_confirmed_close(app.clone(), window.clone()) {
+                app.dialog()
+                    .message(error)
+                    .parent(&window)
+                    .title("Window kept open")
+                    .blocking_show();
+            }
         }
     });
 }
 
-/// Runs the project teardown and then destroys the window, off the main thread.
-fn run_confirmed_close(app: &tauri::AppHandle, window: tauri::Window) {
-    let app = app.clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        ON_CLOSE_THREAD.with(|flag| flag.set(true));
-        let mut close_worker = CloseWorkerGuard {
-            destroy_scheduled: false,
-        };
-        wait_for_project_commands();
-        let core = app.state::<SharedCore>();
-        let jobs = app.state::<SharedPhysicalJobs>();
-        let plugins = app.state::<SharedPluginHost>();
-        let ai_runtime = app.state::<SharedAiRuntime>();
-        let watcher = app.state::<SharedProjectWatcher>();
-        let image_jobs = app.state::<SharedImageGeneration>();
-        if let Err(error) = close_project_for_app(
-            &app,
-            core.inner(),
-            jobs.inner(),
-            plugins.inner(),
-            ai_runtime.inner(),
-            watcher.inner(),
-            image_jobs.inner(),
-        ) {
-            eprintln!("project cleanup during window close failed: {error}");
+#[derive(PartialEq, Eq)]
+pub(crate) enum CloseAction {
+    Retry,
+    Recovery,
+    Cancel,
+}
+
+pub(crate) fn finish_close(
+    mut close: impl FnMut() -> Result<(), String>,
+    mut decide: impl FnMut(&str) -> CloseAction,
+    recover: impl FnOnce() -> Result<String, String>,
+) -> Result<(), String> {
+    while let Err(error) = close() {
+        match decide(&error) {
+            CloseAction::Retry => continue,
+            CloseAction::Cancel => return Err(error),
+            CloseAction::Recovery => {
+                let message = match recover() {
+                    Ok(path) => format!(
+                        "A recovery copy of committed changes was saved at {path}. The project remains open."
+                    ),
+                    Err(reason) => format!(
+                        "Recovery copy failed: {reason}. Original close error: {error}"
+                    ),
+                };
+                return Err(message);
+            }
         }
-        close_worker.destroy_scheduled = app
-            .run_on_main_thread(move || {
-                // Marked before the destroy, so the exit that the destroy causes is allowed through.
-                EXIT_FROM_CONFIRMED_CLOSE.store(true, Ordering::Release);
-                if window.destroy().is_err() {
-                    abandon_close();
-                }
-            })
-            .is_ok();
-    });
+    }
+    Ok(())
+}
+
+/// Runs on a blocking worker. Only successful teardown permits destruction.
+fn run_confirmed_close(app: tauri::AppHandle, window: tauri::Window) -> Result<(), String> {
+    ON_CLOSE_THREAD.with(|flag| flag.set(true));
+    let mut close_worker = CloseWorkerGuard {
+        destroy_scheduled: false,
+    };
+    wait_for_project_commands();
+    let core = app.state::<SharedCore>();
+    let jobs = app.state::<SharedPhysicalJobs>();
+    let plugins = app.state::<SharedPluginHost>();
+    let ai_runtime = app.state::<SharedAiRuntime>();
+    let watcher = app.state::<SharedProjectWatcher>();
+    let image_jobs = app.state::<SharedImageGeneration>();
+    finish_close(
+        || {
+            close_project_for_app(
+                &app,
+                core.inner(),
+                jobs.inner(),
+                plugins.inner(),
+                ai_runtime.inner(),
+                watcher.inner(),
+                image_jobs.inner(),
+            )
+        },
+        |error| {
+            const RETRY: &str = "Retry";
+            const RECOVER: &str = "Save recovery copy";
+            let message = format!(
+                "{error}\n\nRetry closing or save a recovery copy and keep working. Recovery includes committed data only."
+            );
+            let answer = app
+                .dialog()
+                .message(message)
+                .parent(&window)
+                .title("Could not close the project")
+                .kind(MessageDialogKind::Warning)
+                .buttons(MessageDialogButtons::YesNoCancelCustom(
+                    RETRY.into(),
+                    RECOVER.into(),
+                    "Keep open".into(),
+                ))
+                .blocking_show_with_result();
+            if answer == MessageDialogResult::Yes
+                || answer == MessageDialogResult::Custom(RETRY.into())
+            {
+                CloseAction::Retry
+            } else if answer == MessageDialogResult::No
+                || answer == MessageDialogResult::Custom(RECOVER.into())
+            {
+                CloseAction::Recovery
+            } else {
+                CloseAction::Cancel
+            }
+        },
+        || {
+            let dir = app
+                .path()
+                .app_data_dir()
+                .map_err(|error| error.to_string())?;
+            let session = crate::current_session(core.inner())?;
+            let mut service = session
+                .core
+                .lock()
+                .map_err(|_| "core lock poisoned".to_string())?;
+            service
+                .project_mut(crate::trusted_shell())
+                .and_then(|p| p.recovery_backup_to(dir))
+                .map_err(|error| error.to_string())
+        },
+    )?;
+    let (send, receive) = std::sync::mpsc::channel();
+    app.run_on_main_thread(move || {
+        EXIT_FROM_CONFIRMED_CLOSE.store(true, Ordering::Release);
+        let _ = send.send(window.destroy().map_err(|error| error.to_string()));
+    })
+    .map_err(|error| error.to_string())?;
+    receive.recv().map_err(|error| error.to_string())??;
+    close_worker.destroy_scheduled = true;
+    Ok(())
 }
 
 /// Whether an exit request should be turned into a close of the main window. Every stage qualifies: while a
@@ -294,21 +449,24 @@ fn require_main_window(window: &tauri::Window) -> Result<(), String> {
 #[tauri::command]
 pub(crate) fn app_close_ack(window: tauri::Window) -> Result<(), String> {
     require_main_window(&window)?;
-    acknowledge_close();
-    Ok(())
+    acknowledge_close()
+        .then_some(())
+        .ok_or_else(|| "Close request expired".to_string())
 }
 
 /// The shell has saved and its leave guards agree, so the held close may proceed.
 #[tauri::command]
-pub(crate) fn app_close_confirm(
+pub(crate) async fn app_close_confirm(
     window: tauri::Window,
     app: tauri::AppHandle,
 ) -> Result<(), String> {
     require_main_window(&window)?;
     if confirm_close() {
-        run_confirmed_close(&app, window);
+        return tauri::async_runtime::spawn_blocking(move || run_confirmed_close(app, window))
+            .await
+            .map_err(|error| error.to_string())?;
     }
-    Ok(())
+    Err("Close request is no longer active".into())
 }
 
 /// The shell keeps the window open, either because a save failed or because a leave guard refused.

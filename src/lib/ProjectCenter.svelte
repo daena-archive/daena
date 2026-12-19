@@ -81,7 +81,7 @@ let {
   onExportMarkdown: () => Promise<void>;
   onPortableBackup: () => Promise<string>;
   onRecoveryBackup: () => Promise<string>;
-  onRestoreRecoveryBackup: (path: string) => Promise<void>;
+  onRestoreRecoveryBackup: (path: string) => Promise<boolean>;
   onImportCheckpoint: () => Promise<void>;
   onRebuildIndex: () => Promise<void>;
   onSeedExample: () => Promise<void>;
@@ -184,12 +184,15 @@ async function restoreRecoveryBackup() {
   if (!recoveryPath.trim()) return;
   const confirmed = await confirmDialog({
     title: "Restore recovery backup?",
-    message: "This replaces the current runtime state with the selected recovery backup.",
+    message:
+      "Daena will archive your current project in .daena/backups, then replace the runtime and portable files with the selected recovery copy.",
     confirmLabel: "Restore",
     danger: true,
   });
   if (!confirmed) return;
-  await runAction(async () => onRestoreRecoveryBackup(recoveryPath.trim()), "Recovery backup restored.");
+  await runAction(async () => {
+    if (await onRestoreRecoveryBackup(recoveryPath.trim())) actionMessage = "Recovery backup restored.";
+  }, "");
 }
 
 async function seedExampleProject() {
@@ -376,8 +379,8 @@ async function seedExampleProject() {
           <div>
             <strong>Restore a recovery backup</strong>
             <p>
-              Choose the recovery folder to replace the current runtime state. Daena asks for confirmation before
-              restoring.
+              Choose a verified recovery folder for this project containing recovery.json, index.sqlite and any
+              referenced assets. Resolve portable file conflicts first.
             </p>
           </div>
           <label class="path-field"

@@ -29,6 +29,34 @@ function shell(names, overrides) {
   return context;
 }
 
+// A native checkpoint can fail after the editor guards approve departure.
+// Keep the active session usable and allow a second attempt.
+for (const name of ["closeProject", "openRecentProject", "pickAndOpenProject", "restoreRecoveryBackup"]) {
+  const calls = [];
+  let fail = true;
+  async function attempt() {
+    calls.push("attempt");
+    if (fail) throw new Error("checkpoint failed");
+  }
+  const route = shell([name, "runProjectTransition"], {
+    projectTransitionBusy: false,
+    friendlyError: String,
+    prepareProjectClose: async () => (route.closingWebviews = true),
+    project: { close: attempt, restoreRecoveryBackup: attempt, pickDirectory: async () => "/next" },
+    resetProjectSessionState: () => calls.push("reset"),
+    openExistingProject: () => calls.push("open"),
+    finishOpening: () => calls.push("open"),
+  });
+  const result = await route[name]("open");
+  if (name === "restoreRecoveryBackup") assert.equal(result, false);
+  assert.match(route.error, /checkpoint failed/);
+  assert.equal(route.closingWebviews, false);
+  assert.deepEqual(calls, ["attempt"]);
+  fail = false;
+  await route[name]("open");
+  assert.deepEqual(calls.slice(0, 3), ["attempt", "attempt", "reset"]);
+}
+
 // A watcher diagnostic can block the two editor groups. Only release the
 // portable guard while saving their drafts, then require a reviewed choice.
 for (const scenario of ["refused", "cancel", "new-input", "local", "external"]) {

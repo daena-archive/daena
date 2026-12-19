@@ -1338,19 +1338,18 @@ pub(super) async fn project_query_map_locations(
     .await
 }
 
-pub(super) fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), String> {
-    fs::create_dir_all(dst).map_err(|error| error.to_string())?;
-    for entry in fs::read_dir(src).map_err(|error| error.to_string())? {
-        let entry = entry.map_err(|error| error.to_string())?;
-        let src_path = entry.path();
-        let dst_path = dst.join(entry.file_name());
-        if src_path.is_dir() {
-            copy_dir_recursive(&src_path, &dst_path)?;
-        } else {
-            fs::copy(&src_path, &dst_path).map_err(|error| error.to_string())?;
-        }
+async fn backup_directory(app: tauri::AppHandle) -> Result<PathBuf, String> {
+    let fallback = app
+        .path()
+        .app_data_dir()
+        .map_err(|error| error.to_string())?;
+    let folder = tokio::task::spawn_blocking(move || app.dialog().file().blocking_pick_folder())
+        .await
+        .map_err(|error| error.to_string())?;
+    match folder {
+        Some(folder) => folder.into_path().map_err(|error| error.to_string()),
+        None => Ok(fallback),
     }
-    Ok(())
 }
 
 #[tauri::command]
@@ -1358,30 +1357,11 @@ pub(super) async fn project_backup(
     app: tauri::AppHandle,
     state: tauri::State<'_, SharedCore>,
 ) -> Result<String, String> {
-    let directory = app
-        .path()
-        .app_data_dir()
-        .map_err(|error| error.to_string())?;
-    flush_project_checkpoint(state.clone(), "portable backup").await?;
-    let backup_path = with_read_project(state, move |project| {
-        project.portable_backup_after_checkpoint(directory)
+    let directory = backup_directory(app).await?;
+    with_core(state, move |core| {
+        core.project(trusted_shell())?.portable_backup_to(directory)
     })
-    .await?;
-    let backup_path_buf = PathBuf::from(&backup_path);
-    let app_handle = app.clone();
-    let folder =
-        tokio::task::spawn_blocking(move || app_handle.dialog().file().blocking_pick_folder())
-            .await
-            .map_err(|error| error.to_string())?;
-    if let Some(folder) = folder {
-        let folder_path = folder.into_path().map_err(|error| error.to_string())?;
-        if let Some(file_name) = backup_path_buf.file_name() {
-            let dest = folder_path.join(file_name);
-            copy_dir_recursive(&backup_path_buf, &dest)?;
-            return Ok(dest.to_string_lossy().into_owned());
-        }
-    }
-    Ok(backup_path)
+    .await
 }
 
 #[tauri::command]
@@ -1425,42 +1405,42 @@ pub(super) async fn project_recovery_backup(
     app: tauri::AppHandle,
     state: tauri::State<'_, SharedCore>,
 ) -> Result<String, String> {
-    let directory = app
-        .path()
-        .app_data_dir()
-        .map_err(|error| error.to_string())?;
-    let backup_path = with_core(state, move |core| {
+    let directory = backup_directory(app).await?;
+    with_core(state, move |core| {
         core.project_mut(trusted_shell())?
             .recovery_backup_to(directory)
     })
-    .await?;
-    let backup_path_buf = PathBuf::from(&backup_path);
-    let app_handle = app.clone();
-    let folder =
-        tokio::task::spawn_blocking(move || app_handle.dialog().file().blocking_pick_folder())
-            .await
-            .map_err(|error| error.to_string())?;
-    if let Some(folder) = folder {
-        let folder_path = folder.into_path().map_err(|error| error.to_string())?;
-        if let Some(file_name) = backup_path_buf.file_name() {
-            let dest = folder_path.join(file_name);
-            copy_dir_recursive(&backup_path_buf, &dest)?;
-            return Ok(dest.to_string_lossy().into_owned());
-        }
-    }
-    Ok(backup_path)
+    .await
 }
 
 #[tauri::command]
 pub(super) async fn project_restore_recovery_backup(
     state: tauri::State<'_, SharedCore>,
+    plugins: tauri::State<'_, SharedPluginHost>,
+    jobs: tauri::State<'_, SharedPhysicalJobs>,
+    ai_runtime: tauri::State<'_, ai::SharedAiRuntime>,
     path: String,
-) -> Result<(), String> {
+) -> Result<Option<String>, String> {
+    let shared = state.inner().clone();
+    cancel_physical_jobs(jobs.inner())?;
+    cancel_external_import_jobs()?;
+    let session = current_session(&shared)?;
     with_core(state, move |core| {
+        session
+            .read_pool
+            .lock()
+            .map_err(|_| CoreError::Conflict("read connection pool poisoned".into()))?
+            .clear();
         core.project_mut(trusted_shell())?
             .restore_recovery_backup(path)
     })
-    .await
+    .await?;
+    let mut warning = begin_current_physical_session(jobs.inner(), &shared).err();
+    if let Err(error) = sync_project_usage_and_wait(shared.clone(), plugins.inner().clone()).await {
+        warning = Some(error);
+    }
+    schedule_ai_index_refresh(&shared, ai_runtime.inner());
+    Ok(warning)
 }
 
 #[tauri::command]
@@ -1556,8 +1536,6 @@ pub(super) fn close_project_for_app(
     cancel_physical_jobs(jobs)?;
     cancel_external_import_jobs()?;
     cancel_image_generation_jobs(image_jobs)?;
-    stop_project_watcher(watcher)?;
-    flush_checkpoint_for_shared_core(core, "project lifecycle transition")?;
     let session = current_session(core)?;
     let mut service = session
         .core
@@ -1566,14 +1544,21 @@ pub(super) fn close_project_for_app(
     let Some(project_id) = service.info().map(|info| info.root) else {
         return Ok(());
     };
+    // Hold the writer through teardown. No edit can commit between the
+    // final barrier and releasing the project.
     service
-        .close_without_flush(trusted_shell())
+        .project(trusted_shell())
+        .and_then(|project| project.flush_checkpoint("project lifecycle transition"))
         .map_err(|error| error.to_string())?;
-    ai::detach_project_index(ai_runtime);
     let plugin_ids = {
         let mut host = plugins
             .lock()
             .map_err(|_| "plugin host lock poisoned".to_string())?;
+        stop_project_watcher(watcher)?;
+        service
+            .close_without_flush(trusted_shell())
+            .map_err(|error| error.to_string())?;
+        ai::detach_project_index(ai_runtime);
         for request_id in host.ai_request_ids_for(&project_id, None) {
             let _ = ai::cancel_ai_request(ai_runtime, &request_id);
             let _ = ai::remove_ai_citations(ai_runtime, &request_id);

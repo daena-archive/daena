@@ -90,21 +90,41 @@ impl ProjectStore {
         target_generation: Generation,
         reviewed: Option<(crate::storage::CheckpointManifest, Option<String>)>,
     ) -> Result<usize, CoreError> {
-        let manifest_path = root.join("project.json");
-        manifest.validate(&manifest_path)?;
-        let request_id = Uuid::new_v4().to_string();
-        let mut transaction = crate::sync::SyncExporter::begin(root, &request_id)?;
-        let resolving = reviewed.is_some();
-        let (previous, manifest_hash) = match reviewed {
-            Some((previous, hash)) => {
-                crate::storage::validate_checkpoint(root, &previous)?;
-                (previous, hash)
-            }
-            None => {
-                let (previous, hash) = self.trusted_checkpoint(root)?;
-                (previous, Some(hash))
-            }
-        };
+        Self::install_snapshot(
+            root,
+            manifest,
+            snapshot,
+            target_generation,
+            reviewed.is_some(),
+            || match reviewed {
+                Some((previous, hash)) => {
+                    crate::storage::validate_checkpoint(root, &previous)?;
+                    Ok((previous, hash))
+                }
+                None => {
+                    let (previous, hash) = self.trusted_checkpoint(root)?;
+                    Ok((previous, Some(hash)))
+                }
+            },
+            |digest| self.record_checkpoint(target_generation, digest, true),
+        )
+    }
+
+    // The final SQLite operation must either acknowledge the installed tree
+    // atomically or fail with the old runtime and its install journal intact.
+    pub(super) fn install_snapshot(
+        root: &Path,
+        manifest: &crate::storage::ProjectManifest,
+        snapshot: &ProjectSnapshot,
+        target_generation: Generation,
+        resolving: bool,
+        baseline: impl FnOnce()
+            -> Result<(crate::storage::CheckpointManifest, Option<String>), CoreError>,
+        finish: impl FnOnce(&str) -> Result<(), CoreError>,
+    ) -> Result<usize, CoreError> {
+        manifest.validate(&root.join("project.json"))?;
+        let mut transaction = crate::sync::SyncExporter::begin(root, &Uuid::new_v4().to_string())?;
+        let (previous, manifest_hash) = baseline()?;
         let previous_hashes = previous
             .files
             .iter()
@@ -239,7 +259,7 @@ impl ProjectStore {
                 }
                 Ok(())
             },
-            || self.record_checkpoint(target_generation, &digest, true),
+            || finish(&digest),
         )?;
         Ok(applied.len())
     }
@@ -340,7 +360,7 @@ impl ProjectStore {
         self.record_checkpoint(generation, &digest, false)
     }
 
-    fn record_checkpoint(
+    pub(super) fn record_checkpoint(
         &self,
         generation: Generation,
         digest: &str,

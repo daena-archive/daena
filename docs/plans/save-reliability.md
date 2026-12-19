@@ -181,19 +181,82 @@ still write after verification.
 
 ## Phase 3 — Durability, backups and shutdown
 
-SAVE-05 through SAVE-07, SAVE-11 and SAVE-12. Depends on trustworthy
-checkpoint validation. Evaluate FULL synchronization on authoritative writes.
-Validate self-contained recovery artifacts and referenced bytes before
-installing a candidate. Archive the current state, rotate the epoch and
-reconcile the portable copy before declaring success. Pin a generation for
-portable backup and verify the destination before publishing it.
+Phase 3 implementation and local macOS acceptance checks are complete.
+The [Phase 5 matrix](#phase-5--failure-and-recovery-matrix) retains the
+physical interruption and cross-platform checks. See the [runtime durability](../storage/STORAGE.md#4-runtime-mutation-and-generation-rules)
+and [backup contracts](../storage/STORAGE.md#portable-and-recovery-backups).
 
-Keep failed close recoverable with retry, recovery copy and cancellation.
-Require an explicit decision before abandoning unconfirmed input. Reclaim
-abandoned staging and locks without disturbing live owners. Test disk full,
-denied writes, unresponsive webviews, missing original assets, restore failure,
-concurrent backup, stale locks and power interruption. Verify that a failed
-restore leaves the previous runtime usable.
+### Findings and checks
+
+- **SAVE-05**. Database-only backups could leave attachments unreadable
+  when the original bytes disappeared. The new recovery format includes verified assets.
+  Restore archives the old state and reconciles the portable tree under a
+  new database epoch. Disposable projects recovered missing runtime bytes, survived
+  deletion and rebuild of `.daena/` and restored the previous state from an
+  archive moved outside that directory. Corrupt databases, missing or changed
+  bytes, another project and unverified legacy folders were refused. A busy
+  destination during final SQLite installation rolled back the portable files
+  byte for byte. The old writer still accepted an edit and checkpoint.
+  [Retention](../storage/STORAGE.md#recovery-retention) limits verified
+  automatic rollback points after success. Count and byte-limit tests
+  preserved the selected source, the newest two, manual and legacy
+  backups, extra files and a damaged archive.
+- **SAVE-06**. A failed native close now offers retry, a recovery copy or
+  cancellation. A silent shell needs explicit consent to discard drafts.
+  Native state tests cover stale decisions, late acknowledgement, retry,
+  cancellation and recovery failure. Shell tests cover failed project close,
+  switch and restore followed by retry. Rendered Project Center checks
+  distinguish restoration from cancelled or failed operations.
+  In an isolated macOS Tauri app bundle, a damaged checkpoint triggered
+  the native Quit sheet. Keep open allowed a second edit. Save recovery
+  copy preserved both edits in application data. After repair, Retry
+  closed cleanly. Fresh SQLite reads verified both edits and matching
+  generations in the project. The recovery database passed its integrity
+  check. A silent webview required explicit consent. A webview that
+  acknowledged and then stalled waited for another Quit request before
+  offering the override. Keep waiting and explicit discard both worked.
+- **SAVE-07**. Use FULL for runtime writers. On local macOS storage, 100
+  isolated 4 KiB document writes per mode with export paused measured
+  median and p95 of 0.142 and 0.193 ms under NORMAL, compared with 0.147
+  and 0.213 ms under FULL. This small local cost supports the stronger
+  default. The sample excludes editor debounce and IPC. SQLite page limits
+  forced `SQLITE_FULL` without advancing the generation or losing the previous
+  document. Retry and reopen preserved the replacement.
+  A child process exited with committed WAL frames followed by a spilled
+  transaction. Removing the last 512 bytes of that uncommitted tail left
+  the acknowledged document and attachment intact on reopen and after
+  a clean rebuild. Forced exits before and after restore commit recovered
+  the corresponding old or new generation and epoch. Both kept the archive.
+  This covers a torn uncommitted tail and process death. No hardware
+  power interruption was performed.
+- **SAVE-11**. A transient reopen failure in the parallel core suite led to
+  a duplicate descriptor test. Explicit release frees the OS lock even
+  while a duplicate remains open. Tests also cover a live owner, an abandoned
+  guarded lock and conservative cleanup of marked pre-install stages.
+  Stages with originals or unknown ownership remain untouched.
+- **SAVE-12**. A portable backup now includes `checkpoint.json` and verifies
+  the selected destination directly. Tests cover a competing exporter,
+  a dirty generation after the barrier, invalid paths and reopening a
+  files-only copy. The desktop command holds the writer while copying.
+  Measure the delay on large projects before relaxing that serialization.
+  On a 48 MiB HFS+ disk image, both backup paths refused insufficient
+  space and a read-only mount without publishing a partial folder.
+  Retrying on writable storage recovered the 8 MiB asset. The opt-in
+  `destination_volume_backup_failures` test uses a disposable mount and
+  expects the OS error configured for that mount. Tests also changed
+  the source inventory, copied project data, database and recovery marker
+  during staging. All were refused. Process exits on either side of
+  publication exposed either no final folder or a usable copy.
+  Folder restore recovered an attachment after removing the source project
+  and survived rebuilding the target from portable files.
+
+### Limits carried forward
+
+Automatic cleanup skips unknown ownership, damaged data and external
+staging. Review old copies using the [retention guidance](../storage/STORAGE.md#recovery-retention).
+Verification re-reads stored bytes and holds the project writer. Phase 4
+should measure this cost before reducing any checks. Filesystem writes
+after final verification remain possible.
 
 ## Phase 4 — Reduce save and checkpoint cost
 
@@ -227,11 +290,24 @@ multiple gigabytes of assets. Compare acknowledged edits, revisions and
 asset bytes after reopen and clean rebuild. Record any permitted loss window
 separately for application, OS and power failure.
 
+- Use disposable hardware or a VM with controlled power interruption during
+  WAL sync, asset installation, publication and restore. Compare acknowledged
+  generations, archive availability, integrity and exact bytes on each
+  supported filesystem. Repeat denied writes during final rename and sync.
+- Repeat native close tests on signed release bundles, including a stalled
+  shell with hidden plugin drafts. Simulate a window destruction failure
+  after project release and verify the shell can resume. The local native
+  prompt checks used a debug app bundle and a disposable profile. Failed
+  destruction was exercised at handshake level only.
+- Check legacy PID-only lock recovery on non-Unix systems. Never reclaim a
+  live owner or delete unrecognized staging or displaced originals.
+
 ## Open decisions
 
 - Decide whether an additional local draft journal is warranted for crashes
   before a save starts. Define retention and privacy before keeping drafts.
-- Set retention and storage budgets for proposed rotating recovery snapshots
-  and request receipts without compromising supported retries.
-- Choose the default durability setting after measuring FULL on supported
-  filesystems and documenting the user-visible guarantee.
+- Decide whether scheduled snapshots are needed beyond automatic rollback
+  points. Set a separate request-receipt budget without compromising retries.
+- Revisit the FULL default only if representative measurements on other
+  supported filesystems show unacceptable save latency. Document the
+  durability tradeoff before offering a different mode.

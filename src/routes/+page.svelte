@@ -3349,8 +3349,8 @@ async function pickAndOpenProject(intent: "create" | "open") {
     // Asked before the transition overlay opens, because the overlay hides the Language webview.
     if (!(await prepareProjectClose())) return;
     await runProjectTransition(intent === "create" ? "Creating project…" : "Opening project…", async () => {
-      resetProjectSessionState();
       await project.close();
+      resetProjectSessionState();
       if (intent === "create") await finishOpening(await project.create(path));
       else await openExistingProject(path);
     });
@@ -3372,8 +3372,8 @@ async function openRecentProject(path: string) {
   showProjectMenu = false;
   if (!(await prepareProjectClose())) return;
   await runProjectTransition("Opening project…", async () => {
-    resetProjectSessionState();
     await project.close();
+    resetProjectSessionState();
     await openExistingProject(path);
   });
 }
@@ -3383,8 +3383,8 @@ async function closeProject() {
   showProjectMenu = false;
   if (!(await prepareProjectClose())) return;
   await runProjectTransition("Closing project…", async () => {
-    resetProjectSessionState();
     await project.close();
+    resetProjectSessionState();
   });
 }
 
@@ -5208,12 +5208,17 @@ async function createRecoveryBackup() {
   return project.recoveryBackup();
 }
 async function restoreRecoveryBackup(path: string) {
-  if (!(await prepareProjectClose())) return;
+  if (projectTransitionBusy) return false;
+  if (!(await prepareProjectClose())) return false;
+  let restored = false;
   await runProjectTransition("Restoring recovery backup…", async () => {
-    await project.restoreRecoveryBackup(path);
+    const warning = await project.restoreRecoveryBackup(path);
     resetProjectSessionState();
     await finishOpening();
+    restored = true;
+    if (warning) error = warning;
   });
+  return restored;
 }
 $effect(() => {
   const term = globalQuery.trim();
@@ -5324,8 +5329,8 @@ onMount(() => {
   //   It does not reach Rust.
   // So the handler always prevents the default. Its first await acknowledges the request (appCloseAck), which
   // disarms the native fallback timer. The shell then answers with appCloseConfirm (close now) or appCloseCancel
-  // (keep open). A shell that never acknowledges is closed by the fallback after 8 s. Once acknowledged, a
-  // request waits for the shell's answer, so a leave dialog left open is never overtaken by the timer.
+  // (keep open). A silent shell gets a native choice after 8 s. Once acknowledged, only an additional
+  // close request after the grace period can offer that choice. A timer cannot overtake a leave dialog.
   let closeDecisionPending = false;
   void getCurrentWindow()
     .onCloseRequested(async (event) => {

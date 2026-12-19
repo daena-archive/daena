@@ -5896,8 +5896,8 @@ fn close_handshake_ignores_repeated_requests_while_pending() {
     );
     assert!(close.is_pending());
     assert!(
-        close.timed_out(generation),
-        "the one armed timer still closes the window"
+        close.timeout_decision(generation, true),
+        "explicit discard still closes the window"
     );
 }
 
@@ -5908,7 +5908,7 @@ fn close_handshake_cancel_keeps_the_window_and_disarms_the_fallback() {
     close.cancel();
     assert!(!close.is_pending());
     assert!(
-        !close.timed_out(generation),
+        !close.timeout_decision(generation, true),
         "the fallback does nothing after a cancel"
     );
     assert!(!close.confirm(), "nothing is left to confirm");
@@ -5923,7 +5923,7 @@ fn close_handshake_stale_timer_cannot_close_a_later_request() {
     let later = close.request().expect("second request after the cancel");
     assert_ne!(cancelled, later);
     assert!(
-        !close.timed_out(cancelled),
+        !close.timeout_decision(cancelled, true),
         "the timer of the cancelled request is ignored"
     );
     assert!(
@@ -5937,10 +5937,10 @@ fn close_handshake_stale_timer_cannot_close_a_later_request() {
 }
 
 #[test]
-fn close_handshake_fallback_closes_when_the_shell_never_answers() {
+fn close_handshake_explicit_discard_when_the_shell_never_answers() {
     let mut close = CloseHandshake::new();
     let generation = close.request().expect("the request is pending");
-    assert!(close.timed_out(generation));
+    assert!(close.timeout_decision(generation, true));
     assert!(close.is_in_progress());
     assert!(
         !close.confirm(),
@@ -5973,7 +5973,7 @@ fn close_handshake_acknowledgement_disarms_the_fallback() {
     assert!(close.acknowledge(generation));
     assert!(close.is_acknowledged());
     assert!(
-        !close.timed_out(generation),
+        !close.timeout_decision(generation, true),
         "an acknowledged request has no fallback"
     );
     assert!(
@@ -5995,17 +5995,82 @@ fn close_handshake_stale_acknowledgement_is_ignored() {
     );
     assert!(!close.is_acknowledged());
     assert!(
-        close.timed_out(later),
+        close.timeout_decision(later, true),
         "the later request still falls back to the timer"
     );
 }
 
 #[test]
-fn close_handshake_without_acknowledgement_the_fallback_still_closes() {
+fn close_handshake_stalled_after_ack_needs_a_new_request_and_consent() {
     let mut close = CloseHandshake::new();
-    let generation = close.request().expect("the request is pending");
-    assert!(close.timed_out(generation));
-    assert!(close.is_in_progress());
+    let generation = close.request().unwrap();
+    assert!(close.acknowledge(generation));
+    assert!(close.repeated_request().is_none());
+    assert!(!close.timer_fired(generation));
+    assert_eq!(close.repeated_request(), Some(generation));
+    assert!(close.repeated_request().is_none());
+    assert!(!close.repeated_decision(generation, false));
+    assert_eq!(close.repeated_request(), Some(generation));
+    close.cancel();
+    let next = close.request().unwrap();
+    assert!(!close.repeated_decision(generation, true));
+    assert!(close.acknowledge(next));
+    assert!(!close.timer_fired(next));
+    assert_eq!(close.repeated_request(), Some(next));
+    assert!(close.repeated_decision(next, true));
+}
+
+#[test]
+fn close_handshake_timeout_requires_consent_and_rechecks_after_dialog() {
+    let mut close = CloseHandshake::new();
+    let generation = close.request().unwrap();
+    assert!(close.awaiting_shell(generation));
+    assert!(!close.timeout_decision(generation, false));
+    assert!(!close.is_in_progress());
+    let next = close.request().unwrap();
+    assert!(close.awaiting_shell(next));
+    assert!(!close.timeout_decision(generation, true));
+    assert!(close.acknowledge(next));
+    assert!(!close.timeout_decision(next, true));
+    assert!(close.is_pending());
+}
+
+#[test]
+fn close_handshake_failed_checkpoint_requires_successful_retry_for_teardown() {
+    use crate::app_close::{finish_close, CloseAction};
+    let mut attempts = 0;
+    finish_close(
+        || {
+            attempts += 1;
+            if attempts == 1 {
+                Err("disk full".into())
+            } else {
+                Ok(())
+            }
+        },
+        |_| CloseAction::Retry,
+        || panic!(),
+    )
+    .unwrap();
+    assert_eq!(attempts, 2);
+    assert_eq!(
+        finish_close(
+            || Err("denied".into()),
+            |_| CloseAction::Cancel,
+            || panic!()
+        )
+        .unwrap_err(),
+        "denied"
+    );
+    for recovery in [Ok("saved-copy".to_owned()), Err("out of space".to_owned())] {
+        let error = finish_close(
+            || Err("conflict".into()),
+            |_| CloseAction::Recovery,
+            || recovery.clone(),
+        )
+        .unwrap_err();
+        assert!(error.contains("saved-copy") || error.contains("out of space"));
+    }
 }
 
 #[test]
@@ -6030,13 +6095,16 @@ fn close_handshake_acknowledged_request_ends_in_cancel_and_the_next_one_falls_ba
     assert!(close.acknowledge(generation));
     close.cancel();
     assert!(!close.is_pending());
-    assert!(!close.timed_out(generation));
+    assert!(!close.timeout_decision(generation, true));
     let next = close.request().expect("a new request after the cancel");
     assert!(
         !close.is_acknowledged(),
         "a new request starts unacknowledged"
     );
-    assert!(close.timed_out(next), "and falls back to the timer");
+    assert!(
+        close.timeout_decision(next, true),
+        "and falls back to the timer"
+    );
 }
 
 #[test]

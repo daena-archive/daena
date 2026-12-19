@@ -93,6 +93,7 @@ impl Install {
     }
 
     fn prepare(db: &Connection, journal: &str) -> Result<(), CoreError> {
+        db.pragma_update(None, "synchronous", "FULL")?;
         db.execute_batch(
             "CREATE TABLE IF NOT EXISTS checkpoint_install
             (singleton INTEGER PRIMARY KEY CHECK(singleton=1), journal TEXT NOT NULL)",
@@ -109,6 +110,9 @@ impl Install {
                 // Move first and check the bytes we actually acquired. Copy
                 // followed by replace loses races with an editor's rename.
                 target.take(&backup)?;
+                // The displaced bytes must be recoverable before the new
+                // name can become durable or replace the only original.
+                sync_directory(backup.parent().unwrap())?;
                 if hash_file(&backup)? != change.before {
                     return Err(CoreError::Conflict(format!(
                         "changed during export: {}",
@@ -175,8 +179,14 @@ impl Change {
         let backup = normalized_project_path(dir, &format!("backup/{i}"))?;
         let captured = hash_file(&backup)?;
         if self.before.is_some() && captured.is_none() {
-            // This operation never moved the original.
-            return Ok(());
+            // An interrupted rename may also have lost its directory entry.
+            // Only the original bytes prove there is nothing to roll back.
+            if hash_path(root, &self.path)? == self.before {
+                return Ok(());
+            }
+            return Err(CoreError::Conflict(
+                "missing original and rollback copy".into(),
+            ));
         }
         let current = hash_path(root, &self.path)?;
         if current == self.before && captured == self.before {
@@ -212,6 +222,7 @@ impl Change {
         if captured.is_some() {
             target.publish(&backup)?;
         }
+        sync_directory(normalized_project_path(root, &self.path)?.parent().unwrap())?;
         if hash_path(root, &self.path)? != self.before {
             return Err(CoreError::Conflict("original changed during export".into()));
         }
@@ -343,6 +354,10 @@ impl SyncExporter {
                 source,
             }
         })?;
+        // Persist the journal's filesystem dependencies before authorizing
+        // replay in SQLite. A synced file does not sync its directory entry.
+        sync_directory(&self.directory)?;
+        sync_directory(self.directory.parent().unwrap())?;
         if let Some(db) = db {
             Install::prepare(
                 &Connection::open_with_flags(db, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?,

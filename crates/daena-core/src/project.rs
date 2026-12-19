@@ -43,6 +43,7 @@ mod markdown;
 mod model;
 mod module_records;
 mod projection;
+mod recovery;
 mod runtime_assets;
 mod store_assets;
 mod store_backup;

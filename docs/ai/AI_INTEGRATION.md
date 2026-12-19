@@ -21,7 +21,7 @@ storage rule wins. AI must not become an alternative data model, plugin bridge,
 filesystem API, network capability, or mutation authority.
 
 The shell and embedded Writing editor support text generation, retrieval
-and proposal review. Semantic indexing currently requires a manual rebuild.
+and proposal review. Semantic indexing supports manual builds and opt-in automatic updates.
 See the [phase status](../plans/ai.md#text-and-retrieval-priorities) and
 [remaining release checks](../plans/ai.md#pending-evidence) for verification
 scope and dependencies.
@@ -780,9 +780,9 @@ The AI index contains:
 - embeddings;
 - lexical auxiliary data if needed for passage retrieval;
 - provider/model identity and embedding dimension;
-- normalized model capability identity;
+- a fingerprint of the normalized endpoint, adapter and model capabilities;
 - chunker, serializer, and index schema versions;
-- indexing status and per-source errors.
+- indexing status and the runtime database epoch and content generation at publication.
 
 It contains no unique project data. Deleting `.daena/ai/` and rebuilding must
 produce equivalent retrievable sources without changing canonical files.
@@ -795,52 +795,65 @@ with deterministic rebuild and recall tests.
 
 ### 8.5 Incremental indexing and model changes
 
-**Current behavior.** After editing or deleting sources, use **Build semantic
-index** to refresh vectors. Searches verify candidate excerpts against live
-data and skip stale matches. A rebuild probes the embedding dimension and
-checks provider and model IDs, capability identity, normalization, serializer
-and chunker versions before reusing vectors. Incompatible vectors are
-excluded from retrieval. Direct and keyword retrieval remain available.
+In **Project → AI**, enable embeddings and choose **Build semantic index**
+for a one-time update. **Update automatically after saves** also builds a
+missing index. This option defaults to off and belongs to the project’s
+provider binding on this machine. Changing the provider ID or endpoint
+switches it off. Changing the model at the same endpoint keeps the setting
+and schedules an update if the embedding profile changes.
 
-**[AI-2](../plans/ai.md#ai-2--embedding-reliability-and-index-lifecycle) is deferred.**
-The following update sequence depends on confirmed runtime changes from the
-save system.
+Automatic indexing can send project text to the provider and incur charges.
+The initial build or a profile change may send the entire eligible corpus.
+A remote endpoint also requires [explicit consent](#103-remote-disclosure-policy)
+and credentials. Status checks and scheduling do not read the keychain.
+Disabling AI, revoking consent or closing the project stops pending work.
+A batch already sent may finish.
 
-```text
-confirmed source revision or deletion
-      -> mark old chunks stale
-      -> reparse and rechunk changed sources
-      -> reuse compatible embeddings for identical normalized chunk hashes
-      -> batch-embed missing chunks
-      -> atomically publish a complete replacement
-```
+The host observes the [runtime database](../storage/STORAGE.md) every
+750 ms while the app is running. With automatic updates enabled, it waits
+for at least 1.5 seconds without another observed change. Edits, deletes,
+restores and imports count before portable files are exported. One worker
+handles the active project and yields to interactive requests between
+embedding batches. A newer generation supersedes the old one.
 
-The previous complete generation must survive cancellation, restart and
-provider failure. Incompatible profile changes should schedule a replacement.
-Background indexing should be bounded, cancellable and lower priority than
-interactive generation.
+A refresh reads live sources to compare IDs, revisions and hashes. It only
+chunks and replaces changed sources, prunes removed ones and reuses compatible
+vectors for identical chunk text. An automatic deletion-only update needs
+no embedding request. Manual builds probe the dimension even for unchanged
+content. Compatibility requires the same provider, endpoint, adapter, model,
+capabilities, dimension, normalization, serializer and chunker. Older indexes
+without an endpoint fingerprint need a one-time rebuild.
 
 ### 8.6 Index lifecycle and failure states
-
-The index state model includes the following values. The current UI shows
-status and a busy indicator. Detailed progress and recovery actions belong
-to AI-2.
 
 ```text
 disabled | absent | indexing | ready | partially_stale | incompatible | failed
 ```
 
-Basic project access never waits for AI indexing. A request may choose lexical
-fallback with a visible notice or fail with `index_unavailable`; it must not
-quietly claim semantic grounding when none occurred.
+The settings panel shows the scan, model check, batch progress and publication.
+A stale index can show changed and removed counts and up to three affected
+entry names. An incompatible profile needs a rebuild or a switch back to
+the previous profile. Keyword and direct retrieval remain available. A
+request that requires semantic evidence must disclose fallback or report
+`index_unavailable`.
 
-Index failures record source-safe diagnostics without document text or provider
-credentials. **Build semantic index** reports a busy state from the initial
-project scan. Cancellation during that scan prevents embedding. A batch
-already sent may finish before cancellation takes effect. The index lives
-under `.daena/ai/`. Rebuilding in place can leave partial vectors, especially
-after a profile change. Replacement and recovery are tracked in
-[AI-2](../plans/ai.md#ai-2--embedding-reliability-and-index-lifecycle).
+Searches can keep reading the previous compatible snapshot and verify every
+excerpt against live data. The host checks project access, the runtime
+database epoch and generation, provider settings, consent and cancellation
+before provider batches and publication. Source changes, removals and
+metadata become visible together. An unrelated save can invalidate a build.
+Automatic updates pick up the newer generation when editing settles.
+
+Cancellation, interruption and provider failure leave the previous generation
+intact. Use **Retry indexing** after fixing the provider or to resume a
+cancelled build. The background worker does not repeatedly retry the same
+failed generation and profile in the open session. A new edit or profile
+can schedule another update. Turn off automatic updates to keep indexing
+paused across edits and restarts.
+
+The index is disposable. If it is missing, opening the project recreates
+`.daena/ai/`. Build manually or let automatic indexing repopulate it from
+live data. Keep `.daena/index.sqlite` and `.daena/assets/` intact.
 
 ---
 
@@ -959,7 +972,7 @@ remaining installed-editor and authenticated remote tests.
 Provider bindings and consent records are machine-local and keyed by project.
 Enablement and prompt-template overlays are project-scoped. Each binding
 stores the provider ID, name, adapter, endpoint, selected model, optional
-embedding model, context window and configured capabilities. The host derives
+embedding model, automatic indexing preference, context window and configured capabilities. The host derives
 the local or remote classification from the validated endpoint and enforces
 timeouts, concurrency and output limits. Optional cost metadata remains a
 design target.

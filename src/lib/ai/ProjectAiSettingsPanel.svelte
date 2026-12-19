@@ -90,7 +90,7 @@ let {
   aiIndexMessage: string;
   templates: PromptTemplate[];
   onToggleAi: (enabled: boolean) => void;
-  onProviderChange: (key: keyof AiProviderSettings, value: string | string[] | number) => void;
+  onProviderChange: (key: keyof AiProviderSettings, value: string | string[] | number | boolean) => void;
   onImageChange: (key: keyof ImageProviderSettings, value: string | boolean) => void;
   onConnect: () => void;
   onRemoteImport: () => void;
@@ -102,6 +102,17 @@ let {
   onAiIndexCancel: () => void;
   onTemplatesChange: (templates: PromptTemplate[]) => void;
 } = $props();
+
+const updating = $derived(aiIndexBusy || aiIndexStatus?.state === "indexing");
+const needsRetry = $derived(aiIndexStatus?.state === "failed");
+const automatic = $derived(provider.automaticIndex === true);
+
+$effect(() => {
+  if (!enabled) return;
+  const refresh = onAiIndexRefresh;
+  const timer = window.setInterval(refresh, updating ? 600 : 3000);
+  return () => window.clearInterval(timer);
+});
 
 let credentialInput = $state("");
 let credentialBusy = $state(false);
@@ -417,7 +428,18 @@ function statusCopy() {
     <section class="operation-card">
       <div>
         <strong>Semantic retrieval</strong>
-        <p>
+        <label class="check-chip">
+          <input
+            type="checkbox"
+            checked={automatic}
+            disabled={!automatic && (!provider.capabilities.includes("text.embed") || !provider.model.trim() || !provider.endpoint.trim() || (remote && !remoteConsent))}
+            onchange={(event) => onProviderChange("automaticIndex", event.currentTarget.checked)} />
+          Update automatically after saves
+        </label>
+        {#if remote}
+          <p>Automatic updates send changed text to this provider and may incur charges. Remote consent is required.</p>
+        {/if}
+        <p role="status">
           {aiIndexStatus?.message ?? aiIndexStatus?.state ?? "Status not checked"}{aiIndexMessage
             ? ` · ${aiIndexMessage}`
             : ""}
@@ -425,9 +447,9 @@ function statusCopy() {
       </div>
       <div class="action-row">
         <button type="button" class="quiet-button" onclick={onAiIndexRefresh}>Refresh</button>
-        <button type="button" class="primary-button" disabled={aiIndexBusy} onclick={onAiIndexRebuild}
-          >{aiIndexBusy ? "Building index…" : "Build semantic index"}</button>
-        {#if aiIndexBusy}<button type="button" class="quiet-button" onclick={onAiIndexCancel}>Cancel</button>{/if}
+        <button type="button" class="primary-button" disabled={updating} onclick={onAiIndexRebuild}
+          >{updating ? "Building index…" : needsRetry ? "Retry indexing" : "Build semantic index"}</button>
+        {#if updating}<button type="button" class="quiet-button" onclick={onAiIndexCancel}>Cancel</button>{/if}
       </div>
     </section>
   {/if}

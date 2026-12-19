@@ -79,6 +79,7 @@ fn test_binding(
         model: model.into(),
         context_window: 0,
         embedding_model: String::new(),
+        automatic_index: false,
         capabilities,
     }
 }
@@ -1567,6 +1568,173 @@ fn switching_projects_erases_old_deltas_proposals_and_evidence() {
             .iter()
             .all(|e| e.delta.is_none() && e.output.is_none() && e.evidence.is_none()));
     }
+}
+
+#[test]
+fn rebuild_checks_runtime_saves_and_profile_before_publication_and_recovers_from_index_loss() {
+    let directory = std::env::temp_dir().join(format!("daena-ai-rebuild-{}", Uuid::new_v4()));
+    {
+        let core = crate::new_shared_core();
+        let session = crate::current_session(&core).unwrap();
+        let (root, id) = {
+            let mut service = session.core.lock().unwrap();
+            let info = service
+                .open_directory(crate::trusted_shell(), &directory.join("book"))
+                .unwrap();
+            let project = service.project(crate::trusted_shell()).unwrap();
+            project.set_ai_enabled(true).unwrap();
+            let entity = project
+                .create_entity(daena_core::CreateEntity {
+                    name: "Manuscript".into(),
+                    entity_type: None,
+                })
+                .unwrap();
+            (info.root, entity.id)
+        };
+        let runtime = Arc::new(Mutex::new(AiRuntime::default()));
+        attach_project_index(&runtime, &root);
+        let settings = Mutex::new(SettingsStore::new(&directory));
+        let mut config = AppSettings::default();
+        let binding = crate::settings::AiProviderSettings {
+            id: "fixture".into(),
+            model: "text".into(),
+            embedding_model: "embed".into(),
+            endpoint: "http://127.0.0.1:1234/v1".into(),
+            capabilities: vec!["text.embed".into()],
+            ..Default::default()
+        };
+        config
+            .ai
+            .project_bindings
+            .insert(root.clone(), binding.clone());
+        settings.lock().unwrap().save(&config).unwrap();
+        let provider = resolve_ai_provider(&config, Some(&root), true).unwrap();
+        let metadata = embedding_profile(&provider, 2);
+        let save = |body: &str| {
+            let service = session.core.lock().unwrap();
+            service
+                .project(crate::trusted_shell())
+                .unwrap()
+                .save_document(daena_core::SaveDocument {
+                    entity_id: id.clone(),
+                    body: body.into(),
+                    format: Some("markdown".into()),
+                })
+                .unwrap();
+        };
+        let rebuild = |before_commit: &dyn Fn()| {
+            let work = Rebuild::begin(&runtime, &root).unwrap();
+            let expected = root.clone();
+            let stamp = current_stamp(&core, &root).unwrap();
+            let captured = stamp.clone();
+            let sources = tauri::async_runtime::block_on(crate::with_shared_read_project(
+                core.clone(),
+                move |project| collect_sources(project, &expected, &captured),
+            ))
+            .unwrap();
+            let mut writer = work.writer().unwrap();
+            let job = RebuildJob {
+                work: &work,
+                core: &core,
+                root: &root,
+                stamp: &stamp,
+                settings: &settings,
+                binding: &binding,
+                client: ConstantEmbeddings,
+                background: false,
+            };
+            let delta = plan_changes(&writer, &metadata, &sources, || false).unwrap();
+            let staged = writer
+                .stage_delta(&delta, &metadata, &job, &stamp, || false)
+                .unwrap();
+            before_commit();
+            let next_batch = job.embed(&["fixture".into()]);
+            let result = job.publish(staged);
+            assert_eq!(next_batch.is_ok(), result.is_ok());
+            result
+        };
+        let state = |active| {
+            let stamp = current_stamp(&core, &root).unwrap();
+            profile_state(&runtime.lock().unwrap(), &root, active, &stamp).unwrap()
+        };
+        let texts = || {
+            runtime
+                .lock()
+                .unwrap()
+                .index
+                .as_ref()
+                .unwrap()
+                .records()
+                .unwrap()
+                .into_iter()
+                .filter(|record| record.chunk.source.source_kind == "document")
+                .map(|record| record.chunk.text)
+                .collect::<Vec<_>>()
+        };
+
+        save("first");
+        assert!(rebuild(&|| {}).unwrap().embedded_count > 0);
+        assert_eq!(state(&provider), IndexState::Ready);
+        save("second");
+        assert_eq!(state(&provider), IndexState::PartiallyStale);
+        assert!(rebuild(&|| {
+            assert_eq!(texts(), ["first"]);
+            save("third");
+        })
+        .unwrap_err()
+        .contains("Project changed"));
+        assert_eq!(texts(), ["first"]);
+
+        let mut switched = config.clone();
+        switched
+            .ai
+            .project_bindings
+            .get_mut(&root)
+            .unwrap()
+            .endpoint = "http://127.0.0.1:4321/v1".into();
+        let other = resolve_ai_provider(&switched, Some(&root), true).unwrap();
+        assert_eq!(state(&other), IndexState::Incompatible);
+        assert!(
+            rebuild(&|| settings.lock().unwrap().save(&switched).unwrap())
+                .unwrap_err()
+                .contains("provider settings changed")
+        );
+        settings.lock().unwrap().save(&config).unwrap();
+        assert!(rebuild(&|| cancel_rebuild(&runtime, &root).unwrap()).is_err());
+        assert_eq!(texts(), ["first"]);
+        rebuild(&|| {}).unwrap();
+        assert_eq!(texts(), ["third"]);
+
+        session
+            .core
+            .lock()
+            .unwrap()
+            .project(crate::trusted_shell())
+            .unwrap()
+            .delete_entity(id.clone())
+            .unwrap();
+        rebuild(&|| {}).unwrap();
+        assert!(texts().is_empty());
+        session
+            .core
+            .lock()
+            .unwrap()
+            .project(crate::trusted_shell())
+            .unwrap()
+            .restore_entity(id.clone())
+            .unwrap();
+        assert_eq!(state(&provider), IndexState::PartiallyStale);
+        let stamp = current_stamp(&core, &root).unwrap();
+        detach_project_index(&runtime);
+        std::fs::remove_dir_all(std::path::Path::new(&root).join(".daena/ai")).unwrap();
+        attach_project_index(&runtime, &root);
+        assert_eq!(index_status(&runtime).state, Some(IndexState::Absent));
+        rebuild(&|| {}).unwrap();
+        assert_eq!(texts(), ["third"]);
+        assert_eq!(current_stamp(&core, &root).unwrap(), stamp);
+        assert_eq!(state(&provider), IndexState::Ready);
+    }
+    std::fs::remove_dir_all(directory).unwrap();
 }
 
 #[test]

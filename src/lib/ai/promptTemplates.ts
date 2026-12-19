@@ -118,6 +118,7 @@ export function emptyAiProvider(): {
   endpoint: string;
   model: string;
   embeddingModel: string;
+  automaticIndex: boolean;
   contextWindow?: number;
   capabilities: string[];
 } {
@@ -128,6 +129,7 @@ export function emptyAiProvider(): {
     endpoint: "",
     model: "",
     embeddingModel: "",
+    automaticIndex: false,
     capabilities: [],
   };
 }

@@ -256,6 +256,25 @@ pub(super) fn resolve_ai_provider_with_credential(
     include_project_context: bool,
     require_credential: bool,
 ) -> Result<ResolvedAiProvider, String> {
+    let mut resolved = provider_profile(settings, project_id, include_project_context)?;
+    if resolved.remote {
+        if require_credential && resolved.model.is_empty() {
+            return Err("Configure an AI provider model first".into());
+        }
+        resolved.api_key = read_remote_api_key(project_provider(settings, project_id)?)?;
+        if require_credential && resolved.api_key.is_none() {
+            return Err(AiError::AuthenticationFailed.to_string());
+        }
+    }
+    Ok(resolved)
+}
+
+// Status polling and scheduling must never access the credential store.
+pub(super) fn provider_profile(
+    settings: &AppSettings,
+    project_id: Option<&str>,
+    include_project_context: bool,
+) -> Result<ResolvedAiProvider, String> {
     let provider = project_provider(settings, project_id)?;
     let endpoint = provider.endpoint.trim().to_string();
     let model = provider.model.trim().to_string();
@@ -263,25 +282,12 @@ pub(super) fn resolve_ai_provider_with_credential(
         return Err("Configure an AI provider endpoint first".into());
     }
     let remote = endpoint_is_remote(&endpoint)?;
-    let api_key = if remote {
-        if require_credential && model.is_empty() {
-            return Err("Configure an AI provider model first".into());
+    if remote && include_project_context {
+        let project_id = project_id.ok_or_else(|| AiError::RemoteContextDenied.to_string())?;
+        if !remote_consent_matches(settings, project_id, &provider.id, &endpoint) {
+            return Err(AiError::RemoteContextDenied.to_string());
         }
-        validate_remote_endpoint(&endpoint)?;
-        if include_project_context {
-            let project_id = project_id.ok_or_else(|| AiError::RemoteContextDenied.to_string())?;
-            if !remote_consent_matches(settings, project_id, &provider.id, &endpoint) {
-                return Err(AiError::RemoteContextDenied.to_string());
-            }
-        }
-        let api_key = read_remote_api_key(provider)?;
-        if require_credential && api_key.is_none() {
-            return Err(AiError::AuthenticationFailed.to_string());
-        }
-        api_key
-    } else {
-        None
-    };
+    }
     Ok(ResolvedAiProvider {
         provider_id: provider.id.clone(),
         endpoint,
@@ -289,13 +295,22 @@ pub(super) fn resolve_ai_provider_with_credential(
         context_window: provider.context_window,
         embedding_model: provider.embedding_model.trim().to_string(),
         remote,
-        api_key,
+        api_key: None,
         embedding_available: provider.capabilities.iter().any(|cap| cap == "text.embed"),
         structured_available: provider
             .capabilities
             .iter()
             .any(|cap| cap == "text.generate.structured"),
-        capability_identity: capability_identity(&provider.capabilities),
+        // The same model name and dimensions can refer to different weights
+        // on another server. Keep endpoint details out of the derived database.
+        capability_identity: daena_ai::index::hash_text(
+            &serde_json::json!([
+                provider.endpoint.trim().trim_end_matches('/'),
+                provider.adapter,
+                capability_identity(&provider.capabilities),
+            ])
+            .to_string(),
+        ),
     })
 }
 
@@ -403,6 +418,7 @@ pub fn ai_provider_set_credential(
 
 #[tauri::command]
 pub fn ai_provider_clear_credential(
+    runtime: State<'_, SharedAiRuntime>,
     settings: State<'_, Arc<Mutex<SettingsStore>>>,
     project_id: String,
     expected: RemoteTarget,
@@ -410,6 +426,8 @@ pub fn ai_provider_clear_credential(
     let provider = load_project_binding(&settings, &project_id)?;
     verify_remote_target(&provider, &expected)?;
     delete_remote_api_key(&provider)?;
+    // Discard the credential already held by any active embedding job.
+    let _ = cancel_rebuild(runtime.inner(), &project_id);
     Ok(RemoteCredentialStatus {
         provider: provider.id,
         configured: false,

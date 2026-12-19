@@ -146,6 +146,8 @@ pub struct AiProviderSettings {
     #[serde(default)]
     pub embedding_model: String,
     #[serde(default)]
+    pub automatic_index: bool,
+    #[serde(default)]
     pub context_window: u32,
     #[serde(default)]
     pub capabilities: Vec<String>,
@@ -164,6 +166,7 @@ impl Default for AiProviderSettings {
             endpoint: String::new(),
             model: String::new(),
             embedding_model: String::new(),
+            automatic_index: false,
             context_window: 0,
             capabilities: Vec::new(),
         }
@@ -250,6 +253,7 @@ pub struct AiProviderSettingsUpdate {
     pub endpoint: Option<String>,
     pub model: Option<String>,
     pub embedding_model: Option<String>,
+    pub automatic_index: Option<bool>,
     pub context_window: Option<u32>,
     pub capabilities: Option<Vec<String>>,
 }
@@ -342,6 +346,16 @@ impl SettingsStore {
                     .ok_or_else(|| "projectId is required to update an AI provider".to_string())?
                     .to_string();
                 let entry = settings.ai.project_bindings.entry(project_id).or_default();
+                if provider.id.as_ref().is_some_and(|id| id.trim() != entry.id)
+                    || provider.endpoint.as_ref().is_some_and(|endpoint| {
+                        endpoint.trim().trim_end_matches('/') != entry.endpoint
+                    })
+                {
+                    entry.automatic_index = false;
+                }
+                if let Some(enabled) = provider.automatic_index {
+                    entry.automatic_index = enabled;
+                }
                 if let Some(window) = provider.context_window {
                     entry.context_window = window;
                 } else if provider.model.is_some()
@@ -743,6 +757,52 @@ mod tests {
             0
         );
         let _ = fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn automatic_index_requires_opt_in_again_after_endpoint_or_provider_change() {
+        let directory = std::env::temp_dir().join(format!("ai-auto-{}", uuid::Uuid::new_v4()));
+        let store = SettingsStore::new(&directory);
+        let apply = |provider| {
+            store
+                .update(AppSettingsUpdate {
+                    ai: Some(AiSettingsUpdate {
+                        project_id: Some("/project".into()),
+                        provider: Some(provider),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                })
+                .unwrap()
+                .ai
+                .binding("/project")
+                .automatic_index
+        };
+        assert!(!apply(AiProviderSettingsUpdate {
+            endpoint: Some("https://example.org".into()),
+            ..Default::default()
+        }));
+        assert!(apply(AiProviderSettingsUpdate {
+            automatic_index: Some(true),
+            ..Default::default()
+        }));
+        assert!(apply(AiProviderSettingsUpdate {
+            embedding_model: Some("other".into()),
+            ..Default::default()
+        }));
+        assert!(!apply(AiProviderSettingsUpdate {
+            endpoint: Some("https://other.example.org".into()),
+            ..Default::default()
+        }));
+        assert!(apply(AiProviderSettingsUpdate {
+            automatic_index: Some(true),
+            ..Default::default()
+        }));
+        assert!(!apply(AiProviderSettingsUpdate {
+            id: Some("other".into()),
+            ..Default::default()
+        }));
+        fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]

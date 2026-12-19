@@ -5,14 +5,14 @@ This plan tracks deferred work and the remaining release checks.
 
 ## Text and retrieval priorities
 
-The text workflow is implemented in the shell and embedded Writing editor.
-**Next, verify the installed editors.** The [AI-6 release checks](#ai-6-checks-before-release)
-can proceed independently of the save-system work.
+Text generation, proposal review and semantic indexing are integrated with
+the save system. **Next, verify the installed editors** and complete the
+[AI-6 release checks](#ai-6-checks-before-release).
 
 | Phase | Status | What authors can use |
 | --- | --- | --- |
 | [AI-1 — Permissions](../ai/AI_INTEGRATION.md#91-capabilities) | Implemented | The host checks project access, plugin grants and source visibility. Remote context requires consent for the project, provider and endpoint. |
-| AI-2 — Index lifecycle | Deferred | Manual rebuilds and keyword fallback are available. Automatic refresh and safe replacement still depend on the save system. |
+| [AI-2 — Index lifecycle](#ai-2--embedding-reliability-and-index-lifecycle) | Implemented | Opt-in automatic updates follow runtime changes. Authors can inspect progress, cancel and retry while the last complete index remains available. |
 | AI-3 — Retrieval | Implemented | Queries combine authorized keyword matches with compatible vectors. Excerpts fit the model budget and disclose omissions. |
 | [AI-4 — Generation](../ai/AI_INTEGRATION.md#53-normalized-events-and-errors) | Implemented | Text streams are cancellable. Structured suggestions require a complete validated result. Active requests retain their evidence when older results expire. |
 | AI-5 — Proposal review | Implemented | Authors can inspect sources, edit drafts and accept changes through revision-checked saves. |
@@ -21,25 +21,30 @@ can proceed independently of the save-system work.
 Focused verification passed for host and broker behavior, retrieval, streaming,
 rendered Writing proposals, snapshot scope and save conflicts. The Writing
 bundle matched its source. Desktop and frontend builds and Svelte type checks
-also passed. These checks cover behavior on the AI branch. Repeat the save
-and conflict cases after integration.
+also passed. Repeat the native save and conflict cases with the integrated
+desktop app before release.
 
 ### AI-2 — Embedding reliability and index lifecycle
 
-**Deferred until the save-system work finishes.**
+[Index updates and recovery](../ai/AI_INTEGRATION.md#85-incremental-indexing-and-model-changes)
+cover manual builds, per-project automatic refresh and atomic replacement.
+The host tracks confirmed runtime changes between checkpoints. An edit
+burst schedules one refresh. A competing save or import prevents obsolete
+work from publishing. Unchanged sources retain their vectors and rows.
+Changing provider or endpoint resets automatic indexing.
 
-- Coordinate with the save-system owner before scheduling updates. Use confirmed
-  runtime mutations, including edits, deletes, restores and imports. Watching
-  portable files alone misses changes between checkpoints. Coalesce bursts,
-  cancel superseded work and reuse only compatible vectors.
-- Stage a replacement before publishing it. Today a model change followed by
-  cancellation can clear the prior vectors. Preserve the previous generation
-  on cancellation, provider failure and restart. Expose progress, incompatible
-  profiles, stale sources and recovery actions.
-- Verify by indexing a disposable project, editing and deleting sources, changing
-  to a same-dimension model and interrupting a rebuild mid-batch. Switch back
-  to the old profile and verify the last complete generation is usable.
-  Delete only the disposable AI index and rebuild from the runtime database.
+Regression coverage includes desktop-host saves, deletes, restores, imports,
+interactive priority, queued work on close, profile changes with matching
+dimensions, cancellation, a failed loopback provider and manual retry.
+A separate process exited with a replacement staged. Reopening recovered
+the previous searchable generation. Removing only the disposable index
+and rebuilding recovered the restored document. The rendered settings
+panel covers consent, batch progress, cancellation and retry.
+
+Refresh still reads the live source inventory to find changes. Include
+that scan in the [AI-3 scale checks](#ai-3--retrieval-quality-and-scale).
+Repeat the [installed-app checks](#integrated-save-and-index-checks)
+before release, particularly when changing the storage or provider adapters.
 
 ### AI-3 — Retrieval quality and scale
 
@@ -76,7 +81,7 @@ Native checks covered source navigation, changing a cited document from
 another view, refreshing the highlight, retrying, editing, accepting and
 discarding. The store tests exercise **Accept all** with concurrent edits
 and a rejected second link. Earlier fields and links remain visible. Recheck
-revision handoff when the save-system changes land.
+revision handoff in both installed editors with the integrated save system.
 
 ### AI-6 — Desktop and live-provider evidence
 
@@ -118,13 +123,15 @@ text after reopening the project.
    OS. Public discovery and a disposable local key covered separate parts
    of this flow.
 
-### After the save system is ready
+### Integrated save and index checks
 
 Recheck AI-5 revision handoff for document, field and multi-link acceptance.
-Then implement [AI-2](#ai-2--embedding-reliability-and-index-lifecycle) and
-repeat the connected-project checks with automatic refresh, interruption,
-profile changes and recovery. Confirm progress beyond the current busy
-indicator and preservation of the last complete generation.
+In an installed build, enable [automatic updates](#ai-2--embedding-reliability-and-index-lifecycle)
+on a disposable connected project. Edit and import during indexing, check
+progress and interrupt a model change mid-batch. Reopen with the old profile,
+confirm the last complete index is searchable, then retry. Compare portable
+files before and after rebuilding only the disposable AI index. The rendered
+panel and host tests exercise these boundaries separately.
 
 V1 ComfyUI image generation remains separate from the text workflow.
 

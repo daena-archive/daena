@@ -622,6 +622,8 @@ pub fn run() {
     let startup_plugins = plugins.clone();
     let watcher = Arc::new(Mutex::new(ProjectWatcher::default()));
     let ai_runtime = protocol_ai_runtime.clone();
+    let index_core = core.clone();
+    let index_runtime = ai_runtime.clone();
     let builder = tauri::Builder::default();
     // macOS replaces tauri's default menu so that Quit runs the close handshake (see app_menu.rs).
     // Other platforms have no menu, as before.
@@ -651,7 +653,9 @@ pub fn run() {
                     }
                 }
             }
-            app.manage(Arc::new(Mutex::new(settings_store)) as SharedSettings);
+            let settings: SharedSettings = Arc::new(Mutex::new(settings_store));
+            ai::start_index_scheduler(index_core, index_runtime, settings.clone());
+            app.manage(settings);
             let install_root = app_data.join("plugins");
             let state_path = app_data.join("plugin-state.json");
             let rejected = startup_plugins

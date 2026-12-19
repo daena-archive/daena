@@ -1083,6 +1083,7 @@ export interface AiProviderSettings {
   endpoint: string;
   model: string;
   embeddingModel: string;
+  automaticIndex?: boolean;
   contextWindow?: number;
   capabilities: string[];
 }

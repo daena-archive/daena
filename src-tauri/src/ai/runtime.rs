@@ -41,6 +41,7 @@ pub struct AiRuntime {
     pub(super) index_root: Option<String>,
     pub(super) index_cancel: Option<Arc<std::sync::atomic::AtomicBool>>,
     pub(super) index_state: Option<IndexState>,
+    pub(super) schedule: IndexSchedule,
 }
 
 /// Request payload for `AiProvider` implementations. Fields are read by providers,
@@ -151,6 +152,7 @@ pub fn cancel_project_work(runtime: &SharedAiRuntime) {
         // A request ID may still be polled by the shell after a switch.
         // Keep the sequence watermark so live subscribers can receive the
         // worker's final cancellation, but discard all project content now.
+        runtime.schedule = IndexSchedule::default();
         runtime.citations.clear();
         for (id, queue) in &mut runtime.events {
             if let Some(last) = queue.pop_back() {

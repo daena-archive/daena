@@ -291,7 +291,7 @@ interface Props {
     adoptSchemaRevision: (revision: string) => void;
   };
   aiActions: {
-    updateAiSetting: (key: keyof AiProviderSettings, value: string | string[] | number) => void;
+    updateAiSetting: (key: keyof AiProviderSettings, value: string | string[] | number | boolean) => void;
     saveAiPromptTemplates: (templates: PromptTemplate[]) => Promise<void>;
     updateAiImageSetting: (
       key: "enabled" | "id" | "name" | "adapter" | "endpoint" | "model",

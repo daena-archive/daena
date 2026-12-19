@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use daena_ai::index::{
-    AiIndex, ChunkSource, EmbeddingMetadata, EmbeddingProvider, IndexError, IndexState, TextChunk,
+    AiIndex, ChunkSource, EmbeddingMetadata, EmbeddingProvider, IndexError, IndexState,
 };
 use daena_ai::{
     AiCaller, AiError, RetrievalMode, RetrievalPolicy, RetrievedPassage, SourceRef,
@@ -19,6 +19,9 @@ use uuid::Uuid;
 use crate::settings::{AppSettings, SettingsStore};
 
 mod index;
+mod refresh;
+pub(crate) use self::refresh::start_index_scheduler;
+use self::refresh::*;
 mod orchestration;
 mod provider;
 mod retrieval;
@@ -91,5 +94,7 @@ pub struct AiStreamEvent {
     pub error: Option<String>,
 }
 
+#[cfg(test)]
+mod refresh_tests;
 #[cfg(test)]
 mod tests;

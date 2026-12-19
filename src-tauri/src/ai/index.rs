@@ -8,9 +8,13 @@ pub fn attach_project_index(runtime: &SharedAiRuntime, project_root: &str) {
         AiIndex::open(std::path::Path::new(project_root).join(".daena/ai/index.sqlite")).ok()
     };
     if let Ok(mut runtime) = runtime.lock() {
+        if let Some(cancel) = &runtime.index_cancel {
+            cancel.store(true, std::sync::atomic::Ordering::Release);
+        }
         runtime.index_root = index.as_ref().map(|_| project_root.to_owned());
         runtime.index = index;
         runtime.index_cancel = None;
+        runtime.schedule = IndexSchedule::default();
         runtime.index_state = if runtime.index.is_some() {
             None
         } else {
@@ -27,6 +31,7 @@ pub fn detach_project_index(runtime: &SharedAiRuntime) {
         runtime.index_root = None;
         runtime.index = None;
         runtime.index_cancel = None;
+        runtime.schedule = IndexSchedule::default();
         runtime.index_state = None;
     }
 }
@@ -51,13 +56,19 @@ pub fn index_status(runtime: &SharedAiRuntime) -> AiIndexStatus {
             message: Some("AI index runtime is unavailable".into()),
         };
     };
-    if runtime.index.is_none() && runtime.index_cancel.is_some() {
+    if runtime.index_cancel.is_some() {
         return AiIndexStatus {
             available: false,
             state: Some(IndexState::Indexing),
             provider: None,
             embedding_available: false,
-            message: Some("AI index rebuild is in progress".into()),
+            message: Some(
+                runtime
+                    .schedule
+                    .progress
+                    .clone()
+                    .unwrap_or_else(|| "Scanning project sources…".into()),
+            ),
         };
     }
     let Some(index) = runtime.index.as_ref() else {
@@ -109,14 +120,13 @@ pub(super) fn cancel_rebuild(runtime: &SharedAiRuntime, project_id: &str) -> Res
 }
 
 #[tauri::command]
-pub fn ai_index_status(
+pub async fn ai_index_status(
     project_id: String,
     core: State<'_, crate::SharedCore>,
     runtime: State<'_, SharedAiRuntime>,
     settings: State<'_, Arc<Mutex<SettingsStore>>>,
 ) -> Result<AiIndexStatus, String> {
-    ensure_active_project(core.inner(), &project_id)?;
-    crate::ensure_project_ai_enabled(&project_id)?;
+    let stamp = current_stamp(core.inner(), &project_id)?;
     if runtime
         .lock()
         .map_err(|_| "AI runtime lock poisoned")?
@@ -127,15 +137,36 @@ pub fn ai_index_status(
         return Err(AiError::IndexUnavailable.to_string());
     }
     let mut status = index_status(runtime.inner());
+    let mut preview = None;
     let configured = settings.lock().ok().and_then(|store| store.load().ok());
     let Some(configured) = configured else {
         status.message = Some("AI provider settings are unavailable".into());
         return Ok(status);
     };
-    match resolve_ai_provider_with_credential(&configured, Some(&project_id), false, false) {
+    match provider_profile(&configured, Some(&project_id), false) {
         Ok(provider) => {
             status.provider = Some(provider.provider_id.clone());
             status.embedding_available = provider.embedding_available;
+            if status.state == Some(IndexState::Ready) && provider.embedding_available {
+                let guard = runtime.lock().map_err(|_| "AI runtime lock poisoned")?;
+                status.state = Some(profile_state(&guard, &project_id, &provider, &stamp)?);
+                status.message = match status.state {
+                    Some(IndexState::Incompatible) => Some("Build the semantic index for this provider and model. Keyword search remains available.".into()),
+                    Some(IndexState::PartiallyStale) => {
+                        if let Some((_, message)) = guard.schedule.stale.as_ref().filter(|(key, _)| key == &stamp) {
+                            Some(message.clone())
+                        } else {
+                            if guard.schedule.pending.is_none() {
+                                if let Some(reader) = guard.index.as_ref().and_then(|idx| idx.read_snapshot().ok().flatten()) {
+                                    preview = Some(reader);
+                                }
+                            }
+                            Some("Project data has changed. Rebuild to include the latest sources.".into())
+                        }
+                    },
+                    _ => None,
+                };
+            }
             if !provider.embedding_available {
                 status.message = Some(format!(
                     "Semantic indexing is unavailable for active provider '{}': embedding capability is not configured",
@@ -144,6 +175,32 @@ pub fn ai_index_status(
             }
         }
         Err(error) => status.message = Some(error),
+    }
+    if let Some(reader) = preview {
+        let root = project_id.clone();
+        let expected = stamp.clone();
+        if let Ok(message) = crate::with_shared_read_project(core.inner().clone(), move |project| {
+            stale_summary(project, &root, &expected, reader)
+        })
+        .await
+        {
+            let mut guard = runtime.lock().map_err(|_| "AI runtime lock poisoned")?;
+            if guard.index_root.as_deref() == Some(&project_id) && guard.index_cancel.is_none() {
+                guard.schedule.stale = Some((stamp.clone(), message.clone()));
+                status.message = Some(message);
+            }
+        }
+    }
+    if let Ok(guard) = runtime.lock() {
+        if guard.index_root.as_deref() != Some(&project_id) {
+            return Err(AiError::IndexUnavailable.to_string());
+        }
+        if let Some(message) = guard.schedule.failure_for(&configured, &project_id, &stamp) {
+            status.state = Some(IndexState::Failed);
+            status.message = Some(message.to_owned());
+        } else if guard.schedule.pending.is_some() {
+            status.message = Some("Waiting for edits and active requests to finish…".into());
+        }
     }
     Ok(status)
 }
@@ -166,6 +223,23 @@ pub struct AiHybridMatch {
     pub score: f32,
 }
 
+pub(super) fn profile_state(
+    runtime: &AiRuntime,
+    root: &str,
+    provider: &ResolvedAiProvider,
+    stamp: &str,
+) -> Result<IndexState, String> {
+    let Some(index) = compatible_index(runtime, root, provider, None) else {
+        return Ok(IndexState::Incompatible);
+    };
+    let indexed = index.generation_stamp().map_err(|err| err.to_string())?;
+    Ok(if indexed.as_deref() == Some(stamp) {
+        IndexState::Ready
+    } else {
+        IndexState::PartiallyStale
+    })
+}
+
 pub(super) fn compatible_index<'a>(
     runtime: &'a AiRuntime,
     root: &str,
@@ -178,17 +252,8 @@ pub(super) fn compatible_index<'a>(
     let index = runtime.index.as_ref()?;
     let metadata = index.embedding_metadata().ok()??;
     (index.state().ok()? == IndexState::Ready
-        && metadata.provider_id == provider.provider_id
-        && metadata.model_id == provider.embedding_model_or_model()
-        && metadata.capability_identity == provider.capability_identity
-        && metadata.normalized
-        && metadata.serializer_version
-            == format!(
-                "{}:{}",
-                daena_ai::index::EMBEDDING_SERIALIZER_VERSION,
-                AI_CHUNKER_VERSION
-            )
-        && dimension.is_none_or(|d| metadata.dimension == d))
+        && metadata.dimension > 0
+        && metadata == embedding_profile(provider, dimension.unwrap_or(metadata.dimension)))
     .then_some(index)
 }
 
@@ -404,7 +469,10 @@ fn require_project(project: &ProjectStore, expected: &str) -> Result<(), CoreErr
     Ok(())
 }
 
-pub(super) fn project_chunks(project: &ProjectStore) -> Result<Vec<TextChunk>, String> {
+#[cfg(test)]
+pub(super) fn project_chunks(
+    project: &ProjectStore,
+) -> Result<Vec<daena_ai::index::TextChunk>, String> {
     let ids = project
         .live_entity_names()
         .map_err(|e| e.to_string())?
@@ -543,12 +611,45 @@ pub(super) fn live_sources(
     Ok(chunks)
 }
 
-// Reserve before the project scan so even an immediate cancellation or
-// revocation is observed. Return the handle on every exit, including read
-// failures, unless the project was detached or reopened in the meantime.
+pub(super) fn embedding_profile(
+    provider: &ResolvedAiProvider,
+    dimension: usize,
+) -> EmbeddingMetadata {
+    EmbeddingMetadata {
+        provider_id: provider.provider_id.clone(),
+        model_id: provider.embedding_model_or_model(),
+        dimension,
+        normalized: true,
+        capability_identity: provider.capability_identity.clone(),
+        serializer_version: format!(
+            "{}:{}",
+            daena_ai::index::EMBEDDING_SERIALIZER_VERSION,
+            AI_CHUNKER_VERSION
+        ),
+    }
+}
+
+pub(super) fn project_stamp(project: &ProjectStore, root: &str) -> Result<String, CoreError> {
+    require_project(project, root)?;
+    Ok(format!(
+        "{}:{}",
+        project.database_epoch(),
+        project.content_generation()?
+    ))
+}
+
+pub(super) fn current_stamp(core: &crate::SharedCore, root: &str) -> Result<String, String> {
+    let session = crate::current_session(core)?;
+    let service = session.core.lock().map_err(|_| "core lock poisoned")?;
+    let project = service
+        .project(crate::trusted_shell())
+        .map_err(|err| err.to_string())?;
+    project_stamp(project, root).map_err(|err| err.to_string())
+}
+
+// Reserve before scanning. Leave the committed reader attached throughout.
 pub(super) struct Rebuild {
-    runtime: SharedAiRuntime,
-    index: Option<AiIndex>,
+    pub(super) runtime: SharedAiRuntime,
     pub(super) cancel: Arc<std::sync::atomic::AtomicBool>,
 }
 
@@ -557,19 +658,130 @@ impl Rebuild {
         let mut state = runtime
             .lock()
             .map_err(|_| "AI runtime lock poisoned".to_string())?;
+        Self::reserve(runtime, &mut state, project_id)
+    }
+
+    pub(super) fn reserve(
+        runtime: &SharedAiRuntime,
+        state: &mut AiRuntime,
+        project_id: &str,
+    ) -> Result<Self, String> {
         if state.index_root.as_deref() != Some(project_id) {
             return Err(AiError::IndexUnavailable.to_string());
         }
-        let index = state
-            .index
-            .take()
-            .ok_or_else(|| "An AI index rebuild is already in progress".to_string())?;
+        if state.index_cancel.is_some() {
+            return Err("An AI index rebuild is already in progress".into());
+        }
+        if state.index.is_none() {
+            return Err(AiError::IndexUnavailable.to_string());
+        }
         let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
         state.index_cancel = Some(cancel.clone());
+        state.schedule = IndexSchedule::default();
         Ok(Self {
             runtime: runtime.clone(),
-            index: Some(index),
             cancel,
+        })
+    }
+
+    pub(super) fn active(&self) -> Result<std::sync::MutexGuard<'_, AiRuntime>, String> {
+        let state = self
+            .runtime
+            .lock()
+            .map_err(|_| "AI runtime lock poisoned")?;
+        if self.cancel.load(std::sync::atomic::Ordering::Acquire)
+            || !state
+                .index_cancel
+                .as_ref()
+                .is_some_and(|flag| Arc::ptr_eq(flag, &self.cancel))
+        {
+            return Err(IndexError::Cancelled.to_string());
+        }
+        Ok(state)
+    }
+
+    pub(super) fn writer(&self) -> Result<AiIndex, String> {
+        self.active()?
+            .index
+            .as_ref()
+            .ok_or_else(|| AiError::IndexUnavailable.to_string())?
+            .generation_writer()
+            .map_err(|err| err.to_string())
+    }
+}
+
+pub(super) struct RebuildJob<'a, P> {
+    pub(super) work: &'a Rebuild,
+    pub(super) core: &'a crate::SharedCore,
+    pub(super) root: &'a str,
+    pub(super) stamp: &'a str,
+    pub(super) settings: &'a Mutex<SettingsStore>,
+    pub(super) binding: &'a crate::settings::AiProviderSettings,
+    pub(super) client: P,
+    pub(super) background: bool,
+}
+
+impl<P: EmbeddingProvider> EmbeddingProvider for RebuildJob<'_, P> {
+    fn embed(&self, inputs: &[String]) -> Result<Vec<Vec<f32>>, IndexError> {
+        // Do not send the next batch after a save, revocation or endpoint
+        // switch. Release all project and settings locks before network I/O.
+        while self.background
+            && !self
+                .work
+                .active()
+                .map_err(|_| IndexError::Cancelled)?
+                .cancellations
+                .is_empty()
+        {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        self.while_current(|| Ok(()))
+            .map_err(IndexError::Serialization)?;
+        self.client.embed(inputs)
+    }
+}
+
+impl<P> RebuildJob<'_, P> {
+    // Serialize publication with saves, project switches, provider edits
+    // and cancellation. Never run the scan or embedding under these locks.
+    fn while_current<T>(&self, operation: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+        let root = self.root;
+        let binding = self.binding;
+        let session = crate::current_session(self.core)?;
+        let service = session.core.lock().map_err(|_| "core lock poisoned")?;
+        let project = service
+            .project(crate::trusted_shell())
+            .map_err(|err| err.to_string())?;
+        if project_stamp(project, root).map_err(|err| err.to_string())? != self.stamp {
+            return Err(
+                "Project changed during indexing. Rebuild to include the latest sources.".into(),
+            );
+        }
+        let settings = self.settings.lock().map_err(|_| "settings lock poisoned")?;
+        let current = settings.load()?;
+        if project_provider(&current, Some(root))? != binding
+            || (endpoint_is_remote(&binding.endpoint)?
+                && !remote_consent_matches(&current, root, &binding.id, &binding.endpoint))
+        {
+            return Err(
+                "AI provider settings changed during indexing. Rebuild with the current settings."
+                    .into(),
+            );
+        }
+        let _active = self.work.active()?;
+        operation()
+    }
+
+    pub(super) fn publish(
+        &self,
+        staged: daena_ai::index::StagedGeneration<'_>,
+    ) -> Result<AiIndexRebuildResult, String> {
+        let report = self.while_current(|| staged.publish().map_err(|err| err.to_string()))?;
+        Ok(AiIndexRebuildResult {
+            chunk_count: report.chunk_count,
+            embedded_count: report.embedded_count,
+            reused_count: report.reused_count,
+            state: IndexState::Ready,
         })
     }
 }
@@ -582,9 +794,9 @@ impl Drop for Rebuild {
                 .as_ref()
                 .is_some_and(|flag| Arc::ptr_eq(flag, &self.cancel))
             {
-                state.index = self.index.take();
                 state.index_cancel = None;
                 state.index_state = None;
+                state.schedule.progress = None;
             }
         }
     }
@@ -597,107 +809,14 @@ pub async fn ai_index_rebuild(
     runtime: State<'_, SharedAiRuntime>,
     settings: State<'_, Arc<Mutex<SettingsStore>>>,
 ) -> Result<AiIndexRebuildResult, String> {
-    let mut rebuild = Rebuild::begin(runtime.inner(), &project_id)?;
-    let configured = settings
-        .lock()
-        .map_err(|_| "settings lock poisoned".to_string())?
-        .load()?;
-    ensure_active_project(core.inner(), &project_id)?;
-    crate::ensure_project_ai_enabled(&project_id)?;
-    let provider = resolve_ai_provider(&configured, Some(&project_id), true)?;
-    if !provider.embedding_available {
-        return Err(format!(
-            "Semantic indexing is unavailable for active provider '{}': embedding capability is not configured",
-            provider.provider_id
-        ));
-    }
-    let endpoint = provider.endpoint.clone();
-    let model = provider.embedding_model_or_model();
-    let provider_id = provider.provider_id.clone();
-    let remote = provider.remote;
-    let api_key = provider.api_key.clone();
-    let capability_identity = provider.capability_identity.clone();
-    let expected = project_id.clone();
-    let chunks = crate::with_read_project(core.clone(), move |project| {
-        require_project(project, &expected)?;
-        project_chunks(project).map_err(CoreError::Conflict)
-    })
-    .await?;
-    ensure_active_project(core.inner(), &project_id)?;
-    let lifecycle = core.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        let cancel = &rebuild.cancel;
-        let index = rebuild.index.as_mut().expect("reserved index");
-        if cancel.load(std::sync::atomic::Ordering::Acquire) {
-            return Err("AI index rebuild cancelled".into());
-        }
-        ensure_active_project(&lifecycle, &project_id)?;
-        crate::ensure_project_ai_enabled(&project_id)?;
-        let provider = LmStudioEmbeddingProvider {
-            endpoint,
-            model: model.clone(),
-            remote,
-            api_key,
-        };
-        let probe_dimension = provider
-            .embed(&["Daena embedding dimension probe".into()])
-            .map_err(|error| error.to_string())?
-            .pop()
-            .map(|vector| vector.len())
-            .ok_or_else(|| "embedding provider returned no probe vector".to_string())?;
-        let mut metadata = EmbeddingMetadata {
-            provider_id: provider_id.clone(),
-            model_id: model,
-            dimension: probe_dimension,
-            normalized: true,
-            capability_identity,
-            serializer_version: format!(
-                "{}:{}",
-                daena_ai::index::EMBEDDING_SERIALIZER_VERSION,
-                AI_CHUNKER_VERSION
-            ),
-        };
-        let mut sources = BTreeMap::<String, Vec<TextChunk>>::new();
-        for chunk in chunks {
-            sources
-                .entry(chunk.source.source_id.clone())
-                .or_default()
-                .push(chunk);
-        }
-        let mut chunk_count = 0;
-        let mut embedded_count = 0;
-        let mut reused_count = 0;
-        for source_chunks in sources.values() {
-            if cancel.load(std::sync::atomic::Ordering::Relaxed) {
-                return Err("AI index rebuild cancelled".to_string());
-            }
-            let report = index
-                .index_source(source_chunks, &metadata, &provider, || {
-                    cancel.load(std::sync::atomic::Ordering::Relaxed)
-                })
-                .map_err(|error| error.to_string())?;
-            chunk_count += report.chunk_count;
-            embedded_count += report.embedded_count;
-            reused_count += report.reused_count;
-            metadata = index
-                .embedding_metadata()
-                .map_err(|error| error.to_string())?
-                .unwrap_or(metadata);
-        }
-        if cancel.load(std::sync::atomic::Ordering::Acquire) {
-            return Err("AI index rebuild cancelled".into());
-        }
-        let live_source_ids: Vec<String> = sources.keys().cloned().collect();
-        index
-            .prune_missing_sources(&live_source_ids)
-            .map_err(|error| error.to_string())?;
-        Ok(AiIndexRebuildResult {
-            chunk_count,
-            embedded_count,
-            reused_count,
-            state: index.state().map_err(|error| error.to_string())?,
-        })
-    })
+    let work = Rebuild::begin(runtime.inner(), &project_id)?;
+    let target = RefreshTarget::current(core.inner(), settings.inner(), &project_id)?;
+    run_refresh(
+        core.inner().clone(),
+        settings.inner().clone(),
+        target,
+        work,
+        false,
+    )
     .await
-    .map_err(|error| error.to_string())?
 }

@@ -688,7 +688,7 @@ let aiIndexStatus = $state<AiIndexStatus | null>(null);
 let aiIndexBusy = $state(false);
 let aiIndexMessage = $state("");
 let aiIndexMessageTimer: number | null = null;
-let aiIndexStatusMessageTimer: number | null = null;
+let aiStatusRequest = 0;
 let remoteCredential = $state<{ provider: string; configured: boolean } | null>(null);
 let adminPlugins = $state<PluginAdminEntry[] | null>(null);
 let adminBusy = $state(false);
@@ -2439,7 +2439,7 @@ async function openProjectCenterTab(nextSection?: ProjectSection) {
   await openInNewTab((store) => openProjectCenter(nextSection ?? "overview", store));
 }
 
-function updateAiSetting(key: keyof typeof aiProvider, value: string | string[] | number) {
+function updateAiSetting(key: keyof typeof aiProvider, value: string | string[] | number | boolean) {
   const root = projectInfo?.root;
   if (!root) return;
   aiStatus = null;
@@ -2448,9 +2448,23 @@ function updateAiSetting(key: keyof typeof aiProvider, value: string | string[] 
     remoteCredential = null;
   }
   const current = aiSettings.projectBindings[root] ?? emptyAiProvider();
-  const next = { ...current, ...(["model", "id", "endpoint"].includes(key) ? { contextWindow: 0 } : {}), [key]: value };
+  const changedTarget =
+    (key === "id" && String(value).trim() !== current.id.trim()) ||
+    (key === "endpoint" && String(value).trim().replace(/\/+$/, "") !== current.endpoint.trim().replace(/\/+$/, ""));
+  const next = {
+    ...current,
+    ...(["model", "id", "endpoint"].includes(key) ? { contextWindow: 0 } : {}),
+    ...(changedTarget ? { automaticIndex: false } : {}),
+    [key]: value,
+  };
   aiSettings = { ...aiSettings, projectBindings: { ...aiSettings.projectBindings, [root]: next } };
-  void project.settingsUpdate({ ai: { projectId: root, provider: { [key]: value } } });
+  void project.settingsUpdate({ ai: { projectId: root, provider: { [key]: value } } }).catch((cause) => {
+    if (projectInfo?.root !== root) return;
+    if (key === "automaticIndex" && aiSettings.projectBindings[root]?.automaticIndex === value) {
+      aiSettings.projectBindings[root].automaticIndex = current.automaticIndex;
+    }
+    showAiIndexMessage(friendlyError(cause));
+  });
   if (key === "id" || key === "endpoint") void refreshRemoteCredential();
 }
 async function saveAiPromptTemplates(templates: PromptTemplate[]) {
@@ -2646,7 +2660,7 @@ async function connectAiProvider() {
   }
 }
 async function refreshAiIndexStatus() {
-  if (aiIndexStatusMessageTimer !== null) window.clearTimeout(aiIndexStatusMessageTimer);
+  const request = ++aiStatusRequest;
   if (!projectInfo?.aiEnabled) {
     aiIndexStatus = { available: false, state: null, provider: null, embeddingAvailable: false, message: null };
     return;
@@ -2655,21 +2669,11 @@ async function refreshAiIndexStatus() {
   if (!root) return;
   try {
     const status = await project.aiIndexStatus(root);
-    if (projectInfo?.root !== root) return;
+    if (projectInfo?.root !== root || request !== aiStatusRequest) return;
     aiIndexStatus = status;
-    if (status.message) {
-      const message = status.message;
-      aiIndexStatusMessageTimer = window.setTimeout(() => {
-        if (aiIndexStatus?.message === message) aiIndexStatus = { ...aiIndexStatus, message: null };
-        aiIndexStatusMessageTimer = null;
-      }, toastDurationMs);
-    } else {
-      aiIndexStatusMessageTimer = null;
-    }
   } catch (cause) {
-    if (projectInfo?.root !== root) return;
-    aiIndexStatus = { available: false, state: null, provider: null, embeddingAvailable: false, message: null };
-    showAiIndexMessage(friendlyError(cause));
+    if (projectInfo?.root !== root || request !== aiStatusRequest) return;
+    aiIndexStatus = { available: false, state: "failed", provider: null, embeddingAvailable: false, message: friendlyError(cause) };
   }
 }
 async function rebuildAiIndex() {
@@ -2701,7 +2705,10 @@ async function rebuildAiIndex() {
     if (projectInfo?.root !== root) return;
     showAiIndexMessage(friendlyError(cause));
   } finally {
-    aiIndexBusy = false;
+    if (projectInfo?.root === root) {
+      aiIndexBusy = false;
+      void refreshAiIndexStatus();
+    }
   }
 }
 async function cancelAiIndex() {
@@ -3257,7 +3264,9 @@ async function finishOpening(info?: ProjectInfo) {
   aiModels = [];
   aiModelsMessage = "";
   remoteCredential = null;
+  aiStatusRequest++;
   aiIndexStatus = null;
+  aiIndexBusy = false;
   showAiIndexMessage("");
   await loadAiPromptTemplates();
   await refreshRemoteCredential();
@@ -4613,7 +4622,7 @@ async function openProjectCenter(nextSection: ProjectSection = "overview", loc: 
       await refreshModuleSchemaEditor(schemaPluginId);
     }
   }
-  if (nextSection === "advanced") {
+  if (nextSection === "ai") {
     showAiIndexMessage("");
     await refreshAiIndexStatus();
   }

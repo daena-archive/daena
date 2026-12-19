@@ -786,6 +786,7 @@ fn ai_test_context(runtime: ai::SharedAiRuntime) -> AiBrokerContext {
                 model: "test".into(),
                 context_window: 0,
                 embedding_model: String::new(),
+                automatic_index: false,
                 capabilities: vec!["text.generate".into()],
             },
         );

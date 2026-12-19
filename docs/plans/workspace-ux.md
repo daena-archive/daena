@@ -126,20 +126,37 @@ Check the [existing folding rule](../ui/TABS.md#narrow-windows) separately.
   reopen in Tauri, including a refused save. Keep the
   [save recovery checks](save-reliability.md) in place.
 
+### Split restoration
+
+On macOS, hiding the window as the project opened could leave Writing on
+“Loading plugin view…” beside an editable Lore entry. The saved draft could
+be revealed by closing the other group. The [desktop restoration check](../ui/TABS_DESKTOP.md#desktop-checks)
+now covers reopening with either group active, including background opens.
+The development app and a standalone debug bundle restored both texts without
+a pane change. Repeat on Windows and Linux as part of desktop validation.
+
 ### Still to validate
 
-- **macOS paste and undo.** In Writing, paste multiple paragraphs, resize
-  the split and undo. Repeat without resizing. More → Undo and Redo worked
-  in the desktop walkthrough, but Command+Z sometimes left the paste intact.
-  Check the native Edit menu and keyboard path with the same selection and
-  verify one undo removes one paste without changing the neighboring entry.
-- **Restoring a split at startup.** Some development launches left Writing
-  showing “Loading plugin view…” beside an editable Lore entry. Two subsequent
-  cold starts restored both texts without a manual pane change. Check both
-  foreground and background launches in a packaged build and investigate
-  any delayed native mount. Also reproduce after closing and reopening a
-  project with the Lore group active. In development, closing the Lore
-  group revealed the saved manuscript after Writing stayed on the loader.
+#### macOS paste and undo
+
+**Open.** Investigate the [intermittent Cmd+Z failure in Writing](../ui/TABS_DESKTOP.md#macos-writing-issue-after-pasting).
+
+1. Open a manuscript beside a Lore entry in the macOS app. Place the caret
+   in the manuscript, paste several paragraphs in one operation and press
+   ⌘Z once without making another edit.
+2. Repeat with the same starting text and selection, this time dragging
+   the split divider between the paste and ⌘Z. Record which pane has focus
+   when you undo and whether the pasted text remains.
+3. Repeat each case with **Edit → Undo** in the macOS menu bar and with
+   **More → Undo** in Writing. Use a fresh paste for each attempt. Record
+   how often each route fails and whether you used a physical keyboard
+   or simulated keystrokes.
+
+One Undo should restore the manuscript to its exact pre-paste text. One
+Redo should restore the entire paste. Neither action should change the
+neighboring entry.
+
+#### Broader validation
 
 The walkthrough covered a small project on one Mac. Validate large collections,
 long manuscripts, zoom, screen readers, Windows and Linux before generalizing.

@@ -2375,12 +2375,18 @@ export class LocationStore {
     if (!key) return;
     this.pendingSpecializedSurfaceScroll = { key, scrollTop: location.surfaceScrollTop };
     this.specializedSurfaceScrollByKey[key] = location.surfaceScrollTop;
+    const pending = this.pendingSpecializedSurfaceScroll;
     await tick();
-    await new Promise<void>((resolve) => window.requestAnimationFrame(() => resolve()));
-    if (this.specializedSurfaceKey() !== key || !this.specializedSurfaceElement) return;
-    this.specializedSurfaceElement.scrollTop = location.surfaceScrollTop;
-    this.specializedSurfaceScrollByKey[key] = this.specializedSurfaceElement.scrollTop;
-    this.pendingSpecializedSurfaceScroll = null;
+    // Painting this surface must not hold navigation (and the other group's
+    // native editor) open while the window is hidden.
+    window.requestAnimationFrame(() => {
+      if (this.pendingSpecializedSurfaceScroll !== pending || this.specializedSurfaceKey() !== key) return;
+      const element = this.specializedSurfaceElement;
+      if (!element) return;
+      element.scrollTop = pending.scrollTop;
+      this.specializedSurfaceScrollByKey[key] = element.scrollTop;
+      this.pendingSpecializedSurfaceScroll = null;
+    });
   }
 
   // ---- Manuscript outline and Writing appearance labels ------------------------------------------------------

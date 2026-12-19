@@ -10,6 +10,12 @@ groups keeps both editors active, even when the window is too narrow to show
 both. If Language needs a decision before leaving, its pane can temporarily
 appear so you can answer.
 
+When a saved split reopens, both groups restore even if the window is
+hidden. Writing can load while the other group has focus. Bringing the
+window forward should show the saved manuscript without switching tabs,
+resizing or closing the neighboring group. A neighboring view can apply
+its saved scroll position when it draws, unless you have already scrolled.
+
 | View | What happens when you return |
 | --- | --- |
 | Writing | A retained editor keeps its selection and undo history for the same unchanged manuscript or reference page. If another tab saved a newer revision, the editor loads the saved text. |
@@ -46,6 +52,17 @@ pane. Check the outline before typing. The missed shortcut occurred in
 windowed and fullscreen views with text suggestions enabled. Its cause is
 unknown.
 
+### macOS Writing issue after pasting
+
+In Writing Studio, **⌘Z (Cmd+Z)** sometimes leaves a multi-paragraph paste
+in the manuscript. If the pasted text is still there, use **More → Undo**
+in the Writing toolbar and check the result before continuing. **More → Undo**
+and **More → Redo** both worked in the desktop walkthrough.
+
+The cause is unknown. It is still unclear whether resizing the split affects
+the shortcut. See the [paste and undo investigation](../plans/workspace-ux.md#macos-paste-and-undo)
+for the comparison to run.
+
 ## Desktop checks
 
 Use a disposable project. Record the OS, keyboard layout, webview runtime,
@@ -53,6 +70,7 @@ window size and whether the window is in fullscreen.
 
 | Check | Procedure and expected result |
 | --- | --- |
+| Split restoration | Save different text in a manuscript and a Lore entry side by side. Reopen with each group active in turn. Repeat after restarting the app and hide it as the project opens. Bring it forward and verify both texts without touching the divider or tabs. Repeat with Wiki or Tree beside Writing, then edit the manuscript and reopen to check the saved change. |
 | Physical macOS keyboard | With inline predictions enabled, type part of a word in Writing. Press ⌘⌥→ once and immediately type a marker. Repeat with ⌘⌥← and after a word followed by a space. Compare the focus outline and both saved documents in windowed and fullscreen modes. Note any suggestion and whether a second shortcut was needed. |
 | Windows and Linux shortcuts | Try Ctrl+Alt+← and Ctrl+Alt+→ from the main window, Writing, Language, World graph and Chronology. Move a tab with `Ctrl+\`, then open, close and reopen one. Each command should run once in the intended group. Check for desktop shortcut conflicts and try Alt+Left and Alt+Right outside text fields. |
 | Windows and Linux layout | With two manuscripts open, resize across 960 px of usable width and enter and leave fullscreen. Check menu overlap and Quick Open visibility. Type and undo in each pane, then restart and compare saved text, focus and divider position. |

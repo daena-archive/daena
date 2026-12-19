@@ -1308,6 +1308,27 @@ for (const outcome of ["committed", "rejected", "competitor"]) {
   assert.equal(store.specializedSurfaceScrollByKey["workspace:houses:tree"], 60);
   assert.equal(store.pendingSpecializedSurfaceScroll, null);
 
+  // A paused frame in the other group must not hold the shared navigation guard.
+  const frames = [];
+  window.requestAnimationFrame = (callback) => frames.push(callback);
+  const tree = { kind: "workspace", section: "houses", view: "tree" };
+  const restored = store.restoreSpecializedSurfaceScroll({ ...tree, surfaceScrollTop: 80 });
+  assert.equal(
+    await Promise.race([restored.then(() => true), new Promise((resolve) => setImmediate(() => resolve(false)))]),
+    true,
+    "restoring the split completes without a paint",
+  );
+  assert.equal(store.currentSpecializedSurfaceScrollTop(), 80);
+  assert.equal(store.specializedSurfaceElement.scrollTop, 60);
+  frames.shift()();
+  assert.equal(store.specializedSurfaceElement.scrollTop, 80);
+  await store.restoreSpecializedSurfaceScroll({ ...tree, surfaceScrollTop: 90 });
+  store.specializedSurfaceElement.scrollTop = 42;
+  rememberSpecializedSurfaceScroll(42);
+  frames.shift()();
+  assert.equal(store.currentSpecializedSurfaceScrollTop(), 42, "late frame cannot overwrite manual scroll");
+  window.requestAnimationFrame = (callback) => callback();
+
   // The surface changed before the frame: the element is left alone and the restore stays queued.
   store.specializedSurfaceElement.scrollTop = 0;
   store.section = "lore";

@@ -159,8 +159,9 @@ onMount(() => {
   });
 
   const mount = async () => {
+    // WebKit can pause frames while the window is hidden. Measure after the DOM
+    // flush and navigation release. The visibility controller rechecks before reveal.
     await tick();
-    await new Promise<void>((resolve) => window.requestAnimationFrame(() => resolve()));
     while (alive && !submitted) {
       await mountReleased();
       await runWebviewOperation(async () => {

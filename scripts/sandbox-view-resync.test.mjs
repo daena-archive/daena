@@ -39,6 +39,13 @@ assert.doesNotMatch(
 );
 
 const mounting = sandbox.slice(sandbox.indexOf("onMount("), sandbox.indexOf("</script>"));
+const startup = between(mounting, "const mount = async () => {", "await mountWithPlan(");
+assert.doesNotMatch(startup, /requestAnimationFrame/, "a hidden window can restore Writing without a paint");
+assert.match(
+  startup,
+  /await tick\(\);[\s\S]*await mountReleased\(\);[\s\S]*currentBounds\(\)/,
+  "the DOM and tab identity settle before measuring the mount",
+);
 assert.match(mounting, /observePositionSources\(observer\)/, "onMount observes position sources");
 assert.match(
   mounting,

@@ -1,20 +1,18 @@
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
-use std::io::{Read, Write};
-use std::net::{IpAddr, SocketAddr, TcpStream, ToSocketAddrs};
+use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use daena_ai::index::{
     AiIndex, ChunkSource, EmbeddingMetadata, EmbeddingProvider, IndexError, IndexState, TextChunk,
 };
 use daena_ai::{
-    AiCaller, AiError, ContextBudget, RetrievalMode, RetrievalPolicy, RetrievedPassage, SourceRef,
+    AiCaller, AiError, RetrievalMode, RetrievalPolicy, RetrievedPassage, SourceRef,
     DEFAULT_GENERATION_DEADLINE, DEFAULT_LIMITS, PROMPT_TEMPLATE_VERSION,
 };
 use daena_core::{CoreError, ProjectStore};
 use daena_plugin_api::{AiRetrievalMode, AiRetrievalPolicyPayload};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use tauri::{AppHandle, Emitter, State};
 use uuid::Uuid;
 
@@ -52,8 +50,8 @@ pub use self::orchestration::{
 pub use self::orchestration::{
     ai_cancel_text, ai_generate_structured, ai_generate_text, ai_poll_text, ai_provider_connect,
     ai_provider_models, ai_provider_status, ai_request_citations, ai_request_result,
-    cancel_ai_request, poll_ai_events, remove_ai_citations, start_ai_request_mode,
-    start_ai_request_prepared, validate_structured_output, validate_structured_schema,
+    cancel_ai_request, poll_ai_events, remove_ai_citations, start_project_request,
+    validate_structured_output,
 };
 use self::provider::*;
 pub use self::provider::{
@@ -68,19 +66,23 @@ pub use self::provider::{
     ai_provider_clear_credential, ai_provider_credential_status, ai_provider_import_credential,
     ai_provider_set_credential, ai_remote_set_consent, resolve_ai_provider,
 };
+#[cfg(test)]
+pub use self::retrieval::build_retrieval_context;
 pub(crate) use self::retrieval::ensure_active_project;
 use self::retrieval::*;
-pub use self::retrieval::{build_retrieval_context, hybrid_context_preparation};
 #[cfg(test)]
 pub use self::runtime::FakeLoopbackProvider;
 use self::runtime::*;
 pub use self::runtime::{
-    AiProvider, AiRuntime, ContextPreparation, ProviderRequest, SharedAiRuntime,
+    cancel_project_work, AiProvider, AiRuntime, ContextPreparation, Evidence, ProviderRequest,
+    SharedAiRuntime,
 };
 use self::transport::*;
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AiStreamEvent {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub evidence: Option<Evidence>,
     pub sequence: u64,
     pub request_id: String,
     pub phase: String,

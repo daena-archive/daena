@@ -41,7 +41,7 @@
     "tauri": "tauri",
     "test": "npm run test:unit && npm run test:plugins && npm run test:maps",
     "test:ai-settings": "node --experimental-strip-types scripts/ai-settings.test.mjs",
-    "test:ai-stream": "node --experimental-strip-types scripts/ai-stream-state.test.mjs",
+    "test:ai-stream": "node --experimental-strip-types scripts/ai-stream-state.test.mjs && node scripts/ai-writing-dialog.test.mjs",
     "test:external-import": "svelte-kit sync && node --experimental-strip-types scripts/external-import-mapping.test.ts && node scripts/external-import-dialog.test.mjs",
     "test:maps": "npm run check:maps:native-vector && npm run check:maps:physical && npm run check:maps:atlas",
     "test:git-ui": "node scripts/git-settings-ux.test.mjs",

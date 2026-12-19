@@ -1083,6 +1083,7 @@ export interface AiProviderSettings {
   endpoint: string;
   model: string;
   embeddingModel: string;
+  contextWindow?: number;
   capabilities: string[];
 }
 export interface RemoteCredentialStatus {
@@ -1212,7 +1213,30 @@ export interface AiHybridMatch {
   sourceKind: string;
   score: number;
 }
+export interface AiSource {
+  sourceKind: "document" | "relationship" | "field";
+  entityId: string | null;
+  documentId: string | null;
+  canonicalPath: string | null;
+  summary?: string;
+  revision: string;
+  contentHash: string;
+  excerptHash: string;
+  byteStart: number | null;
+  byteEnd: number | null;
+}
+
+export interface AiEvidence {
+  sources: AiSource[];
+  excerpts: string[];
+  omitted: number;
+  omittedSources: number;
+  hybrid: boolean;
+  lexicalFallback: boolean;
+}
+
 export interface AiStreamEvent {
+  evidence?: AiEvidence;
   sequence: number;
   requestId: string;
   phase: "started" | "reasoning" | "delta" | "usage" | "completed" | "cancelled" | "deadline_exceeded" | "failed";

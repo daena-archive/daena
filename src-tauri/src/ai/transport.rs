@@ -3,7 +3,6 @@ use super::*;
 
 #[derive(Debug, Clone, Deserialize)]
 pub(super) struct OpenAiModels {
-    #[serde(default)]
     pub(super) data: Vec<OpenAiModel>,
 }
 
@@ -21,6 +20,7 @@ pub(super) struct OpenAiEmbeddingsResponse {
 #[derive(Debug, Deserialize)]
 pub(super) struct OpenAiEmbedding {
     pub(super) embedding: Vec<f32>,
+    index: Option<usize>,
 }
 
 pub(super) struct LmStudioEmbeddingProvider {
@@ -31,40 +31,49 @@ pub(super) struct LmStudioEmbeddingProvider {
 }
 
 impl EmbeddingProvider for LmStudioEmbeddingProvider {
+    // The synchronous indexer runs on a blocking worker. Interactive queries await
+    // the same request directly so cancelling a generation drops the HTTP future.
     fn embed(&self, inputs: &[String]) -> Result<Vec<Vec<f32>>, IndexError> {
-        let body = serde_json::json!({"model": self.model, "input": inputs}).to_string();
-        let (status, bytes) = if self.remote {
-            remote_http_request(
-                &self.endpoint,
-                self.api_key.as_deref().unwrap_or_default(),
-                "POST",
-                "embeddings",
-                Some(&body),
-                DEFAULT_LIMITS.default_deadline,
-            )
-            .map_err(IndexError::Serialization)?
-        } else {
-            let stream = connect_request(
-                &self.endpoint,
-                "POST",
-                "embeddings",
-                Some(&body),
-                DEFAULT_LIMITS.default_deadline,
-            )
-            .map_err(IndexError::Serialization)?;
-            read_response(stream).map_err(IndexError::Serialization)?
-        };
+        tauri::async_runtime::block_on(self.embed_async(inputs))
+    }
+}
+
+impl LmStudioEmbeddingProvider {
+    pub(super) async fn embed_async(&self, inputs: &[String]) -> Result<Vec<Vec<f32>>, IndexError> {
+        let body = serde_json::json!({"model": self.model, "input": inputs});
+        let (status, bytes) = provider_json_request(
+            &self.endpoint,
+            self.remote,
+            self.api_key.as_deref(),
+            "embeddings",
+            Some(body),
+        )
+        .await
+        .map_err(IndexError::Serialization)?;
         if status / 100 != 2 {
             return Err(IndexError::Serialization(
                 normalized_http_error(status).to_string(),
             ));
         }
-        let response: OpenAiEmbeddingsResponse = serde_json::from_slice(&bytes)
-            .map_err(|error| IndexError::Serialization(error.to_string()))?;
+        let mut response: OpenAiEmbeddingsResponse = serde_json::from_slice(&bytes)
+            .map_err(|_| IndexError::Serialization(AiError::InvalidProviderResponse.to_string()))?;
         if response.data.len() != inputs.len() {
             return Err(IndexError::InvalidEmbedding(
                 "embedding provider returned the wrong batch length".into(),
             ));
+        }
+        if response.data.iter().any(|item| item.index.is_some()) {
+            response.data.sort_by_key(|item| item.index);
+            if response
+                .data
+                .iter()
+                .enumerate()
+                .any(|(i, item)| item.index != Some(i))
+            {
+                return Err(IndexError::InvalidEmbedding(
+                    "invalid embedding batch indices".into(),
+                ));
+            }
         }
         response
             .data
@@ -120,6 +129,7 @@ pub(super) struct OpenAiDelta {
 }
 #[derive(Debug, Clone, Deserialize)]
 pub(super) struct RemoteCompletionResponse {
+    error: Option<serde_json::Value>,
     #[serde(default)]
     pub(super) choices: Vec<RemoteChoice>,
     #[serde(default)]
@@ -138,6 +148,7 @@ pub(super) struct RemoteUsage {
 
 #[derive(Debug, Clone, Deserialize)]
 pub(super) struct RemoteChoice {
+    finish_reason: Option<String>,
     pub(super) message: RemoteMessage,
 }
 
@@ -149,6 +160,7 @@ pub(super) struct RemoteMessage {
 
 pub(super) fn ai_event(request_id: &str, phase: &str, error: Option<AiError>) -> AiStreamEvent {
     AiStreamEvent {
+        evidence: None,
         sequence: 0,
         request_id: request_id.to_string(),
         phase: phase.to_string(),
@@ -160,6 +172,7 @@ pub(super) fn ai_event(request_id: &str, phase: &str, error: Option<AiError>) ->
 
 pub(super) fn usage_event(request_id: &str, usage: RemoteUsage) -> AiStreamEvent {
     AiStreamEvent {
+        evidence: None,
         sequence: 0,
         request_id: request_id.to_string(),
         phase: "usage".into(),
@@ -178,6 +191,7 @@ pub(super) fn usage_event(request_id: &str, usage: RemoteUsage) -> AiStreamEvent
 
 pub(super) fn completed_event(request_id: &str, output: String) -> AiStreamEvent {
     AiStreamEvent {
+        evidence: None,
         sequence: 0,
         request_id: request_id.to_string(),
         phase: "completed".into(),
@@ -193,17 +207,31 @@ pub(super) fn remote_json_events(
 ) -> Result<Vec<AiStreamEvent>, AiError> {
     let parsed = serde_json::from_slice::<RemoteCompletionResponse>(bytes)
         .map_err(|_| AiError::InvalidProviderResponse)?;
+    if parsed.error.is_some() {
+        return Err(AiError::InvalidProviderResponse);
+    }
     let usage = parsed.usage;
-    let output = parsed
+    let choice = parsed
         .choices
         .into_iter()
         .next()
-        .and_then(|choice| choice.message.content)
+        .ok_or(AiError::InvalidProviderResponse)?;
+    if choice
+        .finish_reason
+        .as_deref()
+        .is_some_and(|reason| reason != "stop")
+    {
+        return Err(AiError::OutputValidationFailed);
+    }
+    let output = choice
+        .message
+        .content
         .ok_or(AiError::InvalidProviderResponse)?;
     if output.len() > DEFAULT_LIMITS.max_output_bytes {
         return Err(AiError::OutputValidationFailed);
     }
     let mut events = vec![AiStreamEvent {
+        evidence: None,
         sequence: 0,
         request_id: request_id.to_string(),
         phase: "delta".into(),
@@ -229,7 +257,10 @@ pub(super) fn drain_remote_sse_lines(
     let mut done = false;
     while let Some(newline) = bytes.iter().position(|byte| *byte == b'\n') {
         let line = bytes.drain(..=newline).collect::<Vec<_>>();
-        let line = String::from_utf8_lossy(&line);
+        if line.len() > MAX_PROVIDER_FRAME_BYTES {
+            return Err(AiError::InvalidProviderResponse);
+        }
+        let line = std::str::from_utf8(&line).map_err(|_| AiError::InvalidProviderResponse)?;
         let Some(data) = line.strip_prefix("data:").map(str::trim) else {
             continue;
         };
@@ -273,7 +304,10 @@ pub(super) fn append_openai_choice_events(
     reasoning_seen: &mut bool,
     events: &mut Vec<AiStreamEvent>,
 ) -> Result<(), AiError> {
-    if choice.finish_reason.is_some() {
+    if let Some(reason) = choice.finish_reason.as_deref() {
+        if reason != "stop" {
+            return Err(AiError::OutputValidationFailed);
+        }
         *finish_reason_seen = true;
     }
     let OpenAiDelta {
@@ -289,6 +323,7 @@ pub(super) fn append_openai_choice_events(
     {
         *reasoning_seen = true;
         events.push(AiStreamEvent {
+            evidence: None,
             sequence: 0,
             request_id: request_id.to_string(),
             phase: "reasoning".into(),
@@ -305,6 +340,7 @@ pub(super) fn append_openai_choice_events(
         return Err(AiError::OutputValidationFailed);
     }
     events.push(AiStreamEvent {
+        evidence: None,
         sequence: 0,
         request_id: request_id.to_string(),
         phase: "delta".into(),
@@ -321,14 +357,53 @@ pub(super) async fn cancellation_requested(cancelled: &std::sync::atomic::Atomic
     }
 }
 
+/// Structured results are indivisible. Do not expose unvalidated JSON via poll or live events.
+pub(super) fn validated_event(
+    mut event: AiStreamEvent,
+    schema: Option<&serde_json::Value>,
+) -> Option<AiStreamEvent> {
+    if event.phase == "completed"
+        && event
+            .output
+            .as_deref()
+            .is_none_or(|text| text.trim().is_empty())
+    {
+        return Some(ai_event(
+            &event.request_id,
+            "failed",
+            Some(AiError::InvalidProviderResponse),
+        ));
+    }
+    if let Some(schema) = schema {
+        if event.phase == "delta" {
+            return None;
+        }
+        if event.phase == "completed" {
+            let valid = event
+                .output
+                .as_deref()
+                .and_then(|raw| serde_json::from_str(raw).ok())
+                .is_some_and(|value| validate_structured_output(schema, &value).is_ok());
+            if !valid {
+                return Some(ai_event(
+                    &event.request_id,
+                    "failed",
+                    Some(AiError::OutputValidationFailed),
+                ));
+            }
+        } else if is_terminal_phase(&event.phase) {
+            event.output = None;
+        }
+    }
+    Some(event)
+}
+
 #[allow(clippy::too_many_arguments)]
-pub(super) async fn generate_remote_stream(
+pub(super) async fn generate_stream(
     app: Option<&AppHandle>,
     runtime: &SharedAiRuntime,
     event_name: &str,
-    endpoint: String,
-    api_key: String,
-    model: String,
+    profile: ResolvedAiProvider,
     instruction: String,
     selection: String,
     output_contract: Option<serde_json::Value>,
@@ -336,17 +411,24 @@ pub(super) async fn generate_remote_stream(
     cancelled: &std::sync::atomic::AtomicBool,
     deadline: Duration,
 ) {
-    let emit = |event| emit_ai_event(app, event_name, runtime, event);
+    let ResolvedAiProvider {
+        endpoint,
+        api_key,
+        remote,
+        model,
+        structured_available,
+        context_window,
+        ..
+    } = profile;
+    let emit = |event| {
+        if let Some(event) = validated_event(event, output_contract.as_ref()) {
+            emit_ai_event(app, event_name, runtime, event);
+        }
+    };
     let fail = |error| emit(ai_event(request_id, "failed", Some(error)));
     let deadline_at = tokio::time::Instant::now() + deadline;
-    let endpoint_for_resolution = endpoint.clone();
-    let resolved = tauri::async_runtime::spawn_blocking(move || {
-        let url = validate_remote_endpoint(&endpoint_for_resolution)
-            .map_err(|_| AiError::InvalidProviderResponse)?;
-        let destination = resolve_remote_destination(&url)?;
-        Ok::<_, AiError>((url, destination))
-    });
-    let (mut url, (resolved_host, resolved_address)) = tokio::select! {
+    let (client, url) = tokio::select! {
+        biased;
         _ = cancellation_requested(cancelled) => {
             emit(remote_terminal_event(request_id, false));
             return;
@@ -355,47 +437,40 @@ pub(super) async fn generate_remote_stream(
             emit(remote_terminal_event(request_id, true));
             return;
         }
-        resolved = resolved => match resolved {
-            Ok(Ok(resolved)) => resolved,
-            Ok(Err(error)) => {
-                fail(error);
-                return;
-            }
-            Err(_) => {
-                fail(AiError::ProviderUnavailable);
-                return;
-            }
+        result = provider_client(&endpoint, remote, "chat/completions", deadline) => match result {
+            Ok(pair) => pair,
+            Err(error) => { fail(error); return; }
         }
     };
-    url.path_segments_mut()
-        .map(|mut segments| {
-            segments.push("chat").push("completions");
-        })
-        .ok();
     let (system_prompt, user_prompt) =
         build_generation_prompt(&instruction, &selection, output_contract.as_ref());
-    let body = serde_json::json!({
+    let mut body = serde_json::json!({
         "model": model,
         "messages": [
             { "role": "system", "content": system_prompt },
             { "role": "user", "content": user_prompt }
         ],
-        "stream": true
+        "stream": true,
+        "stream_options":{"include_usage":true}
     });
-    let client = match reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .resolve(&resolved_host, resolved_address)
-        .timeout(deadline)
-        .build()
-    {
-        Ok(client) => client,
-        Err(_) => {
-            fail(AiError::ProviderUnavailable);
-            return;
-        }
-    };
-    let request = client.post(url).bearer_auth(&api_key).json(&body).send();
+    if context_window > 0 {
+        body["max_tokens"] = serde_json::json!(
+            (context_window / 4).clamp(1, DEFAULT_LIMITS.max_output_bytes as u32)
+        );
+    }
+    if let Some(schema) = output_contract.as_ref().filter(|_| structured_available) {
+        body["response_format"] = serde_json::json!({
+            "type":"json_schema",
+            "json_schema":{"name":"daena_proposal","schema":schema}
+        });
+    }
+    let mut request = client.post(url).json(&body);
+    if let Some(key) = api_key.as_ref().filter(|_| remote) {
+        request = request.bearer_auth(key);
+    }
+    let request = request.send();
     let mut response = tokio::select! {
+        biased;
         _ = cancellation_requested(cancelled) => {
             emit(remote_terminal_event(request_id, false));
             return;
@@ -407,7 +482,7 @@ pub(super) async fn generate_remote_stream(
         response = request => match response {
             Ok(response) => response,
             Err(error) => {
-                let _redacted_diagnostic = redact_diagnostic(&error.to_string(), &api_key);
+                let _redacted_diagnostic = redact_diagnostic(&error.to_string(), api_key.as_deref().unwrap_or_default());
                 if error.is_timeout() || tokio::time::Instant::now() >= deadline_at {
                     emit(remote_terminal_event(request_id, true));
                 } else {
@@ -441,6 +516,7 @@ pub(super) async fn generate_remote_stream(
     let mut reasoning_seen = false;
     loop {
         let chunk = tokio::select! {
+            biased;
             _ = cancellation_requested(cancelled) => {
                 emit(terminal_event_with_partial_output(request_id, false, &output));
                 return;
@@ -452,7 +528,7 @@ pub(super) async fn generate_remote_stream(
             chunk = response.chunk() => match chunk {
                 Ok(chunk) => chunk,
                 Err(error) => {
-                    let _redacted_diagnostic = redact_diagnostic(&error.to_string(), &api_key);
+                    let _redacted_diagnostic = redact_diagnostic(&error.to_string(), api_key.as_deref().unwrap_or_default());
                     if error.is_timeout() || tokio::time::Instant::now() >= deadline_at {
                         emit(terminal_event_with_partial_output(request_id, true, &output));
                     } else {
@@ -539,142 +615,81 @@ pub(super) async fn generate_remote_stream(
     }
 }
 
-pub(super) fn remote_http_request(
+async fn provider_client(
     endpoint: &str,
-    api_key: &str,
-    method: &str,
+    remote: bool,
     suffix: &str,
-    body: Option<&str>,
     deadline: Duration,
-) -> Result<(u16, Vec<u8>), String> {
-    let mut url = validate_remote_endpoint(endpoint)?;
-    let (resolved_host, resolved_address) =
-        resolve_remote_destination(&url).map_err(|error| error.to_string())?;
-    url.path_segments_mut()
-        .map(|mut segments| {
-            for segment in suffix.trim_start_matches('/').split('/') {
-                segments.push(segment);
-            }
-        })
-        .ok();
-    let client = reqwest::blocking::Client::builder()
+) -> Result<(reqwest::Client, reqwest::Url), AiError> {
+    let mut builder = reqwest::Client::builder()
+        .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
-        .resolve(&resolved_host, resolved_address)
-        .timeout(deadline)
-        .build()
-        .map_err(|_| "remote provider client unavailable".to_string())?;
-    let method = reqwest::Method::from_bytes(method.as_bytes())
-        .map_err(|_| "remote provider method is invalid".to_string())?;
-    let mut request = client
-        .request(method, url)
-        .header("Accept", "application/json");
-    if !api_key.is_empty() {
-        request = request.bearer_auth(api_key);
-    }
-    if let Some(body) = body {
-        request = request
-            .header("Content-Type", "application/json")
-            .body(body.to_string());
-    }
-    let response = request
-        .send()
-        .map_err(|_| "remote AI provider is unavailable".to_string())?;
-    let status = response.status().as_u16();
-    let bytes = response
-        .bytes()
-        .map_err(|_| "remote AI provider returned an unreadable response".to_string())?
-        .to_vec();
-    Ok((status, bytes))
+        .timeout(deadline);
+    let mut url = if remote {
+        let url =
+            validate_remote_endpoint(endpoint).map_err(|_| AiError::InvalidProviderResponse)?;
+        let target = url.clone();
+        let (host, address) =
+            tauri::async_runtime::spawn_blocking(move || resolve_remote_destination(&target))
+                .await
+                .map_err(|_| AiError::ProviderUnavailable)??;
+        builder = builder.resolve(&host, address);
+        url
+    } else {
+        parse_loopback_endpoint(endpoint).map_err(|_| AiError::InvalidProviderResponse)?
+    };
+    url.path_segments_mut()
+        .map_err(|_| AiError::InvalidProviderResponse)?
+        .pop_if_empty()
+        .extend(suffix.split('/'));
+    Ok((
+        builder.build().map_err(|_| AiError::ProviderUnavailable)?,
+        url,
+    ))
 }
 
-pub(super) fn connect_request(
+pub(super) async fn provider_json_request(
     endpoint: &str,
-    method: &str,
+    remote: bool,
+    key: Option<&str>,
     suffix: &str,
-    body: Option<&str>,
-    deadline: Duration,
-) -> Result<TcpStream, String> {
-    let endpoint = parse_loopback_endpoint(endpoint)?;
-    let path = format!("{}/{}", endpoint.base_path, suffix.trim_start_matches('/'));
-    let mut stream = TcpStream::connect((endpoint.host.as_str(), endpoint.port))
-        .map_err(|error| format!("Local AI provider is unavailable: {error}"))?;
-    stream
-        .set_read_timeout(Some(deadline))
-        .map_err(|error| error.to_string())?;
-    let body = body.unwrap_or_default();
-    let request = format!(
-        "{method} {path} HTTP/1.1\r\nHost: {}\r\nAccept: text/event-stream, application/json\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-        endpoint.host, body.len()
-    );
-    stream
-        .write_all(request.as_bytes())
-        .map_err(|error| error.to_string())?;
-    Ok(stream)
-}
-
-pub(super) fn parse_http_response(bytes: &[u8]) -> Result<(u16, Vec<u8>), String> {
-    let split = bytes
-        .windows(4)
-        .position(|window| window == b"\r\n\r\n")
-        .ok_or_else(|| "Local AI provider returned an invalid HTTP response".to_string())?;
-    let headers = String::from_utf8_lossy(&bytes[..split]);
-    let status = headers
-        .split_whitespace()
-        .nth(1)
-        .and_then(|value| value.parse::<u16>().ok())
-        .ok_or_else(|| "Local AI provider returned an invalid HTTP status".to_string())?;
-    Ok((status, bytes[split + 4..].to_vec()))
-}
-
-pub(super) fn read_response(mut stream: TcpStream) -> Result<(u16, Vec<u8>), String> {
-    let mut bytes = Vec::new();
-    stream
-        .read_to_end(&mut bytes)
-        .map_err(|error| error.to_string())?;
-    parse_http_response(&bytes)
-}
-
-pub(super) fn read_http_headers(
-    stream: &mut TcpStream,
-    cancelled: &std::sync::atomic::AtomicBool,
-    deadline_exceeded: &std::sync::atomic::AtomicBool,
-    request_started: Instant,
-    deadline: Duration,
-) -> Result<(u16, Vec<u8>), AiError> {
-    let mut bytes = Vec::new();
-    let mut chunk = [0; 1024];
-    loop {
-        if request_started.elapsed() >= deadline
-            || deadline_exceeded.load(std::sync::atomic::Ordering::Relaxed)
-        {
-            return Err(AiError::DeadlineExceeded);
-        }
-        if cancelled.load(std::sync::atomic::Ordering::Relaxed) {
-            return Err(AiError::Cancelled);
-        }
-        let read = match stream.read(&mut chunk) {
-            Ok(read) => read,
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
-                ) =>
-            {
-                continue;
-            }
-            Err(_) => return Err(AiError::ProviderUnavailable),
+    body: Option<serde_json::Value>,
+) -> Result<(u16, Vec<u8>), String> {
+    const MAX_RESPONSE: usize = 8 * 1024 * 1024;
+    let deadline = DEFAULT_LIMITS.default_deadline;
+    tokio::time::timeout(deadline, async {
+        let (client, url) = provider_client(endpoint, remote, suffix, deadline)
+            .await
+            .map_err(|e| e.to_string())?;
+        let mut request = match body {
+            Some(body) => client.post(url).json(&body),
+            None => client.get(url),
         };
-        if read == 0 {
-            return Err(AiError::InvalidProviderResponse);
+        if let Some(key) = key.filter(|_| remote) {
+            request = request.bearer_auth(key);
         }
-        bytes.extend_from_slice(&chunk[..read]);
-        if bytes.windows(4).any(|window| window == b"\r\n\r\n") {
-            return parse_http_response(&bytes).map_err(|_| AiError::InvalidProviderResponse);
+        let mut response = request
+            .send()
+            .await
+            .map_err(|_| AiError::ProviderUnavailable.to_string())?;
+        let status = response.status().as_u16();
+        let mut bytes = Vec::new();
+        if status / 100 == 2 {
+            while let Some(chunk) = response
+                .chunk()
+                .await
+                .map_err(|_| AiError::InvalidProviderResponse.to_string())?
+            {
+                if bytes.len().saturating_add(chunk.len()) > MAX_RESPONSE {
+                    return Err(AiError::InvalidProviderResponse.to_string());
+                }
+                bytes.extend_from_slice(&chunk);
+            }
         }
-        if bytes.len() > MAX_PROVIDER_FRAME_BYTES {
-            return Err(AiError::InvalidProviderResponse);
-        }
-    }
+        Ok((status, bytes))
+    })
+    .await
+    .map_err(|_| AiError::DeadlineExceeded.to_string())?
 }
 
 pub(super) fn normalized_http_error(status: u16) -> AiError {
@@ -701,6 +716,7 @@ pub(super) fn redact_diagnostic(value: &str, secret: &str) -> String {
 
 pub(super) fn remote_terminal_event(request_id: &str, deadline: bool) -> AiStreamEvent {
     AiStreamEvent {
+        evidence: None,
         sequence: 0,
         request_id: request_id.to_string(),
         phase: if deadline {
@@ -728,7 +744,7 @@ pub(super) fn terminal_event_with_partial_output(
     output: &str,
 ) -> AiStreamEvent {
     let mut event = remote_terminal_event(request_id, deadline);
-    if !output.is_empty() {
+    if deadline && !output.is_empty() {
         event.output = Some(output.to_string());
     }
     event

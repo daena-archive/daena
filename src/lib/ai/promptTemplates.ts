@@ -118,6 +118,7 @@ export function emptyAiProvider(): {
   endpoint: string;
   model: string;
   embeddingModel: string;
+  contextWindow?: number;
   capabilities: string[];
 } {
   return {

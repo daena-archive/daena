@@ -90,7 +90,7 @@ let {
   aiIndexMessage: string;
   templates: PromptTemplate[];
   onToggleAi: (enabled: boolean) => void;
-  onProviderChange: (key: keyof AiProviderSettings, value: string | string[]) => void;
+  onProviderChange: (key: keyof AiProviderSettings, value: string | string[] | number) => void;
   onImageChange: (key: keyof ImageProviderSettings, value: string | boolean) => void;
   onConnect: () => void;
   onRemoteImport: () => void;
@@ -111,7 +111,16 @@ let customInstruction = $state("");
 
 const remote = $derived(provider.endpoint.trim().toLowerCase().startsWith("https://"));
 const selectedTemplate = $derived(templates.find((template) => template.id === selectedTemplateId) ?? templates[0]);
-const statusReady = $derived(Boolean(aiStatus?.available && aiStatus?.modelAvailable));
+const statusReady = $derived(Boolean(aiStatus?.available && aiStatus?.modelAvailable && aiStatus?.credentialAvailable));
+// A pasted key belongs to the endpoint visible when the author entered it.
+const credentialScope = $derived(JSON.stringify([provider.id, provider.endpoint]));
+let previousScope = "";
+$effect(() => {
+  if (previousScope !== credentialScope) {
+    credentialInput = "";
+    previousScope = credentialScope;
+  }
+});
 const templateGroups = $derived(
   (
     [
@@ -200,7 +209,7 @@ function addCustom() {
 
 function statusCopy() {
   if (!aiStatus) return aiModelsMessage;
-  if (aiStatus.available && !aiStatus.credentialAvailable) return "Provider reachable; credential missing";
+  if (aiStatus.available && !aiStatus.credentialAvailable) return "Provider reachable · Credential missing or rejected";
   if (aiStatus.available && aiStatus.modelAvailable) {
     return `Ready · Embeddings ${aiStatus.embeddingAvailable ? "available" : "not configured"}`;
   }
@@ -242,7 +251,12 @@ function statusCopy() {
         <div class="split-heading">
           <div>
             <strong>Remote access</strong>
-            <p>Allow this provider to receive project context from this machine.</p>
+            <p>
+              Allow {provider.name || provider.id} at <bdi>{provider.endpoint}</bdi> to receive this project's
+              instructions, selections, snapshot changes and retrieved text. The selected model is
+              {provider.model || "not yet set"}. Building the semantic index sends eligible passages for embedding. This
+              permission excludes images and stays in effect for this endpoint until revoked.
+            </p>
           </div>
           <span class:ok={remoteConsent} class="state-pill">{remoteConsent ? "Allowed" : "Not allowed"}</span>
         </div>
@@ -310,6 +324,21 @@ function statusCopy() {
           oninput={(event) => onProviderChange("embeddingModel", event.currentTarget.value)} />
       </label>
     </div>
+    <label class="field"
+      >Chat context window (tokens)
+      <input
+        type="number"
+        min="1"
+        max="10000000"
+        step="1"
+        placeholder="Unknown · use host limit"
+        value={provider.contextWindow || ""}
+        onchange={(event) => {
+          const input = event.currentTarget;
+          if (input.reportValidity()) onProviderChange("contextWindow", input.valueAsNumber || 0);
+        }} />
+      <small>Use the loaded model’s window. Changing the chat model or endpoint clears this limit.</small>
+    </label>
     <datalist id="ai-model-options">
       {#each aiModels as model}<option value={model}></option>{/each}
     </datalist>
@@ -346,7 +375,11 @@ function statusCopy() {
         <div class="split-heading">
           <div>
             <strong>Credentials</strong>
-            <p>{remoteCredential?.configured ? "Stored in the OS keychain." : "No OS credential configured."}</p>
+            <p>
+              {remoteCredential?.configured
+                ? "Stored in the OS keychain for this endpoint."
+                : "No OS credential configured."}
+            </p>
           </div>
           {#if remoteCredential?.configured}
             <span class="state-pill ok">Configured</span>

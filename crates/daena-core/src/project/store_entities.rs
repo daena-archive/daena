@@ -385,6 +385,18 @@ impl ProjectStore {
         Ok(entities)
     }
 
+    /// Lightweight scope for retrieval. Entity revisions include all documents,
+    /// fields, assets and relationships and are unnecessary for traversal.
+    pub fn live_entity_names(
+        &self,
+    ) -> Result<std::collections::BTreeMap<String, String>, CoreError> {
+        let mut statement = self
+            .connection
+            .prepare("SELECT id,name FROM entities WHERE deleted=0")?;
+        let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
     pub fn list_entities(&self) -> Result<Vec<Entity>, CoreError> {
         self.list_entities_where("WHERE deleted=0")
     }
@@ -2041,6 +2053,25 @@ impl ProjectStore {
         query: String,
         limit: usize,
     ) -> Result<Vec<SearchPassage>, CoreError> {
+        self.search_scoped_passages(query, limit, None)
+    }
+
+    /// Exclude other entities and non-document records before the FTS result limit.
+    pub fn search_document_passages(
+        &self,
+        query: String,
+        limit: usize,
+        entities: &BTreeSet<String>,
+    ) -> Result<Vec<SearchPassage>, CoreError> {
+        self.search_scoped_passages(query, limit, Some(serde_json::to_string(entities)?))
+    }
+
+    fn search_scoped_passages(
+        &self,
+        query: String,
+        limit: usize,
+        entities: Option<String>,
+    ) -> Result<Vec<SearchPassage>, CoreError> {
         if query.trim().is_empty() || limit == 0 {
             return Ok(Vec::new());
         }
@@ -2048,11 +2079,13 @@ impl ProjectStore {
             .split_whitespace()
             .map(|term| format!("\"{}\"*", term.replace('"', "")))
             .collect::<Vec<_>>()
-            .join(" AND ");
+            .join(if entities.is_some() { " OR " } else { " AND " });
         let mut statement = self.connection.prepare(
-            "SELECT entity_id,source_path,source_hash,content,rank FROM world_search WHERE world_search MATCH ?1 ORDER BY rank LIMIT ?2",
+            "SELECT entity_id,source_path,source_hash,content,rank FROM world_search WHERE world_search MATCH ?1
+             AND (?3 IS NULL OR (source_key LIKE 'document:%' AND entity_id IN (SELECT value FROM json_each(?3))))
+             ORDER BY rank,entity_id,source_path LIMIT ?2",
         )?;
-        let rows = statement.query_map(params![terms, limit as i64], |row| {
+        let rows = statement.query_map(params![terms, limit as i64, entities], |row| {
             Ok(SearchPassage {
                 entity_id: row.get(0)?,
                 source_path: row.get(1)?,

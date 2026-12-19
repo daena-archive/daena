@@ -1,4 +1,5 @@
 <script lang="ts">
+import { remoteTarget } from "$lib/ai/remote";
 import { onMount, tick, untrack } from "svelte";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -2438,13 +2439,16 @@ async function openProjectCenterTab(nextSection?: ProjectSection) {
   await openInNewTab((store) => openProjectCenter(nextSection ?? "overview", store));
 }
 
-function updateAiSetting(key: keyof typeof aiProvider, value: string | string[]) {
+function updateAiSetting(key: keyof typeof aiProvider, value: string | string[] | number) {
   const root = projectInfo?.root;
   if (!root) return;
   aiStatus = null;
-  if (key === "id" || key === "endpoint") aiModels = [];
+  if (key === "id" || key === "endpoint") {
+    aiModels = [];
+    remoteCredential = null;
+  }
   const current = aiSettings.projectBindings[root] ?? emptyAiProvider();
-  const next = { ...current, [key]: value };
+  const next = { ...current, ...(["model", "id", "endpoint"].includes(key) ? { contextWindow: 0 } : {}), [key]: value };
   aiSettings = { ...aiSettings, projectBindings: { ...aiSettings.projectBindings, [root]: next } };
   void project.settingsUpdate({ ai: { projectId: root, provider: { [key]: value } } });
   if (key === "id" || key === "endpoint") void refreshRemoteCredential();
@@ -2487,23 +2491,34 @@ function showAiIndexMessage(message: string) {
     aiIndexMessageTimer = null;
   }, toastDurationMs);
 }
+function capturesProvider(root: string) {
+  const { id, endpoint } = aiProvider;
+  return () => projectInfo?.root === root && aiProvider.id === id && aiProvider.endpoint === endpoint;
+}
 async function refreshRemoteCredential() {
   const root = projectInfo?.root;
   if (!root || !aiProvider.endpoint.trim().toLowerCase().startsWith("https://") || !aiProvider.id.trim()) {
     remoteCredential = null;
     return;
   }
+  const current = capturesProvider(root);
   try {
-    remoteCredential = await project.aiProviderCredentialStatus(root);
+    const result = await project.aiProviderCredentialStatus(root, remoteTarget(aiProvider));
+    if (current()) remoteCredential = result;
   } catch (_) {
-    remoteCredential = { provider: aiProvider.id, configured: false };
+    if (current()) remoteCredential = { provider: aiProvider.id, configured: false };
   }
 }
 async function importRemoteCredential() {
   const root = projectInfo?.root;
   if (!root || !aiProvider.id.trim()) return;
+  const current = capturesProvider(root);
   try {
-    remoteCredential = await project.aiProviderImportCredential(root);
+    const result = await project.aiProviderImportCredential(root, remoteTarget(aiProvider));
+    if (current()) {
+      remoteCredential = result;
+      aiStatus = null;
+    }
   } catch (cause) {
     showAiIndexMessage(friendlyError(cause));
   }
@@ -2511,8 +2526,13 @@ async function importRemoteCredential() {
 async function saveRemoteCredential(apiKey: string): Promise<boolean> {
   const root = projectInfo?.root;
   if (!root || !aiProvider.id.trim()) return false;
+  const current = capturesProvider(root);
   try {
-    remoteCredential = await project.aiProviderSetCredential(root, apiKey);
+    const result = await project.aiProviderSetCredential(root, apiKey, remoteTarget(aiProvider));
+    if (current()) {
+      remoteCredential = result;
+      aiStatus = null;
+    }
     return true;
   } catch (cause) {
     showAiIndexMessage(friendlyError(cause));
@@ -2522,8 +2542,13 @@ async function saveRemoteCredential(apiKey: string): Promise<boolean> {
 async function clearRemoteCredential() {
   const root = projectInfo?.root;
   if (!root || !aiProvider.id.trim()) return;
+  const current = capturesProvider(root);
   try {
-    remoteCredential = await project.aiProviderClearCredential(root);
+    const result = await project.aiProviderClearCredential(root, remoteTarget(aiProvider));
+    if (current()) {
+      remoteCredential = result;
+      aiStatus = null;
+    }
   } catch (cause) {
     showAiIndexMessage(friendlyError(cause));
   }
@@ -2554,10 +2579,13 @@ async function setRemoteConsent(allowed: boolean) {
     !aiProvider.endpoint
   )
     return;
+  const expected = remoteTarget(aiProvider);
+  const root = projectInfo.root;
   try {
-    await project.aiRemoteSetConsent(projectInfo.root, allowed);
+    await project.aiRemoteSetConsent(root, allowed, expected);
+    if (projectInfo?.root !== root) return;
     const consents = aiSettings.consents.filter(
-      (consent) => !(consent.projectId === projectInfo?.root && consent.provider === aiProvider.id),
+      (consent) => !(consent.projectId === root && consent.provider === expected.id),
     );
     aiSettings = {
       ...aiSettings,
@@ -2565,9 +2593,9 @@ async function setRemoteConsent(allowed: boolean) {
         ? [
             ...consents,
             {
-              projectId: projectInfo.root,
-              provider: aiProvider.id,
-              endpoint: aiProvider.endpoint,
+              projectId: root,
+              provider: expected.id,
+              endpoint: expected.endpoint,
             },
           ]
         : consents,
@@ -2585,10 +2613,13 @@ async function connectAiProvider() {
     return;
   }
   if (aiStatusTimer !== null) window.clearTimeout(aiStatusTimer);
+  const current = capturesProvider(root);
+  const model = aiProvider.model;
   aiModelsBusy = true;
   aiModelsMessage = "";
   try {
     const result = await project.aiProviderConnect(root);
+    if (!current() || aiProvider.model !== model) return;
     aiStatus = result.status;
     aiModels = result.models;
     if (aiModels.length === 0) {
@@ -2598,6 +2629,7 @@ async function connectAiProvider() {
       if (!aiProvider.model.trim() && aiModels.length === 1) updateAiSetting("model", aiModels[0]);
     }
   } catch (cause) {
+    if (!current() || aiProvider.model !== model) return;
     aiModels = [];
     aiStatus = {
       endpoint: aiProvider.endpoint,
@@ -2619,8 +2651,11 @@ async function refreshAiIndexStatus() {
     aiIndexStatus = { available: false, state: null, provider: null, embeddingAvailable: false, message: null };
     return;
   }
+  const root = projectInfo?.root;
+  if (!root) return;
   try {
-    const status = await project.aiIndexStatus();
+    const status = await project.aiIndexStatus(root);
+    if (projectInfo?.root !== root) return;
     aiIndexStatus = status;
     if (status.message) {
       const message = status.message;
@@ -2632,6 +2667,7 @@ async function refreshAiIndexStatus() {
       aiIndexStatusMessageTimer = null;
     }
   } catch (cause) {
+    if (projectInfo?.root !== root) return;
     aiIndexStatus = { available: false, state: null, provider: null, embeddingAvailable: false, message: null };
     showAiIndexMessage(friendlyError(cause));
   }
@@ -2647,8 +2683,10 @@ async function rebuildAiIndex() {
   }
   aiIndexBusy = true;
   showAiIndexMessage("");
+  const root = projectInfo.root;
   try {
-    const result = await project.aiIndexRebuild();
+    const result = await project.aiIndexRebuild(root);
+    if (projectInfo?.root !== root) return;
     aiIndexStatus = {
       available: true,
       state: result.state,
@@ -2660,16 +2698,21 @@ async function rebuildAiIndex() {
       `Indexed ${result.chunkCount} chunks (${result.embeddedCount} embedded, ${result.reusedCount} reused).`,
     );
   } catch (cause) {
+    if (projectInfo?.root !== root) return;
     showAiIndexMessage(friendlyError(cause));
   } finally {
     aiIndexBusy = false;
   }
 }
 async function cancelAiIndex() {
+  const root = projectInfo?.root;
+  if (!root) return;
   try {
-    await project.aiIndexCancel();
+    await project.aiIndexCancel(root);
+    if (projectInfo?.root !== root) return;
     showAiIndexMessage("Cancellation requested.");
   } catch (cause) {
+    if (projectInfo?.root !== root) return;
     showAiIndexMessage(friendlyError(cause));
   }
 }
@@ -3210,6 +3253,12 @@ async function finishOpening(info?: ProjectInfo) {
   if (projectInfo.sync.export_error) handlePortableFilesChanged(["checkpoint.json"]);
   rememberProjectTheme(projectInfo);
   applyCurrentAppearance();
+  aiStatus = null;
+  aiModels = [];
+  aiModelsMessage = "";
+  remoteCredential = null;
+  aiIndexStatus = null;
+  showAiIndexMessage("");
   await loadAiPromptTemplates();
   await refreshRemoteCredential();
   modules = await project.listModuleManifests();

@@ -79,24 +79,16 @@ pub fn chunk_markdown(source: ChunkSource, markdown: &str, max_bytes: usize) -> 
 
     let mut chunks = Vec::new();
     for (start, block, heading_ancestry) in blocks {
-        let mut content = block;
+        let mut content = block.as_str();
         let mut local_offset = 0usize;
         while !content.is_empty() {
-            let end = utf8_boundary_at_most(&content, max_bytes);
+            let end = utf8_boundary_at_most(content, max_bytes);
             let text = content[..end].to_owned();
             let byte_start = (start + local_offset) as u64;
             let byte_end = byte_start + text.len() as u64;
             let text_hash = hash_text(&text);
             let ordinal = chunks.len() as u32;
-            let id = hash_text(&format!(
-                "{}/{}/{}/{}/{}/{}",
-                source.source_id,
-                source.source_hash,
-                CHUNKER_VERSION,
-                byte_start,
-                byte_end,
-                text_hash
-            ));
+            let id = chunk_id(&source, byte_start, byte_end, &text_hash);
             chunks.push(TextChunk {
                 id,
                 source: source.clone(),
@@ -107,11 +99,18 @@ pub fn chunk_markdown(source: ChunkSource, markdown: &str, max_bytes: usize) -> 
                 byte_end,
                 text_hash,
             });
-            content = content[end..].to_owned();
+            content = &content[end..];
             local_offset += end;
         }
     }
     chunks
+}
+
+pub fn chunk_id(source: &ChunkSource, start: u64, end: u64, text_hash: &str) -> String {
+    hash_text(&format!(
+        "{}/{}/{}/{}/{}/{}",
+        source.source_id, source.source_hash, CHUNKER_VERSION, start, end, text_hash
+    ))
 }
 
 /// Serialize a structured derived record canonically, then apply the same
@@ -126,7 +125,7 @@ pub fn chunk_structured(
     chunk_markdown(source, &canonical, max_bytes)
 }
 
-fn canonical_json(value: &serde_json::Value) -> String {
+pub fn canonical_json(value: &serde_json::Value) -> String {
     match value {
         serde_json::Value::Object(object) => {
             let entries = object
@@ -371,6 +370,26 @@ impl AiIndex {
         Self::from_connection(Connection::open_in_memory()?)
     }
 
+    /// Pin metadata and hits to one read transaction. In-memory indexes have
+    /// no second connection, so their caller must keep the original borrow.
+    pub fn read_snapshot(&self) -> Result<Option<Self>, IndexError> {
+        let Some(path) = self.connection.path().filter(|path| !path.is_empty()) else {
+            return Ok(None);
+        };
+        let connection =
+            Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        connection.execute_batch("BEGIN")?;
+        let reader = Self { connection };
+        if reader.state()? != IndexState::Ready
+            || reader.embedding_metadata()? != self.embedding_metadata()?
+        {
+            return Err(IndexError::Serialization(
+                "AI index changed during search".into(),
+            ));
+        }
+        Ok(Some(reader))
+    }
+
     fn from_connection(connection: Connection) -> Result<Self, IndexError> {
         connection.execute_batch(
             "PRAGMA foreign_keys = ON;
@@ -498,29 +517,69 @@ impl AiIndex {
     }
 
     pub fn search(&self, query: &[f32], limit: usize) -> Result<Vec<VectorMatch>, IndexError> {
+        self.search_filtered(query, limit, |_, _| true)
+    }
+
+    /// Restrict scoring to live, authorized chunks before computing the top K.
+    pub fn search_filtered(
+        &self,
+        query: &[f32],
+        limit: usize,
+        eligible: impl Fn(&str, &ChunkSource) -> bool,
+    ) -> Result<Vec<VectorMatch>, IndexError> {
+        self.search_ranges(query, limit, |id, source, _, _, _| eligible(id, source))
+    }
+
+    /// Check live scope and excerpt identity before scoring. Keep just the best
+    /// matches, including the deterministic chunk-id tiebreaker.
+    pub fn search_ranges(
+        &self,
+        query: &[f32],
+        limit: usize,
+        mut eligible: impl FnMut(&str, &ChunkSource, u64, u64, &str) -> bool,
+    ) -> Result<Vec<VectorMatch>, IndexError> {
         if limit == 0 {
             return Ok(Vec::new());
         }
-        let mut statement = self
-            .connection
-            .prepare("SELECT chunk_id, vector FROM ai_chunks WHERE length(vector) > 0")?;
+        let mut statement = self.connection.prepare(
+            "SELECT chunk_id, vector, source_id, source_kind, revision, source_hash, byte_start, byte_end, text_hash FROM ai_chunks WHERE length(vector) > 0")?;
         let mut matches = Vec::new();
         let mut rows = statement.query([])?;
         while let Some(row) = rows.next()? {
             let chunk_id: String = row.get(0)?;
+            let source = ChunkSource {
+                source_id: row.get(2)?,
+                source_kind: row.get(3)?,
+                revision: row.get(4)?,
+                source_hash: row.get(5)?,
+            };
+            if !eligible(
+                &chunk_id,
+                &source,
+                row.get(6)?,
+                row.get(7)?,
+                &row.get::<_, String>(8)?,
+            ) {
+                continue;
+            }
             let bytes: Vec<u8> = row.get(1)?;
             let vector = decode_vector(&bytes)?;
             if let Some(cosine) = cosine_similarity(&vector, query) {
-                matches.push(VectorMatch { chunk_id, cosine });
+                let rank = matches.partition_point(|other: &VectorMatch| {
+                    other
+                        .cosine
+                        .total_cmp(&cosine)
+                        .then_with(|| chunk_id.cmp(&other.chunk_id))
+                        .is_gt()
+                });
+                if rank < limit {
+                    matches.insert(rank, VectorMatch { chunk_id, cosine });
+                    if matches.len() > limit {
+                        matches.pop();
+                    }
+                }
             }
         }
-        matches.sort_by(|left, right| {
-            right
-                .cosine
-                .total_cmp(&left.cosine)
-                .then_with(|| left.chunk_id.cmp(&right.chunk_id))
-        });
-        matches.truncate(limit);
         Ok(matches)
     }
 

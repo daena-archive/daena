@@ -2839,9 +2839,206 @@ for (const outcome of ["committed", "rejected", "competitor"]) {
     store.destroy();
   }
 
+  // Drive the real field request, review and acceptance path with concurrent changes.
+  async function reviewFields(targets = ["b"]) {
+    const f = createFixture();
+    const { store, ctx, project, state } = f;
+    state.projectInfo = { root: "/project", aiEnabled: true };
+    state.entities = [entity("a", { revision: "source-1" }), entity("b", { revision: "target-1" })];
+    if (targets.includes("c")) state.entities.push(entity("c", { revision: "target-2" }));
+    store.selected = state.entities[0];
+    store.documentBody = "body a";
+    store.loadedDocumentRevision = "r1";
+    const definitions = [
+      { key: "rank", type: "enum", options: ["captain"], label: "Rank" },
+      {
+        key: "ally",
+        type: "relationship",
+        relationshipType: "knows",
+        targetEntityTypes: ["daena.lore:character"],
+        label: "Ally",
+      },
+    ];
+    ctx.aiProvider = { name: "Test", endpoint: "local", model: "chat" };
+    ctx.definitions = () => definitions;
+    ctx.emptyInspectorDefinitions = () => definitions;
+    ctx.contextOwningRelationshipType = () => ({
+      relationships: {
+        create: async (input, options) => {
+          f.calls.push(["create", input, options]);
+          return { id: "link", ...input, revision: "rel-1" };
+        },
+      },
+    });
+    project.listRelationships = async () => [];
+    project.aiGenerateStructured = async () => "request";
+    project.aiPollText = async () => [
+      {
+        sequence: 1,
+        requestId: "request",
+        phase: "completed",
+        evidence: { sources: [], excerpts: [], omitted: 2, hybrid: false, lexicalFallback: true },
+        output: JSON.stringify({ suggestions: { rank: { value: "captain" }, ally: { values: targets } } }),
+      },
+    ];
+    await store.fillAiFields();
+    assert.deepEqual(Object.keys(store.aiFieldSuggestions), ["rank", "ally"]);
+    assert.equal(store.aiFieldEvidence.omitted, 2);
+    return { ...f, definitions };
+  }
+  for (const change of [
+    "concurrent field",
+    "options",
+    "entry",
+    "target",
+    "existing link",
+    "failed write",
+    "tab switch",
+  ]) {
+    const { store, definitions, project, state, calls, concurrency, ctx } = await reviewFields();
+    if (change === "concurrent field")
+      project.listFields = async () => [{ namespace: "daena.lore", key: "rank", value: "author", revision: "new" }];
+    if (change === "options") definitions[0].options = ["lieutenant"];
+    if (change === "entry") state.entities[0].revision = "changed";
+    if (change === "target") state.entities[1].entity_type = "city";
+    if (change === "existing link")
+      project.listRelationships = async () => [
+        { id: "other", source_id: "a", target_id: "c", relationship_type: "knows" },
+      ];
+    if (change === "failed write")
+      ctx.contextOwningRelationshipType = () => ({
+        relationships: {
+          create: async () => {
+            throw new Error("revision conflict");
+          },
+        },
+      });
+    if (change === "tab switch")
+      project.listFields = async () => {
+        store.closeAiFieldFill();
+        store.selected = entity("b");
+        return [];
+      };
+    const key = ["target", "existing link", "failed write"].includes(change) ? "ally" : "rank";
+    await store.acceptAiFieldSuggestion(key);
+    assert.equal(concurrency.saves.length, 0, change);
+    assert.equal(store.fields.rank, undefined, change);
+    assert.equal(
+      calls.some(([name]) => name === "create"),
+      false,
+      change,
+    );
+    if (change !== "tab switch") {
+      assert.ok(store.aiFieldSuggestions[key], change);
+      assert.ok(
+        calls.some(([name]) => name === "setError"),
+        change,
+      );
+    }
+    store.destroy();
+  }
+  {
+    const { store, calls, concurrency } = await reviewFields();
+    await Promise.all([store.acceptAllAiFieldSuggestions(), store.acceptAllAiFieldSuggestions()]);
+    assert.equal(concurrency.saves.length, 1);
+    assert.equal(concurrency.saves[0].fields[0].value, "captain");
+    assert.equal(calls.filter(([name]) => name === "create").length, 1);
+    assert.equal(calls.find(([name]) => name === "create")[2].expectedRevision, "source-1");
+    assert.equal(store.aiFieldFillOpen, false);
+    assert.equal(store.aiFieldEvidence, undefined);
+    store.destroy();
+  }
+
+  for (const conflict of ["concurrent link", "write rejected", "none"]) {
+    const { store, ctx, project, calls, concurrency } = await reviewFields(["b", "c"]);
+    const saved = [];
+    project.listRelationships = async () =>
+      saved.length && conflict === "concurrent link" ? [...saved, { ...saved[0], id: "other", target_id: "d" }] : saved;
+    ctx.contextOwningRelationshipType = () => ({
+      relationships: {
+        create: async (input) => {
+          if (saved.length && conflict === "write rejected") throw new Error("revision conflict");
+          const id = "link-" + input.targetId;
+          saved.push({
+            id,
+            source_id: input.sourceId,
+            target_id: input.targetId,
+            relationship_type: input.type,
+            revision: id,
+          });
+          return { id, ...input, revision: id };
+        },
+      },
+    });
+    await store.acceptAllAiFieldSuggestions();
+    assert.equal(concurrency.saves.length, 1);
+    assert.equal(store.fields.rank, "captain");
+    assert.equal(store.aiFieldSuggestions.rank, undefined);
+    assert.deepEqual(
+      store.relationships.map((r) => r.target_id),
+      conflict === "none" ? ["b", "c"] : ["b"],
+      conflict,
+    );
+    assert.equal(saved.length, conflict === "none" ? 2 : 1);
+    assert.equal(!!store.aiFieldSuggestions.ally, conflict !== "none");
+    assert.equal(
+      calls.some(([action]) => action === "setError"),
+      conflict !== "none",
+    );
+    store.destroy();
+  }
+
+  for (const mode of ["rewrite", "generate"]) {
+    for (const outcome of ["success", "stale", "closed", "failed", "concurrent draft"]) {
+      const fixture = createFixture();
+      const { store, state, project, calls } = fixture;
+      state.projectInfo = { root: "/project", aiEnabled: true };
+      await openEntry(fixture);
+      store.aiRewriteOpen = true;
+      store.aiSourceSelection = "body a";
+      store.aiMode = mode;
+      fixture.ctx.listenAiStream = async () => () => {};
+      project.aiPollText = async (requestId) => [{ requestId, sequence: 1, phase: "completed", output: "New prose." }];
+      await store.startAiRewrite();
+      let inserts = 0;
+      const insert = () => {
+        inserts++;
+        return "New prose.";
+      };
+      store.editorRef = { insertAiTextAtRequest: insert, replaceAiTextWithMarkdown: insert, flushPendingChanges() {} };
+      if (outcome === "stale") state.storedRevision.a = "r2";
+      const write = deferred();
+      const started = deferred();
+      if (outcome === "failed" || outcome === "concurrent draft")
+        project.saveEntry = async () => {
+          started.resolve();
+          return write.promise;
+        };
+      const accepting = store.acceptAiRewrite();
+      if (outcome === "closed") store.closeAiRewrite();
+      if (outcome === "failed" || outcome === "concurrent draft") {
+        await started.promise;
+        if (outcome === "concurrent draft") store.updateDocumentBody("Newer text");
+        write.reject(new Error("save failed"));
+      }
+      await accepting;
+      if (outcome === "closed" || outcome === "stale") {
+        assert.equal(inserts, 0, mode + " " + outcome);
+        assert.equal(store.documentBody, "body a");
+        if (outcome === "stale") assert.ok(calls.some(([name]) => name === "setError"));
+      } else {
+        assert.equal(inserts, 1);
+        assert.equal(store.aiRewriteOpen, false);
+        assert.equal(store.documentBody, outcome === "concurrent draft" ? "Newer text" : "New prose.");
+        assert.equal(store.hasUnsavedChanges, outcome !== "success");
+        if (outcome === "success") assert.equal(state.storedDocuments.a, "New prose.");
+      }
+      store.destroy();
+    }
+  }
+
   // closeAiRewrite while listenAiStream is still pending sets the start-cancelled flag.
-  // The unlisten does not exist yet, so it is not called. When listen later resolves, the
-  // function is stored and the poll still runs. The source does not call that unlisten.
+  // A late listener is torn down immediately and never polls into another dialog.
   {
     const fixture = createFixture();
     const { store } = fixture;
@@ -2886,11 +3083,11 @@ for (const outcome of ["committed", "rejected", "competitor"]) {
     assert.equal(unlistenCalls, 0);
     releaseListen();
     await pending;
-    assert.equal(unlistenCalls, 0, "the resolved unlisten is stored, not called");
-    assert.equal(store.aiUnlisten, unlisten);
+    assert.equal(unlistenCalls, 1);
+    assert.equal(store.aiUnlisten, null);
     assert.deepEqual(heard, ["req-1"]);
     assert.deepEqual(cancelled, ["req-1"]);
-    assert.deepEqual(polls, ["req-1"], "the poll still runs after the late listen");
+    assert.deepEqual(polls, [], "no poll after discard");
     store.destroy();
   }
 

@@ -14,6 +14,7 @@
 import { NativeVectorSession } from "$lib/maps/native-vector/session";
 import { tick, untrack } from "svelte";
 import type {
+  AiEvidence,
   AiStreamEvent,
   Asset,
   Entity,
@@ -597,6 +598,9 @@ export class LocationStore {
   mapReconcileNotice = $state("");
 
   // Selection AI. Settings AI (provider, models, index) stays on the page.
+  aiEvidence = $state<AiEvidence | undefined>();
+  aiPartial = $state(false);
+  aiFieldEvidence = $state<AiEvidence | undefined>();
   aiRewriteOpen = $state(false);
   aiBusy = $state(false);
   aiCancelPending = $state(false);
@@ -605,6 +609,7 @@ export class LocationStore {
   aiInstruction = $state("Rewrite this to be more vivid while preserving the meaning.");
   aiStreamText = $state("");
   aiPreviewOutput = $state("");
+  aiReviewing = $state(false);
   aiProgressMessage = $state("Preparing model…");
   aiSourceSelection = $state("");
   aiSourceSelectionPlain = $state("");
@@ -624,7 +629,15 @@ export class LocationStore {
   aiFieldSuggestions = $state<Record<string, AiFieldSuggestion>>({});
   /** Plain: the unlisten for the field-fill stream. Not reactive on purpose. */
   aiFieldUnlisten: (() => void) | null = null;
-  aiFieldFillStartCancelled = $state(false);
+  aiFieldAccepting = $state(false);
+  private aiFieldRun = 0;
+  private aiTextRun = 0;
+  private aiSourceProject = "";
+  aiTextAccepting = $state(false);
+  private aiFieldBaseline = new Map<string, { definition: string; namespace: string; revision: string }>();
+  private aiAllowedEntities = new Set<string>();
+  private aiDestinationRevision = "";
+  private aiDestinationProject = "";
   aiFieldFillEntityId = $state<string | null>(null);
   aiFieldFillLastSequence = $state(-1);
 
@@ -1111,8 +1124,7 @@ export class LocationStore {
     const next = { ...this.dateCalendarByField };
     delete next[key];
     this.dateCalendarByField = next;
-    if (this.dirtyFieldKeys.has(key) || this.dateFieldHadPersistedValue(key))
-      this.markEntryDirty({ fieldKey: key });
+    if (this.dirtyFieldKeys.has(key) || this.dateFieldHadPersistedValue(key)) this.markEntryDirty({ fieldKey: key });
   }
 
   cancelDateFieldDirty(key?: string) {
@@ -1744,7 +1756,11 @@ export class LocationStore {
     return relationshipsForField(this.selected.id, this.relationships, definition);
   }
 
-  async updateRelationshipField(definition: FieldDefinition, targetIds: string[]) {
+  async updateRelationshipField(
+    definition: FieldDefinition,
+    targetIds: string[],
+    review?: { revision: string; current: () => boolean },
+  ) {
     if (this.ctx.projectDiagnostics.length > 0) return;
     if (!this.selected || !definition.relationshipType) return;
     const { project } = this.ctx;
@@ -1759,6 +1775,7 @@ export class LocationStore {
       const otherId = counterpartId(this.selected!.id, relationship, definition);
       return !otherId || !desired.has(otherId);
     });
+    if (review && (current.length || !review.current())) return false;
     const toAdd = [...desired].filter((targetId) => !currentIds.has(targetId));
     if (toRemove.length === 0 && toAdd.length === 0) return;
     try {
@@ -1778,10 +1795,37 @@ export class LocationStore {
           throw cause;
         }
       }
-      const created = [];
+      const created: Relationship[] = [];
+      const entityId = this.selected.id;
       for (const otherId of toAdd) {
-        const endpoints = endpointsForCreate(this.selected!.id, otherId, definition);
+        if (review && created.length) {
+          const links = relationshipsForField(entityId, await project.listRelationships(entityId), definition);
+          if (
+            !review.current() ||
+            links.length !== created.length ||
+            links.some((link) => !created.some((saved) => saved.id === link.id && saved.revision === link.revision))
+          )
+            return false;
+          const target = await project.getEntity(otherId);
+          if (
+            !target ||
+            target.deleted ||
+            (definition.targetEntityTypes?.length && !definition.targetEntityTypes.includes(target.entity_type ?? ""))
+          )
+            return false;
+        }
+        const endpoints = endpointsForCreate(entityId, otherId, definition);
         const source = await project.getEntity(endpoints.sourceId);
+        if (review) {
+          const destination = endpoints.sourceId === entityId ? source : await project.getEntity(entityId);
+          if (
+            !review.current() ||
+            !destination?.revision ||
+            destination.deleted ||
+            (!created.length && destination.revision !== review.revision)
+          )
+            return false;
+        }
         const sourceRevision = source?.revision ?? "";
         if (!sourceRevision) throw new Error("The entity revision is unavailable. Reload the project and try again.");
         if (source) this.ctx.upsertEntityInCache(source);
@@ -1794,12 +1838,18 @@ export class LocationStore {
           },
           { expectedRevision: sourceRevision, requestId: crypto.randomUUID() },
         );
-        created.push(toHostRelationship(createdRelationship));
+        if (review && !review.current()) return false;
+        const saved = toHostRelationship(createdRelationship);
+        created.push(saved);
+        // Each link is a separate committed mutation. Keep successful writes
+        // visible even when a later target changes or a write fails.
+        if (review) this.relationships = [...this.relationships.filter((link) => link.id !== saved.id), saved];
       }
-      this.relationships = [
-        ...this.relationships.filter((relationship) => !removedIds.has(relationship.id)),
-        ...created,
-      ];
+      if (!review)
+        this.relationships = [
+          ...this.relationships.filter((relationship) => !removedIds.has(relationship.id)),
+          ...created,
+        ];
       await this.ctx.refreshAfterEntityMutation({ entityId: this.selected!.id });
       if (definition.relationshipType && isKinshipRelationshipType(definition.relationshipType)) {
         this.bumpKinshipRefresh();
@@ -1810,8 +1860,11 @@ export class LocationStore {
         this.hintDateCalendarsFromEras(this.eraContexts, true);
       }
       void this.refreshWritingAppearanceLabels();
+      return true;
     } catch (cause) {
+      if (review) throw cause;
       this.ctx.setError(friendlyError(cause));
+      return false;
     }
   }
 
@@ -3817,13 +3870,17 @@ export class LocationStore {
   /** Passed bare to the field-fill panel's close button. */
   closeAiFieldFill = () => {
     if (this.aiFieldFillRequestId) void this.ctx.project.aiCancelText(this.aiFieldFillRequestId).catch(() => {});
-    this.aiFieldFillStartCancelled = true;
+    this.aiFieldRun++;
+    this.aiFieldBaseline.clear();
+    this.aiAllowedEntities.clear();
+    this.aiFieldAccepting = false;
     this.clearAiFieldListener();
     this.aiFieldFillOpen = false;
     this.aiFieldFillBusy = false;
     this.aiFieldFillRequestId = null;
     this.aiFieldFillEntityId = null;
     this.aiFieldFillLastSequence = -1;
+    this.aiFieldEvidence = undefined;
     this.aiFieldFillStream = "";
     this.aiFieldSuggestions = {};
   };
@@ -3847,6 +3904,7 @@ export class LocationStore {
       }
     } else if (payload.phase === "completed") {
       this.clearAiFieldListener();
+      this.aiFieldEvidence = payload.evidence;
       this.aiFieldFillBusy = false;
       this.aiFieldFillRequestId = null;
       try {
@@ -3869,6 +3927,7 @@ export class LocationStore {
               this.ctx.entities
                 .filter(
                   (entity) =>
+                    this.aiAllowedEntities.has(entity.id) &&
                     !entity.deleted &&
                     (!definition.targetEntityTypes?.length ||
                       definition.targetEntityTypes.includes(entity.entity_type ?? "")),
@@ -3896,7 +3955,7 @@ export class LocationStore {
   }
 
   async fillAiFields() {
-    if (!this.selected || this.aiFieldFillBusy) return;
+    if (!this.selected || this.aiFieldFillBusy || this.aiFieldAccepting || this.ctx.projectDiagnostics.length) return;
     if (!this.ctx.projectInfo?.aiEnabled) return;
     const empty = this.ctx.emptyInspectorDefinitions();
     if (empty.length === 0) return;
@@ -3908,11 +3967,28 @@ export class LocationStore {
     }
     this.aiFieldFillOpen = true;
     this.aiFieldFillBusy = true;
+    this.aiFieldEvidence = undefined;
     this.aiFieldFillStream = "";
     this.aiFieldSuggestions = {};
     this.aiFieldFillLastSequence = -1;
-    this.aiFieldFillStartCancelled = false;
-    this.aiFieldFillEntityId = this.selected.id;
+    const run = ++this.aiFieldRun;
+    const entityId = this.selected.id;
+    this.aiFieldFillEntityId = entityId;
+    this.aiDestinationProject = this.ctx.projectInfo.root;
+    const current = () =>
+      run === this.aiFieldRun &&
+      this.selected?.id === entityId &&
+      this.ctx.projectInfo?.root === this.aiDestinationProject;
+    this.aiAllowedEntities = new Set(this.ctx.entities.filter((e) => !e.deleted && e.id !== entityId).map((e) => e.id));
+    this.aiFieldBaseline.clear();
+    for (const definition of empty) {
+      const namespace = this.ctx.namespaceForField(definition);
+      this.aiFieldBaseline.set(definition.key, {
+        definition: JSON.stringify(definition),
+        namespace,
+        revision: this.loadedFieldRevisions[fieldRevisionKey(namespace, definition.key)] ?? "",
+      });
+    }
     const fieldKeys = empty.map((definition) => definition.key);
     const context = JSON.stringify({
       entity: { name: this.selected.name, type: this.selected.entity_type },
@@ -3929,6 +4005,7 @@ export class LocationStore {
             ? this.ctx.entities
                 .filter(
                   (entity) =>
+                    this.aiAllowedEntities.has(entity.id) &&
                     !entity.deleted &&
                     (!definition.targetEntityTypes?.length ||
                       definition.targetEntityTypes.includes(entity.entity_type ?? "")),
@@ -3973,6 +4050,11 @@ export class LocationStore {
       );
     let startedRequestId: string | null = null;
     try {
+      const destination = await this.ctx.project.getEntity(entityId);
+      if (!current()) return;
+      if (!destination?.revision || destination.deleted)
+        throw new Error("Reload the entry before requesting field suggestions.");
+      this.aiDestinationRevision = destination.revision;
       const requestId = await this.ctx.project.aiGenerateStructured(
         this.ctx.projectInfo!.root,
         `Fill only these empty fields: ${fieldKeys.join(", ")}. For multi-select and relationship fields, return up to five distinct values in the values array. For relationship fields, use only allowed entity IDs from the context. Use only configured options when options are provided. Return evidence-backed suggestions. Do not invent facts.`,
@@ -3983,49 +4065,131 @@ export class LocationStore {
         2,
       );
       startedRequestId = requestId;
-      if (this.aiFieldFillStartCancelled || this.selected?.id !== this.aiFieldFillEntityId) {
+      if (!current()) {
         void this.ctx.project.aiCancelText(requestId).catch(() => {});
         return;
       }
       this.aiFieldFillRequestId = requestId;
-      this.aiFieldUnlisten = await this.ctx.listenAiStream(requestId, (payload) =>
-        this.handleAiFieldFillEvent(payload),
-      );
-      const buffered = await this.ctx.project.aiPollText(requestId);
-      for (const event of buffered) this.handleAiFieldFillEvent(event);
+      const handle = (event: AiStreamEvent) => {
+        if (current() && this.aiFieldFillRequestId === requestId && event.requestId === requestId)
+          this.handleAiFieldFillEvent(event);
+      };
+      const unlisten = await this.ctx.listenAiStream(requestId, handle);
+      if (!current() || this.aiFieldFillRequestId !== requestId) {
+        unlisten();
+        return;
+      }
+      this.aiFieldUnlisten = unlisten;
+      for (const event of await this.ctx.project.aiPollText(requestId)) handle(event);
     } catch (cause) {
       if (startedRequestId) void this.ctx.project.aiCancelText(startedRequestId).catch(() => {});
+      if (!current() || !this.aiFieldFillBusy) return;
       this.clearAiFieldListener();
       this.aiFieldFillBusy = false;
       this.aiFieldFillRequestId = null;
-      if (this.aiFieldFillStartCancelled || this.selected?.id !== this.aiFieldFillEntityId) return;
       this.ctx.setError(friendlyError(cause));
     }
   }
 
-  async acceptAiFieldSuggestion(key: string) {
-    if (this.selected?.id !== this.aiFieldFillEntityId) return;
+  private async applyAiSuggestion(key: string, run: number) {
+    const id = this.aiFieldFillEntityId;
     const suggestion = this.aiFieldSuggestions[key];
-    const definition = this.ctx.definitions().find((candidate) => candidate.key === key);
-    if (
-      !suggestion ||
-      (definition?.type === "relationship"
-        ? this.ctx.selectedRelationshipIds(definition).length > 0
-        : !isEmptyFieldValue(this.fields[key]))
-    )
-      return;
-    if (definition?.type === "relationship")
-      await this.updateRelationshipField(definition, suggestion.value as string[]);
-    else this.fields = { ...this.fields, [key]: suggestion.value };
-    const remaining = { ...this.aiFieldSuggestions };
-    delete remaining[key];
-    this.aiFieldSuggestions = remaining;
-    this.markEntryDirty({ fieldKey: key });
+    const baseline = this.aiFieldBaseline.get(key);
+    const definition = this.ctx.definitions().find((d) => d.key === key);
+    const stale = () =>
+      new Error("The entry, field or allowed values changed. Reload the entry and request new suggestions.");
+    if (!id || !suggestion || !baseline || !definition) throw stale();
+    const current = () =>
+      run === this.aiFieldRun &&
+      this.selected?.id === id &&
+      this.ctx.projectInfo?.root === this.aiDestinationProject &&
+      this.ctx.projectInfo.aiEnabled &&
+      !this.ctx.projectDiagnostics.length &&
+      !this.documentConflict &&
+      this.aiFieldSuggestions[key] === suggestion;
+    const validate = () => {
+      const latest = this.ctx.emptyInspectorDefinitions().find((d) => d.key === key);
+      if (
+        !current() ||
+        !latest ||
+        JSON.stringify(latest) !== baseline.definition ||
+        this.ctx.namespaceForField(latest) !== baseline.namespace
+      )
+        throw stale();
+      const value = coerceAiFieldValue(latest, suggestion.value);
+      if (value === null || (Array.isArray(value) && new Set(value).size !== value.length)) throw stale();
+      return value;
+    };
+    const value = validate();
+    const { project } = this.ctx;
+    if (definition.type === "relationship") {
+      if (!Array.isArray(value) || !definition.relationshipType || this.ctx.selectedRelationshipIds(definition).length)
+        throw stale();
+      const [links, targets] = await Promise.all([
+        project.listRelationships(id),
+        Promise.all(value.map((other) => project.getEntity(other))),
+      ]);
+      if (
+        relationshipsForField(id, links, definition).length ||
+        targets.some(
+          (entity, i) =>
+            !entity ||
+            entity.deleted ||
+            !this.aiAllowedEntities.has(value[i]) ||
+            (definition.targetEntityTypes?.length && !definition.targetEntityTypes.includes(entity.entity_type ?? "")),
+        )
+      )
+        throw stale();
+      validate();
+      if (!(await this.updateRelationshipField(definition, value, { revision: this.aiDestinationRevision, current })))
+        throw stale();
+    } else {
+      const fields = await project.listFields(id);
+      const stored = fields.find((f) => f.key === key && f.namespace === baseline.namespace);
+      if (
+        (stored?.revision ?? "") !== baseline.revision ||
+        (this.loadedFieldRevisions[fieldRevisionKey(baseline.namespace, key)] ?? "") !== baseline.revision ||
+        !isEmptyFieldValue(stored?.value) ||
+        !isEmptyFieldValue(this.fields[key])
+      )
+        throw stale();
+      const destination = await project.getEntity(id);
+      if (!destination || destination.deleted || destination.revision !== this.aiDestinationRevision) throw stale();
+      this.fields = { ...this.fields, [key]: validate() };
+      this.markEntryDirty({ fieldKey: key });
+      // Use the normal revision-checked queue, including its conflict handling.
+      if (!(await this.saveDocument())) return false;
+    }
+    if (!current()) return false;
+    this.discardAiFieldSuggestion(key);
+    if (Object.keys(this.aiFieldSuggestions).length) {
+      const updated = await project.getEntity(id);
+      if (run !== this.aiFieldRun || !updated?.revision) return false;
+      this.aiDestinationRevision = updated.revision;
+    }
+    return true;
+  }
+
+  async acceptAiFieldSuggestion(key: string) {
+    await this.acceptSuggestions([key]);
   }
 
   async acceptAllAiFieldSuggestions() {
-    for (const key of Object.keys(this.aiFieldSuggestions)) await this.acceptAiFieldSuggestion(key);
-    if (Object.keys(this.aiFieldSuggestions).length === 0) this.closeAiFieldFill();
+    await this.acceptSuggestions(Object.keys(this.aiFieldSuggestions));
+  }
+
+  private async acceptSuggestions(keys: string[]) {
+    if (this.aiFieldAccepting || this.aiFieldFillBusy) return;
+    const run = this.aiFieldRun;
+    this.aiFieldAccepting = true;
+    try {
+      for (const key of keys) if (!(await this.applyAiSuggestion(key, run))) return;
+      if (run === this.aiFieldRun && !Object.keys(this.aiFieldSuggestions).length) this.closeAiFieldFill();
+    } catch (cause) {
+      if (run === this.aiFieldRun) this.ctx.setError(friendlyError(cause));
+    } finally {
+      if (run === this.aiFieldRun) this.aiFieldAccepting = false;
+    }
   }
 
   discardAiFieldSuggestion(key: string) {
@@ -4042,6 +4206,7 @@ export class LocationStore {
   /** Passed bare to the rewrite dialog's discard and cancel buttons. */
   closeAiRewrite = () => {
     if (this.aiRequestId) void this.ctx.project.aiCancelText(this.aiRequestId).catch(() => {});
+    this.aiTextRun++;
     this.aiStartCancelled = true;
     this.clearAiStreamListener();
     this.aiRewriteOpen = false;
@@ -4049,8 +4214,15 @@ export class LocationStore {
     this.aiCancelPending = false;
     this.aiRequestId = null;
     this.aiSourceEntityId = null;
+    this.aiSourceProject = "";
+    this.aiSourceBody = "";
+    this.aiSourceRevision = "";
+    this.aiTextAccepting = false;
     this.aiStreamText = "";
+    this.aiEvidence = undefined;
+    this.aiPartial = false;
     this.aiPreviewOutput = "";
+    this.aiReviewing = false;
     this.aiProgressMessage = "Preparing model…";
     this.aiUsage = null;
     this.aiSourceSelection = "";
@@ -4079,6 +4251,10 @@ export class LocationStore {
     if (this.aiSourceEntityId !== null && this.selected?.id !== this.aiSourceEntityId) return;
     if (payload.sequence <= this.aiLastSequence) return;
     this.aiLastSequence = payload.sequence;
+    if (payload.phase === "completed" || payload.phase === "deadline_exceeded") {
+      this.aiEvidence = payload.evidence;
+      this.aiPartial = payload.phase === "deadline_exceeded";
+    }
     const nextStreamState = reduceTextGenerationEvent(
       {
         streamText: this.aiStreamText,
@@ -4089,6 +4265,7 @@ export class LocationStore {
     );
     this.aiStreamText = nextStreamState.streamText;
     this.aiPreviewOutput = nextStreamState.proposal;
+    this.aiReviewing = Boolean(nextStreamState.proposal);
     this.aiProgressMessage = nextStreamState.progressMessage;
     if (payload.phase === "usage" && payload.output) {
       try {
@@ -4128,19 +4305,30 @@ export class LocationStore {
       !this.selected ||
       (this.aiMode === "rewrite" && !this.aiSourceSelection.trim()) ||
       !this.aiInstruction.trim() ||
+      this.aiTextAccepting ||
       this.aiBusy
     )
       return;
+    const run = ++this.aiTextRun;
+    const entityId = this.selected.id;
+    const root = this.ctx.projectInfo?.root;
+    const current = () =>
+      run === this.aiTextRun && this.selected?.id === entityId && this.ctx.projectInfo?.root === root;
     const sourceSelection = this.aiSourceSelection;
     const sourcePlain = this.aiSourceSelectionPlain;
     const generationContext = this.aiGenerationContext;
-    if (!(await this.flushAutoSave())) return;
+    if (!(await this.flushAutoSave()) || !current()) return;
     if (this.aiMode === "rewrite" && !sourceSelection.trim()) return;
     this.aiSourceEntityId = this.selected.id;
+    this.aiSourceProject = root ?? "";
+    this.aiUsage = null;
     this.aiSourceBody = this.documentBody;
     this.aiSourceRevision = this.loadedDocumentRevision;
     this.aiStreamText = "";
+    this.aiEvidence = undefined;
+    this.aiPartial = false;
     this.aiPreviewOutput = "";
+    this.aiReviewing = false;
     this.aiProgressMessage = "Preparing model…";
     this.aiLastSequence = -1;
     this.aiStartCancelled = false;
@@ -4165,67 +4353,83 @@ export class LocationStore {
         2,
       );
       startedRequestId = requestId;
-      if (this.aiStartCancelled || this.selected?.id !== this.aiSourceEntityId) {
+      if (!current()) {
         void this.ctx.project.aiCancelText(requestId).catch(() => {});
         return;
       }
       this.aiRequestId = requestId;
-      this.aiUnlisten = await this.ctx.listenAiStream(requestId, (payload) => {
-        this.handleAiEvent(payload);
-      });
-      const buffered = await this.ctx.project.aiPollText(requestId);
-      for (const event of buffered) this.handleAiEvent(event);
+      const handle = (event: AiStreamEvent) => {
+        if (current() && this.aiRequestId === requestId && event.requestId === requestId) this.handleAiEvent(event);
+      };
+      const unlisten = await this.ctx.listenAiStream(requestId, handle);
+      if (!current() || this.aiRequestId !== requestId) {
+        unlisten();
+        return;
+      }
+      this.aiUnlisten = unlisten;
+      for (const event of await this.ctx.project.aiPollText(requestId)) handle(event);
     } catch (cause) {
       if (startedRequestId) void this.ctx.project.aiCancelText(startedRequestId).catch(() => {});
+      if (!current() || !this.aiBusy) return;
       this.clearAiStreamListener();
       this.aiBusy = false;
       this.aiCancelPending = false;
       this.aiRequestId = null;
-      if (this.aiStartCancelled || this.selected?.id !== this.aiSourceEntityId) return;
       this.ctx.setError(friendlyError(cause));
     }
   }
 
   async acceptAiRewrite() {
-    if (!this.selected || !this.aiPreviewOutput || this.aiBusy) return;
-    if (
-      this.selected.id !== this.aiSourceEntityId ||
-      this.documentBody !== this.aiSourceBody ||
-      this.loadedDocumentRevision !== this.aiSourceRevision
-    ) {
+    const proposal = this.aiPreviewOutput;
+    const id = this.aiSourceEntityId;
+    if (!id || !proposal || this.aiBusy || this.aiTextAccepting) return;
+    const run = this.aiTextRun;
+    const current = () =>
+      this.selected?.id === id &&
+      this.ctx.projectInfo?.root === this.aiSourceProject &&
+      this.ctx.projectInfo.aiEnabled &&
+      !this.documentConflict &&
+      !this.ctx.projectDiagnostics.length &&
+      this.documentBody === this.aiSourceBody &&
+      this.loadedDocumentRevision === this.aiSourceRevision;
+    const stale = () =>
       this.ctx.setError(
-        "The entity or document changed while the rewrite was being prepared. Discard it and try again.",
+        "The entry or project changed while the proposal was being prepared. Discard it and try again.",
       );
-      return;
-    }
-    const validationError = validateAiProposal(this.aiPreviewOutput);
-    if (validationError) {
-      this.ctx.setError(validationError);
-      return;
-    }
-    if (this.aiMode === "generate") {
-      const nextMarkdown = this.editorRef?.insertAiTextAtRequest(this.aiPreviewOutput);
+    if (!current()) return stale();
+    const validationError = validateAiProposal(proposal);
+    if (validationError) return this.ctx.setError(validationError);
+
+    // A second pane can save a new revision while the preview is open.
+    // Check before consuming the editor's captured selection. The save
+    // queue still checks the revision atomically when writing.
+    this.aiTextAccepting = true;
+    try {
+      const documents = await this.ctx.project.listDocuments(id);
+      if (run !== this.aiTextRun || proposal !== this.aiPreviewOutput) return;
+      if (!current() || (documents[0]?.revision ?? "") !== this.aiSourceRevision) return stale();
+      const generate = this.aiMode === "generate";
+      const nextMarkdown = generate
+        ? this.editorRef?.insertAiTextAtRequest(proposal)
+        : this.editorRef?.replaceAiTextWithMarkdown(proposal);
       if (nextMarkdown == null) {
-        this.ctx.setError("The editor position is no longer available. Discard it and try again.");
+        this.ctx.setError(
+          generate
+            ? "The editor position is no longer available. Discard it and try again."
+            : "The selected text is no longer at the original position. Discard it and try again.",
+        );
         return;
       }
+      // Insertion already changed the editor. Preserve its dirty draft and
+      // any subsequent edits through save retries or conflict resolution.
       this.documentBody = nextMarkdown;
       this.markEntryDirty({ document: true });
-      if (await this.saveDocument()) this.closeAiRewrite();
-      return;
-    }
-    const nextMarkdown = this.editorRef?.replaceAiTextWithMarkdown(this.aiPreviewOutput);
-    if (nextMarkdown === null || nextMarkdown === undefined) {
-      this.ctx.setError("The selected text is no longer at the original position. Discard it and try again.");
-      return;
-    }
-    const bodyBefore = this.documentBody;
-    this.documentBody = nextMarkdown;
-    this.markEntryDirty({ document: true });
-    if (await this.saveDocument()) {
       this.closeAiRewrite();
-    } else {
-      this.documentBody = bodyBefore;
+      await this.saveDocument();
+    } catch (cause) {
+      if (run === this.aiTextRun) this.ctx.setError(friendlyError(cause));
+    } finally {
+      if (run === this.aiTextRun) this.aiTextAccepting = false;
     }
   }
 }

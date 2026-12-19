@@ -4,10 +4,10 @@
  * dependencies; timers are injectable so scripts/writing-plugin-source.test.mjs can drive it.
  *
  * Every request is released when it is over: `ai.request.citations` drops the broker's record of it (a request
- * with citations stays registered until it is read), and its result is ignored here.
+ * with citations stays registered until it is read), and the references are kept with the proposal for review.
  */
 
-import type { AiStreamEvent } from "../../../../src/lib/project/types.ts";
+import type { AiEvidence, AiSource, AiStreamEvent } from "../../../../src/lib/project/types.ts";
 import {
   WRITING_AI_FAILED_MESSAGE,
   applyAiEvents,
@@ -29,6 +29,7 @@ export interface WritingAiRunRpc {
 /** The run's state plus whether a cancel was sent and is waiting for the request to end. */
 export interface WritingAiRunView extends WritingAiRunState {
   cancelPending: boolean;
+  evidence?: AiEvidence;
 }
 
 export interface WritingAiRunOptions {
@@ -60,6 +61,7 @@ export function startAiRun(options: WritingAiRunOptions, request: WritingAiStart
   const clearTimer = options.clearTimer ?? ((handle) => clearTimeout(handle as ReturnType<typeof setTimeout>));
 
   let state = initialAiRunState();
+  let evidence: AiEvidence | undefined;
   let requestId: string | null = null;
   let cancelPending = false;
   let cancelFailed = false;
@@ -69,7 +71,7 @@ export function startAiRun(options: WritingAiRunOptions, request: WritingAiStart
   let timer: unknown = null;
 
   const publish = () => {
-    if (!disposed) options.onUpdate({ ...state, cancelPending });
+    if (!disposed) options.onUpdate({ ...state, cancelPending, evidence });
   };
   const release = (id: string) => {
     void rpc.call("ai.request.citations", { requestId: id }).catch(() => undefined);
@@ -114,8 +116,27 @@ export function startAiRun(options: WritingAiRunOptions, request: WritingAiStart
     }
     // A failed cancel is stale once the request ended on its own.
     if (cancelFailed && (state.phase === "completed" || state.phase === "cancelled")) state = { ...state, error: "" };
+    if (id && state.proposal) {
+      // Reading citations consumes the broker record. The terminal snapshot
+      // remains usable if the record has already been released or evicted.
+      try {
+        const sources = await rpc.call<AiSource[]>("ai.request.citations", { requestId: id });
+        if (Array.isArray(sources) && sources.length) {
+          evidence = {
+            excerpts: [],
+            omitted: 0,
+            omittedSources: 0,
+            hybrid: false,
+            lexicalFallback: false,
+            ...evidence,
+            sources,
+          };
+        }
+      } catch {
+        // A terminal event is self-contained.
+      }
+    } else if (id) release(id);
     publish();
-    if (id) release(id);
   }
 
   async function poll() {
@@ -144,6 +165,7 @@ export function startAiRun(options: WritingAiRunOptions, request: WritingAiStart
     if (disposed) return;
     state = applyAiEvents(state, Array.isArray(events) ? events : []);
     if (isTerminalAiPhase(state.phase)) {
+      evidence = events.find((event) => event.phase === state.phase)?.evidence;
       await finish();
       return;
     }

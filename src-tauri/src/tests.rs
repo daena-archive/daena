@@ -647,18 +647,19 @@ fn startup_checkpoint_keeps_external_conflicts_reviewable() {
 fn watcher_defers_changes_until_export_settles() {
     let root = std::env::temp_dir().join(format!("daena-watcher-{}", uuid::Uuid::new_v4()));
     let store = ProjectStore::open_directory(&root).unwrap();
-    let mut pending = BTreeSet::from(["project.json".to_owned()]);
+    let mut pending = PendingChanges::default();
+    pending.paths.insert("project.json".into());
     assert!(check_pending_paths(&root, &mut pending, true).is_none());
-    assert!(!pending.is_empty());
+    assert!(!pending.paths.is_empty());
     assert!(check_pending_paths(&root, &mut pending, false).is_none());
-    assert!(pending.is_empty());
+    assert!(pending.paths.is_empty());
     std::fs::write(root.join("assets/files/foreign"), b"external").unwrap();
-    pending.insert("assets/files/foreign".into());
+    pending.paths.insert("assets/files/foreign".into());
     assert!(check_pending_paths(&root, &mut pending, true).is_none());
     assert!(check_pending_paths(&root, &mut pending, false)
         .unwrap()
         .contains("assets/files/foreign"));
-    assert!(pending.is_empty());
+    assert!(pending.paths.is_empty());
     drop(store);
     std::fs::remove_dir_all(root).unwrap();
 }
@@ -675,10 +676,23 @@ fn watcher_accepts_the_app_owned_checkpoint_but_flags_external_edits() {
         })
         .unwrap();
     project.flush_checkpoint("watcher test").unwrap();
-    assert!(portable_checkpoint_is_current(&root));
+    let mut pending = PendingChanges::default();
+    pending.paths.insert("checkpoint.json".into());
+    assert!(check_pending_paths(&root, &mut pending, false).is_none());
+    pending.paths.insert("project.json".into());
+    assert!(check_pending_paths(&root, &mut pending, false).is_none());
 
     std::fs::write(root.join("project.json"), b"external edit").unwrap();
-    assert!(!portable_checkpoint_is_current(&root));
+    pending.paths.insert("project.json".into());
+    assert!(check_pending_paths(&root, &mut pending, false).is_some());
+
+    // An overflow while an export is pending must still detect the missed file.
+    pending.extend((0..300).map(|i| format!("entities/{i}")).collect());
+    assert!(pending.rescan);
+    assert_eq!(pending.paths.len(), 1);
+    assert!(check_pending_paths(&root, &mut pending, true).is_none());
+    assert!(check_pending_paths(&root, &mut pending, false).is_some());
+    assert!(!pending.rescan);
 
     drop(project);
     std::fs::remove_dir_all(root).unwrap();

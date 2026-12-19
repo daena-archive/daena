@@ -7824,6 +7824,464 @@ fn asset_metadata_rejects_invalid_values_and_non_image_profiles() {
     }
 }
 
+fn checkpoint_delta_edit(store: &ProjectStore, id: &str, text: &str) {
+    store
+        .save_document(SaveDocument {
+            entity_id: id.to_owned(),
+            body: text.into(),
+            format: None,
+        })
+        .unwrap();
+}
+
+fn inspector_value(id: &str, namespace: &str, key: &str, value: usize) -> FieldValue {
+    FieldValue {
+        entity_id: id.to_owned(),
+        namespace: namespace.into(),
+        key: key.into(),
+        value: serde_json::json!({"count":value}),
+        revision: String::new(),
+    }
+}
+
+#[test]
+fn checkpoint_delta_combines_first_document_and_inspector_namespaces() {
+    let (root, store, id) = protected_checkpoint_fixture();
+    let other = store
+        .create_entity(CreateEntity {
+            name: "New".into(),
+            entity_type: None,
+        })
+        .unwrap()
+        .id;
+    store
+        .connection
+        .execute_batch(
+            "INSERT INTO module_versions VALUES ('daena.lore',1);
+         INSERT INTO module_namespaces VALUES ('daena.lore','lore');",
+        )
+        .unwrap();
+    store
+        .set_field(inspector_value(&id, "lore", "sibling", 4))
+        .unwrap();
+    store.flush_checkpoint("plugin ownership").unwrap();
+    store
+        .save_entry(SaveEntry {
+            document: SaveDocument {
+                entity_id: other.clone(),
+                body: "First".into(),
+                format: None,
+            },
+            fields: vec![
+                inspector_value(&other, "lore", "rank", 1),
+                inspector_value(&other, "draft.json", "n", 2),
+            ],
+        })
+        .unwrap();
+    checkpoint_delta_edit(&store, &id, "Another");
+    for n in 1..4 {
+        store
+            .set_field(inspector_value(&id, "lore", "rank", n))
+            .unwrap();
+    }
+    assert!(store.checkpoint_delta().unwrap().is_some());
+    let generation = store.flush_checkpoint("mixed").unwrap();
+    let path = root.join(format!("entities/{id}/fields/daena.lore--lore.json"));
+    let fields: crate::storage::FieldsFile = crate::storage::read_json(&path).unwrap();
+    assert_eq!(fields["rank"]["count"], 3);
+    assert_eq!(fields["sibling"]["count"], 4);
+    assert_eq!(
+        store
+            .export_complete_snapshot(
+                &root,
+                &store.runtime_project_manifest().unwrap(),
+                &store.export_snapshot().unwrap(),
+                generation
+            )
+            .unwrap(),
+        0
+    );
+    store
+        .connection
+        .execute(
+            "DELETE FROM entity_fields WHERE entity_id=?1 AND namespace='lore'",
+            [&id],
+        )
+        .unwrap();
+    assert!(store.checkpoint_delta().unwrap().is_some());
+    let generation = store.flush_checkpoint("remove last field").unwrap();
+    assert!(!path.exists());
+    assert_eq!(
+        store.trusted_checkpoint(&root).unwrap().0,
+        crate::storage::build_checkpoint_manifest(&root, generation).unwrap()
+    );
+    drop(store);
+    std::fs::remove_dir_all(root.join(".daena")).unwrap();
+    let rebuilt = ProjectStore::open_directory(&root).unwrap();
+    assert!(rebuilt.list_fields(id).unwrap().is_empty());
+    assert_eq!(
+        rebuilt.list_documents(other.clone()).unwrap()[0].body,
+        "First\n"
+    );
+    let fields = rebuilt.list_fields(other).unwrap();
+    assert_eq!(fields.len(), 2);
+    assert!(fields
+        .iter()
+        .any(|f| f.namespace == "draft.json" && f.value["count"] == 2));
+    drop(rebuilt);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn checkpoint_delta_rolls_back_mixed_publication_and_rejects_unsafe_fields() {
+    let (root, store, id) = protected_checkpoint_fixture();
+    let files = canonical_files(&root);
+    let marker = std::fs::read(root.join("checkpoint.json")).unwrap();
+    checkpoint_delta_edit(&store, &id, "Newer");
+    store
+        .set_field(inspector_value(&id, "draft", "number", 3))
+        .unwrap();
+    assert!(store.checkpoint_delta().unwrap().is_some());
+    store
+        .connection
+        .execute_batch(
+            "CREATE TRIGGER reject_checkpoint BEFORE UPDATE OF exported_generation ON runtime_meta
+        BEGIN SELECT RAISE(ABORT,'injected checkpoint failure'); END;",
+        )
+        .unwrap();
+    assert!(store.flush_checkpoint("roll back").is_err());
+    assert_eq!(files, canonical_files(&root));
+    assert_eq!(marker, std::fs::read(root.join("checkpoint.json")).unwrap());
+    store
+        .connection
+        .execute_batch("DROP TRIGGER reject_checkpoint")
+        .unwrap();
+    store.flush_checkpoint("retry").unwrap();
+    store.trusted_checkpoint(&root).unwrap();
+    let before = canonical_files(&root);
+    let stray = root.join(format!("entities/{id}/fields/unexpected.json"));
+    std::fs::write(&stray, b"{}").unwrap();
+    let mut watch = CheckpointWatch::default();
+    assert!(watch
+        .verify(&store, &BTreeSet::from(["checkpoint.json".into()]))
+        .is_err());
+    std::fs::remove_file(stray).unwrap();
+    for bad in ["../escape", "owner--name"] {
+        store
+            .set_field(inspector_value(&id, bad, "number", 1))
+            .unwrap();
+        assert!(store.checkpoint_delta().is_err());
+        assert!(store.flush_checkpoint("invalid field").is_err());
+        assert_eq!(before, canonical_files(&root));
+        store
+            .connection
+            .execute("DELETE FROM entity_fields WHERE namespace=?1", [bad])
+            .unwrap();
+        store.flush_checkpoint("safe fields").unwrap();
+    }
+    drop(store);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn checkpoint_delta_validates_changed_layout_on_reopen() {
+    let (root, store, id) = protected_checkpoint_fixture();
+    drop(store);
+    let document = root.join(format!("entities/{id}/document.md"));
+    let moved = root.join("original.md");
+    std::fs::rename(&document, &moved).unwrap();
+    std::os::unix::fs::symlink(&moved, &document).unwrap();
+    assert!(ProjectStore::open_directory(&root).is_err());
+    assert_eq!(std::fs::read_to_string(moved).unwrap(), "Original\n");
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn checkpoint_delta_warm_startup_assets_and_watcher_use_verified_index() {
+    use super::checkpoint_index::{supported_device, PROBES, READS};
+    use crate::storage::LAYOUT_SCANS;
+    let (root, store, id) = protected_checkpoint_fixture();
+    let size = 1024 * 1024;
+    let asset = store
+        .register_asset_bytes_with_options(
+            upload_input(&id, "file.bin", "application/octet-stream"),
+            vec![3; size],
+            None,
+            None,
+        )
+        .unwrap();
+    store.flush_checkpoint("with asset").unwrap();
+    drop(store);
+    let cached = supported_device(&root).is_some();
+    #[cfg(target_os = "linux")]
+    if cached {
+        std::thread::sleep(Duration::from_millis(120));
+        ProjectStore::open_directory(&root)
+            .unwrap()
+            .flush_checkpoint("warm stable timestamps")
+            .unwrap();
+    }
+    READS.set((0, 0));
+    LAYOUT_SCANS.set(0);
+    let mut store = ProjectStore::open_directory(&root).unwrap();
+    store
+        .export_worker
+        .take()
+        .unwrap()
+        .stop_without_drain()
+        .unwrap();
+    store.suppress_sync.set(true);
+    store.flush_checkpoint("startup").unwrap();
+    let mut watch = CheckpointWatch::default();
+    let initial = BTreeSet::from(["checkpoint.json".into()]);
+    watch.verify(&store, &initial).unwrap();
+    if cached {
+        assert_eq!(READS.get(), (0, 0));
+        assert_eq!(LAYOUT_SCANS.get(), 0);
+    }
+    PROBES.set(0);
+    let known = BTreeSet::from([asset.path.clone()]);
+    watch.verify(&store, &known).unwrap();
+    if cached {
+        assert_eq!(PROBES.get(), 1);
+    }
+    for n in 0..2 {
+        checkpoint_delta_edit(&store, &id, &format!("Body {n}"));
+        store
+            .set_field(inspector_value(&id, "lore", "rank", n))
+            .unwrap();
+        store.flush_checkpoint("document and inspector").unwrap();
+        watch.verify(&store, &known).unwrap();
+    }
+    if cached {
+        assert_eq!(READS.get().1, 0);
+        #[cfg(target_os = "macos")]
+        assert_eq!(LAYOUT_SCANS.get(), 0);
+    }
+    store
+        .connection
+        .execute("UPDATE checkpoint_file_index SET data=x'00'", [])
+        .unwrap();
+    READS.set((0, 0));
+    store.flush_checkpoint("bad hints").unwrap();
+    assert_eq!(READS.get().1, size as u64 * 2);
+    let empty = root.join("assets/files");
+    std::fs::write(empty.join("extra"), b"outside").unwrap();
+    assert!(watch.verify(&store, &initial).is_err());
+    assert!(store.flush_checkpoint("extra path").is_err());
+    std::fs::remove_file(empty.join("extra")).unwrap();
+    let victim = root.join(&asset.path);
+    let replacement = root.join("replacement");
+    std::fs::write(&replacement, vec![4; size]).unwrap();
+    std::fs::rename(&replacement, &victim).unwrap();
+    assert!(watch.verify(&store, &known).is_err());
+    std::fs::write(&victim, vec![3; size]).unwrap();
+    watch.verify(&store, &known).unwrap();
+    std::fs::write(root.join("checkpoint.json"), b"{}").unwrap();
+    assert!(watch.verify(&store, &known).is_err());
+    drop(store);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn checkpoint_delta_matches_full_render_and_rebuild_after_coalesced_saves() {
+    let (root, store, id) = protected_checkpoint_fixture();
+    let attachment = store
+        .register_asset_bytes_with_options(
+            upload_input(&id, "test.txt", "text/plain"),
+            b"asset".to_vec(),
+            None,
+            None,
+        )
+        .unwrap();
+    store.flush_checkpoint("baseline with attachment").unwrap();
+    drop(store);
+    let store = ProjectStore::open_directory(&root).unwrap();
+    assert!(store.checkpoint_delta().unwrap().is_some());
+    // A clean barrier verifies the tree without acknowledging a new generation.
+    store
+        .connection
+        .execute_batch(
+            "CREATE TRIGGER block_record BEFORE UPDATE ON runtime_meta
+         BEGIN SELECT RAISE(ABORT,'unexpected publication'); END;",
+        )
+        .unwrap();
+    store.flush_checkpoint("unchanged after reopen").unwrap();
+    store
+        .connection
+        .execute_batch("DROP TRIGGER block_record")
+        .unwrap();
+
+    for text in ["intermediate", "Final\r\ntext", "Final\ntext\n"] {
+        checkpoint_delta_edit(&store, &id, text);
+        assert!(store.checkpoint_delta().unwrap().is_some());
+    }
+    let generation = store.flush_checkpoint("coalesced document save").unwrap();
+    let (tree, _) = store.trusted_checkpoint(&root).unwrap();
+    assert_eq!(
+        tree,
+        crate::storage::build_checkpoint_manifest(&root, generation).unwrap()
+    );
+    let files = canonical_files(&root);
+    assert_eq!(
+        store
+            .export_complete_snapshot(
+                &root,
+                &store.runtime_project_manifest().unwrap(),
+                &store.export_snapshot().unwrap(),
+                generation
+            )
+            .unwrap(),
+        0
+    );
+    assert_eq!(files, canonical_files(&root));
+    drop(store);
+    std::fs::remove_dir_all(root.join(".daena")).unwrap();
+    let rebuilt = ProjectStore::open_directory(&root).unwrap();
+    assert!(rebuilt.checkpoint_delta().unwrap().is_none());
+    assert_eq!(rebuilt.list_documents(id).unwrap()[0].body, "Final\ntext\n");
+    assert_eq!(rebuilt.asset_bytes(attachment.id).unwrap(), b"asset");
+    rebuilt
+        .flush_checkpoint("first full export after rebuild")
+        .unwrap();
+    assert!(rebuilt.checkpoint_delta().unwrap().is_some());
+    drop(rebuilt);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn checkpoint_delta_tracks_multiple_entries_and_falls_back_for_untracked_edits() {
+    let (root, store, id) = protected_checkpoint_fixture();
+    let other = store
+        .create_entity(CreateEntity {
+            name: "Second".into(),
+            entity_type: None,
+        })
+        .unwrap();
+    checkpoint_delta_edit(&store, &other.id, "first write");
+    assert!(store.checkpoint_delta().unwrap().is_none());
+    store.flush_checkpoint("new entry").unwrap();
+    checkpoint_delta_edit(&store, &id, "A");
+    checkpoint_delta_edit(&store, &other.id, "B");
+    assert!(store.checkpoint_delta().unwrap().is_some());
+    store.flush_checkpoint("two documents").unwrap();
+    checkpoint_delta_edit(&store, &id, "A again");
+    store
+        .update_entity(id.clone(), Some("Renamed".into()), None)
+        .unwrap();
+    assert!(store.checkpoint_delta().unwrap().is_none());
+    store.flush_checkpoint("rename and edit").unwrap();
+    // The normal generation trigger is independent of the optimization.
+    store
+        .connection
+        .execute_batch("DROP TRIGGER checkpoint_document_edit_v2")
+        .unwrap();
+    checkpoint_delta_edit(&store, &id, "Untracked");
+    assert!(store.checkpoint_delta().unwrap().is_none());
+    store.flush_checkpoint("untracked update").unwrap();
+    assert_eq!(
+        std::fs::read_to_string(root.join(format!("entities/{id}/document.md"))).unwrap(),
+        "Untracked\n"
+    );
+    checkpoint_delta_edit(&store, &id, "Tracked again");
+    assert!(store.checkpoint_delta().unwrap().is_some());
+    store.flush_checkpoint("repaired tracking").unwrap();
+    drop(store);
+    std::fs::remove_dir_all(root.join(".daena")).unwrap();
+    let rebuilt = ProjectStore::open_directory(&root).unwrap();
+    assert_eq!(
+        rebuilt.list_documents(id.clone()).unwrap()[0].body,
+        "Tracked again\n"
+    );
+    assert_eq!(rebuilt.get_entity(&id).unwrap().unwrap().name, "Renamed");
+    assert_eq!(rebuilt.list_documents(other.id).unwrap()[0].body, "B\n");
+    drop(rebuilt);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn checkpoint_delta_keeps_a_newer_save_pending_during_publication() {
+    let (root, mut store, id) = protected_checkpoint_fixture();
+    store
+        .export_worker
+        .take()
+        .unwrap()
+        .stop_without_drain()
+        .unwrap();
+    store.suppress_sync.set(true);
+    checkpoint_delta_edit(&store, &id, "Captured");
+    let writer =
+        ProjectStore::open_checkpoint_writer(project_database_path(&root), root.clone()).unwrap();
+    let read = writer.connection.unchecked_transaction().unwrap();
+    let captured = writer.content_generation().unwrap();
+    checkpoint_delta_edit(&store, &id, "Newer");
+    let delta = writer.checkpoint_delta().unwrap().unwrap();
+    read.commit().unwrap();
+    writer.export_delta(&root, captured, delta).unwrap();
+    let path = root.join(format!("entities/{id}/document.md"));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "Captured\n");
+    assert_eq!(store.sync_summary().unwrap().state, "pending");
+    assert_eq!(
+        store
+            .trusted_checkpoint(&root)
+            .unwrap()
+            .0
+            .content_generation,
+        captured
+    );
+    assert!(store.checkpoint_delta().unwrap().is_none());
+    store.flush_checkpoint("catch up").unwrap();
+    assert_eq!(std::fs::read_to_string(path).unwrap(), "Newer\n");
+    assert_eq!(store.sync_summary().unwrap().state, "clean");
+    drop(writer);
+    drop(store);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn checkpoint_delta_verifies_same_size_asset_changes_on_clean_and_dirty_barriers() {
+    let (root, store, id) = protected_checkpoint_fixture();
+    let bytes = vec![7; 4 * 1024 * 1024];
+    let asset = store
+        .register_asset_bytes_with_options(
+            upload_input(&id, "data.bin", "application/octet-stream"),
+            bytes.clone(),
+            None,
+            None,
+        )
+        .unwrap();
+    store.flush_checkpoint("baseline").unwrap();
+    let portable = root.join(&asset.path);
+    let runtime = runtime_asset_path(&root, &asset.content_hash).unwrap();
+    for (n, path) in [&runtime, &portable, &runtime, &portable]
+        .into_iter()
+        .enumerate()
+    {
+        if n >= 2 {
+            checkpoint_delta_edit(&store, &id, &format!("edit {n}"));
+        }
+        assert!(store.checkpoint_delta().unwrap().is_some());
+        let before = std::fs::read(root.join("checkpoint.json")).unwrap();
+        let mtime = path.metadata().unwrap().modified().unwrap();
+        std::fs::write(path, vec![9; bytes.len()]).unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(mtime)
+            .unwrap();
+        assert!(store.flush_checkpoint("same length damage").is_err());
+        assert_eq!(std::fs::read(root.join("checkpoint.json")).unwrap(), before);
+        assert_eq!(std::fs::read(path).unwrap()[0], 9);
+        assert!(store.checkpoint_delta().unwrap().is_none());
+        std::fs::write(path, &bytes).unwrap();
+        store.flush_checkpoint("full retry after repair").unwrap();
+    }
+    drop(store);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 #[test]
 fn repeated_checkpoint_skips_unchanged_portable_files() {
     let root = std::env::temp_dir().join(format!("daena-checkpoint-skip-{}", Uuid::new_v4()));
@@ -8037,6 +8495,333 @@ fn large_snapshot_rebuild_import_benchmark() {
     );
     assert_eq!(page.items.len(), 100);
     assert_eq!(full_list_count, ENTITY_COUNT);
+}
+
+fn report_checkpoint_latency(label: &str, mut samples: Vec<Duration>) {
+    samples.sort_unstable();
+    let p = |percent: usize| {
+        samples[(samples.len() * percent).div_ceil(100) - 1].as_secs_f64() * 1000.0
+    };
+    eprintln!("{label}: median {:.3} ms, p95 {:.3} ms", p(50), p(95));
+}
+
+#[test]
+#[ignore = "manual writer latency, logical space and receipt cost benchmark"]
+fn checkpoint_review_space_benchmark() {
+    use std::time::Instant;
+    // File lengths include separate names for hard links. Sampling can miss
+    // transient files. This measures neither allocated blocks nor free space.
+    fn lengths(dir: &Path) -> u64 {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return 0;
+        };
+        entries
+            .flatten()
+            .filter_map(|entry| {
+                let meta = entry.metadata().ok()?;
+                Some(if meta.is_dir() {
+                    lengths(&entry.path())
+                } else {
+                    meta.len()
+                })
+            })
+            .sum()
+    }
+    fn measure<T>(root: &Path, label: &str, op: impl FnOnce() -> T) -> T {
+        let baseline = lengths(root);
+        let (stop, rx) = std::sync::mpsc::channel::<()>();
+        std::thread::scope(|scope| {
+            let sampler = scope.spawn(move || {
+                let mut peak = baseline;
+                while rx
+                    .recv_timeout(Duration::from_millis(2))
+                    .is_err_and(|e| e == std::sync::mpsc::RecvTimeoutError::Timeout)
+                {
+                    peak = peak.max(lengths(root));
+                }
+                peak.max(lengths(root))
+            });
+            let start = Instant::now();
+            let result = op();
+            let elapsed = start.elapsed();
+            drop(stop);
+            let extra = sampler.join().unwrap() - baseline;
+            eprintln!(
+                "{label}: {elapsed:?}, sampled extra {:.2} MiB",
+                extra as f64 / 1048576.0
+            );
+            result
+        })
+    }
+    fn receipts(store: &ProjectStore, state: &str) -> (usize, usize) {
+        store.connection.query_row("SELECT count(*), sum(length(request_id)+length(result)+length(fingerprint)+length(committed_at)+length(state))
+            FROM mutation_receipts WHERE state=?1 AND request_id LIKE 'daea0000-%'",[state],|row|Ok((row.get(0)?,row.get(1)?))).unwrap()
+    }
+    let (root, mut store, id) = protected_checkpoint_fixture();
+    store
+        .register_asset_bytes_with_options(
+            upload_input(&id, "large.bin", "application/octet-stream"),
+            vec![42; 32 * 1024 * 1024],
+            None,
+            None,
+        )
+        .unwrap();
+    let mut revision = store.list_documents(id.clone()).unwrap()[0]
+        .revision
+        .clone();
+    for i in 0..1000 {
+        let request = format!("daea0000-0000-4000-8000-{i:012}");
+        revision = store
+            .save_entry_with_options(
+                SaveEntry {
+                    document: SaveDocument {
+                        entity_id: id.clone(),
+                        body: format!("Edit {i}"),
+                        format: None,
+                    },
+                    fields: vec![],
+                },
+                Some(&revision),
+                Some(&request),
+            )
+            .unwrap()
+            .document_revision;
+    }
+    store.flush_checkpoint("benchmark baseline").unwrap();
+    let completed = receipts(&store, "completed");
+    let out = root.join(".daena/backups");
+    measure(&root, "recovery backup", || {
+        store.recovery_backup_to(&out).unwrap()
+    });
+    measure(&root, "portable backup", || {
+        store.portable_backup_to(&out).unwrap()
+    });
+    let payload = serde_json::to_string(&store.export_snapshot().unwrap()).unwrap();
+    measure(&root, "replace snapshot", || {
+        store.restore_payload(&payload).unwrap()
+    });
+    let invalidated = receipts(&store, "invalidated");
+    assert_eq!((completed.0, invalidated.0), (1000, 1000));
+    eprintln!(
+        "1000 receipt text lengths: {} completed, {} invalidated",
+        completed.1, invalidated.1
+    );
+    store.flush_checkpoint("after replacement").unwrap();
+    std::fs::write(
+        root.join(format!("entities/{id}/document.md")),
+        b"External edit\n",
+    )
+    .unwrap();
+    let review = measure(&root, "review", || store.review_checkpoint().unwrap());
+    measure(&root, "preserve both and apply external", || {
+        store
+            .resolve_checkpoint(&review.token, CheckpointChoice::External)
+            .unwrap()
+    });
+    store.flush_checkpoint("resolved").unwrap();
+    assert_eq!(store.list_documents(id).unwrap()[0].body, "External edit\n");
+    drop(store);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+#[ignore = "manual mixed entry checkpoint and watcher benchmark"]
+fn checkpoint_delta_batch_benchmark() {
+    use std::time::Instant;
+    let (root, mut store, id) = protected_checkpoint_fixture();
+    store
+        .export_worker
+        .take()
+        .unwrap()
+        .stop_without_drain()
+        .unwrap();
+    store.suppress_sync.set(true);
+    let mut ids = vec![id];
+    for i in 1..100 {
+        let id = store
+            .create_entity(CreateEntity {
+                name: format!("Other {i}"),
+                entity_type: None,
+            })
+            .unwrap()
+            .id;
+        checkpoint_delta_edit(&store, &id, "Initial");
+        ids.push(id);
+    }
+    for id in &ids[..8] {
+        store
+            .set_field(inspector_value(id, "profile", "rank", 0))
+            .unwrap();
+    }
+    store.flush_checkpoint("baseline").unwrap();
+    let known = BTreeSet::from([format!("entities/{}/document.md", ids[0])]);
+    let mut full = Vec::new();
+    let mut incremental = Vec::new();
+    let mut initial = Vec::new();
+    let mut event = Vec::new();
+    for n in 1..=40 {
+        for id in &ids[..8] {
+            checkpoint_delta_edit(&store, id, &format!("Batch {n}"));
+            store
+                .set_field(inspector_value(id, "profile", "rank", n))
+                .unwrap();
+        }
+        assert!(store.checkpoint_delta().unwrap().is_some());
+        let times = if n % 2 == 0 {
+            store
+                .connection
+                .execute("DELETE FROM checkpoint_base", [])
+                .unwrap();
+            &mut full
+        } else {
+            &mut incremental
+        };
+        let start = Instant::now();
+        store.flush_checkpoint("publish batch").unwrap();
+        times.push(start.elapsed());
+        if n % 2 == 1 {
+            let mut watch = CheckpointWatch::default();
+            let start = Instant::now();
+            watch
+                .verify(
+                    &ProjectStore::open_read_only(&root).unwrap(),
+                    &BTreeSet::from(["checkpoint.json".into()]),
+                )
+                .unwrap();
+            initial.push(start.elapsed());
+            let start = Instant::now();
+            watch
+                .verify(&ProjectStore::open_read_only(&root).unwrap(), &known)
+                .unwrap();
+            event.push(start.elapsed());
+        }
+    }
+    report_checkpoint_latency("8 documents + 8 inspector namespaces / 100, full", full);
+    report_checkpoint_latency(
+        "8 documents + 8 inspector namespaces / 100, incremental",
+        incremental,
+    );
+    report_checkpoint_latency("initial watcher verification", initial);
+    report_checkpoint_latency("one known watcher path", event);
+    drop(store);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+#[ignore = "manual save and checkpoint latency benchmark"]
+fn save_checkpoint_latency_benchmark() {
+    use std::time::Instant;
+
+    fn measure<T>(samples: &mut Vec<Duration>, op: impl FnOnce() -> T) -> T {
+        let start = Instant::now();
+        let result = op();
+        samples.push(start.elapsed());
+        result
+    }
+    for (entries, mib) in [(100, 0), (1, 32)] {
+        let (root, mut store, id) = protected_checkpoint_fixture();
+        for i in 1..entries {
+            let other = store
+                .create_entity(CreateEntity {
+                    name: format!("Other {i}"),
+                    entity_type: None,
+                })
+                .unwrap();
+            store
+                .save_document(SaveDocument {
+                    entity_id: other.id,
+                    body: "Other text".into(),
+                    format: None,
+                })
+                .unwrap();
+        }
+        let asset = (mib > 0).then(|| {
+            store
+                .register_asset_bytes_with_options(
+                    upload_input(&id, "large.bin", "application/octet-stream"),
+                    vec![0x5a; mib * 1024 * 1024],
+                    None,
+                    None,
+                )
+                .unwrap()
+        });
+        let manuscript = "A short line of manuscript text.\n".repeat(5120);
+        store
+            .save_document(SaveDocument {
+                entity_id: id.clone(),
+                body: manuscript.clone(),
+                format: None,
+            })
+            .unwrap();
+        store.flush_checkpoint("warm up").unwrap();
+        let mut revision = store.list_documents(id.clone()).unwrap()[0]
+            .revision
+            .clone();
+        let (mut save, mut dirty, mut clean, mut startup, mut portable, mut runtime) =
+            Default::default();
+        let handle = store.checkpoint_handle().unwrap();
+        for n in 0..20 {
+            let input = SaveEntry {
+                document: SaveDocument {
+                    entity_id: id.clone(),
+                    body: format!("{manuscript}Edit {n}"),
+                    format: None,
+                },
+                fields: vec![],
+            };
+            let request = Uuid::new_v4().to_string();
+            revision = measure(&mut save, || {
+                store
+                    .save_entry_with_options(input, Some(&revision), Some(&request))
+                    .unwrap()
+            })
+            .document_revision;
+            let g = measure(&mut dirty, || {
+                handle.flush_checkpoint("after edit").unwrap()
+            });
+            assert_eq!(
+                measure(&mut clean, || handle
+                    .flush_checkpoint("clean barrier")
+                    .unwrap()),
+                g
+            );
+            let (tree, _) = measure(&mut portable, || store.trusted_checkpoint(&root).unwrap());
+            assert_eq!(tree.content_generation, g);
+            if let Some(asset) = &asset {
+                let path = runtime_asset_path(&root, &asset.content_hash).unwrap();
+                let (hash, _) = measure(&mut runtime, || streamed_file_digest(&path).unwrap());
+                assert_eq!(hash, asset.content_hash);
+            }
+        }
+        drop(handle);
+        for _ in 0..20 {
+            drop(store);
+            store = measure(&mut startup, || {
+                let opened = ProjectStore::open_directory(&root).unwrap();
+                opened
+                    .checkpoint_handle()
+                    .unwrap()
+                    .flush_checkpoint("startup")
+                    .unwrap();
+                opened
+            });
+        }
+        assert_eq!(store.list_documents(id).unwrap()[0].revision, revision);
+        eprintln!(
+            "20 samples, {entries} entries, {mib} MiB attachment, {} byte body",
+            manuscript.len()
+        );
+        report_checkpoint_latency("entry acknowledgement", save);
+        report_checkpoint_latency("edited checkpoint", dirty);
+        report_checkpoint_latency("clean checkpoint", clean);
+        report_checkpoint_latency("open + checkpoint", startup);
+        report_checkpoint_latency("single portable verification", portable);
+        if asset.is_some() {
+            report_checkpoint_latency("single runtime asset verification", runtime);
+        }
+        drop(store);
+        std::fs::remove_dir_all(root).unwrap();
+    }
 }
 
 #[test]

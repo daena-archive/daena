@@ -211,11 +211,33 @@ The portable paths, sizes and hashes must match that inventory. A missing
 inventory on a live project, an extra file under a portable root or a changed
 document blocks export. This check also applies to automatic retries on open.
 
-Daena renders the complete snapshot and verifies runtime asset bytes against
-their declared sizes and hashes. It checks each target against its previous
-hash or expected absence before installation. A stale attachment must also
-match a path and hash in the previous entity asset records. Purge removes
-only empty entity and field directories. An unexpected file can block purge.
+A clean barrier can verify the inventory and runtime attachments without
+rendering the project again. Consecutive document saves, first notes on
+existing entries and inspector edits can share one incremental export.
+Daena writes each affected document and field namespace from the same
+snapshot, preserving untouched keys and removing an empty field file.
+The database epoch, exported generation, inventory digest and tracked
+edits must account for the entire change. Other changes, incomplete
+tracking and retries after failure use a full render. A newer save that
+overlaps publication stays pending.
+
+On local APFS and eligible Linux ext, XFS and Btrfs volumes, Daena can
+reuse a verified hash when the device, file identity, size, modification
+time and change time still match. This includes both copies of an unchanged
+attachment. Directory metadata allows Daena to skip recursive enumeration
+or check just the affected entries. Cold, uncertain or unsupported identities
+require reading the files. The disposable index is bound to the runtime
+epoch and acknowledged inventory. It can be rebuilt from verified bytes.
+
+A same-size edit with a restored modification time still changes the file
+identity or change time on supported storage. Silent corruption that leaves
+all metadata unchanged can evade these quick checks. Recovery, explicit
+portable review and rebuild continue to check bytes independently.
+Every replacement and removal still checks the previous bytes or expected
+absence at installation.
+A stale attachment must also match a path and hash in the previous entity
+asset records. Purge removes only empty entity and field directories.
+An unexpected file can block purge.
 
 ### Installation and interruption
 
@@ -339,11 +361,14 @@ Portable rendering, hashing, copying, Git, AI indexing, and event emission
 must not become hidden mutation or reconciliation work. A filesystem watcher,
 if enabled, watches only portable roots, excludes `.daena`, `.git`, temporary
 and editor paths, and reports possible portable changes to the UI. The
-callback only queues paths. A separate worker checks the recorded inventory
-after subscribing and retains notifications while export is pending.
-Changes to `checkpoint.json` itself also trigger verification. A consistent
-external replacement still requires review when its inventory differs
-from the digest recorded in SQLite.
+callback queues paths for a separate worker. After subscribing, the worker
+checks the inventory again to cover edits between startup and registration.
+It retains events during pending exports. Known file events check the named
+files against the acknowledged inventory. Changes to the inventory,
+directories or unknown paths trigger a broader check. A missed-event
+warning, a full queue or more than 256 pending paths requires a full byte
+verification once export settles. A consistent external replacement still
+requires review when its inventory differs from the digest recorded in SQLite.
 
 ## 8. Git, backups, plugins, and derived data
 

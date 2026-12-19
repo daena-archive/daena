@@ -91,7 +91,7 @@ struct Recovery {
     automatic: Option<String>,
 }
 
-fn asset_inventory(connection: &Connection) -> Result<Vec<(String, i64)>, CoreError> {
+pub(super) fn asset_inventory(connection: &Connection) -> Result<Vec<(String, i64)>, CoreError> {
     let mut query = connection.prepare("SELECT DISTINCT content_hash,size FROM assets")?;
     let rows = query.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
     Ok(rows.collect::<Result<_, _>>()?)

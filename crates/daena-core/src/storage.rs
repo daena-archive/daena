@@ -247,6 +247,29 @@ pub(crate) fn checkpoint_manifest_from_sources(
 }
 
 pub fn validate_checkpoint(root: &Path, checkpoint: &CheckpointManifest) -> Result<(), CoreError> {
+    validate_checkpoint_membership(root, checkpoint, &mut |_| {})?;
+    for expected in &checkpoint.files {
+        let path = normalized_project_path(root, &expected.path)?;
+        let size = fs::metadata(&path)
+            .map_err(|error| codec_error(&path, "checkpoint.metadata", error))?
+            .len();
+        if size != expected.size || digest_file(&path)? != expected.sha256 {
+            return Err(codec_error(
+                &path,
+                "checkpoint.digest",
+                "checkpoint file size or digest does not match",
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Record directory identity before enumeration, including empty folders.
+pub(crate) fn validate_checkpoint_membership(
+    root: &Path,
+    checkpoint: &CheckpointManifest,
+    visit: &mut dyn FnMut(&Path),
+) -> Result<(), CoreError> {
     let checkpoint_path = root.join(CHECKPOINT_MANIFEST_FILE);
     checkpoint.validate(&checkpoint_path)?;
     validate_canonical_layout(root)?;
@@ -260,33 +283,45 @@ pub fn validate_checkpoint(root: &Path, checkpoint: &CheckpointManifest) -> Resu
             "checkpoint project ID does not match project.json",
         ));
     }
-    let actual = collect_canonical_sources(root)?;
-    if actual.len() != checkpoint.files.len() {
+    let actual = collect_canonical_paths(root, visit)?;
+    check_membership(root, &actual, &checkpoint.files)
+}
+
+/// A document or inspector replacement changes the enclosing directories.
+/// Apply the same layout, symlink and inventory checks to just that entry.
+pub(crate) fn validate_checkpoint_entity(
+    root: &Path,
+    checkpoint: &CheckpointManifest,
+    dir: &str,
+    visit: &mut dyn FnMut(&Path),
+) -> Result<(), CoreError> {
+    let path = normalized_project_path(root, dir)?;
+    validate_entity_directory(root, &path)?;
+    let mut actual = Vec::new();
+    collect_files(&path, &mut actual, visit)?;
+    let prefix = format!("{dir}/");
+    let start = checkpoint.files.partition_point(|f| f.path < prefix);
+    let candidates = &checkpoint.files[start..];
+    let len = candidates.partition_point(|f| f.path.starts_with(&prefix));
+    check_membership(root, &actual, &candidates[..len])
+}
+
+fn check_membership(
+    root: &Path,
+    actual: &[PathBuf],
+    files: &[CheckpointFile],
+) -> Result<(), CoreError> {
+    if actual.len() != files.len()
+        || actual
+            .iter()
+            .zip(files)
+            .any(|(path, expected)| path.strip_prefix(root).ok() != Some(Path::new(&expected.path)))
+    {
         return Err(codec_error(
-            &checkpoint_path,
+            &root.join(CHECKPOINT_MANIFEST_FILE),
             "checkpoint.files",
             "checkpoint file inventory does not match the portable tree",
         ));
-    }
-    for (actual, expected) in actual.iter().zip(&checkpoint.files) {
-        if actual.path != expected.path {
-            return Err(codec_error(
-                &checkpoint_path,
-                "checkpoint.files",
-                format!("unexpected checkpoint path {}", actual.path),
-            ));
-        }
-        let path = normalized_project_path(root, &expected.path)?;
-        let size = fs::metadata(&path)
-            .map_err(|error| codec_error(&path, "checkpoint.metadata", error))?
-            .len();
-        if size != expected.size || actual.content_hash != expected.sha256 {
-            return Err(codec_error(
-                &path,
-                "checkpoint.digest",
-                "checkpoint file size or digest does not match",
-            ));
-        }
     }
     Ok(())
 }
@@ -831,7 +866,7 @@ pub fn write_canonical_project(
             .iter()
             .filter(|((id, _, _), _)| id == &entity.id)
         {
-            let path = fields_dir.join(format!("{plugin_id}--{namespace}.json"));
+            let path = fields_dir.join(field_filename(plugin_id, namespace)?);
             if entity_id != &entity.id {
                 continue;
             }
@@ -1023,6 +1058,7 @@ pub(crate) fn write_canonical_entity(
     clear_json_files(&fields_dir)?;
     let mut grouped = BTreeMap::<(String, String), FieldsFile>::new();
     for field in fields {
+        validate_component(&field.key, &fields_dir, "field.key")?;
         let owner = owners
             .get(&field.namespace)
             .cloned()
@@ -1034,7 +1070,7 @@ pub(crate) fn write_canonical_entity(
     }
     for ((owner, namespace), fields) in grouped {
         write_json(
-            &fields_dir.join(format!("{owner}--{namespace}.json")),
+            &fields_dir.join(field_filename(&owner, &namespace)?),
             &fields,
         )?;
     }
@@ -1305,7 +1341,7 @@ pub fn read_canonical_project_with_project_records(
                             "field files must use .json",
                         ));
                     }
-                    let stem = filename.trim_end_matches(".json");
+                    let stem = filename.strip_suffix(".json").unwrap();
                     let mut parts = stem.split("--");
                     let plugin_id = parts.next().unwrap_or_default();
                     let namespace = parts.next().unwrap_or_default();
@@ -1650,7 +1686,14 @@ pub fn read_canonical_project_with_project_records(
     })
 }
 
-fn validate_canonical_layout(root: &Path) -> Result<(), CoreError> {
+#[cfg(test)]
+thread_local! {
+    pub(crate) static LAYOUT_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+pub(crate) fn validate_canonical_layout(root: &Path) -> Result<(), CoreError> {
+    #[cfg(test)]
+    LAYOUT_SCANS.with(|count| count.set(count.get() + 1));
     for relative in ["project.json", "entities", "plugins", "assets"] {
         let path = root.join(relative);
         let metadata = match fs::symlink_metadata(&path) {
@@ -1878,7 +1921,7 @@ fn validate_asset_directory(root: &Path, relative: &Path) -> Result<(), CoreErro
 }
 
 fn collect_canonical_sources(root: &Path) -> Result<Vec<CanonicalSource>, CoreError> {
-    collect_canonical_paths(root)?
+    collect_canonical_paths(root, &mut |_| {})?
         .into_iter()
         .map(|path| {
             let relative = path
@@ -1894,12 +1937,15 @@ fn collect_canonical_sources(root: &Path) -> Result<Vec<CanonicalSource>, CoreEr
         .collect()
 }
 
-fn collect_canonical_paths(root: &Path) -> Result<Vec<PathBuf>, CoreError> {
+fn collect_canonical_paths(
+    root: &Path,
+    visit: &mut dyn FnMut(&Path),
+) -> Result<Vec<PathBuf>, CoreError> {
     let mut paths = Vec::new();
     for relative in ["project.json", "entities", "plugins", "assets"] {
         let path = normalized_project_path(root, relative)?;
         if path.is_dir() {
-            collect_files(root, &path, &mut paths)?;
+            collect_files(&path, &mut paths, visit)?;
         } else if path.is_file() && relative == "project.json" {
             paths.push(path);
         }
@@ -1912,7 +1958,12 @@ fn collect_canonical_paths(root: &Path) -> Result<Vec<PathBuf>, CoreError> {
     Ok(paths)
 }
 
-fn collect_files(root: &Path, directory: &Path, paths: &mut Vec<PathBuf>) -> Result<(), CoreError> {
+fn collect_files(
+    directory: &Path,
+    paths: &mut Vec<PathBuf>,
+    visit: &mut dyn FnMut(&Path),
+) -> Result<(), CoreError> {
+    visit(directory);
     let mut entries = fs::read_dir(directory)
         .map_err(|error| codec_error(directory, "source.read", error))?
         .collect::<Result<Vec<_>, _>>()
@@ -1934,9 +1985,8 @@ fn collect_files(root: &Path, directory: &Path, paths: &mut Vec<PathBuf>) -> Res
             ));
         }
         if metadata.is_dir() {
-            collect_files(root, &path, paths)?;
+            collect_files(&path, paths, visit)?;
         } else if metadata.is_file() {
-            let _ = root;
             paths.push(path);
         }
     }
@@ -1997,6 +2047,20 @@ pub fn normalized_project_path(root: &Path, relative: &str) -> Result<PathBuf, C
     Ok(root.join(path))
 }
 
+pub(crate) fn field_filename(owner: &str, namespace: &str) -> Result<String, CoreError> {
+    for (part, label) in [(owner, "fields.plugin-id"), (namespace, "fields.namespace")] {
+        validate_component(part, Path::new("fields"), label)?;
+        if part.contains("--") || (part == owner && part.ends_with('-')) {
+            return Err(codec_error(
+                Path::new("fields"),
+                label,
+                "ambiguous field filename",
+            ));
+        }
+    }
+    Ok(format!("{owner}--{namespace}.json"))
+}
+
 pub(crate) fn namespace_owners(
     snapshot: &ProjectSnapshot,
 ) -> Result<BTreeMap<String, String>, CoreError> {
@@ -2027,7 +2091,7 @@ pub(crate) fn namespace_owners(
     Ok(owners)
 }
 
-fn validate_component(value: &str, path: &Path, code: &str) -> Result<(), CoreError> {
+pub(crate) fn validate_component(value: &str, path: &Path, code: &str) -> Result<(), CoreError> {
     if value.is_empty()
         || value == "."
         || value == ".."

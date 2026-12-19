@@ -35,6 +35,9 @@ struct ModuleSchemaOverlayReceipt {
 
 mod assets;
 mod checkpoint;
+mod checkpoint_delta;
+mod checkpoint_index;
+pub use checkpoint_index::CheckpointWatch;
 mod conflicts;
 pub use conflicts::{CheckpointChoice, CheckpointReview};
 mod fields;

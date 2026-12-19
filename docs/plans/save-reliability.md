@@ -254,9 +254,9 @@ and [backup contracts](../storage/STORAGE.md#portable-and-recovery-backups).
 
 Automatic cleanup skips unknown ownership, damaged data and external
 staging. Review old copies using the [retention guidance](../storage/STORAGE.md#recovery-retention).
-Verification re-reads stored bytes and holds the project writer. Phase 4
-should measure this cost before reducing any checks. Filesystem writes
-after final verification remain possible.
+Verification re-reads stored bytes and holds the project writer. The
+[review and backup measurements](#review-backup-and-receipt-costs) support
+keeping those checks. Writes after final verification remain possible.
 
 ## Cross-phase review before Phase 4
 
@@ -281,28 +281,95 @@ metadata still needs independent recovery. Preserve its original directory.
 
 ## Phase 4 — Reduce save and checkpoint cost
 
-After correctness checks are in place, measure document acknowledgement,
-startup, clean barriers and asset-heavy export. A small edit currently causes
-whole-project rendering and repeated asset hashing. Watcher startup verifies
-the inventory with streamed reads. Cleanup now targets stale entity
-directories. The Phase 2 checks read the portable tree before and after
-installation. On the local macOS test build, three text edits with one
-unchanged 32 MiB attachment took 223–349 ms each to checkpoint. Separate
-inventory scans took 62–95 ms. Editor acknowledgement and p95 need separate
-measurements. Measure each verification pass before optimizing it.
+### Measured behavior
 
-Evaluate transactional dirty-path tracking, reuse of verified immutable asset
-hashes, clean barrier shortcuts, indexed membership checks, bounded watcher
-reads and receipt retention. Include the cost of checking runtime assets
-during review, staging a database for snapshot replacement and retaining
-invalidated IDs. Any pruning policy must still reject a delayed first write
-after restore. Preserve a full deterministic export as a
-reference. Compare incremental and full inventories under concurrent edits.
-Proposed targets on representative hardware are p95 below 100 ms for normal
-document saves and below 50 ms for clean barriers, zero unchanged asset bytes
-reread on a normal text export, no full scan on normal clean open and a
-two-second background idle delay. Define fixture sizes and hardware before
-making these release thresholds.
+The [checkpoint contract](../storage/STORAGE.md#5-checkpoint-export)
+covers incremental entry saves, verification and full export fallback.
+The proposed local p95 targets are under 100 ms for a normal runtime
+save and under 50 ms for a clean barrier. Both fixtures meet those
+targets. Export is separate from acknowledgement and the two-second
+background idle delay.
+
+These are p95 milliseconds over 20 warm samples per operation on an Apple
+M4 Pro with 24 GiB of memory, local APFS, macOS 27.2.1 and the Cargo test
+profile. Each project has a 165 KiB Markdown document. One adds 99 short
+documents, the other a single unchanged 32 MiB attachment.
+
+| Operation | 100 entries, baseline → current | With attachment, baseline → current |
+| --- | ---: | ---: |
+| Revision-checked SQLite acknowledgement | 3.3 → 3.1 | 3.4 → 2.6 |
+| Checkpoint after one document edit | 147.3 → 45.4 | 240.7 → 42.6 |
+| Clean checkpoint barrier | 107.5 → 7.6 | 197.8 → 6.0 |
+| Reopen and complete the startup barrier | 119.0 → 19.3 | 203.2 → 18.0 |
+| Independent full portable verification | 17.8 → 18.8 | 62.0 → 17.3 |
+
+The separate runtime attachment verification fell from 67.4 to 15.2 ms
+with Apple Silicon SHA-256 acceleration. Full verification still scales
+with attachment size. On warm APFS, counters showed zero unchanged
+attachment bytes read during text and inspector exports, no recursive
+layout scans on clean reopen or initial watcher verification, and one
+inventory file checked for one known event. Startup still reads project
+metadata and the inventory and checks file and directory identities.
+This work scales with path count. Missing or damaged hints require fresh
+verification.
+
+For eight short documents and eight inspector namespaces changed together
+in a 100-entry project, incremental publication took 256 ms at p95 against
+359 ms for alternating forced full exports. Installing 16 changed files
+still takes substantially longer than publishing one. The initial watcher
+check took 4.3 ms and a known path took 0.8 ms at p95, including opening
+a read-only connection. These timings exclude OS event delivery, watcher
+registration, editor debounce, IPC and rendering. Repeat
+`save_checkpoint_latency_benchmark` and `checkpoint_delta_batch_benchmark`
+serially on an idle machine. These small samples establish local comparisons
+only.
+
+### Correctness checks
+
+- A full render after mixed edits produced no replacements. Rebuilding
+  after deleting `.daena/` retained first and subsequent notes, attachments,
+  untouched fields, namespace ownership and last-key removal.
+- An overlapping writer kept its newer edit pending. Incomplete tracking,
+  structural changes and export failures forced full rendering. A failed
+  acknowledgement rolled back the mixed publication, including the marker.
+- Same-size damage with restored modification times to either attachment
+  copy blocked clean and dirty barriers. Changed paths, a symlink swap on
+  reopen, unsafe field names, marker changes and extra files were detected.
+  The watcher retained pending events and required full verification after
+  overflow. The post-subscription check still covers the registration gap.
+
+### Review, backup and receipt costs
+
+One local `checkpoint_review_space_benchmark` with a 32 MiB attachment and
+1,000 entry saves measured core call duration and peak additional logical
+file lengths during each call. Review took 82 ms with no observed growth.
+Preserving both copies and applying the external version took 441 ms and
+98 MiB. Allow room for the two versions and recovery data. A recovery
+backup took 56 ms and 33 MiB, a portable backup 145 ms and 32 MiB, and
+snapshot replacement with its rollback archive 100 ms and 34 MiB.
+These are individual measurements. Sampling every two milliseconds can
+miss short-lived files and counts hard-linked names separately. Neither
+allocated disk blocks nor queueing time under contention was measured.
+Keep independent byte checks on these operations.
+
+The 1,000 completed receipt rows held 244,000 bytes of text. After snapshot
+replacement the invalidated rows held 81,000, excluding SQLite page and
+index overhead. Keep the IDs until a replacement can reject delayed
+first writes after restore. Age alone cannot establish that a retry is safe.
+
+### Verification carried into Phase 5
+
+- Repeat the core and editor measurements on packaged builds, representative
+  large projects and other supported platforms before setting release
+  thresholds. Include cold caches, coarse timestamps and unsupported volumes,
+  and separate the background idle delay from writer queueing and export.
+- Measure actual peak allocation and writer contention during concurrent
+  backup, review and restore with multi-gigabyte attachments. Check delayed
+  first writes and invalidated IDs before adopting any receipt budget.
+- Compare incremental and full inventories under interruption, directory
+  swaps and rollback on each supported filesystem. Include missing hints,
+  watcher overflow, timestamp collisions and independent byte verification
+  for damage that leaves metadata unchanged.
 
 ## Phase 5 — Failure and recovery matrix
 

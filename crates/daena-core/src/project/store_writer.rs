@@ -1,4 +1,5 @@
 // Mutation transactions and receipts.
+use super::checkpoint_index::VerifiedIndex;
 use super::*;
 
 impl ProjectStore {
@@ -90,7 +91,7 @@ impl ProjectStore {
         target_generation: Generation,
         reviewed: Option<(crate::storage::CheckpointManifest, Option<String>)>,
     ) -> Result<usize, CoreError> {
-        Self::install_snapshot(
+        let (count, index, digest) = Self::install_snapshot(
             root,
             manifest,
             snapshot,
@@ -107,7 +108,9 @@ impl ProjectStore {
                 }
             },
             |digest| self.record_checkpoint(target_generation, digest, true),
-        )
+        )?;
+        index.persist(self, target_generation, &digest);
+        Ok(count)
     }
 
     // The final SQLite operation must either acknowledge the installed tree
@@ -121,7 +124,8 @@ impl ProjectStore {
         baseline: impl FnOnce()
             -> Result<(crate::storage::CheckpointManifest, Option<String>), CoreError>,
         finish: impl FnOnce(&str) -> Result<(), CoreError>,
-    ) -> Result<usize, CoreError> {
+    ) -> Result<(usize, VerifiedIndex, String), CoreError> {
+        let mut index = VerifiedIndex::new(root);
         manifest.validate(&root.join("project.json"))?;
         let mut transaction = crate::sync::SyncExporter::begin(root, &Uuid::new_v4().to_string())?;
         let (previous, manifest_hash) = baseline()?;
@@ -143,13 +147,8 @@ impl ProjectStore {
                 continue;
             }
             let source = runtime_asset_path(root, &asset.content_hash)?;
-            let (runtime_hash, runtime_size) = streamed_file_digest(&source)?;
-            if runtime_hash != asset.content_hash || runtime_size != asset.size {
-                return Err(CoreError::Conflict(format!(
-                    "runtime asset bytes do not match metadata for {}",
-                    asset.path
-                )));
-            }
+            let relative = format!(".daena/{}", recovery::asset_path(&asset.content_hash)?);
+            index.verify_file(root, &relative, &asset.content_hash, asset.size as u64)?;
             let portable_hash = previous_hashes.get(asset.path.as_str()).copied().cloned();
             if portable_hash.as_deref() != Some(asset.content_hash.as_str()) {
                 transaction.stage_file_with_expected(&asset.path, &source, portable_hash)?;
@@ -158,7 +157,7 @@ impl ProjectStore {
             current_path_set.insert(asset.path.clone());
             current_sources.push(crate::storage::CanonicalSource {
                 path: asset.path.clone(),
-                content_hash: runtime_hash,
+                content_hash: asset.content_hash.clone(),
                 format_version: crate::storage::PROJECT_FORMAT_VERSION,
             });
         }
@@ -227,7 +226,28 @@ impl ProjectStore {
             &current_sources,
             |path| transaction.pending_path(path),
         )?;
-        let bytes = crate::storage::canonical_json_bytes(&checkpoint)?;
+        let (count, digest) = Self::publish_checkpoint(
+            root,
+            transaction,
+            &checkpoint,
+            manifest_hash,
+            stale_dirs,
+            &mut index,
+            finish,
+        )?;
+        Ok((count, index, digest))
+    }
+
+    pub(super) fn publish_checkpoint(
+        root: &Path,
+        mut transaction: crate::sync::SyncExporter,
+        checkpoint: &crate::storage::CheckpointManifest,
+        manifest_hash: Option<String>,
+        stale_dirs: Vec<&str>,
+        index: &mut VerifiedIndex,
+        finish: impl FnOnce(&str) -> Result<(), CoreError>,
+    ) -> Result<(usize, String), CoreError> {
+        let bytes = crate::storage::canonical_json_bytes(checkpoint)?;
         let digest = digest_bytes(&bytes);
         let expected_hash = format!("sha256:{digest}");
         let marker = crate::storage::CHECKPOINT_MANIFEST_FILE;
@@ -237,7 +257,7 @@ impl ProjectStore {
         let applied = transaction.commit_logged(
             &project_database_path(root),
             || {
-                crate::storage::validate_checkpoint(root, &checkpoint)?;
+                index.verify_tree(root, checkpoint)?;
                 if crate::sync::hash_path(root, marker)?.as_ref() != Some(&expected_hash) {
                     return Err(CoreError::Conflict(
                         "checkpoint.json changed during export".into(),
@@ -261,7 +281,8 @@ impl ProjectStore {
             },
             || finish(&digest),
         )?;
-        Ok(applied.len())
+        index.after_install(root, checkpoint, &applied);
+        Ok((applied.len(), digest))
     }
 
     pub(super) fn render_checkpoint(
@@ -370,6 +391,9 @@ impl ProjectStore {
             return Err(CoreError::Conflict(format!(
                 "cannot acknowledge checkpoint generation {generation}"
             )));
+        }
+        if exported {
+            Self::reset_checkpoint_delta(&transaction)?;
         }
         transaction.commit()?;
         Ok(())

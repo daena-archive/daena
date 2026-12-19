@@ -1,5 +1,33 @@
 // Portable filesystem events are hints. The recorded checkpoint decides whether they are external.
 use super::*;
+use daena_core::{CheckpointWatch, CHECKPOINT_MANIFEST_FILE};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+const MAX_BATCHES: usize = 32;
+const MAX_PATHS: usize = 256;
+
+#[derive(Default)]
+pub(super) struct PendingChanges {
+    pub(super) paths: BTreeSet<String>,
+    pub(super) rescan: bool,
+    watch: CheckpointWatch,
+}
+
+impl PendingChanges {
+    pub(super) fn extend(&mut self, paths: BTreeSet<String>) {
+        if !self.rescan {
+            self.paths.extend(paths);
+        }
+        if self.paths.len() > MAX_PATHS {
+            self.require_rescan();
+        }
+    }
+
+    fn require_rescan(&mut self) {
+        self.rescan = true;
+        self.paths = BTreeSet::from([CHECKPOINT_MANIFEST_FILE.to_owned()]);
+    }
+}
 
 #[derive(Default)]
 pub(super) struct ProjectWatcher {
@@ -37,7 +65,9 @@ pub(super) fn start_project_watcher(
         .info()
         .ok_or_else(|| "project is not open".to_string())?;
     let (stop, receiver) = mpsc::channel();
-    let (event_sender, event_receiver) = mpsc::channel();
+    let (event_sender, event_receiver) = mpsc::sync_channel(MAX_BATCHES);
+    let overflow = Arc::new(AtomicBool::new(false));
+    let rescan = overflow.clone();
     let root = current_info(state)?
         .ok_or_else(|| "project is not open".to_string())?
         .root;
@@ -48,8 +78,7 @@ pub(super) fn start_project_watcher(
             let event = match event {
                 Ok(event) if !event.need_rescan() => event,
                 _ => {
-                    let _ =
-                        event_sender.send(vec![daena_core::CHECKPOINT_MANIFEST_FILE.to_owned()]);
+                    rescan.store(true, Ordering::Release);
                     return;
                 }
             };
@@ -59,9 +88,13 @@ pub(super) fn start_project_watcher(
                 .filter_map(|path| {
                     watched_portable_path(std::path::Path::new(&callback_root), &path)
                 })
-                .collect::<BTreeSet<_>>();
-            if !paths.is_empty() {
-                let _ = event_sender.send(paths.into_iter().collect::<Vec<_>>());
+                .take(MAX_PATHS + 1)
+                .collect::<Vec<_>>();
+            if paths.len() > MAX_PATHS
+                || (!paths.is_empty()
+                    && event_sender.try_send(paths.into_iter().collect()).is_err())
+            {
+                rescan.store(true, Ordering::Release);
             }
         },
         notify::Config::default(),
@@ -83,20 +116,24 @@ pub(super) fn start_project_watcher(
     thread::spawn(move || {
         // Check once after subscribing to cover the gap between startup
         // export and watch registration. Keep events across pending exports.
-        let mut pending = BTreeSet::from([daena_core::CHECKPOINT_MANIFEST_FILE.to_string()]);
+        let mut pending = PendingChanges::default();
+        pending.paths.insert(CHECKPOINT_MANIFEST_FILE.to_owned());
         loop {
             match event_receiver.recv_timeout(Duration::from_millis(350)) {
                 Ok(batch) => pending.extend(batch),
                 Err(mpsc::RecvTimeoutError::Timeout) => (),
                 Err(mpsc::RecvTimeoutError::Disconnected) => return,
             }
-            while let Ok(batch) = event_receiver.try_recv() {
+            for batch in event_receiver.try_iter().take(MAX_BATCHES) {
                 pending.extend(batch);
+            }
+            if overflow.swap(false, Ordering::AcqRel) {
+                pending.require_rescan();
             }
             if !matches!(receiver.try_recv(), Err(mpsc::TryRecvError::Empty)) {
                 return;
             }
-            if pending.is_empty() {
+            if pending.paths.is_empty() {
                 continue;
             }
             let Ok(Some(info)) = current_info(&watched_core) else {
@@ -123,19 +160,25 @@ pub(super) fn start_project_watcher(
 
 pub(super) fn check_pending_paths(
     root: &std::path::Path,
-    pending: &mut BTreeSet<String>,
+    pending: &mut PendingChanges,
     export_pending: bool,
 ) -> Option<BTreeSet<String>> {
-    if pending.is_empty() || export_pending {
+    if pending.paths.is_empty() || export_pending {
         return None;
     }
-    let current = portable_checkpoint_is_current(root);
-    let paths = std::mem::take(pending);
+    let paths = std::mem::take(&mut pending.paths);
+    let rescan = std::mem::take(&mut pending.rescan);
+    if rescan {
+        pending.watch = CheckpointWatch::default();
+    }
+    let current = ProjectStore::open_read_only(root).is_ok_and(|store| {
+        if rescan {
+            store.portable_matches_runtime()
+        } else {
+            pending.watch.verify(&store, &paths).is_ok()
+        }
+    });
     (!current).then_some(paths)
-}
-
-pub(super) fn portable_checkpoint_is_current(root: &std::path::Path) -> bool {
-    ProjectStore::open_read_only(root).is_ok_and(|store| store.portable_matches_runtime())
 }
 
 pub(super) fn watched_portable_path(

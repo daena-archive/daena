@@ -1,4 +1,7 @@
 import Map from "ol/Map.js";
+import Feature from "ol/Feature.js";
+import Point from "ol/geom/Point.js";
+import CircleStyle from "ol/style/Circle.js";
 import View from "ol/View.js";
 import VectorLayer from "ol/layer/Vector.js";
 import VectorSource from "ol/source/Vector.js";
@@ -65,6 +68,8 @@ export type MapAdapter = {
   setBackgroundVisible: (visible: boolean) => void;
   applyView: (center: [number, number], zoom: number, rotation?: number) => void;
   setZoom: (zoom: number) => void;
+  currentView: () => MapAdapterView;
+  markPoint: (point: [number, number] | null) => void;
   panBy: (dx: number, dy: number) => void;
   panCardinal: (x: number, y: number) => void;
   resetView: () => void;
@@ -312,22 +317,16 @@ export function createMapAdapter(
     const feature = featureAtPixel(map, registry, event.pixel);
     if (feature?.getId() !== undefined) session.onDoubleClick?.(String(feature.getId()));
   });
+  const currentView = (): MapAdapterView => ({
+    center: viewToAuthored(view.getCenter() ?? authoredToView(initialCenter, space), space),
+    zoom: view.getZoom() ?? 0,
+    rotation: view.getRotation() ?? 0,
+  });
   map.on("moveend", () => {
-    if (applyingView || ignoreNextMoveEnd) return;
-    const center = view.getCenter();
-    if (!center) return;
-    const authored = viewToAuthored(center, space);
-    session.onViewChange?.({
-      center: authored,
-      zoom: view.getZoom() ?? 0,
-      rotation: view.getRotation() ?? 0,
-    });
-    session.onCommand?.({
-      type: "set-view",
-      center: authored,
-      zoom: view.getZoom() ?? 0,
-      rotation: view.getRotation() ?? 0,
-    });
+    if (applyingView || ignoreNextMoveEnd || !view.getCenter()) return;
+    const next = currentView();
+    session.onViewChange?.(next);
+    session.onCommand?.({ type: "set-view", ...next });
   });
 
   backgrounds.sync(currentBackgrounds(), space, projection);
@@ -406,6 +405,17 @@ export function createMapAdapter(
       releaseViewGuard();
     },
     setZoom: (zoom) => view.setZoom(zoom),
+    currentView,
+    markPoint(point) {
+      previewSource.clear(true);
+      if (!point) return;
+      const marker = new Feature(new Point(authoredToView(point, space)));
+      marker.setStyle([
+        new Style({ image: new CircleStyle({ radius: 7, stroke: new Stroke({ color: "#142333", width: 5 }) }) }),
+        new Style({ image: new CircleStyle({ radius: 7, stroke: new Stroke({ color: "#fff7df", width: 2 }) }) }),
+      ]);
+      previewSource.addFeature(marker);
+    },
     panBy(dx, dy) {
       const center =
         view.getCenter() ?? authoredToView([(extent[0] + extent[2]) / 2, (extent[1] + extent[3]) / 2], space);

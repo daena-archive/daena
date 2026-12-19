@@ -7,6 +7,14 @@ export type NativeVectorSessionApi = {
 /** Each location owns a slot. A late unmount can only release its own registration. */
 export class NativeVectorSession {
   current: NativeVectorSessionApi | null = null;
+  // Only the first editor opened after creation inherits the inspected location.
+  previewLocation: { mapId: string; point: [number, number] } | null = null;
+
+  takePreviewLocation(mapId: string) {
+    const location = this.previewLocation;
+    this.previewLocation = null;
+    return location?.mapId === mapId ? location.point : null;
+  }
 
   registerNativeVectorSession(api: NativeVectorSessionApi) {
     this.current = api;

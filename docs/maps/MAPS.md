@@ -147,11 +147,40 @@ In **Maps → Generate physical world**, **Generate preview** uses the
 displayed settings and seed. **Reroll** in the same position tries a
 different seed with all other settings unchanged. Neither creates a map.
 
-- **World**, **Planet** and **Climate** stay in the same place as results
-  arrive. Switching panels preserves edits. World includes the seed and
-  its copy action. To reproduce a world, use that seed with the same
-  resolution, world preset and [planet settings](#planetary-configuration).
-  Climate changes how the visible world is displayed.
+- **World** and **Planet** keep their positions and edits when a preview
+  arrives. World includes the seed and its copy action. To reproduce a world,
+  use that seed with the same resolution, world preset and
+  [planet settings](#planetary-configuration).
+- The first preview fits the whole world and opens on **Terrain**. Hide
+  settings to enlarge the map. Drag or use the arrow keys to pan and use
+  **Fit world** to return to the overview. Changing a view or opening review
+  preserves a manually chosen position and zoom.
+- **View** switches between terrain and [climate views](#climate-biomes-and-storms).
+  Temperature, rainfall and wind offer annual values and both solstices.
+  Seasonal rainfall is the total for the solstice month. Wind arrows
+  follow the selected season in Wind and show the annual flow on other views.
+  **Layers** also controls inland water, ice on terrain and hazards.
+  **Legend** explains the active colours and symbols. Storm formation and
+  tracks are scaled to each world’s own peak. Compare annual storm counts
+  in **World stats** to judge how common storms are across worlds.
+- Terrain distinguishes seasonal sea ice from perennial sea ice and land
+  ice. Freeze shows land below 0 °C at one or both solstices, regardless
+  of which hemisphere is colder. That alone cannot establish year-round
+  ice cover. **Biomes** includes marine and inland water classes, even
+  when water overlays are hidden. A salt flat stays dry on terrain.
+- Select a point or focus the map and press Enter to inspect its centre.
+  **Details** shows local readings at those coordinates. **World stats**
+  summarises the whole preview. Switching views updates the reading in place.
+  A new seed fits the world and clears the location. Updating the same seed
+  keeps the location for comparison. View, season and layer preferences
+  survive either change and never trigger generation.
+- If a view fails to draw, the previous view stays selected. **Redraw
+  preview** retries that view without changing the seed. Review becomes
+  available once the displayed world has rendered successfully.
+- If a location is selected at creation, the new map centres on it once.
+  Studio opens its spot inspector there. At the poles the camera stays
+  within the projection while the reading uses the selected coordinates.
+  This creates no saved pin and leaves the map’s default view unchanged.
 - The preview reports the area above sea level on the generated world.
   For Custom worlds the caption also shows the land target used for that
   preview. Both values stay with the visible world while you edit a new target.
@@ -166,7 +195,8 @@ different seed with all other settings unchanged. Neither creates a map.
   generation starts. Regenerate an expired preview with the same inputs
   and review it again before creating the map.
 - **Review map…** opens the name and settings summary beside the map.
-  Escape or **Back to preview** returns to exploration and keeps the name.
+  Escape closes an open preview panel first. With panels closed, Escape or
+  **Back to preview** returns to exploration and keeps the name.
   Enter in the name field does not save. Only **Create map** accepts the
   reviewed world and opens it for authoring. When the save outcome is
   uncertain, **Check creation** looks for the original result before

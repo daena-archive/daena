@@ -1,3 +1,4 @@
+import { NativeVectorSession } from "../src/lib/maps/native-vector/session.ts";
 import assert from "node:assert/strict";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -26,13 +27,40 @@ Object.assign(globalThis, { window, document });
 for (const key of Object.getOwnPropertyNames(window)) {
   if (!(key in globalThis)) Object.defineProperty(globalThis, key, { configurable: true, get: () => window[key] });
 }
+let failPaint = false;
+let volcanoMarkers = 0;
 window.HTMLCanvasElement.prototype.getContext = function () {
-  return { canvas: this, createImageData: (w, h) => ({ data: new Uint8ClampedArray(w * h * 4) }), putImageData() {} };
+  if (failPaint) return null;
+  return {
+    canvas: this,
+    createImageData: (w, h) => ({ data: new Uint8ClampedArray(w * h * 4) }),
+    putImageData() {},
+    beginPath() {},
+    moveTo() {},
+    lineTo() {},
+    closePath() {},
+    fill() {
+      volcanoMarkers++;
+    },
+    stroke() {},
+  };
 };
-const { mount, unmount, flushSync, PhysicalMapEditor, ImageLayer } = await import(
+const { mount, unmount, flushSync, PhysicalMapEditor, ImageLayer, OlMap, View } = await import(
   pathToFileURL(resolve(outDir, "mapper.js")).href
 );
 // happy-dom has no layout. Supply the frame event only after OL has a loaded canvas.
+let map;
+const viewport = OlMap.prototype.getViewport;
+OlMap.prototype.getViewport = function () {
+  map = this;
+  return viewport.call(this);
+};
+let fits = 0;
+const fit = View.prototype.fit;
+View.prototype.fit = function (...args) {
+  fits++;
+  return fit.apply(this, args);
+};
 const once = ImageLayer.prototype.onceInternal;
 let holdFrame = true,
   frame;
@@ -54,6 +82,7 @@ const generated = [],
 let start, climate, save, receipt, readDraft;
 let ttl = 900000;
 let immediate = false;
+let mismatchedGrid = false;
 const done = (jobId) => ({
   jobId,
   state: "completed",
@@ -71,14 +100,52 @@ mockIPC(async (command, args) => {
     case "project_physical_status":
       return done(args.jobId);
     case "project_physical_preview":
-      return '{"type":"FeatureCollection","features":[]}';
+      assert.fail("a raster preview should not fetch hidden GeoJSON");
     case "project_physical_hydrology":
-      return { ...physicalContract.hydrology, width: 2, height: 1 };
+      return {
+        ...physicalContract.hydrology,
+        width: 2,
+        height: 1,
+        waterLevelMm: [0, 240000],
+        bathymetryMm: [1200000, 0],
+        islandId: [0xffff_ffff, 7],
+        iceCells: [false, false],
+      };
     case "project_physical_climate":
       if (climate) await climate.promise;
-      return { ...physicalContract.climate, width: 2, height: 1 };
+      return {
+        ...physicalContract.climate,
+        width: 2,
+        height: mismatchedGrid ? 2 : 1,
+        biomeLegend: [
+          { id: 5, name: "perennial sea ice", fill: "#eeeeee" },
+          { id: 19, name: "Grassland", fill: "#679544" },
+        ],
+        biomeClass: [5, 19],
+        temperatureCentiC: [-1000, 1500],
+        temperatureNhSummerCentiC: [-500, 2240],
+        temperatureNhWinterCentiC: [-2000, 740],
+        precipitationMmPerYear: [100, 1200],
+        precipitationNhSummerMm: [20, 920],
+        precipitationNhWinterMm: [80, 280],
+        windEastMilli: [0, 1300],
+        windNorthMilli: [0, 0],
+        windEastNhSummerMilli: [0, 1000],
+        windNorthNhSummerMilli: [0, 0],
+        aridityPpm: [0, 520000],
+        stormSuitabilityPpm: [150000, 0],
+        stormTrackPpm: [27000, 4000],
+        stormIntensityPpm: [45000, 0],
+        windEastNhWinterMilli: [0, 3200],
+        windNorthNhWinterMilli: [0, 0],
+      };
     case "project_physical_hazards":
-      return physicalContract.hazards;
+      return {
+        ...physicalContract.hazards,
+        metrics: { ...physicalContract.hazards.metrics, volcanicSourceCount: 1 },
+        earthquakeHazardPpm: [0, 10000],
+        volcanicHazardPpm: [0, 20000],
+      };
     case "project_physical_preview_loaded":
       return ttl;
     case "project_physical_cancel":
@@ -130,11 +197,12 @@ const wait = async (predicate) => {
 };
 const ready = () => wait(() => !button("Review map…").disabled);
 const caption = () => query(".physical-status-progress").textContent;
+const session = new NativeVectorSession();
 const mountEditor = () =>
   mount(PhysicalMapEditor, {
     target: document.body,
     props: {
-      session: {},
+      session,
       registerDraft: (read) => {
         readDraft = read;
         return () => (readDraft = null);
@@ -148,7 +216,7 @@ assert(button("Review map…").disabled);
 assert(!button("Create map"));
 assert.deepEqual(
   [...document.querySelectorAll(".switcher button")].map((b) => b.textContent.trim()),
-  ["World", "Planet", "Climate"],
+  ["World", "Planet"],
 );
 assert.equal(button("World").getAttribute("aria-pressed"), "true");
 edit("Seed", "");
@@ -226,17 +294,106 @@ assert(button("Review map…").disabled);
 click("Restore settings");
 click("Planet");
 assert.equal(button("Planet").getAttribute("aria-pressed"), "true");
-click("Climate");
 holdFrame = true;
 const firstFrame = frame;
-edit("Climate view", "off");
+assert.equal(field("View").value, "terrain");
+assert.equal(fits, 1);
+assert(!document.body.textContent.includes("Northern summer"));
+failPaint = true;
+edit("View", "biome");
+assert.equal(field("View").value, "terrain");
+assert.equal(frame, firstFrame);
+assert(button("Review map…").disabled);
+assert.match(query(".physical-statusbar").textContent, /could not be drawn/);
+failPaint = false;
+click("Redraw preview");
+assert(button("Review map…").disabled);
+assert(!button("Redraw preview"));
+const oldFrame = frame;
+edit("View", "temperature");
+oldFrame();
+flushSync();
 assert(button("Review map…").disabled);
 assert.notEqual(frame, firstFrame);
 frame();
 holdFrame = false;
 await ready();
 assert.equal(caption(), initial);
+const inspect = (coordinate) => {
+  map.dispatchEvent({ type: "singleclick", coordinate });
+  flushSync();
+  return query(".inspector").textContent;
+};
+assert.match(inspect([-74, 63]), /63.000°N 74.000°W.*Annual temperature -10.0 °C/s);
+click("Details");
+assert.match(query(".drawer").textContent, /Ocean · 1200 m deep · perennial sea ice/);
+click("Details");
+assert.match(inspect([15, -42]), /42.000°S 15.000°E/);
+click("Details");
+assert.match(query(".drawer").textContent, /Land · 240 m above sea level/);
+assert.doesNotMatch(query(".drawer").textContent, /NaN|undefined/);
+click("Details");
+assert.match(inspect([15, 93]), /42.000°S/);
+edit("Season", "winter");
+assert.match(query(".inspector").textContent, /Northern winter temperature 7.4 °C/);
+edit("View", "precipitation");
+assert.equal(field("Season").value, "winter");
+assert.match(query(".inspector").textContent, /Northern winter rainfall 280 mm/);
+edit("View", "wind");
+assert.match(query(".inspector").textContent, /3.2 m.s toward 90°/);
+edit("View", "biome");
+assert(!document.body.textContent.includes("Northern summer solstice"));
+click("Legend");
+assert.match(query(".drawer").textContent, /Grassland/);
+await wait(() => document.activeElement === query('[aria-label="Close panel"]'));
+click("Layers");
+assert.match(query(".drawer").textContent, /No inland water is visible/);
+for (const name of ["Annual wind arrows", "Earthquake hazard", "Volcanic hazard", "Volcanoes"]) {
+  field(name).click();
+  flushSync();
+  assert(field(name).checked, name + " " + query(".physical-statusbar").textContent);
+}
+assert.equal(volcanoMarkers, 1);
+click("World stats");
+assert.match(query(".drawer").textContent, /Lakes.*Rivers.*Volcanoes/s);
+window.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", cancelable: true }));
+flushSync();
+assert(!query(".drawer"));
+for (const mode of ["freeze", "storm", "storm-track", "aridity", "terrain"]) {
+  edit("View", mode);
+  assert(!query(".map-view label:nth-of-type(2)"));
+}
+await ready();
+const geoView = map.getView();
+geoView.setCenter([24, 38]);
+query('[aria-label="Zoom in"]').click();
+const zoom = geoView.getZoom();
+edit("View", "temperature");
+edit("Season", "summer");
+await ready();
+assert.match(query(".readout").textContent, /Northern summer temperature 22.4 °C/);
+click("Details");
+assert.match(query(".drawer").textContent, /Annual wind arrows · 1.3 m.s/);
+click("Details");
+assert.deepEqual(geoView.getCenter(), [24, 38]);
+assert.equal(geoView.getZoom(), zoom);
+edit("Season", "winter");
+await ready();
+query('[aria-label="Hide settings"]').click();
+flushSync();
+assert(query(".setup").hidden);
+assert(button("Reroll"));
+click("Review map…");
+assert.deepEqual(geoView.getCenter(), [24, 38]);
+assert.equal(geoView.getZoom(), zoom);
+assert.equal(fits, 1);
+click("Back to preview");
+query('[aria-label="Show settings"]').click();
+flushSync();
+click("Fit world");
+assert.equal(fits, 2);
 assert.equal(generated.length, 1);
+assert.equal(accepted.length, 0);
 click("Planet");
 for (const [label, value] of [
   ["Seed", 875],
@@ -270,13 +427,22 @@ assert.equal(generated[1].settings.resolution, 1024);
 assert.equal(generated[1].settings.planetary.axialTiltMilliDeg, 40000);
 assert.equal(generated[1].settings.planetary.oceanSalinityMgKg, 35000);
 assert(released.includes("job-1"));
+assert.match(query(".inspector").textContent, /42.000°S/);
+assert.equal(fits, 2);
+edit("View", "precipitation");
+await ready();
 for (let i = 0; i < 2; i++) {
   click("Reroll");
   await ready();
+  assert.equal(fits, 3 + i);
+  assert.equal(field("View").value, "precipitation");
+  assert.equal(field("Season").value, "winter");
+  assert(!query(".readout"));
   assert.notEqual(generated.at(-1).seed, generated.at(-2).seed);
   assert.deepEqual(generated.at(-1).settings, generated[1].settings);
 }
 const good = caption();
+inspect([-50, 25]);
 start = Promise.withResolvers();
 click("Reroll");
 click("Cancel generation");
@@ -285,6 +451,13 @@ start = null;
 await ready();
 assert.equal(caption(), good);
 assert(released.includes("job-5"));
+assert.match(query(".readout").textContent, /25.000°N 50.000°W/);
+query('[aria-label="Clear location"]').click();
+flushSync();
+assert(!query(".readout"));
+query(".viewport").dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+flushSync();
+assert(query(".readout"));
 climate = Promise.withResolvers();
 click("Reroll");
 await wait(() => document.body.textContent.includes("Preparing preview"));
@@ -297,7 +470,7 @@ assert.equal(caption(), good);
 climate = Promise.withResolvers();
 click("Reroll");
 await wait(() => document.body.textContent.includes("Preparing preview"));
-assert(field("Climate view").disabled);
+assert(field("View").disabled);
 lateClimate.resolve();
 await new Promise((resolve) => setTimeout(resolve, 0));
 assert(button("Review map…").disabled);
@@ -306,6 +479,13 @@ await ready();
 climate = null;
 assert.equal(caption(), good);
 assert(query('[role="alert"]').textContent.includes("Climate unavailable"));
+mismatchedGrid = true;
+click("Reroll");
+await ready();
+assert.match(query(".physical-statusbar").textContent, /grids do not match/);
+assert.equal(caption(), good);
+assert(query(".readout"));
+mismatchedGrid = false;
 ttl = 120;
 click("Reroll");
 await ready();
@@ -317,6 +497,7 @@ ttl = 900000;
 click("Regenerate preview");
 await ready();
 assert.deepEqual(generated.at(-1), generated.at(-2));
+inspect([27, -12]);
 const review = button("Review map…");
 review.click();
 review.click();
@@ -357,6 +538,8 @@ click("Check creation");
 await wait(() => created.length === 1);
 assert.equal(accepted.length, 2);
 assert.deepEqual(created, [{ id: "saved" }]);
+assert.deepEqual(session.takePreviewLocation("saved"), [27, -12]);
+assert.equal(session.takePreviewLocation("saved"), null);
 await unmount(editor);
 assert.equal(readDraft, null);
 const other = mountEditor();
@@ -497,8 +680,7 @@ assert.match(query(".groups").textContent, /100 local days/);
 const axis = Math.round(Math.cbrt(0.8 * (400 / 365.25) ** 2) * 1e6);
 assert.equal(Number(field("Distance").value), axis / 1e6);
 const beforeViews = generated.length;
-click("Climate");
-edit("Climate view", "precipitation");
+edit("View", "precipitation");
 click("World");
 click("Planet");
 assert.equal(generated.length, beforeViews);

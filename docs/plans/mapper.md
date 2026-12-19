@@ -2,8 +2,8 @@
 
 Start in **Maps → Generate physical world**. The
 [preview and creation rules](../maps/MAPS.md#previewing-and-creating-a-world)
-keep exploration separate from creating a map. The next priority is judging
-the world on the map without losing access to its settings.
+keep exploration separate from creating a map. The current priority is verifying
+the complete creation workflow in the packaged desktop app.
 
 ## M1 · Make iteration safe
 
@@ -45,20 +45,25 @@ packaged desktop checks.
 
 ## M3 · Judge the world on the map
 
-- [ ] Fit the whole world on first display and open on terrain. Make temperature, rainfall and biomes easy to reach.
-  Keep freeze, wind, aridity, storm and hazard views, seasonal choices,
-  legends, overlays and full statistics discoverable on the preview side.
-  Put view and layer controls beside zoom and fit. Reserve one place for
-  progress, warnings and pending edits.
-  Show units and only relevant season choices. Keep world summaries separate
-  from the selected location. Keep the map still as inspection text changes.
-- [ ] Preserve pan and zoom when changing layers or opening review. Support
-  **Fit world** and a larger view with settings collapsed. Fit a new seed
-  and clear the previous selection. Keep the chosen view for repeated
-  comparisons. None of these viewing actions should regenerate a world.
-- [ ] Inspect coasts, water, ice and inland terrain before creation and
-  revisit the same places afterwards. Cover Shattered, Frozen, Water world
-  and Desert. Handle absent features without suggesting missing data.
+Check the [preview controls and location handoff](../maps/MAPS.md#previewing-and-creating-a-world)
+in the packaged app.
+
+- [ ] Verify terrain opens with the whole world visible. Find temperature,
+  rainfall, biomes, freeze, wind, aridity, storm and hazard views beside
+  zoom and fit. Check relevant seasons, units, legends, overlays and full
+  statistics. Verify progress, warnings and pending edits share one place.
+- [ ] Compare a location with world statistics. Verify the map stays still
+  as readings change. Pan and zoom, switch layers, open review and return.
+  Check **Fit world** with settings visible and collapsed. Confirm none of
+  these actions generates a new world.
+- [ ] Update the same seed and verify the location survives. Reroll and check
+  that the new seed fits the viewport, clears the selection and keeps the
+  chosen view. Cancel a replacement and verify the previous reading remains.
+- [ ] Inspect coasts, water, ice and inland terrain in Shattered, Frozen,
+  Water world and Desert. Verify absent features are understandable. Create
+  a map with a point selected and check Studio opens at that location.
+  Reopen the map and revisit the coordinates. Check the projection limit
+  near the poles and confirm no permanent pin was added.
   [Shared terrain with Studio](atlas-redesign.md#atlas-and-studio-priorities)
   remains a separate rendering task.
 

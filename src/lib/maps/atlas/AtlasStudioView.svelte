@@ -146,6 +146,7 @@ const VIEWER_ROLE_ALIASES: Record<string, string[]> = {
 
 let {
   mapId,
+  takePreviewLocation,
   viewerLayers = [],
   overlayAuthoring: editorOverlays = null,
   stage = $bindable("Opening Atlas Studio…"),
@@ -153,6 +154,7 @@ let {
   onready,
 }: {
   mapId: string;
+  takePreviewLocation?: (id: string) => [number, number] | null;
   viewerLayers?: Pick<MapLayerDefinition, "id" | "name" | "defaultVisible">[];
   overlayAuthoring?: AtlasOverlayAuthoring | null;
   stage?: string;
@@ -1198,6 +1200,19 @@ function mountMap(status: AtlasStudioSessionStatus, initial?: { center: [number,
     }
     if (session) schedulePrefetch(session);
   });
+  const location = takePreviewLocation?.(mapId);
+  if (location) {
+    const [lng, lat] = location;
+    // Web Mercator stops short of the poles. Inspect the original coordinate
+    // even when the camera has to stay at the edge of the projection.
+    map.getView().setCenter(fromLonLat([lng, Math.max(-85, Math.min(85, lat))]));
+    setViewZoom(Math.max(4, mapZoom()));
+    map.once("postrender", () => {
+      if (session?.sessionToken !== status.sessionToken || !mounted) return;
+      setPicked(lng, lat, false);
+      inspectAt(lng, lat, true);
+    });
+  }
   watchRenderCompletion(status);
   mapLifecycle = bindMapLifecycle(map, container, () => applyWorldConstraints());
 }

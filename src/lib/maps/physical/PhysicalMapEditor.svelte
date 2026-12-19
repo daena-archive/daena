@@ -1,33 +1,17 @@
 <script lang="ts">
 import { onMount, tick } from "svelte";
-import { Dices, Mountain, ArrowRight, Copy, Globe2, Orbit, CloudSun, CircleAlert } from "@lucide/svelte";
+import { Dices, Mountain, ArrowRight, Copy, Globe2, Orbit, CircleAlert } from "@lucide/svelte";
 import WorkspaceTopbar from "$lib/layout/WorkspaceTopbar.svelte";
-import {
-  project,
-  type Entity,
-  type AcceptedPhysicalMap,
-  type PhysicalClimateProducts,
-  type PhysicalHazardProducts,
-  type PhysicalHydrologyProducts,
-  type PhysicalJobStatus,
-} from "$lib/project/client";
-import { paintPhysicalSurface, type ClimateOverlayMode, type PhysicalRasterPaintOptions } from "./raster";
+import { project, type Entity, type AcceptedPhysicalMap, type PhysicalJobStatus } from "$lib/project/client";
+import { surfaceWater, paintPhysicalSurface } from "./raster";
+import { initialDisplay, paintOptions, type Display, type Products } from "./mapper-preview";
 import { earthLikePlanetary } from "./planetary";
 import { planetErrors, planetFields, type PlanetDraft } from "./mapper-planet";
 import MapperPlanet from "./MapperPlanet.svelte";
-import type { MapAnchor } from "../../../../packages/plugin-sdk/src/maps";
 import { changedSettings, presetLabel, reviewDetails, type WorldInput, type WorldPreview } from "./mapper";
 import PhysicalWorldView from "./PhysicalWorldView.svelte";
 import type { NativeVectorSession } from "../native-vector/session";
 import NativeVectorMapEditor from "../native-vector/NativeVectorMapEditor.svelte";
-import { parseVectorCollection } from "../native-vector/source";
-import { physicalViewIndex } from "../native-vector/coordinates";
-import {
-  BASE_LAYER_ID,
-  DEFAULT_VECTOR_LAYER_STYLE,
-  type VectorFeatureCollection,
-  type VectorLayerDefinition,
-} from "../native-vector/types";
 
 let {
   session,
@@ -99,7 +83,6 @@ const planetary = $derived(planet.values);
 const panels = [
   { title: "World", icon: Globe2 },
   { title: "Planet", icon: Orbit },
-  { title: "Climate", icon: CloudSun },
 ] as const;
 let panel = $state<(typeof panels)[number]["title"]>("World");
 let planetPanel = $state<MapperPlanet>();
@@ -108,11 +91,11 @@ let seedInput = $state<HTMLInputElement>();
 let copied = $state<{ seed: number; message: string } | null>(null);
 const uid = $props.id();
 let status = $state<PhysicalJobStatus | null>(null);
-let hydrology = $state.raw<PhysicalHydrologyProducts | null>(null);
-let climate = $state.raw<PhysicalClimateProducts | null>(null);
-let hazards = $state.raw<PhysicalHazardProducts | null>(null);
-let climateOverlay = $state<ClimateOverlayMode>("annual");
-let climateSample = $state<string>("");
+let products = $state.raw<Products | null>(null);
+let display = $state.raw<Display>(initialDisplay);
+let expanded = $state(false);
+let point = $state.raw<[number, number] | null>(null);
+let rendererError = $state("");
 let raster = $state<HTMLCanvasElement | null>(null);
 let notice = $state("");
 let candidate = $state.raw<WorldPreview | null>(null);
@@ -161,381 +144,16 @@ const planetError = $derived.by(() => {
 });
 const invalid = $derived(worldError || planetError);
 const canReview = $derived(
-  candidate && !expired && raster && rendered === raster && !busy && !invalid && !changes.length,
+  candidate && !expired && !rendererError && raster && rendered === raster && !busy && !invalid && !changes.length,
 );
-let preview = $state.raw<VectorFeatureCollection>({ type: "FeatureCollection", features: [] });
 let helpOpen = $state(false);
 let helpSeen = $state(false);
-let layers = $state<VectorLayerDefinition[]>([
-  {
-    id: BASE_LAYER_ID,
-    kind: "vector",
-    name: "Physical base",
-    order: 0,
-    defaultVisible: false,
-    locked: true,
-    opacity: 1,
-    blendMode: "normal",
-    selector: {},
-    style: DEFAULT_VECTOR_LAYER_STYLE,
-  },
-  {
-    id: "ice",
-    kind: "vector",
-    name: "Ice",
-    order: 13,
-    defaultVisible: false,
-    locked: true,
-    opacity: 1,
-    blendMode: "normal",
-    selector: {},
-    style: { fill: "#e8f2f8", fillOpacity: 0.82, stroke: "#c5d8e6", strokeWidth: 0.4, pointRadius: 2 },
-  },
-  {
-    id: "winds",
-    kind: "vector",
-    name: "Winds",
-    order: 14,
-    defaultVisible: false,
-    locked: true,
-    opacity: 1,
-    blendMode: "normal",
-    selector: {},
-    style: { fill: "#d69434", fillOpacity: 0.18, stroke: "#f2d9a8", strokeWidth: 0.7, pointRadius: 2 },
-  },
-  {
-    id: "earthquake-hazard",
-    kind: "vector",
-    name: "Earthquake hazard",
-    order: 16,
-    defaultVisible: false,
-    locked: true,
-    opacity: 1,
-    blendMode: "normal",
-    selector: {},
-    style: { fill: "#d86a5c", fillOpacity: 0.2, stroke: "#f0b0a6", strokeWidth: 0.6, pointRadius: 2 },
-  },
-  {
-    id: "volcanic-hazard",
-    kind: "vector",
-    name: "Volcanic hazard",
-    order: 17,
-    defaultVisible: false,
-    locked: true,
-    opacity: 1,
-    blendMode: "normal",
-    selector: {},
-    style: { fill: "#e09a4a", fillOpacity: 0.2, stroke: "#f3cf9a", strokeWidth: 0.6, pointRadius: 2 },
-  },
-  {
-    id: "volcanic-centers",
-    kind: "vector",
-    name: "Volcanoes",
-    order: 18,
-    defaultVisible: false,
-    locked: true,
-    opacity: 1,
-    blendMode: "normal",
-    selector: {},
-    style: { fill: "#f0a050", fillOpacity: 0.8, stroke: "#3a2418", strokeWidth: 0.7, pointRadius: 2.4 },
-  },
-  {
-    id: "ocean",
-    kind: "vector",
-    name: "Ocean",
-    order: 1,
-    defaultVisible: false,
-    locked: true,
-    opacity: 1,
-    blendMode: "normal",
-    selector: {},
-    style: { fill: "#245c80", fillOpacity: 0.58, stroke: "#397da5", strokeWidth: 0.3, pointRadius: 2 },
-  },
-  {
-    id: "tectonic-boundaries",
-    kind: "vector",
-    name: "Plate boundaries",
-    order: 6,
-    defaultVisible: false,
-    locked: true,
-    opacity: 1,
-    blendMode: "normal",
-    selector: {},
-    style: { fill: "#d46a5e", fillOpacity: 0, stroke: "#d46a5e", strokeWidth: 2, pointRadius: 2 },
-  },
-  {
-    id: "lakes",
-    kind: "vector",
-    name: "Lakes",
-    order: 9,
-    defaultVisible: false,
-    locked: true,
-    opacity: 1,
-    blendMode: "normal",
-    selector: {},
-    style: { fill: "#4d9ac2", fillOpacity: 0.72, stroke: "#b8e4f5", strokeWidth: 1, pointRadius: 2 },
-  },
-  {
-    id: "rivers",
-    kind: "vector",
-    name: "Rivers",
-    order: 10,
-    defaultVisible: false,
-    locked: true,
-    opacity: 1,
-    blendMode: "normal",
-    selector: {},
-    style: { fill: "#71c7e8", fillOpacity: 0, stroke: "#71c7e8", strokeWidth: 1.5, pointRadius: 2 },
-  },
-  {
-    id: "islands",
-    kind: "vector",
-    name: "Islands",
-    order: 12,
-    defaultVisible: false,
-    locked: true,
-    opacity: 1,
-    blendMode: "normal",
-    selector: {},
-    style: { fill: "#e0bb78", fillOpacity: 0.18, stroke: "#f0d39b", strokeWidth: 0.7, pointRadius: 2 },
-  },
-]);
-
 function publish(nextStatus: string, detail: unknown = null) {
   onstate?.(nextStatus, detail);
 }
 
-function physicalRasterPaintOptions(
-  climate: PhysicalClimateProducts | null,
-  hazards: PhysicalHazardProducts | null,
-): PhysicalRasterPaintOptions {
-  return {
-    iceVisible: layers.find((layer) => layer.id === "ice")?.defaultVisible ?? false,
-    lakesVisible: layers.find((layer) => layer.id === "lakes")?.defaultVisible ?? false,
-    windsVisible: Boolean(climate) && (layers.find((layer) => layer.id === "winds")?.defaultVisible ?? false),
-    earthquakeHazardVisible:
-      Boolean(hazards) && (layers.find((layer) => layer.id === "earthquake-hazard")?.defaultVisible ?? false),
-    volcanicHazardVisible:
-      Boolean(hazards) && (layers.find((layer) => layer.id === "volcanic-hazard")?.defaultVisible ?? false),
-    volcanicSourcesVisible:
-      Boolean(hazards) && (layers.find((layer) => layer.id === "volcanic-centers")?.defaultVisible ?? false),
-    climateOverlay: climate ? climateOverlay : "off",
-    climateAnnualCentiC: climate?.temperatureCentiC,
-    climateNhSummerCentiC: climate?.temperatureNhSummerCentiC,
-    climateNhWinterCentiC: climate?.temperatureNhWinterCentiC,
-    climateWindEastMilli: climate?.windEastMilli,
-    climateWindNorthMilli: climate?.windNorthMilli,
-    climateWindEastNhSummerMilli: climate?.windEastNhSummerMilli,
-    climateWindNorthNhSummerMilli: climate?.windNorthNhSummerMilli,
-    climateWindEastNhWinterMilli: climate?.windEastNhWinterMilli,
-    climateWindNorthNhWinterMilli: climate?.windNorthNhWinterMilli,
-    climatePrecipitationMm: climate?.precipitationMmPerYear,
-    climatePrecipitationNhSummerMm: climate?.precipitationNhSummerMm,
-    climatePrecipitationNhWinterMm: climate?.precipitationNhWinterMm,
-    climateAridityPpm: climate?.aridityPpm,
-    climateBiomeClass: climate?.biomeClass,
-    climateBiomeFill: climateBiomeFills(climate),
-    climateStormSuitabilityPpm: climate?.stormSuitabilityPpm,
-    climateStormTrackPpm: climate?.stormTrackPpm,
-    earthquakeHazardPpm: hazards?.earthquakeHazardPpm,
-    volcanicHazardPpm: hazards?.volcanicHazardPpm,
-    volcanicSources: hazards?.volcanicSources,
-  };
-}
-
-function formatCentiC(value: number) {
-  return `${(value / 100).toFixed(1)} °C`;
-}
-
-function climateSummary() {
-  if (!climate) return "";
-  const metrics = climate.metrics;
-  const freeze =
-    metrics.permanentlyFrozenLandPpm > 50_000
-      ? "Permanent freeze is plausible on a large share of land."
-      : metrics.seasonallyFrozenLandPpm > 50_000
-        ? "Seasonal freeze is plausible; summers thaw most of that land."
-        : "Little or no land stays below freezing across the year.";
-  const itcz = `${(metrics.itczLatitudeMilliDeg / 1000).toFixed(1)}°`;
-  const easterlies = Math.round(metrics.easterlyCellPpm / 10_000);
-  const strength =
-    metrics.meanWindSpeedMilli < 400 ? "light" : metrics.meanWindSpeedMilli < 1_200 ? "moderate" : "strong";
-  const rain = `${metrics.meanPrecipitationMmPerYear.toLocaleString("en-US")} mm/year typical rainfall`;
-  const dryness =
-    metrics.meanLandAridityPpm < 200_000
-      ? "humid land"
-      : metrics.meanLandAridityPpm < 500_000
-        ? "sub-humid land"
-        : metrics.meanLandAridityPpm < 800_000
-          ? "semi-arid land"
-          : "arid land";
-  const seasonRain =
-    metrics.meanSeasonalPrecipitationRangeMm > 0
-      ? ` Solstice rainfall typically differs by ${metrics.meanSeasonalPrecipitationRangeMm.toLocaleString("en-US")} mm.`
-      : "";
-  const biome = biomeLegendEntry(metrics.dominantLandBiome).name;
-  const stormsPerYear = (metrics.expectedStormsPerYearMilli ?? 0) / 1_000;
-  const storms =
-    metrics.stormProneOceanPpm > 50_000
-      ? ` Tropical-cyclone-like genesis covers about ${Math.round(metrics.stormProneOceanPpm / 10_000)}% of ocean, about ${stormsPerYear.toFixed(1)} storms per year.`
-      : " Tropical-cyclone genesis is limited.";
-  return `Warmest ${formatCentiC(metrics.maximumSeasonalTemperatureCentiC)}, coldest ${formatCentiC(metrics.minimumSeasonalTemperatureCentiC)}, typical annual range ${formatCentiC(metrics.meanSeasonalRangeCentiC)}. High land stays colder than its latitude. Northern-summer solstice is the warmer-orbit season. Prevailing ${strength} winds (not local weather): ITCZ near ${itcz}, easterlies over ${easterlies}% of the globe. ${rain}; ${dryness}.${seasonRain} Typical land biome is ${biome}.${storms} Rainfall follows winds, mountains, and warmer seas. Aridity is evaporative demand unmet by rain. Biomes are a derived reading of those conditions, not painted decoration. Storm fields are climatology, not a weather forecast. ${freeze}`;
-}
-
-function formatAridityLabel(ppm: number) {
-  if (ppm < 200_000) return "humid";
-  if (ppm < 500_000) return "sub-humid";
-  if (ppm < 800_000) return "semi-arid";
-  return "arid";
-}
-
-function climateStats(): Array<{ label: string; value: string }> {
-  if (!climate) return [];
-  const metrics = climate.metrics;
-  const strength =
-    metrics.meanWindSpeedMilli < 400 ? "light" : metrics.meanWindSpeedMilli < 1_200 ? "moderate" : "strong";
-  const stormsPerYear = (metrics.expectedStormsPerYearMilli ?? 0) / 1_000;
-  return [
-    { label: "Warmest", value: formatCentiC(metrics.maximumSeasonalTemperatureCentiC) },
-    { label: "Coldest", value: formatCentiC(metrics.minimumSeasonalTemperatureCentiC) },
-    { label: "Range", value: formatCentiC(metrics.meanSeasonalRangeCentiC) },
-    { label: "Rainfall", value: `${metrics.meanPrecipitationMmPerYear.toLocaleString("en-US")} mm/yr` },
-    { label: "Land", value: formatAridityLabel(metrics.meanLandAridityPpm) },
-    { label: "Winds", value: strength },
-    { label: "Biome", value: biomeLegendEntry(metrics.dominantLandBiome).name },
-    { label: "Storms", value: `${stormsPerYear.toFixed(1)}/yr` },
-    {
-      label: "Growing",
-      value: `${(((metrics.meanLandGrowingSeasonPpm ?? 0) / 1_000_000) * 12).toFixed(1)} mo`,
-    },
-    {
-      label: "Dry / wet",
-      value: `${(((metrics.meanLandDrySeasonPpm ?? 0) / 1_000_000) * 12).toFixed(1)} / ${(((metrics.meanLandWetSeasonPpm ?? 0) / 1_000_000) * 12).toFixed(1)} mo`,
-    },
-  ];
-}
-
-function hydrologyStats(): Array<{ label: string; value: string }> {
-  if (!hydrology) return [];
-  const metrics = hydrology.metrics;
-  return [
-    { label: "Lakes", value: metrics.lakeCount.toLocaleString("en-US") },
-    { label: "Rivers", value: metrics.riverCount.toLocaleString("en-US") },
-    { label: "Watersheds", value: metrics.watershedCount.toLocaleString("en-US") },
-    { label: "Coast", value: `${metrics.coastlineSegmentCount.toLocaleString("en-US")} seg` },
-    { label: "Islands", value: metrics.islandCount.toLocaleString("en-US") },
-  ];
-}
-
-function hazardStats(): Array<{ label: string; value: string }> {
-  if (!hazards) return [];
-  const metrics = hazards.metrics;
-  return [
-    { label: "Volcanoes", value: metrics.volcanicSourceCount.toLocaleString("en-US") },
-    { label: "Active", value: metrics.nonDormantSourceCount.toLocaleString("en-US") },
-    { label: "Quake peak", value: `${Math.round(metrics.earthquakeMaxPpm / 10_000)}%` },
-    { label: "Eruption peak", value: `${Math.round(metrics.volcanicMaxPpm / 10_000)}%` },
-  ];
-}
-
-function climateOverlayHint(): string | null {
-  const hints: string[] = [];
-  const windsOn =
-    layers.find((layer) => layer.id === "winds")?.defaultVisible ||
-    climateOverlay === "wind" ||
-    climateOverlay === "wind-nh-summer" ||
-    climateOverlay === "wind-nh-winter";
-  if (windsOn) {
-    hints.push(
-      "Blue is easterly, amber is westerly. Arrows are prevailing direction on this coarse grid, not a weather forecast.",
-    );
-  }
-  if (
-    climateOverlay === "precipitation" ||
-    climateOverlay === "precipitation-nh-summer" ||
-    climateOverlay === "precipitation-nh-winter"
-  ) {
-    hints.push("Tan is dry, teal is wet. Rainfall follows winds, mountains, and warmer seas, not a weather forecast.");
-  } else if (climateOverlay === "aridity") {
-    hints.push("Aridity is evaporative demand unmet by rainfall. Green is humid, tan is dry.");
-  } else if (climateOverlay === "biome") {
-    hints.push(
-      "Biomes are classified from temperature, rainfall, aridity, seasonality, and elevation. Permanent ice is climate freeze, not ice-sheet cover. Click a cell to see its class and sampled conditions.",
-    );
-  } else if (climateOverlay === "storm") {
-    hints.push(
-      "Formation zones only: warm tropical ocean with enough rotation and fetch from land. Seasonal wind-vector shear can suppress genesis. Amber is potential. Climatology, not a forecast.",
-    );
-  } else if (climateOverlay === "storm-track") {
-    hints.push(
-      "Track corridors only: prevailing winds with a poleward drift, then decay inland. Not a specific storm.",
-    );
-  }
-  if (layers.find((layer) => layer.id === "earthquake-hazard")?.defaultVisible) {
-    hints.push("Earthquake hazard is the long-run M ≥ 4 potential on this view. Redder is higher.");
-  }
-  if (layers.find((layer) => layer.id === "volcanic-hazard")?.defaultVisible) {
-    hints.push("Volcanic hazard is the long-run eruption potential. Amber is higher.");
-  }
-  if (layers.find((layer) => layer.id === "volcanic-centers")?.defaultVisible) {
-    hints.push("Triangles mark engine volcanic sources. Colour shows activity class.");
-  }
-  return hints.length ? hints.join(" ") : null;
-}
-
-function biomeLegendEntry(biomeClass: number) {
-  return (
-    climate?.biomeLegend?.find((entry) => entry.id === biomeClass) ?? {
-      id: biomeClass,
-      name: "unclassified",
-      fill: "#78787c",
-    }
-  );
-}
-
-function biomeFill(entry: { fill: string }): [number, number, number] {
-  const match = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(entry.fill);
-  if (!match) return [120, 120, 124];
-  return [parseInt(match[1], 16), parseInt(match[2], 16), parseInt(match[3], 16)];
-}
-
-function climateBiomeFills(climate: PhysicalClimateProducts | null) {
-  const fills: [number, number, number][] = [];
-  for (const entry of climate?.biomeLegend ?? []) {
-    fills[entry.id] = biomeFill(entry);
-  }
-  return fills;
-}
-
-function inspectClimate(anchor: MapAnchor) {
-  if (!climate) {
-    climateSample = "";
-    return;
-  }
-  const point =
-    anchor.kind === "point" ? anchor.point : anchor.kind === "provider-feature" ? anchor.fallbackPoint : null;
-  if (!point) return;
-  const index = physicalViewIndex(point[0], point[1], climate.width, climate.height);
-  const rain = climate.precipitationMmPerYear[index] ?? 0;
-  const annualT = climate.temperatureCentiC[index] ?? 0;
-  const aridityPpm = climate.aridityPpm[index] ?? 0;
-  const aridity = formatAridityLabel(aridityPpm);
-  const biomeClass = climate.biomeClass[index] ?? 99;
-  const entry = biomeLegendEntry(biomeClass);
-  const heightM = Math.round(
-    ((hydrology?.waterLevelMm[index] ?? hydrology?.seaLevelMm ?? 0) - (hydrology?.seaLevelMm ?? 0)) / 1_000,
-  );
-  const iceCover = hydrology?.iceCells?.[index] ?? false;
-  const iceNote = iceCover ? " Ice cover is present." : "";
-  const storm = Math.round((climate.stormSuitabilityPpm[index] ?? 0) / 10_000);
-  const track = Math.round((climate.stormTrackPpm[index] ?? 0) / 10_000);
-  const intensity = Math.round((climate.stormIntensityPpm[index] ?? 0) / 10_000);
-  const quake = Math.round((hazards?.earthquakeHazardPpm[index] ?? 0) / 10_000);
-  const volcano = Math.round((hazards?.volcanicHazardPpm[index] ?? 0) / 10_000);
-  climateSample = `${entry.name}. Annual temperature ${formatCentiC(annualT)}, rainfall ${rain.toLocaleString("en-US")} mm/year, ${aridity} (${Math.round(aridityPpm / 10_000)}% aridity). ${heightM} m above sea.${iceNote} Storm genesis ${storm}%, track ${track}%, intensity ${intensity}%. Earthquake hazard ${quake}%, volcanic ${volcano}%.`;
-}
-
 async function showErrorField() {
+  expanded = false;
   panel = worldError ? "World" : "Planet";
   await tick();
   if (worldError) worldPanel?.querySelector<HTMLInputElement>('input[aria-invalid="true"]')?.focus();
@@ -554,9 +172,20 @@ async function copySeed() {
   }
 }
 
-function rebuildRaster(products: PhysicalHydrologyProducts | null) {
-  rendered = null;
-  raster = products ? paintPhysicalSurface(products, physicalRasterPaintOptions(climate, hazards)) : null;
+function changeDisplay(next: Display) {
+  if (!products || busy) return false;
+  try {
+    const surface = paintPhysicalSurface(products.hydrology, paintOptions(products, next));
+    if (!surface.getContext("2d")) throw new Error("The preview could not be drawn.");
+    display = next;
+    rendered = null;
+    raster = surface;
+    rendererError = "";
+    return true;
+  } catch (cause) {
+    rendererError = cause instanceof Error ? cause.message : String(cause);
+    return false;
+  }
 }
 
 function toggleHelp() {
@@ -632,22 +261,31 @@ async function generate() {
     if (current.state !== "completed" || !current.physicalIdentity)
       throw new Error(current.error ?? "World generation did not complete.");
     // Stage all products together. A failed or cancelled read leaves the displayed world intact.
-    const geo = await project.physicalMapPreview(jobId);
-    run.signal.throwIfAborted();
-    let skipped = 0;
-    const collection = parseVectorCollection(new TextEncoder().encode(geo), {
-      lenient: true,
-      onSkipped: () => {
-        skipped++;
-      },
-    });
     const water = await project.physicalMapHydrology(jobId);
     run.signal.throwIfAborted();
     const weather = await project.physicalMapClimate(jobId);
     run.signal.throwIfAborted();
     const risks = await project.physicalMapHazards(jobId);
     run.signal.throwIfAborted();
-    const surface = paintPhysicalSurface(water, physicalRasterPaintOptions(weather, risks));
+    const cells = water.width * water.height;
+    if (
+      water.width !== weather.width ||
+      water.height !== weather.height ||
+      !cells ||
+      water.islandId.length !== cells ||
+      weather.biomeClass.length !== cells ||
+      risks.earthquakeHazardPpm.length !== cells ||
+      risks.volcanicHazardPpm.length !== cells
+    ) {
+      throw new Error("Preview grids do not match. Generate a new preview.");
+    }
+    const next = {
+      hydrology: water,
+      climate: weather,
+      hazards: risks,
+      water: surfaceWater(water, weather.biomeClass),
+    };
+    const surface = paintPhysicalSurface(water, paintOptions(next, display));
     if (!surface.getContext("2d")) throw new Error("The terrain preview could not be drawn.");
     const loadedAt = Date.now();
     const remaining = await project.physicalMapPreviewLoaded(jobId);
@@ -655,13 +293,10 @@ async function generate() {
     const expiresAt = loadedAt + remaining;
     if (expiresAt <= Date.now()) throw new Error("This preview expired. Generate it again.");
     const previous = candidate;
-    hydrology = water;
-    climate = weather;
-    hazards = risks;
-    preview = collection;
+    rendererError = "";
+    products = next;
     rendered = null;
     raster = surface;
-    climateSample = "";
     seed = input.seed;
     expired = false;
     candidate = {
@@ -672,7 +307,6 @@ async function generate() {
       actualLandFractionPpm: current.actualLandFractionPpm,
     };
     copied = null;
-    notice = skipped ? skipped + " degenerate preview features skipped." : "";
     if (previous) discard(previous.jobId);
   } catch (cause) {
     if (run.signal.aborted) return;
@@ -743,6 +377,7 @@ function openAccepted(accepted: AcceptedPhysicalMap) {
   if (accepted.physicalIdentity !== candidate?.identity) throw new Error("The saved map does not match this preview.");
   unresolved = null;
   candidate = null;
+  session.previewLocation = point ? { mapId: accepted.entity.id, point } : null;
   oncreated?.(accepted.entity);
 }
 
@@ -813,7 +448,7 @@ onMount(() => {
         disabled={!canReview || reviewing}
         onclick={review}>Review map… <ArrowRight size={15} aria-hidden="true" /></button>
     </WorkspaceTopbar>
-    <div class="physical-layout">
+    <div class="physical-layout" class:expanded={expanded && !reviewing}>
       {#if reviewing && candidate}
         <aside class="physical-sidebar reviewing" aria-label="Review map">
           <section class="physical-section">
@@ -837,11 +472,11 @@ onMount(() => {
           </dl>
         </aside>
       {/if}
-      <aside class="setup" hidden={reviewing} aria-label="World setup">
-        <div class="switcher" role="group" aria-label="Settings and views">
+      <aside class="setup" hidden={reviewing || expanded} aria-label="World setup">
+        <div class="switcher" role="group" aria-label="World settings">
           {#each panels as item}
             {@const Icon = item.icon}
-            {@const issue = item.title === "World" ? worldError : item.title === "Planet" ? planetError : ""}
+            {@const issue = item.title === "World" ? worldError : planetError}
             <button type="button" aria-pressed={panel === item.title} onclick={() => (panel = item.title)}>
               {#if issue}<CircleAlert size={15} aria-label="Needs attention" />{:else}<Icon
                   size={15}
@@ -919,141 +554,6 @@ onMount(() => {
             original={candidate?.input.settings.planetary}
             {busy} />
         </section>
-        <div class="setup-panel" hidden={panel !== "Climate"}>
-          <section class="physical-section" aria-labelledby="physical-climate-heading">
-            <h2 id="physical-climate-heading">Climate view</h2>
-            {#if climate}
-              <label class="physical-field"
-                >Climate view<select
-                  value={climateOverlay}
-                  disabled={busy}
-                  onchange={(event) => {
-                    climateOverlay = event.currentTarget.value as ClimateOverlayMode;
-                    rebuildRaster(hydrology);
-                  }}>
-                  <option value="off">Terrain only</option>
-                  <option value="annual">Annual temperature</option>
-                  <option value="nh-summer">Northern-summer solstice</option>
-                  <option value="nh-winter">Northern-winter solstice</option>
-                  <option value="freeze">Freeze</option>
-                  <option value="wind">Prevailing wind</option>
-                  <option value="wind-nh-summer">Northern-summer wind</option>
-                  <option value="wind-nh-winter">Northern-winter wind</option>
-                  <option value="precipitation">Annual rainfall</option>
-                  <option value="precipitation-nh-summer">Northern-summer rainfall</option>
-                  <option value="precipitation-nh-winter">Northern-winter rainfall</option>
-                  <option value="aridity">Aridity</option>
-                  <option value="biome">Biome</option>
-                  <option value="storm">Storm genesis</option>
-                  <option value="storm-track">Storm tracks</option>
-                </select></label>
-              <div class="physical-check-row">
-                <label class="physical-check"
-                  ><input
-                    type="checkbox"
-                    checked={layers.find((layer) => layer.id === "winds")?.defaultVisible ?? false}
-                    disabled={busy}
-                    onchange={(event) => {
-                      const next = event.currentTarget.checked;
-                      layers = layers.map((layer) =>
-                        layer.id === "winds" ? { ...layer, defaultVisible: next } : layer,
-                      );
-                      rebuildRaster(hydrology);
-                    }} />
-                  Winds</label>
-                {#if hazards}
-                  <label class="physical-check"
-                    ><input
-                      type="checkbox"
-                      checked={layers.find((layer) => layer.id === "earthquake-hazard")?.defaultVisible ?? false}
-                      disabled={busy}
-                      onchange={(event) => {
-                        const next = event.currentTarget.checked;
-                        layers = layers.map((layer) =>
-                          layer.id === "earthquake-hazard" ? { ...layer, defaultVisible: next } : layer,
-                        );
-                        rebuildRaster(hydrology);
-                      }} />
-                    Earthquakes</label>
-                  <label class="physical-check"
-                    ><input
-                      type="checkbox"
-                      checked={layers.find((layer) => layer.id === "volcanic-hazard")?.defaultVisible ?? false}
-                      disabled={busy}
-                      onchange={(event) => {
-                        const next = event.currentTarget.checked;
-                        layers = layers.map((layer) =>
-                          layer.id === "volcanic-hazard" ? { ...layer, defaultVisible: next } : layer,
-                        );
-                        rebuildRaster(hydrology);
-                      }} />
-                    Volcanic hazard</label>
-                  <label class="physical-check"
-                    ><input
-                      type="checkbox"
-                      checked={layers.find((layer) => layer.id === "volcanic-centers")?.defaultVisible ?? false}
-                      disabled={busy}
-                      onchange={(event) => {
-                        const next = event.currentTarget.checked;
-                        layers = layers.map((layer) =>
-                          layer.id === "volcanic-centers" ? { ...layer, defaultVisible: next } : layer,
-                        );
-                        rebuildRaster(hydrology);
-                      }} />
-                    Volcanoes</label>
-                {/if}
-              </div>
-              {#if climateStats().length > 0}
-                <dl class="physical-stat-grid">
-                  {#each climateStats() as stat}
-                    <div class="physical-stat">
-                      <dt>{stat.label}</dt>
-                      <dd>{stat.value}</dd>
-                    </div>
-                  {/each}
-                </dl>
-              {/if}
-              {#if hydrologyStats().length > 0}
-                <dl class="physical-stat-grid">
-                  {#each hydrologyStats() as stat}
-                    <div class="physical-stat">
-                      <dt>{stat.label}</dt>
-                      <dd>{stat.value}</dd>
-                    </div>
-                  {/each}
-                </dl>
-              {/if}
-              {#if hazardStats().length > 0}
-                <dl class="physical-stat-grid">
-                  {#each hazardStats() as stat}
-                    <div class="physical-stat">
-                      <dt>{stat.label}</dt>
-                      <dd>{stat.value}</dd>
-                    </div>
-                  {/each}
-                </dl>
-              {/if}
-              {#if climateOverlayHint()}
-                <p class="physical-hint">{climateOverlayHint()}</p>
-              {/if}
-              {#if climateOverlay === "biome" && climate.biomeLegend}
-                <p class="physical-planet-readout physical-biome-legend">
-                  {#each climate.biomeLegend as entry}
-                    <span
-                      ><span class="physical-biome-swatch" style={`background: ${entry.fill}`}></span
-                      >{entry.name}</span>
-                  {/each}
-                </p>
-              {/if}
-              <details class="physical-details">
-                <summary>Full climate summary</summary>
-                <p class="physical-planet-readout">{climateSummary()}</p>
-              </details>
-            {:else}
-              <p class="physical-hint">Generate a world to unlock temperature, rainfall, biome, and storm views.</p>
-            {/if}
-          </section>
-        </div>
       </aside>
       {#if !reviewing}
         <div class="physical-map-actions">
@@ -1099,6 +599,24 @@ onMount(() => {
           {:else if !running}
             <span class="physical-status-progress">Choose your settings and generate a preview.</span>
           {/if}
+          {#if running}
+            <div class="physical-map-stage">
+              <strong>{status?.state === "completed" ? "Preparing preview" : (status?.stage ?? "Starting")}…</strong>
+              {#if status && status.state !== "completed" && status.total > 0}<span
+                  >{status.completed} / {status.total}</span
+                >{/if}
+            </div>
+          {/if}
+          {#if notice}<p class="map-reconcile-notice" role="alert">{notice}</p>{/if}
+          {#if rendererError}
+            <p class="map-reconcile-notice" role="alert">{rendererError}</p>
+            {#if products}<button
+                type="button"
+                class="quiet-button"
+                disabled={busy}
+                onclick={() => changeDisplay(display)}>Redraw preview</button
+              >{/if}
+          {/if}
           <div class="physical-map-help-anchor">
             {#if helpOpen}
               <button type="button" class="physical-map-help-backdrop" aria-label="Close help" onclick={closeHelp}
@@ -1135,34 +653,19 @@ onMount(() => {
             {/if}
           </div>
         </div>
-        {#if notice}<p class="map-reconcile-notice" role="alert">{notice}</p>{/if}
-        {#if climate}
-          <p class="physical-inspector">
-            {climateSample || "Click the map to inspect temperature, rainfall, aridity, biome, and hazards at a cell."}
-          </p>
-        {/if}
-        <div class="native-vector-map">
-          <PhysicalWorldView
-            collection={preview}
-            {layers}
-            {raster}
-            onPreviewRendered={previewRendered}
-            showRaster
-            pickArmed={Boolean(climate)}
-            onMapPick={inspectClimate} />
-          {#if running}
-            <div class="physical-map-stage" role="status">
-              <strong>{status?.state === "completed" ? "Preparing preview" : (status?.stage ?? "Starting")}…</strong>
-              {#if status && status.state !== "completed" && status.total > 0}<span
-                  >{status.completed} / {status.total}</span
-                >{/if}
-            </div>
-          {:else if !candidate}
-            <div class="physical-map-empty-hint">
-              <p>Generate a preview to explore the terrain, climate and rivers.</p>
-            </div>
-          {/if}
-        </div>
+        <PhysicalWorldView
+          {raster}
+          {products}
+          {display}
+          {busy}
+          focused={focused && !helpOpen}
+          {reviewing}
+          seed={candidate?.input.seed}
+          bind:expanded
+          bind:point
+          ondisplay={changeDisplay}
+          onPreviewRendered={previewRendered}
+          onerror={(error) => (rendererError = error)} />
         {#if reviewing}
           <div class="review-actions">
             <button type="button" class="quiet-button" onclick={backToPreview} disabled={creating || !!unresolved}
@@ -1424,79 +927,11 @@ onMount(() => {
   background-repeat: no-repeat;
 }
 
-.physical-check-row {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.5rem 1rem;
-}
-
-.physical-check {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.4rem;
-  font-size: 0.78rem;
-}
-
-.physical-check input {
-  width: 1rem;
-  height: 1rem;
-  accent-color: #c9a96e;
-}
-
 .physical-hint {
   margin: 0;
   color: #c4b8a8;
   font-size: 0.74rem;
   line-height: 1.5;
-}
-
-.physical-stat-grid {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 0.45rem;
-  margin: 0;
-  padding: 0;
-}
-
-.physical-stat {
-  display: grid;
-  gap: 0.15rem;
-  padding: 0.45rem 0.5rem;
-  border: 1px solid rgb(255 255 255 / 10%);
-  border-radius: 0.45rem;
-  background: rgb(0 0 0 / 18%);
-}
-
-.physical-stat dt {
-  color: #c4b8a8;
-  font-size: 0.66rem;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-}
-
-.physical-stat dd {
-  margin: 0;
-  color: #f7f0e5;
-  font-size: 0.76rem;
-  font-weight: 600;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.physical-details {
-  border-top: 1px solid rgb(255 255 255 / 10%);
-  padding-top: 0.5rem;
-}
-
-.physical-details summary {
-  cursor: pointer;
-  font-size: 0.78rem;
-  color: #d9d0c3;
-}
-
-.physical-details p {
-  margin: 0.5rem 0 0;
 }
 
 .physical-main {
@@ -1522,38 +957,6 @@ onMount(() => {
 
 .physical-status-progress {
   color: #d9d0c3;
-}
-
-.physical-inspector {
-  margin: 0;
-  padding: 0.55rem 1rem;
-  border-bottom: 1px solid rgb(255 255 255 / 8%);
-  color: #d9d0c3;
-  font-size: 0.76rem;
-  line-height: 1.5;
-}
-
-.physical-planet-readout {
-  margin: 0;
-  color: #d9d0c3;
-  font-size: 0.76rem;
-  line-height: 1.5;
-}
-
-.physical-biome-legend {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.45rem 0.75rem;
-  margin: 0;
-}
-
-.physical-biome-swatch {
-  display: inline-block;
-  width: 0.7rem;
-  height: 0.7rem;
-  margin-right: 0.3rem;
-  vertical-align: -0.1rem;
-  border: 1px solid rgb(255 255 255 / 20%);
 }
 
 .physical-map-editor .quiet-button,
@@ -1602,15 +1005,10 @@ onMount(() => {
 
 .physical-map-editor .map-reconcile-notice {
   margin: 0;
-  padding: 0.55rem 1rem;
-}
-
-.native-vector-map {
-  position: relative;
-  display: flex;
-  min-height: 0;
-  min-width: 0;
-  flex: 1;
+  color: #ffb7a6;
+  overflow-wrap: anywhere;
+  overflow: auto;
+  max-height: 4.5rem;
 }
 
 .physical-map-help-anchor {
@@ -1737,54 +1135,26 @@ onMount(() => {
 }
 
 .physical-map-stage {
-  position: absolute;
-  z-index: 2;
-  inset: 0;
-  display: grid;
-  place-content: center;
-  justify-items: center;
-  gap: 0.35rem;
-  pointer-events: none;
-  background: rgb(13 27 42 / 42%);
-  color: #f7f0e5;
-  text-align: center;
+  display: flex;
+  gap: 0.5rem;
+  color: #edc58d;
 }
-
-.physical-map-stage strong {
-  font-weight: 600;
-  font-size: 1.05rem;
+.physical-layout.expanded {
+  grid-template-columns: minmax(0, 1fr);
 }
-
-.physical-map-stage span {
-  color: #d9d0c3;
-  font-size: 0.8rem;
+.expanded .physical-main {
+  grid-column: 1;
+  grid-row: 1;
 }
-
-.physical-map-empty-hint {
-  position: absolute;
-  inset: 0;
-  display: grid;
-  place-content: center;
-  pointer-events: none;
-  text-align: center;
+.expanded .physical-map-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  padding: 0.35rem 1rem;
 }
-
-.physical-map-empty-hint p {
-  margin: 0;
-  padding: 0.55rem 1rem;
-  border-radius: 0.45rem;
-  background: rgb(13 27 42 / 55%);
-  color: #ead4ae;
-  font-size: 0.82rem;
-  line-height: 1.5;
-}
-
 @media (max-width: 960px) {
   .physical-layout {
     grid-template-columns: min(18rem, 43%) minmax(0, 1fr);
-  }
-  .physical-stat-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 </style>

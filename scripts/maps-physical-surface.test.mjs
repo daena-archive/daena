@@ -4,10 +4,15 @@ import { resolve } from "node:path";
 
 import { compile } from "svelte/compiler";
 
-import { classifyPhysicalWater, MIN_VISIBLE_INLAND_WATER_CELLS } from "../src/lib/maps/physical/raster.ts";
+import {
+  classifyPhysicalWater,
+  MIN_VISIBLE_INLAND_WATER_CELLS,
+  paintPhysicalSurface,
+  surfaceWater,
+} from "../src/lib/maps/physical/raster.ts";
 
 assert.equal(MIN_VISIBLE_INLAND_WATER_CELLS, 8);
-assert.deepEqual(classifyPhysicalWater(0, 0, []), { ocean: [], inland: [] });
+assert.deepEqual(classifyPhysicalWater(0, 0, []), { ocean: new Uint8Array(), inland: new Uint8Array() });
 
 const width = 7;
 const height = 4;
@@ -25,11 +30,90 @@ lakeCells[6] = true;
 const water = classifyPhysicalWater(width, height, bathymetry, lakeCells);
 assert.equal(water.ocean.filter(Boolean).length, 8, "the largest connected bathymetry component is ocean");
 assert.equal(water.inland.filter(Boolean).length, 8, "bounded lake components remain visible");
-assert.equal(water.inland[6], false, "isolated one-cell sinks stay suppressed");
+assert.equal(water.inland[6], 0, "isolated one-cell sinks stay suppressed");
 assert.equal(
   water.ocean.some((value, index) => value && water.inland[index]),
   false,
 );
+
+// Cover both sides of a frozen coast and a visible inland basin on the same grid.
+let pixels;
+const arrows = [];
+let start;
+
+globalThis.document = {
+  createElement: () => ({
+    getContext: () => ({
+      beginPath() {},
+      moveTo(x, y) {
+        start = [x, y];
+      },
+      lineTo(x, y) {
+        arrows.push({ from: start, to: [x, y] });
+      },
+      stroke() {},
+      createImageData: (w, h) => ({ data: new Uint8ClampedArray(w * h * 4) }),
+      putImageData: (image) => {
+        pixels = image.data;
+      },
+    }),
+  }),
+};
+const surface = {
+  width,
+  height,
+  bathymetryMm: bathymetry,
+  lakeCells,
+  waterLevelMm: Array(count).fill(0),
+  seaLevelMm: 0,
+  hillshadePpm: Array(count).fill(1_000_000),
+  iceCells: bathymetry.map((_, i) => i % width === 0 || i % width === 2),
+};
+const colour = (x) => Array.from(pixels.slice(x * 4, x * 4 + 3));
+paintPhysicalSurface(surface, { water });
+assert.deepEqual(colour(0), colour(2));
+assert(colour(0).every((channel) => channel >= 240));
+assert.deepEqual(colour(3), [42, 132, 138]);
+paintPhysicalSurface(surface, { iceVisible: false, lakesVisible: false });
+assert.deepEqual(colour(0), colour(1));
+assert.deepEqual(colour(2), colour(3));
+assert.notDeepEqual(colour(0), colour(2));
+// Canonical ocean and lake cells can disagree with interpolated elevation.
+const sampled = {
+  ...surface,
+  islandId: Array.from({ length: count }, (_, i) => ([0, 2, 6].includes(i % width) ? 0xffff_ffff : 7)),
+  iceCells: Array(count).fill(false),
+};
+const biomes = Array.from({ length: count }, (_, i) => [4, 10, 5, 7, 8, 19, 1][i % width]);
+const classified = surfaceWater(sampled, biomes);
+assert.deepEqual(Array.from(classified.ocean.slice(0, width)), [1, 0, 1, 0, 0, 0, 1]);
+assert.deepEqual(Array.from(classified.inland.slice(0, width)), [0, 0, 0, 1, 0, 0, 0], "a salt flat stays dry");
+paintPhysicalSurface(sampled, { climateBiomeClass: biomes });
+assert.deepEqual(colour(0), [148, 197, 220]);
+assert(colour(2).every((channel) => channel >= 240));
+assert.notDeepEqual(colour(3), colour(4));
+const fills = Array.from({ length: 26 }, (_, i) => [i, 0, 255 - i]);
+paintPhysicalSurface(sampled, { climateOverlay: "biome", climateBiomeClass: biomes, climateBiomeFill: fills });
+for (let x = 0; x < width; x++)
+  assert.deepEqual(colour(x), fills[biomes[x]], "biome legend covers sea, ice and inland water");
+
+// North blows east, south blows west. Inspect the arrow shafts in screen coordinates.
+const winds = { ...surface, width: 48, height: 24 };
+const east = Array.from({ length: 48 * 24 }, (_, i) => (i < 48 * 12 ? -1000 : 1000));
+for (const options of [
+  { windsVisible: true, climateWindEastMilli: east },
+  { climateOverlay: "wind-nh-summer", climateWindEastNhSummerMilli: east },
+  { climateOverlay: "wind-nh-winter", climateWindEastNhWinterMilli: east },
+]) {
+  arrows.length = 0;
+  paintPhysicalSurface(winds, options);
+  assert(arrows.length > 0);
+  for (let j = 0; j < arrows.length; j += 3) {
+    const { from, to } = arrows[j];
+    assert.equal(to[0] > from[0], from[1] < 12, "wind arrows agree with the sampled hemisphere");
+  }
+}
+delete globalThis.document;
 
 const root = resolve(import.meta.dirname, "..");
 for (const path of [
@@ -42,15 +126,6 @@ for (const path of [
 }
 
 const editor = readFileSync(resolve(root, "src/lib/maps/physical/PhysicalMapEditor.svelte"), "utf8");
-assert.match(editor, /id: "winds"/);
-assert.doesNotMatch(editor, /id: "currents"/);
-assert.doesNotMatch(editor, /value="humidity"/);
-assert.match(editor, /id: "earthquake-hazard"/);
-assert.match(editor, /id: "volcanic-hazard"/);
-assert.match(editor, /id: "volcanic-centers"/);
-assert.match(editor, /order: 14/);
-assert.match(editor, /layers\.find\(\(layer\) => layer\.id === "winds"\)\?\.defaultVisible/);
-assert.match(editor, /layers\.find\(\(layer\) => layer\.id === "earthquake-hazard"\)\?\.defaultVisible/);
 assert.match(editor, /targetLandFractionPpm:/);
 assert.match(editor, /worldPreset === "custom"/);
 assert.match(editor, /resolution === "1024" \? 1024 : 512/);
@@ -68,19 +143,11 @@ assert.match(raster, /function hazardTint/);
 assert.match(raster, /paintVolcanicSources/);
 assert.match(raster, /climateStormSuitabilityPpm/);
 assert.doesNotMatch(raster, /Math\.max\(options\.climateStormSuitabilityPpm/);
-assert.match(editor, /value="precipitation"/);
-assert.match(editor, /value="aridity"/);
-assert.match(editor, /value="biome"/);
-assert.match(editor, /value="storm"/);
-assert.match(editor, /value="storm-track"/);
-assert.match(editor, /inspectClimate/);
-assert.match(editor, /meanLandAridityPpm/);
-assert.match(editor, /dominantLandBiome/);
-assert.match(editor, /biomeClass/);
-assert.match(editor, /biomeLegend/);
-assert.match(editor, /\{#each climate\.biomeLegend as entry\}/);
-assert.match(editor, /physical-biome-legend/);
-assert.match(editor, /hazardStats/);
-assert.match(editor, /hydrologyStats/);
+// Exercise view switches and layers in the mounted Mapper check.
+const stats = readFileSync(resolve(root, "src/lib/maps/physical/MapperStats.svelte"), "utf8");
+assert.match(stats, /meanLandAridityPpm/);
+assert.match(stats, /dominantLandBiome/);
+assert.match(stats, /hazardStats/);
+assert.match(stats, /hydrologyStats/);
 
 console.log("physical surface behavior and component checks passed");

@@ -18,6 +18,7 @@ export type ClimateOverlayMode =
   | "storm-track";
 
 export type PhysicalRasterPaintOptions = {
+  water?: ReturnType<typeof classifyPhysicalWater>;
   iceVisible?: boolean;
   lakesVisible?: boolean;
   windsVisible?: boolean;
@@ -58,6 +59,7 @@ export type PhysicalRasterProducts = {
   waterLevelMm: number[];
   hillshadePpm: number[];
   bathymetryMm: number[];
+  islandId?: number[];
   lakeCells?: boolean[];
   iceCells?: boolean[];
 };
@@ -194,7 +196,7 @@ function landTint(heightMm: number): [number, number, number] {
   return [lerp(132, 232, t), lerp(96, 228, t), lerp(58, 224, t)];
 }
 
-function floodComponent(width: number, height: number, start: number, wet: boolean[], seen: Uint8Array): number[] {
+function floodComponent(width: number, height: number, start: number, wet: Uint8Array, seen: Uint8Array): number[] {
   const cells: number[] = [];
   const stack = [start];
   seen[start] = 1;
@@ -218,37 +220,55 @@ function floodComponent(width: number, height: number, start: number, wet: boole
   return cells;
 }
 
-export function classifyPhysicalWater(
-  width: number,
-  height: number,
-  bathymetryMm: number[],
-  lakeCells?: boolean[],
-): { ocean: boolean[]; inland: boolean[] } {
+export function classifyPhysicalWater(width: number, height: number, bathymetryMm: number[], lakeCells?: boolean[]) {
   const count = width * height;
-  const ocean = Array.from({ length: count }, () => false);
-  const inland = Array.from({ length: count }, () => false);
+  const ocean = new Uint8Array(count);
+  const inland = new Uint8Array(count);
   if (count === 0) return { ocean, inland };
 
-  const belowSea = Array.from({ length: count }, (_, index) => (bathymetryMm[index] ?? 0) > 0);
+  const wet = new Uint8Array(count);
+  for (let i = 0; i < count; i++) wet[i] = Number(bathymetryMm[i] > 0);
   const seen = new Uint8Array(count);
   let largest: number[] = [];
   for (let index = 0; index < count; index += 1) {
-    if (!belowSea[index] || seen[index]) continue;
-    const cells = floodComponent(width, height, index, belowSea, seen);
+    if (!wet[index] || seen[index]) continue;
+    const cells = floodComponent(width, height, index, wet, seen);
     if (cells.length > largest.length) largest = cells;
   }
-  for (const cell of largest) ocean[cell] = true;
+  for (const cell of largest) ocean[cell] = 1;
 
-  const inlandWet = Array.from({ length: count }, (_, index) => {
-    if (ocean[index]) return false;
-    return Boolean(lakeCells?.[index]) || belowSea[index];
-  });
+  for (let i = 0; i < count; i++) wet[i] = Number(!ocean[i] && (lakeCells?.[i] || wet[i]));
   seen.fill(0);
   for (let index = 0; index < count; index += 1) {
-    if (!inlandWet[index] || seen[index]) continue;
-    const cells = floodComponent(width, height, index, inlandWet, seen);
+    if (!wet[index] || seen[index]) continue;
+    const cells = floodComponent(width, height, index, wet, seen);
     if (cells.length < MIN_VISIBLE_INLAND_WATER_CELLS) continue;
-    for (const cell of cells) inland[cell] = true;
+    for (const cell of cells) inland[cell] = 1;
+  }
+  return { ocean, inland };
+}
+
+// IDs from the physical biome contract. The hydrology ice mask only
+// contains ice on land. Sea ice records how much of the year it persists.
+const SEASONAL_SEA_ICE = 4;
+const PERENNIAL_SEA_ICE = 5;
+const SALT_FLAT = 8;
+
+export function seaIce(biome: number | undefined) {
+  return biome === SEASONAL_SEA_ICE || biome === PERENNIAL_SEA_ICE;
+}
+
+export function surfaceWater(products: PhysicalRasterProducts, biomes?: number[]) {
+  const { width, height, bathymetryMm, islandId, lakeCells } = products;
+  const count = width * height;
+  if (!islandId || islandId.length !== count) return classifyPhysicalWater(width, height, bathymetryMm, lakeCells);
+  // Each sampled land cell has a component ID, including below-sea-level basins.
+  // Ocean can be split into many components on the coarser preview grid.
+  const ocean = new Uint8Array(count),
+    inland = new Uint8Array(count);
+  for (let i = 0; i < count; i++) {
+    if (islandId[i] === 0xffff_ffff) ocean[i] = 1;
+    else if (lakeCells?.[i] && biomes?.[i] !== SALT_FLAT) inland[i] = 1;
   }
   return { ocean, inland };
 }
@@ -267,7 +287,7 @@ export function paintPhysicalSurface(
   canvas.height = products.height * PHYSICAL_RASTER_OVERSAMPLE;
   const context = canvas.getContext("2d");
   if (!context) return canvas;
-  const water = classifyPhysicalWater(products.width, products.height, products.bathymetryMm, products.lakeCells);
+  const water = options.water ?? surfaceWater(products, options.climateBiomeClass);
   const findPlace = new Set(options.findPlaceCells ?? []);
   const findPlaceSelected = new Set(options.findPlaceSelectedCells ?? []);
   const route = new Set(options.routeCells ?? []);
@@ -283,7 +303,14 @@ export function paintPhysicalSurface(
       let red: number;
       let green: number;
       let blue: number;
-      if (water.ocean[index]) {
+      const biome = options.climateBiomeClass?.[index];
+      const ice = iceVisible && (products.iceCells?.[index] || seaIce(biome));
+      if (isBiomeOverlay(climateOverlay)) {
+        const tint = biomeTint(biome ?? 99, options.climateBiomeFill);
+        red = tint[0];
+        green = tint[1];
+        blue = tint[2];
+      } else if (water.ocean[index] && !ice) {
         const depth = Math.min(1, (products.bathymetryMm[index] ?? 0) / 4_000_000);
         let oceanRed = (18 + (1 - depth) * 36) * (0.75 + 0.25 * shade);
         let oceanGreen = (52 + (1 - depth) * 70) * (0.75 + 0.25 * shade);
@@ -301,7 +328,11 @@ export function paintPhysicalSurface(
         red = Math.round(oceanRed);
         green = Math.round(oceanGreen);
         blue = Math.round(oceanBlue);
-      } else if (iceVisible && products.iceCells?.[index]) {
+      } else if (ice && biome === SEASONAL_SEA_ICE) {
+        red = 148;
+        green = 197;
+        blue = 220;
+      } else if (ice) {
         let iceRed = (228 + 18 * shade) * (0.88 + 0.12 * shade);
         let iceGreen = (236 + 12 * shade) * (0.9 + 0.1 * shade);
         let iceBlue = (244 + 8 * shade) * (0.92 + 0.08 * shade);
@@ -345,12 +376,6 @@ export function paintPhysicalSurface(
                 ? (options.climateStormTrackPpm?.[index] ?? 0)
                 : (options.climateStormSuitabilityPpm?.[index] ?? 0);
             [landRed, landGreen, landBlue] = mixRgb([landRed, landGreen, landBlue], stormTint(value), 0.72);
-          } else if (isBiomeOverlay(climateOverlay)) {
-            [landRed, landGreen, landBlue] = mixRgb(
-              [landRed, landGreen, landBlue],
-              biomeTint(options.climateBiomeClass?.[index] ?? 99, options.climateBiomeFill),
-              0.78,
-            );
           } else if (isMoistureOverlay(climateOverlay)) {
             const value = moistureValue(options, climateOverlay, index);
             const tint = climateOverlay === "aridity" ? aridityTint(value) : precipitationTint(value);
@@ -444,7 +469,8 @@ function paintWindArrows(
       const length = 2.8 + Math.min(5.6, speed / 380);
       const angle = Math.atan2(-north, east);
       const x = sampleCol + 0.5;
-      const y = (sampleRow + 0.5) * oversample;
+      // Wind samples use the south-origin grid, just like the raster fill.
+      const y = (products.height - sampleRow - 0.5) * oversample;
       const dx = Math.cos(angle) * length;
       const dy = Math.sin(angle) * length;
       context.beginPath();

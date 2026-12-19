@@ -928,6 +928,29 @@ await settle();
 assert.equal(names.getFeatures().length, 0);
 assert.equal(styleFor(line.id).getText(), null);
 await unmount(stacked.component);
+
+// A newly created world starts at the Mapper selection, even near the projection limit.
+let inspected;
+project.atlasStudioInspect = async (_token, lng, lat) => {
+  inspected = [lng, lat];
+  return winterSample;
+};
+const fromMapper = await attach(Studio, {
+  mapId: "created",
+  takePreviewLocation: (id) => {
+    assert.equal(id, "created");
+    return [-63.218, 87.25];
+  },
+});
+const createdMap = [...maps].at(-1);
+createdMap.getPixelFromCoordinate = () => [256, 50];
+createdMap.dispatchEvent("postrender");
+await settle();
+assert.deepEqual(inspected, [-63218000, 87250000]);
+assert.equal(createdMap.getView().getZoom(), 4);
+assert(createdMap.getView().getCenter()[1] < 20_040_000);
+assert.match(fromMapper.target.querySelector(".pick-overlay").textContent, /-63.2180°, 87.2500°/);
+await unmount(fromMapper.component);
 globalThis.setInterval = interval;
 await window.happyDOM.close();
 console.log("Mounted Atlas Studio and export selections passed");

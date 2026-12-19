@@ -48,7 +48,7 @@ assert.equal(physicalViewIndex(-180, -90, 1024, 512), 0, "south-west corner is c
 assert.equal(physicalViewIndex(179.99, 89.99, 1024, 512), 512 * 1024 - 1, "north-east corner is the last cell");
 assert.equal(Math.floor(physicalViewIndex(0, 60, 1024, 512) / 1024), Math.floor(((60 + 90) / 180) * 512));
 assert.ok(physicalViewIndex(0, 60, 1024, 512) > physicalViewIndex(0, -60, 1024, 512), "north is a higher row");
-const editor = readFileSync(resolve(root, "src/lib/maps/physical/PhysicalMapEditor.svelte"), "utf8");
+const editor = readFileSync(resolve(root, "src/lib/maps/physical/mapper-preview.ts"), "utf8");
 assert.match(editor, /physicalViewIndex\(point\[0\], point\[1\]/, "the click readout uses the south-origin view index");
 
 console.log("canonical hydrology and hazard cells are never used as view indices");

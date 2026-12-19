@@ -661,6 +661,7 @@ function physicalRasterPaintOptions(): PhysicalRasterPaintOptions {
       Boolean(hazards) && (layers.find((layer) => layer.id === "volcanic-hazard")?.defaultVisible ?? false),
     volcanicSourcesVisible:
       Boolean(hazards) && (layers.find((layer) => layer.id === "volcanic-centers")?.defaultVisible ?? false),
+    climateBiomeClass: climate?.biomeClass,
     climateWindEastMilli: climate?.windEastMilli,
     climateWindNorthMilli: climate?.windNorthMilli,
     climateWindEastNhSummerMilli: climate?.windEastNhSummerMilli,
@@ -1632,6 +1633,10 @@ async function load() {
     notice = "";
     await tick();
     if (generation !== loadGeneration) return;
+    const location = physicalMap && !studioOpen ? session.takePreviewLocation(mapId) : null;
+    if (location && !focusLinkId && !focusFeatureId) {
+      defaultView = { center: location, zoom: Math.max(4, defaultView.zoom), rotation: 0 };
+    }
     if (!studioOpen) mountEditor();
     await tick();
     if (generation !== loadGeneration) return;
@@ -4019,6 +4024,7 @@ onMount(() => {
         <div class="canvas" role="img" aria-label="Atlas Studio">
           <AtlasStudioView
             {mapId}
+            takePreviewLocation={(id) => session.takePreviewLocation(id)}
             viewerLayers={layers}
             {overlayAuthoring}
             bind:stage={studioStage}

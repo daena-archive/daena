@@ -1084,13 +1084,12 @@ fn climate_metrics(
         runoff_volume +=
             (f64::from(raster.runoff_mm_per_year[cell]) / 1000.0 * area).round() as u64;
         wettest = wettest.max(raster.precipitation_mm_per_year[cell]);
-        range_sum += f64::from(
-            (raster.temperature_nh_summer_centi_c[cell]
-                - raster.temperature_nh_winter_centi_c[cell])
-                .unsigned_abs(),
-        ) * area;
-        min_seasonal = min_seasonal.min(raster.temperature_nh_winter_centi_c[cell]);
-        max_seasonal = max_seasonal.max(raster.temperature_nh_summer_centi_c[cell]);
+        // These are northern solstices. Either one can be colder at this cell.
+        let summer = raster.temperature_nh_summer_centi_c[cell];
+        let winter = raster.temperature_nh_winter_centi_c[cell];
+        range_sum += f64::from(summer.abs_diff(winter)) * area;
+        min_seasonal = min_seasonal.min(summer.min(winter));
+        max_seasonal = max_seasonal.max(summer.max(winter));
         wind_speed_sum += f64::from(raster.wind_east_milli[cell])
             .hypot(f64::from(raster.wind_north_milli[cell]))
             * area;
@@ -1104,8 +1103,6 @@ fn climate_metrics(
             raster.precipitation_nh_summer_mm[cell]
                 .abs_diff(raster.precipitation_nh_winter_mm[cell]),
         ) * area;
-        let biome = raster.biome_class[cell] as usize;
-        biome_area[biome] += area;
         if ocean {
             ocean_area += area;
             ocean_suitability += f64::from(storm_suitability[cell]) * area;
@@ -1115,11 +1112,12 @@ fn climate_metrics(
             intensity_sum += f64::from(raster.storm_intensity[cell]) * area;
         } else {
             land_area += area;
+            biome_area[raster.biome_class[cell] as usize] += area;
             driest_land = driest_land.min(raster.precipitation_mm_per_year[cell]);
             aridity_sum += f64::from(aridity[cell]) * area;
-            if raster.temperature_nh_summer_centi_c[cell] < 0 {
+            if summer.max(winter) < 0 {
                 permanent_area += area;
-            } else if raster.temperature_nh_winter_centi_c[cell] < 0 {
+            } else if summer.min(winter) < 0 {
                 seasonal_area += area;
             }
             land_track += f64::from(storm_track[cell]) * area;
@@ -1209,6 +1207,7 @@ fn climate_metrics(
     metrics.dominant_land_biome = biome_area
         .iter()
         .enumerate()
+        .filter(|(_, area)| **area > 0.0)
         .max_by(|first, second| first.1.total_cmp(second.1))
         .map(|(index, _)| index as u32)
         .unwrap_or(0);
@@ -1975,6 +1974,43 @@ mod tests {
         assert_eq!(hydrology.sea_level_mm, 0);
         assert_eq!(view.sea_level_mm, 0);
         assert!(climate.biome_class.iter().all(|value| *value < 26));
+        let solstices = climate
+            .temperature_nh_summer_centi_c
+            .iter()
+            .chain(&climate.temperature_nh_winter_centi_c);
+        assert_eq!(
+            Some(&climate.metrics.minimum_seasonal_temperature_centi_c),
+            solstices.clone().min()
+        );
+        assert_eq!(
+            Some(&climate.metrics.maximum_seasonal_temperature_centi_c),
+            solstices.max()
+        );
+        let mut land = 0.0;
+        let mut frozen = [0.0; 3];
+        let mut biomes = [0.0; BIOME_CLASS_COUNT];
+        for cell in 0..expected {
+            if hydrology.island_id[cell] == u32::MAX {
+                continue;
+            }
+            let area = view.grid.cell_area(view.grid.row_col(cell).0);
+            land += area;
+            biomes[climate.biome_class[cell] as usize] += area;
+            let cold = usize::from(climate.temperature_nh_summer_centi_c[cell] < 0)
+                + usize::from(climate.temperature_nh_winter_centi_c[cell] < 0);
+            frozen[cold] += area;
+        }
+        assert_eq!(
+            climate.metrics.permanently_frozen_land_ppm,
+            fraction_ppm(frozen[2] / land)
+        );
+        assert_eq!(
+            climate.metrics.seasonally_frozen_land_ppm,
+            fraction_ppm(frozen[1] / land)
+        );
+        assert!(biomes
+            .iter()
+            .all(|area| *area <= biomes[climate.metrics.dominant_land_biome as usize]));
         assert!(hydrology
             .rivers
             .iter()

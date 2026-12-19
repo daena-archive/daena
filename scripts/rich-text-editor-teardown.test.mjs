@@ -248,6 +248,321 @@ await scenario("Escape and Cancel settle each language discard prompt exactly on
   });
 });
 
+await scenario("a pending field form stays visible and dirty until Save or Cancel", async () => {
+  let dirty = false;
+  await renderDialog(
+    harness.ModuleSchemaPanel,
+    {
+      projectOpen: true,
+      pluginId: "daena.lore",
+      packageManifest: {
+        schemas: [{ namespace: "lore", entityTypes: [{ id: "person", name: "Person" }], fields: [] }],
+        templates: [],
+      },
+      overlay: { version: 1, customFields: [{ key: "loyalty", label: "Loyalty", type: "number" }] },
+      onDirtyChange: (value) => (dirty = value),
+      onPreview: async () => ({ ok: true }),
+      onSave: async () => {},
+    },
+    async (target, click) => {
+      const tab = (name) =>
+        Array.from(target.querySelectorAll('[role="tab"]')).find((item) => item.textContent.trim().startsWith(name));
+      harness.flushSync(() => tab("Fields").click());
+      harness.flushSync(() => target.querySelector('[aria-label="Edit Loyalty"]').click());
+      const input = Array.from(target.querySelectorAll("input")).find((el) => el.value === "Loyalty");
+      assert.equal(dirty, false);
+      input.value = "Fealty";
+      harness.flushSync(() => input.dispatchEvent(new window.Event("input", { bubbles: true })));
+      assert.ok(dirty);
+      assert.match(target.textContent, /Unsaved field edits/);
+      assert.ok(tab("Types").disabled);
+      assert.ok(target.querySelector(".save-button").disabled);
+      click("Save");
+      assert.ok(dirty);
+      assert.equal(tab("Types").disabled, false);
+      assert.equal(target.querySelector(".save-button").disabled, false);
+      harness.flushSync(() => tab("Types").click());
+      harness.flushSync(() => tab("Fields").click());
+      assert.match(target.textContent, /Fealty/);
+    },
+  );
+});
+
+await scenario("both endpoints, custom parent label and intentional date exceptions", async () => {
+  for (const parent of ["Ada Frost", "Bryn Moss"]) {
+    const saved = [];
+    await renderDialog(
+      harness.RelationshipMetadataDialog,
+      {
+        relationship: {
+          id: "link",
+          source_id: "p",
+          target_id: "c",
+          relationship_type: "family_parent_of",
+          metadata: JSON.stringify({ kind: "custom", start: "1890", end: "1880" }),
+        },
+        entities: [
+          { id: "p", name: parent },
+          { id: "c", name: "Cato Reed" },
+        ],
+        definition: {
+          metadataFields: [
+            { key: "kind", type: "enum", options: ["custom"], label: "Parent type" },
+            { key: "customLabel", type: "text", label: "Custom label" },
+            { key: "start", type: "date", label: "Starts" },
+            { key: "end", type: "date", label: "Ends" },
+          ],
+        },
+        onClose() {},
+        onSave: (data) => saved.push(data),
+      },
+      async (target, click) => {
+        const heading = target.querySelector("h2").textContent;
+        assert.ok(heading.includes(parent) && heading.indexOf(parent) < heading.indexOf("Cato Reed"));
+        assert.match(target.textContent, /earlier than/);
+        for (const label of ["", "   ", "Foster"]) {
+          const input = target.querySelector("#relationship-link-customLabel");
+          input.value = label;
+          input.dispatchEvent(new window.Event("input", { bubbles: true }));
+          click("Save details");
+          await wait(0);
+          if (!label.trim()) assert.match(target.textContent, /Enter a custom label/);
+        }
+        assert.deepEqual(saved, [{ kind: "custom", start: "1890", end: "1880", customLabel: "Foster" }]);
+      },
+    );
+  }
+});
+
+await scenario(
+  "Profile rejects invalid resources and dates without dropping valid edits or rewriting dated scores",
+  async () => {
+    let profile = {
+      schemaVersion: 1,
+      components: [
+        { id: "class", name: "Class", kind: "tag", value: { type: "text", value: null } },
+        { id: "str", name: "Strength", kind: "attribute", value: { type: "number", value: 18 } },
+        {
+          id: "mod",
+          name: "Modifier",
+          kind: "derived",
+          formula: "floor(({str} - 10) / 2)",
+          dependencies: ["str"],
+          value: { type: "number", value: null },
+        },
+        {
+          id: "hp",
+          name: "Hit Points",
+          kind: "resource",
+          value: { type: "resource", current: 12, max: 20, unit: "hp" },
+        },
+      ],
+    };
+    const changes = [];
+    const original = window.__TAURI_INTERNALS__;
+    const originalEvent = globalThis.CustomEvent;
+    globalThis.CustomEvent = window.CustomEvent;
+    window.__TAURI_INTERNALS__ = {
+      invoke: async (cmd, { method, payload }) => {
+        assert.equal(cmd, "trusted_module_rpc");
+        const record = (id, value) => ({
+          id,
+          value,
+          revision: "1",
+          collection: payload.collection,
+          owner_entity_id: "person",
+          created_at: id,
+        });
+        if (method === "record.create" && payload.collection === "profile-preset")
+          return record(crypto.randomUUID(), payload.value);
+        if (method === "record.list")
+          return payload.collection === "profile"
+            ? [record("sheet", profile)]
+            : payload.collection === "profile-change"
+              ? changes
+              : [];
+        if (method === "record.update" && payload.collection === "profile") {
+          profile = JSON.parse(JSON.stringify(payload.value));
+          return record("sheet", profile);
+        }
+        if (method === "record.create" && payload.collection === "profile-change") {
+          const row = record(String(changes.length), JSON.parse(JSON.stringify(payload.value)));
+          changes.push(row);
+          return row;
+        }
+        throw Error("Unexpected " + method + " " + payload.collection);
+      },
+    };
+    try {
+      await renderDialog(
+        harness.ProfileEditor,
+        { projectId: "p", entityId: "person", entityName: "Mira", open: true },
+        async (target, click) => {
+          const get = (name) => target.querySelector('[aria-label="' + name + '"]');
+          const change = async (name, value) => {
+            const el = get(name);
+            assert.ok(el, name + " missing " + target.textContent.slice(0, 220));
+            el.value = String(value);
+            harness.flushSync(() => el.dispatchEvent(new window.Event("change", { bubbles: true })));
+            await wait(5);
+          };
+          await change("Hit Points current", 25);
+          assert.match(target.textContent, /Hit Points current cannot exceed max/);
+          assert.equal(get("Hit Points current").value, "12");
+          await change("Class", "Ranger");
+          assert.equal(profile.components[0].value.value, "Ranger");
+          assert.equal(profile.components[3].value.current, 12);
+          click("Edit at date");
+          await change("Edit at date year", 1200);
+          await change("Strength", 12);
+          await change("Edit at date year", 1201);
+          await change("Strength", 16);
+          assert.equal(changes.length, 2);
+          await change("Edit at date month", 2);
+          await change("Edit at date day", 30);
+          assert.ok(get("Increase Strength").closest("[inert]"));
+          get("Increase Strength").click();
+          await wait(5);
+          assert.equal(changes.length, 2);
+          await change("Edit at date day", 27);
+          assert.equal(changes.length, 2);
+          click("Clear date");
+          await change("Strength", 20);
+          const score = (year) => harness.evaluateProfile(harness.foldProfile(profile, changes, year));
+          assert.equal(score("1199").get("str"), 18);
+          assert.equal(score("1200").get("str"), 12);
+          assert.equal(score("1201-2-1").get("str"), 16);
+          assert.equal(score("1201").get("mod"), 3);
+          assert.equal(score(undefined).get("str"), 20);
+          assert.equal(profile.components[0].value.value, "Ranger");
+          click("Edit at date");
+          await change("Edit at date year", 1201);
+          await change("Edit at date month", 2);
+          await change("Edit at date day", 27);
+          await change("Strength", 21);
+          assert.equal(score("1201-2-1").get("str"), 16);
+          assert.equal(score("1201-2-27").get("str"), 21);
+        },
+      );
+    } finally {
+      window.__TAURI_INTERNALS__ = original;
+      globalThis.CustomEvent = originalEvent;
+    }
+  },
+);
+
+await scenario("Lexicon debounces the latest search and homonym filters", async () => {
+  const words = ["wave", "moon", "sing"].map((gloss, i) => ({
+    id: String(i),
+    value: { lemma: i === 2 ? "tori" : "nara", meanings: [gloss] },
+  }));
+  const queries = [];
+  await renderDialog(
+    harness.Lexicon,
+    {
+      context: {
+        records: {
+          list: async (key, owner, query) => {
+            if (key !== "lexemes") return [];
+            queries.push(query);
+            return words.filter(
+              ({ value }) =>
+                (!query.homonymsOnly || value.lemma === "nara") &&
+                (!query.query || [value.lemma, ...value.meanings].includes(query.query)),
+            );
+          },
+        },
+      },
+      selectedLanguage: { id: "lang" },
+      active: true,
+      pendingLexemeId: null,
+      onPendingLexemeHandled() {},
+      registerLeaveGuard() {},
+      setMutationActive() {},
+    },
+    async (target) => {
+      const search = target.querySelector('[name="search"]');
+      const results = () => Array.from(target.querySelectorAll(".lexeme-meaning"), (n) => n.textContent);
+      assert.deepEqual(results(), ["wave", "moon", "sing"]);
+      for (const [text, expected] of [
+        ["wave", ["wave"]],
+        ["zzz", []],
+        ["tori", ["sing"]],
+        ["", ["wave", "moon", "sing"]],
+      ]) {
+        search.value = text;
+        search.dispatchEvent(new window.Event("input", { bubbles: true }));
+        await wait(240);
+        assert.deepEqual(results(), expected);
+      }
+      target.querySelector('input[type="checkbox"]').click();
+      await wait(240);
+      assert.deepEqual(results(), ["wave", "moon"]);
+      assert.equal(queries.length, 6);
+    },
+  );
+});
+
+await scenario("Lexicon checks every row and local paradigm before confirming an import", async () => {
+  const created = [];
+  const exports = [];
+  const paradigms = Array.from({ length: 101 }, (_, i) => ({ id: "p" + i, value: { name: "Rule " + i, slots: [] } }));
+  await renderDialog(harness.LanguageConfirm, {}, async (dialog, respond) => {
+    await renderDialog(
+      harness.Lexicon,
+      {
+        context: {
+          records: {
+            list: async (key, owner, { offset = 0, limit }) =>
+              key === "paradigms" ? paradigms.slice(offset, offset + limit) : [],
+            create: async (key, owner, value) => created.push(value),
+          },
+        },
+        selectedLanguage: { id: "lang", name: "Inlet" },
+        active: true,
+        pendingLexemeId: null,
+        onPendingLexemeHandled() {},
+        registerLeaveGuard() {},
+        setMutationActive() {},
+        requestExport: async (owner) => exports.push(owner),
+      },
+      async (target, click) => {
+        const input = target.querySelector('input[type="file"]');
+        async function choose(lexemes) {
+          Object.defineProperty(input, "files", {
+            configurable: true,
+            value: [{ text: async () => JSON.stringify({ lexemes }) }],
+          });
+          input.dispatchEvent(new window.Event("change", { bubbles: true }));
+          await wait(0);
+        }
+        const local = { lemma: "tori", paradigmId: "p100" };
+        await choose([local, {}, { lemma: "x".repeat(501) }]);
+        assert.match(target.textContent, /Row 2 needs a lemma.*Row 3 exceeds/);
+        assert.equal(dialog.querySelector('[role="alertdialog"]'), null);
+        const words = [local, { lemma: "nara", paradigmId: "gone" }];
+        await choose(words);
+        assert.match(dialog.textContent, /1 word refers to unavailable paradigms or slots .*rows 2/);
+        respond("Cancel");
+        await wait(0);
+        assert.deepEqual(created, []);
+        await choose(words);
+        respond("Confirm");
+        await wait(0);
+        assert.deepEqual(
+          created.map((word) => [word.lemma, word.paradigmId]),
+          [
+            ["tori", "p100"],
+            ["nara", undefined],
+          ],
+        );
+        click("Export JSON");
+        assert.deepEqual(exports, ["lang"]);
+      },
+    );
+  });
+});
+
 await scenario("correcting a blank lemma clears the error before resubmission", async () => {
   await renderDialog(
     harness.Lexicon,

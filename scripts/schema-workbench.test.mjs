@@ -124,6 +124,15 @@ const counts = summarizePackageCounts(
 assert.equal(counts.types, loreFlat.entityTypes.length - 1);
 assert.equal(counts.customized, true);
 
+for (const n of [1, 2]) {
+  const customFields = ["retired", "harbormaster"].slice(0, n).map((key) => ({ key, label: key, type: "text" }));
+  const merged = structuredClone(lore);
+  merged.schemas[0].fields.push(...customFields);
+  for (const manifest of [merged, lore]) {
+    assert.equal(summarizePackageCounts(manifest, { version: 1, customFields }).fields, loreFlat.fields.length + n);
+  }
+}
+
 const filtered = filterSchemaListItems(
   [
     {

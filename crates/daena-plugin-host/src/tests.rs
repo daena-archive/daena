@@ -2742,6 +2742,60 @@ fn houses_activation_requires_active_lore() {
 }
 
 #[test]
+fn bundled_create_checks_project_overlay_scope_and_value() {
+    let mut host = PluginHost::new();
+    for raw in [
+        include_str!("../../../packages/modules/language/manifest.json"),
+        include_str!("../../../packages/modules/lore/manifest.json"),
+    ] {
+        host.register_bundled_json(raw).unwrap();
+    }
+    for id in ["daena.language", "daena.lore"] {
+        grant_bundled(&mut host, id);
+    }
+    host.activate_bundled("project", "daena.lore").unwrap();
+    let raw = serde_json::json!({"version":1,"customFields":[{"key":"retired","label":"Retired","type":"boolean","entityTypes":["daena.lore:person"]},{"key":"harbormaster","type":"text","label":"Harbormaster"}]});
+    let overlay = daena_plugin_api::parse_module_overlay(&raw).unwrap();
+    let mut create = |kind: &str, key: &str, value: serde_json::Value| {
+        host.authorize_bundled_with_overlay("daena.lore","project","entity.create",serde_json::json!({"type":kind,"name":"Fenn","fields":[{"namespace":"lore","key":key,"value":value}]}),Some(&overlay))
+    };
+    for flag in [true, false] {
+        create("daena.lore:person", "retired", flag.into()).unwrap();
+    }
+    create("daena.lore:place", "harbormaster", "Dawn".into()).unwrap();
+    assert!(create("daena.lore:place", "retired", true.into()).is_err());
+    assert!(create("daena.lore:person", "retired", "yes".into()).is_err());
+    assert!(create("daena.lore:person", "unknown", true.into()).is_err());
+}
+
+#[test]
+fn disabling_writing_keeps_its_enabled_dependencies_active() {
+    let mut host = PluginHost::new();
+    for raw in [
+        include_str!("../../../packages/modules/language/manifest.json"),
+        include_str!("../../../packages/modules/lore/manifest.json"),
+        include_str!("../../../packages/modules/writing/manifest.json"),
+    ] {
+        host.register_bundled_json(raw).unwrap();
+    }
+    for id in ["daena.language", "daena.lore", "daena.writing"] {
+        grant_bundled(&mut host, id);
+        host.activate_bundled("project", id).unwrap();
+    }
+    host.deactivate_bundled("project", "daena.writing");
+    for id in ["daena.language", "daena.lore"] {
+        assert_eq!(
+            host.lifecycle.state("project", id).state,
+            LifecycleState::Active
+        );
+    }
+    assert_ne!(
+        host.lifecycle.state("project", "daena.writing").state,
+        LifecycleState::Active
+    );
+}
+
+#[test]
 fn houses_activates_when_lore_is_active() {
     let mut host = PluginHost::new();
     host.register_bundled_json(include_str!(

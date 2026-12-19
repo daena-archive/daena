@@ -58,7 +58,8 @@ export const PART_OF_SPEECH_SUGGESTIONS = [
 ];
 export const STATUS_SUGGESTIONS = ["draft", "active", "archaic", "obsolete", "reconstructed"];
 
-const TEXT = 500;
+export const LEMMA_LIMIT = 500;
+const TEXT = LEMMA_LIMIT;
 const LONG = 2000;
 const MAX_TAGS = 16;
 const MAX_SENSES = 32;
@@ -219,7 +220,37 @@ export function parseLexiconImport(raw: string): LexemeValue[] {
           )
         : null;
   if (!items) throw new Error("Lexicon import must be a lexeme array or { lexemes: [...] }.");
-  return items.map(normalizeLexeme).filter((item) => item.lemma);
+  const errors: string[] = [];
+  for (const [index, item] of items.entries()) {
+    const lemma = typeof item?.lemma === "string" ? item.lemma.trim() : "";
+    if (!lemma) errors.push(`Row ${index + 1} needs a lemma.`);
+    else if (lemma.length > LEMMA_LIMIT)
+      errors.push(`Row ${index + 1} exceeds the ${LEMMA_LIMIT}-character lemma limit.`);
+  }
+  if (errors.length)
+    throw new Error(
+      `Nothing imported. ${errors.length} of ${items.length} rows need correction. ${errors.slice(0, 10).join(" ")}${errors.length > 10 ? " More rows need correction." : ""}`,
+    );
+  return items.map(normalizeLexeme);
+}
+
+export function lexemeOption(record: { id: string; value: LexemeValue }) {
+  return [record.value.lemma, firstGloss(record.value), "#" + record.id.slice(0, 8)].filter(Boolean).join(" · ");
+}
+
+// Paradigm and slot IDs belong to the source language. Keep the spelling,
+// pronunciation and notes even when the destination has no matching rule.
+export function resolveImportedForms(word: LexemeValue, available: ReadonlyMap<string, ReadonlySet<string>>) {
+  const paradigmId = word.paradigmId && available.has(word.paradigmId) ? word.paradigmId : undefined;
+  let detached = !!word.paradigmId && !paradigmId;
+  const forms = word.forms.map((form): LexemeForm => {
+    if (!form.paradigmId && !form.slotId && form.provenance !== "override") return form;
+    if (paradigmId && form.paradigmId === paradigmId && form.slotId && available.get(paradigmId)?.has(form.slotId))
+      return form;
+    detached = true;
+    return { ...form, provenance: "authored", paradigmId: undefined, slotId: undefined };
+  });
+  return { word: { ...word, paradigmId, forms }, detached };
 }
 
 export function lexiconExport(languageName: string, values: LexemeValue[]) {

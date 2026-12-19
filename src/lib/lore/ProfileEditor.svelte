@@ -107,6 +107,7 @@ let eventDates = $state<Map<string, unknown>>(new Map());
 let draft = $state<ProfileDocument>(emptyProfile());
 let historyDate = $state<unknown>(null);
 let historyDateOpen = $state(false);
+let invalidHistoryDate = $state(false);
 let historyReason = $state("");
 let historyCalendarId = $state(GREGORIAN_CALENDAR_ID);
 let loading = $state(true);
@@ -377,12 +378,13 @@ async function persist(next: ProfileDocument) {
 
 async function persistDraft(next: ProfileDocument) {
   next = { ...next, components: next.components.map(withDerivedDependencies) };
-  draft = next;
+  if (invalidHistoryDate) return;
   const errors = profileValidationErrors(next);
   if (errors.length) {
-    error = errors[0];
+    error = `${errors[0]}. This edit was not saved. The previous value is shown.`;
     return;
   }
+  draft = next;
   const at = parseCalendarDate(historyDate);
   if (!at && !changes.some((change) => !change.invalid)) {
     await persist(next);
@@ -495,6 +497,7 @@ async function patchComponent(id: string, patch: Partial<ProfileComponent>) {
 function close() {
   open = false;
   historyDateOpen = false;
+  invalidHistoryDate = false;
 }
 
 function isBackdropTarget(event: Event): boolean {
@@ -558,6 +561,7 @@ async function toggleFlag(component: ProfileComponent) {
 }
 
 function setHistoryDate(next: unknown) {
+  invalidHistoryDate = false;
   historyDate = next;
   const parsed = parseCalendarDate(next);
   historyCalendarId = parsed?.calendar ?? GREGORIAN_CALENDAR_ID;
@@ -655,7 +659,11 @@ async function removeHistoryRow(change: StoredProfileChange) {
           value={component.value.type === "resource" ? displayNumber(component.value.current) : ""}
           onchange={(event) => {
             const next = parseOptionalNumber(event.currentTarget.value);
-            if (Number.isNaN(next) || component.value.type !== "resource") return;
+            if (component.value.type !== "resource") return;
+            // Restore the committed display immediately. Only a valid patch
+            // enters the shared draft used by the following autosaves.
+            event.currentTarget.value = displayNumber(component.value.current);
+            if (Number.isNaN(next)) return;
             void patchComponent(component.id, { value: { ...component.value, current: next } });
           }} />
         <span aria-hidden="true">/</span>
@@ -667,7 +675,11 @@ async function removeHistoryRow(change: StoredProfileChange) {
           value={component.value.type === "resource" ? displayNumber(component.value.max) : ""}
           onchange={(event) => {
             const next = parseOptionalNumber(event.currentTarget.value);
-            if (Number.isNaN(next) || component.value.type !== "resource") return;
+            if (component.value.type !== "resource") return;
+            // Restore the committed display immediately. Only a valid patch
+            // enters the shared draft used by the following autosaves.
+            event.currentTarget.value = displayNumber(component.value.max);
+            if (Number.isNaN(next)) return;
             void patchComponent(component.id, { value: { ...component.value, max: next } });
           }} />
       </div>
@@ -862,11 +874,12 @@ async function removeHistoryRow(change: StoredProfileChange) {
           role="tabpanel"
           id="profile-panel-{currentTab?.id}"
           aria-labelledby="profile-tab-{currentTab?.id}">
+          {#if invalidHistoryDate}<p role="alert">Correct or clear the history date to edit this sheet.</p>{/if}
           {#if !currentTab}
             <p class="lead">This profile has no fields yet.</p>
           {:else}
             {#each currentTab.sections as section (section.id)}
-              <section class="group">
+              <section class="group" inert={invalidHistoryDate || (historyDateOpen && !parseCalendarDate(historyDate))}>
                 {#if currentTab.sections.length > 1}
                   <h3>{section.title}</h3>
                 {/if}
@@ -1016,7 +1029,9 @@ async function removeHistoryRow(change: StoredProfileChange) {
             <p class="lead">
               {parseCalendarDate(historyDate)
                 ? "Edits apply at this date. Clear the date to edit the current sheet."
-                : "Pick a date to edit historical values, or add changes from a Timeline event."}
+                : changes.some((change) => !change.invalid)
+                  ? "Each current edit adds a change one year after the latest date. Choose Edit at date to use a specific date."
+                  : "Pick a date to edit historical values, or add changes from a Timeline event."}
             </p>
             {#if changes.length}
               <ol>
@@ -1046,6 +1061,7 @@ async function removeHistoryRow(change: StoredProfileChange) {
               {#if parseCalendarDate(historyDate) || historyDateOpen}
                 <DateEditor
                   label="Edit at date"
+                  onInvalidChange={(invalid) => (invalidHistoryDate = invalid)}
                   value={historyDate}
                   calendars={calendarCache.snapshot().entities}
                   calendar={calendarCache.getDefinition(historyCalendarId)}
@@ -1069,6 +1085,7 @@ async function removeHistoryRow(change: StoredProfileChange) {
                   <input
                     type="text"
                     placeholder="Optional"
+                    disabled={invalidHistoryDate}
                     value={historyReason}
                     onchange={(event) => {
                       historyReason = event.currentTarget.value;

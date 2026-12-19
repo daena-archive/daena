@@ -17,7 +17,6 @@ import {
   dateAfter,
   foldProfile,
   latestChangeDate,
-  latestUnlinkedChange,
   parseProfileChange,
   patchedProfileErrors,
   matchingProfileChangeRels,
@@ -225,20 +224,8 @@ export async function saveProfileValues(
   if (!changes.some((change) => !change.invalid)) {
     return { profile: await saveProfile(context, ownerEntityId, stored, next), changes };
   }
-  const target = latestUnlinkedChange(changes, eventDates);
-  if (target) {
-    return writeChange(
-      context,
-      ownerEntityId,
-      stored,
-      next,
-      changes,
-      eventDates,
-      target,
-      { ...target.value, date: target.value.date },
-      undefined,
-    );
-  }
+  // A current edit must never replace a user-dated record. Use the same
+  // forward change as when the latest score came from a Timeline event.
   const folded = foldProfile(stored.value, changes, undefined, eventDates);
   const patches = valuePatches(folded, next);
   if (!patches.length) return { profile: stored, changes };

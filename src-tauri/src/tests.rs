@@ -690,6 +690,40 @@ fn watcher_rechecks_a_stale_clean_hint_before_consuming_paths() {
 }
 
 #[test]
+fn watcher_confirms_matching_publication_before_interrupting_editors() {
+    let root = std::env::temp_dir().join(format!("daena-watch-confirm-{}", uuid::Uuid::new_v4()));
+    let store = ProjectStore::open_directory(&root).unwrap();
+    store.flush_checkpoint("start").unwrap();
+    let path = root.join("project.json");
+    let original = std::fs::read(&path).unwrap();
+    let mut pending = PendingChanges::default();
+    let mut confirmation = None;
+    let now = std::time::Instant::now();
+    // Model the visible gap during replacement, including a transient open failure.
+    for restored in [true, false] {
+        std::fs::remove_file(&path).unwrap();
+        pending.paths.insert("project.json".into());
+        assert!(
+            settled_external_change(&mut confirmation, now, &root, &mut pending, false).is_none()
+        );
+        if restored {
+            std::fs::write(&path, &original).unwrap();
+        }
+        let event = settled_external_change(
+            &mut confirmation,
+            now + std::time::Duration::from_secs(1),
+            &root,
+            &mut pending,
+            false,
+        );
+        assert_eq!(event.is_some(), !restored);
+        assert!(pending.paths.is_empty());
+    }
+    drop(store);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn watcher_accepts_the_app_owned_checkpoint_but_flags_external_edits() {
     let root =
         std::env::temp_dir().join(format!("daena-watcher-checkpoint-{}", uuid::Uuid::new_v4()));
@@ -4709,6 +4743,97 @@ fn broker_dispatch_project_scoped_preset_crud_rejects_entity_owner_gaps() {
     )
     .unwrap();
     assert!(after_delete.as_array().unwrap().is_empty());
+}
+
+#[test]
+fn bundled_lore_creation_uses_stored_overlay_after_clean_rebuild() {
+    let root = std::env::temp_dir().join(format!("daena-overlay-create-{}", uuid::Uuid::new_v4()));
+    let mut core = CoreService::new();
+    core.open_directory(trusted_shell(), &root).unwrap();
+    let host = ai_test_host();
+    let project = core.project(trusted_shell()).unwrap();
+    let project_id = project.info().unwrap().root;
+    project
+        .set_module_enabled("daena.writing".into(), false)
+        .unwrap();
+    project.set_module_schema_overlay("daena.lore".into(),Some(serde_json::json!({"version":1,"customFields":[{"key":"retired","label":"Retired","type":"boolean","entityTypes":["daena.lore:person"]},{"key":"harbormaster","label":"Harbormaster","type":"text","entityTypes":["daena.lore:place"]}]}))).unwrap();
+    sync_project_usage(project, &mut host.lock().unwrap()).unwrap();
+    let mut ids = Vec::new();
+    for (name, kind, key, value) in [
+        ("Fenn", "person", "retired", serde_json::json!(false)),
+        ("Elsa", "person", "retired", serde_json::json!(true)),
+        (
+            "Sunset Pier",
+            "place",
+            "harbormaster",
+            serde_json::json!("Dawn"),
+        ),
+    ] {
+        let data = serde_json::json!({"name":name,"type":format!("daena.lore:{kind}"),"fields":[{"namespace":"lore","key":key,"value":value}]});
+        let id = uuid::Uuid::new_v4().to_string();
+        let create = |core: &mut CoreService| {
+            create_bundled_entry(
+                core,
+                &host,
+                &project_id,
+                "daena.lore",
+                data.clone(),
+                Some(&id),
+            )
+            .unwrap()
+        };
+        let entry = create(&mut core);
+        assert_eq!(create(&mut core)["id"], entry["id"]);
+        ids.push((entry["id"].as_str().unwrap().to_owned(), key, value));
+    }
+    core.project(trusted_shell())
+        .unwrap()
+        .flush_checkpoint("test overlay")
+        .unwrap();
+    drop(core);
+    drop(host);
+    std::fs::remove_dir_all(root.join(".daena")).unwrap();
+    let rebuilt = ProjectStore::open_directory(&root).unwrap();
+    let mut restarted = bundled_plugin_host(new_shared_core()).unwrap();
+    sync_project_usage(&rebuilt, &mut restarted).unwrap();
+    for id in ["daena.lore", "daena.language"] {
+        assert_eq!(
+            restarted.lifecycle.state(&project_id, id).state,
+            daena_plugin_api::LifecycleState::Active
+        );
+    }
+    assert_eq!(rebuilt.list_entities().unwrap().len(), 3);
+    for (id, key, value) in ids {
+        let fields = rebuilt.list_fields(id).unwrap();
+        assert!(fields
+            .iter()
+            .any(|field| field.key == key && field.value == value));
+    }
+    drop(restarted);
+    drop(rebuilt);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn lexicon_export_writes_twice_and_rejects_unsafe_destinations() {
+    let folder = std::env::temp_dir().join(format!("daena-lexicon-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir(&folder).unwrap();
+    let path = folder.join("tide.json");
+    for json in [
+        r#"{"lexemes":[]}"#,
+        r#"{"lexemes":[{"lemma":"nara"},{"lemma":"nara"}]}"#,
+    ] {
+        write_lexicon_export(&path, json).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), json);
+    }
+    assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 1);
+    assert!(write_lexicon_export(&folder.join("notes.md"), "{}").is_err());
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&path, folder.join("link.json")).unwrap();
+        assert!(write_lexicon_export(&folder.join("link.json"), "{}").is_err());
+    }
+    std::fs::remove_dir_all(folder).unwrap();
 }
 
 #[test]

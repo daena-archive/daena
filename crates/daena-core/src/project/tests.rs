@@ -4156,6 +4156,52 @@ fn lore_profile_change_record_survives_directory_reopen_and_checkpoint() {
 }
 
 #[test]
+fn populated_custom_field_kind_requires_resolution_before_schema_save() {
+    let store = ProjectStore::in_memory().unwrap();
+    let package = daena_plugin_api::parse_manifest(include_str!(
+        "../../../../packages/modules/lore/manifest.json"
+    ))
+    .unwrap();
+    let mut raw = serde_json::json!({"version":1,"customFields":[{"key":"loyalty","type":"number","label":"Loyalty"}]});
+    store
+        .set_module_schema_overlay("daena.lore".into(), Some(raw.clone()))
+        .unwrap();
+    for value in [0.0, 7.5] {
+        let person = store
+            .create_entity(CreateEntity {
+                name: format!("Person {value}"),
+                entity_type: Some("daena.lore:person".into()),
+            })
+            .unwrap();
+        store
+            .set_field(FieldValue {
+                entity_id: person.id,
+                namespace: "lore".into(),
+                key: "loyalty".into(),
+                value: serde_json::json!(value),
+                revision: String::new(),
+            })
+            .unwrap();
+    }
+    let preview = |raw: &serde_json::Value| {
+        store
+            .preview_module_schema_overlay(
+                "daena.lore",
+                &package,
+                &daena_plugin_api::parse_module_overlay(raw).unwrap(),
+            )
+            .unwrap()
+    };
+    raw["customFields"][0]["label"] = serde_json::json!("Fealty");
+    assert!(preview(&raw).ok);
+    raw["customFields"][0]["type"] = serde_json::json!("boolean");
+    let blocked = preview(&raw);
+    assert!(!blocked.ok);
+    assert_eq!(blocked.errors[0].id, "loyalty");
+    assert_eq!(blocked.affected_fields[0].value_count, 2);
+}
+
+#[test]
 fn schema_overlay_preview_counts_and_revision_cas_are_idempotent() {
     let root = std::env::temp_dir().join(format!("daena-overlay-preview-{}", Uuid::new_v4()));
     let store = ProjectStore::open_directory(&root).unwrap();

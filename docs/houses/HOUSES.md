@@ -204,6 +204,11 @@ There is no stored inverse `child_of`. Inverse navigation is derived from
 incoming `family_parent_of` edges. The manifest exposes both directions as
 fields: `parents` (incoming) and `children` (outgoing).
 
+From either direction the editor names the parent first and the child
+second. A custom kind requires a label with visible text. An end before
+the start, or a death before birth in Person details, triggers a warning
+when the dates are comparable. Authors may keep intentional exceptions.
+
 | Key           | Type | Required | Values                                                          |
 | ------------- | ---- | -------- | --------------------------------------------------------------- |
 | `kind`        | enum | yes      | `biological`, `adoptive`, `legal`, `guardian`, `step`, `custom` |

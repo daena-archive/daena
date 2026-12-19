@@ -8,6 +8,12 @@ import {
   parseLanguageStateEvent,
 } from "../src/lib/modules/language-bridge.ts";
 
+assert.equal(parseLanguageStateEvent({ kind: "export-lexicon", entityId: "" }), null);
+assert.deepEqual(
+  parseLanguageStateEvent({ kind: "export-lexicon", entityId: "tide", path: "ignored", json: "ignored" }),
+  { kind: "export-lexicon", entityId: "tide" },
+);
+
 // Fake timers so the 1500 ms rule is exercised without waiting.
 function fakeTimers() {
   let now = 0;

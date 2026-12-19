@@ -25,6 +25,7 @@ let {
   onChange,
   onClear,
   onSelectCalendar,
+  onInvalidChange,
 }: {
   label: string;
   value: unknown;
@@ -33,6 +34,7 @@ let {
   selectedCalendarId?: string;
   onChange: (next: unknown) => void;
   onClear: () => void;
+  onInvalidChange?: (invalid: boolean) => void;
   onSelectCalendar?: (id: string) => void;
 } = $props();
 
@@ -68,6 +70,10 @@ let maxDay = $derived(
 let invalidDay = $derived(
   displayDay !== undefined && (displayDay < 1 || !Number.isInteger(displayDay) || displayDay > maxDay),
 );
+
+$effect(() => {
+  onInvalidChange?.(invalidDay);
+});
 
 // Discard deferred picks whenever the value is replaced from the outside.
 $effect(() => {

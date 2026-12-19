@@ -354,6 +354,31 @@ $effect(() => {
   if (editingTemplateId) syncEditTemplateFields();
 });
 
+let overlayDirty = $state(false);
+let initialFieldForm = $state("");
+function fieldFormFingerprint() {
+  return JSON.stringify([
+    editFieldLabel,
+    editFieldType,
+    editFieldEntityTypes,
+    editFieldOptions,
+    editFieldMultiple,
+    editFieldTargetEntityTypes,
+    editFieldRelationshipType,
+    editFieldCardinality,
+    editFieldOneOfVariants,
+    editFieldShared,
+    editFieldTimelineEnabled,
+    editFieldTimelineRole,
+    editFieldTimelineGroup,
+    editFieldTimelineLabel,
+    editFieldTimelineLayer,
+    editFieldMetadata,
+  ]);
+}
+const fieldFormDirty = $derived(!!editingFieldKey && initialFieldForm !== fieldFormFingerprint());
+$effect(() => reportDirty(overlayDirty || fieldFormDirty));
+
 function reportDirty(next: boolean) {
   dirtyFlag = next;
   dirty = next;
@@ -363,7 +388,8 @@ function reportDirty(next: boolean) {
 function setDraft(next: ModuleSchemaOverlay) {
   draftPlain = normalizeOverlay(next, { pluginId });
   draft = draftPlain;
-  reportDirty(fingerprint(draftPlain, { pluginId }) !== baseline);
+  overlayDirty = fingerprint(draftPlain, { pluginId }) !== baseline;
+  reportDirty(overlayDirty || fieldFormDirty);
 }
 
 onMount(() => {
@@ -939,6 +965,7 @@ function cancelTemplateFieldEdit() {
 }
 
 async function save() {
+  if (fieldFormDirty) return;
   const candidate = normalizeOverlay(draft, { pluginId });
   previewError = "";
   try {
@@ -1356,6 +1383,7 @@ function startFieldEdit(field: FieldDefinition) {
     editFieldTimelineLabel = "";
     editFieldTimelineLayer = "dates";
   }
+  initialFieldForm = fieldFormFingerprint();
 }
 
 function addCustomField() {
@@ -2016,6 +2044,7 @@ function removeCustomTemplate(id: string) {
         type="button"
         role="tab"
         class="tab"
+        disabled={fieldFormDirty}
         class:active={activeTab === "types"}
         aria-selected={activeTab === "types"}
         onclick={() => {
@@ -2030,6 +2059,7 @@ function removeCustomTemplate(id: string) {
         type="button"
         role="tab"
         class="tab"
+        disabled={fieldFormDirty}
         class:active={activeTab === "fields"}
         aria-selected={activeTab === "fields"}
         onclick={() => {
@@ -2046,6 +2076,7 @@ function removeCustomTemplate(id: string) {
         type="button"
         role="tab"
         class="tab"
+        disabled={fieldFormDirty}
         class:active={activeTab === "templates"}
         aria-selected={activeTab === "templates"}
         onclick={() => {
@@ -2266,6 +2297,9 @@ function removeCustomTemplate(id: string) {
           <AlertTriangle size={13} strokeWidth={1.8} aria-hidden="true" />
           <strong>Preview failed</strong>
           <span>{previewError}</span>
+        {:else if fieldFormDirty}
+          <strong>Unsaved field edits</strong>
+          <span>Choose Save or Cancel in the field editor before switching sections or saving the schema.</span>
         {:else if dirty}
           <span class="dirty-dot" aria-hidden="true"></span>
           <strong>Unsaved changes</strong>
@@ -2306,7 +2340,11 @@ function removeCustomTemplate(id: string) {
         {/if}
         <button type="button" class="quiet" disabled={busy || !dirty} onclick={() => void discardChanges()}
           ><X size={14} strokeWidth={1.8} aria-hidden="true" /> Discard</button>
-        <button type="button" class="primary save-button" disabled={busy || !dirty} onclick={() => void save()}>
+        <button
+          type="button"
+          class="primary save-button"
+          disabled={busy || !dirty || fieldFormDirty}
+          onclick={() => void save()}>
           {#if busy}<span class="spinner" aria-hidden="true"></span> Saving…{:else}<Save
               size={14}
               strokeWidth={2}

@@ -336,7 +336,9 @@ required or optional. Required dependencies must resolve before activation.
 Optional dependencies expose feature availability through the SDK. Dependency
 cycles are rejected, including cycles containing only service dependencies.
 Activation follows a topological order and deactivation follows the reverse
-order.
+order. Disabling a bundled workspace revokes only its own session. Shared
+providers remain active for other enabled workspaces, including after
+the project reopens.
 
 #### Events
 

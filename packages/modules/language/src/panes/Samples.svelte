@@ -2,7 +2,7 @@
 import { untrack } from "svelte";
 import type { EntitySummary, ModuleContext, ModuleRecord } from "../../../../module-api/src/index";
 import type { LexemeValue } from "../lexeme";
-import { normalizeLexeme } from "../lexeme";
+import { lexemeOption, normalizeLexeme } from "../lexeme";
 import { confirm } from "../confirm.svelte";
 import {
   emptySample,
@@ -353,7 +353,7 @@ async function handleSubmit(event: SubmitEvent) {
                   bind:value={token.lexemeId}>
                   <option value={""}>None</option>
                   {#each records as record (record.id)}
-                    <option value={record.id}>{record.value.lemma}</option>
+                    <option value={record.id}>{lexemeOption(record)}</option>
                   {/each}
                 </select>
               </label>

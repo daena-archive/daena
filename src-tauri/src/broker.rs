@@ -1074,6 +1074,25 @@ pub(super) async fn trusted_module_rpc(
         .map(|info| info.root)
         .ok_or_else(|| "project is not open".to_string())?;
     let event_method = method.clone();
+    if method == "entity.create" {
+        // Read the overlay under the same project lock as the write. A caller
+        // cannot supply a schema, bypass a grant, or race a field removal.
+        let shared = plugins.inner().clone();
+        let root = project_id.clone();
+        let result = with_core(state, move |core| {
+            create_bundled_entry(
+                core,
+                &shared,
+                &root,
+                &plugin_id,
+                payload,
+                request_id.as_deref(),
+            )
+        })
+        .await?;
+        publish_core_mutation_event(plugins.inner(), &project_id, &event_method, &result)?;
+        return Ok(result);
+    }
     let granted_capabilities = {
         let mut host = plugins
             .lock()
@@ -1149,6 +1168,46 @@ pub(super) async fn trusted_module_rpc(
     .await?;
     publish_core_mutation_event(plugins.inner(), &project_id, &event_method, &result)?;
     Ok(result)
+}
+
+pub(super) fn create_bundled_entry(
+    core: &mut CoreService,
+    shared: &SharedPluginHost,
+    root: &str,
+    plugin_id: &str,
+    payload: serde_json::Value,
+    request_id: Option<&str>,
+) -> Result<serde_json::Value, CoreError> {
+    let project = core.project(AuthorityContext::plugin())?;
+    if project.info().is_none_or(|info| info.root != root) {
+        return Err(CoreError::Conflict(
+            "Project changed before creation".into(),
+        ));
+    }
+    let overlay = project
+        .module_schema_overlay(plugin_id)?
+        .map(|raw| parse_module_overlay(&raw).map_err(CoreError::Validation))
+        .transpose()?;
+    shared
+        .lock()
+        .map_err(|_| CoreError::Conflict("plugin host lock poisoned".into()))?
+        .authorize_bundled_with_overlay(
+            plugin_id,
+            root,
+            "entity.create",
+            payload.clone(),
+            overlay.as_ref(),
+        )
+        .map_err(|error| CoreError::Validation(error.to_string()))?;
+    dispatch_module_rpc(
+        core,
+        Some(plugin_id),
+        None,
+        None,
+        "entity.create",
+        payload,
+        request_id,
+    )
 }
 
 pub(super) fn publish_core_mutation_event(

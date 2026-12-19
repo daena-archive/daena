@@ -221,6 +221,7 @@ export type LanguageStatePayload =
   | { kind: "leave-pending"; requestId: string }
   | { kind: "leave-reply"; requestId: string; allowed: boolean }
   | { kind: "entity-changed"; entityId: string; deleted: boolean }
+  | { kind: "export-lexicon"; entityId: string }
   | { kind: "open-link"; href: string }
   | { kind: "open-entity"; entityId: string; newTab?: boolean }
   | { kind: "shortcut"; shortcut: TabShortcut | HistoryShortcut };
@@ -242,6 +243,7 @@ export interface LanguageWorkspaceBridge {
   onResume(handler: (entityId: string, pane: LanguagePane) => void): () => void;
   /** Publishes leave progress to the shell. */
   reportLeave(message: LeaveStatePayload): void;
+  exportLexicon(entityId: string): Promise<void>;
 }
 
 /** Maps the workspace's opaque module state to a `pane` payload, or null when it names no pane. */

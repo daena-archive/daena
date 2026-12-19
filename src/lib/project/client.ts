@@ -235,6 +235,7 @@ export const project = {
       field,
       replacements,
     }),
+  saveLexiconJson: (json: string) => invoke<boolean>("project_save_lexicon_json", { json }),
   getEntity: (id: string) => invoke<Entity | null>("project_get_entity", { id }),
   queryEntities: (query: EntityListQuery = {}) =>
     invoke<EntityPage>("project_query_entities", {

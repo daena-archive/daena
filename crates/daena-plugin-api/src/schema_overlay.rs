@@ -254,7 +254,7 @@ pub fn supports_schema_overlay(package: &PluginManifest) -> bool {
             .any(|schema| !schema.entity_types.is_empty())
 }
 
-fn primary_schema_namespace(package: &PluginManifest) -> Result<&str, String> {
+pub fn primary_schema_namespace(package: &PluginManifest) -> Result<&str, String> {
     if let Some(namespace) = package.namespaces.first() {
         if package
             .schemas

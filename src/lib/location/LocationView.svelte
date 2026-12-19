@@ -97,6 +97,7 @@ import housesManifestJson from "../../../packages/modules/houses/manifest.json";
 import { type UpdateChannelPreference } from "$lib/appUpdate.ts";
 import { formatHouseMemberSummary } from "$lib/houses/fetch.ts";
 import { treeHistoryKey, sameTreeSession, HOUSE_TYPE } from "$lib/houses/model.ts";
+import { reversedDateRange } from "$lib/date";
 import TreeSurface from "$lib/houses/TreeSurface.svelte";
 import EntityAvatar from "$lib/EntityAvatar.svelte";
 import EntityArchiveAction from "$lib/entity-lifecycle/EntityArchiveAction.svelte";
@@ -2467,6 +2468,9 @@ function observePanel(panel: HTMLElement) {
             <InspectorSection
               title="Details"
               count={inspector.propertyDefinitions().length + inspector.chronologyDateDefinitions().length}>
+              {#if reversedDateRange(loc.fields.birth, loc.fields.death)}<p class="chronology-warning" role="alert">
+                  Death is earlier than birth. Check these dates unless this is intentional.
+                </p>{/if}
               {#if inspector.hasChronologySection()}
                 <section class="inspector-section inspector-section-plain">
                   <h3>Chronology</h3>

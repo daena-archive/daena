@@ -46,6 +46,19 @@ export function compareCalendarDates(
   );
 }
 
+/** Compare only the precision shared by both dates. Year-only dates can overlap a whole year. */
+export function reversedDateRange(start: unknown, end: unknown): boolean {
+  const a = parseCalendarDate(start),
+    b = parseCalendarDate(end);
+  if (!a || !b) return false;
+  const years = signedGregorianYear(a) - signedGregorianYear(b);
+  if (years) return years > 0;
+  if (!a.month || !b.month || a.precision === "year" || b.precision === "year") return false;
+  if (a.month !== b.month) return a.month > b.month;
+  if (!a.day || !b.day || a.precision === "month" || b.precision === "month") return false;
+  return a.day > b.day;
+}
+
 export function compareRuntimeTimestamps(left: string, right: string): number {
   const nanos = (value: string) => {
     if (/^\d+$/.test(value)) return BigInt(value);

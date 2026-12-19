@@ -333,6 +333,38 @@ async function openEntry(fixture, id = "a") {
   timers.clear();
 }
 
+// A Language mount must never see the manuscript that was active before Quick Open.
+for (const enabled of [true, false]) {
+  const fixture = createFixture();
+  const { state, store, calls } = fixture;
+  state.section = "writing";
+  state.entities[0].entity_type = "daena.writing:manuscript";
+  await openEntry(fixture);
+  state.manifests.language = { name: "Languages", schemas: [{ entityTypes: [{ id: "language" }] }] };
+  if (!enabled) state.enabledSections = ["lore", "writing", "houses"];
+  const duringMount = [];
+  const flush = store.flushAutoSave;
+  store.flushAutoSave = async () => {
+    if (store.section === "language") duringMount.push(store.selected?.id);
+    return flush();
+  };
+  const load = store.loadSelectedState.bind(store);
+  store.loadSelectedState = async (entity) => {
+    if (store.section === "language") duringMount.push(store.selected?.id);
+    return load(entity);
+  };
+  await store.selectSearchResult(entity("b", { entity_type: "language" }));
+  if (enabled) {
+    assert.deepEqual(duringMount, ["b"]);
+    assert.equal(store.selected?.id, "b");
+  } else {
+    assert.equal(store.section, "writing");
+    assert.equal(store.selected?.id, "a");
+    assert.match(calls.at(-1)[1], /Enable Languages/);
+  }
+  store.destroy();
+}
+
 // A cold Home or Quick Open result must win over a previous collection page.
 for (const type of ["daena.lore:character", "language"]) {
   const { store, state } = createFixture();

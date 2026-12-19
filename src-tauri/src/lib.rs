@@ -804,6 +804,7 @@ pub fn run() {
             plugin_admin_view,
             plugin_retry,
             trusted_module_rpc,
+            project_save_lexicon_json,
             project_open,
             project_open_directory,
             project_new,

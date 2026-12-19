@@ -211,6 +211,7 @@ import DialogHost from "$lib/DialogHost.svelte";
 import loreManifestJson from "../../packages/modules/lore/manifest.json";
 import timelineManifestJson from "../../packages/modules/timeline/manifest.json";
 import writingManifestJson from "../../packages/modules/writing/manifest.json";
+import { lexiconExport, normalizeLexeme, type LexemeValue } from "../../packages/modules/language/src/lexeme";
 import languageManifestJson from "../../packages/modules/language/manifest.json";
 import housesManifestJson from "../../packages/modules/houses/manifest.json";
 import {
@@ -259,6 +260,7 @@ import { BUILTIN_THEME_TOKENS } from "../../packages/plugin-sdk/src/generated.ts
 import {
   GREGORIAN_CALENDAR_ID,
   compareRuntimeTimestamps,
+  reversedDateRange,
   isCompleteCalendarDate,
   isGregorianCalendarId,
   parseCalendarDate,
@@ -544,6 +546,7 @@ let railCollapsed = $state(localStorage.getItem("daena:rail-collapsed") === "tru
 
 let name = $state("");
 let selectedCreateKey = $state("");
+let creationError = $state("");
 let createFieldValues = $state<Record<string, unknown>>({});
 let createDateCalendarByField = $state<Record<string, string>>({});
 let createDocumentBody = $state("");
@@ -1116,7 +1119,6 @@ function defaultCreateOption(options: CreateOption[], loc: LocationStore = focus
       (option) => option.module.id === moduleId && (tabTypes ? tabTypes.includes(option.template.entityType) : true),
     ) ??
     options.find((option) => tabTypes?.includes(option.template.entityType)) ??
-    options[0] ??
     null
   );
 }
@@ -1558,6 +1560,35 @@ function beginPooledMount(self: WebviewInstanceRef, mountKey: string): WebviewMo
 
 function prepareUnpooledMount(self: WebviewInstanceRef): WebviewMountPlan {
   return { retain: retainForMount(self), reuse: false };
+}
+
+let exportingLexicon = false;
+async function exportSelectedLexicon(store: LocationStore, entityId: string) {
+  const entity = store.selected;
+  const root = projectInfo?.root;
+  if (exportingLexicon || !root || store.section !== "language" || entity?.id !== entityId || !sectionEnabled(store))
+    return;
+  exportingLexicon = true;
+  try {
+    const context = buildModuleContext(languageManifestJson as unknown as ModuleManifest, root);
+    const words: LexemeValue[] = [];
+    for (let offset = 0; ; offset += 100) {
+      const batch = await context.records.list<LexemeValue>("lexemes", entityId as UUID, {
+        limit: 100,
+        offset,
+        sort: "lemma",
+      });
+      if (projectInfo?.root !== root || store.selected?.id !== entityId) return;
+      words.push(...batch.map((row) => normalizeLexeme(row.value)));
+      if (batch.length < 100) break;
+    }
+    const saved = await project.saveLexiconJson(lexiconExport(entity.name, words));
+    if (saved) showToast(`Exported ${words.length} words from ${entity.name}.`);
+  } catch (cause) {
+    error = friendlyError(cause);
+  } finally {
+    exportingLexicon = false;
+  }
 }
 
 function writingMounted(outcome: "reused" | "created", self: WebviewInstanceRef) {
@@ -3675,6 +3706,7 @@ async function createWithOption(
   )
     return false;
   const departure = loc.currentShellLocation();
+  creationError = "";
   createBusy = true;
   try {
     // The new entry changes the section and the selection, so unsent text in the open entry is saved first.
@@ -3785,7 +3817,7 @@ async function createWithOption(
     void tick().then(() => returnFocus?.focus());
     return true;
   } catch (cause) {
-    error = friendlyError(cause);
+    creationError = friendlyError(cause);
     return false;
   } finally {
     createBusy = false;
@@ -3838,6 +3870,7 @@ function activateCreateOption(option: CreateOption, initialName = "") {
     setCreateRelationshipValues("parent", [loc.pendingManuscriptParentId]);
     loc.pendingManuscriptParentId = null;
   }
+  creationError = "";
   createDialogView = "form";
   showCreateForm = true;
   setTimeout(() => document.getElementById("new-entity")?.focus(), 0);
@@ -3849,8 +3882,11 @@ function openFocusedCreate(optionKey?: string, initialName = "") {
     error = "Enable a module with a creation template to get started.";
     return;
   }
-  const option = options.find((candidate) => candidate.key === optionKey) ?? defaultCreateOption(options);
-  if (!option) return;
+  const option = optionKey ? options.find((candidate) => candidate.key === optionKey) : defaultCreateOption(options);
+  if (!option) {
+    error = "The requested template is unavailable. Enable its workspace in Project → Extensions.";
+    return;
+  }
   rememberCreateReturnFocus();
   const activate = () => activateCreateOption(option, initialName);
   if (option.key !== selectedCreateKey && hasCreateValues()) requestCreateDiscard(activate);
@@ -3917,7 +3953,10 @@ function openContextualCreate() {
     return;
   }
   const option = defaultCreateOption(options);
-  if (!option) return;
+  if (!option) {
+    error = "No template is available for this workspace. Check Project → Extensions.";
+    return;
+  }
   openFocusedCreate(option.key);
 }
 
@@ -5615,7 +5654,8 @@ onMount(() => {
       return;
     }
     const message = parseLanguageStateEvent(event.payload);
-    if (message) store.handleLanguageStateEvent(message, event.payload.instanceId ?? null);
+    if (message?.kind === "export-lexicon") void exportSelectedLexicon(store, message.entityId);
+    else if (message) store.handleLanguageStateEvent(message, event.payload.instanceId ?? null);
   })
     .then((cleanup) => {
       unlistenLanguageState = cleanup;
@@ -6320,6 +6360,12 @@ function panelId(group: ShellTabGroup) {
           tabindex="-1"
           onkeydown={handleCreateDialogKeydown}>
           <form class="create-dialog-form" onsubmit={createEntity}>
+            {#if creationError}<p role="alert" class="chronology-warning">{creationError}</p>{/if}
+            {#if reversedDateRange(createFieldValues.birth, createFieldValues.death)}<p
+                role="alert"
+                class="chronology-warning">
+                Death is earlier than birth. Check these dates unless this is intentional.
+              </p>{/if}
             {#if projectDiagnostics.length}
               <div role="alert">
                 Creation is paused. Review the portable files before creating this entry.

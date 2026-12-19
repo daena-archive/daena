@@ -117,6 +117,7 @@ pub(super) fn start_project_watcher(
         // Check once after subscribing to cover the gap between startup
         // export and watch registration. Keep events across pending exports.
         let mut pending = PendingChanges::default();
+        let mut confirmation = None;
         pending.paths.insert(CHECKPOINT_MANIFEST_FILE.to_owned());
         loop {
             match event_receiver.recv_timeout(Duration::from_millis(350)) {
@@ -142,7 +143,9 @@ pub(super) fn start_project_watcher(
             if info.root != watched_root {
                 return;
             }
-            let Some(paths) = check_pending_paths(
+            let Some(paths) = settled_external_change(
+                &mut confirmation,
+                std::time::Instant::now(),
                 std::path::Path::new(&watched_root),
                 &mut pending,
                 info.sync.state == "pending",
@@ -156,6 +159,36 @@ pub(super) fn start_project_watcher(
         }
     });
     Ok(())
+}
+
+/// A notification can arrive between replacing portable files and publishing
+/// their inventory. Confirm a suspected external edit against the complete
+/// acknowledged checkpoint on a later worker pass, including failed opens.
+pub(super) fn settled_external_change(
+    confirmation: &mut Option<std::time::Instant>,
+    now: std::time::Instant,
+    root: &std::path::Path,
+    pending: &mut PendingChanges,
+    export_pending: bool,
+) -> Option<BTreeSet<String>> {
+    if export_pending {
+        *confirmation = None;
+        return None;
+    }
+    if confirmation.is_some_and(|deadline| now < deadline) {
+        return None;
+    }
+    let confirming = confirmation.take().is_some();
+    if confirming {
+        pending.rescan = true;
+    }
+    let paths = check_pending_paths(root, pending, false)?;
+    if confirming {
+        return Some(paths);
+    }
+    pending.extend(paths);
+    *confirmation = Some(now + Duration::from_millis(350));
+    None
 }
 
 pub(super) fn check_pending_paths(

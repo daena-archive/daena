@@ -1929,7 +1929,14 @@ The resulting Profile is independent of future preset modifications.
 
 The Profile system must maintain historical integrity.
 
-Changing the current value must not silently rewrite previous historical states.
+Before the first change, current edits update the baseline. Once history
+exists, each current value edit adds a new change one year after the latest
+effective date. For example, a score of 16 in 1201 remains 16 when the
+current score changes to 20. Use **Edit at date** to choose a different
+date. An invalid day blocks edits until corrected or cleared.
+
+If a resource exceeds its maximum, the editor names the resource and
+restores the previous value. Other valid edits can still save.
 
 Removing a Profile component with historical data should require explicit confirmation.
 

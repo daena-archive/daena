@@ -398,6 +398,7 @@ $effect(() => {
       </div>
       <div class="language-pane" hidden={pane !== "lexicon"}>
         <Lexicon
+          requestExport={bridge?.exportLexicon}
           {context}
           {selectedLanguage}
           active={pane === "lexicon"}

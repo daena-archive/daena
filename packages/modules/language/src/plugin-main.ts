@@ -106,6 +106,7 @@ async function start(target: HTMLElement): Promise<void> {
         const parsed = parseLanguageHostMessage(message);
         if (parsed?.type === "language.resume") handler(parsed.entityId, parsed.pane);
       }),
+    exportLexicon: (entityId) => publish({ kind: "export-lexicon", entityId }),
     reportLeave: (message) => void publish(message),
   };
 

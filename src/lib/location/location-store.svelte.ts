@@ -1583,7 +1583,7 @@ export class LocationStore {
 
   // ---- Selection and load ------------------------------------------------------------------------------------
 
-  async selectEntity(entity: Entity, recordHistory = true, reveal = true) {
+  async selectEntity(entity: Entity, recordHistory = true, reveal = true, destination?: WorkspaceSection) {
     const restoring = this.restoring;
     const instance = this.ctx.shownWebviewInstance;
     const lostTarget = () =>
@@ -1593,11 +1593,17 @@ export class LocationStore {
     // Restoring a tab must reload its content and revisions even when the id matches.
     if (lostTarget()) return;
     if (!restoring && this.selected?.id === entity.id) {
+      if (destination) this.showEntryWorkspace(destination);
       if (reveal) this.revealEntry(entity);
       return;
     }
     if (!(await this.flushAutoSave())) return;
-    if (this.section === "language" && !(await this.canLeaveLanguageSection())) return;
+    if (
+      this.section === "language" &&
+      (!destination || destination === "language") &&
+      !(await this.canLeaveLanguageSection())
+    )
+      return;
     // A save or Language prompt may have let another group open this entry.
     if (lostTarget()) return;
     const departure = this.currentShellLocation();
@@ -1607,6 +1613,9 @@ export class LocationStore {
     if (!this.editorClean()) return;
     if (recordHistory) this.ctx.recordShellDeparture(departure);
     this.editorFullscreen = false;
+    // Mount the destination with the new ID in the same render. The previous
+    // webview keeps its selection while the final save and leave guards run.
+    if (destination) this.showEntryWorkspace(destination);
     this.selected = entity;
     this.applyCollectionTabForEntityType(entity.entity_type);
     if (!restoring && reveal) this.revealEntry(entity);
@@ -2819,6 +2828,12 @@ export class LocationStore {
     if (this.ctx.redirectEntry(entity.id)) return;
     if (!(await this.flushAutoSave())) return;
     const nextSection = this.searchResultSection(entity);
+    if (!this.ctx.enabledWorkspaceSections().includes(nextSection)) {
+      this.ctx.setError(
+        `Enable ${this.ctx.manifestForWorkspaceSection(nextSection)?.name ?? nextSection} in Project → Extensions to open ${entity.name}.`,
+      );
+      return;
+    }
     if (this.section === "language" && nextSection !== "language" && !(await this.canLeaveLanguageSection())) return;
     const departure = this.currentShellLocation();
     if (this.showSettings && !(await this.ctx.dismissSettings())) return;
@@ -2827,10 +2842,8 @@ export class LocationStore {
     if (this.section === nextSection) this.collectionQuery.textSearch = "";
     this.openingSearchResult = true;
     try {
-      this.showEntryWorkspace(nextSection);
-      this.applyCollectionTabForEntityType(entity.entity_type);
       this.ctx.clearGlobalQuery();
-      await this.selectEntity(entity, false);
+      await this.selectEntity(entity, false, true, nextSection);
     } finally {
       this.openingSearchResult = false;
     }

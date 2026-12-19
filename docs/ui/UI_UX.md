@@ -335,6 +335,11 @@ the query brings back the collection's groups and, if the scope and sort
 are unchanged, the previous page and scroll position. **Clear filters**
 removes both the search and type exclusions.
 
+Opening an entry from Home or Quick Open selects the entry as its workspace
+opens. If the workspace is disabled, the shortcut points to **Project →
+Extensions**. A creation shortcut with no matching template explains what
+is missing and leaves the current entry open.
+
 ### Side-by-side tabs
 
 For entries, map features and destinations, Quick Open offers **Open to the
@@ -468,6 +473,14 @@ Removing a custom Type requires:
 Kind groups: Basic (Text, Number, Yes/No, Date, Choice), Linking (Relationship),
 Advanced (One of). The detail panel changes by Kind and validates inline.
 Built-in fields use one list row with status and an Enable toggle.
+Module totals count each enabled field key once. Creation and Details use
+the project's active field definitions and type restrictions.
+
+When editing a field, **Save** applies the form to the draft. Choose **Save**
+or **Cancel** before switching sections. **Save schema** publishes the draft.
+A change of kind is blocked if any populated value, including one on an
+archived entry, is incompatible. Review the affected count and move or clear
+those values before retrying.
 
 ### Templates
 

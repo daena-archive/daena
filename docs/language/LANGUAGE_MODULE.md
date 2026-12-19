@@ -328,6 +328,17 @@ A lexeme with only `meanings`, a top-level `example`, and a single `pronunciatio
 
 An author can document multiple senses and examples for a word, record alternate forms and pronunciations, tag and filter the lexicon, inspect homonyms, and round-trip a language's vocabulary through JSON without leaving the module.
 
+Sample and Morphology pickers show the first gloss and a short record ID
+to distinguish homonyms. Desktop JSON export opens a native Save dialog
+for the selected language and includes all pages regardless of list filters.
+
+Import checks every trimmed lemma before creating records. Empty spellings
+and spellings longer than 500 UTF-16 code units block the batch. The error
+shows the count and the first ten affected rows, numbered from one. If a
+paradigm or slot is unavailable locally, authors can cancel or import
+without the missing links. A detached pinned form keeps its authored text
+and can be linked to a local paradigm later.
+
 #### Required capabilities
 
 1. Structured senses with optional gloss, definition, usage notes, and multiple examples.

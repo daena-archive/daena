@@ -31,6 +31,7 @@ export type LanguageStateEvent =
   | { kind: "leave-pending"; requestId: string }
   | { kind: "leave-reply"; requestId: string; allowed: boolean }
   | { kind: "entity-changed"; entityId: string; deleted: boolean }
+  | { kind: "export-lexicon"; entityId: string }
   | { kind: "open-link"; href: string }
   | { kind: "open-entity"; entityId: string; newTab?: boolean }
   | { kind: "shortcut"; shortcut: TabShortcut | HistoryShortcut };
@@ -74,6 +75,10 @@ export function parseLanguageStateEvent(payload: unknown): LanguageStateEvent | 
       const entityId = idOf(payload.entityId);
       if (entityId === null || typeof payload.deleted !== "boolean") return null;
       return { kind: "entity-changed", entityId, deleted: payload.deleted };
+    }
+    case "export-lexicon": {
+      const entityId = idOf(payload.entityId);
+      return entityId ? { kind: "export-lexicon", entityId } : null;
     }
     case "open-link":
       return typeof payload.href === "string" ? { kind: "open-link", href: payload.href } : null;

@@ -55,6 +55,42 @@ function shell(names, overrides) {
   );
 }
 
+// Only a matching Language view can request the native save dialog. Export every page, including homonyms.
+{
+  const calls = [];
+  const route = shell(["exportSelectedLexicon"], {
+    exportingLexicon: false,
+    projectInfo: { root: "p" },
+    sectionEnabled: () => true,
+    languageManifestJson: {},
+    buildModuleContext: () => ({
+      records: {
+        list: async (key, id, { offset }) => {
+          calls.push([key, id, offset]);
+          return Array.from({ length: offset ? 2 : 100 }, () => ({ value: { lemma: "nara" } }));
+        },
+      },
+    }),
+    normalizeLexeme: (value) => value,
+    lexiconExport: (name, words) => JSON.stringify({ name, words }),
+    project: {
+      saveLexiconJson: async (json) => {
+        calls.push(JSON.parse(json).words.length);
+        return false;
+      },
+    },
+    friendlyError: (e) => {
+      throw e;
+    },
+  });
+  const store = { selected: { id: "lang", name: "Dune" }, section: "language" };
+  await route.exportSelectedLexicon(store, "other");
+  assert.deepEqual(calls, []);
+  await route.exportSelectedLexicon(store, "lang");
+  assert.deepEqual(calls, [["lexemes", "lang", 0], ["lexemes", "lang", 100], 102]);
+  assert.equal(route.exportingLexicon, false);
+}
+
 // The author must see the inventory omissions before accepting and after the new project loads.
 for (const approved of [false, true]) {
   const calls = [];
@@ -155,6 +191,23 @@ for (const name of ["closeProject", "openRecentProject", "pickAndOpenProject", "
   fail = false;
   await route[name]("open");
   assert.deepEqual(calls.slice(0, 3), ["attempt", "attempt", "reset"]);
+}
+
+for (const section of ["language", "writing"]) {
+  const route = shell(["defaultCreateOption", "openContextualCreate", "openFocusedCreate"], {
+    workspaceModuleId,
+    loc: { section },
+    focusedLocation: () => ({ section }),
+    activeCollectionTab: () => ({ entityTypes: ["manuscript"] }),
+    createOptions: () => [{ key: "house", module: { id: "daena.houses" }, template: { entityType: "house" } }],
+    openCreateForm: () => assert.fail("never fall back to House"),
+    error: "",
+  });
+  route.openContextualCreate();
+  assert.match(route.error, /Extensions/);
+  route.error = "";
+  route.openFocusedCreate("missing");
+  assert.match(route.error, /unavailable/);
 }
 
 // A pending review or a new warning during the save leaves creation available to retry.

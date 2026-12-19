@@ -373,7 +373,9 @@ callback queues paths for a separate worker. After subscribing, the worker
 checks the inventory again to cover edits between startup and registration.
 It retains events during pending exports. If a save advances the generation
 during comparison, the worker checks again against a stable checkpoint
-before raising a warning. Known file events check the named
+before raising a warning. A suspected difference triggers a full comparison
+after a short delay so a file briefly missing during replacement does
+not interrupt writing. Known file events check the named
 files against the acknowledged inventory. Changes to the inventory,
 directories or unknown paths trigger a broader check. A missed-event
 warning, a full queue or more than 256 pending paths requires a full byte

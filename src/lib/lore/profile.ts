@@ -259,7 +259,7 @@ export function profileValidationErrors(input: unknown): string[] {
         errors.push(`${label} is above max`);
       }
       if (value.max !== null && value.current !== null && value.current > value.max) {
-        errors.push(`${label} current cannot exceed max`);
+        errors.push(`${component.name || label} current cannot exceed max`);
       }
     }
     if ((value?.type === "rank" || value?.type === "enum") && value.value) {

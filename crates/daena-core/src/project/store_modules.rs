@@ -1562,14 +1562,53 @@ impl ProjectStore {
         let diff = daena_plugin_api::diff_module_schema_overlays(&current, &normalized);
         let (type_counts, types_truncated) =
             self.count_live_entities_by_types(&diff.type_ids_needing_counts())?;
-        let (field_counts, fields_truncated) =
+        let (mut field_counts, fields_truncated) =
             self.count_live_field_values_by_keys(&diff.field_keys_needing_counts())?;
+        let mut issues = Vec::new();
+        if !diff.kind_changed_fields.is_empty() && !fields_truncated {
+            let namespace = daena_plugin_api::schema_overlay::primary_schema_namespace(package)
+                .map_err(CoreError::Validation)?;
+            // Include archived entries, which can return to the Library unchanged.
+            let mut statement = self
+                .connection
+                .prepare("SELECT value FROM entity_fields WHERE namespace=?1 AND key=?2")?;
+            for field in &normalized.custom_fields {
+                if !diff.kind_changed_fields.contains(&field.key) {
+                    continue;
+                }
+                let mut count = 0;
+                let mut incompatible = 0;
+                let mut rows = statement.query(params![namespace, field.key])?;
+                while let Some(row) = rows.next()? {
+                    let value = super::fields::decode_field_value(row.get(0)?);
+                    if value.is_null() || value.as_str() == Some("") {
+                        continue;
+                    }
+                    count += 1;
+                    if !daena_plugin_api::field_value_matches(field, &value) {
+                        incompatible += 1;
+                    }
+                }
+                field_counts.insert(field.key.clone(), count);
+                if incompatible > 0 {
+                    issues.push(daena_plugin_api::SchemaOverlayItemIssue {
+                        kind: "field".into(),
+                        id: field.key.clone(),
+                        property: Some("type".into()),
+                        message: format!(
+                            "{} has {incompatible} incompatible stored {}. Keep the existing kind or move the values to another field before changing it.",
+                            field.label, if incompatible == 1 { "value" } else { "values" }
+                        ),
+                    });
+                }
+            }
+        }
         Ok(
             daena_plugin_api::assemble_schema_overlay_preview_with_bounds(
                 &diff,
                 &type_counts,
                 &field_counts,
-                Vec::new(),
+                issues,
                 types_truncated,
                 fields_truncated,
             ),

@@ -47,3 +47,8 @@ export { confirm as confirmLanguage } from "../../packages/modules/language/src/
 export { default as Lexicon } from "../../packages/modules/language/src/panes/Lexicon.svelte";
 export { default as FamilyMembershipDialog } from "../../src/lib/houses/FamilyMembershipDialog.svelte";
 export { default as TreeCanvas } from "../../src/lib/houses/TreeCanvas.svelte";
+export { default as ProfileEditor } from "../../src/lib/lore/ProfileEditor.svelte";
+export { default as RelationshipMetadataDialog } from "../../src/lib/RelationshipMetadataDialog.svelte";
+export { default as ModuleSchemaPanel } from "../../src/lib/ModuleSchemaPanel.svelte";
+export { foldProfile } from "../../src/lib/lore/profileHistory";
+export { evaluateProfile } from "../../src/lib/lore/profile";

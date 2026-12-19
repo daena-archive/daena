@@ -124,6 +124,8 @@ import {
 } from "@lucide/svelte";
 import RichTextEditor from "$lib/editor/RichTextEditor.svelte";
 import MarkdownArticle from "$lib/markdown/MarkdownArticle.svelte";
+import { hasRemoteConsent } from "$lib/ai/remote";
+import AiEvidenceInspector from "$lib/ai/AiEvidenceInspector.svelte";
 import AiProposalPreview from "$lib/ai/AiProposalPreview.svelte";
 import type { ProjectThemePack, ThemePackRef, ThemePreference } from "$lib/theme";
 import { updatedDateLabel } from "$lib/date";
@@ -289,7 +291,7 @@ interface Props {
     adoptSchemaRevision: (revision: string) => void;
   };
   aiActions: {
-    updateAiSetting: (key: keyof AiProviderSettings, value: string | string[]) => void;
+    updateAiSetting: (key: keyof AiProviderSettings, value: string | string[] | number) => void;
     saveAiPromptTemplates: (templates: PromptTemplate[]) => Promise<void>;
     updateAiImageSetting: (
       key: "enabled" | "id" | "name" | "adapter" | "endpoint" | "model",
@@ -983,9 +985,7 @@ function observePanel(panel: HTMLElement) {
           {aiModelsBusy}
           {aiModelsMessage}
           {remoteCredential}
-          remoteConsent={aiSettings.consents.some(
-            (consent) => consent.projectId === projectInfo?.root && consent.provider === aiProvider.id,
-          )}
+          remoteConsent={hasRemoteConsent(aiSettings.consents, projectInfo?.root, aiProvider)}
           {aiIndexStatus}
           {aiIndexBusy}
           {aiIndexMessage}
@@ -2058,7 +2058,7 @@ function observePanel(panel: HTMLElement) {
                                 ? loc.aiMode === "generate"
                                   ? "Generating text…"
                                   : "Rewriting selection…"
-                                : loc.aiPreviewOutput
+                                : loc.aiReviewing
                                   ? loc.aiMode === "generate"
                                     ? "Review generated text"
                                     : "Review rewrite"
@@ -2078,6 +2078,7 @@ function observePanel(panel: HTMLElement) {
                         >{/if}
                       <AiProposalPreview
                         original={loc.aiSourceSelectionPlain}
+                        reviewing={loc.aiReviewing}
                         bind:proposal={loc.aiPreviewOutput}
                         streamText={loc.aiStreamText}
                         progressMessage={loc.aiProgressMessage}
@@ -2086,15 +2087,25 @@ function observePanel(panel: HTMLElement) {
                         onCancel={() => void loc.cancelAiRewrite()}
                         onDiscard={loc.closeAiRewrite}
                         onAccept={() => void loc.acceptAiRewrite()} />
+                      {#if !loc.aiBusy && loc.aiReviewing}
+                        {#if loc.aiPartial}<p role="status">Partial draft · The request reached its time limit.</p>{/if}
+                        {#if loc.aiEvidence}<AiEvidenceInspector
+                            evidence={loc.aiEvidence}
+                            reader={loc.ctx.project} />{/if}
+                      {/if}
                       {#if loc.aiUsage}<p class="muted-note">
                           Provider usage: {loc.aiUsage.inputTokens} input + {loc.aiUsage.outputTokens} output tokens.
                         </p>{/if}
-                      {#if !loc.aiBusy && loc.aiPreviewOutput}<div class="ai-rewrite-actions">
-                          <button class="primary-button" type="button" onclick={() => void loc.acceptAiRewrite()}
-                            >Accept proposal</button>
+                      {#if !loc.aiBusy && loc.aiReviewing}<div class="ai-rewrite-actions">
+                          <button
+                            class="primary-button"
+                            type="button"
+                            disabled={loc.aiTextAccepting || !loc.aiPreviewOutput.trim()}
+                            onclick={() => void loc.acceptAiRewrite()}>Accept proposal</button>
                           <button
                             class="quiet-button ai-retry-button"
                             type="button"
+                            disabled={loc.aiTextAccepting}
                             onclick={() => void loc.startAiRewrite()}>Retry</button>
                           <button class="quiet-button ai-discard-button" type="button" onclick={loc.closeAiRewrite}
                             >Discard</button>
@@ -2228,9 +2239,15 @@ function observePanel(panel: HTMLElement) {
           {#if loc.aiFieldFillOpen}<section class="inspector-ai-fill">
               <div class="inspector-ai-fill-heading">
                 <strong>{loc.aiFieldFillBusy ? "Finding field suggestions…" : "Review field suggestions"}</strong
-                ><button class="quiet-button" type="button" onclick={loc.closeAiFieldFill}
-                  >{loc.aiFieldFillBusy ? "Cancel" : "Close"}</button>
+                ><button
+                  disabled={loc.aiFieldAccepting}
+                  class="quiet-button"
+                  type="button"
+                  onclick={loc.closeAiFieldFill}>{loc.aiFieldFillBusy ? "Cancel" : "Close"}</button>
               </div>
+              {#if !loc.aiFieldFillBusy && loc.aiFieldEvidence && Object.keys(loc.aiFieldSuggestions).length}
+                <AiEvidenceInspector evidence={loc.aiFieldEvidence} reader={loc.ctx.project} />
+              {/if}
               {#if loc.aiFieldFillBusy}<p>
                   Using this entry and related project context.
                 </p>{:else if Object.keys(loc.aiFieldSuggestions).length === 0}<p>
@@ -2240,6 +2257,7 @@ function observePanel(panel: HTMLElement) {
                   <div class="inspector-ai-suggestion">
                     <div class="inspector-ai-suggestion-heading">
                       <strong>{definition?.label ?? key}</strong><button
+                        disabled={loc.aiFieldAccepting}
                         type="button"
                         class={`inspector-ai-confidence confidence-${suggestionConfidenceTone(suggestion.confidence)}`}
                         aria-label={`${suggestionConfidenceLabel(suggestion.confidence)} confidence${suggestion.rationale ? ". Show reasoning" : ""}`}
@@ -2250,20 +2268,34 @@ function observePanel(panel: HTMLElement) {
                     </div>
                     <span>{inspector.suggestionDisplayValue(key, suggestion)}</span>
                     <div>
-                      <button class="quiet-button" type="button" onclick={() => loc.acceptAiFieldSuggestion(key)}
-                        >Accept</button
-                      ><button class="quiet-button" type="button" onclick={() => loc.discardAiFieldSuggestion(key)}
-                        >Discard</button>
+                      <button
+                        disabled={loc.aiFieldAccepting}
+                        class="quiet-button"
+                        type="button"
+                        onclick={() => loc.acceptAiFieldSuggestion(key)}>Accept</button
+                      ><button
+                        disabled={loc.aiFieldAccepting}
+                        class="quiet-button"
+                        type="button"
+                        onclick={() => loc.discardAiFieldSuggestion(key)}>Discard</button>
                     </div>
                   </div>{/each}{/if}
               {#if !loc.aiFieldFillBusy}<div class="inspector-ai-fill-actions">
                   {#if Object.keys(loc.aiFieldSuggestions).length > 0}<button
+                      disabled={loc.aiFieldAccepting}
                       class="primary-button"
                       type="button"
                       onclick={() => void loc.acceptAllAiFieldSuggestions()}>Accept all</button
-                    >{/if}<button class="quiet-button" type="button" onclick={() => void loc.fillAiFields()}
-                    >Retry</button
-                  ><button class="quiet-button" type="button" onclick={loc.closeAiFieldFill}>Close</button>
+                    >{/if}<button
+                    disabled={loc.aiFieldAccepting}
+                    class="quiet-button"
+                    type="button"
+                    onclick={() => void loc.fillAiFields()}>Retry</button
+                  ><button
+                    disabled={loc.aiFieldAccepting}
+                    class="quiet-button"
+                    type="button"
+                    onclick={loc.closeAiFieldFill}>Close</button>
                 </div>{/if}
             </section>{/if}
         {/snippet}

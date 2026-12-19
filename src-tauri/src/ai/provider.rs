@@ -1,51 +1,43 @@
 // AI provider resolution and credentials.
 use super::*;
 
-pub(super) struct LocalEndpoint {
-    pub(super) host: String,
-    pub(super) port: u16,
-    pub(super) base_path: String,
-}
-
-pub(super) fn parse_loopback_endpoint(endpoint: &str) -> Result<LocalEndpoint, String> {
-    let raw = endpoint
-        .trim()
-        .strip_prefix("http://")
-        .ok_or_else(|| "Local providers require a loopback HTTP endpoint".to_string())?;
-    let authority = raw.split('/').next().unwrap_or_default();
-    let base_path = raw
-        .strip_prefix(authority)
-        .unwrap_or_default()
-        .trim_end_matches('/')
-        .to_string();
-    let (host, port) = if let Some(rest) = authority.strip_prefix('[') {
-        let end = rest
-            .find(']')
-            .ok_or_else(|| "Local AI endpoint has an invalid IPv6 host".to_string())?;
-        let host = &rest[..end];
-        let port = rest[end + 1..].strip_prefix(':').unwrap_or("1234");
-        (host, port)
-    } else if let Some((host, port)) = authority.rsplit_once(':') {
-        if port.chars().all(|character| character.is_ascii_digit()) {
-            (host, port)
-        } else {
-            (authority, "1234")
-        }
-    } else {
-        (authority, "1234")
-    };
-    let ip_is_local = host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback());
-    if host != "localhost" && host != "localhost.localdomain" && !ip_is_local {
-        return Err("Local providers require a loopback endpoint".to_string());
+/// Parse once, then connect to the validated literal address without DNS or a proxy.
+pub(super) fn parse_loopback_endpoint(endpoint: &str) -> Result<reqwest::Url, String> {
+    let mut url = reqwest::Url::parse(endpoint.trim()).map_err(|_| "Invalid local AI endpoint")?;
+    if url.scheme() != "http"
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return Err("Local providers require a loopback HTTP endpoint".into());
     }
-    let port = port
-        .parse::<u16>()
-        .map_err(|_| "Local AI endpoint has an invalid port".to_string())?;
-    Ok(LocalEndpoint {
-        host: host.to_string(),
-        port,
-        base_path,
-    })
+    match url.host_str() {
+        Some("localhost" | "localhost.localdomain") => {
+            url.set_host(Some("127.0.0.1"))
+                .map_err(|_| "Invalid loopback host")?;
+        }
+        Some(host)
+            if host
+                .trim_matches(['[', ']'])
+                .parse::<IpAddr>()
+                .is_ok_and(|ip| ip.is_loopback()) => {}
+        _ => return Err("Local providers require a loopback endpoint".into()),
+    }
+    // URL parsing omits an explicit HTTP default port.
+    let authority = endpoint
+        .trim()
+        .split_once("://")
+        .unwrap_or_default()
+        .1
+        .split('/')
+        .next()
+        .unwrap_or_default();
+    if url.port().is_none() && !authority.ends_with(":80") {
+        url.set_port(Some(1234))
+            .map_err(|_| "Invalid local AI port")?;
+    }
+    Ok(url)
 }
 
 pub(super) fn endpoint_is_remote(endpoint: &str) -> Result<bool, String> {
@@ -135,37 +127,61 @@ pub(super) fn resolve_remote_destination(
     Ok((host, address))
 }
 
-pub(super) fn remote_secret_service(provider: &str) -> String {
-    format!("com.daena.ai.remote.{}", provider.trim())
+/// A custom provider ID can be reused across unrelated services. Discovery
+/// runs before project consent, so it must never inherit another endpoint's key.
+pub(super) fn remote_secret_service(
+    provider: &crate::settings::AiProviderSettings,
+) -> Result<String, String> {
+    let url = validate_remote_endpoint(&provider.endpoint)?;
+    let id = provider.id.trim();
+    if id.is_empty() {
+        return Err("Choose a provider before saving a credential".into());
+    }
+    let scope = serde_json::json!([id, url.as_str().trim_end_matches('/')]);
+    Ok(format!(
+        "com.daena.ai.remote.v2.{}",
+        hash_text(&scope.to_string())
+    ))
 }
 
-pub(super) fn read_remote_api_key(provider: &str) -> Result<Option<String>, String> {
-    let entry = keyring::Entry::new(&remote_secret_service(provider), "daena")
-        .map_err(|error| format!("OS secret storage unavailable: {error}"))?;
+fn credential_entry(
+    provider: &crate::settings::AiProviderSettings,
+) -> Result<keyring::Entry, String> {
+    keyring::Entry::new(&remote_secret_service(provider)?, "daena")
+        .map_err(|_| "OS secret storage unavailable".to_string())
+}
+
+pub(super) fn read_remote_api_key(
+    provider: &crate::settings::AiProviderSettings,
+) -> Result<Option<String>, String> {
+    let entry = credential_entry(provider)?;
     match entry.get_password() {
         Ok(value) if !value.trim().is_empty() => Ok(Some(value)),
         Ok(_) => Ok(None),
         Err(keyring::Error::NoEntry) => Ok(None),
-        Err(error) => Err(format!("OS secret storage unavailable: {error}")),
+        Err(_) => Err("OS secret storage unavailable".into()),
     }
 }
 
-pub(super) fn import_remote_api_key(provider: &str, api_key: &str) -> Result<(), String> {
-    let entry = keyring::Entry::new(&remote_secret_service(provider), "daena")
-        .map_err(|error| format!("OS secret storage unavailable: {error}"))?;
+pub(super) fn import_remote_api_key(
+    provider: &crate::settings::AiProviderSettings,
+    api_key: &str,
+) -> Result<(), String> {
+    let entry = credential_entry(provider)?;
     entry
         .set_password(api_key)
-        .map_err(|error| format!("OS secret storage rejected the credential: {error}"))
+        .map_err(|_| "OS secret storage rejected the credential".to_string())
 }
 
 /// Returns true when an entry was removed, false when none existed.
-pub(super) fn delete_remote_api_key(provider: &str) -> Result<bool, String> {
-    let entry = keyring::Entry::new(&remote_secret_service(provider), "daena")
-        .map_err(|error| format!("OS secret storage unavailable: {error}"))?;
+pub(super) fn delete_remote_api_key(
+    provider: &crate::settings::AiProviderSettings,
+) -> Result<bool, String> {
+    let entry = credential_entry(provider)?;
     match entry.delete_credential() {
         Ok(()) => Ok(true),
         Err(keyring::Error::NoEntry) => Ok(false),
-        Err(error) => Err(format!("OS secret storage unavailable: {error}")),
+        Err(_) => Err("OS secret storage unavailable".into()),
     }
 }
 
@@ -181,10 +197,12 @@ pub struct ResolvedAiProvider {
     pub provider_id: String,
     pub endpoint: String,
     pub model: String,
+    pub context_window: u32,
     pub embedding_model: String,
     pub remote: bool,
     pub api_key: Option<String>,
     pub embedding_available: bool,
+    pub structured_available: bool,
     pub capability_identity: String,
 }
 
@@ -245,8 +263,8 @@ pub(super) fn resolve_ai_provider_with_credential(
         return Err("Configure an AI provider endpoint first".into());
     }
     let remote = endpoint_is_remote(&endpoint)?;
-    if remote {
-        if model.is_empty() {
+    let api_key = if remote {
+        if require_credential && model.is_empty() {
             return Err("Configure an AI provider model first".into());
         }
         validate_remote_endpoint(&endpoint)?;
@@ -256,39 +274,48 @@ pub(super) fn resolve_ai_provider_with_credential(
                 return Err(AiError::RemoteContextDenied.to_string());
             }
         }
-        let api_key = read_remote_api_key(&provider.id)?;
+        let api_key = read_remote_api_key(provider)?;
         if require_credential && api_key.is_none() {
             return Err(AiError::AuthenticationFailed.to_string());
         }
-        Ok(ResolvedAiProvider {
-            provider_id: provider.id.clone(),
-            endpoint,
-            model,
-            embedding_model: provider.embedding_model.trim().to_string(),
-            remote,
-            api_key,
-            embedding_available: provider
-                .capabilities
-                .iter()
-                .any(|capability| capability == "text.embed"),
-            capability_identity: capability_identity(&provider.capabilities),
-        })
+        api_key
     } else {
-        parse_loopback_endpoint(&endpoint)?;
-        Ok(ResolvedAiProvider {
-            provider_id: provider.id.clone(),
-            endpoint,
-            model,
-            embedding_model: provider.embedding_model.trim().to_string(),
-            remote,
-            api_key: None,
-            embedding_available: provider
-                .capabilities
-                .iter()
-                .any(|capability| capability == "text.embed"),
-            capability_identity: capability_identity(&provider.capabilities),
-        })
+        None
+    };
+    Ok(ResolvedAiProvider {
+        provider_id: provider.id.clone(),
+        endpoint,
+        model,
+        context_window: provider.context_window,
+        embedding_model: provider.embedding_model.trim().to_string(),
+        remote,
+        api_key,
+        embedding_available: provider.capabilities.iter().any(|cap| cap == "text.embed"),
+        structured_available: provider
+            .capabilities
+            .iter()
+            .any(|cap| cap == "text.generate.structured"),
+        capability_identity: capability_identity(&provider.capabilities),
+    })
+}
+
+#[derive(Deserialize)]
+pub struct RemoteTarget {
+    pub id: String,
+    pub endpoint: String,
+}
+
+pub(super) fn verify_remote_target(
+    provider: &crate::settings::AiProviderSettings,
+    expected: &RemoteTarget,
+) -> Result<(), String> {
+    if provider.id != expected.id.trim()
+        || provider.endpoint != expected.endpoint.trim().trim_end_matches('/')
+    {
+        return Err("AI provider changed. Review the endpoint and try again.".into());
     }
+    validate_remote_endpoint(&provider.endpoint)?;
+    Ok(())
 }
 
 fn load_project_binding(
@@ -307,11 +334,11 @@ fn load_project_binding(
 pub fn ai_provider_credential_status(
     settings: State<'_, Arc<Mutex<SettingsStore>>>,
     project_id: String,
+    expected: RemoteTarget,
 ) -> Result<RemoteCredentialStatus, String> {
     let provider = load_project_binding(&settings, &project_id)?;
-    let configured = !provider.endpoint.trim().is_empty()
-        && endpoint_is_remote(&provider.endpoint)?
-        && read_remote_api_key(&provider.id)?.is_some();
+    verify_remote_target(&provider, &expected)?;
+    let configured = read_remote_api_key(&provider)?.is_some();
     Ok(RemoteCredentialStatus {
         configured,
         provider: provider.id,
@@ -326,12 +353,11 @@ pub fn ai_provider_credential_status(
 pub fn ai_provider_import_credential(
     settings: State<'_, Arc<Mutex<SettingsStore>>>,
     project_id: String,
+    expected: RemoteTarget,
 ) -> Result<RemoteCredentialStatus, String> {
     let provider = load_project_binding(&settings, &project_id)?;
-    if provider.endpoint.trim().is_empty() || !endpoint_is_remote(&provider.endpoint)? {
-        return Err("The active provider does not require a remote credential".into());
-    }
-    if read_remote_api_key(&provider.id)?.is_some() {
+    verify_remote_target(&provider, &expected)?;
+    if read_remote_api_key(&provider)?.is_some() {
         return Ok(RemoteCredentialStatus {
             provider: provider.id,
             configured: true,
@@ -342,7 +368,7 @@ pub fn ai_provider_import_credential(
     if key.trim().is_empty() {
         return Err("DAENA_REMOTE_API_KEY is empty".into());
     }
-    import_remote_api_key(&provider.id, key.trim())?;
+    import_remote_api_key(&provider, key.trim())?;
     Ok(RemoteCredentialStatus {
         provider: provider.id,
         configured: true,
@@ -356,12 +382,11 @@ pub fn ai_provider_import_credential(
 pub fn ai_provider_set_credential(
     settings: State<'_, Arc<Mutex<SettingsStore>>>,
     project_id: String,
+    expected: RemoteTarget,
     api_key: String,
 ) -> Result<RemoteCredentialStatus, String> {
     let provider = load_project_binding(&settings, &project_id)?;
-    if provider.endpoint.trim().is_empty() || !endpoint_is_remote(&provider.endpoint)? {
-        return Err("The active provider does not require a remote credential".into());
-    }
+    verify_remote_target(&provider, &expected)?;
     let key = api_key.trim();
     if key.is_empty() {
         return Err("Provide an API key before saving".into());
@@ -369,7 +394,7 @@ pub fn ai_provider_set_credential(
     if key.len() > 4096 {
         return Err("The API key is too long".into());
     }
-    import_remote_api_key(&provider.id, key)?;
+    import_remote_api_key(&provider, key)?;
     Ok(RemoteCredentialStatus {
         provider: provider.id,
         configured: true,
@@ -380,11 +405,11 @@ pub fn ai_provider_set_credential(
 pub fn ai_provider_clear_credential(
     settings: State<'_, Arc<Mutex<SettingsStore>>>,
     project_id: String,
+    expected: RemoteTarget,
 ) -> Result<RemoteCredentialStatus, String> {
     let provider = load_project_binding(&settings, &project_id)?;
-    // Clearing is intentionally allowed even when the active endpoint is local,
-    // so a stale key for this provider can always be removed.
-    delete_remote_api_key(&provider.id)?;
+    verify_remote_target(&provider, &expected)?;
+    delete_remote_api_key(&provider)?;
     Ok(RemoteCredentialStatus {
         provider: provider.id,
         configured: false,
@@ -393,27 +418,29 @@ pub fn ai_provider_clear_credential(
 
 #[tauri::command]
 pub fn ai_remote_set_consent(
+    core: State<'_, crate::SharedCore>,
+    runtime: State<'_, SharedAiRuntime>,
     settings: State<'_, Arc<Mutex<SettingsStore>>>,
     project_id: String,
     allowed: bool,
+    expected: RemoteTarget,
 ) -> Result<(), String> {
     let store = settings
         .lock()
         .map_err(|_| "settings lock poisoned".to_string())?;
     let active_provider = store.load()?.ai.binding(&project_id);
-    if active_provider.endpoint.trim().is_empty() || !endpoint_is_remote(&active_provider.endpoint)?
-    {
-        return Err("The active provider is local; remote consent is not applicable".into());
+    verify_remote_target(&active_provider, &expected)?;
+    store.set_remote_consent(
+        &project_id,
+        &active_provider.id,
+        &active_provider.endpoint,
+        allowed,
+    )?;
+    drop(store);
+    if !allowed && ensure_active_project(core.inner(), &project_id).is_ok() {
+        cancel_project_work(runtime.inner());
     }
-    validate_remote_endpoint(&active_provider.endpoint)?;
-    store
-        .set_remote_consent(
-            &project_id,
-            &active_provider.id,
-            &active_provider.endpoint,
-            allowed,
-        )
-        .map(|_| ())
+    Ok(())
 }
 
 pub(super) fn remote_consent_matches(

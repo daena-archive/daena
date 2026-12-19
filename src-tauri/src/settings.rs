@@ -146,6 +146,8 @@ pub struct AiProviderSettings {
     #[serde(default)]
     pub embedding_model: String,
     #[serde(default)]
+    pub context_window: u32,
+    #[serde(default)]
     pub capabilities: Vec<String>,
 }
 
@@ -162,6 +164,7 @@ impl Default for AiProviderSettings {
             endpoint: String::new(),
             model: String::new(),
             embedding_model: String::new(),
+            context_window: 0,
             capabilities: Vec::new(),
         }
     }
@@ -247,6 +250,7 @@ pub struct AiProviderSettingsUpdate {
     pub endpoint: Option<String>,
     pub model: Option<String>,
     pub embedding_model: Option<String>,
+    pub context_window: Option<u32>,
     pub capabilities: Option<Vec<String>>,
 }
 
@@ -338,6 +342,14 @@ impl SettingsStore {
                     .ok_or_else(|| "projectId is required to update an AI provider".to_string())?
                     .to_string();
                 let entry = settings.ai.project_bindings.entry(project_id).or_default();
+                if let Some(window) = provider.context_window {
+                    entry.context_window = window;
+                } else if provider.model.is_some()
+                    || provider.id.is_some()
+                    || provider.endpoint.is_some()
+                {
+                    entry.context_window = 0;
+                }
                 if let Some(id) = provider.id {
                     entry.id = id;
                 }
@@ -696,6 +708,7 @@ mod tests {
                     project_id: Some("/project".into()),
                     provider: Some(AiProviderSettingsUpdate {
                         name: Some("Remote Writer".into()),
+                        context_window: Some(8192),
                         endpoint: Some("https://api.example.com/v1".into()),
                         capabilities: Some(vec!["text.generate".into(), "text.embed".into()]),
                         ..AiProviderSettingsUpdate::default()
@@ -711,6 +724,24 @@ mod tests {
         assert_eq!(provider.capabilities.len(), 2);
         assert!(provider.model.is_empty());
         assert!(loaded.ai.binding("/other").endpoint.is_empty());
+        assert_eq!(provider.context_window, 8192);
+        store
+            .update(AppSettingsUpdate {
+                general: None,
+                ai: Some(AiSettingsUpdate {
+                    project_id: Some("/project".into()),
+                    provider: Some(AiProviderSettingsUpdate {
+                        model: Some("new-model".into()),
+                        ..Default::default()
+                    }),
+                    image_provider: None,
+                }),
+            })
+            .unwrap();
+        assert_eq!(
+            store.load().unwrap().ai.binding("/project").context_window,
+            0
+        );
         let _ = fs::remove_dir_all(directory);
     }
 

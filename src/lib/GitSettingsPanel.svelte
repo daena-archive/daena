@@ -102,6 +102,7 @@ let snapshotDialog = $state<HTMLElement | null>(null);
 let selectedChangePath = $state<string | null>(null);
 let changeDiff = $state("");
 let diffLoading = $state(false);
+let aiMessageToken = 0;
 let aiMessageBusy = $state(false);
 let aiMessageRequestId = $state<string | null>(null);
 let aiMessageBase = $state("");
@@ -274,13 +275,22 @@ function appendAiMessage(base: string, generated: string) {
 
 async function generateAiMessage() {
   if (!aiEnabled || !projectId || aiMessageBusy || !preflight?.ready || selectedPaths.length === 0) return;
+  const token = ++aiMessageToken;
+  const root = projectId;
+  const current = () => token === aiMessageToken && projectId === root && aiMessageBusy;
   aiMessageBusy = true;
   aiMessageBase = commitMessage;
   aiMessageStream = "";
   aiMessageLastSequence = -1;
   try {
     const selectedGroups = changeGroups.filter((group) => selectedGroupIds.includes(group.id));
-    const diff = await project.gitWorktreeDiff(selectedPaths);
+    const paths = [...selectedPaths];
+    const diff = await project.gitWorktreeDiff(paths);
+    if (!current()) return;
+    if (!aiEnabled || paths.length !== selectedPaths.length || paths.some((path, i) => path !== selectedPaths[i])) {
+      aiMessageBusy = false;
+      return;
+    }
     const readableDiff = diff
       .split("\n")
       .filter((line) => !isDiffMetadata(line))
@@ -312,35 +322,39 @@ async function generateAiMessage() {
     const instruction =
       aiInstruction.trim() ||
       "Write a concise snapshot message from the confirmed changes. Put a title of 72 characters or fewer on the first line. Optionally add the comment body after a newline; never combine them on one line. Use plain text without labels, Markdown, bullets, paths, UUIDs, hashes, or internal identifiers.";
-    console.info("[Snapshots AI] sending message-generation request", {
-      projectId,
-      instruction,
-      selection: context,
-      selectedPaths,
-    });
-    const requestId = await project.aiGenerateText(projectId, instruction, context, undefined, context, 1);
+    // Keep the selected diff out of project search and embedding requests.
+    const requestId = await project.aiGenerateText(root, instruction, context, undefined, undefined, 0, false);
+    if (!current()) {
+      void project.aiCancelText(requestId).catch(() => undefined);
+      return;
+    }
     aiMessageRequestId = requestId;
-    aiMessageUnlisten = await listen<AiStreamEvent>(`ai-stream:${requestId}`, (event) => {
-      handleAiMessageEvent(event.payload);
+    const handle = (event: AiStreamEvent) => {
+      if (current() && aiMessageRequestId === requestId && event.requestId === requestId) handleAiMessageEvent(event);
+    };
+    const unlisten = await listen<AiStreamEvent>(`ai-stream:${requestId}`, (event) => {
+      handle(event.payload);
     });
-    const buffered = await project.aiPollText(requestId);
-    for (const event of buffered) handleAiMessageEvent(event);
+    if (!current()) {
+      unlisten();
+      return;
+    }
+    aiMessageUnlisten = unlisten;
+    for (const event of await project.aiPollText(requestId)) handle(event);
   } catch (cause) {
-    clearAiMessageListener();
-    commitMessage = aiMessageBase;
-    aiMessageBusy = false;
-    aiMessageRequestId = null;
+    if (!current()) return;
+    cancelAiMessage();
     onError(friendly(cause));
   }
 }
 
-async function cancelAiMessage() {
-  if (!aiMessageRequestId) return;
-  try {
-    await project.aiCancelText(aiMessageRequestId);
-  } catch (cause) {
-    onError(friendly(cause));
-  }
+function cancelAiMessage() {
+  aiMessageToken += 1;
+  clearAiMessageListener();
+  if (aiMessageRequestId) void project.aiCancelText(aiMessageRequestId).catch(() => undefined);
+  if (aiMessageBusy) commitMessage = aiMessageBase;
+  aiMessageBusy = false;
+  aiMessageRequestId = null;
 }
 
 function snapshotGroupExpanded(label: string) {
@@ -452,10 +466,7 @@ function resetProjectState() {
   snapshotLoadToken += 1;
   diffRequestToken += 1;
   historyMessageToken += 1;
-  if (aiMessageRequestId) void project.aiCancelText(aiMessageRequestId).catch(() => undefined);
-  clearAiMessageListener();
-  aiMessageBusy = false;
-  aiMessageRequestId = null;
+  cancelAiMessage();
   notifyStatus(null);
   preflight = null;
   remotes = [];
@@ -803,8 +814,7 @@ onDestroy(() => {
   refreshToken += 1;
   snapshotLoadToken += 1;
   diffRequestToken += 1;
-  clearAiMessageListener();
-  if (aiMessageRequestId) void project.aiCancelText(aiMessageRequestId).catch(() => undefined);
+  cancelAiMessage();
 });
 </script>
 

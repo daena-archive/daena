@@ -1,3 +1,4 @@
+import type { RemoteTarget } from "../ai/remote";
 import { invoke } from "@tauri-apps/api/core";
 import type {
   AcceptedPhysicalMap,
@@ -809,14 +810,14 @@ export const project = {
   aiProviderModels: (projectId: string) => invoke<string[]>("ai_provider_models", { projectId }),
   aiProviderConnect: (projectId: string) =>
     invoke<import("./types").AiProviderConnectResult>("ai_provider_connect", { projectId }),
-  aiProviderCredentialStatus: (projectId: string) =>
-    invoke<RemoteCredentialStatus>("ai_provider_credential_status", { projectId }),
-  aiProviderImportCredential: (projectId: string) =>
-    invoke<RemoteCredentialStatus>("ai_provider_import_credential", { projectId }),
-  aiProviderSetCredential: (projectId: string, apiKey: string) =>
-    invoke<RemoteCredentialStatus>("ai_provider_set_credential", { projectId, apiKey }),
-  aiProviderClearCredential: (projectId: string) =>
-    invoke<RemoteCredentialStatus>("ai_provider_clear_credential", { projectId }),
+  aiProviderCredentialStatus: (projectId: string, expected: RemoteTarget) =>
+    invoke<RemoteCredentialStatus>("ai_provider_credential_status", { projectId, expected }),
+  aiProviderImportCredential: (projectId: string, expected: RemoteTarget) =>
+    invoke<RemoteCredentialStatus>("ai_provider_import_credential", { projectId, expected }),
+  aiProviderSetCredential: (projectId: string, apiKey: string, expected: RemoteTarget) =>
+    invoke<RemoteCredentialStatus>("ai_provider_set_credential", { projectId, expected, apiKey }),
+  aiProviderClearCredential: (projectId: string, expected: RemoteTarget) =>
+    invoke<RemoteCredentialStatus>("ai_provider_clear_credential", { projectId, expected }),
   imageProviderStatus: () => invoke<ImageProviderStatus>("image_provider_status"),
   imageProviderDiscover: () => invoke<ImageProviderDiscovery>("image_provider_discover"),
   imageGenerateStart: (request: ImageGenerationRequest) =>
@@ -849,12 +850,13 @@ export const project = {
     invoke<ImageGenerationStatus>("image_candidate_discard", { jobId, candidateId, projectId }),
   imageGenerationDiscard: (jobId: string, projectId: string) =>
     invoke<void>("image_generation_discard", { jobId, projectId }),
-  aiRemoteSetConsent: (projectId: string, allowed: boolean) =>
-    invoke<void>("ai_remote_set_consent", { projectId, allowed }),
-  aiIndexStatus: () => invoke<AiIndexStatus>("ai_index_status"),
-  aiIndexRebuild: () => invoke<AiIndexRebuildResult>("ai_index_rebuild"),
-  aiIndexCancel: () => invoke<void>("ai_index_cancel"),
-  aiIndexSearch: (query: string, limit = 8) => invoke<AiHybridMatch[]>("ai_index_search", { query, limit }),
+  aiRemoteSetConsent: (projectId: string, allowed: boolean, expected: RemoteTarget) =>
+    invoke<void>("ai_remote_set_consent", { projectId, expected, allowed }),
+  aiIndexStatus: (projectId: string) => invoke<AiIndexStatus>("ai_index_status", { projectId }),
+  aiIndexRebuild: (projectId: string) => invoke<AiIndexRebuildResult>("ai_index_rebuild", { projectId }),
+  aiIndexCancel: (projectId: string) => invoke<void>("ai_index_cancel", { projectId }),
+  aiIndexSearch: (projectId: string, query: string, limit = 8) =>
+    invoke<AiHybridMatch[]>("ai_index_search", { projectId, query, limit }),
   aiGenerateText: (
     projectId: string,
     instruction: string,

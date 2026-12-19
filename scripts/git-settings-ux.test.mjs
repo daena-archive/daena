@@ -28,4 +28,15 @@ assert.match(source, /<summary>Show stored path<\/summary>/, "stored file paths 
 assert.match(source, /aria-expanded=\{repositoryExpanded\}/, "sync and repository tools can collapse");
 assert.match(source, /Condense history…/, "history maintenance remains available in repository tools");
 
+assert.doesNotMatch(source, /console\.\w+\([^)]*\[Snapshots AI\]/, "snapshot prompts must stay out of logs");
+assert.match(
+  source,
+  /aiGenerateText\(root, instruction, context, undefined, undefined, 0, false\)/,
+  "AI snapshot messages stay scoped to the selected diff and style examples",
+);
+assert.match(
+  source,
+  /await project\.gitWorktreeDiff\(paths\);\s*if \(!current\(\)\) return;/,
+  "a superseded diff cannot launch an AI request",
+);
 console.log("snapshot settings UX contracts passed");

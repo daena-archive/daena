@@ -728,6 +728,7 @@ fn ai_test_context(runtime: ai::SharedAiRuntime) -> AiBrokerContext {
                 adapter: "openai-compatible".into(),
                 endpoint: "http://127.0.0.1:1234/v1".into(),
                 model: "test".into(),
+                context_window: 0,
                 embedding_model: String::new(),
                 capabilities: vec!["text.generate".into()],
             },
@@ -779,6 +780,7 @@ impl ai::AiProvider for HoldUntilCancelled {
         for _ in 0..3_000 {
             if cancelled.load(std::sync::atomic::Ordering::Relaxed) {
                 return vec![ai::AiStreamEvent {
+                    evidence: None,
                     sequence: 0,
                     request_id: request.request_id,
                     phase: "cancelled".into(),
@@ -790,6 +792,7 @@ impl ai::AiProvider for HoldUntilCancelled {
             std::thread::sleep(Duration::from_millis(2));
         }
         vec![ai::AiStreamEvent {
+            evidence: None,
             sequence: 0,
             request_id: request.request_id,
             phase: "completed".into(),
@@ -811,6 +814,7 @@ impl ai::AiProvider for CancellationProvider {
         for _ in 0..100 {
             if cancelled.load(std::sync::atomic::Ordering::Relaxed) {
                 return vec![ai::AiStreamEvent {
+                    evidence: None,
                     sequence: 0,
                     request_id: request.request_id,
                     phase: "cancelled".into(),
@@ -822,6 +826,7 @@ impl ai::AiProvider for CancellationProvider {
             std::thread::sleep(Duration::from_millis(1));
         }
         vec![ai::AiStreamEvent {
+            evidence: None,
             sequence: 0,
             request_id: request.request_id.clone(),
             phase: "completed".into(),
@@ -841,6 +846,7 @@ impl ai::AiProvider for OversizedProvider {
         _cancelled: Arc<std::sync::atomic::AtomicBool>,
     ) -> Vec<ai::AiStreamEvent> {
         vec![ai::AiStreamEvent {
+            evidence: None,
             sequence: 0,
             request_id: request.request_id,
             phase: "completed".into(),
@@ -1239,7 +1245,11 @@ fn related_retrieval_supports_two_hops_and_preserves_relationship_context() {
     let caller = daena_ai::AiCaller::authorized_plugin(
         "daena.lore",
         "project",
-        vec!["document.read".into(), "relationship.read".into()],
+        vec![
+            "document.read".into(),
+            "relationship.read".into(),
+            "entity.read".into(),
+        ],
         vec!["project:project".into()],
         1,
         "two-hop-query",
@@ -1260,6 +1270,19 @@ fn related_retrieval_supports_two_hops_and_preserves_relationship_context() {
     assert!(citations
         .iter()
         .any(|citation| citation.source_kind == "relationship"));
+
+    let mut restricted = caller;
+    restricted.capabilities.retain(|c| c != "entity.read");
+    let (context, citations) = ai::build_retrieval_context(&project, &restricted, &policy).unwrap();
+    assert!(context.contains("--lives_in-->"));
+    for name in ["John", "City A", "Country B"] {
+        assert!(!context.contains(name));
+        assert!(citations.iter().all(|citation| !citation
+            .summary
+            .as_deref()
+            .unwrap_or_default()
+            .contains(name)));
+    }
 }
 
 #[test]
@@ -1318,7 +1341,11 @@ fn relationship_citations_use_metadata_labels_without_removing_raw_context() {
     let caller = daena_ai::AiCaller::authorized_plugin(
         "daena.lore",
         "project",
-        vec!["document.read".into(), "relationship.read".into()],
+        vec![
+            "document.read".into(),
+            "relationship.read".into(),
+            "entity.read".into(),
+        ],
         vec!["project:project".into()],
         1,
         "relationship-citation-summary",
@@ -1530,6 +1557,23 @@ fn broker_writing_rewrite_policy_passes_the_capability_checks_and_cites_related_
         "completed"
     );
     let output = ai::ai_request_result(&runtime, request_id).unwrap();
+    let events = dispatch_host_rpc(
+        &plugins,
+        "daena.lore",
+        "project",
+        "ai.request.poll",
+        serde_json::json!({"requestId":request_id}),
+        ai_test_context(runtime.clone()),
+    )
+    .unwrap();
+    let evidence = &events.as_array().unwrap().last().unwrap()["evidence"];
+    assert_eq!(evidence["lexicalFallback"], true);
+    assert_eq!(evidence["hybrid"], false);
+    assert!(evidence["excerpts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|v| v == "The harbour freezes every winter."));
     assert!(output.contains("The sea was cold."), "{output}");
     assert!(output.contains("[RETRIEVED_CONTEXT]"), "{output}");
     assert!(
@@ -1615,6 +1659,7 @@ fn broker_structured_retrieval_passes_context_to_provider() {
         ai_test_context(runtime),
     )
     .unwrap();
+    assert!(result["summary"].as_str().unwrap().contains("subject"));
     assert!(result["summary"]
         .as_str()
         .unwrap()

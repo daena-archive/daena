@@ -25,10 +25,59 @@ pub(super) fn source_allowed(policy: &RetrievalPolicy, source_kind: &str) -> boo
             .any(|kind| kind == source_kind)
 }
 
-pub(super) fn hash_text(text: &str) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(text.as_bytes());
-    format!("sha256:{:x}", hasher.finalize())
+pub(super) use daena_ai::index::hash_text;
+use daena_plugin_host::NamespaceOwnership;
+
+pub(super) struct RetrievalAccess<'a> {
+    caller: &'a AiCaller,
+    policy: &'a RetrievalPolicy,
+    namespaces: Option<&'a NamespaceOwnership>,
+}
+
+impl RetrievalAccess<'_> {
+    pub fn allows(&self, kind: &str) -> bool {
+        source_allowed(self.policy, kind)
+            && match kind {
+                "document" => has_capability(self.caller, "document.read"),
+                "field" => {
+                    self.policy.include_shared_fields
+                        && (has_capability(self.caller, "field.read:self")
+                            || has_capability(self.caller, "field.read:shared"))
+                }
+                "relationship" => {
+                    has_capability(self.caller, "relationship.read")
+                        && (matches!(self.policy.mode, RetrievalMode::Project)
+                            || matches!(self.policy.mode, RetrievalMode::Related)
+                                && self.policy.relationship_depth > 0)
+                }
+                _ => false,
+            }
+    }
+
+    pub fn entity_names(&self, project: &ProjectStore) -> Result<BTreeMap<String, String>, String> {
+        if !has_capability(self.caller, "entity.read") {
+            return Ok(BTreeMap::new());
+        }
+        project.live_entity_names().map_err(|e| e.to_string())
+    }
+
+    pub fn field(&self, field: &daena_core::FieldValue) -> bool {
+        if !self.allows("field") {
+            return false;
+        }
+        let daena_ai::CallerKind::AuthorizedPlugin { plugin_id } = &self.caller.kind else {
+            return true;
+        };
+        let Some(registry) = self.namespaces else {
+            return false;
+        };
+        if registry.owner(&field.namespace) == Some(plugin_id) {
+            has_capability(self.caller, "field.read:self")
+        } else {
+            has_capability(self.caller, "field.read:shared")
+                && registry.field_is_shared(&field.namespace, &field.key)
+        }
+    }
 }
 
 pub(super) fn retrieval_entity_ids(
@@ -37,18 +86,18 @@ pub(super) fn retrieval_entity_ids(
     seed_ids: &[String],
     relationship_depth: u8,
 ) -> Result<std::collections::BTreeSet<String>, String> {
+    let live = project
+        .live_entity_names()
+        .map_err(|e| e.to_string())?
+        .into_keys()
+        .collect::<std::collections::BTreeSet<_>>();
     let mut entity_ids = seed_ids
         .iter()
+        .filter(|id| live.contains(*id))
         .cloned()
         .collect::<std::collections::BTreeSet<_>>();
     if matches!(mode, RetrievalMode::Project) {
-        entity_ids.extend(
-            project
-                .list_entities()
-                .map_err(|error| error.to_string())?
-                .into_iter()
-                .map(|entity| entity.id),
-        );
+        return Ok(live);
     } else if matches!(mode, RetrievalMode::Related) {
         for _ in 0..relationship_depth {
             let current = entity_ids.iter().cloned().collect::<Vec<_>>();
@@ -57,6 +106,11 @@ pub(super) fn retrieval_entity_ids(
                     .list_relationships(entity_id)
                     .map_err(|error| error.to_string())?
                 {
+                    if !live.contains(&relationship.source_id)
+                        || !live.contains(&relationship.target_id)
+                    {
+                        continue;
+                    }
                     entity_ids.insert(relationship.source_id);
                     entity_ids.insert(relationship.target_id);
                 }
@@ -66,76 +120,242 @@ pub(super) fn retrieval_entity_ids(
     Ok(entity_ids)
 }
 
+#[cfg(test)]
 pub fn build_retrieval_context(
     project: &ProjectStore,
     caller: &AiCaller,
     payload: &AiRetrievalPolicyPayload,
 ) -> Result<(String, Vec<SourceRef>), String> {
-    build_retrieval_context_with_semantic(project, caller, payload, &[])
-}
-
-pub(super) fn passage_key(passage: &RetrievedPassage) -> String {
-    format!(
-        "{}:{}:{}",
-        passage.source.source_kind,
-        passage.source.document_id.as_deref().unwrap_or_default(),
-        passage.source.canonical_path.as_deref().unwrap_or_default()
+    assemble_context(
+        project,
+        caller,
+        payload,
+        None,
+        None,
+        DEFAULT_LIMITS.max_input_bytes,
     )
 }
 
-pub(super) fn merge_hybrid_passages(
-    mut lexical: Vec<RetrievedPassage>,
-    semantic: &[RetrievedPassage],
-) -> Vec<RetrievedPassage> {
-    if semantic.is_empty() {
-        return lexical;
+/// Terms are literal FTS prefixes. Avoid requiring boilerplate from the
+/// instruction to occur verbatim in a document. Keep both ends of a long query.
+pub(super) fn query_terms(query: &str) -> Vec<String> {
+    let mut seen = HashSet::new();
+    let mut terms = query
+        .split(|c: char| !c.is_alphanumeric() && c != '_')
+        .filter(|t| t.len() <= 96 && t.chars().any(char::is_alphanumeric))
+        .map(str::to_lowercase)
+        .filter(|t| {
+            !matches!(
+                t.as_str(),
+                "a" | "an"
+                    | "the"
+                    | "and"
+                    | "is"
+                    | "it"
+                    | "of"
+                    | "in"
+                    | "to"
+                    | "with"
+                    | "for"
+                    | "this"
+                    | "that"
+                    | "please"
+                    | "rewrite"
+                    | "generate"
+                    | "write"
+                    | "text"
+                    | "selection"
+                    | "more"
+            )
+        })
+        .filter(|t| seen.insert(t.clone()))
+        .collect::<Vec<_>>();
+    if terms.len() > 24 {
+        terms.drain(12..terms.len() - 12);
     }
-    let lexical_ranks =
-        lexical
-            .iter()
-            .enumerate()
-            .fold(HashMap::new(), |mut ranks, (rank, passage)| {
-                ranks.entry(passage_key(passage)).or_insert(rank);
-                ranks
-            });
-    let semantic_ranks =
-        semantic
-            .iter()
-            .enumerate()
-            .fold(HashMap::new(), |mut ranks, (rank, passage)| {
-                ranks.entry(passage_key(passage)).or_insert(rank);
-                ranks
-            });
-    lexical.extend(semantic.iter().cloned());
-    lexical.sort_by(|left, right| {
-        let score = |passage: &RetrievedPassage| {
-            let key = passage_key(passage);
-            let lexical_score = lexical_ranks
-                .get(&key)
-                .map(|rank| 1.0 / (60.0 + *rank as f64 + 1.0))
-                .unwrap_or_default();
-            let semantic_score = semantic_ranks
-                .get(&key)
-                .map(|rank| 1.0 / (60.0 + *rank as f64 + 1.0))
-                .unwrap_or_default();
-            lexical_score + semantic_score
-        };
-        score(right)
-            .partial_cmp(&score(left))
-            .unwrap_or(std::cmp::Ordering::Equal)
-    });
-    for (rank, passage) in lexical.iter_mut().enumerate() {
-        passage.lexical_rank = rank as u32;
-    }
-    lexical
+    terms
 }
 
-pub(super) fn build_retrieval_context_with_semantic(
-    project: &ProjectStore,
+pub(super) fn term_score(text: &str, terms: &[String]) -> usize {
+    if terms.is_empty() {
+        return 0;
+    }
+    let lower = text.to_lowercase();
+    terms.iter().filter(|t| lower.contains(t.as_str())).count()
+}
+
+fn same_source(a: &SourceRef, b: &SourceRef) -> bool {
+    a.source_kind == b.source_kind
+        && a.entity_id == b.entity_id
+        && if a.source_kind == "document" {
+            a.document_id == b.document_id
+        } else {
+            a.canonical_path == b.canonical_path
+        }
+}
+
+fn overlaps(a: &SourceRef, b: &SourceRef) -> bool {
+    same_source(a, b)
+        && (a.source_kind != "document" || a.byte_start < b.byte_end && b.byte_start < a.byte_end)
+}
+
+/// Fuse evidence at the excerpt level. A semantic hit in a different paragraph
+/// of the same manuscript must not promote every paragraph in that manuscript.
+fn merge_hybrid_passages(
+    mut lexical: Vec<RetrievedPassage>,
+    semantic: Vec<RetrievedPassage>,
+    seeds: &[String],
+    terms: &[String],
+    selection: &str,
+) -> Vec<RetrievedPassage> {
+    let active = |p: &RetrievedPassage| {
+        p.source
+            .entity_id
+            .as_ref()
+            .is_some_and(|id| seeds.contains(id))
+    };
+    let selection = selection.trim();
+    let selected = |p: &RetrievedPassage| {
+        active(p)
+            && !selection.is_empty()
+            && p.source.source_kind == "document"
+            && (p.text.contains(selection) || selection.contains(p.text.trim()))
+    };
+    lexical.sort_by_cached_key(|p| {
+        (
+            !selected(p),
+            std::cmp::Reverse(term_score(&p.text, terms)),
+            !active(p),
+            p.lexical_rank,
+        )
+    });
+    let mut ranked = lexical
+        .into_iter()
+        .enumerate()
+        .map(|(i, p)| (1.0 / (61 + i) as f64, p))
+        .collect::<Vec<_>>();
+    for (i, p) in semantic.into_iter().enumerate() {
+        let score = 1.0 / (61 + i) as f64;
+        if let Some((total, _)) = ranked
+            .iter_mut()
+            .find(|(_, q)| overlaps(&p.source, &q.source))
+        {
+            *total += score;
+        } else {
+            ranked.push((score, p));
+        }
+    }
+    ranked.sort_by(|(a, p), (b, q)| selected(q).cmp(&selected(p)).then_with(|| b.total_cmp(a)));
+    let mut seen = HashSet::new();
+    ranked
+        .into_iter()
+        .filter(|(_, p)| {
+            seen.insert((
+                p.source.entity_id.clone(),
+                p.source.source_kind.clone(),
+                p.source.excerpt_hash.clone(),
+            ))
+        })
+        .enumerate()
+        .map(|(rank, (_, mut p))| {
+            p.lexical_rank = rank as u32;
+            p
+        })
+        .collect()
+}
+
+/// Rank byte ranges first, so a long manuscript doesn't allocate a copy
+/// and citation for every paragraph. Keep adjacent paragraphs from the
+/// active heading near the selection when their lexical scores are tied.
+fn document_passages(
+    doc: daena_core::Document,
+    terms: &[String],
+    selection: &str,
+    rank: u32,
+    limit: usize,
+    matches_only: bool,
+    omitted: &mut usize,
+) -> Vec<RetrievedPassage> {
+    let body = &doc.body;
+    let anchor = (!selection.trim().is_empty())
+        .then(|| body.find(selection.trim()))
+        .flatten();
+    let mut ranges = Vec::new();
+    let mut start = 0;
+    let mut heading = 0;
+    let mut active_heading = None;
+    let mut offset = 0;
+    for line in body.split_inclusive('\n').chain(std::iter::once("")) {
+        let title = line.trim_start().starts_with('#');
+        if title || line.trim().is_empty() {
+            if start < offset {
+                let block = body[start..offset].trim_end();
+                if !block.is_empty() {
+                    let score = term_score(block, terms);
+                    let distance = anchor.map_or(usize::MAX, |a| {
+                        if (start..offset).contains(&a) {
+                            0
+                        } else {
+                            a.abs_diff(start).min(a.abs_diff(offset - 1))
+                        }
+                    });
+                    if distance == 0 {
+                        active_heading = Some(heading);
+                    }
+                    if !matches_only || score > 0 || distance == 0 {
+                        ranges.push((start, block.len(), score, heading, distance));
+                    }
+                }
+            }
+            start = if title {
+                heading = offset;
+                offset
+            } else {
+                offset + line.len()
+            };
+        }
+        offset += line.len();
+    }
+    ranges.sort_by_key(|&(start, _, score, heading, dist)| {
+        (
+            dist != 0,
+            std::cmp::Reverse(score),
+            active_heading != Some(heading),
+            dist,
+            start,
+        )
+    });
+    *omitted += ranges.len().saturating_sub(limit);
+    let content_hash = hash_text(body);
+    ranges
+        .into_iter()
+        .take(limit)
+        .map(|(start, len, _, _, _)| {
+            let text = body[start..start + len].to_string();
+            RetrievedPassage {
+                source: SourceRef {
+                    source_kind: "document".into(),
+                    summary: None,
+                    entity_id: Some(doc.entity_id.clone()),
+                    document_id: Some(doc.id.clone()),
+                    canonical_path: Some(format!("entities/{}/document.md", doc.entity_id)),
+                    revision: doc.revision.clone(),
+                    content_hash: content_hash.clone(),
+                    byte_start: Some(start as u64),
+                    byte_end: Some((start + len) as u64),
+                    excerpt_hash: hash_text(&text),
+                },
+                text,
+                lexical_rank: rank,
+            }
+        })
+        .collect()
+}
+
+fn authorize(
     caller: &AiCaller,
     payload: &AiRetrievalPolicyPayload,
-    semantic_passages: &[RetrievedPassage],
-) -> Result<(String, Vec<SourceRef>), String> {
+) -> Result<RetrievalPolicy, String> {
     let mode = match payload.mode {
         AiRetrievalMode::None => RetrievalMode::None,
         AiRetrievalMode::ExplicitOnly => RetrievalMode::ExplicitOnly,
@@ -160,7 +380,7 @@ pub(super) fn build_retrieval_context_with_semantic(
         include_shared_fields: payload.include_shared_fields,
     };
     if matches!(mode, RetrievalMode::None) {
-        return Ok((String::new(), Vec::new()));
+        return Ok(policy);
     }
     if policy.seed_ids.is_empty() && !matches!(mode, RetrievalMode::Project) {
         return Err("retrieval policy requires seedIds".into());
@@ -177,23 +397,74 @@ pub(super) fn build_retrieval_context_with_semantic(
     {
         return Err(AiError::RemoteContextDenied.to_string());
     }
+    Ok(policy)
+}
+
+#[cfg(test)]
+pub(super) fn assemble_context(
+    project: &ProjectStore,
+    caller: &AiCaller,
+    payload: &AiRetrievalPolicyPayload,
+    namespaces: Option<&NamespaceOwnership>,
+    semantic: Option<(&SharedAiRuntime, &ResolvedAiProvider, &[f32])>,
+    budget: usize,
+) -> Result<(String, Vec<SourceRef>), String> {
+    retrieve(project, caller, payload, namespaces, semantic, budget, "")
+        .map(|(text, e)| (text, e.sources))
+}
+
+pub(super) fn retrieve(
+    project: &ProjectStore,
+    caller: &AiCaller,
+    payload: &AiRetrievalPolicyPayload,
+    namespaces: Option<&NamespaceOwnership>,
+    semantic: Option<(&SharedAiRuntime, &ResolvedAiProvider, &[f32])>,
+    budget: usize,
+    selection: &str,
+) -> Result<(String, Evidence), String> {
+    let policy = authorize(caller, payload)?;
+    let mode = policy.mode.clone();
+    if matches!(mode, RetrievalMode::None) {
+        return Ok((String::new(), Evidence::default()));
+    }
+    let access = RetrievalAccess {
+        caller,
+        policy: &policy,
+        namespaces,
+    };
     let entity_ids = retrieval_entity_ids(
         project,
         mode.clone(),
         &policy.seed_ids,
         policy.relationship_depth,
     )?;
+    let terms = query_terms(payload.query.as_deref().unwrap_or_default());
+    let limit = policy.passage_count as usize;
+    let mut evidence = Evidence::default();
+    let semantic_passages = if let Some((runtime, provider, vector)) = semantic {
+        let live = live_sources(project, &entity_ids, Some(&access))?;
+        let result = with_search_index(
+            runtime,
+            &caller.project_id,
+            provider,
+            vector.len(),
+            |index| semantic_passages(index, vector, &live, limit).map_err(|e| e.to_string()),
+        );
+        evidence.hybrid = result.as_ref().is_ok_and(|hits| !hits.is_empty());
+        result.unwrap_or_default()
+    } else {
+        vec![]
+    };
     let mut passages = Vec::new();
-    if matches!(mode, RetrievalMode::Related)
-        && policy.relationship_depth > 0
-        && source_allowed(&policy, "relationship")
+    let project_query = matches!(mode, RetrievalMode::Project)
+        && payload
+            .query
+            .as_deref()
+            .is_some_and(|q| !q.trim().is_empty());
+    if access.allows("relationship")
+        && (!matches!(mode, RetrievalMode::Project) || !terms.is_empty())
     {
-        let entity_names = project
-            .list_entities()
-            .map_err(|error| error.to_string())?
-            .into_iter()
-            .map(|entity| (entity.id, entity.name))
-            .collect::<std::collections::BTreeMap<_, _>>();
+        let entity_names = access.entity_names(project)?;
         let mut relationship_ids = std::collections::BTreeSet::new();
         for entity_id in &entity_ids {
             for relationship in project
@@ -223,6 +494,9 @@ pub(super) fn build_retrieval_context_with_semantic(
                     "{source_name} --{}--> {target_name}.{metadata}",
                     relationship.relationship_type
                 );
+                if project_query && term_score(&text, &terms) == 0 {
+                    continue;
+                }
                 let summary = relationship_summary(
                     project,
                     source_name,
@@ -251,14 +525,11 @@ pub(super) fn build_retrieval_context_with_semantic(
         }
     }
     let mut retrieved_document_ids = HashSet::new();
-    if matches!(mode, RetrievalMode::Project | RetrievalMode::Related) {
-        if let Some(query) = payload
-            .query
-            .as_deref()
-            .filter(|query| !query.trim().is_empty())
-        {
+    if access.allows("document") && matches!(mode, RetrievalMode::Project | RetrievalMode::Related)
+    {
+        if !terms.is_empty() {
             for passage in project
-                .search_passages(query.to_string(), policy.passage_count as usize)
+                .search_document_passages(terms.join(" "), limit, &entity_ids)
                 .map_err(|error| error.to_string())?
             {
                 if !source_allowed(&policy, &passage.source_kind)
@@ -276,75 +547,67 @@ pub(super) fn build_retrieval_context_with_semantic(
                 let Some(document) = document else {
                     continue;
                 };
-                let hash = hash_text(&passage.content);
-                retrieved_document_ids.insert(document.id.clone());
-                passages.push(RetrievedPassage {
-                    source: SourceRef {
-                        source_kind: "document".into(),
-                        summary: None,
-                        entity_id: Some(passage.entity_id),
-                        document_id: Some(document.id),
-                        canonical_path: Some(passage.source_path),
-                        revision: document.revision,
-                        content_hash: if passage.source_hash.is_empty() {
-                            hash.clone()
-                        } else {
-                            passage.source_hash
-                        },
-                        byte_start: Some(0),
-                        byte_end: Some(passage.content.len() as u64),
-                        excerpt_hash: hash,
-                    },
-                    text: passage.content,
-                    lexical_rank: passage.lexical_rank as u32,
-                });
+                if retrieved_document_ids.insert(document.id.clone()) {
+                    let anchor = if policy.seed_ids.contains(&document.entity_id) {
+                        selection
+                    } else {
+                        ""
+                    };
+                    passages.extend(document_passages(
+                        document,
+                        &terms,
+                        anchor,
+                        passage.lexical_rank as u32,
+                        limit * 2,
+                        matches!(mode, RetrievalMode::Project),
+                        &mut evidence.omitted,
+                    ));
+                }
             }
         }
     }
-    let use_entity_fallback = !matches!(mode, RetrievalMode::Project)
-        || payload
-            .query
-            .as_deref()
-            .is_none_or(|query| query.trim().is_empty());
+    // The document FTS index contains neither fields nor relationships.
+    // Search those live, applying the same access checks as vector retrieval.
+    let search_fields = access.allows("field") && (!project_query || !terms.is_empty());
     let fallback_rank_start = passages.len() as u32;
-    if use_entity_fallback {
+    if !project_query || search_fields {
         for (rank, entity_id) in entity_ids.into_iter().enumerate() {
-            let documents = project
-                .list_documents(entity_id.clone())
-                .map_err(|error| error.to_string())?;
-            if source_allowed(&policy, "document") {
-                for document in documents {
+            if !project_query && access.allows("document") {
+                for document in project
+                    .list_documents(entity_id.clone())
+                    .map_err(|error| error.to_string())?
+                {
                     if retrieved_document_ids.contains(&document.id) {
                         continue;
                     }
-                    let source = SourceRef {
-                        source_kind: "document".into(),
-                        summary: None,
-                        entity_id: Some(entity_id.clone()),
-                        document_id: Some(document.id.clone()),
-                        canonical_path: Some(format!("entities/{entity_id}/document.md")),
-                        revision: document.revision,
-                        content_hash: hash_text(&document.body),
-                        byte_start: Some(0),
-                        byte_end: Some(document.body.len() as u64),
-                        excerpt_hash: hash_text(&document.body),
+                    let anchor = if policy.seed_ids.contains(&entity_id) {
+                        selection
+                    } else {
+                        ""
                     };
-                    passages.push(RetrievedPassage {
-                        source,
-                        text: document.body,
-                        lexical_rank: fallback_rank_start + rank as u32,
-                    });
+                    passages.extend(document_passages(
+                        document,
+                        &terms,
+                        anchor,
+                        fallback_rank_start + rank as u32,
+                        limit * 2,
+                        false,
+                        &mut evidence.omitted,
+                    ));
                 }
             }
-            if policy.include_shared_fields && source_allowed(&policy, "field") {
-                if !has_capability(caller, "field.read:self") {
-                    return Err(AiError::RemoteContextDenied.to_string());
-                }
+            if search_fields {
                 for field in project
                     .list_fields(entity_id.clone())
                     .map_err(|error| error.to_string())?
                 {
+                    if !access.field(&field) {
+                        continue;
+                    }
                     let text = format!("{} {} {}", field.namespace, field.key, field.value);
+                    if project_query && term_score(&text, &terms) == 0 {
+                        continue;
+                    }
                     let hash = hash_text(&text);
                     passages.push(RetrievedPassage {
                         source: SourceRef {
@@ -369,230 +632,117 @@ pub(super) fn build_retrieval_context_with_semantic(
             }
         }
     }
-    let passages = merge_hybrid_passages(passages, semantic_passages);
-    let built = daena_ai::build_context(
-        &passages,
-        ContextBudget {
-            max_bytes: DEFAULT_LIMITS.max_input_bytes,
-            max_passages: policy.passage_count as usize,
-        },
+    let passages = merge_hybrid_passages(
+        passages,
+        semantic_passages,
+        &policy.seed_ids,
+        &terms,
+        selection,
     );
-    Ok((
-        daena_ai::render_context_blocks(&built),
-        built.blocks.into_iter().map(|block| block.source).collect(),
-    ))
-}
-
-pub(super) fn retrieval_source_ids(
-    project: &ProjectStore,
-    payload: &AiRetrievalPolicyPayload,
-) -> Result<RetrievalSourceIds, String> {
-    let mode = match payload.mode {
-        AiRetrievalMode::Related => RetrievalMode::Related,
-        AiRetrievalMode::Project => RetrievalMode::Project,
-        AiRetrievalMode::ExplicitOnly => RetrievalMode::ExplicitOnly,
-        AiRetrievalMode::None => RetrievalMode::None,
-    };
-    let entity_ids =
-        retrieval_entity_ids(project, mode, &payload.seed_ids, payload.relationship_depth)?;
-    let entity_names = project
-        .list_entities()
-        .map_err(|error| error.to_string())?
-        .into_iter()
-        .map(|entity| (entity.id, entity.name))
-        .collect::<BTreeMap<_, _>>();
-    let mut source_ids = RetrievalSourceIds::new();
-    for entity_id in &entity_ids {
-        for document in project
-            .list_documents(entity_id.clone())
-            .map_err(|error| error.to_string())?
-        {
-            source_ids.insert(
-                document.id,
-                RetrievalSource {
-                    entity_id: Some(entity_id.clone()),
-                    canonical_path: Some(format!("entities/{entity_id}/document.md")),
-                    summary: None,
-                },
-            );
-        }
-        for field in project
-            .list_fields(entity_id.clone())
-            .map_err(|error| error.to_string())?
-        {
-            source_ids.insert(
-                format!("field:{}:{}:{}", entity_id, field.namespace, field.key),
-                RetrievalSource {
-                    entity_id: Some(entity_id.clone()),
-                    canonical_path: Some(format!(
-                        "entities/{}/fields/{}-{}.json",
-                        entity_id, field.namespace, field.key
-                    )),
-                    summary: None,
-                },
-            );
-        }
-        for relationship in project
-            .list_relationships(entity_id.clone())
-            .map_err(|error| error.to_string())?
-        {
-            if !entity_ids.contains(&relationship.source_id)
-                || !entity_ids.contains(&relationship.target_id)
-            {
-                continue;
-            }
-            let source_name = entity_names
-                .get(&relationship.source_id)
-                .map(String::as_str)
-                .unwrap_or(&relationship.source_id);
-            let target_name = entity_names
-                .get(&relationship.target_id)
-                .map(String::as_str)
-                .unwrap_or(&relationship.target_id);
-            source_ids.insert(
-                format!("relationship:{}", relationship.id),
-                RetrievalSource {
-                    entity_id: Some(relationship.source_id.clone()),
-                    canonical_path: Some(format!("relationships/{}.json", relationship.id)),
-                    summary: Some(relationship_summary(
-                        project,
-                        source_name,
-                        target_name,
-                        &relationship.relationship_type,
-                        &relationship.metadata,
-                    )),
-                },
-            );
-        }
-    }
-    Ok(source_ids)
-}
-
-pub(super) async fn semantic_retrieval_passages(
-    runtime: SharedAiRuntime,
-    provider: ResolvedAiProvider,
-    query: String,
-    allowed_source_ids: RetrievalSourceIds,
-    allowed_source_kinds: Vec<String>,
-    limit: usize,
-) -> Result<Vec<RetrievedPassage>, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        semantic_retrieval_passages_blocking(
-            &runtime,
-            provider,
-            query,
-            allowed_source_ids,
-            allowed_source_kinds,
-            limit,
+    let identity = |s: &SourceRef| {
+        (
+            s.source_kind.clone(),
+            s.entity_id.clone(),
+            s.document_id.clone().or_else(|| s.canonical_path.clone()),
         )
-    })
-    .await
-    .map_err(|error| error.to_string())?
+    };
+    let mut excluded: HashSet<_> = passages.iter().map(|p| identity(&p.source)).collect();
+    evidence.omitted += passages.len();
+    let mut built = daena_ai::BuiltContext {
+        blocks: vec![],
+        total_bytes: 0,
+    };
+    let mut remaining =
+        budget.saturating_sub(append_retrieved_context(String::new(), "x".into()).len() - 1);
+    for passage in passages {
+        if built.blocks.len() == limit {
+            break;
+        }
+        let block = daena_ai::ContextBlock {
+            source: passage.source,
+            text: passage.text,
+        };
+        let bytes = daena_ai::render_context_block(built.blocks.len(), &block.text).len()
+            + usize::from(!built.blocks.is_empty());
+        if bytes > remaining {
+            continue;
+        }
+        remaining -= bytes;
+        evidence.omitted -= 1;
+        excluded.remove(&identity(&block.source));
+        built.total_bytes += block.text.len();
+        evidence.sources.push(block.source.clone());
+        evidence.excerpts.push(block.text.clone());
+        built.blocks.push(block);
+    }
+    evidence.omitted_sources = excluded.len();
+    Ok((daena_ai::render_context_blocks(&built), evidence))
 }
 
-/// Embeds `query` with the provider and looks it up in the project's index. It blocks on the provider's HTTP
-/// call, so it belongs on a blocking worker, never on the main thread or an async-runtime worker. The AI runtime
-/// lock is held only to read the index, not across the embedding call: `ai.request.poll` and every request's
-/// event recording take that lock, and the plugin broker serves `poll` on the main thread.
-pub(super) fn semantic_retrieval_passages_blocking(
-    runtime: &SharedAiRuntime,
-    provider: ResolvedAiProvider,
-    query: String,
-    allowed_source_ids: RetrievalSourceIds,
-    allowed_source_kinds: Vec<String>,
+pub(super) fn semantic_passages(
+    index: &AiIndex,
+    vector: &[f32],
+    live: &BTreeMap<String, LiveSource>,
     limit: usize,
-) -> Result<Vec<RetrievedPassage>, String> {
-    if query.trim().is_empty() || !provider.embedding_available || allowed_source_ids.is_empty() {
-        return Ok(Vec::new());
-    }
-    let has_index = runtime
-        .lock()
-        .map_err(|_| "AI runtime lock poisoned".to_string())?
-        .index
-        .is_some();
-    if !has_index {
-        return Ok(Vec::new());
-    }
-    let embedding_model = provider.embedding_model_or_model();
-    let embedding_provider = LmStudioEmbeddingProvider {
-        endpoint: provider.endpoint,
-        model: embedding_model,
-        remote: provider.remote,
-        api_key: provider.api_key,
-    };
-    let query_vector = embedding_provider
-        .embed(&[query])
-        .map_err(|error| error.to_string())?
-        .pop()
-        .ok_or_else(|| "embedding provider returned no query vector".to_string())?;
-    let runtime = runtime
-        .lock()
-        .map_err(|_| "AI runtime lock poisoned".to_string())?;
-    let Some(index) = runtime.index.as_ref() else {
-        return Ok(Vec::new());
-    };
-    let semantic = index
-        .search(&query_vector, limit)
-        .map_err(|error| error.to_string())?;
-    let chunk_ids = semantic
-        .iter()
-        .map(|matched| matched.chunk_id.clone())
-        .collect::<Vec<_>>();
-    let chunks = index
-        .chunks_for_ids(&chunk_ids)
-        .map_err(|error| error.to_string())?;
-    let allowed_kind = |kind: &str| {
-        allowed_source_kinds.is_empty()
-            || allowed_source_kinds.iter().any(|allowed| allowed == kind)
-    };
-    Ok(semantic
+) -> Result<Vec<RetrievedPassage>, IndexError> {
+    let hits = index.search_ranges(vector, limit, |id, source, start, end, hash| {
+        verified_excerpt(live, id, source, start, end, hash).is_some_and(|text| {
+            source.source_kind == "document" || text.len() == live[&source.source_id].text.len()
+        })
+    })?;
+    let ids = hits.into_iter().map(|h| h.chunk_id).collect::<Vec<_>>();
+    Ok(index
+        .chunks_for_ids(&ids)?
         .into_iter()
         .enumerate()
-        .filter_map(|(rank, matched)| {
-            let chunk = chunks.iter().find(|chunk| chunk.id == matched.chunk_id)?;
-            let source_metadata = allowed_source_ids.get(&chunk.source.source_id)?;
-            if !allowed_kind(&chunk.source.source_kind) {
+        .filter_map(|(rank, chunk)| {
+            let entry = live.get(&chunk.source.source_id)?;
+            let text = verified_excerpt(
+                live,
+                &chunk.id,
+                &chunk.source,
+                chunk.byte_start,
+                chunk.byte_end,
+                &chunk.text_hash,
+            )?;
+            // A prefix of structured JSON is not a usable fact.
+            if chunk.source.source_kind != "document" && text.len() != entry.text.len() {
                 return None;
             }
-            let source = SourceRef {
-                source_kind: chunk.source.source_kind.clone(),
-                summary: source_metadata.summary.clone(),
-                entity_id: source_metadata.entity_id.clone(),
-                document_id: (chunk.source.source_kind == "document")
-                    .then(|| chunk.source.source_id.clone()),
-                canonical_path: source_metadata.canonical_path.clone(),
-                revision: chunk.source.revision.clone(),
-                content_hash: chunk.source.source_hash.clone(),
-                byte_start: Some(chunk.byte_start),
-                byte_end: Some(chunk.byte_end),
-                excerpt_hash: chunk.text_hash.clone(),
-            };
             Some(RetrievedPassage {
-                source,
-                text: chunk.text.clone(),
+                source: SourceRef {
+                    source_kind: chunk.source.source_kind.clone(),
+                    summary: entry.summary.clone(),
+                    entity_id: Some(entry.entity_id.clone()),
+                    document_id: (chunk.source.source_kind == "document")
+                        .then(|| chunk.source.source_id.clone()),
+                    canonical_path: Some(entry.path.clone()),
+                    revision: chunk.source.revision,
+                    content_hash: chunk.source.source_hash,
+                    byte_start: Some(chunk.byte_start),
+                    byte_end: Some(chunk.byte_end),
+                    excerpt_hash: chunk.text_hash,
+                },
+                text: text.to_string(),
                 lexical_rank: rank as u32,
             })
         })
         .collect())
 }
 
-pub(super) async fn direct_retrieval_context(
-    core: State<'_, crate::SharedCore>,
-    runtime: SharedAiRuntime,
-    provider: ResolvedAiProvider,
+pub(super) fn direct_policy(
     entity_id: Option<String>,
     query: Option<String>,
     relationship_depth: Option<u8>,
-) -> Result<(String, Vec<SourceRef>), String> {
+) -> Option<AiRetrievalPolicyPayload> {
     let entity_id = entity_id.filter(|id| !id.trim().is_empty());
     let has_query = query
         .as_deref()
         .is_some_and(|value| !value.trim().is_empty());
     if entity_id.is_none() && !has_query {
-        return Ok((String::new(), Vec::new()));
+        return None;
     }
     let related = entity_id.is_some();
-    let caller = AiCaller::trusted_shell("trusted-shell", "pending");
     let policy = AiRetrievalPolicyPayload {
         mode: if related {
             AiRetrievalMode::Related
@@ -610,86 +760,119 @@ pub(super) async fn direct_retrieval_context(
         passage_count: 8,
         include_shared_fields: true,
     };
-    let query_for_semantic = policy.query.clone();
-    let policy_for_sources = policy.clone();
-    let allowed_source_ids = crate::with_read_project(core.clone(), move |project| {
-        retrieval_source_ids(project, &policy_for_sources).map_err(CoreError::Conflict)
-    })
-    .await?;
-    let semantic = if let Some(query) = query_for_semantic {
-        semantic_retrieval_passages(runtime, provider, query, allowed_source_ids, Vec::new(), 4)
-            .await
-            .unwrap_or_default()
-    } else {
-        Vec::new()
-    };
-    crate::with_read_project(core, move |project| {
-        build_retrieval_context_with_semantic(project, &caller, &policy, &semantic)
-            .map_err(CoreError::Conflict)
-    })
-    .await
+    Some(policy)
 }
 
-/// Builds the worker-side step that lifts a plugin request's lexical context to the hybrid one the shell's own
-/// requests get (`direct_retrieval_context`): it adds the semantic passages for the policy's query. Returns `None`
-/// when there is nothing to add (no query, or the provider has no embedding model), so the request keeps its
-/// lexical context and no work is deferred. `selection` is the user's text without any retrieved context; the
-/// step returns it with the hybrid context appended.
-///
-/// The step runs on the request's worker after the `started` event, never in the broker call: plugin RPCs are
-/// served from the webview's custom-protocol handler, which runs on the main thread, and embedding is a network
-/// call. It never holds the project lease across that call, and every failure (no index, embedding error, project
-/// switched) yields `None`, which leaves the lexical context in place, as `direct_retrieval_context` does with
-/// `unwrap_or_default`.
-pub fn hybrid_context_preparation(
+/// Capture the project identity before dispatch. Do not hold a project or runtime
+/// lock across inference. Read the current source revisions *after* embedding.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn context_preparation(
     core: crate::SharedCore,
     runtime: SharedAiRuntime,
     caller: AiCaller,
-    policy: AiRetrievalPolicyPayload,
+    policy: Option<AiRetrievalPolicyPayload>,
     provider: ResolvedAiProvider,
     selection: String,
-) -> Option<ContextPreparation> {
-    let query = policy
-        .query
-        .clone()
-        .filter(|query| !query.trim().is_empty())?;
-    if !provider.embedding_available {
-        return None;
+    namespaces: Option<NamespaceOwnership>,
+    budget: usize,
+) -> Result<ContextPreparation, String> {
+    if let Some(payload) = &policy {
+        authorize(&caller, payload)?;
     }
-    Some(Box::new(move || {
-        let allowed_source_ids = {
-            let session = crate::current_session(&core).ok()?;
-            let guard = session.core.lock().ok()?;
-            if guard.info()?.root != caller.project_id {
-                return None;
-            }
-            retrieval_source_ids(guard.project(crate::trusted_shell()).ok()?, &policy).ok()?
+    let session = crate::current_session(&core)?;
+    let service = session.core.lock().map_err(|_| "core lock poisoned")?;
+    let project = service
+        .project(crate::trusted_shell())
+        .map_err(|e| e.to_string())?;
+    let epoch = project.database_epoch().to_owned();
+    let root = project.info().map(|info| info.root);
+    if root.as_ref().is_some_and(|root| root != &caller.project_id)
+        || (root.is_none() && !cfg!(test))
+    {
+        return Err(AiError::RemoteContextDenied.to_string());
+    }
+    Ok(Box::pin(async move {
+        if let Some(root) = root.as_deref() {
+            ensure_active_project(&core, root).map_err(|_| AiError::Cancelled)?;
+        }
+        let query = policy
+            .as_ref()
+            .filter(|p| matches!(p.mode, AiRetrievalMode::Related | AiRetrievalMode::Project))
+            .and_then(|p| p.query.as_deref())
+            .filter(|q| !q.trim().is_empty());
+        let searched = query.is_some();
+        let vector = if let Some(query) = query.filter(|_| {
+            runtime.lock().is_ok_and(|guard| {
+                compatible_index(&guard, &caller.project_id, &provider, None).is_some()
+            })
+        }) {
+            let embedder = LmStudioEmbeddingProvider {
+                endpoint: provider.endpoint.clone(),
+                model: provider.embedding_model_or_model(),
+                remote: provider.remote,
+                api_key: provider.api_key.clone(),
+            };
+            embedder
+                .embed_async(&[query.to_owned()])
+                .await
+                .ok()
+                .and_then(|mut v| v.pop())
+        } else {
+            None
         };
-        let semantic = semantic_retrieval_passages_blocking(
-            &runtime,
-            provider,
-            query,
-            allowed_source_ids,
-            policy.allowed_source_kinds.clone(),
-            4,
-        )
-        .unwrap_or_default();
-        if semantic.is_empty() {
-            return None;
+        // Reuse the read pool, keeping the writer available during a long search.
+        let expected = root.clone();
+        let expected_epoch = epoch.clone();
+        let (prepared, generation) =
+            crate::with_shared_read_project(core.clone(), move |project| {
+                if project.database_epoch() != expected_epoch
+                    || project.info().map(|i| i.root) != expected
+                {
+                    return Err(CoreError::ProjectNotOpen);
+                }
+                let generation = if expected.is_some() {
+                    Some(project.content_generation()?)
+                } else {
+                    None
+                };
+                let (context, mut evidence) = match policy {
+                    Some(policy) => retrieve(
+                        project,
+                        &caller,
+                        &policy,
+                        namespaces.as_ref(),
+                        vector.as_deref().map(|v| (&runtime, &provider, v)),
+                        budget,
+                        &selection,
+                    )
+                    .map_err(CoreError::Conflict)?,
+                    None => (String::new(), Evidence::default()),
+                };
+                evidence.lexical_fallback = searched && !evidence.hybrid;
+                Ok((
+                    (append_retrieved_context(selection, context), evidence),
+                    generation,
+                ))
+            })
+            .await
+            .map_err(|_| AiError::IndexUnavailable)?;
+        // No mixed-generation result may be dispatched, including after a restore
+        // that reuses the same project directory.
+        let session = crate::current_session(&core).map_err(|_| AiError::Cancelled)?;
+        let service = session.core.lock().map_err(|_| AiError::Cancelled)?;
+        let project = service
+            .project(crate::trusted_shell())
+            .map_err(|_| AiError::Cancelled)?;
+        if project.database_epoch() != epoch
+            || project.info().map(|i| i.root) != root
+            || generation.is_some_and(|g| {
+                project.content_generation().ok() != Some(g)
+                    || !project.ai_enabled().unwrap_or(false)
+            })
+        {
+            return Err(AiError::Cancelled);
         }
-        let session = crate::current_session(&core).ok()?;
-        let guard = session.core.lock().ok()?;
-        if guard.info()?.root != caller.project_id {
-            return None;
-        }
-        let (context, citations) = build_retrieval_context_with_semantic(
-            guard.project(crate::trusted_shell()).ok()?,
-            &caller,
-            &policy,
-            &semantic,
-        )
-        .ok()?;
-        Some((append_retrieved_context(selection, context), citations))
+        Ok(prepared)
     }))
 }
 

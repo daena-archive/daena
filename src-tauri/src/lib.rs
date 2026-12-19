@@ -182,6 +182,9 @@ fn cancel_ai_requests_for(
     let mut host = plugins
         .lock()
         .map_err(|_| "plugin host lock poisoned".to_string())?;
+    if plugin_id.is_none() {
+        ai::cancel_project_work(runtime);
+    }
     for request_id in host.ai_request_ids_for(project_id, plugin_id) {
         let _ = ai::cancel_ai_request(runtime, &request_id);
         let _ = ai::remove_ai_citations(runtime, &request_id);
@@ -475,8 +478,15 @@ where
     T: Send + 'static,
     F: FnOnce(&ProjectStore) -> Result<T, CoreError> + Send + 'static,
 {
+    with_shared_read_project(state.inner().clone(), operation).await
+}
+
+async fn with_shared_read_project<T, F>(lifecycle: SharedCore, operation: F) -> Result<T, String>
+where
+    T: Send + 'static,
+    F: FnOnce(&ProjectStore) -> Result<T, CoreError> + Send + 'static,
+{
     let guard = begin_project_command()?;
-    let lifecycle = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         let _guard = guard;
         let session = lifecycle

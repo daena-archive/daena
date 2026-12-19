@@ -935,7 +935,11 @@ assert.deepEqual(entityIdsInMarkdown("[bad](daena://entity/%E0%A4%A)"), [], "a m
   }
   assert.match(dialog, /AiProposalPreview/, "the shared proposal preview");
   assert.match(dialog, /event\.key !== "Escape"[\s\S]*?if \(!busy\) close\(\);/, "Escape closes unless a request runs");
-  assert.match(dialog, /onDestroy\(\(\) => active\?\.dispose\(\)\)/, "unmounting stops the request");
+  assert.match(
+    dialog,
+    /onDestroy\(\(\) => \{\s*abortStart = true;\s*active\?\.dispose\(\);/,
+    "unmounting stops both pending starts and active requests",
+  );
   assert.match(dialog, /startAiRun\(/);
   assert.doesNotMatch(dialog + workspace, /@tauri-apps|__TAURI|\blisten\(|ai-stream/, "no shell events in the webview");
   for (const file of ["ai-flow.ts", "ai-run.ts"]) {
@@ -1190,7 +1194,7 @@ assert.deepEqual(entityIdsInMarkdown("[bad](daena://entity/%E0%A4%A)"), [], "a m
       event(1, "cancelled", { output: "partial" }),
     ]);
     assert.equal(cancelled.phase, "cancelled");
-    assert.equal(cancelled.proposal, "partial");
+    assert.equal(cancelled.proposal, "");
     assert.equal(cancelled.error, "");
     const late = applyAiEvents(initialAiRunState(), [
       event(0, "delta", { delta: "part" }),
@@ -1230,7 +1234,7 @@ assert.deepEqual(entityIdsInMarkdown("[bad](daena://entity/%E0%A4%A)"), [], "a m
       event(1, "delta", { delta: "tail" }),
       event(2, "failed", { error: "boom" }),
     ]);
-    assert.equal(intact.proposal, "head tail", "without holes the partial text stays, as in the shell");
+    assert.equal(intact.proposal, "", "a failed request has no acceptable proposal");
   }
 }
 
@@ -1364,7 +1368,7 @@ assert.deepEqual(entityIdsInMarkdown("[bad](daena://entity/%E0%A4%A)"), [], "a m
     assert.equal(views.at(-1).phase, "running");
     await clock.fire();
     assert.equal(views.at(-1).phase, "cancelled");
-    assert.equal(views.at(-1).proposal, "Half");
+    assert.equal(views.at(-1).proposal, "");
     assert.equal(views.at(-1).cancelPending, false);
     assert.equal(clock.count(), 0);
     assert.equal(methods().at(-1), "ai.request.citations");

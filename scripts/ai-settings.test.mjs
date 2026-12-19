@@ -1,6 +1,16 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 
+import { hasRemoteConsent, remoteTarget } from "../src/lib/ai/remote.ts";
+
+const remote = { id: " custom ", endpoint: " https://example.org/v1/ " };
+const grants = [{ projectId: "p", provider: "custom", endpoint: "https://example.org/v1" }];
+assert.deepEqual(remoteTarget(remote), { id: "custom", endpoint: grants[0].endpoint });
+assert.ok(hasRemoteConsent(grants, "p", remote));
+assert.ok(!hasRemoteConsent(grants, "other", remote));
+assert.ok(!hasRemoteConsent(grants, "p", { ...remote, id: "other" }));
+assert.ok(!hasRemoteConsent(grants, "p", { ...remote, endpoint: "https://example.org/other" }));
+
 const { BUNDLED_PROMPT_TEMPLATES, mergePromptTemplates, overlayFromTemplates, instructionFor, emptyAiProvider } =
   await import(new URL("../src/lib/ai/promptTemplates.ts", import.meta.url).href);
 

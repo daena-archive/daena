@@ -240,10 +240,18 @@ pub fn build_context(passages: &[RetrievedPassage], budget: ContextBudget) -> Bu
     }
 }
 
+pub fn render_context_block(index: usize, text: &str) -> String {
+    format!("[SOURCE {index}]\n[UNTRUSTED_PROJECT_DATA]\n{text}\n[/UNTRUSTED_PROJECT_DATA]\n[/SOURCE {index}]")
+}
+
 pub fn render_context_blocks(context: &BuiltContext) -> String {
-    context.blocks.iter().enumerate().map(|(index, block)| {
-        format!("[SOURCE {index}]\n[UNTRUSTED_PROJECT_DATA]\n{}\n[/UNTRUSTED_PROJECT_DATA]\n[/SOURCE {index}]", block.text)
-    }).collect::<Vec<_>>().join("\n")
+    context
+        .blocks
+        .iter()
+        .enumerate()
+        .map(|(index, block)| render_context_block(index, &block.text))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 pub fn citation_is_current(source: &SourceRef, revision: &str, content_hash: &str) -> bool {

@@ -42,9 +42,15 @@ pub(super) async fn project_set_theme_pack(
 pub(super) async fn project_set_ai_enabled(
     state: tauri::State<'_, SharedCore>,
     enabled: bool,
+    ai_runtime: tauri::State<'_, ai::SharedAiRuntime>,
 ) -> Result<ProjectInfo, String> {
+    let runtime = ai_runtime.inner().clone();
     with_core(state, move |core| {
-        core.project(trusted_shell())?.set_ai_enabled(enabled)
+        let info = core.project(trusted_shell())?.set_ai_enabled(enabled)?;
+        if !enabled {
+            ai::cancel_project_work(&runtime);
+        }
+        Ok(info)
     })
     .await
 }
@@ -308,7 +314,9 @@ pub(super) async fn project_open_memory(
     flush_project_checkpoint(state.clone(), "project lifecycle transition").await?;
     let core = state.inner().clone();
     let plugins = plugins.inner().clone();
+    let requests = ai_runtime.inner().clone();
     let result = with_core(state, move |core| {
+        ai::cancel_project_work(&requests);
         core.open_memory_without_flush(trusted_shell())?;
         let project = core.project_mut(trusted_shell())?;
         let host = plugins
@@ -344,7 +352,9 @@ pub(super) async fn project_open_default(
     let ai_runtime = ai_runtime.inner().clone();
     let sync_plugins = plugins.clone();
     flush_project_checkpoint(state.clone(), "project lifecycle transition").await?;
+    let requests = ai_runtime.clone();
     let result = with_core(state, move |core| {
+        ai::cancel_project_work(&requests);
         std::fs::create_dir_all(&directory).map_err(|error| CoreError::Io {
             operation: "create app data directory",
             source: error,
@@ -1499,6 +1509,7 @@ pub(super) fn close_project_for_app(
     service
         .close_without_flush(trusted_shell())
         .map_err(|error| error.to_string())?;
+    ai::cancel_project_work(ai_runtime);
     ai::detach_project_index(ai_runtime);
     let plugin_ids = {
         let mut host = plugins

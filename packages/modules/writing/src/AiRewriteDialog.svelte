@@ -1,5 +1,7 @@
 <script lang="ts">
 import { onDestroy, onMount, untrack } from "svelte";
+import AiEvidenceInspector from "../../../../src/lib/ai/AiEvidenceInspector.svelte";
+import type { EvidenceReader } from "../../../../src/lib/ai/evidence.ts";
 import AiProposalPreview from "../../../../src/lib/ai/AiProposalPreview.svelte";
 import { aiCanStart, buildAiStartRequest, isTerminalAiPhase, type WritingAiMode } from "./ai-flow.ts";
 import { startAiRun, type WritingAiRun, type WritingAiRunRpc, type WritingAiRunView } from "./ai-run.ts";
@@ -40,6 +42,13 @@ let {
   onClose: () => void;
 } = $props();
 
+const reader: EvidenceReader = {
+  getEntity: (id) => rpc.call("entity.get", { id }),
+  listDocuments: (entityId) => rpc.call("document.list", { entityId }),
+  listFields: (entityId) => rpc.call("field.list", { entityId, namespace: "writing" }),
+  listRelationships: (entityId) => rpc.call("relationship.list", { entityId }),
+};
+
 let instruction = $state(untrack(() => initialInstruction));
 let run = $state<WritingAiRunView | null>(null);
 let proposal = $state("");
@@ -52,6 +61,7 @@ let abortStart = false;
 let panel: HTMLDivElement | null = null;
 
 const busy = $derived(starting || (run !== null && !isTerminalAiPhase(run.phase)));
+const reviewing = $derived(Boolean(run?.proposal));
 const cancelling = $derived(run?.cancelPending ?? false);
 const canStart = $derived(aiCanStart(mode, selectionMarkdown, instruction));
 const message = $derived(notice || run?.error || "");
@@ -62,7 +72,7 @@ const title = $derived(
       ? mode === "generate"
         ? "Generating text…"
         : "Rewriting selection…"
-      : proposal
+      : reviewing
         ? mode === "generate"
           ? "Review generated text"
           : "Review rewrite"
@@ -154,7 +164,10 @@ onMount(() => {
   return () => window.removeEventListener("keydown", onKey, true);
 });
 
-onDestroy(() => active?.dispose());
+onDestroy(() => {
+  abortStart = true;
+  active?.dispose();
+});
 </script>
 
 <div class="ai-rewrite-modal-backdrop">
@@ -185,17 +198,24 @@ onDestroy(() => active?.dispose());
       streamText={run?.streamText ?? ""}
       progressMessage={run?.progressMessage ?? "Preparing model…"}
       {busy}
+      {reviewing}
       {cancelling}
       onCancel={cancel}
       onDiscard={close}
       onAccept={() => void acceptProposal()} />
+    {#if !busy && reviewing && run?.evidence}
+      <AiEvidenceInspector evidence={run.evidence} {reader} />
+    {/if}
     {#if message}<p class="ai-error" role="alert">{message}</p>{/if}
     {#if run?.usage}<p class="muted-note">
         Provider usage: {run.usage.inputTokens} input + {run.usage.outputTokens} output tokens.
       </p>{/if}
-    {#if !busy && proposal}<div class="ai-rewrite-actions">
-        <button class="primary-button" type="button" disabled={accepting} onclick={() => void acceptProposal()}
-          >Accept proposal</button>
+    {#if !busy && reviewing}<div class="ai-rewrite-actions">
+        <button
+          class="primary-button"
+          type="button"
+          disabled={accepting || !proposal.trim()}
+          onclick={() => void acceptProposal()}>Accept proposal</button>
         <button class="quiet-button ai-retry-button" type="button" disabled={accepting} onclick={() => void start()}
           >Retry</button>
         <button class="quiet-button ai-discard-button" type="button" onclick={close}>Discard</button>

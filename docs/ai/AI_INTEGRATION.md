@@ -30,19 +30,25 @@ in Rust. There is no app-wide active provider and no default localhost
 endpoint. Local versus remote is internal security and transport metadata, not
 a frontend routing choice. Remote project-context operations require exact
 project/provider/endpoint consent before context is sent. Credentials remain
-in the OS keychain under `com.daena.ai.remote.{provider}` and are never
+in the [OS keychain](#10-provider-settings-secrets-privacy-and-cost) and are never
 serialized into settings, projects, plugins, prompts, or logs. Prompt
 templates are a project overlay on bundled defaults; the host safety template
 stays in application code.
 
 Daena is alpha software and the settings contract is a clean-state hard cut.
-Legacy settings are rejected rather than migrated. Host-derived `AiCaller` propagation, a bounded
-typed retrieval policy with lexical queries, authorization against
-document/field capabilities, deterministic relationship-aware context
-assembly, ranked passage-level FTS results with source identity, a shared
-proposal citation inspector with stale markers, adversarial retrieval fixtures,
-and an inspectable citation lifecycle through the broker. The deterministic
-Phase 3 checks pass; rendered citation navigation remains a manual UI check.
+Legacy settings are rejected. Connect can list models before a chat model is
+selected. A generation request still requires a configured model. Local and
+remote OpenAI-compatible providers support chunked HTTP and streamed or
+single-response text. Enabling Structured output requests the provider’s JSON
+schema format. With it off, the host prompts for JSON and applies the same
+validation before showing suggestions. A remote selection, structured value or snapshot diff
+requires project consent even when retrieval is disabled. Snapshot message
+generation uses the selected diff, change labels and up to five recent
+snapshot titles as style examples. It skips project search and embeddings.
+
+The shell and Writing webview share an [evidence inspector](#11-shared-user-experience).
+The inspector shows the excerpts supplied to the model. A citation identifies
+context for the request and does not establish that every generated claim is true.
 
 The product goal is not a generic chatbot embedded in Daena. The goal is to make
 Daena's canonical documents, shared entity graph, structured fields,
@@ -82,8 +88,8 @@ Important corrections to earlier proposals:
 1. Daena has a canonical **entity graph**, not a dedicated graph database. RAG
    may traverse relationships through core APIs, but no new canonical knowledge
    graph is required.
-2. Existing FTS is useful for candidate discovery but does not provide stable
-   passage citations. Passage retrieval and provenance are new work.
+2. FTS locates candidate documents. The host derives passage ranges and citations
+   from the matching live revision.
 3. `AuthorityContext::plugin()` carries no plugin ID or grant set. AI retrieval
    from a plugin call must retain the already-authorized broker session scope; it
    must not infer access from `AuthorityContext` alone.
@@ -387,21 +393,29 @@ failed
 
 There is exactly one terminal event. Events received after cancellation or a
 terminal event are ignored. The host bounds accumulated output even if a
-provider ignores requested limits.
+provider ignores requested limits. The host requests streaming token usage.
+Reported counts are optional and do not change the preflight byte budget.
+Closing or switching projects, disabling AI or revoking remote consent cancels
+active work and clears buffered text and citations. Polling an old request
+cannot recover a previous project's proposal. The host buffers the last
+64 events per request across 32 requests. It evicts completed requests first
+so a long generation keeps its event sequence and evidence. Polling an
+expired request returns an error.
 
 Interactive generation uses a separate deadline from provider-control work.
 Model discovery, health checks, and embeddings retain the conservative
 30-second control deadline; text and structured generation default to five
 minutes and broker callers may request at most ten minutes. The generation
-deadline remains an absolute host-enforced bound rather than an activity-reset
-timeout.
+deadline includes context preparation and query embedding. New tokens do
+not reset it. Cancelling during retrieval stops generation before chat starts.
 
 OpenAI-compatible adapters normalize provider reasoning fields into a
 content-free `reasoning` progress event. Reasoning text is never appended to a
 proposal, exposed as generated document text, or retained in the buffered
-event stream. User-visible `content` deltas remain the only proposal body. A
-deadline or cancellation terminal event includes any partial visible output so
-the shell can preserve it for review instead of returning to an empty prompt.
+event stream. A deadline may leave a clearly marked partial text draft for
+review. Cancelled and failed requests clear the draft. Structured generation
+exposes only a complete, schema-validated result. Partial JSON cannot be
+accepted, including after a deadline.
 
 Errors use stable categories such as:
 
@@ -526,27 +540,32 @@ authority, or direct mutation path.
 
 ### 6.4 Context budgeting
 
-The context builder computes a budget from the selected model's known window,
-or a conservative configured limit when unknown. It reserves space in this
-order:
+The optional **Chat context window** in project AI settings takes the token
+count for the loaded model. Changing model, provider ID or endpoint clears it.
+Daena allocates 65% to the prompt and up to 25% to output, leaving 10% for
+overhead. It estimates one input token per UTF-8 byte so multilingual passages
+and schemas can consume the allowance quickly. This is a conservative estimate,
+not a provider tokenizer. With an unknown window the host uses its 128 KiB
+input ceiling. The ceiling also applies to larger configured windows.
 
-1. host rules and output schema;
-2. requested maximum output plus a safety margin;
-3. immediate user-selected context;
-4. deterministic graph/field facts;
-5. retrieved passages.
-
-Suggested initial defaults are 10% safety margin, 25% maximum output, and 65%
-input. Within the input budget, immediate context outranks retrieved context.
-These are host defaults, not plugin-controlled knobs.
-
-Truncation must be deterministic and source-aware. Never cut UTF-8 in the middle
-of a code point, silently cut a JSON value, or keep a citation for text that was
-removed. Prefer whole Markdown blocks and report omitted-source counts.
+Host rules, the schema (including a second copy for native structured output),
+instructions and immediate context take precedence. If they do not fit the
+request fails before inference. The remaining space covers retrieved passages,
+including their source labels and delimiters. A passage that cannot fit is
+skipped whole so a shorter passage can still be included. The inspector counts
+omitted candidate passages and distinct candidate sources left out entirely.
+Those figures exclude unauthorized data and do not estimate how many records
+outside the search result set might also have been relevant.
 
 ### 6.5 Structured output
 
-The request contract includes a host-validated JSON Schema subset. Daena should:
+The host accepts objects with declared properties and no additional
+properties, arrays with a single item schema, strings, booleans, numbers
+and integers. It checks required properties, enumerations, maximum array
+size, unique items and maximum string length. Titles and descriptions
+are annotations. Unsupported constraints fail before inference.
+
+Structured requests follow these rules.
 
 1. reject unsupported or dangerously large schemas before provider invocation;
 2. use native provider structured output when available;
@@ -683,7 +702,12 @@ authorized request
 ```
 
 Authorization happens both before candidate retrieval and before final context
-assembly. Filter-after-retrieval is insufficient because forbidden data could
+assembly. Lexical and semantic lookup use the same project and source restrictions.
+A stored vector is eligible only if its chunk identity and revision still match
+the live source. Prompt excerpts come from the live data. For example, after
+a character's birthplace changes, the old value is ineligible even before the
+next embedding rebuild. If the project changes during context preparation,
+the request stops. Filter-after-retrieval is insufficient because forbidden data could
 leak through ranking, snippets, logs, or metrics.
 
 ### 8.2 Retrieval methods
@@ -697,10 +721,24 @@ leak through ranking, snippets, logs, or metrics.
 - **Full-text search**: exact names, phrases, terminology, and lexical matches.
 - **Vector search**: semantically related passages whose wording differs.
 
-Hybrid ranking should start with Reciprocal Rank Fusion over normalized lexical
-and vector ranks, then apply deterministic boosts for explicit selection,
-one-hop relationships, exact entity-name matches, and source freshness. Do not
-combine incomparable raw FTS and cosine scores with an unexplained weighted sum.
+The keyword query retains up to 24 distinct terms from the beginning and
+end of the request. It drops common instruction words and matches alternatives,
+so wording like “rewrite this passage” need not occur in the manuscript.
+The host ranks paragraphs using term matches and proximity to the selection
+within the active section. Explicit selections take priority. Reciprocal rank
+fusion combines lexical and vector ranks. Overlapping hits on one passage
+contribute to one result. Distinct paragraphs can cite the same document.
+
+Semantic lookup verifies live source identity, revision, hash and excerpt
+range before scoring. It uses a separate read snapshot for a disk index and
+keeps a bounded set of matches. It still reads eligible source data and scans
+vectors. It does not regenerate every Markdown chunk for each search.
+If embeddings are unavailable, incompatible or yield no eligible results,
+generation can continue with keyword and relationship context. Project-wide
+keyword queries also match permitted fields and links when the index is
+missing. The same source-kind, namespace and capability checks apply to both
+retrieval paths. The inspector
+discloses the fallback. Standalone semantic search still requires a ready index.
 
 ### 8.3 Chunking
 
@@ -792,8 +830,12 @@ fallback with a visible notice or fail with `index_unavailable`; it must not
 quietly claim semantic grounding when none occurred.
 
 Index failures record source-safe diagnostics without document text or provider
-credentials. A manual “Rebuild AI index” deletes/replaces only the validated
-`.daena/ai/` target through a recoverable rebuild flow.
+credentials. **Build semantic index** reports a busy state from the initial
+project scan. Cancellation during that scan prevents embedding. A batch
+already sent may finish before cancellation takes effect. The index lives
+under `.daena/ai/`. Rebuilding in place can leave partial vectors, especially
+after a profile change. Replacement and recovery are tracked in
+[AI-2](../plans/ai.md#ai-2--embedding-reliability-and-index-lifecycle).
 
 ---
 
@@ -829,6 +871,14 @@ access. Context is the intersection of:
 - the action's declared context policy;
 - current project/session binding; and
 - host privacy policy.
+
+For plugin retrieval, disabling `includeSharedFields` excludes all fields.
+Enabling it permits owned namespaces with `field.read:self` and individual
+exported fields from other namespaces with `field.read:shared`. The latter
+grant never exposes another module's private keys. Relationship traversal
+and relationship evidence require `relationship.read`. Without `entity.read`,
+relationship endpoints are identified only by ID. A source-kind
+allowlist can narrow these grants further.
 
 ### 9.2 Public SDK shape
 
@@ -921,9 +971,18 @@ local/remote boundary from the validated endpoint; it is not user-editable. A
 malformed settings file or an older settings version fails closed with an
 actionable error; no legacy singleton-provider settings are converted.
 
-Credentials use the OS-backed secret store. Plaintext project JSON, localStorage,
-frontend stores, logs, or environment interpolation are not acceptable
-credential storage.
+The OS keychain entry is shared by projects using the same provider ID and
+normalized HTTPS endpoint, including the API base path. Its service name
+uses `com.daena.ai.remote.v2.` followed by a digest of that pair. Trailing
+slashes do not change the key. Changing endpoints clears unsaved key input.
+To remove a stored key, select its original provider and endpoint. Revoking a
+project's consent leaves the key available to other consenting projects.
+
+Older `com.daena.ai.remote.{provider}` entries lack an endpoint. Daena leaves
+them untouched and never reads them. Re-enter or import the key after verifying
+the endpoint. Obsolete entries can be removed in the OS credential manager.
+**Connect** can list public models without a key. A successful listing alone
+does not establish that generation is authenticated.
 
 ### 10.2 Local and remote classification
 
@@ -946,14 +1005,13 @@ and endpoint. Consent is checked after profile resolution and before context is
 sent. The obsolete `RemoteAllowed`, `Ask`, and `ApprovedPairs` settings are not
 represented by the current settings contract.
 
-The confirmation surface is host-owned and states provider, model, remote
-origin, context categories, approximate size, and whether images are included.
-Plugins cannot draw, suppress, or phrase this dialog. A grant to use AI does not
-grant remote disclosure.
-
-Changing the active provider, switching its data boundary, changing the remote
-origin, or expanding context categories requires renewed confirmation. Daena
-never silently falls back to another provider.
+The host's remote access panel identifies the provider, endpoint, current
+model, text categories and embedding disclosure. The grant excludes images.
+Changing only the model at the same provider and endpoint retains consent.
+Changing the endpoint requires a matching grant. A stale settings action
+cannot save a key or grant access to a different endpoint. Plugins cannot
+grant access. A per-request size preview and renewed confirmation for
+additional context categories remain design targets.
 
 The obsolete `RemoteAllowed`, `Ask`, and `ApprovedPairs` policy modes have no
 representation in the current settings contract. They converge on the current
@@ -978,8 +1036,36 @@ them when available but must not claim they are billing-authoritative.
 
 ## 11. Shared user experience
 
-The shell provides reusable AI UI primitives so plugins do not reinvent trust
-and acceptance:
+Text proposals in the shell and embedded Writing editor, plus shell field
+suggestions, include **Sources**. The proposal retains the exact excerpts and
+source references from the terminal event. Writing also reads broker citations
+when releasing its request. **View source** opens a read-only view inside the
+proposal, preserving edits and selection. Previous and Next move between
+citations. A matching document revision highlights the cited UTF-8 range
+and shows its line number. A changed revision shows the original excerpt
+separately. Missing or unreadable sources are identified. Revisions are checked
+when the inspector mounts, opens, regains window focus or the author chooses
+**Check again**. These checks concern stored revisions, excluding unsaved drafts.
+
+Clearing the proposal text keeps the editor and evidence open. Acceptance
+requires a nonempty proposal. The shell rechecks the current stored document
+revision before inserting text at the captured position. After insertion,
+the edit follows the normal save queue. If saving fails, the accepted edit
+remains in the draft for retry or conflict resolution.
+
+Field suggestions are bound to the original project, entry, field definition
+and namespace. Acceptance rechecks live revisions, empty destinations, options,
+relationship cardinality and allowed target types. Scalar values use the
+revision-checked entry save queue. Relationships use the owning module's
+revision-checked create operation and never remove an existing link to make
+room. **Accept all** processes suggestions in order and stops on a conflict.
+Multiple links are separate operations. Earlier successful writes remain
+saved and visible if a later link conflicts. Review the current links and
+request fresh suggestions before trying again.
+Only complete structured results can be accepted. A text draft stopped by
+the deadline remains editable with a partial-draft notice.
+
+The broader design targets for shared AI interfaces include the following.
 
 - provider/model and local/remote indicator;
 - context scope summary before sending;

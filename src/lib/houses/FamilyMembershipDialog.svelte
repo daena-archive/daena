@@ -78,7 +78,7 @@ const title = $derived(
 
 $effect(() => {
   if (!editing) return;
-  draft = defaultMembershipDraft({
+  const initial = defaultMembershipDraft({
     role: editing.role,
     customLabel: editing.customLabel,
     notes: editing.notes,
@@ -87,7 +87,8 @@ $effect(() => {
   selectedPersonId = editing.personId;
   selectedPersonName = editing.personName;
   requestId = crypto.randomUUID();
-  lastFingerprint = metadataFingerprint(draft);
+  draft = initial;
+  lastFingerprint = metadataFingerprint(initial);
   error = "";
   conflict = false;
   currentValues = null;

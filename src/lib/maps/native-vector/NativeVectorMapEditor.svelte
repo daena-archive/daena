@@ -62,6 +62,13 @@ import {
 import NativeVectorImporter from "./NativeVectorImporter.svelte";
 import MapEditorTools from "./MapEditorTools.svelte";
 import MapGeometryOps from "./MapGeometryOps.svelte";
+import {
+  previewPins,
+  editLocations,
+  locationCommand,
+  type LocationEdit,
+  type ChangeLocation,
+} from "../editor/location-commands";
 import MapLocationLinkPanel from "./MapLocationLinkPanel.svelte";
 import { createMapAdapter, liveMapAdapterCount, RENDERER_UNAVAILABLE, type MapAdapter } from "../openlayers/MapAdapter";
 import type { RuntimeBackground } from "../openlayers/background-registry";
@@ -290,7 +297,7 @@ let defaultView = $state({ center: [0, 0] as [number, number], zoom: 1, rotation
 let coordinateSpace = $state<MapCoordinateSpace>(PHYSICAL_COORDINATE_SPACE);
 let rasterAssets = $state(new Map<string, { url: string; width: number; height: number; canvas: HTMLCanvasElement }>());
 let rastersCollapsed = $state(false);
-let calibrateMetres = $state("");
+let calibrateMetres = $state<number | undefined>();
 let mountedSpaceKey = $state("");
 let fullscreen = $state(false);
 let physicalMap = $state(false);
@@ -379,6 +386,7 @@ let featureLinks = $state(new Map<string, { entityId: string; locationId: string
 let linkAnchors = $state(new Map<string, MapAnchor>());
 let layersFieldRevision = "";
 let linkPanelOpen = $state(false);
+let linkCompleted = $state(false);
 let linkArming = $state(false);
 let linkAnchor = $state<MapAnchor | null>(null);
 let pinsReady = $state(false);
@@ -442,6 +450,9 @@ const mapSearchIndex = $derived(buildMapSearchIndex(uiFeatureCollection(), layer
 const mapSearchResults = $derived(searchMapFeatures(mapSearchIndex, featureSearch));
 const selectedFeatures = $derived(
   commandStack?.document.collection.features.filter((feature) => selectedFeatureIds.includes(feature.id)) ?? [],
+);
+const selectionReadOnly = $derived(
+  selectedFeatures.some((feature) => !layerAcceptsEdits(layers.find((layer) => layer.id === featureLayerId(feature)))),
 );
 const detachLayer = $derived(
   detachLayerId ? (layers.find((layer) => layer.id === detachLayerId && isVectorLayer(layer)) ?? null) : null,
@@ -748,6 +759,7 @@ function closeLinkPanel() {
 }
 
 function openLinkPanel(anchor: MapAnchor) {
+  linkCompleted = false;
   linkAnchor = anchor;
   linkArming = false;
   linkPanelOpen = true;
@@ -777,6 +789,17 @@ function requestLinkFromToolbar() {
   editor?.setMode("static");
 }
 
+let linkEdits = $state.raw<LocationEdit[]>([]);
+const changeLocation: ChangeLocation = async (entityId, change) => {
+  const stack = commandStack;
+  if (!stack || busy) throw new Error("Wait for the current map operation to finish.");
+  const before = stack.document;
+  const fields = before.linkMutations?.some((e) => e.entityId === entityId) ? [] : await project.listFields(entityId);
+  if (stack !== commandStack || before !== stack.document || busy) throw new Error("The map changed. Try again.");
+  const field = fields.find((f) => f.namespace === "maps" && f.key === "locations");
+  dispatchCommand(locationCommand(editLocations(before.linkMutations ?? [], entityId, field, change)));
+};
+
 let pinRequest = 0;
 async function refreshFeatureLinks() {
   if (!mapId) return;
@@ -785,7 +808,7 @@ async function refreshFeatureLinks() {
     const pins = await project.listMapPins(mapId);
     if (request !== pinRequest) return;
     pinsFailed = false;
-    applyFeatureLinks(pins);
+    applyFeatureLinks(previewPins(mapId, pins, linkEdits));
   } catch {
     // A read error says nothing about whether the saved feature still exists.
     if (request === pinRequest) pinsFailed = true;
@@ -971,6 +994,11 @@ function parseDerivedCollection(text: string): VectorFeatureCollection {
 
 function syncUiFromStack(restoreView = false, skipEditorSync = false) {
   if (!commandStack) return;
+  const nextLinks = commandStack.document.linkMutations ?? [];
+  if (nextLinks.length || linkEdits.length) {
+    linkEdits = nextLinks;
+    void refreshFeatureLinks();
+  }
   const snap = commandStack.snapshot();
   draft = renderedCollection(snap.document.collection);
   layers = snap.document.layers;
@@ -1007,6 +1035,7 @@ function resetCommandStack(documentInput: {
   collection: VectorFeatureCollection;
 }) {
   const document = createMapDocument(documentInput);
+  linkEdits = [];
   commandStack = new CommandStack(document);
   draft = renderedCollection(document.collection);
   layers = document.layers;
@@ -1087,7 +1116,7 @@ function selectAllFeatures() {
 }
 
 function renameSelectedFeature(name: string | null) {
-  if (!commandStack || !selectedFeature) return;
+  if (selectionReadOnly || !commandStack || !selectedFeature) return;
   const previous = featureName(selectedFeature);
   if (previous === name) return;
   dispatchCommand(setFeatureMetadataCommand(selectedFeature.id, name, previous));
@@ -1102,7 +1131,7 @@ function updateSelectedMetadata(
   label: string,
   coalesceKey?: string,
 ) {
-  if (!commandStack || selectedFeatures.length === 0) return;
+  if (selectionReadOnly || !commandStack || selectedFeatures.length === 0) return;
   const next: Record<string, ReturnType<typeof selectedMetadataSnapshot>> = {};
   const previous: Record<string, ReturnType<typeof selectedMetadataSnapshot>> = {};
   for (const feature of selectedFeatures) {
@@ -1237,7 +1266,7 @@ async function ensurePhysicalEditorMounted() {
 
 function physicalTask() {
   if (editor?.hasSketch()) return "unfinished shape";
-  if (linkPanelOpen || linkArming) return "location link";
+  if (linkArming || (linkPanelOpen && !linkCompleted)) return "location link";
   if (landmassSelection || landmassBusy) return "landmass selection";
   if (geometryPreview || geometryJob) return "geometry preview";
   return null;
@@ -1859,7 +1888,7 @@ async function save(): Promise<boolean> {
       expectedMapRevision: mapField.revision,
       expectedLayersRevision: layersField.revision,
       expectedSourceRevision: sourceAsset.revision,
-      linkMutations: [],
+      linkMutations: document.linkMutations ?? [],
     });
     if (generation !== saveGeneration) return false;
     mapField = applied.map;
@@ -1873,6 +1902,8 @@ async function save(): Promise<boolean> {
         collection: snapshot,
       }),
     );
+    linkEdits = [];
+    void refreshFeatureLinks();
     draft = renderedCollection(snapshot);
     loaded = cloneCollection(snapshot);
     layers = ensurePhysicalLockedClimateLayers(parseVectorLayers(applied.layers.value));
@@ -2665,9 +2696,8 @@ function moveRaster(current: MapBackgroundRef, direction: -1 | 1) {
 
 function applyCalibration() {
   if (!commandStack) return;
-  const raw = calibrateMetres.trim();
-  const metres = raw === "" ? null : Number(raw);
-  if (raw !== "" && (!Number.isFinite(metres) || (metres ?? 0) <= 0)) {
+  const metres = calibrateMetres ?? null;
+  if (metres !== null && (!Number.isFinite(metres) || metres <= 0)) {
     notice = "Calibration requires a positive metres-per-unit value, or leave it empty for arbitrary units.";
     return;
   }
@@ -2679,6 +2709,7 @@ function applyCalibration() {
     notice = "Geographic maps are not calibrated this way.";
     return;
   }
+  notice = "";
   dispatchCommand(command);
 }
 
@@ -3907,226 +3938,233 @@ onMount(() => {
                     </p>
                   </div>
 
-                  {#if selectedFeatures.length === 1}
+                  {#if selectionReadOnly}<p class="section-note">This selection includes a read-only layer.</p>{/if}
+                  <fieldset class="feature-fields" disabled={selectionReadOnly}>
+                    {#if selectedFeatures.length === 1}
+                      <label class="field"
+                        ><span>Name</span><input
+                          value={featureName(primary) ?? ""}
+                          maxlength="256"
+                          aria-label="Feature name"
+                          disabled={selectionReadOnly}
+                          onchange={(event) =>
+                            renameSelectedFeature(event.currentTarget.value.trim() || null)} /></label>
+                    {/if}
                     <label class="field"
-                      ><span>Name</span><input
-                        value={featureName(primary) ?? ""}
-                        maxlength="256"
-                        aria-label="Feature name"
-                        disabled={featureLayerId(primary) === "base"}
-                        onchange={(event) => renameSelectedFeature(event.currentTarget.value.trim() || null)} /></label>
-                  {/if}
-                  <label class="field"
-                    ><span>Semantic type</span>
-                    <select
-                      value={featureSemanticType(primary)}
-                      aria-label="Feature semantic type"
-                      onchange={(event) =>
-                        setSelectedSemanticType(
-                          event.currentTarget.value as VectorFeature["properties"]["daena"]["semanticType"],
-                        )}>
-                      <option value="land">Land</option><option value="lake">Lake</option><option value="region"
-                        >Region</option
-                      ><option value="route">Route</option><option value="marker">Marker</option><option value="custom"
-                        >Custom</option>
-                    </select>
-                  </label>
-                  <label class="field"
-                    ><span>Layer</span>
-                    <select
-                      value={featureLayerId(primary)}
-                      aria-label="Feature layer"
-                      onchange={(event) => moveSelectedToLayer(event.currentTarget.value)}>
-                      {#each listedLayers.filter((l) => isVectorLayer(l) && l.id !== "base" && l.defaultVisible && !l.locked) as layer}
-                        <option value={layer.id}>{layer.name}</option>
-                      {/each}
-                    </select>
-                  </label>
+                      ><span>Semantic type</span>
+                      <select
+                        value={featureSemanticType(primary)}
+                        aria-label="Feature semantic type"
+                        onchange={(event) =>
+                          setSelectedSemanticType(
+                            event.currentTarget.value as VectorFeature["properties"]["daena"]["semanticType"],
+                          )}>
+                        <option value="land">Land</option><option value="lake">Lake</option><option value="region"
+                          >Region</option
+                        ><option value="route">Route</option><option value="marker">Marker</option><option
+                          value="custom">Custom</option>
+                      </select>
+                    </label>
+                    <label class="field"
+                      ><span>Layer</span>
+                      <select
+                        value={featureLayerId(primary)}
+                        aria-label="Feature layer"
+                        onchange={(event) => moveSelectedToLayer(event.currentTarget.value)}>
+                        {#each listedLayers.filter((l) => isVectorLayer(l) && l.id !== "base" && l.defaultVisible && !l.locked) as layer}
+                          <option value={layer.id}>{layer.name}</option>
+                        {/each}
+                      </select>
+                    </label>
 
-                  <details class="sub-section">
-                    <summary>Style override</summary>
-                    <div class="detail-grid compact">
-                      <label
-                        ><span>Fill</span><input
-                          type="color"
-                          value={primaryStyle.fill ?? "#8f6fd1"}
-                          onchange={(event) => updateSelectedStyle({ fill: event.currentTarget.value })} /></label>
-                      <label
-                        ><span>Fill opacity</span>
-                        <div class="range-with-value">
-                          <input
-                            type="range"
-                            min="0"
-                            max="1"
-                            step="0.05"
-                            value={primaryStyle.fillOpacity ?? 0.35}
-                            oninput={(event) =>
-                              updateSelectedStyle({ fillOpacity: Number(event.currentTarget.value) })} /><small
-                            >{Math.round((primaryStyle.fillOpacity ?? 0.35) * 100)}%</small>
-                        </div>
-                      </label>
-                      <label
-                        ><span>Stroke</span><input
-                          type="color"
-                          value={primaryStyle.stroke ?? "#5e4893"}
-                          onchange={(event) => updateSelectedStyle({ stroke: event.currentTarget.value })} /></label>
-                      <label
-                        ><span>Stroke opacity</span>
-                        <div class="range-with-value">
-                          <input
-                            type="range"
-                            min="0"
-                            max="1"
-                            step="0.05"
-                            value={primaryStyle.strokeOpacity ?? 1}
-                            oninput={(event) =>
-                              updateSelectedStyle({ strokeOpacity: Number(event.currentTarget.value) })} /><small
-                            >{Math.round((primaryStyle.strokeOpacity ?? 1) * 100)}%</small>
-                        </div>
-                      </label>
-                      <label
-                        ><span>Width</span><input
-                          type="number"
-                          min="0"
-                          max="32"
-                          step="0.25"
-                          value={primaryStyle.strokeWidth ?? 1.5}
-                          onchange={(event) =>
-                            updateSelectedStyle({ strokeWidth: Number(event.currentTarget.value) })} /></label>
-                      <label
-                        ><span>Point radius</span><input
-                          type="number"
-                          min="1"
-                          max="64"
-                          step="1"
-                          value={primaryStyle.pointRadius ?? 5}
-                          onchange={(event) =>
-                            updateSelectedStyle({ pointRadius: Number(event.currentTarget.value) })} /></label>
-                      <label
-                        ><span>Marker</span>
-                        <select
-                          value={primaryStyle.icon ?? "circle"}
-                          onchange={(event) =>
-                            updateSelectedStyle({
-                              icon: event.currentTarget.value === "circle" ? null : event.currentTarget.value,
-                            })}>
-                          <option value="circle">Circle</option><option value="square">Square</option><option
-                            value="diamond">Diamond</option
-                          ><option value="triangle">Triangle</option><option value="star">Star</option>
-                        </select>
-                      </label>
-                    </div>
-                    <button type="button" class="quiet-button small" onclick={clearSelectedOverrides}
-                      >Use layer style</button>
-                  </details>
-
-                  <details class="sub-section">
-                    <summary>Label</summary>
-                    <div class="detail-grid compact">
-                      <label
-                        ><span>Source</span><select
-                          value={primaryLabel.source}
-                          onchange={(event) =>
-                            updateSelectedLabel({ source: event.currentTarget.value as "name" | "explicit" })}
-                          ><option value="name">Feature name</option><option value="explicit">Custom text</option
-                          ></select
-                        ></label>
-                      {#if primaryLabel.source === "explicit"}
-                        <label
-                          ><span>Text</span><input
-                            type="text"
-                            maxlength="512"
-                            value={primaryLabel.text ?? ""}
-                            onchange={(event) => updateSelectedLabel({ text: event.currentTarget.value })} /></label>
-                      {/if}
-                      <label
-                        ><span>Size</span><input
-                          type="number"
-                          min="6"
-                          max="96"
-                          value={primaryLabel.size}
-                          onchange={(event) =>
-                            updateSelectedLabel({ size: Number(event.currentTarget.value) })} /></label>
-                      <label
-                        ><span>Color</span><input
-                          type="color"
-                          value={primaryLabel.color}
-                          onchange={(event) => updateSelectedLabel({ color: event.currentTarget.value })} /></label>
-                      <label
-                        ><span>Halo</span><input
-                          type="color"
-                          value={primaryLabel.haloColor}
-                          onchange={(event) => updateSelectedLabel({ haloColor: event.currentTarget.value })} /></label>
-                      <label
-                        ><span>Halo width</span><input
-                          type="number"
-                          min="0"
-                          max="16"
-                          step="0.5"
-                          value={primaryLabel.haloWidth}
-                          onchange={(event) =>
-                            updateSelectedLabel({ haloWidth: Number(event.currentTarget.value) })} /></label>
-                      <label
-                        ><span>Placement</span><select
-                          value={primaryLabel.placement}
-                          onchange={(event) =>
-                            updateSelectedLabel({ placement: event.currentTarget.value as MapLabelV2["placement"] })}
-                          ><option value="point">Point</option><option value="line">Line</option><option
-                            value="interior">Interior</option
-                          ></select
-                        ></label>
-                      <label
-                        ><span>Rotation</span><input
-                          type="number"
-                          min="-360"
-                          max="360"
-                          value={primaryLabel.rotation}
-                          onchange={(event) =>
-                            updateSelectedLabel({ rotation: Number(event.currentTarget.value) })} /></label>
-                      <label
-                        ><span>Min zoom</span><input
-                          type="number"
-                          min="0"
-                          max="24"
-                          placeholder="none"
-                          value={primaryLabel.minZoom ?? ""}
-                          onchange={(event) =>
-                            updateSelectedLabel({
-                              minZoom: event.currentTarget.value === "" ? null : Number(event.currentTarget.value),
-                            })} /></label>
-                      <label
-                        ><span>Max zoom</span><input
-                          type="number"
-                          min="0"
-                          max="24"
-                          placeholder="none"
-                          value={primaryLabel.maxZoom ?? ""}
-                          onchange={(event) =>
-                            updateSelectedLabel({
-                              maxZoom: event.currentTarget.value === "" ? null : Number(event.currentTarget.value),
-                            })} /></label>
-                    </div>
-                  </details>
-
-                  {#if selectedFeatures.length === 1}
                     <details class="sub-section">
-                      <summary>Custom properties</summary>
-                      {#each Object.entries(primary.properties.daena.custom) as [key, value] (key)}
-                        <div class="property-row">
-                          <span><strong>{key}</strong> {String(value ?? "null")}</span>
-                          <button
-                            type="button"
-                            class="mini-icon danger"
-                            aria-label={`Remove ${key}`}
-                            onclick={() => removeCustomProperty(key)}><Trash2 size={12} strokeWidth={1.8} /></button>
-                        </div>
-                      {/each}
-                      <div class="property-editor">
-                        <input placeholder="Key" aria-label="Custom property key" bind:value={customKey} />
-                        <input placeholder="Value" aria-label="Custom property value" bind:value={customValue} />
-                        <button type="button" class="quiet-button small" onclick={addCustomProperty}>Add</button>
+                      <summary>Style override</summary>
+                      <div class="detail-grid compact">
+                        <label
+                          ><span>Fill</span><input
+                            type="color"
+                            value={primaryStyle.fill ?? "#8f6fd1"}
+                            onchange={(event) => updateSelectedStyle({ fill: event.currentTarget.value })} /></label>
+                        <label
+                          ><span>Fill opacity</span>
+                          <div class="range-with-value">
+                            <input
+                              type="range"
+                              min="0"
+                              max="1"
+                              step="0.05"
+                              value={primaryStyle.fillOpacity ?? 0.35}
+                              oninput={(event) =>
+                                updateSelectedStyle({ fillOpacity: Number(event.currentTarget.value) })} /><small
+                              >{Math.round((primaryStyle.fillOpacity ?? 0.35) * 100)}%</small>
+                          </div>
+                        </label>
+                        <label
+                          ><span>Stroke</span><input
+                            type="color"
+                            value={primaryStyle.stroke ?? "#5e4893"}
+                            onchange={(event) => updateSelectedStyle({ stroke: event.currentTarget.value })} /></label>
+                        <label
+                          ><span>Stroke opacity</span>
+                          <div class="range-with-value">
+                            <input
+                              type="range"
+                              min="0"
+                              max="1"
+                              step="0.05"
+                              value={primaryStyle.strokeOpacity ?? 1}
+                              oninput={(event) =>
+                                updateSelectedStyle({ strokeOpacity: Number(event.currentTarget.value) })} /><small
+                              >{Math.round((primaryStyle.strokeOpacity ?? 1) * 100)}%</small>
+                          </div>
+                        </label>
+                        <label
+                          ><span>Width</span><input
+                            type="number"
+                            min="0"
+                            max="32"
+                            step="0.25"
+                            value={primaryStyle.strokeWidth ?? 1.5}
+                            onchange={(event) =>
+                              updateSelectedStyle({ strokeWidth: Number(event.currentTarget.value) })} /></label>
+                        <label
+                          ><span>Point radius</span><input
+                            type="number"
+                            min="1"
+                            max="64"
+                            step="1"
+                            value={primaryStyle.pointRadius ?? 5}
+                            onchange={(event) =>
+                              updateSelectedStyle({ pointRadius: Number(event.currentTarget.value) })} /></label>
+                        <label
+                          ><span>Marker</span>
+                          <select
+                            value={primaryStyle.icon ?? "circle"}
+                            onchange={(event) =>
+                              updateSelectedStyle({
+                                icon: event.currentTarget.value === "circle" ? null : event.currentTarget.value,
+                              })}>
+                            <option value="circle">Circle</option><option value="square">Square</option><option
+                              value="diamond">Diamond</option
+                            ><option value="triangle">Triangle</option><option value="star">Star</option>
+                          </select>
+                        </label>
+                      </div>
+                      <button type="button" class="quiet-button small" onclick={clearSelectedOverrides}
+                        >Use layer style</button>
+                    </details>
+
+                    <details class="sub-section">
+                      <summary>Label</summary>
+                      <div class="detail-grid compact">
+                        <label
+                          ><span>Source</span><select
+                            value={primaryLabel.source}
+                            onchange={(event) =>
+                              updateSelectedLabel({ source: event.currentTarget.value as "name" | "explicit" })}
+                            ><option value="name">Feature name</option><option value="explicit">Custom text</option
+                            ></select
+                          ></label>
+                        {#if primaryLabel.source === "explicit"}
+                          <label
+                            ><span>Text</span><input
+                              type="text"
+                              maxlength="512"
+                              value={primaryLabel.text ?? ""}
+                              onchange={(event) => updateSelectedLabel({ text: event.currentTarget.value })} /></label>
+                        {/if}
+                        <label
+                          ><span>Size</span><input
+                            type="number"
+                            min="6"
+                            max="96"
+                            value={primaryLabel.size}
+                            onchange={(event) =>
+                              updateSelectedLabel({ size: Number(event.currentTarget.value) })} /></label>
+                        <label
+                          ><span>Color</span><input
+                            type="color"
+                            value={primaryLabel.color}
+                            onchange={(event) => updateSelectedLabel({ color: event.currentTarget.value })} /></label>
+                        <label
+                          ><span>Halo</span><input
+                            type="color"
+                            value={primaryLabel.haloColor}
+                            onchange={(event) =>
+                              updateSelectedLabel({ haloColor: event.currentTarget.value })} /></label>
+                        <label
+                          ><span>Halo width</span><input
+                            type="number"
+                            min="0"
+                            max="16"
+                            step="0.5"
+                            value={primaryLabel.haloWidth}
+                            onchange={(event) =>
+                              updateSelectedLabel({ haloWidth: Number(event.currentTarget.value) })} /></label>
+                        <label
+                          ><span>Placement</span><select
+                            value={primaryLabel.placement}
+                            onchange={(event) =>
+                              updateSelectedLabel({ placement: event.currentTarget.value as MapLabelV2["placement"] })}
+                            ><option value="point">Point</option><option value="line">Line</option><option
+                              value="interior">Interior</option
+                            ></select
+                          ></label>
+                        <label
+                          ><span>Rotation</span><input
+                            type="number"
+                            min="-360"
+                            max="360"
+                            value={primaryLabel.rotation}
+                            onchange={(event) =>
+                              updateSelectedLabel({ rotation: Number(event.currentTarget.value) })} /></label>
+                        <label
+                          ><span>Min zoom</span><input
+                            type="number"
+                            min="0"
+                            max="24"
+                            placeholder="none"
+                            value={primaryLabel.minZoom ?? ""}
+                            onchange={(event) =>
+                              updateSelectedLabel({
+                                minZoom: event.currentTarget.value === "" ? null : Number(event.currentTarget.value),
+                              })} /></label>
+                        <label
+                          ><span>Max zoom</span><input
+                            type="number"
+                            min="0"
+                            max="24"
+                            placeholder="none"
+                            value={primaryLabel.maxZoom ?? ""}
+                            onchange={(event) =>
+                              updateSelectedLabel({
+                                maxZoom: event.currentTarget.value === "" ? null : Number(event.currentTarget.value),
+                              })} /></label>
                       </div>
                     </details>
+
+                    {#if selectedFeatures.length === 1}
+                      <details class="sub-section">
+                        <summary>Custom properties</summary>
+                        {#each Object.entries(primary.properties.daena.custom) as [key, value] (key)}
+                          <div class="property-row">
+                            <span><strong>{key}</strong> {String(value ?? "null")}</span>
+                            <button
+                              type="button"
+                              class="mini-icon danger"
+                              aria-label={`Remove ${key}`}
+                              onclick={() => removeCustomProperty(key)}><Trash2 size={12} strokeWidth={1.8} /></button>
+                          </div>
+                        {/each}
+                        <div class="property-editor">
+                          <input placeholder="Key" aria-label="Custom property key" bind:value={customKey} />
+                          <input placeholder="Value" aria-label="Custom property value" bind:value={customValue} />
+                          <button type="button" class="quiet-button small" onclick={addCustomProperty}>Add</button>
+                        </div>
+                      </details>
+                    {/if}
+                  </fieldset>
+                  {#if selectedFeatures.length === 1}
                     <div class="linked-entity-card">
                       <strong>Linked entity</strong>
                       {#if linkedEntity}
@@ -4153,14 +4191,20 @@ onMount(() => {
                   {/if}
 
                   <div class="quick-add-row">
-                    <button type="button" class="quiet-button small" onclick={() => duplicateSelectedFeatures()}
-                      >Duplicate</button>
+                    <button
+                      type="button"
+                      class="quiet-button small"
+                      disabled={selectionReadOnly}
+                      onclick={() => duplicateSelectedFeatures()}>Duplicate</button>
                     <button
                       type="button"
                       class="quiet-button small"
                       onclick={() => editor?.fitSelection(selectedFeatureIds)}>Fit</button>
-                    <button type="button" class="quiet-button small danger" onclick={() => deleteSelectedFeatures()}
-                      >Delete</button>
+                    <button
+                      type="button"
+                      class="quiet-button small danger"
+                      disabled={selectionReadOnly}
+                      onclick={() => deleteSelectedFeatures()}>Delete</button>
                   </div>
                   <p class="field-hint">Shift-click adds to selection. Alt-click a vertex to delete it.</p>
                 </div>
@@ -4237,9 +4281,9 @@ onMount(() => {
               onresnap={() => {
                 linkArming = true;
               }}
-              onlinked={() => {
-                void refreshFeatureLinks();
-              }}
+              {linkEdits}
+              {changeLocation}
+              onlinked={() => (linkCompleted = true)}
               {onopen} />
           {/if}
         </div>
@@ -4252,6 +4296,8 @@ onMount(() => {
             takePreviewLocation={(id) => session.takePreviewLocation(id)}
             viewerLayers={layers}
             {overlayAuthoring}
+            {linkEdits}
+            {changeLocation}
             resume={studioView}
             bind:loading={studioLoading}
             bind:stage={studioStage}
@@ -4295,9 +4341,9 @@ onMount(() => {
                 linkArming = true;
                 editor?.setMode("static");
               }}
-              onlinked={() => {
-                void refreshFeatureLinks();
-              }}
+              {linkEdits}
+              {changeLocation}
+              onlinked={() => (linkCompleted = true)}
               {onopen} />
           {/if}
         </div>
@@ -4307,6 +4353,15 @@ onMount(() => {
 {/if}
 
 <style>
+.feature-fields {
+  display: grid;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+  border: 0;
+}
+
 .native-vector-editor {
   display: flex;
   width: 100%;

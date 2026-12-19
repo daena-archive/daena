@@ -104,7 +104,7 @@ export async function createMembership(
 ) {
   let revision = sourceRevision;
   if (!revision) {
-    const person = await context.entities.get(personId as UUID);
+    const person = (await context.entities.getMany([personId as UUID]))[0];
     revision = person?.revision ?? "";
   }
   const serialized = serializeMetadata(metadata);

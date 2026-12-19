@@ -84,18 +84,14 @@ $effect(() => {
 function soundsHasDraft() {
   if (phonemeEditorOpen) {
     const baseline = phonemeEditing ? normalizePhoneme(phonemeEditing.value) : emptyPhoneme();
-    return (
-      JSON.stringify(serializePhoneme(normalizePhoneme(phonemeDraft))) !== JSON.stringify(serializePhoneme(baseline))
-    );
+    if (JSON.stringify(serializePhoneme(normalizePhoneme(phonemeDraft))) !== JSON.stringify(serializePhoneme(baseline)))
+      return true;
   }
-  if (phonologyNotesOpen) {
-    const baseline = phonologyRecord?.value ?? emptyPhonologyNotes();
-    return (
-      JSON.stringify(serializePhonologyNotes(normalizePhonologyNotes(phonologyDraft))) !==
-      JSON.stringify(serializePhonologyNotes(normalizePhonologyNotes(baseline)))
-    );
-  }
-  return false;
+  const baseline = phonologyRecord?.value ?? emptyPhonologyNotes();
+  return (
+    JSON.stringify(serializePhonologyNotes(normalizePhonologyNotes(phonologyDraft))) !==
+    JSON.stringify(serializePhonologyNotes(normalizePhonologyNotes(baseline)))
+  );
 }
 
 async function tryLeaveSounds(confirmLeave: (message: string) => Promise<boolean> | boolean) {
@@ -121,7 +117,7 @@ const otherSounds = $derived(
   phonemes.filter((record) => record.value.kind === "tone" || record.value.kind === "other"),
 );
 
-async function loadSounds() {
+async function loadSounds(inventoryOnly = false) {
   if (!selectedLanguage) {
     phonemes = [];
     phonologyRecord = null;
@@ -135,13 +131,15 @@ async function loadSounds() {
   try {
     const [inventory, notes] = await Promise.all([
       context.records.list<PhonemeValue>("phonemes", selectedLanguage.id, { limit: 100, sort: "symbol" }),
-      context.records.list<PhonologyNotes>("phonology", selectedLanguage.id, { limit: 1 }),
+      inventoryOnly ? null : context.records.list<PhonologyNotes>("phonology", selectedLanguage.id, { limit: 1 }),
     ]);
     if (!cancelled && token === request) {
       paneLoading = false;
       phonemes = inventory.map((record) => ({ ...record, value: normalizePhoneme(record.value) }));
-      phonologyRecord = notes[0] ? { ...notes[0], value: normalizePhonologyNotes(notes[0].value) } : null;
-      phonologyDraft = phonologyRecord ? { ...phonologyRecord.value } : emptyPhonologyNotes();
+      if (notes) {
+        phonologyRecord = notes[0] ? { ...notes[0], value: normalizePhonologyNotes(notes[0].value) } : null;
+        phonologyDraft = phonologyRecord ? { ...phonologyRecord.value } : emptyPhonologyNotes();
+      }
       if (phonemeEditing) {
         const current = phonemes.find((record) => record.id === phonemeEditing?.id);
         if (current) phonemeEditing = current;
@@ -210,7 +208,7 @@ async function savePhoneme(): Promise<"ok" | "symbol" | "error" | "none"> {
     }
     phonemeSaving = false;
     setMutationActive(false);
-    if (ownerLanguageId === selectedLanguage?.id) await loadSounds();
+    if (ownerLanguageId === selectedLanguage?.id) await loadSounds(true);
     closePhonemeEditor();
     return "ok";
   } catch (cause) {
@@ -247,7 +245,7 @@ async function deletePhoneme() {
     phonemeEditorOpen = false;
     phonemeDraft = emptyPhoneme();
     setMutationActive(false);
-    if (ownerLanguageId === selectedLanguage?.id) await loadSounds();
+    if (ownerLanguageId === selectedLanguage?.id) await loadSounds(true);
   } catch (cause) {
     setMutationActive(false);
     error = cause instanceof Error ? cause.message : String(cause);

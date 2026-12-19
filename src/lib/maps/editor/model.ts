@@ -1,8 +1,10 @@
 import type { MapLayerDefinition, VectorFeature, VectorFeatureCollection } from "../native-vector/types.ts";
+import type { LocationEdit } from "./location-commands.ts";
 import type { OpenLayersMapDescriptor } from "./coordinate-space.ts";
 
 /** Plain Daena map authoring state — no OpenLayers objects. */
 export type MapDocument = {
+  linkMutations?: LocationEdit[];
   descriptor: OpenLayersMapDescriptor | Record<string, unknown>;
   layers: MapLayerDefinition[];
   collection: VectorFeatureCollection;
@@ -29,6 +31,7 @@ export function documentHash(document: MapDocument): string {
     descriptor: document.descriptor,
     layers: document.layers,
     collection: document.collection,
+    linkMutations: document.linkMutations ?? [],
   });
 }
 

@@ -185,6 +185,7 @@ export interface Relationship {
   revision: string;
 }
 export interface MapLocation {
+  mapName?: string;
   id: string;
   mapEntityId: string;
   role: string;

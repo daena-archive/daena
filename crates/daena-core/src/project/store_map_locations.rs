@@ -381,6 +381,36 @@ impl ProjectStore {
             .collect()
     }
 
+    /// Enrich the canonical link with current display information. Neither
+    /// the map title nor its resolution belongs in the portable location.
+    pub fn map_location_details(
+        &self,
+        entity_id: String,
+    ) -> Result<Vec<serde_json::Value>, CoreError> {
+        let mut statement = self.connection.prepare(
+            "SELECT e.name, p.resolution FROM entities e LEFT JOIN map_location_projection p
+             ON p.map_entity_id=e.id AND p.entity_id=?1 AND p.location_id=?2
+             WHERE e.id=?3 AND e.deleted=0",
+        )?;
+        self.map_locations(entity_id.clone())?
+            .into_iter()
+            .map(|location| {
+                let detail: Option<(String, Option<String>)> = statement
+                    .query_row(
+                        params![entity_id, location.id, location.map_entity_id],
+                        |row| Ok((row.get(0)?, row.get(1)?)),
+                    )
+                    .optional()?;
+                let mut value = serde_json::to_value(&location)
+                    .map_err(|e| CoreError::Serialization(e.to_string()))?;
+                let (name, resolution) = detail.unwrap_or_else(|| ("Unavailable map".into(), None));
+                value["mapName"] = name.into();
+                value["resolution"] = resolution.unwrap_or_else(|| "unresolved".into()).into();
+                Ok(value)
+            })
+            .collect()
+    }
+
     pub fn upsert_map_location(
         &self,
         entity_id: String,

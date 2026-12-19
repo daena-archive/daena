@@ -271,6 +271,12 @@ more than one house.
 
 ### Relationship ownership
 
+Tree can link existing people with the default Houses grants. If creating
+a person succeeds and linking fails, **Retry relationship** reuses that
+person. Editing membership or family metadata and deleting an edge require
+ownership of the saved relationship and its current revision. Deleting an
+edge leaves both entries intact.
+
 Houses owns the relationship types and applies them to `daena.lore:person`
 and `daena.houses:house`. Manifest `field.entityTypes` / `targetEntityTypes`
 accept dependency-qualified IDs (`daena.lore:person`). Unknown, disabled, or

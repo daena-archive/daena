@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 
+import { editLocations, locationCommand, previewPins } from "../src/lib/maps/editor/location-commands.ts";
 import { CommandStack } from "../src/lib/maps/editor/command-stack.ts";
 import {
   captureReplaceCollection,
@@ -28,6 +29,52 @@ const document = createMapDocument({
   layers: [baseLayer],
   collection: { type: "FeatureCollection", features: [] },
 });
+{
+  const history = new CommandStack(document);
+  const anchor = {
+    kind: "provider-feature",
+    provider: "daena-openlayers",
+    featureKind: "geojson-feature",
+    featureId: "lighthouse",
+    fallbackPoint: [0.1, 0.2],
+  };
+  const location = {
+    id: "pin",
+    mapEntityId: "districts",
+    role: "story-location",
+    label: "Stonebridge",
+    anchor,
+    validity: { from: null, to: null },
+  };
+  const other = { ...location, id: "old", mapEntityId: "cobalt" };
+  const field = { revision: "first", value: { schemaVersion: 1, locations: [other] } };
+  const link = editLocations([], "place", field, location);
+  history.apply(locationCommand(link));
+  const pins = () => previewPins("districts", [], history.document.linkMutations ?? []);
+  assert.equal(pins().length, 1);
+  assert.throws(
+    () =>
+      editLocations(link, "place", undefined, {
+        ...location,
+        id: "second",
+        anchor: { ...anchor, fallbackPoint: [0, 0] },
+      }),
+    /already linked/,
+  );
+  history.undo();
+  assert.equal(history.isDirty(), false);
+  assert.equal(pins().length, 0);
+  history.redo();
+  assert.equal(pins().length, 1);
+  history.apply(locationCommand(editLocations(link, "place", undefined, "pin")));
+  assert.equal(pins().length, 0);
+  history.undo();
+  assert.equal(pins().length, 1);
+  assert.deepEqual(history.document.linkMutations[0].locations.locations, [other, location]);
+  assert.equal(history.document.linkMutations[0].expectedLocationsRevision, "first");
+  history.redo();
+  assert.deepEqual(history.document.linkMutations[0].locations.locations, [other]);
+}
 const stack = new CommandStack(document);
 const snapshots = [];
 stack.onChange((snapshot) => snapshots.push(snapshot));

@@ -725,8 +725,11 @@ pub(super) async fn project_list_relationships(
 pub(super) async fn project_list_map_locations(
     state: tauri::State<'_, SharedCore>,
     entity_id: String,
-) -> Result<Vec<daena_core::maps::LocationReference>, String> {
-    with_read_project(state, move |project| project.map_locations(entity_id)).await
+) -> Result<Vec<serde_json::Value>, String> {
+    with_read_project(state, move |project| {
+        project.map_location_details(entity_id)
+    })
+    .await
 }
 
 #[tauri::command]

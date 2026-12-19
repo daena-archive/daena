@@ -3737,11 +3737,15 @@ export class LocationStore {
       if (!(await this.ctx.dismissSettings())) return;
       if (!(await this.leavePluginView())) return;
       this.ctx.recordShellDeparture(departure);
-      this.selected = null;
-      this.fields = {};
-      this.relationships = [];
-      this.assets = [];
-      this.mapLocations = [];
+      // A file picker is provisional. Keep the current map and its details
+      // until oncreated replaces them, including across a canceled import.
+      if (provider === "physical" || !this.currentMapId()) {
+        this.selected = null;
+        this.fields = {};
+        this.relationships = [];
+        this.assets = [];
+        this.mapLocations = [];
+      }
       this.mapFocusLinkId = null;
       this.mapFocusFeatureId = null;
       this.projectHomeOpen = false;

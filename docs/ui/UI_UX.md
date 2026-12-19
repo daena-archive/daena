@@ -480,7 +480,10 @@ When editing a field, **Save** applies the form to the draft. Choose **Save**
 or **Cancel** before switching sections. **Save schema** publishes the draft.
 A change of kind is blocked if any populated value, including one on an
 archived entry, is incompatible. Review the affected count and move or clear
-those values before retrying.
+those values before retrying. Narrowing **Applies to** requires review
+when values exist. If the new scope excludes populated entries, review
+shows the count and up to five names. Include their types or move or
+clear those values first. An unchecked Yes/No value counts as populated.
 
 ### Templates
 

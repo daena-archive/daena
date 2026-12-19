@@ -303,7 +303,10 @@ const client = await read("src/lib/project/client.ts");
 assert.match(client, /SchemaOverlayPreviewResult/);
 assert.match(client, /previewModuleSchemaOverlay/);
 assert.match(client, /ModuleSchemaOverlayMutationResult/);
-assert.match(client, /acknowledgeImpact|acknowledge_impact/);
+const setter = client.slice(client.indexOf("setModuleSchemaOverlay:"), client.indexOf("enableModule:"));
+for (const argument of ["expectedRevision", "requestId", "acknowledgeImpact"]) {
+  assert.ok(setter.includes(argument + ":"), "Tauri expects camelCase for " + argument);
+}
 assert.match(client, /expected_revision.*request_id|setModuleSchemaOverlay/);
 
 const vocabulary = await read("src/lib/entity-lifecycle/vocabulary.ts");

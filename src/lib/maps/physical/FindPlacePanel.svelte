@@ -503,6 +503,21 @@ function submit() {
       minCells: parseOptional(minCells, "Min cells") ?? 4,
       soft: collectSoft(),
     };
+    for (const [name, min, max] of [
+      ["Altitude", query.altitudeMMin, query.altitudeMMax],
+      ["Latitude", query.latitudeMilliDegMin, query.latitudeMilliDegMax],
+      ["Slope", query.slopePpmMin, query.slopePpmMax],
+      ["Temperature", query.temperatureCentiCMin, query.temperatureCentiCMax],
+      ["Precipitation", query.precipitationMmMin, query.precipitationMmMax],
+      ["Aridity", query.aridityPpmMin, query.aridityPpmMax],
+      ["Coast distance", query.coastDistanceKmMin, query.coastDistanceKmMax],
+      ["Fresh water distance", query.freshwaterDistanceKmMin, query.freshwaterDistanceKmMax],
+      ["Earthquake hazard", query.earthquakeHazardPpmMin, query.earthquakeHazardPpmMax],
+      ["Volcanic hazard", query.volcanicHazardPpmMin, query.volcanicHazardPpmMax],
+      ["Storm exposure", query.stormSuitabilityPpmMin, query.stormSuitabilityPpmMax],
+    ] as const) {
+      if (min != null && max != null && min > max) throw new Error(`${name} minimum cannot exceed maximum.`);
+    }
     if (variant === "studio" && !criteria.length) throw new Error("Choose a filter or starting search first.");
     submitted = summary;
     compareId = null;
@@ -772,7 +787,7 @@ const HAZARD_CHIPS = [
       Clear
     </button>
   </div>
-  {#if formError || error}
+  {#if (formError && !filters?.open) || error}
     <p class="section-note find-error">{formError || error}</p>
   {/if}
 {/snippet}
@@ -856,6 +871,7 @@ const HAZARD_CHIPS = [
       <div class="section-body">
         {#if result || searching}{@render query()}{/if}
         {@render options()}
+        {#if formError}<p class="section-note find-error" role="alert">{formError}</p>{/if}
         <button type="button" class="chip" disabled={disabled || searching} onclick={submit}
           >Search with filters</button>
       </div>

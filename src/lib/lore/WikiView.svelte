@@ -835,7 +835,9 @@ function handleEdit() {
                   {#each mapLocations as location}<li>
                       <MapPinned size={13} strokeWidth={1.8} /><span
                         ><strong>{location.label || "Location"}</strong><small
-                          >{location.role} · {location.mapEntityId.slice(0, 8)}</small
+                          >{location.role} · {location.mapName ||
+                            "Unavailable map"}{#if location.resolution === "unresolved"}
+                            · Unresolved{/if}</small
                         ></span>
                     </li>{/each}
                 </ul>

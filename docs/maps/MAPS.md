@@ -115,6 +115,13 @@ begin blank or from imported GeoJSON. Import normalizes untrusted input into the
 Daena feature contract; the imported file is not treated as a live external
 authority after acceptance.
 
+**Import vector map** accepts a GeoJSON FeatureCollection containing only
+Polygon and MultiPolygon features. Import assigns fresh IDs to read-only
+base land, keeps interior rings, takes the feature name from `properties.name`
+and stores other scalar properties as custom values. Unsupported values
+such as nested objects stop import with a property path. Add points and
+lines on editable layers. Canceling file selection keeps the current map.
+
 Authored vector maps may contain points, multi-points, lines, multi-lines,
 polygons, and multi-polygons. Geometry collections remain unsupported until
 their editing and semantic ownership have a defined product contract.
@@ -279,6 +286,17 @@ Every authoring action is represented by a Daena command containing sufficient
 plain data to apply and invert the change. Layer, feature, style, background,
 link, coordinate, and default-view edits share one history. A continuous pointer
 gesture or inspector scrub becomes one coalesced history entry.
+
+Locking a layer makes its selected features read-only in the inspector.
+On a world map, **Calibrate** accepts a positive number of metres per
+unit without requiring a raster. Clear the value to return to uncalibrated
+units. The scale participates in map history.
+
+In the editor and Studio, linking and unlinking update the map draft.
+**Undo** and **Redo** include those changes until **Save map**. Creating a
+new Lore entry saves that entry immediately. Discarding the link keeps the
+entry available in Lore. The same entity, anchor and role can be linked
+only once on a map. Apply or reset edited coordinates before linking.
 
 Dirty state is derived from the complete current document relative to the
 loaded baseline. Undo and redo restore exact Daena state; they never store
@@ -564,7 +582,8 @@ when available. A point opens at its stored coordinates. An authored
 feature uses its current geometry. Studio can reveal an overlay for
 inspection without editing its saved visibility. For a resolved physical
 claim whose geometry is unavailable, the saved location gives geographic
-context. An unresolved link offers **Rebind location** and stays unchanged
+context. Lore shows the map name and flags missing targets separately
+from the linked count. An unresolved link offers **Rebind location** and stays unchanged
 until the author chooses a replacement. If links cannot be read, retry
 the lookup before deciding whether a link needs repair.
 
@@ -753,7 +772,9 @@ explanations that satisfied the query. Search does not write the project.
 Pinning a result or creating an entity is a separate authored action.
 
 In Studio, **Places** keeps the query when changing tabs. The summary
-distinguishes required ranges from preferences used for ranking. Select a
+distinguishes required ranges from preferences used for ranking. A result
+beyond a preferred maximum can still rank, with the excess explained.
+A reversed range keeps the previous results labeled and the filters open. Select a
 match to inspect its location or choose **Pin** to open the location link
 options. Changing epoch clears matches and route suggestions so a late
 result cannot be mistaken for a feature of the new geography.

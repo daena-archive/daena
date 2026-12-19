@@ -1472,8 +1472,7 @@ pub fn canonicalize_candidate_with_space(
     Ok(serialize_features(&features))
 }
 
-/// Import polygonal GeoJSON as read-only base land. Feature ids and properties are ignored;
-/// only Point/Line geometries are rejected. Editing base land is deferred.
+/// Import read-only polygonal land with fresh IDs, names and scalar properties.
 pub fn canonicalize_imported_base(bytes: &[u8]) -> Result<Vec<u8>, CoreError> {
     canonicalize_imported_base_with_space(bytes, &VectorSpace::Geographic)
 }
@@ -1524,7 +1523,7 @@ pub fn canonicalize_imported_base_with_space(
             return Err(fail(
                 CODE_SOURCE_INVALID,
                 &format!("{path}.geometry"),
-                "imported base features must be polygonal",
+                "imported base features must be polygonal. Keep only Polygon and MultiPolygon features, then draw points and lines on an editable layer.",
             ));
         }
         let count = count_positions(&geometry);
@@ -1543,14 +1542,21 @@ pub fn canonicalize_imported_base_with_space(
                 format!("exceeds {VECTOR_MAX_POSITIONS} positions"),
             ));
         }
+        let mut properties = object.get("properties").filter(|v| !v.is_null()).cloned();
+        let name = properties
+            .as_mut()
+            .and_then(Value::as_object_mut)
+            .and_then(|map| map.remove("name"));
+        let name = parse_name(name.as_ref(), &format!("{path}.properties.name"))?;
+        let custom = parse_custom_properties(properties.as_ref(), &format!("{path}.properties"))?;
         parsed.push(Feature {
             id: Uuid::new_v4().to_string(),
             layer_id: "base".into(),
             semantic_type: "land".into(),
-            name: None,
+            name,
             style: None,
             label: None,
-            custom: serde_json::Map::new(),
+            custom,
             geometry,
         });
     }

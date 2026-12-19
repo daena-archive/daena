@@ -122,6 +122,7 @@ async function applyRemoval(result: InventoryMutation) {
           onchange={(event) => {
             const value = event.currentTarget.value;
             if (!value) return;
+            event.currentTarget.value = "";
             applySystemMutation(draft, addCase(draft, value as CaseTemplateId));
           }}>
           <option value="">Add a case…</option>

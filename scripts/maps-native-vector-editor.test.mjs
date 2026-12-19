@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 
 import {
   initialVectorEditorState,
@@ -10,6 +11,13 @@ import {
   physicalWorldOverlayCoordinates,
 } from "../src/lib/maps/native-vector/coordinates.ts";
 import { lonLatToEquirectangular } from "../src/lib/maps/physical/equirectangular.ts";
+
+const menus = readFileSync(new URL("../src/lib/location/LocationView.svelte", import.meta.url), "utf8");
+assert.equal(
+  menus.match(/Polygon and MultiPolygon features only/g)?.length,
+  2,
+  "both import menus explain the polygonal base requirement",
+);
 
 assert.deepEqual(physicalWorldOverlayCoordinates(), [
   [-180, 90],

@@ -323,6 +323,8 @@ const settle = async () => {
 };
 const attach = async (Component, props) => {
   const target = document.body.appendChild(document.createElement("div"));
+  if (Component === Studio)
+    props = { linkEdits: [], changeLocation: async () => assert.fail("unexpected location edit"), ...props };
   const component = mount(Component, { target, props });
   await settle();
   return { target, component };
@@ -1472,6 +1474,74 @@ await unmount(fromMapper.component);
     await settle();
   };
   const frame = () => new Promise((done) => window.requestAnimationFrame(done));
+  {
+    const saved = { ...project };
+    const lighthouse = {
+      ...point,
+      properties: { daena: { ...point.properties.daena, layerId: layer.id, name: "Lighthouse", custom: {} } },
+    };
+    const descriptor = {
+      schemaVersion: 1,
+      provider: { id: "daena-openlayers" },
+      coordinateSpace: {
+        kind: "world",
+        extent: [-180, -90, 180, 90],
+        origin: "bottom-left",
+        units: { id: "world-unit", label: "World units", metresPerUnit: null },
+      },
+      sourceAssetId: "source",
+      backgrounds: [],
+    };
+    project.atlasCapabilities = async () => ({ supportsStudio: false, supported: false });
+    project.listFields = async (id) =>
+      id === "stone"
+        ? []
+        : [
+            { namespace: "maps", key: "map", value: descriptor },
+            { namespace: "maps", key: "layers", value: { layers: [layer] } },
+          ];
+    project.listMapPins = async () => [];
+    project.readAssetBytes = async () => new TextEncoder().encode(collection([lighthouse]));
+    project.queryEntities = async () => ({ items: [{ id: "stone", name: "Stonebridge" }] });
+    project.listModuleManifests = async () => [];
+    const view = await mountEditor({ focusFeatureId: lighthouse.id });
+    await settle();
+    const input = async (el, value) => {
+      el.value = value;
+      el.dispatchEvent(new window.Event("input", { bubbles: true }));
+      await settle();
+    };
+    const field = (label) => view.target.querySelector('[aria-label="' + label + '"]');
+    const press = (label) => click(view.target, label);
+    assert.equal(field("Feature name")?.value, "Lighthouse");
+    await press("Lock Borders");
+    assert.equal(field("Feature name").disabled, true);
+    await press("Unlock Borders");
+    assert.equal(field("Feature name").disabled, false);
+    await input(field("Metres per unit"), "-5");
+    await press("Calibrate");
+    assert.match(view.target.textContent, /positive metres/);
+    await input(field("Metres per unit"), "2.5");
+    await press("Calibrate");
+    assert.match(view.target.textContent, /2.5 m \/ unit/);
+    await press("Link entity");
+    await click(view.target.querySelector(".map-link-panel"), "Link entity");
+    assert.match(view.target.textContent, /Already linked/);
+    await press("Unlink");
+    await press("Undo");
+    assert.match(view.target.textContent, /Already linked/);
+    let applied;
+    project.applyMapEdit = async (edit) => {
+      applied = edit;
+      return { map: { value: edit.descriptor }, layers: { value: edit.layers }, source: { id: "source" } };
+    };
+    await view.session.current.save();
+    assert.equal(applied.linkMutations.length, 1);
+    assert.equal(applied.linkMutations[0].locations.locations.length, 1);
+    assert.equal(applied.descriptor.coordinateSpace.units.metresPerUnit, 2.5);
+    await unmount(view.component);
+    Object.assign(project, saved);
+  }
   const { target, component, session } = await mountEditor({ focusLinkId: "polar" });
   const studio = await render();
   assert.deepEqual(inspected, [179640000, 88200000]);

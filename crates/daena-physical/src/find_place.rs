@@ -702,17 +702,37 @@ fn near_misses(query: &FindPlaceQuery, means: &FindPlaceMeans) -> Vec<String> {
     misses
 }
 
+#[test]
+fn find_place_explains_exceeded_preferences_separately_from_near_bounds() {
+    let mut messages = vec![];
+    for distance in [36, 79, 81, 1875] {
+        push_near(&mut messages, "coast distance", distance, None, Some(80));
+    }
+    assert_eq!(
+        messages,
+        [
+            "coast distance sits near the maximum",
+            "coast distance exceeds the preferred maximum",
+            "coast distance exceeds the preferred maximum"
+        ]
+    );
+}
+
 fn push_near(out: &mut Vec<String>, label: &str, value: i32, min: Option<i32>, max: Option<i32>) {
     let Some(span) = bound_span_i32(min, max) else {
         return;
     };
     if let Some(lo) = min {
-        if value - lo <= span {
+        if value < lo {
+            out.push(format!("{label} falls below the preferred minimum"));
+        } else if value.abs_diff(lo) <= span as u32 {
             out.push(format!("{label} sits near the minimum"));
         }
     }
     if let Some(hi) = max {
-        if hi - value <= span {
+        if value > hi {
+            out.push(format!("{label} exceeds the preferred maximum"));
+        } else if hi.abs_diff(value) <= span as u32 {
             out.push(format!("{label} sits near the maximum"));
         }
     }
@@ -730,7 +750,7 @@ fn push_near_u(out: &mut Vec<String>, label: &str, value: u32, min: Option<u32>,
 
 fn bound_span_i32(min: Option<i32>, max: Option<i32>) -> Option<i32> {
     match (min, max) {
-        (Some(lo), Some(hi)) => Some(((hi - lo).unsigned_abs() / 10).max(1) as i32),
+        (Some(lo), Some(hi)) => Some((hi.abs_diff(lo) / 10).max(1) as i32),
         (Some(lo), None) => Some((lo.unsigned_abs() / 10).max(1) as i32),
         (None, Some(hi)) => Some((hi.unsigned_abs() / 10).max(1) as i32),
         (None, None) => None,

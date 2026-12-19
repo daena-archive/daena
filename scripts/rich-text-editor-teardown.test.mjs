@@ -451,6 +451,256 @@ await scenario(
   },
 );
 
+function inputValue(el, value, event = "input") {
+  el.value = value;
+  harness.flushSync(() => el.dispatchEvent(new window.Event(event, { bubbles: true })));
+}
+await scenario("a rejected pin cannot submit its previous coordinates", async () => {
+  const original = window.__TAURI_INTERNALS__;
+  const edits = [];
+  window.__TAURI_INTERNALS__ = {
+    invoke: async (cmd) => {
+      if (cmd === "project_query_entities")
+        return { items: [{ id: "place", name: "Stonebridge", entity_type: "daena.lore:place" }] };
+      if (cmd === "module_list_manifests" || cmd === "project_map_location_projection") return [];
+      throw Error("Unexpected " + cmd);
+    },
+  };
+  try {
+    await renderDialog(
+      harness.MapLocationLinkPanel,
+      {
+        mapId: "map",
+        anchor: { kind: "point", point: [0.342, 0.553] },
+        linkEdits: [],
+        changeLocation: async (id, value) => edits.push([id, value]),
+        onclose() {},
+        onresnap() {},
+      },
+      async (target, click) => {
+        const [x, y] = target.querySelectorAll('input[type="number"]');
+        inputValue(x, "1.5");
+        inputValue(y, "-0.5");
+        click("Apply coordinates");
+        click("Link entity");
+        assert.match(target.textContent, /between 0 and 1/);
+        assert.equal(edits.length, 0);
+        click("Reset coordinates");
+        assert.equal(x.value, "0.342");
+        inputValue(x, "0.4");
+        click("Apply coordinates");
+        click("Link entity");
+        await wait(0);
+        assert.equal(edits.length, 1);
+        assert.deepEqual(edits[0][1].anchor.point, [0.4, 0.553]);
+      },
+    );
+  } finally {
+    window.__TAURI_INTERNALS__ = original;
+  }
+});
+await scenario("Find Place leaves invalid bounds and previous results visible", async () => {
+  const calls = [];
+  await renderDialog(
+    harness.FindPlacePanel,
+    {
+      variant: "studio",
+      result: { candidateCount: 0, candidates: [], matchedCells: 56826 },
+      onsearch: (query) => calls.push(query),
+      onselect() {},
+      onpin() {},
+      onclear() {},
+    },
+    async (target, click) => {
+      const outer = target.querySelector("details.block");
+      outer.open = true;
+      click("Warm wet lowland");
+      click("Search with filters");
+      assert.equal(calls.length, 1);
+      outer.open = true;
+      const exact = outer.querySelector("details.advanced");
+      exact.open = true;
+      const min = exact.querySelector("input");
+      inputValue(min, "900");
+      click("Search with filters");
+      assert.equal(calls.length, 1);
+      assert.ok(outer.open && exact.open);
+      assert.match(target.textContent, /Altitude minimum cannot exceed maximum/);
+      assert.match(target.textContent, /Previous search/);
+      assert.match(target.textContent, /56,826/);
+      inputValue(min, "50");
+      click("Search with filters");
+      assert.equal(calls[1].altitudeMMin, 50);
+    },
+  );
+});
+await scenario("a sound save keeps a separate pending phonology draft", async () => {
+  const saved = [];
+  let leave;
+  await renderDialog(
+    harness.Sounds,
+    {
+      context: {
+        records: {
+          list: async () => [],
+          create: async (key, owner, value) => {
+            saved.push([key, value]);
+            return { id: key, value, revision: "r" };
+          },
+        },
+      },
+      selectedLanguage: { id: "lang" },
+      active: true,
+      registerLeaveGuard: (fn) => (leave = fn),
+      setMutationActive() {},
+    },
+    async (target, click) => {
+      inputValue(target.querySelector('[name="phonotactics"]'), "No final clusters");
+      click("Add sound");
+      inputValue(target.querySelector('[name="symbol"]'), "sh");
+      click("Save sound");
+      await wait(5);
+      assert.equal(saved[0][0], "phonemes");
+      assert.equal(target.querySelector('[name="phonotactics"]').value, "No final clusters");
+      await renderDialog(harness.LanguageConfirm, {}, async (dialog, respond) => {
+        const pending = leave();
+        await wait(0);
+        assert.match(dialog.textContent, /unsaved sound/);
+        respond("Cancel");
+        assert.equal(await pending, false);
+      });
+      click("Save sound notes");
+      await wait(5);
+      assert.equal(saved[1][1].phonotactics, "No final clusters");
+    },
+  );
+});
+await scenario("case presets reset and canceled pronoun removal restores the native checkbox", async () => {
+  await renderDialog(
+    harness.GrammarTest,
+    { initial: { systemId: "nouns.case", config: { cases: [] } } },
+    async (target) => {
+      for (const name of ["nominative", "nominative", "accusative", "accusative"]) {
+        const menu = target.querySelector('[aria-label="Add a case"]');
+        inputValue(menu, name, "change");
+        assert.equal(menu.value, "");
+        const row = target.querySelector('[name="name"]');
+        assert.equal(row.value.toLowerCase(), name);
+        harness.flushSync(() => target.querySelector('[aria-label^="Remove "]').click());
+        await wait(0);
+        assert.equal(target.querySelector('[name="name"]'), null);
+      }
+    },
+  );
+  const axes = [
+    { id: "person", label: "Person", values: [{ id: "person-1", label: "1st" }] },
+    {
+      id: "number",
+      label: "Number",
+      values: [
+        { id: "number-sg", label: "Singular" },
+        { id: "number-pl", label: "Plural" },
+      ],
+    },
+  ];
+  const cells = axes[1].values.map((v, i) => ({
+    id: v.id,
+    coordinates: { person: "person-1", number: v.id },
+    form: i ? "min" : "mi",
+    state: "form",
+  }));
+  await renderDialog(
+    harness.GrammarTest,
+    { initial: { systemId: "pronouns.personal", config: { axes, cells } } },
+    async (target) => {
+      const plural = target.querySelector('input[value="number-pl"]');
+      assert.ok(plural.checked);
+      plural.click();
+      await wait(0);
+      assert.ok(plural.checked);
+      assert.ok([...target.querySelectorAll("input")].some((el) => el.value === "min"));
+    },
+  );
+});
+await scenario("Tree edits the original membership and can cancel or dismiss it", async () => {
+  const calls = [];
+  const context = { module: {}, relationships: { update: async (input, options) => calls.push([input, options]) } };
+  await renderDialog(
+    harness.FamilyMembershipDialog,
+    {
+      context,
+      houseId: "h",
+      houseName: "Blue",
+      editing: { id: "edge", personName: "Ari", role: "head", revision: "r", personId: "ari" },
+      onClose: () => calls.push("closed"),
+      onSaved: () => calls.push("saved"),
+    },
+    async (target, click) => {
+      click("Cancel");
+      inputValue(target.querySelector("select"), "founder", "change");
+      click("Save");
+      await wait(5);
+      assert.equal(calls[0], "closed");
+      assert.equal(calls[1][0].metadata.role, "founder");
+      assert.equal(calls[1][1].expectedRevision, "r");
+      assert.deepEqual(calls.slice(2), ["saved", "closed"]);
+      target
+        .querySelector('[role="dialog"]')
+        .dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      assert.equal(calls.length, 5);
+    },
+  );
+});
+await scenario("Tree retries a partial creation with entity-only reads and one new person", async () => {
+  let creates = 0;
+  const attempts = [];
+  const context = {
+    entities: {
+      create: async () => {
+        creates++;
+        return { id: "ari", name: "Ari", revision: "r" };
+      },
+      getMany: async (ids) => ids.map((id) => ({ id, revision: "latest" })),
+    },
+    relationships: {
+      create: async (input, options) => {
+        attempts.push([input, options]);
+        if (attempts.length === 1) throw Error("temporary failure");
+        return { id: "edge" };
+      },
+    },
+  };
+  await renderDialog(
+    harness.FamilyMemberDialog,
+    {
+      context,
+      currentId: "bo",
+      currentName: "Bo",
+      currentRevision: "old",
+      excludeIds: [],
+      role: "parent",
+      onLinked() {},
+      onCreatedPerson() {},
+      onOpenEntity() {},
+      onClose() {},
+    },
+    async (target, click) => {
+      click("Create person");
+      inputValue(target.querySelector("label input"), "Ari");
+      click("Create and link");
+      await wait(5);
+      assert.match(target.textContent, /temporary failure/);
+      click("Retry relationship");
+      await wait(5);
+      assert.equal(creates, 1);
+      assert.equal(attempts.length, 2);
+      assert.equal(attempts[1][0].sourceId, "ari");
+      assert.equal(attempts[1][1].expectedRevision, "latest");
+      assert.equal(attempts[0][1].requestId, attempts[1][1].requestId);
+    },
+  );
+});
+
 await scenario("Lexicon debounces the latest search and homonym filters", async () => {
   const words = ["wave", "moon", "sing"].map((gloss, i) => ({
     id: String(i),

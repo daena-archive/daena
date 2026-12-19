@@ -45,7 +45,7 @@ export async function contentHashForCollection(collection: VectorFeatureCollecti
 export function buildRecoveryPackage(
   mapEntityId: string,
   document: MapDocument,
-  linkMutations: unknown[] = [],
+  linkMutations: unknown[] = document.linkMutations ?? [],
 ): MapEditDraftPackage {
   return {
     schemaVersion: 1,

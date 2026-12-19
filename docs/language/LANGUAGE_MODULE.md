@@ -357,6 +357,9 @@ This family does not add separate sense, form, or example collections, parent-re
 
 ### Phonology and orthography
 
+Saving or deleting a sound preserves pending phonology notes. The notes
+have their own Save action and discard prompt, even when collapsed.
+
 Language-owned record families beside `lexemes`:
 
 - `phonemes` — inventory items with a required symbol and optional IPA, kind, articulatory features, and notes;
@@ -1105,6 +1108,9 @@ Locative       Location
 
 ##### Add Case workflow
 
+A case preset is reusable immediately after removal. A configured inventory
+needs at least one case and each case needs a name and primary function.
+
 Start with common templates:
 
 - nominative;
@@ -1301,6 +1307,14 @@ A cell may optionally contain:
 - example.
 
 ##### Missing forms
+
+When adding a distinction to a populated table, confirm whether to carry
+the existing forms into its first value, such as Nominative for Case.
+Other new cells start blank. Cancel keeps the previous table. Removing
+a distinction retains a populated form where possible and asks before
+discarding competing values. Change dependent cells before removing
+their shared source. Shared forms need a source in the table and cannot
+refer back to themselves, even through another cell.
 
 Allow cells to be explicitly marked:
 

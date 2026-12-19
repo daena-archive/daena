@@ -1,6 +1,7 @@
 import { cloneDocument, type MapDocument } from "./model.ts";
 
 export type MapCommandKind =
+  | "EditLocations"
   | "CreateFeature"
   | "DeleteFeatures"
   | "ReplaceGeometry"

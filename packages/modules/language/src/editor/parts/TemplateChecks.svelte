@@ -28,7 +28,11 @@ function isSelected(id: string) {
           value={option.id}
           checked={isSelected(option.id)}
           disabled={locked}
-          onchange={() => ontoggle(option.id)} />
+          onchange={(event) => {
+            // The owner commits the selection after any discard prompt.
+            event.currentTarget.checked = isSelected(option.id);
+            ontoggle(option.id);
+          }} />
         <span>
           <strong>{option.label}</strong>
           {#if option.meaning}<small>{option.meaning}</small>{/if}

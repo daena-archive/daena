@@ -4194,6 +4194,15 @@ fn populated_custom_field_kind_requires_resolution_before_schema_save() {
     };
     raw["customFields"][0]["label"] = serde_json::json!("Fealty");
     assert!(preview(&raw).ok);
+    raw["customFields"][0]["entityTypes"] = serde_json::json!(["daena.lore:person"]);
+    let scoped = preview(&raw);
+    assert!(scoped.ok && scoped.requires_acknowledgement);
+    assert_eq!(scoped.affected_fields[0].value_count, 2);
+    raw["customFields"][0]["entityTypes"] = serde_json::json!(["daena.lore:place"]);
+    let excluded = preview(&raw);
+    assert!(!excluded.ok);
+    assert!(excluded.errors[0].message.contains("Person 0"));
+    raw["customFields"][0]["entityTypes"] = serde_json::Value::Null;
     raw["customFields"][0]["type"] = serde_json::json!("boolean");
     let blocked = preview(&raw);
     assert!(!blocked.ok);
@@ -7490,7 +7499,7 @@ fn feature_resolution_returns_unresolved_when_geojson_lacks_feature() {
     let loc_id = Uuid::new_v4().to_string();
     store
         .set_field(FieldValue {
-            entity_id: place.id,
+            entity_id: place.id.clone(),
             namespace: crate::maps::MAP_NAMESPACE.into(),
             key: "locations".into(),
             value: serde_json::json!({
@@ -7515,6 +7524,10 @@ fn feature_resolution_returns_unresolved_when_geojson_lacks_feature() {
         .unwrap();
 
     store.flush_checkpoint("test export").unwrap();
+    let rows = store.map_location_details(place.id.clone()).unwrap();
+    assert_eq!(rows[0]["resolution"], "unresolved");
+    assert_eq!(rows[0]["mapName"], "Map without features");
+    assert_eq!(rows[0]["anchor"]["featureId"], missing_feature_id);
     let projection = store.map_location_projection(map.id).unwrap();
     assert_eq!(projection[0]["resolution"], "unresolved");
 
@@ -9423,7 +9436,7 @@ fn vector_map_import_geojson_as_readonly_base() {
         "features": [{
             "type": "Feature",
             "id": "018f89ec-25fc-7816-8b47-6f80905f2869",
-            "properties": {"name": "Continent"},
+            "properties": {"name": "Pearl Gate", "code":1, "population":100, "active":true},
             "geometry": {
                 "type": "Polygon",
                 "coordinates": [[[0.0, 0.0], [2.0, 0.0], [2.0, 2.0], [0.0, 2.0], [0.0, 0.0]]]
@@ -9458,6 +9471,12 @@ fn vector_map_import_geojson_as_readonly_base() {
     )
     .unwrap();
     let stored: serde_json::Value = serde_json::from_slice(&canonical).unwrap();
+    let properties = &stored["features"][0]["properties"]["daena"];
+    assert_eq!(properties["name"], "Pearl Gate");
+    assert_eq!(
+        properties["custom"],
+        serde_json::json!({"code":1, "population":100, "active":true})
+    );
     assert_eq!(
         stored["features"][0]["properties"]["daena"]["layerId"],
         "base"
@@ -9486,7 +9505,14 @@ fn vector_map_import_geojson_as_readonly_base() {
         )
         .unwrap_err()
         .to_string()
-        .contains("polygonal"));
+        .contains("Keep only Polygon and MultiPolygon features"));
+    store.flush_checkpoint("vector import").unwrap();
+    drop(store);
+    std::fs::remove_dir_all(root.join(".daena")).unwrap();
+    let rebuilt = ProjectStore::open_directory(&root).unwrap();
+    assert_eq!(rebuilt.asset_bytes(imported.source.id).unwrap(), canonical);
+    drop(rebuilt);
+    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]

@@ -89,6 +89,7 @@ const rowCombos = $derived(cartesianCoordinates(rowAxes));
 
 <style>
 .grammar-paradigm {
+  isolation: isolate;
   overflow: auto;
   max-width: 100%;
   max-height: min(70vh, 36rem);

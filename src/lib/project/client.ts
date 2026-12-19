@@ -342,9 +342,20 @@ export const project = {
   listRelationships: (entityId: string) => invoke<Relationship[]>("project_list_relationships", { entityId }),
   listMapLocations: (entityId: string) => invoke<MapLocation[]>("project_list_map_locations", { entityId }),
   upsertMapLocation: (entityId: string, location: MapLocation, options?: MutationOptions) =>
-    invoke<void>("project_upsert_map_location", { entityId, location, request_id: requestId(options) }),
+    invoke<void>("project_upsert_map_location", {
+      entityId,
+      location: {
+        id: location.id,
+        mapEntityId: location.mapEntityId,
+        role: location.role,
+        label: location.label,
+        anchor: location.anchor,
+        validity: location.validity,
+      },
+      requestId: requestId(options),
+    }),
   unlinkMapLocation: (entityId: string, locationId: string, options?: MutationOptions) =>
-    invoke<void>("project_unlink_map_location", { entityId, locationId, request_id: requestId(options) }),
+    invoke<void>("project_unlink_map_location", { entityId, locationId, requestId: requestId(options) }),
   mapsNavigation: (
     operation: string,
     input: { mapEntityId?: string; entityId?: string; linkId?: string; date?: unknown; entityIds?: string[] } = {},
@@ -715,9 +726,9 @@ export const project = {
     invoke<ModuleSchemaOverlayMutationResult>("module_schema_overlay_set", {
       moduleId,
       overlay,
-      expected_revision: options?.expectedRevision ?? null,
-      request_id: requestId(options),
-      acknowledge_impact: options?.acknowledgeImpact ?? null,
+      expectedRevision: options?.expectedRevision ?? null,
+      requestId: requestId(options),
+      acknowledgeImpact: options?.acknowledgeImpact ?? null,
     }),
   enableModule: (id: string, grantedCapabilities?: string[]) =>
     invoke<void>("module_enable", { id, grantedCapabilities }),

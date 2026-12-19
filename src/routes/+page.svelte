@@ -5837,7 +5837,12 @@ function locationActions(loc: LocationStore) {
       tabs.push({ id: "profile", label: "Profile" });
     }
     tabs.push({ id: "assets", label: "Assets", count: loc.assets.length });
-    if (mapsEnabled()) tabs.push({ id: "maps", label: "Maps", count: loc.mapLocations.length });
+    if (mapsEnabled())
+      tabs.push({
+        id: "maps",
+        label: "Maps",
+        count: loc.mapLocations.filter((location) => location.resolution !== "unresolved").length,
+      });
     tabs.push({ id: "backlinks", label: "Backlinks", count: backlinkRelationships().length });
     return tabs;
   }

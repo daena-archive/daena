@@ -2892,6 +2892,20 @@ for (const section of ["language", "lore"]) {
     store.destroy();
   }
 
+  for (const mode of ["vector", "image"]) {
+    const { store, ctx } = createFixture();
+    store.section = "maps";
+    store.selected = worldMap();
+    const id = store.currentMapId();
+    assert.ok(id);
+    ctx.mapsNavigationItem = () => ({ renderer: "maps", plugin: { id: "daena.maps" }, view: { id: "maps" } });
+    await store.createMap(mode);
+    assert.match(store.mapsEditorKey, /^draft-/);
+    await store.leavePluginView();
+    assert.equal(store.currentMapId(), id);
+    store.destroy();
+  }
+
   // Quick Open and location picking must ask before changing the keyed editor.
   {
     const { store, ctx, project } = createFixture();

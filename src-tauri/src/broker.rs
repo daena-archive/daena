@@ -1074,6 +1074,27 @@ pub(super) async fn trusted_module_rpc(
         .map(|info| info.root)
         .ok_or_else(|| "project is not open".to_string())?;
     let event_method = method.clone();
+    if matches!(
+        method.as_str(),
+        "relationship.update" | "relationship.delete"
+    ) {
+        let shared = plugins.inner().clone();
+        let root = project_id.clone();
+        let result = with_core(state, move |core| {
+            mutate_bundled_relationship(
+                core,
+                &shared,
+                &root,
+                &plugin_id,
+                &method,
+                payload,
+                request_id.as_deref(),
+            )
+        })
+        .await?;
+        publish_core_mutation_event(plugins.inner(), &project_id, &event_method, &result)?;
+        return Ok(result);
+    }
     if method == "entity.create" {
         // Read the overlay under the same project lock as the write. A caller
         // cannot supply a schema, bypass a grant, or race a field removal.
@@ -1168,6 +1189,43 @@ pub(super) async fn trusted_module_rpc(
     .await?;
     publish_core_mutation_event(plugins.inner(), &project_id, &event_method, &result)?;
     Ok(result)
+}
+
+pub(super) fn mutate_bundled_relationship(
+    core: &mut CoreService,
+    shared: &SharedPluginHost,
+    root: &str,
+    plugin_id: &str,
+    method: &str,
+    mut payload: serde_json::Value,
+    request_id: Option<&str>,
+) -> Result<serde_json::Value, CoreError> {
+    let project = core.project(AuthorityContext::plugin())?;
+    if project.info().is_none_or(|info| info.root != root) {
+        return Err(CoreError::Conflict(
+            "Project changed before relationship edit".into(),
+        ));
+    }
+    // Resolve ownership from the stored edge under the same lock as the mutation.
+    let stored = project.relationship(payload_string(&payload, "id")?)?;
+    payload["__stored_relationship_type"] = stored.relationship_type.into();
+    shared
+        .lock()
+        .map_err(|_| CoreError::Conflict("plugin host lock poisoned".into()))?
+        .authorize_bundled(plugin_id, root, method, payload.clone())
+        .map_err(|error| CoreError::Validation(error.to_string()))?;
+    if let Some(object) = payload.as_object_mut() {
+        object.remove("__stored_relationship_type");
+    }
+    dispatch_module_rpc(
+        core,
+        Some(plugin_id),
+        None,
+        None,
+        method,
+        payload,
+        request_id,
+    )
 }
 
 pub(super) fn create_bundled_entry(

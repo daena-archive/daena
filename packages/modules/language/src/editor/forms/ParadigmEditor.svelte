@@ -10,6 +10,7 @@ import {
   addCustomAxis,
   addCustomAxisValue,
   addParadigmAxis,
+  isPopulatedCell,
   paradigmAxes,
   paradigmCells,
   removeAxisValue,
@@ -62,7 +63,17 @@ function toChecks(values: { id: string; label: string }[]) {
   return values.map((item) => ({ id: item.id, label: item.label }));
 }
 
+let warning = $state("");
+
 async function applyMutation(result: ParadigmMutation) {
+  warning = "";
+  if (result.blocked?.dependents.length) {
+    warning =
+      "Change the shared form or choose another source before removing this distinction for " +
+      result.blocked.dependents.join(", ") +
+      ".";
+    return;
+  }
   if (result.blocked) {
     const extra = result.blocked.references ? ` ${result.blocked.references} agreement reference(s) will break.` : "";
     if (
@@ -75,15 +86,37 @@ async function applyMutation(result: ParadigmMutation) {
     if (result.retry) applySystemMutation(draft, result.retry());
     return;
   }
-  applySystemMutation(draft, result.draft);
+  await applyTable(result.draft);
+}
+
+async function applyTable(next: GrammarSystemRecord) {
+  warning = "";
+  const added = paradigmAxes(next).find((axis) => !axes.some((a) => a.id === axis.id));
+  const filled = cells.filter(isPopulatedCell);
+  if (added && filled.length) {
+    const retained = new Set(paradigmCells(next).map((cell) => cell.id));
+    if (filled.some((cell) => !retained.has(cell.id))) {
+      warning = "This table would exceed the cell limit. Remove another distinction first.";
+      return;
+    }
+    if (
+      !(await confirm(
+        `Move the existing forms to ${added.values[0].label} when adding ${added.label}? Other new cells will be blank.`,
+      ))
+    )
+      return;
+  }
+  applySystemMutation(draft, next);
 }
 
 function handleCell(cellId: string, patch: Partial<Omit<ParadigmCell, "id" | "coordinates">>) {
+  warning = "";
   applySystemMutation(draft, updateParadigmCell(draft, cellId, patch));
 }
 </script>
 
 <Group>
+  {#if warning}<p role="alert">{warning}</p>{/if}
   {#if draft.systemId === "pronouns.personal"}
     <p class="language-empty" role="status">
       Start with person and number. Add other distinctions only if the language uses them.
@@ -189,7 +222,10 @@ function handleCell(cellId: string, patch: Partial<Omit<ParadigmCell, "id" | "co
         name="axisValue"
         checked
         disabled={locked}
-        onchange={() => applyMutation(removeAxisValue(draft, axisId, value.id, { referenced: referencedIds }))} />
+        onchange={(event) => {
+          event.currentTarget.checked = true;
+          void applyMutation(removeAxisValue(draft, axisId, value.id, { referenced: referencedIds }));
+        }} />
       <input name="label" type="text" bind:value={value.label} disabled={locked} />
     </label>
   {/each}
@@ -202,8 +238,8 @@ function handleCell(cellId: string, patch: Partial<Omit<ParadigmCell, "id" | "co
       onchange={(event) => {
         const id = event.currentTarget.value;
         if (!id) return;
-        applySystemMutation(
-          draft,
+        event.currentTarget.value = "";
+        void applyTable(
           id === "custom"
             ? addCustomAxis(draft)
             : addParadigmAxis(

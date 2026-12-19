@@ -1409,7 +1409,9 @@ function observePanel(panel: HTMLElement) {
                 ><span class="map-help-wrapper"
                   ><button type="button" class="map-help" aria-label="Help for Import vector map">?</button><span
                     class="map-help-tooltip"
-                    role="tooltip">Import a GeoJSON file. Draw places, borders and routes as shapes you can edit.</span
+                    role="tooltip"
+                    >Import a GeoJSON collection of Polygon and MultiPolygon features only. Draw points and lines on
+                    editable layers afterward.</span
                   ></span>
               </div>
               <div class="map-provider-row">
@@ -1690,7 +1692,8 @@ function observePanel(panel: HTMLElement) {
                         ><span class="map-help-wrapper"
                           ><button type="button" class="map-help" aria-label="Help for Import vector map">?</button
                           ><span class="map-help-tooltip" role="tooltip"
-                            >Import a GeoJSON file. Draw places, borders and routes as shapes you can edit.</span
+                            >Import a GeoJSON collection of Polygon and MultiPolygon features only. Draw points and
+                            lines on editable layers afterward.</span
                           ></span>
                       </div>
                       <div class="map-provider-row">
@@ -2770,7 +2773,8 @@ function observePanel(panel: HTMLElement) {
                 >{:else}{#each loc.mapLocations as location (location.id)}<div class="map-location-row">
                     <div>
                       <strong>{location.label || location.role}</strong><small
-                        >{location.role} · {location.mapEntityId.slice(0, 8)}{#if location.resolution === "unresolved"}
+                        >{location.role} · {location.mapName ||
+                          "Unavailable map"}{#if location.resolution === "unresolved"}
                           · <span class="map-unresolved-badge">Unresolved</span>{/if}</small>
                     </div>
                     <div>

@@ -15,6 +15,12 @@ import {
 import { createBrokerEditorHost, SHARED_ASSET_READ_METHOD } from "../src/lib/editor/broker-host.ts";
 import fs from "node:fs";
 
+// Sticky grid headers must stay below the surrounding sticky action bar.
+assert.match(
+  fs.readFileSync("packages/modules/language/src/editor/parts/ParadigmGrid.svelte", "utf8"),
+  /\.grammar-paradigm\s*\{[^}]*isolation: isolate/,
+);
+
 // The webview raises the SDK's 256 KiB response limit, so large lexicons and long documents load.
 assert.match(
   fs.readFileSync("packages/modules/language/src/plugin-main.ts", "utf8"),

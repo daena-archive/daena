@@ -2297,6 +2297,8 @@ function removeCustomTemplate(id: string) {
           <AlertTriangle size={13} strokeWidth={1.8} aria-hidden="true" />
           <strong>Preview failed</strong>
           <span>{previewError}</span>
+        {:else if message.startsWith("Could")}
+          <span class="save-message error" role="alert">{message}</span>
         {:else if fieldFormDirty}
           <strong>Unsaved field edits</strong>
           <span>Choose Save or Cancel in the field editor before switching sections or saving the schema.</span>
@@ -2305,10 +2307,7 @@ function removeCustomTemplate(id: string) {
           <strong>Unsaved changes</strong>
           <span>Review types, fields, and templates before saving.</span>
         {:else if message}
-          <span class="save-message" class:error={message.startsWith("Could")}>
-            {#if message.startsWith("Could")}<AlertTriangle size={13} strokeWidth={1.8} aria-hidden="true" />{/if}
-            {message}
-          </span>
+          <span class="save-message">{message}</span>
         {:else}
           <Check size={13} strokeWidth={2} aria-hidden="true" />
           <span>All changes saved to the project overlay.</span>

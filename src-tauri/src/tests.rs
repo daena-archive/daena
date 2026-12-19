@@ -4756,7 +4756,16 @@ fn bundled_lore_creation_uses_stored_overlay_after_clean_rebuild() {
     project
         .set_module_enabled("daena.writing".into(), false)
         .unwrap();
-    project.set_module_schema_overlay("daena.lore".into(),Some(serde_json::json!({"version":1,"customFields":[{"key":"retired","label":"Retired","type":"boolean","entityTypes":["daena.lore:person"]},{"key":"harbormaster","label":"Harbormaster","type":"text","entityTypes":["daena.lore:place"]}]}))).unwrap();
+    let overlay = serde_json::json!({
+        "version": 1,
+        "customFields": [
+            {"key":"retired","label":"Retired","type":"boolean"},
+            {"key":"harbormaster","label":"Harbormaster","type":"text","entityTypes":["daena.lore:place"]}
+        ]
+    });
+    project
+        .set_module_schema_overlay("daena.lore".into(), Some(overlay))
+        .unwrap();
     sync_project_usage(project, &mut host.lock().unwrap()).unwrap();
     let mut ids = Vec::new();
     for (name, kind, key, value) in [
@@ -4786,14 +4795,47 @@ fn bundled_lore_creation_uses_stored_overlay_after_clean_rebuild() {
         assert_eq!(create(&mut core)["id"], entry["id"]);
         ids.push((entry["id"].as_str().unwrap().to_owned(), key, value));
     }
-    core.project(trusted_shell())
+    let project = core.project(trusted_shell()).unwrap();
+    let mut raw = project
+        .module_schema_overlay("daena.lore")
         .unwrap()
-        .flush_checkpoint("test overlay")
         .unwrap();
+    raw["customFields"][0]["entityTypes"] = serde_json::json!(["daena.lore:person"]);
+    let package =
+        daena_plugin_api::parse_manifest(include_str!("../../packages/modules/lore/manifest.json"))
+            .unwrap();
+    let preview = project
+        .preview_module_schema_overlay(
+            "daena.lore",
+            &package,
+            &daena_plugin_api::parse_module_overlay(&raw).unwrap(),
+        )
+        .unwrap();
+    assert!(preview.ok && preview.requires_acknowledgement);
+    let revision = project
+        .revision_for_module_schema_overlay("daena.lore")
+        .unwrap();
+    project
+        .set_module_schema_overlay_with_request(
+            "daena.lore".into(),
+            Some(raw),
+            Some(&revision),
+            Some(&uuid::Uuid::new_v4().to_string()),
+        )
+        .unwrap();
+    project.flush_checkpoint("test overlay").unwrap();
     drop(core);
     drop(host);
     std::fs::remove_dir_all(root.join(".daena")).unwrap();
     let rebuilt = ProjectStore::open_directory(&root).unwrap();
+    let overlay = rebuilt
+        .module_schema_overlay("daena.lore")
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        overlay["customFields"][0]["entityTypes"],
+        serde_json::json!(["daena.lore:person"])
+    );
     let mut restarted = bundled_plugin_host(new_shared_core()).unwrap();
     sync_project_usage(&rebuilt, &mut restarted).unwrap();
     for id in ["daena.lore", "daena.language"] {
@@ -4811,6 +4853,109 @@ fn bundled_lore_creation_uses_stored_overlay_after_clean_rebuild() {
     }
     drop(restarted);
     drop(rebuilt);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn bundled_houses_mutations_use_the_stored_edge_and_default_grants() {
+    let root = std::env::temp_dir().join(format!("daena-house-edge-{}", uuid::Uuid::new_v4()));
+    let mut core = CoreService::new();
+    core.open_directory(trusted_shell(), &root).unwrap();
+    let host = ai_test_host();
+    let project = core.project(trusted_shell()).unwrap();
+    let project_id = project.info().unwrap().root;
+    sync_project_usage(project, &mut host.lock().unwrap()).unwrap();
+    let person = |name: &str| {
+        project
+            .create_entity(CreateEntity {
+                name: name.into(),
+                entity_type: Some("daena.lore:person".into()),
+            })
+            .unwrap()
+    };
+    let ari = person("Ari");
+    let bo = person("Bo");
+    let payload = serde_json::json!({"ids":[ari.id,bo.id]});
+    host.lock()
+        .unwrap()
+        .authorize_bundled("daena.houses", &project_id, "entity.getMany", payload)
+        .unwrap();
+    let data = serde_json::json!({"source_id":ari.id,"target_id":bo.id,"relationship_type":"family_parent_of","expectedRevision":ari.revision,"metadata":r#"{"kind":"biological"}"#});
+    host.lock()
+        .unwrap()
+        .authorize_bundled(
+            "daena.houses",
+            &project_id,
+            "relationship.create",
+            data.clone(),
+        )
+        .unwrap();
+    let edge = dispatch_module_rpc(
+        &mut core,
+        Some("daena.houses"),
+        None,
+        None,
+        "relationship.create",
+        data,
+        None,
+    )
+    .unwrap();
+    let mut update = serde_json::json!({"id":edge["id"],"expectedRevision":edge["revision"],"metadata":r#"{"kind":"adoptive","notes":"Spring festival"}"#});
+    update["__stored_relationship_type"] = serde_json::json!("fake");
+    assert!(mutate_bundled_relationship(
+        &mut core,
+        &host,
+        &project_id,
+        "daena.lore",
+        "relationship.update",
+        update.clone(),
+        None
+    )
+    .is_err());
+    let saved = mutate_bundled_relationship(
+        &mut core,
+        &host,
+        &project_id,
+        "daena.houses",
+        "relationship.update",
+        update,
+        None,
+    )
+    .unwrap();
+    assert!(saved["metadata"]
+        .as_str()
+        .unwrap()
+        .contains("Spring festival"));
+    core.project(trusted_shell())
+        .unwrap()
+        .flush_checkpoint("family")
+        .unwrap();
+    drop(core);
+    std::fs::remove_dir_all(root.join(".daena")).unwrap();
+    let mut core = CoreService::new();
+    core.open_directory(trusted_shell(), &root).unwrap();
+    let id = edge["id"].as_str().unwrap().to_owned();
+    let stored = core
+        .project(trusted_shell())
+        .unwrap()
+        .relationship(id.clone())
+        .unwrap();
+    assert!(stored.metadata.contains("adoptive"));
+    let delete = serde_json::json!({"id":id,"expectedRevision":stored.revision,"relationship_type":"family_parent_of"});
+    mutate_bundled_relationship(
+        &mut core,
+        &host,
+        &project_id,
+        "daena.houses",
+        "relationship.delete",
+        delete,
+        None,
+    )
+    .unwrap();
+    let project = core.project(trusted_shell()).unwrap();
+    assert!(project.relationship(id).is_err());
+    assert_eq!(project.list_entities().unwrap().len(), 2);
+    drop(core);
     std::fs::remove_dir_all(root).unwrap();
 }
 

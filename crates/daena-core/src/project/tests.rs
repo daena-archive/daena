@@ -1246,6 +1246,75 @@ fn recovery_copy_restores_assets_rotates_epoch_and_rebuilds_without_runtime() {
 }
 
 #[test]
+fn recovery_copy_rescues_damaged_assets_without_touching_originals() {
+    let (root, mut store, id) = protected_checkpoint_fixture();
+    let out = root.with_extension("copies");
+    let asset = store
+        .register_asset_bytes_with_options(
+            upload_input(&id, "source.txt", "text/plain"),
+            b"verified".to_vec(),
+            None,
+            None,
+        )
+        .unwrap();
+    store.flush_checkpoint("before damage").unwrap();
+    let backup = PathBuf::from(store.recovery_backup_to(&out).unwrap());
+    let runtime = runtime_asset_path(&root, &asset.content_hash).unwrap();
+    let portable = root.join(&asset.path);
+    let epoch = store.database_epoch().to_string();
+    for missing in [false, true] {
+        if missing {
+            std::fs::remove_file(&runtime).unwrap();
+            std::fs::remove_file(&portable).unwrap();
+        } else {
+            std::fs::write(&runtime, "damaged").unwrap();
+        }
+        let original = canonical_files(&root);
+        assert!(store.restore_recovery_backup(&backup).is_err());
+        let review = store.review_checkpoint().unwrap();
+        assert!(review.local_error.is_some() && review.external_error.is_some());
+        let copy = PathBuf::from(store.restore_recovery_copy(&backup).unwrap());
+        assert_ne!(copy, root);
+        assert!(!copy.join(".daena").exists());
+        let recovered = ProjectStore::open_directory(&copy).unwrap();
+        assert_ne!(recovered.database_epoch(), epoch);
+        assert_eq!(
+            recovered.asset_bytes(asset.id.clone()).unwrap(),
+            b"verified"
+        );
+        assert_eq!(
+            recovered.list_documents(id.clone()).unwrap()[0].body.trim(),
+            "Original"
+        );
+        recovered.flush_checkpoint("recovered copy").unwrap();
+        drop(recovered);
+        std::fs::remove_dir_all(copy.join(".daena")).unwrap();
+        let rebuilt = ProjectStore::open_directory(&copy).unwrap();
+        assert_eq!(rebuilt.asset_bytes(asset.id.clone()).unwrap(), b"verified");
+        drop(rebuilt);
+        std::fs::remove_dir_all(copy).unwrap();
+        assert_eq!(canonical_files(&root), original);
+        assert_eq!(store.database_epoch(), epoch);
+        if missing {
+            assert!(!runtime.exists() && !portable.exists());
+        } else {
+            assert_eq!(std::fs::read(&runtime).unwrap(), b"damaged");
+        }
+    }
+    std::fs::write(
+        backup
+            .join("assets")
+            .join(asset_digest(&asset.content_hash).unwrap()),
+        "bad",
+    )
+    .unwrap();
+    assert!(store.restore_recovery_copy(&backup).is_err());
+    drop(store);
+    std::fs::remove_dir_all(root).unwrap();
+    std::fs::remove_dir_all(out).unwrap();
+}
+
+#[test]
 fn recovery_copy_rejects_corruption_missing_assets_and_failed_publication() {
     let (root, mut store, id) = protected_checkpoint_fixture();
     let out = root.with_extension("copies");
@@ -1593,6 +1662,97 @@ fn portable_backup_flushes_pending_runtime_changes_before_serializing() {
     drop(store);
     std::fs::remove_dir_all(root).unwrap();
     std::fs::remove_dir_all(backup_dir).unwrap();
+}
+
+#[test]
+fn portable_backup_restore_archives_clean_target_and_fences_previous_requests() {
+    let (root, mut store, id) = protected_checkpoint_fixture();
+    let out = root.with_extension("copies");
+    let entry = store
+        .create_entity(CreateEntity {
+            name: "Blank".into(),
+            entity_type: None,
+        })
+        .unwrap();
+    let backup = store.portable_backup_to(&out).unwrap();
+    let epoch = store.database_epoch().to_string();
+    let revision = store.list_documents(id.clone()).unwrap()[0]
+        .revision
+        .clone();
+    let request = Uuid::new_v4().to_string();
+    let save = SaveEntry {
+        document: SaveDocument {
+            entity_id: entry.id.clone(),
+            body: "Later".into(),
+            format: None,
+        },
+        fields: vec![],
+    };
+    store
+        .save_entry_with_options(save.clone(), Some(""), Some(&request))
+        .unwrap();
+    let generation = store.flush_checkpoint("clean before restore").unwrap();
+    let backups = root.join(".daena/backups");
+    std::fs::remove_dir(&backups).unwrap();
+    std::fs::write(&backups, "unavailable").unwrap();
+    assert!(store.restore(backup.clone()).is_err());
+    assert_eq!(store.database_epoch(), epoch);
+    assert!(store.entry_save_receipt(&request).unwrap().is_some());
+    std::fs::remove_file(&backups).unwrap();
+    store.restore(backup).unwrap();
+    let archive = std::fs::read_dir(&backups)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    assert!(archive.join("recovery.json").exists());
+    assert_ne!(store.database_epoch(), epoch);
+    assert_ne!(
+        store.list_documents(id.clone()).unwrap()[0].revision,
+        revision
+    );
+    assert!(store.flush_checkpoint("restored").unwrap() > generation);
+    drop(store);
+    let mut store = ProjectStore::open_directory(&root).unwrap();
+    assert!(store.entry_save_receipt(&request).unwrap().is_none());
+    assert!(matches!(
+        store.save_entry_with_options(save, Some(""), Some(&request)),
+        Err(CoreError::Conflict(_))
+    ));
+    assert!(store.list_documents(entry.id.clone()).unwrap().is_empty());
+    let payload = store.export_json().unwrap();
+    let restore = Uuid::new_v4().to_string();
+    // A busy destination rejects the final copy, including its new epoch
+    // and receipt. The exact same request must still be able to commit.
+    let before = store.database_epoch().to_string();
+    store
+        .connection
+        .execute_batch("BEGIN; SELECT * FROM runtime_meta;")
+        .unwrap();
+    assert!(store
+        .restore_payload_with_request(&payload, Some(&restore))
+        .is_err());
+    store.connection.execute_batch("ROLLBACK").unwrap();
+    assert_eq!(store.database_epoch(), before);
+    assert_eq!(store.export_json().unwrap(), payload);
+    store
+        .restore_payload_with_request(&payload, Some(&restore))
+        .unwrap();
+    assert_ne!(store.database_epoch(), before);
+    let next = store.database_epoch().to_string();
+    store
+        .restore_payload_with_request(&payload, Some(&restore))
+        .unwrap();
+    assert_eq!(store.database_epoch(), next);
+    assert!(store
+        .restore_payload_with_request("{}", Some(&restore))
+        .is_err());
+    store.restore_recovery_backup(archive).unwrap();
+    assert_eq!(store.list_documents(entry.id).unwrap()[0].body, "Later");
+    drop(store);
+    std::fs::remove_dir_all(root).unwrap();
+    std::fs::remove_dir_all(out).unwrap();
 }
 
 #[test]
@@ -2097,6 +2257,21 @@ fn git_show_tree_filters_to_canonical_paths_and_reset_moves_head() {
         body.contains("formatVersion") || body.contains("format_version") || body.contains("name")
     );
 
+    // A blocked archive must fail before Git moves HEAD or changes files.
+    let backups = root.join(".daena/backups");
+    std::fs::remove_dir(&backups).unwrap();
+    std::fs::write(&backups, "occupied").unwrap();
+    let files = canonical_files(&root);
+    assert!(store.git_reset_hard(&base).is_err());
+    assert!(store
+        .git_rev_parse("HEAD")
+        .unwrap()
+        .unwrap()
+        .starts_with(&later));
+    assert_eq!(canonical_files(&root), files);
+    assert_eq!(store.sync_summary().unwrap().state, "clean");
+    std::fs::remove_file(&backups).unwrap();
+
     let reset = store.git_reset_hard(&base).unwrap();
     assert_eq!(
         reset.current_head.as_deref(),
@@ -2105,6 +2280,27 @@ fn git_show_tree_filters_to_canonical_paths_and_reset_moves_head() {
     assert!(!reset.diverged_from_upstream);
     let entities = store.list_entities().unwrap();
     assert!(entities.iter().all(|entity| entity.name != "Later entity"));
+    // Block the candidate after reset. Neither a flush nor a restart may
+    // overwrite the new checkout with the previous runtime.
+    let candidate = root.join(".daena/index.sqlite.next");
+    std::fs::create_dir(&candidate).unwrap();
+    assert!(store.git_reset_hard(&later).is_err());
+    assert!(store
+        .git_rev_parse("HEAD")
+        .unwrap()
+        .unwrap()
+        .starts_with(&later));
+    assert_eq!(store.sync_summary().unwrap().state, "failed");
+    let checkout = canonical_files(&root);
+    assert!(store.flush_checkpoint("failed import").is_err());
+    assert_eq!(canonical_files(&root), checkout);
+    assert_eq!(store.list_entities().unwrap().len(), entities.len());
+    std::fs::remove_dir(&candidate).unwrap();
+    drop(store);
+    let store = ProjectStore::open_directory(&root).unwrap();
+    assert!(store.flush_checkpoint("reopen failed import").is_err());
+    assert_eq!(canonical_files(&root), checkout);
+    drop(store);
     std::fs::remove_dir_all(root).unwrap();
 }
 
@@ -2167,6 +2363,12 @@ fn git_remote_recovery_restores_upstream_and_force_pushes_with_lease() {
         .unwrap();
     assert!(squashed.diverged_from_upstream);
     assert_ne!(squashed.current_head.as_deref(), Some(later.as_str()));
+    let backups = root.join(".daena/backups");
+    std::fs::remove_dir(&backups).unwrap();
+    std::fs::write(&backups, "occupied").unwrap();
+    assert!(store.git_restore_from_upstream().is_err());
+    assert_eq!(store.git_rev_parse("HEAD").unwrap(), squashed.current_head);
+    std::fs::remove_file(&backups).unwrap();
     let restored = store.git_restore_from_upstream().unwrap();
     assert_eq!(restored.current_head.as_deref(), Some(later.as_str()));
     assert!(store
@@ -6139,7 +6341,10 @@ fn portable_guard_allows_checkout_but_never_removes_loose_assets() {
     // Simulate an older checkpoint that included unreferenced files.
     let extra = root.join("assets/files/unrelated.txt");
     std::fs::write(&extra, b"loose asset").unwrap();
-    store.install_checkpoint_manifest(&root, 0).unwrap();
+    let checkpoint = crate::storage::build_checkpoint_manifest(&root, 0).unwrap();
+    store
+        .install_checkpoint_manifest_value(&root, 0, &checkpoint)
+        .unwrap();
     let error = store.flush_checkpoint("legacy inventory").unwrap_err();
     assert!(error.to_string().contains("unreferenced file"), "{error}");
     assert_eq!(std::fs::read(extra).unwrap(), b"loose asset");

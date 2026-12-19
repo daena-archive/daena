@@ -3,12 +3,17 @@ import RichTextEditor from "$lib/editor/RichTextEditor.svelte";
 
 let { onChange }: { onChange: (entityId: string, value: string) => void } = $props();
 let shown = $state(true);
+let editable = $state(true);
 let entityId = $state("A");
 let documents = $state<Record<string, string>>({ A: "", B: "" });
 let editorRef: RichTextEditor | undefined = $state();
 
 export function setShown(next: boolean) {
   shown = next;
+}
+
+export function setEditable(next: boolean) {
+  editable = next;
 }
 
 export function setEntity(next: string) {
@@ -28,6 +33,6 @@ function handleChange(next: string) {
 
 {#if shown}
   {#key entityId}
-    <RichTextEditor bind:this={editorRef} value={documents[entityId]} onChange={handleChange} />
+    <RichTextEditor bind:this={editorRef} {editable} value={documents[entityId]} onChange={handleChange} />
   {/key}
 {/if}

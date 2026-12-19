@@ -400,6 +400,31 @@ impl ProjectStore {
         Ok(repository)
     }
 
+    fn reset_and_import(&mut self, target: &str) -> Result<ExternalChangeReport, CoreError> {
+        self.with_export_paused(|store| {
+            let root = store.project_root()?.to_owned();
+            let archive = store.archive_current_runtime()?;
+            let (previous, _) = store.trusted_checkpoint(&root)?;
+            let generation = store.content_generation()?;
+            if previous.content_generation != generation {
+                return Err(CoreError::Conflict("Project changed before Git reset. Retry after saving.".into()));
+            }
+            // A crash or failed candidate import after Git moves HEAD must
+            // leave the old digest authoritative and force review on reopen.
+            store.connection.execute(
+                "UPDATE runtime_meta SET export_error='Git reset pending checkpoint import. Review portable files.' WHERE key='runtime'",
+                [],
+            )?;
+            let reset = store.run_git(&["reset", "--hard", target])?;
+            if !reset.status.success() {
+                return Err(CoreError::Git(String::from_utf8_lossy(&reset.stderr).trim().into()));
+            }
+            let marker = crate::sync::hash_path(&root, crate::storage::CHECKPOINT_MANIFEST_FILE)?;
+            let checkpoint = crate::storage::build_checkpoint_manifest(&root, generation)?;
+            store.install_import_quiesced(checkpoint, marker, archive)
+        })
+    }
+
     pub fn git_reset_hard(&mut self, hash: &str) -> Result<GitResetResult, CoreError> {
         if !self.git_status()?.repository {
             return Err(CoreError::Git("project is not a git repository".into()));
@@ -424,20 +449,7 @@ impl ProjectStore {
             )));
         }
         let upstream_before = self.git_upstream()?;
-        let reset = self.run_git(&["reset", "--hard", hash])?;
-        if !reset.status.success() {
-            return Err(CoreError::Git(
-                String::from_utf8_lossy(&reset.stderr).trim().into(),
-            ));
-        }
-        let root = self.project_root()?.to_path_buf();
-        let generation: Generation = self.connection.query_row(
-            "SELECT content_generation FROM runtime_meta WHERE key='runtime'",
-            [],
-            |row| row.get(0),
-        )?;
-        self.install_checkpoint_manifest(&root, generation)?;
-        let rebuild = self.import_checkpoint()?;
+        let rebuild = self.reset_and_import(hash)?;
         let current_head = self.git_rev_parse("HEAD")?;
         let upstream = self.git_upstream()?.or(upstream_before);
         let diverged_from_upstream = match (&upstream, &current_head) {
@@ -480,20 +492,7 @@ impl ProjectStore {
             ));
         }
         let upstream_ref = format!("{}/{}", upstream.remote, upstream.branch);
-        let reset = self.run_git(&["reset", "--hard", &upstream_ref])?;
-        if !reset.status.success() {
-            return Err(CoreError::Git(
-                String::from_utf8_lossy(&reset.stderr).trim().into(),
-            ));
-        }
-        let root = self.project_root()?.to_path_buf();
-        let generation: Generation = self.connection.query_row(
-            "SELECT content_generation FROM runtime_meta WHERE key='runtime'",
-            [],
-            |row| row.get(0),
-        )?;
-        self.install_checkpoint_manifest(&root, generation)?;
-        let rebuild = self.import_checkpoint()?;
+        let rebuild = self.reset_and_import(&upstream_ref)?;
         let current_head = self.git_rev_parse("HEAD")?;
         let upstream = self.git_upstream()?;
         Ok(GitResetResult {

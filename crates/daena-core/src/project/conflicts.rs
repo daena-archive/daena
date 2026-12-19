@@ -119,6 +119,38 @@ impl ProjectStore {
         Ok(dir)
     }
 
+    pub(super) fn write_portable_copy(
+        &self,
+        dir: &Path,
+        source: &Path,
+        manifest: &storage::ProjectManifest,
+        snapshot: &ProjectSnapshot,
+        generation: Generation,
+    ) -> Result<(), CoreError> {
+        Self::render_checkpoint(dir, manifest, snapshot)?;
+        let mut copied = BTreeSet::new();
+        for asset in &snapshot.assets {
+            if !asset.path.starts_with("assets/") {
+                return Err(CoreError::Validation("Invalid asset path".into()));
+            }
+            if copied.insert(&asset.path) {
+                copy_file(
+                    &normalized_project_path(
+                        source,
+                        &super::recovery::asset_path(&asset.content_hash)?,
+                    )?,
+                    dir,
+                    &asset.path,
+                )?;
+            }
+        }
+        let saved = storage::build_checkpoint_manifest(dir, generation)?;
+        storage::FilesystemRepository::open(dir)?
+            .scan_with_project_records(&self.project_record_collections)?;
+        storage::validate_checkpoint(dir, &saved)?;
+        storage::write_checkpoint_manifest(dir, &saved)
+    }
+
     pub fn review_checkpoint(&self) -> Result<CheckpointReview, CoreError> {
         let root = self.project_root()?;
         let batch = crate::sync::SyncExporter::begin(root, &Uuid::new_v4().to_string())?;
@@ -206,6 +238,24 @@ impl ProjectStore {
                     path: path.clone(),
                     local: preview(&stage, left, &mut budget)?,
                     external: preview(root, right, &mut budget)?,
+                });
+            }
+        }
+        // Both choices require a complete archive of the local version.
+        // Don't offer an action that cannot preserve the author's data.
+        for asset in &snapshot.assets {
+            let path = normalized_project_path(
+                root,
+                &format!(".daena/assets/{}", asset_digest(&asset.content_hash)?),
+            )?;
+            if !matches!(streamed_file_digest(&path), Ok((hash, size)) if hash == asset.content_hash && size == asset.size)
+            {
+                let message = format!("Runtime bytes for {} are missing or damaged. Use Restore as separate project in Project Center with a verified recovery backup.", asset.path);
+                return Ok(CheckpointReview {
+                    token,
+                    differences,
+                    local_error: Some(message.clone()),
+                    external_error: Some(message),
                 });
             }
         }
@@ -300,25 +350,13 @@ impl ProjectStore {
         let local = archive.join("local");
         let snapshot = self.export_snapshot()?;
         let manifest = self.runtime_project_manifest()?;
-        Self::render_checkpoint(&local, &manifest, &snapshot)?;
-        let mut copied = BTreeSet::new();
-        for asset in &snapshot.assets {
-            if !asset.path.starts_with("assets/") {
-                return Err(CoreError::Validation("Invalid asset path".into()));
-            }
-            if copied.insert(&asset.path) {
-                copy_file(
-                    &runtime_asset_path(&root, &asset.content_hash)?,
-                    &local,
-                    &asset.path,
-                )?;
-            }
-        }
-        let saved = storage::build_checkpoint_manifest(&local, generation)?;
-        storage::FilesystemRepository::open(&local)?
-            .scan_with_project_records(&self.project_record_collections)?;
-        storage::validate_checkpoint(&local, &saved)?;
-        storage::write_checkpoint_manifest(&local, &saved)?;
+        self.write_portable_copy(
+            &local,
+            &root.join(".daena"),
+            &manifest,
+            &snapshot,
+            generation,
+        )?;
         if self.content_generation()? != generation
             || crate::sync::hash_path(&root, MARKER)? != marker
         {

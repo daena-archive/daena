@@ -1414,6 +1414,17 @@ pub(super) async fn project_recovery_backup(
 }
 
 #[tauri::command]
+pub(super) async fn project_restore_recovery_copy(
+    state: tauri::State<'_, SharedCore>,
+    path: String,
+) -> Result<String, String> {
+    with_core(state, move |core| {
+        core.project(trusted_shell())?.restore_recovery_copy(path)
+    })
+    .await
+}
+
+#[tauri::command]
 pub(super) async fn project_restore_recovery_backup(
     state: tauri::State<'_, SharedCore>,
     plugins: tauri::State<'_, SharedPluginHost>,

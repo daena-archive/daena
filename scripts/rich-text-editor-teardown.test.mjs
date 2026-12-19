@@ -104,6 +104,16 @@ for (const focused of [true, false]) {
   });
 }
 
+await scenario("watcher disables editing during a pending debounce", async () => {
+  const { editor, handle } = mountEditor(harness.mountRunesParent);
+  editor.commands.insertContent("Last keystrokes");
+  harness.flushSync(() => handle.setEditable(false));
+  assert.equal(editor.isEditable, false);
+  await wait(DEBOUNCE_WAIT_MS);
+  handle.flushEditor();
+  assert.deepEqual(records, [{ entityId: "A", value: "Last keystrokes\n" }]);
+});
+
 const contexts = {};
 for (const [parentKind, mountParent] of [
   ["runes parent", harness.mountRunesParent],

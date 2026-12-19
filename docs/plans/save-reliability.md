@@ -258,6 +258,27 @@ Verification re-reads stored bytes and holds the project writer. Phase 4
 should measure this cost before reducing any checks. Filesystem writes
 after final verification remain possible.
 
+## Cross-phase review before Phase 4
+
+The review reproduced five failures across Phases 1–3. Keep these checks
+when changing save scheduling, receipt retention or checkpoint validation.
+
+| Risk | Regression and acceptance result |
+| --- | --- |
+| SAVE-01, SAVE-02 | Disabling a rendered editor during debounce delivered the final text once. With watcher diagnostics active, the store retained that text, refused departure and saved it exactly once when review permitted the runtime write. |
+| SAVE-04 | A title changed twice while the document stayed the same. Overwrite refreshed the saved value, then detected a deletion. Only a new decision wrote the draft. An unrelated field kept its earlier revision. |
+| SAVE-02, SAVE-08 | An unavailable archive blocked both Git reset and upstream restore before HEAD moved. Blocking database preparation after reset left the checkout intact through flush and reopen. The earlier false clean state could silently reverse the reset. |
+| SAVE-05, SAVE-10 | Restoring a portable folder over a clean project preserved a usable rollback archive. Reopen rejected an old first-write request for a now absent document. A busy SQLite destination left the epoch unchanged and permitted the same restore request on retry. |
+| SAVE-05, SAVE-12 | Corrupt runtime bytes or missing bytes in both original locations prevented a safe in-place restore. A verified backup produced a separate project with the original text and attachment. Its files rebuilt after removing `.daena/` in the disposable copy. Damaging the backup itself prevented recovery. |
+
+The [editor](../storage/STORAGE.md#editor-saves), [Git](../storage/STORAGE.md#8-git-backups-plugins-and-derived-data)
+and [backup](../storage/STORAGE.md#portable-and-recovery-backups) contracts
+describe the resulting behavior. Rendered Project Center checks cover the
+separate recovery action and its success and error messages. Repeat the
+complete folder selection and reopen workflow in packaged desktop builds
+under Phase 5. A project that cannot open or lacks readable project
+metadata still needs independent recovery. Preserve its original directory.
+
 ## Phase 4 — Reduce save and checkpoint cost
 
 After correctness checks are in place, measure document acknowledgement,
@@ -272,7 +293,10 @@ measurements. Measure each verification pass before optimizing it.
 
 Evaluate transactional dirty-path tracking, reuse of verified immutable asset
 hashes, clean barrier shortcuts, indexed membership checks, bounded watcher
-reads and receipt retention. Preserve a full deterministic export as a
+reads and receipt retention. Include the cost of checking runtime assets
+during review, staging a database for snapshot replacement and retaining
+invalidated IDs. Any pruning policy must still reject a delayed first write
+after restore. Preserve a full deterministic export as a
 reference. Compare incremental and full inventories under concurrent edits.
 Proposed targets on representative hardware are p95 below 100 ms for normal
 document saves and below 50 ms for clean barriers, zero unchanged asset bytes

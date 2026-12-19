@@ -339,15 +339,6 @@ impl ProjectStore {
         Ok(())
     }
 
-    pub(crate) fn install_checkpoint_manifest(
-        &self,
-        root: &Path,
-        generation: Generation,
-    ) -> Result<(), CoreError> {
-        let checkpoint = crate::storage::build_checkpoint_manifest(root, generation)?;
-        self.install_checkpoint_manifest_value(root, generation, &checkpoint)
-    }
-
     pub(crate) fn install_checkpoint_manifest_value(
         &self,
         root: &Path,

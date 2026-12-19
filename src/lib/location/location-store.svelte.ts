@@ -415,7 +415,11 @@ export class LocationStore {
   loadedFieldRevisions: Record<string, string> = {};
   loadedStructuredFieldKeys = new Set<string>();
   documentConflict = $state<{ paths: string[]; diagnostics: string[] } | null>(null);
-  conflictDiskBody = $state("");
+  conflictPreview = $state.raw<Awaited<ReturnType<LocationStore["readConflictPreview"]>> | null>(null);
+  conflictChanged = $state(false);
+  get conflictDiskBody() {
+    return this.conflictPreview?.body ?? "";
+  }
 
   // Entity mutations (rename, archive) and their "Saved" chrome.
   entityMutationSnapshot = $state<MutationSnapshot>({ phase: "idle", message: "", detail: "" });
@@ -1026,7 +1030,10 @@ export class LocationStore {
           this.writingLoad.entityId !== this.selected?.id
         )
           return;
-        void this.postWritingMessage(writingConflictMessage(this.writingLoad.entityId, conflict));
+        const message = writingConflictMessage(this.writingLoad.entityId, conflict);
+        if (this.conflictChanged && message.canOverwrite)
+          message.message = "The saved entry changed again. Review the latest changes before overwriting.";
+        void this.postWritingMessage(message);
       });
 
       $effect(() => {
@@ -1202,7 +1209,9 @@ export class LocationStore {
     this.scheduleAutoSave();
   }
   updateDocumentBody = (value: string) => {
-    if (this.selectedLoading || this.selectedLoadError || this.ctx.projectDiagnostics.length > 0) return;
+    // A watcher can disable editing before the editor delivers its last
+    // debounced callback. Diagnostics block persistence, never draft capture.
+    if (this.selectedLoading || this.selectedLoadError) return;
     this.documentBody = value;
     this.markEntryDirty({ document: true });
   };
@@ -1387,14 +1396,16 @@ export class LocationStore {
       if (isRevisionConflict(cause)) {
         this.pendingSave = null;
         try {
-          const documents = await project.listDocuments(entityId);
+          const preview = await this.readConflictPreview(entityId);
           if (!stillSelected()) return false;
-          this.conflictDiskBody = normalizeDocument(documents[0]?.body ?? "", documents[0]?.format);
-        } catch {
+          this.conflictPreview = preview;
+          this.conflictChanged = false;
+          this.documentConflict = { paths: [], diagnostics: [] };
+        } catch (error) {
           if (!stillSelected()) return false;
-          this.conflictDiskBody = "";
+          this.conflictPreview = null;
+          this.documentConflict = { paths: [], diagnostics: [friendlyError(error)] };
         }
-        this.documentConflict = { paths: [], diagnostics: [] };
         this.savedAt = "";
         this.saveError = "";
       } else {
@@ -1592,7 +1603,7 @@ export class LocationStore {
     this.loadedFieldRevisions = {};
     this.loadedStructuredFieldKeys = new Set();
     this.documentConflict = null;
-    this.conflictDiskBody = "";
+    this.conflictPreview = null;
     this.ctx.resetSelectionShellState();
   }
 
@@ -1607,7 +1618,7 @@ export class LocationStore {
     this.documentRevision = 0;
     this.clearDirtyTracking();
     this.documentConflict = null;
-    this.conflictDiskBody = "";
+    this.conflictPreview = null;
     this.savedAt = "";
     this.saveError = "";
   }
@@ -1620,40 +1631,63 @@ export class LocationStore {
     }
   };
 
-  overwriteConflict = async () => {
-    if (!this.selected) return;
+  private async readConflictPreview(entityId: string) {
     const { project } = this.ctx;
+    const [documents, storedFields] = await Promise.all([
+      project.listDocuments(entityId),
+      project.listFields(entityId),
+    ]);
+    const fields = this.ctx
+      .definitions()
+      .filter((definition) => this.dirtyFieldKeys.has(definition.key))
+      .map((definition) => {
+        const namespace = this.ctx.namespaceForField(definition);
+        const stored = storedFields.find((field) => field.namespace === namespace && field.key === definition.key);
+        return {
+          key: fieldRevisionKey(namespace, definition.key),
+          label: definition.label,
+          revision: stored?.revision ?? "",
+          value: stored ? JSON.stringify(stored.value) : "(absent)",
+          structured: isStructuredFieldValue(stored?.value),
+        };
+      });
+    return {
+      body: normalizeDocument(documents[0]?.body ?? "", documents[0]?.format),
+      revision: documents[0]?.revision ?? "",
+      fields,
+    };
+  }
+
+  overwriteConflict = async () => {
+    const reviewed = this.conflictPreview;
+    if (!this.selected || !reviewed || !this.documentConflict || this.documentConflict.diagnostics.length) return;
     const entityId = this.selected.id;
     const selection = this.selectedLoadToken;
     const revision = this.documentRevision;
-    const current = () => selection === this.selectedLoadToken && this.selected?.id === entityId;
+    const current = () =>
+      selection === this.selectedLoadToken && this.selected?.id === entityId && this.conflictPreview === reviewed;
     try {
-      const [documents, storedFields] = await Promise.all([
-        project.listDocuments(entityId),
-        project.listFields(entityId),
-      ]);
+      const latest = await this.readConflictPreview(entityId);
       if (!current() || revision !== this.documentRevision) return;
-      const diskBody = normalizeDocument(documents[0]?.body ?? "", documents[0]?.format);
-      if (diskBody !== this.conflictDiskBody) {
-        // The writer changed the text again since the conflict was displayed.
-        this.conflictDiskBody = diskBody;
+      if (
+        latest.revision !== reviewed.revision ||
+        latest.body !== reviewed.body ||
+        JSON.stringify(latest.fields) !== JSON.stringify(reviewed.fields)
+      ) {
+        this.conflictPreview = latest;
+        this.conflictChanged = true;
         return;
       }
-      this.loadedDocumentRevision = documents[0]?.revision ?? "";
-      // Overwrite applies only to the draft. Untouched controls still display
-      // their originally loaded values and must retain those revisions.
-      for (const definition of this.ctx.definitions()) {
-        if (!this.dirtyFieldKeys.has(definition.key)) continue;
-        const namespace = this.ctx.namespaceForField(definition);
-        const key = fieldRevisionKey(namespace, definition.key);
-        const stored = storedFields.find((field) => field.namespace === namespace && field.key === definition.key);
-        if (stored) this.loadedFieldRevisions[key] = stored.revision;
+      this.loadedDocumentRevision = reviewed.revision;
+      // Untouched controls retain their original baselines.
+      for (const { key, revision, structured } of reviewed.fields) {
+        if (revision) this.loadedFieldRevisions[key] = revision;
         else delete this.loadedFieldRevisions[key];
-        if (isStructuredFieldValue(stored?.value)) this.loadedStructuredFieldKeys.add(key);
+        if (structured) this.loadedStructuredFieldKeys.add(key);
         else this.loadedStructuredFieldKeys.delete(key);
       }
       this.documentConflict = null;
-      this.conflictDiskBody = "";
+      this.conflictPreview = null;
       if (!(await this.saveDocument()) && !this.documentConflict && !this.saveError)
         this.documentConflict = { paths: [], diagnostics: ["The draft could not be written as a new revision."] };
     } catch (cause) {

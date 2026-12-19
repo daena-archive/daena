@@ -97,7 +97,7 @@ fn asset_inventory(connection: &Connection) -> Result<Vec<(String, i64)>, CoreEr
     Ok(rows.collect::<Result<_, _>>()?)
 }
 
-fn asset_path(hash: &str) -> Result<String, CoreError> {
+pub(super) fn asset_path(hash: &str) -> Result<String, CoreError> {
     Ok(format!("assets/{}", asset_digest(hash)?))
 }
 
@@ -255,9 +255,59 @@ impl ProjectStore {
         self.with_export_paused(|store| store.restore_verified(path.as_ref()))
     }
 
-    fn restore_verified(&mut self, artifact: &Path) -> Result<(), CoreError> {
+    // Build replacement state away from the writer. A failed projection,
+    // validation or final SQLite copy must leave its epoch and receipts intact.
+    pub(super) fn replace_snapshot(
+        &mut self,
+        snapshot: &ProjectSnapshot,
+        request: &str,
+        fingerprint: &str,
+    ) -> Result<(), CoreError> {
+        let archive = self
+            .root
+            .as_ref()
+            .map(|_| self.archive_current_runtime())
+            .transpose()?;
+        let stage;
+        let candidate = if let Some(path) = &archive {
+            stage = Stage::new(&self.project_root()?.join(".daena"))?;
+            self.recovery_candidate(Path::new(path), &stage)?
+        } else {
+            let mut candidate = Self::in_memory()?;
+            copy_database(&self.connection, &mut candidate.connection)?;
+            candidate
+        };
+        candidate.import_snapshot_with_mode_and_sync_with_request_and_search(
+            snapshot, true, false, None, true,
+        )?;
+        let epoch = Uuid::new_v4().to_string();
+        // Retain only a fence for previous request IDs. An old first-write
+        // request might still match an absent document after restoration.
+        candidate.connection.execute(
+            "UPDATE mutation_receipts SET state='invalidated',result='null',fingerprint='invalidated' WHERE state!='invalidated'", [],
+        )?;
+        candidate.connection.execute(
+            "UPDATE runtime_meta SET database_epoch=?1,content_generation=content_generation+1 WHERE key='runtime'",
+            [&epoch],
+        )?;
+        candidate
+            .begin_mutation_with_fingerprint(request, None, &[], fingerprint)?
+            .commit()?;
+        candidate.verify_index()?;
+        copy_database(&candidate.connection, &mut self.connection)?;
+        self.database_epoch = epoch;
+        if let Some(path) = archive {
+            self.rotate_archives(&path, None);
+        }
+        // with_export_paused resumes the worker after the operation.
+        if self.export_worker.is_none() {
+            self.notify_export_worker()?;
+        }
+        Ok(())
+    }
+
+    fn recovery_candidate(&self, artifact: &Path, stage: &Stage) -> Result<Self, CoreError> {
         let root = self.project_root()?.to_owned();
-        let (previous, marker) = self.trusted_checkpoint(&root)?;
         let marker_path = normalized_project_path(artifact, "recovery.json")?;
         if !marker_path.is_file() {
             return Err(CoreError::Validation(
@@ -265,7 +315,6 @@ impl ProjectStore {
             ));
         }
         let meta: Recovery = storage::read_json(&marker_path)?;
-        let stage = Stage::new(&root.join(".daena"))?;
         copy_file(
             &normalized_project_path(artifact, "index.sqlite")?,
             &stage.0,
@@ -279,8 +328,61 @@ impl ProjectStore {
                 "Recovery database failed verification".into(),
             ));
         }
-        let candidate = Self::open_database(&path, Some(root.clone()), None, false, false)?;
+        let candidate = Self::open_database(&path, Some(root), None, false, false)?;
         verify_recovery(&candidate.connection, artifact)?;
+        let identity = |db: &Connection| {
+            db.query_row(
+                "SELECT project_id FROM runtime_meta WHERE key='runtime'",
+                [],
+                |row| row.get::<_, String>(0),
+            )
+        };
+        if identity(&candidate.connection)? != identity(&self.connection)? {
+            return Err(CoreError::Conflict(
+                "Recovery backup belongs to another project".into(),
+            ));
+        }
+        Ok(candidate)
+    }
+
+    /// Materialize a files-only sibling from the verified backup. Never read
+    /// damaged source assets or acknowledge a changed source inventory.
+    pub fn restore_recovery_copy(&self, artifact: impl AsRef<Path>) -> Result<String, CoreError> {
+        let root = self.project_root()?.canonicalize()?;
+        let parent = root
+            .parent()
+            .ok_or_else(|| CoreError::Validation("Cannot recover a filesystem root".into()))?;
+        let artifact = artifact.as_ref();
+        let stage = Stage::new(parent)?;
+        let candidate = self.recovery_candidate(artifact, &stage)?;
+        let manifest = candidate.runtime_project_manifest()?;
+        let project_id: String = candidate.connection.query_row(
+            "SELECT project_id FROM runtime_meta WHERE key='runtime'",
+            [],
+            |row| row.get(0),
+        )?;
+        if manifest.id != project_id {
+            return Err(CoreError::Conflict(
+                "Project identity changed during recovery".into(),
+            ));
+        }
+        let snapshot = candidate.export_snapshot()?;
+        publish(&root, parent, "recovered", |out, _| {
+            self.write_portable_copy(
+                out,
+                artifact,
+                &manifest,
+                &snapshot,
+                candidate.content_generation()?,
+            )
+        })
+    }
+
+    fn restore_verified(&mut self, artifact: &Path) -> Result<(), CoreError> {
+        let root = self.project_root()?.to_owned();
+        let (previous, marker) = self.trusted_checkpoint(&root)?;
+        let stage = Stage::new(&root.join(".daena"))?;
+        let candidate = self.recovery_candidate(artifact, &stage)?;
         let generation = self
             .content_generation()?
             .max(candidate.content_generation()?)

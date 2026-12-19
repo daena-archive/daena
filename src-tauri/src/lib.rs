@@ -926,6 +926,7 @@ pub fn run() {
             project_export_wiki_page,
             project_recovery_backup,
             project_restore_recovery_backup,
+            project_restore_recovery_copy,
             project_restore,
             project_restore_payload,
             project_rebuild_search,

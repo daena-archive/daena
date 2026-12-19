@@ -5790,6 +5790,7 @@ function locationActions(loc: LocationStore) {
       exportMarkdownProject,
       createRecoveryBackup,
       restoreRecoveryBackup,
+      restoreRecoveryCopy: project.restoreRecoveryCopy,
     },
     entityActions: {
       openEntityEditDialog: (target: Entity | null = loc.selected) => openEntityEditDialog(target, loc),

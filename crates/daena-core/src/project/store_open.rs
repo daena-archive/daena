@@ -622,18 +622,20 @@ impl ProjectStore {
         if let Some(worker) = self.export_worker.take() {
             worker.stop_without_drain()?;
         }
-        let result = self.install_import_quiesced(checkpoint, marker_hash);
+        let result = self
+            .archive_current_runtime()
+            .and_then(|archive| self.install_import_quiesced(checkpoint, marker_hash, archive));
         self.restart_export_worker()?;
         result
     }
 
-    fn install_import_quiesced(
+    pub(super) fn install_import_quiesced(
         &mut self,
         checkpoint: crate::storage::CheckpointManifest,
         marker_hash: Option<String>,
+        archive: String,
     ) -> Result<ExternalChangeReport, CoreError> {
         let root = self.project_root()?.to_owned();
-        let archive = self.archive_current_runtime()?;
         let marker = crate::storage::CHECKPOINT_MANIFEST_FILE;
         let mut batch = crate::sync::SyncExporter::begin(&root, &Uuid::new_v4().to_string())?;
         crate::storage::validate_checkpoint(&root, &checkpoint)?;
@@ -1088,16 +1090,6 @@ impl ProjectStore {
             dirty_count: content.saturating_sub(exported),
             export_error,
         })
-    }
-
-    pub(crate) fn runtime_requires_recovery_archive(&self) -> Result<bool, CoreError> {
-        let (exported, content, export_error): (i64, i64, Option<String>) =
-            self.connection.query_row(
-                "SELECT exported_generation,content_generation,export_error FROM runtime_meta WHERE key='runtime'",
-                [],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-            )?;
-        Ok(export_error.is_some() || exported < content)
     }
 
     pub(crate) fn project_root(&self) -> Result<&Path, CoreError> {

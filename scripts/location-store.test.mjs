@@ -415,7 +415,7 @@ async function openEntry(fixture, id = "a") {
   store.clearDirtyTracking();
   assert.equal(store.dirtyFieldKeys.size, 0);
 
-  // updateDocumentBody ignores edits while a load is running or the project has diagnostics.
+  // Ignore callbacks from the previous selection while loading.
   store.cancelAutoSave();
   store.hasUnsavedChanges = false;
   store.documentRevision = 0;
@@ -424,10 +424,6 @@ async function openEntry(fixture, id = "a") {
   assert.equal(store.documentBody, "body a");
   assert.equal(store.hasUnsavedChanges, false);
   store.selectedLoading = false;
-  fixture.state.projectDiagnostics = ["portable files changed"];
-  store.updateDocumentBody("typed with diagnostics");
-  assert.equal(store.documentBody, "body a");
-  fixture.state.projectDiagnostics = [];
   store.updateDocumentBody("typed");
   assert.equal(store.documentBody, "typed");
   assert.equal(store.hasUnsavedChanges, true);
@@ -1010,6 +1006,63 @@ for (const outcome of ["committed", "rejected", "competitor"]) {
   assert.equal(concurrency.saves.at(-1).document.body, "my draft");
   assert.ok(!Object.values(store.loadedFieldRevisions).includes("unseen"));
   assert.equal(store.hasUnsavedChanges, false);
+  store.destroy();
+}
+{
+  // Watcher diagnostics arrive between typing and the editor debounce.
+  const fixture = createFixture();
+  const { store, state, concurrency } = fixture;
+  await openEntry(fixture);
+  let pending = true;
+  store.editorRef = {
+    flushPendingChanges() {
+      if (pending) store.updateDocumentBody("last keystrokes");
+      pending = false;
+    },
+  };
+  state.projectDiagnostics = ["portable files changed"];
+  assert.equal(await store.flushAutoSave(), false);
+  assert.equal(store.hasUnsavedChanges, true);
+  assert.equal(concurrency.saves.length, 0);
+  assert.equal(store.autoSaveTimer, null);
+  state.projectDiagnostics = []; // The review guard permits a runtime save.
+  assert.equal(await store.flushAutoSave(), true);
+  assert.equal(state.storedDocuments.a, "last keystrokes");
+  assert.equal(concurrency.saves.length, 1);
+  store.destroy();
+}
+{
+  // A second inspector change or deletion needs another decision, even
+  // when the body never changed.
+  const fixture = createFixture();
+  const { store, project, concurrency } = fixture;
+  let title = { namespace: "daena.lore", key: "title", value: "original", revision: "r1" };
+  project.listFields = async () => (title ? [title] : []);
+  const record = project.saveEntry;
+  project.saveEntry = async (payload, options) => {
+    if (payload.fields[0].revision !== (title?.revision ?? "")) throw new Error("revision conflict");
+    return record(payload, options);
+  };
+  await openEntry(fixture);
+  store.fields.title = "mine";
+  store.markEntryDirty({ fieldKey: "title" });
+  title = { ...title, value: "theirs", revision: "r2" };
+  assert.equal(await store.saveDocument(), false);
+  assert.equal(store.conflictPreview.fields[0].revision, "r2");
+  title = { ...title, value: "newer", revision: "r3" };
+  await store.overwriteConflict();
+  assert.equal(store.conflictPreview.fields[0].value, '"newer"');
+  assert.equal(store.conflictChanged, true);
+  assert.equal(concurrency.saves.length, 0);
+  assert.equal(store.hasUnsavedChanges, true);
+  title = null;
+  await store.overwriteConflict();
+  assert.equal(store.conflictPreview.fields[0].value, "(absent)");
+  assert.equal(concurrency.saves.length, 0);
+  await store.overwriteConflict();
+  assert.equal(concurrency.saves[0].fields[0].value, "mine");
+  assert.equal(concurrency.saves[0].fields[0].revision, "");
+  assert.equal(store.documentConflict, null);
   store.destroy();
 }
 {

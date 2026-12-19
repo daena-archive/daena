@@ -82,6 +82,11 @@ for (const outcome of ["cancelled", "failed", "restored"]) {
       section: "data",
       summary: { name: "Test", root: "/project", sync: { state: "clean" } },
       onRecoveryBackup: async () => "/copies/safe",
+      onRestoreRecoveryCopy: async (path) => {
+        assert.equal(path, "/copies/safe");
+        if (outcome === "failed") throw new Error("Corrupt backup");
+        return "/recovered/project";
+      },
       onRestoreRecoveryBackup: async (path) => {
         assert.equal(path, "/copies/safe");
         if (outcome === "failed") throw new Error("Missing asset");
@@ -93,6 +98,11 @@ for (const outcome of ["cancelled", "failed", "restored"]) {
   click("Create recovery backup");
   await new Promise((resolve) => setImmediate(resolve));
   flushSync();
+  click("Restore as separate project");
+  await new Promise((resolve) => setImmediate(resolve));
+  flushSync();
+  assert.equal(document.body.textContent.includes("Corrupt backup"), outcome === "failed");
+  assert.equal(document.body.textContent.includes("/recovered/project"), outcome !== "failed");
   click("Restore recovery backup");
   assert.match(dialogState.current.message, /archive.*portable files/);
   resolveDialog(true);

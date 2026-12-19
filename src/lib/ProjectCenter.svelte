@@ -53,6 +53,7 @@ let {
   onPortableBackup,
   onRecoveryBackup,
   onRestoreRecoveryBackup,
+  onRestoreRecoveryCopy,
   onImportCheckpoint,
   onRebuildIndex,
   onSeedExample,
@@ -82,6 +83,7 @@ let {
   onPortableBackup: () => Promise<string>;
   onRecoveryBackup: () => Promise<string>;
   onRestoreRecoveryBackup: (path: string) => Promise<boolean>;
+  onRestoreRecoveryCopy: (path: string) => Promise<string>;
   onImportCheckpoint: () => Promise<void>;
   onRebuildIndex: () => Promise<void>;
   onSeedExample: () => Promise<void>;
@@ -180,8 +182,18 @@ async function pickRestorePath() {
   }
 }
 
+async function restoreRecoveryCopy() {
+  const source = recoveryPath.trim();
+  if (!source) return;
+  await runAction(async () => {
+    const path = await onRestoreRecoveryCopy(source);
+    actionMessage = `Open the recovered project at ${path}. Your current project is unchanged.`;
+  }, "");
+}
+
 async function restoreRecoveryBackup() {
-  if (!recoveryPath.trim()) return;
+  const source = recoveryPath.trim();
+  if (!source) return;
   const confirmed = await confirmDialog({
     title: "Restore recovery backup?",
     message:
@@ -191,7 +203,7 @@ async function restoreRecoveryBackup() {
   });
   if (!confirmed) return;
   await runAction(async () => {
-    if (await onRestoreRecoveryBackup(recoveryPath.trim())) actionMessage = "Recovery backup restored.";
+    if (await onRestoreRecoveryBackup(source)) actionMessage = "Recovery backup restored.";
   }, "");
 }
 
@@ -380,7 +392,8 @@ async function seedExampleProject() {
             <strong>Restore a recovery backup</strong>
             <p>
               Choose a verified recovery folder for this project containing recovery.json, index.sqlite and any
-              referenced assets. Resolve portable file conflicts first.
+              referenced assets. Restore as a separate project to keep the current one intact, even if its attachments
+              are damaged. To replace this project, resolve portable file conflicts first.
             </p>
           </div>
           <label class="path-field"
@@ -391,11 +404,18 @@ async function seedExampleProject() {
                 class="quiet-button"
                 onclick={() => void pickRestorePath()}><FolderOpen size={14} /> Browse</button>
             </div></label>
-          <button
-            type="button"
-            class="danger-button"
-            disabled={actionBusy || !recoveryPath.trim()}
-            onclick={() => void restoreRecoveryBackup()}>Restore recovery backup</button>
+          <div class="action-row">
+            <button
+              type="button"
+              class="quiet-button"
+              disabled={actionBusy || !recoveryPath.trim()}
+              onclick={() => void restoreRecoveryCopy()}>Restore as separate project</button>
+            <button
+              type="button"
+              class="danger-button"
+              disabled={actionBusy || !recoveryPath.trim()}
+              onclick={() => void restoreRecoveryBackup()}>Restore recovery backup</button>
+          </div>
         </section>
       {:else if section === "extensions"}
         {@render extensions()}

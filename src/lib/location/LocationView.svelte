@@ -346,6 +346,7 @@ interface Props {
     exportMarkdownProject: () => Promise<void>;
     createRecoveryBackup: () => Promise<string>;
     restoreRecoveryBackup: (path: string) => Promise<boolean>;
+    restoreRecoveryCopy: (path: string) => Promise<string>;
   };
   entityActions: {
     openEntityEditDialog: (target?: Entity | null) => Promise<void>;
@@ -667,6 +668,7 @@ function observePanel(panel: HTMLElement) {
       onPortableBackup={administration.createPortableBackup}
       onRecoveryBackup={administration.createRecoveryBackup}
       onRestoreRecoveryBackup={administration.restoreRecoveryBackup}
+      onRestoreRecoveryCopy={administration.restoreRecoveryCopy}
       onImportCheckpoint={administration.importPortableCheckpoint}
       onRebuildIndex={administration.rebuildSearchIndex}
       onSeedExample={administration.seedExample}
@@ -2012,8 +2014,12 @@ function observePanel(panel: HTMLElement) {
                 {#if activeConflict}
                   {#snippet conflictResolutionActions()}<div class="conflict-workbench-actions">
                       {#if !activeConflict.diagnostics.length}<details class="conflict-compare">
-                          <summary>Compare with the currently saved document</summary>
+                          <summary>Compare with the saved document and details</summary>
                           <pre>{loc.conflictDiskBody}</pre>
+                          {#each loc.conflictPreview?.fields ?? [] as field (field.key)}
+                            <strong>{field.label}</strong>
+                            <pre>{field.value}</pre>
+                          {/each}
                         </details>{/if}
                       <div class="conflict-actions">
                         <button class="quiet-button" type="button" onclick={loc.reloadConflict}>Reload disk</button
@@ -2034,7 +2040,9 @@ function observePanel(panel: HTMLElement) {
                       : "This entry changed elsewhere"}
                     message={activeConflict.diagnostics.length
                       ? activeConflict.diagnostics[0]
-                      : "Your unsaved document and details are preserved. Choose how to reconcile them before saving."}
+                      : loc.conflictChanged
+                        ? "The saved entry changed again. Review the updated document and details before overwriting."
+                        : "Your unsaved document and details are preserved. Choose how to reconcile them before saving."}
                     actions={conflictResolutionActions} />
                 {/if}
                 {#if loc.aiRewriteOpen}

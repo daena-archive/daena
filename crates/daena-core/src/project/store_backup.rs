@@ -180,6 +180,7 @@ impl ProjectStore {
         })
     }
 
+    #[cfg(test)]
     pub(crate) fn import_json_with_mode_and_sync_with_request(
         &self,
         payload: &str,
@@ -709,21 +710,19 @@ impl ProjectStore {
         payload: &str,
         request_id: Option<&str>,
     ) -> Result<(), CoreError> {
+        let fingerprint = format!("restore:{}", digest_bytes(payload.as_bytes()));
         if self
-            .committed_mutation::<serde_json::Value>(request_id)?
+            .committed_mutation_with_fingerprint::<serde_json::Value>(
+                request_id,
+                Some(&fingerprint),
+            )?
             .is_some()
         {
             return Ok(());
         }
-        let archive = if self.root.is_some() && self.runtime_requires_recovery_archive()? {
-            Some(self.with_export_paused(|store| store.archive_current_runtime())?)
-        } else {
-            None
-        };
-        self.import_json_with_mode_and_sync_with_request(payload, true, true, request_id)?;
-        if let Some(path) = archive {
-            self.rotate_archives(&path, None);
-        }
-        Ok(())
+        let snapshot: ProjectSnapshot = serde_json::from_str(payload)
+            .map_err(|error| CoreError::Validation(error.to_string()))?;
+        let request = self.request_id(request_id)?;
+        self.with_export_paused(|store| store.replace_snapshot(&snapshot, &request, &fingerprint))
     }
 }

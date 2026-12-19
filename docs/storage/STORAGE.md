@@ -159,8 +159,16 @@ to the shared entry path.
 Direct entry navigation stays on the current entry when input arrives during
 a save or Writing cannot confirm its pending text. This includes clearing a
 date during its first save. Writing retains the revision the editor was
-showing if its text arrives after a same-entry refresh. When conflict text
-changes again before overwrite, the author must review the updated text.
+showing if its text arrives after a same-entry refresh. A portable change
+can disable editing while the rich text editor still has a pending callback.
+That text stays in the draft. Navigation waits until it can be saved during
+[portable review](#reviewing-portable-changes).
+
+An entry conflict shows the saved document and the saved values of edited
+inspector fields, including absent fields. Overwrite checks their revisions
+and values again. If another writer changed the text or changed or removed
+one of those fields, Daena refreshes the comparison and requires another
+decision. Untouched fields keep their original revisions.
 
 Language Overview has its own 800 ms idle timer with a 4.5 second scheduling
 limit after it receives an edit. Its [atomic entry save](../plugins/PLUGIN_PLATFORM.md#canonical-rpc-method-catalog)
@@ -313,7 +321,9 @@ present. Allow disk space for both versions and their attachments. The
 external copy can contain damaged files and may need repair. Copy these
 archives out of `.daena/` before deleting the runtime or moving to another
 computer. Project-level metadata that lives only in `project.json` is shared
-by both views.
+by both views. If damaged runtime attachments prevent archiving the local
+version, both choices are unavailable. Use a verified
+[recovery backup](#portable-and-recovery-backups) to create a separate project.
 
 Plugin backups and pre-migration snapshots read the runtime directly. They
 remain available when an unrelated external edit blocks portable export.
@@ -342,6 +352,13 @@ portable backups, and recovery actions are explicit user operations and use
 typed checkpoint or recovery errors. Runtime databases, runtime indexes,
 plugin grants, installed packages, and sessions remain machine-local.
 
+Hard reset and restore from upstream require a clean checkpoint and a
+verified rollback archive before Git changes the checkout. A failed archive
+leaves HEAD and project files in place. If the checkout changes but import
+fails, Daena keeps the previous runtime and reports a failed checkpoint.
+Review the files before exporting. The checkout may already be at the
+requested commit.
+
 ### Portable and recovery backups
 
 Use a **portable backup** to move a project. Daena pins a clean generation,
@@ -352,6 +369,15 @@ archives and Git history. Choose a destination outside the project.
 A folder restore verifies its inventory when present and reads attachments
 from that folder even when the original project is no longer available.
 
+Replacing a directory project's contents from a portable folder, JSON
+snapshot or plugin rollback creates a verified archive even when the
+target is clean. Allow space for that archive and a working database.
+Replacement advances the generation, changes the database epoch and
+invalidates prior save results. Daena retains old request IDs to reject
+delayed retries, including a first save for a document absent from the
+restored copy. An identical retry of the restore itself can still be
+acknowledged. The runtime then follows the normal checkpoint schedule.
+
 Use a **recovery backup** to return the same project to a committed runtime
 state, including edits still awaiting export. The folder contains a standalone
 `index.sqlite`, a versioned `recovery.json` with the database size and digest,
@@ -360,9 +386,17 @@ together. Either backup uses the application data directory if no folder
 is selected. A failed publication may leave a staging folder or an unconfirmed
 copy. Check the result before removing any source.
 
-Restore requires a compatible open project and an intact portable baseline.
-Resolve external edits first. Daena checks project identity, database
-integrity and asset bytes before replacement. A missing runtime asset can
+In **Project Center → Data & recovery**, choose the recovery folder.
+**Restore as separate project** writes a verified portable folder beside the open project
+and shows its path. Open that folder to rebuild a new runtime. This works
+even when the original attachments are damaged or missing from both stores.
+It requires a compatible open project, readable matching `project.json` and
+space and write access in the parent folder. The open project stays in
+place. Later edits and pending drafts are outside the backup.
+
+**Restore recovery backup** replaces the open project in place and requires
+an intact portable baseline. Resolve external edits first. Daena checks
+project identity, database integrity and asset bytes before replacement. A missing runtime asset can
 be recovered from matching bytes in the backup. Database-only folders
 without `recovery.json` are rejected. Keep their original runtime assets
 and database together for manual recovery. Checksums detect corruption

@@ -1,5 +1,6 @@
 import type { PhysicalGenerationInput } from "$lib/project/types";
 import type { PlanetaryConfiguration } from "./planetary";
+import { changedPlanetFields } from "./mapper-planet";
 
 export type WorldInput = PhysicalGenerationInput & {
   settings: { planetary: PlanetaryConfiguration };
@@ -10,27 +11,7 @@ export interface WorldPreview {
   jobId: string;
   identity: string;
   expiresAt: number;
-}
-
-const planetFields = {
-  axialTiltMilliDeg: "Tilt",
-  rotationPeriodSeconds: "Day length",
-  starLuminosityPpm: "Star brightness",
-  starMassPpm: "Star mass",
-  semiMajorAxisMilliAu: "Orbit distance",
-  eccentricityPpm: "Orbit stretch",
-  retainedHeatCentiC: "Retained heat",
-  bondAlbedoPpm: "Reflectivity",
-  radiusMetres: "Planet size",
-  meanDensityKgM3: "Density",
-  surfacePressurePa: "Pressure",
-  oceanSalinityMgKg: "Salinity",
-} satisfies Record<Exclude<keyof PlanetaryConfiguration, "version" | "preset">, string>;
-
-export function changedPlanetFields(a: PlanetaryConfiguration, b: PlanetaryConfiguration) {
-  return (Object.keys(planetFields) as (keyof typeof planetFields)[])
-    .filter((key) => a[key] !== b[key])
-    .map((key) => planetFields[key]);
+  actualLandFractionPpm: number | null;
 }
 
 export function changedSettings(before: WorldInput, after: WorldInput) {
@@ -50,7 +31,7 @@ export function presetLabel(preset: string) {
   return preset.replaceAll("-", " ").replace(/^./, (first) => first.toUpperCase());
 }
 
-const planetLabels = {
+export const planetLabels = {
   "earth-like": "Earth-like",
   "low-tilt": "Mild seasons",
   "high-tilt": "Strong seasons",
@@ -64,7 +45,7 @@ export function reviewDetails({ seed, settings }: WorldInput) {
   return {
     World:
       settings.preset === "custom"
-        ? "Custom · " + settings.targetLandFractionPpm / 10000 + "% land"
+        ? "Custom · " + settings.targetLandFractionPpm / 10000 + "% land target"
         : presetLabel(settings.preset),
     Seed: seed,
     Detail: settings.resolution === 512 ? "Standard · 512" : "Detailed · 1024",
@@ -73,8 +54,8 @@ export function reviewDetails({ seed, settings }: WorldInput) {
     "Radius / density": p.radiusMetres / 1000 + " km · " + p.meanDensityKgM3 + " kg/m³",
     Pressure: p.surfacePressurePa + " Pa",
     Salinity: p.oceanSalinityMgKg / 1000 + " g/kg",
-    "Heat / reflectivity": p.retainedHeatCentiC / 100 + " °C · " + p.bondAlbedoPpm / 1000000,
-    "Distance / stretch": p.semiMajorAxisMilliAu / 1000000 + " AU · " + p.eccentricityPpm / 1000000,
+    "Heat / reflectivity": p.retainedHeatCentiC / 100 + " °C · " + p.bondAlbedoPpm / 10000 + "%",
+    "Distance / eccentricity": p.semiMajorAxisMilliAu / 1000000 + " AU · " + p.eccentricityPpm / 1000000,
     "Star mass / light": p.starMassPpm / 1000000 + " / " + p.starLuminosityPpm / 1000000 + " × Sun",
   };
 }

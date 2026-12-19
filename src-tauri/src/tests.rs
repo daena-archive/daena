@@ -37,6 +37,7 @@ fn physical_jobs_are_session_scoped_and_expire() {
             error: None,
             error_code: None,
             physical_identity: None,
+            actual_land_fraction_ppm: None,
         },
         result: None,
     };
@@ -56,6 +57,11 @@ fn physical_jobs_are_session_scoped_and_expire() {
     assert!(cancelled.load(Ordering::Relaxed));
     let products = engine_products(32);
     let source = products.source().to_vec();
+    let measured_land = daena_physical::engine::decode_source(&source)
+        .unwrap()
+        .validation_report()
+        .unwrap()
+        .actual_land_fraction_ppm;
     let completed = manager.jobs.get_mut("job-a").unwrap();
     completed.status.state = "completed".into();
     completed.result = Some(PhysicalJobResult::from_products(products).unwrap());
@@ -70,6 +76,7 @@ fn physical_jobs_are_session_scoped_and_expire() {
     let ready = manager.jobs["job-a"].result.as_ref().unwrap();
     assert!(ready.preview.is_none());
     assert_eq!(ready.source, source);
+    assert_eq!(ready.actual_land_fraction_ppm, measured_land);
     manager.cancel_job("project-a", "job-a", true).unwrap();
     assert!(manager.jobs.is_empty());
 
@@ -88,6 +95,37 @@ fn physical_jobs_are_session_scoped_and_expire() {
 }
 
 #[test]
+fn mapper_planet_limits_match_product_generation() {
+    use daena_physical::engine::{Settings, WorldPreset};
+    use daena_physical::planetary::PlanetaryConfiguration;
+    let limits: BTreeMap<String, [i64; 2]> = serde_json::from_str(include_str!(
+        "../../src/lib/maps/physical/mapper-planet-limits.json"
+    ))
+    .unwrap();
+    for (field, [min, max]) in limits {
+        for value in [min - 1, min, max, max + 1] {
+            let mut json = serde_json::to_value(PlanetaryConfiguration::earth_like()).unwrap();
+            assert!(json.get(&field).is_some(), "{field}");
+            json[&field] = value.into();
+            let valid =
+                serde_json::from_value::<PlanetaryConfiguration>(json).is_ok_and(|planet| {
+                    Settings::from_parts(
+                        0,
+                        WorldPreset::Custom,
+                        1024,
+                        planet.radius_metres,
+                        50_000,
+                        planet,
+                    )
+                    .validate_product()
+                    .is_ok()
+                });
+            assert_eq!(valid, (min..=max).contains(&value), "{field}={value}");
+        }
+    }
+}
+
+#[test]
 fn physical_preview_requires_loading_and_can_only_be_accepted_once() {
     let root = std::env::temp_dir().join(format!("daena-mapper-{}", uuid::Uuid::new_v4()));
     let mut core = CoreService::new();
@@ -95,7 +133,29 @@ fn physical_preview_requires_loading_and_can_only_be_accepted_once() {
     let project_id = core.info().unwrap().root;
     let mut manager = PhysicalJobManager::default();
     let session_id = manager.begin_session(project_id.clone());
-    let result = PhysicalJobResult::from_products(engine_products(512)).unwrap();
+    // Exercise the Mapper upper bound through native validation, generation
+    // and persistence. A mocked frontend job cannot catch narrower engine limits.
+    let settings = daena_physical::engine::Settings::from_parts(
+        831_429,
+        daena_physical::engine::WorldPreset::Custom,
+        512,
+        daena_physical::DEFAULT_RADIUS_METRES,
+        950_000,
+        daena_physical::planetary::PlanetaryConfiguration::earth_like(),
+    );
+    settings.validate_product().unwrap();
+    let products =
+        daena_physical::engine::generate(settings, &mut daena_physical::NoopProgress).unwrap();
+    let result = PhysicalJobResult::from_products(products).unwrap();
+    assert_eq!(
+        result.generation["settings"]["targetLandFractionPpm"],
+        950_000
+    );
+    assert!(
+        result.actual_land_fraction_ppm.abs_diff(950_000) < 10_000,
+        "{}",
+        result.actual_land_fraction_ppm
+    );
     let identity = result.physical_identity.clone();
     manager.jobs.insert(
         "draft".into(),
@@ -114,6 +174,7 @@ fn physical_preview_requires_loading_and_can_only_be_accepted_once() {
                 error: None,
                 error_code: None,
                 physical_identity: Some(identity.clone()),
+                actual_land_fraction_ppm: Some(result.actual_land_fraction_ppm),
             },
             result: Some(result),
         },

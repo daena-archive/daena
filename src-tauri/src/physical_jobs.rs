@@ -16,6 +16,7 @@ pub(super) struct PhysicalJobStatus {
     pub(super) error: Option<String>,
     pub(super) error_code: Option<String>,
     pub(super) physical_identity: Option<String>,
+    pub(super) actual_land_fraction_ppm: Option<u32>,
 }
 
 #[derive(Debug, Clone)]
@@ -23,6 +24,7 @@ pub(super) struct PhysicalJobResult {
     pub(super) source: Vec<u8>,
     pub(super) generation: serde_json::Value,
     pub(super) physical_identity: String,
+    pub(super) actual_land_fraction_ppm: u32,
     pub(super) preview: Option<PhysicalPreview>,
 }
 
@@ -41,12 +43,12 @@ impl PhysicalJobResult {
         let (source, generation, derived) = products.into_parts();
         let generation = generation
             .ok_or_else(|| CoreError::Validation("missing world generation settings".into()))?;
-        let physical_identity =
-            daena_core::maps::physical::validate_source(&source, &generation)?.identity;
+        let validated = daena_core::maps::physical::validate_source(&source, &generation)?;
         Ok(Self {
             source,
             generation,
-            physical_identity,
+            physical_identity: validated.identity,
+            actual_land_fraction_ppm: validated.report.actual_land_fraction_ppm,
             preview: Some(PhysicalPreview {
                 derived_geojson: derived.derived_geojson,
                 climate: Arc::new(derived.climate),

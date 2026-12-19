@@ -55,13 +55,13 @@ fn resolution_range() {
 
 #[test]
 fn land_fraction_range() {
-    for value in [0.019, 0.91, f64::NAN] {
+    for value in [0.019, 0.950001, f64::NAN] {
         rejected(WorldSettings {
             land_fraction: value,
             ..WorldSettings::default()
         });
     }
-    for value in [0.02, 0.9] {
+    for value in [0.02, 0.05, 0.9, 0.95] {
         let settings = WorldSettings {
             land_fraction: value,
             ..WorldSettings::default()

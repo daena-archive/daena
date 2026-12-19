@@ -238,6 +238,7 @@ export interface PhysicalJobStatus {
   error: string | null;
   errorCode: string | null;
   physicalIdentity: string | null;
+  actualLandFractionPpm: number | null;
 }
 export interface AcceptedPhysicalMap {
   entity: Entity;

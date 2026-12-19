@@ -147,6 +147,14 @@ In **Maps → Generate physical world**, **Generate preview** uses the
 displayed settings and seed. **Reroll** in the same position tries a
 different seed with all other settings unchanged. Neither creates a map.
 
+- **World**, **Planet** and **Climate** stay in the same place as results
+  arrive. Switching panels preserves edits. World includes the seed and
+  its copy action. To reproduce a world, use that seed with the same
+  resolution, world preset and [planet settings](#planetary-configuration).
+  Climate changes how the visible world is displayed.
+- The preview reports the area above sea level on the generated world.
+  For Custom worlds the caption also shows the land target used for that
+  preview. Both values stay with the visible world while you edit a new target.
 - A preview keeps the seed and settings that generated it. Editing a
   generation setting leaves the previous world visible and blocks review.
   **Update preview** uses the edited values. **Restore settings** returns
@@ -165,7 +173,7 @@ different seed with all other settings unchanged. Neither creates a map.
   another save is available.
 
 See the [Mapper plan](../plans/mapper.md) for desktop checks and planned
-settings and preview improvements.
+preview improvements.
 
 ## Coordinates and anchors
 
@@ -562,17 +570,31 @@ Asset import and export have their own 128 MiB limit.
 
 ### Planetary configuration
 
-Authors pick a world preset and a resolution, and may configure the planet
-before generation. The presets are Earthlike, Frozen, Hothouse, Desert,
-Archipelago, Water world, Pangea, Shattered and Custom; only Custom sets the
-land fraction directly.
+**World** offers Standard (512) and Detailed (1024) resolution. Earthlike,
+Frozen, Hothouse, Desert, Archipelago, Water world, Pangea and Shattered
+use their own land targets. Custom accepts a target from 5% to 95%. The
+result can differ as the terrain and sea level settle.
 
-Advanced controls expose star luminosity, orbital distance, eccentricity,
-axial tilt, rotation period, retained heat, Bond albedo, radius, density,
-surface pressure and ocean salinity.
-Secondary values such as year length, sunlight and surface gravity are
-derived. A preset's temperature offset is an artistic shift, not a substitute
-for the planetary cause.
+**Planet** controls are independent of the world preset. Choosing Custom
+keeps the current values. Editing a planet makes it custom. Applying a
+named planet preset replaces all its settings, including pressure and
+salinity. **Keep edits** cancels that replacement.
+
+| Group | What changes |
+| --- | --- |
+| Day and seasons | Axial tilt and hours per rotation (2–2,160). Setting the year in Earth days adjusts orbital distance for the current star mass. The local day count uses the planet’s rotation. |
+| Star and orbit | Brightness (0.05–20) and mass (0.1–5) relative to the Sun, distance (0.1–20 AU) and eccentricity (0–0.6). Changing mass or distance recalculates the year. Sunlight compares the flux at the mean orbital distance with Earth’s. |
+| Size and gravity | Radius in kilometres and mean density determine surface gravity in Earth gravities. |
+| Atmosphere and ocean | Retained heat (−26 to 50 °C), reflectivity (Bond albedo as a percentage), sea-level pressure in Pa and ocean salinity in g/kg. |
+
+Retained heat adjusts temperature relative to the 14 °C reference.
+Reflectivity is recorded with the planet. Changing it alone leaves the
+simulated climate unchanged. The model derives reflection from land,
+water, snow and ice. See the [atmospheric composition plan](../plans/world-engine-realism.md#c4-atmospheric-composition).
+
+The summaries describe the pending settings. Invalid entries block generation
+and review. The warning beside the generation action opens the affected
+group and focuses the field with the correction.
 
 ### Climate, biomes, and storms
 

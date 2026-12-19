@@ -91,6 +91,7 @@ pub(super) async fn project_physical_generate(
         error: None,
         error_code: None,
         physical_identity: None,
+        actual_land_fraction_ppm: None,
     };
     {
         // Hold the project lease through insertion so a switch cannot orphan this job.
@@ -172,6 +173,7 @@ pub(super) async fn project_physical_generate(
                 job.status.error = None;
                 job.status.error_code = None;
                 job.status.physical_identity = Some(result.physical_identity.clone());
+                job.status.actual_land_fraction_ppm = Some(result.actual_land_fraction_ppm);
                 job.result = Some(result);
             }
             Err(daena_physical::PhysicalError::Cancelled) => {

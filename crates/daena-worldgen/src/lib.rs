@@ -261,9 +261,9 @@ impl WorldSettings {
                 self.radius_m
             )));
         }
-        if !self.land_fraction.is_finite() || !(0.02..=0.9).contains(&self.land_fraction) {
+        if !self.land_fraction.is_finite() || !(0.02..=0.95).contains(&self.land_fraction) {
             return Err(WorldError::InvalidSettings(format!(
-                "land_fraction must be in [0.02, 0.9], got {}",
+                "land_fraction must be in [0.02, 0.95], got {}",
                 self.land_fraction
             )));
         }

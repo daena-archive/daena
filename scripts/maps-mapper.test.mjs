@@ -53,11 +53,18 @@ const generated = [],
   created = [];
 let start, climate, save, receipt, readDraft;
 let ttl = 900000;
-const done = (jobId) => ({ jobId, state: "completed", physicalIdentity: "world-" + jobId });
+let immediate = false;
+const done = (jobId) => ({
+  jobId,
+  state: "completed",
+  physicalIdentity: "world-" + jobId,
+  actualLandFractionPpm: 427500,
+});
 mockIPC(async (command, args) => {
   switch (command) {
     case "project_physical_generate": {
       const jobId = "job-" + generated.push(structuredClone(args.input));
+      if (immediate) return done(jobId);
       if (start) await start.promise;
       return { jobId, state: "running", stage: "Terrain" };
     }
@@ -139,9 +146,64 @@ const editor = mountEditor();
 flushSync();
 assert(button("Review map…").disabled);
 assert(!button("Create map"));
+assert.deepEqual(
+  [...document.querySelectorAll(".switcher button")].map((b) => b.textContent.trim()),
+  ["World", "Planet", "Climate"],
+);
+assert.equal(button("World").getAttribute("aria-pressed"), "true");
+edit("Seed", "");
+assert(button("Generate preview").disabled);
+assert(query('[aria-label="Copy seed"]').disabled);
 edit("Seed", 1234);
+let copiedSeed;
+Object.defineProperty(globalThis.navigator, "clipboard", {
+  value: {
+    writeText: async (text) => {
+      copiedSeed = text;
+    },
+  },
+});
+query('[aria-label="Copy seed"]').click();
+await wait(() => document.body.textContent.includes("Seed copied"));
+assert.equal(copiedSeed, "1234");
 edit("World preset", "custom");
+edit("Land fraction", 95.1);
+assert(button("Generate preview").disabled);
 edit("Land fraction", 43);
+click("Planet");
+assert.equal(field("Year length").value, "365.25");
+assert.deepEqual(
+  [...document.querySelectorAll(".readouts dd")].map((d) => d.textContent),
+  ["1.001 g", "1×", "365.3"],
+);
+const groups = [...document.querySelectorAll(".groups details")];
+assert.deepEqual(
+  groups.map((d) => d.querySelector("summary span").firstChild.textContent.trim()),
+  ["Day and seasons", "Star and orbit", "Size and gravity", "Atmosphere and ocean"],
+);
+assert(groups.every((d) => !d.open && d.querySelector("summary small").textContent.trim()));
+edit("Ocean salinity", 42.001);
+assert(button("Generate preview").disabled);
+assert.equal(field("Ocean salinity").getAttribute("aria-invalid"), "true");
+assert.match(groups[3].querySelector("summary").textContent, /Check ocean salinity/);
+click("World");
+click("Check ocean salinity");
+await wait(() => document.activeElement === field("Ocean salinity"));
+assert(groups[3].open);
+edit("Ocean salinity", 39);
+edit("Planet", "slow-rotating");
+assert(button("Generate preview").disabled);
+click("Keep edits");
+assert.equal(field("Ocean salinity").value, "39");
+edit("Planet", "slow-rotating");
+click("Apply preset");
+assert.equal(field("Ocean salinity").value, "35");
+assert.equal(field("Hours in a day").value, "72");
+assert.match(groups[0].textContent, /121.8 local days/);
+edit("Planet", "custom");
+assert.equal(field("Hours in a day").value, "72");
+edit("Planet", "earth-like");
+click("Apply preset");
 edit("Planet", "high-tilt");
 const generate = button("Generate preview");
 generate.click();
@@ -156,6 +218,15 @@ assert.equal(generated[0].settings.targetLandFractionPpm, 430000);
 assert.equal(generated[0].settings.planetary.axialTiltMilliDeg, 40000);
 assert.equal(readDraft().preview, "job-1");
 const initial = caption();
+assert.match(query(".coverage").textContent, /Land 42.75%.*Target 43%/);
+click("World");
+edit("Land fraction", 81);
+assert.match(query(".coverage").textContent, /Land 42.75%.*Target 43%/);
+assert(button("Review map…").disabled);
+click("Restore settings");
+click("Planet");
+assert.equal(button("Planet").getAttribute("aria-pressed"), "true");
+click("Climate");
 holdFrame = true;
 const firstFrame = frame;
 edit("Climate view", "off");
@@ -166,13 +237,14 @@ holdFrame = false;
 await ready();
 assert.equal(caption(), initial);
 assert.equal(generated.length, 1);
-click("Planet details");
+click("Planet");
 for (const [label, value] of [
   ["Seed", 875],
   ["Resolution", "1024"],
   ["Ocean salinity", 25],
   ["Year length", 0],
 ]) {
+  click(["Seed", "Resolution"].includes(label) ? "World" : "Planet");
   const oldValue = field(label).value;
   edit(label, value);
   assert(button("Review map…").disabled);
@@ -189,11 +261,14 @@ edit("Hours in a day", 23.4567);
 assert(button("Update preview").disabled);
 assert.equal(field("Year length").value, "0");
 click("Restore settings");
+click("World");
 edit("Resolution", "1024");
 click("Update preview");
 await ready();
 assert.equal(generated[1].seed, 1234);
 assert.equal(generated[1].settings.resolution, 1024);
+assert.equal(generated[1].settings.planetary.axialTiltMilliDeg, 40000);
+assert.equal(generated[1].settings.planetary.oceanSalinityMgKg, 35000);
 assert(released.includes("job-1"));
 for (let i = 0; i < 2; i++) {
   click("Reroll");
@@ -337,6 +412,121 @@ await new Promise((resolve) => setTimeout(resolve, 0));
 assert.equal(accepted.filter((request) => request.jobId === pending).length, 1);
 assert.deepEqual(created.slice(2), [{ id: "recovered" }]);
 await unmount(interrupted);
+// Verify every world preset at both detail levels through the Mapper request boundary.
+immediate = true;
+const settings = mountEditor();
+flushSync();
+const previousSaves = accepted.length;
+const presets = [
+  "earthlike",
+  "frozen",
+  "hothouse",
+  "desert",
+  "archipelago",
+  "water-world",
+  "pangea",
+  "shattered",
+  "custom",
+];
+assert.deepEqual(
+  Array.from(field("World preset").options, (o) => o.value),
+  presets,
+);
+edit("Seed", 0);
+for (const resolution of [512, 1024]) {
+  edit("Resolution", resolution);
+  for (const preset of presets) {
+    edit("World preset", preset);
+    const target = resolution === 512 ? 5 : 95;
+    if (preset === "custom") edit("Land fraction", target);
+    click(readDraft().preview ? "Update preview" : "Generate preview");
+    await ready();
+    const input = generated.at(-1);
+    assert.equal(input.seed, 0);
+    assert.equal(input.settings.preset, preset);
+    assert.equal(input.settings.resolution, resolution);
+    assert.equal(input.settings.targetLandFractionPpm, preset === "custom" ? target * 10000 : 0);
+    assert.equal(query(".coverage").textContent.includes("Target"), preset === "custom");
+  }
+}
+edit("World preset", "water-world");
+click("Planet");
+for (const [preset, label, expected] of [
+  ["low-tilt", "Axial tilt", 5],
+  ["high-tilt", "Axial tilt", 40],
+  ["close-orbit", "Distance", 0.7],
+  ["earth-like", "Axial tilt", 23.44],
+  ["slow-rotating", "Hours in a day", 72],
+]) {
+  edit("Planet", preset);
+  assert.equal(Number(field(label).value), expected);
+}
+const physicalInputs = [
+  ["Axial tilt", 91, 27.15],
+  ["Hours in a day", 1.9, 96],
+  ["Star brightness", 0.049, 0.05],
+  ["Star brightness", 20.1, 1.25],
+  ["Star mass", 0.09, 0.1],
+  ["Star mass", 5.1, 0.8],
+  ["Distance", 0.09, 0.1],
+  ["Distance", 21, 1.1],
+  ["Eccentricity", 0.61, 0.15],
+  ["Radius", 999, 7100],
+  ["Density", 5000.5, 5200],
+  ["Retained heat", -26.01, -26],
+  ["Retained heat", 50.01, 18.5],
+  ["Reflectivity", 81, 36],
+  ["Sea-level pressure", 300001, 240000],
+  ["Ocean salinity", 35.1234, 40.5],
+];
+for (const [label, bad, good] of physicalInputs) {
+  edit(label, bad);
+  assert(button("Update preview").disabled, label);
+  assert.equal(field(label).getAttribute("aria-invalid"), "true", label);
+  edit(label, good);
+  assert(!button("Update preview").disabled, label);
+}
+for (const days of [10, 40000]) {
+  edit("Year length", days);
+  assert(button("Update preview").disabled);
+  assert.match(query(".groups").textContent, /0\.1 and 20 AU/);
+  assert.equal(field("Distance").value, "1.1");
+}
+edit("Year length", 400);
+assert.match(query(".groups").textContent, /100 local days/);
+const axis = Math.round(Math.cbrt(0.8 * (400 / 365.25) ** 2) * 1e6);
+assert.equal(Number(field("Distance").value), axis / 1e6);
+const beforeViews = generated.length;
+click("Climate");
+edit("Climate view", "precipitation");
+click("World");
+click("Planet");
+assert.equal(generated.length, beforeViews);
+assert.equal(field("Year length").value, "400");
+assert.equal(field("Ocean salinity").value, "40.5");
+click("Update preview");
+await ready();
+const ocean = generated.at(-1).settings;
+assert.equal(ocean.preset, "water-world");
+assert.equal(ocean.radiusMetres, 7100000);
+assert.deepEqual(ocean.planetary, {
+  version: 1,
+  preset: "custom",
+  axialTiltMilliDeg: 27150,
+  rotationPeriodSeconds: 345600,
+  starLuminosityPpm: 1250000,
+  starMassPpm: 800000,
+  semiMajorAxisMilliAu: axis,
+  eccentricityPpm: 150000,
+  radiusMetres: 7100000,
+  meanDensityKgM3: 5200,
+  retainedHeatCentiC: 1850,
+  bondAlbedoPpm: 360000,
+  surfacePressurePa: 240000,
+  oceanSalinityMgKg: 40500,
+});
+assert.equal(accepted.length, previousSaves);
+await unmount(settings);
 clearMocks();
 await window.happyDOM.close();
 console.log("Mapper preview, cancellation, review and recovery checks passed");

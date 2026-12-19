@@ -2,8 +2,8 @@
 
 Start in **Maps → Generate physical world**. The
 [preview and creation rules](../maps/MAPS.md#previewing-and-creating-a-world)
-keep exploration separate from creating a map. The next priority is finding
-settings without losing sight of the preview.
+keep exploration separate from creating a map. The next priority is judging
+the world on the map without losing access to its settings.
 
 ## M1 · Make iteration safe
 
@@ -26,23 +26,18 @@ Keep these checks for the packaged desktop app alongside the
 
 ## M2 · Make settings easy to find
 
-Give World and Planet permanent positions. Keep the groups stable before
-and after generation. Follow the existing
-[planetary controls](../maps/MAPS.md#planetary-configuration).
+Use the [planetary controls](../maps/MAPS.md#planetary-configuration) and
+[preview rules](../maps/MAPS.md#previewing-and-creating-a-world) for these
+packaged desktop checks.
 
-| Group | What the author finds |
-| --- | --- |
-| World | World preset with a short description, Custom land target (5–95%), Standard (512) or Detailed (1024), editable and copyable seed |
-| Planet | Planet preset and concise readouts for gravity, sunlight and year length |
-| Day and seasons | Tilt, rotation and year in Earth days, with the equivalent in local days |
-| Star and orbit | Brightness, mass, distance and eccentricity. Explain that setting the year adjusts distance |
-| Size and gravity | Radius and density with the resulting surface gravity |
-| Atmosphere and ocean | Retained heat, reflectivity, sea-level pressure and ocean salinity |
-
-- [ ] Keep each advanced group one expansion away within Planet, with units
-  and a brief summary visible when closed. Expose errors at the field and
-  its group. Block invalid generation and explain the correction. Preserve
-  custom values across panel switches. Make preset replacements explicit.
+- [ ] Confirm World and Planet stay in place before and after generation.
+  Check preset descriptions, both detail levels and copying the seed into
+  a fresh draft. Try the 5% and 95% land targets.
+- [ ] Check each Planet group takes one expansion, shows units and keeps a
+  useful summary when closed. Verify gravity, sunlight and year readouts.
+  Follow an error back to its field from another panel and verify generation
+  stays blocked until corrected. Keep custom edits across panel switches,
+  decline a preset replacement, then explicitly apply one.
 - [ ] Verify every preset and both resolutions. Find salinity and tilt without
   scrolling past results. Check a long-day planet, a custom year, a dry
   world and a high-pressure ocean world. Changing the view must leave inputs

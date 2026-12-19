@@ -119,12 +119,11 @@ function isCustomEntity(): boolean {
   return children().length > 0 && nodeText(node).trim().length > 0;
 }
 
-function entityDisplayName(): string {
-  const id = entityId();
-  const ent = entities.find((e) => e.id === id);
+function entityDisplayName(id: string, entries: typeof entities): string {
+  const ent = entries.find((e) => e.id === id);
   if (ent) return ent.name;
   const txt = nodeText(node).trim();
-  return txt || id;
+  return txt && txt !== id ? txt : "Missing entity";
 }
 
 function platformIsMac(): boolean {
@@ -167,7 +166,7 @@ function openEntity(event: MouseEvent) {
     </ul>
   {/if}
 {:else if node.type === "listItem"}
-  <li>
+  <li id={node.data?.hProperties?.id}>
     {#if checked() !== null}<input type="checkbox" checked={checked() === true} disabled />{/if}
     {#each children() as child}<MarkdownNode node={child} {entityIds} {entities} {onOpenEntity} />{/each}
   </li>
@@ -238,7 +237,21 @@ function openEntity(event: MouseEvent) {
 {:else if node.type === "link"}
   {@const href = safeHref(url())}
   {#if href}
-    <a {href} rel="noreferrer">
+    <a
+      {href}
+      id={node.data?.hProperties?.id}
+      rel="noreferrer"
+      onclick={(event) => {
+        if (!href.startsWith("#user-content-fn")) return;
+        const article = event.currentTarget.closest(".markdown-article");
+        const target = Array.from(article?.querySelectorAll("[id]") ?? []).find(
+          (element) => element.id === href.slice(1),
+        );
+        if (target) {
+          event.preventDefault();
+          target.scrollIntoView({ block: "nearest" });
+        }
+      }}>
       {#each children() as child}<MarkdownNode node={child} {entityIds} {entities} {onOpenEntity} />{/each}
     </a>
   {:else}
@@ -247,6 +260,7 @@ function openEntity(event: MouseEvent) {
 {:else if node.type === "entityReference"}
   {@const id = entityId()}
   {@const missing = !entityIds.has(id)}
+  {@const archived = missing && entities.some((entry) => entry.id === id && entry.deleted)}
   {@const custom = isCustomEntity()}
   <a
     href={`daena://entity/${encodeURIComponent(id)}`}
@@ -254,13 +268,17 @@ function openEntity(event: MouseEvent) {
     class:entity-reference-missing={missing}
     data-entity-id={id}
     data-is-custom={custom ? "true" : undefined}
-    title={missing ? "Missing entity" : undefined}
+    title={archived
+      ? "Archived entry. Restore it from Quick Open → Open Archive."
+      : missing
+        ? "Missing entity"
+        : undefined}
     onclick={openEntity}
     onauxclick={openEntity}>
     {#if custom}
       {#each children() as child}<MarkdownNode node={child} {entityIds} {entities} {onOpenEntity} />{/each}
     {:else}
-      {entityDisplayName()}
+      {entityDisplayName(id, entities)}
     {/if}
   </a>
 {:else if node.type === "image"}

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { hasMeaningfulDateValue, isEmptyFieldValue, isSentinelDateValue } from "../src/lib/fields/persistence.ts";
 import {
+  compareRuntimeTimestamps,
   compareCalendarDates,
   parseCalendarDate,
   serializeCalendarDate,
@@ -45,4 +46,10 @@ assert.equal(patchCalendarDate("", { year: 842 }, null, "gregorian"), "842");
 assert.equal(patchCalendarDate("842", { month: 3 }, null, "gregorian"), "842-3");
 assert.equal(patchCalendarDate("", { month: 3 }, null, "gregorian"), null);
 
+assert.equal(patchCalendarDate("2025-2", { day: 30 }, null, "gregorian"), null);
+assert.equal(patchCalendarDate("2024-2", { day: 29 }, null, "gregorian"), "2024-2-29");
+assert.equal(patchCalendarDate("2025-1-31", { month: 2 }, null, "gregorian"), null);
+// Imported ISO timestamps and native nanoseconds can coexist in a project.
+assert.equal(compareRuntimeTimestamps("1970-01-01T00:00:01Z", "1000000000"), 0);
+assert.ok(compareRuntimeTimestamps("1000000001", "1970-01-01T00:00:01Z") > 0);
 console.log("date field persistence checks passed");

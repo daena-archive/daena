@@ -145,6 +145,203 @@ await scenario("More keeps the same document and selection and Escape closes onl
   assert.equal(editor.getText(), "");
 });
 
+await scenario("native Undo and Redo affect only the editor receiving the menu command", () => {
+  const left = mountEditor(harness.mountRunesParent);
+  const right = mountEditor(harness.mountLegacyParent);
+  for (const { editor } of [left, right]) editor.commands.insertContent("<p>Amber start.</p><p>Amber end.</p>");
+  for (const [active, other] of [
+    [left, right],
+    [right, left],
+  ]) {
+    active.pm.focus();
+    const history = (detail) =>
+      active.pm.dispatchEvent(new window.CustomEvent("daena-history", { detail, bubbles: true, cancelable: true }));
+    assert.equal(history("undo"), false);
+    assert.equal(active.editor.getText(), "");
+    assert.match(other.editor.getText(), /Amber end/);
+    assert.equal(history("redo"), false);
+    assert.match(active.editor.getText(), /Amber start/);
+  }
+});
+
+async function renderDialog(component, props, test) {
+  const target = document.createElement("div");
+  document.body.appendChild(target);
+  const app = harness.mount(component, { target, props });
+  const button = (text) => [...target.querySelectorAll("button")].find((item) => item.textContent.trim() === text);
+  try {
+    harness.flushSync();
+    await wait(0);
+    await test(target, (label) => harness.flushSync(() => button(label).click()));
+  } finally {
+    await harness.unmount(app);
+    target.remove();
+  }
+}
+
+await scenario("Return submits the identity field without editing prose", async () => {
+  const { editor } = mountEditor(harness.mountRunesParent);
+  editor.commands.insertContent("Keeper of the southern light.");
+  let saves = 0;
+  await renderDialog(
+    harness.EntityIdentityDialog,
+    {
+      entityName: "Mira",
+      name: "Mira",
+      typeGroups: [],
+      typeLabel: String,
+      workspaceLabel: String,
+      onSave: () => saves++,
+      onClose: () => {},
+    },
+    (target) => {
+      const input = target.querySelector("#entity-edit-name");
+      input.focus();
+      input.value = "Mira Shore";
+      harness.flushSync(() => input.dispatchEvent(new window.Event("input", { bubbles: true })));
+      input.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+      assert.equal(saves, 1);
+      assert.equal(editor.getText(), "Keeper of the southern light.");
+    },
+  );
+});
+
+await scenario("invalid day stays unsaved until corrected, including a shorter month", async () => {
+  for (const [value, part, input] of [
+    ["2025-2-28", "day", 30],
+    ["2025-1-31", "month", 2],
+    ["2024-2-29", "year", 2025],
+  ]) {
+    const saves = [];
+    await renderDialog(
+      harness.DateEditor,
+      { label: "Starts", value, onChange: (date) => saves.push(date), onClear: () => {} },
+      (target) => {
+        const change = (field, n) => {
+          const el = target.querySelector('[aria-label="Starts ' + field + '"]');
+          el.value = String(n);
+          harness.flushSync(() => el.dispatchEvent(new window.Event("change", { bubbles: true })));
+        };
+        change(part, input);
+        assert.deepEqual(saves, []);
+        assert.match(target.textContent, /1 to 28/);
+        change("day", 27);
+        assert.deepEqual(saves, ["2025-2-27"]);
+        assert.doesNotMatch(target.textContent, /not been saved/);
+      },
+    );
+  }
+});
+
+await scenario("Escape and Cancel settle each language discard prompt exactly once", async () => {
+  await renderDialog(harness.LanguageConfirm, {}, async (target, click) => {
+    for (const action of ["Escape", "Cancel", "Escape"]) {
+      const pending = harness.confirmLanguage("Unsaved changes", "Discard changes?");
+      harness.flushSync();
+      assert.equal(target.querySelectorAll('[role="alertdialog"]').length, 1);
+      if (action === "Escape") {
+        harness.flushSync(() => window.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape" })));
+      } else click(action);
+      assert.equal(target.querySelector('[role="alertdialog"]'), null);
+      assert.equal(await pending, false);
+    }
+  });
+});
+
+await scenario("correcting a blank lemma clears the error before resubmission", async () => {
+  await renderDialog(
+    harness.Lexicon,
+    {
+      context: { records: { list: async () => [] } },
+      selectedLanguage: { id: "lang" },
+      active: true,
+      pendingLexemeId: null,
+      onPendingLexemeHandled: () => {},
+      registerLeaveGuard: () => {},
+      setMutationActive: () => {},
+    },
+    async (target, click) => {
+      click("Add word");
+      click("Save word");
+      await wait(0);
+      assert.match(target.textContent, /Lemma is required/);
+      const lemma = target.querySelector('input[name="lemma"]');
+      lemma.value = "nara";
+      harness.flushSync(() => lemma.dispatchEvent(new window.Event("input", { bubbles: true })));
+      assert.doesNotMatch(target.textContent, /Lemma is required/);
+    },
+  );
+});
+
+await scenario("selecting a person clears the House error before resubmission", async () => {
+  for (const method of ["keyboard", "pointer"]) {
+    const context = {
+      module: {},
+      entities: {
+        query: async () => ({
+          items: [{ id: "m", name: "Mira", revision: "r" }],
+          offset: 0,
+          total: 1,
+          limit: 10,
+          hasMore: false,
+        }),
+      },
+    };
+    await renderDialog(
+      harness.FamilyMembershipDialog,
+      { context, houseId: "h", houseName: "Westwind", onSaved: () => {}, onClose: () => {} },
+      async (target, click) => {
+        click("Add to House");
+        assert.match(target.textContent, /Choose a person to add/);
+        const input = target.querySelector('[aria-label="Search people to add"]');
+        input.focus();
+        input.value = "Mira";
+        input.dispatchEvent(new window.Event("input", { bubbles: true }));
+        await wait(300);
+        if (method === "keyboard")
+          input.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+        else
+          target
+            .querySelector('[role="option"]')
+            .dispatchEvent(new window.PointerEvent("pointerdown", { bubbles: true }));
+        harness.flushSync();
+        assert.match(target.textContent, /Selected: Mira/);
+        assert.doesNotMatch(target.textContent, /Choose a person to add/);
+      },
+    );
+  }
+});
+
+await scenario("a single isolated House member is on the first canvas frame", async () => {
+  const person = { id: "m", name: "Mira", secondaryLabel: "" };
+  const layout = {
+    generation: 1,
+    nodes: [{ id: "m", kind: "person", personId: "m", x: 0, y: 0, width: 180, height: 90 }],
+    edges: [],
+  };
+  const noop = () => {};
+  await renderDialog(
+    harness.TreeCanvas,
+    {
+      layout,
+      people: new Map([["m", person]]),
+      rootId: "house",
+      selectedPersonId: null,
+      hiddenByPerson: new Map(),
+      expandedByPerson: new Map(),
+      onSelectPerson: noop,
+      onSelectRelationship: noop,
+      onMakeRoot: noop,
+      onToggleBranch: noop,
+      onAddUnionChild: noop,
+      onLinkPartners: noop,
+    },
+    (target) => {
+      assert.ok(target.querySelector('[data-person-id="m"]'), target.textContent);
+    },
+  );
+});
+
 const contexts = {};
 for (const [parentKind, mountParent] of [
   ["runes parent", harness.mountRunesParent],
@@ -336,6 +533,56 @@ function mountReferenceEditor(props = {}) {
   return { container, editor: pm.editor, anchor: pm.querySelector("a[data-entity-id]") };
 }
 
+await scenario("explicit mention after punctuation offers namesakes with notes", async () => {
+  const { container, editor } = mountReferenceEditor({
+    initialValue: "Look for:",
+    explicitSearch: async () => ({
+      items: ["Captain", "Keeper"].map((context) => ({ id: context, name: "Mira Vale", context })),
+      total: 2,
+      limit: 8,
+      offset: 0,
+      hasMore: false,
+    }),
+  });
+  editor.view.dom.focus();
+  editor.commands.setTextSelection("Look for:".length + 1);
+  container.querySelector('[aria-label="Link to lore entry"]').click();
+  editor.commands.insertContent("Mira");
+  await wait(160);
+  assert.match(mentionMenuText(), /Captain/);
+  assert.match(mentionMenuText(), /Keeper/);
+  container.querySelector('[data-mention-index="1"]').click();
+  assert.equal(container.querySelector('a[data-entity-id="Keeper"]').textContent, "Mira Vale");
+});
+
+await scenario("Replace All preserves references and explains the remaining match", async () => {
+  const { container } = mountReferenceEditor({
+    initialValue: "Mira and [[]](e-7)",
+    entities: [{ id: "e-7", name: "Mira Vale", deleted: false }],
+  });
+  const click = (label) => harness.flushSync(() => container.querySelector('[aria-label="' + label + '"]').click());
+  click("Find and replace");
+  if (!container.querySelector("input[aria-label=Replace]")) click("Toggle replace");
+  for (const [label, text] of [
+    ["Find", "Mira"],
+    ["Replace", "Tara"],
+  ]) {
+    const input = container.querySelector("input[aria-label=" + label + "]");
+    input.value = text;
+    harness.flushSync(() => input.dispatchEvent(new window.Event("input", { bubbles: true })));
+    await wait(0);
+  }
+  const [replace, all] = container.querySelectorAll(".replace-row .search-action");
+  assert.equal(container.querySelector(".search-count").textContent, "1/2");
+  click("Next match");
+  assert.equal(replace.disabled, true);
+  assert.equal(all.disabled, false);
+  harness.flushSync(() => all.click());
+  assert.equal(container.querySelector(".ProseMirror").textContent, "Tara and Mira Vale");
+  assert.equal(all.disabled, true);
+  assert.match(container.textContent, /1 linked match skipped/);
+});
+
 function hoverReference(anchor) {
   anchor.dispatchEvent(new window.MouseEvent("mouseover", { bubbles: true }));
   harness.flushSync();
@@ -477,7 +724,7 @@ await scenario("unlabelled entity reference: a name in the entities prop wins an
 });
 
 await scenario(
-  "unlabelled entity reference: a failed host lookup keeps the reference with its id as the label",
+  "unlabelled entity reference: a failed host lookup keeps the reference without exposing its id",
   async () => {
     harness.setDefaultEditorHost(
       hostWithNames(async () => {
@@ -486,7 +733,7 @@ await scenario(
     );
     const { container, editor } = mountReferenceEditor({ initialValue: unlabelledValue });
     await wait(20);
-    assert.equal(referenceLabel(container, "e-7"), "e-7", "the id stands in until a name is known");
+    assert.equal(referenceLabel(container, "e-7"), "Missing entity", "the id stays out of the prose");
     assert.equal(
       harness.markdownFromEditorHtml(editor.getHTML()),
       "Meet [[]](e-7) here.\n",
@@ -667,7 +914,10 @@ for (const outcome of ["success", "lost reply", "conflict"]) {
       await wait(0);
       harness.flushSync();
       assert.equal(name.value, "Newest");
-      assert.deepEqual(updates.map((input) => input.name), ["First"]);
+      assert.deepEqual(
+        updates.map((input) => input.name),
+        ["First"],
+      );
       if (outcome !== "success") assert.ok(target.querySelector('[role="alert"]'));
       if (outcome === "conflict") {
         assert.equal(entity.name, "Original");
@@ -675,7 +925,10 @@ for (const outcome of ["success", "lost reply", "conflict"]) {
         assert.equal(target.querySelector('[name="overview-nativeName"]').value, "Local");
       } else {
         assert.equal(await leave(), true);
-        assert.deepEqual(updates.map((input) => input.name), ["First", "Newest"]);
+        assert.deepEqual(
+          updates.map((input) => input.name),
+          ["First", "Newest"],
+        );
       }
     } finally {
       await harness.unmount(workspace);
@@ -832,6 +1085,80 @@ for (const outcome of [
     }
   });
 }
+
+await scenario("Writing refreshes generated labels in both modes, preserving custom labels and history", async () => {
+  const tab = mountWritingTab({ body: "[[]](e-7) and [[the keeper]](e-7)\n", revision: "r1" });
+  try {
+    await tab.load("here");
+    const update = async (name, deleted = false, token = "here") => {
+      tab.send({ type: "writing.reference", token, id: "e-7", name, deleted });
+      harness.flushSync();
+      await wait(10);
+    };
+    const labels = () => [...tab.target.querySelectorAll('a[data-entity-id="e-7"]')].map((a) => a.textContent);
+    await update("Mira Lake", true);
+    assert.deepEqual(labels(), ["Mira Lake", "the keeper"]);
+    await update("Mira North Shore");
+    assert.match(tab.target.textContent, /6 words/);
+    await update("Mira Shore");
+    await update("Old", false, "stale");
+    assert.deepEqual(labels(), ["Mira Shore", "the keeper"]);
+    assert.equal(tab.editor().can().undo(), false);
+    [...tab.target.querySelectorAll("button")].find((item) => item.textContent.trim() === "Article").click();
+    await update("Mira Vale", true);
+    assert.deepEqual(labels(), ["Mira Vale", "the keeper"]);
+    assert.match(tab.target.querySelector("a[data-entity-id]").title, /Archive/);
+    await update("Restored");
+    assert.deepEqual(labels(), ["Restored", "the keeper"]);
+    assert.equal(tab.target.querySelector("a[data-entity-id]").title, "");
+  } finally {
+    await tab.destroy();
+  }
+});
+
+await scenario("plain paste keeps verse spacing through save and reopen", async () => {
+  const { pm, editor, handle } = mountEditor(harness.mountRunesParent);
+  pm.focus();
+  editor.view.pasteText("Alpha  Bravo   Charlie\nDelta    Echo\nFinish.");
+  handle.flushEditor();
+  const markdown = records.at(-1).value;
+  assert.match(markdown, /Alpha  Bravo   Charlie/);
+  assert.match(markdown, /Delta    Echo/);
+  const reopened = mountReferenceEditor({ initialValue: markdown });
+  assert.equal(reopened.editor.getText(), editor.getText());
+});
+
+await scenario("plain pasted file links stay local and a web URL remains a link", async () => {
+  const { pm, editor, handle } = mountEditor(harness.mountRunesParent);
+  pm.focus();
+  editor.view.pasteText("Chart: [Quay](Quay.md) and [Harbor](Harbor.txt) https://example.org");
+  await wait(20);
+  handle.flushEditor();
+  assert.doesNotMatch(records.at(-1).value, /https?:\/\/(?:Quay|Harbor)/i);
+  assert.deepEqual(
+    [...pm.querySelectorAll("a")].map((a) => a.getAttribute("href")),
+    ["https://example.org"],
+  );
+});
+
+await scenario("heading edit keeps comments and footnotes with working Article anchors", async () => {
+  const body = "# City\n\n<!-- reveal the key in chapter seven -->\n\nIt sank.[^fog]\n\n[^fog]: See the old map.\n";
+  const tab = mountWritingTab({ body, revision: "r1" });
+  try {
+    await tab.load("notes");
+    tab.editor().commands.insertContentAt(1, "Old ");
+    const draft = await tab.flush();
+    assert.equal(draft.text, body.replace("# City", "# Old City"));
+    [...tab.target.querySelectorAll("button")].find((item) => item.textContent.trim() === "Article").click();
+    await wait(10);
+    const article = tab.target.querySelector(".markdown-article");
+    const links = [...article.querySelectorAll("a[href^='#user-content-fn']")];
+    assert.equal(links.length, 2);
+    for (const link of links) assert.ok(article.querySelector(link.getAttribute("href")), link.outerHTML);
+  } finally {
+    await tab.destroy();
+  }
+});
 
 await scenario("Writing delivers continuous edits to a large manuscript through text transfer", async () => {
   const body = "A distant shore. ".repeat(9000).trimEnd();

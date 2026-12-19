@@ -8,7 +8,7 @@ export type SearchState = {
   wholeWord: boolean;
   useRegex: boolean;
   decorations: DecorationSet;
-  matches: Array<{ from: number; to: number }>;
+  matches: Array<{ from: number; to: number; protected: boolean }>;
   activeIndex: number;
 };
 
@@ -40,10 +40,10 @@ export function findMatches(
   caseSensitive: boolean,
   wholeWord: boolean,
   useRegex: boolean,
-): Array<{ from: number; to: number }> {
+): Array<{ from: number; to: number; protected: boolean }> {
   const regex = buildSearchRegex(query, caseSensitive, wholeWord, useRegex);
   if (!regex) return [];
-  const matches: Array<{ from: number; to: number }> = [];
+  const matches: Array<{ from: number; to: number; protected: boolean }> = [];
   doc.descendants((node: any, pos: number) => {
     if (!node.isText || !node.text) return;
     const text = node.text as string;
@@ -56,7 +56,11 @@ export function findMatches(
       }
       const from = pos + m.index;
       const to = from + m[0].length;
-      matches.push({ from, to });
+      matches.push({
+        from,
+        to,
+        protected: node.marks.some((mark: { type: { name: string } }) => mark.type.name === "entityReference"),
+      });
       if (m[0].length === 0) break;
     }
   });
@@ -65,7 +69,7 @@ export function findMatches(
 
 export function createDecorations(
   doc: any,
-  matches: Array<{ from: number; to: number }>,
+  matches: Array<{ from: number; to: number; protected: boolean }>,
   activeIndex: number,
 ): DecorationSet {
   if (matches.length === 0) return DecorationSet.empty;

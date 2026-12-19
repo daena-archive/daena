@@ -47,7 +47,7 @@ function sourceBlock(source: string) {
 }
 
 export function sourceAwareHtml(markdown: string, render: (value: string) => string): string {
-  if (!/^---\r?\n|\[\[|\{\{|!\[/.test(markdown)) return render(markdown);
+  if (!/^---\r?\n|\[\[|\{\{|!\[|<!--|\[\^/.test(markdown)) return render(markdown);
   markdown = markdown.replace(/\r\n?/g, "\n");
   const frontmatter = yamlFrontmatter(markdown);
   const body = markdown.slice(frontmatter.length);
@@ -62,6 +62,8 @@ export function sourceAwareHtml(markdown: string, render: (value: string) => str
     let preserve = false;
     visit(node, (child) => {
       if (child.type === "text" && /\[\[[^\n]*?\]\](?!\()|\{\{/.test(child.value)) preserve = true;
+      if (child.type === "footnoteReference" || child.type === "footnoteDefinition") preserve = true;
+      if (child.type === "html" && child.value.startsWith("<!--")) preserve = true;
       // Older imports may still have source-relative image destinations.
       if (child.type === "image" && !safeSrc(child.url)) preserve = true;
     });

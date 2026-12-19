@@ -198,8 +198,10 @@ semantic relationship. Missing or skipped targets, external URLs and targets
 with queries or fragments receive no inferred destination.
 
 The editor keeps recognized YAML frontmatter and blocks containing wiki
-links, embeds or templates editable as source text. This preserves syntax
-that rich text cannot represent. The editor also preserves older relative
+links, embeds, templates, HTML comments, footnote references or footnote
+definitions editable as source text. For example, editing a heading leaves
+`[^fog]` and its definition available for Article to link in both directions.
+This preserves syntax that rich text cannot represent. The editor also preserves older relative
 image references as source when it cannot display them. Mapping an existing
 entry leaves its document intact, so it cannot restore references already
 lost to an earlier save.

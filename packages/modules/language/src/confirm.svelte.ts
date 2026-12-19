@@ -75,8 +75,7 @@ function activateConfirm(request: PendingConfirm) {
 
 export function resolveConfirm(value: boolean) {
   const { resolve } = confirmState;
-  confirmState.queue.shift();
-  const next = confirmState.queue[0];
+  const next = confirmState.queue.shift();
   if (next) {
     activateConfirm(next);
   } else {

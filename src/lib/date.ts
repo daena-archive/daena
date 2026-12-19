@@ -46,6 +46,15 @@ export function compareCalendarDates(
   );
 }
 
+export function compareRuntimeTimestamps(left: string, right: string): number {
+  const nanos = (value: string) => {
+    if (/^\d+$/.test(value)) return BigInt(value);
+    const millis = Date.parse(value);
+    return Number.isFinite(millis) ? BigInt(millis) * 1_000_000n : -1n;
+  };
+  return Number(nanos(left) - nanos(right));
+}
+
 /** Runtime timestamps from the core are nanoseconds since the Unix epoch. */
 export function formatRuntimeTimestampLabel(
   timestamp: string,

@@ -2,7 +2,7 @@
 import { onMount, tick } from "svelte";
 import type { EntitySummary, ModuleContext, UUID } from "../../../module-api/src/index";
 import ConfirmModal from "./ConfirmModal.svelte";
-import { checkWithoutPrompt } from "./confirm.svelte";
+import { checkWithoutPrompt, confirmState } from "./confirm.svelte";
 import WorkspaceGuide from "../../../../src/lib/guides/WorkspaceGuide.svelte";
 import { dismissGuide, isGuideDismissed } from "../../../../src/lib/guides/persist.ts";
 import type { GuideMode } from "../../../../src/lib/guides/types.ts";
@@ -114,6 +114,10 @@ async function resumeFromHost(entityId: string, next: Pane) {
  * reply explicitly, including when a new edit would require a discard prompt.
  */
 async function answerLeaveRequest(requestId: string, finalCheck: boolean) {
+  if (confirmState.open) {
+    bridge?.reportLeave({ kind: "leave-reply", requestId, allowed: false });
+    return;
+  }
   if (!finalCheck) bridge?.reportLeave({ kind: "leave-pending", requestId });
   let allowed = false;
   try {
@@ -271,7 +275,7 @@ $effect(() => {
 });
 </script>
 
-<section class="language-workspace">
+<section class="language-workspace" inert={confirmState.open}>
   <div id="language-pane" class="language-panel language-main" role="tabpanel" aria-labelledby={`language-tab-${pane}`}>
     <div class="language-main-header">
       <nav class="language-breadcrumb" aria-label="Breadcrumb">

@@ -81,7 +81,9 @@ Optimistic-concurrency failures use the machine code `revision-conflict`.
 ### Contextual New
 
 Home puts **Recently updated** ahead of the project counts and workspace
-directory. A new project with enabled workspaces offers **New entry** there.
+directory. It shows up to six active entries, newest first. Saving a document
+updates its entry's timestamp, including in the portable checkpoint.
+A new project with enabled workspaces offers **New entry** there.
 Without a workspace, open Extensions to enable one.
 
 The global New action (rail / ⌘N) opens the full template gallery. A collection
@@ -301,6 +303,17 @@ row keeps bold, italic, underline, links, lore mentions and Find visible.
 Open **More** and press Tab to reach the other commands. Escape closes the
 extra controls and returns focus to More.
 
+**Link to lore entry** opens the picker even immediately after punctuation.
+When results include namesakes, a short document excerpt and an ID prefix
+help distinguish them. Generated labels follow renames. Custom link text
+stays as written. Archived targets retain their names and can be restored
+from Archive. Find counts matches in references and explains why Replace
+skips them.
+
+Edit preserves repeated spaces within prose on save and reopen. Pasting
+plain text such as `[Quay](Quay.md)` keeps the filename literal. Use an
+explicit web address to link to a website ending in `.md`.
+
 ### Opening entries and searching collections
 
 At least one usable pane stays visible. The last visible pane's toggle is
@@ -356,6 +369,11 @@ same lifecycle language. Archive is available from collection and detail.
 Date, era, and participant relationships survive identity edits. The chronology
 view updates after create, archive, restore, or type change. Type chips and
 filters show schema names, not raw type IDs.
+
+An event can start and end on the same date. An earlier end blocks creation
+or saving a changed date range until corrected. If a chosen month or year
+makes the day invalid, the field shows the allowed range and keeps the
+previous saved date until the author corrects the draft.
 
 ### Writing Studio
 

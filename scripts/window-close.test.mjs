@@ -95,7 +95,7 @@ assert.match(
   "flush debounced edits after the last asynchronous step before allowing a reset or exit",
 );
 assert.match(prepare, /if \(!approved\) closingWebviews = false;/);
-assert.match(page, /inert=\{finalizingClose \|\| closingWebviews\}/);
+assert.match(page, /inert=\{finalizingClose \|\| closingWebviews \|\| entityEditDialog !== null\}/);
 assert.match(
   prepare,
   /await locations.guard\(\)[\s\S]*finalizingClose = true;[\s\S]*await locations.finishNativeEdits\(\)[\s\S]*closingWebviews = true;/,
@@ -210,13 +210,15 @@ assert.match(
   /#\[cfg\(target_os = "macos"\)\]\s*let builder = builder\s*\.menu\(app_menu::build_macos_menu\)\s*\.on_menu_event\(app_menu::on_menu_event\);/,
   "the custom menu is installed on macOS only",
 );
+assert.match(appMenu, /"edit-undo"[\s\S]*"CmdOrCtrl\+Z"/);
+assert.match(appMenu, /"edit-redo"[\s\S]*"CmdOrCtrl\+Shift\+Z"/);
+assert.match(appMenu, /document\.hasFocus\(\).*document\.activeElement/);
+assert.match(appMenu, /document\.execCommand/);
 for (const item of [
   "about",
   "services",
   "hide",
   "hide_others",
-  "undo",
-  "redo",
   "cut",
   "copy",
   "paste",

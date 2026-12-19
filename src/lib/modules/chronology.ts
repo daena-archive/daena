@@ -1,4 +1,4 @@
-import { parseCalendarDate } from "../date.ts";
+import { compareCalendarDates, isCompleteCalendarDate, parseCalendarDate } from "../date.ts";
 import { type CalendarDefinition } from "../../../packages/modules/timeline/src/calendar.ts";
 import {
   belongsToEraScope,
@@ -42,6 +42,13 @@ export function isChronologyPropertyField(field: SchemaFieldLike): boolean {
 
 export function firstEraCalendarId(contexts: readonly EraContext[]): string | undefined {
   return contexts.map((context) => context.calendarIds[0]).find((id): id is string => Boolean(id));
+}
+
+// Stored dates share a Gregorian anchor, including dates displayed in world calendars.
+export function chronologyRangeError(fields: Record<string, unknown>): string {
+  const { startsAt, endsAt } = fields;
+  if (!isCompleteCalendarDate(startsAt) || !isCompleteCalendarDate(endsAt)) return "";
+  return compareCalendarDates(startsAt, endsAt) > 0 ? "End date must be on or after the start date." : "";
 }
 
 export function chronologyWarnings(

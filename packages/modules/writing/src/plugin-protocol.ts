@@ -243,6 +243,7 @@ export type WritingHostMessage =
   /** The shell turns the webview's full screen off (selection change, navigation, Escape in the shell). */
   | { type: "writing.fullscreen"; on: boolean }
   /** The entry was renamed; the header updates without a reload, so the editor keeps its text and focus. */
+  | { type: "writing.reference"; token: string; id: string; name: string; deleted: boolean }
   | { type: "writing.title"; entityId: string; title: string };
 
 /**
@@ -370,6 +371,18 @@ export function parseWritingHostMessage(value: unknown): WritingHostMessage | nu
     }
     case "writing.fullscreen":
       return typeof value.on === "boolean" ? { type: "writing.fullscreen", on: value.on } : null;
+    case "writing.reference": {
+      const token = boundedId(value.token);
+      const id = boundedId(value.id);
+      if (!token || !id || typeof value.name !== "string" || typeof value.deleted !== "boolean") return null;
+      return {
+        type: "writing.reference",
+        token,
+        id,
+        name: value.name.slice(0, MAX_TITLE_LENGTH),
+        deleted: value.deleted,
+      };
+    }
     case "writing.title": {
       const entityId = boundedId(value.entityId);
       if (entityId === null || typeof value.title !== "string") return null;

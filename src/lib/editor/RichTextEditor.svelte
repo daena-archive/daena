@@ -169,6 +169,7 @@ export let aiEnabled = false;
 export let onFullscreenChange: (value: boolean) => void = () => {};
 export let onSaveRequest: () => void = () => {};
 export let entities: Entity[] = [];
+export let referenceLabels: Pick<Entity, "id" | "name" | "deleted">[] = [];
 export let searchEntities: AsyncEntitySearchFn | null = null;
 export let entityId: string | null = null;
 export let defaultNamespace: string | null = null;
@@ -189,6 +190,7 @@ let selectionText = "";
 let selectionMarkdown = "";
 let aiMenuOpen = false;
 let entityReferenceMenuOpen = false;
+let explicitMentionStart: number | null = null;
 let entityReferenceQuery = "";
 let entityReferenceRange: { from: number; to: number } | null = null;
 let entityReferenceKeepLabel = false;
@@ -256,6 +258,8 @@ let searchCaseSensitive = false;
 let searchWholeWord = false;
 let searchUseRegex = false;
 let searchMatchCount = 0;
+let protectedMatchCount = 0;
+let activeMatchProtected = false;
 let searchActiveIndex = -1;
 let searchInputEl: HTMLInputElement | null = null;
 let replaceInputEl: HTMLInputElement | null = null;
@@ -1202,13 +1206,14 @@ const askedEntityIds = new Set<string>();
 /** Names by entity id: the host's names, with the `entities` prop winning for each live entity it lists. */
 function entityNameMap(): Map<string, string> {
   const names = new Map(hostEntityNames);
+  for (const entity of referenceLabels) names.set(entity.id, entity.name);
   for (const entity of entities) if (!entity.deleted) names.set(entity.id, entity.name);
   return names;
 }
 
 /**
  * Sets each reference's label from the name map. A non-custom reference with no known name keeps its own
- * text, or shows its id until the name arrives, so the reference is not emptied and dropped from the document.
+ * text or a readable placeholder until its name arrives. An empty label would drop the mark.
  */
 function hydrateEntityReferences(html: string): string {
   if (typeof document === "undefined") return html;
@@ -1223,7 +1228,7 @@ function hydrateEntityReferences(html: string): string {
     const text = (a.textContent ?? "").trim();
     const isCustom = isCustomAttr != null ? isCustomAttr === "true" : !!text;
     if (!isCustom) {
-      const label = name ?? (text || id);
+      const label = name ?? (text && text !== id ? text : "Missing entity");
       if (text !== label) a.textContent = label;
       a.setAttribute("data-is-custom", "false");
     } else {
@@ -1241,7 +1246,7 @@ function hydrateEntityReferences(html: string): string {
 function resolveMissingEntityNames() {
   const host = effectiveHost;
   if (!editor || !host?.resolveEntityNames) return;
-  const listed = new Set(entities.map((entity) => entity.id));
+  const listed = new Set([...entities, ...referenceLabels].map((entity) => entity.id));
   const missing = new Set<string>();
   editor.state.doc.descendants((node) => {
     for (const mark of node.marks) {
@@ -1289,7 +1294,10 @@ function updateAutoEntityReferences() {
     const mark = markType.create({ entityId: r.mark.attrs.entityId, isCustom: false });
     tr = tr.replaceWith(r.from, r.to, editor.state.schema.text(r.text, [mark]));
   }
-  if (tr.docChanged) editor.view.dispatch(tr);
+  if (tr.docChanged) {
+    editor.view.dispatch(tr.setMeta("addToHistory", false).setMeta("preventUpdate", true));
+    editorText = editorPlainText(editor);
+  }
 }
 
 function openEntityMentionForRange(range: { from: number; to: number }, query: string, keepLabel: boolean) {
@@ -1517,7 +1525,10 @@ function updateEntityReferenceTrigger(nextEditor: Editor) {
   }
   entityReferenceKeepLabel = false;
   const beforeCursor = nextEditor.state.doc.textBetween(Math.max(0, from - 80), from, "\n");
-  const trigger = findMentionTrigger(beforeCursor);
+  const at = beforeCursor.lastIndexOf("@");
+  const explicit = at >= 0 && explicitMentionStart === from - (beforeCursor.length - at);
+  const trigger = findMentionTrigger(beforeCursor, explicit);
+  if (!trigger || from - trigger.length !== explicitMentionStart) explicitMentionStart = null;
   if (!trigger) {
     if (entityReferenceMenuOpen && entityReferenceRange) entityReferenceSuppressedRange = { ...entityReferenceRange };
     entityReferenceMenuOpen = false;
@@ -1584,6 +1595,8 @@ function syncSearchState(nextEditor: Editor) {
   const state = searchPluginKey.getState(nextEditor.state);
   if (!state) return;
   searchMatchCount = state.matches.length;
+  protectedMatchCount = state.matches.filter((match) => match.protected).length;
+  activeMatchProtected = !!state.matches[state.activeIndex]?.protected;
   searchActiveIndex = state.activeIndex;
   if (state.matches.length > 0 && state.activeIndex >= 0) {
     tick().then(() => {
@@ -1634,6 +1647,7 @@ function replaceOne() {
   if (!editor || !searchQuery) return;
   const state = searchPluginKey.getState(editor.state);
   if (!state || state.matches.length === 0 || state.activeIndex < 0) return;
+  if (state.matches[state.activeIndex].protected) return;
   const { from, to } = state.matches[state.activeIndex];
   let replacement = replaceQuery;
   if (searchUseRegex) {
@@ -1655,7 +1669,8 @@ function replaceAll() {
   if (!editor || !searchQuery) return;
   const state = searchPluginKey.getState(editor.state);
   if (!state || state.matches.length === 0) return;
-  const matches = [...state.matches].sort((a, b) => b.from - a.from);
+  const matches = state.matches.filter((match) => !match.protected).sort((a, b) => b.from - a.from);
+  if (!matches.length) return;
   let tr = editor.state.tr;
   for (const m of matches) {
     let replacement = replaceQuery;
@@ -1987,7 +2002,13 @@ onMount(() => {
       Spoiler,
       TextColor,
       SearchAndReplace,
-      ExternalLink.configure({ openOnClick: false, autolink: true, linkOnPaste: true }),
+      ExternalLink.configure({
+        openOnClick: false,
+        autolink: true,
+        linkOnPaste: true,
+        // Linkify recognizes .md as a top-level domain, including in pasted file paths.
+        shouldAutoLink: (url) => !/^[^:/@]+\.md(?:[?#].*)?$/i.test(url) && Link.options.shouldAutoLink(url),
+      }),
       EntityReference,
       AssetImage.configure({ inline: true, allowBase64: false, HTMLAttributes: { class: "daena-content-image" } }),
       TextAlign.configure({ types: ["heading", "paragraph"], alignments: ["left", "center", "right"] }),
@@ -1995,6 +2016,7 @@ onMount(() => {
       UndoRedo,
     ],
     content: editorHtmlFromMarkdown(value),
+    parseOptions: { preserveWhitespace: true },
     editable,
     editorProps: {
       attributes: {
@@ -2186,6 +2208,15 @@ onMount(() => {
     const anchor = getExternalLinkAnchor(event.target);
     if (anchor && editorElement.contains(anchor as Node)) event.preventDefault();
   };
+  const nativeHistory = (event: Event) => {
+    if (!editor?.isEditable || !editor.view.dom.contains(event.target as Node) || editor.view.dom.closest("[inert]"))
+      return;
+    const command: unknown = (event as CustomEvent).detail;
+    if (command !== "undo" && command !== "redo") return;
+    event.preventDefault();
+    editor.commands[command]();
+  };
+  editorElement.addEventListener("daena-history", nativeHistory);
   editorElement.addEventListener("click", preventLinkNavigationCapture, true);
   editorElement.addEventListener("auxclick", preventLinkNavigationCapture, true);
   window.addEventListener("click", preventWindowLinkClickCapture, true);
@@ -2207,6 +2238,7 @@ onMount(() => {
     window.removeEventListener("resize", handleImageResize);
     window.removeEventListener("click", preventWindowLinkClickCapture, true);
     window.removeEventListener("auxclick", preventWindowLinkClickCapture, true);
+    editorElement.removeEventListener("daena-history", nativeHistory);
     editorElement.removeEventListener("click", preventLinkNavigationCapture, true);
     editorElement.removeEventListener("auxclick", preventLinkNavigationCapture, true);
     cancelAnimationFrame(initialTextFrame);
@@ -2222,25 +2254,16 @@ onMount(() => {
 $: if (editor && !editor.isFocused && !aiRequestRange && value !== currentMarkdown) {
   cancelPendingChange();
   const nextHtml = editorHtmlFromMarkdown(value);
-  if (nextHtml !== editorHtml(editor)) editor.commands.setContent(nextHtml, { emitUpdate: false });
+  if (nextHtml !== editorHtml(editor))
+    editor.commands.setContent(nextHtml, { emitUpdate: false, parseOptions: { preserveWhitespace: true } });
   currentMarkdown = markdownFromEditorHtml(editorHtml(editor));
   editorText = editorPlainText(editor);
 }
-$: if (editor && entities) {
+$: if (editor && entities && referenceLabels) {
   // live update auto references when entity names change
   tick().then(() => {
-    // The parent still has the previous Markdown until the debounce fires.
-    // Rehydrating from it can erase an in-flight edit after focus moves.
-    if (!editor || aiRequestRange || pendingChangeTimer !== null) return;
-    if (editor.isFocused) updateAutoEntityReferences();
-    else {
-      const hydrated = editorHtmlFromMarkdown(value);
-      if (hydrated !== editorHtml(editor)) {
-        editor.commands.setContent(hydrated, { emitUpdate: false });
-        currentMarkdown = markdownFromEditorHtml(editorHtml(editor));
-        editorText = editorPlainText(editor);
-      } else updateAutoEntityReferences();
-    }
+    // Patch labels in the current document so a pending edit and its undo history survive.
+    if (editor && !aiRequestRange) updateAutoEntityReferences();
   });
 }
 $: if (editor && editor.isEditable !== editable) {
@@ -2303,6 +2326,8 @@ $: inTable = editorState?.isActive("table") ?? false;
                 return;
               }
             }
+            explicitMentionStart = from;
+            entityReferenceSuppressedRange = null;
             editorState.chain().focus().insertContent("@").run();
           }}><AtSign size={14} strokeWidth={1.8} /></button>
       </div>
@@ -2687,8 +2712,20 @@ $: inTable = editorState?.isActive("table") ?? false;
                 }
               }} />
           </div>
-          <button type="button" class="search-action" disabled={!searchMatchCount} onclick={replaceOne}>Replace</button>
-          <button type="button" class="search-action" disabled={!searchMatchCount} onclick={replaceAll}>All</button>
+          <button
+            type="button"
+            class="search-action"
+            disabled={!searchMatchCount || activeMatchProtected}
+            onclick={replaceOne}>Replace</button>
+          <button
+            type="button"
+            class="search-action"
+            disabled={searchMatchCount === protectedMatchCount}
+            onclick={replaceAll}>All</button>
+          {#if protectedMatchCount}
+            <small role="status"
+              >{protectedMatchCount} linked {protectedMatchCount === 1 ? "match" : "matches"} skipped</small>
+          {/if}
         </div>
       {/if}
     </div>

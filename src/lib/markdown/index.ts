@@ -84,13 +84,34 @@ const fromHast = unified()
   .use(rehypeEntityReferenceGap)
   .use(rehypeRemark, { handlers: hastToMdastHandlers as never });
 
+// rehype-remark collapses HTML whitespace. Escape repeated spaces in prose
+// while it runs, including the escape character itself if the author used it.
+function preserveProseSpaces() {
+  return (tree: HastRoot) => {
+    visit(tree, "text", (node, _index, parent) => {
+      if (parent?.type !== "element" || ["code", "pre"].includes(parent.tagName)) return;
+      node.value = node.value.replaceAll("\uE000", "\uE000e").replace(/ {2,}/g, (run) => "\uE000s".repeat(run.length));
+    });
+  };
+}
+
+function restoreProseSpaces() {
+  return (tree: Root) => {
+    visit(tree, "text", (node) => {
+      node.value = node.value.replace(/\uE000[es]/g, (token) => (token.endsWith("s") ? " " : "\uE000"));
+    });
+  };
+}
+
 const markdownProcessor = unified()
   .use(rehypeParse, { fragment: true })
   .use(rehypeNormalizeCodeLanguage)
   .use(rehypeSanitize, daenaSanitizeSchema as never)
   .use(rehypeSafeInlineStyle)
   .use(rehypeEntityReferenceGap)
+  .use(preserveProseSpaces)
   .use(rehypeRemark, { handlers: hastToMdastHandlers as never })
+  .use(restoreProseSpaces)
   .use(remarkGfm)
   .use(remarkStringify, {
     bullet: "-",

@@ -120,6 +120,7 @@ import {
   workspaceSectionLabel,
 } from "$lib/modules/workspace-presentation";
 import {
+  chronologyRangeError,
   chronologyWarnings,
   firstEraCalendarId,
   isChronologyDateKey,
@@ -223,6 +224,8 @@ import EntityIdentityDialog from "$lib/entity-lifecycle/EntityIdentityDialog.sve
 import MutationStatus from "$lib/entity-lifecycle/MutationStatus.svelte";
 import { archiveConfirmOptions, archivedToastMessage } from "$lib/entity-lifecycle/archive.ts";
 import {
+  namesakeContext,
+  describeNamesakes,
   toAsyncEntityPage,
   toShellSortDirection,
   toShellSortField,
@@ -255,6 +258,7 @@ import {
 import { BUILTIN_THEME_TOKENS } from "../../packages/plugin-sdk/src/generated.ts";
 import {
   GREGORIAN_CALENDAR_ID,
+  compareRuntimeTimestamps,
   isCompleteCalendarDate,
   isGregorianCalendarId,
   parseCalendarDate,
@@ -782,7 +786,7 @@ $effect(() => {
   document.body.classList.toggle("modal-open", modalOpen);
   if (!modalOpen) return;
   const onKey = (event: KeyboardEvent) => {
-    if (event.key !== "Escape") return;
+    if (event.key !== "Escape" || checkpointPrompt) return;
     if (quickOpenOpen) {
       event.preventDefault();
       closeQuickOpen();
@@ -908,7 +912,7 @@ function workspaceEntityCount(target: WorkspaceSection) {
 function recentlyUpdatedEntities() {
   return [...entities]
     .filter((entity) => !entity.deleted)
-    .sort((left, right) => Date.parse(right.updated_at) - Date.parse(left.updated_at))
+    .sort((left, right) => compareRuntimeTimestamps(right.updated_at, left.updated_at))
     .slice(0, 6);
 }
 function workspaceNavigationItems(): WorkspaceNavigationItem[] {
@@ -1104,7 +1108,9 @@ function selectedCreateOption() {
 function defaultCreateOption(options: CreateOption[], loc: LocationStore = focusedLocation()) {
   const moduleId = workspaceModuleId(loc.section);
   const tabTypes =
-    loc.section === "timeline" || loc.section === "writing" ? (activeCollectionTab(loc.section, loc)?.entityTypes ?? []) : null;
+    loc.section === "timeline" || loc.section === "writing"
+      ? (activeCollectionTab(loc.section, loc)?.entityTypes ?? [])
+      : null;
   return (
     options.find(
       (option) => option.module.id === moduleId && (tabTypes ? tabTypes.includes(option.template.entityType) : true),
@@ -2686,7 +2692,13 @@ async function refreshAiIndexStatus() {
     aiIndexStatus = status;
   } catch (cause) {
     if (projectInfo?.root !== root || request !== aiStatusRequest) return;
-    aiIndexStatus = { available: false, state: "failed", provider: null, embeddingAvailable: false, message: friendlyError(cause) };
+    aiIndexStatus = {
+      available: false,
+      state: "failed",
+      provider: null,
+      embeddingAvailable: false,
+      message: friendlyError(cause),
+    };
   }
 }
 async function rebuildAiIndex() {
@@ -3001,7 +3013,8 @@ function searchEntitiesPaged(field?: FieldDefinition): AsyncEntitySearchFn {
       offset: query.offset,
       limit: query.limit,
     });
-    return toAsyncEntityPage(page, { excludeIds: query.excludeIds });
+    const result = toAsyncEntityPage(page, { excludeIds: query.excludeIds });
+    return field ? result : describeNamesakes(result, project.listDocuments);
   };
 }
 
@@ -3050,6 +3063,10 @@ async function refreshArchivedCount() {
 }
 
 async function handleArchiveChanged() {
+  const root = projectInfo?.root;
+  const refreshed = await project.listEntities().catch(() => null);
+  if (root !== projectInfo?.root) return;
+  if (refreshed) entities = refreshed;
   for (const store of locations.all()) store.bumpCollectionRefresh();
   await refreshArchivedCount();
 }
@@ -3390,23 +3407,25 @@ async function prepareProjectClose(): Promise<boolean> {
 }
 
 async function openExistingProject(path: string) {
+  let recoveryNotice = "";
   try {
     await project.openDirectory(path);
   } catch (cause) {
     const message = cause instanceof Error ? cause.message : String(cause);
     if (!message.includes("Portable recovery available")) throw cause;
+    const details = message.split("Portable recovery available. ").at(-1) ?? "";
     const approved = await confirmDialog({
       title: "Recover a separate copy?",
-      message:
-        "The inventory does not match this folder. Daena can validate the remaining files in a new folder beside the original. Missing files cannot be recovered this way. Check the copy before using it.",
+      message: `Daena can validate the remaining files in a new folder beside the original. Missing files cannot be recovered this way. ${details}`,
       confirmLabel: "Recover a copy",
     });
     if (!approved) throw cause;
     const copy = await project.recoverPortableCopy(path);
     await project.openDirectory(copy);
-    error = `Opened the recovered project at ${copy}`;
+    recoveryNotice = `Opened the recovered project at ${copy}. Check the copy against a backup. Original inventory issue — ${details}`;
   }
   await finishOpening();
+  if (recoveryNotice) error = [recoveryNotice, error].filter(Boolean).join(" ");
 }
 
 async function pickAndOpenProject(intent: "create" | "open") {
@@ -3546,7 +3565,7 @@ function openEntityWithIntent(entity: Entity, intent: OpenIntent, loc: LocationS
 }
 
 /**
- * Opens an entity named by an editor link. Missing and deleted entities are ignored. From the Language
+ * Opens a live link or directs the author to Archive for a known archived reference. From the Language
  * section the switch goes through selectSearchResult, which runs the Language leave guard and moves a
  * non-language entity into its own section; everywhere else it is the same selectEntity path as the hover card.
  */
@@ -3576,7 +3595,10 @@ async function openEntityById(entityId: string, loc: LocationStore, external = f
     }
     if (!current() || locations.redirectEntry(loc, entityId)) return;
   }
-  if (!entity || entity.deleted) return;
+  if (!entity || entity.deleted) {
+    if (loc.archivedReferences.some((entry) => entry.id === entityId)) await openProjectCenterTab("archive");
+    return;
+  }
   const target = entity;
   if (!entities.some((candidate) => candidate.id === target.id)) entities = [...entities, target];
   const navigate = async () => {
@@ -3644,12 +3666,19 @@ async function createWithOption(
   openingDocument: string,
   loc: LocationStore = focusedLocation(),
 ) {
-  if (projectDiagnostics.length > 0 || createBusy || !requestedName.trim() || !option.module.enabled) return false;
+  if (
+    chronologyRangeError(values) ||
+    projectDiagnostics.length > 0 ||
+    createBusy ||
+    !requestedName.trim() ||
+    !option.module.enabled
+  )
+    return false;
   const departure = loc.currentShellLocation();
   createBusy = true;
   try {
     // The new entry changes the section and the selection, so unsent text in the open entry is saved first.
-    if (!(await loc.flushAutoSave())) return false;
+    if (!(await loc.flushAutoSave()) || projectDiagnostics.length) return false;
     const fieldsForCreate: Record<string, unknown> = {};
     const relationshipsForCreate: Record<string, UUID[]> = {};
     for (const { field, required } of createFieldsFor(option)) {
@@ -3940,6 +3969,20 @@ function quickOpenShortcutLabel() {
   return isMac() ? "⌘K" : "Ctrl K";
 }
 
+let quickContext = $state.raw<Record<string, string>>({});
+$effect(() => {
+  const matches = quickOpenOpen ? (globalQuery.trim() ? searchMatches : recentlyUpdatedEntities()) : null;
+  let current = true;
+  quickContext = {};
+  if (matches)
+    void namesakeContext(matches, project.listDocuments).then((context) => {
+      if (current) quickContext = context;
+    });
+  return () => {
+    current = false;
+  };
+});
+
 function quickOpenItems(): QuickOpenItem[] {
   const query = globalQuery.trim();
   const entityItems: QuickOpenItem[] = (query ? (searchMatches ?? []) : recentlyUpdatedEntities().slice(0, 7)).map(
@@ -3949,7 +3992,7 @@ function quickOpenItems(): QuickOpenItem[] {
         id: `entity:${entity.id}`,
         category: query ? "Results" : "Recent",
         label: entity.name,
-        description: entityTypeLabel(entity.entity_type),
+        description: [entityTypeLabel(entity.entity_type), quickContext[entity.id]].filter(Boolean).join(" · "),
         keywords: [entity.entity_type ?? ""],
         icon: presentation.icon,
         pluginId: presentation.pluginId,
@@ -4305,7 +4348,12 @@ async function archiveEntity(
     await tick();
     if (!archived) {
       options?.returnFocus?.focus();
-    } else if (loc === focusedLocation() && loc.section === section && loc.layout.collection && loc.collectionPaneElement) {
+    } else if (
+      loc === focusedLocation() &&
+      loc.section === section &&
+      loc.layout.collection &&
+      loc.collectionPaneElement
+    ) {
       archiveFocus = { tab: activeTab(shellTabs).id, index, previous: document.activeElement };
     } else {
       focusTabControl(activeTab(shellTabs).id);
@@ -5289,6 +5337,20 @@ async function rebuildSearchIndex() {
     if (request === searchRequest) throw new Error(friendlyError(cause));
   }
 }
+async function reviewDuringCreation() {
+  const view = createDialogView;
+  const details = createMoreDetailsOpen;
+  await importPortableCheckpoint();
+  // Choosing portable files remounts the project and replaces the owning pane.
+  // The form values are shell state and remain available in the new pane.
+  if (!showCreateForm && ready && selectedCreateOption()) {
+    createOwner = focusedLocation();
+    createDialogView = view;
+    createMoreDetailsOpen = details;
+    showCreateForm = true;
+  }
+}
+
 async function importPortableCheckpoint() {
   if (projectTransitionBusy || shellNavigationBusy || savingDraftsForReview) return;
   statusCenterOpen = false;
@@ -6080,7 +6142,7 @@ function panelId(group: ShellTabGroup) {
 <main
   class="studio-shell"
   class:writing-fullscreen={writingFullscreenShown}
-  inert={finalizingClose || closingWebviews}
+  inert={finalizingClose || closingWebviews || entityEditDialog !== null}
   aria-label="Daena Archive">
   {#if projectTransitionBusy}
     <div class="project-transition-backdrop" role="status" aria-live="polite" aria-busy="true">
@@ -6258,6 +6320,16 @@ function panelId(group: ShellTabGroup) {
           tabindex="-1"
           onkeydown={handleCreateDialogKeydown}>
           <form class="create-dialog-form" onsubmit={createEntity}>
+            {#if projectDiagnostics.length}
+              <div role="alert">
+                Creation is paused. Review the portable files before creating this entry.
+                <button
+                  type="button"
+                  class="quiet-button"
+                  disabled={createBusy || projectTransitionBusy}
+                  onclick={() => void reviewDuringCreation()}>Review portable files</button>
+              </div>
+            {/if}
             <div class="create-dialog-heading">
               <div>
                 {#if createDialogView === "templates"}<span class="panel-kicker">CREATE</span><strong
@@ -6340,7 +6412,9 @@ function panelId(group: ShellTabGroup) {
                       onSelectCalendar={(id) => setCreateDateCalendar(item.field.key, id)} />
                   {/snippet}{#if chronologyCreateFields(createOption).length > 0}{#each chronologyCreateFields(createOption) as item}{@render createFieldControl(
                         item,
-                      )}{/each}{#each createChronologyWarnings() as warning}<p class="chronology-warning" role="status">
+                      )}{/each}{#if chronologyRangeError(createFieldValues)}<p class="chronology-warning" role="alert">
+                        {chronologyRangeError(createFieldValues)}
+                      </p>{/if}{#each createChronologyWarnings() as warning}<p class="chronology-warning" role="status">
                         {warning}
                       </p>{/each}{/if}{#each requiredCreateFields(createOption) as item}{@render createFieldControl(
                       item,
@@ -6384,7 +6458,14 @@ function panelId(group: ShellTabGroup) {
             {#if createDialogView === "form"}<div class="create-dialog-actions">
                 <button type="button" class="quiet-button" disabled={createBusy} onclick={closeCreateForm}
                   >Cancel</button
-                ><button class="primary-button" type="submit" disabled={createBusy || !name.trim() || !createOption}
+                ><button
+                  class="primary-button"
+                  type="submit"
+                  disabled={createBusy ||
+                    !name.trim() ||
+                    !createOption ||
+                    projectDiagnostics.length > 0 ||
+                    !!chronologyRangeError(createFieldValues)}
                   >{createBusy ? "Creating…" : `Create ${createOption?.template.name ?? "entry"}`}</button>
               </div>{/if}
           </form>

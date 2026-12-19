@@ -7,6 +7,7 @@ const root = resolve(import.meta.dirname, "..");
 const read = (path) => readFile(resolve(root, path), "utf8");
 
 const {
+  namesakeContext,
   createRequestGate,
   filterExcludedOptions,
   toAsyncEntityPage,
@@ -16,6 +17,17 @@ const {
   emptyAsyncEntityPage,
 } = await import("../src/lib/entity-lifecycle/asyncEntityQuery.ts");
 
+const notes = await namesakeContext(
+  [
+    { id: "1", name: "Mira" },
+    { id: "2", name: "Mira" },
+    { id: "3", name: "Unique" },
+  ],
+  async (id) => [{ body: id === "1" ? "Keeper of the light" : "Captain of the fleet" }],
+);
+assert.match(notes["1"], /Keeper/);
+assert.match(notes["2"], /Captain/);
+assert.equal(notes["3"], undefined);
 const componentPaths = [
   "src/lib/entity-lifecycle/AsyncEntityPicker.svelte",
   "src/lib/RelationshipPicker.svelte",

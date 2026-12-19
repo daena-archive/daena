@@ -59,6 +59,10 @@ let lexiconSaving = $state(false);
 let lexiconImporting = $state(false);
 let lexiconExporting = $state(false);
 let error = $state("");
+const missingLemma = "Lemma is required.";
+$effect(() => {
+  if (error === missingLemma && draft.lemma.trim()) error = "";
+});
 let notice = $state("");
 
 let tagsText = $state("");
@@ -337,7 +341,7 @@ async function saveLexeme(): Promise<"ok" | "lemma" | "error" | "none"> {
   const ownerLanguageId = selectedLanguage.id;
   const value = normalizeLexeme(draft);
   if (!value.lemma) {
-    error = "Lemma is required.";
+    error = missingLemma;
     return "lemma";
   }
   error = "";

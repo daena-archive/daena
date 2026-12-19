@@ -70,6 +70,7 @@ let {
   context,
   projectId,
   initialRootId = null,
+  initialHouseName = "",
   initialSession = null,
   restoreNonce = 0,
   kinshipRefreshEpoch = 0,
@@ -93,6 +94,7 @@ let {
   context: ModuleContext;
   projectId: string;
   initialRootId?: string | null;
+  initialHouseName?: string;
   initialSession?: TreeSession | null;
   restoreNonce?: number;
   /** Bumped when kinship data changes outside the tree (for example Lore relationship fields). */
@@ -566,10 +568,11 @@ async function loadHouse(id: string, fit = true, restored = false, name = "") {
   error = "";
   layoutFailed = false;
   try {
-    let resolvedName = name || houses.find((house) => house.id === id)?.name || "";
+    let resolvedName =
+      name || (initialRootId === id && initialHouseName) || houses.find((house) => house.id === id)?.name || "";
     if (!resolvedName) {
       try {
-        const entity = await context.entities.get(id as UUID);
+        const [entity] = await context.entities.getMany([id as UUID]);
         if (entity && !entity.deleted) resolvedName = entity.name;
       } catch {
         resolvedName = "";

@@ -99,8 +99,9 @@ const miniMapMask = $derived(colorMode === "dark" ? "rgba(242,238,228,0.22)" : "
 const miniMapMaskStroke = $derived(colorMode === "dark" ? "rgba(242,238,228,0.42)" : "rgba(37,37,31,0.22)");
 const miniMapNode = $derived(miniMapTokens["ink-muted"]);
 const miniMapNodeStroke = $derived(colorMode === "dark" ? miniMapTokens.line : miniMapTokens["line-strong"]);
-let nodes = $state.raw<Node[]>([]);
-let edges = $state.raw<Edge[]>([]);
+// Fit and the minimap need the same graph on the first mounted frame.
+let nodes = $derived.by(flowNodes);
+let edges = $derived.by(flowEdges);
 let canvasEl = $state<HTMLElement | null>(null);
 const activePersonId = $derived(selectedPersonId ?? rootId);
 
@@ -246,21 +247,6 @@ function openRelationshipAround(personId: string) {
   });
   return true;
 }
-
-$effect(() => {
-  const nextNodes = flowNodes();
-  const nextEdges = flowEdges();
-  if (typeof requestAnimationFrame === "undefined") {
-    nodes = nextNodes;
-    edges = nextEdges;
-    return;
-  }
-  const frame = requestAnimationFrame(() => {
-    nodes = nextNodes;
-    edges = nextEdges;
-  });
-  return () => cancelAnimationFrame(frame);
-});
 
 function nearestPerson(fromId: string, key: string) {
   const from = layout.nodes.find((node) => node.personId === fromId);

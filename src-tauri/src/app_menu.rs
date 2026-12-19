@@ -17,7 +17,9 @@
 //!   `CmdOrCtrl+Shift+BracketRight` and `CmdOrCtrl+Shift+BracketLeft` (⇧⌘] and ⇧⌘[).
 //! - Window also moves the active tab to the other side and focuses either tab group.
 //!
-//! These menu items emit `shell-shortcut` to the main webview. The keydown listeners leave their
+//! - Edit routes Undo and Redo to the focused editor or text field.
+//!
+//! Tab menu items emit `shell-shortcut` to the main webview. The keydown listeners leave their
 //! accelerators to the menu. Other platforms use keydown alone.
 #![cfg_attr(not(target_os = "macos"), allow(dead_code))]
 
@@ -285,8 +287,8 @@ pub(crate) fn build_macos_menu(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
                 "Edit",
                 true,
                 &[
-                    &PredefinedMenuItem::undo(app, None)?,
-                    &PredefinedMenuItem::redo(app, None)?,
+                    &MenuItem::with_id(app, "edit-undo", "Undo", true, Some("CmdOrCtrl+Z"))?,
+                    &MenuItem::with_id(app, "edit-redo", "Redo", true, Some("CmdOrCtrl+Shift+Z"))?,
                     &PredefinedMenuItem::separator(app)?,
                     &PredefinedMenuItem::cut(app, None)?,
                     &PredefinedMenuItem::copy(app, None)?,
@@ -309,6 +311,24 @@ pub(crate) fn build_macos_menu(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
 /// Runs a custom menu item. Quit and Close Window close the main window. Tab items emit the shortcut name
 /// to the main webview, which runs it through the same path as a keydown.
 pub(crate) fn on_menu_event(app: &AppHandle, event: MenuEvent) {
+    if event.id == "edit-undo" || event.id == "edit-redo" {
+        // AppKit consumes the accelerator before keydown. Only the focused
+        // document handles it. Ordinary text controls keep WebKit history.
+        let command = if event.id == "edit-undo" {
+            "undo"
+        } else {
+            "redo"
+        };
+        let script = format!(
+            r#"if (document.hasFocus() && document.activeElement?.dispatchEvent(
+            new CustomEvent("daena-history", {{ detail: "{command}", bubbles: true, cancelable: true }})
+        )) document.execCommand("{command}");"#
+        );
+        for webview in app.webviews().values() {
+            let _ = webview.eval(&script);
+        }
+        return;
+    }
     // Pooled plugin webviews share the main window. A single-webview
     // lookup misses that window and would make Quit skip the save guard.
     if event.id == QUIT_MENU_ID {

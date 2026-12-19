@@ -54,11 +54,19 @@ let parts = $derived(partsFor(rawDate, calendar));
 let months: any[] = $derived((calendar as any)?.months ?? []);
 // Month/day picks made before a year exists cannot commit yet (patchCalendarDate defers
 // them); keep them locally so the inputs hold the user's choice until the year arrives.
-let draftParts = $state<{ month?: number; day?: number }>({});
-let displayMonth = $derived(parts?.month ?? draftParts.month);
-let displayDay = $derived(parts?.day ?? draftParts.day);
+let draftParts = $state<{ year?: number; month?: number; day?: number }>({});
+let displayMonth = $derived(draftParts.month ?? parts?.month);
+let displayDay = $derived(draftParts.day ?? parts?.day);
 let maxDay = $derived(
-  daysInCalendarMonth(calendar, parts?.year ?? rawDate?.year ?? 1, displayMonth ?? rawDate?.month ?? 1),
+  daysInCalendarMonth(
+    calendar,
+    draftParts.year ?? parts?.year ?? rawDate?.year ?? 1,
+    displayMonth ?? rawDate?.month ?? 1,
+  ),
+);
+
+let invalidDay = $derived(
+  displayDay !== undefined && (displayDay < 1 || !Number.isInteger(displayDay) || displayDay > maxDay),
 );
 
 // Discard deferred picks whenever the value is replaced from the outside.
@@ -83,20 +91,18 @@ function commitPatch(patch: Partial<CalendarDate> & { calendar?: string }): bool
 function updatePart(part: "year" | "month" | "day", raw: string, min: number, max?: number) {
   if (!raw.trim()) {
     if (part === "month") {
-      if (!commitPatch({ precision: "year" })) draftParts = { ...draftParts, month: undefined };
+      if (!commitPatch({ year: draftParts.year ?? parts?.year, precision: "year" }))
+        draftParts = { ...draftParts, month: undefined };
     } else if (part === "day") {
-      if (!commitPatch({ precision: "month" })) draftParts = { ...draftParts, day: undefined };
+      if (!commitPatch({ ...draftParts, precision: "month" })) draftParts = { ...draftParts, day: undefined };
     } else onClear();
     return;
   }
-  const n = Math.floor(Number(raw));
+  const n = Number(raw);
   if (!Number.isFinite(n)) return;
-  const v = Math.min(max ?? n, Math.max(min, n));
-  if (part === "year") {
-    commitPatch({ year: v, ...draftParts });
-    return;
-  }
-  if (!commitPatch({ [part]: v })) draftParts = { ...draftParts, [part]: v };
+  const v = part === "day" ? n : Math.min(max ?? n, Math.max(min, Math.floor(n)));
+  const next = { ...draftParts, [part]: v };
+  if (!commitPatch(next)) draftParts = next;
 }
 
 function applyPatch(patch: Partial<CalendarDate> & { calendar?: string }) {
@@ -141,7 +147,7 @@ function removeTime() {
       >Year<input
         type="number"
         aria-label={`${label} year`}
-        value={parts?.year ?? (rawDate as any)?.year ?? ""}
+        value={draftParts.year ?? parts?.year ?? (rawDate as any)?.year ?? ""}
         onchange={(e) =>
           updatePart(
             "year",
@@ -173,6 +179,7 @@ function removeTime() {
         aria-label={`${label} day`}
         min="1"
         max={maxDay}
+        aria-invalid={invalidDay}
         value={displayDay ?? (rawDate as any)?.day ?? ""}
         onchange={(e) => updatePart("day", (e.currentTarget as HTMLInputElement).value, 1, maxDay)} /></label>
   </div>
@@ -254,8 +261,12 @@ function removeTime() {
       }}>Add time</button>
   {/if}
   <div class="date-editor-footer">
-    <small class="date-preview"
-      >{rawDate ? (calendar ? formatWithCalendar(value, calendar) : formatCalendarDate(rawDate)) : ""}</small>
+    {#if invalidDay}
+      <small role="alert">Enter a day from 1 to {maxDay}. This change has not been saved.</small>
+    {:else}
+      <small class="date-preview"
+        >{rawDate ? (calendar ? formatWithCalendar(value, calendar) : formatCalendarDate(rawDate)) : ""}</small
+      >{/if}
     <button type="button" class="date-clear" onclick={onClear}>Clear date</button>
   </div>
 </div>

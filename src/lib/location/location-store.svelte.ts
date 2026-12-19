@@ -34,6 +34,7 @@ import type { FieldDefinition, ModuleContext, ModuleManifest, UUID } from "../..
 import type { CalendarDefinition } from "../../../packages/modules/timeline/src/calendar";
 import type { confirmDialog, saveDiscardDialog } from "$lib/dialogs.svelte";
 import type { EntityFieldsTabId } from "$lib/shell/entityFields";
+import { entityIdsInMarkdown } from "../../../packages/modules/writing/src/document-source.ts";
 import type { EraContext } from "$lib/modules/chronology";
 import {
   sameShellLocation,
@@ -126,7 +127,12 @@ import { fieldDisplayValue, fieldRevisionKey, fieldValueForSave } from "$lib/fie
 import { mimeTypeFor } from "$lib/assets/mime";
 import { normalizeDocument } from "$lib/markdown/normalize";
 import { friendlyError } from "$lib/shell/errors";
-import { chronologyWarnings, firstEraCalendarId, isEraRelationshipField } from "$lib/modules/chronology";
+import {
+  chronologyRangeError,
+  chronologyWarnings,
+  firstEraCalendarId,
+  isEraRelationshipField,
+} from "$lib/modules/chronology";
 import * as eraContextCache from "$lib/chronology/eraContextCache";
 import {
   counterpartId,
@@ -363,6 +369,12 @@ export class LocationStore {
 
   // Document.
   documentBody = $state("");
+  // Editing ordinary prose should not trigger an Archive search or a webview update.
+  // Keep the same array while ordinary typing leaves the set of references unchanged.
+  private readonly referenceKey = $derived(JSON.stringify(entityIdsInMarkdown(this.documentBody)));
+  private readonly referenceIds = $derived(JSON.parse(this.referenceKey) as string[]);
+  archivedReferences = $state.raw<Entity[]>([]);
+  readonly referenceEntities = $derived.by(() => [...this.ctx.entities, ...this.archivedReferences]);
   documentMode = $state<"read" | "edit">("edit");
   fields = $state<Record<string, unknown>>({});
   relationships = $state<Relationship[]>([]);
@@ -522,14 +534,17 @@ export class LocationStore {
   pendingSpecializedSurfaceScroll = $state<{ key: string; scrollTop: number } | null>(null);
 
   readonly inspectorChronologyWarnings = $derived.by(() =>
-    chronologyWarnings(
-      this.ctx.chronologyDateDefinitions().map((definition) => ({
-        label: definition.label,
-        value: this.fields[definition.key],
-      })),
-      this.eraContexts,
-      this.ctx.calendarDefinitions,
-    ),
+    [
+      ...chronologyWarnings(
+        this.ctx.chronologyDateDefinitions().map((definition) => ({
+          label: definition.label,
+          value: this.fields[definition.key],
+        })),
+        this.eraContexts,
+        this.ctx.calendarDefinitions,
+      ),
+      chronologyRangeError(this.fields),
+    ].filter(Boolean),
   );
 
   /**
@@ -811,8 +826,11 @@ export class LocationStore {
         if (this.languageListRefreshed) return;
         this.languageListRefreshed = true;
         this.bumpCollectionRefresh();
-        if (!this.selected && this.ctx.collectionResult().entities.length > 0)
-          void this.selectEntity(this.ctx.collectionResult().entities[0], false, false);
+        // The previous section's page can still be visible while the Language query runs.
+        const first = this.ctx
+          .collectionResult()
+          .entities.find((entry) => this.ctx.sectionEntityTypes().includes(entry.entity_type ?? ""));
+        if (!this.selected && first && !this.openingSearchResult) void this.selectEntity(first, false, false);
       });
 
       // Keeps the Timeline and Writing tabs on a tab that exists.
@@ -1043,6 +1061,59 @@ export class LocationStore {
         this.writingLoadKey = key;
         // Only the selection and the load counter decide when to post; what the message reads is not tracked.
         void untrack(() => this.postWritingLoad(entityId, key));
+      });
+
+      // Archive rows are deliberately absent from entity.get. Resolve only references
+      // missing from the live list, and never add archived entries to search results.
+      $effect(() => {
+        const ids = this.referenceIds;
+        const missing = new Set(ids);
+        if (missing.size) for (const entity of this.ctx.entities) missing.delete(entity.id);
+        // Keep known labels while a cache refresh looks up the same archived IDs again.
+        const previous = untrack(() => this.archivedReferences);
+        const retained = previous.filter((entry) => missing.has(entry.id));
+        if (retained.length !== previous.length) this.archivedReferences = retained;
+        if (!missing.size) return;
+        let cancelled = false;
+        const read = async () => {
+          const found: Entity[] = [];
+          let offset = 0;
+          while (!cancelled && missing.size) {
+            const page = await this.ctx.project.queryEntities({ archived: true, offset, limit: 100 });
+            for (const row of page.items) if (missing.delete(row.id)) found.push(row);
+            if (!page.has_more || !page.items.length) break;
+            offset += page.items.length;
+          }
+          if (!cancelled) this.archivedReferences = found;
+        };
+        void read().catch(() => {});
+        return () => {
+          cancelled = true;
+        };
+      });
+
+      let lastLabels = new Map<string, string>();
+      $effect(() => {
+        if (this.writingLoadStatus !== "sent" || !this.writingLoad || !this.writingWebview.ready) {
+          lastLabels.clear();
+          return;
+        }
+        const ids = new Set(this.referenceIds);
+        if (!ids.size) {
+          lastLabels.clear();
+          return;
+        }
+        const { token } = this.writingLoad;
+        const labels = new Map<string, string>();
+        for (const { id, name, deleted } of this.referenceEntities) {
+          if (!ids.has(id)) continue;
+          const key = JSON.stringify([token, name, deleted]);
+          labels.set(id, key);
+          if (lastLabels.get(id) !== key) {
+            void untrack(() => this.postWritingMessage({ type: "writing.reference", token, id, name, deleted }));
+          }
+        }
+        lastLabels = labels;
       });
 
       // Retries belong to this attachment and selection. Tearing down the
@@ -1491,6 +1562,13 @@ export class LocationStore {
       return this.saveDocument();
     }
     if (!this.hasUnsavedChanges) return true;
+    if (this.dirtyFieldKeys.has("startsAt") || this.dirtyFieldKeys.has("endsAt")) {
+      const problem = chronologyRangeError(this.fields);
+      if (problem) {
+        this.saveError = problem;
+        return false;
+      }
+    }
     this.isSaving = true;
     this.saveQueued = false;
     const operation = this.persistDocumentSnapshot();
@@ -2735,6 +2813,8 @@ export class LocationStore {
     return tabIdentity({ kind: "workspace", section, view, entityId });
   }
 
+  private openingSearchResult = false;
+
   async selectSearchResult(entity: Entity) {
     if (this.ctx.redirectEntry(entity.id)) return;
     if (!(await this.flushAutoSave())) return;
@@ -2745,10 +2825,15 @@ export class LocationStore {
     if (!(await this.leavePluginView()) || this.ctx.redirectEntry(entity.id)) return;
     this.ctx.recordShellDeparture(departure);
     if (this.section === nextSection) this.collectionQuery.textSearch = "";
-    this.showEntryWorkspace(nextSection);
-    this.applyCollectionTabForEntityType(entity.entity_type);
-    this.ctx.clearGlobalQuery();
-    await this.selectEntity(entity, false);
+    this.openingSearchResult = true;
+    try {
+      this.showEntryWorkspace(nextSection);
+      this.applyCollectionTabForEntityType(entity.entity_type);
+      this.ctx.clearGlobalQuery();
+      await this.selectEntity(entity, false);
+    } finally {
+      this.openingSearchResult = false;
+    }
   }
 
   async switchSection(next: WorkspaceSection) {

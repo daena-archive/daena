@@ -146,6 +146,10 @@ assert.deepEqual(parseWritingHostMessage({ type: "writing.flush", requestId: "f-
 });
 assert.equal(parseWritingHostMessage({ type: "writing.flush", requestId: "" }), null);
 assert.equal(parseWritingHostMessage({ type: "writing.flush" }), null);
+const labelUpdate = { type: "writing.reference", token: "load", id: "e-1", name: "Mira", deleted: true };
+assert.deepEqual(parseWritingHostMessage(labelUpdate), labelUpdate);
+assert.equal(parseWritingHostMessage({ ...labelUpdate, token: "" }), null);
+assert.equal(parseWritingHostMessage({ ...labelUpdate, deleted: "no" }), null);
 assert.deepEqual(parseWritingHostMessage({ type: "writing.focus" }), { type: "writing.focus" });
 assert.deepEqual(parseWritingHostMessage({ type: "writing.saved", entityId: "e1", revision: "r2" }), {
   type: "writing.saved",

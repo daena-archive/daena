@@ -308,10 +308,18 @@ the rebuilt copy has been verified.
 
 If the runtime is absent and its generated inventory is damaged, opening
 the folder offers **Recover a copy**. Daena validates the remaining portable
-files and opens a separate sibling folder. The original inventory stays
-intact. Missing entities cannot be inferred from surviving files. Check the
-copy against a known good backup before relying on it. Invalid references,
-missing required assets and unsafe paths still require repair.
+files in a temporary sibling folder. Only a validated copy with a new
+inventory gets a `Recovered-…` name. A failed attempt leaves the source
+intact and removes its temporary copy where possible. A leftover
+`.incomplete-recovery-…` folder is unfinished.
+
+When a readable inventory identifies missing files, the prompt and the
+notice after opening the copy include the count and up to eight paths.
+An entry ID in a path can identify an omission even when the entry's
+name and contents are gone. A current checkpoint covers the surviving
+files. Check the copy against a known good backup before relying on it.
+Invalid references, missing required assets and unsafe paths still require
+repair.
 
 ### Reviewing portable changes
 
@@ -363,7 +371,9 @@ if enabled, watches only portable roots, excludes `.daena`, `.git`, temporary
 and editor paths, and reports possible portable changes to the UI. The
 callback queues paths for a separate worker. After subscribing, the worker
 checks the inventory again to cover edits between startup and registration.
-It retains events during pending exports. Known file events check the named
+It retains events during pending exports. If a save advances the generation
+during comparison, the worker checks again against a stable checkpoint
+before raising a warning. Known file events check the named
 files against the acknowledged inventory. Changes to the inventory,
 directories or unknown paths trigger a broader check. A missed-event
 warning, a full queue or more than 256 pending paths requires a full byte

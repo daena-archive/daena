@@ -1753,6 +1753,11 @@ impl ProjectStore {
             )?;
                 document_id
             };
+            // Home and a rebuild both read the entry timestamp from entity.json.
+            transaction.execute(
+                "UPDATE entities SET updated_at=?2 WHERE id=?1 AND updated_at<>?2",
+                params![entity_id, now],
+            )?;
             self.revision_digest(&(&document_id, entity_id, format, &document.body))?
         } else {
             String::new()

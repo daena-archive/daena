@@ -110,7 +110,7 @@ $: clampedTop = Math.max(8, top);
           onmouseenter={() => (activeIndex = index)}
           onclick={() => pick(entity)}>
           <strong>{entity.name}</strong>
-          <small>{entity.entityType ? humanizeId(entity.entityType) : "Uncategorized"}</small>
+          <small>{entity.context ?? (entity.entityType ? humanizeId(entity.entityType) : "Uncategorized")}</small>
         </button>
       {:else}
         <p class="entity-mention-status">No matching entities.</p>

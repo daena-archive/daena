@@ -56,6 +56,11 @@ function createEditor(content = "<p></p>") {
   });
 }
 
+assert.equal(
+  htmlToMarkdown("<p>Alpha  Bravo   Charlie</p><p>Delta    Echo</p>"),
+  "Alpha  Bravo   Charlie\n\nDelta    Echo\n",
+);
+assert.equal(htmlToMarkdown("<p>literal \uE000s  text</p>"), "literal \uE000s  text\n");
 const article = parseMarkdown("---\nname: Harbor\n---\n# Heading");
 assert.deepEqual(
   article.children.map((node) => node.type),
@@ -66,6 +71,9 @@ for (const original of [
   "---\nname: Harbor\n---\n\n# Heading",
   "---\naliases: [Captain, Ellie]\ntags: [crew, ferry]\nrank: skipper\ntype: person\n---\n# Élodie\n\nSails to [[Places/North Harbor|the harbour]] from [[Lost Dock]].\n![[Media/harbor.png]]",
   "{{Infobox building\n| height = 36 metres\n| location = Ferry Island\n}}\nThe '''Beacon''' guides ships to [[Ferry Island]] & [[Missing Reef]].\n[[Category:Lighthouses]]",
+  "# Tide\n\n<!-- reveal the key in chapter seven -->\n\nLast paragraph.",
+  "# City\n\nIt sank.[^1]\n\n[^1]: See the old map.",
+  "# City\n\nIt sank.[^fog]\n\n[^fog]: See the old map.",
   "![Map](map.png)",
   "![Harbor](assets/images/abc-harbor.png)",
   "[[Lost Dock]] <img src=x onerror=oops()>",

@@ -1,6 +1,7 @@
 import type { EditorAssetServices, EditorHost } from "./host.ts";
 import { mimeTypeFor } from "./image-attrs.ts";
 import {
+  describeNamesakes,
   toAsyncEntityPage,
   type AsyncEntitySearchQuery,
   type AsyncEntitySortField,
@@ -343,7 +344,7 @@ export function createBrokerEditorHost(options: BrokerEditorHostOptions): Editor
     async searchEntities(query) {
       const page = await rpc.call<EntityPageRecord>(ENTITY_QUERY_METHOD, entityQueryPayload(query));
       if (!page || !Array.isArray(page.items)) throw new Error("The entity search returned an invalid page.");
-      return toAsyncEntityPage(
+      const result = toAsyncEntityPage(
         {
           items: page.items.map((item) => ({
             id: item.id,
@@ -359,6 +360,7 @@ export function createBrokerEditorHost(options: BrokerEditorHostOptions): Editor
         },
         { excludeIds: query.excludeIds },
       );
+      return describeNamesakes(result, (entityId) => rpc.call("document.list", { entityId }));
     },
   };
 }

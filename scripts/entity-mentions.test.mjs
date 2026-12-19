@@ -15,6 +15,8 @@ const root = resolve(import.meta.dirname, "..");
 assert.deepEqual(findMentionTrigger("@Jo"), { query: "Jo", length: 3 });
 assert.deepEqual(findMentionTrigger("Hello @Jo"), { query: "Jo", length: 3 });
 assert.equal(findMentionTrigger("email@Jo"), null);
+assert.equal(findMentionTrigger("Look for:@Mira"), null);
+assert.deepEqual(findMentionTrigger("Look for:@Mira", true), { query: "Mira", length: 5 });
 assert.equal(findMentionTrigger("see Jo"), null);
 assert.deepEqual(findMentionTrigger("(@Jo"), { query: "Jo", length: 3 });
 assert.deepEqual(findMentionTrigger("@"), { query: "", length: 1 });

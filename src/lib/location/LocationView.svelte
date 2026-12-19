@@ -103,7 +103,11 @@ import EntityArchiveAction from "$lib/entity-lifecycle/EntityArchiveAction.svelt
 import EntityEmptyState from "$lib/entity-lifecycle/EntityEmptyState.svelte";
 import EntityRowActions from "$lib/entity-lifecycle/EntityRowActions.svelte";
 import MutationStatus from "$lib/entity-lifecycle/MutationStatus.svelte";
-import { type AsyncEntityOption, type AsyncEntitySearchFn } from "$lib/entity-lifecycle/asyncEntityQuery.ts";
+import {
+  namesakeContext,
+  type AsyncEntityOption,
+  type AsyncEntitySearchFn,
+} from "$lib/entity-lifecycle/asyncEntityQuery.ts";
 import { ENTITY_ACTIONS } from "$lib/entity-lifecycle/vocabulary.ts";
 import {
   Pencil,
@@ -553,7 +557,21 @@ function collectionHeadingCount() {
   return workspace.collectionResult().total;
 }
 
+let rowContext = $state.raw<Record<string, string>>({});
+$effect(() => {
+  let current = true;
+  rowContext = {};
+  if (loc.section === "lore")
+    void namesakeContext(loc.collectionPage.items, project.listDocuments).then((context) => {
+      if (current) rowContext = context;
+    });
+  return () => {
+    current = false;
+  };
+});
+
 function collectionRowSubtitle(entity: Entity) {
+  if (rowContext[entity.id]) return rowContext[entity.id];
   if (
     loc.section === "houses" &&
     ((entity.entity_type ?? "") === HOUSE_TYPE || (entity.entity_type ?? "").endsWith(":house"))
@@ -1224,6 +1242,7 @@ function observePanel(panel: HTMLElement) {
         })}
         projectId={projectInfo?.root ?? ""}
         initialRootId={loc.treeRootId}
+        initialHouseName={entities.find((entry) => entry.id === loc.treeRootId)?.name ?? ""}
         redirectEntry={loc.ctx.redirectEntry}
         initialSession={loc.treeSession}
         restoreNonce={loc.treeRestoreNonce}
@@ -1736,7 +1755,7 @@ function observePanel(panel: HTMLElement) {
               </button>
               <EntityRowActions
                 {focused}
-                entityName={entity.name}
+                entityName={[entity.name, rowContext[entity.id]].filter(Boolean).join(" · ")}
                 onOpen={() => void loc.selectEntity(entity)}
                 onOpenInNewTab={() => navigation.openEntityWithIntent(entity, "new-tab")}
                 onOpenToSide={() => navigation.openEntityWithIntent(entity, "side")}
@@ -1801,7 +1820,7 @@ function observePanel(panel: HTMLElement) {
                     </button>
                     <EntityRowActions
                       {focused}
-                      entityName={entity.name}
+                      entityName={[entity.name, rowContext[entity.id]].filter(Boolean).join(" · ")}
                       openTree={loc.section === "houses" && entity.entity_type === HOUSE_TYPE}
                       onOpen={() => void loc.selectEntity(entity)}
                       onOpenInNewTab={() => navigation.openEntityWithIntent(entity, "new-tab")}
@@ -1811,9 +1830,8 @@ function observePanel(panel: HTMLElement) {
                       onOpenTree={() => void navigation.openHouseTree(entity)}
                       contextHost=".collection-item" />
                   </div>{/each}{/if}
-            </div>{/each}{:else}{#each loc.collectionPage.items as entity (entity.id)}{@const rowIcon = workspace.iconForEntityType(
-              entity.entity_type,
-            )}
+            </div>{/each}{:else}{#each loc.collectionPage.items as entity (entity.id)}{@const rowIcon =
+              workspace.iconForEntityType(entity.entity_type)}
             <div
               class:selected={loc.selected?.id === entity.id}
               class:search-match={activeMatch?.id === entity.id}
@@ -1839,7 +1857,7 @@ function observePanel(panel: HTMLElement) {
               </button>
               <EntityRowActions
                 {focused}
-                entityName={entity.name}
+                entityName={[entity.name, rowContext[entity.id]].filter(Boolean).join(" · ")}
                 openTree={loc.section === "houses" && entity.entity_type === HOUSE_TYPE}
                 onOpen={() => void loc.selectEntity(entity)}
                 onOpenInNewTab={() => navigation.openEntityWithIntent(entity, "new-tab")}
@@ -2279,10 +2297,12 @@ function observePanel(panel: HTMLElement) {
                 {#if loc.documentMode === "read"}
                   <MarkdownArticle
                     markdown={loc.documentBody}
-                    {entities}
+                    entities={loc.referenceEntities}
                     onOpenEntity={(id, intent) => {
                       const target = entities.find((entity) => entity.id === id && !entity.deleted);
                       if (target) void navigation.openEntityWithIntent(target, intent ?? "current");
+                      else if (loc.archivedReferences.some((entry) => entry.id === id))
+                        void navigation.openProjectCenterTab("archive");
                     }} />
                 {:else}
                   {#key loc.selected?.id}
@@ -2290,6 +2310,7 @@ function observePanel(panel: HTMLElement) {
                       bind:this={loc.editorRef}
                       value={loc.documentBody}
                       {entities}
+                      referenceLabels={loc.archivedReferences}
                       searchEntities={inspector.searchEntitiesPaged()}
                       entityId={loc.selected?.id ?? null}
                       defaultNamespace={primarySchemaNamespace(workspace.activeManifest()?.schemas, {

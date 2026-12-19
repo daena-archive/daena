@@ -5,7 +5,7 @@ import { headingOutlineFromTree, parseMarkdown } from "./index.ts";
 import MarkdownNode from "./MarkdownNode.svelte";
 
 export let markdown = "";
-export let entities: Entity[] = [];
+export let entities: Pick<Entity, "id" | "name" | "deleted">[] = [];
 export let onOpenEntity: (id: string, intent?: OpenIntent) => void = () => {};
 export let showOutline = true;
 

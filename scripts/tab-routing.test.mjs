@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import { stripTypeScriptTypes } from "node:module";
 import vm from "node:vm";
 import { Window } from "happy-dom";
+import { compareRuntimeTimestamps } from "../src/lib/date.ts";
 import { workspaceModuleId } from "../src/lib/modules/workspace.ts";
 import * as tabs from "../src/lib/navigation/tabs.ts";
 import { shellHistoryBack, shellHistoryForward } from "../src/lib/navigation/history.ts";
@@ -27,6 +28,63 @@ function shell(names, overrides) {
     vm.runInNewContext(stripTypeScriptTypes(source), context);
   }
   return context;
+}
+
+// Sort all active entries at full timestamp precision before taking six.
+{
+  const entities = Array.from("ABCDEFGZ", (id, index) => ({
+    id,
+    updated_at: String(1800000000000000000n + BigInt(index)),
+  }));
+  entities.push({ id: "archived", updated_at: "1900000000000000000", deleted: true });
+  const route = shell(["recentlyUpdatedEntities"], { entities, compareRuntimeTimestamps });
+  assert.equal(
+    route
+      .recentlyUpdatedEntities()
+      .map((item) => item.id)
+      .join(""),
+    "ZGFEDC",
+  );
+  entities[0].updated_at = "1800000000000000008";
+  assert.equal(
+    route
+      .recentlyUpdatedEntities()
+      .map((item) => item.id)
+      .join(""),
+    "AZGFED",
+  );
+}
+
+// The author must see the inventory omissions before accepting and after the new project loads.
+for (const approved of [false, true]) {
+  const calls = [];
+  const omission = "Missing files (1). entities/mira/entity.json";
+  const route = shell(["openExistingProject"], {
+    Error,
+    project: {
+      openDirectory(path) {
+        calls.push(path);
+        if (path === "original") throw new Error("Portable recovery available. " + omission);
+      },
+      recoverPortableCopy: () => "Recovered-copy",
+    },
+    confirmDialog({ message }) {
+      assert.ok(message.includes(omission));
+      return approved;
+    },
+    finishOpening() {
+      route.error = "";
+    },
+  });
+  if (approved) {
+    await route.openExistingProject("original");
+    assert.ok(route.error.includes(omission));
+    assert.ok(route.error.includes("Recovered-copy"));
+    assert.deepEqual(calls, ["original", "Recovered-copy"]);
+  } else {
+    await assert.rejects(route.openExistingProject("original"), /Portable recovery/);
+    assert.deepEqual(calls, ["original"]);
+  }
 }
 
 // Tree opens the person from the invoking group, which may not be the root.
@@ -98,6 +156,47 @@ for (const name of ["closeProject", "openRecentProject", "pickAndOpenProject", "
   await route[name]("open");
   assert.deepEqual(calls.slice(0, 3), ["attempt", "attempt", "reset"]);
 }
+
+// A pending review or a new warning during the save leaves creation available to retry.
+for (const alreadyBlocked of [true, false]) {
+  const route = shell(["createWithOption", "reviewDuringCreation"], {
+    chronologyRangeError: () => "",
+    projectDiagnostics: alreadyBlocked ? ["pending"] : [],
+    createBusy: false,
+    name: "Chapter Two",
+    createFieldValues: { parent: ["book"] },
+    showCreateForm: true,
+    createDialogView: "form",
+    createMoreDetailsOpen: true,
+    selectedCreateOption: () => ({}),
+    focusedLocation: () => ({}),
+    importPortableCheckpoint: async () => {
+      route.showCreateForm = false;
+      route.createDialogView = "templates";
+    },
+  });
+  const owner = {
+    currentShellLocation: () => ({}),
+    flushAutoSave: async () => {
+      route.projectDiagnostics = ["pending"];
+      return true;
+    },
+  };
+  assert.equal(
+    await route.createWithOption({ module: { enabled: true } }, route.name, route.createFieldValues, "", owner),
+    false,
+  );
+  await route.reviewDuringCreation();
+  assert.equal(route.showCreateForm, true);
+  assert.equal(route.name, "Chapter Two");
+  assert.equal(route.createDialogView, "form");
+  assert.deepEqual(route.createFieldValues.parent, ["book"]);
+}
+assert.match(page, /Creation is paused[\s\S]*reviewDuringCreation/);
+assert.match(
+  page,
+  /disabled=\{createBusy\s*\|\|\s*!name.trim\(\)\s*\|\|\s*!createOption\s*\|\|\s*projectDiagnostics.length > 0/,
+);
 
 // A watcher diagnostic can block the two editor groups. Only release the
 // portable guard while saving their drafts, then require a reviewed choice.
@@ -322,6 +421,7 @@ for (const target of [
   const calls = [];
   const store = {
     section: "lore",
+    archivedReferences: [],
     currentShellLocation: () => ({ kind: "home" }),
     selectEntity: (entity) => calls.push(entity.id),
   };
@@ -342,6 +442,13 @@ for (const target of [
     route.project.getEntity = async () => result;
     await route.openEntityById("link", store, false, true);
   }
+  route.openProjectCenterTab = (section) => calls.push(section);
+  store.archivedReferences = [{ id: "archived" }];
+  route.project.getEntity = async () => null;
+  await route.openEntityById("archived", store);
+  assert.equal(calls.pop(), "archive");
+  await route.openEntityById("missing", store);
+  route.project.getEntity = async () => ({ id: "link" });
   const interrupted = route.openEntityById("link", store, false, true);
   route.modalOverlayOpen = true;
   await interrupted;

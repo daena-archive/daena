@@ -54,13 +54,14 @@ unknown.
 
 ### macOS Writing issue after pasting
 
-In Writing Studio, **⌘Z (Cmd+Z)** sometimes leaves a multi-paragraph paste
-in the manuscript. If the pasted text is still there, use **More → Undo**
-in the Writing toolbar and check the result before continuing. **More → Undo**
-and **More → Redo** both worked in the desktop walkthrough.
+The macOS Edit menu and its Undo and Redo shortcuts now route commands to
+the focused editor's history. Ordinary text fields use native editing commands.
 
-The cause is unknown. It is still unclear whether resizing the split affects
-the shortcut. See the [paste and undo investigation](../plans/workspace-ux.md#macos-paste-and-undo)
+Earlier desktop checks found that **⌘Z (Cmd+Z)** could leave a paste in
+Writing or Lore, even without resizing the split. If the paste remains,
+use **More → Undo** in the affected editor and check the text. The toolbar
+worked in those checks. The updated menu still needs a physical keyboard
+check in the packaged app. See the [paste and undo investigation](../plans/workspace-ux.md#macos-paste-and-undo)
 for the comparison to run.
 
 ## Desktop checks

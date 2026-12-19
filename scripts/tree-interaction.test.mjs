@@ -77,7 +77,10 @@ assert.match(surface, /focusCanvasOrigin/);
 assert.match(surface, /houseMemberIds\.length/);
 assert.doesNotMatch(surface, /\.toolbar-field span \{\s*display:\s*none/);
 
-assert.match(canvas, /const nextNodes = flowNodes\(\)/);
+assert.match(canvas, /nodes = \$derived\.by\(flowNodes\)/);
+assert.match(canvas, /edges = \$derived\.by\(flowEdges\)/);
+assert.match(surface, /initialRootId === id && initialHouseName/);
+assert.match(surface, /context\.entities\.getMany\(\[id as UUID\]\)/);
 assert.match(canvas, /tabIndex: personId === activePersonId/);
 assert.match(canvas, /prefers-reduced-motion/);
 assert.match(canvas, /media\.addEventListener/);

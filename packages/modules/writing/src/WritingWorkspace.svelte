@@ -59,6 +59,13 @@ let loading = $state(false);
 let loadError = $state("");
 let view = $state<View | null>(null);
 let mentioned = $state<MentionedEntity[]>([]);
+let referenceToken = "";
+let referenceUpdates = $state.raw(new Map<string, MentionedEntity>());
+const displayedReferences = $derived.by(() => {
+  const names = new Map(mentioned.map((entry) => [entry.id, entry]));
+  if (view?.token === referenceToken) for (const [id, entry] of referenceUpdates) names.set(id, entry);
+  return [...names.values()];
+});
 /** True once an entity was requested; before that the pane shows the "select an entry" state. */
 let requested = $state(false);
 /** The shell's say on editing; also false while an entry loads or a conflict is shown. */
@@ -429,8 +436,16 @@ function handleArticleClick(event: MouseEvent) {
 function handleHostMessage(message: WritingHostMessage) {
   switch (message.type) {
     case "writing.load":
+      referenceToken = message.token;
+      referenceUpdates = new Map();
       startLoad(message);
       return;
+    case "writing.reference": {
+      if (message.token !== referenceToken) return;
+      const { id, name, deleted } = message;
+      referenceUpdates = new Map(referenceUpdates).set(id, { id, name, deleted });
+      return;
+    }
     case "writing.focus":
       focusRequested = true;
       return;
@@ -593,7 +608,7 @@ onMount(() => {
           {#key source}
             <MarkdownArticle
               markdown={source.markdown}
-              entities={mentioned}
+              entities={displayedReferences}
               onOpenEntity={(entityId, intent) =>
                 void bridge.publish(
                   intent === "new-tab"
@@ -607,6 +622,7 @@ onMount(() => {
           {#key source}
             <RichTextEditor
               bind:this={editorRef}
+              referenceLabels={displayedReferences}
               value={source.markdown}
               entityId={source.entityId}
               defaultNamespace="writing"

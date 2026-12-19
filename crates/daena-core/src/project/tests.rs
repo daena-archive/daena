@@ -8085,6 +8085,40 @@ fn checkpoint_delta_warm_startup_assets_and_watcher_use_verified_index() {
 }
 
 #[test]
+fn checkpoint_delta_document_save_updates_home_order_after_rebuild() {
+    let (root, store, id) = protected_checkpoint_fixture();
+    let new = store
+        .create_entity(CreateEntity {
+            name: "Newer".into(),
+            entity_type: None,
+        })
+        .unwrap();
+    store.flush_checkpoint("new entry").unwrap();
+    checkpoint_delta_edit(
+        &store,
+        &id,
+        "Alpha  Bravo   Charlie\n\n<!-- note -->\n\nSee.[^fog]\n\n[^fog]: Chart.",
+    );
+    let updated = store.get_entity(&id).unwrap().unwrap().updated_at;
+    assert!(updated > new.updated_at);
+    assert!(store.checkpoint_delta().unwrap().is_some());
+    store.flush_checkpoint("recent edit").unwrap();
+    drop(store);
+    std::fs::remove_dir_all(root.join(".daena")).unwrap();
+    let rebuilt = ProjectStore::open_directory(&root).unwrap();
+    assert_eq!(
+        rebuilt.get_entity(&id).unwrap().unwrap().updated_at,
+        updated
+    );
+    assert_eq!(
+        rebuilt.list_documents(id).unwrap()[0].body,
+        "Alpha  Bravo   Charlie\n\n<!-- note -->\n\nSee.[^fog]\n\n[^fog]: Chart.\n"
+    );
+    drop(rebuilt);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn checkpoint_delta_matches_full_render_and_rebuild_after_coalesced_saves() {
     let (root, store, id) = protected_checkpoint_fixture();
     let attachment = store
@@ -11367,6 +11401,67 @@ fn checkpoint_review_refuses_stale_choices_and_untracked_removals() {
     assert_eq!(std::fs::read(doc).unwrap(), b"modified");
     drop(store);
     std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn portable_recovery_identifies_missing_entries_and_leaves_no_failed_copy() {
+    let parent = std::env::temp_dir().join(format!("daena-recovery-test-{}", Uuid::new_v4()));
+    let root = parent.join("source");
+    std::fs::create_dir_all(&parent).unwrap();
+    let store = ProjectStore::open_directory(&root).unwrap();
+    let id = store
+        .create_entity(CreateEntity {
+            name: "Mira".into(),
+            entity_type: None,
+        })
+        .unwrap()
+        .id;
+    store
+        .save_document(SaveDocument {
+            entity_id: id.clone(),
+            body: "Biography".into(),
+            format: None,
+        })
+        .unwrap();
+    let survivor = store
+        .create_entity(CreateEntity {
+            name: "Survivor".into(),
+            entity_type: None,
+        })
+        .unwrap();
+    store.flush_checkpoint("recovery fixture").unwrap();
+    drop(store);
+    std::fs::remove_dir_all(root.join(".daena")).unwrap();
+    let folder = root.join("entities").join(&id);
+    let metadata = folder.join("entity.json");
+    let original = std::fs::read(&metadata).unwrap();
+    let mut unsafe_doc: serde_json::Value = serde_json::from_slice(&original).unwrap();
+    unsafe_doc["document"]["path"] = serde_json::json!("../moved.md");
+    std::fs::write(&metadata, serde_json::to_vec(&unsafe_doc).unwrap()).unwrap();
+    for _ in 0..2 {
+        assert!(ProjectStore::recover_portable_copy(&root, &[]).is_err());
+        assert_eq!(std::fs::read_dir(&parent).unwrap().count(), 1);
+    }
+    std::fs::write(&metadata, original).unwrap();
+    std::fs::remove_file(folder.join("document.md")).unwrap();
+    assert!(ProjectStore::recover_portable_copy(&root, &[]).is_err());
+    assert_eq!(std::fs::read_dir(&parent).unwrap().count(), 1);
+    std::fs::remove_dir_all(&folder).unwrap();
+    let failure = ProjectStore::open_directory(&root)
+        .err()
+        .unwrap()
+        .to_string();
+    assert!(
+        failure.contains(&format!("entities/{id}/entity.json")),
+        "{failure}"
+    );
+    assert!(failure.contains("document.md"));
+    let copy = ProjectStore::recover_portable_copy(&root, &[]).unwrap();
+    let reopened = ProjectStore::open_directory(&copy).unwrap();
+    assert!(reopened.get_entity(&survivor.id).unwrap().is_some());
+    assert!(reopened.get_entity(&id).unwrap().is_none());
+    drop(reopened);
+    std::fs::remove_dir_all(parent).unwrap();
 }
 
 #[test]

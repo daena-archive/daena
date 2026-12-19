@@ -49,6 +49,14 @@ pub(super) fn copy_inventory(
     tree: &CheckpointManifest,
 ) -> Result<(), CoreError> {
     fs::create_dir(dir)?;
+    copy_inventory_contents(root, dir, tree)
+}
+
+fn copy_inventory_contents(
+    root: &Path,
+    dir: &Path,
+    tree: &CheckpointManifest,
+) -> Result<(), CoreError> {
     for file in &tree.files {
         copy_file(&normalized_project_path(root, &file.path)?, dir, &file.path)?;
     }
@@ -110,12 +118,38 @@ impl ProjectStore {
             .ok_or_else(|| CoreError::Validation("Cannot recover a filesystem root".into()))?;
         let tree = storage::build_checkpoint_manifest(root, 0)?;
         storage::validate_checkpoint(root, &tree)?;
-        let dir = parent.join(format!("Recovered-{}", Uuid::new_v4()));
-        copy_inventory(root, &dir, &tree)?;
-        storage::FilesystemRepository::open(&dir)?
-            .scan_with_project_records(&records.iter().cloned().collect())?;
-        storage::validate_checkpoint(root, &tree)?;
-        storage::write_checkpoint_manifest(&dir, &tree)?;
+        let id = Uuid::new_v4();
+        let stage = parent.join(format!(".incomplete-recovery-{id}"));
+        let dir = parent.join(format!("Recovered-{id}"));
+        fs::create_dir(&stage)?;
+        let publish = || -> Result<(), CoreError> {
+            copy_inventory_contents(root, &stage, &tree)?;
+            storage::FilesystemRepository::open(&stage)?
+                .scan_with_project_records(&records.iter().cloned().collect())?;
+            storage::validate_checkpoint(root, &tree)?;
+            storage::write_checkpoint_manifest(&stage, &tree)?;
+            fs::rename(&stage, &dir)?;
+            Ok(())
+        };
+        if let Err(error) = publish() {
+            let cleanup = fs::remove_dir_all(&stage)
+                .err()
+                .map(|reason| {
+                    format!(
+                        " Incomplete copy at {} could not be removed. {reason}",
+                        stage.display()
+                    )
+                })
+                .unwrap_or_default();
+            let detail = error.to_string().replace(
+                stage.to_string_lossy().as_ref(),
+                root.to_string_lossy().as_ref(),
+            );
+            return Err(CoreError::Validation(format!(
+                "Cannot recover {}. {detail}{cleanup}",
+                root.display()
+            )));
+        }
         Ok(dir)
     }
 

@@ -39,3 +39,11 @@ export { default as WritingWorkspace } from "../../packages/modules/writing/src/
 export { editorHtml, flushSync, insideReactiveUpdate, markdownFromEditorHtml, mount, setDefaultEditorHost, unmount };
 
 export { default as LanguageOverview } from "../../packages/modules/language/src/panes/Overview.svelte";
+
+export { default as DateEditor } from "../../src/lib/date/DateEditor.svelte";
+export { default as EntityIdentityDialog } from "../../src/lib/entity-lifecycle/EntityIdentityDialog.svelte";
+export { default as LanguageConfirm } from "../../packages/modules/language/src/ConfirmModal.svelte";
+export { confirm as confirmLanguage } from "../../packages/modules/language/src/confirm.svelte";
+export { default as Lexicon } from "../../packages/modules/language/src/panes/Lexicon.svelte";
+export { default as FamilyMembershipDialog } from "../../src/lib/houses/FamilyMembershipDialog.svelte";
+export { default as TreeCanvas } from "../../src/lib/houses/TreeCanvas.svelte";

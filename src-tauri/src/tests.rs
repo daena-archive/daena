@@ -665,6 +665,31 @@ fn watcher_defers_changes_until_export_settles() {
 }
 
 #[test]
+fn watcher_rechecks_a_stale_clean_hint_before_consuming_paths() {
+    let root = std::env::temp_dir().join(format!("daena-watcher-{}", uuid::Uuid::new_v4()));
+    let store = ProjectStore::open_directory(&root).unwrap();
+    let stale_pending = store.sync_summary().unwrap().state == "pending";
+    let mut pending = PendingChanges::default();
+    pending.paths.insert("checkpoint.json".into());
+    store
+        .create_entity(CreateEntity {
+            name: "Chapter".into(),
+            entity_type: None,
+        })
+        .unwrap();
+    assert!(check_pending_paths(&root, &mut pending, stale_pending).is_none());
+    assert!(
+        !pending.paths.is_empty(),
+        "do not consume events during publication"
+    );
+    store.flush_checkpoint("watcher catch up").unwrap();
+    assert!(check_pending_paths(&root, &mut pending, false).is_none());
+    assert!(pending.paths.is_empty());
+    drop(store);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn watcher_accepts_the_app_owned_checkpoint_but_flags_external_edits() {
     let root =
         std::env::temp_dir().join(format!("daena-watcher-checkpoint-{}", uuid::Uuid::new_v4()));

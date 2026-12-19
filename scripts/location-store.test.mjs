@@ -333,6 +333,71 @@ async function openEntry(fixture, id = "a") {
   timers.clear();
 }
 
+// A cold Home or Quick Open result must win over a previous collection page.
+for (const type of ["daena.lore:character", "language"]) {
+  const { store, state } = createFixture();
+  state.ready = true;
+  state.projectInfo = { root: "/test" };
+  state.manifests.language = { schemas: [{ entityTypes: [{ id: "language" }] }] };
+  state.entityTypes = ["language"];
+  state.collectionEntities = [entity("a", { entity_type: type })];
+  store.projectHomeOpen = true;
+  await store.selectSearchResult(entity("b", { entity_type: "language" }));
+  await tick();
+  assert.equal(store.section, "language");
+  assert.equal(store.selected?.id, "b");
+  store.destroy();
+}
+
+{
+  const fixture = createFixture({
+    ctx: { definitions: () => ["startsAt", "endsAt"].map((key) => ({ key, type: "date", label: key })) },
+  });
+  await openEntry(fixture);
+  const { store, concurrency } = fixture;
+  store.updateInspectorDateField("startsAt", "2025-1-1");
+  store.updateInspectorDateField("endsAt", "2024-1-1");
+  assert.equal(await store.saveDocument(), false);
+  assert.match(store.saveError, /End date/);
+  assert.equal(store.hasUnsavedChanges, true);
+  assert.equal(concurrency.saves.length, 0);
+  store.updateInspectorDateField("endsAt", "2025-1-1");
+  assert.equal(await store.saveDocument(), true);
+  assert.equal(store.saveError, "");
+  assert.deepEqual(
+    concurrency.saves[0].fields.map((field) => [field.key, field.value.year]),
+    [
+      ["startsAt", 2025],
+      ["endsAt", 2025],
+    ],
+  );
+  store.destroy();
+}
+
+{
+  const fixture = createFixture({
+    project: {
+      queryEntities: async (query) => {
+        assert.equal(query.archived, true);
+        return { items: [entity("hidden", { deleted: true, name: "Mira Vale" })], has_more: false };
+      },
+    },
+  });
+  const { store } = fixture;
+  store.documentBody = "[[]](hidden) and [[]](gone)";
+  flushSync();
+  await tick();
+  assert.deepEqual(
+    store.archivedReferences.map((entry) => entry.name),
+    ["Mira Vale"],
+  );
+  assert.equal(
+    fixture.state.entities.some((entry) => entry.deleted),
+    false,
+  );
+  store.destroy();
+}
+
 // The inspector and its refresh path must agree about imported attachments.
 {
   const capabilities = ["asset.read:self"];
@@ -3820,9 +3885,17 @@ for (const section of ["language", "lore"]) {
       /guard error/,
     );
     const visible = confirm("Unsaved", "Discard?");
+    const queued = confirm("Later", "Another decision?");
+    resolveConfirm(false);
+    assert.equal(confirmState.title, "Later");
+    resolveConfirm(true);
+    assert.equal(await queued, true);
+    assert.equal(confirmState.open, false);
+    const retry = confirm("Unsaved", "Discard?");
     assert.equal(confirmState.open, true);
     resolveConfirm(false);
     assert.equal(await visible, false);
+    assert.equal(await retry, false);
   }
 
   // Home can cover the old selection while the other group creates its first document.

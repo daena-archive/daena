@@ -1117,6 +1117,18 @@ const houseTreeContext = fakeContext(
     parent("hp2", "p4", "p1"),
   ],
 );
+const singleMember = await loadHouseNeighborhood(
+  fakeContext(
+    [person("p", "Mira")],
+    [{ id: "m", sourceId: "p", targetId: "h", type: MEMBERSHIP_RELATIONSHIP, metadata: {}, revision: "1" }],
+  ),
+  "h",
+);
+const singleMemberGraph = normalizeGenealogy(singleMember.people, singleMember.relationships).graph;
+assert.deepEqual(
+  buildLayoutGraph(singleMemberGraph, new Set(singleMember.memberIds)).nodes.map((node) => node.personId),
+  ["p"],
+);
 const houseTree = await loadHouseNeighborhood(houseTreeContext, "h1");
 assert.deepEqual(houseTree.people.map((entry) => entry.id).sort(), ["p1", "p2"]);
 assert.deepEqual(

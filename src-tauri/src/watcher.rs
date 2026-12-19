@@ -166,18 +166,33 @@ pub(super) fn check_pending_paths(
     if pending.paths.is_empty() || export_pending {
         return None;
     }
-    let paths = std::mem::take(&mut pending.paths);
-    let rescan = std::mem::take(&mut pending.rescan);
-    if rescan {
-        pending.watch = CheckpointWatch::default();
+    // The session's status predates this read. A save can start (and even
+    // finish publishing) while we compare the directory with its inventory.
+    let Ok(store) = ProjectStore::open_read_only(root) else {
+        pending.rescan = false;
+        return Some(std::mem::take(&mut pending.paths));
+    };
+    let generation = store.content_generation().ok();
+    let publishing = || {
+        store
+            .sync_summary()
+            .is_ok_and(|sync| sync.state == "pending")
+    };
+    if publishing() {
+        return None;
     }
-    let current = ProjectStore::open_read_only(root).is_ok_and(|store| {
-        if rescan {
-            store.portable_matches_runtime()
-        } else {
-            pending.watch.verify(&store, &paths).is_ok()
-        }
-    });
+    let current = if pending.rescan {
+        pending.watch = CheckpointWatch::default();
+        store.portable_matches_runtime()
+    } else {
+        pending.watch.verify(&store, &pending.paths).is_ok()
+    };
+    if publishing() || generation != store.content_generation().ok() {
+        pending.require_rescan();
+        return None;
+    }
+    pending.rescan = false;
+    let paths = std::mem::take(&mut pending.paths);
     (!current).then_some(paths)
 }
 

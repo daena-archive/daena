@@ -30,6 +30,18 @@ impl ProjectStore {
              INSERT OR REPLACE INTO checkpoint_base
              SELECT 1,database_epoch,exported_generation,checkpoint_digest FROM runtime_meta WHERE key='runtime';"
         )?;
+        // A document delta already writes entity.json. Count its timestamp
+        // update only if the document edit was tracked in this generation.
+        db.execute_batch(
+            "CREATE TRIGGER IF NOT EXISTS checkpoint_document_timestamp
+             AFTER UPDATE OF updated_at ON entities
+             WHEN NEW.id=OLD.id AND NEW.name=OLD.name AND NEW.entity_type IS OLD.entity_type
+              AND NEW.deleted=OLD.deleted AND NEW.created_at=OLD.created_at
+             BEGIN
+               UPDATE checkpoint_edits SET edits=edits+1
+               WHERE entity_id=NEW.id AND kind='document' AND namespace='';
+             END;",
+        )?;
         // Count rows, not transactions. Multiple edits of the same file take
         // one slot. Key moves, entity changes and other tables are untracked.
         for (name, event, row, kind, namespace, guard) in [

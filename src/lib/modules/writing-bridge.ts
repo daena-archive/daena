@@ -175,6 +175,7 @@ export type WritingHostMessage =
   | { type: "writing.editable"; editable: boolean }
   | { type: "writing.ai-state"; enabled: boolean; providerName: string; templates: WritingBridgeAiTemplate[] }
   | { type: "writing.fullscreen"; on: boolean }
+  | { type: "writing.reference"; token: string; id: string; name: string; deleted: boolean }
   | { type: "writing.title"; entityId: string; title: string };
 
 /** An editor prompt template as the webview receives it: only what the editor menu and the AI dialog read. */

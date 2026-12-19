@@ -1,6 +1,7 @@
 import { GREGORIAN_CALENDAR_ID, parseCalendarDate, serializeCalendarDate, type CalendarDate } from "../date.ts";
 import {
   calendarDateToParts,
+  daysInCalendarMonth,
   partsToCalendarDate,
   type CalendarDefinition,
 } from "../../../packages/modules/timeline/src/calendar.ts";
@@ -60,6 +61,15 @@ export function patchCalendarDate(
   }
   if (nextParts.year === undefined || !Number.isFinite(Number(nextParts.year))) return null;
 
+  if (nextParts.day !== undefined && nextParts.month !== undefined) {
+    const day = Number(nextParts.day);
+    if (
+      !Number.isInteger(day) ||
+      day < 1 ||
+      day > daysInCalendarMonth(calendar, Number(nextParts.year), Number(nextParts.month))
+    )
+      return null;
+  }
   const stored = partsToCalendarDate(nextParts as Parameters<typeof partsToCalendarDate>[0], calendar);
   stored.calendar = calId;
   if (prev) {

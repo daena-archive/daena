@@ -65,6 +65,7 @@ let requestId = $state(crypto.randomUUID());
 let lastFingerprint = $state("");
 let busy = $state(false);
 let error = $state("");
+const missingSelection = "Choose a person to add.";
 let conflict = $state(false);
 let currentValues = $state<Record<string, unknown> | null>(null);
 let currentRevision = $state("");
@@ -173,7 +174,7 @@ async function save() {
       revision = created.revision;
     }
     if (!personId) {
-      error = "Choose a person to add.";
+      error = missingSelection;
       busy = false;
       return;
     }
@@ -291,6 +292,7 @@ $effect(() => {
           emptyMessage="No matching people."
           onSelect={(option) => {
             selectedPersonId = option.id;
+            if (error === missingSelection) error = "";
             selectedPersonName = option.name;
             selectedRevision = typeof option.revision === "string" ? option.revision : "";
           }} />

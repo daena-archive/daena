@@ -317,10 +317,31 @@ fn check_membership(
             .zip(files)
             .any(|(path, expected)| path.strip_prefix(root).ok() != Some(Path::new(&expected.path)))
     {
+        let present: BTreeSet<_> = actual
+            .iter()
+            .filter_map(|path| path.strip_prefix(root).ok())
+            .collect();
+        let missing: Vec<_> = files
+            .iter()
+            .filter(|file| !present.contains(Path::new(&file.path)))
+            .map(|file| file.path.as_str())
+            .collect();
+        let mut message = "checkpoint file inventory does not match the portable tree".to_owned();
+        if !missing.is_empty() {
+            let shown = missing.len().min(8);
+            message.push_str(&format!(
+                ". Missing files ({}). {}",
+                missing.len(),
+                missing[..shown].join(", ")
+            ));
+            if missing.len() > shown {
+                message.push_str(&format!(" and {} more", missing.len() - shown));
+            }
+        }
         return Err(codec_error(
             &root.join(CHECKPOINT_MANIFEST_FILE),
             "checkpoint.files",
-            "checkpoint file inventory does not match the portable tree",
+            message,
         ));
     }
     Ok(())

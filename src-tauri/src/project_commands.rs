@@ -532,7 +532,7 @@ pub(super) async fn project_save_document(
     with_core(state, move |core| {
         core.project(trusted_shell())?.save_document_with_options(
             input,
-            expected_revision.as_deref(),
+            Some(expected_revision.as_deref().unwrap_or_default()),
             request_id.as_deref(),
         )
     })
@@ -545,13 +545,25 @@ pub(super) async fn project_save_entry(
     input: SaveEntry,
     expected_revision: Option<String>,
     request_id: Option<String>,
-) -> Result<(), String> {
+) -> Result<daena_core::SavedEntry, String> {
     with_core(state, move |core| {
         core.project(trusted_shell())?.save_entry_with_options(
             input,
-            expected_revision.as_deref(),
+            Some(expected_revision.as_deref().unwrap_or_default()),
             request_id.as_deref(),
         )
+    })
+    .await
+}
+
+#[tauri::command]
+pub(super) async fn project_entry_save_receipt(
+    state: tauri::State<'_, SharedCore>,
+    request_id: String,
+) -> Result<Option<daena_core::SavedEntry>, String> {
+    with_core(state, move |core| {
+        core.project(trusted_shell())?
+            .entry_save_receipt(&request_id)
     })
     .await
 }

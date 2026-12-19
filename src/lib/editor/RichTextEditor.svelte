@@ -260,6 +260,7 @@ let searchActiveIndex = -1;
 let searchInputEl: HTMLInputElement | null = null;
 let replaceInputEl: HTMLInputElement | null = null;
 let pendingChangeTimer: number | null = null;
+let changeDeadline: number | null = null;
 $: wordCountValue = editorText.trim() ? editorText.trim().split(/\s+/).length : 0;
 $: characterCountValue = editorText.length;
 $: if (fullscreen !== isFullscreen) isFullscreen = fullscreen;
@@ -283,17 +284,17 @@ function emitChange() {
 }
 
 function cancelPendingChange() {
+  changeDeadline = null;
   if (pendingChangeTimer === null) return;
   window.clearTimeout(pendingChangeTimer);
   pendingChangeTimer = null;
 }
 
 function scheduleChange() {
-  cancelPendingChange();
-  pendingChangeTimer = window.setTimeout(() => {
-    pendingChangeTimer = null;
-    emitChange();
-  }, 120);
+  if (pendingChangeTimer !== null) window.clearTimeout(pendingChangeTimer);
+  const now = performance.now();
+  changeDeadline ??= now + 500;
+  pendingChangeTimer = window.setTimeout(flushPendingChanges, Math.min(120, Math.max(0, changeDeadline - now)));
 }
 
 /** Restore the current ProseMirror selection without moving the caret. */
@@ -2219,7 +2220,9 @@ $: if (editor && !editor.isFocused && !aiRequestRange && value !== currentMarkdo
 $: if (editor && entities) {
   // live update auto references when entity names change
   tick().then(() => {
-    if (!editor || aiRequestRange) return;
+    // The parent still has the previous Markdown until the debounce fires.
+    // Rehydrating from it can erase an in-flight edit after focus moves.
+    if (!editor || aiRequestRange || pendingChangeTimer !== null) return;
     if (editor.isFocused) updateAutoEntityReferences();
     else {
       const hydrated = editorHtmlFromMarkdown(value);

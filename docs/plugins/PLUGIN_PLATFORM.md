@@ -709,7 +709,7 @@ catalog. Its core entity and content methods include:
 
 ```
 entity.list  entity.query  entity.get  entity.create  entity.update  entity.delete
-document.list  document.save
+document.list  document.save  entry.save
 field.read  field.list  field.set
 relationship.list  relationship.create  relationship.delete
 asset.list  asset.register  asset.read.begin  asset.shared.read.begin  asset.shared.list
@@ -725,6 +725,17 @@ event.publish  event.subscribe  event.poll
 service.call
 appearance.get  schema.list
 ```
+
+The `entry.save` method updates one existing entry atomically. It requires
+`entity.write`, `field.write:self` and `document.write`. The name and
+aggregate entity revision are required. All submitted fields must be declared
+in namespaces owned by the caller. Each field and the optional document must
+name the same entity and supply its own expected revision. An empty member
+revision requires an absent row. Omitted members are unchanged. A failure in
+any member rejects the whole save. The reply includes the committed entity
+revision, field revisions in request order and the document revision
+(an empty string when omitted). See [editor saves](../storage/STORAGE.md#editor-saves)
+for the Language behavior.
 
 ### Resolved contract decisions
 

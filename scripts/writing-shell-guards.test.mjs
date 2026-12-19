@@ -224,10 +224,11 @@ for (const [name, through, owner] of navigatesThroughGuardedPath) {
 // The maps navigation listener and the window close handshake save before they leave.
 {
   const mapsNavigation = storeMethodBody("handleMapsNavigation");
-  assert.ok(
-    mapsNavigation.indexOf("flushAutoSave()") < mapsNavigation.indexOf("leavePluginView()"),
-    "maps navigation saves first",
-  );
+  assert.match(mapsNavigation, /await this\.ensureMapEditorOpen\(payload\.mapEntityId\)/);
+  const opening = storeMethodBody("ensureMapEditorOpen");
+  const flush = opening.indexOf("await this.flushAutoSave()");
+  assert.ok(flush >= 0 && flush < opening.indexOf("await this.releasePluginView()"), "save before teardown");
+  assert.ok(flush < opening.indexOf("this.selected = map"), "save before replacing the entry");
   const closeRequested = between(".onCloseRequested(async (event) => {", ".then((cleanup) => {");
   assert.match(closeRequested, /await prepareProjectClose\(\)/);
   const prepare = functionBody("prepareProjectClose");

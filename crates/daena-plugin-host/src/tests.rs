@@ -2119,6 +2119,11 @@ fn capability_mappings_are_stable_for_static_methods() {
         ("entity.query", &empty, &["entity.read"]),
         ("entity.get", &empty, &["entity.read"]),
         ("entity.getMany", &empty, &["entity.read"]),
+        (
+            "entry.save",
+            &empty,
+            &["entity.write", "field.write:self", "document.write"],
+        ),
         ("entity.update", &empty, &["entity.write"]),
         ("entity.delete", &empty, &["entity.delete"]),
         ("document.list", &empty, &["document.read"]),

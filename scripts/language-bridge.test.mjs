@@ -205,7 +205,7 @@ assert.equal(LANGUAGE_LEAVE_PENDING_TIMEOUT_MS, 1500);
   assert.equal(await confirmed, true);
 }
 
-// Can-leave: no leave-pending within the timeout means the webview is gone, so allow.
+// Can-leave: no leave-pending within the timeout cannot confirm a safe departure.
 {
   const clock = fakeTimers();
   const tracker = new LanguageLeaveTracker({ timers: clock.timers });
@@ -216,7 +216,7 @@ assert.equal(LANGUAGE_LEAVE_PENDING_TIMEOUT_MS, 1500);
   clock.advance(1);
   await flush();
   assert.equal(request.state, "resolved");
-  assert.equal(request.value, true, "pending timeout resolves allowed");
+  assert.equal(request.value, false, "a missing acknowledgement cannot approve navigation");
   assert.equal(tracker.outstanding, 0);
 }
 
@@ -247,7 +247,7 @@ assert.equal(LANGUAGE_LEAVE_PENDING_TIMEOUT_MS, 1500);
   assert.equal(request.value, true);
 }
 
-// Can-leave: ready while pending releases the request as allowed.
+// Can-leave: ready while pending releases the request without approving it.
 {
   const clock = fakeTimers();
   const tracker = new LanguageLeaveTracker({ timers: clock.timers });
@@ -256,10 +256,10 @@ assert.equal(LANGUAGE_LEAVE_PENDING_TIMEOUT_MS, 1500);
   tracker.releaseAll();
   await flush();
   assert.equal(request.state, "resolved");
-  assert.equal(request.value, true, "ready while pending resolves true");
-  tracker.reply("r-ready", false);
+  assert.equal(request.value, false, "ready while pending refuses navigation");
+  tracker.reply("r-ready", true);
   await flush();
-  assert.equal(request.value, true, "a late reply after release changes nothing");
+  assert.equal(request.value, false, "a late reply after release changes nothing");
 }
 
 // Can-leave: ready before any leave-pending also releases the request.
@@ -269,7 +269,7 @@ assert.equal(LANGUAGE_LEAVE_PENDING_TIMEOUT_MS, 1500);
   const request = watch(tracker.begin("r-early"));
   tracker.releaseAll();
   await flush();
-  assert.equal(request.value, true);
+  assert.equal(request.value, false);
   assert.equal(clock.count(), 0);
 }
 
@@ -303,7 +303,7 @@ assert.equal(LANGUAGE_LEAVE_PENDING_TIMEOUT_MS, 1500);
   assert.equal(second.state, "pending");
   clock.advance(LANGUAGE_LEAVE_PENDING_TIMEOUT_MS);
   await flush();
-  assert.equal(second.value, true, "the other request still times out on its own clock");
+  assert.equal(second.value, false, "the other request still times out on its own clock");
 }
 
 // The resume message the shell posts when a kept webview is shown again.

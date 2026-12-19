@@ -35,6 +35,12 @@ export interface EntitySummary {
   revision: string;
 }
 
+export interface EntrySaveResult {
+  entity_revision: string;
+  document_revision: string;
+  field_revisions: string[];
+}
+
 export interface EntityRecord extends EntitySummary {
   createdAt: string;
   updatedAt: string;
@@ -324,6 +330,11 @@ export interface ModuleContext {
     query(query?: EntityQuery): Promise<EntityPage>;
     list(query?: EntityQuery): Promise<EntitySummary[]>;
     create(input: EntityCreateInput, options?: MutationOptions): Promise<EntityRecord>;
+    /** Atomic broker write. Hosts without this operation must not emulate it with separate writes. */
+    saveEntry?(
+      input: import("../../plugin-sdk/src/generated").EntrySavePayload,
+      requestId: string,
+    ): Promise<EntrySaveResult>;
     update(id: UUID, patch: { name?: string; type?: string | null }, options?: MutationOptions): Promise<EntityRecord>;
     delete(id: UUID, options?: MutationOptions): Promise<void>;
   };

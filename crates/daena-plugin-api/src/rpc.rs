@@ -274,6 +274,18 @@ pub struct EntityCreatePayload {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[cfg_attr(feature = "gen", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
+pub struct EntrySavePayload {
+    pub id: String,
+    pub name: String,
+    #[serde(rename = "expectedRevision")]
+    pub expected_revision: String,
+    pub fields: Vec<FieldSetPayload>,
+    pub document: Option<DocumentSavePayload>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "gen", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
 pub struct EntityUpdatePayload {
     pub id: String,
     pub name: Option<String>,

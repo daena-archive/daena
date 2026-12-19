@@ -3590,8 +3590,7 @@ async function createWithOption(
       relationships: relationshipsForCreate,
       document: writesDocuments && openingNote ? { body: openingNote, format: "markdown" } : undefined,
     });
-    // A new entity has no document row. Any expected revision conflicts
-    // ("document does not exist"), so the note is saved with none.
+    // The opening note expects an absent document, even if another writer acts during creation.
     let openingNoteError = "";
     if (!writesDocuments && openingNote) {
       try {

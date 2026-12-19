@@ -164,11 +164,16 @@ function createFixture(overrides = {}) {
       { entity_id: id, body: state.storedDocuments[id] ?? "", format: "markdown", revision: state.storedRevision[id] },
     ],
     listFields: async () => [],
+    entrySaveReceipt: async () => null,
     listMapLocations: async () => [],
     getEntity: async (id) => state.entities.find((candidate) => candidate.id === id) ?? null,
     saveEntry: async (payload) => {
       concurrency.saves.push(payload);
       state.storedDocuments[payload.document.entity_id] = payload.document.body;
+      return {
+        document_revision: state.storedRevision[payload.document.entity_id],
+        field_revisions: payload.fields.map((field) => "saved-" + field.key),
+      };
     },
     saveRecoveryCopy: async (id, body) => `/recovery/${id}.md`,
     postPluginWebviewMessage: async () => true,
@@ -606,7 +611,7 @@ async function openEntry(fixture, id = "a") {
     concurrency.max = Math.max(concurrency.max, concurrency.current);
     try {
       await gate.promise;
-      await record(payload, options);
+      return await record(payload, options);
     } finally {
       concurrency.current -= 1;
     }
@@ -679,8 +684,10 @@ async function openEntry(fixture, id = "a") {
     insertAiTextAtRequest: () => null,
     replaceAiTextWithMarkdown: () => null,
     flushPendingChanges: () => {
-      editorFlushed += 1;
-      store.updateDocumentBody("flushed from the editor");
+      if (!editorFlushed) {
+        editorFlushed += 1;
+        store.updateDocumentBody("flushed from the editor");
+      }
     },
   };
   assert.equal(await store.flushAutoSave(), true);
@@ -693,6 +700,204 @@ async function openEntry(fixture, id = "a") {
   store.destroy();
 }
 
+// A completed save only covers the captured generation. Direct navigation must also
+// collect edits still inside the editor debounce before replacing the selection.
+for (const buffered of [false, true]) {
+  const fixture = createFixture();
+  const { store, project, state } = fixture;
+  await openEntry(fixture);
+  const gate = deferred();
+  const save = project.saveEntry;
+  project.saveEntry = async (...args) => {
+    await gate.promise;
+    return save(...args);
+  };
+  store.updateDocumentBody("first edit");
+  const switching = store.selectEntity(state.entities[1]);
+  await tick();
+  assert.ok(store.saveInFlight);
+  if (buffered) {
+    store.editorRef = {
+      flushPendingChanges() {
+        store.editorRef = null;
+        store.updateDocumentBody("last edit");
+      },
+    };
+  } else store.updateDocumentBody("last edit");
+  gate.resolve();
+  await switching;
+  assert.equal(store.selected.id, "a", "newer input must prevent direct navigation");
+  assert.equal(store.documentBody, "last edit");
+  assert.ok(store.hasUnsavedChanges);
+  await store.selectEntity(state.entities[1]);
+  assert.equal(state.storedDocuments.a, "last edit");
+  assert.equal(store.selected.id, "b");
+  store.destroy();
+}
+
+{
+  const fixture = createFixture();
+  const { store, concurrency } = fixture;
+  await openEntry(fixture);
+  let now = 0;
+  const original = performance.now;
+  performance.now = () => now;
+  try {
+    for (; now < 5000; now += 500) {
+      store.updateDocumentBody("edit " + now);
+      if (timers.get(store.autoSaveTimer).ms <= 500) {
+        fireTimers();
+        await tick();
+        break;
+      }
+    }
+    assert.equal(concurrency.saves.length, 1, "continuous input has a bounded save delay");
+    assert.equal(concurrency.saves[0].document.body, "edit " + now);
+    store.updateDocumentBody("new burst");
+    assert.equal(timers.get(store.autoSaveTimer).ms, 900);
+  } finally {
+    performance.now = original;
+    store.destroy();
+  }
+}
+
+{
+  const fixture = createFixture();
+  const { store, project, state } = fixture;
+  await openEntry(fixture);
+  const requests = [];
+  project.saveEntry = async (input, options) => {
+    requests.push(options);
+    if (requests.length === 1) throw new Error("lost reply after commit");
+    if (requests.length === 2) {
+      state.storedRevision.a = "r3";
+      state.storedDocuments.a = "other writer";
+      return { document_revision: "r2", field_revisions: ["field-r2"] };
+    }
+    if (options.expectedRevision !== state.storedRevision.a) throw new Error("document revision conflict");
+    return { document_revision: "r4", field_revisions: [] };
+  };
+  store.fields.title = "saved field";
+  store.markEntryDirty({ fieldKey: "title" });
+  store.updateDocumentBody("my edit");
+  assert.equal(await store.flushAutoSave(), false);
+  assert.ok(store.hasUnsavedChanges);
+  assert.equal(await store.flushAutoSave(), true);
+  assert.ok(requests[0].requestId);
+  assert.deepEqual(requests[1], requests[0], "unchanged retry reuses the request and revision");
+  assert.equal(store.loadedDocumentRevision, "r2", "do not adopt an unseen writer's revision");
+  assert.ok(Object.values(store.loadedFieldRevisions).includes("field-r2"));
+  store.updateDocumentBody("next edit");
+  assert.equal(await store.flushAutoSave(), false);
+  assert.notEqual(requests[2].requestId, requests[1].requestId);
+  assert.equal(store.conflictDiskBody, "other writer");
+  assert.equal(store.documentBody, "next edit");
+  store.destroy();
+}
+
+// A clear can race the first insert before the field has any persisted revision.
+{
+  const fixture = createFixture();
+  const { store, project, state, concurrency } = fixture;
+  await openEntry(fixture);
+  const gate = deferred();
+  const save = project.saveEntry;
+  project.saveEntry = async (...args) => {
+    await gate.promise;
+    return save(...args);
+  };
+  store.updateInspectorDateField("born", "1200-01-01");
+  const firstTimer = store.dateFieldDirtyTimers.born;
+  store.updateInspectorDateField("born", "1200-01-02");
+  assert.equal(store.dateFieldDirtyTimers.born, firstTimer, "continuous date input cannot postpone delivery");
+  const leaving = store.selectEntity(state.entities[1]);
+  await tick();
+  assert.ok(store.saveInFlight);
+  store.clearDateField("born");
+  gate.resolve();
+  await leaving;
+  assert.equal(store.selected.id, "a");
+  assert.ok(store.hasUnsavedChanges);
+  await store.selectEntity(state.entities[1]);
+  assert.equal(store.selected.id, "b");
+  assert.equal(concurrency.saves[1].fields[0].value, "");
+  assert.equal(concurrency.saves[1].fields[0].revision, "saved-born");
+  store.destroy();
+}
+
+// When the draft changes after a lost response, resolve the earlier request
+// without replaying it or accepting the revision of an intervening writer.
+for (const outcome of ["committed", "rejected", "competitor"]) {
+  const fixture = createFixture();
+  const { store, project, state } = fixture;
+  await openEntry(fixture);
+  const requests = [];
+  let reads = 0;
+  project.entrySaveReceipt = async (id) => {
+    assert.equal(id, requests[0].requestId);
+    if (++reads === 1) throw new Error("receipt unavailable");
+    return outcome === "rejected" ? null : { document_revision: "r2", field_revisions: ["field-r2"] };
+  };
+  project.saveEntry = async ({ document, fields }, options) => {
+    requests.push(options);
+    if (requests.length === 1) {
+      if (outcome !== "rejected") state.storedRevision.a = "r2";
+      throw new Error("reply lost");
+    }
+    assert.equal(document.body, "new draft");
+    assert.equal(fields[0].revision, outcome === "rejected" ? "" : "field-r2");
+    if (options.expectedRevision !== state.storedRevision.a) throw new Error("document revision conflict");
+    return { document_revision: "r4", field_revisions: ["field-r4"] };
+  };
+  store.fields.title = "saved field";
+  store.markEntryDirty({ fieldKey: "title" });
+  store.updateDocumentBody("first");
+  assert.equal(await store.flushAutoSave(), false);
+  store.updateDocumentBody("new draft");
+  assert.equal(await store.flushAutoSave(), false);
+  assert.match(store.saveError, /receipt unavailable/);
+  assert.equal(requests.length, 1);
+  if (outcome === "competitor") state.storedRevision.a = "r3";
+  assert.equal(await store.flushAutoSave(), outcome !== "competitor");
+  assert.equal(!!store.documentConflict, outcome === "competitor");
+  assert.equal(store.documentBody, "new draft");
+  assert.equal(requests[1].expectedRevision, outcome === "rejected" ? "r1" : "r2");
+  assert.notEqual(requests[1].requestId, requests[0].requestId);
+  store.destroy();
+}
+
+// An unavailable bridge and a draft typed in Writing while the first save
+// was in flight must each prevent a direct selection change.
+{
+  const fixture = createFixture();
+  const { store, project, state } = fixture;
+  await openEntry(fixture);
+  const detach = store.trackWritingMount();
+  store.writingWebview.ready = true;
+  store.writingLoad = { entityId: "a", token: "current" };
+  project.postPluginWebviewMessage = async () => {
+    throw new Error("unavailable");
+  };
+  await store.selectEntity(state.entities[1]);
+  assert.equal(store.selected.id, "a");
+  let replies = 0;
+  project.postPluginWebviewMessage = async (plugin, instance, message) => {
+    if (message.type !== "writing.flush") return;
+    store.handleWritingStateEvent({
+      kind: "flush-reply",
+      requestId: message.requestId,
+      draft: { ...store.writingLoad, text: ++replies === 1 ? "first" : "late" },
+    });
+  };
+  await store.selectEntity(state.entities[1]);
+  assert.equal(store.selected.id, "a");
+  assert.equal(store.documentBody, "late");
+  assert.equal(state.storedDocuments.a, "first");
+  assert.ok(store.hasUnsavedChanges);
+  detach();
+  store.destroy();
+}
+
 // ---- Stale-result guards in persistDocumentSnapshot -------------------------------------------------------------
 {
   // (1) The selection changes while a save runs: nothing of the old entry's result leaks into the new state.
@@ -702,7 +907,7 @@ async function openEntry(fixture, id = "a") {
   const record = project.saveEntry;
   project.saveEntry = async (payload, options) => {
     await gate.promise;
-    await record(payload, options);
+    return await record(payload, options);
   };
   await openEntry(fixture);
   store.updateDocumentBody("edit of a");
@@ -732,7 +937,7 @@ async function openEntry(fixture, id = "a") {
   const record = project.saveEntry;
   project.saveEntry = async (payload, options) => {
     await gate.promise;
-    await record(payload, options);
+    return await record(payload, options);
   };
   await openEntry(fixture);
   store.updateDocumentBody("v1");
@@ -765,7 +970,7 @@ async function openEntry(fixture, id = "a") {
   const record = project.saveEntry;
   project.saveEntry = async (payload, options) => {
     if (conflict) throw new Error("revision conflict: the stored revision changed");
-    await record(payload, options);
+    return await record(payload, options);
   };
   await openEntry(fixture);
   state.storedDocuments.a = "body changed on disk";
@@ -787,6 +992,15 @@ async function openEntry(fixture, id = "a") {
   store.markEntryDirty({ document: true });
   assert.equal(store.autoSaveTimer, null);
 
+  // Require a second decision if the version shown in the conflict has changed again.
+  state.storedDocuments.a = "newer disk edit";
+  await store.overwriteConflict();
+  assert.equal(store.conflictDiskBody, "newer disk edit");
+  assert.ok(store.documentConflict);
+  assert.equal(concurrency.saves.length, 0);
+  project.listFields = async () => [
+    { namespace: "daena.lore", key: "title", value: "another writer", revision: "unseen" },
+  ];
   // Overwrite: take the disk revision, clear the conflict, save the draft on top.
   conflict = false;
   await store.overwriteConflict();
@@ -794,6 +1008,7 @@ async function openEntry(fixture, id = "a") {
   assert.equal(store.conflictDiskBody, "");
   assert.equal(store.loadedDocumentRevision, "r2", "the draft is saved against the revision now on disk");
   assert.equal(concurrency.saves.at(-1).document.body, "my draft");
+  assert.ok(!Object.values(store.loadedFieldRevisions).includes("unseen"));
   assert.equal(store.hasUnsavedChanges, false);
   store.destroy();
 }
@@ -805,7 +1020,7 @@ async function openEntry(fixture, id = "a") {
   const record = project.saveEntry;
   project.saveEntry = async (payload, options) => {
     if (conflict) throw new Error("Revision conflict");
-    await record(payload, options);
+    return await record(payload, options);
   };
   await openEntry(fixture);
   state.storedDocuments.a = "disk version";
@@ -2155,7 +2370,7 @@ async function openEntry(fixture, id = "a") {
   assert.equal(await store.canLeaveLanguageSection(), true, "outside Language the guard allows the leave");
   assert.equal(posts.length, 0, "outside Language the guard does not post");
   store.section = "language";
-  assert.equal(await store.canLeaveLanguageSection(), true, "a post that fails resolves as may-leave");
+  assert.equal(await store.canLeaveLanguageSection(), false, "a failed post cannot approve a departure");
   assert.equal(posts.length, 1);
   let pendingRequest;
   fixture.project.postPluginWebviewMessage = async (_plugin, _instance, message) => {
@@ -2212,6 +2427,10 @@ async function openEntry(fixture, id = "a") {
   // The same selection key can be adopted again before the old IPC settles.
   const delayed = deferred();
   fixture.project.postPluginWebviewMessage = async (_, instance, message) => {
+    if (message.type === "writing.flush") {
+      store.handleWritingStateEvent({ kind: "flush-reply", requestId: message.requestId, draft: null });
+      return;
+    }
     if (message.type !== "writing.load") return;
     loads.push(message);
     if (loads.length === 2) await delayed.promise;
@@ -2232,6 +2451,19 @@ async function openEntry(fixture, id = "a") {
   assert.equal(loads.length, 3);
   assert.equal(store.writingLoadStatus, "sent");
   assert.equal(store.writingLoad.token, loads[2].token);
+  const editedRevision = store.loadedDocumentRevision;
+  store.loadedDocumentRevision = "another writer";
+  const originalFlush = store.flushWritingWebview;
+  store.flushWritingWebview = async () => undefined;
+  await store.postWritingLoad("a", store.writingLoadKey);
+  assert.equal(store.writingLoadStatus, "retry");
+  assert.equal(await store.enqueueWritingDraft({ ...store.writingLoad, text: "late text" }), true);
+  assert.equal(store.loadedDocumentRevision, editedRevision, "late text keeps the revision the author edited");
+  store.flushWritingWebview = originalFlush;
+  await store.postWritingLoad("a", store.writingLoadKey);
+  assert.equal(store.writingLoadStatus, "sent");
+  assert.equal(loads.length, 3, "a retry cannot reload over the newly arrived draft");
+  assert.equal(await store.flushAutoSave(), true);
   const oldFlush = deferred();
   store.flushWritingWebview = () => oldFlush.promise;
   const reload = store.postWritingLoad("a", store.writingLoadKey);
@@ -3194,6 +3426,7 @@ async function openEntry(fixture, id = "a") {
     main.project.listDocuments = peer.project.listDocuments = async () => (document ? [document] : []);
     peer.project.saveEntry = async (payload) => {
       document = { ...payload.document, revision: "r2" };
+      return { document_revision: document.revision, field_revisions: [] };
     };
     await left.switchSection("lore");
     await openEntry(main);
@@ -3224,6 +3457,7 @@ async function openEntry(fixture, id = "a") {
     main.project.saveEntry = async (payload, options) => {
       expectedRevision = options.expectedRevision;
       document = { ...payload.document, revision: "r3" };
+      return { document_revision: document.revision, field_revisions: [] };
     };
     left.updateDocumentBody(left.documentBody + " and extended");
     assert.equal(await left.flushAutoSave(), true);
@@ -3637,7 +3871,7 @@ async function openEntry(fixture, id = "a") {
     fixture.project.saveEntry = async (data) => {
       started.resolve();
       await resume.promise;
-      await save(data);
+      return await save(data);
     };
     destination.updateDocumentBody("first edit");
     const refuse = () => assert.fail("navigation must keep the newer draft in the original tab");
@@ -3925,6 +4159,7 @@ async function openEntry(fixture, id = "a") {
   leftFixture.project.saveEntry = async (payload) => {
     started.resolve(payload.document.entity_id);
     await saving.promise;
+    return { document_revision: "r2", field_revisions: [] };
   };
   const pending = left.flushAutoSave();
   assert.equal(await started.promise, "a");
@@ -4128,6 +4363,12 @@ async function openEntry(fixture, id = "a") {
       { cmd: "project_save_entry", args: { input: { document, fields: [] }, ...options } },
       { cmd: "project_save_document", args: { input: document, ...options } },
     ]);
+    await project.saveEntry({ document, fields: [] });
+    await project.saveDocument("a", "draft");
+    assert.equal(calls[2].args.expectedRevision, "", "first entry save requires absence");
+    assert.equal(calls[3].args.expectedRevision, "", "first document save requires absence");
+    await project.entrySaveReceipt(options.requestId);
+    assert.deepEqual(calls[4], { cmd: "project_entry_save_receipt", args: { requestId: options.requestId } });
   } finally {
     delete window.__TAURI_INTERNALS__;
   }

@@ -536,7 +536,7 @@ assert.deepEqual(writingConflictMessage("e1", { diagnostics: ["Portable files ch
   const flush = betweenIn(store, "flushAutoSave = async () => {", "// ---- Saving");
   assert.match(
     flush,
-    /await this\.flushWritingWebview\(\);\s*return this\.savePendingEdits\(\);[\s\S]*this\.editorRef\?\.flushPendingChanges\(\)/,
+    /await this\.flushWritingWebview\(\)\) === undefined\) return false;\s*return this\.savePendingEdits\(true\);[\s\S]*this\.editorRef\?\.flushPendingChanges\(\)/,
     "the webview is asked first",
   );
   const apply = betweenIn(store, "async applyWritingDraft", "enqueueWritingDraft");
@@ -568,7 +568,7 @@ assert.deepEqual(writingConflictMessage("e1", { diagnostics: ["Portable files ch
   const load = betweenIn(store, "async postWritingLoad", "notifyWritingSaved");
   assert.match(
     load,
-    /writingLoad\?\.entityId === entityId && \(await this\.flushWritingWebview\(\)\)/,
+    /previous\?\.entityId === entityId[\s\S]*const changed = await this\.flushWritingWebview\(\);[\s\S]*changed === undefined[\s\S]*this\.writingLoadStatus = "retry"/,
     "a reload of the same entry flushes the webview first",
   );
   // AI: the webview runs the flow, so the shell tells it the AI state instead of opening its own dialog.

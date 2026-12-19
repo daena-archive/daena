@@ -4309,6 +4309,95 @@ fn saving_identical_document_content_preserves_revision() {
 }
 
 #[test]
+fn save_entry_checks_first_writes_and_replays_the_committed_revisions() {
+    let root = std::env::temp_dir().join(format!("daena-save-entry-{}", Uuid::new_v4()));
+    let store = ProjectStore::open_directory(&root).unwrap();
+    let id = store
+        .create_entity(CreateEntity {
+            name: "Draft".into(),
+            entity_type: None,
+        })
+        .unwrap()
+        .id;
+    let input = SaveEntry {
+        document: SaveDocument {
+            entity_id: id.clone(),
+            body: "First".into(),
+            format: Some("markdown".into()),
+        },
+        fields: vec![FieldValue {
+            entity_id: id.clone(),
+            namespace: "lore".into(),
+            key: "summary".into(),
+            value: serde_json::json!("first field"),
+            revision: String::new(),
+        }],
+    };
+    let request = Uuid::new_v4().to_string();
+    let first = store
+        .save_entry_with_options(input.clone(), Some(""), Some(&request))
+        .unwrap();
+    assert_eq!(
+        first.document_revision,
+        store.list_documents(id.clone()).unwrap()[0].revision
+    );
+    assert_eq!(
+        first.field_revisions[0],
+        store.list_fields(id.clone()).unwrap()[0].revision
+    );
+    assert!(matches!(
+        store.save_document_with_options(input.document.clone(), Some(""), None),
+        Err(CoreError::Conflict(_))
+    ));
+    let mut next = input.clone();
+    next.document.body = "Second".into();
+    assert!(matches!(
+        store.save_entry_with_options(next.clone(), Some(&first.document_revision), None),
+        Err(CoreError::Conflict(_))
+    ));
+    assert_eq!(store.list_documents(id.clone()).unwrap()[0].body, "First");
+    next.fields[0].revision = first.field_revisions[0].clone();
+    next.fields[0].value = serde_json::json!("second field");
+    store
+        .save_entry_with_options(next.clone(), Some(&first.document_revision), None)
+        .unwrap();
+    store.flush_checkpoint("save and reopen").unwrap();
+    drop(store);
+    let store = ProjectStore::open_directory(&root).unwrap();
+    let generation = store.content_generation().unwrap();
+    let receipt = store.entry_save_receipt(&request).unwrap().unwrap();
+    assert_eq!(receipt.document_revision, first.document_revision);
+    assert_eq!(receipt.field_revisions, first.field_revisions);
+    assert!(store
+        .entry_save_receipt(&Uuid::new_v4().to_string())
+        .unwrap()
+        .is_none());
+    let replay = store
+        .save_entry_with_options(input.clone(), Some(""), Some(&request))
+        .unwrap();
+    assert_eq!(replay.document_revision, first.document_revision);
+    assert_eq!(replay.field_revisions, first.field_revisions);
+    for (payload, expected) in [(next, ""), (input, first.document_revision.as_str())] {
+        assert!(matches!(
+            store.save_entry_with_options(payload, Some(expected), Some(&request)),
+            Err(CoreError::Conflict(_))
+        ));
+    }
+    assert_eq!(store.content_generation().unwrap(), generation);
+    assert_eq!(store.list_documents(id.clone()).unwrap()[0].body, "Second");
+    drop(store);
+    std::fs::remove_dir_all(root.join(".daena")).unwrap();
+    let rebuilt = ProjectStore::open_directory(&root).unwrap();
+    assert_eq!(
+        rebuilt.list_documents(id.clone()).unwrap()[0].body,
+        "Second\n"
+    );
+    assert_eq!(rebuilt.list_fields(id).unwrap()[0].value, "second field");
+    drop(rebuilt);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn empty_document_revision_allows_first_document_save() {
     let store = ProjectStore::in_memory().unwrap();
     let entity = store

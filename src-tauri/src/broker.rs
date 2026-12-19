@@ -392,6 +392,43 @@ pub(super) fn dispatch_module_rpc(
             serde_json::to_value(project.create_entry_with_request(input, request_id)?)
                 .map_err(|error| CoreError::Validation(error.to_string()))
         }
+        "entry.save" => {
+            let entry: daena_plugin_api::EntrySavePayload = serde_json::from_value(payload)
+                .map_err(|error| {
+                    CoreError::Validation(format!("invalid entry.save payload: {error}"))
+                })?;
+            let fields = entry
+                .fields
+                .into_iter()
+                .map(|field| daena_core::FieldValue {
+                    entity_id: field.entity_id,
+                    namespace: field.namespace,
+                    key: field.key,
+                    value: field.value,
+                    revision: field.expected_revision,
+                })
+                .collect::<Vec<_>>();
+            let (document, expected) = match entry.document {
+                Some(doc) => (
+                    Some(daena_core::SaveDocument {
+                        entity_id: doc.entity_id,
+                        body: doc.body,
+                        format: doc.format,
+                    }),
+                    Some(doc.expected_revision),
+                ),
+                None => (None, None),
+            };
+            serde_json::to_value(project.save_entry_parts(
+                &entry.id,
+                Some((&entry.name, &entry.expected_revision)),
+                document.as_ref(),
+                expected.as_deref(),
+                &fields,
+                request_id,
+            )?)
+            .map_err(|error| CoreError::Validation(error.to_string()))
+        }
         "entity.update" => {
             let id = payload_string(&payload, "id")?;
             let name = payload
@@ -1123,6 +1160,7 @@ pub(super) fn publish_core_mutation_event(
     if !matches!(
         method,
         "entity.create"
+            | "entry.save"
             | "entity.update"
             | "entity.delete"
             | "document.save"

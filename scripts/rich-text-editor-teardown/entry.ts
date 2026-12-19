@@ -37,3 +37,5 @@ export function mountEntitySearchParent(
 
 export { default as WritingWorkspace } from "../../packages/modules/writing/src/WritingWorkspace.svelte";
 export { editorHtml, flushSync, insideReactiveUpdate, markdownFromEditorHtml, mount, setDefaultEditorHost, unmount };
+
+export { default as LanguageOverview } from "../../packages/modules/language/src/panes/Overview.svelte";

@@ -52,14 +52,14 @@ let overviewSavedDocument = $state("");
 let overviewDocumentRevision = $state("");
 let overviewLoading = $state(false);
 let overviewSaving = $state(false);
-let overviewSavingAutomatically = $state(false);
 let overviewDeleting = $state(false);
 let overviewDirty = $state(false);
 let notesEditor: ReturnType<typeof RichTextEditor> | undefined = $state();
 let overviewError = $state("");
 let overviewRequest = $state(0);
 let overviewAutosaveTimer = $state<number | null>(null);
-let overviewAutosaveQueued = $state(false);
+let autosaveDeadline: number | null = null;
+let pendingVerification: { name: string; fields: Record<string, unknown>; document: string } | null = null;
 
 let lastLoadedLanguage: string | null = null;
 let lastRefreshToken = 0;
@@ -101,21 +101,24 @@ $effect(() => {
 function clearOverviewAutosave() {
   if (overviewAutosaveTimer !== null) window.clearTimeout(overviewAutosaveTimer);
   overviewAutosaveTimer = null;
-  overviewAutosaveQueued = false;
+  autosaveDeadline = null;
 }
 
 async function tryLeaveOverview(confirmLeave: (message: string) => Promise<boolean> | boolean) {
   notesEditor?.flushPendingChanges();
+  if (overviewSaving) return false;
   if (!overviewDirty) {
     clearOverviewAutosave();
     return true;
   }
-  if (overviewSaving) return false;
-  const saved = await saveOverview(false);
-  if (saved) return true;
+  const saved = await saveOverview();
+  notesEditor?.flushPendingChanges();
+  if (saved && !overviewDirty) return true;
+  if (!overviewError) return false;
   const allowed = await confirmLeave("Language details could not be saved. Leave and discard these changes?");
   if (allowed) {
     clearOverviewAutosave();
+    pendingVerification = null;
     overviewDirty = false;
     overviewError = "";
   }
@@ -129,7 +132,7 @@ function syncOverviewDirty() {
       JSON.stringify(overviewFields[definition.key] ?? "") !==
       JSON.stringify(overviewSavedFields[definition.key] ?? ""),
   );
-  overviewDirty = nameDirty || fieldsDirty || overviewDocument !== overviewSavedDocument;
+  overviewDirty = !!pendingVerification || nameDirty || fieldsDirty || overviewDocument !== overviewSavedDocument;
 }
 
 function scheduleOverviewAutosave() {
@@ -137,15 +140,14 @@ function scheduleOverviewAutosave() {
     if (!overviewDirty) clearOverviewAutosave();
     return;
   }
-  if (overviewSaving) {
-    overviewAutosaveQueued = true;
-    return;
-  }
+  if (overviewSaving) return;
+  const now = performance.now();
+  autosaveDeadline ??= now + 4500;
   if (overviewAutosaveTimer !== null) window.clearTimeout(overviewAutosaveTimer);
   overviewAutosaveTimer = window.setTimeout(() => {
     overviewAutosaveTimer = null;
-    void saveOverview(true);
-  }, 800);
+    void saveOverview();
+  }, Math.min(800, Math.max(0, autosaveDeadline - now)));
 }
 
 function onOverviewNameInput(value: string) {
@@ -175,7 +177,7 @@ function onOverviewDocumentInput(value: string) {
 }
 
 /**
- * `quiet` reloads after a save without swapping the form out. Swapping it out
+ * `quiet` refreshes on resume without swapping the form out. Swapping it out
  * destroys the notes editor, which can still hold focus; the blur then writes
  * editor state from inside Svelte's flush and the write is rejected.
  */
@@ -187,7 +189,12 @@ async function loadOverview({ quiet = false }: { quiet?: boolean } = {}) {
     return;
   }
   const token = ++overviewRequest;
-  if (!quiet) overviewLoading = true;
+  if (!quiet) {
+    overviewLoading = true;
+    overviewEntity = null;
+    pendingVerification = null;
+    overviewDirty = false;
+  }
   overviewError = "";
   try {
     const [entity, fieldRecords] = await Promise.all([
@@ -195,6 +202,10 @@ async function loadOverview({ quiet = false }: { quiet?: boolean } = {}) {
       context.fields.listRecords(selectedLanguage.id),
     ]);
     if (cancelled || token !== overviewRequest) return;
+    if (quiet) {
+      notesEditor?.flushPendingChanges();
+      if (overviewDirty || overviewSaving) return;
+    }
     if (!entity) throw new Error("This language is no longer available.");
     const values = Object.fromEntries(fieldRecords.map((record) => [record.key, record.value]));
     for (const definition of overviewFieldDefinitions) {
@@ -219,87 +230,87 @@ async function loadOverview({ quiet = false }: { quiet?: boolean } = {}) {
   }
 }
 
-async function saveOverview(automatic = false): Promise<boolean> {
-  if (!selectedLanguage || !overviewEntity || overviewSaving || overviewDeleting) return false;
-  clearOverviewAutosave();
-  const name = overviewName.trim();
-  if (!name) {
-    overviewError = "Language name is required.";
-    return false;
+// Only an ambiguous reply needs readback. Advance baselines if the whole
+// submitted draft is present. Never replace controls or rebase a partial match.
+async function reconcileOverview(entityId: EntityRecord["id"]) {
+  const draft = pendingVerification;
+  if (!draft) return;
+  const [entity, records] = await Promise.all([context.entities.get(entityId), context.fields.listRecords(entityId)]);
+  if (cancelled || selectedLanguage?.id !== entityId || pendingVerification !== draft) return;
+  if (!entity) throw new Error("This language is no longer available.");
+  const document = entity.documents.find((item) => item.format === "markdown") ?? entity.documents[0];
+  const fields = new Map(records.map((record) => [record.key, record]));
+  if (
+    entity.name === draft.name &&
+    (document?.body ?? "") === draft.document &&
+    overviewFieldDefinitions.every(
+      ({ key }) => JSON.stringify(fields.get(key)?.value ?? "") === JSON.stringify(draft.fields[key] ?? ""),
+    )
+  ) {
+    overviewEntity = entity;
+    overviewSavedFields = draft.fields;
+    overviewFieldRevisions = Object.fromEntries(records.map((record) => [record.key, record.revision]));
+    overviewSavedDocument = draft.document;
+    overviewDocumentRevision = document?.revision ?? "";
   }
+  pendingVerification = null;
+}
+
+async function saveOverview(): Promise<boolean> {
+  if (!selectedLanguage || !overviewEntity || overviewSaving || overviewDeleting) return false;
+  notesEditor?.flushPendingChanges();
+  clearOverviewAutosave();
   const entityId = overviewEntity.id;
-  const draftFields = { ...overviewFields };
-  const draftDocument = overviewDocument;
+  const current = () => !cancelled && selectedLanguage?.id === entityId && overviewEntity?.id === entityId;
   overviewSaving = true;
-  overviewSavingAutomatically = automatic;
   overviewError = "";
   try {
-    if (name !== overviewEntity.name) {
-      overviewEntity = await context.entities.update(
-        overviewEntity.id,
-        { name },
-        { expectedRevision: overviewEntity.revision, requestId: crypto.randomUUID() },
+    if (!context.entities.saveEntry) throw new Error("This host cannot save language details atomically.");
+    if (pendingVerification) await reconcileOverview(entityId);
+    if (!current()) return false;
+    const name = overviewName.trim();
+    if (!name) throw new Error("Language name is required.");
+    const draft = { name, fields: { ...overviewFields }, document: overviewDocument };
+    const fields = overviewFieldDefinitions
+      .filter(({ key }) => JSON.stringify(draft.fields[key] ?? "") !== JSON.stringify(overviewSavedFields[key] ?? ""))
+      .map(({ key }) => ({
+        entityId,
+        namespace: "language",
+        key,
+        value: draft.fields[key] ?? "",
+        expectedRevision: overviewFieldRevisions[key] ?? "",
+      }));
+    const document = draft.document === overviewSavedDocument
+      ? undefined
+      : { entityId, body: draft.document, format: "markdown", expectedRevision: overviewDocumentRevision };
+    if (name !== overviewEntity.name || document || fields.length) {
+      pendingVerification = draft;
+      const saved = await context.entities.saveEntry(
+        { id: entityId, name, expectedRevision: overviewEntity.revision, fields, document },
+        crypto.randomUUID(),
       );
+      if (!current() || pendingVerification !== draft) return false;
+      overviewEntity = { ...overviewEntity, name, revision: saved.entity_revision };
+      overviewSavedFields = draft.fields;
+      fields.forEach(({ key }, index) => (overviewFieldRevisions[key] = saved.field_revisions[index]));
+      if (document) {
+        overviewSavedDocument = draft.document;
+        overviewDocumentRevision = saved.document_revision;
+      }
+      pendingVerification = null;
     }
-    for (const definition of overviewFieldDefinitions) {
-      const value = draftFields[definition.key] ?? "";
-      if (JSON.stringify(value) === JSON.stringify(overviewSavedFields[definition.key] ?? "")) continue;
-      await context.fields.set(overviewEntity.id, definition.key, value, {
-        expectedRevision: overviewFieldRevisions[definition.key] ?? "",
-        requestId: crypto.randomUUID(),
-      });
-    }
-    if (draftDocument !== overviewSavedDocument) {
-      await context.documents.save(
-        { entityId: overviewEntity.id, body: draftDocument, format: "markdown" },
-        { expectedRevision: overviewDocumentRevision, requestId: crypto.randomUUID() },
-      );
-    }
-    const currentDraftChanged =
-      overviewName.trim() !== name ||
-      overviewFieldDefinitions.some(
-        (definition) =>
-          JSON.stringify(overviewFields[definition.key] ?? "") !== JSON.stringify(draftFields[definition.key] ?? ""),
-      ) ||
-      overviewDocument !== draftDocument;
-    const currentDraftName = overviewName;
-    const currentDraftFields = { ...overviewFields };
-    const currentDraftDocument = overviewDocument;
-    const needsFollowUpSave = currentDraftChanged || overviewAutosaveQueued;
-    overviewSaving = false;
-    overviewSavingAutomatically = false;
-    await loadOverview({ quiet: true });
-    if (selectedLanguage?.id !== entityId) return false;
-    if (needsFollowUpSave) {
-      overviewName = currentDraftName;
-      overviewFields = currentDraftFields;
-      overviewDocument = currentDraftDocument;
-      overviewDirty = true;
-      scheduleOverviewAutosave();
-      return false;
-    }
-    if (overviewEntity) {
-      onLanguageChanged({ ...selectedLanguage, name, revision: overviewEntity.revision });
-    }
-    return true;
+    onLanguageChanged({ ...selectedLanguage, name, revision: overviewEntity.revision });
   } catch (cause) {
-    const currentDraftName = overviewName;
-    const currentDraftFields = { ...overviewFields };
-    const currentDraftDocument = overviewDocument;
-    const saveError = cause instanceof Error ? cause.message : String(cause);
+    if (current()) overviewError = cause instanceof Error ? cause.message : String(cause);
+  } finally {
     overviewSaving = false;
-    overviewSavingAutomatically = false;
-    await loadOverview({ quiet: true });
-    if (selectedLanguage?.id === entityId && overviewEntity?.id === entityId) {
-      overviewName = currentDraftName;
-      overviewFields = currentDraftFields;
-      overviewDocument = currentDraftDocument;
+    if (current()) {
+      notesEditor?.flushPendingChanges();
       syncOverviewDirty();
+      if (overviewDirty && !overviewError) scheduleOverviewAutosave();
     }
-    overviewError = saveError;
-    if (overviewAutosaveQueued) scheduleOverviewAutosave();
-    return false;
   }
+  return current() && !overviewDirty && !overviewError;
 }
 
 async function archiveOverviewLanguage() {
@@ -320,7 +331,7 @@ async function archiveOverviewLanguage() {
     overviewDeleting = false;
     overviewEntity = null;
     overviewDirty = false;
-    overviewAutosaveQueued = false;
+    pendingVerification = null;
     onLanguageArchived(selectedLanguage.id);
   } catch (cause) {
     overviewDeleting = false;
@@ -362,7 +373,7 @@ let status = $derived.by(() => {
         type="button"
         class="language-button secondary"
         disabled={overviewSaving || overviewDeleting}
-        onclick={() => void saveOverview(false)}>{overviewError ? "Try saving again" : "Save now"}</button>
+        onclick={() => void saveOverview()}>{overviewError ? "Try saving again" : "Save now"}</button>
     {/if}
     <span class="language-overview-status" role="status" aria-live="polite" data-state={status.state}
       >{status.text}</span>

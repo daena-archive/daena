@@ -576,6 +576,7 @@ assert.equal(isWritingConflictAction("merge"), false);
       },
       onError: (cause) => (overrides.errors ?? []).push(cause),
       onPending: (waiting) => pending.push(waiting),
+      now: overrides.now,
       setTimer: clock.setTimer,
       clearTimer: clock.clearTimer,
     });
@@ -583,6 +584,17 @@ assert.equal(isWritingConflictAction("merge"), false);
   };
 
   assert.equal(WRITING_DRAFT_IDLE_MS, 500);
+  {
+    let now = 0;
+    const { sync, clock, sent } = make({ now: () => now });
+    for (; now <= 800; now += 200) sync.change("e1", "t1", String(now));
+    assert.deepEqual(clock.pendingDelays(), [200], "a continuous burst reaches the shell within one second");
+    await clock.fire();
+    assert.equal(sent[0].draft.text, "800");
+    sync.change("e1", "t1", "new burst");
+    assert.deepEqual(clock.pendingDelays(), [WRITING_DRAFT_IDLE_MS]);
+    sync.dispose();
+  }
   // Changes coalesce: the idle timer restarts and only the last text is published, tagged with its load.
   {
     const { sync, clock, sent, pending } = make();

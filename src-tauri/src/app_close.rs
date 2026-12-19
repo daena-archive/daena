@@ -265,7 +265,8 @@ pub(crate) fn should_intercept_exit(initiated_by_us: bool, main_window_exists: b
 /// `terminate:` to `NSApp`, and tao 0.35.3 implements no `applicationShouldTerminate:`, so Cmd+Q raises
 /// neither `ExitRequested` nor `CloseRequested`.
 pub(crate) fn on_exit_requested(app: &tauri::AppHandle, api: &ExitRequestApi) {
-    let main = app.get_webview_window("main");
+    // The main window can own several webviews, even with the plugin hidden.
+    let main = app.get_window("main");
     let initiated_by_us = EXIT_FROM_CONFIRMED_CLOSE.load(Ordering::Acquire);
     if !should_intercept_exit(initiated_by_us, main.is_some()) {
         return;

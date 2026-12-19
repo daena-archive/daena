@@ -3528,6 +3528,123 @@ impl LanguageBridge {
 }
 
 #[test]
+fn language_entry_save_racing_first_writes_never_mix_versions() {
+    let root = std::env::temp_dir().join(format!("daena-entry-race-{}", uuid::Uuid::new_v4()));
+    let bridge = LanguageBridge::open(&root);
+    let session = bridge.bootstrap(&current_info(&bridge.core).unwrap().unwrap().root);
+    let id = create_upload_target(&bridge.core, "Original");
+    let revision = entity_revision(&bridge.core, &id);
+    let barrier = std::sync::Barrier::new(2);
+    let write = |name: &str| {
+        let payload = serde_json::json!({
+            "id":id,"name":name,"expectedRevision":revision,
+            "fields":[{"entityId":id,"namespace":"language","key":"nativeName","value":name,"expectedRevision":""}],
+            "document":{"entityId":id,"body":name,"format":"markdown","expectedRevision":""},
+        });
+        barrier.wait();
+        bridge.rpc(&session, name, "entry.save", payload)
+    };
+    let (left, right) = std::thread::scope(|scope| {
+        let left = scope.spawn(|| write("Left"));
+        let right = write("Right");
+        (left.join().unwrap(), right)
+    });
+    assert_ne!(left["ok"], right["ok"], "{left} {right}");
+    let (winner, loser) = if left["ok"] == true {
+        ("Left", right)
+    } else {
+        ("Right", left)
+    };
+    assert!(
+        loser.to_string().to_lowercase().contains("conflict"),
+        "{loser}"
+    );
+    {
+        let state = current_session(&bridge.core).unwrap();
+        let core = state.core.lock().unwrap();
+        let project = core.project(trusted_shell()).unwrap();
+        assert_eq!(project.list_entities().unwrap()[0].name, winner);
+        assert_eq!(project.list_fields(id.clone()).unwrap()[0].value, winner);
+        assert_eq!(project.list_documents(id).unwrap()[0].body, winner);
+    }
+    drop(bridge);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn language_entry_save_is_atomic_over_the_plugin_bridge() {
+    let root = std::env::temp_dir().join(format!("daena-entry-rpc-{}", uuid::Uuid::new_v4()));
+    let bridge = LanguageBridge::open(&root);
+    let session = bridge.bootstrap(&current_info(&bridge.core).unwrap().unwrap().root);
+    let id = create_upload_target(&bridge.core, "Original");
+    let original = entity_revision(&bridge.core, &id);
+    let mut payload = serde_json::json!({
+        "id": id, "name": "Renamed", "expectedRevision": original,
+        "fields": [{"entityId": id, "namespace":"language", "key":"nativeName", "value":"Local", "expectedRevision":""}],
+        "document": {"entityId":id,"body":"Notes","format":"markdown","expectedRevision":""}
+    });
+    for (label, path, value) in [
+        ("foreign", "/fields/0/namespace", "lore"),
+        ("undeclared", "/fields/0/key", "unknown"),
+        ("wrong-owner", "/document/entityId", "other"),
+        ("stale-doc", "/document/expectedRevision", "wrong"),
+        ("stale-name", "/expectedRevision", "wrong"),
+        ("stale-field", "/fields/0/expectedRevision", "wrong"),
+    ] {
+        let mut invalid = payload.clone();
+        *invalid.pointer_mut(path).unwrap() = value.into();
+        let reply = bridge.rpc(&session, label, "entry.save", invalid);
+        assert_eq!(reply["ok"], false, "{label}: {reply}");
+        assert_eq!(entity_revision(&bridge.core, &id), original, "{label}");
+    }
+    let first = bridge.rpc(&session, "first", "entry.save", payload.clone());
+    assert_eq!(first["ok"], true, "{first}");
+    let saved = &first["result"];
+    assert_eq!(saved["entity_revision"], entity_revision(&bridge.core, &id));
+    assert_eq!(saved["field_revisions"].as_array().unwrap().len(), 1);
+    payload["expectedRevision"] = saved["entity_revision"].clone();
+    payload["name"] = "Second".into();
+    payload["document"]["body"] = "Second notes".into();
+    payload["document"]["expectedRevision"] = saved["document_revision"].clone();
+    let conflict = bridge.rpc(&session, "first-write-race", "entry.save", payload.clone());
+    assert_eq!(conflict["ok"], false, "{conflict}");
+    assert_eq!(entity_revision(&bridge.core, &id), saved["entity_revision"]);
+    payload["fields"][0]["expectedRevision"] = saved["field_revisions"][0].clone();
+    payload["fields"][0]["value"] = "Second field".into();
+    let second = bridge.rpc(&session, "second", "entry.save", payload);
+    assert_eq!(second["ok"], true, "{second}");
+    {
+        let state = current_session(&bridge.core).unwrap();
+        let core = state.core.lock().unwrap();
+        let project = core.project(trusted_shell()).unwrap();
+        assert_eq!(project.list_entities().unwrap()[0].name, "Second");
+        assert_eq!(
+            project.list_fields(id.clone()).unwrap()[0].value,
+            "Second field"
+        );
+        assert_eq!(
+            project.list_documents(id.clone()).unwrap()[0].body,
+            "Second notes"
+        );
+        project.flush_checkpoint("language round trip").unwrap();
+    }
+    drop(bridge);
+    std::fs::remove_dir_all(root.join(".daena")).unwrap();
+    let rebuilt = ProjectStore::open_directory(&root).unwrap();
+    assert_eq!(rebuilt.list_entities().unwrap()[0].name, "Second");
+    assert_eq!(
+        rebuilt.list_fields(id.clone()).unwrap()[0].value,
+        "Second field"
+    );
+    assert_eq!(
+        rebuilt.list_documents(id).unwrap()[0].body,
+        "Second notes\n"
+    );
+    drop(rebuilt);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn asset_uploads_round_trip_over_the_plugin_protocol_bridge() {
     let root = std::env::temp_dir().join(format!("daena-upload-rpc-{}", uuid::Uuid::new_v4()));
     let bridge = LanguageBridge::open(&root);
@@ -3881,6 +3998,12 @@ fn writing_plugin_cannot_write_documents() {
         .unwrap_or_else(|error| {
             panic!("entity.create without a document should be granted: {error}")
         });
+    let denied_entry = host.authorize_bundled("daena.writing", &project_id, "entry.save",
+        serde_json::json!({"id":"entity","name":"Draft","expectedRevision":"rev","fields":[],"document":save})).unwrap_err();
+    assert!(
+        denied_entry.to_string().contains("capability.denied"),
+        "{denied_entry}"
+    );
     let denied_save = host
         .authorize_bundled("daena.writing", &project_id, "document.save", save)
         .unwrap_err();

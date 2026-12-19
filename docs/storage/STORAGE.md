@@ -113,9 +113,12 @@ runtime.
 
 ## 4. Runtime mutation and generation rules
 
-Normal reads and mutations use SQLite. A successful mutation is durable when
-its SQLite transaction commits; it does not wait for portable hashing or file
-export. The same transaction records the mutation receipt, updates durable
+Normal reads and mutations use SQLite. A save acknowledges a committed
+runtime transaction independently of portable hashing and file export.
+Committed edits survive application crashes. With SQLite WAL and
+[NORMAL synchronization](https://www.sqlite.org/pragma.html#pragma_synchronous),
+a power loss or OS crash can roll back recent commits.
+The same transaction records the mutation receipt, updates durable
 rows and revisions, and advances `content_generation` when portable content
 has changed. Derived-only maintenance does not create a portable generation.
 
@@ -126,6 +129,52 @@ Metadata-only asset updates do not read or rewrite the native bytes. Trusted
 desktop file replacement streams generic attachments into content-addressed
 runtime storage; map raster replacements still load the bounded image for
 dimension and format validation.
+
+### Editor saves
+
+The shell saves the document and edited inspector fields together. A missing
+or empty document revision on the desktop save commands expects no document
+yet. An empty revision for a submitted entry field likewise expects no stored
+value. If another writer creates or changes one of those rows, the whole save
+conflicts. Existing callers updating a document must supply its loaded revision.
+
+The entry save returns the document revision and one revision per submitted
+field in request order. Untouched fields retain their original baselines. In a
+directory project an unchanged retry reuses the request ID and receives the
+same revisions, even after a later write. If the draft changed after a reply
+was lost, the editor checks the original request receipt first. It advances
+only to revisions that request committed, then submits the latest draft with
+a fresh ID. If the receipt cannot be checked, the draft stays pending.
+
+The shared entry editor schedules saves after 900 ms of shell inactivity.
+Under continuous typing the timer budget is five seconds, including up to
+500 ms in the rich text editor, one second for Writing to forward a draft and
+3.5 seconds in the shell. A busy webview, IPC, an earlier save, conflict
+resolution or storage can delay completion beyond that scheduling budget.
+Failed saves retain the draft and use retry backoff. These timings apply
+to the shared entry path.
+
+Direct entry navigation stays on the current entry when input arrives during
+a save or Writing cannot confirm its pending text. This includes clearing a
+date during its first save. Writing retains the revision the editor was
+showing if its text arrives after a same-entry refresh. When conflict text
+changes again before overwrite, the author must review the updated text.
+
+Language Overview has its own 800 ms idle timer with a 4.5 second scheduling
+limit after it receives an edit. Its [atomic entry save](../plugins/PLUGIN_PLATFORM.md#canonical-rpc-method-catalog)
+commits the name, edited properties and changed notes together. A stale
+revision or invalid field rejects the whole edit. Newer input stays in the
+form until its own save succeeds. After a lost reply the editor checks the
+submitted values together before adopting the stored revisions. An unchanged
+notes field leaves an absent document absent.
+
+A ready Language webview must confirm departure before navigation proceeds.
+A failed post, timeout or detached view cannot supply that confirmation.
+Quit and Close Window use the same save guards when multiple plugin webviews
+share the main window, including hidden tabs.
+
+The [save reliability plan](../plans/save-reliability.md) tracks remaining
+module, recovery, durability and shutdown checks.
 
 ## 5. Checkpoint export
 

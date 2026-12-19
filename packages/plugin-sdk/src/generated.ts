@@ -102,6 +102,7 @@ export interface EntityGetManyPayload { ids: string[] }
 export interface EntityListPayload { entityType?: string | null }
 export interface EntityQueryPayload { entityTypes?: string[]; excludedEntityTypes?: string[]; limit?: number | null; offset?: number | null; query?: string | null; sortDirection?: "asc" | "desc" | null; sortField?: "name" | "createdAt" | "updatedAt" | "relevance" | null }
 export interface EntityUpdatePayload { expectedRevision: string; id: string; name?: string | null; type?: string | null }
+export interface EntrySavePayload { document?: DocumentSavePayload | null; expectedRevision: string; fields: FieldSetPayload[]; id: string; name: string }
 export interface EventTypePayload { type: string }
 export interface EventPublishPayload { payload: unknown; type: string }
 export interface FieldListPayload { entityId: string; namespace: string; sharedOnly?: boolean | null }
@@ -170,6 +171,7 @@ export interface BrokerMethodPayloads {
   "entity.list": EntityListPayload;
   "entity.query": EntityQueryPayload;
   "entity.update": EntityUpdatePayload;
+  "entry.save": EntrySavePayload;
   "event.poll": EventTypePayload;
   "event.publish": EventPublishPayload;
   "event.subscribe": EventTypePayload;

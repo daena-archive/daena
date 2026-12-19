@@ -169,6 +169,10 @@ assert.match(
 
 // Quit on macOS: tauri's default menu sends terminate: (no close, no exit request), so the menu is ours.
 const appMenu = await read("src-tauri/src/app_menu.rs");
+for (const source of [appClose, appMenu]) {
+  assert.doesNotMatch(source, /get_webview_window\("main"\)/, "pooled plugin views invalidate a single-view lookup");
+  assert.match(source, /app\.get_window\("main"\)/, "the native window remains addressable with child views");
+}
 assert.doesNotMatch(appMenu, /PredefinedMenuItem::quit/, "the predefined Quit item is no longer used");
 assert.doesNotMatch(lib, /Menu::default/, "the app does not fall back to tauri's default menu");
 assert.match(

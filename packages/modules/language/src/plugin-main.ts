@@ -11,6 +11,7 @@ import {
 import { applyPluginAppearance } from "../../../plugin-sdk/src/theme";
 import {
   createBrokerModuleContext,
+  type EntrySaveResult,
   type ModuleContext,
   type ModuleManifest,
   type UUID,
@@ -124,6 +125,11 @@ async function start(target: HTMLElement): Promise<void> {
     ...base,
     entities: {
       ...base.entities,
+      saveEntry: async (input, requestId) => {
+        const result = await client.call<EntrySaveResult>("entry.save", input, requestId);
+        void publish({ kind: "entity-changed", entityId: input.id, deleted: false });
+        return result;
+      },
       update: async (id, patch, options) => {
         const record = await base.entities.update(id, patch, options);
         void publish({ kind: "entity-changed", entityId: id, deleted: false });

@@ -792,6 +792,43 @@
       ],
       "type": "object"
     },
+    "EntrySavePayload": {
+      "additionalProperties": false,
+      "properties": {
+        "document": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DocumentSavePayload"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "expectedRevision": {
+          "type": "string"
+        },
+        "fields": {
+          "items": {
+            "$ref": "#/$defs/FieldSetPayload"
+          },
+          "type": "array"
+        },
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "expectedRevision",
+        "fields",
+        "id",
+        "name"
+      ],
+      "type": "object"
+    },
     "EventPublishPayload": {
       "additionalProperties": false,
       "properties": {
@@ -1911,6 +1948,22 @@
           "if": {
             "properties": {
               "method": {
+                "const": "entry.save"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "payload": {
+                "$ref": "#/$defs/EntrySavePayload"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "method": {
                 "const": "entity.update"
               }
             }
@@ -2924,6 +2977,7 @@
             "entity.get",
             "entity.getMany",
             "entity.create",
+            "entry.save",
             "entity.update",
             "entity.delete",
             "document.list",
@@ -3251,6 +3305,16 @@
       "requiredPayload": [
         "expectedRevision",
         "id"
+      ]
+    },
+    "entry.save": {
+      "payload": "EntrySavePayload",
+      "requestId": "envelope",
+      "requiredPayload": [
+        "expectedRevision",
+        "fields",
+        "id",
+        "name"
       ]
     },
     "event.poll": {

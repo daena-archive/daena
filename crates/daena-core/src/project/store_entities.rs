@@ -1548,7 +1548,6 @@ impl ProjectStore {
         expected_revision: Option<&str>,
         request_id: Option<&str>,
     ) -> Result<(), CoreError> {
-        let expected_revision = expected_revision.filter(|revision| !revision.is_empty());
         self.save_entry_with_options(
             SaveEntry {
                 document: input,
@@ -1557,71 +1556,106 @@ impl ProjectStore {
             expected_revision,
             request_id,
         )
+        .map(|_| ())
     }
 
     pub fn save_entry(&self, input: SaveEntry) -> Result<(), CoreError> {
-        self.save_entry_with_options(input, None, None)
+        self.save_entry_with_options(input, None, None).map(|_| ())
     }
 
+    /// Resolve an ambiguous desktop reply without writing an obsolete draft.
+    pub fn entry_save_receipt(&self, request_id: &str) -> Result<Option<SavedEntry>, CoreError> {
+        self.committed_mutation(Some(request_id))
+    }
+
+    /// An empty revision expects an absent row. None is reserved for
+    /// unconditional internal document writes.
     pub fn save_entry_with_options(
         &self,
         input: SaveEntry,
         expected_revision: Option<&str>,
         request_id: Option<&str>,
-    ) -> Result<(), CoreError> {
-        validate_document_format(input.document.format.as_deref(), self.root.is_some())?;
-        if self
-            .committed_mutation::<serde_json::Value>(request_id)?
-            .is_some()
-        {
-            return Ok(());
+    ) -> Result<SavedEntry, CoreError> {
+        self.save_entry_parts(
+            &input.document.entity_id,
+            None,
+            Some(&input.document),
+            expected_revision,
+            &input.fields,
+            request_id,
+        )
+    }
+
+    /// Update a name and its associated content as one mutation. A name
+    /// always carries the aggregate revision the editor read. Omitted notes
+    /// stay untouched, including the absence of a document row.
+    pub fn save_entry_parts(
+        &self,
+        entity_id: &str,
+        rename: Option<(&str, &str)>,
+        document: Option<&SaveDocument>,
+        expected_revision: Option<&str>,
+        fields: &[FieldValue],
+        request_id: Option<&str>,
+    ) -> Result<SavedEntry, CoreError> {
+        if let Some(document) = document {
+            if document.entity_id != entity_id {
+                return Err(CoreError::Validation(
+                    "document belongs to another entry".into(),
+                ));
+            }
+            validate_document_format(document.format.as_deref(), self.root.is_some())?;
         }
-        let document = input.document;
-        let format = document.format.unwrap_or_else(|| "markdown".into());
-        validate_document_format(Some(&format), false)?;
-        let exists: Option<String> = self
-            .connection
-            .query_row(
-                "SELECT id FROM entities WHERE id=?1 AND deleted=0",
-                params![document.entity_id],
-                |row| row.get(0),
-            )
-            .optional()?;
-        if exists.is_none() {
+        let fingerprint = digest_bytes(&serde_json::to_vec(&(
+            "save_entry",
+            entity_id,
+            rename,
+            document,
+            expected_revision,
+            fields,
+        ))?);
+        if let Some(saved) =
+            self.committed_mutation_with_fingerprint(request_id, Some(&fingerprint))?
+        {
+            return Ok(saved);
+        }
+        let request_id = self.request_id(request_id)?;
+        // Check and return revisions on the same connection inside the write transaction.
+        let transaction =
+            self.begin_mutation_with_fingerprint(&request_id, None, &[], &fingerprint)?;
+        let exists: bool = transaction.query_row(
+            "SELECT EXISTS(SELECT 1 FROM entities WHERE id=?1 AND deleted=0)",
+            params![entity_id],
+            |row| row.get(0),
+        )?;
+        if !exists {
             return Err(CoreError::NotFound("entity not found".into()));
         }
-        let current_document_id: Option<String> = self
-            .connection
-            .query_row(
-                "SELECT id FROM documents WHERE entity_id=?1 ORDER BY updated_at DESC LIMIT 1",
-                params![document.entity_id],
-                |row| row.get(0),
-            )
-            .optional()?;
-        if let Some(expected_revision) = expected_revision {
-            let Some(document_id) = current_document_id.as_deref() else {
-                return Err(CoreError::Conflict(
-                    "document revision conflict: document does not exist".into(),
-                ));
-            };
+        if let Some((name, expected)) = rename {
+            if name.trim().is_empty() {
+                return Err(CoreError::Validation("entity name cannot be empty".into()));
+            }
             Self::ensure_expected_revision(
-                Some(expected_revision),
-                self.revision_for_document(document_id)?,
-                "document",
+                Some(expected),
+                self.revision_for_entity(entity_id)?,
+                "entity",
             )?;
         }
-        let encoded_fields = input
-            .fields
+        let mut keys = BTreeSet::new();
+        let encoded_fields = fields
             .iter()
             .map(|field| {
-                if field.entity_id != document.entity_id {
-                    return Err(CoreError::NotFound(
-                        "field entity does not match document entity".into(),
-                    ));
+                if field.entity_id != entity_id {
+                    return Err(CoreError::NotFound("field belongs to another entry".into()));
                 }
                 if field.namespace.trim().is_empty() || field.key.trim().is_empty() {
                     return Err(CoreError::NotFound(
                         "field namespace and key are required".into(),
+                    ));
+                }
+                if !keys.insert((&field.namespace, &field.key)) {
+                    return Err(CoreError::Validation(
+                        "duplicate field in entry save".into(),
                     ));
                 }
                 Ok((field, encode_field_value(&field.value)?))
@@ -1638,9 +1672,6 @@ impl ProjectStore {
             }
         }
         for (field, _) in &encoded_fields {
-            if field.revision.is_empty() {
-                continue;
-            }
             let current: Option<String> = self
                 .connection
                 .query_row(
@@ -1650,6 +1681,9 @@ impl ProjectStore {
                 )
                 .optional()?;
             let Some(current) = current else {
+                if field.revision.is_empty() {
+                    continue;
+                }
                 return Err(CoreError::Conflict(
                     "field revision conflict: field does not exist".into(),
                 ));
@@ -1668,37 +1702,69 @@ impl ProjectStore {
             )?;
         }
         let now = chrono_like_now();
-        let document_id: Option<String> = self
-            .connection
-            .query_row(
-                "SELECT id FROM documents WHERE entity_id=?1 ORDER BY updated_at DESC LIMIT 1",
-                params![document.entity_id],
-                |row| row.get(0),
-            )
-            .optional()?;
-        let request_id = self.request_id(request_id)?;
-        let transaction = self.begin_mutation(
-            &request_id,
-            Some(&serde_json::Value::Null),
-            &[format!("entities/{}/", document.entity_id)],
-        )?;
-        if let Some(document_id) = document_id {
+        if let Some((name, _)) = rename {
             transaction.execute(
-                "UPDATE documents SET format=?2, body=?3, updated_at=?4 WHERE id=?1",
-                params![document_id, format, document.body, now],
-            )?;
-        } else {
-            transaction.execute(
-                "INSERT INTO documents(id,entity_id,format,body,updated_at) VALUES (?1,?2,?3,?4,?5)",
-                params![Uuid::new_v4().to_string(), document.entity_id, format, document.body, now],
+                "UPDATE entities SET name=?2,updated_at=?3 WHERE id=?1 AND name<>?2",
+                params![entity_id, name.trim(), now],
             )?;
         }
+        let document_revision = if let Some(document) = document {
+            let format = document.format.as_deref().unwrap_or("markdown");
+            validate_document_format(Some(format), false)?;
+            let current_document_id: Option<String> = self
+                .connection
+                .query_row(
+                    "SELECT id FROM documents WHERE entity_id=?1 ORDER BY updated_at DESC LIMIT 1",
+                    params![document.entity_id],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            if let Some(expected_revision) = expected_revision {
+                let current = current_document_id
+                    .as_deref()
+                    .map(|id| self.revision_for_document(id))
+                    .transpose()?
+                    .unwrap_or_default();
+                Self::ensure_expected_revision(Some(expected_revision), current, "document")?;
+            }
+            let document_id = if let Some(document_id) = current_document_id {
+                transaction.execute(
+                    "UPDATE documents SET format=?2, body=?3, updated_at=?4 WHERE id=?1",
+                    params![document_id, format, document.body, now],
+                )?;
+                document_id
+            } else {
+                let document_id = Uuid::new_v4().to_string();
+                transaction.execute(
+                "INSERT INTO documents(id,entity_id,format,body,updated_at) VALUES (?1,?2,?3,?4,?5)",
+                params![document_id, document.entity_id, format, document.body, now],
+            )?;
+                document_id
+            };
+            self.revision_digest(&(&document_id, entity_id, format, &document.body))?
+        } else {
+            String::new()
+        };
+        let mut field_revisions = Vec::with_capacity(encoded_fields.len());
         for (field, value) in encoded_fields {
+            field_revisions.push(self.revision_for_field(field)?);
             transaction.execute("INSERT INTO entity_fields(entity_id,namespace,key,value) VALUES (?1,?2,?3,?4) ON CONFLICT(entity_id,namespace,key) DO UPDATE SET value=excluded.value", params![field.entity_id, field.namespace, field.key, value])?;
         }
+        let saved = SavedEntry {
+            entity_revision: rename
+                .map(|_| self.revision_for_entity(entity_id))
+                .transpose()?,
+            document_revision,
+            field_revisions,
+        };
+        self.write_mutation_result(
+            &request_id,
+            &serde_json::to_value(&saved)
+                .map_err(|error| CoreError::Serialization(error.to_string()))?,
+        )?;
         transaction.commit()?;
         self.notify_export_worker()?;
-        Ok(())
+        Ok(saved)
     }
 
     pub fn list_documents(&self, entity_id: String) -> Result<Vec<Document>, CoreError> {

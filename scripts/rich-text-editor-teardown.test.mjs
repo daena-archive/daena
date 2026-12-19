@@ -86,6 +86,24 @@ async function scenario(name, run) {
   }
 }
 
+for (const focused of [true, false]) {
+  await scenario(`continuous edits reach the parent before idle (focused=${focused})`, async () => {
+    const { editor, pm } = mountEditor(harness.mountRunesParent);
+    if (focused) pm.focus();
+    const original = performance.now;
+    let now = 0;
+    performance.now = () => now;
+    try {
+      for (; now <= 500; now += 50) editor.commands.insertContent("x");
+      await wait(30);
+      assert.equal(records.length, 1);
+      assert.equal(records[0].value.trim(), "xxxxxxxxxxx");
+    } finally {
+      performance.now = original;
+    }
+  });
+}
+
 const contexts = {};
 for (const [parentKind, mountParent] of [
   ["runes parent", harness.mountRunesParent],
@@ -552,14 +570,92 @@ await scenario(
 
 harness.setDefaultEditorHost(null);
 
+for (const outcome of ["success", "lost reply", "conflict"]) {
+  await scenario(`Language Overview preserves edits during atomic save (${outcome})`, async () => {
+    const target = document.createElement("div");
+    document.body.appendChild(target);
+    let leave;
+    let resume;
+    let entity = { id: "language", name: "Original", revision: "r1", documents: [] };
+    const updates = [];
+    const context = {
+      entities: {
+        get: async () => entity,
+        async saveEntry(input, requestId) {
+          assert.ok(requestId);
+          assert.equal(input.expectedRevision, entity.revision);
+          updates.push(input);
+          if (updates.length === 1) await new Promise((resolve) => (resume = resolve));
+          if (outcome === "conflict") throw new Error("field revision conflict");
+          entity = { ...entity, name: input.name, revision: input.name };
+          if (outcome === "lost reply" && updates.length === 1) throw new Error("reply lost");
+          return { entity_revision: entity.revision, field_revisions: [], document_revision: "" };
+        },
+      },
+      fields: { listRecords: async () => [] },
+    };
+    const workspace = harness.mount(harness.LanguageOverview, {
+      target,
+      props: {
+        context,
+        active: true,
+        selectedLanguage: entity,
+        registerLeaveGuard: (guard) => (leave = guard),
+        onLanguageChanged() {},
+        onLanguageArchived() {},
+      },
+    });
+    try {
+      harness.flushSync();
+      await wait(0);
+      harness.flushSync();
+      const name = target.querySelector('[name="overviewName"]');
+      const type = (control, value) => {
+        control.value = value;
+        control.dispatchEvent(new window.Event("input", { bubbles: true }));
+        harness.flushSync();
+      };
+      type(name, "First");
+      if (outcome === "conflict") type(target.querySelector('[name="overview-nativeName"]'), "Local");
+      target.querySelector(".language-toolbar-actions button").click();
+      await wait(0);
+      assert.equal(typeof resume, "function");
+      type(name, "Newest");
+      assert.equal(await leave(), false, "the form must remain mounted while verifying a save");
+      resume();
+      await wait(0);
+      harness.flushSync();
+      assert.equal(name.value, "Newest");
+      assert.deepEqual(updates.map((input) => input.name), ["First"]);
+      if (outcome !== "success") assert.ok(target.querySelector('[role="alert"]'));
+      if (outcome === "conflict") {
+        assert.equal(entity.name, "Original");
+        assert.equal(updates[0].fields[0].value, "Local");
+        assert.equal(target.querySelector('[name="overview-nativeName"]').value, "Local");
+      } else {
+        assert.equal(await leave(), true);
+        assert.deepEqual(updates.map((input) => input.name), ["First", "Newest"]);
+      }
+    } finally {
+      await harness.unmount(workspace);
+      target.remove();
+    }
+  });
+}
+
 // Each tab keeps its own mounted editor. The shell gives it a fresh token
 // on activation and both tabs read the same saved manuscript.
 function mountWritingTab(manuscript) {
   const target = document.createElement("div");
   document.body.appendChild(target);
   const messages = [];
+  const transfers = [];
   let send;
   const bridge = {
+    async transferText(text) {
+      transfers.push(text);
+      return "transfer-" + transfers.length;
+    },
     onHostMessage(handler) {
       send = handler;
       return () => {};
@@ -581,6 +677,8 @@ function mountWritingTab(manuscript) {
   return {
     target,
     send,
+    transfers,
+    messages,
     editor: () => target.querySelector(".ProseMirror").editor,
     async load(token) {
       send({
@@ -610,6 +708,38 @@ function mountWritingTab(manuscript) {
     },
   };
 }
+
+await scenario("Writing delivers continuous edits to a large manuscript through text transfer", async () => {
+  const body = "A distant shore. ".repeat(9000).trimEnd();
+  const tab = mountWritingTab({ body: body + "\n", revision: "r1" });
+  const original = performance.now;
+  try {
+    await tab.load("large");
+    const editor = tab.editor();
+    let now = 0;
+    performance.now = () => now;
+    // Three consecutive editor deadlines reach the Writing deadline with no idle pause.
+    for (let burst = 0; burst < 3; burst++) {
+      for (let step = 0; step <= 5; step++) {
+        now = burst * 500 + step * 100;
+        editor.commands.insertContentAt(editor.state.doc.content.size - 1, "x");
+      }
+      await wait(0);
+    }
+    // The editor timer schedules a second task for the bridge.
+    await wait(0);
+    assert.equal(tab.transfers.length, 1);
+    assert.ok(tab.transfers[0] === body + "x".repeat(18) + "\n", "the transfer contains all 18 edits");
+    assert.deepEqual(tab.messages.shift(), {
+      kind: "draft",
+      draft: { entityId: "a", token: "large", transfer: "transfer-1" },
+    });
+    assert.equal(await tab.flush(), null);
+  } finally {
+    performance.now = original;
+    await tab.destroy();
+  }
+});
 
 await scenario("duplicated Writing tabs reload each other's saved edits in both directions", async () => {
   const manuscript = { body: "First\n", revision: "r1" };

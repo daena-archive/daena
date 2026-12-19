@@ -93,6 +93,8 @@ export {
   EXTERNAL_IMPORT_PROGRESS_EVENT,
 } from "./types";
 
+export type SavedEntry = { document_revision: string; field_revisions: string[] };
+
 const requestId = (options?: MutationOptions) => options?.requestId ?? crypto.randomUUID();
 
 export const project = {
@@ -277,9 +279,10 @@ export const project = {
   ) =>
     invoke<void>("project_save_document", {
       input: { entity_id: entityId, body, format },
-      expectedRevision: options?.expectedRevision ?? null,
+      expectedRevision: options?.expectedRevision ?? "",
       requestId: requestId(options),
     }),
+  entrySaveReceipt: (requestId: string) => invoke<SavedEntry | null>("project_entry_save_receipt", { requestId }),
   saveEntry: (
     input: {
       document: { entity_id: string; body: string; format?: "markdown" | "plain-text" | "rich-text" };
@@ -287,9 +290,9 @@ export const project = {
     },
     options?: MutationOptions,
   ) =>
-    invoke<void>("project_save_entry", {
+    invoke<SavedEntry>("project_save_entry", {
       input,
-      expectedRevision: options?.expectedRevision ?? null,
+      expectedRevision: options?.expectedRevision ?? "",
       requestId: requestId(options),
     }),
   listFields: (entityId: string) => invoke<FieldValue[]>("project_list_fields", { entityId }),

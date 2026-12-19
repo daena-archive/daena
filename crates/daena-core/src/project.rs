@@ -74,11 +74,11 @@ pub use self::model::{
     ModuleNamespace, ModuleRecord, ModuleRecordListParams, ModuleState, PluginBackup, ProjectInfo,
     ProjectSnapshot, RasterLayerChange, RasterLayerUpdate, Relationship, RelationshipInput,
     RelationshipPage, RelationshipQuery, RelationshipQueryDirection, RelationshipUpdate,
-    SaveDocument, SaveEntry, SearchPassage, SyncSummary, VectorLayerDelete, VectorSourceReplace,
-    WikiPageExportFormat, ASSET_REFERENCE_SCOPE_ENTITY, ASSET_REFERENCE_SCOPE_PROJECT,
-    ASSET_ROLE_ATTACHMENT, ASSET_ROLE_PROFILE, DEFAULT_ENTITY_QUERY_LIMIT,
-    DEFAULT_RELATIONSHIP_QUERY_LIMIT, MAX_ENTITY_GET_MANY, MAX_ENTITY_QUERY_LIMIT,
-    MAX_RELATIONSHIP_QUERY_ENTITIES, MAX_RELATIONSHIP_QUERY_LIMIT,
+    SaveDocument, SaveEntry, SavedEntry, SearchPassage, SyncSummary, VectorLayerDelete,
+    VectorSourceReplace, WikiPageExportFormat, ASSET_REFERENCE_SCOPE_ENTITY,
+    ASSET_REFERENCE_SCOPE_PROJECT, ASSET_ROLE_ATTACHMENT, ASSET_ROLE_PROFILE,
+    DEFAULT_ENTITY_QUERY_LIMIT, DEFAULT_RELATIONSHIP_QUERY_LIMIT, MAX_ENTITY_GET_MANY,
+    MAX_ENTITY_QUERY_LIMIT, MAX_RELATIONSHIP_QUERY_ENTITIES, MAX_RELATIONSHIP_QUERY_LIMIT,
 };
 use self::module_records::*;
 use self::projection::*;

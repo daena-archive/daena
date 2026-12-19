@@ -3550,6 +3550,25 @@ fn validate_schema_resource(
                 }
             }
         }
+        "entry.save" => {
+            let entry: daena_plugin_api::EntrySavePayload = serde_json::from_value(payload.clone())
+                .map_err(|_| rpc_error("payload.invalid", "invalid entry.save payload", false))?;
+            if entry
+                .document
+                .as_ref()
+                .is_some_and(|doc| doc.entity_id != entry.id)
+                || entry.fields.iter().any(|field| field.entity_id != entry.id)
+            {
+                return Err(rpc_error(
+                    "payload.invalid",
+                    "entry members must share an id",
+                    false,
+                ));
+            }
+            for field in &entry.fields {
+                validate_field(&field.namespace, &field.key, Some(&field.value), None)?;
+            }
+        }
         "entity.update" => {
             if let Some(entity_type) = payload.get("type").and_then(serde_json::Value::as_str) {
                 entity_type_is_allowed(host, manifest, session, entity_type)?;

@@ -22,6 +22,7 @@ import type {
   PluginAdminEntry,
   ProjectInfo,
   Relationship,
+  SavedEntry,
   project,
 } from "$lib/project/client";
 import { aiActionRequest, instructionFor, type PromptTemplate } from "$lib/ai/promptTemplates";
@@ -393,6 +394,12 @@ export class LocationStore {
   hasUnsavedChanges = $state(false);
   private dirtyDocument = $state(false);
   autoSaveTimer: number | null = null;
+  private autoSaveDeadline: number | null = null;
+  private pendingSave: {
+    requestId: string;
+    revision: number;
+    fields: Parameters<typeof project.saveEntry>[0]["fields"];
+  } | null = null;
   dateFieldDirtyTimers: Record<string, number> = {};
   saveInFlight: Promise<boolean> | null = null;
   saveQueued = false;
@@ -541,7 +548,7 @@ export class LocationStore {
   /** A ready pooled child can still hold its previous token until the host accepts the new load. */
   writingLoadStatus = $state<"idle" | "posting" | "retry" | "sent">("idle");
   /** The `writing.load` the shell last posted. Only its entity and token are accepted on drafts and conflict actions. */
-  writingLoad: WritingLoad | null = null;
+  writingLoad: (WritingLoad & { revision: string }) | null = null;
   /** Asks the mounted Writing webview for text it has not published yet. */
   readonly writingFlush = createWritingFlushBroker({
     post: (message) => this.postWritingMessage(message),
@@ -1097,7 +1104,8 @@ export class LocationStore {
     const next = { ...this.dateCalendarByField };
     delete next[key];
     this.dateCalendarByField = next;
-    if (this.dateFieldHadPersistedValue(key)) this.markEntryDirty({ fieldKey: key });
+    if (this.dirtyFieldKeys.has(key) || this.dateFieldHadPersistedValue(key))
+      this.markEntryDirty({ fieldKey: key });
   }
 
   cancelDateFieldDirty(key?: string) {
@@ -1116,10 +1124,13 @@ export class LocationStore {
   }
   dateFieldDirtyApplies(key: string): boolean {
     const value = this.fields[key];
-    return hasMeaningfulDateValue(value) || (this.dateFieldHadPersistedValue(key) && isEmptyFieldValue(value));
+    return (
+      hasMeaningfulDateValue(value) ||
+      ((this.dirtyFieldKeys.has(key) || this.dateFieldHadPersistedValue(key)) && isEmptyFieldValue(value))
+    );
   }
   scheduleDateFieldDirty(key: string, delay = 500) {
-    this.cancelDateFieldDirty(key);
+    if (this.dateFieldDirtyTimers[key] !== undefined) return;
     this.dateFieldDirtyTimers[key] = window.setTimeout(() => {
       delete this.dateFieldDirtyTimers[key];
       if (this.dateFieldDirtyApplies(key)) this.markEntryDirty({ fieldKey: key });
@@ -1154,21 +1165,30 @@ export class LocationStore {
   // ---- Dirty tracking and autosave ---------------------------------------------------------------------------
 
   cancelAutoSave() {
+    this.autoSaveDeadline = null;
     if (this.autoSaveTimer !== null) {
       window.clearTimeout(this.autoSaveTimer);
       this.autoSaveTimer = null;
     }
   }
-  scheduleAutoSave(delay = 900) {
+  scheduleAutoSave(retryDelay?: number) {
+    const deadline = this.autoSaveDeadline;
     this.cancelAutoSave();
     if (!this.selected || !this.ctx.sectionEnabled() || this.documentConflict || this.ctx.projectDiagnostics.length > 0)
       return;
+    // Five seconds total including up to 500 ms in the editor and 1 s in Writing.
+    // A failed attempt uses its own backoff instead of the input deadline.
+    const now = performance.now();
+    const due = deadline ?? now + 3500;
+    if (retryDelay === undefined) this.autoSaveDeadline = due;
+    const delay = retryDelay ?? Math.min(900, Math.max(0, due - now));
     this.autoSaveTimer = window.setTimeout(() => {
       this.autoSaveTimer = null;
       void this.saveDocument();
     }, delay);
   }
   clearDirtyTracking() {
+    this.pendingSave = null;
     this.dirtyDocument = false;
     this.dirtyFieldKeys.clear();
   }
@@ -1214,21 +1234,46 @@ export class LocationStore {
 
   flushAutoSave = async () => {
     // The Writing webview holds the editor while it is shown, so its unsent text comes first.
-    await this.flushWritingWebview();
-    return this.savePendingEdits();
+    if ((await this.flushWritingWebview()) === undefined) return false;
+    return this.savePendingEdits(true);
   };
 
-  private savePendingEdits() {
+  private async savePendingEdits(recheckWriting = false) {
     if (this.hasPendingWritingDraft || this.writingLoadStatus === "posting" || this.writingLoadStatus === "retry")
       return false;
     this.editorRef?.flushPendingChanges();
     this.flushDateFieldDirty();
     this.cancelAutoSave();
     if (!this.hasUnsavedChanges) return true;
-    return this.saveDocument();
+    const token = this.selectedLoadToken;
+    if (!(await this.saveDocument()) || token !== this.selectedLoadToken) return false;
+    if (recheckWriting && this.writingLoad && (await this.flushWritingWebview()) === undefined) return false;
+    // Input can arrive while persistence is outstanding, even before the
+    // editor's debounce fires. Retain the draft and its new timer on refusal.
+    return token === this.selectedLoadToken && this.editorClean();
+  }
+
+  private editorClean() {
+    this.editorRef?.flushPendingChanges();
+    this.flushDateFieldDirty();
+    return !this.hasUnsavedChanges && !this.hasPendingWritingDraft;
   }
 
   // ---- Saving ------------------------------------------------------------------------------------------------
+
+  private applySavedRevisions(saved: SavedEntry, fields: Parameters<typeof project.saveEntry>[0]["fields"]) {
+    // Only advance baselines covered by this transaction. A later read may
+    // already contain another writer's revisions for text we never loaded.
+    this.loadedDocumentRevision = saved.document_revision;
+    if (this.writingLoad && this.writingLoad.entityId === this.selected?.id)
+      this.writingLoad.revision = saved.document_revision;
+    fields.forEach((field, index) => {
+      const key = fieldRevisionKey(field.namespace, field.key);
+      this.loadedFieldRevisions[key] = saved.field_revisions[index];
+      if (isStructuredFieldValue(field.value)) this.loadedStructuredFieldKeys.add(key);
+      else this.loadedStructuredFieldKeys.delete(key);
+    });
+  }
 
   async persistDocumentSnapshot(): Promise<boolean> {
     const { project } = this.ctx;
@@ -1242,64 +1287,65 @@ export class LocationStore {
     )
       return false;
     const entityId = this.selected.id;
-    const body = this.documentBody;
-    const revision = this.documentRevision;
-    const fieldsSnapshot = { ...this.fields };
-    const definitionsForSave = this.ctx.definitions().filter((definition) => {
-      if (definition.type === "relationship") return false;
-      if (!this.dirtyFieldKeys.has(definition.key)) return false;
-      const namespace = this.ctx.namespaceForField(definition);
-      const key = fieldRevisionKey(namespace, definition.key);
-      return shouldPersistFieldValue(
-        fieldsSnapshot[definition.key],
-        Object.prototype.hasOwnProperty.call(this.loadedFieldRevisions, key),
-      );
-    });
+    const selection = this.selectedLoadToken;
+    const stillSelected = () => this.selected?.id === entityId && this.selectedLoadToken === selection;
+    let acknowledged = false;
     try {
-      await project.saveEntry(
-        {
-          document: { entity_id: entityId, body, format: "markdown" },
-          fields: definitionsForSave.map((definition) => {
-            const namespace = this.ctx.namespaceForField(definition);
-            const value = fieldValueForSave(definition, fieldsSnapshot[definition.key] ?? "");
-            const persistedValue =
-              definition.type === "date"
-                ? value
-                  ? (parseCalendarDate(value) ?? value)
-                  : value
-                : restoreStructuredFieldValue(
-                    value,
-                    this.loadedStructuredFieldKeys.has(fieldRevisionKey(namespace, definition.key)),
-                    definition.label,
-                  );
-            return {
-              entity_id: entityId,
-              namespace,
-              key: definition.key,
-              value: persistedValue,
-              revision: this.loadedFieldRevisions[fieldRevisionKey(namespace, definition.key)] ?? "",
-            };
-          }),
-        },
-        { expectedRevision: this.loadedDocumentRevision || undefined },
-      );
-      this.ctx.entrySaved(entityId);
-      const [documents, storedFields] = await Promise.all([
-        project.listDocuments(entityId),
-        project.listFields(entityId),
-      ]);
-      if (this.selected?.id === entityId) {
-        this.loadedDocumentRevision = documents[0]?.revision ?? "";
-        this.loadedFieldRevisions = Object.fromEntries(
-          storedFields.map((field) => [fieldRevisionKey(field.namespace, field.key), field.revision]),
-        );
-        this.loadedStructuredFieldKeys = new Set(
-          storedFields
-            .filter((field) => isStructuredFieldValue(field.value))
-            .map((field) => fieldRevisionKey(field.namespace, field.key)),
-        );
+      const pending = this.pendingSave;
+      if (pending && pending.revision !== this.documentRevision) {
+        // A failed IPC reply is ambiguous. Never replay obsolete text or
+        // use a fresh read of somebody else's edit as our own baseline.
+        const saved = await project.entrySaveReceipt(pending.requestId);
+        if (!stillSelected() || this.pendingSave !== pending || this.documentConflict) return false;
+        if (saved) this.applySavedRevisions(saved, pending.fields);
+        this.pendingSave = null;
       }
-      if (this.selected?.id === entityId && this.documentRevision === revision) {
+      const body = this.documentBody;
+      const revision = this.documentRevision;
+      const fieldsSnapshot = { ...this.fields };
+      const definitionsForSave = this.ctx.definitions().filter((definition) => {
+        if (definition.type === "relationship") return false;
+        if (!this.dirtyFieldKeys.has(definition.key)) return false;
+        const namespace = this.ctx.namespaceForField(definition);
+        const key = fieldRevisionKey(namespace, definition.key);
+        return shouldPersistFieldValue(
+          fieldsSnapshot[definition.key],
+          Object.prototype.hasOwnProperty.call(this.loadedFieldRevisions, key),
+        );
+      });
+      const fields = definitionsForSave.map((definition) => {
+        const namespace = this.ctx.namespaceForField(definition);
+        const value = fieldValueForSave(definition, fieldsSnapshot[definition.key] ?? "");
+        const persistedValue =
+          definition.type === "date"
+            ? value
+              ? (parseCalendarDate(value) ?? value)
+              : value
+            : restoreStructuredFieldValue(
+                value,
+                this.loadedStructuredFieldKeys.has(fieldRevisionKey(namespace, definition.key)),
+                definition.label,
+              );
+        return {
+          entity_id: entityId,
+          namespace,
+          key: definition.key,
+          value: persistedValue,
+          revision: this.loadedFieldRevisions[fieldRevisionKey(namespace, definition.key)] ?? "",
+        };
+      });
+      const requestId = this.pendingSave?.requestId ?? crypto.randomUUID();
+      this.pendingSave = { requestId, revision, fields };
+      const saved = await project.saveEntry(
+        { document: { entity_id: entityId, body, format: "markdown" }, fields },
+        { expectedRevision: this.loadedDocumentRevision, requestId },
+      );
+      if (!stillSelected()) return true;
+      this.applySavedRevisions(saved, fields);
+      this.pendingSave = null;
+      acknowledged = true;
+      this.ctx.entrySaved(entityId);
+      if (this.documentRevision === revision) {
         this.hasUnsavedChanges = false;
         this.clearDirtyTracking();
         this.autoSaveFailureCount = 0;
@@ -1313,7 +1359,8 @@ export class LocationStore {
         } catch {
           // Relationship OCC still refetches the source revision at create time.
         }
-        if (this.selected.entity_type === "daena.timeline:era") {
+        if (!stillSelected()) return true;
+        if (this.selected?.entity_type === "daena.timeline:era") {
           eraContextCache.invalidate(entityId);
         }
         if (definitionsForSave.some((definition) => definition.key === "startsAt")) {
@@ -1331,11 +1378,20 @@ export class LocationStore {
       }
       return true;
     } catch (cause) {
-      if (isRevisionConflict(cause) && this.selected?.id === entityId) {
+      if (acknowledged) {
+        // Failure to refresh derived state must not retry a committed mutation.
+        if (stillSelected()) this.ctx.setError(friendlyError(cause));
+        return true;
+      }
+      if (!stillSelected()) return false;
+      if (isRevisionConflict(cause)) {
+        this.pendingSave = null;
         try {
           const documents = await project.listDocuments(entityId);
+          if (!stillSelected()) return false;
           this.conflictDiskBody = normalizeDocument(documents[0]?.body ?? "", documents[0]?.format);
         } catch {
+          if (!stillSelected()) return false;
           this.conflictDiskBody = "";
         }
         this.documentConflict = { paths: [], diagnostics: [] };
@@ -1352,6 +1408,7 @@ export class LocationStore {
   }
 
   async saveDocument(): Promise<boolean> {
+    this.flushDateFieldDirty();
     this.cancelAutoSave();
     if (this.saveInFlight) {
       this.saveQueued = true;
@@ -1391,6 +1448,7 @@ export class LocationStore {
     if (this.section === "maps" && this.sandboxView?.renderer === "maps") {
       if (!(await this.leavePluginView()) || lostTarget()) return;
     }
+    if (!this.editorClean()) return;
     if (recordHistory) this.ctx.recordShellDeparture(departure);
     this.editorFullscreen = false;
     this.selected = entity;
@@ -1514,6 +1572,7 @@ export class LocationStore {
   }
 
   clearSelection() {
+    this.clearDirtyTracking();
     this.cancelAutoSave();
     this.cancelDateFieldDirty();
     this.editorFullscreen = false;
@@ -1564,25 +1623,41 @@ export class LocationStore {
   overwriteConflict = async () => {
     if (!this.selected) return;
     const { project } = this.ctx;
+    const entityId = this.selected.id;
+    const selection = this.selectedLoadToken;
+    const revision = this.documentRevision;
+    const current = () => selection === this.selectedLoadToken && this.selected?.id === entityId;
     try {
       const [documents, storedFields] = await Promise.all([
-        project.listDocuments(this.selected.id),
-        project.listFields(this.selected.id),
+        project.listDocuments(entityId),
+        project.listFields(entityId),
       ]);
+      if (!current() || revision !== this.documentRevision) return;
+      const diskBody = normalizeDocument(documents[0]?.body ?? "", documents[0]?.format);
+      if (diskBody !== this.conflictDiskBody) {
+        // The writer changed the text again since the conflict was displayed.
+        this.conflictDiskBody = diskBody;
+        return;
+      }
       this.loadedDocumentRevision = documents[0]?.revision ?? "";
-      this.loadedFieldRevisions = Object.fromEntries(
-        storedFields.map((field) => [fieldRevisionKey(field.namespace, field.key), field.revision]),
-      );
-      this.loadedStructuredFieldKeys = new Set(
-        storedFields
-          .filter((field) => isStructuredFieldValue(field.value))
-          .map((field) => fieldRevisionKey(field.namespace, field.key)),
-      );
+      // Overwrite applies only to the draft. Untouched controls still display
+      // their originally loaded values and must retain those revisions.
+      for (const definition of this.ctx.definitions()) {
+        if (!this.dirtyFieldKeys.has(definition.key)) continue;
+        const namespace = this.ctx.namespaceForField(definition);
+        const key = fieldRevisionKey(namespace, definition.key);
+        const stored = storedFields.find((field) => field.namespace === namespace && field.key === definition.key);
+        if (stored) this.loadedFieldRevisions[key] = stored.revision;
+        else delete this.loadedFieldRevisions[key];
+        if (isStructuredFieldValue(stored?.value)) this.loadedStructuredFieldKeys.add(key);
+        else this.loadedStructuredFieldKeys.delete(key);
+      }
       this.documentConflict = null;
       this.conflictDiskBody = "";
       if (!(await this.saveDocument()) && !this.documentConflict && !this.saveError)
         this.documentConflict = { paths: [], diagnostics: ["The draft could not be written as a new revision."] };
     } catch (cause) {
+      if (!current()) return;
       this.documentConflict = { paths: [], diagnostics: [friendlyError(cause)] };
     }
   };
@@ -2215,8 +2290,9 @@ export class LocationStore {
 
   async leavePluginView(): Promise<boolean> {
     if (!(await this.resolveDirtyMapSession())) return false;
+    if (!this.editorClean()) return false;
     await this.releasePluginView();
-    return true;
+    return this.editorClean();
   }
 
   /** Only called after every affected editor agrees. Pooled content panes own their own mounts. */
@@ -2842,7 +2918,10 @@ export class LocationStore {
     const requestId = crypto.randomUUID();
     const decision = this.languageLeave.begin(requestId, finalCheck);
     const sent = await this.postLanguageMessage({ type: "language.can-leave", requestId, finalCheck }, instanceId);
-    if (!sent) this.languageLeave.reply(requestId, !finalCheck);
+    if (!sent) {
+      this.languageLeave.reply(requestId, false);
+      this.ctx.setError("Language did not confirm its changes. Try again before leaving.");
+    }
     try {
       return await decision;
     } finally {
@@ -2985,6 +3064,9 @@ export class LocationStore {
       return false;
     }
     this.pendingWritingDraft = null;
+    // A same-entry refresh can read a newer revision while the original
+    // webview still has unsent text. Save against the version it edited.
+    if (this.writingLoad) this.loadedDocumentRevision = this.writingLoad.revision;
     this.updateDocumentBody(text);
     return true;
   }
@@ -3010,17 +3092,26 @@ export class LocationStore {
   /**
    * Collects the Writing webview's unsent text before the shell saves, leaves or reloads: asks for it, waits
    * (a little) for the answer and applies it. Anything published before the answer is applied first. Resolves
-   * true when it handed the shell text that changed the document.
+   * true for changed text, false for no change and undefined for an unconfirmed handoff.
    */
-  async flushWritingWebview(): Promise<boolean> {
+  async flushWritingWebview(): Promise<boolean | undefined> {
     if (!this.writingWebview.mounted || !this.writingWebview.ready || this.writingLoad === null) return false;
     // The flush post runs before this function awaits. Callers (`flushAutoSave`
     // via `switchToTab` / `applyTabsChange`) run that before `shellTabs` changes,
     // so the post addresses the outgoing tab. The default instance is read then.
-    const draft = await this.writingFlush.request();
+    const load = this.writingLoad;
+    const draft = await this.writingFlush.requestConfirmed();
+    if (
+      draft === undefined ||
+      load !== this.writingLoad ||
+      (draft && !writingMessageCurrent(draft, this.selected?.id, load))
+    ) {
+      this.ctx.setError("Writing could not confirm the last edit. Keep this entry open and try again.");
+      return undefined;
+    }
     const applied = await this.enqueueWritingDraft(draft);
     await this.writingDraftQueue;
-    return applied;
+    return load === this.writingLoad ? applied : undefined;
   }
 
   /** After input stops, require a reply from the same document before destroying the child. */
@@ -3042,15 +3133,24 @@ export class LocationStore {
     const previous = this.writingLoad;
     // Reloading the entry the webview already shows: its unsent text reaches the shell before the editor is
     // replaced, and if there was any it wins, so the webview keeps its editor and the shell saves that text.
-    if (this.writingLoad?.entityId === entityId && (await this.flushWritingWebview())) {
-      // The editor stays, but a rename may have changed the header, which a load would otherwise have refreshed.
-      if (this.selected?.id === entityId)
-        void this.postWritingMessage(writingTitleMessage(entityId, this.selected.name), instanceId);
-      return;
+    if (previous?.entityId === entityId) {
+      this.writingLoadStatus = "posting";
+      const changed = await this.flushWritingWebview();
+      if (this.writingLoad !== previous || this.writingLoadKey !== key) return;
+      if (changed === undefined) {
+        this.writingLoadStatus = "retry";
+        return;
+      }
+      if (changed || this.hasUnsavedChanges || this.hasPendingWritingDraft) {
+        this.writingLoadStatus = "sent";
+        if (this.selected?.id === entityId)
+          void this.postWritingMessage(writingTitleMessage(entityId, this.selected.name), instanceId);
+        return;
+      }
     }
     // A replacement attachment can select the same key while the old flush is in flight.
     if (this.writingLoad !== previous || this.writingLoadKey !== key || this.hasPendingWritingDraft) return;
-    const load: WritingLoad = { entityId, token: crypto.randomUUID() };
+    const load = { entityId, token: crypto.randomUUID(), revision: this.loadedDocumentRevision };
     this.writingLoadStatus = "posting";
     this.writingLoad = load;
     this.writingEditablePosted = this.writingEditable;
@@ -3397,6 +3497,7 @@ export class LocationStore {
       await this.releasePluginView();
       if (!current() || this.ctx.redirectEntry(mapEntityId)) return false;
     }
+    if (!this.editorClean()) return false;
     this.selected = map;
     this.mapsEditorKey = map.id;
     await this.loadSelectedState(map);

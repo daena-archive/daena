@@ -309,8 +309,10 @@ pub(crate) fn build_macos_menu(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
 /// Runs a custom menu item. Quit and Close Window close the main window. Tab items emit the shortcut name
 /// to the main webview, which runs it through the same path as a keydown.
 pub(crate) fn on_menu_event(app: &AppHandle, event: MenuEvent) {
+    // Pooled plugin webviews share the main window. A single-webview
+    // lookup misses that window and would make Quit skip the save guard.
     if event.id == QUIT_MENU_ID {
-        let main = app.get_webview_window("main");
+        let main = app.get_window("main");
         match quit_action(main.is_some()) {
             QuitAction::CloseMainWindow => {
                 if let Some(window) = main {
@@ -324,7 +326,7 @@ pub(crate) fn on_menu_event(app: &AppHandle, event: MenuEvent) {
         return;
     }
     if event.id == WINDOW_CLOSE_MENU_ID {
-        let main = app.get_webview_window("main");
+        let main = app.get_window("main");
         if let WindowCloseAction::CloseMainWindow = window_close_action(main.is_some()) {
             if let Some(window) = main {
                 if let Err(error) = window.close() {

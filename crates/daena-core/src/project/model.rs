@@ -121,6 +121,15 @@ pub struct SaveEntry {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SavedEntry {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entity_revision: Option<String>,
+    pub document_revision: String,
+    /// Matches the submitted fields in order. Unedited fields keep their old baselines.
+    pub field_revisions: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Document {
     pub id: String,
     pub entity_id: String,

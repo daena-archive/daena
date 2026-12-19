@@ -832,6 +832,7 @@ pub fn run() {
             project_purge_entity,
             project_save_document,
             project_save_entry,
+            project_entry_save_receipt,
             project_list_documents,
             project_set_field,
             project_list_fields,

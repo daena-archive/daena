@@ -64,7 +64,7 @@ export type AtlasOverlayAuthoring = {
   deleteFeatures: (ids: string[]) => void;
   undo: () => void;
   redo: () => void;
-  save: () => Promise<void>;
+  save: () => Promise<boolean>;
 };
 
 export function overlayFamilyLabel(family: OverlayFamily): string {

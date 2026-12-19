@@ -1,4 +1,5 @@
 <script lang="ts">
+import { confirmDialog, dialogState } from "$lib/dialogs.svelte";
 import { onMount, tick, untrack, type Component } from "svelte";
 import { listen } from "@tauri-apps/api/event";
 import {
@@ -104,10 +105,11 @@ import {
   selectedMetadataSnapshot,
 } from "./feature-utils";
 import { EPOCH_MAX, EPOCH_MIN, EPOCH_STEP, clampEpoch, formatEpoch, parseEpochYears } from "./epoch-utils";
-import { wrapGeographicGeometry } from "../editor/coordinate-space";
+import { wrapGeographicGeometry, wrapLongitude } from "../editor/coordinate-space";
 import { paintPhysicalSurface, type PhysicalRasterPaintOptions } from "../physical/raster";
 import type { ExportSelection } from "../atlas/layer-selection.ts";
 import AtlasRenderPanel from "../atlas/AtlasRenderPanel.svelte";
+import type { StudioApi, StudioView, MapPoint } from "../atlas/studio-navigation";
 import AtlasStudioView from "../atlas/AtlasStudioView.svelte";
 import {
   isOverlayLayer,
@@ -219,6 +221,7 @@ let {
   focused = true,
   session,
   mapId,
+  mapName,
   picking = false,
   start = "geojson",
   focusLinkId,
@@ -226,18 +229,23 @@ let {
   oncreated,
   oncancel,
   onpick,
+  oncancelpick,
+  onrepair,
   onopen,
   onstate,
 }: {
   focused?: boolean;
   session: NativeVectorSession;
   mapId?: string;
+  mapName?: string;
   picking?: boolean;
   start?: "import" | "geojson";
   focusLinkId?: string;
   focusFeatureId?: string;
   oncreated?: (map: Entity) => void;
   oncancel?: () => void;
+  oncancelpick?: () => void;
+  onrepair?: (linkId: string) => void;
   onpick?: (anchor: MapAnchor) => void;
   onopen?: (entityId: string) => void;
   onstate?: (status: string, detail: unknown) => void;
@@ -311,13 +319,16 @@ let studioSupported = $state(false);
 let studioExport = $state<AtlasRenderRequest | null>(null);
 let lastExportSelection = $state<ExportSelection | null>(null);
 let studioStage = $state("");
-let studioApi = $state<{
-  updatePresets: (presets: Array<{ id: string; name: string }>) => void;
-  refresh: () => void;
-  requestRegenerate: () => void;
-  toggleHelp: () => void;
-  exportView: () => AtlasRenderRequest | null;
-} | null>(null);
+let studioApi = $state.raw<StudioApi | null>(null);
+let studioView = $state.raw<StudioView | undefined>();
+let studioLoading = $state(false);
+let loadFailed = $state(false);
+let pinsFailed = $state(false);
+let capabilitiesFailed = $state(false);
+let navigationNotice = $state("");
+let repairLink = $state<string | null>(null);
+let unresolvedLinks = new Set<string>();
+let physicalSpot: MapPoint | undefined;
 let geometryPreview = $state<GeometryPreview | null>(null);
 let geometryJob = $state<AbortController | null>(null);
 let geometryJobGeneration = 0;
@@ -722,7 +733,7 @@ function featureFallbackPoint(feature: VectorFeature | null): [number, number] {
 function pickAnchorFor(feature: VectorFeature): MapAnchor {
   return {
     kind: "provider-feature",
-    provider: VECTOR_PROVIDER,
+    provider: physicalMap ? "daena-physical" : VECTOR_PROVIDER,
     featureKind: "geojson-feature",
     featureId: feature.id,
     fallbackPoint: featureFallbackPoint(feature),
@@ -766,10 +777,19 @@ function requestLinkFromToolbar() {
   editor?.setMode("static");
 }
 
+let pinRequest = 0;
 async function refreshFeatureLinks() {
   if (!mapId) return;
-  const pins = await project.listMapPins(mapId).catch(() => []);
-  applyFeatureLinks(pins);
+  const request = ++pinRequest;
+  try {
+    const pins = await project.listMapPins(mapId);
+    if (request !== pinRequest) return;
+    pinsFailed = false;
+    applyFeatureLinks(pins);
+  } catch {
+    // A read error says nothing about whether the saved feature still exists.
+    if (request === pinRequest) pinsFailed = true;
+  }
 }
 
 function applyFeatureLinks(
@@ -777,6 +797,7 @@ function applyFeatureLinks(
     id: string;
     entityId: string;
     anchor?: unknown;
+    resolution?: string;
     anchorKind?: string;
     provider?: string | null;
     featureKind?: string | null;
@@ -787,6 +808,7 @@ function applyFeatureLinks(
 ) {
   const nextFeatureLinks = new Map<string, { entityId: string; locationId: string; label: string | null }>();
   const nextAnchors = new Map<string, MapAnchor>();
+  unresolvedLinks = new Set(pins.filter((pin) => pin.resolution === "unresolved").map((pin) => pin.id));
   for (const pin of pins) {
     let anchor: MapAnchor | null = null;
     const raw = pin.anchor;
@@ -809,7 +831,7 @@ function applyFeatureLinks(
       const fallbackPoint: [number, number] =
         typeof minX === "number" && typeof minY === "number" && typeof maxX === "number" && typeof maxY === "number"
           ? [(minX + maxX) / 2, (minY + maxY) / 2]
-          : [0.5, 0.5];
+          : [NaN, NaN];
       anchor = {
         kind: "provider-feature",
         provider: pin.provider || VECTOR_PROVIDER,
@@ -844,18 +866,65 @@ function applyFeatureLinks(
   pinsReady = true;
 }
 
-function focusLinkedLocation(linkId: string | null | undefined) {
-  if (!linkId || picking || linkArming || !pinsReady) return false;
-  const target = editor;
-  if (!target) return false;
-  const anchor = linkAnchors.get(linkId);
-  if (!anchor) return false;
-  if (anchor.kind === "provider-feature") return target.focusFeature(anchor.featureId);
-  if (anchor.kind === "point") {
-    target.focusPoint(normalizedToAuthored(anchor.point[0], anchor.point[1], coordinateSpace));
-    return true;
+function firstPosition(feature: VectorFeature): MapPoint | undefined {
+  let position: unknown = feature.geometry.coordinates;
+  while (Array.isArray(position) && Array.isArray(position[0])) position = position[0];
+  if (Array.isArray(position) && Number.isFinite(position[0]) && Number.isFinite(position[1])) {
+    return [position[0], position[1]];
   }
-  return false;
+}
+
+function navigateToTarget(linkId?: string, requestedId?: string) {
+  const anchor = linkId ? linkAnchors.get(linkId) : undefined;
+  const featureId = anchor?.kind === "provider-feature" ? anchor.featureId : requestedId;
+  const missing = () => {
+    navigationNotice = linkId
+      ? "This location could not be resolved. Its saved link is unchanged."
+      : "This feature is no longer available on the map.";
+    repairLink = linkId ?? null;
+  };
+  repairLink = null;
+  navigationNotice = "";
+  if (linkId && (!anchor || unresolvedLinks.has(linkId))) return missing();
+  const feature = featureId ? draft.features.find((item) => item.id === featureId) : undefined;
+  if (
+    featureId &&
+    !feature &&
+    (requestedId || anchor?.kind !== "provider-feature" || anchor.featureKind === "geojson-feature")
+  )
+    return missing();
+  const normalized =
+    anchor?.kind === "point" ? anchor.point : anchor?.kind === "provider-feature" ? anchor.fallbackPoint : null;
+  let point = feature && firstPosition(feature);
+  if (!point && normalized?.length === 2 && normalized.every((n) => Number.isFinite(n) && n >= 0 && n <= 1)) {
+    point = normalizedToAuthored(normalized[0], normalized[1], coordinateSpace);
+  }
+  if (!point) return missing();
+  if (physicalMap) point = [wrapLongitude(point[0]), point[1]];
+  if (studioOpen) {
+    if (feature && overlayLayers.some((layer) => layer.id === featureLayerId(feature))) {
+      setOverlayActiveLayer(featureLayerId(feature));
+    }
+    studioApi?.focus(point, featureId);
+  } else if (editor) {
+    if (feature) switchLayer(featureLayerId(feature));
+    else editor.clearSelection();
+    const selected = featureId && editor.focusFeature(featureId);
+    const showPoint =
+      !selected || layers.find((layer) => layer.id === feature?.properties.daena.layerId)?.defaultVisible === false;
+    if (showPoint) editor.applyView(point, 4);
+    if (physicalMap) physicalSpot = point;
+    defaultView = editor.currentView();
+    editor.markPoint(showPoint ? point : null);
+  }
+  if (featureId && !feature)
+    navigationNotice = "Showing the saved location. Feature geometry may differ at this epoch.";
+  else if (
+    feature &&
+    !studioOpen &&
+    layers.find((layer) => layer.id === featureLayerId(feature))?.defaultVisible === false
+  )
+    navigationNotice = "This feature belongs to a hidden layer. Show its layer to see it.";
 }
 
 function publish(status: string, detail: unknown = null) {
@@ -950,13 +1019,13 @@ function resetCommandStack(documentInput: {
 function undoEdit() {
   if (!commandStack?.canUndo()) return;
   commandStack.undo();
-  syncUiFromStack(true);
+  syncUiFromStack(!physicalMap);
 }
 
 function redoEdit() {
   if (!commandStack?.canRedo()) return;
   commandStack.redo();
-  syncUiFromStack(true);
+  syncUiFromStack(!physicalMap);
 }
 
 function deleteSelectedFeatures() {
@@ -1105,14 +1174,6 @@ function focusSearchResult(featureId: string, layerId: string) {
   searchOpen = false;
 }
 
-function focusFeatureFromNavigation(featureId: string | null | undefined) {
-  if (!featureId || !commandStack || !editor) return false;
-  const feature = commandStack.document.collection.features.find((item) => item.id === featureId);
-  if (!feature) return false;
-  focusSearchResult(feature.id, featureLayerId(feature));
-  return true;
-}
-
 function moveSelectedToLayer(layerId: string) {
   if (!commandStack || !editor) return;
   const ids = editor.selectedFeatureIds();
@@ -1151,9 +1212,7 @@ function destroyEditor() {
 let mountingEditor = false;
 let mountingPhysicalEditor = $state(false);
 
-const mapViewLoading = $derived(
-  busy || epochBusy || mountingPhysicalEditor || (studioOpen && studioSupported && studioStage !== "Ready"),
-);
+const mapViewLoading = $derived(busy || epochBusy || mountingPhysicalEditor || (studioOpen && studioLoading));
 
 async function ensurePhysicalEditorMounted() {
   await tick();
@@ -1174,18 +1233,83 @@ async function ensurePhysicalEditorMounted() {
   }
 }
 
-function setStudioOpen(next: boolean) {
-  if (next === studioOpen) return;
-  if (next && dirty) return;
-  if (!next && physicalMap) mountingPhysicalEditor = true;
-  studioOpen = next;
+function physicalTask() {
+  if (editor?.hasSketch()) return "unfinished shape";
+  if (linkPanelOpen || linkArming) return "location link";
+  if (landmassSelection || landmassBusy) return "landmass selection";
+  if (geometryPreview || geometryJob) return "geometry preview";
+  return null;
+}
+
+async function finishPhysicalTool() {
+  const task = physicalTask();
+  if (task) {
+    const generation = loadGeneration;
+    const discard = await confirmDialog({
+      title: "Discard the " + task + "?",
+      message: "Completed map edits will be kept.",
+      cancelLabel: "Continue editing",
+      confirmLabel: "Discard",
+      danger: true,
+    });
+    if (!discard || generation !== loadGeneration) return false;
+    if (linkPanelOpen || linkArming) closeLinkPanel();
+    if (landmassSelection || landmassBusy) clearLandmassSelection();
+  }
+  if (tool !== "static" || geometryPreview || geometryJob) setTool("static");
+  return true;
+}
+
+async function setStudioOpen(next: boolean) {
+  if (next === studioOpen) return true;
+  if (busy || epochBusy || loadFailed || (next && picking)) return false;
+  if (next && !(await finishPhysicalTool())) return false;
+  if (!next && studioApi && !(await studioApi.finishTool())) return false;
   if (next) {
+    const camera = editor?.currentView() ?? defaultView;
+    studioView = { settings: studioView?.settings, camera, inspection: physicalSpot };
     studioStage = "Opening Atlas Studio…";
+    studioLoading = true;
     destroyEditor();
     mountingPhysicalEditor = false;
-    return;
+  } else {
+    studioView = studioApi?.capture() ?? studioView;
+    studioApi = null;
+    const camera = studioView?.camera;
+    physicalSpot = studioView?.inspection ?? (mapId ? (session.takePreviewLocation(mapId) ?? undefined) : undefined);
+    // Mercator cannot centre on the last few degrees of latitude. Restore
+    // the exact target in the geographic view unless the author panned away.
+    const atPolarLimit =
+      camera &&
+      physicalSpot &&
+      Math.abs(physicalSpot[1]) > 85 &&
+      Math.abs(wrapLongitude(camera.center[0] - physicalSpot[0])) < 1e-5 &&
+      Math.abs(camera.center[1] - Math.sign(physicalSpot[1]) * 85) < 1e-5;
+    if (physicalSpot && (!camera || atPolarLimit)) {
+      defaultView = { center: physicalSpot, zoom: camera?.zoom ?? Math.max(4, defaultView.zoom), rotation: 0 };
+    } else if (camera) {
+      defaultView = { center: [wrapLongitude(camera.center[0]), camera.center[1]], zoom: camera.zoom, rotation: 0 };
+    }
+    mountingPhysicalEditor = true;
   }
-  void ensurePhysicalEditorMounted();
+  studioOpen = next;
+  if (!next) await ensurePhysicalEditorMounted();
+  return true;
+}
+
+async function retryAtlas() {
+  if (!mapId || busy) return;
+  const generation = loadGeneration;
+  try {
+    const capabilities = await project.atlasCapabilities(mapId);
+    if (generation !== loadGeneration) return;
+    capabilitiesFailed = false;
+    atlasSupported = capabilities.supported;
+    studioSupported = capabilities.supportsStudio;
+    if (studioSupported && !picking) await setStudioOpen(true);
+  } catch {
+    if (generation === loadGeneration) capabilitiesFailed = true;
+  }
 }
 
 function syncEpochFields(offset: number) {
@@ -1399,16 +1523,18 @@ function mountEditor() {
     onCommand(payload) {
       if (!commandStack) return;
       if (payload.type === "replace-collection") {
-        const command = captureReplaceCollection(
-          commandStack.document,
-          payload.collection,
-          payload.label,
-          payload.coalesceKey,
-        );
+        // The physical renderer also holds generated vectors. Only authored
+        // features belong in the shared draft, its history and its save.
+        let collection = payload.collection;
+        if (physicalMap && derivedPhysical.features.length && physicalDerivedLayersVisible()) {
+          const generated = new Set(derivedPhysical.features.map((feature) => feature.id));
+          collection = { ...collection, features: collection.features.filter((feature) => !generated.has(feature.id)) };
+        }
+        const command = captureReplaceCollection(commandStack.document, collection, payload.label, payload.coalesceKey);
         if (command) dispatchCommand(command);
         return;
       }
-      if (payload.type === "set-view") {
+      if (payload.type === "set-view" && !physicalMap) {
         const previous = defaultViewFromDescriptor(commandStack.document.descriptor, coordinateSpace);
         if (
           previous.center[0] === payload.center[0] &&
@@ -1455,6 +1581,7 @@ function mountEditor() {
       scheduleLandmassHover(authored[0], authored[1]);
     },
     onMapPick(anchor) {
+      if (physicalMap && anchor.kind === "provider-feature") anchor = { ...anchor, provider: "daena-physical" };
       if (picking && onpick) {
         onpick(anchor);
         return;
@@ -1483,6 +1610,7 @@ function mountEditor() {
   syncSnapToEditor();
   applyCanvasMode();
   paintLandmassPreview();
+  if (physicalMap && physicalSpot) editor.markPoint(physicalSpot);
   requestAnimationFrame(() => editor?.resize());
   publish("ready", { liveEditors: liveMapAdapterCount(), renderer: "openlayers" });
 }
@@ -1490,11 +1618,15 @@ function mountEditor() {
 async function load() {
   if (!mapId) return;
   const generation = ++loadGeneration;
+  pinRequest += 1;
   epochRequest += 1;
   epochBusy = false;
   epochPhase = "";
   epochProgress = null;
   busy = true;
+  loadFailed = false;
+  pinsFailed = false;
+  capabilitiesFailed = false;
   pinsReady = false;
   linkAnchors = new Map();
   featureLinks = new Map();
@@ -1519,11 +1651,11 @@ async function load() {
       atlasSupported = capabilities.supported;
       studioSupported = capabilities.supportsStudio;
     } catch {
+      capabilitiesFailed = physicalMap;
       atlasSupported = false;
       studioSupported = false;
     }
     if (generation !== loadGeneration) return;
-    studioOpen = studioSupported;
     applyCoordinateSpaceFromDescriptor(descriptorField?.value);
     const nextLayersField = fields.find((item) => item.namespace === "maps" && item.key === "layers") ?? null;
     if (!nextLayersField) throw new Error("maps:layers is missing");
@@ -1619,11 +1751,8 @@ async function load() {
       if (decoded) nextRasters.set(asset.id, decoded);
     }
     rasterAssets = nextRasters;
-    {
-      const pins = await project.listMapPins(mapId).catch(() => []);
-      if (generation !== loadGeneration) return;
-      applyFeatureLinks(pins);
-    }
+    await refreshFeatureLinks();
+    if (generation !== loadGeneration) return;
     const ordered = [...layers].sort((left, right) => right.order - left.order || left.id.localeCompare(right.id));
     activeLayerId = ordered.some((layer) => layer.id === activeLayerId) ? activeLayerId : (ordered[0]?.id ?? null);
     tool = "static";
@@ -1631,18 +1760,18 @@ async function load() {
     applyEditorEvent({ type: "loaded" });
     recoveryPath = "";
     notice = "";
+    studioOpen = studioSupported && !picking;
     await tick();
     if (generation !== loadGeneration) return;
     const location = physicalMap && !studioOpen ? session.takePreviewLocation(mapId) : null;
     if (location && !focusLinkId && !focusFeatureId) {
+      physicalSpot = location;
       defaultView = { center: location, zoom: Math.max(4, defaultView.zoom), rotation: 0 };
     }
     if (!studioOpen) mountEditor();
-    await tick();
-    if (generation !== loadGeneration) return;
-    focusLinkedLocation(focusLinkId);
   } catch (cause) {
     if (generation !== loadGeneration) return;
+    loadFailed = true;
     applyEditorEvent({
       type: "save-failed",
       message: cause instanceof Error ? cause.message : String(cause),
@@ -1658,11 +1787,57 @@ async function load() {
   }
 }
 
-async function save() {
-  if (!mapId || !sourceAsset || !mapField || !layersField || !commandStack || busy) return;
+async function reloadSavedMap() {
+  const generation = loadGeneration;
+  const confirmed = await confirmDialog({
+    title: "Replace this draft with the saved map?",
+    message: "Reloading discards your local edits and unfinished work. Export the draft first to keep a recovery copy.",
+    confirmLabel: "Discard and reload",
+    danger: true,
+  });
+  if (confirmed && generation === loadGeneration && conflict && !busy) {
+    // A failed reload must never pair the old draft with the new revisions.
+    studioView = studioApi?.capture() ?? studioView;
+    studioApi = null;
+    studioOpen = false;
+    destroyEditor();
+    closeLinkPanel();
+    clearLandmassSelection();
+    cancelGeometryPreview();
+    commandStack = null;
+    canUndo = canRedo = false;
+    applyEditorEvent({ type: "reload" });
+    await load();
+  }
+}
+
+async function toggleExport() {
+  if (atlasOpen) {
+    atlasOpen = false;
+    return;
+  }
+  if (busy || loadFailed || picking) return;
+  const generation = loadGeneration;
+  if (studioOpen && studioApi?.pendingTask()) return;
+  if (!studioOpen && physicalTask() && !(await finishPhysicalTool())) return;
+  if (dirty) {
+    const confirmed = await confirmDialog({
+      title: "Save this map before exporting?",
+      message: "Atlas prints saved map content. Save your edits to include them in the export preview.",
+      confirmLabel: "Save and preview",
+    });
+    if (!confirmed || generation !== loadGeneration || !(await save())) return;
+  }
+  if (generation !== loadGeneration || dirty) return;
+  studioExport = studioOpen ? (studioApi?.exportView() ?? null) : null;
+  atlasOpen = true;
+}
+
+async function save(): Promise<boolean> {
+  if (!mapId || !sourceAsset || !mapField || !layersField || !commandStack || busy || loadFailed) return false;
   if (!dirty) {
     applyEditorEvent({ type: "save-succeeded" });
-    return;
+    return true;
   }
   const generation = ++saveGeneration;
   busy = true;
@@ -1689,7 +1864,7 @@ async function save() {
       expectedSourceRevision: sourceAsset.revision,
       linkMutations: [],
     });
-    if (generation !== saveGeneration) return;
+    if (generation !== saveGeneration) return false;
     mapField = applied.map;
     layersField = applied.layers;
     layersFieldRevision = applied.layers.revision;
@@ -1708,8 +1883,9 @@ async function save() {
     canRedo = false;
     recoveryPath = "";
     applyEditorEvent({ type: "save-succeeded" });
+    return true;
   } catch (cause) {
-    if (generation !== saveGeneration) return;
+    if (generation !== saveGeneration) return false;
     const text = cause instanceof Error ? cause.message : String(cause);
     const parsed = parseVectorDiagnostic(text);
     if (parsed.code === "asset.revision-conflict" || text.toLowerCase().includes("revision conflict")) {
@@ -1717,6 +1893,7 @@ async function save() {
     } else {
       applyEditorEvent({ type: "save-failed", message: text });
     }
+    return false;
   } finally {
     if (generation === saveGeneration) busy = false;
   }
@@ -2508,25 +2685,40 @@ function applyCalibration() {
   dispatchCommand(command);
 }
 
+// Each navigation is consumed once. Refreshing pins, editing or changing views must
+// not return the camera to an old request.
+let lastTarget = "";
 $effect(() => {
-  focusLinkId;
-  editor;
-  pinsReady;
-  linkAnchors;
+  const link = focusLinkId;
+  const feature = focusFeatureId;
+  const key = link ? "link:" + link : feature ? "feature:" + feature : "";
+  if (!key) {
+    lastTarget = "";
+    return;
+  }
+  if (
+    key === lastTarget ||
+    picking ||
+    busy ||
+    loadFailed ||
+    (link && (!pinsReady || pinsFailed)) ||
+    !(studioOpen ? studioApi : editor)
+  )
+    return;
+  lastTarget = key;
+  untrack(() => {
+    const api = studioOpen ? studioApi : null;
+    const generation = loadGeneration;
+    void (api ? api.finishTool() : finishPhysicalTool()).then((ready) => {
+      if (ready && api === studioApi && lastTarget === key && generation === loadGeneration)
+        navigateToTarget(link, feature);
+    });
+  });
+});
+
+$effect(() => {
   picking;
-  linkArming;
-  focusLinkedLocation(focusLinkId);
-});
-
-$effect(() => {
-  focusFeatureId;
-  editor;
-  commandStack;
-  focusFeatureFromNavigation(focusFeatureId);
-});
-
-$effect(() => {
-  if ((picking || linkArming) && editor) applyCanvasMode();
+  if (editor) untrack(() => applyCanvasMode());
 });
 
 $effect(() => {
@@ -2557,7 +2749,17 @@ $effect(() => {
 });
 
 function onKey(event: KeyboardEvent) {
-  if (!focused) return;
+  if (!focused || event.defaultPrevented || dialogState.open || atlasOpen || busy) return;
+  if (picking && event.key === "Escape") {
+    event.preventDefault();
+    oncancelpick?.();
+    return;
+  }
+  if (studioOpen) {
+    // Studio handles its own map and sidebar shortcuts.
+    if (event.key === "Escape" && fullscreen && !event.isComposing) void setFullscreen(false);
+    return;
+  }
   if (event.key === "Escape" && (landmassSelection || tool === "landmass")) {
     event.preventDefault();
     if (landmassSelection) clearLandmassSelection();
@@ -2663,7 +2865,20 @@ onMount(() => {
     }
   };
   window.addEventListener("click", handleLayerMenuOutside);
-  const unregister = session.registerNativeVectorSession({ save, isDirty, teardown: () => editor?.dispose() });
+  const unregister = session.registerNativeVectorSession({
+    save: async () => {
+      await save();
+    },
+    isDirty,
+    refreshPins: async () => {
+      repairLink = null;
+      navigationNotice = "";
+      await refreshFeatureLinks();
+    },
+    preparePick: () => (studioOpen ? setStudioOpen(false) : finishPhysicalTool()),
+    pendingTask: () => (studioOpen ? (studioApi?.pendingTask() ?? null) : physicalTask()),
+    teardown: () => editor?.dispose(),
+  });
   window.addEventListener("keydown", onKey);
   const onKeyUp = (event: KeyboardEvent) => {
     if (event.code === "Space") endSpacePan();
@@ -2690,6 +2905,8 @@ onMount(() => {
     window.removeEventListener("keyup", onKeyUp);
     window.removeEventListener("blur", endSpacePan);
     loadGeneration += 1;
+    pinRequest += 1;
+    saveGeneration += 1;
     unlistenHistoricalProgress?.();
     destroyEditor();
     epochRequest += 1;
@@ -2733,14 +2950,14 @@ onMount(() => {
               type="button"
               class:active={!studioOpen}
               aria-pressed={!studioOpen}
-              disabled={mapViewLoading}
-              onclick={() => setStudioOpen(false)}>Physical map</button>
+              disabled={busy || epochBusy || mountingPhysicalEditor}
+              onclick={() => void setStudioOpen(false)}>Physical map</button>
             <button
               type="button"
               class:active={studioOpen}
               aria-pressed={studioOpen}
-              disabled={dirty || mapViewLoading}
-              title={dirty ? "Save authored changes before opening Atlas" : "Atlas Studio"}
+              disabled={picking || mapViewLoading || loadFailed}
+              title={picking ? "Finish or cancel the location pick first" : "Atlas Studio"}
               onclick={() => setStudioOpen(true)}>Atlas Studio</button>
           </div>
         {/if}
@@ -2798,18 +3015,13 @@ onMount(() => {
             class:active={atlasOpen}
             aria-pressed={atlasOpen}
             aria-label="Export atlas"
-            title="Export atlas"
-            disabled={dirty}
-            onclick={() => {
-              if (dirty) return;
-              if (studioOpen) {
-                const request = studioApi?.exportView();
-                studioExport = request ?? null;
-              } else {
-                studioExport = null;
-              }
-              atlasOpen = !atlasOpen;
-            }}><Download {...iconProps} /></button>
+            title={picking || (studioOpen && studioApi?.pendingTask())
+              ? "Finish or cancel the current task before exporting"
+              : dirty
+                ? "Save changes and preview export"
+                : "Export atlas"}
+            disabled={busy || loadFailed || picking || (studioOpen && !!studioApi?.pendingTask())}
+            onclick={() => void toggleExport()}><Download {...iconProps} /></button>
         {/if}
         <button
           type="button"
@@ -2824,15 +3036,48 @@ onMount(() => {
     </WorkspaceTopbar>
     {#if conflict}
       <p class="error" role="alert">
-        This map changed elsewhere. Reload the canonical source, export this draft, or keep editing without saving over
-        it.
-        <button type="button" onclick={() => void load()}>Reload canonical source</button>
+        This map changed elsewhere. Export a recovery copy of your draft, keep editing or reload the saved map.
+        <button type="button" disabled={busy} onclick={() => void reloadSavedMap()}>Reload saved map</button>
         <button type="button" onclick={() => void exportDraft()}>Export draft</button>
         <button type="button" onclick={() => applyEditorEvent({ type: "keep-editing" })}>Keep editing</button>
       </p>
     {/if}
-    {#if diagnostic && !conflict}
-      <p class="error" role="alert" data-code={diagnosticCode}>{diagnostic}</p>
+    {#if diagnostic && (!conflict || editorState.status === "error")}
+      <p class="error" role="alert" data-code={diagnosticCode}>
+        {diagnostic}
+        {#if loadFailed}<button type="button" onclick={() => void load()}>Retry opening map</button>{/if}
+      </p>
+    {/if}
+    {#if pinsFailed && !loadFailed}
+      <p class="navigation-notice" role="alert">
+        Could not read location links.
+        <button type="button" onclick={() => void refreshFeatureLinks()}>Retry links</button>
+      </p>
+    {/if}
+    {#if capabilitiesFailed && !loadFailed}
+      <p class="navigation-notice" role="alert">
+        Could not check Atlas availability.
+        <button type="button" onclick={() => void retryAtlas()}>Retry Atlas</button>
+      </p>
+    {/if}
+    {#if physicalMap && picking}
+      <p class="navigation-notice">Physical map is open for point and feature picking.</p>
+    {/if}
+    {#if navigationNotice && !picking}
+      <div role="status" class="navigation-notice">
+        <span>{navigationNotice}</span>
+        {#if repairLink}<button type="button" onclick={() => repairLink && onrepair?.(repairLink)}
+            >Rebind location</button
+          >{/if}
+        <button type="button" onclick={() => (navigationNotice = "")}>Dismiss</button>
+      </div>
+    {/if}
+    {#if !studioOpen && studioView?.settings && studioView.settings.offsetYears !== appliedEpochOffsetYears}
+      <p class="navigation-notice">
+        Physical map shows {formatEpoch(appliedEpochOffsetYears)}. Studio keeps {formatEpoch(
+          studioView.settings.offsetYears,
+        )}. Geography can differ between epochs.
+      </p>
     {/if}
     {#if notice}
       <p class="hint" role="status">{notice}</p>
@@ -2870,6 +3115,7 @@ onMount(() => {
     <div
       class="editor-body"
       class:studio={studioOpen}
+      inert={atlasOpen || busy || loadFailed}
       aria-busy={mapViewLoading}
       style={`--sidebar-width: ${sidebarWidth}px`}>
       {#if !studioOpen}
@@ -4021,18 +4267,18 @@ onMount(() => {
           {/if}
         </div>
       {:else if studioOpen && mapId}
-        <div class="canvas" role="img" aria-label="Atlas Studio">
+        <div class="canvas" role="group" aria-label="Atlas Studio">
           <AtlasStudioView
             {mapId}
+            {mapName}
+            {focused}
             takePreviewLocation={(id) => session.takePreviewLocation(id)}
             viewerLayers={layers}
             {overlayAuthoring}
+            resume={studioView}
+            bind:loading={studioLoading}
             bind:stage={studioStage}
-            onready={(api) => (studioApi = api)}
-            onexport={(request) => {
-              studioExport = request;
-              atlasOpen = true;
-            }} />
+            onready={(api) => (studioApi = api)} />
         </div>
       {:else}
         <div class="stage">
@@ -5365,6 +5611,34 @@ onMount(() => {
 .epoch-control span {
   color: #d8e3d9;
   font-size: 12px;
+}
+.navigation-notice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  padding: 8px 14px;
+  color: var(--ink);
+  background: var(--surface-muted);
+  border-bottom: 1px solid var(--line);
+  font: 500 12px/1.45 system-ui;
+}
+.navigation-notice span {
+  flex: 1 1 190px;
+}
+.navigation-notice button {
+  font: inherit;
+  font-weight: 650;
+  color: var(--ink);
+  background: var(--surface);
+  border: 1px solid var(--line-strong);
+  border-radius: 7px;
+  padding: 6px 10px;
+  cursor: pointer;
+}
+.navigation-notice button:hover {
+  border-color: var(--accent);
 }
 .hint,
 .error {

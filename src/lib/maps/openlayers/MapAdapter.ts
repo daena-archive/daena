@@ -69,6 +69,7 @@ export type MapAdapter = {
   applyView: (center: [number, number], zoom: number, rotation?: number) => void;
   setZoom: (zoom: number) => void;
   currentView: () => MapAdapterView;
+  hasSketch: () => boolean;
   markPoint: (point: [number, number] | null) => void;
   panBy: (dx: number, dy: number) => void;
   panCardinal: (x: number, y: number) => void;
@@ -406,6 +407,7 @@ export function createMapAdapter(
     },
     setZoom: (zoom) => view.setZoom(zoom),
     currentView,
+    hasSketch: interactions.hasSketch,
     markPoint(point) {
       previewSource.clear(true);
       if (!point) return;

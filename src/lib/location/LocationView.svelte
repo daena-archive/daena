@@ -1817,15 +1817,20 @@ function observePanel(panel: HTMLElement) {
               {#if loc.mapReconcileNotice || loc.mapPickNotice}
                 <div class="map-editor-notices">
                   {#if loc.mapReconcileNotice}<span class="map-reconcile-notice">{loc.mapReconcileNotice}</span>{/if}
-                  {#if loc.mapPickNotice}<span class="map-reconcile-notice">{loc.mapPickNotice}</span>{/if}
+                  {#if loc.mapPickNotice}
+                    <span role="status">{loc.mapPickNotice}</span>
+                    <button type="button" class="quiet-button" onclick={() => loc.cancelMapPick()}>Cancel · Esc</button>
+                  {/if}
                 </div>
               {/if}
-              {#if mapState?.status === "conflict"}
+              <!-- The native editor handles its own conflicts. Only a provider that
+                   actually exported a recovery copy can offer to restore it. -->
+              {#if mapState?.status === "conflict" && mapDetail.path}
                 <div class="map-conflict-banner" role="alert">
                   <div class="map-conflict-copy">
                     <strong>This map changed on disk while you were editing</strong>
                     <p>Your draft was not saved over it. A recovery copy was exported so nothing is lost.</p>
-                    {#if mapDetail.path}<code>{mapDetail.path}</code>{/if}
+                    <code>{mapDetail.path}</code>
                   </div>
                   <div class="map-conflict-actions">
                     <button
@@ -1871,11 +1876,14 @@ function observePanel(panel: HTMLElement) {
                     <NativeVectorMapEditor
                       {focused}
                       session={loc.vectorSession}
+                      mapName={loc.selected?.name}
                       mapId={loc.mapsEditorKey.startsWith("draft-") ? undefined : (mapId ?? undefined)}
                       picking={Boolean(loc.mapPickPending)}
                       start={loc.mapsEditorKey.startsWith("draft-") ? loc.mapsVectorStart : "geojson"}
                       focusLinkId={loc.mapFocusLinkId ?? undefined}
                       focusFeatureId={loc.mapFocusFeatureId ?? undefined}
+                      oncancelpick={() => loc.cancelMapPick()}
+                      onrepair={(id) => void loc.repairMapLink(id)}
                       onpick={(anchor) => void loc.applyMapPick(anchor)}
                       onopen={(entityId) => void loc.openMapEntityFromLink(entityId)}
                       onstate={(status, detail) => {
@@ -3091,6 +3099,8 @@ function observePanel(panel: HTMLElement) {
 }
 .map-editor-notices {
   display: flex;
+  align-items: center;
+  flex-wrap: wrap;
   gap: 12px;
   padding: 8px 18px;
   border-bottom: 1px solid var(--line);

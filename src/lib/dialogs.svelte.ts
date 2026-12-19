@@ -4,6 +4,7 @@ type PendingConfirm = {
   message: string;
   confirmLabel: string;
   danger: boolean;
+  cancelLabel: string;
   resolve: (value: boolean) => void;
 };
 
@@ -17,7 +18,19 @@ type PendingPrompt = {
   resolve: (value: string | null) => void;
 };
 
-type PendingDialog = PendingConfirm | PendingPrompt;
+type PendingSave = {
+  kind: "save";
+  title: string;
+  message: string;
+  confirmLabel: string;
+  resolve: (value: "save" | "discard" | null) => void;
+};
+
+type PendingDialog = PendingConfirm | PendingPrompt | PendingSave;
+
+export function saveDiscardDialog(title: string, message: string): Promise<"save" | "discard" | null> {
+  return new Promise((resolve) => enqueue({ kind: "save", title, message, confirmLabel: "Save", resolve }));
+}
 
 type DialogState = {
   open: boolean;
@@ -36,6 +49,7 @@ type ConfirmOptions = {
   message: string;
   confirmLabel?: string;
   danger?: boolean;
+  cancelLabel?: string;
 };
 
 type PromptOptions = {
@@ -58,6 +72,7 @@ export function confirmDialog(options: ConfirmOptions): Promise<boolean> {
       message: options.message,
       confirmLabel: options.confirmLabel ?? "Confirm",
       danger: options.danger ?? false,
+      cancelLabel: options.cancelLabel ?? "Cancel",
       resolve,
     };
     enqueue(request);

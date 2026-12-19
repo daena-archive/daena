@@ -234,9 +234,20 @@ Object.defineProperty(globalThis, "localStorage", { configurable: true, value: w
 for (const key of Object.getOwnPropertyNames(window)) {
   if (!(key in globalThis)) Object.defineProperty(globalThis, key, { configurable: true, get: () => window[key] });
 }
-const { mount, unmount, tick, Studio, Panel, project, OlMap, mockIPC } = await import(
-  pathToFileURL(resolve(outDir, "atlas.js")).href
-);
+const {
+  mount,
+  unmount,
+  tick,
+  Studio,
+  Panel,
+  project,
+  OlMap,
+  mockIPC,
+  DialogHost,
+  saveDiscardDialog,
+  MapEditor,
+  NativeVectorSession,
+} = await import(pathToFileURL(resolve(outDir, "atlas.js")).href);
 mockIPC(() => 1);
 const maps = new Set();
 OlMap.prototype.render = function () {
@@ -278,6 +289,7 @@ Object.assign(project, {
         ? [{ id: "river:c7", text: "North Fork", point: [0, 0] }]
         : undefined,
       kind: "terrain",
+      capturedContentGeneration: 1,
       sessionToken: crypto.randomUUID(),
       maxZoom: 12,
       tileSize: 256,
@@ -329,7 +341,7 @@ const openStudio = async (mapId, layers = [overlayLayer], features = [], routeFe
       setVisible: () => assert.fail("map changed"),
     },
   });
-  view.target.querySelector("#atlas-tab-layers").click();
+  view.target.querySelector("[id$='atlas-tab-layers']").click();
   await tick();
   return { ...view, api, map: [...maps].at(-1) };
 };
@@ -664,12 +676,14 @@ project.atlasStudioInspect = async (_token, _lng, _lat, zoom) => {
     },
   };
 };
-right.target.querySelector("#atlas-tab-inspect").click();
+right.target.querySelector("[id$='atlas-tab-inspect']").click();
 await tick();
-right.target.querySelector("#atlas-studio-map").dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter" }));
+right.target
+  .querySelector("[id$='atlas-studio-map']")
+  .dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter" }));
 await settle();
 assert.equal(inspectZoom, 11);
-const place = right.target.querySelector("#atlas-pane-inspect .place");
+const place = right.target.querySelector("[id$='atlas-pane-inspect'] .place");
 for (const value of ["120 m", "2.3 m", "0.75 m/s", "207 m³/s", "90° from north", "Volcanic rock", "Volcanic arc"]) {
   assert.ok(place.textContent.includes(value), value);
 }
@@ -730,11 +744,11 @@ await tick();
 assert.ok(right.target.querySelector("#place-guide-list").textContent.includes("potential evapotranspiration"));
 right.target.querySelector('[aria-label="Close place details"]').click();
 await tick();
-right.target.querySelector("#atlas-tab-layers").click();
+right.target.querySelector("[id$='atlas-tab-layers']").click();
 await tick();
 right.target.querySelector('[aria-label="Hide rivers"]').click();
 await tick();
-right.target.querySelector("#atlas-tab-inspect").click();
+right.target.querySelector("[id$='atlas-tab-inspect']").click();
 await tick();
 assert.equal(right.target.querySelector(".flow-arrow"), null);
 assert.ok(!right.target.textContent.includes("North Fork"));
@@ -758,9 +772,11 @@ for (const [basinSurface, label] of [
       },
     },
   });
-  right.target.querySelector("#atlas-studio-map").dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter" }));
+  right.target
+    .querySelector("[id$='atlas-studio-map']")
+    .dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter" }));
   await settle();
-  const summary = right.target.querySelector("#atlas-pane-inspect .place").textContent;
+  const summary = right.target.querySelector("[id$='atlas-pane-inspect'] .place").textContent;
   assert.ok(summary.includes(label));
   assert.ok(summary.includes("Closed basin"));
   assert.equal(summary.includes("Mean runoff"), dry);
@@ -787,9 +803,11 @@ project.atlasStudioInspect = async () => ({
     },
   },
 });
-right.target.querySelector("#atlas-studio-map").dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter" }));
+right.target
+  .querySelector("[id$='atlas-studio-map']")
+  .dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter" }));
 await settle();
-const marine = right.target.querySelector("#atlas-pane-inspect .place");
+const marine = right.target.querySelector("[id$='atlas-pane-inspect'] .place");
 for (const value of [
   "2050 m below water",
   "1.56 m",
@@ -904,6 +922,7 @@ const toggleStacked = async (label) => {
 };
 await toggleStacked("Hide no-hillshade");
 assert.ok(stacked.api.exportView().activeLayerIds.includes("no-hillshade"));
+assert.deepEqual(stacked.api.capture().settings.terrainIds, ["no-hillshade", "rivers", "streams"]);
 const delayedPins = Promise.withResolvers();
 project.listMapPins = () => delayedPins.promise;
 await toggleStacked("Show labels");
@@ -951,6 +970,478 @@ assert.equal(createdMap.getView().getZoom(), 4);
 assert(createdMap.getView().getCenter()[1] < 20_040_000);
 assert.match(fromMapper.target.querySelector(".pick-overlay").textContent, /-63.2180°, 87.2500°/);
 await unmount(fromMapper.component);
+// Exercise the real Studio toolbar, draw interaction, keyboard scope and shared desktop dialog.
+{
+  const dialogs = await attach(DialogHost, {});
+  const dialogClick = async (selector) => {
+    await settle();
+    dialogs.target.querySelector(selector).click();
+    await settle();
+  };
+  for (const [selector, expected] of [
+    [".discard", "discard"],
+    [".dialog-cancel:not(.discard)", null],
+    [".dialog-confirm", "save"],
+  ]) {
+    const choice = saveDiscardDialog("Leave?", "Unsaved map");
+    await dialogClick(selector);
+    assert.equal(await choice, expected);
+  }
+  const edits = [];
+  const layer = { ...top, style: { fill: "#558855", stroke: "#884422", fillOpacity: 0.45 } };
+  let api;
+  const { target, component } = await attach(Studio, {
+    mapId: "edit",
+    mapName: "West Reach",
+    onready: (next) => (api = next),
+    overlayAuthoring: {
+      layers: [layer, bottom],
+      features: [polygons[0]],
+      routeFeatures: [],
+      activeLayerId: layer.id,
+      dirty: true,
+      canUndo: true,
+      canRedo: true,
+      save: async () => {
+        edits.push("save");
+        return false;
+      },
+      undo: () => edits.push("undo"),
+      redo: () => edits.push("redo"),
+      addFeature: (f) => edits.push(f.geometry.type),
+      setVisible: () => assert.fail("temporary visibility edited the map"),
+    },
+  });
+  const map = [...maps].at(-1);
+  map.getPixelFromCoordinate = (coordinate) => coordinate;
+  map.dispatchEvent("rendercomplete");
+  const draw = () =>
+    map
+      .getInteractions()
+      .getArray()
+      .find((i) => i.finishDrawing);
+  const click = async (text) => {
+    const button = [...target.querySelectorAll("button")].find((b) => b.textContent.trim() === text);
+    assert.ok(button, text);
+    button.click();
+    await settle();
+  };
+  const key = (node, key, shiftKey = false) =>
+    node.dispatchEvent(
+      new window.KeyboardEvent("keydown", {
+        key,
+        ctrlKey: true,
+        shiftKey,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+  const view = target.querySelector(".viewport");
+  assert.match(target.querySelector(".edit-bar").textContent, /West Reach.*Unsaved changes/s);
+  await click("Draw");
+  await click("Polygon");
+  assert.ok(draw());
+  await click("Inspect");
+  assert.equal(draw(), undefined);
+  await click("Draw");
+  await click("Polygon");
+  draw().appendCoordinates([
+    [0, 0],
+    [1000, 1000],
+    [2000, 0],
+  ]);
+  assert.equal(api.pendingTask(), "unfinished shape");
+  await click("Inspect");
+  await dialogClick(".dialog-cancel");
+  assert.ok(draw());
+  assert.deepEqual(edits, []);
+  draw().finishDrawing();
+  await settle();
+  assert.deepEqual(edits, ["Polygon"]);
+  await click("Polygon");
+  draw().appendCoordinates([
+    [0, 0],
+    [1000, 1000],
+  ]);
+  await click("Layers");
+  await dialogClick(".dialog-confirm");
+  assert.equal(draw(), undefined);
+  assert.equal(api.pendingTask(), null);
+  await click("Draw");
+  const field = target.querySelector(".region-name");
+  key(field, "z");
+  field.focus();
+  await settle();
+  await click("Place");
+  await dialogClick(".dialog-confirm");
+  assert.equal(target.querySelector(".map-link-panel"), null);
+  assert.match(target.textContent, /Resolve the save problem/);
+  await click("Inspect");
+  key(view, "z");
+  key(view, "z", true);
+  await click("Save map");
+  assert.deepEqual(edits, ["Polygon", "save", "undo", "redo", "save"]);
+  await click("Find");
+  await click("Routes");
+  await click("Pick start and end");
+  map.dispatchEvent({ type: "singleclick", coordinate: [0, 0], pixel: [1, 1] });
+  await settle();
+  assert.equal(api.pendingTask(), "route start");
+  await click("Layers");
+  await dialogClick(".dialog-confirm");
+  assert.equal(api.pendingTask(), null);
+  const land = Promise.withResolvers();
+  project.atlasStudioProposeRegion = () => land.promise;
+  await click("Draw");
+  await click("Landmass");
+  map.dispatchEvent({ type: "singleclick", coordinate: [0, 0], pixel: [1, 1] });
+  await settle();
+  assert.equal(api.pendingTask(), "landmass selection");
+  await click("Inspect");
+  await dialogClick(".dialog-confirm");
+  land.reject(new Error("late landmass selection"));
+  await settle();
+  assert.doesNotMatch(target.textContent, /late landmass/);
+  assert.equal(api.pendingTask(), null);
+  project.queryEntities = async () => ({ items: [] });
+  project.listModuleManifests = async () => [];
+  map.dispatchEvent({ type: "singleclick", coordinate: [0, 0], pixel: [1, 1] });
+  await settle();
+  await click("Link to entity");
+  await click("Use map click");
+  await click("Draw");
+  await dialogClick(".dialog-cancel");
+  assert.equal(api.pendingTask(), "location link");
+  await click("Draw");
+  await dialogClick(".dialog-confirm");
+  assert.equal(api.pendingTask(), null);
+  await click("Layers");
+  target.querySelector('[aria-label="Hide Borders"]').click();
+  await settle();
+  await click("Draw");
+  assert.match(target.textContent, /hidden in this view/);
+  await click("Show layer");
+  assert.ok(api.exportView().activeLayerIds.includes(layer.id));
+  await unmount(component);
+  await unmount(dialogs.component);
+}
+// Exercise the actual editor boundary with local session data and no tile server.
+{
+  const capabilities = project.atlasCapabilities;
+  const open = project.atlasStudioOpen;
+  const mapId = "navigation";
+  const layer = { ...overlayLayer, kind: "vector", overlayFamily: "political" };
+  const landLayer = { id: "land", name: "Land", kind: "vector", order: -1, locked: true, defaultVisible: true };
+  const continent = polygon(landLayer);
+  const collection = (features) => JSON.stringify({ type: "FeatureCollection", features });
+  const pins = [
+    { id: "polar", anchor: { kind: "point", point: [0.999, 0.01] } },
+    {
+      id: "place",
+      anchor: { kind: "provider-feature", featureKind: "geojson-feature", featureId: point.id, fallbackPoint: [0, 0] },
+    },
+    {
+      id: "lost",
+      resolution: "unresolved",
+      anchor: { kind: "provider-feature", featureKind: "geojson-feature", featureId: "gone", fallbackPoint: [0, 0] },
+    },
+  ];
+  Object.assign(project, {
+    atlasCapabilities: async () => ({ ...(await capabilities()), supportsStudio: true }),
+    listFields: async () => [
+      { namespace: "maps", key: "map", value: { provider: { id: "daena-physical" }, authoredSourceAssetId: "source" } },
+      { namespace: "maps", key: "layers", value: { layers: [layer, landLayer] } },
+    ],
+    listAssets: async () => [{ id: "source" }],
+    readAssetBytes: async () => new TextEncoder().encode(collection([point])),
+    physicalMapDerivedEpoch: async () => ({ geojson: collection([continent]), epochOffsetYears: 0 }),
+    listMapPins: async () => pins,
+  });
+  const mountEditor = async (props = {}) => {
+    const session = new NativeVectorSession();
+    const view = await attach(MapEditor, { mapId, session, ...props });
+    await settle();
+    return { ...view, session };
+  };
+  const render = async () => {
+    const map = [...maps].at(-1);
+    map.getPixelFromCoordinate = () => [250, 100];
+    map.dispatchEvent("postrender");
+    map.dispatchEvent("rendercomplete");
+    await settle();
+    return map;
+  };
+  const click = async (target, label) => {
+    const button = [...target.querySelectorAll("button")].find(
+      (b) => b.textContent.trim() === label || b.getAttribute("aria-label") === label,
+    );
+    assert.ok(button && !button.disabled, label + " unavailable " + target.textContent.slice(0, 260));
+    button.click();
+    await settle();
+  };
+  const frame = () => new Promise((done) => window.requestAnimationFrame(done));
+  const { target, component, session } = await mountEditor({ focusLinkId: "polar" });
+  const studio = await render();
+  assert.deepEqual(inspected, [179640000, 88200000]);
+  assert.match(target.textContent, /Beyond the Web Mercator view/);
+  assert.equal(session.current.isDirty(), false);
+  await choose(target.querySelector(".style-field select"), elevation.styleId);
+  await settle();
+  await choose(target.querySelector('[aria-label="Season"]'), "4");
+  await render();
+  await click(target, "Hide Borders");
+  await click(target, "Physical map");
+  await frame();
+  await frame();
+  await settle();
+  const physical = [...maps].at(-1);
+  assert.notEqual(physical, studio);
+  assert.equal(physical.getView().getZoom(), 4);
+  physical.getView().setCenter([-179.75, 24]);
+  physical.getView().setZoom(6);
+  await click(target, "Atlas Studio");
+  const returned = await render();
+  assert.equal(returned.getView().getZoom(), 6);
+  assert.equal(target.querySelector(".style-field select").value, elevation.styleId);
+  assert.equal(target.querySelector('[aria-label="Season"]').value, "4");
+  assert.ok(target.querySelector('[aria-label="Show Borders"]'));
+  assert.ok(Math.abs((returned.getView().getCenter()[0] / 20037508.34) * 180 + 179.75) < 0.001);
+  assert.equal(session.current.isDirty(), false);
+  await unmount(component);
+
+  const picks = [];
+  let cancelled = 0;
+  const picking = await mountEditor({
+    picking: true,
+    onpick: (anchor) => picks.push(anchor),
+    oncancelpick: () => cancelled++,
+  });
+  assert.equal(picking.target.querySelector(".studio"), null);
+  const picker = [...maps].at(-1);
+  picker.forEachFeatureAtPixel = () => undefined;
+  picker.dispatchEvent({ type: "singleclick", pixel: [0, 0], coordinate: [-90, 45] });
+  assert.deepEqual(picks, [{ kind: "point", point: [0.25, 0.25] }]);
+  window.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", cancelable: true }));
+  assert.equal(cancelled, 1);
+  await unmount(picking.component);
+
+  const quick = await mountEditor({ focusFeatureId: point.id });
+  await render();
+  assert.deepEqual(inspected, [2000000, 3000000]);
+  assert.ok(quick.target.querySelector(".region-list li.active"));
+  assert.equal(quick.session.current.isDirty(), false);
+  assert.equal(await quick.session.current.preparePick(), true);
+  assert.equal(quick.target.querySelector(".studio"), null);
+  const physicalDialogs = await attach(DialogHost, {});
+  await click(quick.target, "Polygon");
+  const physicalDraw = [...maps]
+    .at(-1)
+    .getInteractions()
+    .getArray()
+    .find((item) => item.appendCoordinates);
+  physicalDraw.appendCoordinates([
+    [2, 3],
+    [5, 6],
+  ]);
+  assert.equal(quick.session.current.pendingTask(), "unfinished shape");
+  await click(quick.target, "Atlas Studio");
+  await click(physicalDialogs.target, "Continue editing");
+  assert.equal(quick.session.current.pendingTask(), "unfinished shape");
+  assert.equal(quick.target.querySelector(".studio"), null);
+  await click(quick.target, "Atlas Studio");
+  await click(physicalDialogs.target, "Discard");
+  await render();
+  assert.ok(quick.target.querySelector(".studio"));
+  assert.equal(quick.session.current.pendingTask(), null);
+  assert.equal(quick.session.current.isDirty(), false);
+  await click(quick.target, "Physical map");
+  await frame();
+  await frame();
+  await settle();
+  await click(quick.target, "Polygon");
+  const drawingMap = [...maps].at(-1);
+  drawingMap.getPixelFromCoordinate = ([x, y]) => [x * 10, y * 10];
+  const sketch = drawingMap
+    .getInteractions()
+    .getArray()
+    .find((item) => item.appendCoordinates);
+  sketch.appendCoordinates([
+    [2, 3],
+    [5, 6],
+    [8, 3],
+  ]);
+  sketch.finishDrawing();
+  await settle();
+  await click(quick.target, "Atlas Studio");
+  await render();
+  let savedFeatures;
+  project.applyMapEdit = async (edit) => {
+    savedFeatures = JSON.parse(new TextDecoder().decode(edit.bytes)).features;
+    return { map: { value: edit.descriptor }, layers: { value: edit.layers }, source: { id: "source" } };
+  };
+  await quick.session.current.save();
+  assert.equal(savedFeatures.length, 2);
+  assert.ok(savedFeatures.every((feature) => feature.id !== continent.id));
+  assert.ok(savedFeatures.some((feature) => feature.id === point.id));
+  await unmount(physicalDialogs.component);
+  await unmount(quick.component);
+
+  let repair;
+  const missing = await mountEditor({ focusLinkId: "lost", onrepair: (id) => (repair = id) });
+  await render();
+  await click(missing.target, "Rebind location");
+  assert.equal(repair, "lost");
+  assert.equal(missing.target.querySelector(".pick-overlay"), null);
+  await unmount(missing.component);
+
+  const fields = project.listFields;
+  project.listFields = async () => {
+    throw new Error("Project offline");
+  };
+  const offline = await mountEditor({ focusLinkId: "polar" });
+  assert.ok(!offline.target.querySelector(".view-loading"));
+  project.listFields = fields;
+  project.listMapPins = async () => {
+    throw new Error("Could not read pins");
+  };
+  await click(offline.target, "Retry opening map");
+  await render();
+  assert.doesNotMatch(offline.target.textContent, /Rebind location/);
+  project.listMapPins = async () => pins;
+  const inspect = project.atlasStudioInspect;
+  project.atlasStudioInspect = async () => {
+    throw new Error("Point unavailable");
+  };
+  await click(offline.target, "Retry links");
+  await render();
+  assert.match(offline.target.textContent, /Readings unavailable/);
+  project.atlasStudioInspect = inspect;
+  await click(offline.target, "Retry readings");
+  assert.deepEqual(inspected, [179640000, 88200000]);
+  assert.doesNotMatch(offline.target.textContent, /Readings unavailable/);
+  await unmount(offline.component);
+
+  const available = project.atlasCapabilities;
+  project.atlasCapabilities = async () => {
+    throw Error("Capabilities temporarily unavailable");
+  };
+  const fallback = await mountEditor();
+  assert.ok(fallback.target.querySelector(".map-host"));
+  project.atlasCapabilities = available;
+  await click(fallback.target, "Retry Atlas");
+  await render();
+  assert.ok(fallback.target.querySelector(".studio"));
+  await unmount(fallback.component);
+
+  // Empty worlds need an accessible first drawing layer. Locked layers remain read-only.
+  const read = project.readAssetBytes;
+  project.readAssetBytes = async () => new TextEncoder().encode(collection([]));
+  project.listFields = async () => [(await fields())[0], { namespace: "maps", key: "layers", value: { layers: [] } }];
+  const empty = await mountEditor();
+  await render();
+  await click(empty.target, "Draw");
+  assert.match(empty.target.textContent, /Create a layer/);
+  await click(empty.target, "Create");
+  assert.equal(empty.session.current.isDirty(), true);
+  assert.ok(empty.target.querySelector(".tools"));
+  await click(empty.target, "Undo");
+  assert.equal(empty.session.current.isDirty(), false);
+  await unmount(empty.component);
+  project.listFields = fields;
+  project.readAssetBytes = read;
+  layer.locked = true;
+  const locked = await mountEditor();
+  await render();
+  await click(locked.target, "Draw");
+  assert.match(locked.target.textContent, /Unlock this layer in Physical map/);
+  assert.ok(
+    [...locked.target.querySelectorAll(".tools button")].find((b) => b.textContent.trim() === "Polygon").disabled,
+  );
+  assert.equal(locked.session.current.isDirty(), false);
+  await unmount(locked.component);
+  layer.locked = false;
+
+  project.atlasStudioOpen = async () => {
+    throw Error("failed to open");
+  };
+  const failed = await mountEditor({ focusLinkId: "place" });
+  assert.ok(!failed.target.querySelector(".view-loading"));
+  assert.ok(!failed.target.querySelector(".map-mode-switch button").disabled);
+  project.atlasStudioOpen = open;
+  await click(failed.target, "Retry");
+  await render();
+  assert.deepEqual(inspected, [2000000, 3000000]);
+  await click(failed.target, "Draw");
+  const field = failed.target.querySelector(".region-name");
+  field.value = "River port";
+  field.dispatchEvent(new window.Event("change", { bubbles: true }));
+  await settle();
+  assert.ok(failed.session.current.isDirty());
+  project.atlasStudioOpen = async () => {
+    throw Error("refresh failed");
+  };
+  await click(failed.target, "Refresh Atlas");
+  assert.ok(failed.target.querySelector(".frame .error"));
+  assert.ok(!failed.target.querySelector(".view-loading"));
+  assert.equal(field.value, "River port");
+  const late = Promise.withResolvers();
+  const closed = [];
+  project.atlasStudioClose = async (token) => closed.push(token);
+  project.atlasStudioOpen = () => late.promise;
+  await click(failed.target, "Retry");
+  await click(failed.target, "Physical map");
+  await frame();
+  await frame();
+  await settle();
+  late.resolve({ sessionToken: "late" });
+  await settle();
+  assert.ok(closed.includes("late"));
+  assert.equal(failed.target.querySelector(".studio"), null);
+  assert.ok(failed.session.current.isDirty());
+  project.atlasStudioOpen = open;
+  await click(failed.target, "Atlas Studio");
+  await render();
+  await click(failed.target, "Draw");
+  assert.equal(failed.target.querySelector(".region-name").value, "River port");
+  const dialogs = await attach(DialogHost, {});
+  let attempts = 0;
+  project.applyMapEdit = async () => {
+    attempts++;
+    throw Error("field revision conflict");
+  };
+  await click(failed.target, "Export atlas");
+  await click(dialogs.target, "Cancel");
+  assert.equal(attempts, 0);
+  await click(failed.target, "Export atlas");
+  await click(dialogs.target, "Save and preview");
+  await settle();
+  assert.equal(attempts, 1);
+  assert.equal(failed.target.querySelector(".atlas-modal"), null);
+  let recovery;
+  project.mapsRecoveryExport = async (_, bytes) => {
+    recovery = JSON.parse(new TextDecoder().decode(bytes));
+    return "draft.json";
+  };
+  await click(failed.target, "Export draft");
+  assert.match(recovery.geojson, /River port/);
+  await click(failed.target, "Reload saved map");
+  await click(dialogs.target, "Cancel");
+  assert.ok(failed.session.current.isDirty());
+  await click(failed.target, "Keep editing");
+  project.applyMapEdit = async (edit) => {
+    attempts++;
+    assert.match(new TextDecoder().decode(edit.bytes), /River port/);
+    return { map: { value: edit.descriptor }, layers: { value: edit.layers }, source: { id: "source" } };
+  };
+  await click(failed.target, "Export atlas");
+  await click(dialogs.target, "Save and preview");
+  await settle();
+  assert.equal(attempts, 2);
+  assert.equal(failed.session.current.isDirty(), false);
+  assert.ok(failed.target.querySelector(".atlas-modal"));
+  await unmount(dialogs.component);
+  await unmount(failed.component);
+}
 globalThis.setInterval = interval;
 await window.happyDOM.close();
 console.log("Mounted Atlas Studio and export selections passed");

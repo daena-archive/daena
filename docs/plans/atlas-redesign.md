@@ -2,7 +2,9 @@
 
 ## Delivery order
 
-**Next, check what authors would lose if the older renderer went away.**
+For UI priorities, see the [Maps and Studio usability plan](maps-ux.md).
+
+**Before retiring the older renderer, check what authors would lose.**
 Start with a saved map that uses a named range, a linked feature and a
 stored constraint. Compare what the author sees and can
 recover in each view. Keep the compatible export available wherever the

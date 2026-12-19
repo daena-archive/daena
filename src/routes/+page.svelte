@@ -202,7 +202,7 @@ import RelationshipMetadataDialog from "$lib/RelationshipMetadataDialog.svelte";
 import AssetDialog from "$lib/AssetDialog.svelte";
 import ExternalImportDialog from "$lib/ExternalImportDialog.svelte";
 import EntityHoverCard from "$lib/EntityHoverCard.svelte";
-import { confirmDialog, dialogState, promptDialog } from "$lib/dialogs.svelte";
+import { confirmDialog, dialogState, promptDialog, saveDiscardDialog } from "$lib/dialogs.svelte";
 import DialogHost from "$lib/DialogHost.svelte";
 import loreManifestJson from "../../packages/modules/lore/manifest.json";
 import timelineManifestJson from "../../packages/modules/timeline/manifest.json";
@@ -406,6 +406,7 @@ function createLocation(groupId: string): LocationStore {
       return workspaceSectionOrder;
     },
     confirmDialog: (options) => confirmDialog(options),
+    saveDiscardDialog,
     setError: (message) => {
       error = message;
     },
@@ -419,6 +420,15 @@ function createLocation(groupId: string): LocationStore {
     recordShellDeparture: (location) => recordShellDeparture(location, store),
     redirectEntry: (id) => locations.redirectEntry(store, id),
     entrySaved: (id) => locations.entrySaved(store, id),
+    mapLocationSaved: (id) => {
+      for (const pane of locations.all()) {
+        if (pane.selected?.id === id) {
+          void pane.refreshSelectedMapLocations(id).catch((cause) => {
+            error = friendlyError(cause);
+          });
+        }
+      }
+    },
     closePluginWebview: async (pluginId, instanceId) => {
       await runWebviewOperation(() => project.unmountPluginWebview(pluginId, instanceId)).catch(() => {});
     },
@@ -3387,10 +3397,22 @@ async function editMapLocation(location: MapLocation, loc: LocationStore = focus
   }
 }
 
+// A map can already own the other pane. Deliver the action there as well as focusing it.
+function mapDestination(source: LocationStore, mapId: string) {
+  if (!locations.redirectEntry(source, mapId)) return source;
+  const owner = focusedLocation();
+  return owner !== source && owner.currentMapId() === mapId ? owner : null;
+}
+
 async function rebindMapLocation(location: MapLocation, loc: LocationStore = focusedLocation()) {
   if (!loc.selected) return;
   try {
-    await loc.beginMapPick({ kind: "rebind", entityId: loc.selected.id, location, mapEntityId: location.mapEntityId });
+    await mapDestination(loc, location.mapEntityId)?.beginMapPick({
+      kind: "rebind",
+      entityId: loc.selected.id,
+      location,
+      mapEntityId: location.mapEntityId,
+    });
   } catch (cause) {
     error = friendlyError(cause);
   }
@@ -3949,18 +3971,21 @@ async function selectQuickOpenItem(item: QuickOpenItem, intent: OpenIntent = "cu
   await tick();
   const entityId =
     action.kind === "entity" ? action.entityId : action.kind === "map-feature" ? action.mapEntityId : undefined;
-  if (entityId !== undefined && locations.redirectEntry(loc, entityId)) return;
+  if (action.kind === "map-feature") {
+    const target = mapDestination(loc, action.mapEntityId);
+    if (!target) return;
+    if (target !== loc || target.isEditingMap(action.mapEntityId)) {
+      await target.handleMapsNavigation(action);
+      return;
+    }
+  } else if (entityId !== undefined && locations.redirectEntry(loc, entityId)) return;
   const run = async (loc: LocationStore) => {
     if (action.kind === "entity") {
       if (matchedEntity) await loc.selectSearchResult(matchedEntity);
       return;
     }
     if (action.kind === "map-feature") {
-      if (!(await loc.ensureMapEditorOpen(action.mapEntityId))) return;
-      loc.mapFocusLinkId = null;
-      loc.mapFocusFeatureId = null;
-      await tick();
-      loc.mapFocusFeatureId = action.featureId;
+      await loc.handleMapsNavigation(action);
       return;
     }
     if (action.kind === "destination") {
@@ -5304,7 +5329,7 @@ onMount(() => {
     "maps-navigation",
     (event) => {
       const store = event.payload.instanceId == null ? focusedLocation() : focusWebview(event.payload);
-      void store?.handleMapsNavigation(event.payload);
+      if (store) void mapDestination(store, event.payload.mapEntityId)?.handleMapsNavigation(event.payload);
     },
   )
     .then((cleanup) => {

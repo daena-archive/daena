@@ -65,6 +65,7 @@ export type InteractionManager = {
   clearSelection: () => void;
   dispose: () => void;
   currentMode: () => VectorDrawMode;
+  hasSketch: () => boolean;
 };
 
 const DEFAULT_SNAP: SnapOptions = { enabled: true, vertex: true, edge: true, intersection: true };
@@ -121,6 +122,7 @@ export function createInteractionManager(options: {
   let currentMode: VectorDrawMode = "static";
   let activeLayerId = options.getActiveLayerId();
   let draw: Draw | null = null;
+  let drawing = false;
   let snap: Snap | null = null;
   let snapOptions: SnapOptions = { ...DEFAULT_SNAP };
   let measureSketch: Feature<Geometry> | null = null;
@@ -301,6 +303,7 @@ export function createInteractionManager(options: {
   };
 
   const removeDrawingInteractions = () => {
+    drawing = false;
     if (draw) map.removeInteraction(draw);
     if (snap) map.removeInteraction(snap);
     draw = null;
@@ -457,7 +460,14 @@ export function createInteractionManager(options: {
       traceSource: registry.snapSource,
       stopClick: true,
     });
+    draw.on("drawstart", () => {
+      drawing = true;
+    });
+    draw.on("drawabort", () => {
+      drawing = false;
+    });
     draw.on("drawend", (event) => {
+      drawing = false;
       const feature = event.feature as Feature<Geometry>;
       feature.setId(crypto.randomUUID());
       feature.setProperties({
@@ -571,5 +581,6 @@ export function createInteractionManager(options: {
       map.removeLayer(overlayLayer);
     },
     currentMode: () => currentMode,
+    hasSketch: () => drawing || traceStart !== null,
   };
 }

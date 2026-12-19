@@ -203,11 +203,13 @@ function createFixture(overrides = {}) {
     sectionEntityTypes: () => state.entityTypes,
     activeTabEntityTypes: () => undefined,
     confirmDialog: async () => true,
+    saveDiscardDialog: async () => "save",
     setError: record("setError"),
     resetSelectionShellState: record("resetSelectionShellState"),
     recordShellDeparture: record("recordShellDeparture"),
     redirectEntry: () => false,
     entrySaved: () => {},
+    mapLocationSaved: record("mapLocationSaved"),
     closePluginWebview: record("closePluginWebview"),
     dismissSettings: async () => {
       calls.push(["dismissSettings"]);
@@ -2375,18 +2377,52 @@ async function openEntry(fixture, id = "a") {
     store.destroy();
   }
 
-  // Dirty map, and the user declines the save and the discard.
+  // A single choice protects completed edits. A cancelled or failed save keeps the editor open.
   {
-    const fixture = createFixture();
-    const { store } = fixture;
+    const { store, ctx } = createFixture();
     openMap(store);
-    const asked = [];
-    fixture.ctx.confirmDialog = async (dialog) => {
-      asked.push(dialog.title);
+    let calls = 0;
+    let saves = 0;
+    store.vectorSession.registerNativeVectorSession({
+      isDirty: () => true,
+      save: async () => {
+        saves++;
+      },
+      teardown() {},
+    });
+    ctx.confirmDialog = async () => assert.fail("no second confirmation");
+    for (const choice of [null, "discard", "save"]) {
+      ctx.saveDiscardDialog = async (title) => {
+        calls++;
+        assert.match(title, /Save changes/);
+        return choice;
+      };
+      assert.equal(await store.resolveDirtyMapSession(), choice === "discard");
+    }
+    assert.equal(calls, 3);
+    assert.equal(saves, 1);
+    store.destroy();
+  }
+
+  // An unfinished shape cannot be saved by itself or silently discarded.
+  {
+    const { store, ctx } = createFixture();
+    openMap(store);
+    store.mapSaveStates = {};
+    store.vectorSession.registerNativeVectorSession({
+      isDirty: () => false,
+      pendingTask: () => "unfinished shape",
+      save: async () => assert.fail("no finished edits"),
+      teardown() {},
+    });
+    assert.ok(store.hasDirtyMap());
+    ctx.confirmDialog = async ({ message }) => {
+      assert.match(message, /unfinished shape/);
       return false;
     };
     assert.equal(await store.resolveDirtyMapSession(), false);
-    assert.deepEqual(asked, ["Save changes to this map before leaving?", "Discard unsaved map edits?"]);
+    ctx.confirmDialog = async () => true;
+    assert.equal(await store.resolveDirtyMapSession(), true);
     store.destroy();
   }
 
@@ -2398,7 +2434,7 @@ async function openEntry(fixture, id = "a") {
     openMap(store);
     const saves = [];
     let dirty = true;
-    fixture.ctx.confirmDialog = async () => true;
+    fixture.ctx.saveDiscardDialog = async () => "save";
     store.vectorSession.registerNativeVectorSession({
       save: async () => {
         saves.push("save");
@@ -2410,6 +2446,99 @@ async function openEntry(fixture, id = "a") {
     });
     assert.equal(await store.resolveDirtyMapSession(), true);
     assert.deepEqual(saves, ["save"]);
+    store.destroy();
+  }
+
+  // Returning to a map already in use keeps its native session and unsaved edits.
+  {
+    const { store, ctx, project } = createFixture();
+    openMap(store);
+    store.mapsEditorKey = "m";
+    const original = {
+      id: "same-link",
+      mapEntityId: "m",
+      label: "Port",
+      role: "harbor",
+      validity: { from: null, to: null },
+    };
+    project.listMapPins = async () => [{ id: original.id, entityId: "town" }];
+    project.listMapLocations = async () => [original];
+    project.getEntity = async () => entity("town");
+    const writes = [];
+    const refreshed = [];
+    ctx.mapLocationSaved = (id) => refreshed.push(id);
+    project.upsertMapLocation = async (id, location) => writes.push({ id, location });
+    ctx.saveDiscardDialog = async () => assert.fail("same map should not be torn down");
+    let allowed = false;
+    let refreshes = 0;
+    store.vectorSession.registerNativeVectorSession({
+      isDirty: () => true,
+      preparePick: async () => allowed,
+      refreshPins: async () => {
+        refreshes++;
+      },
+      save: () => assert.fail("navigation should not save the map"),
+      teardown: () => assert.fail("navigation should keep the active editor"),
+    });
+    await store.handleMapsNavigation({ mapEntityId: "m", linkId: original.id });
+    assert.equal(store.mapFocusLinkId, original.id);
+    await store.repairMapLink(original.id);
+    assert.equal(store.mapPickPending, null);
+    allowed = true;
+    await store.repairMapLink(original.id);
+    assert.match(store.mapPickNotice, /Rebind/);
+    store.cancelMapPick();
+    const anchor = { kind: "point", point: [0.9, 0.2] };
+    await store.applyMapPick(anchor);
+    assert.deepEqual(writes, []);
+    await store.repairMapLink(original.id);
+    await Promise.all([store.applyMapPick(anchor), store.applyMapPick(anchor)]);
+    assert.deepEqual(writes, [{ id: "town", location: { ...original, anchor } }]);
+    assert.equal(refreshes, 2);
+    assert.deepEqual(refreshed, ["town"]);
+    const delayed = deferred();
+    store.vectorSession.current.refreshPins = () => delayed.promise;
+    const stale = store.handleMapsNavigation({ mapEntityId: "m", linkId: "old" });
+    await store.focusMapTarget("m", { featureId: "new" });
+    delayed.resolve();
+    await stale;
+    assert.equal(store.mapFocusLinkId, null);
+    assert.equal(store.mapFocusFeatureId, "new");
+    // A late lookup for a different map must not replace the pane after a newer target won.
+    const oldMap = deferred();
+    project.getEntity = () => oldMap.promise;
+    const opening = store.handleMapsNavigation({ mapEntityId: "old", linkId: "old-pin" });
+    await store.focusMapTarget("m", { featureId: "newer" });
+    oldMap.resolve({ ...worldMap(), id: "old" });
+    await opening;
+    assert.equal(store.mapFocusFeatureId, "newer");
+    project.getEntity = async () => entity("town");
+    await store.repairMapLink(original.id);
+    ctx.confirmDialog = async () => false;
+    await store.focusMapTarget("m", { featureId: "interrupted" });
+    assert.equal(store.mapFocusFeatureId, null);
+    assert.equal(store.mapPickPending.location.id, original.id);
+    const feature = { kind: "provider-feature", featureId: "new-region" };
+    await store.applyMapPick(feature);
+    assert.equal(writes.length, 1);
+    ctx.confirmDialog = async () => true;
+    store.vectorSession.current.save = async () => {};
+    await store.applyMapPick(feature);
+    assert.equal(writes.length, 1, "a failed save must not link an unsaved feature");
+    assert.ok(store.mapPickPending);
+    // Re-read metadata, and never recreate a location removed in another pane.
+    const renamed = { ...original, label: "New port" };
+    project.listMapLocations = async () => [renamed];
+    store.vectorSession.current.refreshPins = async () => {};
+    await store.applyMapPick(anchor);
+    assert.deepEqual(writes[1].location, { ...renamed, anchor });
+    await store.repairMapLink(original.id);
+    project.listMapLocations = async () => [];
+    await store.applyMapPick(anchor);
+    assert.equal(store.mapPickPending, null);
+    assert.equal(writes.length, 2);
+    assert.ok(store.hasDirtyMap());
+    assert.ok(store.isEditingMap("m"));
     store.destroy();
   }
 
@@ -4036,12 +4165,12 @@ async function openEntry(fixture, id = "a") {
   assert.deepEqual(saved, ["current"]);
   unmountA();
   const answer = deferred();
-  a.ctx.confirmDialog = () => answer.promise;
+  a.ctx.saveDiscardDialog = () => answer.promise;
   const old = mount(a, "old");
   const leave = a.store.resolveDirtyMapSession();
   old();
   mount(a, "new");
-  answer.resolve(true);
+  answer.resolve("save");
   assert.equal(await leave, false, "a delayed dialog must not save the next editor");
   assert.deepEqual(saved, ["current"]);
   a.store.destroy();

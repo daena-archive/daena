@@ -30,7 +30,7 @@ import { reduceTextGenerationEvent } from "$lib/ai/stream";
 import { aiJsonValueSchema, coerceAiFieldValue } from "$lib/fields/values";
 import type { FieldDefinition, ModuleContext, ModuleManifest, UUID } from "../../../packages/module-api/src/index";
 import type { CalendarDefinition } from "../../../packages/modules/timeline/src/calendar";
-import type { confirmDialog } from "$lib/dialogs.svelte";
+import type { confirmDialog, saveDiscardDialog } from "$lib/dialogs.svelte";
 import type { EntityFieldsTabId } from "$lib/shell/entityFields";
 import type { EraContext } from "$lib/modules/chronology";
 import {
@@ -181,6 +181,7 @@ export interface LocationContext {
   /** Every workspace section, in navigation order. */
   readonly workspaceSectionOrder: WorkspaceSection[];
 
+  saveDiscardDialog: typeof saveDiscardDialog;
   confirmDialog(options: ConfirmOptions): Promise<boolean>;
   /** The shell's single error line. */
   setError(message: string): void;
@@ -191,6 +192,7 @@ export interface LocationContext {
   recordShellDeparture(location: ShellLocation): void;
   redirectEntry(entityId: string): boolean;
   entrySaved(entityId: string): void;
+  mapLocationSaved(entityId: string): void;
   closePluginWebview(pluginId: string, instanceId: string): Promise<void>;
   /** Closes the settings or project surface; false if the administration view refuses to leave. */
   dismissSettings(): Promise<boolean>;
@@ -579,6 +581,7 @@ export class LocationStore {
   mapFocusFeatureId = $state<string | null>(null);
   mapSelection = $state<unknown | null>(null);
   mapPickPending = $state<MapPickPending | null>(null);
+  private keepMapAfterPick = false;
   mapPickNotice = $state("");
   mapReconcileNotice = $state("");
 
@@ -1506,7 +1509,8 @@ export class LocationStore {
   }
 
   async refreshSelectedMapLocations(entityId = this.selected?.id) {
-    this.mapLocations = entityId && this.ctx.mapsEnabled() ? await this.ctx.project.listMapLocations(entityId) : [];
+    const locations = entityId && this.ctx.mapsEnabled() ? await this.ctx.project.listMapLocations(entityId) : [];
+    if (this.selected?.id === entityId) this.mapLocations = locations;
   }
 
   clearSelection() {
@@ -2222,6 +2226,9 @@ export class LocationStore {
     this.editorFullscreen = false;
     this.hostView = null;
     this.sandboxView = null;
+    this.clearMapFocus();
+    this.cancelMapPick();
+    this.mapReconcileNotice = "";
     if (pluginId) await this.ctx.closePluginWebview(pluginId, instanceId);
   }
 
@@ -3172,7 +3179,10 @@ export class LocationStore {
       id &&
       this.sandboxView?.renderer === "maps" &&
       this.mapsEditorMode !== "physical" &&
-      (this.mapSaveStates[id]?.status === "dirty" || this.vectorSession.current?.isDirty()),
+      (this.mapPickPending ||
+        this.mapSaveStates[id]?.status === "dirty" ||
+        this.vectorSession.current?.isDirty() ||
+        this.vectorSession.current?.pendingTask?.()),
     );
   }
 
@@ -3195,53 +3205,89 @@ export class LocationStore {
     const mapId = this.currentMapId();
     if (!mapId || !this.hasDirtyMap()) return true;
     const session = this.vectorSession.current;
-    if (
-      await this.ctx.confirmDialog({
-        title: "Save changes to this map before leaving?",
-        message: "Your map has unsaved edits.",
-        confirmLabel: "Save",
-      })
-    ) {
-      try {
-        if (!session || this.vectorSession.current !== session || this.currentMapId() !== mapId) return false;
-        await session.save();
-        return this.vectorSession.current === session && this.currentMapId() === mapId && !this.hasDirtyMap();
-      } catch (cause) {
-        this.ctx.setError(friendlyError(cause));
-        return false;
-      }
+    const pending = this.mapPickPending ? "location pick" : session?.pendingTask?.();
+    const unchanged = () => this.vectorSession.current === session && this.currentMapId() === mapId;
+    if (pending && !session?.isDirty() && this.mapSaveStates[mapId]?.status !== "dirty") {
+      const discard = await this.ctx.confirmDialog({
+        title: "Leave the map?",
+        message: `Leaving discards the ${pending}.`,
+        confirmLabel: "Discard and leave",
+        cancelLabel: "Continue editing",
+        danger: true,
+      });
+      return discard && unchanged() && !session?.isDirty();
     }
-    const discard = await this.ctx.confirmDialog({
-      title: "Discard unsaved map edits?",
-      message: "Choose Cancel to remain in the editor.",
-      confirmLabel: "Discard",
-      danger: true,
-    });
-    return discard && this.vectorSession.current === session && this.currentMapId() === mapId;
+    const choice = await this.ctx.saveDiscardDialog(
+      "Save changes to this map before leaving?",
+      pending
+        ? `Only completed edits can be saved. Leaving discards the ${pending}. Cancel to finish it first.`
+        : "Discard removes all unsaved map edits. Cancel to keep editing.",
+    );
+    if (!unchanged()) return false;
+    if (choice !== "save") return choice === "discard";
+    if (!session) return false;
+    try {
+      await session.save();
+      return unchanged() && !session.isDirty() && this.mapSaveStates[mapId]?.status !== "dirty";
+    } catch (cause) {
+      this.ctx.setError(friendlyError(cause));
+      return false;
+    }
   }
 
   currentMapId() {
     return this.selected?.entity_type === "daena.maps:world-map" ? this.selected.id : null;
   }
 
+  private mapFocusRequest = 0;
+  private mapOpenRequest = 0;
+
+  private async discardMapPick() {
+    const pending = this.mapPickPending;
+    if (!pending) return true;
+    const discard = await this.ctx.confirmDialog({
+      title: "Discard the location pick?",
+      message: "The saved location will stay unchanged.",
+      cancelLabel: "Continue editing",
+      confirmLabel: "Discard",
+      danger: true,
+    });
+    if (!discard || pending !== this.mapPickPending) return false;
+    this.cancelMapPick();
+    return true;
+  }
+
+  async focusMapTarget(mapId: string, target: { linkId?: string; featureId?: string }, refresh = false) {
+    if (!this.isEditingMap(mapId)) return;
+    this.mapOpenRequest++;
+    if (this.mapPickPending && !(await this.discardMapPick())) return;
+    this.clearMapFocus();
+    const request = this.mapFocusRequest;
+    if (refresh && target.linkId) await this.vectorSession.current?.refreshPins?.();
+    await tick();
+    if (request !== this.mapFocusRequest || !this.isEditingMap(mapId)) return;
+    this.mapFocusLinkId = target.linkId ?? null;
+    this.mapFocusFeatureId = target.featureId ?? null;
+  }
+
   clearMapFocus() {
+    this.mapFocusRequest++;
     this.mapFocusLinkId = null;
     this.mapFocusFeatureId = null;
   }
 
   /** Clears the map session. `resetProjectSessionState` on the page calls this. Modes and the provider menu stay. */
   resetMapEditorSession() {
+    this.mapOpenRequest++;
     this.physicalDraft = null;
     this.mapSaveStates = {};
     this.mapsEditorKey = "welcome";
     this.mapReloadCounter = 0;
     this.mapRecoveryBusy = false;
-    this.mapFocusLinkId = null;
-    this.mapFocusFeatureId = null;
+    this.clearMapFocus();
     this.mapSelection = null;
-    this.mapPickPending = null;
+    this.cancelMapPick();
     this.mapReconcileNotice = "";
-    this.mapPickNotice = "";
   }
 
   async createMap(provider: "image" | "vector" | "physical" = "physical") {
@@ -3314,48 +3360,139 @@ export class LocationStore {
     }
   }
 
+  isEditingMap(mapId: string) {
+    return (
+      this.sandboxView?.renderer === "maps" &&
+      this.mapsEditorMode === "vector" &&
+      this.mapsEditorKey === mapId &&
+      this.currentMapId() === mapId
+    );
+  }
+
   async ensureMapEditorOpen(mapEntityId: string): Promise<boolean> {
     if (this.ctx.redirectEntry(mapEntityId)) return false;
+    const request = ++this.mapOpenRequest;
+    if (this.isEditingMap(mapEntityId)) return true;
     const departure = this.currentShellLocation();
-    const map =
-      this.ctx.entities.find((entity) => entity.id === mapEntityId) ?? (await this.ctx.project.getEntity(mapEntityId));
-    if (!map) throw new Error("map-unavailable: choose a saved map first");
-    if (!(await this.flushAutoSave())) throw new Error("Save the current draft before opening the map editor.");
-    if (this.ctx.redirectEntry(mapEntityId)) return false;
+    const selection = this.selectedLoadToken;
+    const current = () => request === this.mapOpenRequest && selection === this.selectedLoadToken;
+    let map = this.ctx.entities.find((entity) => entity.id === mapEntityId && !entity.deleted);
+    if (!map) {
+      const loaded = await this.ctx.project.getEntity(mapEntityId);
+      if (!current()) return false;
+      if (!loaded || loaded.deleted || loaded.entity_type !== "daena.maps:world-map")
+        throw new Error("map-unavailable: choose a saved map first");
+      this.ctx.upsertEntityInCache(loaded);
+      map = loaded;
+    }
     const mapsView = this.ctx.mapsNavigationItem();
-    if (!mapsView || !(await this.canLeaveLanguageSection())) return false;
+    if (!mapsView || map.entity_type !== "daena.maps:world-map")
+      throw new Error("map-unavailable: enable the Maps module to open this location");
+    if (!(await this.flushAutoSave())) throw new Error("Save the current draft before opening the map editor.");
+    if (!current() || this.ctx.redirectEntry(mapEntityId)) return false;
+    if (!(await this.canLeaveLanguageSection()) || !current()) return false;
     // Changing the selection or key can unmount the draft before openPluginView runs.
     if (this.physicalDraft || (this.sandboxView?.renderer === "maps" && this.currentMapId() !== mapEntityId)) {
-      if (!(await this.leavePluginView()) || this.ctx.redirectEntry(mapEntityId)) return false;
+      if (!(await this.resolveDirtyMapSession()) || !current()) return false;
+      await this.releasePluginView();
+      if (!current() || this.ctx.redirectEntry(mapEntityId)) return false;
     }
     this.selected = map;
     this.mapsEditorKey = map.id;
     await this.loadSelectedState(map);
+    if (request !== this.mapOpenRequest || this.currentMapId() !== map.id) return false;
     await this.openPluginView(mapsView, departure);
-    return this.sandboxView?.renderer === "maps" && this.currentMapId() === mapEntityId;
+    return request === this.mapOpenRequest && this.isEditingMap(mapEntityId);
+  }
+
+  cancelMapPick() {
+    this.mapPickPending = null;
+    this.mapPickNotice = "";
+    this.keepMapAfterPick = false;
+  }
+
+  async repairMapLink(linkId: string) {
+    const mapId = this.currentMapId();
+    if (!mapId) return;
+    const request = ++this.mapFocusRequest;
+    try {
+      const pin = (await this.ctx.project.listMapPins(mapId)).find((item) => item.id === linkId);
+      const location =
+        pin &&
+        (await this.ctx.project.listMapLocations(pin.entityId)).find(
+          (item) => item.id === linkId && item.mapEntityId === mapId,
+        );
+      if (request !== this.mapFocusRequest || !this.isEditingMap(mapId)) return;
+      if (!pin || !location)
+        throw new Error("The original link no longer exists. Create a new location from the entity.");
+      await this.beginMapPick({ kind: "rebind", entityId: pin.entityId, location, mapEntityId: mapId });
+    } catch (cause) {
+      this.ctx.setError(friendlyError(cause));
+    }
   }
 
   async beginMapPick(pending: MapPickPending) {
+    const existing = this.isEditingMap(pending.mapEntityId);
     if (!(await this.ensureMapEditorOpen(pending.mapEntityId))) return;
+    if (this.mapPickPending && !(await this.discardMapPick())) return;
+    const request = ++this.mapFocusRequest;
+    const editor = this.vectorSession.current;
+    if (editor?.preparePick && !(await editor.preparePick())) return;
+    if (
+      request !== this.mapFocusRequest ||
+      !this.isEditingMap(pending.mapEntityId) ||
+      (editor && editor !== this.vectorSession.current)
+    )
+      return;
+    this.clearMapFocus();
+    this.keepMapAfterPick = existing;
     this.mapPickPending = pending;
+    this.mapReconcileNotice = "";
     this.mapPickNotice =
       pending.kind === "rebind"
-        ? "Click the map to rebind this location."
-        : "Click for a point, or use Path/Area to draw a route or region.";
+        ? "Rebind location · Click a point or feature to replace the saved target."
+        : "Link location · Click a point or feature to save the link.";
   }
 
   async applyMapPick(anchor: unknown) {
     const pending = this.mapPickPending;
-    this.mapPickPending = null;
-    this.mapPickNotice = "";
-    if (!pending || !anchor) return;
+    if (!pending || !anchor || !this.isEditingMap(pending.mapEntityId)) return;
+    const keepMap = this.keepMapAfterPick;
+    const request = this.mapFocusRequest;
+    const current = () => request === this.mapFocusRequest && this.isEditingMap(pending.mapEntityId);
+    if (this.savingPick === pending) return;
+    this.savingPick = pending;
     try {
-      if (pending.kind === "link") {
-        const entity =
-          this.ctx.entities.find((candidate) => candidate.id === pending.entityId) ??
-          (await this.ctx.project.getEntity(pending.entityId));
-        if (!entity) throw new Error("Choose an entity to link.");
-        const location: MapLocation = {
+      const session = this.vectorSession.current;
+      if (typeof anchor === "object" && "kind" in anchor && anchor.kind === "provider-feature" && session?.isDirty()) {
+        const save = await this.ctx.confirmDialog({
+          title: "Save the map before linking this feature?",
+          message: "A feature link needs saved geometry. This will save all completed map edits.",
+          confirmLabel: "Save and link",
+        });
+        if (!save || !current() || pending !== this.mapPickPending || session !== this.vectorSession.current) return;
+        await session.save();
+        if (session.isDirty() || !current() || pending !== this.mapPickPending) return;
+      }
+      const entity =
+        this.ctx.entities.find((candidate) => candidate.id === pending.entityId) ??
+        (await this.ctx.project.getEntity(pending.entityId));
+      if (!current() || pending !== this.mapPickPending) return;
+      if (!entity) throw new Error("Choose an entity to link.");
+      // The entity can still be edited in another pane while the map is picking.
+      let location: MapLocation;
+      if (pending.kind === "rebind") {
+        const original = (await this.ctx.project.listMapLocations(entity.id)).find(
+          (item) => item.id === pending.location.id && item.mapEntityId === pending.mapEntityId,
+        );
+        if (!current() || pending !== this.mapPickPending) return;
+        if (!original) {
+          this.cancelMapPick();
+          throw new Error("The original link was removed. Create a new location from the entity.");
+        }
+        location = { ...original, anchor };
+      } else {
+        location = {
           id: crypto.randomUUID(),
           mapEntityId: pending.mapEntityId,
           role: pending.role,
@@ -3363,43 +3500,31 @@ export class LocationStore {
           anchor,
           validity: { from: null, to: null },
         };
-        await this.ctx.project.upsertMapLocation(entity.id, location);
-        const departure = this.currentShellLocation();
-        if (!(await this.leavePluginView())) return;
-        this.ctx.recordShellDeparture(departure);
-        this.section =
-          entity.entity_type === "daena.timeline:event" ||
-          entity.entity_type === "daena.timeline:encounter" ||
-          entity.entity_type === "daena.timeline:era" ||
-          entity.entity_type === "daena.timeline:calendar"
-            ? "timeline"
-            : "lore";
-        await this.selectEntity(entity, false);
-        this.mapLocations = await this.ctx.project.listMapLocations(entity.id);
-      } else {
-        await this.ctx.project.upsertMapLocation(pending.entityId, { ...pending.location, anchor });
-        const entity =
-          this.ctx.entities.find((candidate) => candidate.id === pending.entityId) ??
-          (await this.ctx.project.getEntity(pending.entityId));
-        if (entity) {
-          const departure = this.currentShellLocation();
-          if (!(await this.leavePluginView())) return;
-          this.ctx.recordShellDeparture(departure);
-          this.section =
-            entity.entity_type === "daena.timeline:event" ||
-            entity.entity_type === "daena.timeline:encounter" ||
-            entity.entity_type === "daena.timeline:era" ||
-            entity.entity_type === "daena.timeline:calendar"
-              ? "timeline"
-              : "lore";
-          await this.selectEntity(entity, false);
-          this.mapLocations = await this.ctx.project.listMapLocations(entity.id);
-        }
       }
+      this.cancelMapPick();
+      await this.ctx.project.upsertMapLocation(entity.id, location);
+      this.ctx.mapLocationSaved(entity.id);
+      if (!current()) return;
+      if (keepMap) {
+        this.mapReconcileNotice = "Location saved.";
+        await this.vectorSession.current?.refreshPins?.();
+        return;
+      }
+      const departure = this.currentShellLocation();
+      if (!(await this.leavePluginView())) return;
+      this.ctx.recordShellDeparture(departure);
+      this.section = entity.entity_type?.startsWith("daena.timeline:") ? "timeline" : "lore";
+      await this.selectEntity(entity, false);
+      const locations = await this.ctx.project.listMapLocations(entity.id);
+      if (this.selected?.id === entity.id) this.mapLocations = locations;
     } catch (cause) {
       this.ctx.setError(friendlyError(cause));
+    } finally {
+      if (this.savingPick === pending) this.savingPick = null;
     }
   }
+
+  private savingPick: MapPickPending | null = null;
 
   async openMapEntityFromLink(entityId: string) {
     if (this.ctx.redirectEntry(entityId)) return;
@@ -3449,34 +3574,14 @@ export class LocationStore {
   }
 
   /** Body of the page's `maps-navigation` listener. The listener itself stays on the page. */
-  async handleMapsNavigation(payload: { mapEntityId: string; linkId?: string }) {
-    if (this.ctx.redirectEntry(payload.mapEntityId)) return;
+  async handleMapsNavigation(payload: { mapEntityId: string; linkId?: string; featureId?: string }) {
     try {
-      let map = this.ctx.entities.find((entity) => entity.id === payload.mapEntityId && !entity.deleted) ?? null;
-      if (!map) {
-        const loaded = await this.ctx.project.getEntity(payload.mapEntityId);
-        if (loaded && !loaded.deleted) {
-          this.ctx.upsertEntityInCache(loaded);
-          map = loaded;
-        }
+      if (this.isEditingMap(payload.mapEntityId)) {
+        if (payload.linkId || payload.featureId) await this.focusMapTarget(payload.mapEntityId, payload, true);
+        return;
       }
-      const item = this.ctx.mapsNavigationItem();
-      if (!map || !item) throw new Error("map-unavailable: enable the Maps module to open this location");
-      if (!(await this.flushAutoSave())) return;
-      if (!(await this.canLeaveLanguageSection())) return;
-      const departure = this.currentShellLocation();
-      if (!(await this.leavePluginView()) || this.ctx.redirectEntry(map.id)) return;
-      this.selected = map;
-      this.mapsEditorKey = map.id;
-      await this.loadSelectedState(map);
-      await this.openPluginView(item, departure);
-      const linkId = payload.linkId ?? null;
-      // openPluginView clears focus; also re-assert when already on the same map so
-      // the vector editor retries focus after pins load.
-      this.mapFocusLinkId = null;
-      this.mapFocusFeatureId = null;
-      await tick();
-      this.mapFocusLinkId = linkId;
+      if (!(await this.ensureMapEditorOpen(payload.mapEntityId))) return;
+      if (payload.linkId || payload.featureId) await this.focusMapTarget(payload.mapEntityId, payload);
     } catch (cause) {
       this.ctx.setError(friendlyError(cause));
     }
@@ -3498,6 +3603,7 @@ export class LocationStore {
     if (mapEntityId) this.mapSaveStates[mapEntityId] = { status, detail };
     if (status === "saved" && mapEntityId) {
       void this.ctx.refreshAfterEntityMutation({ entityId: mapEntityId }).then(() => {
+        if (this.currentMapId() !== mapEntityId) return;
         const map = this.ctx.entities.find((entity) => entity.id === mapEntityId && !entity.deleted);
         if (map) {
           this.selected = map;
@@ -3524,10 +3630,7 @@ export class LocationStore {
       const pickDetail = detail as { anchor?: unknown } | null;
       void this.applyMapPick(pickDetail?.anchor ?? null);
     }
-    if (status === "pick-cancelled") {
-      this.mapPickPending = null;
-      this.mapPickNotice = "";
-    }
+    if (status === "pick-cancelled") this.cancelMapPick();
     if (status === "open-entity") {
       const openDetail = detail as { entityId?: string } | null;
       if (openDetail?.entityId) void this.openMapEntityFromLink(openDetail.entityId);

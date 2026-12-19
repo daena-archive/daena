@@ -289,6 +289,14 @@ layers, authored GeoJSON, links, and view changes are validated before any part
 is committed. A stale revision changes no canonical data. The complete local
 draft remains available for retry or recovery export after a conflict.
 
+Leaving a changed map offers **Save**, **Discard** and **Cancel** together.
+Cancel keeps the editor open. Save leaves only after the completed edits
+are saved. An unfinished shape, selection or pick cannot be saved with the
+map. The departure prompt identifies it so the author can return and finish
+it. If only a temporary task is pending, the choices are to continue or
+discard it. After a conflict, reloading the saved map requires confirmation
+because it replaces the local draft.
+
 ## Detach for editing
 
 Generated physical geometry is not directly editable because it is a derived
@@ -390,6 +398,48 @@ world requires a fresh view. Physical features and generated detail remain
 read-only. Drawing, naming, editing and saving overlays follow the shared
 Maps authoring rules. Unsaved edits remain separate from a print.
 
+### Editing in Studio
+
+The map name, save status, Undo, Redo and **Save map** stay visible across
+Studio tabs. **Ready** describes rendering. A ready map can still contain
+unsaved edits. Map shortcuts apply to the focused Studio pane. Undo in a
+name field belongs to that field.
+
+Draw shows the target layer and tools above layer settings. A hidden
+overlay can be shown in this view. A locked overlay must be unlocked in
+Physical map before drawing on it. Visibility choices in Studio apply to
+that pane and its export. Edit and save overlay defaults in Physical map.
+
+The active tool explains what the next click will do. For example, switching
+from Polygon to Inspect before placing a vertex immediately restores point
+inspection. With an unfinished shape, Studio asks whether to continue or
+discard it. The same protection applies to landmass selections, a picked
+route start and location links. Discarding a task leaves completed edits
+intact. Finish or cancel the task to use map history, save or export.
+
+If the map has unsaved changes, opening export or linking an edited region
+to a Place offers to save all completed map edits first. Cancelling or a
+failed save leaves the draft in the editor and stops the requested action.
+
+### Moving between Studio and Physical map
+
+Each pane keeps its own view. Switching between Studio and Physical map
+carries the geographic centre and zoom across, subject to the destination's
+zoom and latitude limits. The projections can show different areas near
+the poles. Studio keeps the original inspection coordinates even when
+its Web Mercator camera cannot reach the selected latitude. Returning
+to Studio restores its style, season, epoch and layer choices. Physical
+map keeps its own epoch. If the two epochs differ, shorelines and features
+can differ at the same coordinates.
+
+Completed edits belong to the open map and survive a view switch or an
+Atlas retry. An unfinished drawing in either view requires a choice to
+continue or discard it before switching. Drawing over visible physical
+features saves only the authored geometry. If Studio cannot open or
+refresh a session, Retry requests a fresh view. Physical map and Back
+remain available. A late result from the abandoned view cannot replace
+the current one. A failed point reading can be retried independently.
+
 ### Layers and inspection
 
 Imagery, Elevation, Political and Antique allow independent control of
@@ -482,6 +532,23 @@ a linked entity preserves geometry and surfaces an unresolved link that can be
 repaired. Map-local and project search may index feature names, semantic types,
 layer names, safe text properties, and linked entity names. Opening a result
 reveals the map, layer, feature, and inspector context.
+
+**Show on map** and feature search use the pane already editing that map
+when available. A point opens at its stored coordinates. An authored
+feature uses its current geometry. Studio can reveal an overlay for
+inspection without editing its saved visibility. For a resolved physical
+claim whose geometry is unavailable, the saved location gives geographic
+context. An unresolved link offers **Rebind location** and stays unchanged
+until the author chooses a replacement. If links cannot be read, retry
+the lookup before deciding whether a link needs repair.
+
+Picking a location uses Physical map on generated worlds so the author can
+choose a point or feature. Cancel or Escape ends the pick without writing.
+Rebinding updates the existing location and keeps its identity, role, label
+and validity. Picking a feature on a changed map offers to save the edits
+before linking. Declining or failing to save keeps the pick open. A location
+removed in another pane during the pick stays removed. An inspection or
+a switch between views never creates a link.
 
 ### Timeline and calendars
 
@@ -677,6 +744,8 @@ The selection must say which epoch it came from.
 
 ## Future work
 
+The [Maps and Studio usability plan](../plans/maps-ux.md) prioritizes
+editing, saving, navigation and workspace layout after world creation.
 The [Atlas roadmap](../plans/atlas-redesign.md#atlas-and-studio-priorities)
 tracks compatibility, desktop verification and the physical editor.
 The [physical-world roadmap](../plans/PHYSICAL_WORLD_ROADMAP.md) covers

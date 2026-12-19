@@ -3,8 +3,10 @@
 Phase 1 covers [opening entries and searching collections](../ui/UI_UX.md#opening-entries-and-searching-collections)
 and [returning from Lore to Tree](../ui/UI_UX.md#lore). Phase 2 covers
 [workspace layout and editor controls](../ui/UI_UX.md#workspace-layout) and
-[Quick Open to the side](../ui/UI_UX.md#side-by-side-tabs). Phase 3 remains
-open for W7–W10.
+[Quick Open to the side](../ui/UI_UX.md#side-by-side-tabs). Phase 3 covers
+[empty collections and creation](../ui/UI_UX.md#contextual-new),
+[relationship discovery](../ui/UI_UX.md#inspector) and
+[archive recovery](../ui/UI_UX.md#collection-rows) (W7–W10).
 Keep the existing two tab groups, independent
 histories, resizable columns, visual theme and keyboard shortcuts.
 
@@ -94,10 +96,16 @@ Check the [existing folding rule](../ui/TABS.md#narrow-windows) separately.
    and long manuscripts. Keep the [workspace view](../../src/lib/location/LocationView.svelte)
    and [local layout preferences](../../src/lib/shell/workbench-persistence.ts)
    independent of the native editor lifetime.
-3. **Simplify the surrounding tasks** (W7–W10). Reuse the shared creation,
-   fields and lifecycle controls. Repeat the walkthrough without a guide
-   using keyboard alone, then pointer alone. Confirm a newly created person
-   can be linked and restored without losing the manuscript.
+3. **Simplify the surrounding tasks** (W7–W10). The macOS walkthrough covered
+   empty Lore, Timeline, Houses and Writing, the template gallery, recent work,
+   a parent link from the collapsed preview, and focus return from both
+   dialogs. Archiving the only match returned to search. Quick Open and
+   Restore worked by keyboard after the notification expired. Archiving
+   another row by pointer kept the manuscript visible and moved focus to
+   the next name. Both the text and link survived reopening. Repeat the full
+   sequence separately by keyboard and pointer without a guide. Include
+   hovering and focusing the notification, cancelling confirmation, and
+   checking pagination at and just above a page of outline roots.
 
 ### Release gates
 
@@ -129,7 +137,9 @@ Check the [existing folding rule](../ui/TABS.md#narrow-windows) separately.
   showing “Loading plugin view…” beside an editable Lore entry. Two subsequent
   cold starts restored both texts without a manual pane change. Check both
   foreground and background launches in a packaged build and investigate
-  any delayed native mount.
+  any delayed native mount. Also reproduce after closing and reopening a
+  project with the Lore group active. In development, closing the Lore
+  group revealed the saved manuscript after Writing stayed on the loader.
 
 The walkthrough covered a small project on one Mac. Validate large collections,
 long manuscripts, zoom, screen readers, Windows and Linux before generalizing.

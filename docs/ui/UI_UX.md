@@ -80,8 +80,17 @@ Optimistic-concurrency failures use the machine code `revision-conflict`.
 
 ### Contextual New
 
-The global New action (rail / ⌘N) remains the full template gallery. Workspace
-headers default as follows:
+Home puts **Recently updated** ahead of the project counts and workspace
+directory. A new project with enabled workspaces offers **New entry** there.
+Without a workspace, open Extensions to enable one.
+
+The global New action (rail / ⌘N) opens the full template gallery. A collection
+with no entries offers one contextual action in the empty state. Once populated,
+the action moves to the header. Lore and Timeline also offer **All templates**.
+The guide button remains available on first use without a competing automatic
+tour in an empty collection.
+
+The contextual action names the type it creates.
 
 | Workspace      | Default New                                             |
 | -------------- | ------------------------------------------------------- |
@@ -111,6 +120,17 @@ The overflow must not steal the row’s primary selection action. Its accessible
 name includes the entity name (for example `Actions for Aria`). Permanent delete
 is absent.
 
+After Archive, focus follows the refreshed list to the row at the same
+position, the preceding row at the end, or search when no rows remain.
+Closing the last document tab keeps its workspace collection and search.
+When another tab takes over, its own location takes precedence.
+
+Hovering over or focusing the **View Archive** notification pauses its timer.
+After dismissal, use Quick Open → **Open Archive** or Project → Archive.
+Restore returns the entry to search and moves focus to the next available
+Restore button or the Archive heading. Resolve or cancel a pending confirmation
+before closing or switching projects. Permanent deletion stays in Project Center.
+
 ## Inspector
 
 The inspector pane keeps general info and Details (properties, chronology, and
@@ -131,7 +151,10 @@ the modal and keeps the current tab when that tab still applies.
 
 Relationship fields are grouped by the module that defines them (Lore, Houses,
 Maps, Timeline, Language), not by the current workspace. Groups with no links
-start collapsed. Field order stays put when a link is added so the picker does
+start collapsed and preview up to three field names, followed by a count of
+any additional fields. Edit actions identify the field and linked entry.
+Closing the fields dialog returns focus to the chip or button that opened it.
+Field order stays put when a link is added so the picker does
 not jump. Expanding a group keeps it open while editing. Era links stay in
 Details → Chronology.
 
@@ -245,6 +268,12 @@ description explain the workspace. Wiki, World graph, Chronology and Tree keep t
 beside the title in their own bars.
 
 ### Workspace layout
+
+Before a selection in Lore, Writing, Timeline or Houses collections, the list
+fills the group and Details waits for a selection. A search with no results
+offers **Clear search**, which keeps type filters and returns focus to search.
+Previous and Next appear only when results span multiple pages. A manuscript
+outline pages by roots and counts all manuscripts in the heading.
 
 Each tab group uses its own available width. Its header has compact icons
 for the list (**Manuscripts** or **Entries**), **Details** where supported,

@@ -1829,8 +1829,10 @@ for (const outcome of ["committed", "rejected", "competitor"]) {
   store.resizeWorkbenchPane("inspector", 25);
   const before = storage.get(workbenchLayoutStorageKey("lore"));
   const visible = () => [store.layout.collection, !store.layout.covered, store.layout.inspector];
-  store.setPanelWidth(760);
-  assert.deepEqual(visible(), [true, false, false], "compact starts on the list when empty");
+  for (const width of [1181, 761, 760]) {
+    store.setPanelWidth(width);
+    assert.deepEqual(visible(), [true, false, false], "no selection shows just the list at every width");
+  }
   const entry = store.ctx.entities[0];
   await store.selectEntity(entry, true);
   assert.deepEqual(visible(), [false, true, false]);

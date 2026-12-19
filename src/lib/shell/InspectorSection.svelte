@@ -5,6 +5,7 @@ import { ChevronRight } from "@lucide/svelte";
 interface Props {
   title: string;
   count?: number;
+  preview?: string;
   open?: boolean;
   nested?: boolean;
   /** Keep the author's expand/collapse choice instead of resetting when `open` changes. */
@@ -12,7 +13,7 @@ interface Props {
   children: Snippet;
 }
 
-let { title, count, open = true, nested = false, sticky = false, children }: Props = $props();
+let { title, preview, count, open = true, nested = false, sticky = false, children }: Props = $props();
 // svelte-ignore state_referenced_locally -- sticky groups keep this first `open` until remount
 let expanded = $state(open);
 
@@ -24,7 +25,9 @@ $effect(() => {
 <details class="inspector-group" class:nested bind:open={expanded}>
   <summary>
     <ChevronRight size={14} strokeWidth={1.8} aria-hidden="true" />
-    <strong>{title}</strong>
+    <div>
+      <strong>{title}</strong>{#if preview && !expanded}<small>{preview}</small>{/if}
+    </div>
     {#if count !== undefined}<span>{count}</span>{/if}
   </summary>
   <div class="inspector-group-body">{@render children()}</div>
@@ -62,6 +65,12 @@ $effect(() => {
   font-size: 10px;
   letter-spacing: 0.08em;
   text-transform: uppercase;
+}
+.inspector-group summary small {
+  display: block;
+  padding: 2px 0 6px;
+  overflow-wrap: anywhere;
+  font-size: 11px;
 }
 .inspector-group summary span {
   min-width: 20px;

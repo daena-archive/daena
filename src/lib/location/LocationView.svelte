@@ -40,6 +40,7 @@ import {
 import { shellHistoryBack, type ShellLocation, type ShellNavigationHistory } from "$lib/navigation/history";
 import { openIntent, type OpenIntent } from "$lib/navigation/open-intent";
 import {
+  collectionPageRange,
   type WorkspaceCollectionTab,
   type LanguagePane,
   type WorkspaceSection,
@@ -355,7 +356,7 @@ interface Props {
     archiveEntity: (
       target: Entity,
       options?: { skipConfirm?: boolean; returnFocus?: HTMLElement | null },
-    ) => Promise<void>;
+    ) => Promise<boolean>;
     archiveSelected: () => Promise<void>;
     reloadEntityEditFromServer: () => Promise<void>;
     upsertEntityInCache: (entity: Entity) => void;
@@ -474,6 +475,15 @@ function mapConflictDetail(detail: unknown): { path?: string } {
 }
 
 let searching = $derived(Boolean(loc.collectionQuery.textSearch.trim()));
+let noMatches = $derived(searching && !loc.collectionLoading && !loc.collectionError && !loc.collectionPage.total);
+let firstEntry = $derived(
+  !loc.selected &&
+    !searching &&
+    !loc.collectionQuery.excludedTypes.length &&
+    !loc.collectionLoading &&
+    !loc.collectionError &&
+    workspace.collectionIsEmpty(),
+);
 let searchFocused = $state(false);
 let activeMatch = $derived(searchFocused ? loc.searchMatch : null);
 let selectedTypeHidden = $derived(
@@ -1352,87 +1362,91 @@ function observePanel(panel: HTMLElement) {
           class="quiet-button"
           onclick={() => void administration.importPortableCheckpoint()}>Review portable files</button>
       </div>{/if}
-    {#if !loc.mapSurfaceOpen}
-      {#snippet workspaceHeaderActions()}
-        {#if loc.section === "maps"}<div class="map-provider-create">
-            <button
-              class="primary-button"
-              type="button"
-              aria-haspopup="menu"
-              aria-expanded={loc.mapProviderMenuOpen === "header"}
-              onclick={() => (loc.mapProviderMenuOpen = loc.mapProviderMenuOpen === "header" ? null : "header")}
-              >Create map</button>
-            {#if loc.mapProviderMenuOpen === "header"}<div class="map-provider-menu" role="menu">
-                <div class="map-provider-row">
-                  <button type="button" role="menuitem" onclick={() => void loc.createMap("physical")}
-                    >Generate physical world</button
-                  ><span class="map-help-wrapper"
-                    ><button type="button" class="map-help" aria-label="Help for Generate physical world">?</button
-                    ><span class="map-help-tooltip" role="tooltip"
-                      >Create a whole world from scratch — continents, oceans, climate and hazards are generated. The
-                      base world can't be edited directly; copy any part you want to change into an editable layer.</span
-                    ></span>
-                </div>
-                <div class="map-provider-row">
-                  <button type="button" role="menuitem" onclick={() => void loc.createMap("vector")}
-                    >Import vector map</button
-                  ><span class="map-help-wrapper"
-                    ><button type="button" class="map-help" aria-label="Help for Import vector map">?</button><span
-                      class="map-help-tooltip"
-                      role="tooltip"
-                      >Import a GeoJSON file. Draw places, borders and routes as shapes you can edit.</span
-                    ></span>
-                </div>
-                <div class="map-provider-row">
-                  <button type="button" role="menuitem" onclick={() => void loc.createMap("image")}
-                    >Import image map</button
-                  ><span class="map-help-wrapper"
-                    ><button type="button" class="map-help" aria-label="Help for Import image map">?</button><span
-                      class="map-help-tooltip"
-                      role="tooltip"
-                      >Use any picture (PNG, JPG, SVG) as a background and draw your map on top of it.</span
-                    ></span>
-                </div>
-              </div>{/if}
-          </div>
-        {:else if loc.section === "writing" && loc.writingView === "manuscripts"}
-          <div class="heading-create-group" role="group" aria-label="Create">
-            <button
-              class="primary-button"
-              type="button"
-              aria-label={`${ENTITY_ACTIONS.new} ${workspace.createLabel()}`}
-              onclick={navigation.openContextualCreate}
-              ><span style="display:inline-flex;vertical-align:middle" aria-hidden="true"
-                ><Plus size={14} strokeWidth={1.8} /></span>
-              {ENTITY_ACTIONS.new}</button>
-            {#if loc.selected && isManuscriptType(loc.selected.entity_type)}
-              <button
-                class="quiet-button"
-                type="button"
-                aria-label={ENTITY_ACTIONS.newInManuscript}
-                onclick={navigation.openNewManuscriptInSelected}>{ENTITY_ACTIONS.newInManuscript}</button>
-            {/if}
-          </div>
-        {:else if loc.section === "houses"}
-          <div class="heading-create-group" role="group" aria-label="Create">
-            <button
-              class="primary-button"
-              type="button"
-              aria-label={ENTITY_ACTIONS.newHouse}
-              onclick={navigation.openNewHouse}>{ENTITY_ACTIONS.newHouse}</button>
-          </div>
-        {:else}
+    {#snippet workspaceHeaderActions()}
+      {#if loc.section === "maps"}<div class="map-provider-create">
           <button
             class="primary-button"
             type="button"
-            data-guide="workspace-new"
+            aria-haspopup="menu"
+            aria-expanded={loc.mapProviderMenuOpen === "header"}
+            onclick={() => (loc.mapProviderMenuOpen = loc.mapProviderMenuOpen === "header" ? null : "header")}
+            >Create map</button>
+          {#if loc.mapProviderMenuOpen === "header"}<div class="map-provider-menu" role="menu">
+              <div class="map-provider-row">
+                <button type="button" role="menuitem" onclick={() => void loc.createMap("physical")}
+                  >Generate physical world</button
+                ><span class="map-help-wrapper"
+                  ><button type="button" class="map-help" aria-label="Help for Generate physical world">?</button><span
+                    class="map-help-tooltip"
+                    role="tooltip"
+                    >Create a whole world from scratch — continents, oceans, climate and hazards are generated. The base
+                    world can't be edited directly; copy any part you want to change into an editable layer.</span
+                  ></span>
+              </div>
+              <div class="map-provider-row">
+                <button type="button" role="menuitem" onclick={() => void loc.createMap("vector")}
+                  >Import vector map</button
+                ><span class="map-help-wrapper"
+                  ><button type="button" class="map-help" aria-label="Help for Import vector map">?</button><span
+                    class="map-help-tooltip"
+                    role="tooltip">Import a GeoJSON file. Draw places, borders and routes as shapes you can edit.</span
+                  ></span>
+              </div>
+              <div class="map-provider-row">
+                <button type="button" role="menuitem" onclick={() => void loc.createMap("image")}
+                  >Import image map</button
+                ><span class="map-help-wrapper"
+                  ><button type="button" class="map-help" aria-label="Help for Import image map">?</button><span
+                    class="map-help-tooltip"
+                    role="tooltip">Use any picture (PNG, JPG, SVG) as a background and draw your map on top of it.</span
+                  ></span>
+              </div>
+            </div>{/if}
+        </div>
+      {:else if loc.section === "writing" && loc.writingView === "manuscripts"}
+        <div class="heading-create-group" role="group" aria-label="Create">
+          <button
+            class="primary-button"
+            type="button"
             aria-label={`${ENTITY_ACTIONS.new} ${workspace.createLabel()}`}
             onclick={navigation.openContextualCreate}
             ><span style="display:inline-flex;vertical-align:middle" aria-hidden="true"
               ><Plus size={14} strokeWidth={1.8} /></span>
-            {ENTITY_ACTIONS.new}</button>
+            {ENTITY_ACTIONS.new}
+            {workspace.createLabel()}</button>
+          {#if loc.selected && isManuscriptType(loc.selected.entity_type)}
+            <button
+              class="quiet-button"
+              type="button"
+              aria-label={ENTITY_ACTIONS.newInManuscript}
+              onclick={navigation.openNewManuscriptInSelected}>{ENTITY_ACTIONS.newInManuscript}</button>
+          {/if}
+        </div>
+      {:else if loc.section === "houses"}
+        <div class="heading-create-group" role="group" aria-label="Create">
+          <button
+            class="primary-button"
+            type="button"
+            aria-label={ENTITY_ACTIONS.newHouse}
+            onclick={navigation.openNewHouse}>{ENTITY_ACTIONS.newHouse}</button>
+        </div>
+      {:else}
+        <button
+          class="primary-button"
+          type="button"
+          data-guide="workspace-new"
+          aria-label={`${ENTITY_ACTIONS.new} ${workspace.createLabel()}`}
+          onclick={navigation.openContextualCreate}
+          ><span style="display:inline-flex;vertical-align:middle" aria-hidden="true"
+            ><Plus size={14} strokeWidth={1.8} /></span>
+          {ENTITY_ACTIONS.new}
+          {workspace.createLabel()}</button>
+        {#if loc.section === "lore" || loc.section === "timeline"}
+          <button type="button" class="quiet-button" onclick={navigation.toggleCreateForm}>All templates</button>
         {/if}
-      {/snippet}
+      {/if}
+    {/snippet}
+    {#if !loc.mapSurfaceOpen}
       {#snippet workbenchPaneToggles()}
         {@const listLabel = loc.section === "writing" && loc.writingView === "manuscripts" ? "Manuscripts" : "Entries"}
         <div class="workbench-pane-toggles" role="group" aria-label="Workbench panes">
@@ -1485,7 +1499,7 @@ function observePanel(panel: HTMLElement) {
         description={workspaceHeadingDescription()}
         nav={workspaceViewNavShown ? workspaceViewSwitcher : undefined}
         layout={workbenchPaneToggles}
-        actions={workspaceHeaderActions}
+        actions={firstEntry ? undefined : workspaceHeaderActions}
         onGuide={loc.section === "lore"
           ? () => (loc.loreGuideHint += 1)
           : loc.section === "timeline"
@@ -1591,7 +1605,7 @@ function observePanel(panel: HTMLElement) {
         </div>
       {/snippet}
       {#snippet collectionItems()}
-        {#if selectedTypeHidden || outsideResults || (!loc.collectionLoading && workspace.collectionIsEmpty() && loc.collectionQuery.excludedTypes.length)}
+        {#if !noMatches && (selectedTypeHidden || outsideResults || (!loc.collectionLoading && workspace.collectionIsEmpty() && loc.collectionQuery.excludedTypes.length))}
           <div class="filter-notice">
             {#if selectedTypeHidden}The selected type is filtered out.
             {:else if outsideResults}The open entry is outside these results.
@@ -1608,16 +1622,23 @@ function observePanel(panel: HTMLElement) {
             class="collection-loading"
             role="status">
             Loading {collectionLabel()}…
-          </div>{:else if workspace.collectionIsEmpty() && !loc.collectionQuery.excludedTypes.length}
+          </div>{:else if noMatches}
+          <EntityEmptyState
+            title={`No ${collectionLabel()} match that search.`}
+            message="Try a different name or clear the search.">
+            {#snippet actions()}
+              <button
+                type="button"
+                class="quiet-button"
+                onclick={() => {
+                  loc.setCollectionSearch("");
+                  loc.collectionPaneElement?.querySelector("input")?.focus();
+                }}>Clear search</button>
+            {/snippet}
+          </EntityEmptyState>
+        {:else if !loc.collectionError && workspace.collectionIsEmpty() && !loc.collectionQuery.excludedTypes.length}
           {#if loc.section === "maps"}
-            <EntityEmptyState
-              title={loc.collectionQuery.textSearch
-                ? `No ${collectionLabel()} match that search.`
-                : `No ${collectionLabel()} yet.`}
-              message={loc.collectionQuery.textSearch
-                ? "Try another search or create something new."
-                : "Create a map through an installed map integration."}
-              maps>
+            <EntityEmptyState title="No maps yet." message="Create a map through an installed map integration." maps>
               {#snippet actions()}
                 <div class="empty-create-actions">
                   <button
@@ -1668,14 +1689,9 @@ function observePanel(panel: HTMLElement) {
             </EntityEmptyState>
           {:else}
             <EntityEmptyState
-              title={loc.collectionQuery.textSearch
-                ? `No ${collectionLabel()} match that search.`
-                : `No ${collectionLabel()} yet.`}
-              message={loc.collectionQuery.textSearch
-                ? "Try another search or create something new."
-                : `Create your first ${workspace.createLabel()} to begin building this collection.`}
-              createLabel={workspace.createLabel()}
-              onCreate={navigation.openContextualCreate} />
+              title={`No ${collectionLabel()} yet.`}
+              message={`Create your first ${workspace.createLabel()} to begin building this collection.`}
+              actions={firstEntry ? workspaceHeaderActions : undefined} />
           {/if}{:else if workspace.manuscriptStructureMode()}
           {#if loc.manuscriptOutlineTruncated}<p class="collection-loading" role="status">
               Outline includes the first {MANUSCRIPT_OUTLINE_CAP} manuscripts.
@@ -1702,6 +1718,7 @@ function observePanel(panel: HTMLElement) {
               <button
                 type="button"
                 class="collection-item-main"
+                data-collection-id={entity.id}
                 onclick={(event) => void navigation.openEntityWithIntent(entity, openIntent(event, workspace.isMac()))}
                 onauxclick={(event) => {
                   if (event.button === 1) void navigation.openEntityWithIntent(entity, "new-tab");
@@ -1724,7 +1741,7 @@ function observePanel(panel: HTMLElement) {
                 onOpenInNewTab={() => navigation.openEntityWithIntent(entity, "new-tab")}
                 onOpenToSide={() => navigation.openEntityWithIntent(entity, "side")}
                 onEditIdentity={() => void entityActions.openEntityEditDialog(entity)}
-                onArchive={() => void entityActions.archiveEntity(entity)}
+                onArchive={() => entityActions.archiveEntity(entity)}
                 contextHost=".collection-item" />
             </div>
           {/snippet}
@@ -1759,12 +1776,13 @@ function observePanel(panel: HTMLElement) {
                   pluginId={groupIcon.pluginId}
                   size={16}
                   box={22} /><strong>{group.label}</strong><small>{group.count}</small></button
-              >{#if loc.expandedGroups.has(group.type)}{#each group.entities as entity}{@const rowIcon =
+              >{#if loc.expandedGroups.has(group.type)}{#each group.entities as entity (entity.id)}{@const rowIcon =
                     workspace.iconForEntityType(entity.entity_type)}
                   <div class:selected={loc.selected?.id === entity.id} class="collection-item">
                     <button
                       type="button"
                       class="collection-item-main"
+                      data-collection-id={entity.id}
                       onclick={(event) =>
                         void navigation.openEntityWithIntent(entity, openIntent(event, workspace.isMac()))}
                       onauxclick={(event) => {
@@ -1789,11 +1807,11 @@ function observePanel(panel: HTMLElement) {
                       onOpenInNewTab={() => navigation.openEntityWithIntent(entity, "new-tab")}
                       onOpenToSide={() => navigation.openEntityWithIntent(entity, "side")}
                       onEditIdentity={() => void entityActions.openEntityEditDialog(entity)}
-                      onArchive={() => void entityActions.archiveEntity(entity)}
+                      onArchive={() => entityActions.archiveEntity(entity)}
                       onOpenTree={() => void navigation.openHouseTree(entity)}
                       contextHost=".collection-item" />
                   </div>{/each}{/if}
-            </div>{/each}{:else}{#each loc.collectionPage.items as entity}{@const rowIcon = workspace.iconForEntityType(
+            </div>{/each}{:else}{#each loc.collectionPage.items as entity (entity.id)}{@const rowIcon = workspace.iconForEntityType(
               entity.entity_type,
             )}
             <div
@@ -1803,6 +1821,7 @@ function observePanel(panel: HTMLElement) {
               <button
                 type="button"
                 class="collection-item-main"
+                data-collection-id={entity.id}
                 onclick={(event) => void navigation.openEntityWithIntent(entity, openIntent(event, workspace.isMac()))}
                 onauxclick={(event) => {
                   if (event.button === 1) void navigation.openEntityWithIntent(entity, "new-tab");
@@ -1826,45 +1845,29 @@ function observePanel(panel: HTMLElement) {
                 onOpenInNewTab={() => navigation.openEntityWithIntent(entity, "new-tab")}
                 onOpenToSide={() => navigation.openEntityWithIntent(entity, "side")}
                 onEditIdentity={() => void entityActions.openEntityEditDialog(entity)}
-                onArchive={() => void entityActions.archiveEntity(entity)}
+                onArchive={() => entityActions.archiveEntity(entity)}
                 onOpenTree={() => void navigation.openHouseTree(entity)}
                 contextHost=".collection-item" />
             </div>{/each}{/if}
       {/snippet}
       {#snippet collectionFooter()}
-        {#if workspace.manuscriptStructureMode() && manuscriptOutlinePage().total > 0}<nav
-            class="collection-pagination"
-            aria-label="Collection pages">
+        {@const outline = workspace.manuscriptStructureMode() ? manuscriptOutlinePage() : null}
+        {@const page = outline ?? loc.collectionPage}
+        {@const loading = outline ? loc.manuscriptOutlineLoading : loc.collectionLoading}
+        {@const range = collectionPageRange(page, loc.collectionQuery.pageSize)}
+        {#if range}
+          <nav class="collection-pagination" aria-label="Collection pages">
             <button
               type="button"
-              disabled={loc.collectionQuery.page === 0 || loc.manuscriptOutlineLoading}
-              onclick={() => (loc.collectionQuery.page = Math.max(0, loc.collectionQuery.page - 1))}>Previous</button
-            ><span
-              >{manuscriptOutlinePage().offset + 1}–{Math.min(
-                manuscriptOutlinePage().offset + manuscriptOutlinePage().items.length,
-                manuscriptOutlinePage().total,
-              )} of {manuscriptOutlinePage().total}</span
-            ><button
-              type="button"
-              disabled={!manuscriptOutlinePage().hasMore || loc.manuscriptOutlineLoading}
-              onclick={() => (loc.collectionQuery.page += 1)}>Next</button>
-          </nav>{:else if workspace.collectionResult().total > 0}<nav
-            class="collection-pagination"
-            aria-label="Collection pages">
+              disabled={loc.collectionQuery.page === 0 || loading}
+              onclick={() => (loc.collectionQuery.page = Math.max(0, loc.collectionQuery.page - 1))}>Previous</button>
+            <span>{range}</span>
             <button
               type="button"
-              disabled={loc.collectionQuery.page === 0 || loc.collectionLoading}
-              onclick={() => (loc.collectionQuery.page = Math.max(0, loc.collectionQuery.page - 1))}>Previous</button
-            ><span
-              >{loc.collectionPage.offset + 1}–{Math.min(
-                loc.collectionPage.offset + loc.collectionPage.items.length,
-                loc.collectionPage.total,
-              )} of {loc.collectionPage.total}</span
-            ><button
-              type="button"
-              disabled={!loc.collectionPage.has_more || loc.collectionLoading}
+              disabled={!(outline?.hasMore ?? loc.collectionPage.has_more) || loading}
               onclick={() => (loc.collectionQuery.page += 1)}>Next</button>
-          </nav>{/if}
+          </nav>
+        {/if}
       {/snippet}
       <CollectionPane
         kicker={collectionKicker()}
@@ -2118,7 +2121,7 @@ function observePanel(panel: HTMLElement) {
                         busy={loc.entityMutation.busy}
                         disabled={loc.selectedLoading || projectDiagnostics.length > 0}
                         dangerClass="archive-command"
-                        onArchive={() => void entityActions.archiveSelected()} />
+                        onArchive={() => entityActions.archiveSelected()} />
                     </EntryActions>
                   </div>{/if}
                 <StatusSummary
@@ -2621,9 +2624,11 @@ function observePanel(panel: HTMLElement) {
                               <button
                                 class="quiet-button relationship-details-button"
                                 type="button"
-                                aria-label={`Edit details for ${relationship.relationship_type} to ${inspector.relationshipTargetName(relationship, definition)}`}
-                                onclick={() => inspector.openRelationshipMetadata(relationship)}
-                                ><Pencil size={16} strokeWidth={1.8} aria-hidden="true" /></button>
+                                aria-label={`Edit ${definition.label} details for ${inspector.relationshipTargetName(relationship, definition)}`}
+                                onclick={(event) => {
+                                  event.currentTarget.focus();
+                                  inspector.openRelationshipMetadata(relationship);
+                                }}><Pencil size={16} strokeWidth={1.8} aria-hidden="true" /></button>
                             {/if}
                             <button
                               class="quiet-button relationship-remove-button"
@@ -2638,7 +2643,15 @@ function observePanel(panel: HTMLElement) {
                 </section>{/snippet}
               {#each inspector.groupedInspectorRelationships() as group (`${inspectedEntity?.id ?? ""}:${group.moduleId}`)}
                 {@const groupCount = inspector.relationshipGroupLinkCount(group.fields)}
-                <InspectorSection title={group.moduleName} count={groupCount} open={groupCount > 0} sticky>
+                <InspectorSection
+                  title={group.moduleName}
+                  preview={group.fields
+                    .slice(0, 3)
+                    .map((field) => field.label)
+                    .join(", ") + (group.fields.length > 3 ? ` +${group.fields.length - 3}` : "")}
+                  count={groupCount}
+                  open={groupCount > 0}
+                  sticky>
                   {#each group.fields as definition (definition.key)}{@render inspectorRelationshipField(
                       definition,
                     )}{/each}

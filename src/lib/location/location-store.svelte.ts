@@ -508,11 +508,12 @@ export class LocationStore {
     }
     const panel = this.openPanel;
     const browsing = this.layoutMode === "browse" || !prefs.content;
-    const listOnly = !panel && (browsing || (compact && !this.selected));
+    const needsList = !this.selected && (compact || (this.section !== "maps" && this.section !== "language"));
+    const listOnly = !panel && (browsing || needsList);
     const covered = panel ? compact || browsing : listOnly;
     const normal = !panel && !listOnly && !this.layoutMode;
     const collection = panel === "collection" || listOnly || (normal && !compact && prefs.collection);
-    const inspector = panel === "inspector" || (normal && wide && prefs.inspector);
+    const inspector = !!this.selected && (panel === "inspector" || (normal && wide && prefs.inspector));
     return { collection, inspector, covered, wide, compact, resizable: wide && !covered };
   });
 
@@ -780,7 +781,7 @@ export class LocationStore {
               })
               .then((result) => {
                 if (request !== this.collectionRequest) return;
-                if (page > 0 && result.items.length === 0 && result.total > 0) {
+                if (page > 0 && result.items.length === 0) {
                   this.collectionQuery.page = Math.max(0, Math.ceil(result.total / limit) - 1);
                   return;
                 }

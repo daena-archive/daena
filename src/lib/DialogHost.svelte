@@ -48,7 +48,9 @@ function settle(value: boolean | string | null) {
   const focused = lastFocused;
   lastFocused = null;
   window.requestAnimationFrame(() => {
-    if (focused instanceof HTMLElement && focused.isConnected) focused.focus();
+    // A completed action may already have focused the replacement row or heading.
+    if (document.activeElement === document.body && focused instanceof HTMLElement && focused.isConnected)
+      focused.focus();
   });
 }
 

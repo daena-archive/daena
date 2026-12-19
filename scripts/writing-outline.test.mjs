@@ -21,6 +21,7 @@ import {
   WRITING_FEATURES,
   WRITING_PART_OF,
 } from "../src/lib/writing/outline.ts";
+import { collectionCountLabel, collectionPageRange } from "../src/lib/modules/workspace.ts";
 import { contributedRelationshipFields } from "../src/lib/modules/contributed-fields.ts";
 
 const series = { id: "series", name: "The Cycle", entity_type: "daena.writing:manuscript" };
@@ -82,6 +83,20 @@ assert.equal(outlineRole(nested[0].children[0], true), "book");
 assert.equal(outlineRole(nested[0].children[0].children[0], true), "chapter");
 assert.equal(outlineRole(flat[0], false), "manuscript");
 assert.equal(outlineRoleLabel(nested[0], false), "Series");
+
+assert.equal(collectionCountLabel(0, "entries"), "0 entries");
+assert.equal(collectionCountLabel(1, "entries"), "1 entry");
+assert.equal(collectionCountLabel(1, "manuscripts"), "1 manuscript");
+assert.equal(collectionCountLabel(2, "reference pages"), "2 reference pages");
+const roots = [...nested, ...flat];
+for (const total of [0, 1, 2, 3]) {
+  const expected = total <= 2 ? null : "1–2 of 3";
+  const page = { total, offset: 0, items: roots.slice(0, Math.min(total, 2)) };
+  assert.equal(collectionPageRange(page, 2), expected);
+  const outline = paginateOutlineRoots(roots.slice(0, total), 0, 2);
+  assert.equal(collectionPageRange(outline, 2), expected, "descendants do not create another page");
+}
+assert.equal(collectionPageRange(paginateOutlineRoots(roots, 1, 2), 2), "3–3 of 3");
 
 const paged = paginateOutlineRoots(nested, 0, 1);
 assert.deepEqual(

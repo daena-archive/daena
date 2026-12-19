@@ -82,6 +82,11 @@ assert.match(
 const prepare = between(page, "async function prepareProjectClose(", "\n}\n");
 assert.match(
   prepare,
+  /if \(dialogState\.open \|\| .*\) return false;/,
+  "resolve pending confirmations before changing projects",
+);
+assert.match(
+  prepare,
   /const refusal = await locations\.guard\(\);[\s\S]*?if \(refusal\) \{[\s\S]*?return false;[\s\S]*?persistShellTabs\(\);/,
 );
 assert.match(

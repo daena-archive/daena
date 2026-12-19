@@ -106,7 +106,7 @@ assert.match(rowActions, /ENTITY_ACTIONS\.openTree/);
 assert.match(rowActions, /archiveConfirmOptions/);
 assert.match(
   shell,
-  /if \(options\?\.removed && options\.entityId\) \{\s*removeEntityFromCache\(options\.entityId\);\s*await locations\.entryRemoved\(options\.entityId, homeNewTab\(\)\);/,
+  /if \(options\?\.removed && options\.entityId\) \{\s*removeEntityFromCache\(options\.entityId\);\s*await locations\.entryRemoved\(options\.entityId, options\.replacement \?\? homeNewTab\(\)\);/,
 );
 assert.match(
   shell,
@@ -127,7 +127,11 @@ assert.match(
 );
 assert.match(rowActions, /position:\s*fixed/);
 assert.match(rowActions, /touch-target-min/);
-assert.match(rowActions, /document\.contains\(triggerEl\)/);
+assert.match(
+  rowActions,
+  /!archived && focused && triggerEl && document\.contains\(triggerEl\)/,
+  "successful archive leaves focus to the refreshed collection",
+);
 assert.match(archiveAction, /archiveConfirmOptions/);
 assert.match(archiveAction, /entityName/);
 assert.match(mutationStatus, /conflictReload/);
@@ -151,6 +155,10 @@ assert.doesNotMatch(overview, /Archive language/);
 
 assert.match(archivePanel, /Delete permanently/);
 assert.match(archivePanel, /Restore/);
+assert.match(shell, /location: \{ \.\.\.current, entityId: null \}/, "archive keeps the last tab's collection");
+assert.match(shell, /command: "archive"/);
+assert.match(shell, /lifecycleToastHovered \|\| lifecycleToastFocused/);
+assert.doesNotMatch(locationView, /Edit details for \$\{relationship\.relationship_type\}/);
 assert.doesNotMatch(shell + locationView, /Delete permanently/);
 
 const openIdx = rowActions.indexOf("ENTITY_ACTIONS.open}");

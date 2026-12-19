@@ -181,6 +181,17 @@ function groupByType(
     .sort((a, b) => a.label.localeCompare(b.label));
 }
 
+export function collectionCountLabel(count: number, plural: string) {
+  const singular = plural === "entries" ? "entry" : plural.replace(/s$/, "");
+  return `${count} ${count === 1 ? singular : plural}`;
+}
+
+/** Both flat rows and paginated outline roots use the same range. */
+export function collectionPageRange(page: { total: number; offset: number; items: readonly unknown[] }, size: number) {
+  if (page.total <= size) return null;
+  return `${page.offset + 1}–${Math.min(page.offset + page.items.length, page.total)} of ${page.total}`;
+}
+
 /** Convert an already-filtered backend page into presentation groups. */
 export function presentCollectionPage(
   page: EntityPage,

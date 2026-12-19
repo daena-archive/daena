@@ -76,7 +76,7 @@ function sectionIcon(section: WorkspaceSection) {
       <p>Continue recent work, enter a workspace, or preserve the project with a snapshot.</p>
     </div>
     <div class="project-home-actions">
-      {#if workspaces.length > 0}
+      {#if workspaces.length > 0 && (activeEntityCount || recents.length)}
         <button type="button" class="primary-button" onclick={onNewEntry}
           ><Plus size={14} strokeWidth={1.8} aria-hidden="true" /> New</button>
       {/if}
@@ -87,18 +87,53 @@ function sectionIcon(section: WorkspaceSection) {
     </div>
   </div>
 
+  {#if recents.length}
+    <section class="project-home-section" aria-labelledby="recent-work-title">
+      <div class="project-home-section-heading">
+        <div>
+          <span class="panel-kicker">CONTINUE</span>
+          <h2 id="recent-work-title">Recently updated</h2>
+        </div>
+        <small>Across every enabled workspace.</small>
+      </div>
+      <div class="project-home-recents">
+        {#each recents as recent}
+          <button type="button" class="project-home-recent" onclick={() => onOpenEntity(recent.entity)}>
+            <EntityGlyph
+              icon={recent.icon}
+              iconColor={recent.iconColor}
+              pluginId={recent.pluginId}
+              size={14}
+              box={30} />
+            <span>
+              <strong>{recent.entity.name}</strong>
+              <small>{recent.typeLabel} · {recent.updatedLabel}</small>
+            </span>
+            <Clock3 class="project-home-card-icon" size={14} strokeWidth={1.8} aria-hidden="true" />
+          </button>
+        {/each}
+      </div>
+    </section>
+  {:else if workspaces.length && !activeEntityCount}
+    <div class="project-home-empty">
+      <strong>Create your first entry</strong>
+      <p>Choose a template to start writing or building your world.</p>
+      <button type="button" class="primary-button" onclick={onNewEntry}>New entry</button>
+    </div>
+  {/if}
+
   <div class="project-home-stats" aria-label="Project summary">
     <div>
       <strong>{activeEntityCount}</strong>
-      <span>active entries</span>
+      <span>active {activeEntityCount === 1 ? "entry" : "entries"}</span>
     </div>
     <div>
       <strong>{workspaces.length}</strong>
-      <span>enabled workspaces</span>
+      <span>enabled {workspaces.length === 1 ? "workspace" : "workspaces"}</span>
     </div>
     <div class:attention={snapshotChangeCount > 0}>
       <strong>{snapshotChangeCount}</strong>
-      <span>snapshot-ready changes</span>
+      <span>snapshot-ready {snapshotChangeCount === 1 ? "change" : "changes"}</span>
     </div>
   </div>
 
@@ -128,40 +163,6 @@ function sectionIcon(section: WorkspaceSection) {
             </span>
             <span class="project-home-workspace-count">{workspace.count}</span>
             <ChevronRight class="project-home-card-icon" size={15} strokeWidth={1.8} aria-hidden="true" />
-          </button>
-        {/each}
-      </div>
-    {/if}
-  </section>
-
-  <section class="project-home-section" aria-labelledby="recent-work-title">
-    <div class="project-home-section-heading">
-      <div>
-        <span class="panel-kicker">CONTINUE</span>
-        <h2 id="recent-work-title">Recently updated</h2>
-      </div>
-      <small>Across every enabled workspace.</small>
-    </div>
-    {#if recents.length === 0}
-      <div class="project-home-empty">
-        <strong>This project is ready for its first entry</strong>
-        <p>Create something new or choose a workspace to see its empty state and guidance.</p>
-      </div>
-    {:else}
-      <div class="project-home-recents">
-        {#each recents as recent}
-          <button type="button" class="project-home-recent" onclick={() => onOpenEntity(recent.entity)}>
-            <EntityGlyph
-              icon={recent.icon}
-              iconColor={recent.iconColor}
-              pluginId={recent.pluginId}
-              size={14}
-              box={30} />
-            <span>
-              <strong>{recent.entity.name}</strong>
-              <small>{recent.typeLabel} · {recent.updatedLabel}</small>
-            </span>
-            <Clock3 class="project-home-card-icon" size={14} strokeWidth={1.8} aria-hidden="true" />
           </button>
         {/each}
       </div>

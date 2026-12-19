@@ -7,7 +7,7 @@ export type QuickOpenAction =
   | { kind: "map-feature"; mapEntityId: string; featureId: string }
   | { kind: "destination"; destination: string }
   | { kind: "create"; templateKey: string }
-  | { kind: "command"; command: "template-gallery" | "snapshots" | "settings" | "plugins" };
+  | { kind: "command"; command: "template-gallery" | "archive" | "snapshots" | "settings" | "plugins" };
 
 export interface QuickOpenItem {
   id: string;

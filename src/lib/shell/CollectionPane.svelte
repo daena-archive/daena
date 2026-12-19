@@ -1,6 +1,6 @@
 <script lang="ts">
 import type { Snippet } from "svelte";
-import type { CollectionViewMode } from "$lib/modules/workspace";
+import { collectionCountLabel, type CollectionViewMode } from "$lib/modules/workspace";
 
 interface Props {
   kicker: string;
@@ -44,7 +44,9 @@ let {
   class="collection-panel panel-surface"
   aria-label={`${label} collection`}>
   <div class="panel-heading">
-    <div><span class="panel-kicker">{kicker}</span><strong>{count} {label}</strong></div>
+    <div>
+      <span class="panel-kicker">{kicker}</span><strong>{collectionCountLabel(count, label)}</strong>
+    </div>
     <div class="view-mode-toggle">
       <button
         type="button"

@@ -7,6 +7,7 @@ let {
   guideId,
   stepsFor,
   active = true,
+  autoStart = true,
   resumeToken = "",
   hintNonce = 0,
   onPrimary,
@@ -14,6 +15,7 @@ let {
   guideId: string;
   stepsFor: (mode: GuideMode) => GuideStep[];
   active?: boolean;
+  autoStart?: boolean;
   resumeToken?: string;
   hintNonce?: number;
   onPrimary?: (step: GuideStep) => void | Promise<void>;
@@ -48,7 +50,7 @@ $effect(() => {
   }
   if (booted) return;
   booted = true;
-  if (!isGuideDismissed(guideId)) {
+  if (autoStart && !isGuideDismissed(guideId)) {
     mode = "tour";
     index = 0;
     open = true;

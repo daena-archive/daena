@@ -39,7 +39,7 @@ let {
   onOpenToSide?: () => void | Promise<void>;
   onOpenInNewTab?: () => void | Promise<void>;
   onEditIdentity: () => void | Promise<void>;
-  onArchive: () => void | Promise<void>;
+  onArchive: () => Promise<boolean>;
   onOpenTree?: () => void | Promise<void>;
   onOpenIn?: () => void | Promise<void>;
   /** Selector of an ancestor of the row that also opens this menu on right-click, for example ".collection-item". */
@@ -147,15 +147,13 @@ async function runArchive() {
     return;
   }
   archiveBusy = true;
+  let archived = false;
   try {
-    await onArchive();
+    archived = await onArchive();
   } finally {
     archiveBusy = false;
-    // Successful archive unmounts this row; the shell moves focus to the next control.
-    // On failure the trigger remains mounted, so restore focus here.
-    queueMicrotask(() => {
-      if (focused && triggerEl && document.contains(triggerEl)) triggerEl.focus();
-    });
+    // A successful refresh may still be waiting for its filtered rows.
+    if (!archived && focused && triggerEl && document.contains(triggerEl)) triggerEl.focus();
   }
 }
 

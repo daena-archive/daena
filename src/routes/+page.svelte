@@ -530,7 +530,8 @@ function createLocation(groupId: string): LocationStore {
 }
 type LifecycleToast = { message: string; actionLabel?: string; onAction?: () => void };
 let lifecycleToast = $state<LifecycleToast | null>(null);
-let lifecycleToastTimer = 0;
+let lifecycleToastHovered = $state(false);
+let lifecycleToastFocused = $state(false);
 let modules = $state<InstalledModule[]>([]);
 let globalQuery = $state("");
 let quickOpenOpen = $state(false);
@@ -741,18 +742,18 @@ function showToast(message: string) {
   error = message;
 }
 function showLifecycleToast(toast: LifecycleToast) {
-  if (lifecycleToastTimer) window.clearTimeout(lifecycleToastTimer);
   lifecycleToast = toast;
-  lifecycleToastTimer = window.setTimeout(() => {
-    lifecycleToast = null;
-    lifecycleToastTimer = 0;
-  }, toastDurationMs);
 }
 function dismissLifecycleToast() {
-  if (lifecycleToastTimer) window.clearTimeout(lifecycleToastTimer);
-  lifecycleToastTimer = 0;
   lifecycleToast = null;
+  lifecycleToastHovered = false;
+  lifecycleToastFocused = false;
 }
+$effect(() => {
+  if (!lifecycleToast || lifecycleToastHovered || lifecycleToastFocused) return;
+  const timer = window.setTimeout(dismissLifecycleToast, toastDurationMs);
+  return () => window.clearTimeout(timer);
+});
 $effect(() => {
   if (!error) return;
   const timeout = window.setTimeout(() => {
@@ -1100,10 +1101,10 @@ function iconForCreateOption(option: CreateOption): { icon: IconRef; pluginId: s
 function selectedCreateOption() {
   return createOptions().find((option) => option.key === selectedCreateKey) ?? null;
 }
-function defaultCreateOption(options: CreateOption[]) {
+function defaultCreateOption(options: CreateOption[], loc: LocationStore = focusedLocation()) {
   const moduleId = workspaceModuleId(loc.section);
   const tabTypes =
-    loc.section === "timeline" || loc.section === "writing" ? (activeCollectionTab()?.entityTypes ?? []) : null;
+    loc.section === "timeline" || loc.section === "writing" ? (activeCollectionTab(loc.section, loc)?.entityTypes ?? []) : null;
   return (
     options.find(
       (option) => option.module.id === moduleId && (tabTypes ? tabTypes.includes(option.template.entityType) : true),
@@ -2123,7 +2124,7 @@ function inactiveTabPresentation(tab: ShellTab) {
 }
 
 function createLabel(loc: LocationStore = focusedLocation()) {
-  if (loc.section === "lore") return "entry";
+  if (loc.section === "lore") return defaultCreateOption(createOptions(), loc)?.template.name.toLowerCase() ?? "entry";
   if (loc.section === "language") return "language";
   if (loc.section === "maps") return "map";
   if (loc.section === "houses") return "house";
@@ -2952,11 +2953,11 @@ $effect(() => {
 });
 
 /** Patch one entity (or drop it) and re-query the current collection page/counts. */
-async function refreshAfterEntityMutation(options?: { entityId?: string; removed?: boolean }) {
+async function refreshAfterEntityMutation(options?: { entityId?: string; removed?: boolean; replacement?: NewTab }) {
   let affectedEntity = options?.entityId ? entities.find((entity) => entity.id === options.entityId) : undefined;
   if (options?.removed && options.entityId) {
     removeEntityFromCache(options.entityId);
-    await locations.entryRemoved(options.entityId, homeNewTab());
+    await locations.entryRemoved(options.entityId, options.replacement ?? homeNewTab());
   } else if (options?.entityId) {
     try {
       const loaded = await project.getEntity(options.entityId);
@@ -3355,7 +3356,8 @@ async function hideWebviews(stores: LocationStore[]) {
 
 /** Guard both groups, including a folded editor, before the overlay hides a Language prompt. */
 async function prepareProjectClose(): Promise<boolean> {
-  if (shellNavigationBusy || projectTransitionBusy || closingWebviews) return false;
+  // A confirmation (including Restore) belongs to the project that opened it.
+  if (dialogState.open || shellNavigationBusy || projectTransitionBusy || closingWebviews) return false;
   shellNavigationBusy = true;
   let approved = false;
   try {
@@ -4016,6 +4018,14 @@ function quickOpenItems(): QuickOpenItem[] {
       action: { kind: "command", command: "template-gallery" },
     },
     {
+      id: "command:archive",
+      category: "Commands",
+      label: "Open Archive",
+      description: "Review and restore archived entries",
+      keywords: ["restore", "archived", "recover"],
+      action: { kind: "command", command: "archive" },
+    },
+    {
       id: "command:snapshots",
       category: "Commands",
       label: "Open Snapshots",
@@ -4103,7 +4113,7 @@ async function selectQuickOpenItem(item: QuickOpenItem, intent: OpenIntent = "cu
     if (action.kind === "command" && action.command === "template-gallery") openCreationMenu();
   };
   if (action.kind === "command" && action.command !== "template-gallery") {
-    if (action.command === "snapshots") await openProjectCenterTab("snapshots");
+    if (action.command === "snapshots" || action.command === "archive") await openProjectCenterTab(action.command);
     else if (action.command === "plugins") await openProjectCenterTab("extensions");
     else await openSettingsTab();
     return;
@@ -4265,24 +4275,42 @@ async function renameSelected() {
   return openEntityEditDialog();
 }
 
+// A filtered collection refresh can finish after the archive guard releases the panel.
+let archiveFocus = $state.raw<{ tab: string; index: number; previous: Element | null } | null>(null);
+$effect(() => {
+  const pending = archiveFocus;
+  if (!pending || loc.collectionLoading || loc.manuscriptOutlineLoading) return;
+  archiveFocus = null;
+  void tick().then(() => {
+    if (activeTab(shellTabs).id !== pending.tab || modalOverlayOpen) return;
+    if (document.activeElement !== document.body && document.activeElement !== pending.previous) return;
+    const rows = loc.collectionListElement?.querySelectorAll<HTMLElement>("[data-collection-id]");
+    const row = rows?.[Math.min(pending.index, rows.length - 1)];
+    (row ?? loc.collectionPaneElement?.querySelector("input"))?.focus();
+  });
+});
+
 async function archiveEntity(
   target: Entity,
   options?: { skipConfirm?: boolean; returnFocus?: HTMLElement | null },
   loc: LocationStore = focusedLocation(),
 ) {
-  if (shellNavigationBusy || projectTransitionBusy || projectDiagnostics.length > 0) return;
+  if (shellNavigationBusy || projectTransitionBusy || projectDiagnostics.length > 0) return false;
+  const section = loc.section;
+  const rows = loc.collectionListElement?.querySelectorAll<HTMLElement>("[data-collection-id]");
+  const index = Array.from(rows ?? []).findIndex((row) => row.dataset.collectionId === target.id);
   shellNavigationBusy = true;
   try {
     const archived = await locations.withArchiveGuard(loc, target.id, () => commitArchive(target, loc));
     await tick();
-    if (options?.returnFocus && document.contains(options.returnFocus)) options.returnFocus.focus();
-    else if (archived) {
-      const destination = focusedLocation();
-      const nextFocus =
-        destination.collectionListElement?.querySelector<HTMLElement>(".collection-item-main, .row-actions-trigger") ??
-        destination.collectionPaneElement?.querySelector<HTMLElement>("button, [href], input");
-      nextFocus?.focus();
+    if (!archived) {
+      options?.returnFocus?.focus();
+    } else if (loc === focusedLocation() && loc.section === section && loc.layout.collection && loc.collectionPaneElement) {
+      archiveFocus = { tab: activeTab(shellTabs).id, index, previous: document.activeElement };
+    } else {
+      focusTabControl(activeTab(shellTabs).id);
     }
+    return archived;
   } finally {
     shellNavigationBusy = false;
   }
@@ -4306,7 +4334,18 @@ async function commitArchive(target: Entity, loc: LocationStore) {
   // Toast is the success signal for archive; do not leave a lingering Saved chrome.
   loc.entityMutation.reset();
   if (isTimelineEventEntity(target.entity_type)) notifyProfileTimelineChanged(target.id);
-  await refreshAfterEntityMutation({ entityId: target.id, removed: true });
+  // If the archived document was the last tab, keep its collection and search.
+  const current = loc.currentShellLocation();
+  const replacement: NewTab | undefined =
+    current.kind === "workspace" && current.entityId === target.id
+      ? {
+          id: crypto.randomUUID(),
+          location: { ...current, entityId: null },
+          title: workspaceSectionLabel(current.section),
+          icon: { kind: "section", section: current.section },
+        }
+      : undefined;
+  await refreshAfterEntityMutation({ entityId: target.id, removed: true, replacement });
   showLifecycleToast({
     message: archivedToastMessage(result.value),
     actionLabel: ENTITY_ACTIONS.viewArchive,
@@ -4320,7 +4359,7 @@ async function commitArchive(target: Entity, loc: LocationStore) {
 
 async function archiveSelected(loc: LocationStore = focusedLocation()) {
   if (!loc.selected) return;
-  return archiveEntity(
+  await archiveEntity(
     loc.selected,
     {
       returnFocus: document.activeElement instanceof HTMLElement ? document.activeElement : null,
@@ -5160,6 +5199,8 @@ async function reviewPluginCapabilities(plugin: PluginAdminEntry) {
   );
 }
 function resetProjectSessionState() {
+  dismissLifecycleToast();
+  archiveFocus = null;
   try {
     revokeAllResolvedAssetUrls();
   } catch {}
@@ -6640,6 +6681,10 @@ function panelId(group: ShellTabGroup) {
       </div>{/if}
     {#if lifecycleToast}<div
         class="toast lifecycle-toast"
+        onpointerenter={() => (lifecycleToastHovered = true)}
+        onpointerleave={() => (lifecycleToastHovered = false)}
+        onfocusin={() => (lifecycleToastFocused = true)}
+        onfocusout={() => (lifecycleToastFocused = false)}
         class:toast-left={shownWebviews.length > 0}
         role="status"
         aria-live="polite">
@@ -6722,6 +6767,7 @@ function panelId(group: ShellTabGroup) {
 {#if ready}
   <HostGuide
     guideId={LORE_GUIDE_ID}
+    autoStart={!!loc.selected || (!loc.collectionLoading && loc.collectionPage.total > 0)}
     active={loc.section === "lore" && !loc.showSettings && !loc.projectHomeOpen}
     resumeToken={loc.selected?.id ?? ""}
     hintNonce={loc.loreGuideHint}
@@ -6735,6 +6781,7 @@ function panelId(group: ShellTabGroup) {
     onPrimary={handleLoreGuidePrimary} />
   <HostGuide
     guideId={TIMELINE_GUIDE_ID}
+    autoStart={!!loc.selected || (!loc.collectionLoading && loc.collectionPage.total > 0)}
     active={loc.section === "timeline" && !loc.showSettings && !loc.projectHomeOpen}
     resumeToken={loc.selected?.id ?? ""}
     hintNonce={loc.timelineGuideHint}

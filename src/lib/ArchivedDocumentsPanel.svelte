@@ -1,6 +1,6 @@
 <script lang="ts">
 import { Archive, RotateCcw, Trash2 } from "@lucide/svelte";
-import { onMount } from "svelte";
+import { onMount, tick } from "svelte";
 import { confirmDialog } from "$lib/dialogs.svelte";
 import { formatRuntimeTimestampLabel } from "$lib/date";
 import { project, type Entity } from "$lib/project/client";
@@ -45,6 +45,15 @@ async function loadArchived() {
   }
 }
 
+let heading: HTMLElement;
+let list = $state<HTMLElement>();
+
+async function focusAfterRemoval(index: number) {
+  await tick();
+  const buttons = list?.querySelectorAll<HTMLButtonElement>(".quiet-button");
+  (buttons?.[Math.min(index, buttons.length - 1)] ?? heading)?.focus();
+}
+
 async function restoreEntry(entry: Entity) {
   if (busyId) return;
   if (
@@ -56,12 +65,14 @@ async function restoreEntry(entry: Entity) {
   )
     return;
 
+  const index = items.indexOf(entry);
   busyId = entry.id;
   try {
     await project.restoreEntity(entry.id, { expectedRevision: entry.revision });
     items = items.filter((item) => item.id !== entry.id);
     onToast?.(`"${entry.name}" restored.`);
     onChanged?.();
+    void focusAfterRemoval(index);
   } catch (cause) {
     onToast?.(cause instanceof Error ? cause.message : String(cause));
   } finally {
@@ -81,12 +92,14 @@ async function purgeEntry(entry: Entity) {
   )
     return;
 
+  const index = items.indexOf(entry);
   busyId = entry.id;
   try {
     await project.purgeEntity(entry.id, { expectedRevision: entry.revision });
     items = items.filter((item) => item.id !== entry.id);
     onToast?.(`"${entry.name}" deleted permanently.`);
     onChanged?.();
+    void focusAfterRemoval(index);
   } catch (cause) {
     onToast?.(cause instanceof Error ? cause.message : String(cause));
   } finally {
@@ -95,6 +108,7 @@ async function purgeEntry(entry: Entity) {
 }
 
 onMount(() => {
+  heading.focus();
   void loadArchived();
 });
 </script>
@@ -103,7 +117,7 @@ onMount(() => {
   <span class="heading-icon"><Archive size={17} /></span>
   <div>
     <span class="kicker">ARCHIVE</span>
-    <h2>Archived entries</h2>
+    <h2 bind:this={heading} tabindex="-1">Archived entries</h2>
     <p>Entries archived from the workspace are kept here until you restore or permanently delete them.</p>
   </div>
 </div>
@@ -115,7 +129,7 @@ onMount(() => {
     <p class="archive-empty">No archived entries.</p>
   </section>
 {:else}
-  <section class="archive-list" aria-label="Archived entries">
+  <section bind:this={list} class="archive-list" aria-label="Archived entries">
     {#each items as entry (entry.id)}
       <article class="archive-row">
         <div class="archive-copy">
@@ -123,10 +137,18 @@ onMount(() => {
           <small>{typeLabel(entry.entity_type)} · Archived {formatRuntimeTimestampLabel(entry.updated_at)}</small>
         </div>
         <div class="action-row">
-          <button type="button" class="quiet-button" disabled={busyId !== null} onclick={() => void restoreEntry(entry)}
-            ><RotateCcw size={14} /> Restore</button>
-          <button type="button" class="danger-button" disabled={busyId !== null} onclick={() => void purgeEntry(entry)}
-            ><Trash2 size={14} /> Delete permanently</button>
+          <button
+            type="button"
+            class="quiet-button"
+            aria-label={`Restore ${entry.name}`}
+            disabled={busyId !== null}
+            onclick={() => void restoreEntry(entry)}><RotateCcw size={14} /> Restore</button>
+          <button
+            type="button"
+            class="danger-button"
+            aria-label={`Delete ${entry.name} permanently`}
+            disabled={busyId !== null}
+            onclick={() => void purgeEntry(entry)}><Trash2 size={14} /> Delete permanently</button>
         </div>
       </article>
     {/each}

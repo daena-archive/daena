@@ -119,7 +119,9 @@ empty results.
   stale previews, cancellation and retry against [Atlas 5b](atlas-redesign.md#desktop-verification).
 - [ ] **Other Maps workflows.** Follow the [Mapper audit](mapper.md#later)
   from choosing a blank, image or vector map through import, first edit
-  and reopening. Decide whether an explicit **Set opening view** should
+  and reopening. Compare these tasks with the proposed
+  [Map Canvas](map-canvas.md) before replacing either import action.
+  Decide whether an explicit **Set opening view** should
   replace automatic view edits on authored maps. Check an existing saved
   view, ordinary navigation, undo, image calibration and cancelled imports.
 - [ ] **Previous worlds.** Keep [roll recovery and comparison](mapper.md#later)

@@ -40,6 +40,8 @@ const {
   checkPaths,
   arrange,
   snapFrame,
+  scaleBar,
+  paintSheet,
   translateGroup,
   frameCopy,
   prepareImport,
@@ -547,6 +549,72 @@ try {
   const positions = beforeMove();
   await shiftClick("Select Map 2");
   assert.equal(document.querySelectorAll(".frame.active").length, 2);
+  // Capture the page drawing calls without requiring a GPU in the DOM fixture.
+  globalThis.CanvasPattern ??= class {};
+  globalThis.CanvasGradient ??= class {};
+  const operations = [];
+  const context = new Proxy(
+    {
+      measureText: (text) => ({ width: text.length * 6 }),
+      getImageData: (x, y, width, height) => ({ width, height }),
+    },
+    { get: (target, key) => target[key] ?? ((...args) => operations.push([key, ...args])) },
+  );
+  const nativeContext = window.HTMLCanvasElement.prototype.getContext;
+  // OpenLayers also creates a separate canvas for marker symbols.
+  window.HTMLCanvasElement.prototype.getContext = function () {
+    return new Proxy({ canvas: this }, { get: (obj, k) => obj[k] ?? (() => {}) });
+  };
+  const mockPage = () => {
+    const page = document.querySelector('canvas[aria-label="Map sheet preview"]');
+    page.getContext = () => context;
+    return page;
+  };
+  const waitForPage = async () => {
+    for (let i = 0; i < 100 && button("Export PNG")?.disabled; i++) await update();
+    assert(!button("Export PNG")?.disabled, document.querySelector("dialog")?.textContent);
+  };
+  assert.deepEqual(scaleBar(descriptor.coordinateSpace, 1), { width: 100, label: "100 px" });
+  assert.deepEqual(scaleBar({ kind: "world", units: { metresPerUnit: 25 } }, 1), { width: 80, label: "2 km" });
+  assert.deepEqual(scaleBar({ kind: "geographic" }, 0.12), { width: 10 / 0.12, label: "10°" });
+  await click("Export");
+  assert.equal(session.current.pendingTask(), "canvas export");
+  const sheet = mockPage();
+  assert(button("Export PNG").disabled);
+  await waitForPage();
+  assert.deepEqual([sheet.width, sheet.height], [3508, 2480]);
+  assert.equal(operations.filter(([name]) => name === "clip").length, 2);
+  assert.equal(operations.filter(([name]) => name === "fill").length, 2, "both unsaved polygons rendered");
+  const exportTitle = document.querySelector('[aria-label="Title for Map 1"]');
+  exportTitle.value = "Headland";
+  exportTitle.dispatchEvent(new window.Event("input", { bubbles: true }));
+  await update();
+  assert(button("Export PNG").disabled, "a changed sheet invalidates the preview");
+  const [orientation, , format] = document.querySelectorAll("dialog select");
+  await change(orientation, "portrait");
+  await waitForPage();
+  assert.deepEqual([sheet.width, sheet.height], [2480, 3508]);
+  assert(operations.some(([op, label]) => op === "fillText" && label === "Headland"));
+  const exported = [];
+  project.exportMapCanvas = async (pixels, format) => {
+    exported.push([pixels.width, pixels.height, format]);
+    return format === "pdf";
+  };
+  await click("Export PNG");
+  assert.match(document.querySelector("dialog footer").textContent, /cancelled/);
+  await change(format, "pdf");
+  await click("Export PDF");
+  assert.deepEqual(exported, [
+    [2480, 3508, "png"],
+    [2480, 3508, "pdf"],
+  ]);
+  await click("Clear");
+  assert(button("Export PDF").disabled);
+  document.querySelector("dialog").dispatchEvent(new window.Event("cancel", { cancelable: true }));
+  await update();
+  assert.equal(session.current.pendingTask(), null);
+  assert.deepEqual(beforeMove(), positions);
+  assert.equal(document.querySelectorAll(".frame.active").length, 2);
   assert(button("Distribute horizontally").disabled);
   await click("Align bottom");
   assert.equal(frameElement("Map 1").style.top, "80px");
@@ -668,6 +736,43 @@ try {
   app = mount(Canvas, { target: document.body, props: { ...props, canvas } });
   await update();
   assert.equal(document.querySelectorAll(".paper path").length, 2);
+  // A refresh during a source read must not make the old preview exportable.
+  const readSource = project.readAssetBytes;
+  let resume;
+  project.readAssetBytes = (id) =>
+    new Promise((resolve) => {
+      resume = () => resolve(readSource(id));
+    });
+  await click("Export");
+  mockPage();
+  for (let i = 0; i < 100 && !resume; i++) await update();
+  assert(resume);
+  project.readAssetBytes = readSource;
+  session.current.refreshFrame(first.id);
+  await update();
+  resume();
+  await update();
+  assert(button("Export PNG").disabled);
+  await waitForPage();
+  await click("Close");
+  assert(!session.current.isDirty());
+  const many = {
+    ...first,
+    layers: first.layers.layers,
+    collection: {
+      type: "FeatureCollection",
+      features: Array.from({ length: 501 }, (_, i) => ({ ...first.collection.features[0], id: String(i) })),
+    },
+  };
+  const sourceFrame = { load: async () => many, name: "Full map" };
+  const buffer = { getContext: () => context };
+  const signal = new AbortController().signal;
+  operations.length = 0;
+  await paintSheet(buffer, [sourceFrame], { title: "", legends: true }, signal);
+  assert.equal(operations.filter(([name]) => name === "fill").length, 501, "no board thumbnail limit");
+  await assert.rejects(paintSheet(buffer, Array(5).fill(sourceFrame), {}, signal), /one to four/);
+  await assert.rejects(paintSheet(buffer, [{ ...sourceFrame, unavailable: true }], {}, signal), /available frames/);
+  window.HTMLCanvasElement.prototype.getContext = nativeContext;
   await drag(document.querySelector('[aria-label="Canvas frames"]'), 20, 40, 120, 90);
   assert.equal(document.querySelector(".frame").style.left, "100px");
   await click("Zoom in");

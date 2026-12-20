@@ -113,10 +113,16 @@ empty results.
 
 ## Later and open questions
 
-- [ ] **Export.** Keep the [save-before-export choice](../maps/MAPS.md#editing-in-studio).
+- [ ] **Atlas export.** Keep the [save-before-export choice](../maps/MAPS.md#editing-in-studio).
   Show the captured region or whole world, visible layers, size and format
   before rendering. Distinguish Save file from Save preset. Check
   stale previews, cancellation and retry against [Atlas 5b](atlas-redesign.md#desktop-verification).
+- [ ] **Canvas export.** Run the [two-map print task](map-canvas.md#starting-with-an-existing-map-or-image)
+  with an unsaved edit in a linked frame. Check that the edit appears on the
+  [sheet](../maps/MAPS.md#canvas-export) and remains pending after export.
+  Repeat with keyboard selection and verify the board selection survives
+  cancelling the picker. See [C7](map-canvas.md#c7-presentation-and-export)
+  for print and memory checks.
 - [ ] **Other Maps workflows.** Follow the [Mapper audit](mapper.md#later)
   through first edit and reopening. In both **Create map** menus verify
   **New canvas** covers drawing, image import, editable GeoJSON and placing

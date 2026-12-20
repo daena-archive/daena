@@ -81,7 +81,8 @@ with arrow keys. The selection toolbar aligns edges and centers to the
 group bounds. With three or more frames, distribute horizontally or
 vertically to equalize the gaps between frames. The two end frames stay
 put. Move them farther apart if the others cannot fit. Each arrangement
-is one layout undo step. Escape clears the selection.
+is one layout undo step. Use **Export** to [preview the selected maps
+on a print sheet](#canvas-export). Escape clears the board selection.
 
 **Snap** on the board shows guides within six screen pixels of a matching
 edge or center. Moving a group uses its outer bounds. Drawing or resizing
@@ -177,6 +178,51 @@ removes the copied layers and shapes together. A new map saves with the
 canvas. Copying into a linked frame edits that destination map, which
 still saves separately and updates all its placements. Use **Add existing
 map** to [place the same saved map](#map-canvases) on another canvas.
+
+### Canvas export
+
+On the board, select frames with Shift-click and choose **Export**. If the
+selection contains no available maps, the preview starts with the first
+available map. Use the checkboxes to include one to four frames on a single
+A4 sheet. **Clear** resets only the sheet selection. Frames follow the
+order of the board’s frame list. Each map fits its full authored extent
+without stretching. The page clips shapes, images and labels at that extent.
+Board positions, board zoom and the last editor view have no effect on the
+print scale.
+
+- Choose landscape or portrait. Two frames can sit side by side or stack.
+  With three frames the first takes half the layout. Four form a grid.
+  Change the sheet title and individual frame titles without renaming maps.
+  The sheet title uses Georgia with a local serif fallback. Frame titles and
+  other text use the system sans serif. Check the lettering at **100%**
+  before saving.
+- The preview includes completed, unsaved edits and all eligible shapes,
+  including those beyond the board preview limit. Hidden layers stay hidden.
+  **Backgrounds** controls visible reference images independently of raster
+  layers. **Map labels** respects authored zoom limits at the fitted page
+  scale. Line labels use the midpoint. Labels can overlap.
+- Turn on **Legends** to show swatches for visible, nonempty layers.
+  Individual feature styles appear on the map. If a layer name is too wide
+  or the legend exceeds two rows, the preview stops. Try fewer frames,
+  shorter layer names or turn off legends.
+- **Scale bars** use each map’s coordinates. A scan shows source pixels,
+  a calibrated world shows metres or kilometres, and an uncalibrated world
+  shows its own units. Geographic maps show degrees of longitude because
+  distance varies by latitude. Only geographic maps get a north arrow.
+
+The page is opaque and rendered at 300 dpi, 3,508 × 2,480 pixels in landscape
+or the reverse in portrait. **Export PNG** and **Export PDF** use the same
+completed preview. The PDF contains a single raster page with flattened
+lettering. [Static Atlas rendering](#static-atlas-rendering) has its own
+physical-world export and provenance rules. Physical worlds are outside
+the canvas frame picker.
+
+Changing the frame selection, layout or map details rebuilds the preview,
+as does refreshing a linked map. Wait for the preview to finish before
+saving. Switching between PNG and PDF reuses the page. Cancelling the file
+picker leaves the preview open. Closing the sheet discards presentation
+settings and keeps the canvas, maps and their undo history intact.
+See [remaining desktop checks](../plans/map-canvas.md#c7-presentation-and-export).
 
 ### Canvas imports
 

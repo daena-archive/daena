@@ -419,6 +419,13 @@ export const project = {
     }),
   listAssets: (entityId: string) => invoke<Asset[]>("project_list_assets", { entityId }),
   listSharedAssets: () => invoke<Asset[]>("project_list_shared_assets"),
+  exportMapCanvas: (image: ImageData, format: "png" | "pdf") =>
+    invoke<boolean>("project_export_map_canvas", new Uint8Array(image.data.buffer), {
+      headers: {
+        "x-canvas-format": format,
+        "x-canvas-orientation": image.width > image.height ? "landscape" : "portrait",
+      },
+    }),
   saveMapCanvas: (input: import("../maps/canvas/model").CanvasSave, requestId: string) =>
     invoke<FieldValue>("project_save_map_canvas", { input, requestId }),
   importImageMapFile: (sourcePath: string) =>

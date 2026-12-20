@@ -40,6 +40,7 @@ mod app_close;
 mod app_menu;
 mod app_update;
 mod atlas_jobs;
+mod canvas_export;
 mod atlas_studio;
 mod broker;
 mod external_import_jobs;
@@ -907,6 +908,7 @@ pub fn run() {
             project_duplicate_map_raster_asset,
             project_import_vector_map_file,
             project_save_map_canvas,
+            canvas_export::project_export_map_canvas,
             project_canvas_maps,
             project_preview_canvas_file,
             project_validate_canvas_vectors,

@@ -3,6 +3,7 @@ import { onMount, tick, untrack, type Snippet } from "svelte";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { SvelteMap } from "svelte/reactivity";
 import {
+  Download,
   PanelLeft,
   ChevronLeft,
   ChevronRight,
@@ -22,6 +23,8 @@ import { parseVectorCollection } from "../native-vector/source";
 import { CommandStack, type MapDocument } from "../editor";
 import { backgroundsFromDescriptor, coordinateSpaceFromDescriptor } from "../editor/coordinate-space";
 import ExistingMapPicker from "./ExistingMapPicker.svelte";
+import CanvasExport from "./CanvasExport.svelte";
+import type { SheetFrame } from "./presentation";
 import CanvasImport from "./CanvasImport.svelte";
 import {
   frameCopy,
@@ -136,6 +139,8 @@ let viewport = $state<BoardViewport>();
 let retry: { json: string; request: string } | undefined;
 let disposed = false;
 let workspace: HTMLElement;
+let presenting = $state(false);
+let exportRevision = $state(0);
 let choosing = $state(false);
 let focusTarget = $state.raw<FrameTarget>();
 let switching = $state(false);
@@ -162,13 +167,44 @@ const destination = $derived(importing?.target ? maps.get(importing.target) : un
 // Every new preview must read the current stack, even for consecutive
 // imports into the same editor after undo or redo.
 const targetDocument = $derived(importing ? (maps.get(importing.target)?.editor?.importTarget() ?? null) : null);
-const blocked = $derived(choosing || switching || opening || !!importing);
+const blocked = $derived(presenting || choosing || switching || opening || !!importing);
 const noImages = new Map<string, string>();
 const added = $derived(frames.filter((f) => maps.get(f.mapId)?.draft));
 const dirty = $derived(!loading && (JSON.stringify(frames) !== baseline || (!revision && name !== "Untitled canvas")));
 const saveLabel = $derived(added.length ? "Save canvas and new maps" : revision ? "Save layout" : "Save canvas");
 
 const current = $derived(items.find((f) => f.id === selected));
+
+async function readDocument(mapId: string): Promise<MapDocument> {
+  const fields = await project.listFields(mapId);
+  const descriptor = fields.find((f) => f.namespace === "maps" && f.key === "map")?.value as MapDocument["descriptor"];
+  const layers = fields.find((f) => f.namespace === "maps" && f.key === "layers")?.value as {
+    layers: MapDocument["layers"];
+  };
+  const collection = parseVectorCollection(await project.readAssetBytes(String(descriptor.sourceAssetId)));
+  return { descriptor, collection, layers: layers.layers };
+}
+
+const sheetFrames = $derived<SheetFrame[]>(
+  items.map(({ id, mapId, map }) => ({
+    id,
+    name: map.name,
+    unavailable: map.unavailable,
+    load: async () => {
+      const current = map.editor?.importTarget();
+      if (current) return current;
+      if (map.session.current?.isDirty()) throw Error("Finish editing " + map.name + " before exporting.");
+      return map.draft?.document ?? readDocument(mapId);
+    },
+    image: async (id: string) => {
+      const staged = map.staged.find((image) => image.id === id);
+      if (staged) return new Blob([imageBytes(staged)], { type: staged.mimeType });
+      const asset = (await project.listAssets(mapId)).find((asset) => asset.id === id);
+      if (!asset) throw Error("Missing image in " + map.name + ".");
+      return new Blob([new Uint8Array(await project.readAssetBytes(id))], { type: asset.mime_type });
+    },
+  })),
+);
 
 async function loadPreview(mapId: string, summary?: CanvasMap) {
   const map = maps.get(mapId)!;
@@ -188,13 +224,9 @@ async function loadPreview(mapId: string, summary?: CanvasMap) {
       map.image = undefined;
       return;
     }
-    const fields = await project.listFields(mapId);
-    const descriptor = fields.find((f) => f.namespace === "maps" && f.key === "map")
-      ?.value as MapDocument["descriptor"];
-    const layers = fields.find((f) => f.namespace === "maps" && f.key === "layers")?.value as {
-      layers: MapDocument["layers"];
-    };
-    const collection = parseVectorCollection(await project.readAssetBytes(String(descriptor.sourceAssetId)));
+    const document = await readDocument(mapId);
+    if (stale()) return;
+    const { descriptor } = document;
     const backgrounds = backgroundsFromDescriptor(descriptor);
     if (backgrounds.length) {
       const assets = await project.listAssets(mapId);
@@ -207,7 +239,7 @@ async function loadPreview(mapId: string, summary?: CanvasMap) {
       }
     }
     if (stale()) return;
-    map.update(map.editor?.importTarget() ?? { descriptor, collection, layers: layers.layers });
+    map.update(map.editor?.importTarget() ?? document);
   } catch {
     if (!stale() && !map.visited) map.name = "Preview unavailable";
   }
@@ -560,6 +592,7 @@ function changes() {
     .join("\n");
 }
 function pending() {
+  if (presenting) return "canvas export";
   if (choosing) return "map selection";
   if (switching) return "frame switch";
   if (importing?.file.kind === "geojson" && importing.file.copy) return "frame copy";
@@ -686,6 +719,7 @@ onMount(() => {
     refreshFrame: (mapId) => {
       const map = maps.get(mapId);
       if (!map || map.draft || frameBusy(mapId)) return;
+      exportRevision++;
       if (editing !== mapId) map.visited = false;
       void loadPreview(mapId);
     },
@@ -844,6 +878,14 @@ function onKey(event: KeyboardEvent) {
   class="canvas-workspace"
   aria-label="Map canvas"
   aria-busy={saving}>
+  {#if presenting}
+    <CanvasExport
+      frames={sheetFrames}
+      {selection}
+      {name}
+      revision={exportRevision}
+      close={() => (presenting = false)} />
+  {/if}
   {#if choosing}
     <ExistingMapPicker {frames} {place} cancel={() => (choosing = false)} />
   {/if}
@@ -896,6 +938,8 @@ function onKey(event: KeyboardEvent) {
       <button disabled={loading || frames.length >= 100} onclick={() => void beginImport()}>Import file</button>
       <button disabled={loading || frames.length >= 100} onclick={() => (choosing = true)}
         ><Link2 size={15} />Add existing map</button>
+      <button disabled={loading || !items.some((item) => !item.map.unavailable)} onclick={() => (presenting = true)}
+        ><Download size={15} />Export</button>
       <button class="primary" disabled={loading || (!!revision && !dirty)} onclick={() => void saveLayout()}
         >{saving ? "Saving…" : saveLabel}</button>
     </WorkspaceTopbar>

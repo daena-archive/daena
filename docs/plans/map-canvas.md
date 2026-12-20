@@ -6,8 +6,8 @@ Both Create map menus now offer **New canvas** and **Generate physical
 world**. Compare the [C4 workspace prototype](#c4-workspace-and-in-place-editing)
 with the full-pane editor using the [C5 editing tools](#c5-drawing-and-shape-editing-polish).
 Try [C6 composition and reuse](#c6-composition-and-reuse) with two related
-maps. Keep the outstanding C0–C6 desktop and usability checks open. C7
-describes proposed presentation and export work.
+maps, then prepare a [C7 print sheet](#c7-presentation-and-export). Keep
+the outstanding C0–C7 desktop and usability checks open.
 
 ## The first map an author should be able to make
 
@@ -28,6 +28,12 @@ Draw a second frame beside it named *Harbour*. Sketch a street plan at a
 different scale. Zoom out to see both maps, move the harbour closer to the
 port and reopen the project. Following the Place link still lands on the
 same port. Moving the harbour has no effect on either map's coordinates.
+
+Select *North Coast* and *Harbour* together and open the
+[print preview](../maps/MAPS.md#canvas-export). Stack the maps on a portrait
+sheet. Give the harbour detail a shorter title and check its scale bar
+against the street plan. Export both formats, then close the preview.
+The original frame names, positions and map edits should remain intact.
 
 ## One workspace, two levels of interaction
 
@@ -374,12 +380,22 @@ on a blank map and an imported coastline.
 
 ### C7. Presentation and export
 
-- [ ] Start with a single frame, then preview a selection of frames with
-  titles, legends, scale bars and north arrows. Specify clipping, per-map
-  scale, fonts, background visibility and output limits before rendering.
-- [ ] Evaluate high-resolution PNG and PDF output from captured project data.
-  Compare geometry, labels and dimensions to the preview. Check cancellation,
-  stale previews and memory limits. Preserve existing Atlas export guarantees.
+- [x] Preview a [canvas sheet](../maps/MAPS.md#canvas-export) with one to four
+  maps. Check full-extent clipping, titles, fonts, layer legends, labels,
+  reference images, independent scale bars and geographic north arrows.
+- [x] Render a 300 dpi A4 PNG and single-page raster PDF from the same
+  captured page. Compare dimensions and pixels including geometry, labels
+  and images. Reject incomplete buffers and stale previews. Preserve
+  [Atlas export guarantees](../maps/MAPS.md#static-atlas-rendering).
+- [ ] In the packaged desktop app, export *North Coast* and *Harbour* in
+  both orientations. Cancel the native picker, retry, replace an existing
+  file and check that no partial output remains. Refresh a linked map
+  during rendering and check the final labels against the updated map.
+  Print at actual size and compare scale bars with known distances.
+- [ ] Measure peak memory and cancellation on a four-frame sheet using
+  maximum-size scans and dense layers. Repeat after closing and reopening
+  the preview. Keep the A4 and frame limits until the desktop memory cost
+  and responsiveness are understood.
 - [ ] Explore read-only physical-world previews only after measuring render
   costs and defining epoch and scale. Confirm the accepted world is unchanged.
 
@@ -395,7 +411,7 @@ on a blank map and an imported coastline.
 - **Advanced registration.** Reprojection, rotation and control-point image
   alignment need accuracy and round-trip checks against known landmarks.
   Start with explicit placement and reject unsupported conversions.
-- **Physical references and export.** Explore placing a physical map preview
-  and exporting board selections separately after measuring preview costs
-  and defining scale, clipping and output limits. Retain existing Atlas
-  export guarantees.
+- **Physical references and export.** Before including a physical preview
+  in a [canvas sheet](#c7-presentation-and-export), measure preview costs
+  and define epoch, scale, clipping and output limits. Retain existing
+  Atlas export guarantees.

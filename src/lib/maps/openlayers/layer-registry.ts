@@ -67,7 +67,7 @@ export type LayerRegistry = {
   dispose: () => void;
 };
 
-const IMPLICIT_BASE_LAYER: VectorLayerDefinition = {
+export const IMPLICIT_BASE_LAYER: VectorLayerDefinition = {
   id: BASE_LAYER_ID,
   kind: "vector",
   name: "Base",

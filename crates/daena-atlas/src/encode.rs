@@ -26,9 +26,35 @@ pub fn encode_png(
             "RGBA length does not match the requested dimensions",
         ));
     }
+    let png = png_document(
+        request.width_px,
+        request.height_px,
+        rgba,
+        Some(provenance),
+        None,
+    )?;
+    progress.report(AtlasPhase::Encoding, 1, 1)?;
+    Ok(png)
+}
+
+fn png_document(
+    width: u32,
+    height: u32,
+    rgba: &[u8],
+    provenance: Option<&AtlasRenderProvenanceV1>,
+    dpi: Option<u32>,
+) -> Result<Vec<u8>, AtlasError> {
     let mut png = Vec::new();
     {
-        let mut encoder = Encoder::new(&mut png, request.width_px, request.height_px);
+        let mut encoder = Encoder::new(&mut png, width, height);
+        if let Some(dpi) = dpi {
+            let ppm = (f64::from(dpi) / 0.0254).round() as u32;
+            encoder.set_pixel_dims(Some(png::PixelDimensions {
+                xppu: ppm,
+                yppu: ppm,
+                unit: png::Unit::Meter,
+            }));
+        }
         encoder.set_color(ColorType::Rgba);
         encoder.set_depth(BitDepth::Eight);
         encoder.set_compression(Compression::Fast);
@@ -36,9 +62,11 @@ pub fn encode_png(
         encoder
             .add_text_chunk("Software".into(), "daena-atlas/1".into())
             .map_err(|error| AtlasError::new(CODE_ENCODER_FAILED, error.to_string()))?;
-        encoder
-            .add_text_chunk("Comment".into(), provenance.compact_json()?)
-            .map_err(|error| AtlasError::new(CODE_ENCODER_FAILED, error.to_string()))?;
+        if let Some(provenance) = provenance {
+            encoder
+                .add_text_chunk("Comment".into(), provenance.compact_json()?)
+                .map_err(|error| AtlasError::new(CODE_ENCODER_FAILED, error.to_string()))?;
+        }
         let mut writer = encoder
             .write_header()
             .map_err(|error| AtlasError::new(CODE_ENCODER_FAILED, error.to_string()))?;
@@ -49,8 +77,39 @@ pub fn encode_png(
             .finish()
             .map_err(|error| AtlasError::new(CODE_ENCODER_FAILED, error.to_string()))?;
     }
-    progress.report(AtlasPhase::Encoding, 1, 1)?;
     Ok(png)
+}
+
+/// Encode an opaque, already composed author sheet without claiming physical-world provenance.
+pub fn encode_canvas_sheet(
+    width: u32,
+    height: u32,
+    rgba: &[u8],
+    format: AtlasFormat,
+) -> Result<Vec<u8>, AtlasError> {
+    const DPI: u32 = 300;
+    let pixels = u64::from(width) * u64::from(height);
+    if pixels == 0
+        || pixels > 3508 * 2480
+        || rgba.len() as u64 != pixels * 4
+        || rgba.chunks_exact(4).any(|px| px[3] != 255)
+    {
+        return Err(AtlasError::invalid(
+            "Expected an opaque canvas page up to 3508 × 2480 pixels",
+        ));
+    }
+    match format {
+        AtlasFormat::Png => png_document(width, height, rgba, None, Some(DPI)),
+        AtlasFormat::Pdf => {
+            let mut progress = crate::NoopProgress;
+            let doc = crate::print::Print {
+                background: compress_rgb(rgba, &progress)?,
+                ..Default::default()
+            };
+            pdf_page(width, height, DPI, "Daena map canvas", &doc, &mut progress)
+        }
+        AtlasFormat::Svg => Err(AtlasError::invalid("Unsupported canvas format")),
+    }
 }
 
 pub fn encode_artifact(
@@ -187,12 +246,29 @@ fn pdf_document(
     doc: &crate::print::Print,
     progress: &mut dyn AtlasProgress,
 ) -> Result<Vec<u8>, AtlasError> {
+    pdf_page(
+        request.width_px,
+        request.height_px,
+        request.dpi,
+        &provenance.compact_json()?,
+        doc,
+        progress,
+    )
+}
+
+fn pdf_page(
+    width: u32,
+    height: u32,
+    dpi: u32,
+    subject: &str,
+    doc: &crate::print::Print,
+    progress: &mut dyn AtlasProgress,
+) -> Result<Vec<u8>, AtlasError> {
     progress.check_cancelled()?;
-    let (width, height) = (request.width_px, request.height_px);
     let stream = &doc.background;
-    let page_w = page_points(width, request.dpi).max(1);
-    let page_h = page_points(height, request.dpi).max(1);
-    let info = pdf_escape(&provenance.compact_json()?);
+    let page_w = page_points(width, dpi).max(1);
+    let page_h = page_points(height, dpi).max(1);
+    let info = pdf_escape(subject);
     let image_dict = format!(
         "<< /Type /XObject /Subtype /Image /Width {width} /Height {height} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode /Length {} >>",
         stream.len()
@@ -395,6 +471,35 @@ pub(crate) fn decode_cached_png(
 mod tests {
     use super::*;
     use crate::request::AtlasRenderRequest;
+
+    #[test]
+    fn canvas_sheet_formats_preserve_pixels_and_print_size() {
+        use std::io::Read;
+        let rgba = [20, 40, 60, 255, 130, 160, 190, 255].repeat(150 * 150);
+        let png = encode_canvas_sheet(300, 150, &rgba, AtlasFormat::Png).unwrap();
+        let decoded = decode_png(&png).unwrap();
+        assert_eq!((decoded.width, decoded.height), (300, 150));
+        assert_eq!(decoded.rgba, rgba);
+        assert!(decoded.comment.is_none());
+        let reader = Decoder::new(Cursor::new(png)).read_info().unwrap();
+        let dimensions = reader.info().pixel_dims.unwrap();
+        assert_eq!(
+            (dimensions.xppu, dimensions.yppu, dimensions.unit),
+            (11811, 11811, png::Unit::Meter)
+        );
+        let pdf = encode_canvas_sheet(300, 150, &rgba, AtlasFormat::Pdf).unwrap();
+        assert_eq!(parse_pdf_media_box(&pdf).unwrap(), [0, 0, 72, 36]);
+        let start = pdf.windows(7).position(|w| w == b"stream\n").unwrap() + 7;
+        let mut rgb = Vec::new();
+        flate2::read::ZlibDecoder::new(&pdf[start..])
+            .read_to_end(&mut rgb)
+            .unwrap();
+        assert_eq!(rgb, [20, 40, 60, 130, 160, 190].repeat(150 * 150));
+        assert!(encode_canvas_sheet(0, 0, &[], AtlasFormat::Pdf).is_err());
+        assert!(encode_canvas_sheet(u32::MAX, u32::MAX, &[], AtlasFormat::Pdf).is_err());
+        assert!(encode_canvas_sheet(1, 1, &[0; 4], AtlasFormat::Png).is_err());
+        assert!(encode_canvas_sheet(1, 1, &[255; 4], AtlasFormat::Svg).is_err());
+    }
 
     #[test]
     fn png_round_trip_preserves_pixels_and_provenance() {

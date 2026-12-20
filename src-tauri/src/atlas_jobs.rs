@@ -103,7 +103,7 @@ pub struct AtlasBeginInput {
     pub request_id: Option<String>,
 }
 
-fn install_artifact(dest: &Path, mut source: impl Read, ext: &str) -> Result<String, String> {
+pub(crate) fn install_artifact(dest: &Path, mut source: impl Read, ext: &str) -> Result<String, String> {
     if dest
         .symlink_metadata()
         .is_ok_and(|meta| meta.file_type().is_symlink())

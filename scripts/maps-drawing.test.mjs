@@ -36,6 +36,8 @@ const {
   NativeVectorSession,
   OlMap,
   Draw,
+  Snap,
+  checkPaths,
   Modify,
   Select,
   Translate,
@@ -102,7 +104,69 @@ const interaction = (Type) =>
     .getInteractions()
     .getArray()
     .find((item) => item instanceof Type);
+const drag = async (target, x, y, right, bottom) => {
+  target.setPointerCapture = () => {};
+  for (const [type, clientX, clientY] of [
+    ["pointerdown", x, y],
+    ["pointermove", right, bottom],
+    ["pointerup", right, bottom],
+  ]) {
+    target.dispatchEvent(new window.PointerEvent(type, { pointerId: 1, button: 0, bubbles: true, clientX, clientY }));
+    await update();
+  }
+};
+
+const change = async (node, value) => {
+  node.value = value;
+  node.dispatchEvent(new window.Event("change", { bubbles: true }));
+  await update();
+};
+const overlayFeature = (kind) =>
+  map
+    .getLayers()
+    .getArray()
+    .flatMap((layer) => layer.getSource?.()?.getFeatures?.() ?? [])
+    .find((feature) => feature.get("kind") === kind);
+const singleClick = async (coordinate) => {
+  map.dispatchEvent({
+    type: "singleclick",
+    pixel: map.getPixelFromCoordinate(coordinate),
+    coordinate,
+    originalEvent: new window.MouseEvent("click"),
+  });
+  await update();
+};
 try {
+  const outer = [
+    [0, 0],
+    [100, 0],
+    [100, 100],
+    [0, 100],
+    [0, 0],
+  ];
+  const hole = [
+    [10, 10],
+    [20, 10],
+    [20, 20],
+    [10, 10],
+  ];
+  assert.equal(checkPaths([outer, hole], true), null);
+  assert.match(checkPaths([outer, hole.map(([x, y]) => [x + 100, y])], true).message, /inside/);
+  assert.match(checkPaths([outer, hole.map(([x, y]) => [x + 85, y])], true).message, /cross/);
+  assert.match(
+    checkPaths(
+      [
+        [
+          [0, 0],
+          [1, 1],
+          [2, 2],
+          [0, 0],
+        ],
+      ],
+      true,
+    ).message,
+    /overlap/,
+  );
   await update();
   await click("New drawing layer");
   // The DOM fixture has no layout. Use pixel coordinates for sketch hit testing.
@@ -116,23 +180,101 @@ try {
   await update();
   assert.equal(session.current.pendingTask(), "unfinished shape");
   assert.equal(button("Finish").disabled, false);
+  assert.deepEqual(overlayFeature("sketch-start").getGeometry().getCoordinates(), [50, 50]);
+  await click("Pause snap");
+  assert(!interaction(Snap).getActive());
+  await key("\\");
+  assert(interaction(Snap).getActive());
+  assert.equal(interaction(Draw), draw);
   await key("Backspace");
   assert.equal(button("Finish").disabled, true);
   await key(" ", { code: "Space" });
   window.dispatchEvent(new window.KeyboardEvent("keyup", { code: "Space" }));
   assert.equal(interaction(Draw), draw);
-  draw.appendCoordinates([[150, 160]]);
+  draw.appendCoordinates([
+    [50, 160],
+    [200, 160],
+  ]);
+  await update();
+  assert(button("Finish").disabled);
+  assert.match(document.body.textContent, /Edges 2 and 4 cross/);
+  assert.equal(overlayFeature("invalid-edges").getGeometry().getCoordinates().length, 2);
+  await key("Enter");
+  assert.equal(session.current.pendingTask(), "unfinished shape");
+  await key("Backspace");
+  await key("Backspace");
+  draw.appendCoordinates([
+    [200, 160],
+    [50, 160],
+  ]);
+  await update();
+  assert(!overlayFeature("invalid-edges"));
+  assert(!button("Finish").disabled);
   await key("Enter");
   assert.equal(session.current.pendingTask(), null);
   assert.equal(interaction(Translate).getActive(), true);
+  assert(!overlayFeature("sketch-start"));
+  assert.equal(interaction(Snap).getActive(), false, "snapping must not redirect selection clicks");
   assert.equal(interaction(Modify).getActive(), false);
   await click("Edit points");
   assert.equal(interaction(Translate).getActive(), false);
   assert.equal(interaction(Modify).getActive(), true);
   await key("Delete");
   assert.equal(interaction(Select).getFeatures().getLength(), 1);
+  const selected = () => interaction(Select).getFeatures().item(0);
+  const ring = () => selected().getGeometry().getCoordinates()[0];
+  const rectangle = structuredClone(ring());
+  assert.deepEqual(overlayFeature("vertices").getGeometry().getCoordinates(), rectangle);
+  assert(button("Remove point").disabled);
+  await singleClick(rectangle[2]);
+  await click("Remove point");
+  assert.equal(ring().length, 4);
+  await singleClick(ring()[1]);
+  assert(button("Remove point").disabled, "do not collapse a ring");
+  await click("Undo");
+  assert.deepEqual(ring(), rectangle);
+  const modifyPoint = (point) => {
+    const next = structuredClone(ring());
+    next[1] = point;
+    interaction(Modify).dispatchEvent("modifystart");
+    selected().getGeometry().setCoordinates([next]);
+    assert.deepEqual(overlayFeature("vertices").getGeometry().getCoordinates(), next);
+  };
+  modifyPoint(rectangle[2]);
+  interaction(Modify).dispatchEvent("modifyend");
+  await update();
+  assert.deepEqual(ring(), rectangle);
+  assert.match(document.body.textContent, /Edit reverted/);
+  modifyPoint([250, 50]);
+  await key("Escape");
+  assert.deepEqual(ring(), rectangle);
+  assert(button("Done"));
+  for (const x of [250, 275]) {
+    modifyPoint([x, 50]);
+    interaction(Modify).dispatchEvent("modifyend");
+    await update();
+  }
+  await click("Undo");
+  assert.equal(ring()[1][0], 250);
+  await click("Undo");
+  assert.deepEqual(ring(), rectangle);
   await key("Escape");
   await click("Draw another");
+  const snap = interaction(Snap);
+  const pointer = (x, y) =>
+    snap.handleEvent({
+      type: "pointermove",
+      map,
+      pixel: [x, -y],
+      coordinate: [x, y],
+      originalEvent: new window.PointerEvent("pointermove"),
+    });
+  pointer(50, 50);
+  assert.match(overlayFeature("snap-indicator").get("target"), /Point · Layer 1/);
+  pointer(110, 50);
+  assert.match(overlayFeature("snap-indicator").get("target"), /Edge · Layer 1/);
+  pointer(500, 400);
+  assert(!overlayFeature("snap-indicator"));
   interaction(Draw).appendCoordinates([
     [60, 70],
     [120, 80],
@@ -153,16 +295,44 @@ try {
   assert.match(shapes.textContent, /Shapes \(2\)/);
   await click("Undo");
   assert.match(shapes.textContent, /Shapes \(1\)/);
+  await click("Rename North Island");
+  const rename = document.querySelector('input[aria-label="Rename North Island"]');
+  rename.value = "Island";
+  rename.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+  await update();
+  assert(button("Island"));
+  await click("Undo");
   await click("Lock Layer 1");
+  assert(!button("Rename North Island"));
   assert(button("Region").disabled);
   assert(button("New drawing layer"));
+  await click("Snap");
+  const snapReference = document.querySelector('input[aria-label="Snap to Layer 1"]');
+  assert(snapReference && !snapReference.checked);
+  snapReference.click();
+  await update();
+  assert(snapReference.checked);
   await click("Unlock Layer 1");
+  assert(!document.querySelector('input[aria-label="Snap to Layer 1"]'));
+  await click("Snap");
   await click("Hide Layer 1");
   assert(button("Region").disabled);
   assert(button("North Island").disabled);
+  const shapeSearch = document.querySelector('[aria-label="Search map features"]');
+  shapeSearch.focus();
+  shapeSearch.value = "North Island";
+  shapeSearch.dispatchEvent(new window.Event("input", { bubbles: true }));
+  await update();
+  assert(document.querySelector(".map-search-results button").disabled);
+  shapeSearch.blur();
   await click("Show Layer 1");
   await click("Drawing layer");
   await click("Line");
+  await click("Snap on");
+  assert(!interaction(Snap));
+  await click("Undo");
+  assert(interaction(Snap));
+  assert(button("Snap on"));
   interaction(Draw).appendCoordinates([
     [30, 30],
     [200, 180],
@@ -176,6 +346,52 @@ try {
   assert.match(shapes.textContent, /Shapes \(2\)/);
   await key("z", { ctrlKey: true });
   assert.match(shapes.textContent, /Shapes \(1\)/);
+  const route = selected();
+  const routeId = route.getId();
+  await change(document.querySelector('[aria-label="Shape stroke"]'), "#8456dd");
+  await click("North Island");
+  const island = selected();
+  const islandId = island.getId();
+  await change(document.querySelector('[aria-label="Shape fill"]'), "#449944");
+  const hitTest = map.forEachFeatureAtPixel;
+  map.forEachFeatureAtPixel = (_, visit) => {
+    visit(island);
+    visit(route);
+    visit(island);
+  };
+  await singleClick([50, 70]);
+  map.forEachFeatureAtPixel = hitTest;
+  const underneath = document.querySelector('[aria-label="Select underneath"]');
+  assert.equal(underneath.options.length, 3);
+  assert.match(underneath.options[1].textContent, /North Island · Layer 1/);
+  await change(underneath, routeId);
+  assert.equal(selected().getId(), routeId);
+  button("North Island").dispatchEvent(new window.MouseEvent("click", { bubbles: true, shiftKey: true }));
+  await update();
+  assert.match(document.body.textContent, /Stroke · Mixed/);
+  assert.match(document.body.textContent, /Mixed layers/);
+  await change(document.querySelector('[aria-label="Shape stroke"]'), "#112233");
+  assert.equal(island.get("daenaStyle").fill, "#449944");
+  assert.equal(island.get("daenaStyle").stroke, "#112233");
+  assert.equal(route.get("daenaStyle").stroke, "#112233");
+  await click("Undo");
+  assert.equal(route.get("daenaStyle").stroke, "#8456dd");
+  assert.equal(island.get("daenaStyle").stroke, undefined);
+  const targetCard = button("North Island").closest(".layer-card");
+  document.elementFromPoint = () => targetCard;
+  await drag(button("North Island").parentElement.querySelector(".grip"), 0, 0, 20, 50);
+  assert.match(shapes.textContent, /Shapes \(2\)/);
+  assert.deepEqual(
+    new Set(
+      interaction(Select)
+        .getFeatures()
+        .getArray()
+        .map((f) => f.getId()),
+    ),
+    new Set([routeId, islandId]),
+  );
+  await click("Undo");
+  assert.notEqual(route.get("daenaLayerId"), island.get("daenaLayerId"));
   await click("Layers and properties");
   assert.equal(button("Layers and properties").getAttribute("aria-expanded"), "false");
 
@@ -286,17 +502,6 @@ try {
   await click("Select Map 1");
   await drawIsland(50);
   const board = document.querySelector('[aria-label="Canvas frames"]');
-  const drag = async (target, x, y, right, bottom) => {
-    target.setPointerCapture = () => {};
-    for (const [type, clientX, clientY] of [
-      ["pointerdown", x, y],
-      ["pointermove", right, bottom],
-      ["pointerup", right, bottom],
-    ]) {
-      target.dispatchEvent(new window.PointerEvent(type, { pointerId: 1, button: 0, bubbles: true, clientX, clientY }));
-      await update();
-    }
-  };
   await click("Draw frame");
   await drag(board, 704, 0, 1504, 500);
   const paper = button("Select Map 2");
@@ -312,11 +517,18 @@ try {
   assert.equal(document.querySelectorAll(".paper path").length, 2);
   await click("Select Map 1");
   await click("Edit map");
+  const activeView = () => renderers.get(document.querySelector(".live-frame .ol-viewport")).getView();
+  await click("Zoom map in");
+  const zoomBeforeUndo = activeView().getZoom();
   await click("Undo");
+  assert.equal(activeView().getZoom(), zoomBeforeUndo, "undo should preserve the frame view");
   await click("Back to canvas");
   assert.equal(document.querySelectorAll(".paper path").length, 1);
   await click("Edit map");
+  await click("Zoom map in");
+  const zoomBeforeRedo = activeView().getZoom();
   await click("Redo");
+  assert.equal(activeView().getZoom(), zoomBeforeRedo, "redo should preserve the frame view");
   await click("Back to canvas");
   const requests = [];
   project.getEntity = async (id) => ({ id, name: batch.newMaps.find((m) => m.id === id)?.name ?? batch.name });

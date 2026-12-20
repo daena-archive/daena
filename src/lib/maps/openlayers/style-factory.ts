@@ -163,6 +163,20 @@ function labelRenderingEnabled(state: FeatureStyleState, layerId: string): boole
   return typeof state.labelsVisible === "function" ? state.labelsVisible(layerId) : state.labelsVisible !== false;
 }
 
+// Keep the actual authored fill and stroke visible while choosing colors.
+export function selectionHalo(style: Style) {
+  const width = (style.getStroke()?.getWidth() ?? 1) + 4;
+  const image = style.getImage();
+  const radius = image instanceof RegularShape ? image.getRadius() + 3 : 9;
+  return cacheStyle(`selection:${width}:${radius}`, () => {
+    const color = "#149483";
+    return new Style({
+      stroke: new Stroke({ color, width, lineDash: [6, 4] }),
+      image: new CircleStyle({ radius, stroke: new Stroke({ color, width: 2 }) }),
+    });
+  });
+}
+
 export function clearFeatureStyleCache() {
   styleCache.clear();
 }

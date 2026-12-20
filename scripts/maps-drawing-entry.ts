@@ -1,6 +1,8 @@
 export { mount, unmount, flushSync } from "svelte";
 export { default as OlMap } from "ol/Map.js";
 export { default as Draw } from "ol/interaction/Draw.js";
+export { default as Snap } from "ol/interaction/Snap.js";
+export { checkPaths } from "../src/lib/maps/openlayers/outline";
 export { default as Modify } from "ol/interaction/Modify.js";
 export { default as Select } from "ol/interaction/Select.js";
 export { default as Translate } from "ol/interaction/Translate.js";

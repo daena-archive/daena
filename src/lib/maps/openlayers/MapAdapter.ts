@@ -78,6 +78,9 @@ export type MapAdapter = {
   hasSketch: () => boolean;
   finishSketch: () => void;
   undoPoint: () => void;
+  removeVertex: () => void;
+  cancelVertexDrag: () => boolean;
+  pauseSketchSnap: (paused: boolean) => void;
   cancelSketch: () => void;
   markPoint: (point: [number, number] | null) => void;
   panBy: (dx: number, dy: number) => void;
@@ -145,6 +148,7 @@ export function createMapAdapter(
   const maxZoom = maxZoomForCoordinateSpace(space);
 
   const registry = createLayerRegistry(session.draft, session.layers, codec, space, projection, {
+    showAuthorColors: Boolean(session.drawingControls),
     labelsVisible: session.labelsVisible,
   });
   const previewSource = new VectorSource({ wrapX: false });
@@ -317,7 +321,10 @@ export function createMapAdapter(
     session.onCoordinateHover?.(viewToAuthored(event.coordinate as [number, number], space));
   });
   const viewport = map.getViewport();
-  const onPointerLeave = () => session.onCoordinateHover?.(null);
+  const onPointerLeave = () => {
+    interactions.clearSnap();
+    session.onCoordinateHover?.(null);
+  };
   viewport.addEventListener("pointerleave", onPointerLeave);
   map.on("singleclick", (event) => {
     if (session.pickArmed) {
@@ -444,6 +451,9 @@ export function createMapAdapter(
     hasSketch: interactions.hasSketch,
     finishSketch: interactions.finishSketch,
     undoPoint: interactions.undoPoint,
+    removeVertex: interactions.removeVertex,
+    cancelVertexDrag: interactions.cancelVertexDrag,
+    pauseSketchSnap: interactions.pauseSketchSnap,
     cancelSketch: interactions.cancelSketch,
     markPoint(point) {
       previewSource.clear(true);

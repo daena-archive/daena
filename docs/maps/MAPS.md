@@ -84,7 +84,8 @@ On wide panes the active map's layers appear under Frames and the right
 panel shows frame information or the selected shape's properties.
 
 **Focus** expands the active map to the editing area. Choose **In place**
-to see the surrounding previews again. Both views use the same sketch,
+to see the surrounding previews again. Both views share the same
+[drawing and shape controls](#drawing-on-an-authored-map), sketch,
 selection and undo history. **Back to canvas** preserves completed edits.
 Finish or cancel a partial shape before switching maps or returning to the
 board. Escape handles active tools and selection first.
@@ -412,16 +413,48 @@ opposite corners. **Cancel** (Escape) drops only the unfinished shape.
 Finish or cancel before switching tools or layers. Hold Space to pan
 without dropping the sketch.
 
-After drawing, name the selected shape or choose **Draw another**. In
-**Select**, drag to move the whole selection. Double-click a selected
-outline or choose **Edit points** to change its shape. Drag a handle, click
-an edge to insert a point or Alt-click a point to remove it. **Done** or
-Escape returns to Select. Each completed drag is one undo step.
+The first point of a region marks where to close it. Crossing or overlapping
+edges appear in red, including a closing edge that would cross the outline.
+**Finish** stays disabled until the outline is valid. Undo the last point
+and continue drawing. A line can cross itself. Consecutive points must
+occupy different positions on either kind of shape.
+
+When snapping, a ring marks the exact target and identifies the point or
+edge by shape or layer name. **Pause snap** or the backslash key suspends
+snapping during a sketch. Resume it the same way. Finishing or cancelling
+restores the map setting. In **Snap** settings, opt a visible locked drawing
+layer into snapping for the session. Its shapes remain read-only.
+
+After drawing, name the selected shape, change its fill or stroke, or choose
+**Draw another**. In **Select**, drag to move the whole selection. Where
+shapes overlap, **Select underneath** lists eligible shapes and their layers.
+Shift-click on the map or in **Shapes** to extend a selection. Mixed colors
+and style values are marked. Changing one property preserves the other
+overrides on each shape. **Use layer style** clears shape style and label
+overrides.
+
+Double-click a selected outline or choose **Edit points**. Handles follow
+the outline and any holes. Drag a handle or click an edge to insert a point.
+Click a handle and choose **Remove point** or press Delete. Alt-click also
+removes a point. Keep at least three points per ring and two per line.
+An edit that crosses a ring or moves a hole outside its outline reverts.
+Escape during a drag restores the previous shape. Otherwise Escape or
+**Done** returns to Select. Each completed drag is one undo step. In a
+canvas frame, undoing or redoing a shape edit keeps the current map view.
 
 **Layers and properties** toggles the sidebar. It starts closed in panes
-up to 760 pixels wide. Expand **Shapes** under a layer to select or fit
-overlapping shapes by name. Shift-click to extend a selection. Use **Move
-to layer** to move editable shapes together without changing their IDs.
+up to 760 pixels wide. Expand **Shapes** to select, fit or rename a shape.
+Search identifies hidden results so you can show their layer explicitly.
+Drag a shape by its grip to a visible, unlocked drawing layer or choose
+**Move to layer** with the keyboard. Dragging a selected row moves the
+selection together. Moves retain shape IDs and Lore links and leave the
+drawing destination unchanged. Shapes that inherit their style take on
+the destination layer's appearance.
+
+For example, move two districts from an imported layer to **Boundaries**
+while drawing on **Roads**. A district with its own fill keeps that color.
+The other inherits the fill from **Boundaries**. The next line still goes
+on **Roads**.
 
 On a previously imported vector map, select one base shape under
 **Imported geography** and choose **Copy to drawing layer**. The copy

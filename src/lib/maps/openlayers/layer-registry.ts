@@ -29,7 +29,7 @@ import {
   type VectorLayerDefinition,
 } from "../native-vector/types.ts";
 import { collectionSignature, type FeatureCodec } from "./feature-codec.ts";
-import { nativeFeatureStyle, snapTargetFeatures } from "./style-factory.ts";
+import { nativeFeatureStyle, selectionHalo, snapTargetFeatures } from "./style-factory.ts";
 
 export type RasterLayerSource = {
   url: string;
@@ -98,7 +98,7 @@ export function createLayerRegistry(
   codec: FeatureCodec,
   space: MapCoordinateSpace,
   projection: Projection,
-  options: { labelsVisible?: boolean | ((layerId: string) => boolean) } = {},
+  options: { showAuthorColors?: boolean; labelsVisible?: boolean | ((layerId: string) => boolean) } = {},
 ): LayerRegistry {
   const selectedIds = new Set<string>();
   let hoveredId: string | null = null;
@@ -124,15 +124,17 @@ export function createLayerRegistry(
   const authoredWidth = Math.max(extentOf(space)[2] - extentOf(space)[0], Number.EPSILON);
   const styleFor = (feature: Feature<Geometry>, resolution?: number) => {
     const id = String(feature.getId() ?? "");
-    return nativeFeatureStyle(feature, runtimeVectorLayers(), {
-      hovered: id === hoveredId,
-      selected: selectedIds.has(id),
+    const halo = options.showAuthorColors && selectedIds.has(id) && feature.get("daenaLayerId") !== BASE_LAYER_ID;
+    const style = nativeFeatureStyle(feature, runtimeVectorLayers(), {
+      hovered: !halo && id === hoveredId,
+      selected: !halo && selectedIds.has(id),
       zoom: resolution && resolution > 0 ? Math.max(0, Math.log2(authoredWidth / 256 / resolution)) : undefined,
       labelsVisible:
         typeof options.labelsVisible === "function"
           ? options.labelsVisible(String(feature.get("daenaLayerId") ?? ""))
           : options.labelsVisible,
     });
+    return halo && style ? [selectionHalo(style), style] : style;
   };
 
   const ensureVector = (layer: VectorLayerDefinition) => {

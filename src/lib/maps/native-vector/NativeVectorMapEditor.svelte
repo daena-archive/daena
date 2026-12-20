@@ -67,6 +67,7 @@ import {
 import { imageBytes, referencedImages, type ImportPlan, type CanvasImage } from "../canvas/imports";
 import NativeVectorImporter from "./NativeVectorImporter.svelte";
 import LayerShapes from "./LayerShapes.svelte";
+import type { VertexState } from "../openlayers/point-editor";
 import type { SketchProgress } from "../openlayers/interaction-manager";
 import MapEditorTools from "./MapEditorTools.svelte";
 import MapGeometryOps from "./MapGeometryOps.svelte";
@@ -307,6 +308,10 @@ let sourceAsset = $state<Asset | null>(null);
 let activeLayerId = $state<string | null>(null);
 let tool = $state<VectorDrawMode>("static");
 let sketch = $state<SketchProgress | null>(null);
+let vertex = $state<VertexState | null>(null);
+let overlaps = $state<string[]>([]);
+let shapeDropTarget = $state<string | null>(null);
+let draggingShapes = $state(0);
 let lastDrawTool = $state<VectorDrawMode | null>(null);
 const toolNames: Record<VectorDrawMode, string> = {
   static: "Hand",
@@ -509,18 +514,60 @@ const listedRasters = $derived.by(() => {
   return commandStack ? listedBackgrounds(commandStack.document) : backgroundsFromDescriptor(mapField?.value);
 });
 const unitsLabel = $derived(measurementSummary(coordinateSpace));
-const snapEnabled = $derived(commandStack ? snapEnabledFromDescriptor(commandStack.document.descriptor) : true);
-const selectedOpFeatures = $derived(
-  selectedFeatureIds
-    .map((id) => commandStack?.document.collection.features.find((feature) => feature.id === id))
-    .filter((feature): feature is VectorFeature => Boolean(feature)),
-);
+let snapEnabled = $state(true);
+let sketchSnapPaused = $state(false);
+const selectedOpFeatures = $derived.by(() => {
+  if (!commandStack || !selectedFeatureIds.length) return [];
+  const byId = new Map(commandStack.document.collection.features.map((feature) => [feature.id, feature]));
+  return selectedFeatureIds.map((id) => byId.get(id)).filter((feature): feature is VectorFeature => Boolean(feature));
+});
 const linkedEntityNames = $derived(
   new Map([...featureLinks].map(([featureId, link]) => [featureId, link.label || link.entityId])),
 );
 const mapSearchIndex = $derived(buildMapSearchIndex(uiFeatureCollection(), layers, linkedEntityNames));
 const mapSearchResults = $derived(searchMapFeatures(mapSearchIndex, featureSearch));
 const selectedFeatures = $derived(uiFeatureCollection().features.filter((feature) => selectedIds.has(feature.id)));
+const overlapChoices = $derived.by(() => {
+  if (overlaps.length < 2 || !selectedFeatureIds.some((id) => overlaps.includes(id))) return [];
+  const byId = new Map(draft.features.map((shape, index) => [shape.id, { shape, index }]));
+  return overlaps.flatMap((id) => {
+    const match = byId.get(id);
+    if (!match) return [];
+    const { shape, index } = match;
+    const layer = layers.find((item) => item.id === featureLayerId(shape));
+    if (layer?.defaultVisible === false || (tool === "select" && !layerAcceptsEdits(layer))) return [];
+    return [
+      {
+        id,
+        label: `${featureName(shape) || shape.geometry.type + " " + (index + 1)} · ${layer?.name ?? "Imported geography"}`,
+      },
+    ];
+  });
+});
+function effectiveStyle(feature: VectorFeature) {
+  const layer = layers.find((item) => item.id === featureLayerId(feature));
+  return {
+    ...DEFAULT_VECTOR_LAYER_STYLE,
+    ...(layer && isVectorLayer(layer) ? layer.style : {}),
+    ...feature.properties.daena.style,
+  };
+}
+const selectionStyles = $derived(selectedFeatures.map(effectiveStyle));
+const mixedStyle = $derived.by(() => {
+  const mixed = new Set<keyof MapStyleV2>();
+  for (const key of ["fill", "stroke", "fillOpacity", "strokeOpacity", "strokeWidth", "pointRadius", "icon"] as const) {
+    if (selectionStyles.some((style) => style[key] !== selectionStyles[0][key])) mixed.add(key);
+  }
+  return mixed;
+});
+const styleSource = $derived.by(() => {
+  const count = selectedFeatures.filter((f) => f.properties.daena.style || f.properties.daena.label).length;
+  return count === 0 ? "Layer style" : count === selectedFeatures.length ? "Shape override" : "Mixed overrides";
+});
+const mixedLayers = $derived(selectedFeatures.some((f) => featureLayerId(f) !== featureLayerId(selectedFeatures[0])));
+const mixedTypes = $derived(
+  selectedFeatures.some((f) => featureSemanticType(f) !== featureSemanticType(selectedFeatures[0])),
+);
 const selectionReadOnly = $derived(
   selectedFeatures.some((feature) => !layerAcceptsEdits(layers.find((layer) => layer.id === featureLayerId(feature)))),
 );
@@ -1086,6 +1133,9 @@ function syncUiFromStack(restoreView = false, skipEditorSync = false) {
     void refreshFeatureLinks();
   }
   const snap = commandStack.snapshot();
+  const nextSnapEnabled = snapEnabledFromDescriptor(snap.document.descriptor);
+  const snapChanged = nextSnapEnabled !== snapEnabled;
+  snapEnabled = nextSnapEnabled;
   draft = renderedCollection(snap.document.collection);
   layers = snap.document.layers;
   if (!physicalMap && !activeLayer) {
@@ -1110,6 +1160,7 @@ function syncUiFromStack(restoreView = false, skipEditorSync = false) {
   } else if (restoreView) {
     editor?.applyView(defaultView.center, defaultView.zoom, defaultView.rotation);
   }
+  if (snapChanged) syncSnapToEditor();
   rebuildPhysicalRasterIfIceLakesChanged();
   if (snap.dirty) applyEditorEvent({ type: "document-changed" });
   else applyEditorEvent({ type: "loaded" });
@@ -1129,6 +1180,7 @@ function resetCommandStack(documentInput: {
   const document = createMapDocument(documentInput);
   linkEdits = [];
   commandStack = new CommandStack(document);
+  snapEnabled = snapEnabledFromDescriptor(document.descriptor);
   draft = renderedCollection(document.collection);
   layers = document.layers;
   loaded = cloneCollection(document.collection);
@@ -1140,13 +1192,13 @@ function resetCommandStack(documentInput: {
 function undoEdit() {
   if (!commandStack?.canUndo()) return;
   commandStack.undo();
-  syncUiFromStack(!physicalMap);
+  syncUiFromStack(!physicalMap && !frame);
 }
 
 function redoEdit() {
   if (!commandStack?.canRedo()) return;
   commandStack.redo();
-  syncUiFromStack(!physicalMap);
+  syncUiFromStack(!physicalMap && !frame);
 }
 
 function deleteSelectedFeatures() {
@@ -1231,7 +1283,8 @@ function updateSelectedMetadata(
     previous[feature.id] = selectedMetadataSnapshot(feature);
     next[feature.id] = { ...previous[feature.id], ...build(feature) };
   }
-  dispatchCommand(setFeaturesMetadataByIdCommand(next, previous, label, coalesceKey));
+  const selectionKey = coalesceKey && JSON.stringify([coalesceKey, selectedFeatureIds]);
+  dispatchCommand(setFeaturesMetadataByIdCommand(next, previous, label, selectionKey));
 }
 
 function setSelectedSemanticType(semanticType: VectorFeature["properties"]["daena"]["semanticType"]) {
@@ -1248,7 +1301,12 @@ function updateSelectedStyle(patch: Partial<MapStyleV2>) {
 
 function updateSelectedLabel(patch: Partial<MapLabelV2>) {
   updateSelectedMetadata(
-    (feature) => ({ label: { ...(feature.properties.daena.label ?? defaultFeatureLabel(feature)), ...patch } }),
+    (feature) => ({
+      label: {
+        ...(feature.properties.daena.label ?? effectiveStyle(feature).label ?? defaultFeatureLabel(feature)),
+        ...patch,
+      },
+    }),
     "Edit feature label",
     `feature-label:${Object.keys(patch).join(",")}`,
   );
@@ -1286,6 +1344,7 @@ function removeCustomProperty(key: string) {
 
 function selectShape(layer: VectorLayerDefinition | undefined, id: string, extend: boolean) {
   if (!editor || layer?.defaultVisible === false || sketch) return;
+  overlaps = [];
   const ids = new Set(extend ? selectedFeatureIds : []);
   if (ids.has(id)) ids.delete(id);
   else ids.add(id);
@@ -1320,6 +1379,7 @@ function focusSearchResult(featureId: string, layerId: string) {
   if (!commandStack || !editor) return;
   const layer = layers.find((item) => item.id === layerId);
   if (layer && !layer.defaultVisible) {
+    if (!physicalMap) return;
     dispatchCommand(setLayerVisibilityCommand(layer.id, true, false));
   }
   if (physicalMap) switchLayer(layerId);
@@ -1328,17 +1388,56 @@ function focusSearchResult(featureId: string, layerId: string) {
   searchOpen = false;
 }
 
+function renameShape(id: string, name: string | null) {
+  const shape = commandStack?.document.collection.features.find((f) => f.id === id);
+  if (!shape || sketch || !drawingLayers.some((layer) => layer.id === featureLayerId(shape))) return;
+  const previous = featureName(shape);
+  if (previous !== name) dispatchCommand(setFeatureMetadataCommand(id, name, previous));
+}
+
 function moveSelectedToLayer(layerId: string) {
-  if (!commandStack || !editor || selectionReadOnly || !layerAcceptsEdits(layers.find((layer) => layer.id === layerId)))
+  if (!commandStack || !editor || selectionReadOnly || sketch || !drawingLayers.some((layer) => layer.id === layerId))
     return;
   const ids = editor.selectedFeatureIds();
-  if (ids.length === 0) return;
-  const previousLayerIds: Record<string, string> = {};
-  for (const feature of commandStack.document.collection.features) {
-    if (ids.includes(feature.id)) previousLayerIds[feature.id] = featureLayerId(feature);
-  }
+  if (!ids.length || selectedFeatures.every((shape) => featureLayerId(shape) === layerId)) return;
+  const previousLayerIds = Object.fromEntries(selectedFeatures.map((shape) => [shape.id, featureLayerId(shape)]));
   dispatchCommand(moveFeaturesToLayerCommand(ids, layerId, previousLayerIds));
-  switchLayer(layerId);
+}
+
+// Pointer capture keeps internal moves separate from native file drops and layer reordering.
+function startShapeDrag(event: PointerEvent, layer: VectorLayerDefinition, id: string) {
+  if (event.button !== 0 || sketch || busy || !layerAcceptsEdits(layer)) return;
+  event.preventDefault();
+  if (!selectedIds.has(id)) selectShape(layer, id, false);
+  if (selectionReadOnly || !selectedIds.has(id)) return;
+  const handle = event.currentTarget as HTMLElement;
+  const panel = handle.closest(".map-layers-panel");
+  const pointer = event.pointerId;
+  handle.setPointerCapture(pointer);
+  draggingShapes = selectedFeatureIds.length;
+  function hit(event: PointerEvent) {
+    const card = document.elementFromPoint(event.clientX, event.clientY)?.closest<HTMLElement>("[data-drawing-layer]");
+    const target = card?.dataset.drawingLayer;
+    return card && panel?.contains(card) && target && selectedFeatures.some((f) => featureLayerId(f) !== target)
+      ? target
+      : null;
+  }
+  function move(event: PointerEvent) {
+    if (event.pointerId === pointer) shapeDropTarget = hit(event);
+  }
+  function end(event: PointerEvent) {
+    if (event.pointerId !== pointer) return;
+    handle.removeEventListener("pointermove", move);
+    handle.removeEventListener("pointerup", end);
+    handle.removeEventListener("lostpointercapture", end);
+    shapeDropTarget = null;
+    draggingShapes = 0;
+    const target = event.type === "pointerup" ? hit(event) : null;
+    if (target) moveSelectedToLayer(target);
+  }
+  handle.addEventListener("pointermove", move);
+  handle.addEventListener("pointerup", end);
+  handle.addEventListener("lostpointercapture", end);
 }
 
 function applyLayersField(field: FieldValue) {
@@ -1678,7 +1777,12 @@ function mountEditor() {
       ? undefined
       : {
           isPanning: () => spacePanning,
-          onSketch: (next) => (sketch = next),
+          onSketch(next) {
+            sketch = next;
+            if (!next) sketchSnapPaused = false;
+          },
+          onVertex: (next) => (vertex = next),
+          onOverlaps: (ids) => (overlaps = ids),
           onDrawn(id) {
             lastDrawTool = tool;
             setTool("select");
@@ -2148,19 +2252,23 @@ function isDirty() {
 }
 
 function syncSnapToEditor() {
+  editor?.setSnapTargetLayerIds(snapTargetLayerIds);
   editor?.setSnapOptions({
     enabled: snapEnabled,
     vertex: snapVertex,
     edge: snapEdge,
     intersection: snapIntersection,
   });
-  editor?.setSnapTargetLayerIds(snapTargetLayerIds);
 }
 
 function toggleSnapEnabled() {
   if (!commandStack) return;
   dispatchCommand(setSnapSettingsCommand(!snapEnabled, snapEnabled));
-  syncSnapToEditor();
+}
+
+function toggleSketchSnap() {
+  sketchSnapPaused = !sketchSnapPaused;
+  editor?.pauseSketchSnap(sketchSnapPaused);
 }
 
 function toggleSnapTargetLayer(layerId: string) {
@@ -2265,7 +2373,8 @@ function applyCanvasMode(next = tool) {
 
 function setTool(next: VectorDrawMode) {
   if (!canDraw && drawingTools.has(next)) return;
-  if (sketch) editor?.cancelSketch();
+  if (sketch) return;
+  overlaps = [];
   if (!physicalMap && drawingTools.has(next)) {
     editor?.clearSelection();
     lastDrawTool = null;
@@ -2733,6 +2842,7 @@ function toggleLock(layer: MapLayerDefinition) {
   if (physicalMap && immutablePhysicalLayerIds.has(layer.id)) return;
   if (!commandStack) return;
   const nextLocked = !layer.locked;
+  if (!nextLocked && snapTargetLayerIds.has(layer.id)) toggleSnapTargetLayer(layer.id);
   dispatchCommand(setLayerLockedCommand(layer.id, nextLocked, layer.locked));
   if (layer.id === activeLayerId) {
     if (nextLocked || !isVectorLayer(layer)) setTool("static");
@@ -2997,6 +3107,7 @@ function onKey(event: KeyboardEvent) {
     const shortcut = event.metaKey || event.ctrlKey;
     if (event.code === "Space" && !target?.closest("button")) beginSpacePan(event);
     else if (event.key === "Escape") editor?.cancelSketch();
+    else if (event.key === "\\" && snapEnabled && !event.repeat) toggleSketchSnap();
     else if (event.key === "Backspace" || (shortcut && !event.shiftKey && event.key.toLowerCase() === "z"))
       editor?.undoPoint();
     else if (event.key === "Enter" && !target?.closest("button")) editor?.finishSketch();
@@ -3007,12 +3118,13 @@ function onKey(event: KeyboardEvent) {
   if (tool === "edit-points") {
     if (event.key === "Escape") {
       event.preventDefault();
-      setTool("select");
+      if (!editor?.cancelVertexDrag()) setTool("select");
       return;
     }
     // A vertex edit must never turn into deletion of the entire shape.
     if (event.key === "Delete" || event.key === "Backspace") {
       event.preventDefault();
+      if (vertex?.removable && !event.repeat) editor?.removeVertex();
       return;
     }
   }
@@ -3511,16 +3623,19 @@ onMount(() => {
                     <p class="search-empty">No matching features.</p>
                   {:else}
                     {#each mapSearchResults as result (result.featureId)}
+                      {@const hidden =
+                        !physicalMap && layers.find((layer) => layer.id === result.layerId)?.defaultVisible === false}
                       <button
+                        disabled={hidden}
                         type="button"
                         role="option"
                         aria-selected={selectedFeatureIds.includes(result.featureId)}
                         onclick={() => focusSearchResult(result.featureId, result.layerId)}>
                         <span class="result-name">{result.name}</span>
                         <span class="result-meta"
-                          >{result.semanticType} · {result.layerName}{result.linkedEntityName
-                            ? ` · ${result.linkedEntityName}`
-                            : ""}</span>
+                          >{result.semanticType} · {result.layerName}{hidden
+                            ? " · Show layer to select"
+                            : ""}{result.linkedEntityName ? ` · ${result.linkedEntityName}` : ""}</span>
                       </button>
                     {/each}
                   {/if}
@@ -3587,7 +3702,17 @@ onMount(() => {
                     <label><input type="checkbox" bind:checked={snapEdge} onchange={syncSnapToEditor} /> Edge</label>
                     <label
                       ><input type="checkbox" bind:checked={snapIntersection} onchange={syncSnapToEditor} /> Intersection</label>
-                    <small>Locked layers can opt into snap targets from the layer row.</small>
+                    {#if !physicalMap}
+                      <small>Use visible locked layers as snap targets without unlocking them.</small>
+                      {#each listedLayers.filter((layer) => isVectorLayer(layer) && layer.id !== BASE_LAYER_ID && layer.locked && layer.defaultVisible) as reference (reference.id)}
+                        <label
+                          ><input
+                            type="checkbox"
+                            aria-label={`Snap to ${reference.name}`}
+                            checked={snapTargetLayerIds.has(reference.id)}
+                            onchange={() => toggleSnapTargetLayer(reference.id)} />{reference.name}</label>
+                      {/each}
+                    {/if}
                   </div>
                 {/if}
 
@@ -3596,11 +3721,13 @@ onMount(() => {
                   <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
                   <div
                     class="layer-card"
+                    data-drawing-layer={!physicalMap && layerAcceptsEdits(layer) ? layer.id : undefined}
+                    class:shape-target={shapeDropTarget === layer.id}
                     class:active={layer.id === activeLayerId}
                     class:locked={layer.locked}
                     class:immutable={immutablePhysicalLayerIds.has(layer.id)}
                     role="listitem"
-                    draggable={!immutablePhysicalLayerIds.has(layer.id)}
+                    draggable={!draggingShapes && !immutablePhysicalLayerIds.has(layer.id)}
                     ondragstart={() => (draggingLayerId = layer.id)}
                     ondragover={(event) => event.preventDefault()}
                     ondrop={(event) => {
@@ -3640,7 +3767,14 @@ onMount(() => {
                               if (event.key === "Escape") renamingId = null;
                             }} />
                         {:else}
-                          <span class="layer-name-text">{layer.name}</span>
+                          <span class="layer-name-text">
+                            {#if !physicalMap && isVectorLayer(layer)}
+                              <span
+                                class="layer-swatch"
+                                style:background={layer.style.fill}
+                                style:border-color={layer.style.stroke}></span>
+                            {/if}{layer.name}
+                          </span>
                           <span class="layer-meta"
                             >{layer.kind === "vector" && layer.overlayFamily
                               ? overlayFamilyLabel(layer.overlayFamily)
@@ -3747,6 +3881,10 @@ onMount(() => {
                         visible={layer.defaultVisible}
                         {shapes}
                         selected={selectedIds}
+                        onrename={layerAcceptsEdits(layer) ? renameShape : undefined}
+                        ondragshape={layerAcceptsEdits(layer) && !selectionReadOnly && drawingLayers.length > 1
+                          ? (event, id) => startShapeDrag(event, layer, id)
+                          : undefined}
                         onselect={(id, extend) => selectShape(layer, id, extend)}
                         onfit={(id) => editor?.fitSelection([id])} />
                     {/if}
@@ -4281,8 +4419,9 @@ onMount(() => {
 
             {#if selectedFeatures.length > 0}
               {@const primary = selectedFeatures[0]}
-              {@const primaryLabel = primary.properties.daena.label ?? defaultFeatureLabel(primary)}
-              {@const primaryStyle = primary.properties.daena.style ?? {}}
+              {@const primaryLabel =
+                primary.properties.daena.label ?? selectionStyles[0].label ?? defaultFeatureLabel(primary)}
+              {@const primaryStyle = selectionStyles[0]}
               {@const linkedEntity = selectedFeatures.length === 1 ? featureLinks.get(primary.id) : null}
               <details class="map-section-group" class:feature-inspector={wideFrame} open>
                 <summary>
@@ -4319,12 +4458,13 @@ onMount(() => {
                     <label class="field"
                       ><span>Semantic type</span>
                       <select
-                        value={featureSemanticType(primary)}
+                        value={mixedTypes ? "" : featureSemanticType(primary)}
                         aria-label="Feature semantic type"
                         onchange={(event) =>
                           setSelectedSemanticType(
                             event.currentTarget.value as VectorFeature["properties"]["daena"]["semanticType"],
                           )}>
+                        {#if mixedTypes}<option value="" disabled>Mixed types</option>{/if}
                         <option value="land">Land</option><option value="lake">Lake</option><option value="region"
                           >Region</option
                         ><option value="route">Route</option><option value="marker">Marker</option><option
@@ -4334,9 +4474,10 @@ onMount(() => {
                     <label class="field"
                       ><span>Layer</span>
                       <select
-                        value={featureLayerId(primary)}
+                        value={mixedLayers ? "" : featureLayerId(primary)}
                         aria-label="Feature layer"
                         onchange={(event) => moveSelectedToLayer(event.currentTarget.value)}>
+                        {#if mixedLayers}<option value="" disabled>Mixed layers</option>{/if}
                         {#each listedLayers.filter((l) => isVectorLayer(l) && l.id !== "base" && l.defaultVisible && !l.locked) as layer}
                           <option value={layer.id}>{layer.name}</option>
                         {/each}
@@ -4344,15 +4485,15 @@ onMount(() => {
                     </label>
 
                     <details class="sub-section">
-                      <summary>Style override</summary>
+                      <summary>{styleSource}{mixedStyle.size ? " · Mixed values" : ""}</summary>
                       <div class="detail-grid compact">
                         <label
-                          ><span>Fill</span><input
+                          ><span>Fill{mixedStyle.has("fill") ? " · Mixed" : ""}</span><input
                             type="color"
                             value={primaryStyle.fill ?? "#8f6fd1"}
                             onchange={(event) => updateSelectedStyle({ fill: event.currentTarget.value })} /></label>
                         <label
-                          ><span>Fill opacity</span>
+                          ><span>Fill opacity{mixedStyle.has("fillOpacity") ? " · Mixed" : ""}</span>
                           <div class="range-with-value">
                             <input
                               type="range"
@@ -4366,12 +4507,12 @@ onMount(() => {
                           </div>
                         </label>
                         <label
-                          ><span>Stroke</span><input
+                          ><span>Stroke{mixedStyle.has("stroke") ? " · Mixed" : ""}</span><input
                             type="color"
                             value={primaryStyle.stroke ?? "#5e4893"}
                             onchange={(event) => updateSelectedStyle({ stroke: event.currentTarget.value })} /></label>
                         <label
-                          ><span>Stroke opacity</span>
+                          ><span>Stroke opacity{mixedStyle.has("strokeOpacity") ? " · Mixed" : ""}</span>
                           <div class="range-with-value">
                             <input
                               type="range"
@@ -4385,7 +4526,7 @@ onMount(() => {
                           </div>
                         </label>
                         <label
-                          ><span>Width</span><input
+                          ><span>Width{mixedStyle.has("strokeWidth") ? " · Mixed" : ""}</span><input
                             type="number"
                             min="0"
                             max="32"
@@ -4394,7 +4535,7 @@ onMount(() => {
                             onchange={(event) =>
                               updateSelectedStyle({ strokeWidth: Number(event.currentTarget.value) })} /></label>
                         <label
-                          ><span>Point radius</span><input
+                          ><span>Point radius{mixedStyle.has("pointRadius") ? " · Mixed" : ""}</span><input
                             type="number"
                             min="1"
                             max="64"
@@ -4403,7 +4544,7 @@ onMount(() => {
                             onchange={(event) =>
                               updateSelectedStyle({ pointRadius: Number(event.currentTarget.value) })} /></label>
                         <label
-                          ><span>Marker</span>
+                          ><span>Marker{mixedStyle.has("icon") ? " · Mixed" : ""}</span>
                           <select
                             value={primaryStyle.icon ?? "circle"}
                             onchange={(event) =>
@@ -4687,9 +4828,26 @@ onMount(() => {
           {#if editor && !pickArmed && !linkPanelOpen}
             <div class="drawing-bar" role="group" aria-label="Drawing controls">
               <strong>{toolNames[tool]}</strong>
+              {#if overlapChoices.length > 1 && (tool === "select" || tool === "static")}
+                <select
+                  aria-label="Select underneath"
+                  value=""
+                  onchange={(event) => {
+                    editor?.selectFeatureIds([event.currentTarget.value]);
+                    event.currentTarget.value = "";
+                  }}>
+                  <option value="" disabled>Select underneath ({overlapChoices.length})</option>
+                  {#each overlapChoices as choice (choice.id)}
+                    <option value={choice.id}>{selectedIds.has(choice.id) ? "✓ " : ""}{choice.label}</option>
+                  {/each}
+                </select>
+              {/if}
               {#if sketch}
                 <span role="status"
                   >{sketch.points} {sketch.points === 1 ? "point" : "points"} · {activeLayer?.name}</span>
+                {#if sketch.issue}
+                  <span class="outline-error" role="alert">{sketch.issue} Undo the last point to correct it.</span>
+                {/if}
                 {#if tool === "rectangle"}
                   <span>Click the opposite corner</span>
                 {:else}
@@ -4710,8 +4868,27 @@ onMount(() => {
                   class="quiet-button small"
                   title="Cancel (Escape)"
                   onclick={() => editor?.cancelSketch()}>Cancel</button>
+                {#if snapEnabled}
+                  <button
+                    type="button"
+                    class="quiet-button small"
+                    aria-pressed={sketchSnapPaused}
+                    title="Temporarily toggle snapping for this sketch (\\)"
+                    onclick={toggleSketchSnap}>
+                    {sketchSnapPaused ? "Resume snap" : "Pause snap"}
+                  </button>
+                {/if}
               {:else if tool === "edit-points"}
-                <span>Drag a point, click an edge to insert, or Alt-click to remove.</span>
+                <span role="status"
+                  >{vertex?.message || "Drag a point, click an edge to insert, or select a point to remove."}</span>
+                <button
+                  type="button"
+                  class="quiet-button small"
+                  disabled={!vertex?.removable}
+                  title={vertex?.chosen
+                    ? "Remove selected point (Delete)"
+                    : "Click a point first, or Alt-click to remove it"}
+                  onclick={() => editor?.removeVertex()}>Remove point</button>
                 <button type="button" class="quiet-button small" onclick={() => setTool("select")}>Done</button>
               {:else if selectedFeatures.length === 1 && featureLayerId(selectedFeatures[0]) === BASE_LAYER_ID}
                 <span>Read-only geography</span>
@@ -4738,6 +4915,23 @@ onMount(() => {
                 {:else}
                   <span>{selectedFeatures.length} selected</span>
                 {/if}
+                {#each ["fill", "stroke"] as key}
+                  {@const field = key === "fill" ? "fill" : "stroke"}
+                  {@const title = field === "fill" ? "Fill" : "Stroke"}
+                  {#if field === "stroke" || selectedFeatures.some((f) => !f.geometry.type.includes("Line"))}
+                    <label
+                      class="quick-color"
+                      class:mixed={mixedStyle.has(field)}
+                      title={mixedStyle.has(field) ? "Mixed " + field + " colors" : styleSource}>
+                      {title}{mixedStyle.has(field) ? " · Mixed" : ""}
+                      <input
+                        type="color"
+                        aria-label={"Shape " + field}
+                        value={selectionStyles[0][field]}
+                        onchange={(event) => updateSelectedStyle({ [field]: event.currentTarget.value })} />
+                    </label>
+                  {/if}
+                {/each}
                 <button type="button" class="quiet-button small" onclick={duplicateSelectedFeatures}>Duplicate</button>
                 {#if drawingLayers.length > 1}
                   <select
@@ -6143,6 +6337,32 @@ onMount(() => {
   background: var(--surface);
   border: 1px solid var(--line-strong);
   border-radius: 6px;
+}
+.drawing-bar .outline-error {
+  color: var(--danger, #b63832);
+  font-weight: 600;
+}
+.drawing-bar .quick-color input {
+  cursor: pointer;
+  width: 28px;
+  height: 26px;
+  padding: 1px;
+}
+.quick-color.mixed input {
+  border-style: dashed;
+}
+.layer-swatch {
+  display: inline-block;
+  width: 11px;
+  height: 11px;
+  margin-right: 5px;
+  border: 2px solid;
+  border-radius: 3px;
+  vertical-align: -1px;
+}
+.layer-card.shape-target {
+  outline: 2px solid var(--theme-success-text, #175e65);
+  background: var(--theme-success-bg, #deeee5);
 }
 .canvas.picking {
   outline: 2px solid var(--accent-soft, #c99965);

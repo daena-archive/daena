@@ -132,8 +132,9 @@ export function moveFeaturesToLayerCommand(
       const target = findLayer(document.layers, targetLayerId);
       if (!layerAcceptsEdits(target)) return document;
       const blocked = protectedLayerIds(document.layers);
+      const moving = new Set(ids);
       const features = document.collection.features.map((feature) => {
-        if (!ids.includes(feature.id) || blocked.has(featureLayerId(feature))) return feature;
+        if (!moving.has(feature.id) || blocked.has(featureLayerId(feature))) return feature;
         return {
           ...feature,
           properties: {
@@ -188,7 +189,6 @@ export function setFeatureMetadataCommand(
   return {
     kind: "SetFeatureMetadata",
     label: "Rename feature",
-    coalesceKey: `feature-name:${featureId}`,
     apply(document) {
       const feature = findFeature(document.collection, featureId);
       if (!feature || !layerAcceptsEdits(findLayer(document.layers, featureLayerId(feature)))) return document;

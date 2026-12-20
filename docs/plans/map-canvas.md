@@ -3,9 +3,10 @@
 The [current canvas](../maps/MAPS.md#map-canvases) supports independent frames,
 blank maps and [image and editable GeoJSON imports](../maps/MAPS.md#canvas-imports).
 Both Create map menus now offer **New canvas** and **Generate physical
-world**. The next priority is the [C4 workspace prototype](#c4-workspace-and-in-place-editing).
-Use the full-pane editor as the comparison and keep the outstanding C0–C3
-desktop and usability checks open. C5–C7 describe proposed follow-ups.
+world**. Compare the [C4 workspace prototype](#c4-workspace-and-in-place-editing)
+with the full-pane editor using the [C5 editing tools](#c5-drawing-and-shape-editing-polish).
+Keep the outstanding C0–C5 desktop and usability checks open. C6 and C7
+describe proposed follow-ups.
 
 ## The first map an author should be able to make
 
@@ -325,15 +326,31 @@ still tell which map and layer will receive the next stroke?
 
 ### C5. Drawing and shape editing polish
 
-Use the C4 observations to prioritize the [editing interactions](#selecting-reshaping-and-organizing)
-that still need work in the shared editor.
+Use the [shared drawing tools](../maps/MAPS.md#drawing-on-an-authored-map)
+in both workspace views. Compare the [editing interactions](#selecting-reshaping-and-organizing)
+on a blank map and an imported coastline.
 
-- [ ] Make snap targets, vertex handles, point removal and invalid segments
-  visible. Check that authors can correct a bad outline, resume an unfinished
-  sketch and undo one drag at a time without losing a completed shape.
-- [ ] Add selection underneath overlaps, inline naming and styling, and
-  multi-selection with drag or keyboard moves between layers. Verify mixed
-  styles, locked layers, holes, stable IDs and Lore links on a large import.
+- [x] Mark the snap target, starting point and invalid region edges. Keep
+  the sketch while correcting a crossing or pausing snap. Show handles
+  for all rings and offer point removal, drag cancellation and one undo
+  step per completed drag.
+- [x] Offer selection underneath overlaps, inline naming and styling,
+  mixed style indicators and multi-selection moves by grip or keyboard.
+  Keep locked references protected and retain IDs and links on moves.
+- [x] Check that undo and redo preserve the frame's zoom. In a rendered
+  WebKit view, removing a point and undoing the removal restored the
+  outline at the same zoom. The automated frame checks cover both
+  directions of history.
+- [x] Verify a batch move and undo in memory with 2,000 features. The
+  locked feature stayed in place. IDs, a polygon hole, individual styles,
+  custom properties and a pending Lore link survived the move and undo.
+- [ ] Repeat the C4 desktop tasks in split panes. Correct a bad outline,
+  pause snapping, pan and resume the sketch. Cancel a vertex drag and
+  undo two more separately. Require zero lost completed shapes.
+- [ ] On a large GeoJSON import, select through overlaps, reshape a hole,
+  change one mixed style property and move the selection by both methods.
+  Verify locked and hidden layers remain unchanged. Save and reopen to
+  check shape IDs, holes, unaffected styles and Lore links.
 
 ### C6. Composition and reuse
 

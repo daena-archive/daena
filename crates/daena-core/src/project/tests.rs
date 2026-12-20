@@ -3131,7 +3131,10 @@ fn module_records_are_scoped_revisioned_and_rebuild_from_checkpoint() {
 #[test]
 fn project_scoped_records_omit_owner_and_survive_entity_delete() {
     let root = std::env::temp_dir().join(format!("daena-project-records-{}", Uuid::new_v4()));
-    let scopes = [("daena.lore".to_string(), "profile-preset".to_string())];
+    let scopes = [
+        ("daena.lore".to_string(), "profile-preset".to_string()),
+        ("daena.lore".to_string(), "profile-defaults".to_string()),
+    ];
     let store = ProjectStore::open_directory_with_project_records(&root, &scopes).unwrap();
     let owner = store
         .create_entity(CreateEntity {
@@ -3151,6 +3154,24 @@ fn project_scoped_records_omit_owner_and_survive_entity_delete() {
         .unwrap();
     assert_eq!(preset.id, preset_id);
     assert!(preset.owner_entity_id.is_none());
+    let settings_id = "1124a20b-ef17-4c2d-b862-d899d4e6c94b";
+    let settings = serde_json::json!({
+        "schemaVersion": 1,
+        "defaults": {
+            "daena.lore:person": "1b2c999f-65b5-57b6-9d02-6ce2c40cc977",
+            "daena.lore:artifact": "6f753e3f-342c-583d-88dc-9cdc55cb42ef",
+            "daena.lore:traveler": preset_id
+        }
+    });
+    store
+        .create_project_module_record(
+            "daena.lore",
+            "profile-defaults",
+            Some(settings_id),
+            settings.clone(),
+            None,
+        )
+        .unwrap();
     let profile = store
         .create_module_record(
             "daena.lore",
@@ -3173,6 +3194,9 @@ fn project_scoped_records_omit_owner_and_survive_entity_delete() {
         .find(|record| record["id"] == preset_id)
         .unwrap();
     assert!(preset_row.get("ownerEntityId").is_none());
+    let preferences = records.iter().find(|row| row["id"] == settings_id).unwrap();
+    assert!(preferences.get("ownerEntityId").is_none());
+    assert_eq!(preferences["value"], settings);
     let profile_row = records
         .iter()
         .find(|record| record["id"] == profile.id)
@@ -3180,6 +3204,8 @@ fn project_scoped_records_omit_owner_and_survive_entity_delete() {
     assert_eq!(profile_row["ownerEntityId"], owner.id);
 
     std::fs::remove_dir_all(root.join(".daena")).unwrap();
+    // A manifest that only knows about presets cannot recover the new collection.
+    assert!(ProjectStore::open_directory_with_project_records(&root, &scopes[..1]).is_err());
     let rebuilt = ProjectStore::open_directory_with_project_records(&root, &scopes).unwrap();
     assert_eq!(
         rebuilt
@@ -3204,6 +3230,16 @@ fn project_scoped_records_omit_owner_and_survive_entity_delete() {
             .len(),
         1
     );
+    let defaults = rebuilt
+        .list_project_module_records(
+            "daena.lore",
+            "profile-defaults",
+            ModuleRecordListParams::default(),
+        )
+        .unwrap();
+    assert_eq!(defaults.len(), 1);
+    assert_eq!(defaults[0].id, settings_id);
+    assert_eq!(defaults[0].value, settings);
     drop(rebuilt);
     std::fs::remove_dir_all(root.join(".daena")).unwrap();
     assert!(ProjectStore::open_directory(&root).is_err());

@@ -21,11 +21,14 @@ import {
   profileForPresetSelection,
   type LoadedProfilePreset,
 } from "./profilePresets.ts";
-import { CUSTOM_PRESET_ID } from "./profilePresetSeed.ts";
+import ProfileDefaultPicker from "./ProfileDefaultPicker.svelte";
+import { enabledProfileType, type DefaultControls } from "./profileDefaults.ts";
 import ProfileFieldForm from "./ProfileFieldForm.svelte";
 import ProfileValueEditor from "./ProfileValueEditor.svelte";
 
 let {
+  preferences,
+  ondefault,
   presets,
   entityType,
   entityTypeOptions,
@@ -35,7 +38,7 @@ let {
   oncancel,
   onmanage,
   onedit,
-}: {
+}: DefaultControls & {
   presets: LoadedProfilePreset[];
   entityType: string | null;
   entityTypeOptions: { id: string; label: string }[];
@@ -48,7 +51,15 @@ let {
 } = $props();
 
 let search = $state("");
-let selected = $state(untrack(() => defaultProfilePresetId(presets, entityType)));
+let selected = $state(
+  untrack(() =>
+    defaultProfilePresetId(
+      presets,
+      entityType,
+      preferences.defaults[enabledProfileType(entityType, entityTypeOptions)],
+    ),
+  ),
+);
 let defaults = $state.raw(untrack(() => profileForPresetSelection(presets, selected)));
 let draft = $state.raw(untrack(() => defaults));
 let adding = $state(false);
@@ -113,9 +124,7 @@ export async function usePreset(list: LoadedProfilePreset[], id: string) {
   return true;
 }
 export function refresh(list: LoadedProfilePreset[]) {
-  if (dirty) return;
-  const available = !selected || list.some((p) => p.id === selected);
-  load(list, available ? selected : defaultProfilePresetId(list, entityType));
+  if (!dirty && selected && list.some((p) => p.id === selected)) load(list, selected);
 }
 
 async function select(id: string) {
@@ -152,11 +161,7 @@ async function add(field: ProfileComponent) {
     <span
       >{types(p.entityTypes)} · {p.components.length} fields{#if p.allocation}
         · {p.allocation.pool} pts{/if}</span>
-    {#if p.description}<span
-        >{preset.id === CUSTOM_PRESET_ID && !p.components.length && !p.customized
-          ? "Build your own set of fields."
-          : p.description}</span
-      >{/if}
+    {#if p.description}<span>{p.description}</span>{/if}
   </button>
 {/snippet}
 
@@ -168,7 +173,7 @@ async function add(field: ProfileComponent) {
         aria-label="Search presets"
         placeholder="Search presets"
         bind:value={search} /></label>
-    <button type="button" class="blank" aria-pressed={!selected} onclick={() => select("")}
+    <button type="button" class="blank" aria-pressed={selected === ""} onclick={() => select("")}
       ><Plus size={14} />Start blank</button>
     {#if groups.suggested.length}
       <h3>Suggested</h3>
@@ -184,44 +189,50 @@ async function add(field: ProfileComponent) {
     {#if !filtered.length}<p>No matching presets</p>{/if}
   </aside>
   <section aria-label="Starting values" bind:this={panel}>
-    <div class="heading">
-      <div>
-        <h3>Starting values</h3>
-        <h4>{selectedPreset?.document.name ?? (selected ? "Preset copy" : "Blank Profile")}</h4>
-      </div>
-      {#if !adding}<button type="button" onclick={startField}><Plus size={14} />Add field</button>{/if}
-    </div>
-    {#if adding}
-      <ProfileFieldForm fields={draft.components} onadd={add} oncancel={() => (adding = false)} />
-    {:else if !draft.components.length}
-      <p>Add at least one field. You can leave its value unset.</p>
-    {/if}
-    {#if pool !== undefined}
-      <div class="budget">
-        <div class="heading">
-          <strong aria-live="polite">{spent} of {pool} assigned</strong>
-          {#if undo || (counted.length && counted.every((c) => c.min <= 0 && c.max >= 0))}
-            <button type="button" onclick={redistribute}
-              >{undo ? "Undo redistribution" : "Distribute from zero"}</button>
-          {/if}
+    <ProfileDefaultPicker {preferences} {ondefault} {presets} {entityType} {entityTypeOptions} {selected} />
+    {#if selected === undefined}
+      <h4>Choose a starting point</h4>
+      <p>Select a preset to preview its fields and starting values, or start blank to define your own.</p>
+    {:else}
+      <div class="heading">
+        <div>
+          <h3>Starting values</h3>
+          <h4>{selectedPreset?.document.name ?? (selected ? "Preset copy" : "Blank Profile")}</h4>
         </div>
-        <progress aria-label="Assigned points" max={pool || 1} value={Math.max(0, Math.min(spent, pool))}></progress>
-        {#if spent === pool}Lower another attribute to free points.{:else if spent > pool}{spent - pool} over the suggested
-          budget. You can still create this Profile.{:else}{pool - spent} points available.{/if}
+        {#if !adding}<button type="button" onclick={startField}><Plus size={14} />Add field</button>{/if}
       </div>
+      {#if adding}
+        <ProfileFieldForm fields={draft.components} onadd={add} oncancel={() => (adding = false)} />
+      {:else if !draft.components.length}
+        <p>Add at least one field. You can leave its value unset.</p>
+      {/if}
+      {#if pool !== undefined}
+        <div class="budget">
+          <div class="heading">
+            <strong aria-live="polite">{spent} of {pool} assigned</strong>
+            {#if undo || (counted.length && counted.every((c) => c.min <= 0 && c.max >= 0))}
+              <button type="button" onclick={redistribute}
+                >{undo ? "Undo redistribution" : "Distribute from zero"}</button>
+            {/if}
+          </div>
+          <progress aria-label="Assigned points" max={pool || 1} value={Math.max(0, Math.min(spent, pool))}></progress>
+          {#if spent === pool}Lower another attribute to free points.{:else if spent > pool}{spent - pool} over the suggested
+            budget. You can still create this Profile.{:else}{pool - spent} points available.{/if}
+        </div>
+      {/if}
+      {#if hasDndAncestryField(draft)}
+        <ProfileAncestry profile={draft} onchange={edit} />
+      {/if}
+      {#key selected}
+        <ProfileValueEditor
+          bind:this={editor}
+          profile={draft}
+          omitField={ancestry ? "tag-species" : undefined}
+          {defaults}
+          onchange={edit}
+          onremove={(id) => edit({ ...draft, components: draft.components.filter((c) => c.id !== id) })} />
+      {/key}
     {/if}
-    {#if hasDndAncestryField(draft)}
-      <ProfileAncestry profile={draft} onchange={edit} />
-    {/if}
-    {#key selected}
-      <ProfileValueEditor
-        bind:this={editor}
-        profile={draft}
-        omitField={ancestry ? "tag-species" : undefined}
-        {defaults}
-        onchange={edit}
-        onremove={(id) => edit({ ...draft, components: draft.components.filter((c) => c.id !== id) })} />
-    {/key}
   </section>
 </div>
 {#if errors.length}<p class="error" role="alert">{errors[0]}</p>{/if}

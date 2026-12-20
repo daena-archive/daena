@@ -47,6 +47,31 @@ fn canonical_bundled_manifests_validate() {
 }
 
 #[test]
+fn lore_profile_defaults_are_project_scoped() {
+    let manifest =
+        parse_manifest(include_str!("../../../packages/modules/lore/manifest.json")).unwrap();
+    let defaults = manifest
+        .records
+        .iter()
+        .find(|collection| collection.id == "profile-defaults")
+        .expect("profile-defaults");
+    assert_eq!(defaults.owner_scope, RecordOwnerScope::Project);
+    validate_command_value(
+        &defaults.schema,
+        &serde_json::json!({
+            "schemaVersion": 1,
+            "defaults": {"daena.lore:person": "1b2c999f-65b5-57b6-9d02-6ce2c40cc977"}
+        }),
+    )
+    .unwrap();
+    assert!(validate_command_value(
+        &defaults.schema,
+        &serde_json::json!({"schemaVersion": 1, "defaults": []}),
+    )
+    .is_err());
+}
+
+#[test]
 fn lore_profile_preset_schema_accepts_customized_edits() {
     let manifest =
         parse_manifest(include_str!("../../../packages/modules/lore/manifest.json")).unwrap();

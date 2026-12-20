@@ -22,12 +22,18 @@ export const PROFILE_VALUE_TYPES = ["number", "rank", "boolean", "enum", "text",
 
 export type ProfileValueType = (typeof PROFILE_VALUE_TYPES)[number];
 
+export type AncestrySnapshot = {
+  species: string | null;
+  // A null entry protects a manual override across further switches.
+  fields: Record<string, { before: number | null; applied: number } | null>;
+};
+
 export type ProfileValue =
   | { type: "number"; value: number | null }
   | { type: "rank"; value: string | null }
   | { type: "boolean"; value: boolean | null }
   | { type: "enum"; value: string | null }
-  | { type: "text"; value: string | null }
+  | { type: "text"; value: string | null; ancestry?: AncestrySnapshot }
   | { type: "resource"; current: number | null; max: number | null; unit: string | null };
 
 export type ProfileComponent = {
@@ -143,6 +149,29 @@ export function parseProfileValue(raw: unknown, componentLabel = "Value"): Profi
   return errors.length || !value ? null : value;
 }
 
+function parseAncestry(raw: unknown): AncestrySnapshot | null {
+  if (!raw || typeof raw !== "object" || !("species" in raw) || !("fields" in raw)) return null;
+  const { species, fields } = raw;
+  if (species !== null && typeof species !== "string") return null;
+  if (!fields || typeof fields !== "object" || Array.isArray(fields)) return null;
+  const snapshot: AncestrySnapshot = { species, fields: {} };
+  for (const [id, pair] of Object.entries(fields)) {
+    if (!/^attribute-(strength|dexterity|constitution|intelligence|wisdom|charisma|speed)$/.test(id)) return null;
+    if (pair === null) snapshot.fields[id] = null;
+    else {
+      if (
+        !pair ||
+        typeof pair !== "object" ||
+        !isFiniteNumber(pair.applied) ||
+        (pair.before !== null && !isFiniteNumber(pair.before))
+      )
+        return null;
+      snapshot.fields[id] = { before: pair.before, applied: pair.applied };
+    }
+  }
+  return snapshot;
+}
+
 function parseValue(raw: unknown, componentLabel: string, errors: string[]): ProfileValue | null {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
     errors.push(`${componentLabel} is missing a value`);
@@ -187,6 +216,11 @@ function parseValue(raw: unknown, componentLabel: string, errors: string[]): Pro
     const text = typeof value.value === "string" ? value.value : null;
     if (type === "rank") return { type: "rank", value: text };
     if (type === "enum") return { type: "enum", value: text };
+    if (value.ancestry !== undefined) {
+      const ancestry = parseAncestry(value.ancestry);
+      if (ancestry) return { type: "text", value: text, ancestry };
+      errors.push(`${componentLabel} has invalid ancestry values`);
+    }
     return { type: "text", value: text };
   }
   return null;

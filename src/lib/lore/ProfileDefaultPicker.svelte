@@ -1,0 +1,159 @@
+<script lang="ts">
+import { enabledProfileType, type DefaultControls } from "./profileDefaults.ts";
+import { groupProfilePresets, type LoadedProfilePreset } from "./profilePresets.ts";
+
+let {
+  preferences,
+  ondefault,
+  presets,
+  entityType,
+  entityTypeOptions,
+  manage = false,
+  selected,
+}: DefaultControls & {
+  presets: LoadedProfilePreset[];
+  entityType: string | null;
+  entityTypeOptions: { id: string; label: string }[];
+  manage?: boolean;
+  selected?: string;
+} = $props();
+
+let chosenType = $state("");
+let choice = $state("");
+let busy = $state(false);
+let error = $state("");
+const type = $derived(
+  enabledProfileType(chosenType || entityType, entityTypeOptions) || (manage ? entityTypeOptions[0]?.id : ""),
+);
+const label = $derived(
+  entityTypeOptions.find((o) => o.id === type)?.label ??
+    type
+      ?.split(":")
+      .at(-1)
+      ?.replace(/^./, (c) => c.toUpperCase()),
+);
+const choices = $derived(groupProfilePresets(presets, type).suggested);
+const saved = $derived(preferences.defaults[type]);
+const current = $derived(choices.find((p) => p.id === saved));
+const candidate = $derived(choices.find((p) => p.id === (choice || selected)) ?? current);
+
+async function apply(id: string) {
+  busy = true;
+  error = "";
+  try {
+    await ondefault(type, id, presets);
+    choice = "";
+  } catch (cause) {
+    error = cause instanceof Error ? cause.message : String(cause);
+  } finally {
+    busy = false;
+  }
+}
+</script>
+
+{#if type}
+  <div class="preference">
+    <div class="row">
+      <strong>Project default</strong>
+      {#if manage && entityTypeOptions.length}
+        <select
+          aria-label="Default entity type"
+          value={type}
+          disabled={busy}
+          onchange={(event) => {
+            chosenType = event.currentTarget.value;
+            choice = "";
+            error = "";
+          }}>
+          {#each entityTypeOptions as option}
+            <option value={option.id}>{option.label}</option>
+          {/each}
+        </select>
+      {/if}
+      <span role="status">{label} · {current?.document.name ?? "Automatic suggestions"}</span>
+    </div>
+    {#if preferences.error}
+      <span role="alert">Couldn’t load defaults. {preferences.error} Reopen to retry.</span>
+    {:else}
+      {#if saved && !current}
+        <span
+          >The saved preset is hidden, missing or no longer suggested for {label}. Automatic suggestions apply until it
+          returns or you change the default.</span>
+      {/if}
+      <div class="row">
+        {#if choices.length}
+          <select
+            aria-label="Default preset for {label}"
+            disabled={busy}
+            value={candidate?.id ?? ""}
+            onchange={(event) => (choice = event.currentTarget.value)}>
+            <option value="" disabled>Choose a preset</option>
+            {#each choices as preset (preset.id)}
+              <option value={preset.id}>{preset.document.name}</option>
+            {/each}
+          </select>
+          <button
+            type="button"
+            disabled={busy || !candidate || candidate.id === saved}
+            onclick={() => candidate && apply(candidate.id)}>Use by default for {label}</button>
+        {/if}
+        {#if saved}
+          <button type="button" disabled={busy} onclick={() => apply("")}>Clear default</button>
+        {/if}
+      </div>
+      {#if error}<span role="alert">{error}</span>{/if}
+      <small>Applies to future setups in this project. Open drafts stay unchanged.</small>
+    {/if}
+  </div>
+{/if}
+
+<style>
+.preference {
+  flex-shrink: 0;
+  display: grid;
+  gap: 7px;
+  min-width: 0;
+  background: var(--surface-muted);
+  color: var(--ink-soft);
+  padding: 10px 12px;
+  border-radius: 9px;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+strong {
+  color: var(--ink);
+}
+button,
+select {
+  min-width: 0;
+  max-width: 100%;
+  background: var(--surface);
+  border: 1px solid var(--line-strong);
+  border-radius: 7px;
+  min-height: 30px;
+  color: var(--ink);
+  font: inherit;
+  padding: 4px 8px;
+}
+select {
+  flex: 1 1 130px;
+}
+button {
+  cursor: pointer;
+  font-weight: 600;
+}
+button:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+small {
+  font-size: 11px;
+}
+</style>

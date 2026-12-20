@@ -158,7 +158,9 @@ installed packages, runtime sessions, and capability state are machine-local
 as well. Portable plugin interpretation state, including module records,
 belongs in `plugins/<plugin-id>.json`. Entity-owned record owners are entity
 UUIDs. Project-scoped records omit `ownerEntityId` and are not deleted with an
-entity. Lore `profile-preset` is the shipped project-scoped collection.
+entity. Lore uses project-scoped `profile-preset` records for templates
+and an optional `profile-defaults` record for
+[per-type preferences](./lore/LORE_PROFILES.md#project-defaults).
 
 ## Storage and consistency
 

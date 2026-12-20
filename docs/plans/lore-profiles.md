@@ -2,10 +2,11 @@
 
 [Current behavior](../lore/LORE_PROFILES.md#27-current-product) and
 [ADR 0006](../adr/0006-lore-profiles.md) remain authoritative. Desktop
-acceptance for LP1–LP4 remains open. The shared editor and Wiki use the
+acceptance for LP1–LP5 remains open. The shared editor and Wiki use the
 same dated values for [Overview and progression](../lore/LORE_PROFILES.md#overview-and-progression).
-Target LP1–LP4 for the first release. LP5 remains a proposal for author
-testing before any change to shipped defaults.
+[LP5](#lp5--review-the-catalog-and-project-defaults) covers the catalog,
+upgrade checks and per-type project preferences. Prioritize the desktop
+checks below before expanding the catalog again.
 
 ## A character across three scenes
 
@@ -42,11 +43,10 @@ reopening the project.
 cover optional Profiles on all eligible Lore types. Check that authors can
 accept defaults immediately, start with text alone and tell which edits
 are local to the new Profile. Test point guidance with both full and
-partially allocated budgets. Keep the catalog review below separate from
-changes to shipped data.
+partially allocated budgets.
 
 **Remaining desktop acceptance.** In a disposable Tauri project, create
-a default D&D character with live modifiers, redistributed
+a D&D character using the suggested scores with live modifiers, redistributed
 Fantasy values, a blank Profile with a rank and a trait, and a custom Lore
 type with no matching preset. Reopen each. Check cancellation and a failed
 save. Reproduce the [reported picker timing case](../ADDRESSED_ISSUES.md)
@@ -154,54 +154,101 @@ clamp an authored default during a scale change.
 edit a rank scale, create a formula by name and change the budget. Create
 two characters across a preset edit and restore. Only future copies should
 reflect each revision. Check invalid formulas, missing origins, hidden
-presets and a canceled reset. Verify all 15 existing bundled definitions
-still load and create valid Profiles. Retest OBS-069 and OBS-070.
+presets and a canceled reset. Verify all 16 bundled definitions
+load and create valid Profiles after adding a field to empty Custom. Retest OBS-069 and OBS-070.
 
 ## LP5 · Review the catalog and project defaults
 
+**Desktop acceptance remains open.** In a disposable Tauri project,
+verify the [catalog](../lore/LORE_PROFILES.md#81-preset-architecture)
+and [project preferences](#project-preferences) at full width and 480 px.
+Check that authors can predict which setup, type and project each action
+will affect. Run the regression cases before considering further changes
+to the templates.
+
+### Regression checks
+
+- **Ancestry.** Enter Strength 30 and Speed 45. Select Mountain Dwarf,
+  then Custom. Expect 30 and 45. Repeat with Strength unset, 1, 28 and 29.
+  Switch ancestry, edit a score by hand, save and reopen. Check the manual
+  value survives in setup, starting corrections and dated changes.
+- **Large libraries.** Exercise 99, 100, 101 and 200+ rows, including 101
+  alphabetically earlier user presets. Place a hidden bundled preset and
+  the preferred preset beyond the first 100 rows. Reopen the library.
+  Expect no duplicate records, unchanged visibility and the right default.
+- **Catalog upgrades.** Verify unchanged, hidden, customized and divergent
+  copies against the [upgrade policy](../lore/LORE_PROFILES.md#82-bundled-and-user-presets).
+  Rename Strength to Might on unmarked legacy D&D, Fantasy and Sci-Fi
+  copies. Confirm each edit survives alongside unchanged IDs and history.
+- **Suggestions.** Hide Custom on an unmatched overlay. Check that Colony /
+  Station requires explicit selection. A universal preset named AAA Rules
+  must never displace a sole exact match without a saved preference.
+
 ### Bundled preset review
 
-The current definitions remain unchanged. Field counts include calculated
-results. The recommendations below are candidates for author testing.
+Verify all 16 shipped templates and 274 fields. Add a field to empty
+Custom and accept the other 15 as supplied. Ratings count bounded numeric
+inputs. Calculated fields count only toward the field total. Use the last
+column for author testing before changing units, scales or grouping.
 
-| Preset | Fields | Finding and recommendation |
-| --- | ---: | --- |
-| Custom | 0 | Keep universal. Check whether authors understand when to choose an edited Custom over Start blank. |
-| D&D Character | 51 | Six abilities start at 10 on a 1–30 scale. Keep modifiers beside their inputs in future summaries. Test ancestry changes near both bounds. |
-| D&D Faction | 10 | Explain Wealth as a score and Gold as a quantity. Test whether authors need both. |
-| D&D Location | 5 | Keep Danger Level neutral for highlights. Check whether Population needs a unit and a nonnegative bound. |
-| Fantasy Character | 59 | Eight scores at 5 use all 40 points. Test redistribution against a zero start before changing defaults. Check whether Reputation and Renown need distinct descriptions. |
-| Fantasy Faction | 10 | Overall Power averages military, political and economic scores. Show inputs so authors can see why Stability has no effect. |
-| Fantasy Kingdom | 11 | Keep both faction and place suggestions. Explain which scores drive Regional Influence and Economic Output. Clarify units for Food and Territory. |
-| Fantasy Place | 7 | Separate the four 0–20 ratings from Population and Garrison counts. Ask which unit authors use for Trade Volume. |
-| Fantasy Artifact | 11 | Magical Potency uses Power and Resonance. Keep Durability separate and verify Charges can start empty or at zero. |
-| Sci-Fi Character | 59 | Eight scores start at 5 with no pool. Test finding a skill among 36. Try grouping by specialty and making vehicle resources optional. |
-| Sci-Fi Faction | 11 | Explain Power Index inputs. Test whether Fleet Size and Research Output need units. |
-| Starship | 12 | Keep Cargo in tons and Crew as a count. Show why Speed and Stealth do not contribute to Combat Rating. |
-| Colony / Station | 11 | Readiness uses infrastructure, life support and defenses. Clarify what Atmosphere measures before imposing percentage bounds. |
-| Culture | 8 | Review zero defaults for the five bounded ratings. Leave values such as Expansionism neutral. |
-| Concept | 6 | Separate Influence, Spread and Orthodoxy ratings from counts. Ask whether unknown counts should remain blank. |
+| Preset | Fields | Ratings × default | Recommendation for author testing |
+| --- | ---: | ---: | --- |
+| Custom | 0 | — | Keep universal. Distinguish the editable project template from **Start blank**, especially when both are empty. |
+| D&D Character | 51 | 6 × 10 | Retain the 1–30 scale. Pair modifiers with abilities. Check ancestry in a duplicate and ask whether authors expect the picker when ability IDs survive renames. |
+| Narrative Character | 3 | — | Test the three text traits against a blank start. Check whether authors distinguish trait names from pinned highlights. |
+| D&D Faction | 10 | 5 × unset | Explain Wealth as a rating and Gold as a quantity. Check whether both are useful. |
+| D&D Location | 5 | 3 × unset | Keep Danger Level neutral. Ask whether Population needs a unit and a nonnegative bound. |
+| Fantasy Character | 59 | 8 × 5 | Keep the advisory 40-point pool and the reversible zero start. Compare redistribution with starting at zero and all 40 points available. Distinguish Reputation from Renown before considering a merge. |
+| Fantasy Faction | 10 | 5 × unset | Show the military, political and economic inputs to Overall Power. Stability and Intelligence have no effect. |
+| Fantasy Kingdom | 11 | 5 × unset | Retain both faction and place suggestions. Show Military Power and Stability for Regional Influence, Infrastructure and Technology for Economic Output. Ask about Food and Territory units. |
+| Fantasy Place | 7 | 4 × unset | Preserve the distinction between 0–20 ratings and Population and Garrison counts. Check the Trade Volume unit. |
+| Fantasy Artifact | 11 | 3 × unset | Explain that Power and Resonance determine Magical Potency. Durability stands alone. Keep unset Charges distinct from zero. |
+| Sci-Fi Character | 59 | 8 × 5 | Keep the unbudgeted start. Test finding Field Medicine among 36 skills and whether vehicle resources should be optional. |
+| Sci-Fi Faction | 11 | 5 × unset | Show Military Strength, Technological Advancement and Economic Power beside Power Index. Check Fleet Size and Research Output units. |
+| Starship | 12 | 6 × unset | Keep Cargo in tons. Test Crew as a count. Combat Rating uses Firepower, Hull Strength and Maneuverability, excluding Speed, Stealth and Sensor Capability. |
+| Colony / Station | 11 | 5 × unset | Show Infrastructure, Life Support and Defenses beside Readiness. Clarify what Atmosphere measures before enforcing percentage bounds. |
+| Culture | 8 | 5 × unset | Compare unknown ratings with zero. Keep Expansionism neutral. |
+| Concept | 6 | 3 × unset | Separate Influence, Spread and Orthodoxy from counts. Verify that unknown counts stay unset. |
 
-All eleven non-character presets other than Custom seed their bounded
-ratings at zero. Try unset ratings alongside this convention. Compare
-how authors interpret an untouched entity and a genuine zero. Verify
-missing inputs leave derived results unknown before changing the defaults.
-Try a small **Narrative character** preset with strengths, vulnerabilities
-and learned abilities for authors who prefer words. Add it only if testing
-shows a gap.
+**Zero and unknown.** The eleven non-character templates leave 49
+ratings and seven calculated results unset. Ask authors to distinguish
+unknown from intentional zero in Overview. Have them enter Military Power
+90 for Fantasy Faction, name both missing inputs and predict the result
+once both are zero. Expect 30. Clear each required input across all 13
+bundled formulas and check that the corresponding result becomes unset.
+Verify existing Profiles retain zeroes and authored project defaults.
+
+**Highlights.** Verify that [rules and pins](../lore/LORE_PROFILES.md#overview-and-progression)
+remain opt-in. A bottom-quarter cutoff would label all eight starting
+scores of 5/20 in both Fantasy and Sci-Fi as weaknesses. Ask authors to
+try their own thresholds and confirm that danger, wealth and expansionism
+remain neutral unless explicitly interpreted.
+
+**Long lists.** All 98 bundled skills are unbounded. They support numeric
+progression, while bars and thresholds require bounds. At 480 px, find
+Summoning and Field Medicine using **Search fields**, then clear
+the filter and verify edits in other groups. Consider specialty groups
+only if authors still struggle. Avoid imposing a single range.
 
 ### Project preferences
 
-Distinguish **Edit preset**, **Restore shipped defaults** and **Use by
-default for Person**. Propose one project preference per qualified type.
-Preselect it without skipping preview or hiding alternatives. If missing,
-hidden or no longer eligible, fall back to suggestions. Never override an
-explicit choice. Review preference storage and portability before shipping.
-
-**Verify** two entity types with different defaults, an overlay type,
-hide, restore, deletion, reopen and checkpoint recovery. A catalog update
-must preserve project edits and stable IDs. Test both untouched and edited
-bundled copies before changing any seeds.
+1. Set Fantasy Character for Person, Starship for Artifact and a user
+   preset for an overlay type. Check the [selection order](../lore/LORE_PROFILES.md#project-defaults)
+   after reopening and switching projects. Confirm that preview and
+   alternatives remain available before creation.
+2. Edit a draft, change a default and refresh the library. Keep the
+   draft intact. Try **Use this preset** and cancel the discard prompt.
+   Repeat with **Start blank**. Verify **Clear default** affects only
+   future setups for the selected type.
+3. Rename, duplicate, hide, show and reset the preferred template.
+   Disable and re-enable the overlay. Verify that the original ID still
+   wins when eligible. Delete a user preset, recreate its name and check
+   the stale reference notice. Replace or clear the saved choice.
+4. Save competing changes from two editors. The second editor must see
+   the current preferences before retrying. Check the 64 KiB limit and
+   [checkpoint recovery](../storage/STORAGE.md#2-portable-project-format),
+   including an older manifest and a cleared map. Existing Profiles,
+   history and edited templates must survive every preference change.
 
 ## Delivery checks and decisions
 

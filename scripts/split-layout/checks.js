@@ -167,6 +167,12 @@ async function profileSetup() {
     };
     for (const selector of [".dialog", ".setup", ".setup aside", ".setup section", ".dialog-footer"]) fits(selector);
     check(box(".dialog-footer").bottom <= innerHeight, "Profile actions clipped");
+    fits(".setup .preference");
+    check(!pane.querySelector('.preset-card[aria-pressed="true"]'), "Person needs an explicit setting");
+    flushSync(() =>
+      [...pane.querySelectorAll(".preset-card")].find((b) => b.textContent.includes("D&D Character")).click(),
+    );
+    fits('[aria-label="Default preset for Person"]');
     check(box('[aria-label="Strength"]').width > 40, "Score too narrow");
     click("Start blank");
     click("Add field");

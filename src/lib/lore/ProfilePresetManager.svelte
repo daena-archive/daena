@@ -1,4 +1,6 @@
 <script lang="ts">
+import ProfileDefaultPicker from "./ProfileDefaultPicker.svelte";
+import type { DefaultControls } from "./profileDefaults.ts";
 import type { ModuleManifest } from "../../../packages/module-api/src/index";
 import { X } from "@lucide/svelte";
 import { buildModuleContext } from "$lib/modules/context";
@@ -33,6 +35,8 @@ import {
 export type ProfileEntityTypeOption = { id: string; label: string };
 
 let {
+  preferences,
+  ondefault,
   projectId,
   mode = "manage",
   entityType = null,
@@ -42,7 +46,7 @@ let {
   onClose,
   onChanged,
   onUse,
-}: {
+}: DefaultControls & {
   projectId: string;
   mode?: "manage" | "save";
   entityType?: string | null;
@@ -411,6 +415,7 @@ function onKeydown(event: KeyboardEvent) {
       </footer>
     {:else}
       <div class="body" inert={!!pending || busy}>
+        <ProfileDefaultPicker {preferences} {ondefault} {presets} {entityType} {entityTypeOptions} manage />
         <input
           type="search"
           aria-label="Search project presets"

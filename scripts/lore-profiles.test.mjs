@@ -1,4 +1,10 @@
 import assert from "node:assert/strict";
+import {
+  enabledProfileType,
+  loadProfileDefaults,
+  saveProfileDefault,
+  PROFILE_DEFAULTS_ID,
+} from "../src/lib/lore/profileDefaults.ts";
 import { parseCalendarDate } from "../src/lib/date.ts";
 import {
   profileHighlight,
@@ -45,6 +51,10 @@ import {
 } from "../src/lib/lore/profileHistory.ts";
 import {
   BUNDLED_PROFILE_PRESET_SEEDS,
+  NARRATIVE_PRESET_ID,
+  ORIGINAL_PROFILE_PRESET_SEEDS,
+  earlierBundledSeeds,
+  STARSHIP_PRESET_ID,
   CUSTOM_PRESET_ID,
   DND_PRESET_ID,
   FANTASY_PRESET_ID,
@@ -67,6 +77,7 @@ import {
   groupManagerProfilePresets,
   groupProfilePresets,
   matchingDndAncestry,
+  hasDndAncestryField,
   migrateLegacyPresetOrigins,
   profileForPresetSelection,
   profileFromPreset,
@@ -307,8 +318,8 @@ assert.deepEqual(
     "d9ff8d59-1cd3-52ae-8adb-5700fbff6ba1",
   ],
 );
-assert.equal(BUNDLED_PROFILE_PRESET_SEEDS.length, 15);
-assert.equal(new Set(BUNDLED_PROFILE_PRESET_SEEDS.map((preset) => preset.id)).size, 15);
+assert.equal(BUNDLED_PROFILE_PRESET_SEEDS.length, 16);
+assert.equal(new Set(BUNDLED_PROFILE_PRESET_SEEDS.map((preset) => preset.id)).size, 16);
 for (const preset of BUNDLED_PROFILE_PRESET_SEEDS) {
   const copied = profileFromPreset(preset.id);
   const ids = copied.components.map((component) => component.id);
@@ -317,7 +328,7 @@ for (const preset of BUNDLED_PROFILE_PRESET_SEEDS) {
   assert.equal(copied.presetOrigin, preset.id);
   assert.equal(
     copied.components.some((component) => component.kind === "trait"),
-    false,
+    preset.id === NARRATIVE_PRESET_ID,
     preset.name,
   );
   if (preset.legacyKey) assert.equal(canonicalPresetOrigin(preset.legacyKey), preset.id);
@@ -377,7 +388,7 @@ assert.equal(proxiedPresets.find((preset) => preset.id === DND_PRESET_ID).docume
 
 const seeded = [];
 const updated = [];
-const phase1Dnd = bundledPresetDocument(BUNDLED_PROFILE_PRESET_SEEDS.find((preset) => preset.legacyKey === "dnd"));
+const phase1Dnd = bundledPresetDocument(ORIGINAL_PROFILE_PRESET_SEEDS.find((preset) => preset.legacyKey === "dnd"));
 delete phase1Dnd.entityTypes;
 delete phase1Dnd.genre;
 phase1Dnd.name = "D&D";
@@ -399,7 +410,7 @@ await ensureBundledProfilePresets({
     },
   },
 });
-assert.equal(seeded.length, 13);
+assert.equal(seeded.length, 14);
 assert.equal(
   seeded.some((row) => row.id === CUSTOM_PRESET_ID || row.id === DND_PRESET_ID),
   false,
@@ -510,6 +521,162 @@ assert.equal(
   true,
 );
 assert.equal(defaultProfilePresetId(loadedPresetsForGroups, "daena.lore:faction") === CUSTOM_PRESET_ID, false);
+
+// Catalog upgrades compare entire definitions, including unmarked legacy edits.
+const oldRows = ORIGINAL_PROFILE_PRESET_SEEDS.map((seed) => ({
+  id: seed.id,
+  revision: "old",
+  value: { ...bundledPresetDocument(seed), hidden: true },
+}));
+for (const row of oldRows) {
+  const seed = BUNDLED_PROFILE_PRESET_SEEDS.find((s) => s.id === row.id);
+  assert.equal(bundledPresetNeedsMigration(row.value, seed), true);
+  assert.equal(bundledPresetNeedsMigration({ ...row.value, customized: true }, seed), false);
+  assert.equal(bundledPresetNeedsMigration({ ...row.value, unknown: "keep" }, seed), false);
+  if (seed.legacyKey && seed.legacyKey !== "custom") {
+    const old = bundledPresetDocument(earlierBundledSeeds(row.id)[1]);
+    assert.equal(bundledPresetNeedsMigration(old, seed), true, old.name);
+    old.components[0].name = "Might";
+    assert.equal(bundledPresetNeedsMigration(old, seed), false, old.name);
+  }
+}
+const previousProfile = profileForPresetSelection(
+  oldRows.map((row) => ({ ...row, document: row.value })),
+  STARSHIP_PRESET_ID,
+);
+const upgrades = [];
+await ensureBundledProfilePresets({
+  projectRecords: {
+    list: async () => oldRows,
+    create: async (_, value, options) => assert.equal(options.id, NARRATIVE_PRESET_ID),
+    update: async (_, id, value, options) => {
+      assert.equal(options.expectedRevision, "old");
+      assert.equal(value.hidden, true);
+      upgrades.push(id);
+    },
+  },
+});
+assert.deepEqual(
+  upgrades,
+  oldRows.map((row) => row.id),
+);
+assert.equal(previousProfile.components[0].value.value, 0);
+const nonCharacter = loadedPresets.filter((p) => !p.document.entityTypes?.includes("daena.lore:person"));
+const ratings = nonCharacter.flatMap((p) => p.document.components.filter((c) => c.min != null && c.max != null));
+assert.equal(ratings.length, 49);
+assert.ok(ratings.every((c) => c.value.value === null && !c.bands));
+for (const { document } of nonCharacter) {
+  const results = evaluateProfile(document);
+  for (const field of document.components.filter((c) => c.kind === "derived")) {
+    assert.equal(results.get(field.id), null);
+  }
+}
+
+for (const count of [99, 100, 101, 117, 200, 251]) {
+  const rows = [
+    ...Array.from({ length: count - loadedPresets.length }, (_, i) => ({
+      id: "local-" + i,
+      value: { name: "AAA Rules " + i, components: [] },
+    })),
+    ...loadedPresets.map((p) => ({ id: p.id, value: { ...p.document, hidden: p.id === CUSTOM_PRESET_ID } })),
+  ];
+  const context = {
+    projectRecords: {
+      async list(_, { offset, limit }) {
+        return rows.slice(offset, offset + Math.min(limit, 100));
+      },
+    },
+  };
+  await ensureBundledProfilePresets(context); // No creates or updates should be attempted.
+  const visible = await loadProfilePresets(context);
+  assert.equal(visible.length, count - 1);
+  assert.equal(defaultProfilePresetId(visible, "person", FANTASY_PRESET_ID), FANTASY_PRESET_ID);
+  assert.equal(defaultProfilePresetId(visible, "person"), undefined);
+  assert.equal(defaultProfilePresetId(visible, "culture"), visible.find((p) => p.document.name === "Culture").id);
+}
+assert.equal(defaultProfilePresetId(loadedPresets, "traveler"), CUSTOM_PRESET_ID);
+assert.equal(
+  defaultProfilePresetId(
+    loadedPresets.filter((p) => p.id !== CUSTOM_PRESET_ID),
+    "traveler",
+  ),
+  "",
+);
+assert.equal(defaultProfilePresetId(loadedPresets, "person", CUSTOM_PRESET_ID), CUSTOM_PRESET_ID);
+assert.equal(defaultProfilePresetId(loadedPresets, "artifact", FANTASY_PRESET_ID), undefined);
+assert.equal(enabledProfileType("traveler", [{ id: "daena.lore:person" }]), "");
+
+function preferenceProject() {
+  const rows = [];
+  return {
+    rows,
+    projectRecords: {
+      list: async () => structuredClone(rows),
+      async create(collection, value, { id }) {
+        assert.equal(collection, "profile-defaults");
+        assert.equal(id, PROFILE_DEFAULTS_ID);
+        assert.equal(rows.length, 0);
+        rows.push({ id, value, revision: "1" });
+        return rows[0];
+      },
+      async update(collection, id, value, { expectedRevision }) {
+        assert.equal(collection, "profile-defaults");
+        assert.equal(id, PROFILE_DEFAULTS_ID);
+        if (rows[0].revision !== expectedRevision) throw Error("stale revision");
+        rows[0] = { value, id, revision: String(Number(expectedRevision) + 1) };
+        return rows[0];
+      },
+    },
+  };
+}
+const project = preferenceProject();
+const absent = await loadProfileDefaults(project);
+assert.equal(await saveProfileDefault(project, absent, "person", "", loadedPresets), absent);
+assert.equal(project.rows.length, 0);
+const personChoice = await saveProfileDefault(project, absent, "person", FANTASY_PRESET_ID, loadedPresets);
+const both = await saveProfileDefault(project, personChoice, "artifact", STARSHIP_PRESET_ID, loadedPresets);
+await assert.rejects(saveProfileDefault(project, personChoice, "person", "", loadedPresets), /stale revision/);
+const overlay = {
+  id: crypto.randomUUID(),
+  document: { name: "Scout", entityTypes: ["daena.lore:traveler"], components: [] },
+};
+const copy = { ...structuredClone(overlay), id: crypto.randomUUID() };
+const travelerLibrary = [...loadedPresets, overlay, copy];
+await saveProfileDefault(project, both, "traveler", overlay.id, travelerLibrary);
+const reopened = await loadProfileDefaults(project);
+assert.deepEqual(reopened.defaults, {
+  "daena.lore:person": FANTASY_PRESET_ID,
+  "daena.lore:artifact": STARSHIP_PRESET_ID,
+  "daena.lore:traveler": overlay.id,
+});
+assert.deepEqual(await loadProfileDefaults(preferenceProject()), absent);
+const preferred = reopened.defaults["daena.lore:traveler"];
+overlay.document.name = "Renamed";
+assert.equal(defaultProfilePresetId(travelerLibrary, "traveler", preferred), overlay.id);
+overlay.document.hidden = true;
+assert.equal(defaultProfilePresetId(travelerLibrary, "traveler", preferred), copy.id);
+await assert.rejects(saveProfileDefault(project, reopened, "traveler", overlay.id, travelerLibrary), /visible preset/);
+overlay.document.hidden = false;
+assert.equal(defaultProfilePresetId(travelerLibrary, "traveler", preferred), overlay.id);
+overlay.document.entityTypes = ["daena.lore:person"];
+assert.equal(defaultProfilePresetId(travelerLibrary, "traveler", preferred), copy.id);
+assert.equal(defaultProfilePresetId(loadedPresets, "traveler", preferred), CUSTOM_PRESET_ID);
+const clearedChoice = await saveProfileDefault(project, reopened, "traveler", "", loadedPresets);
+assert.deepEqual(clearedChoice.defaults, both.defaults);
+await assert.rejects(
+  saveProfileDefault(project, clearedChoice, "a".repeat(65536), CUSTOM_PRESET_ID, loadedPresets),
+  /64 KiB/,
+);
+for (const value of [
+  { schemaVersion: 2, defaults: {} },
+  { schemaVersion: 1, defaults: { person: CUSTOM_PRESET_ID } },
+  { schemaVersion: 1, defaults: { "daena.lore:person": "Fantasy" } },
+]) {
+  project.rows[0].value = value;
+  await assert.rejects(loadProfileDefaults(project), /Invalid or unsupported/);
+}
+project.rows.push(project.rows[0]);
+await assert.rejects(loadProfileDefaults(project), /Unexpected/);
 
 const editedBundled = bundledPresetDocument(BUNDLED_PROFILE_PRESET_SEEDS.find((preset) => preset.id === DND_PRESET_ID));
 editedBundled.name = "House rules";
@@ -841,6 +1008,31 @@ function profileText(profile, id) {
   const component = profile.components.find((entry) => entry.id === id);
   return component?.value.type === "text" ? component.value.value : undefined;
 }
+for (const score of [null, 1, 28, 29, 30]) {
+  const original = profileFromPreset("dnd");
+  original.components.find((c) => c.id === "attribute-strength").value.value = score;
+  original.components.find((c) => c.id === "attribute-speed").value.value = 45;
+  original.components.find((c) => c.id === "tag-species").value.value = "River folk";
+  const dwarf = applyDndAncestry(original, "mountain-dwarf");
+  const change = parseProfileChange({
+    schemaVersion: 1,
+    date: { calendar: "gregorian", year: 240, era: "CE", precision: "year" },
+    patches: valuePatches(original, dwarf),
+  });
+  for (const saved of [parseProfile(JSON.parse(JSON.stringify(dwarf))), applyPatches(original, change.patches)]) {
+    const restored = applyDndAncestry(applyDndAncestry(saved, "human"), "");
+    assert.equal(profileNumber(restored, "attribute-strength"), score);
+    assert.equal(profileNumber(restored, "attribute-speed"), 45);
+    assert.equal(profileText(restored, "tag-species"), "River folk");
+  }
+}
+const manual = applyDndAncestry(profileFromPreset("dnd"), "mountain-dwarf");
+manual.components.find((c) => c.id === "attribute-strength").value.value = 19;
+manual.components.find((c) => c.id === "attribute-speed").value.value = 50;
+const afterManual = applyDndAncestry(applyDndAncestry(manual, "human"), "");
+assert.equal(profileNumber(afterManual, "attribute-strength"), 19);
+assert.equal(profileNumber(afterManual, "attribute-speed"), 50);
+assert.ok(hasDndAncestryField({ ...manual, presetOrigin: crypto.randomUUID() }));
 const hill = applyDndAncestry(profileFromPreset("dnd"), "hill-dwarf");
 assert.equal(profileText(hill, "tag-species"), "Hill Dwarf");
 assert.equal(profileNumber(hill, "attribute-constitution"), 12);

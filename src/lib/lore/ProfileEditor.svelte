@@ -12,6 +12,7 @@ import type { AsyncEntitySearchFn } from "$lib/entity-lifecycle/asyncEntityQuery
 import type { ModuleManifest } from "../../../packages/module-api/src/index";
 import loreManifest from "../../../packages/modules/lore/manifest.json";
 import timelineManifest from "../../../packages/modules/timeline/manifest.json";
+import { loadProfileDefaults, saveProfileDefault, type ProfileDefaults } from "./profileDefaults.ts";
 import ProfileSetup from "./ProfileSetup.svelte";
 import ProfileCard from "./ProfileCard.svelte";
 import ProfileChangeForm from "./ProfileChangeForm.svelte";
@@ -81,6 +82,7 @@ let changes = $state.raw<StoredProfileChange[]>([]);
 let dates = $state.raw(new Map<string, unknown>());
 let names = $state.raw(new Map<string, string>());
 let presets = $state.raw<LoadedProfilePreset[]>([]);
+let preferences = $state.raw<ProfileDefaults | null>(null);
 let setup = $state<ProfileSetup>();
 let manager = $state<"save" | "manage" | null>(null);
 let dialog = $state<HTMLElement>();
@@ -235,6 +237,46 @@ $effect(() => {
     window.removeEventListener(PROFILE_TIMELINE_EVENT, updated);
   };
 });
+// Read preferences for each new dialog. Never reinitialize an open setup.
+$effect(() => {
+  const ctx = context;
+  if (!open) {
+    preferences = null;
+    return;
+  }
+  let cancelled = false;
+  const initial = untrack(() => loading);
+  void Promise.all([
+    loadProfileDefaults(ctx).catch((e) => ({ defaults: {}, error: message(e) })),
+    initial
+      ? null
+      : loadProfilePresets(ctx).catch((e) => {
+          if (!cancelled) error = message(e);
+          return null;
+        }),
+  ]).then(([settings, library]) => {
+    if (cancelled) return;
+    if (library) presets = library;
+    preferences = settings;
+  });
+  return () => {
+    cancelled = true;
+  };
+});
+
+async function changeDefault(type: string, id: string, library: LoadedProfilePreset[]) {
+  if (!preferences) return;
+  const ctx = context;
+  const current = preferences;
+  try {
+    const saved = await saveProfileDefault(ctx, current, type, id, library);
+    if (current === preferences) preferences = saved;
+  } catch (e) {
+    const latest = await loadProfileDefaults(ctx).catch((cause) => ({ defaults: {}, error: message(cause) }));
+    if (current === preferences) preferences = latest;
+    throw new Error("Couldn’t save the default. " + message(e) + " Review the current choice and retry.");
+  }
+}
 $effect(() => {
   if (open && !manager) dialog?.focus();
 });
@@ -482,10 +524,12 @@ async function removeProfile() {
         <button type="button" aria-label="Close Profile" disabled={busy} onclick={close}><X size={16} /></button>
       </header>
       {#if error}<p class="banner" role="alert">{error}</p>{/if}
-      {#if loading}<p>Loading Profile…</p>
+      {#if loading || !preferences}<p>Loading Profile…</p>
       {:else if !stored}
         <ProfileSetup
           bind:this={setup}
+          {preferences}
+          ondefault={changeDefault}
           {presets}
           {entityName}
           {entityType}
@@ -664,8 +708,10 @@ async function removeProfile() {
   </div>
 {/if}
 
-{#if manager}
+{#if manager && preferences}
   <ProfilePresetManager
+    {preferences}
+    ondefault={changeDefault}
     {projectId}
     mode={manager}
     {entityType}

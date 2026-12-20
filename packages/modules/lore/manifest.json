@@ -418,6 +418,19 @@
         "required": ["schemaVersion", "date", "patches"],
         "additionalProperties": false
       }
+    },
+    {
+      "id": "profile-defaults",
+      "ownerScope": "project",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "schemaVersion": { "type": "number" },
+          "defaults": { "type": "object" }
+        },
+        "required": ["schemaVersion", "defaults"],
+        "additionalProperties": false
+      }
     }
   ],
   "views": [],

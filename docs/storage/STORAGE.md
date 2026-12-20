@@ -56,12 +56,26 @@ Module records are portable content inside `plugins/<plugin-id>.json`
 (`records`), not a separate tree and not entity field files. Each record has
 `collection`, `id`, `value`, `createdAt`, and `updatedAt`. `id` is a UUID.
 Entity-owned records also have `ownerEntityId`, a UUID naming an entity in the
-same checkpoint, and deleting that entity deletes those records. Lore Profile
-and profile-change rows use that path. A collection declared `ownerScope:
-project` omits `ownerEntityId`. Lore `profile-preset` rows use that path and
-are not deleted with an entity. There is no sentinel owner, nil UUID, or empty
-owner string. An absent owner is accepted only when the module manifest
-declares that collection as project-scoped.
+same checkpoint, and deleting that entity deletes those records. Lore
+`profile` and `profile-change` rows use that path. Project-scoped records
+omit `ownerEntityId` and survive entity deletion. An absent owner is
+accepted only for collections declared with `ownerScope: project` in
+the module manifest. Sentinel owners, nil UUIDs and empty owner strings
+are invalid.
+
+Lore stores templates in `profile-preset` and [per-type preferences](../lore/LORE_PROFILES.md#project-defaults)
+in one optional `profile-defaults` record. Both collections are
+project-scoped. The preferences record has the stable UUID
+`1124a20b-ef17-4c2d-b862-d899d4e6c94b`. Its version 1 value contains
+`schemaVersion: 1` and a `defaults` object mapping qualified type IDs
+to preset UUIDs. The value must fit within 64 KiB. A temporarily
+unavailable type or preset retains its mapping through recovery.
+
+The first explicit default creates the record. An absent record and an
+empty map both mean automatic suggestions. Clearing the last preference
+leaves an empty map. Once the record exists, recovery from
+`plugins/daena.lore.json` requires a Lore manifest that declares
+`profile-defaults`. Older clients cannot validate this ownerless row.
 
 `entities/<entity-uuid>/assets.json` stores attachment identity and typed
 metadata separately from the native bytes. `role` is `attachment` or

@@ -62,6 +62,15 @@ and not an RPG engine.
    change with the column constraint; rebuild from the checkpoint instead of
    altering an open database. `profile` and `profile-change` stay entity-owned.
 
+   [Project defaults](../lore/LORE_PROFILES.md#project-defaults) use one
+   optional [project record](../storage/STORAGE.md#2-portable-project-format)
+   mapping qualified types to preset IDs. One revision guards the whole
+   mapping, preventing competing default flags on different presets.
+   Edits to separate types can therefore conflict and require a retry.
+   Keeping the mapping separate lets authors duplicate or reset a preset
+   without copying or losing preferences. Unavailable targets retain their
+   IDs so restoring eligibility can reactivate a preference.
+
 4. **History.** Authored changelog with optional `eventId`. Fold
    `baseline + changes with date ≤ T` on read. Editing current state updates
    baseline until a changelog exists; once history ships, edits append a
@@ -103,10 +112,10 @@ and not an RPG engine.
 - Record-owner contracts need an explicit extension so overlay types in Lore
   namespaces can own a Profile. That change begins in the Rust plugin API and
   must compare qualified runtime type ids.
-- Current product is the bundled `profile-preset` records from sections 9–12:
-  the three character presets keep the stable record IDs in
-  [`LORE_PROFILES.md`](../lore/LORE_PROFILES.md) section 8.1, Custom stays
-  universal, and the other presets declare qualified entity types. Trusted-shell
+- The [bundled catalog](../lore/LORE_PROFILES.md#81-preset-architecture)
+  assigns stable IDs to project copies. Automatic upgrades require an
+  exact match to a known shipped definition so that unmarked local
+  changes survive. Visibility is independent of the definition. Trusted-shell
   wiki and editor surfaces, copy-on-create, an optional point pool, read-time
   formulas, and `profile-change` history folded against Timeline remain.
   Search indexes, if added, are disposable projections over stable component

@@ -86,7 +86,14 @@ const recorded = $derived(
 const visible = $derived(
   items.filter(
     (i) =>
-      i.now.set || i.start.set || i.prior?.set || recorded.has(i.field.id) || i.field.kind === "trait" || i.field.pin,
+      !!(i.scale && !i.scale.ranks) ||
+      i.field.kind === "derived" ||
+      i.now.set ||
+      i.start.set ||
+      i.prior?.set ||
+      recorded.has(i.field.id) ||
+      i.field.kind === "trait" ||
+      i.field.pin,
   ),
 );
 const shortlist = $derived(visible.filter((i) => summary.has(i.field.id)).slice(0, 4));

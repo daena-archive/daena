@@ -1,4 +1,5 @@
 <script lang="ts">
+import { tick } from "svelte";
 import { Minus, Plus, RotateCcw, Trash2 } from "@lucide/svelte";
 import {
   componentHasValue,
@@ -32,11 +33,26 @@ let {
 } = $props();
 
 let root: HTMLDivElement;
+let search = $state("");
+const searchable = $derived(profile.components.length > 12);
+const query = $derived(searchable ? search.trim().toLowerCase() : "");
+const byId = $derived(new Map(profile.components.map((c) => [c.id, c])));
+function inputs(field: ProfileComponent) {
+  if (field.override !== undefined) return "Manual override";
+  return field.dependencies
+    ?.map((id) => {
+      const name = byId.get(id)?.name ?? id;
+      return evaluated.get(id) == null ? name + " (unset)" : name;
+    })
+    .join(", ");
+}
 const original = $derived(new Map(defaults?.components.map((c) => [c.id, c.value])));
 const evaluated = $derived(evaluateProfile(profile));
 const groups = $derived(
   PROFILE_COMPONENT_KINDS.map((kind) => {
-    const fields = profile.components.filter((c) => c.kind === kind && c.id !== omitField && (showHidden || !c.hidden));
+    const fields = profile.components.filter(
+      (c) => c.kind === kind && c.name.toLowerCase().includes(query) && c.id !== omitField && (showHidden || !c.hidden),
+    );
     const filled = fields.filter((c) =>
       kind === "derived" ? evaluated.get(c.id) != null : componentHasValue(c),
     ).length;
@@ -44,7 +60,11 @@ const groups = $derived(
   }).filter((group) => group.fields.length),
 );
 
-export function focusField(id: string) {
+export async function focusField(id: string) {
+  if (query) {
+    search = "";
+    await tick();
+  }
   const row = Array.from(root.querySelectorAll<HTMLElement>("[data-field]")).find((el) => el.dataset.field === id);
   const group = row?.closest("details");
   if (group) group.open = true;
@@ -71,8 +91,12 @@ function step(field: ProfileComponent, delta: number) {
 </script>
 
 <div class="values" bind:this={root}>
+  {#if searchable}
+    <input type="search" aria-label="Search fields" placeholder="Search fields" bind:value={search} />
+    {#if query && !groups.length}<p>No matching fields</p>{/if}
+  {/if}
   {#each groups as group, index (group.kind)}
-    <details open={index === 0 || group.kind === "derived"}>
+    <details open={!!query || index === 0 || group.kind === "derived"}>
       <summary>{PROFILE_KIND_LABELS[group.kind]} <small>{group.filled} / {group.fields.length}</small></summary>
       <div class="fields">
         {#each group.fields as field (field.id)}
@@ -99,8 +123,11 @@ function step(field: ProfileComponent, delta: number) {
                 {/if}
               {/if}
             </div>
+            {#if field.kind === "derived" && inputs(field)}
+              <small class="inputs">{field.override === undefined ? "Uses " : ""}{inputs(field)}</small>
+            {/if}
             {#if field.kind === "derived" || readonly}
-              <output aria-label={field.name}>{formatProfileValue(field, evaluated.get(field.id)) || "—"}</output>
+              <output aria-label={field.name}>{formatProfileValue(field, evaluated.get(field.id)) || "Unset"}</output>
             {:else if value.type === "number"}
               <div class="step">
                 <button type="button" aria-label="Decrease {field.name}" onclick={() => step(field, -1)}
@@ -111,7 +138,7 @@ function step(field: ProfileComponent, delta: number) {
                   min={field.min}
                   max={field.max}
                   aria-label={field.name}
-                  placeholder="—"
+                  placeholder="Unset"
                   value={value.value ?? ""}
                   oninput={(e) => change(field.id, { type: "number", value: readNumber(e.currentTarget) })} />
                 <button type="button" aria-label="Increase {field.name}" onclick={() => step(field, 1)}
@@ -166,6 +193,13 @@ function step(field: ProfileComponent, delta: number) {
 <style>
 .values {
   flex-shrink: 0;
+}
+input[type="search"] {
+  width: 100%;
+  margin-bottom: 10px;
+}
+.inputs {
+  overflow-wrap: anywhere;
 }
 details {
   border-top: 1px solid var(--line);

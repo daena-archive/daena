@@ -745,9 +745,17 @@ async function withProfileSetup(test, entityType = "daena.lore:person", hidePres
   const custom = globalThis.CustomEvent;
   globalThis.CustomEvent = window.CustomEvent;
   const presets = [];
-  const db = { sheet: null, presets, fail: false, writes: 0 };
+  const db = { sheet: null, presets, defaults: null, fail: false, writes: 0 };
   window.__TAURI_INTERNALS__ = {
     invoke: async (cmd, { method, payload }) => {
+      if (payload.collection === "profile-defaults") {
+        if (method === "record.list") return db.defaults ? [db.defaults] : [];
+        assert.equal(payload.ownerEntityId, undefined);
+        assert.equal(method, db.defaults ? "record.update" : "record.create");
+        if (db.defaults && payload.expectedRevision !== db.defaults.revision) throw Error("Revision conflict");
+        db.defaults = { ...payload, revision: String(Number(db.defaults?.revision ?? 0) + 1) };
+        return db.defaults;
+      }
       const isPreset = payload.collection === "profile-preset";
       if (method === "record.list")
         return isPreset ? presets : payload.collection === "profile" && db.sheet ? [db.sheet] : [];
@@ -770,7 +778,18 @@ async function withProfileSetup(test, entityType = "daena.lore:person", hidePres
       return record;
     },
   };
-  const props = { projectId: "p", entityId: "person", entityName: "Rowan", entityType, open: true };
+  const props = {
+    projectId: "p",
+    entityId: "person",
+    entityName: "Rowan",
+    entityType,
+    open: true,
+    entityTypeOptions: [
+      { id: "daena.lore:person", label: "Person" },
+      { id: "daena.lore:artifact", label: "Artifact" },
+      { id: "daena.lore:traveler", label: "Traveler" },
+    ],
+  };
   try {
     await renderDialog(harness.ProfileEditor, props, async (target, click) => {
       const get = (name) => target.querySelector('[aria-label="' + name + '"]');
@@ -795,6 +814,124 @@ async function withProfileSetup(test, entityType = "daena.lore:person", hidePres
     globalThis.CustomEvent = custom;
   }
 }
+
+await scenario("Project defaults apply on reopen and leave selected drafts alone", () =>
+  withProfileSetup(async ({ db, target, get, choose, click }) => {
+    assert.equal(db.defaults, null);
+    assert.match(target.textContent, /Choose a starting point/);
+    assert.equal(target.querySelector('[aria-pressed="true"]'), null);
+    choose("Fantasy Character");
+    inputValue(get("Agility"), "7");
+    inputValue(get("Search fields"), "summon");
+    assert.equal(target.querySelectorAll("[data-field]").length, 1);
+    inputValue(get("Summoning"), "3");
+    inputValue(get("Search fields"), "");
+    assert.equal(get("Agility").value, "7");
+    assert.equal(get("Summoning").value, "3");
+    click("Use by default for Person");
+    await wait(10);
+    const id = (name) => db.presets.find((p) => p.value.name === name).id;
+    assert.equal(db.defaults.value.defaults["daena.lore:person"], id("Fantasy Character"));
+    assert.equal(get("Agility").value, "7");
+    click("Presets");
+    await wait(12);
+    inputValue(get("Default entity type"), "daena.lore:artifact", "change");
+    inputValue(get("Default preset for Artifact"), id("Starship"), "change");
+    click("Use by default for Artifact");
+    await wait(12);
+    assert.equal(db.defaults.value.defaults["daena.lore:artifact"], id("Starship"));
+    click("Done");
+    await wait(5);
+    assert.equal(get("Agility").value, "7");
+    click("Cancel");
+    harness.resolveDialog(true);
+    await wait(8);
+    click("Add Profile");
+    await wait(15);
+    assert.equal(get("Agility").value, "5");
+    click("Start blank");
+    window.dispatchEvent(new window.CustomEvent("daena:profile-changed", { detail: { entityId: "person" } }));
+    await wait(10);
+    assert.equal(target.querySelector(".blank").getAttribute("aria-pressed"), "true");
+    db.defaults.revision = "3";
+    click("Clear default");
+    await wait(10);
+    assert.match(target.textContent, /Revision conflict/);
+    click("Clear default");
+    await wait(10);
+    assert.deepEqual(db.defaults.value.defaults, { "daena.lore:artifact": id("Starship") });
+    assert.equal(db.writes, 0);
+  }),
+);
+
+await scenario("Unknown ratings and calculated inputs remain visible until supplied", () =>
+  withProfileSetup(async ({ target, get, choose, click }) => {
+    choose("Fantasy Faction");
+    inputValue(get("Military Power"), "90");
+    assert.equal(get("Overall Power").textContent, "Unset");
+    assert.match(target.textContent, /Political Influence \(unset\)/);
+    inputValue(get("Economic Power"), "0");
+    inputValue(get("Political Influence"), "0");
+    assert.equal(get("Overall Power").textContent, "30");
+    inputValue(get("Military Power"), "");
+    inputValue(get("Political Influence"), "");
+    inputValue(get("Economic Power"), "");
+    click("Create Profile");
+    await wait(15);
+    const overview = target.querySelector(".profile-card").textContent;
+    assert.match(overview, /Military Power.*Unset/s);
+    assert.match(overview, /Overall Power.*Unset/s);
+  }),
+);
+
+await scenario(
+  "Ancestry preserves capped scores and custom speed in setup, starting corrections and dated changes",
+  () =>
+    withProfileSetup(async ({ get, choose, click }) => {
+      choose("D&D Character");
+      inputValue(get("Strength"), "30");
+      inputValue(get("Speed"), "45");
+      const toggle = () => {
+        inputValue(get("Ancestry"), "mountain-dwarf", "change");
+        assert.equal(get("Strength").value, "30");
+        assert.equal(get("Speed").value, "25");
+        inputValue(get("Ancestry"), "", "change");
+        assert.equal(get("Strength").value, "30");
+        assert.equal(get("Speed").value, "45");
+      };
+      toggle();
+      click("Create Profile");
+      await wait(15);
+      click("Edit starting values");
+      toggle();
+      click("Back to Profile");
+      await wait(5);
+      click("Record change");
+      inputValue(get("Change date year"), "1158", "change");
+      click("Set values");
+      toggle();
+      inputValue(get("Ancestry"), "mountain-dwarf", "change");
+      inputValue(get("Strength"), "28");
+      inputValue(get("Ancestry"), "", "change");
+      assert.equal(get("Strength").value, "28");
+      assert.equal(get("Speed").value, "45");
+      inputValue(get("Strength"), "30");
+      click("Back to Profile");
+    }),
+);
+
+await scenario("Narrative traits start unset and stay descriptive", () =>
+  withProfileSetup(async ({ db, get, choose, click }) => {
+    choose("Narrative Character");
+    inputValue(get("Learned ability"), "Reading tides");
+    click("Create Profile");
+    await wait(15);
+    assert.deepEqual(
+      db.sheet.value.components.map((c) => c.value.value),
+      [null, null, "Reading tides"],
+    );
+  }),
+);
 
 await scenario("Create a custom Profile with ranked and descriptive fields without a new preset", () =>
   withProfileSetup(async ({ db, target, get, choose, click }) => {
@@ -825,7 +962,7 @@ await scenario("Create a custom Profile with ranked and descriptive fields witho
       db.sheet.value.components.map((c) => c.value.value),
       ["Adept", "Hold fast", false, 0, null],
     );
-    assert.equal(db.presets.length, 15);
+    assert.equal(db.presets.length, 16);
     assert.match(target.querySelector(".profile-card").textContent, /Adept/);
   }, "daena.lore:traveler"),
 );
@@ -855,7 +992,7 @@ await scenario("Start blank creates a text-only Profile even with every preset h
 
 await scenario("Starting values stay local across search, invalid scores, discard prompts and failed creation", () =>
   withProfileSetup(async ({ db, target, get, choose, click }) => {
-    assert.equal(target.querySelectorAll(".preset-card").length, 15);
+    assert.equal(target.querySelectorAll(".preset-card").length, 16);
     for (const preset of db.presets) {
       choose(preset.value.name);
       assert.equal(target.querySelectorAll("[data-field]").length, preset.value.components.length, preset.value.name);
@@ -952,6 +1089,9 @@ await scenario("Project edits, hide and reset preserve the in-progress Profile a
   withProfileSetup(async ({ db, click, target, get, choose }) => {
     choose("Fantasy Character");
     inputValue(get("Agility"), "7");
+    click("Use by default for Person");
+    await wait(10);
+    const preference = db.defaults.value.defaults["daena.lore:person"];
     const stored = () => db.presets.find((p) => p.value.name === "Fantasy Character").value;
     const fantasy = () =>
       [...target.querySelectorAll('[aria-labelledby="preset-manager-title"] li')].find((li) =>
@@ -984,6 +1124,7 @@ await scenario("Project edits, hide and reset preserve the in-progress Profile a
     action("Hide");
     await wait(10);
     assert.equal(stored().hidden, true);
+    assert.match(manager().textContent, /saved preset is hidden/);
     action("Reset");
     const confirm = () => manager().querySelector('[role="alertdialog"]');
     assert.match(confirm().textContent, /Agility/);
@@ -993,6 +1134,9 @@ await scenario("Project edits, hide and reset preserve the in-progress Profile a
     action("Reset", confirm());
     await wait(15);
     assert.ok(!stored().hidden);
+    assert.equal(db.defaults.value.defaults["daena.lore:person"], preference);
+    assert.doesNotMatch(manager().textContent, /saved preset is hidden/);
+    assert.match(manager().textContent, /Person · Fantasy Character/);
     assert.equal(stored().components.find((c) => c.name === "Agility").value.value, 5);
     assert.equal(db.sheet.value.components.find((c) => c.name === "Agility").value.value, 9);
   }),
@@ -1008,7 +1152,7 @@ await scenario("Project preset copies use the shared value editor and never edit
       harness.flushSync(() => [...root.querySelectorAll("button")].find((b) => b.textContent.trim() === label).click());
     const fantasy = [...manager().querySelectorAll("li")].find((li) => li.textContent.includes("Fantasy Character"));
     action("Duplicate", fantasy);
-    assert.equal(db.presets.length, 15);
+    assert.equal(db.presets.length, 16);
     inputValue(field("Preset name"), "Scouts");
     inputValue(field("Point pool"), "50");
     action("Magic");
@@ -1042,7 +1186,7 @@ await scenario("Project preset copies use the shared value editor and never edit
     assert.match(manager().textContent, /Result · 16/);
     action("Save preset");
     await wait(12);
-    assert.equal(db.presets.length, 16, manager().textContent);
+    assert.equal(db.presets.length, 17, manager().textContent);
     action("Use this preset");
     await wait(10);
     assert.equal(get("Arcana").value, "8");

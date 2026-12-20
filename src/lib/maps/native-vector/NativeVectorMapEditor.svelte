@@ -8,6 +8,7 @@ import {
   ChevronRight,
   CircleHelp,
   Copy,
+  CopyPlus,
   Download,
   Ellipsis,
   Eye,
@@ -268,6 +269,8 @@ let {
     images: () => CanvasImage[];
     committed: () => void;
     importFile: () => void;
+    copyToFrame: (ids: string[]) => void;
+    takeCopiedIds: () => string[] | undefined;
     positionImage: (file: import("../canvas/imports").BackgroundPlacement) => void;
     draft?: CommandStack;
     preview: (document: import("../editor").MapDocument) => void;
@@ -1898,6 +1901,12 @@ function mountEditor() {
   editor = created;
   syncSnapToEditor();
   applyCanvasMode();
+  const copies = frame?.takeCopiedIds();
+  if (copies?.length) {
+    setTool("select");
+    editor.selectFeatureIds(copies);
+    editor.fitSelection(copies);
+  }
   paintLandmassPreview();
   if (physicalMap && physicalSpot) editor.markPoint(physicalSpot);
   requestAnimationFrame(() => editor?.resize());
@@ -3867,6 +3876,18 @@ onMount(() => {
                               ? rasterLayerCount >= IMAGE_MAX_RASTER_LAYERS
                               : layers.filter(isVectorLayer).length >= VECTOR_MAX_LAYERS)}
                           onclick={() => void duplicateLayer(layer)}><Copy size={12} strokeWidth={1.8} /></button>
+                        {#if frame && isVectorLayer(layer) && layer.id !== BASE_LAYER_ID}
+                          <button
+                            type="button"
+                            class="toolbar-btn"
+                            aria-label={`Copy ${layer.name} to frame`}
+                            title={layer.defaultVisible && shapes.length
+                              ? "Copy layer to another frame"
+                              : "Show a layer with shapes to copy it"}
+                            disabled={busy || !layer.defaultVisible || !shapes.length || !!sketch}
+                            onclick={() => frame?.copyToFrame(shapes.map((shape) => shape.id))}
+                            ><CopyPlus size={12} /></button>
+                        {/if}
                         <button
                           type="button"
                           class="toolbar-btn danger"
@@ -4933,6 +4954,13 @@ onMount(() => {
                   {/if}
                 {/each}
                 <button type="button" class="quiet-button small" onclick={duplicateSelectedFeatures}>Duplicate</button>
+                {#if frame}
+                  <button
+                    type="button"
+                    class="quiet-button small"
+                    disabled={busy}
+                    onclick={() => frame?.copyToFrame(selectedFeatureIds)}>Copy to frame…</button>
+                {/if}
                 {#if drawingLayers.length > 1}
                   <select
                     aria-label="Move shapes to layer"

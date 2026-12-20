@@ -38,6 +38,12 @@ const {
   Draw,
   Snap,
   checkPaths,
+  arrange,
+  snapFrame,
+  translateGroup,
+  frameCopy,
+  prepareImport,
+  identity,
   Modify,
   Select,
   Translate,
@@ -530,6 +536,87 @@ try {
   await click("Redo");
   assert.equal(activeView().getZoom(), zoomBeforeRedo, "redo should preserve the frame view");
   await click("Back to canvas");
+  // Shift-selection and dragging use one layout entry. Snapping uses screen pixels.
+  const shiftClick = async (label) => {
+    button(label).dispatchEvent(new window.MouseEvent("click", { bubbles: true, shiftKey: true }));
+    await update();
+  };
+  const frameElement = (name) => button("Select " + name).closest(".frame");
+  const beforeMove = () =>
+    [frameElement("Map 1"), frameElement("Map 2")].map((node) => [node.style.left, node.style.top]);
+  const positions = beforeMove();
+  await shiftClick("Select Map 2");
+  assert.equal(document.querySelectorAll(".frame.active").length, 2);
+  assert(button("Distribute horizontally").disabled);
+  await click("Align bottom");
+  assert.equal(frameElement("Map 1").style.top, "80px");
+  await click("Undo layout");
+  assert.deepEqual(beforeMove(), positions);
+  await drag(paper, 0, 0, 30, 15);
+  assert.equal(frameElement("Map 1").style.left, "30px");
+  assert.equal(frameElement("Map 2").style.left, "734px");
+  await click("Undo layout");
+  assert.deepEqual(beforeMove(), positions);
+  await click("Select Map 2");
+  const movePointer = (type, altKey = false) =>
+    paper.dispatchEvent(
+      new window.PointerEvent(type, {
+        bubbles: true,
+        pointerId: 2,
+        button: 0,
+        altKey,
+        clientX: type === "pointerdown" ? 0 : -60,
+        clientY: type === "pointerdown" ? 0 : 4,
+      }),
+    );
+  movePointer("pointerdown");
+  movePointer("pointermove");
+  await update();
+  assert.equal(document.querySelectorAll(".guide").length, 2);
+  assert.equal(frameElement("Map 2").style.left, "640px");
+  movePointer("pointermove", true);
+  await update();
+  assert.equal(document.querySelectorAll(".guide").length, 0);
+  assert.equal(frameElement("Map 2").style.left, "644px");
+  movePointer("pointerup");
+  await update();
+  assert.equal(frameElement("Map 2").style.left, "640px");
+  await click("Undo layout");
+  assert.deepEqual(beforeMove(), positions);
+  await click("Snap frames");
+  await drag(paper, 0, 0, -60, 4);
+  assert.equal(frameElement("Map 2").style.left, "644px");
+  await click("Undo layout");
+  await click("Snap frames");
+  const boxes = [0, 260, 700].map((x, i) => ({
+    x,
+    y: x,
+    id: String(i),
+    mapId: "map" + i,
+    width: 120 + i * 20,
+    height: 120,
+  }));
+  const all = boxes.map((b) => b.id);
+  assert.deepEqual(
+    arrange(boxes, all, "x", "distribute").map((b) => b.x),
+    [0, 340, 700],
+  );
+  assert.deepEqual(
+    arrange(boxes, all, "y", "distribute").map((b) => b.y),
+    [0, 350, 700],
+  );
+  assert.deepEqual(
+    arrange(boxes, all, "x", "center").map((b) => b.x),
+    [370, 360, 350],
+  );
+  assert.deepEqual(
+    arrange(boxes, all, "y", "end").map((b) => b.y),
+    [700, 700, 700],
+  );
+  assert.deepEqual(translateGroup([{ ...boxes[0], x: 9999999 }, boxes[1]], 10, 15), { x: 1, y: 15 });
+  assert.equal(snapFrame({ ...boxes[0], width: 256 }, [boxes[1]], 2, "resize").rect.width, 256);
+  assert.equal(snapFrame({ ...boxes[0], width: 256 }, [boxes[1]], 1, "resize").rect.width, 260);
+  assert.equal(snapFrame({ ...boxes[0], x: 263 }, [boxes[1]], 1, "draw", { x: true }).rect.width, 123);
   const requests = [];
   project.getEntity = async (id) => ({ id, name: batch.newMaps.find((m) => m.id === id)?.name ?? batch.name });
   project.saveMapCanvas = async (input, request) => {
@@ -768,6 +855,137 @@ try {
   await click("Back to canvas");
   assert.equal(document.querySelectorAll(".paper path").length, 4);
   await unmount(app);
+
+  // Copy unsaved shapes into a linked frame. Cancellation leaves the source selected.
+  app = mount(Canvas, { target: document.body, props: { ...props, canvas } });
+  await update();
+  await session.current.focusFrame({ mapEntityId: first.id, featureId: first.collection.features[0].id });
+  await update();
+  const sourceId = selected().getId();
+  await change(visibleEditor().querySelector('[aria-label="Shape name"]'), "Island");
+  await change(visibleEditor().querySelector('[aria-label="Shape fill"]'), "#335577");
+  await click("Copy to frame…");
+  const destination = () => document.querySelector('dialog [aria-label="Copy destination"]');
+  assert.equal(destination().value, second.id);
+  assert.match(document.querySelector("dialog").textContent, /Lore links stay/);
+  await modalClick("Cancel");
+  assert.equal(selected().getId(), sourceId);
+  await click("Copy to frame…");
+  const offset = document.querySelectorAll("dialog input[type=number]")[1];
+  offset.value = "99999";
+  offset.dispatchEvent(new window.Event("input", { bubbles: true }));
+  await update();
+  assert(button("Copy into frame").disabled);
+  await modalClick("Keep coordinates");
+  await modalClick("Copy into frame");
+  assert.equal(document.querySelectorAll(".ol-viewport").length, 1);
+  assert.match(visibleEditor().textContent, /Map 2/);
+  const copyId = selected().getId();
+  assert.notEqual(copyId, sourceId);
+  assert.notEqual(selected().get("daenaLayerId"), first.layers.layers[0].id);
+  assert.equal(selected().get("daenaStyle").fill, "#335577");
+  assert.equal(selected().get("name"), "Island");
+  await change(visibleEditor().querySelector('[aria-label="Shape name"]'), "Edited copy");
+  await click("Undo");
+  await click("Undo");
+  assert.equal(visibleEditor().querySelectorAll(".layer-card").length, 1);
+  await click("Redo");
+  assert.equal(visibleEditor().querySelectorAll(".layer-card").length, 2);
+  await click("Redo");
+  await session.current.focusFrame({ mapEntityId: first.id, featureId: sourceId });
+  await update();
+  assert.equal(selected().get("name"), "Island");
+  await click("Copy Drawing 1 to frame");
+  await change(destination(), "");
+  await modalClick("Create independent frame");
+  assert.match(visibleEditor().textContent, /Map 1 copy/);
+  assert.notEqual(selected().getId(), sourceId);
+  assert.notEqual(selected().getId(), copyId);
+  assert.equal(selected().get("name"), "Island");
+  await click("Back to canvas");
+  assert.equal(document.querySelectorAll(".paper").length, 3);
+  await drag(button("Select Map 1 copy"), 0, 0, 120, 40);
+  const map2Left = () => parseFloat(frameElement("Map 2").style.left);
+  const priorLeft = map2Left();
+  await shiftClick("Select Map 1");
+  await shiftClick("Select Map 2");
+  assert(!button("Distribute horizontally").disabled);
+  await click("Align top");
+  await click("Distribute horizontally");
+  assert.equal(map2Left(), priorLeft + 60);
+  await click("Undo layout");
+  assert.equal(map2Left(), priorLeft);
+  await click("Save canvas and new maps");
+  assert.equal(moved.newMaps.length, 1, "existing map edits keep their own save scope");
+  const separate = moved.newMaps[0];
+  assert.notEqual(separate.id, first.id);
+  assert.notEqual(separate.descriptor.sourceAssetId, first.descriptor.sourceAssetId);
+  assert.deepEqual(separate.descriptor.coordinateSpace, first.descriptor.coordinateSpace);
+  assert.deepEqual(separate.collection.features[0].geometry, first.collection.features[0].geometry);
+  assert.equal(separate.collection.features[0].properties.daena.name, "Island");
+  assert.equal(session.current.isDirty(), true);
+  await unmount(app);
+
+  // Multi-layer copies keep holes, overrides, custom data and layer style independent.
+  const sourceDoc = {
+    descriptor: first.descriptor,
+    layers: [...first.layers.layers, ...second.layers.layers],
+    collection: { type: "FeatureCollection", features: [...first.collection.features, ...second.collection.features] },
+  };
+  const localSource = structuredClone(sourceDoc);
+  localSource.layers[0].style.fill = "#abcd12";
+  localSource.collection.features[0].geometry.coordinates.push([
+    [110, 70],
+    [130, 70],
+    [120, 100],
+    [110, 70],
+  ]);
+  localSource.collection.features[0].properties.daena.custom = { city: "Harbour" };
+  const file = frameCopy(
+    "Source",
+    localSource,
+    localSource.collection.features.map((f) => f.id),
+  );
+  const plan = await prepareImport(file, sourceDoc, sourceDoc.descriptor.coordinateSpace, identity, false, 1);
+  const result = plan.command.apply(sourceDoc);
+  assert.equal(result.layers.length, 4);
+  assert.equal(result.collection.features.length, 4);
+  const copied = result.collection.features.find((f) => f.properties.daena.custom?.city);
+  assert.equal(copied.geometry.coordinates.length, 2);
+  assert.equal(result.layers[2].style.fill, "#abcd12");
+  assert.equal(result.layers[2].name, "Drawing 1 copy");
+  assert.equal(result.layers[3].name, "Drawing 1 copy 2");
+  const flipped = await prepareImport(
+    file,
+    sourceDoc,
+    sourceDoc.descriptor.coordinateSpace,
+    { scale: 0.5, x: 10, y: 250, flip: true },
+    true,
+    1,
+  );
+  const lockedCopy = flipped.command.apply(sourceDoc);
+  assert.equal(lockedCopy.layers[2].locked, true);
+  assert.equal(flipped.copiedIds, undefined);
+  assert.deepEqual(
+    lockedCopy.collection.features.find((f) => f.properties.daena.custom?.city).geometry.coordinates[1][0],
+    [65, 215],
+  );
+  result.layers[2].style.fill = "#abcdef";
+  copied.properties.daena.custom.city = "Copy";
+  assert.equal(localSource.layers[0].style.fill, "#abcd12");
+  assert.equal(localSource.collection.features[0].properties.daena.custom.city, "Harbour");
+  assert.deepEqual(plan.command.invert(sourceDoc).apply(result), sourceDoc);
+  const geographic = {
+    ...sourceDoc,
+    descriptor: {
+      ...first.descriptor,
+      coordinateSpace: { kind: "geographic", projection: "EPSG:4326", extent: [-180, -90, 180, 90], wrapX: false },
+    },
+  };
+  await assert.rejects(
+    prepareImport(file, geographic, geographic.descriptor.coordinateSpace, identity, false, 1),
+    /geographic destination/,
+  );
 
   // Place saved authored maps without republishing their sources.
   const savedMaps = batch.newMaps;

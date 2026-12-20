@@ -75,6 +75,21 @@ list of named frames with previews. On wide boards, edit the selected
 frame's position and dimensions in Properties. These changes use layout
 undo and leave the map's coordinates intact.
 
+Shift-click frames on the board or in the frame list to select them
+together. Shift+Enter toggles a focused frame. Drag the group or move it
+with arrow keys. The selection toolbar aligns edges and centers to the
+group bounds. With three or more frames, distribute horizontally or
+vertically to equalize the gaps between frames. The two end frames stay
+put. Move them farther apart if the others cannot fit. Each arrangement
+is one layout undo step. Escape clears the selection.
+
+**Snap** on the board shows guides within six screen pixels of a matching
+edge or center. Moving a group uses its outer bounds. Drawing or resizing
+a frame snaps the moving edges. Hold Alt to bypass snapping during a drag
+or toggle it off for the board. Keyboard moves and numeric edits stay
+exact. [Snapping to map features](#drawing-on-an-authored-map) has its
+own settings.
+
 In the [workspace prototype](../plans/map-canvas.md#c4-workspace-and-in-place-editing),
 double-click a frame or press Enter to edit inside its highlighted boundary.
 Drag or scroll outside it to navigate the surrounding board. Inside,
@@ -131,6 +146,37 @@ is a normal [authored vector map](#authored-vector-maps) in Maps. See the
   Before permanent deletion or a type change, remove all placements and
   save their layouts, including any on archived canvases. Archiving or
   deleting the canvas leaves its maps in the project.
+
+### Copying between frames
+
+While editing a frame, select shapes and choose **Copy to frame…** or use
+the copy-to-frame action on a visible vector layer to copy all its shapes.
+Choose another map on this canvas or **New independent frame**. The preview
+uses the current draft, including unsaved changes. It lists the destination
+layers and highlights incoming shapes in blue. Cancel keeps the selection
+in the source map.
+
+Each contributing layer becomes a separate layer with a fresh ID. Copies
+preserve layer styles and order, shape names, holes, individual overrides
+and custom properties. A name such as *Districts copy* avoids a collision
+with *Districts* in the destination. Copies start editable unless you
+choose **Lock copied layers**. Each shape gets a fresh ID. Existing Lore
+links continue to open the original shape. For example, copying a port
+into a harbour detail map lets you reshape its shoreline without moving
+the Place link on the regional map.
+
+A new frame uses the source coordinate space and extent. For an existing
+local or image map, review the source and placed bounds. Keep the coordinates
+or use the [placement controls](#canvas-imports) to fit, translate, scale
+or flip the incoming shapes. Geographic maps can copy only to another
+geographic map at the original longitude and latitude. The copy excludes
+backgrounds, raster layers and read-only base geography.
+
+The destination opens with the editable copies selected. Undo there
+removes the copied layers and shapes together. A new map saves with the
+canvas. Copying into a linked frame edits that destination map, which
+still saves separately and updates all its placements. Use **Add existing
+map** to [place the same saved map](#map-canvases) on another canvas.
 
 ### Canvas imports
 

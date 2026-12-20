@@ -1,8 +1,35 @@
 <script lang="ts">
 import type { Snippet } from "svelte";
 import MapPreview from "./MapPreview.svelte";
-import { Maximize, Minus, Plus, Pencil, Trash2, PanelsTopLeft } from "@lucide/svelte";
+import {
+  Maximize,
+  Minus,
+  Plus,
+  Pencil,
+  Trash2,
+  PanelsTopLeft,
+  Magnet,
+  AlignStartVertical,
+  AlignCenterVertical,
+  AlignEndVertical,
+  AlignStartHorizontal,
+  AlignCenterHorizontal,
+  AlignEndHorizontal,
+  AlignHorizontalSpaceBetween,
+  AlignVerticalSpaceBetween,
+} from "@lucide/svelte";
 import { clamp, dimension, position, fit, editCamera, type Frame, type Camera, type Rect, type preview } from "./model";
+import { arrange, groupBounds, snapFrame, translateGroup, type Guides } from "./arrangement";
+const actions = [
+  ["x", "start", "Align left", AlignStartVertical],
+  ["x", "center", "Align centers horizontally", AlignCenterVertical],
+  ["x", "end", "Align right", AlignEndVertical],
+  ["y", "start", "Align top", AlignStartHorizontal],
+  ["y", "center", "Align centers vertically", AlignCenterHorizontal],
+  ["y", "end", "Align bottom", AlignEndHorizontal],
+  ["x", "distribute", "Distribute horizontally", AlignHorizontalSpaceBetween],
+  ["y", "distribute", "Distribute vertically", AlignVerticalSpaceBetween],
+] as const;
 type Item = Frame & {
   map: {
     name: string;
@@ -18,7 +45,7 @@ let {
   live,
   mapNavigation,
   focusMode = false,
-  selected = $bindable(),
+  selection = $bindable(),
   drawing,
   add,
   edit,
@@ -31,7 +58,7 @@ let {
   live?: Snippet;
   mapNavigation?: Snippet;
   focusMode?: boolean;
-  selected: string;
+  selection: string[];
   drawing: boolean;
   add: (rect: Rect) => void;
   edit: (frame: Frame) => void;
@@ -53,6 +80,25 @@ let drag = $state.raw<{
   mode: "pan" | "move" | "resize" | "draw";
 }>();
 let ghost = $state.raw<Rect>();
+const selected = $derived(selection[0] ?? "");
+const layout = $derived(items.map(({ map, ...frame }) => frame));
+const group = $derived(layout.filter((f) => selection.includes(f.id)));
+let snapping = $state(true);
+let guides = $state.raw<Guides>({});
+let delta = $state.raw<{ x: number; y: number }>();
+let dragged = false;
+let warning = $state("");
+export function toggleSelection(id: string) {
+  cancel();
+  selection = selection.includes(id) ? selection.filter((key) => key !== id) : [id, ...selection];
+}
+function shiftGroup(x: number, y: number) {
+  change(layout.map((f) => (selection.includes(f.id) ? { ...f, x: f.x + x, y: f.y + y } : f)));
+}
+function placedFrame(item: Frame) {
+  if (delta && selection.includes(item.id)) return placed({ ...item, x: item.x + delta.x, y: item.y + delta.y });
+  return placed(ghost && drag?.mode === "resize" && item.id === selected ? ghost : item);
+}
 const current = $derived(items.find((f) => f.id === selected));
 // Svelte resets a manually panned camera when the active frame or the
 // available stage size changes. Board edits keep their original camera.
@@ -99,7 +145,13 @@ function start(event: PointerEvent) {
           : target.closest("[data-resize]")
             ? "resize"
             : "move";
-  if (!live) selected = mode === "draw" ? "" : (frame?.id ?? "");
+  dragged = false;
+  warning = "";
+  if (!live && event.button === 0) {
+    if (mode === "move" && event.shiftKey) return;
+    if (mode === "draw" || !frame) selection = [];
+    else if (!selection.includes(frame.id)) selection = [frame.id];
+  }
   drag = { id: event.pointerId, mode, frame, x: event.clientX, y: event.clientY, start: { ...camera } };
   // Capture on the button to preserve double-click and keyboard activation.
   (target.closest("button") ?? board).setPointerCapture(event.pointerId);
@@ -112,20 +164,47 @@ function move(event: PointerEvent) {
     dy = event.clientY - drag.y;
   const x = dx / start.scale,
     y = dy / start.scale;
-  if (mode === "pan") camera = { ...start, x: start.x + dx, y: start.y + dy };
-  else if (mode === "draw") {
+  if (mode === "pan") {
+    camera = { ...start, x: start.x + dx, y: start.y + dy };
+    return;
+  }
+  const targets = snapping && !event.altKey ? layout.filter((f) => !selection.includes(f.id)) : [];
+  if (mode === "move" && group.length) {
+    const initial = groupBounds(group);
+    const result = snapFrame(
+      { ...initial, x: position(initial.x + x), y: position(initial.y + y) },
+      targets,
+      start.scale,
+      mode,
+    );
+    const { x: left, y: top } = result.rect;
+    delta = translateGroup(group, left - initial.x, top - initial.y);
+    guides = result.guides;
+  } else if (mode === "draw") {
     const box = board.getBoundingClientRect();
-    ghost = {
-      x: position((Math.min(event.clientX, drag.x) - box.left - start.x) / start.scale),
-      y: position((Math.min(event.clientY, drag.y) - box.top - start.y) / start.scale),
-      width: dimension(Math.abs(x)),
-      height: dimension(Math.abs(y)),
-    };
-  } else if (frame) {
-    ghost =
-      mode === "move"
-        ? { x: position(frame.x + x), y: position(frame.y + y), width: frame.width, height: frame.height }
-        : { x: frame.x, y: frame.y, width: dimension(frame.width + x), height: dimension(frame.height + y) };
+    const result = snapFrame(
+      {
+        x: position((Math.min(event.clientX, drag.x) - box.left - start.x) / start.scale),
+        y: position((Math.min(event.clientY, drag.y) - box.top - start.y) / start.scale),
+        width: dimension(Math.abs(x)),
+        height: dimension(Math.abs(y)),
+      },
+      targets,
+      start.scale,
+      mode,
+      { x: x < 0, y: y < 0 },
+    );
+    ghost = result.rect;
+    guides = result.guides;
+  } else if (frame && mode === "resize") {
+    const result = snapFrame(
+      { x: frame.x, y: frame.y, width: dimension(frame.width + x), height: dimension(frame.height + y) },
+      targets,
+      start.scale,
+      mode,
+    );
+    ghost = result.rect;
+    guides = result.guides;
   }
 }
 function update(frame: Frame, rect: Rect) {
@@ -138,38 +217,47 @@ function update(frame: Frame, rect: Rect) {
 function end(event: PointerEvent) {
   if (!drag || drag.id !== event.pointerId) return;
   move(event);
-  if (ghost && (Math.abs(event.clientX - drag.x) > 2 || Math.abs(event.clientY - drag.y) > 2)) {
-    if (drag.mode === "draw") add(ghost);
-    else if (drag.frame) update(drag.frame, ghost);
+  dragged = Math.abs(event.clientX - drag.x) > 2 || Math.abs(event.clientY - drag.y) > 2;
+  if (dragged) {
+    if (delta) shiftGroup(delta.x, delta.y);
+    else if (ghost && drag.mode === "draw") add(ghost);
+    else if (ghost && drag.frame) update(drag.frame, ghost);
   }
   cancel();
 }
 export function cancel() {
   drag = undefined;
   ghost = undefined;
+  delta = undefined;
+  guides = {};
+  warning = "";
 }
 function placed(box: Rect) {
   return `left:${camera.x + box.x * camera.scale}px;top:${camera.y + box.y * camera.scale}px;width:${box.width * camera.scale}px;height:${box.height * camera.scale}px`;
 }
 function nudge(event: KeyboardEvent, frame: Frame, resize = false) {
+  if (!live && event.shiftKey && event.key === "Enter") {
+    event.preventDefault();
+    toggleSelection(frame.id);
+    return;
+  }
   if (event.key === "Enter") {
     event.preventDefault();
     edit(frame);
     return;
   }
   if (live) return;
-  selected = frame.id;
   const step = event.shiftKey ? 10 : 1;
   const x = event.key === "ArrowLeft" ? -step : event.key === "ArrowRight" ? step : 0;
   const y = event.key === "ArrowUp" ? -step : event.key === "ArrowDown" ? step : 0;
   if (!x && !y) return;
   event.preventDefault();
-  update(
-    frame,
-    resize
-      ? { ...frame, width: dimension(frame.width + x), height: dimension(frame.height + y) }
-      : { ...frame, x: position(frame.x + x), y: position(frame.y + y) },
-  );
+  if (!selection.includes(frame.id)) selection = [frame.id];
+  if (resize) update(frame, { ...frame, width: dimension(frame.width + x), height: dimension(frame.height + y) });
+  else {
+    const offset = translateGroup(group, x, y);
+    shiftGroup(offset.x, offset.y);
+  }
 }
 </script>
 
@@ -195,9 +283,9 @@ function nudge(event: KeyboardEvent, frame: Frame, resize = false) {
     style:background-size={grid + "px " + grid + "px"}
     style:background-position={camera.x + "px " + camera.y + "px"}>
     {#each live ? items.filter((item) => item.id !== selected && !focusMode) : items as item (item.id)}
-      {@const active = selected === item.id}
+      {@const active = selection.includes(item.id)}
       {@const image = item.map.image}
-      <div class="frame" class:active data-id={item.id} style={placed(active && ghost ? ghost : item)}>
+      <div class="frame" class:active data-id={item.id} style={placedFrame(item)}>
         <button
           type="button"
           class="paper"
@@ -205,8 +293,10 @@ function nudge(event: KeyboardEvent, frame: Frame, resize = false) {
           title={live ? "Double-click or press Enter to edit " + item.map.name : undefined}
           disabled={!!live && item.map.unavailable}
           aria-pressed={active}
-          onclick={() => {
-            if (!drawing && !live) selected = item.id;
+          onclick={(event) => {
+            if (drawing || live || (dragged && event.detail)) return;
+            if (event.shiftKey) toggleSelection(item.id);
+            else selection = [item.id];
           }}
           ondblclick={() => {
             if (!drawing && !item.map.unavailable) edit(item);
@@ -225,7 +315,7 @@ function nudge(event: KeyboardEvent, frame: Frame, resize = false) {
             <span class="hint">{item.map.unavailable ? "Map unavailable" : "Double-click to edit"}</span>
           {/if}
         </button>
-        {#if active && !drawing}
+        {#if active && !drawing && group.length === 1}
           <button
             data-resize
             aria-label="Resize frame"
@@ -234,6 +324,10 @@ function nudge(event: KeyboardEvent, frame: Frame, resize = false) {
         {/if}
       </div>
     {/each}
+    {#if guides.x !== undefined}<div class="guide vertical" style:left={camera.x + guides.x * camera.scale + "px"}>
+      </div>{/if}
+    {#if guides.y !== undefined}<div class="guide horizontal" style:top={camera.y + guides.y * camera.scale + "px"}>
+      </div>{/if}
     {#if drawing && ghost}
       <div class="frame ghost" style={placed(ghost)}>{ghost.width} × {ghost.height}</div>
     {/if}
@@ -266,7 +360,27 @@ function nudge(event: KeyboardEvent, frame: Frame, resize = false) {
       </div>
     {/if}
     <div class="controls">
-      {#if current && !drawing}
+      {#if group.length > 1 && !drawing}
+        <strong>{group.length} frames</strong>
+        <div class="arrange" role="group" aria-label="Arrange frames">
+          {#each actions as [axis, action, label, Icon]}
+            <button
+              title={label}
+              aria-label={label}
+              disabled={action === "distribute" && group.length < 3}
+              onclick={() => {
+                const next = arrange(layout, selection, axis, action);
+                warning = next
+                  ? ""
+                  : action === "distribute"
+                    ? "Move the end frames farther apart to make room."
+                    : "Alignment would exceed the board limit.";
+                if (next) change(next);
+              }}><Icon size={16} /></button>
+          {/each}
+        </div>
+        {#if warning}<span role="status">{warning}</span>{/if}
+      {:else if current && !drawing}
         {#if current.map.draft}<input maxlength="200" aria-label="New map name" bind:value={current.map.name} />
         {:else}<strong>{current.map.name}</strong>{/if}
         <span>{ghost?.width ?? current.width} × {ghost?.height ?? current.height}</span>
@@ -285,7 +399,20 @@ function nudge(event: KeyboardEvent, frame: Frame, resize = false) {
           onclick={() => remove(current)}><Trash2 size={15} /></button>
         {#if current.map.image?.limited}<span>Preview limited to 500 shapes</span>{/if}
       {:else}
-        <span>{drawing ? "Drag to draw a frame · Esc to cancel" : "Drag to pan · Scroll to zoom"}</span>
+        <span
+          >{drawing
+            ? "Drag to draw a frame · Esc to cancel"
+            : items.length > 1
+              ? "Shift-click to select several frames"
+              : "Drag to pan · Scroll to zoom"}</span>
+      {/if}
+      {#if items.length}
+        <button
+          class="magnet"
+          aria-label="Snap frames"
+          title="Snap frames to edges and centers (hold Alt to bypass)"
+          aria-pressed={snapping}
+          onclick={() => (snapping = !snapping)}><Magnet size={15} />Snap</button>
       {/if}
       <div class="zoom">
         <button aria-label="Zoom out" onclick={() => zoom(0.8)}><Minus size={15} /></button>
@@ -521,6 +648,41 @@ function nudge(event: KeyboardEvent, frame: Frame, resize = false) {
 .controls button.edit {
   color: var(--surface);
   background: var(--ink);
+}
+.guide {
+  position: absolute;
+  z-index: 2;
+  pointer-events: none;
+  background: #c23c85;
+}
+.guide.vertical {
+  top: 0;
+  bottom: 0;
+  width: 1px;
+}
+.guide.horizontal {
+  left: 0;
+  right: 0;
+  height: 1px;
+}
+.arrange {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 2px;
+}
+.arrange button:nth-child(4),
+.arrange button:nth-child(7) {
+  border-left: 1px solid var(--border);
+  border-radius: 0;
+}
+.controls button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+.controls .magnet[aria-pressed="true"] {
+  background: var(--theme-success-bg, #e1efe9);
+  color: var(--theme-success-text, #254f44);
 }
 .zoom {
   border-left: 1px solid var(--border);

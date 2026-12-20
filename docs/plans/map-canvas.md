@@ -5,8 +5,9 @@ blank maps and [image and editable GeoJSON imports](../maps/MAPS.md#canvas-impor
 Both Create map menus now offer **New canvas** and **Generate physical
 world**. Compare the [C4 workspace prototype](#c4-workspace-and-in-place-editing)
 with the full-pane editor using the [C5 editing tools](#c5-drawing-and-shape-editing-polish).
-Keep the outstanding C0–C5 desktop and usability checks open. C6 and C7
-describe proposed follow-ups.
+Try [C6 composition and reuse](#c6-composition-and-reuse) with two related
+maps. Keep the outstanding C0–C6 desktop and usability checks open. C7
+describes proposed presentation and export work.
 
 ## The first map an author should be able to make
 
@@ -354,11 +355,19 @@ on a blank map and an imported coastline.
 
 ### C6. Composition and reuse
 
-- [ ] Distinguish an independent duplicate from a live placement. Preview
-  ID and link choices and coordinate conversion before copying shapes or
-  layers between frames. Edit the copy and verify the original is unchanged.
-- [ ] Prototype frame alignment guides, snapping and distribution. Undo a
-  group arrangement and compare both frame positions and map coordinates.
+- [x] Separate [independent vector copies](../maps/MAPS.md#copying-between-frames)
+  from linked placements. Preview the destination, fresh ID policy, link
+  ownership and coordinate changes. Copy an unsaved selection or layer,
+  edit its copy and verify the original is unchanged. Undo a multi-layer
+  copy as one map edit.
+- [x] Offer [frame alignment, snapping and distribution](../maps/MAPS.md#map-canvases).
+  Move a group, bypass snapping with Alt and undo an arrangement. Check
+  frame positions and compare the map coordinates in the save request.
+- [ ] Repeat the [North Coast task](#starting-with-an-existing-map-or-image)
+  in the packaged app. Copy the port to *Harbour*, move the copy and
+  reopen both maps. Confirm the Place link still opens the original.
+  Check separate saves for linked and new maps, and verify the board
+  layout after reopening. Try guides at several zoom levels in split panes.
 - [ ] Evaluate loose reference images and improved registration against
   the [ownership and accuracy questions](#later-and-open-questions). Test a
   scan against known landmarks and verify alignment after reopening.
@@ -379,9 +388,10 @@ on a blank map and an imported coastline.
 - **Board-only objects.** Test whether authors need loose reference images,
   notes and connectors outside frames before adding another ownership model.
   First observe how often a reference-only frame gets in the way.
-- **Cross-frame copying.** Defer independent map duplication and layer
-  transfer until ID remapping, link choices and coordinate conversion can be
-  previewed. Verify editing a copy cannot change its source.
+- **Whole-map duplication.** Vector copies leave links on the source.
+  Before extending this to entire maps, decide how to duplicate raster
+  assets, handle base geography and preview optional link reassignment.
+  Verify source edits and copied map edits remain independent after reopening.
 - **Advanced registration.** Reprojection, rotation and control-point image
   alignment need accuracy and round-trip checks against known landmarks.
   Start with explicit placement and reject unsupported conversions.

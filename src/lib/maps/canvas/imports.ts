@@ -3,6 +3,7 @@ import { IMAGE_MAX_RASTER_LAYERS, VECTOR_MAX_LAYERS } from "../../../../packages
 import { project } from "$lib/project/client";
 import {
   addBackgroundCommand,
+  copyFeaturesForPaste,
   replaceBackgroundCommand,
   encodeLayersField,
   extentOfGeometry,
@@ -31,15 +32,21 @@ export type BackgroundPlacement = {
   url: string;
   ref: MapBackgroundRef;
 };
+export type FrameCopy = {
+  source: string;
+  space: MapCoordinateSpace;
+  layers: VectorLayerDefinition[];
+};
 export type ImportFile =
   | BackgroundPlacement
   | { kind: "image"; name: string; width: number; height: number; image: CanvasImage }
-  | { kind: "geojson"; name: string; collection: MapDocument["collection"] };
+  | { kind: "geojson"; name: string; collection: MapDocument["collection"]; copy?: FrameCopy };
 export type Placement = { scale: number; x: number; y: number; flip: boolean };
 export type ImportPlan = {
   base: MapDocument;
   command: MapCommand;
   layerId?: string;
+  copiedIds?: string[];
   image?: CanvasImage;
   name: string;
 };
@@ -109,41 +116,87 @@ export function transformFeatures(features: VectorFeature[], p: Placement) {
   }));
 }
 
-// One file occupies one history entry. Undo removes exactly the layer and its
-// imported shapes, even if another layer was active at import time.
-function importLayer(layer: VectorLayerDefinition, features: VectorFeature[]): MapCommand {
+// Snapshot unsaved authored geometry once. Switching the preview destination
+// reuses these new IDs, and never carries over the source map's link edits.
+export function frameCopy(source: string, document: MapDocument, ids: readonly string[]): ImportFile {
+  const selected = new Set(ids);
+  const groups = new Map<string, VectorFeature[]>();
+  for (const feature of document.collection.features) {
+    if (!selected.has(feature.id)) continue;
+    const id = feature.properties.daena.layerId;
+    if (!groups.has(id)) groups.set(id, []);
+    groups.get(id)!.push(feature);
+  }
+  const layers: VectorLayerDefinition[] = [];
+  const features: VectorFeature[] = [];
+  for (const layer of [...document.layers].sort((a, b) => a.order - b.order)) {
+    const shapes = groups.get(layer.id);
+    if (!shapes || layer.kind !== "vector" || !layer.defaultVisible || layer.id === "base") continue;
+    const clone: VectorLayerDefinition = { ...structuredClone(layer), id: crypto.randomUUID(), locked: false };
+    layers.push(clone);
+    features.push(...copyFeaturesForPaste(shapes, 0, 0, clone.id));
+  }
+  if (!features.length || features.length !== selected.size) throw Error("Choose shapes on visible drawing layers.");
+  return {
+    kind: "geojson",
+    name: layers.length === 1 ? layers[0].name : "Selected shapes",
+    collection: { type: "FeatureCollection", features },
+    copy: { source, space: structuredClone(coordinateSpaceFromDescriptor(document.descriptor)), layers },
+  };
+}
+
+export function copyPlacementError(copy: FrameCopy, target: MapCoordinateSpace, p: Placement) {
+  if ((copy.space.kind === "geographic") !== (target.kind === "geographic"))
+    return "Use a geographic destination only for longitude and latitude. Choose a compatible frame or create a new one.";
+  if (target.kind === "geographic" && (p.flip || p.x !== 0 || p.y !== 0 || p.scale !== 1))
+    return "Keep the original longitude and latitude when copying geographic shapes.";
+  return "";
+}
+
+// A multi-layer copy is a single edit in the destination map.
+function importLayers(layers: VectorLayerDefinition[], features: VectorFeature[], label: string): MapCommand {
   return {
     kind: "ImportLayer",
-    label: "Import GeoJSON",
+    label,
     apply: (doc) => ({
       ...doc,
-      layers: [...doc.layers, layer],
+      layers: [...doc.layers, ...layers],
       collection: {
         type: "FeatureCollection",
         features: [...doc.collection.features, ...features].sort((a, b) => a.id.localeCompare(b.id)),
       },
     }),
-    invert: () => ({
+    invert: (before) => ({
       kind: "DeleteLayer",
-      label: "Undo GeoJSON import",
-      apply: (doc) => ({
-        ...doc,
-        layers: doc.layers.filter((l) => l.id !== layer.id),
-        collection: {
-          type: "FeatureCollection",
-          features: doc.collection.features.filter((f) => f.properties.daena.layerId !== layer.id),
-        },
-      }),
-      invert: () => importLayer(layer, features),
+      label: "Undo " + label,
+      // The merge sorts by ID. Restore the exact original order too.
+      apply: (doc) => ({ ...doc, layers: before.layers, collection: before.collection }),
+      invert: () => importLayers(layers, features, label),
     }),
   };
 }
 
 export function importName(filename: string) {
-  let name = filename.replace(/\.[^.]+$/, "").trim() || "Imported map";
+  return shortName(filename.replace(/\.[^.]+$/, "").trim() || "Imported map");
+}
+
+function shortName(name: string, suffix = "") {
   const encoder = new TextEncoder();
-  while (encoder.encode(name).length > 96) name = Array.from(name).slice(0, -1).join("");
-  return name;
+  while (encoder.encode(name + suffix).length > 96) name = Array.from(name).slice(0, -1).join("");
+  return name + suffix;
+}
+
+export function copyLayers(copy: FrameCopy, target: MapDocument | null, locked: boolean) {
+  const layers = target?.layers ?? [];
+  const used = new Set(layers.map((layer) => layer.name));
+  const order = nextLayerOrder(layers);
+  return copy.layers.map((layer, index) => {
+    let name = layer.name;
+    for (let number = 1; used.has(name); number++)
+      name = shortName(layer.name, number === 1 ? " copy" : " copy " + number);
+    used.add(name);
+    return { ...layer, name, order: order + index, locked };
+  });
 }
 
 export async function prepareImport(
@@ -156,7 +209,8 @@ export async function prepareImport(
 ): Promise<ImportPlan> {
   if (![p.scale, p.x, p.y].every(Number.isFinite) || p.scale <= 0)
     throw Error("Enter a positive scale and finite offsets.");
-  const name = importName(file.name);
+  const copy = file.kind === "geojson" ? file.copy : undefined;
+  const name = copy ? shortName(copy.source, " copy") : importName(file.name);
   const base = target ?? blankMap({ x: 0, y: 0, ...frameSize(space) }).document;
   if (!target) {
     const [x, y, r, t] = space.extent;
@@ -168,6 +222,10 @@ export async function prepareImport(
     if (file.kind === "geojson") base.layers = [];
   }
   const actual = coordinateSpaceFromDescriptor(base.descriptor);
+  if (copy) {
+    const problem = copyPlacementError(copy, actual, p);
+    if (problem) throw Error(problem);
+  }
   const bounds = transformBounds(fileBounds(file), p);
   const [x, y, r, t] = actual.extent;
   if (
@@ -202,17 +260,31 @@ export async function prepareImport(
     };
     return { base, name, image: file.image, command: addBackgroundCommand(ref) };
   }
-  if (base.layers.length >= VECTOR_MAX_LAYERS) throw Error("This map has reached its layer limit.");
-  const layer = newVectorLayer(name, undefined, nextLayerOrder(base.layers));
-  layer.id = file.collection.features[0].properties.daena.layerId;
-  layer.locked = locked;
+  const firstOrder = nextLayerOrder(base.layers);
+  const additions = copy
+    ? copyLayers(copy, target, locked)
+    : [
+        {
+          ...newVectorLayer(name, undefined, firstOrder),
+          id: file.collection.features[0].properties.daena.layerId,
+          locked,
+        },
+      ];
+  if (base.layers.length + additions.length > VECTOR_MAX_LAYERS) throw Error("This map has reached its layer limit.");
   const incoming = transformFeatures(file.collection.features, p);
-  const layers = encodeLayersField({ ...base, layers: [...base.layers, layer] });
+  const layers = encodeLayersField({ ...base, layers: [...base.layers, ...additions] });
   const validated = await project.validateCanvasVectors(base.descriptor, layers, {
     type: "FeatureCollection",
     features: [...base.collection.features, ...incoming],
   });
-  const features = validated.features.filter((f) => f.properties.daena.layerId === layer.id);
-  if (features.length !== incoming.length) throw Error("The imported layer could not be validated.");
-  return { base, name, layerId: layer.id, command: importLayer(layer, features) };
+  const ids = new Set(additions.map((layer) => layer.id));
+  const features = validated.features.filter((f) => ids.has(f.properties.daena.layerId));
+  if (features.length !== incoming.length) throw Error("The incoming shapes could not be validated.");
+  return {
+    base,
+    name,
+    layerId: additions[0].id,
+    copiedIds: copy && !locked ? features.map((f) => f.id) : undefined,
+    command: importLayers(additions, features, copy ? "Copy from frame" : "Import GeoJSON"),
+  };
 }

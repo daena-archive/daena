@@ -23,7 +23,15 @@ import { CommandStack, type MapDocument } from "../editor";
 import { backgroundsFromDescriptor, coordinateSpaceFromDescriptor } from "../editor/coordinate-space";
 import ExistingMapPicker from "./ExistingMapPicker.svelte";
 import CanvasImport from "./CanvasImport.svelte";
-import { frameSize, imageBytes, referencedImages, type CanvasImage, type ImportFile, type ImportPlan } from "./imports";
+import {
+  frameCopy,
+  frameSize,
+  imageBytes,
+  referencedImages,
+  type CanvasImage,
+  type ImportFile,
+  type ImportPlan,
+} from "./imports";
 import {
   position,
   blankMap,
@@ -77,6 +85,7 @@ class FrameMap {
     this.unavailable = !source || this.archived;
   }
   session = new NativeVectorSession();
+  copiedIds?: string[];
   editor = $state<ReturnType<typeof NativeVectorMapEditor>>();
   staged: CanvasImage[] = [];
   urls = new SvelteMap<string, string>();
@@ -112,7 +121,8 @@ let frames = $state.raw<Frame[]>([]);
 let before = $state.raw<Frame[][]>([]);
 let after = $state.raw<Frame[][]>([]);
 let baseline = $state("[]");
-let selected = $state("");
+let selection = $state.raw<string[]>([]);
+const selected = $derived(selection[0] ?? "");
 let editing = $state("");
 let focusMode = $state(false);
 let boardPanels = $state<boolean>();
@@ -133,6 +143,21 @@ let revealOnReturn = false;
 let opening = $state(false);
 let importing = $state.raw<{ file: ImportFile; target: string; point?: { x: number; y: number } }>();
 let hover = $state("");
+const items = $derived(frames.map((f) => ({ ...f, map: maps.get(f.mapId)! })));
+const copyTargets = $derived([
+  ...items.flatMap((item, index) => {
+    if (item.mapId === editing || item.map.unavailable) return [];
+    const repeated = items.some((other) => other !== item && other.map.name === item.map.name);
+    return [
+      {
+        id: item.mapId,
+        name: repeated ? `${item.map.name} · Frame ${index + 1}` : item.map.name,
+        linked: !item.map.draft,
+      },
+    ];
+  }),
+  ...(frames.length < 100 ? [{ id: "", name: "New independent frame", linked: false }] : []),
+]);
 const destination = $derived(importing?.target ? maps.get(importing.target) : undefined);
 // Every new preview must read the current stack, even for consecutive
 // imports into the same editor after undo or redo.
@@ -142,7 +167,6 @@ const noImages = new Map<string, string>();
 const added = $derived(frames.filter((f) => maps.get(f.mapId)?.draft));
 const dirty = $derived(!loading && (JSON.stringify(frames) !== baseline || (!revision && name !== "Untitled canvas")));
 const saveLabel = $derived(added.length ? "Save canvas and new maps" : revision ? "Save layout" : "Save canvas");
-const items = $derived(frames.map((f) => ({ ...f, map: maps.get(f.mapId)! })));
 
 const current = $derived(items.find((f) => f.id === selected));
 
@@ -220,6 +244,7 @@ async function openCanvas() {
 }
 
 function change(next: Frame[]) {
+  if (JSON.stringify(next) === JSON.stringify(frames)) return;
   before = [...before.slice(-49), frames];
   frames = next;
   after = [];
@@ -241,7 +266,7 @@ function history(redo: boolean) {
     before = from.slice(0, -1);
   }
   frames = next;
-  if (!frames.some((f) => f.id === selected)) selected = "";
+  selection = selection.filter((id) => frames.some((f) => f.id === id));
 }
 
 async function beginImport(target = "", path?: string, point?: { x: number; y: number }) {
@@ -271,9 +296,45 @@ async function beginImport(target = "", path?: string, point?: { x: number; y: n
   }
 }
 
+function beginCopy(ids: string[]) {
+  if (!editing || saving || blocked) return;
+  const source = maps.get(editing);
+  const doc = source?.editor?.importTarget();
+  if (!doc || !source || source.session.current?.pendingTask?.()) {
+    failure = "Finish the current edit before copying.";
+    return;
+  }
+  const target = copyTargets[0];
+  if (!target) {
+    failure = "Choose a canvas with room for another frame or restore a destination map.";
+    return;
+  }
+  try {
+    failure = "";
+    const file = frameCopy(source.name, doc, ids);
+    chooseDestination(file, target.id);
+  } catch (cause) {
+    failure = String(cause);
+  }
+}
+
+function chooseDestination(file: ImportFile, target: string) {
+  if (!copyTargets.some((item) => item.id === target)) return;
+  const map = maps.get(target);
+  if (map) map.visited = true;
+  importing = { file, target };
+}
+
 async function acceptImport(plan: ImportPlan) {
   const request = importing;
   if (!request || disposed) return;
+  const copy = request.file.kind === "geojson" && request.file.copy ? request.file : null;
+  if (copy) {
+    if (!copyTargets.some((item) => item.id === request.target)) throw Error("This destination is unavailable.");
+    const source = maps.get(editing);
+    if (!source?.editor?.importTarget() || source.session.current?.pendingTask?.())
+      throw Error("Finish editing before copying.");
+  }
   if (request.target) {
     const map = maps.get(request.target);
     const frame = frames.find((f) => f.mapId === request.target);
@@ -282,15 +343,26 @@ async function acceptImport(plan: ImportPlan) {
     if (disposed) return;
     if (plan.image) map.stage(plan.image);
     map.update(map.editor.importTarget()!);
+    if (copy) await maps.get(editing)?.editor?.leaveFrame();
+    if (disposed) return;
+    map.copiedIds = plan.copiedIds;
     edit(frame);
   } else {
     const size = frameSize(coordinateSpaceFromDescriptor(plan.base.descriptor));
     const point = request.point ?? nextPosition();
+    if (copy && !(await maps.get(editing)?.editor?.leaveFrame())) throw Error("Finish editing before copying.");
+    if (disposed) return;
     add({ ...point, ...size }, plan);
+    if (copy) edit(frames[frames.length - 1]);
     if (!request.point) {
       await tick();
       viewport?.fitAll();
     }
+  }
+  if (copy) {
+    focusTarget = undefined;
+    revealOnReturn = true;
+    await tick();
   }
   importing = undefined;
 }
@@ -353,7 +425,7 @@ async function place(source: CanvasMap) {
   maps.set(source.id, map);
   const frame = { id: map.frameId, mapId: source.id, ...nextPosition(), ...frameSize(source.coordinateSpace) };
   change([...frames, frame]);
-  selected = frame.id;
+  selection = [frame.id];
   drawing = false;
   failure = "";
   void loadPreview(source.id, source);
@@ -390,13 +462,14 @@ function add(rect?: Rect, plan?: ImportPlan) {
   map.name = plan?.name ?? `Map ${maps.size + 1}`;
   map.draft = plan ? new CommandStack(plan.base) : blankMap(box);
   if (plan) {
+    map.copiedIds = plan.copiedIds;
     map.draft.apply(plan.command);
     if (plan.image) map.stage(plan.image);
   }
   map.update(map.draft.document);
   maps.set(frame.mapId, map);
   change([...frames, frame]);
-  selected = frame.id;
+  selection = [frame.id];
   drawing = false;
   if (!rect) {
     void tick().then(() => {
@@ -413,7 +486,7 @@ async function navigate(frameId: string, target?: FrameTarget) {
   const map = maps.get(frame.mapId)!;
   drawing = false;
   if (!editing && !target) {
-    selected = frame.id;
+    selection = [frame.id];
     viewport?.focusFrame(frame);
     return;
   }
@@ -448,7 +521,7 @@ function edit(f: Frame) {
   if (map.unavailable || saving) return;
   failure = "";
   if (!editing) focusMode = false;
-  selected = f.id;
+  selection = [f.id];
   editing = f.mapId;
   map.visited = true;
   drawing = false;
@@ -469,7 +542,7 @@ async function remove(f: Frame) {
     failure = "Save your edits to " + map.name + " before removing its frame.";
     return;
   }
-  selected = "";
+  selection = [];
   change(frames.filter((item) => item.id !== f.id));
 }
 
@@ -489,6 +562,7 @@ function changes() {
 function pending() {
   if (choosing) return "map selection";
   if (switching) return "frame switch";
+  if (importing?.file.kind === "geojson" && importing.file.copy) return "frame copy";
   if (blocked) return "file import";
   return maps.get(editing)?.session.current?.pendingTask?.() ?? null;
 }
@@ -591,7 +665,13 @@ async function saveAll() {
 
 function frameBusy(mapId: string) {
   const api = maps.get(mapId)?.session.current;
-  return !!(api?.isDirty() || api?.saving?.() || api?.pendingTask?.() || importing?.target === mapId);
+  return !!(
+    api?.isDirty() ||
+    api?.saving?.() ||
+    api?.pendingTask?.() ||
+    importing?.target === mapId ||
+    (editing === mapId && importing?.file.kind === "geojson" && importing.file.copy)
+  );
 }
 
 onMount(() => {
@@ -647,7 +727,7 @@ function onKey(event: KeyboardEvent) {
   } else if (event.key === "Escape") {
     viewport?.cancel();
     drawing = false;
-    selected = "";
+    selection = [];
   } else return;
   event.preventDefault();
 }
@@ -696,15 +776,21 @@ function onKey(event: KeyboardEvent) {
           class="frame-row"
           aria-label={"Go to " + item.map.name}
           aria-current={selected === item.id ? "true" : undefined}
+          aria-pressed={selection.includes(item.id)}
+          title={editing ? item.map.name : "Shift-click to select multiple frames"}
           disabled={!!editing && item.map.unavailable}
           onkeydown={(event) => {
-            if (!editing && event.key === "Enter" && !item.map.unavailable) {
+            if (!editing && event.shiftKey && event.key === "Enter") {
+              event.preventDefault();
+              viewport?.toggleSelection(item.id);
+            } else if (!editing && event.key === "Enter" && !item.map.unavailable) {
               event.preventDefault();
               edit(item);
             }
           }}
-          onclick={() => {
-            if (item.mapId !== editing) void navigate(item.id);
+          onclick={(event) => {
+            if (!editing && event.shiftKey) viewport?.toggleSelection(item.id);
+            else if (item.mapId !== editing) void navigate(item.id);
           }}
           ondblclick={() => {
             if (!editing && !item.map.unavailable) edit(item);
@@ -735,7 +821,7 @@ function onKey(event: KeyboardEvent) {
 {#snippet editStage(content: Snippet, mapNavigation: Snippet, suspended: boolean)}
   <BoardViewport
     items={suspended ? [] : items}
-    {selected}
+    selection={[selected]}
     live={content}
     {mapNavigation}
     {focusMode}
@@ -766,16 +852,30 @@ function onKey(event: KeyboardEvent) {
   {#if importing}
     {#if destination && !targetDocument}
       <div role="status">
-        Waiting for {destination.name} to load. <button onclick={() => (importing = undefined)}>Cancel</button>
+        Waiting for {destination.name} to load.
+        {#if importing.file.kind === "geojson" && importing.file.copy}
+          <select
+            aria-label="Copy destination"
+            value={importing.target}
+            onchange={(event) => importing && chooseDestination(importing.file, event.currentTarget.value)}>
+            {#each copyTargets as item (item.id)}<option value={item.id}>{item.name}</option>{/each}
+          </select>
+        {/if}
+        <button onclick={() => (importing = undefined)}>Cancel</button>
       </div>
     {:else}
-      <CanvasImport
-        file={importing.file}
-        target={targetDocument}
-        destination={destination?.name ?? "New frame"}
-        urls={destination?.urls ?? noImages}
-        accept={acceptImport}
-        cancel={() => (importing = undefined)} />
+      {#key importing.target}
+        <CanvasImport
+          file={importing.file}
+          {copyTargets}
+          targetId={importing.target}
+          chooseTarget={(target) => importing && chooseDestination(importing.file, target)}
+          target={targetDocument}
+          destination={destination?.name ?? "New frame"}
+          urls={destination?.urls ?? noImages}
+          accept={acceptImport}
+          cancel={() => (importing = undefined)} />
+      {/key}
     {/if}
   {/if}
   {#if failure}<div role="alert">{failure} <button onclick={() => (failure = "")}>Dismiss</button></div>{/if}
@@ -821,7 +921,7 @@ function onKey(event: KeyboardEvent) {
           bind:this={viewport}
           importHere={(id) => void beginImport(id)}
           {items}
-          bind:selected
+          bind:selection
           {drawing}
           {add}
           {edit}
@@ -830,7 +930,14 @@ function onKey(event: KeyboardEvent) {
           {change} />
         {#if showPanels && items.length && workspaceWidth > 1040}
           <aside class="properties" aria-label="Frame properties">
-            {#if current}
+            {#if selection.length > 1}
+              <h3>{selection.length} frames selected</h3>
+              <p>
+                Drag or use arrow keys to move the group. Align edges or centers with the board controls. To distribute,
+                leave room between the end frames.
+              </p>
+              <p>Shift-click to change the selection. Escape clears it.</p>
+            {:else if current}
               <FrameProperties
                 item={current}
                 update={(rect) => change(frames.map((f) => (f.id === selected ? { ...f, ...rect } : f)))} />
@@ -867,6 +974,12 @@ function onKey(event: KeyboardEvent) {
             preview: map.update,
             save: () => saveLayout(true),
             importFile: () => void beginImport(mapId),
+            copyToFrame: beginCopy,
+            takeCopiedIds: () => {
+              const ids = map.copiedIds;
+              map.copiedIds = undefined;
+              return ids;
+            },
             positionImage: (file) => {
               if (!blocked && !saving) importing = { file, target: mapId };
             },
@@ -958,7 +1071,7 @@ button.frame-row {
   max-width: none;
   padding: 7px;
 }
-button.frame-row[aria-current="true"] {
+button.frame-row[aria-pressed="true"] {
   background: var(--theme-success-bg, #e1efe9);
   color: var(--theme-success-text, #254f44);
 }

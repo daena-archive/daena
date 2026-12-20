@@ -3,6 +3,8 @@ import { onMount, untrack } from "svelte";
 import { newVectorLayer, type MapDocument } from "../editor";
 import { coordinateSpaceFromDescriptor } from "../editor/coordinate-space";
 import {
+  copyLayers,
+  copyPlacementError,
   fileBounds,
   fitPlacement,
   identity,
@@ -19,6 +21,9 @@ import { preview } from "./model";
 import MapPreview from "./MapPreview.svelte";
 let {
   file,
+  copyTargets,
+  targetId,
+  chooseTarget,
   target,
   destination,
   urls,
@@ -26,6 +31,9 @@ let {
   cancel,
 }: {
   file: ImportFile;
+  copyTargets: { id: string; name: string; linked: boolean }[];
+  targetId: string;
+  chooseTarget: (id: string) => void;
   target: MapDocument | null;
   destination: string;
   urls: ReadonlyMap<string, string>;
@@ -33,10 +41,13 @@ let {
   cancel: () => void;
 } = $props();
 
+const copy = $derived(file.kind === "geojson" ? file.copy : undefined);
 const bounds = $derived(fileBounds(file));
 let coordinates = $state("local");
 const space = $derived(
-  target ? coordinateSpaceFromDescriptor(target.descriptor) : importSpace(file, bounds, coordinates === "geographic"),
+  target
+    ? coordinateSpaceFromDescriptor(target.descriptor)
+    : (copy?.space ?? importSpace(file, bounds, coordinates === "geographic")),
 );
 const down = $derived(space.kind === "image");
 const first = untrack(() => {
@@ -66,6 +77,22 @@ const shapeCounts = $derived.by(() => {
 });
 const box = $derived(transformBounds(bounds, placement));
 const valid = $derived(box.every(Number.isFinite) && placement.scale > 0);
+const placementError = $derived(copy ? copyPlacementError(copy, space, placement) : "");
+const adjust = $derived(!!target && !(copy && (copy.space.kind === "geographic" || space.kind === "geographic")));
+const outside = $derived(
+  !!copy &&
+    (box[0] < space.extent[0] - 1e-6 ||
+      box[1] < space.extent[1] - 1e-6 ||
+      box[2] > space.extent[2] + 1e-6 ||
+      box[3] > space.extent[3] + 1e-6),
+);
+function describe(space: import("../../../../packages/plugin-sdk/src/maps").MapCoordinateSpace) {
+  return space.kind === "image"
+    ? "Image pixels · Y down"
+    : space.kind === "geographic"
+      ? "Longitude / latitude · Y up"
+      : space.units.label + " · Y up";
+}
 function withoutImage(source: ReadonlyMap<string, string>, id: string) {
   const next = new Map(source);
   next.delete(id);
@@ -86,7 +113,7 @@ const overlay = $derived(
   file.kind === "geojson" && valid
     ? preview({
         descriptor: { schemaVersion: 1, provider: { id: "daena-openlayers" }, coordinateSpace: space },
-        layers: [{ ...layer, id: file.collection.features[0].properties.daena.layerId }],
+        layers: copy?.layers ?? [{ ...layer, id: file.collection.features[0].properties.daena.layerId }],
         collection: {
           type: "FeatureCollection",
           features: transformFeatures(file.collection.features.slice(0, 500), placement),
@@ -100,7 +127,7 @@ function pointer(e: PointerEvent) {
   return new DOMPoint(e.clientX, e.clientY).matrixTransform(svg.getScreenCTM()!.inverse());
 }
 function start(e: PointerEvent) {
-  if (!target || busy || !valid) return;
+  if (!adjust || busy || !valid) return;
   svg.setPointerCapture(e.pointerId);
   gesture = { start: pointer(e), p: { ...placement }, resize: (e.target as Element).hasAttribute("data-resize") };
 }
@@ -117,7 +144,7 @@ function move(e: PointerEvent) {
   } else placement = { ...p, x: p.x + dx, y: p.y + dy };
 }
 async function submit() {
-  if (!valid || busy) return;
+  if (!valid || busy || placementError || outside) return;
   busy = true;
   error = "";
   try {
@@ -142,26 +169,52 @@ onMount(() => {
 
 <dialog
   bind:this={dialog}
-  aria-label="Import into canvas"
+  class:copying={!!copy}
+  aria-label={copy ? "Copy to frame" : "Import into canvas"}
   oncancel={(e) => {
     e.preventDefault();
     if (!busy) cancel();
   }}>
-  <h2>{file.name}</h2>
-  <div class="info">{file.kind !== "geojson" ? file.width + " × " + file.height + " pixels" : shapeCounts}</div>
-  <p>
-    Destination <strong>{destination}</strong> · {space.kind === "image"
-      ? "Image pixels · Y down"
-      : space.kind === "geographic"
-        ? "Longitude / latitude · Y up"
-        : "Local units · Y up"}
-  </p>
+  <h2>{copy ? "Copy to frame" : file.name}</h2>
+  {#if copy}
+    <p>From <strong>{copy.source}</strong> · {describe(copy.space)}</p>
+    <span class="info">{copy.layers.map((layer) => layer.name).join(" · ")} · </span>
+  {/if}
+  <span class="info">{file.kind !== "geojson" ? file.width + " × " + file.height + " pixels" : shapeCounts}</span>
+  {#if copy}
+    <label
+      >Destination
+      <select
+        aria-label="Copy destination"
+        value={targetId}
+        disabled={busy}
+        onchange={(event) => chooseTarget(event.currentTarget.value)}>
+        {#each copyTargets as item (item.id)}
+          <option value={item.id}>{item.name}{item.linked ? " · Linked" : ""}</option>
+        {/each}
+      </select>
+    </label>
+    <p>
+      {describe(space)} · {copyTargets.find((item) => item.id === targetId)?.linked
+        ? "Save this map to update all its placements."
+        : "Saves with the canvas."}
+    </p>
+    <div class="copy-note">
+      <strong
+        >New {copy.layers.length === 1 ? "layer" : "layers"} · {copyLayers(copy, target, locked)
+          .map((layer) => layer.name)
+          .join(" · ")}</strong>
+      Independent shapes and layers get new IDs. Lore links stay with the originals.
+    </div>
+  {:else}
+    <p>Destination <strong>{destination}</strong> · {describe(space)}</p>
+  {/if}
   <svg
     bind:this={svg}
     viewBox={backdrop.viewBox}
     aria-label="Placement preview"
     role="img"
-    class:interactive={!!target}
+    class:interactive={adjust}
     onpointerdown={start}
     onpointermove={move}
     onpointerup={() => (gesture = undefined)}
@@ -171,11 +224,10 @@ onMount(() => {
       {@const y = down ? box[1] : -box[3]}
       {#if file.kind !== "geojson" && url}
         <image href={url} x={box[0]} {y} width={box[2] - box[0]} height={box[3] - box[1]} {opacity} />
-      {:else if overlay}
-        <MapPreview image={overlay} />
       {/if}
-      <MapPreview image={{ ...backdrop, images: [] }} />
-      {#if target}
+      <g opacity={copy ? 0.5 : 1}><MapPreview image={{ ...backdrop, images: [] }} /></g>
+      {#if overlay && !placementError}<g class:incoming={!!copy}><MapPreview image={overlay} /></g>{/if}
+      {#if adjust}
         <rect
           x={box[0]}
           {y}
@@ -201,7 +253,18 @@ onMount(() => {
     >Source bounds · {bounds.join(", ")}{file.kind === "geojson" && file.collection.features.length > 500
       ? " · Preview shows 500 shapes"
       : ""}</small>
-  {#if !target && file.kind === "geojson"}
+  {#if copy}
+    {#if !placementError}<small class="preview-key">Blue marks the copy. Original styles are preserved.</small>{/if}
+    {#if placementError}<p role="alert">{placementError}</p>
+    {:else}
+      <small>Placed bounds · {box.map((n) => Number(n.toFixed(3))).join(", ")}</small>
+      {#if outside}<p role="alert">Outside the destination map. Adjust placement or choose another frame.</p>{/if}
+      {#if adjust && (copy.space.kind === "image") !== down}<p>
+          Y runs in opposite directions. Use Flip Y to preserve orientation.
+        </p>{/if}
+    {/if}
+  {/if}
+  {#if !target && file.kind === "geojson" && !copy}
     <label
       >Coordinates
       <select value={coordinates} onchange={(event) => (coordinates = event.currentTarget.value)}>
@@ -210,7 +273,7 @@ onMount(() => {
       </select>
     </label>
   {/if}
-  {#if target}
+  {#if adjust}
     <div class="row">
       <button disabled={busy} onclick={() => (placement = { ...identity })}>Keep coordinates</button>
       <button disabled={busy} onclick={() => (placement = fitPlacement(bounds, space, placement.flip))}
@@ -246,20 +309,26 @@ onMount(() => {
   <label
     ><input type="checkbox" bind:checked={locked} />{file.kind !== "geojson"
       ? "Lock background"
-      : "Lock imported layer"}</label>
+      : copy
+        ? "Lock copied layers"
+        : "Lock imported layer"}</label>
   {#if error}<p role="alert">{error}</p>{/if}
   <footer>
     <button disabled={busy} onclick={cancel}>Cancel</button>
-    <button class="primary" disabled={busy || !valid} onclick={() => void submit()}
+    <button class="primary" disabled={busy || !valid || !!placementError || outside} onclick={() => void submit()}
       >{busy
         ? "Checking…"
-        : !target
-          ? "Create frame"
-          : file.kind === "position"
-            ? "Apply placement"
-            : file.kind === "image"
-              ? "Add background"
-              : "Add layer"}</button>
+        : copy
+          ? target
+            ? "Copy into frame"
+            : "Create independent frame"
+          : !target
+            ? "Create frame"
+            : file.kind === "position"
+              ? "Apply placement"
+              : file.kind === "image"
+                ? "Add background"
+                : "Add layer"}</button>
   </footer>
 </dialog>
 
@@ -282,6 +351,35 @@ dialog::backdrop {
 h2 {
   font-size: 17px;
   margin: 0 0 4px;
+  overflow-wrap: anywhere;
+}
+.incoming :global(path) {
+  stroke: #1678c5;
+  stroke-width: 2;
+  opacity: 1;
+}
+.incoming :global(path:not([fill="none"])) {
+  fill: #208bef;
+  fill-opacity: 0.22;
+}
+.preview-key {
+  color: var(--theme-neutral-text, #263932);
+}
+.copy-note strong {
+  display: block;
+  margin-bottom: 3px;
+  overflow-wrap: anywhere;
+}
+.copy-note {
+  padding: 9px 12px;
+  line-height: 1.45;
+  background: var(--theme-success-bg, #e1efe9);
+  border-radius: 7px;
+}
+select {
+  max-width: 100%;
+}
+p {
   overflow-wrap: anywhere;
 }
 .info,
@@ -348,6 +446,33 @@ small {
 }
 footer {
   justify-content: flex-end;
+}
+.copying {
+  width: min(530px, 88vw);
+  padding-bottom: 0;
+}
+.copying footer {
+  position: sticky;
+  bottom: 0;
+  background: var(--surface);
+  padding: 10px 0 14px;
+  margin-top: 8px;
+  border-top: 1px solid var(--theme-neutral-border, #cdd7d2);
+}
+.copying svg {
+  height: clamp(120px, 23vh, 235px);
+}
+.copying p {
+  margin: 8px 0;
+}
+.copying small {
+  margin: 5px 0;
+}
+.copying .row {
+  margin-top: 8px;
+}
+.copying .row label {
+  margin: 0;
 }
 .primary {
   color: var(--surface);

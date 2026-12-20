@@ -307,6 +307,19 @@ when a plugin package changes its own schema or stored data version.
 
 ## Git and external integrations
 
+Settings → General → About checks the 100 most recent GitHub releases on
+request. Stable excludes previews identified by either the version tag or
+GitHub. Beta also includes beta and release candidate tags. Alpha includes
+all previews. Auto follows the installed build’s channel. When no stable
+release exists, untagged debug builds using a stable package version can
+preview Beta or, if unavailable, Alpha on Auto.
+
+Published builds offer only higher semantic versions. For example,
+`0.1.0-beta.2` can upgrade to `0.1.0`, and changing channels on `0.1.0`
+cannot offer that earlier beta. Build metadata alone never triggers an
+update. Changing channels clears the previous result. **View release**
+opens the matching release page for manual download.
+
 Git is an optional, user-controlled snapshot tool around portable files. The
 Rust core flushes committed runtime changes, validates the resulting portable
 checkpoint, rejects unresolved conflicts, and presents exact staging paths

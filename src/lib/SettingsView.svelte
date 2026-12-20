@@ -56,8 +56,13 @@ let {
   onBeforeNavigate?: (next: SettingsSection | null) => boolean | Promise<boolean>;
 } = $props();
 
-let updateBusy = $state(false);
-let updateMessage = $state("");
+function createUpdateStatus(channel: UpdateChannelPreference) {
+  const status = $state({ channel, pending: "", message: "", error: "", releaseUrl: "" });
+  return status;
+}
+
+// Each channel selection owns its pending request, even when switching back.
+const update = $derived(createUpdateStatus(updateChannelPreference));
 
 function packIsSelected(pluginId: string, themeId: string) {
   return themePack?.pluginId === pluginId && themePack?.themeId === themeId;
@@ -68,24 +73,34 @@ function selectedPackExists() {
 }
 
 async function checkForUpdate() {
-  if (updateBusy) return;
-  updateBusy = true;
-  updateMessage = "";
+  const status = update;
+  if (status.pending) return;
+  status.pending = "check";
+  status.message = "";
+  status.error = "";
+  status.releaseUrl = "";
   try {
-    const result = await checkAppUpdate(updateChannelPreference);
-    updateMessage = formatUpdateMessage(result);
+    const result = await checkAppUpdate(status.channel);
+    status.message = formatUpdateMessage(result);
+    if (result.newer) status.releaseUrl = result.htmlUrl;
   } catch (cause) {
-    updateMessage = cause instanceof Error ? cause.message : String(cause);
+    status.error = cause instanceof Error ? cause.message : String(cause);
   } finally {
-    updateBusy = false;
+    status.pending = "";
   }
 }
 
 async function openUpdatesPage() {
+  const status = update;
+  if (status.pending) return;
+  status.pending = "open";
+  status.error = "";
   try {
-    await openDownloadPage();
+    await openDownloadPage(status.releaseUrl || undefined);
   } catch (cause) {
-    updateMessage = cause instanceof Error ? cause.message : String(cause);
+    status.error = cause instanceof Error ? cause.message : String(cause);
+  } finally {
+    status.pending = "";
   }
 }
 
@@ -272,10 +287,20 @@ async function handleClose() {
             </button>
           </div>
           <div class="update-actions">
-            <button type="button" class="primary" onclick={() => void checkForUpdate()} disabled={updateBusy}
-              >{updateBusy ? "Checking…" : "Check for update"}</button>
-            <button type="button" class="quiet" onclick={() => void openUpdatesPage()}>Open download page</button>
-            {#if updateMessage}<span class="update-status">{updateMessage}</span>{/if}
+            <button
+              type="button"
+              class="primary"
+              onclick={() => void checkForUpdate()}
+              disabled={Boolean(update.pending)}
+              >{update.pending === "check" ? "Checking…" : "Check for update"}</button>
+            <button
+              type="button"
+              class="quiet"
+              onclick={() => void openUpdatesPage()}
+              disabled={Boolean(update.pending)}>
+              {update.releaseUrl ? "View release" : "Open download page"}
+            </button>
+            <span class="update-status" class:error={update.error} role="status">{update.error || update.message}</span>
           </div>
         </div>
 
@@ -865,9 +890,12 @@ async function handleClose() {
   border-color: var(--theme-warning-border, #b7a88f);
 }
 .update-status {
-  color: var(--theme-danger-text, #9d5b42);
-  font-size: 11px;
+  color: var(--ink-soft);
+  font-size: 12px;
   line-height: 1.4;
+}
+.update-status.error {
+  color: var(--theme-danger-text, #9d5b42);
 }
 @container workbench (max-width: 900px) {
   .settings-view {

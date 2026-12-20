@@ -3,6 +3,8 @@ use std::time::Duration;
 use semver::Version;
 use serde::{Deserialize, Serialize};
 
+use crate::settings::UpdateChannelPreference;
+
 pub const DOWNLOAD_PAGE: &str = "https://github.com/daena-archive/daena/releases";
 const RELEASES_URL: &str = "https://api.github.com/repos/daena-archive/daena/releases?per_page=100";
 
@@ -32,13 +34,14 @@ pub struct AppUpdateCheck {
     pub html_url: String,
     pub release_channel: String,
     pub latest_prerelease: bool,
-    pub update_channel_preference: String,
+    pub update_channel_preference: UpdateChannelPreference,
 }
 
 #[derive(Debug, Deserialize)]
 pub struct GithubRelease {
     pub tag_name: String,
     pub draft: bool,
+    pub prerelease: bool,
     pub html_url: String,
 }
 
@@ -54,52 +57,24 @@ pub fn parse_version(raw: &str) -> Option<Version> {
     Version::parse(trimmed).ok()
 }
 
-pub fn release_channel(version: &Version) -> ReleaseChannel {
-    if version.pre.is_empty() {
-        return ReleaseChannel::Stable;
+fn release_channel(version: &Version) -> ReleaseChannel {
+    match version.pre.as_str().split('.').next() {
+        Some("") => ReleaseChannel::Stable,
+        Some("beta" | "rc") => ReleaseChannel::Beta,
+        _ => ReleaseChannel::Alpha,
     }
-    let pre = version.pre.as_str();
-    if pre.starts_with("alpha") {
+}
+
+fn release_kind(release: &GithubRelease, version: &Version) -> ReleaseChannel {
+    // A preview tag can be published as a regular GitHub release and vice versa.
+    if release.prerelease && version.pre.is_empty() {
         ReleaseChannel::Alpha
     } else {
-        ReleaseChannel::Beta
+        release_channel(version)
     }
 }
 
-pub fn eligible_for_channel(version: &Version, channel: ReleaseChannel) -> bool {
-    if version.pre.is_empty() {
-        return true;
-    }
-    let pre = version.pre.as_str();
-    match channel {
-        ReleaseChannel::Stable => false,
-        ReleaseChannel::Beta => pre.starts_with("beta"),
-        ReleaseChannel::Alpha => true,
-    }
-}
-
-pub fn effective_channel(current: &Version, releases: &[GithubRelease]) -> ReleaseChannel {
-    let channel = release_channel(current);
-    if pick_best_release(releases, channel).is_some() {
-        return channel;
-    }
-    if channel == ReleaseChannel::Stable {
-        if pick_best_release(releases, ReleaseChannel::Beta).is_some() {
-            return ReleaseChannel::Beta;
-        }
-        if pick_best_release(releases, ReleaseChannel::Alpha).is_some() {
-            return ReleaseChannel::Alpha;
-        }
-    }
-    if channel == ReleaseChannel::Beta
-        && pick_best_release(releases, ReleaseChannel::Alpha).is_some()
-    {
-        return ReleaseChannel::Alpha;
-    }
-    channel
-}
-
-pub fn pick_best_release(
+fn pick_best_release(
     releases: &[GithubRelease],
     channel: ReleaseChannel,
 ) -> Option<(&GithubRelease, Version)> {
@@ -108,88 +83,79 @@ pub fn pick_best_release(
         .filter(|release| !release.draft)
         .filter_map(|release| {
             let version = parse_version(&release.tag_name)?;
-            if !eligible_for_channel(&version, channel) {
-                return None;
+            let kind = release_kind(release, &version);
+            match channel {
+                ReleaseChannel::Stable if kind != ReleaseChannel::Stable => None,
+                ReleaseChannel::Beta if kind == ReleaseChannel::Alpha => None,
+                _ => Some((release, version)),
             }
-            Some((release, version))
         })
-        .max_by(|(_, left), (_, right)| left.cmp(right))
+        .max_by(|(_, left), (_, right)| left.cmp_precedence(right))
 }
 
-pub fn compare_update(current: &Version, latest: &Version) -> bool {
-    latest > current
+fn compare_update(current: &Version, latest: &Version) -> bool {
+    latest.cmp_precedence(current).is_gt()
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum UpdateChannelPreference {
-    Auto,
-    Stable,
-    Beta,
-    Alpha,
-}
-
-impl UpdateChannelPreference {
-    pub fn parse(raw: &str) -> Self {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "stable" => Self::Stable,
-            "beta" => Self::Beta,
-            "alpha" => Self::Alpha,
-            _ => Self::Auto,
-        }
-    }
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Auto => "auto",
-            Self::Stable => "stable",
-            Self::Beta => "beta",
-            Self::Alpha => "alpha",
-        }
-    }
-
-    pub fn to_release_channel(self) -> ReleaseChannel {
-        match self {
-            Self::Auto => ReleaseChannel::Stable,
-            Self::Stable => ReleaseChannel::Stable,
-            Self::Beta => ReleaseChannel::Beta,
-            Self::Alpha => ReleaseChannel::Alpha,
-        }
-    }
-}
-
-pub fn resolve_channel(
+fn evaluate_update(
     current: &Version,
     releases: &[GithubRelease],
     preference: UpdateChannelPreference,
-) -> ReleaseChannel {
-    match preference {
-        UpdateChannelPreference::Auto => effective_channel(current, releases),
-        other => other.to_release_channel(),
+    development_build: bool,
+) -> Result<AppUpdateCheck, String> {
+    if releases.iter().all(|release| release.draft) {
+        return Err("No releases published yet.".into());
     }
+    let mut channel = match preference {
+        UpdateChannelPreference::Auto => release_channel(current),
+        UpdateChannelPreference::Stable => ReleaseChannel::Stable,
+        UpdateChannelPreference::Beta => ReleaseChannel::Beta,
+        UpdateChannelPreference::Alpha => ReleaseChannel::Alpha,
+    };
+    // Untagged local builds use the next stable version from Cargo.toml.
+    // Before the first stable release, Auto can still check its previews.
+    let mut baseline = current.clone();
+    if development_build
+        && preference == UpdateChannelPreference::Auto
+        && channel == ReleaseChannel::Stable
+        && pick_best_release(releases, channel).is_none()
+    {
+        channel = if pick_best_release(releases, ReleaseChannel::Beta).is_some() {
+            ReleaseChannel::Beta
+        } else {
+            ReleaseChannel::Alpha
+        };
+        baseline.pre = semver::Prerelease::new("alpha.0").unwrap();
+    }
+
+    let (release, latest) = pick_best_release(releases, channel)
+        .ok_or_else(|| channel_empty_message(channel).to_string())?;
+    Ok(AppUpdateCheck {
+        current: current.to_string(),
+        latest: release.tag_name.clone(),
+        newer: compare_update(&baseline, &latest),
+        html_url: release.html_url.clone(),
+        release_channel: channel.as_str().to_string(),
+        latest_prerelease: release.prerelease || !latest.pre.is_empty(),
+        update_channel_preference: preference,
+    })
 }
 
-pub fn compare_current_for_update(current: &Version, channel: ReleaseChannel) -> Version {
-    if current.pre.is_empty() && channel != ReleaseChannel::Stable {
-        Version::parse(&format!("{}-alpha.0", current)).unwrap_or_else(|_| current.clone())
-    } else {
-        current.clone()
-    }
-}
-
-pub fn channel_empty_message(channel: ReleaseChannel) -> &'static str {
+fn channel_empty_message(channel: ReleaseChannel) -> &'static str {
     match channel {
         ReleaseChannel::Stable => {
             "No stable releases published yet. Try Beta or Alpha in Settings → About."
         }
-        ReleaseChannel::Beta => "No beta releases published yet. Try Alpha in Settings → About.",
+        ReleaseChannel::Beta => {
+            "No stable or beta releases published yet. Try Alpha in Settings → About."
+        }
         ReleaseChannel::Alpha => "Could not read the latest version.",
     }
 }
 
-pub fn check_update(current: &str, channel_preference: &str) -> Result<AppUpdateCheck, String> {
-    let current_version =
-        parse_version(current).ok_or_else(|| "Current version is invalid.".to_string())?;
-    let preference = UpdateChannelPreference::parse(channel_preference);
+fn check_update(preference: UpdateChannelPreference) -> Result<AppUpdateCheck, String> {
+    let current_version = parse_version(crate::version::current())
+        .ok_or_else(|| "Current version is invalid.".to_string())?;
     let client = reqwest::blocking::Client::builder()
         .timeout(Duration::from_secs(12))
         .redirect(reqwest::redirect::Policy::none())
@@ -200,41 +166,44 @@ pub fn check_update(current: &str, channel_preference: &str) -> Result<AppUpdate
         .header("User-Agent", "Daena-Archive")
         .header("Accept", "application/vnd.github+json")
         .send()
-        .map_err(|_| "Could not check for updates.".to_string())?;
+        .map_err(|error| {
+            if error.is_timeout() {
+                "The update check timed out. Try again."
+            } else {
+                "Could not reach GitHub. Check your internet connection and try again."
+            }
+        })?;
+    if response.status() == reqwest::StatusCode::TOO_MANY_REQUESTS
+        || response.status() == reqwest::StatusCode::FORBIDDEN
+            && response
+                .headers()
+                .get("x-ratelimit-remaining")
+                .is_some_and(|v| v == "0")
+    {
+        return Err("GitHub's request limit was reached. Try again later.".into());
+    }
     if !response.status().is_success() {
-        return Err("Could not check for updates.".into());
+        return Err(format!(
+            "GitHub returned {}. Try again later.",
+            response.status()
+        ));
     }
     let releases: Vec<GithubRelease> = response
         .json()
-        .map_err(|_| "Could not check for updates.".to_string())?;
-    if releases.iter().all(|release| release.draft) {
-        return Err("No releases published yet.".into());
-    }
-    let channel = resolve_channel(&current_version, &releases, preference);
-    let current_for_compare = compare_current_for_update(&current_version, channel);
-    let (release, latest_version) = pick_best_release(&releases, channel)
-        .ok_or_else(|| channel_empty_message(channel).to_string())?;
-    let newer = compare_update(&current_for_compare, &latest_version);
-    Ok(AppUpdateCheck {
-        current: current.to_string(),
-        latest: release.tag_name.clone(),
-        newer,
-        html_url: release.html_url.clone(),
-        release_channel: channel.as_str().to_string(),
-        latest_prerelease: !latest_version.pre.is_empty(),
-        update_channel_preference: preference.as_str().to_string(),
-    })
+        .map_err(|_| "Could not read GitHub's release list.".to_string())?;
+    let development_build = cfg!(debug_assertions) && option_env!("DAENA_VERSION").is_none();
+    evaluate_update(&current_version, &releases, preference, development_build)
 }
 
 #[tauri::command]
 pub async fn app_check_update(
-    channel_preference: Option<String>,
+    channel_preference: Option<UpdateChannelPreference>,
 ) -> Result<AppUpdateCheck, String> {
-    let current = crate::version::current().to_string();
-    let preference = channel_preference.unwrap_or_else(|| "auto".to_string());
-    tauri::async_runtime::spawn_blocking(move || check_update(&current, &preference))
-        .await
-        .map_err(|_| "Could not check for updates.".to_string())?
+    tauri::async_runtime::spawn_blocking(move || {
+        check_update(channel_preference.unwrap_or_default())
+    })
+    .await
+    .map_err(|_| "Could not check for updates.".to_string())?
 }
 
 #[cfg(test)]
@@ -245,8 +214,21 @@ mod tests {
         GithubRelease {
             tag_name: tag.into(),
             draft,
-            html_url: format!("https://example.com/{tag}"),
+            prerelease: false,
+            html_url: format!("{DOWNLOAD_PAGE}/tag/{tag}"),
         }
+    }
+
+    #[test]
+    #[ignore = "requires network access to the public GitHub release feed"]
+    fn live_release_feed() {
+        let result = check_update(UpdateChannelPreference::Alpha).unwrap();
+        assert!(allowed_external_url(&result.html_url));
+        assert_eq!(
+            result.html_url,
+            format!("{DOWNLOAD_PAGE}/tag/{}", result.latest)
+        );
+        println!("{result:?}");
     }
 
     #[test]
@@ -334,9 +316,7 @@ mod tests {
     fn matching_prerelease_is_not_newer() {
         let current = parse_version("0.1.0-alpha.2").unwrap();
         let latest = parse_version("v0.1.0-alpha.2").unwrap();
-        let current_for_compare = compare_current_for_update(&current, ReleaseChannel::Alpha);
-        assert_eq!(current_for_compare, current);
-        assert!(!compare_update(&current_for_compare, &latest));
+        assert!(!compare_update(&current, &latest));
     }
 
     #[test]
@@ -388,29 +368,88 @@ mod tests {
             release("v0.1.0-alpha.1", false),
         ];
         let current = parse_version("0.1.0").unwrap();
-        let channel = effective_channel(&current, &releases);
-        assert_eq!(channel, ReleaseChannel::Alpha);
-        let picked = pick_best_release(&releases, channel).unwrap();
-        assert_eq!(picked.0.tag_name, "v0.1.0-alpha.2");
-        let current_for_compare = compare_current_for_update(&current, channel);
-        assert!(compare_update(&current_for_compare, &picked.1));
+        let result =
+            evaluate_update(&current, &releases, UpdateChannelPreference::Auto, true).unwrap();
+        assert_eq!(result.release_channel, "alpha");
+        assert_eq!(result.latest, "v0.1.0-alpha.2");
+        assert!(result.newer);
+        assert!(
+            evaluate_update(&current, &releases, UpdateChannelPreference::Stable, true).is_err()
+        );
+        assert!(
+            evaluate_update(&current, &releases, UpdateChannelPreference::Auto, false).is_err()
+        );
     }
 
     #[test]
-    fn explicit_stable_channel_does_not_fall_back_to_alpha() {
-        let releases = [release("v0.1.0-alpha.2", false)];
+    fn selecting_preview_channels_does_not_downgrade_a_stable_install() {
         let current = parse_version("0.1.0").unwrap();
-        let channel = resolve_channel(&current, &releases, UpdateChannelPreference::Stable);
-        assert_eq!(channel, ReleaseChannel::Stable);
-        assert!(pick_best_release(&releases, channel).is_none());
+        for preference in [
+            UpdateChannelPreference::Beta,
+            UpdateChannelPreference::Alpha,
+        ] {
+            for tag in ["v0.1.0-beta.2", "v0.1.0", "v0.1.0+build.3"] {
+                let result =
+                    evaluate_update(&current, &[release(tag, false)], preference, false).unwrap();
+                assert!(!result.newer, "{preference:?} offered {tag}");
+            }
+            let result = evaluate_update(
+                &current,
+                &[release("v0.1.1-beta.1", false)],
+                preference,
+                false,
+            )
+            .unwrap();
+            assert!(result.newer);
+        }
     }
 
     #[test]
-    fn explicit_alpha_channel_finds_alpha_release() {
-        let releases = [release("v0.1.0-alpha.2", false)];
+    fn auto_beta_does_not_switch_to_alpha() {
+        let current = parse_version("0.1.0-beta.1").unwrap();
+        let releases = [release("v0.2.0-alpha.1", false)];
+        assert!(
+            evaluate_update(&current, &releases, UpdateChannelPreference::Auto, false).is_err()
+        );
+    }
+
+    #[test]
+    fn stable_excludes_previews_marked_by_either_github_or_tag() {
+        let releases = [
+            GithubRelease {
+                prerelease: true,
+                ..release("v0.4.0", false)
+            },
+            release("v0.3.0-beta.2", false),
+            release("v0.2.0", false),
+            release("invalid", false),
+        ];
         let current = parse_version("0.1.0").unwrap();
-        let channel = resolve_channel(&current, &releases, UpdateChannelPreference::Alpha);
-        let picked = pick_best_release(&releases, channel).unwrap();
-        assert_eq!(picked.0.tag_name, "v0.1.0-alpha.2");
+        let result =
+            evaluate_update(&current, &releases, UpdateChannelPreference::Auto, false).unwrap();
+        assert_eq!(result.latest, "v0.2.0");
+        assert!(!result.latest_prerelease);
+        let result =
+            evaluate_update(&current, &releases, UpdateChannelPreference::Beta, false).unwrap();
+        assert_eq!(result.latest, "v0.3.0-beta.2");
+        assert!(result.latest_prerelease);
+    }
+
+    #[test]
+    fn alpha_can_match_a_beta_release_and_returns_its_page() {
+        let releases = [
+            release("v0.1.0-alpha.6", false),
+            release("v0.1.0-beta.2", false),
+        ];
+        let current = parse_version("0.1.0-alpha.6").unwrap();
+        let result =
+            evaluate_update(&current, &releases, UpdateChannelPreference::Auto, false).unwrap();
+        assert_eq!(result.release_channel, "alpha");
+        assert_eq!(result.html_url, releases[1].html_url);
+        assert!(result.newer);
+        assert_eq!(
+            serde_json::to_value(result).unwrap()["updateChannelPreference"],
+            "auto"
+        );
     }
 }

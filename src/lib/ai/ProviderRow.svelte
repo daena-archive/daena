@@ -1,0 +1,197 @@
+<script lang="ts">
+import { providerError } from "./remote";
+import { onMount } from "svelte";
+import { Cloud, Cpu } from "@lucide/svelte";
+import { project, type AiConnection, type KeyAction } from "$lib/project/client";
+
+let {
+  connection,
+  projects,
+  selected,
+  onSelect,
+  busy,
+  onKeyChange,
+}: {
+  connection: AiConnection;
+  projects: string[];
+  selected?: boolean;
+  onSelect?: (connection: AiConnection) => Promise<void>;
+  busy: boolean;
+  onKeyChange: (connection: AiConnection) => void;
+} = $props();
+
+const remote = $derived(connection.endpoint.startsWith("https://"));
+let status = $state<"Checking…" | "Key saved" | "No key" | "Store unavailable">("Checking…");
+let pending = $state(false);
+let confirmation = $state<"replace" | "remove" | "import" | null>(null);
+let message = $state("");
+let generation = 0;
+
+onMount(() => {
+  if (remote) void key("status");
+  return () => {
+    generation++;
+  };
+});
+
+async function key(action: KeyAction) {
+  const request = ++generation;
+  pending = true;
+  message = "";
+  confirmation = null;
+  try {
+    const saved = await project.aiConnectionKey(connection, action);
+    if (request !== generation || saved === null) return;
+    status = saved ? "Key saved" : "No key";
+    if (action !== "status") onKeyChange(connection);
+  } catch (cause) {
+    if (request !== generation) return;
+    if (action === "status") status = "Store unavailable";
+    message = String(cause);
+  } finally {
+    if (request === generation) pending = false;
+  }
+}
+
+async function test() {
+  const request = ++generation;
+  pending = true;
+  message = "Checking model list…";
+  try {
+    const result = await project.aiTestConnection(connection);
+    if (request !== generation) return;
+    message = result.status.error
+      ? providerError(result.status.error)
+      : `Connected · ${result.models.length} models listed. Generation was not tested.`;
+  } catch (cause) {
+    if (request === generation) message = String(cause);
+  } finally {
+    if (request === generation) pending = false;
+  }
+}
+</script>
+
+<article class:selected>
+  <div class="row">
+    {#if remote}<Cloud size={16} />{:else}<Cpu size={16} />{/if}
+    <strong>{connection.name}</strong>
+    {#if selected}<span class="selected-label">In use</span>{/if}
+    <span class="status">{remote ? status : "Local"}</span>
+  </div>
+  <bdi>{connection.endpoint}</bdi>
+  {#if connection.adapter === "anthropic-compatible"}<span>Anthropic Messages · Keyword search</span>{/if}
+  {#if confirmation}
+    <div class="notice">
+      {#if confirmation === "import"}
+        Import DAENA_REMOTE_API_KEY once for this address?
+      {:else}
+        {confirmation === "replace" ? "Replace" : "Remove"} this key on this computer?
+        {#if projects.length}
+          This affects the following projects and stops any active work using the key.
+          <ul>
+            {#each projects as root}<li>{root}</li>{/each}
+          </ul>
+        {/if}
+      {/if}
+      <div class="row">
+        <button type="button" onclick={() => confirmation && void key(confirmation)}>Confirm {confirmation}</button>
+        <button type="button" onclick={() => (confirmation = null)}>Cancel</button>
+      </div>
+    </div>
+  {:else}
+    <div class="row">
+      {#if onSelect && !selected}
+        <button type="button" class="use" disabled={busy} onclick={() => void onSelect?.(connection)}
+          >Use in project</button>
+      {/if}
+      {#if remote}
+        {#if status === "Key saved"}
+          <button type="button" disabled={pending} onclick={() => (confirmation = "replace")}>Replace key</button>
+          <button type="button" disabled={pending} onclick={() => (confirmation = "remove")}>Remove key</button>
+        {:else if status === "No key"}
+          <button type="button" disabled={pending} onclick={() => void key("add")}>Add key</button>
+        {/if}
+        {#if status === "Store unavailable" || message}
+          <button type="button" disabled={pending} onclick={() => void key("status")}>Refresh key status</button>
+        {/if}
+      {/if}
+      {#if !selected}
+        <button type="button" disabled={pending} onclick={() => void test()}>Test connection</button>
+      {/if}
+      {#if remote && status === "No key"}
+        <details>
+          <summary>Advanced</summary>
+          <button type="button" disabled={pending} onclick={() => (confirmation = "import")}
+            >Import environment key</button>
+        </details>
+      {/if}
+    </div>
+  {/if}
+  {#if message}<span role="status">{message}</span>{/if}
+</article>
+
+<style>
+article {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--ink-soft);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.selected {
+  border-color: var(--accent);
+}
+.row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+strong {
+  font-size: 13px;
+  color: var(--ink);
+}
+.status {
+  margin-left: auto;
+  font-size: 11px;
+}
+.selected-label {
+  color: var(--success);
+  font-weight: 600;
+}
+button {
+  padding: 6px 10px;
+  font: inherit;
+  font-weight: 600;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--surface);
+  color: var(--ink);
+  cursor: pointer;
+}
+button.use {
+  background: var(--accent-bg);
+}
+button:hover {
+  border-color: var(--accent);
+}
+button:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+summary {
+  cursor: pointer;
+  padding: 6px;
+}
+.notice {
+  line-height: 1.5;
+}
+.notice .row {
+  margin-top: 8px;
+}
+</style>

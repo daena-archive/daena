@@ -1066,6 +1066,8 @@ export interface AppSettings {
   ai: AiSettings;
 }
 export interface AiSettings {
+  connections: AiConnection[];
+  savedBindings: Record<string, AiProviderSettings[]>;
   projectBindings: Record<string, AiProviderSettings>;
   imageProvider: ImageProviderSettings;
   consents: Array<{ projectId: string; provider: string; endpoint: string }>;
@@ -1089,9 +1091,12 @@ export interface AiProviderSettings {
   contextWindow?: number;
   capabilities: string[];
 }
-export interface RemoteCredentialStatus {
-  provider: string;
-  configured: boolean;
+export type AiConnection = Pick<AiProviderSettings, "id" | "name" | "adapter" | "endpoint">;
+export type KeyAction = "status" | "add" | "replace" | "remove" | "import";
+export interface ConnectionActions {
+  saveConnection: (connection: AiConnection) => Promise<void>;
+  selectConnection: (connection: AiConnection) => Promise<void>;
+  keyChanged: (connection: AiConnection) => void;
 }
 export interface AppSettingsUpdate {
   general?: {
@@ -1100,7 +1105,7 @@ export interface AppSettingsUpdate {
   };
   ai?: {
     projectId?: string;
-    provider?: Partial<AiProviderSettings>;
+    provider?: Partial<AiProviderSettings> & { expected: AiConnection };
     imageProvider?: Partial<ImageProviderSettings>;
   };
 }
@@ -1194,6 +1199,7 @@ export interface AiProviderStatus {
   error: string | null;
 }
 export interface AiProviderConnectResult {
+  structuredModels: string[];
   status: AiProviderStatus;
   models: string[];
 }

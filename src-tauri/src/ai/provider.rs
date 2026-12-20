@@ -147,8 +147,41 @@ pub(super) fn remote_secret_service(
 fn credential_entry(
     provider: &crate::settings::AiProviderSettings,
 ) -> Result<keyring::Entry, String> {
-    keyring::Entry::new(&remote_secret_service(provider)?, "daena")
-        .map_err(|_| "OS secret storage unavailable".to_string())
+    let service = remote_secret_service(provider)?;
+    let entry = keyring::Entry::new(&service, "daena")
+        .map_err(|_| "OS secret storage unavailable".to_string())?;
+    #[cfg(target_os = "linux")]
+    migrate_session_entry(&service, &entry)?;
+    Ok(entry)
+}
+
+// Only the previous endpoint-scoped v2 slot is eligible. Never overwrite an
+// existing desktop secret or leave a session copy that could undo removal.
+#[cfg(target_os = "linux")]
+fn migrate_session_entry(service: &str, entry: &keyring::Entry) -> Result<(), String> {
+    use keyring::{credential::CredentialApi, keyutils::KeyutilsCredential, Error};
+    static MIGRATION: Mutex<()> = Mutex::new(());
+    let _guard = MIGRATION
+        .lock()
+        .map_err(|_| "Credential migration unavailable")?;
+    let Ok(session) = KeyutilsCredential::new_with_target(None, service, "daena") else {
+        return Ok(());
+    };
+    let key = match session.get_password() {
+        Ok(key) => key,
+        Err(Error::NoEntry) => return Ok(()),
+        Err(_) => return Err("Cannot access previous session credential".into()),
+    };
+    match entry.get_password() {
+        Ok(_) => (),
+        Err(Error::NoEntry) => entry
+            .set_password(&key)
+            .map_err(|_| "Cannot persist session credential")?,
+        Err(_) => return Err("OS secret storage unavailable".into()),
+    }
+    session
+        .delete_credential()
+        .map_err(|_| "Cannot retire session credential".into())
 }
 
 pub(super) fn read_remote_api_key(
@@ -185,15 +218,39 @@ pub(super) fn delete_remote_api_key(
     }
 }
 
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct RemoteCredentialStatus {
-    pub provider: String,
-    pub configured: bool,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Protocol {
+    OpenAi,
+    Anthropic,
+    AnthropicCompatible,
 }
 
-#[derive(Debug, Clone)]
+impl Protocol {
+    // Provider IDs also scope keys and grants. Never reinterpret a saved ID
+    // under the other API, even if a manually edited file asks us to.
+    pub(super) fn for_profile(p: &crate::settings::AiProviderSettings) -> Result<Self, String> {
+        match (p.adapter.trim(), p.id.trim()) {
+            ("anthropic-compatible", "anthropic") => {
+                let url = validate_remote_endpoint(&p.endpoint)?;
+                if url.as_str().trim_end_matches('/') != "https://api.anthropic.com/v1" {
+                    return Err("Choose Anthropic-compatible for a custom Messages address".into());
+                }
+                Ok(Self::Anthropic)
+            }
+            ("anthropic-compatible", "anthropic-compatible") => Ok(Self::AnthropicCompatible),
+            ("openai-compatible", "anthropic" | "anthropic-compatible") => {
+                Err("Provider protocol mismatch".into())
+            }
+            ("openai-compatible", _) => Ok(Self::OpenAi),
+            _ => Err("Unsupported AI provider protocol".into()),
+        }
+    }
+}
+
+#[derive(Clone)]
 pub struct ResolvedAiProvider {
+    pub(super) protocol: Protocol,
+    pub(super) cancelled: Arc<std::sync::atomic::AtomicBool>,
     pub provider_id: String,
     pub endpoint: String,
     pub model: String,
@@ -206,7 +263,25 @@ pub struct ResolvedAiProvider {
     pub capability_identity: String,
 }
 
+impl std::fmt::Debug for ResolvedAiProvider {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ResolvedAiProvider")
+            .field("provider_id", &self.provider_id)
+            .finish_non_exhaustive()
+    }
+}
+
 impl ResolvedAiProvider {
+    pub(super) fn native_schema<'a>(
+        &self,
+        schema: Option<&'a serde_json::Value>,
+    ) -> Option<&'a serde_json::Value> {
+        schema.filter(|s| {
+            self.structured_available
+                && (self.protocol == Protocol::OpenAi || anthropic::supports_schema(s))
+        })
+    }
+
     pub(super) fn embedding_model_or_model(&self) -> String {
         if self.embedding_model.is_empty() {
             self.model.clone()
@@ -225,6 +300,25 @@ pub(super) fn capability_identity(capabilities: &[String]) -> String {
     capabilities.sort_unstable();
     capabilities.dedup();
     capabilities.join(",")
+}
+
+pub(crate) fn resolve_active_provider(
+    runtime: &SharedAiRuntime,
+    settings: &crate::SharedSettings,
+    project: &str,
+) -> Result<ResolvedAiProvider, String> {
+    let cancelled = runtime
+        .lock()
+        .map_err(|_| "AI runtime unavailable")?
+        .provider_cancel
+        .clone();
+    let config = settings
+        .lock()
+        .map_err(|_| "Settings unavailable")?
+        .load()?;
+    let mut profile = resolve_ai_provider(&config, Some(project), true)?;
+    profile.cancelled = cancelled;
+    Ok(profile)
 }
 
 pub fn resolve_ai_provider(
@@ -276,19 +370,29 @@ pub(super) fn provider_profile(
     include_project_context: bool,
 ) -> Result<ResolvedAiProvider, String> {
     let provider = project_provider(settings, project_id)?;
+    let profile = resolve_profile(provider)?;
+    if profile.remote && include_project_context {
+        let project_id = project_id.ok_or_else(|| AiError::RemoteContextDenied.to_string())?;
+        if !remote_consent_matches(settings, project_id, &provider.id, &profile.endpoint) {
+            return Err(AiError::RemoteContextDenied.to_string());
+        }
+    }
+    Ok(profile)
+}
+
+pub(super) fn resolve_profile(
+    provider: &crate::settings::AiProviderSettings,
+) -> Result<ResolvedAiProvider, String> {
+    let protocol = Protocol::for_profile(provider)?;
     let endpoint = provider.endpoint.trim().to_string();
     let model = provider.model.trim().to_string();
     if endpoint.is_empty() {
         return Err("Configure an AI provider endpoint first".into());
     }
     let remote = endpoint_is_remote(&endpoint)?;
-    if remote && include_project_context {
-        let project_id = project_id.ok_or_else(|| AiError::RemoteContextDenied.to_string())?;
-        if !remote_consent_matches(settings, project_id, &provider.id, &endpoint) {
-            return Err(AiError::RemoteContextDenied.to_string());
-        }
-    }
     Ok(ResolvedAiProvider {
+        protocol,
+        cancelled: Default::default(),
         provider_id: provider.id.clone(),
         endpoint,
         model,
@@ -296,7 +400,8 @@ pub(super) fn provider_profile(
         embedding_model: provider.embedding_model.trim().to_string(),
         remote,
         api_key: None,
-        embedding_available: provider.capabilities.iter().any(|cap| cap == "text.embed"),
+        embedding_available: protocol == Protocol::OpenAi
+            && provider.capabilities.iter().any(|cap| cap == "text.embed"),
         structured_available: provider
             .capabilities
             .iter()
@@ -333,122 +438,24 @@ pub(super) fn verify_remote_target(
     Ok(())
 }
 
-fn load_project_binding(
-    settings: &State<'_, Arc<Mutex<SettingsStore>>>,
-    project_id: &str,
-) -> Result<crate::settings::AiProviderSettings, String> {
-    Ok(settings
-        .lock()
-        .map_err(|_| "settings lock poisoned".to_string())?
-        .load()?
-        .ai
-        .binding(project_id))
-}
-
-#[tauri::command]
-pub fn ai_provider_credential_status(
-    settings: State<'_, Arc<Mutex<SettingsStore>>>,
-    project_id: String,
-    expected: RemoteTarget,
-) -> Result<RemoteCredentialStatus, String> {
-    let provider = load_project_binding(&settings, &project_id)?;
-    verify_remote_target(&provider, &expected)?;
-    let configured = read_remote_api_key(&provider)?.is_some();
-    Ok(RemoteCredentialStatus {
-        configured,
-        provider: provider.id,
-    })
-}
-
-/// Imports a key from the process environment into OS-backed storage. The key
-/// is intentionally not a command argument, so it never crosses the frontend
-/// or plugin bridge. Launch the app with `DAENA_REMOTE_API_KEY` set once, then
-/// remove it from the environment.
-#[tauri::command]
-pub fn ai_provider_import_credential(
-    settings: State<'_, Arc<Mutex<SettingsStore>>>,
-    project_id: String,
-    expected: RemoteTarget,
-) -> Result<RemoteCredentialStatus, String> {
-    let provider = load_project_binding(&settings, &project_id)?;
-    verify_remote_target(&provider, &expected)?;
-    if read_remote_api_key(&provider)?.is_some() {
-        return Ok(RemoteCredentialStatus {
-            provider: provider.id,
-            configured: true,
-        });
-    }
-    let key = std::env::var("DAENA_REMOTE_API_KEY")
-        .map_err(|_| "DAENA_REMOTE_API_KEY is not set for this import".to_string())?;
-    if key.trim().is_empty() {
-        return Err("DAENA_REMOTE_API_KEY is empty".into());
-    }
-    import_remote_api_key(&provider, key.trim())?;
-    Ok(RemoteCredentialStatus {
-        provider: provider.id,
-        configured: true,
-    })
-}
-
-/// Stores a user-provided credential in OS-backed storage. The value crosses the
-/// IPC bridge once on its way in and is never returned to the frontend; only the
-/// boolean status is readable afterwards.
-#[tauri::command]
-pub fn ai_provider_set_credential(
-    settings: State<'_, Arc<Mutex<SettingsStore>>>,
-    project_id: String,
-    expected: RemoteTarget,
-    api_key: String,
-) -> Result<RemoteCredentialStatus, String> {
-    let provider = load_project_binding(&settings, &project_id)?;
-    verify_remote_target(&provider, &expected)?;
-    let key = api_key.trim();
-    if key.is_empty() {
-        return Err("Provide an API key before saving".into());
-    }
-    if key.len() > 4096 {
-        return Err("The API key is too long".into());
-    }
-    import_remote_api_key(&provider, key)?;
-    Ok(RemoteCredentialStatus {
-        provider: provider.id,
-        configured: true,
-    })
-}
-
-#[tauri::command]
-pub fn ai_provider_clear_credential(
-    runtime: State<'_, SharedAiRuntime>,
-    settings: State<'_, Arc<Mutex<SettingsStore>>>,
-    project_id: String,
-    expected: RemoteTarget,
-) -> Result<RemoteCredentialStatus, String> {
-    let provider = load_project_binding(&settings, &project_id)?;
-    verify_remote_target(&provider, &expected)?;
-    delete_remote_api_key(&provider)?;
-    // Discard the credential already held by any active embedding job.
-    let _ = cancel_rebuild(runtime.inner(), &project_id);
-    Ok(RemoteCredentialStatus {
-        provider: provider.id,
-        configured: false,
-    })
-}
-
 #[tauri::command]
 pub fn ai_remote_set_consent(
+    webview: tauri::Webview,
     core: State<'_, crate::SharedCore>,
     runtime: State<'_, SharedAiRuntime>,
     settings: State<'_, Arc<Mutex<SettingsStore>>>,
     project_id: String,
     allowed: bool,
     expected: RemoteTarget,
-) -> Result<(), String> {
+) -> Result<Vec<crate::settings::RemoteConsent>, String> {
+    crate::require_settings_shell(&webview)?;
+    ensure_active_project(&core, &project_id)?;
     let store = settings
         .lock()
         .map_err(|_| "settings lock poisoned".to_string())?;
     let active_provider = store.load()?.ai.binding(&project_id);
     verify_remote_target(&active_provider, &expected)?;
-    store.set_remote_consent(
+    let saved = store.set_remote_consent(
         &project_id,
         &active_provider.id,
         &active_provider.endpoint,
@@ -458,7 +465,7 @@ pub fn ai_remote_set_consent(
     if !allowed && ensure_active_project(core.inner(), &project_id).is_ok() {
         cancel_project_work(runtime.inner());
     }
-    Ok(())
+    Ok(saved.ai.consents)
 }
 
 pub(super) fn remote_consent_matches(

@@ -28,7 +28,8 @@ scope and dependencies.
 
 ### Current provider architecture
 
-The current product uses one machine-local provider binding per project. All
+Saved text providers belong to the computer. Each project chooses one active
+[connection](#101-configuration-ownership) from that list. All
 shell and plugin AI operations resolve `AiSettings.projectBindings[projectId]`
 in Rust. There is no app-wide active provider and no default localhost
 endpoint. Local versus remote is internal security and transport metadata, not
@@ -39,14 +40,14 @@ serialized into settings, projects, plugins, prompts, or logs. Prompt
 templates are a project overlay on bundled defaults; the host safety template
 stays in application code.
 
-Daena is alpha software and the settings contract is a clean-state hard cut.
-Legacy settings are rejected. Connect can list models before a chat model is
-selected. A generation request still requires a configured model. Local and
-remote OpenAI-compatible providers support chunked HTTP and streamed or
-single-response text. Enabling Structured output requests the provider’s JSON
-schema format. With it off, the host prompts for JSON and applies the same
-validation before showing suggestions. A remote selection, structured value or snapshot diff
-requires project consent even when retrieval is disabled. Snapshot message
+Daena adopts existing v1 project bindings as saved connections. Older
+singleton-provider settings are unsupported. **Connect** can list models
+before a chat model is selected. Generation requires a configured model. Daena
+supports OpenAI-compatible Chat Completions and [Anthropic Messages](#anthropic-messages)
+with streamed or single-response text. Both validate suggestions against
+the original contract before review. Sending a selection, structured value
+or snapshot diff to a remote provider requires project consent even when
+retrieval is disabled. Snapshot message
 generation uses the selected diff, change labels and up to five recent
 snapshot titles as style examples. It skips project search and embeddings.
 
@@ -374,17 +375,55 @@ A provider adapter owns only provider-specific behavior:
 It does not select project context, authorize a plugin, write assets, or decide
 whether remote disclosure is allowed.
 
+#### Anthropic Messages
+
+Choose **Anthropic** for `https://api.anthropic.com/v1` or
+**Anthropic-compatible** for a custom API base. For example, enter
+`https://gateway.example.org/claude/v1` if the service accepts generation
+at `/claude/v1/messages`. The host appends `/models` for discovery and
+`/messages` for generation. A model name never changes the protocol.
+Keep OpenRouter and other Chat Completions services on the OpenAI-compatible
+adapter even when they offer Claude models.
+
+Both presets use [API key authentication](https://platform.claude.com/docs/en/api/overview)
+with `x-api-key` over HTTPS. The [API version](https://platform.claude.com/docs/en/api/versioning)
+is pinned to `2026-10-21` for Anthropic and `2023-06-01` for compatible
+servers. Loopback HTTP receives the version header without credentials.
+The host never retries a failed call using another protocol or key.
+
+**Connect** reads up to ten [model pages](https://platform.claude.com/docs/en/api/models/list)
+within one discovery deadline and an 8 MiB total response budget. A server
+without a model list can still generate from a manually entered model ID.
+Authentication failures are separate from an unavailable list.
+
+[Messages](https://platform.claude.com/docs/en/api/messages/create) uses the
+host's system rules and a single user turn. The output allowance is one
+quarter of a configured window, capped at 4,096 tokens. With an unknown
+window the ceiling is 4,096 tokens. The usual byte limits also apply.
+Daena accepts text after a successful stop reason and, for
+[streams](https://platform.claude.com/docs/en/build-with-claude/streaming),
+a final `message_stop`. Refusals, token limits, tool requests and interrupted
+streams discard provisional text. Reported input usage includes cached
+input tokens. Cumulative usage updates replace earlier counts.
+
+Project context uses keyword retrieval. This adapter offers
+[no embeddings](https://platform.claude.com/docs/en/build-with-claude/embeddings),
+so semantic indexing is disabled and the host never sends passages to a
+second service. The prior provider's index remains subject to the usual
+compatibility checks on return.
+
 ### 5.3 Normalized events and errors
 
 Text generation emits a bounded event stream:
 
 ```text
 started
-text_delta
-structured_delta       # optional; UI must not parse as final JSON
+reasoning               # optional activity marker without reasoning text
+delta                   # provisional text only, never partial structured data
 usage                   # when the provider reports it
 completed
 cancelled
+deadline_exceeded
 failed
 ```
 
@@ -406,11 +445,13 @@ minutes and broker callers may request at most ten minutes. The generation
 deadline includes context preparation and query embedding. New tokens do
 not reset it. Cancelling during retrieval stops generation before chat starts.
 
-OpenAI-compatible adapters normalize provider reasoning fields into a
-content-free `reasoning` progress event. Reasoning text is never appended to a
+OpenAI-compatible reasoning fields and Anthropic thinking blocks produce
+a content-free `reasoning` progress event. Reasoning text is never appended to a
 proposal, exposed as generated document text, or retained in the buffered
-event stream. A deadline may leave a clearly marked partial text draft for
-review. Cancelled and failed requests clear the draft. Structured generation
+event stream. An OpenAI-compatible deadline may leave a clearly marked
+partial text draft for review. An interrupted Anthropic Messages stream
+discards any draft, including on timeout. Cancelled and failed requests
+clear the draft. Structured generation
 exposes only a complete, schema-validated result. Partial JSON cannot be
 accepted, including after a deadline.
 
@@ -538,7 +579,8 @@ authority, or direct mutation path.
 ### 6.4 Context budgeting
 
 The optional **Chat context window** in project AI settings takes the token
-count for the loaded model. Changing model, provider ID or endpoint clears it.
+count for the loaded model. Changing the model clears it. Switching back
+to a saved connection restores the project’s window for that connection.
 Daena allocates 65% to the prompt and up to 25% to output, leaving 10% for
 overhead. It estimates one input token per UTF-8 byte so multilingual passages
 and schemas can consume the allowance quickly. This is a conservative estimate,
@@ -561,6 +603,13 @@ properties, arrays with a single item schema, strings, booleans, numbers
 and integers. It checks required properties, enumerations, maximum array
 size, unique items and maximum string length. Titles and descriptions
 are annotations. Unsupported constraints fail before inference.
+
+For Anthropic Messages, **Connect** enables the **Structured output** option
+when the chosen model advertises support. Changing models resets that
+choice. When enabled, Daena requests [native JSON output](https://platform.claude.com/docs/en/build-with-claude/structured-outputs)
+for closed object schemas without length, array size or uniqueness constraints.
+Other contracts, including manual models with unknown capabilities, use the
+JSON prompt. Both paths validate the full response locally.
 
 Structured requests follow these rules.
 
@@ -969,31 +1018,53 @@ remote checks, plus remaining platform coverage.
 
 ### 10.1 Configuration ownership
 
-Provider bindings and consent records are machine-local and keyed by project.
-Enablement and prompt-template overlays are project-scoped. Each binding
-stores the provider ID, name, adapter, endpoint, selected model, optional
-embedding model, automatic indexing preference, context window and configured capabilities. The host derives
-the local or remote classification from the validated endpoint and enforces
-timeouts, concurrency and output limits. Optional cost metadata remains a
-design target.
+Open **Settings → AI providers** with or without a project, or use
+**Project Center → AI**. Choose **Add provider**, select a preset or a
+custom protocol, review the name and API base address and choose
+**Save provider**. The address includes the API base path, such as `/v1`.
+Save a different address as another connection. Loopback uses no key.
+**Test connection** lists models without sending project text or running a
+generation. A public list can succeed without a usable key.
 
-The settings format uses `AiSettings.projectBindings` and `AiSettings.consents`.
-An empty binding is valid. Generation requires a configured model. A
-malformed settings file or an older settings version fails closed with an
-actionable error; no legacy singleton-provider settings are converted.
+For HTTPS services, **Add key** opens a native password prompt showing the
+destination. The application shell receives only the result. **Advanced →
+Import environment key** explicitly imports `DAENA_REMOTE_API_KEY` once for
+an empty slot. Remove it from the launch environment afterwards. Normal
+operation never needs that variable. If the OS store is unavailable, unlock
+or start it and choose **Refresh key status**. There is no file fallback.
 
-The OS keychain entry is shared by projects using the same provider ID and
-normalized HTTPS endpoint, including the API base path. Its service name
-uses `com.daena.ai.remote.v2.` followed by a digest of that pair. Trailing
-slashes do not change the key. Changing endpoints clears unsaved key input.
-To remove a stored key, select its original provider and endpoint. Revoking a
-project's consent leaves the key available to other consenting projects.
+Keys live in macOS Keychain, Windows Credential Manager or Linux Secret
+Service. Linux requires a desktop secret service for persistence. Daena
+moves available endpoint-scoped keys from the earlier Linux session
+keyring on first access. Keys already lost on reboot must be entered again.
+The service name uses `com.daena.ai.remote.v2.` followed by a digest of the
+provider ID and normalized HTTPS base URL, including the path. Trailing
+slashes do not change the key. Re-adding an exact target finds its saved
+key. Older `com.daena.ai.remote.{provider}` entries lack an endpoint and
+remain untouched. Remove those entries in the OS credential manager.
 
-Older `com.daena.ai.remote.{provider}` entries lack an endpoint. Daena leaves
-them untouched and never reads them. Re-enter or import the key after verifying
-the endpoint. Obsolete entries can be removed in the OS credential manager.
-**Connect** can list public models without a key. A successful listing alone
-does not establish that generation is authenticated.
+**Replace key** and **Remove key** show affected projects before confirmation.
+Both stop active generation and indexing for that connection. Removing a
+key from this computer does not revoke it at the provider. Revoking a
+project's [remote access](#103-remote-disclosure-policy) leaves the key
+available to other consenting projects.
+
+**Use in project** selects one connection. Choose **Connect** to list
+models or enter a chat model ID directly. Switching stops current generation
+and indexing and turns off automatic updates. Returning restores that
+project's model, embedding model, context window and capability choices.
+Automatic updates require a fresh opt-in. Changing the chat model clears
+the configured window. Enabling AI, granting remote access and choosing
+a provider are separate actions.
+
+Connections, project bindings, inactive model choices and consent records
+are machine-local. Existing valid v1 project bindings populate the list
+without merging projects' preferences or permissions. An empty binding
+is valid. Malformed settings and unsupported versions fail closed. Legacy
+singleton-provider settings are not converted. Prompt overlays and AI
+enablement remain project-scoped. The host classifies destinations and
+enforces timeouts, concurrency and output limits. Optional cost metadata
+remains a design target.
 
 ### 10.2 Local and remote classification
 
@@ -1019,14 +1090,15 @@ represented by the current settings contract.
 The host's remote access panel identifies the provider, endpoint, current
 model, text categories and embedding disclosure. The grant excludes images.
 Changing only the model at the same provider and endpoint retains consent.
-Changing the endpoint requires a matching grant. A stale settings action
+Each project can approve one address per provider ID at a time. For
+example, selecting a second Anthropic-compatible gateway leaves the first
+gateway's permission intact until the project approves the second address.
+That approval replaces the first grant. Returning to the first gateway
+then requires fresh permission. Revoking access affects only the selected
+address. Both gateways retain their own keys. A stale settings action
 cannot save a key or grant access to a different endpoint. Plugins cannot
 grant access. A per-request size preview and renewed confirmation for
 additional context categories remain design targets.
-
-The obsolete `RemoteAllowed`, `Ask`, and `ApprovedPairs` policy modes have no
-representation in the current settings contract. They converge on the current
-exact-consent behavior during this alpha hard cut.
 
 ### 10.4 Logging and telemetry
 

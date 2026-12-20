@@ -1,5 +1,5 @@
 <script lang="ts">
-import { Bot, Cloud, Cpu, KeyRound, Plus, Server, Sparkles, Trash2 } from "@lucide/svelte";
+import { Bot, Plus, Sparkles, Trash2 } from "@lucide/svelte";
 import ImageProviderSettingsCard from "$lib/ai/ImageProviderSettingsCard.svelte";
 import {
   mergePromptTemplates,
@@ -9,45 +9,9 @@ import {
 } from "$lib/ai/promptTemplates";
 import type { AiProviderSettings, AiProviderStatus, ImageProviderSettings } from "$lib/project/types";
 
-type AiProviderPreset = { id: string; name: string; endpoint: string; description: string; local: boolean };
-
-const aiProviderPresets: AiProviderPreset[] = [
-  {
-    id: "lm-studio",
-    name: "LM Studio",
-    endpoint: "http://127.0.0.1:1234/v1",
-    description: "Local models on this computer",
-    local: true,
-  },
-  {
-    id: "ollama",
-    name: "Ollama",
-    endpoint: "http://127.0.0.1:11434/v1",
-    description: "Local models on this computer",
-    local: true,
-  },
-  {
-    id: "openai",
-    name: "OpenAI",
-    endpoint: "https://api.openai.com/v1",
-    description: "GPT models through OpenAI",
-    local: false,
-  },
-  {
-    id: "openrouter",
-    name: "OpenRouter",
-    endpoint: "https://openrouter.ai/api/v1",
-    description: "Many hosted models behind one API",
-    local: false,
-  },
-  {
-    id: "groq",
-    name: "Groq",
-    endpoint: "https://api.groq.com/openai/v1",
-    description: "Fast hosted inference",
-    local: false,
-  },
-];
+import { providerError } from "./remote";
+import ProviderConnections from "./ProviderConnections.svelte";
+import type { AiSettings, ConnectionActions } from "$lib/project/types";
 
 let {
   enabled,
@@ -55,9 +19,11 @@ let {
   imageProvider,
   aiStatus,
   aiModels,
+  aiStructuredModels = [],
   aiModelsBusy,
   aiModelsMessage,
-  remoteCredential,
+  aiSettings,
+  actions,
   remoteConsent,
   aiIndexStatus,
   aiIndexBusy,
@@ -67,9 +33,6 @@ let {
   onProviderChange,
   onImageChange,
   onConnect,
-  onRemoteImport,
-  onRemoteSave,
-  onRemoteClear,
   onRemoteConsent,
   onAiIndexRefresh,
   onAiIndexRebuild,
@@ -81,9 +44,11 @@ let {
   imageProvider: ImageProviderSettings;
   aiStatus: AiProviderStatus | null;
   aiModels: string[];
+  aiStructuredModels?: string[];
   aiModelsBusy: boolean;
   aiModelsMessage: string;
-  remoteCredential: { configured: boolean } | null;
+  aiSettings: AiSettings;
+  actions: ConnectionActions;
   remoteConsent: boolean;
   aiIndexStatus: { state: string | null; message: string | null } | null;
   aiIndexBusy: boolean;
@@ -93,9 +58,6 @@ let {
   onProviderChange: (key: keyof AiProviderSettings, value: string | string[] | number | boolean) => void;
   onImageChange: (key: keyof ImageProviderSettings, value: string | boolean) => void;
   onConnect: () => void;
-  onRemoteImport: () => void;
-  onRemoteSave: (apiKey: string) => Promise<boolean>;
-  onRemoteClear: () => void;
   onRemoteConsent: (allowed: boolean) => void;
   onAiIndexRefresh: () => void;
   onAiIndexRebuild: () => void;
@@ -103,19 +65,20 @@ let {
   onTemplatesChange: (templates: PromptTemplate[]) => void;
 } = $props();
 
+const messages = $derived(provider.adapter === "anthropic-compatible");
+const nativeStructured = $derived(provider.capabilities.includes("text.generate.structured"));
+const canUseSchema = $derived(!messages || nativeStructured || aiStructuredModels.includes(provider.model.trim()));
 const updating = $derived(aiIndexBusy || aiIndexStatus?.state === "indexing");
 const needsRetry = $derived(aiIndexStatus?.state === "failed");
 const automatic = $derived(provider.automaticIndex === true);
 
 $effect(() => {
-  if (!enabled) return;
+  if (!enabled || messages) return;
   const refresh = onAiIndexRefresh;
   const timer = window.setInterval(refresh, updating ? 600 : 3000);
   return () => window.clearInterval(timer);
 });
 
-let credentialInput = $state("");
-let credentialBusy = $state(false);
 let selectedTemplateId = $state("rewrite");
 let customLabel = $state("");
 let customInstruction = $state("");
@@ -123,15 +86,6 @@ let customInstruction = $state("");
 const remote = $derived(provider.endpoint.trim().toLowerCase().startsWith("https://"));
 const selectedTemplate = $derived(templates.find((template) => template.id === selectedTemplateId) ?? templates[0]);
 const statusReady = $derived(Boolean(aiStatus?.available && aiStatus?.modelAvailable && aiStatus?.credentialAvailable));
-// A pasted key belongs to the endpoint visible when the author entered it.
-const credentialScope = $derived(JSON.stringify([provider.id, provider.endpoint]));
-let previousScope = "";
-$effect(() => {
-  if (previousScope !== credentialScope) {
-    credentialInput = "";
-    previousScope = credentialScope;
-  }
-});
 const templateGroups = $derived(
   (
     [
@@ -144,41 +98,11 @@ const templateGroups = $derived(
     .filter((group) => group.items.length > 0),
 );
 
-function chooseProvider(preset: AiProviderPreset) {
-  onProviderChange("id", preset.id);
-  onProviderChange("name", preset.name);
-  onProviderChange("endpoint", preset.endpoint);
-  onProviderChange("model", "");
-  onProviderChange("embeddingModel", "");
-  onProviderChange("capabilities", []);
-}
-
-function chooseCustomProvider() {
-  chooseProvider({
-    id: "openai-compatible",
-    name: "OpenAI-compatible provider",
-    endpoint: "",
-    description: "Any compatible endpoint",
-    local: true,
-  });
-}
-
 function toggleCapability(capability: string, on: boolean) {
   const capabilities = new Set(provider.capabilities);
   if (on) capabilities.add(capability);
   else capabilities.delete(capability);
   onProviderChange("capabilities", [...capabilities]);
-}
-
-async function saveRemoteCredential() {
-  const key = credentialInput.trim();
-  if (!key || credentialBusy) return;
-  credentialBusy = true;
-  try {
-    if (await onRemoteSave(key)) credentialInput = "";
-  } finally {
-    credentialBusy = false;
-  }
 }
 
 function updateSelected(patch: Partial<PromptTemplate>) {
@@ -220,9 +144,11 @@ function addCustom() {
 
 function statusCopy() {
   if (!aiStatus) return aiModelsMessage;
-  if (aiStatus.available && !aiStatus.credentialAvailable) return "Provider reachable · Credential missing or rejected";
+  if (aiStatus.error) return providerError(aiStatus.error);
+  if (aiStatus.available && !aiStatus.credentialAvailable) return "Provider reachable · Add a key to generate text";
   if (aiStatus.available && aiStatus.modelAvailable) {
-    return `Ready · Embeddings ${aiStatus.embeddingAvailable ? "available" : "not configured"}`;
+    if (messages) return "Model listed · Anthropic Messages";
+    return `Model listed · Embeddings ${aiStatus.embeddingAvailable ? "available" : "not configured"}`;
   }
   if (aiStatus.available)
     return provider.model.trim() ? "Server found; selected model was not found" : "Server found; choose a model";
@@ -236,7 +162,7 @@ function statusCopy() {
     <div>
       <span class="kicker">INTELLIGENCE</span>
       <h2>AI</h2>
-      <p>Provider, models, and prompt templates for this project. Nothing is configured until you add it.</p>
+      <p>Provider, models, and prompt templates for this project. Choose a saved provider or add a new connection.</p>
     </div>
   </div>
 
@@ -265,166 +191,114 @@ function statusCopy() {
             <p>
               Allow {provider.name || provider.id} at <bdi>{provider.endpoint}</bdi> to receive this project's
               instructions, selections, snapshot changes and retrieved text. The selected model is
-              {provider.model || "not yet set"}. Building the semantic index sends eligible passages for embedding. This
-              permission excludes images and stays in effect for this endpoint until revoked.
+              {provider.model || "not yet set"}.
+              {#if !messages}Building the semantic index sends eligible passages for embedding.{/if}
+              This permission excludes images. Approving another address for the same provider replaces this grant.
             </p>
           </div>
           <span class:ok={remoteConsent} class="state-pill">{remoteConsent ? "Allowed" : "Not allowed"}</span>
         </div>
         <div class="action-row">
-          <button type="button" class="quiet-button" onclick={() => onRemoteConsent(true)}
-            >Allow remote provider</button>
-          <button type="button" class="quiet-button" onclick={() => onRemoteConsent(false)}>Revoke</button>
+          {#if remoteConsent}
+            <button type="button" class="quiet-button" onclick={() => onRemoteConsent(false)}>Revoke</button>
+          {:else}
+            <button type="button" class="quiet-button" onclick={() => onRemoteConsent(true)}
+              >Allow remote provider</button>
+          {/if}
         </div>
       </div>
     {/if}
   </section>
 
   <section class="operation-card">
-    <div>
-      <strong>Provider</strong>
-      <p>Choose a preset to fill a suggested address, then Connect to test it and list models.</p>
-    </div>
-    <div class="presets" role="group" aria-label="Provider presets">
-      {#each aiProviderPresets as preset}
+    <ProviderConnections {aiSettings} {actions} active={provider} />
+    {#if provider.endpoint}
+      <div class="field-row">
+        <label class="field"
+          >Chat model
+          <input
+            value={provider.model}
+            list="ai-model-options"
+            placeholder={messages ? "Enter model ID or connect to list models" : "Connect to list models"}
+            oninput={(event) => onProviderChange("model", event.currentTarget.value)} />
+        </label>
+        {#if !messages}
+          <label class="field"
+            >Embedding model
+            <input
+              value={provider.embeddingModel}
+              list="ai-model-options"
+              placeholder="Leave blank to reuse chat"
+              oninput={(event) => onProviderChange("embeddingModel", event.currentTarget.value)} />
+          </label>
+        {/if}
+      </div>
+      <label class="field"
+        >Chat context window (tokens)
+        <input
+          type="number"
+          min="1"
+          max="10000000"
+          step="1"
+          placeholder="Unknown · use host limit"
+          value={provider.contextWindow || ""}
+          onchange={(event) => {
+            const input = event.currentTarget;
+            if (input.reportValidity()) onProviderChange("contextWindow", input.valueAsNumber || 0);
+          }} />
+        <small>Use the loaded model’s window. Changing the chat model or endpoint clears this limit.</small>
+      </label>
+      <datalist id="ai-model-options">
+        {#each aiModels as model}<option value={model}></option>{/each}
+      </datalist>
+      <div class="capability-row">
+        {#if !messages}
+          <label class="check-chip">
+            <input
+              type="checkbox"
+              checked={provider.capabilities.includes("text.embed")}
+              onchange={(event) => toggleCapability("text.embed", event.currentTarget.checked)} />
+            Embeddings
+          </label>
+        {/if}
+        <label class="check-chip">
+          <input
+            type="checkbox"
+            checked={nativeStructured}
+            disabled={!canUseSchema}
+            onchange={(event) => toggleCapability("text.generate.structured", event.currentTarget.checked)} />
+          Structured output
+        </label>
+        {#if messages && !canUseSchema}
+          <p>
+            Connect to check for native structured output. Daena still validates suggestions when using a JSON prompt.
+          </p>
+        {/if}
+      </div>
+      <div class="action-row">
         <button
           type="button"
-          class:active={provider.id === preset.id}
-          aria-pressed={provider.id === preset.id}
-          onclick={() => chooseProvider(preset)}>
-          {#if preset.local}
-            <Cpu size={16} strokeWidth={1.8} aria-hidden="true" />
-          {:else}
-            <Cloud size={16} strokeWidth={1.8} aria-hidden="true" />
-          {/if}
-          <span><strong>{preset.name}</strong><small>{preset.description}</small></span>
+          class="primary-button"
+          disabled={aiModelsBusy || !provider.endpoint.trim()}
+          onclick={onConnect}>
+          {aiModelsBusy ? "Connecting…" : "Connect"}
         </button>
-      {/each}
-      <button
-        type="button"
-        class:active={provider.id === "openai-compatible"}
-        aria-pressed={provider.id === "openai-compatible"}
-        onclick={chooseCustomProvider}>
-        <Server size={16} strokeWidth={1.8} aria-hidden="true" />
-        <span><strong>OpenAI-compatible</strong><small>Enter another compatible address</small></span>
-      </button>
-    </div>
-    <label class="field"
-      >API address
-      <input
-        value={provider.endpoint}
-        placeholder="http://127.0.0.1:1234/v1"
-        spellcheck="false"
-        oninput={(event) => onProviderChange("endpoint", event.currentTarget.value)} />
-    </label>
-    <div class="field-row">
-      <label class="field"
-        >Chat model
-        <input
-          value={provider.model}
-          list="ai-model-options"
-          placeholder="Connect to list models"
-          oninput={(event) => onProviderChange("model", event.currentTarget.value)} />
-      </label>
-      <label class="field"
-        >Embedding model
-        <input
-          value={provider.embeddingModel}
-          list="ai-model-options"
-          placeholder="Leave blank to reuse chat"
-          oninput={(event) => onProviderChange("embeddingModel", event.currentTarget.value)} />
-      </label>
-    </div>
-    <label class="field"
-      >Chat context window (tokens)
-      <input
-        type="number"
-        min="1"
-        max="10000000"
-        step="1"
-        placeholder="Unknown · use host limit"
-        value={provider.contextWindow || ""}
-        onchange={(event) => {
-          const input = event.currentTarget;
-          if (input.reportValidity()) onProviderChange("contextWindow", input.valueAsNumber || 0);
-        }} />
-      <small>Use the loaded model’s window. Changing the chat model or endpoint clears this limit.</small>
-    </label>
-    <datalist id="ai-model-options">
-      {#each aiModels as model}<option value={model}></option>{/each}
-    </datalist>
-    <div class="capability-row">
-      <label class="check-chip">
-        <input
-          type="checkbox"
-          checked={provider.capabilities.includes("text.embed")}
-          onchange={(event) => toggleCapability("text.embed", event.currentTarget.checked)} />
-        Embeddings
-      </label>
-      <label class="check-chip">
-        <input
-          type="checkbox"
-          checked={provider.capabilities.includes("text.generate.structured")}
-          onchange={(event) => toggleCapability("text.generate.structured", event.currentTarget.checked)} />
-        Structured output
-      </label>
-    </div>
-    <div class="action-row">
-      <button
-        type="button"
-        class="primary-button"
-        disabled={aiModelsBusy || !provider.endpoint.trim()}
-        onclick={onConnect}>
-        {aiModelsBusy ? "Connecting…" : "Connect"}
-      </button>
-      {#if aiStatus || aiModelsMessage}
-        <span class="status-badge" class:ok={statusReady} role="status">{statusCopy()}</span>
-      {/if}
-    </div>
-    {#if remote}
-      <div class="sub-operation">
-        <div class="split-heading">
-          <div>
-            <strong>Credentials</strong>
-            <p>
-              {remoteCredential?.configured
-                ? "Stored in the OS keychain for this endpoint."
-                : "No OS credential configured."}
-            </p>
-          </div>
-          {#if remoteCredential?.configured}
-            <span class="state-pill ok">Configured</span>
-          {/if}
-        </div>
-        <div class="credential-row">
-          <label class="field credential-field"
-            >API key
-            <input
-              type="password"
-              bind:value={credentialInput}
-              placeholder="Paste a key"
-              autocomplete="off"
-              spellcheck="false" />
-          </label>
-          <button
-            type="button"
-            class="primary-button"
-            disabled={!credentialInput.trim() || credentialBusy}
-            onclick={() => void saveRemoteCredential()}>
-            <KeyRound size={14} />
-            {remoteCredential?.configured ? "Replace key" : "Save key"}
-          </button>
-          {#if remoteCredential?.configured}
-            <button type="button" class="quiet-button" onclick={onRemoteClear}>Remove</button>
-          {:else}
-            <button type="button" class="quiet-button" onclick={onRemoteImport}>Import environment key</button>
-          {/if}
-        </div>
+        {#if aiStatus || aiModelsMessage}
+          <span class="status-badge" class:ok={statusReady} role="status">{statusCopy()}</span>
+        {/if}
       </div>
     {/if}
   </section>
 
-  {#if enabled}
+  {#if enabled && messages}
+    <section class="operation-card">
+      <div>
+        <strong>Keyword retrieval</strong>
+        <p>Anthropic Messages uses keyword search for project context. Semantic indexing is unavailable.</p>
+        {#if aiIndexMessage}<p role="status">{aiIndexMessage}</p>{/if}
+      </div>
+    </section>
+  {:else if enabled}
     <section class="operation-card">
       <div>
         <strong>Semantic retrieval</strong>
@@ -432,7 +306,11 @@ function statusCopy() {
           <input
             type="checkbox"
             checked={automatic}
-            disabled={!automatic && (!provider.capabilities.includes("text.embed") || !provider.model.trim() || !provider.endpoint.trim() || (remote && !remoteConsent))}
+            disabled={!automatic &&
+              (!provider.capabilities.includes("text.embed") ||
+                !provider.model.trim() ||
+                !provider.endpoint.trim() ||
+                (remote && !remoteConsent))}
             onchange={(event) => onProviderChange("automaticIndex", event.currentTarget.checked)} />
           Update automatically after saves
         </label>
@@ -627,7 +505,6 @@ function statusCopy() {
   color: var(--ink-soft);
 }
 .action-row,
-.credential-row,
 .capability-row,
 .field-row {
   display: flex;
@@ -644,57 +521,6 @@ function statusCopy() {
   padding-top: 14px;
   border-top: 1px solid var(--line);
 }
-.presets {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 8px;
-}
-.presets button {
-  min-width: 0;
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 11px 12px;
-  border: 1px solid var(--line-strong, var(--line));
-  border-radius: 10px;
-  background: var(--surface);
-  color: var(--ink-soft);
-  text-align: left;
-  cursor: pointer;
-  transition:
-    border-color 0.14s ease,
-    background 0.14s ease,
-    color 0.14s ease;
-}
-.presets button:hover {
-  border-color: var(--accent-soft, var(--accent));
-  background: var(--surface-warm);
-  color: var(--ink);
-}
-.presets button.active {
-  border-color: var(--accent);
-  background: var(--accent-bg);
-  color: var(--ink);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 24%, transparent);
-}
-.presets button span,
-.presets button strong,
-.presets button small {
-  display: block;
-  min-width: 0;
-}
-.presets button strong {
-  overflow: hidden;
-  font-size: 12px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.presets button small {
-  margin-top: 2px;
-  color: var(--ink-faint);
-  font-size: 10.5px;
-  line-height: 1.35;
-}
 .field {
   display: grid;
   gap: 6px;
@@ -704,8 +530,7 @@ function statusCopy() {
   font-size: 11px;
   font-weight: 700;
 }
-.field input,
-.credential-row input {
+.field input {
   width: 100%;
   min-height: 36px;
   padding: 8px 10px;
@@ -717,7 +542,6 @@ function statusCopy() {
   box-sizing: border-box;
 }
 .field input:focus,
-.credential-row input:focus,
 .field textarea:focus {
   border-color: var(--accent);
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 16%, transparent);
@@ -769,9 +593,6 @@ function statusCopy() {
 button:disabled {
   opacity: 0.55;
   cursor: not-allowed;
-}
-.credential-field {
-  flex: 1 1 220px;
 }
 .template-layout {
   display: grid;
@@ -842,7 +663,6 @@ button:disabled {
   border-top: 1px solid var(--line);
 }
 @media (max-width: 860px) {
-  .presets,
   .template-layout {
     grid-template-columns: 1fr;
   }

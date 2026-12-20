@@ -24,6 +24,7 @@ import {
   type PluginPackageReview,
   type PluginUpgradePlan,
   type AiSettings,
+  type AiConnection,
   type AiProviderStatus,
   type AiStreamEvent,
   type AiIndexStatus,
@@ -676,6 +677,8 @@ function schemaReferenceEntityTypes(moduleId: string | null) {
   return types;
 }
 let aiSettings = $state<AiSettings>({
+  connections: [],
+  savedBindings: {},
   projectBindings: {},
   imageProvider: {
     enabled: false,
@@ -690,6 +693,7 @@ let aiSettings = $state<AiSettings>({
 let aiPromptTemplates = $state<PromptTemplate[]>(mergePromptTemplates());
 let aiStatus = $state<AiProviderStatus | null>(null);
 let aiModels = $state<string[]>([]);
+let aiStructuredModels = $state<string[]>([]);
 let aiModelsBusy = $state(false);
 let aiModelsMessage = $state("");
 let aiModelsMessageTimer: number | null = null;
@@ -699,7 +703,7 @@ let aiIndexBusy = $state(false);
 let aiIndexMessage = $state("");
 let aiIndexMessageTimer: number | null = null;
 let aiStatusRequest = 0;
-let remoteCredential = $state<{ provider: string; configured: boolean } | null>(null);
+let providerGeneration = 0;
 let adminPlugins = $state<PluginAdminEntry[] | null>(null);
 let adminBusy = $state(false);
 let pluginActionId = $state<string | null>(null);
@@ -2497,33 +2501,53 @@ async function openProjectCenterTab(nextSection?: ProjectSection) {
   await openInNewTab((store) => openProjectCenter(nextSection ?? "overview", store));
 }
 
-function updateAiSetting(key: keyof typeof aiProvider, value: string | string[] | number | boolean) {
+function keyChanged(connection: AiConnection) {
+  if (aiProvider.id !== connection.id || aiProvider.endpoint !== connection.endpoint) return;
+  providerGeneration++;
+  aiStatus = null;
+  aiModels = [];
+  aiStructuredModels = [];
+  aiModelsMessage = "";
+  aiModelsBusy = false;
+  aiStatusRequest++;
+  aiIndexBusy = false;
+  aiIndexStatus = null;
+  showAiIndexMessage("");
+  if (connection.adapter !== "anthropic-compatible") void refreshAiIndexStatus();
+}
+
+async function saveConnection(connection: AiConnection) {
+  const updated = await project.aiSaveConnection(connection);
+  aiSettings.connections = updated.connections;
+}
+
+async function selectConnection(connection: AiConnection) {
   const root = projectInfo?.root;
   if (!root) return;
+  const updated = await project.aiSelectConnection(root, connection, remoteTarget(aiProvider));
+  aiSettings.projectBindings[root] = updated.projectBindings[root];
+  aiSettings.savedBindings[root] = updated.savedBindings[root] ?? [];
+  if (projectInfo?.root !== root) return;
+  keyChanged(connection);
+}
+
+function updateAiSetting(key: keyof typeof aiProvider, value: string | string[] | number | boolean) {
+  const root = projectInfo?.root;
+  if (!root || !aiProvider.endpoint) return;
   aiStatus = null;
-  if (key === "id" || key === "endpoint") {
-    aiModels = [];
-    remoteCredential = null;
+  const current = aiProvider;
+  const { id, name, adapter, endpoint } = current;
+  const expected = { id, name, adapter, endpoint };
+  const next = { ...current, ...(key === "model" ? { contextWindow: 0 } : {}), [key]: value };
+  if (key === "model" && adapter === "anthropic-compatible" && String(value).trim() !== current.model.trim()) {
+    next.capabilities = current.capabilities.filter((c) => c !== "text.generate.structured");
   }
-  const current = aiSettings.projectBindings[root] ?? emptyAiProvider();
-  const changedTarget =
-    (key === "id" && String(value).trim() !== current.id.trim()) ||
-    (key === "endpoint" && String(value).trim().replace(/\/+$/, "") !== current.endpoint.trim().replace(/\/+$/, ""));
-  const next = {
-    ...current,
-    ...(["model", "id", "endpoint"].includes(key) ? { contextWindow: 0 } : {}),
-    ...(changedTarget ? { automaticIndex: false } : {}),
-    [key]: value,
-  };
-  aiSettings = { ...aiSettings, projectBindings: { ...aiSettings.projectBindings, [root]: next } };
-  void project.settingsUpdate({ ai: { projectId: root, provider: { [key]: value } } }).catch((cause) => {
-    if (projectInfo?.root !== root) return;
-    if (key === "automaticIndex" && aiSettings.projectBindings[root]?.automaticIndex === value) {
-      aiSettings.projectBindings[root].automaticIndex = current.automaticIndex;
-    }
+  aiSettings.projectBindings[root] = next;
+  void project.settingsUpdate({ ai: { projectId: root, provider: { expected, [key]: value } } }).catch((cause) => {
+    if (projectInfo?.root !== root || aiProvider.id !== id || aiProvider.endpoint !== endpoint) return;
+    if (aiProvider[key] === value) aiSettings.projectBindings[root] = { ...aiProvider, [key]: current[key] };
     showAiIndexMessage(friendlyError(cause));
   });
-  if (key === "id" || key === "endpoint") void refreshRemoteCredential();
 }
 async function saveAiPromptTemplates(templates: PromptTemplate[]) {
   aiPromptTemplates = templates;
@@ -2565,65 +2589,8 @@ function showAiIndexMessage(message: string) {
 }
 function capturesProvider(root: string) {
   const { id, endpoint } = aiProvider;
-  return () => projectInfo?.root === root && aiProvider.id === id && aiProvider.endpoint === endpoint;
-}
-async function refreshRemoteCredential() {
-  const root = projectInfo?.root;
-  if (!root || !aiProvider.endpoint.trim().toLowerCase().startsWith("https://") || !aiProvider.id.trim()) {
-    remoteCredential = null;
-    return;
-  }
-  const current = capturesProvider(root);
-  try {
-    const result = await project.aiProviderCredentialStatus(root, remoteTarget(aiProvider));
-    if (current()) remoteCredential = result;
-  } catch (_) {
-    if (current()) remoteCredential = { provider: aiProvider.id, configured: false };
-  }
-}
-async function importRemoteCredential() {
-  const root = projectInfo?.root;
-  if (!root || !aiProvider.id.trim()) return;
-  const current = capturesProvider(root);
-  try {
-    const result = await project.aiProviderImportCredential(root, remoteTarget(aiProvider));
-    if (current()) {
-      remoteCredential = result;
-      aiStatus = null;
-    }
-  } catch (cause) {
-    showAiIndexMessage(friendlyError(cause));
-  }
-}
-async function saveRemoteCredential(apiKey: string): Promise<boolean> {
-  const root = projectInfo?.root;
-  if (!root || !aiProvider.id.trim()) return false;
-  const current = capturesProvider(root);
-  try {
-    const result = await project.aiProviderSetCredential(root, apiKey, remoteTarget(aiProvider));
-    if (current()) {
-      remoteCredential = result;
-      aiStatus = null;
-    }
-    return true;
-  } catch (cause) {
-    showAiIndexMessage(friendlyError(cause));
-    return false;
-  }
-}
-async function clearRemoteCredential() {
-  const root = projectInfo?.root;
-  if (!root || !aiProvider.id.trim()) return;
-  const current = capturesProvider(root);
-  try {
-    const result = await project.aiProviderClearCredential(root, remoteTarget(aiProvider));
-    if (current()) {
-      remoteCredential = result;
-      aiStatus = null;
-    }
-  } catch (cause) {
-    showAiIndexMessage(friendlyError(cause));
-  }
+  const generation = providerGeneration;
+  return () => generation === providerGeneration && projectInfo?.root === root && aiProvider.id === id && aiProvider.endpoint === endpoint;
 }
 async function setProjectAiEnabled(enabled: boolean) {
   if (!projectInfo) return;
@@ -2654,24 +2621,8 @@ async function setRemoteConsent(allowed: boolean) {
   const expected = remoteTarget(aiProvider);
   const root = projectInfo.root;
   try {
-    await project.aiRemoteSetConsent(root, allowed, expected);
-    if (projectInfo?.root !== root) return;
-    const consents = aiSettings.consents.filter(
-      (consent) => !(consent.projectId === root && consent.provider === expected.id),
-    );
-    aiSettings = {
-      ...aiSettings,
-      consents: allowed
-        ? [
-            ...consents,
-            {
-              projectId: root,
-              provider: expected.id,
-              endpoint: expected.endpoint,
-            },
-          ]
-        : consents,
-    };
+    const consents = await project.aiRemoteSetConsent(root, allowed, expected);
+    aiSettings.consents = consents;
   } catch (cause) {
     showAiIndexMessage(friendlyError(cause));
   }
@@ -2694,6 +2645,11 @@ async function connectAiProvider() {
     if (!current() || aiProvider.model !== model) return;
     aiStatus = result.status;
     aiModels = result.models;
+    aiStructuredModels = result.structuredModels;
+    if (aiProvider.adapter === "anthropic-compatible" && !result.status.error &&
+        aiProvider.capabilities.includes("text.generate.structured") && !aiStructuredModels.includes(model.trim())) {
+      updateAiSetting("capabilities", aiProvider.capabilities.filter((c) => c !== "text.generate.structured"));
+    }
     if (aiModels.length === 0) {
       aiModelsMessage = result.status.error ?? "No models were returned.";
     } else {
@@ -2703,6 +2659,7 @@ async function connectAiProvider() {
   } catch (cause) {
     if (!current() || aiProvider.model !== model) return;
     aiModels = [];
+    aiStructuredModels = [];
     aiStatus = {
       endpoint: aiProvider.endpoint,
       model: aiProvider.model,
@@ -2714,7 +2671,7 @@ async function connectAiProvider() {
     };
     aiModelsMessage = friendlyError(cause);
   } finally {
-    aiModelsBusy = false;
+    if (current()) aiModelsBusy = false;
   }
 }
 async function refreshAiIndexStatus() {
@@ -2752,9 +2709,10 @@ async function rebuildAiIndex() {
   aiIndexBusy = true;
   showAiIndexMessage("");
   const root = projectInfo.root;
+  const current = capturesProvider(root);
   try {
     const result = await project.aiIndexRebuild(root);
-    if (projectInfo?.root !== root) return;
+    if (!current()) return;
     aiIndexStatus = {
       available: true,
       state: result.state,
@@ -2766,10 +2724,10 @@ async function rebuildAiIndex() {
       `Indexed ${result.chunkCount} chunks (${result.embeddedCount} embedded, ${result.reusedCount} reused).`,
     );
   } catch (cause) {
-    if (projectInfo?.root !== root) return;
+    if (!current()) return;
     showAiIndexMessage(friendlyError(cause));
   } finally {
-    if (projectInfo?.root === root) {
+    if (current()) {
       aiIndexBusy = false;
       void refreshAiIndexStatus();
     }
@@ -2778,12 +2736,13 @@ async function rebuildAiIndex() {
 async function cancelAiIndex() {
   const root = projectInfo?.root;
   if (!root) return;
+  const current = capturesProvider(root);
   try {
     await project.aiIndexCancel(root);
-    if (projectInfo?.root !== root) return;
+    if (!current()) return;
     showAiIndexMessage("Cancellation requested.");
   } catch (cause) {
-    if (projectInfo?.root !== root) return;
+    if (!current()) return;
     showAiIndexMessage(friendlyError(cause));
   }
 }
@@ -2918,12 +2877,7 @@ async function loadRecentProjects() {
     await loadThemePacks();
     updateChannelPreference = normalizeUpdateChannelPreference(settings.general.appearance.updateChannel);
     cacheUpdateChannelPreference(updateChannelPreference);
-    aiSettings = {
-      projectBindings: settings.ai.projectBindings ?? {},
-      imageProvider: settings.ai.imageProvider,
-      consents: settings.ai.consents ?? [],
-    };
-    await refreshRemoteCredential();
+    aiSettings = settings.ai;
     if (projectInfo) await loadAiPromptTemplates();
     if (recentProjects.length > 0 || settingsMigrated) return;
     const stored = JSON.parse(localStorage.getItem(recentProjectsKey) ?? "[]");
@@ -3333,14 +3287,15 @@ async function finishOpening(info?: ProjectInfo) {
   applyCurrentAppearance();
   aiStatus = null;
   aiModels = [];
+  aiStructuredModels = [];
   aiModelsMessage = "";
-  remoteCredential = null;
+  providerGeneration++;
+  aiModelsBusy = false;
   aiStatusRequest++;
   aiIndexStatus = null;
   aiIndexBusy = false;
   showAiIndexMessage("");
   await loadAiPromptTemplates();
-  await refreshRemoteCredential();
   modules = await project.listModuleManifests();
   if (modules.some((module) => module.id === "daena.lore" && module.enabled)) {
     try {
@@ -6044,9 +5999,9 @@ function locationActions(loc: LocationStore) {
       updateAiSetting,
       saveAiPromptTemplates,
       updateAiImageSetting,
-      importRemoteCredential,
-      saveRemoteCredential,
-      clearRemoteCredential,
+      saveConnection,
+      selectConnection,
+      keyChanged,
       setProjectAiEnabled,
       setRemoteConsent,
       connectAiProvider,
@@ -6818,12 +6773,12 @@ function panelId(group: ShellTabGroup) {
             {aiPromptTemplates}
             {aiStatus}
             {aiModels}
+            {aiStructuredModels}
             {aiModelsBusy}
             {aiModelsMessage}
             {aiIndexStatus}
             {aiIndexBusy}
             {aiIndexMessage}
-            {remoteCredential}
             {adminPlugins}
             {adminBusy}
             {pluginActionId}

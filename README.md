@@ -53,9 +53,26 @@ See [`README.DEV.md`](README.DEV.md) for full prerequisites.
 - **Bring in notes you already have** — Import Markdown, text, ZIP, HTML, DOCX, Obsidian vaults, and MediaWiki XML via a review-before-commit pipeline.
 - **Make Daena match your world** — Customize types, fields, templates, and relationship metadata per project with live impact previews.
 - **Find your way around** — Search with Quick Open, arrange [workspace tabs](docs/ui/TABS.md) side by side, and navigate each tab’s history independently. Workspace guides, light and dark themes, and Project Center are also available.
-- **Optional AI assistance** — Opt-in per-project text/image help (local-first via LM Studio/Ollama/ComfyUI) that proposes editable, cited changes without auto-modifying your project.
+- **Optional AI assistance** — Review editable suggestions and their sources. Choose a local text server such as LM Studio or Ollama, an OpenAI-compatible service, or Anthropic Messages. Image generation uses local ComfyUI.
 - **Keep your work under your control** — Stay offline with portable files, backups, optional Git snapshots, update channels, and rebuildable indexes.
 - **Add more through plugins** — Extend with permission-scoped plugins without changing your core project. See [`docs/plugins/PLUGIN_SDK.md`](./docs/plugins/PLUGIN_SDK.md) and [`docs/plugins/PLUGIN_PLATFORM.md`](docs/plugins/PLUGIN_PLATFORM.md).
+
+## Set up AI assistance
+
+1. Open **Settings → AI providers → Add provider**. Choose a preset or
+   compatible service, check its API base address and select **Save provider**.
+2. For a remote service, choose **Add key** and enter the key in the native
+   prompt. Daena saves it in your operating system's credential store. You
+   can save different keys for different providers without setting an
+   environment variable. Local loopback servers need no key.
+3. Open **Project Center → AI** and choose **Use in project**. Select
+   **Connect** to list models or enter a chat model ID. Enable AI for this
+   project and review **Allow remote provider** before sending project text.
+
+Saving a key does not grant access to any project. Remote providers may
+charge for requests. See [provider setup and key sharing](docs/ai/AI_INTEGRATION.md#101-configuration-ownership)
+and [Anthropic Messages](docs/ai/AI_INTEGRATION.md#anthropic-messages) for
+custom addresses, permissions and retrieval limits.
 
 ## About Daena
 

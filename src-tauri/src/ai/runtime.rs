@@ -32,6 +32,9 @@ pub(super) const MAX_PROVIDER_FRAME_BYTES: usize = 64 * 1024;
 pub(super) const AI_CHUNKER_VERSION: &str = "chunker.v1";
 #[derive(Default)]
 pub struct AiRuntime {
+    // Also covers provider lookups in progress and standalone semantic searches,
+    // which don't yet have an individually cancellable stream ID.
+    pub(super) provider_cancel: Arc<std::sync::atomic::AtomicBool>,
     pub(super) cancellations: HashMap<String, Arc<std::sync::atomic::AtomicBool>>,
     pub(super) events: HashMap<String, VecDeque<AiStreamEvent>>,
     pub(super) request_order: VecDeque<String>,
@@ -138,10 +141,12 @@ impl AiRuntime {
     }
 }
 
-/// There is one active project per desktop runtime. Called under the project
-/// lifecycle lock before replacement, close or disabling AI, never on refresh.
+/// The single active project is closing or changing its provider, credentials
+/// or disclosure permission. New work gets a fresh cancellation flag.
 pub fn cancel_project_work(runtime: &SharedAiRuntime) {
     if let Ok(mut runtime) = runtime.lock() {
+        std::mem::take(&mut runtime.provider_cancel)
+            .store(true, std::sync::atomic::Ordering::Release);
         for flag in runtime
             .cancellations
             .values()

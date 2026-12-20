@@ -102,57 +102,117 @@ pub(super) fn register_request(
     Ok(())
 }
 
+#[derive(Deserialize)]
+pub(super) struct ModelPage {
+    pub(super) data: Vec<ModelInfo>,
+    #[serde(default)]
+    has_more: bool,
+    last_id: Option<String>,
+    error: Option<serde_json::Value>,
+}
+
+#[derive(Deserialize)]
+pub(super) struct ModelInfo {
+    id: String,
+    #[serde(default)]
+    capabilities: serde_json::Value,
+}
+
+pub(super) fn parse_models(bytes: &[u8]) -> Result<ModelPage, String> {
+    let page: ModelPage =
+        serde_json::from_slice(bytes).map_err(|_| AiError::InvalidProviderResponse.to_string())?;
+    if page.error.is_some() || page.data.iter().any(|m| m.id.trim().is_empty()) {
+        return Err(AiError::InvalidProviderResponse.to_string());
+    }
+    Ok(page)
+}
+
+async fn model_catalog(provider: &ResolvedAiProvider) -> Result<Vec<ModelInfo>, String> {
+    let mut cursor = None;
+    let mut seen = HashSet::new();
+    let mut models = Vec::new();
+    let mut remaining = 8 * 1024 * 1024usize;
+    for _ in 0..10 {
+        let (code, body) = provider_json_request(
+            &provider.endpoint,
+            provider.remote,
+            provider.api_key.as_deref(),
+            JsonRequest::Models(provider.protocol, cursor.as_deref()),
+        )
+        .await?;
+        if matches!(code, 404 | 405 | 501) && provider.protocol == Protocol::AnthropicCompatible {
+            return Err("Model listing unavailable. Enter a chat model ID manually.".into());
+        }
+        if let Some(error) = remote_status_error(code) {
+            return Err(error.to_string());
+        }
+        remaining = remaining
+            .checked_sub(body.len())
+            .ok_or_else(|| AiError::InvalidProviderResponse.to_string())?;
+        let page = parse_models(&body)?;
+        models.extend(page.data);
+        if provider.protocol == Protocol::OpenAi || !page.has_more {
+            return Ok(models);
+        }
+        let last = page
+            .last_id
+            .filter(|id| !id.is_empty() && id.len() <= 1024 && seen.insert(id.clone()))
+            .ok_or_else(|| AiError::InvalidProviderResponse.to_string())?;
+        cursor = Some(last);
+    }
+    Err(AiError::InvalidProviderResponse.to_string())
+}
+
 pub(super) async fn discover(provider: ResolvedAiProvider) -> AiProviderConnectResult {
-    let result = provider_json_request(
-        &provider.endpoint,
-        provider.remote,
-        provider.api_key.as_deref(),
-        "models",
-        None,
-    )
-    .await;
+    // All pages share one deadline and destination. Only the cursor may change.
+    let result = tokio::time::timeout(DEFAULT_LIMITS.default_deadline, model_catalog(&provider))
+        .await
+        .unwrap_or_else(|_| Err(AiError::DeadlineExceeded.to_string()));
     discovery_result(provider, result)
 }
 
 pub(super) fn discovery_result(
     provider: ResolvedAiProvider,
-    result: Result<(u16, Vec<u8>), String>,
+    result: Result<Vec<ModelInfo>, String>,
 ) -> AiProviderConnectResult {
-    let endpoint = provider.endpoint.clone();
-    let model = provider.model.clone();
+    let mut models = Vec::new();
+    let mut structured_models = Vec::new();
     let mut status = AiProviderStatus {
-        endpoint: endpoint.clone(),
-        model: model.clone(),
-        available: false,
+        endpoint: provider.endpoint,
+        model: provider.model,
+        available: result.is_ok(),
         model_available: false,
         embedding_available: provider.embedding_available,
         credential_available: !provider.remote || provider.api_key.is_some(),
         error: None,
     };
-    let mut models = Vec::new();
     match result {
-        Ok((code, body)) if code / 100 == 2 => {
-            match serde_json::from_slice::<OpenAiModels>(&body) {
-                Ok(list) => {
-                    status.available = true;
-                    models = list.data.into_iter().map(|m| m.id).collect();
-                    models.sort();
-                    models.dedup();
-                    status.model_available = models.contains(&provider.model);
+        Ok(list) => {
+            for model in list {
+                if provider.protocol != Protocol::OpenAi
+                    && model.capabilities["structured_outputs"]["supported"] == true
+                {
+                    structured_models.push(model.id.clone());
                 }
-                Err(_) => status.error = Some(AiError::InvalidProviderResponse.to_string()),
+                models.push(model.id);
             }
+            models.sort();
+            models.dedup();
+            status.model_available = models.contains(&status.model);
         }
-        Ok((code, _)) => {
-            if provider.remote && matches!(code, 401 | 403) {
+        Err(error) => {
+            if error == AiError::AuthenticationFailed.to_string() {
                 status.available = true;
                 status.credential_available = false;
             }
-            status.error = Some(normalized_http_error(code).to_string());
+            status.error = Some(error);
         }
-        Err(error) => status.error = Some(error),
     }
-    AiProviderConnectResult { status, models }
+    AiProviderConnectResult {
+        status,
+        models,
+        structured_models,
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -160,22 +220,27 @@ pub(super) fn discovery_result(
 pub struct AiProviderConnectResult {
     pub status: AiProviderStatus,
     pub models: Vec<String>,
+    pub structured_models: Vec<String>,
 }
 
 #[tauri::command]
 pub async fn ai_provider_status(
+    webview: tauri::Webview,
     settings: State<'_, Arc<Mutex<SettingsStore>>>,
     project_id: String,
 ) -> Result<AiProviderStatus, String> {
-    Ok(ai_provider_connect(settings, project_id).await?.status)
+    Ok(ai_provider_connect(webview, settings, project_id)
+        .await?
+        .status)
 }
 
 #[tauri::command]
 pub async fn ai_provider_models(
+    webview: tauri::Webview,
     settings: State<'_, Arc<Mutex<SettingsStore>>>,
     project_id: String,
 ) -> Result<Vec<String>, String> {
-    let result = ai_provider_connect(settings, project_id).await?;
+    let result = ai_provider_connect(webview, settings, project_id).await?;
     if let Some(error) = result.status.error {
         return Err(error);
     }
@@ -184,9 +249,11 @@ pub async fn ai_provider_models(
 
 #[tauri::command]
 pub async fn ai_provider_connect(
+    webview: tauri::Webview,
     settings: State<'_, Arc<Mutex<SettingsStore>>>,
     project_id: String,
 ) -> Result<AiProviderConnectResult, String> {
+    crate::require_settings_shell(&webview)?;
     let configured = settings
         .lock()
         .map_err(|_| "settings lock poisoned".to_string())?
@@ -212,13 +279,9 @@ pub async fn ai_generate_text(
     include_retrieval: bool,
 ) -> Result<String, String> {
     ensure_active_project(core.inner(), &project_id)?;
-    let configured = settings
-        .lock()
-        .map_err(|_| "settings lock poisoned".to_string())?
-        .load()?;
     crate::ensure_project_ai_enabled(&project_id)?;
     // Even with retrieval off, the immediate context is project data.
-    let provider = resolve_ai_provider(&configured, Some(&project_id), true)?;
+    let provider = resolve_active_provider(&runtime, &settings, &project_id)?;
     let policy = if include_retrieval {
         direct_policy(entity_id, retrieval_query, retrieval_depth)
     } else {
@@ -256,13 +319,9 @@ pub async fn ai_generate_structured(
     include_retrieval: bool,
 ) -> Result<String, String> {
     ensure_active_project(core.inner(), &project_id)?;
-    let configured = settings
-        .lock()
-        .map_err(|_| "settings lock poisoned".to_string())?
-        .load()?;
     crate::ensure_project_ai_enabled(&project_id)?;
     // Even with retrieval off, the immediate context is project data.
-    let provider = resolve_ai_provider(&configured, Some(&project_id), true)?;
+    let provider = resolve_active_provider(&runtime, &settings, &project_id)?;
     let policy = if include_retrieval {
         direct_policy(entity_id, retrieval_query, retrieval_depth)
     } else {
@@ -299,11 +358,9 @@ pub(super) fn retrieval_budget(
             .max_input_bytes
             .min(profile.context_window as usize * 65 / 100)
     };
-    let extra = if profile.structured_available {
-        schema.map_or(0, |s| s.to_string().len())
-    } else {
-        0
-    };
+    let extra = profile
+        .native_schema(schema)
+        .map_or(0, |s| s.to_string().len());
     cap.checked_sub(system.len() + user.len() + extra)
         .ok_or_else(|| AiError::ContextTooLarge.to_string())
 }
@@ -375,6 +432,8 @@ pub fn start_ai_request_mode(
         runtime,
         caller,
         ResolvedAiProvider {
+            protocol: Protocol::OpenAi,
+            cancelled: Default::default(),
             endpoint,
             model,
             remote,
@@ -466,6 +525,11 @@ pub fn start_ai_request_prepared(
     let cancelled = Arc::new(std::sync::atomic::AtomicBool::new(false));
     register_request(&runtime, &request_id, cancelled.clone())
         .map_err(|error| error.to_string())?;
+    // A switch during key lookup precedes registration, so the ordinary
+    // cancellation sweep could not have seen this request.
+    if profile.cancelled.load(std::sync::atomic::Ordering::Acquire) {
+        cancelled.store(true, std::sync::atomic::Ordering::Release);
+    }
     {
         let mut state = runtime
             .lock()

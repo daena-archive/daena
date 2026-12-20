@@ -13,6 +13,7 @@ import {
   type PluginAdminEntry,
   type PluginCatalogEntry,
   type AiSettings,
+  type ConnectionActions,
   type AiProviderStatus,
   type AiIndexStatus,
   type ModuleSchemaOverlay,
@@ -181,12 +182,12 @@ interface Props {
   aiPromptTemplates: PromptTemplate[];
   aiStatus: AiProviderStatus | null;
   aiModels: string[];
+  aiStructuredModels: string[];
   aiModelsBusy: boolean;
   aiModelsMessage: string;
   aiIndexStatus: AiIndexStatus | null;
   aiIndexBusy: boolean;
   aiIndexMessage: string;
-  remoteCredential: { provider: string; configured: boolean } | null;
   adminPlugins: PluginAdminEntry[] | null;
   adminBusy: boolean;
   pluginActionId: string | null;
@@ -297,16 +298,13 @@ interface Props {
     fetchCurrentSchema: () => Promise<{ overlay: ModuleSchemaOverlay; revision: string }>;
     adoptSchemaRevision: (revision: string) => void;
   };
-  aiActions: {
+  aiActions: ConnectionActions & {
     updateAiSetting: (key: keyof AiProviderSettings, value: string | string[] | number | boolean) => void;
     saveAiPromptTemplates: (templates: PromptTemplate[]) => Promise<void>;
     updateAiImageSetting: (
       key: "enabled" | "id" | "name" | "adapter" | "endpoint" | "model",
       value: string | boolean,
     ) => void;
-    importRemoteCredential: () => Promise<void>;
-    saveRemoteCredential: (apiKey: string) => Promise<boolean>;
-    clearRemoteCredential: () => Promise<void>;
     setProjectAiEnabled: (enabled: boolean) => Promise<void>;
     setRemoteConsent: (allowed: boolean) => Promise<void>;
     connectAiProvider: () => Promise<void>;
@@ -434,12 +432,12 @@ let {
   aiPromptTemplates,
   aiStatus,
   aiModels,
+  aiStructuredModels,
   aiModelsBusy,
   aiModelsMessage,
   aiIndexStatus,
   aiIndexBusy,
   aiIndexMessage,
-  remoteCredential,
   adminPlugins,
   adminBusy,
   pluginActionId,
@@ -758,6 +756,8 @@ function observePanel(panel: HTMLElement) {
   {:else if loc.showSettings && loc.settingsSurface === "application"}
     <SettingsView
       bind:section={loc.settingsSection}
+      {aiSettings}
+      actions={aiActions}
       version={displayVersion}
       {recentProjects}
       {themePreference}
@@ -1111,9 +1111,11 @@ function observePanel(panel: HTMLElement) {
           imageProvider={aiSettings.imageProvider}
           {aiStatus}
           {aiModels}
+          {aiStructuredModels}
           {aiModelsBusy}
           {aiModelsMessage}
-          {remoteCredential}
+          {aiSettings}
+          actions={aiActions}
           remoteConsent={hasRemoteConsent(aiSettings.consents, projectInfo?.root, aiProvider)}
           {aiIndexStatus}
           {aiIndexBusy}
@@ -1123,9 +1125,6 @@ function observePanel(panel: HTMLElement) {
           onProviderChange={aiActions.updateAiSetting}
           onImageChange={aiActions.updateAiImageSetting}
           onConnect={() => void aiActions.connectAiProvider()}
-          onRemoteImport={() => void aiActions.importRemoteCredential()}
-          onRemoteSave={(apiKey) => aiActions.saveRemoteCredential(apiKey)}
-          onRemoteClear={() => void aiActions.clearRemoteCredential()}
           onRemoteConsent={(allowed) => void aiActions.setRemoteConsent(allowed)}
           onAiIndexRefresh={() => void aiActions.refreshAiIndexStatus()}
           onAiIndexRebuild={() => void aiActions.rebuildAiIndex()}

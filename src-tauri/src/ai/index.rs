@@ -292,13 +292,9 @@ pub async fn ai_index_search(
         return Ok(Vec::new());
     }
     let limit = limit.clamp(1, 32);
-    let configured = settings
-        .lock()
-        .map_err(|_| "settings lock poisoned".to_string())?
-        .load()?;
     ensure_active_project(core.inner(), &project_id)?;
     crate::ensure_project_ai_enabled(&project_id)?;
-    let provider = resolve_ai_provider(&configured, Some(&project_id), true)?;
+    let provider = resolve_active_provider(&runtime, &settings, &project_id)?;
     if !provider.embedding_available {
         return Err(format!(
             "Semantic indexing is unavailable for active provider '{}': embedding capability is not configured",
@@ -318,12 +314,15 @@ pub async fn ai_index_search(
         remote: provider.remote,
         api_key: provider.api_key.clone(),
     };
-    let query_vector = embedder
-        .embed_async(std::slice::from_ref(&query))
-        .await
-        .map_err(|e| e.to_string())?
-        .pop()
-        .ok_or_else(|| "embedding provider returned no query vector".to_string())?;
+    let cancelled = provider.cancelled.clone();
+    let query_vector = tokio::select! {
+        biased;
+        _ = cancellation_requested(&cancelled) => return Err(AiError::Cancelled.to_string()),
+        result = embedder.embed_async(std::slice::from_ref(&query)) => result,
+    }
+    .map_err(|e| e.to_string())?
+    .pop()
+    .ok_or_else(|| "embedding provider returned no query vector".to_string())?;
     let expected = project_id.clone();
     let (chunks, epoch, generation) = crate::with_read_project(core.clone(), move |project| {
         require_project(project, &expected)?;
@@ -393,6 +392,9 @@ pub async fn ai_index_search(
     // while scoring, including a restore at the same path.
     crate::with_read_project(core, move |project| {
         require_project(project, &project_id)?;
+        if cancelled.load(std::sync::atomic::Ordering::Acquire) {
+            return Err(CoreError::Conflict(AiError::Cancelled.to_string()));
+        }
         if project.database_epoch() != epoch || project.content_generation()? != generation {
             return Err(CoreError::Conflict(
                 "Project changed during AI search. Run the query again.".into(),

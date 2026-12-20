@@ -11,6 +11,7 @@ For plugin development, please refer to the [definitive plugin guide](./docs/plu
 * **Node 22+** (optional) — only if running `node scripts/...` directly; `deno task` is canonical
 * **Tauri CLI 2** — `cargo install tauri-cli` for `deno task tauri ...`
 * **System deps for Tauri 2** — see [Tauri prerequisites](https://tauri.app/start/prerequisites/)
+* **Linux** — install the D-Bus development headers (`libdbus-1-dev` on Debian or Ubuntu) and `pkg-config` for the credential backend. Saving remote API keys requires a running desktop Secret Service.
 * **Docker** (optional) — only for Windows cross-compile
 
 ## Setup
@@ -115,6 +116,25 @@ cargo test -p daena-plugin-host --locked --offline
 cargo test -p daena-physical --locked --offline
 cargo test -p daena --locked --offline
 ```
+
+### AI providers
+
+Use the focused checks below for provider changes. The transport tests
+open temporary loopback listeners. They need no provider account.
+
+```bash
+rtk cargo test -p daena --lib --locked --offline ai::
+rtk cargo test -p daena --lib --locked --offline settings::
+rtk cargo test -p daena --lib --locked --offline broker_ai
+rtk deno task test:ai-settings
+rtk deno task test:ai-stream
+```
+
+The [native credential test](docs/plans/ai.md#ai-6-checks-before-release)
+runs separately in a desktop session. Use the [AI-7 and AI-8 release checks](docs/plans/ai.md#saved-providers-and-anthropic-support)
+for native prompts, provider switching and live requests.
+
+### Lint and formatting
 
 Run lint and format checks (strict — warnings deny):
 

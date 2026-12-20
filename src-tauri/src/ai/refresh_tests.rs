@@ -68,7 +68,7 @@ fn automatic_refresh_coalesces_saves_and_tracks_import_delete_restore_and_close(
         let (root, id) = {
             let mut service = session.core.lock().unwrap();
             let info = service
-                .open_directory(crate::trusted_shell(), &directory.join("project"))
+                .open_directory(crate::trusted_shell(), directory.join("project"))
                 .unwrap();
             let project = service.project(crate::trusted_shell()).unwrap();
             project.set_ai_enabled(true).unwrap();
@@ -272,7 +272,7 @@ fn loopback_failure_waits_for_retry_and_reports_progress_without_touching_checkp
         let root = {
             let mut service = session.core.lock().unwrap();
             let info = service
-                .open_directory(crate::trusted_shell(), &directory.join("book"))
+                .open_directory(crate::trusted_shell(), directory.join("book"))
                 .unwrap();
             let project = service.project(crate::trusted_shell()).unwrap();
             project.set_ai_enabled(true).unwrap();

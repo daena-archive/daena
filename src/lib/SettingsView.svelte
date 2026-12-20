@@ -1,5 +1,5 @@
 <script lang="ts">
-import { X, Settings2, FolderOpen, ChevronLeft, Sun, Moon, Monitor, Download } from "@lucide/svelte";
+import { Bot, X, Settings2, FolderOpen, ChevronLeft, Sun, Moon, Monitor, Download } from "@lucide/svelte";
 import { checkAppUpdate, formatUpdateMessage, openDownloadPage, type UpdateChannelPreference } from "$lib/appUpdate";
 import type { ThemePreference } from "$lib/theme";
 
@@ -15,10 +15,14 @@ type ThemePackChoice = {
   canvas: string;
 };
 
-type SettingsSection = "general";
+import type { SettingsSection } from "$lib/modules/workspace";
+import type { AiSettings, ConnectionActions } from "$lib/project/types";
+import ProviderConnections from "$lib/ai/ProviderConnections.svelte";
 type RecentProject = { name: string; root: string };
 
 let {
+  aiSettings,
+  actions,
   section = $bindable("general" as SettingsSection),
   version,
   recentProjects,
@@ -34,6 +38,8 @@ let {
   onClose,
   onBeforeNavigate,
 }: {
+  aiSettings: AiSettings;
+  actions: ConnectionActions;
   section?: SettingsSection;
   version: string;
   recentProjects: RecentProject[];
@@ -104,7 +110,7 @@ async function handleClose() {
       <div>
         <span class="panel-kicker">APPLICATION</span>
         <h1>Settings</h1>
-        <p>Appearance and recent projects that follow you across projects.</p>
+        <p>Appearance, recent projects and AI providers on this computer.</p>
       </div>
     </div>
     <button type="button" class="quiet-button header-back" onclick={() => void handleClose()}
@@ -119,10 +125,21 @@ async function handleClose() {
         class="settings-nav-button"
         onclick={() => void goToSection("general")}
         ><FolderOpen size={14} strokeWidth={1.8} aria-hidden="true" /> General</button>
+      <button
+        type="button"
+        class:active={section === "providers"}
+        class="settings-nav-button"
+        onclick={() => void goToSection("providers")}>
+        <Bot size={14} aria-hidden="true" /> AI providers
+      </button>
     </nav>
 
     <div class="settings-panel">
-      {#if section === "general"}
+      {#if section === "providers"}
+        <div class="block elevated">
+          <ProviderConnections {aiSettings} {actions} />
+        </div>
+      {:else}
         <div class="panel-hero">
           <div class="hero-icon">
             <FolderOpen size={18} strokeWidth={1.8} aria-hidden="true" />

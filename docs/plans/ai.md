@@ -1,13 +1,15 @@
 # AI remainder
 
 Product and architecture are in [`AI_INTEGRATION.md`](../ai/AI_INTEGRATION.md).
-This plan tracks deferred work and the remaining release checks.
+This plan tracks [provider improvements](#saved-providers-and-anthropic-support),
+deferred work and the remaining release checks.
 
 ## Text and retrieval priorities
 
 Text generation, proposal review and semantic indexing are integrated with
-the save system. The macOS AI-6 checks passed. **Next, verify credential
-removal on Windows and Linux** using the [native check](#ai-6-checks-before-release).
+the save system. The macOS AI-6 checks passed for the existing flow. Keep
+the [Windows and Linux checks](#ai-6-checks-before-release) open and repeat
+the native checks on all three platforms for the [new credential flow](#ai-7--saved-providers-and-keys).
 
 | Phase | Status | What authors can use |
 | --- | --- | --- |
@@ -17,6 +19,8 @@ removal on Windows and Linux** using the [native check](#ai-6-checks-before-rele
 | [AI-4 — Generation](../ai/AI_INTEGRATION.md#53-normalized-events-and-errors) | Implemented | Text streams are cancellable. Structured suggestions require a complete validated result. Active requests retain their evidence when older results expire. |
 | AI-5 — Proposal review | Implemented | Authors can inspect sources, edit drafts and accept changes through revision-checked saves. |
 | AI-6 — Desktop verification | macOS verified | Both editor paths, integrated saves and indexing, two local providers and authenticated OpenRouter requests were exercised. Windows and Linux credential checks remain open. |
+| [AI-7 — Saved providers](#ai-7--saved-providers-and-keys) | Implemented | Authors can manage keys on this computer and choose a connection per project. Native platform verification remains open. |
+| [AI-8 — Anthropic Messages](#ai-8--anthropic-messages) | Implemented | Authors can use Anthropic and compatible servers for text generation with keyword retrieval. Live-provider checks remain open. |
 
 Focused verification passed for host and broker behavior, retrieval, streaming,
 rendered Writing proposals, snapshot scope and save conflicts. The Writing
@@ -120,13 +124,64 @@ profile returned searchable results. Retrying the new model succeeded.
 Rebuilding with only `.daena/ai/` removed recovered all 409 chunks,
 including the edit and import. All 20 portable files matched byte for byte.
 
+## Saved providers and Anthropic support
+
+### AI-7 — Saved providers and keys
+
+[Provider setup and key sharing](../ai/AI_INTEGRATION.md#101-configuration-ownership)
+apply to OpenAI-compatible services and Anthropic Messages. The shell uses a native
+prompt under [ADR 0003](../adr/0003-ai-trust-privacy-and-proposals.md).
+Settings and rendered checks cover adopting existing bindings, restoring
+per-project preferences, stale changes, endpoint-specific revocation,
+cancelled input and unavailable stores. The native macOS check covers independent keys, replacement,
+endpoint isolation and removal.
+
+**Release checks still open.** Use two disposable projects and two providers
+in installed desktop builds. Add a key without opening a project, cancel
+replacement, change targets during discovery and check late results. Verify
+that switching stops pending generation and indexing. Revoke one project's
+consent and confirm that the other still works. Repeat the
+[AI-6 checks](#ai-6-checks-before-release) through an OS reboot, including
+the native prompts, a locked store, Linux session-key migration and Windows
+entry limits. Confirm synthetic keys never appear in shell IPC, diagnostics
+or settings. Keep multiple accounts at the same provider and address
+deferred until they have distinct credential identities and a selection UI.
+
+### AI-8 — Anthropic Messages
+
+[Anthropic and Anthropic-compatible connections](../ai/AI_INTEGRATION.md#anthropic-messages)
+use AI-7's saved keys and project-specific permissions. Existing connections
+keep their OpenAI-compatible default. The [structured output rules](../ai/AI_INTEGRATION.md#65-structured-output)
+apply to both JSON prompts and native schemas.
+
+Controlled checks cover request paths and headers, paginated and missing
+discovery, fragmented text and thinking blocks, usage, authentication and
+rate limits, malformed suggestions, interruption, cancellation and the
+revocation path. A disposable project with a previous index retained
+keyword evidence after switching. Rendered settings checks cover both
+presets, manual model entry and capability controls.
+
+**Release checks still open.** Repeat the [integrated checks](#integrated-save-and-index-checks)
+in installed builds. Exercise rewrite, structured suggestions and snapshot
+messages, including the embedded Writing flow where applicable. With an
+authorized test account and synthetic text, verify official Anthropic and
+a compatible endpoint, including [revocation during streaming](#ai-6-checks-before-release).
+Compare reported input counts with the conservative byte budget for
+English, multilingual and schema-constrained prompts. Check that no
+incomplete result can be accepted and that switching back restores the
+OpenAI-compatible model and compatible search index.
+
+A separate embedding provider remains deferred. It needs explicit routing,
+its own disclosure consent and verification that no content crosses to it
+when permission is missing or revoked.
+
 ## Pending evidence
 
 ### AI-6 checks before release
 
 **Windows and Linux credential stores.** Run the following explicit check
-in an interactive session on each OS. It writes a unique synthetic credential,
-verifies endpoint isolation, deletes the entry and verifies absence. It
+in an interactive session on each OS. It writes two unique synthetic keys,
+checks replacement and endpoint isolation, deletes both and verifies absence. It
 requires no provider account or network. It passed on macOS.
 
 ```sh

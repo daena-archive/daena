@@ -79,7 +79,9 @@ import type {
   ProjectModuleManifest,
   RasterLayerChange,
   Relationship,
-  RemoteCredentialStatus,
+  AiConnection,
+  AiSettings,
+  KeyAction,
   SchemaOverlayPreviewResult,
   VectorLayerDelete,
   VectorSourceReplace,
@@ -856,14 +858,13 @@ export const project = {
   aiProviderModels: (projectId: string) => invoke<string[]>("ai_provider_models", { projectId }),
   aiProviderConnect: (projectId: string) =>
     invoke<import("./types").AiProviderConnectResult>("ai_provider_connect", { projectId }),
-  aiProviderCredentialStatus: (projectId: string, expected: RemoteTarget) =>
-    invoke<RemoteCredentialStatus>("ai_provider_credential_status", { projectId, expected }),
-  aiProviderImportCredential: (projectId: string, expected: RemoteTarget) =>
-    invoke<RemoteCredentialStatus>("ai_provider_import_credential", { projectId, expected }),
-  aiProviderSetCredential: (projectId: string, apiKey: string, expected: RemoteTarget) =>
-    invoke<RemoteCredentialStatus>("ai_provider_set_credential", { projectId, expected, apiKey }),
-  aiProviderClearCredential: (projectId: string, expected: RemoteTarget) =>
-    invoke<RemoteCredentialStatus>("ai_provider_clear_credential", { projectId, expected }),
+  aiSaveConnection: (connection: AiConnection) => invoke<AiSettings>("ai_save_connection", { connection }),
+  aiSelectConnection: (projectId: string, connection: AiConnection, expected: RemoteTarget) =>
+    invoke<AiSettings>("ai_select_connection", { projectId, connection, expected }),
+  aiTestConnection: (connection: AiConnection) =>
+    invoke<import("./types").AiProviderConnectResult>("ai_test_connection", { connection }),
+  aiConnectionKey: (connection: AiConnection, action: KeyAction) =>
+    invoke<boolean | null>("ai_connection_key", { connection, action }),
   imageProviderStatus: () => invoke<ImageProviderStatus>("image_provider_status"),
   imageProviderDiscover: () => invoke<ImageProviderDiscovery>("image_provider_discover"),
   imageGenerateStart: (request: ImageGenerationRequest) =>
@@ -897,7 +898,7 @@ export const project = {
   imageGenerationDiscard: (jobId: string, projectId: string) =>
     invoke<void>("image_generation_discard", { jobId, projectId }),
   aiRemoteSetConsent: (projectId: string, allowed: boolean, expected: RemoteTarget) =>
-    invoke<void>("ai_remote_set_consent", { projectId, expected, allowed }),
+    invoke<AiSettings["consents"]>("ai_remote_set_consent", { projectId, expected, allowed }),
   aiIndexStatus: (projectId: string) => invoke<AiIndexStatus>("ai_index_status", { projectId }),
   aiIndexRebuild: (projectId: string) => invoke<AiIndexRebuildResult>("ai_index_rebuild", { projectId }),
   aiIndexCancel: (projectId: string) => invoke<void>("ai_index_cancel", { projectId }),

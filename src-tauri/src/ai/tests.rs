@@ -102,11 +102,27 @@ fn native_ai_credential_round_trip_and_removal() {
     let mut other = binding.clone();
     other.endpoint = "https://example.org/other".into();
     let other_key = read_remote_api_key(&other);
-    // Clean up before evaluating the read assertions, including read errors.
-    assert!(delete_remote_api_key(&binding).unwrap());
+    let mut second = binding.clone();
+    second.id = format!("ai7-{}", Uuid::new_v4());
+    let independent = Uuid::new_v4().to_string();
+    let replacement = Uuid::new_v4().to_string();
+    let second_before = read_remote_api_key(&second);
+    let second_write = import_remote_api_key(&second, &independent);
+    let replace = import_remote_api_key(&binding, &replacement);
+    let replaced = read_remote_api_key(&binding);
+    let removed = delete_remote_api_key(&binding);
+    let survivor = read_remote_api_key(&second);
+    let removed_second = delete_remote_api_key(&second);
+    assert!(removed.unwrap() && removed_second.unwrap());
     assert!(read_remote_api_key(&binding).unwrap().is_none());
+    assert!(read_remote_api_key(&second).unwrap().is_none());
     assert!(read_back.unwrap().as_deref() == Some(synthetic.as_str()));
     assert!(other_key.unwrap().is_none());
+    assert!(second_before.unwrap().is_none());
+    second_write.unwrap();
+    replace.unwrap();
+    assert!(replaced.unwrap().as_deref() == Some(replacement.as_str()));
+    assert!(survivor.unwrap().as_deref() == Some(independent.as_str()));
 }
 
 #[test]
@@ -280,6 +296,7 @@ fn remote_sse_parser_preserves_fragmented_deltas_usage_and_completion() {
         &mut output,
         &mut finish_reason_seen,
         &mut reasoning_seen,
+        None,
     )
     .unwrap();
     assert!(events.is_empty());
@@ -292,6 +309,7 @@ fn remote_sse_parser_preserves_fragmented_deltas_usage_and_completion() {
         &mut output,
         &mut finish_reason_seen,
         &mut reasoning_seen,
+        None,
     )
     .unwrap();
     assert!(done);
@@ -323,6 +341,7 @@ data: {\"choices\":[{\"delta\":{\"content\":\"Visible answer\"}}]}\n"
         &mut output,
         &mut finish_reason_seen,
         &mut reasoning_seen,
+        None,
     )
     .unwrap();
 
@@ -634,6 +653,8 @@ fn a_context_preparation_that_yields_nothing_or_does_not_fit_keeps_the_original_
 
 fn semantic_test_provider(embedding_available: bool) -> ResolvedAiProvider {
     ResolvedAiProvider {
+        protocol: Protocol::OpenAi,
+        cancelled: Default::default(),
         provider_id: "test".into(),
         // Nothing listens here: a test that reached the embedding call would fail rather than hang.
         endpoint: "http://127.0.0.1:1/v1".into(),
@@ -1117,6 +1138,41 @@ fn local_discovery_and_embeddings_decode_chunked_json() {
 }
 
 #[test]
+fn provider_switch_between_resolution_and_registration_cancels_only_old_work() {
+    let runtime = Arc::new(Mutex::new(AiRuntime::with_provider(Arc::new(
+        FakeLoopbackProvider,
+    ))));
+    let directory = std::env::temp_dir().join(format!("daena-ai7-{}", Uuid::new_v4()));
+    let settings = Arc::new(Mutex::new(SettingsStore::new(&directory)));
+    let mut config = AppSettings::default();
+    config.ai.project_bindings.insert(
+        "project".into(),
+        test_binding("local", "http://127.0.0.1:1234/v1", "chat", vec![]),
+    );
+    settings.lock().unwrap().save(&config).unwrap();
+    let old = resolve_active_provider(&runtime, &settings, "project").unwrap();
+    cancel_project_work(&runtime);
+    let fresh = resolve_active_provider(&runtime, &settings, "project").unwrap();
+    std::fs::remove_dir_all(directory).unwrap();
+    for (profile, expected) in [(old, "cancelled"), (fresh, "completed")] {
+        let request = start_ai_request_prepared(
+            None,
+            runtime.clone(),
+            AiCaller::trusted_shell("project", "pending"),
+            profile,
+            "rewrite".into(),
+            "selection".into(),
+            None,
+            Duration::from_secs(5),
+            Vec::new(),
+            None,
+        )
+        .unwrap();
+        assert_eq!(await_terminal(&runtime, &request).phase, expected);
+    }
+}
+
+#[test]
 fn project_cancellation_wins_over_late_completion() {
     let runtime = Arc::new(Mutex::new(AiRuntime::default()));
     register_request(
@@ -1515,11 +1571,14 @@ fn public_discovery_is_not_authentication_and_errors_are_redacted() {
     provider.remote = true;
     let public = discovery_result(
         provider.clone(),
-        Ok((200, br#"{"data":[{"id":"model"}]}"#.to_vec())),
+        parse_models(br#"{"data":[{"id":"model"}]}"#).map(|p| p.data),
     );
     assert!(public.status.available && public.status.model_available);
     assert!(!public.status.credential_available);
-    let invalid = discovery_result(provider, Ok((200, br#"{"error":"private"}"#.to_vec())));
+    let invalid = discovery_result(
+        provider,
+        parse_models(br#"{"error":"private"}"#).map(|p| p.data),
+    );
     assert!(!invalid.status.available);
     assert_eq!(
         invalid.status.error,
@@ -1629,7 +1688,7 @@ fn rebuild_checks_runtime_saves_and_profile_before_publication_and_recovers_from
         let (root, id) = {
             let mut service = session.core.lock().unwrap();
             let info = service
-                .open_directory(crate::trusted_shell(), &directory.join("book"))
+                .open_directory(crate::trusted_shell(), directory.join("book"))
                 .unwrap();
             let project = service.project(crate::trusted_shell()).unwrap();
             project.set_ai_enabled(true).unwrap();
@@ -1966,3 +2025,5 @@ fn project_keywords_find_permitted_fields_and_relationships_without_embeddings()
     policy.include_shared_fields = false;
     assert!(run(&caller, &policy).1.is_empty());
 }
+
+mod messages;

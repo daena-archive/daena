@@ -357,18 +357,12 @@ pub(super) fn dispatch_host_rpc(
                 .map(serde_json::from_value::<daena_plugin_api::AiRetrievalPolicyPayload>)
                 .transpose()
                 .map_err(|error| format!("invalid retrieval policy: {error}"))?;
-            let settings = context
-                .settings
-                .map(|settings| {
-                    settings
-                        .lock()
-                        .map_err(|_| "settings lock poisoned".to_string())
-                        .and_then(|store| store.load())
-                })
-                .transpose()?
-                .unwrap_or_default();
-            let provider =
-                ai::resolve_ai_provider(&settings, Some(&context.caller.project_id), true)?;
+            let settings = context.settings.as_ref().ok_or("AI settings unavailable")?;
+            let provider = ai::resolve_active_provider(
+                &context.ai_runtime,
+                settings,
+                &context.caller.project_id,
+            )?;
             let (selection, contract) = match operation {
                 "generate_text" => (selection, None),
                 "generate_structured" => (

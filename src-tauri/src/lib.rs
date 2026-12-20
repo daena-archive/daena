@@ -552,8 +552,19 @@ fn app_version() -> String {
     crate::version::current().to_string()
 }
 
+fn require_settings_shell(webview: &tauri::Webview) -> Result<(), String> {
+    if webview.label() != "main" {
+        return Err("Only the application shell can manage settings".into());
+    }
+    Ok(())
+}
+
 #[tauri::command]
-fn settings_get(settings: tauri::State<'_, SharedSettings>) -> Result<AppSettings, String> {
+fn settings_get(
+    webview: tauri::Webview,
+    settings: tauri::State<'_, SharedSettings>,
+) -> Result<AppSettings, String> {
+    require_settings_shell(&webview)?;
     settings
         .lock()
         .map_err(|_| "settings lock poisoned".to_string())?
@@ -562,9 +573,21 @@ fn settings_get(settings: tauri::State<'_, SharedSettings>) -> Result<AppSetting
 
 #[tauri::command]
 fn settings_update(
+    webview: tauri::Webview,
     settings: tauri::State<'_, SharedSettings>,
     update: AppSettingsUpdate,
 ) -> Result<AppSettings, String> {
+    require_settings_shell(&webview)?;
+    if let Some(patch) = update.ai.as_ref().and_then(|ai| ai.provider.as_ref()) {
+        if patch.expected.is_none()
+            || patch.id.is_some()
+            || patch.name.is_some()
+            || patch.adapter.is_some()
+            || patch.endpoint.is_some()
+        {
+            return Err("Select a saved AI provider before editing its preferences".into());
+        }
+    }
     settings
         .lock()
         .map_err(|_| "settings lock poisoned".to_string())?
@@ -739,10 +762,10 @@ pub fn run() {
             ai::ai_provider_status,
             ai::ai_provider_models,
             ai::ai_provider_connect,
-            ai::ai_provider_credential_status,
-            ai::ai_provider_import_credential,
-            ai::ai_provider_set_credential,
-            ai::ai_provider_clear_credential,
+            ai::connections::ai_save_connection,
+            ai::connections::ai_select_connection,
+            ai::connections::ai_test_connection,
+            ai::connections::ai_connection_key,
             project_set_ai_enabled,
             project_set_theme_pack,
             project_ai_prompts_get,

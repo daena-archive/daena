@@ -15,3 +15,14 @@ export function hasRemoteConsent(
       consent.projectId === projectId && consent.provider === expected.id && consent.endpoint === expected.endpoint,
   );
 }
+
+export function providerError(error: string) {
+  switch (error) {
+    case "AuthenticationFailed":
+      return "Authentication failed. Check the key and provider permissions.";
+    case "RateLimited":
+      return "Provider rate limit reached. Try again later.";
+    default:
+      return error;
+  }
+}

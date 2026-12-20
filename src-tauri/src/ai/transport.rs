@@ -1,14 +1,43 @@
 // AI provider wire formats and remote transport.
 use super::*;
 
-#[derive(Debug, Clone, Deserialize)]
-pub(super) struct OpenAiModels {
-    pub(super) data: Vec<OpenAiModel>,
+impl Protocol {
+    fn generation_path(self) -> &'static str {
+        match self {
+            Self::OpenAi => "chat/completions",
+            Self::Anthropic | Self::AnthropicCompatible => "messages",
+        }
+    }
+
+    pub(super) fn headers(
+        self,
+        mut request: reqwest::RequestBuilder,
+        key: Option<&str>,
+    ) -> Result<reqwest::RequestBuilder, AiError> {
+        let version = match self {
+            Self::OpenAi => {
+                return Ok(match key {
+                    Some(key) => request.bearer_auth(key),
+                    None => request,
+                })
+            }
+            Self::Anthropic => "2026-10-21",
+            Self::AnthropicCompatible => "2023-06-01",
+        };
+        request = request.header("anthropic-version", version);
+        if let Some(key) = key {
+            let mut value = reqwest::header::HeaderValue::from_str(key)
+                .map_err(|_| AiError::AuthenticationFailed)?;
+            value.set_sensitive(true);
+            request = request.header("x-api-key", value);
+        }
+        Ok(request)
+    }
 }
 
-#[derive(Debug, Clone, Deserialize)]
-pub(super) struct OpenAiModel {
-    pub(super) id: String,
+pub(super) enum JsonRequest<'a> {
+    Models(Protocol, Option<&'a str>),
+    Embeddings(serde_json::Value),
 }
 
 #[derive(Debug, Deserialize)]
@@ -45,8 +74,7 @@ impl LmStudioEmbeddingProvider {
             &self.endpoint,
             self.remote,
             self.api_key.as_deref(),
-            "embeddings",
-            Some(body),
+            JsonRequest::Embeddings(body),
         )
         .await
         .map_err(IndexError::Serialization)?;
@@ -252,6 +280,7 @@ pub(super) fn drain_remote_sse_lines(
     output: &mut String,
     finish_reason_seen: &mut bool,
     reasoning_seen: &mut bool,
+    mut messages: Option<&mut anthropic::Messages>,
 ) -> Result<(Vec<AiStreamEvent>, bool), AiError> {
     let mut events = Vec::new();
     let mut done = false;
@@ -265,6 +294,13 @@ pub(super) fn drain_remote_sse_lines(
             continue;
         };
         if data.is_empty() {
+            continue;
+        }
+        if let Some(message) = messages.as_deref_mut() {
+            if message.frame(data, request_id, output, &mut events)? {
+                done = true;
+                break;
+            }
             continue;
         }
         if data == "[DONE]" {
@@ -411,12 +447,13 @@ pub(super) async fn generate_stream(
     cancelled: &std::sync::atomic::AtomicBool,
     deadline: Duration,
 ) {
+    let schema = profile.native_schema(output_contract.as_ref());
     let ResolvedAiProvider {
+        protocol,
         endpoint,
         api_key,
         remote,
         model,
-        structured_available,
         context_window,
         ..
     } = profile;
@@ -437,37 +474,48 @@ pub(super) async fn generate_stream(
             emit(remote_terminal_event(request_id, true));
             return;
         }
-        result = provider_client(&endpoint, remote, "chat/completions", deadline) => match result {
+        result = provider_client(&endpoint, remote, protocol.generation_path(), deadline) => match result {
             Ok(pair) => pair,
             Err(error) => { fail(error); return; }
         }
     };
     let (system_prompt, user_prompt) =
         build_generation_prompt(&instruction, &selection, output_contract.as_ref());
-    let mut body = serde_json::json!({
-        "model": model,
-        "messages": [
-            { "role": "system", "content": system_prompt },
-            { "role": "user", "content": user_prompt }
-        ],
-        "stream": true,
-        "stream_options":{"include_usage":true}
-    });
-    if context_window > 0 {
-        body["max_tokens"] = serde_json::json!(
-            (context_window / 4).clamp(1, DEFAULT_LIMITS.max_output_bytes as u32)
-        );
-    }
-    if let Some(schema) = output_contract.as_ref().filter(|_| structured_available) {
-        body["response_format"] = serde_json::json!({
-            "type":"json_schema",
-            "json_schema":{"name":"daena_proposal","schema":schema}
+    let body = if protocol != Protocol::OpenAi {
+        anthropic::request_body(&model, context_window, system_prompt, user_prompt, schema)
+    } else {
+        let mut body = serde_json::json!({
+            "model": model,
+            "messages": [
+                { "role": "system", "content": system_prompt },
+                { "role": "user", "content": user_prompt }
+            ],
+            "stream": true,
+            "stream_options":{"include_usage":true}
         });
-    }
-    let mut request = client.post(url).json(&body);
-    if let Some(key) = api_key.as_ref().filter(|_| remote) {
-        request = request.bearer_auth(key);
-    }
+        if context_window > 0 {
+            body["max_tokens"] = serde_json::json!(
+                (context_window / 4).clamp(1, DEFAULT_LIMITS.max_output_bytes as u32)
+            );
+        }
+        if let Some(schema) = schema {
+            body["response_format"] = serde_json::json!({
+                "type":"json_schema",
+                "json_schema":{"name":"daena_proposal","schema":schema}
+            });
+        }
+        body
+    };
+    let request = match protocol.headers(
+        client.post(url).json(&body),
+        api_key.as_deref().filter(|_| remote),
+    ) {
+        Ok(request) => request,
+        Err(error) => {
+            fail(error);
+            return;
+        }
+    };
     let request = request.send();
     let mut response = tokio::select! {
         biased;
@@ -514,15 +562,27 @@ pub(super) async fn generate_stream(
     let mut output = String::new();
     let mut finish_reason_seen = false;
     let mut reasoning_seen = false;
+    let mut messages = (protocol != Protocol::OpenAi).then(anthropic::Messages::default);
+    let interrupted = |deadline, output: &str| {
+        if protocol == Protocol::OpenAi {
+            terminal_event_with_partial_output(request_id, deadline, output)
+        } else if deadline && !output.is_empty() {
+            // The shell and Writing can promote buffered deltas on a deadline.
+            // Messages requires a terminal stop, so discard an interrupted stream.
+            ai_event(request_id, "failed", Some(AiError::DeadlineExceeded))
+        } else {
+            remote_terminal_event(request_id, deadline)
+        }
+    };
     loop {
         let chunk = tokio::select! {
             biased;
             _ = cancellation_requested(cancelled) => {
-                emit(terminal_event_with_partial_output(request_id, false, &output));
+                emit(interrupted(false, &output));
                 return;
             }
             _ = tokio::time::sleep_until(deadline_at) => {
-                emit(terminal_event_with_partial_output(request_id, true, &output));
+                emit(interrupted(true, &output));
                 return;
             }
             chunk = response.chunk() => match chunk {
@@ -530,7 +590,7 @@ pub(super) async fn generate_stream(
                 Err(error) => {
                     let _redacted_diagnostic = redact_diagnostic(&error.to_string(), api_key.as_deref().unwrap_or_default());
                     if error.is_timeout() || tokio::time::Instant::now() >= deadline_at {
-                        emit(terminal_event_with_partial_output(request_id, true, &output));
+                        emit(interrupted(true, &output));
                     } else {
                         fail(AiError::ProviderUnavailable);
                     }
@@ -538,40 +598,24 @@ pub(super) async fn generate_stream(
                 }
             }
         };
-        let Some(chunk) = chunk else {
-            if sse {
-                if !bytes.is_empty() {
-                    bytes.push(b'\n');
-                    match drain_remote_sse_lines(
-                        &mut bytes,
-                        request_id,
-                        &mut output,
-                        &mut finish_reason_seen,
-                        &mut reasoning_seen,
-                    ) {
-                        Ok((events, done)) => {
-                            for event in events {
-                                emit(event);
-                            }
-                            if done {
-                                emit(completed_event(request_id, output));
-                                return;
-                            }
-                        }
-                        Err(error) => {
-                            fail(error);
-                            return;
-                        }
-                    }
-                }
-                if finish_reason_seen {
-                    emit(completed_event(request_id, output));
-                } else {
-                    fail(AiError::InvalidProviderResponse);
-                }
-                return;
+        let eof = chunk.is_none();
+        if let Some(chunk) = chunk {
+            bytes.extend_from_slice(&chunk);
+            if !sse {
+                let prefix = String::from_utf8_lossy(&bytes[..bytes.len().min(128)]);
+                let prefix = prefix.trim_start();
+                sse = prefix.starts_with("data:") || prefix.starts_with("event:");
             }
-            match remote_json_events(&bytes, request_id) {
+        } else if sse {
+            if !bytes.is_empty() {
+                bytes.push(b'\n');
+            }
+        } else {
+            let result = match protocol {
+                Protocol::OpenAi => remote_json_events(&bytes, request_id),
+                _ => anthropic::Messages::json(&bytes, request_id),
+            };
+            match result {
                 Ok(events) => {
                     for event in events {
                         emit(event);
@@ -581,11 +625,6 @@ pub(super) async fn generate_stream(
             }
             return;
         };
-        bytes.extend_from_slice(&chunk);
-        if !sse {
-            let prefix = String::from_utf8_lossy(&bytes);
-            sse = prefix.trim_start().starts_with("data:");
-        }
         if sse {
             match drain_remote_sse_lines(
                 &mut bytes,
@@ -593,13 +632,18 @@ pub(super) async fn generate_stream(
                 &mut output,
                 &mut finish_reason_seen,
                 &mut reasoning_seen,
+                messages.as_mut(),
             ) {
                 Ok((events, done)) => {
                     for event in events {
                         emit(event);
                     }
-                    if done {
+                    if done || (eof && finish_reason_seen) {
                         emit(completed_event(request_id, output));
+                        return;
+                    }
+                    if eof {
+                        fail(AiError::InvalidProviderResponse);
                         return;
                     }
                 }
@@ -652,22 +696,30 @@ pub(super) async fn provider_json_request(
     endpoint: &str,
     remote: bool,
     key: Option<&str>,
-    suffix: &str,
-    body: Option<serde_json::Value>,
+    operation: JsonRequest<'_>,
 ) -> Result<(u16, Vec<u8>), String> {
     const MAX_RESPONSE: usize = 8 * 1024 * 1024;
     let deadline = DEFAULT_LIMITS.default_deadline;
     tokio::time::timeout(deadline, async {
-        let (client, url) = provider_client(endpoint, remote, suffix, deadline)
+        let (protocol, suffix) = match &operation {
+            JsonRequest::Models(protocol, _) => (*protocol, "models"),
+            JsonRequest::Embeddings(_) => (Protocol::OpenAi, "embeddings"),
+        };
+        let (client, mut url) = provider_client(endpoint, remote, suffix, deadline)
             .await
             .map_err(|e| e.to_string())?;
-        let mut request = match body {
-            Some(body) => client.post(url).json(&body),
-            None => client.get(url),
+        let request = match operation {
+            JsonRequest::Embeddings(body) => client.post(url).json(&body),
+            JsonRequest::Models(_, cursor) => {
+                if let Some(after) = cursor {
+                    url.query_pairs_mut().append_pair("after_id", after);
+                }
+                client.get(url)
+            }
         };
-        if let Some(key) = key.filter(|_| remote) {
-            request = request.bearer_auth(key);
-        }
+        let request = protocol
+            .headers(request, key.filter(|_| remote))
+            .map_err(|e| e.to_string())?;
         let mut response = request
             .send()
             .await

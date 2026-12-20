@@ -525,44 +525,44 @@ pub(super) fn retrieve(
         }
     }
     let mut retrieved_document_ids = HashSet::new();
-    if access.allows("document") && matches!(mode, RetrievalMode::Project | RetrievalMode::Related)
+    if access.allows("document")
+        && matches!(mode, RetrievalMode::Project | RetrievalMode::Related)
+        && !terms.is_empty()
     {
-        if !terms.is_empty() {
-            for passage in project
-                .search_document_passages(terms.join(" "), limit, &entity_ids)
-                .map_err(|error| error.to_string())?
+        for passage in project
+            .search_document_passages(terms.join(" "), limit, &entity_ids)
+            .map_err(|error| error.to_string())?
+        {
+            if !source_allowed(&policy, &passage.source_kind)
+                || passage.source_kind != "document"
+                || (matches!(mode, RetrievalMode::Related)
+                    && !entity_ids.contains(&passage.entity_id))
             {
-                if !source_allowed(&policy, &passage.source_kind)
-                    || passage.source_kind != "document"
-                    || (matches!(mode, RetrievalMode::Related)
-                        && !entity_ids.contains(&passage.entity_id))
-                {
-                    continue;
-                }
-                let document = project
-                    .list_documents(passage.entity_id.clone())
-                    .map_err(|error| error.to_string())?
-                    .into_iter()
-                    .find(|document| document.body == passage.content);
-                let Some(document) = document else {
-                    continue;
+                continue;
+            }
+            let document = project
+                .list_documents(passage.entity_id.clone())
+                .map_err(|error| error.to_string())?
+                .into_iter()
+                .find(|document| document.body == passage.content);
+            let Some(document) = document else {
+                continue;
+            };
+            if retrieved_document_ids.insert(document.id.clone()) {
+                let anchor = if policy.seed_ids.contains(&document.entity_id) {
+                    selection
+                } else {
+                    ""
                 };
-                if retrieved_document_ids.insert(document.id.clone()) {
-                    let anchor = if policy.seed_ids.contains(&document.entity_id) {
-                        selection
-                    } else {
-                        ""
-                    };
-                    passages.extend(document_passages(
-                        document,
-                        &terms,
-                        anchor,
-                        passage.lexical_rank as u32,
-                        limit * 2,
-                        matches!(mode, RetrievalMode::Project),
-                        &mut evidence.omitted,
-                    ));
-                }
+                passages.extend(document_passages(
+                    document,
+                    &terms,
+                    anchor,
+                    passage.lexical_rank as u32,
+                    limit * 2,
+                    matches!(mode, RetrievalMode::Project),
+                    &mut evidence.omitted,
+                ));
             }
         }
     }

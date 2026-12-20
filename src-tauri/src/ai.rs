@@ -18,6 +18,7 @@ use uuid::Uuid;
 
 use crate::settings::{AppSettings, SettingsStore};
 
+mod anthropic;
 mod index;
 mod refresh;
 pub(crate) use self::refresh::start_index_scheduler;
@@ -56,19 +57,13 @@ pub use self::orchestration::{
     cancel_ai_request, poll_ai_events, remove_ai_citations, start_project_request,
     validate_structured_output,
 };
+pub(crate) use self::provider::resolve_active_provider;
 use self::provider::*;
 pub use self::provider::{
-    __cmd__ai_provider_clear_credential, __cmd__ai_provider_credential_status,
-    __cmd__ai_provider_import_credential, __cmd__ai_provider_set_credential,
-    __cmd__ai_remote_set_consent, __tauri_command_name_ai_provider_clear_credential,
-    __tauri_command_name_ai_provider_credential_status,
-    __tauri_command_name_ai_provider_import_credential,
-    __tauri_command_name_ai_provider_set_credential, __tauri_command_name_ai_remote_set_consent,
+    __cmd__ai_remote_set_consent, __tauri_command_name_ai_remote_set_consent, ai_remote_set_consent,
 };
-pub use self::provider::{
-    ai_provider_clear_credential, ai_provider_credential_status, ai_provider_import_credential,
-    ai_provider_set_credential, ai_remote_set_consent, resolve_ai_provider,
-};
+pub(crate) mod connections;
+mod key_prompt;
 #[cfg(test)]
 pub use self::retrieval::build_retrieval_context;
 pub(crate) use self::retrieval::ensure_active_project;

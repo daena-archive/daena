@@ -5,6 +5,7 @@ license = "Apache-2.0"
 edition = "2021"
 
 [dependencies]
+base64 = "0.22.1"
 daena-plugin-api = { path = "../daena-plugin-api" }
 daena-physical = { path = "../daena-physical" }
 daena-atlas = { path = "../daena-atlas" }

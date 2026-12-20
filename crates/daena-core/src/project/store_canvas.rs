@@ -11,7 +11,84 @@ fn canvas_name(name: &str) -> Result<&str, CoreError> {
     Ok(name)
 }
 
+pub(super) struct CanvasImageAsset<'a> {
+    image: &'a canvas::Image,
+    hash: String,
+    size: i64,
+    path: String,
+    name: String,
+}
+
+impl CanvasImageAsset<'_> {
+    pub(super) fn insert(
+        &self,
+        tx: &rusqlite::Connection,
+        map_id: &str,
+        now: &str,
+    ) -> Result<(), CoreError> {
+        tx.execute(
+            "INSERT INTO assets(id,entity_id,namespace,filename,content_hash,size,mime_type,path,created_at)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+            params![self.image.id,map_id,maps::MAP_NAMESPACE,self.name,self.hash,self.size,self.image.mime_type,self.path,now],
+        )?;
+        Ok(())
+    }
+}
+
 impl ProjectStore {
+    pub(super) fn stage_canvas_images<'a>(
+        &self,
+        images: &'a [canvas::Image],
+        descriptor: &serde_json::Value,
+        affected: &mut Vec<String>,
+        guard: &mut RuntimeAssetInstallGuard,
+    ) -> Result<Vec<CanvasImageAsset<'a>>, CoreError> {
+        if images.is_empty() {
+            return Ok(vec![]);
+        }
+        let refs = descriptor["backgrounds"]
+            .as_array()
+            .ok_or_else(|| CoreError::Validation("Missing image backgrounds".into()))?;
+        if descriptor["provider"]["id"] != maps::VECTOR_PROVIDER
+            || refs.len() > maps::IMAGE_MAX_RASTER_LAYERS
+            || images.len() > refs.len()
+        {
+            return Err(CoreError::Validation(
+                "Invalid canvas image count or provider".into(),
+            ));
+        }
+        let mut assets = Vec::new();
+        for image in images {
+            if !refs.iter().any(|bg| bg["assetId"] == image.id) {
+                return Err(CoreError::Validation("Unreferenced canvas image".into()));
+            }
+            let bytes = image.decode()?;
+            let hash = maps::image::content_hash(&bytes);
+            if let Some(root) = self.root.as_deref() {
+                let path = runtime_asset_path(root, &hash)?;
+                let exists = path.exists();
+                store_runtime_asset(root, bytes.as_slice(), Some(&hash))?;
+                if !exists {
+                    guard.track(path);
+                }
+            }
+            let name = format!(
+                "background.{}",
+                maps::source_format_for_mime(&image.mime_type)?
+            );
+            let path = format!("assets/maps/{}-{name}", Uuid::new_v4());
+            affected.push(path.clone());
+            assets.push(CanvasImageAsset {
+                image,
+                hash,
+                size: bytes.len() as i64,
+                path,
+                name,
+            });
+        }
+        Ok(assets)
+    }
+
     /// Only new maps participate in the layout mutation. Existing maps retain
     /// their own editor, asset revisions and save transaction.
     pub fn save_map_canvas(
@@ -72,10 +149,10 @@ impl ProjectStore {
         for map in &input.new_maps {
             if !targets.remove(map.id.as_str())
                 || map.descriptor["provider"]["id"] != maps::VECTOR_PROVIDER
-                || map.descriptor["coordinateSpace"]["kind"] != "world"
-                || !map.descriptor["backgrounds"]
-                    .as_array()
-                    .is_some_and(Vec::is_empty)
+                || !matches!(
+                    map.descriptor["coordinateSpace"]["kind"].as_str(),
+                    Some("world" | "image" | "geographic")
+                )
                 || !map.layers["layers"]
                     .as_array()
                     .is_some_and(|layers| layers.iter().all(|v| v["kind"] == "vector"))
@@ -123,7 +200,9 @@ impl ProjectStore {
             affected.push(format!("entities/{}/", map.id));
             affected.push(path.clone());
             ids.push(map.id.clone());
-            sources.push((source, hash, canonical.len() as i64, path));
+            let images =
+                self.stage_canvas_images(&map.images, &map.descriptor, &mut affected, &mut guard)?;
+            sources.push((source, hash, canonical.len() as i64, path, images));
         }
         if !targets.is_empty() {
             return Err(CoreError::Validation("Missing new map for frame".into()));
@@ -156,13 +235,16 @@ impl ProjectStore {
         {
             return Err(CoreError::Conflict("Canvas is unavailable".into()));
         }
-        for (map, (source, hash, size, path)) in input.new_maps.iter().zip(sources) {
+        for (map, (source, hash, size, path, images)) in input.new_maps.iter().zip(sources) {
             tx.execute(
                 insert,
                 params![map.id, map.name.trim(), maps::MAP_ENTITY_TYPE, now],
             )?;
             tx.execute("INSERT INTO assets(id,entity_id,namespace,filename,content_hash,size,mime_type,path,created_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
                 params![source,map.id,maps::MAP_NAMESPACE,maps::VECTOR_FILENAME,hash,size,maps::VECTOR_MIME,path,now])?;
+            for image in images {
+                image.insert(&tx, &map.id, &now)?;
+            }
             for (key, value) in [("map", &map.descriptor), ("layers", &map.layers)] {
                 maps::validate_field(&tx, &map.id, key, value)?;
                 tx.execute(
@@ -347,6 +429,163 @@ mod tests {
         assert!(rebuilt.get_entity(&other).unwrap().is_some());
         rebuilt.delete_entity(other.clone()).unwrap();
         rebuilt.purge_entity(other).unwrap();
+        drop(rebuilt);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn map_canvas_mixed_geometry_and_rejected_imports() {
+        let file = json!({"type":"FeatureCollection","features":[
+            {"type":"Feature","id":1,"properties":{"name":"Coast","wet":true,"n":12,"note":null},
+                "geometry":{"type":"Polygon","coordinates":[[[0,0],[80,0],[80,60],[0,60],[0,0]],[[10,10],[10,20],[20,20],[20,10],[10,10]]]}},
+            {"type":"Feature","id":1,"properties":null,"geometry":{"type":"LineString","coordinates":[[1,1],[1000,20]]}},
+            {"type":"Feature","id":"1","properties":{"tag":"port"},"geometry":{"type":"MultiPoint","coordinates":[[30,11],[21,32]]}}
+        ]});
+        let input = serde_json::to_vec(&file).unwrap();
+        let first = maps::vector::import_editable(&input).unwrap();
+        let second = maps::vector::import_editable(&input).unwrap();
+        let features = first["features"].as_array().unwrap();
+        assert_eq!(features.len(), 3);
+        let layer = &features[0]["properties"]["daena"]["layerId"];
+        assert_ne!(
+            layer,
+            &second["features"][0]["properties"]["daena"]["layerId"]
+        );
+        let mut keys = BTreeSet::new();
+        for shape in features {
+            assert_eq!(&shape["properties"]["daena"]["layerId"], layer);
+            assert!(keys.insert(shape["id"].as_str().unwrap()));
+        }
+        let polygon = features
+            .iter()
+            .find(|f| f["geometry"]["type"] == "Polygon")
+            .unwrap();
+        assert_eq!(
+            polygon["geometry"]["coordinates"].as_array().unwrap().len(),
+            2
+        );
+        assert_eq!(polygon["properties"]["daena"]["name"], "Coast");
+        assert_eq!(
+            polygon["properties"]["daena"]["custom"],
+            json!({"wet":true,"n":12,"note":null})
+        );
+        assert!(maps::vector::canonicalize_imported_base(&input).is_err());
+        let mut bad = file;
+        bad["features"][2]["properties"]["tag"] = json!({"nested":1});
+        assert!(
+            maps::vector::import_editable(&serde_json::to_vec(&bad).unwrap())
+                .unwrap_err()
+                .to_string()
+                .contains("features[2].properties.tag")
+        );
+        bad["features"][2]["properties"] = json!({});
+        bad["features"][2]["geometry"]["type"] = json!("GeometryCollection");
+        assert!(maps::vector::import_editable(&serde_json::to_vec(&bad).unwrap()).is_err());
+        let oversized = vec![b' '; maps::VECTOR_MAX_BYTES + 1];
+        assert!(maps::vector::import_editable(&oversized).is_err());
+    }
+
+    #[test]
+    fn map_canvas_images_and_vectors_publish_together_and_rebuild() {
+        let root = std::env::temp_dir().join(format!("daena-canvas-import-{}", Uuid::new_v4()));
+        let store = ProjectStore::open_directory(&root).unwrap();
+        let scan = root.join("coast.png");
+        let png = maps::encode_transparent_png(100, 80).unwrap();
+        std::fs::write(&scan, &png).unwrap();
+        let image = canvas::preview_file(&scan).unwrap()["image"].clone();
+        let overlay = canvas::preview_file(&scan).unwrap()["image"].clone();
+        std::fs::remove_file(scan).unwrap();
+        let svg = root.join("bad.svg");
+        std::fs::write(
+            &svg,
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10" onload="x()"/>"#,
+        )
+        .unwrap();
+        assert!(canvas::preview_file(&svg).is_err());
+        std::fs::remove_file(svg).unwrap();
+        let districts = root.join("districts.geojson");
+        std::fs::write(&districts,r#"{"type":"FeatureCollection","features":[{"type":"Feature","geometry":{"type":"Point","coordinates":[30,20]},"properties":{"name":"Port"}}]}"#).unwrap();
+        let geo = canvas::preview_file(&districts).unwrap()["collection"].clone();
+        std::fs::remove_file(districts).unwrap();
+        let mut input = board();
+        let first = &mut input["newMaps"][0];
+        let id = first["id"].as_str().unwrap().to_string();
+        first["descriptor"]["coordinateSpace"] =
+            json!({"kind":"image","extent":[0,0,100,80],"units":"pixels","origin":"top-left"});
+        first["descriptor"]["defaultView"]["center"] = json!([50, 40]);
+        first["collection"] = geo.clone();
+        first["layers"]["layers"][0]["id"] =
+            geo["features"][0]["properties"]["daena"]["layerId"].clone();
+        first["descriptor"]["backgrounds"] = json!([{"id":Uuid::new_v4().to_string(),"assetId":image["id"],"name":"Scan","order":0,"opacity":0.5,"locked":true,"visible":true,"extent":[0,0,100,80]}]);
+        first["images"] = json!([image]);
+        let mut invalid = input.clone();
+        invalid["newMaps"][0]["images"][0]["data"] = json!("AAAA");
+        let save = |data| store.save_map_canvas(serde_json::from_value(data).unwrap(), None);
+        assert!(save(invalid).is_err());
+        assert!(store.get_entity(&id).unwrap().is_none());
+        let attempted = save(input.clone()).unwrap();
+        assert_eq!(attempted.value, input["layout"]);
+        let second = &input["newMaps"][1];
+        let other = second["id"].as_str().unwrap().to_string();
+        let fields = store.list_fields(other.clone()).unwrap();
+        let layers = fields.iter().find(|f| f.key == "layers").unwrap();
+        let map = fields.iter().find(|f| f.key == "map").unwrap();
+        let source = store
+            .asset(map.value["sourceAssetId"].as_str().unwrap().into())
+            .unwrap();
+        let mut descriptor = map.value.clone();
+        descriptor["backgrounds"] = json!([{"id":Uuid::new_v4().to_string(),"assetId":overlay["id"],"name":"Detail","order":0,"opacity":0.7,"locked":false,"visible":true,"extent":[50,20,150,100]}]);
+        let apply = |value| {
+            store.apply_map_edit_with_images(
+                other.clone(),
+                value,
+                layers.value.clone(),
+                store.asset_bytes(source.id.clone()).unwrap(),
+                source.content_hash.clone(),
+                &map.revision,
+                &layers.revision,
+                &source.revision,
+                vec![],
+                vec![serde_json::from_value(overlay.clone()).unwrap()],
+                None,
+            )
+        };
+        let mut invalid = descriptor.clone();
+        invalid["backgrounds"][0]["opacity"] = json!(5);
+        assert!(apply(invalid).is_err());
+        assert!(store.asset(overlay["id"].as_str().unwrap().into()).is_err());
+        apply(descriptor.clone()).unwrap();
+        store.flush_checkpoint("canvas imports").unwrap();
+        drop(store);
+        std::fs::remove_dir_all(root.join(".daena")).unwrap();
+        let rebuilt = ProjectStore::open_directory(&root).unwrap();
+        for asset in [image, overlay] {
+            assert_eq!(
+                rebuilt
+                    .asset_bytes(asset["id"].as_str().unwrap().into())
+                    .unwrap(),
+                png
+            );
+        }
+        assert_eq!(
+            rebuilt
+                .list_fields(other)
+                .unwrap()
+                .iter()
+                .find(|f| f.key == "map")
+                .unwrap()
+                .value,
+            descriptor
+        );
+        let bytes = rebuilt
+            .asset_bytes(
+                input["newMaps"][0]["descriptor"]["sourceAssetId"]
+                    .as_str()
+                    .unwrap()
+                    .into(),
+            )
+            .unwrap();
+        assert_eq!(serde_json::from_slice::<Value>(&bytes).unwrap(), geo);
         drop(rebuilt);
         std::fs::remove_dir_all(root).unwrap();
     }

@@ -927,6 +927,30 @@ pub(super) async fn project_duplicate_map_raster_asset(
 }
 
 #[tauri::command]
+pub(super) async fn project_preview_canvas_file(
+    state: tauri::State<'_, SharedCore>,
+    source_path: String,
+) -> Result<serde_json::Value, String> {
+    with_read_project(state, move |_| {
+        daena_core::maps::canvas::preview_file(std::path::Path::new(&source_path))
+    })
+    .await
+}
+
+#[tauri::command]
+pub(super) async fn project_validate_canvas_vectors(
+    state: tauri::State<'_, SharedCore>,
+    descriptor: serde_json::Value,
+    layers: serde_json::Value,
+    collection: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    with_read_project(state, move |_| {
+        daena_core::maps::canvas::validate_vectors(descriptor, layers, collection)
+    })
+    .await
+}
+
+#[tauri::command]
 pub(super) async fn project_save_map_canvas(
     state: tauri::State<'_, SharedCore>,
     input: daena_core::maps::canvas::Save,
@@ -1021,10 +1045,11 @@ pub(super) async fn project_apply_map_edit(
     expected_layers_revision: String,
     expected_source_revision: String,
     link_mutations: Option<Vec<daena_core::MapLinkMutation>>,
+    images: Option<Vec<daena_core::maps::canvas::Image>>,
     request_id: Option<String>,
 ) -> Result<daena_core::MapEditApply, String> {
     with_core(state, move |core| {
-        core.project(trusted_shell())?.apply_map_edit(
+        core.project(trusted_shell())?.apply_map_edit_with_images(
             map_entity_id,
             descriptor,
             layers,
@@ -1034,6 +1059,7 @@ pub(super) async fn project_apply_map_edit(
             &expected_layers_revision,
             &expected_source_revision,
             link_mutations.unwrap_or_default(),
+            images.unwrap_or_default(),
             request_id.as_deref(),
         )
     })

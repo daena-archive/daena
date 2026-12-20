@@ -55,12 +55,11 @@ tables or isolated ownership systems.
 ### Map canvases
 
 **Maps → Create map → New canvas** opens a pannable board for authoring
-blank vector maps. **Draw a map** opens a 640 × 420 map ready to draw a
+blank maps and [importing files](#canvas-imports). **Draw a map** opens a
+640 × 420 map ready to draw a
 polygon on its first unlocked layer. **Draw frame** lets you drag a custom
 rectangle, name the new map on the board and choose **Edit map**. Standalone
 image and GeoJSON imports and physical generation remain available.
-[Importing into frames](../plans/map-canvas.md#c2-make-imports-part-of-authoring)
-is planned.
 
 Drag empty space to pan, scroll to zoom around the pointer and use **Fit all**
 to recover the overview. Drag a frame to move it or its corner to resize it.
@@ -70,12 +69,12 @@ or press Enter to edit it in the full pane. **Back to canvas** preserves
 completed edits. Finish or cancel a partial shape first. Escape handles
 active tools and selection before returning to the board.
 
-Each new frame starts in local world units with its own positive extent,
+Each blank frame starts in local world units with its own positive extent,
 origin at the lower left, and independent geometry, layers, style and scale.
 The dashed boundary marks the drawable area. Resizing a frame preserves the
 map's aspect ratio and coordinates. Board previews show up to the first 500
-vector features with hidden layers suppressed. Open the map to see all
-details, including labels and images. Board navigation and previews are
+vector features over visible backgrounds, with hidden layers suppressed.
+Open the map to see all shapes and labels. Board navigation and previews are
 temporary. Only the focused frame runs an interactive renderer.
 
 A canvas is a separate entity of type `daena.maps:canvas`. Its version 1
@@ -87,8 +86,8 @@ is a normal [authored vector map](#authored-vector-maps) in Maps.
 
 - **Save canvas and new maps** publishes the listed drafts, their canonical
   sources and the layout together. Before the first save, return to the
-  board to name the canvas and its maps. Linking and attaching images require
-  a saved map. Removal of an unsaved frame is undoable until layout save.
+  board to name the canvas and its maps. Linking requires a saved map.
+  Removal of an unsaved frame is undoable until layout save.
 - **Save layout** checks the layout revision independently of existing map
   revisions. Each saved map uses its own [history and save](#commands-history-and-saving).
   Saving the layout leaves edits to existing maps pending. Leaving with
@@ -98,6 +97,44 @@ is a normal [authored vector map](#authored-vector-maps) in Maps.
   map makes the frame unavailable until restored. Remove the placement and
   save the layout before permanently deleting the map or changing its type.
   Archiving or deleting the canvas leaves the maps in the project.
+
+### Canvas imports
+
+On the board, **Import file** or drop on empty space to create a new frame.
+To add content to an existing map, select its frame and choose **Import
+here**, drop on the frame or use **Import file** inside the editor.
+The preview names the destination. Review one file at a time. Cancelling
+leaves the previous selection and draft intact. The standalone
+[vector import](#authored-vector-maps) retains its read-only base layer.
+
+- **GeoJSON** accepts a nonempty FeatureCollection of points, lines,
+  polygons and their multi-part forms. Every file creates a new editable
+  layer with fresh feature IDs, even when source IDs repeat. Interior rings,
+  names and supported scalar properties survive import. Select **Lock
+  imported layer** for reference geography. The preview shows geometry
+  counts, source bounds and up to 500 incoming features. Unsupported geometry,
+  nested properties or budget violations reject the file as a whole.
+- **PNG, JPEG and passive SVG** become locked backgrounds. A new image frame
+  starts in pixels with a top-left origin and one editable drawing layer.
+  Change opacity or visibility to trace over the image. Unlock a background
+  to adjust its placement or remove it. Backgrounds stay below the vectors.
+- **Placement** leaves an existing map's coordinate space and prior shapes
+  unchanged. A new GeoJSON frame offers local world units or longitude and
+  latitude (EPSG:4326). In an existing frame GeoJSON starts at its original
+  coordinates and an image starts fitted proportionally. Drag in the preview,
+  resize with the handle or enter a positive uniform scale and offsets.
+  **Flip Y** reverses the incoming vector Y axis. For example, fitting
+  north-up districts to a scan may require flipping Y before **Fit to map**.
+  Alignment changes coordinates without performing projection conversion.
+  An extent outside the target map must be adjusted before acceptance.
+- **Undo and save** treat each accepted import as one edit. A new frame
+  can also be undone on the board. Image bytes remain available for redo
+  during the draft. Save publishes referenced images and their map together.
+  Cancelling or discarding a new import creates no project assets. Changing
+  the external file after acceptance has no effect on the draft.
+
+See the [remaining canvas checks](../plans/map-canvas.md#c2-make-imports-part-of-authoring)
+for desktop verification and the proposed menu transition.
 
 ## Core principles
 

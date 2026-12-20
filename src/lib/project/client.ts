@@ -116,6 +116,22 @@ export const project = {
       options: { directory: true, multiple: false, ...(title ? { title } : {}) },
     }),
   pickFile: () => invoke<DialogSelection>("plugin:dialog|open", { options: { directory: false, multiple: false } }),
+  pickCanvasFile: () =>
+    invoke<DialogSelection>("plugin:dialog|open", {
+      options: {
+        directory: false,
+        multiple: false,
+        filters: [{ name: "Map images and GeoJSON", extensions: ["png", "jpg", "jpeg", "svg", "geojson", "json"] }],
+      },
+    }),
+  previewCanvasFile: (sourcePath: string) =>
+    invoke<import("../maps/canvas/imports").ImportFile>("project_preview_canvas_file", { sourcePath }),
+  validateCanvasVectors: (descriptor: unknown, layers: unknown, collection: unknown) =>
+    invoke<import("../maps/native-vector/types").VectorFeatureCollection>("project_validate_canvas_vectors", {
+      descriptor,
+      layers,
+      collection,
+    }),
   pickImageMapFile: () =>
     invoke<DialogSelection>("plugin:dialog|open", {
       options: {
@@ -458,6 +474,7 @@ export const project = {
     expectedLayersRevision: string;
     expectedSourceRevision: string;
     linkMutations?: MapLinkMutation[];
+    images?: import("../maps/canvas/imports").CanvasImage[];
     requestId?: string;
   }) =>
     invoke<MapEditApply>("project_apply_map_edit", {

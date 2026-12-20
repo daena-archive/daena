@@ -1,4 +1,5 @@
 use super::*;
+use base64::{engine::general_purpose::STANDARD, Engine};
 
 pub const ENTITY: &str = "daena.maps:canvas";
 pub const FIELD: &str = "canvasLayout";
@@ -39,6 +40,96 @@ pub struct NewMap {
     pub descriptor: Value,
     pub layers: Value,
     pub collection: Value,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<Image>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Image {
+    pub id: String,
+    pub mime_type: String,
+    pub data: String,
+}
+
+impl Image {
+    pub(crate) fn decode(&self) -> Result<Vec<u8>, CoreError> {
+        check_id(&self.id)?;
+        if self.data.len() > IMAGE_MAX_ENCODED_BYTES.div_ceil(3) * 4 {
+            return Err(invalid("image exceeds the encoded size limit"));
+        }
+        let bytes = STANDARD
+            .decode(&self.data)
+            .map_err(|_| invalid("invalid encoded image"))?;
+        validate_image_source(&bytes, &self.mime_type)?;
+        Ok(bytes)
+    }
+}
+
+/// File selection and native drop both use this read-only path. Keep file
+/// bytes in the editor until the corresponding document is committed.
+pub fn preview_file(path: &Path) -> Result<Value, CoreError> {
+    use std::io::Read;
+    let name = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .ok_or_else(|| invalid("invalid map filename"))?;
+    let mime = match path
+        .extension()
+        .and_then(|s| s.to_str())
+        .map(str::to_ascii_lowercase)
+        .as_deref()
+    {
+        Some("png") => "image/png",
+        Some("jpg" | "jpeg") => "image/jpeg",
+        Some("svg") => "image/svg+xml",
+        Some("json" | "geojson") => VECTOR_MIME,
+        _ => return Err(invalid("Choose PNG, JPEG, passive SVG or GeoJSON")),
+    };
+    let limit = if mime == VECTOR_MIME {
+        VECTOR_MAX_BYTES
+    } else {
+        IMAGE_MAX_ENCODED_BYTES
+    };
+    if !path.is_file() {
+        return Err(invalid("Choose a regular map file"));
+    }
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)
+        .and_then(|f| f.take((limit + 1) as u64).read_to_end(&mut bytes))
+        .map_err(|source| CoreError::Io {
+            operation: "read canvas import",
+            source,
+        })?;
+    if mime == VECTOR_MIME {
+        let collection = vector::import_editable(&bytes)?;
+        return Ok(serde_json::json!({"kind":"geojson","name":name,"collection":collection}));
+    }
+    let image = validate_image_source(&bytes, mime)?;
+    Ok(
+        serde_json::json!({"kind":"image","name":name,"width":image.width,"height":image.height,
+        "image":{"id":Uuid::new_v4().to_string(),"mimeType":mime,"data":STANDARD.encode(bytes)}}),
+    )
+}
+
+/// Revalidate the entire candidate after placement, including existing shapes
+/// and accumulated resource limits, before recording an undoable edit.
+pub fn validate_vectors(
+    descriptor: Value,
+    layers: Value,
+    collection: Value,
+) -> Result<Value, CoreError> {
+    let space = vector::VectorSpace::from_descriptor_value(&descriptor);
+    let known = vector::layer_ids_from_layers_field(&layers);
+    if layers["layers"]
+        .as_array()
+        .is_none_or(|all| all.len() > VECTOR_MAX_LAYERS)
+    {
+        return Err(invalid("layers exceeds the map limit"));
+    }
+    let bytes = serde_json::to_vec(&collection).map_err(|e| invalid(e.to_string()))?;
+    let canonical = vector::canonicalize_committed_with_space(&bytes, &known, &space)?;
+    vector::parse_strict_json(&canonical)
 }
 
 pub(crate) fn check_id(id: &str) -> Result<(), CoreError> {

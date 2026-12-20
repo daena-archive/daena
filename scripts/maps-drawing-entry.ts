@@ -8,3 +8,4 @@ export { default as Editor } from "../src/lib/maps/native-vector/NativeVectorMap
 export { NativeVectorSession } from "../src/lib/maps/native-vector/session";
 export { project } from "../src/lib/project/client";
 export { default as Canvas } from "../src/lib/maps/canvas/MapCanvas.svelte";
+export { Webview } from "@tauri-apps/api/webview";

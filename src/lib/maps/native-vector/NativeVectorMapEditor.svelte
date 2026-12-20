@@ -60,6 +60,7 @@ import {
   type MapLabelV2,
   type MapStyleV2,
 } from "../../../../packages/plugin-sdk/src/maps";
+import { imageBytes, referencedImages, type ImportPlan, type CanvasImage } from "../canvas/imports";
 import NativeVectorImporter from "./NativeVectorImporter.svelte";
 import LayerShapes from "./LayerShapes.svelte";
 import type { SketchProgress } from "../openlayers/interaction-manager";
@@ -253,6 +254,10 @@ let {
   focused?: boolean;
   frame?: {
     canvasName: string;
+    images: () => CanvasImage[];
+    committed: () => void;
+    importFile: () => void;
+    positionImage: (file: import("../canvas/imports").BackgroundPlacement) => void;
     draft?: CommandStack;
     preview: (document: import("../editor").MapDocument) => void;
     save: () => Promise<boolean>;
@@ -487,9 +492,11 @@ const overlayAuthoring = $derived.by((): AtlasOverlayAuthoring | null => {
     save,
   };
 });
-const listedRasters = $derived(
-  commandStack ? listedBackgrounds(commandStack.document) : backgroundsFromDescriptor(mapField?.value),
-);
+const listedRasters = $derived.by(() => {
+  // A command mutates the stack in place. Each sync publishes a fresh layer snapshot.
+  void layers;
+  return commandStack ? listedBackgrounds(commandStack.document) : backgroundsFromDescriptor(mapField?.value);
+});
 const unitsLabel = $derived(measurementSummary(coordinateSpace));
 const snapEnabled = $derived(commandStack ? snapEnabledFromDescriptor(commandStack.document.descriptor) : true);
 const selectedOpFeatures = $derived(
@@ -1778,6 +1785,29 @@ function mountEditor() {
   publish("ready", { liveEditors: liveMapAdapterCount(), renderer: "openlayers" });
 }
 
+export function importTarget() {
+  return frame && !busy && !loadFailed && commandStack ? commandStack.document : null;
+}
+
+async function decodeStaged(image: CanvasImage) {
+  const decoded = await decodeRasterBytes(imageBytes(image), image.mimeType, loadGeneration);
+  if (!decoded) throw Error("The destination map changed while decoding.");
+  rasterAssets = new Map(rasterAssets).set(image.id, decoded);
+}
+
+export async function applyImport(plan: ImportPlan) {
+  if (physicalTask()) throw Error("Finish the current task before importing.");
+  if (!commandStack || plan.base !== importTarget()) throw Error("The destination changed. Reopen the import preview.");
+  if (plan.image) await decodeStaged(plan.image);
+  if (plan.base !== importTarget()) throw Error("The destination changed while loading the image.");
+  editor?.clearSelection();
+  dispatchCommand(plan.command);
+  if (plan.layerId) {
+    switchLayer(plan.layerId);
+    setTool("select");
+  }
+}
+
 async function load() {
   if (!mapId) return;
   const generation = ++loadGeneration;
@@ -1799,6 +1829,8 @@ async function load() {
   featureLinks = new Map();
   try {
     if (frame?.draft) {
+      for (const image of frame.images()) await decodeStaged(image);
+      if (generation !== loadGeneration) return;
       commandStack = frame.draft;
       activeLayerId = commandStack.document.layers.find(layerAcceptsEdits)?.id ?? null;
       loaded = cloneCollection(commandStack.document.collection);
@@ -1980,6 +2012,7 @@ async function reloadSavedMap() {
     clearLandmassSelection();
     cancelGeometryPreview();
     commandStack = null;
+    frame?.committed();
     canUndo = canRedo = false;
     applyEditorEvent({ type: "reload" });
     await load();
@@ -2044,8 +2077,10 @@ async function save(): Promise<boolean> {
       expectedLayersRevision: layersField.revision,
       expectedSourceRevision: sourceAsset.revision,
       linkMutations: document.linkMutations ?? [],
+      images: frame ? referencedImages(document, frame.images()) : undefined,
     });
     if (generation !== saveGeneration) return false;
+    frame?.committed();
     mapField = applied.map;
     layersField = applied.layers;
     layersFieldRevision = applied.layers.revision;
@@ -3176,6 +3211,13 @@ onMount(() => {
       onBack={() => void requestBack()}
       actionsLabel={physicalMap ? "Physical map actions" : "Vector drawing tools"}>
       <div class="header-actions" data-workspace-topbar-actions>
+        {#if frame}
+          <button
+            type="button"
+            class="quiet-button small"
+            disabled={busy || !!sketch || loadFailed}
+            onclick={frame.importFile}>Import file</button>
+        {/if}
         {#if !physicalMap}
           <button
             type="button"
@@ -3488,13 +3530,14 @@ onMount(() => {
                       aria-expanded={creatingOverlay}
                       onclick={() => (creatingOverlay = !creatingOverlay)}>Overlay</button>
                   {/if}
-                  <button
-                    type="button"
-                    class="quiet-button small"
-                    disabled={!!frame?.draft || physicalMap || busy || rasterLayerCount >= IMAGE_MAX_RASTER_LAYERS}
-                    onclick={() => void addRasterLayer()}>
-                    {physicalMap ? "Add raster layer" : "PNG layer"}
-                  </button>
+                  {#if !frame}
+                    <button
+                      type="button"
+                      class="quiet-button small"
+                      disabled={physicalMap || busy || rasterLayerCount >= IMAGE_MAX_RASTER_LAYERS}
+                      onclick={() => void addRasterLayer()}>
+                      {physicalMap ? "Add raster layer" : "PNG layer"}
+                    </button>{/if}
                   <button
                     type="button"
                     class="ghost-btn small"
@@ -3941,8 +3984,9 @@ onMount(() => {
                     <button
                       type="button"
                       class="quiet-button small"
-                      disabled={!!frame?.draft || busy || listedRasters.length >= IMAGE_MAX_RASTER_LAYERS}
-                      onclick={() => void addRaster()}>Add image</button>
+                      disabled={busy || !!sketch || listedRasters.length >= IMAGE_MAX_RASTER_LAYERS}
+                      onclick={() => (frame ? frame.importFile() : void addRaster())}
+                      >{frame ? "Import file" : "Add image"}</button>
                     <button type="button" class="quiet-button small" onclick={() => editor?.fitExtent()}>Fit</button>
                     <button type="button" class="quiet-button small" onclick={() => editor?.actualPixels()}
                       >Actual pixels</button>
@@ -3985,15 +4029,30 @@ onMount(() => {
                               >{#if raster.visible}<Eye size={14} strokeWidth={1.8} />{:else}<EyeOff
                                   size={14}
                                   strokeWidth={1.8} />{/if}</button>
-                            <button
-                              type="button"
-                              class="mini-icon"
-                              aria-label={`Replace ${raster.name}`}
-                              onclick={() => void replaceRaster(raster)}
-                              ><ImageIcon size={14} strokeWidth={1.8} /></button>
+                            {#if frame}
+                              <button
+                                type="button"
+                                class="mini-icon"
+                                aria-label={`${raster.locked ? "Unlock" : "Lock"} ${raster.name}`}
+                                title="Lock position and prevent removal"
+                                onclick={() =>
+                                  dispatchCommand(
+                                    replaceBackgroundCommand(raster.id, { ...raster, locked: !raster.locked }, raster),
+                                  )}>
+                                {#if raster.locked}<Lock size={14} />{:else}<LockOpen size={14} />{/if}
+                              </button>
+                            {:else}
+                              <button
+                                type="button"
+                                class="mini-icon"
+                                aria-label={`Replace ${raster.name}`}
+                                onclick={() => void replaceRaster(raster)}
+                                ><ImageIcon size={14} strokeWidth={1.8} /></button>
+                            {/if}
                             <button
                               type="button"
                               class="mini-icon danger"
+                              disabled={!!frame && raster.locked}
                               aria-label={`Remove ${raster.name}`}
                               onclick={() => removeRaster(raster)}><Trash2 size={14} strokeWidth={1.8} /></button>
                             <button
@@ -4032,6 +4091,24 @@ onMount(() => {
                             <span class="layer-menu-meta"
                               >{raster.visible ? "Visible" : "Hidden"} · {Math.round(raster.opacity * 100)}%</span>
                           </div>
+                        {/if}
+                        {#if frame && !raster.locked}
+                          {@const asset = rasterAssets.get(raster.assetId)}
+                          {#if asset}
+                            <button
+                              class="quiet-button small"
+                              type="button"
+                              disabled={busy || !!sketch}
+                              onclick={() =>
+                                frame?.positionImage({
+                                  kind: "position",
+                                  ref: raster,
+                                  name: raster.name,
+                                  width: asset.width,
+                                  height: asset.height,
+                                  url: asset.url,
+                                })}>Adjust placement</button>
+                          {/if}
                         {/if}
                         <label class="detail-range small">
                           <span>Opacity</span>

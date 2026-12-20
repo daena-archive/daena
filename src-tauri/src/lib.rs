@@ -884,6 +884,8 @@ pub fn run() {
             project_duplicate_map_raster_asset,
             project_import_vector_map_file,
             project_save_map_canvas,
+            project_preview_canvas_file,
+            project_validate_canvas_vectors,
             project_accept_vector_map,
             project_physical_generate,
             project_physical_status,

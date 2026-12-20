@@ -4,7 +4,7 @@ import { pathToFileURL } from "node:url";
 import { Window } from "happy-dom";
 import { build } from "vite";
 import { svelte } from "@sveltejs/vite-plugin-svelte";
-import { mockIPC, clearMocks } from "@tauri-apps/api/mocks";
+import { mockIPC, clearMocks, mockWindows } from "@tauri-apps/api/mocks";
 
 const root = resolve(import.meta.dirname, "..");
 const outDir = resolve(root, "node_modules/.cache/maps-drawing");
@@ -26,8 +26,33 @@ for (const key of Object.getOwnPropertyNames(window)) {
   if (!(key in globalThis)) Object.defineProperty(globalThis, key, { configurable: true, get: () => window[key] });
 }
 mockIPC(async () => null, { shouldMockEvents: true });
-const { mount, unmount, Editor, Canvas, NativeVectorSession, OlMap, Draw, Modify, Select, Translate, project } =
-  await import(pathToFileURL(resolve(outDir, "drawing.js")).href);
+mockWindows("main");
+const {
+  mount,
+  unmount,
+  Webview,
+  Editor,
+  Canvas,
+  NativeVectorSession,
+  OlMap,
+  Draw,
+  Modify,
+  Select,
+  Translate,
+  project,
+} = await import(pathToFileURL(resolve(outDir, "drawing.js")).href);
+let drop;
+Webview.prototype.onDragDropEvent = async (handler) => {
+  drop = handler;
+  return () => {
+    if (drop === handler) drop = undefined;
+  };
+};
+const dropOn = async (target) => {
+  document.elementFromPoint = () => target;
+  drop({ payload: { type: "drop", paths: ["Districts.geojson"], position: { x: 100, y: 80 } } });
+  await update();
+};
 let map;
 const viewport = OlMap.prototype.getViewport;
 OlMap.prototype.getViewport = function () {
@@ -339,6 +364,152 @@ try {
   await click("Undo");
   await click("Back to canvas");
   assert.equal(session.current.isDirty(), false);
+
+  // The native reader already assigned new identities to the selected file.
+  const vectorFile = () => {
+    const layerId = crypto.randomUUID();
+    return {
+      kind: "geojson",
+      name: "Districts.geojson",
+      collection: {
+        type: "FeatureCollection",
+        features: [
+          {
+            type: "Feature",
+            id: crypto.randomUUID(),
+            geometry: {
+              type: "Polygon",
+              coordinates: [
+                [
+                  [10, 10],
+                  [60, 10],
+                  [60, 40],
+                  [10, 10],
+                ],
+              ],
+            },
+            properties: {
+              daena: {
+                name: "Port",
+                semanticType: "region",
+                layerId,
+                style: null,
+                label: null,
+                custom: { port: true },
+              },
+            },
+          },
+          {
+            type: "Feature",
+            id: crypto.randomUUID(),
+            geometry: { type: "Point", coordinates: [20, 20] },
+            properties: {
+              daena: { name: "Market", semanticType: "marker", layerId, style: null, label: null, custom: {} },
+            },
+          },
+        ],
+      },
+    };
+  };
+  project.pickCanvasFile = async () => "Districts.geojson";
+  project.previewCanvasFile = async () => vectorFile();
+  project.validateCanvasVectors = async (_desc, _layers, collection) => collection;
+  const modalClick = async (label) => {
+    const dialog = document.querySelector("dialog[open]");
+    const button = [...dialog.querySelectorAll("button")].find((b) => b.textContent.trim() === label);
+    assert(button && !button.disabled, label + " unavailable: " + dialog.textContent);
+    button.click();
+    await update();
+  };
+  await dropOn(button("Select Map 1"));
+  assert.match(document.querySelector("dialog").textContent, /Map 1/);
+  await modalClick("Cancel");
+  assert.equal(session.current.isDirty(), false);
+  await click("Import here");
+  assert.match(document.querySelector("dialog").textContent, /Map 2/);
+  await modalClick("Cancel");
+  assert.equal(session.current.isDirty(), false);
+  await click("Import here");
+  await modalClick("Add layer");
+  const visibleEditor = () => document.querySelector(".focused-frame:not([hidden])");
+  assert.match(visibleEditor().textContent, /Districts/);
+  await click("Undo");
+  assert.equal(visibleEditor().querySelectorAll(".layer-card").length, 1);
+  assert.equal(session.current.isDirty(), false);
+  await click("Redo");
+  assert.equal(visibleEditor().querySelectorAll(".layer-card").length, 2);
+  await click("Import file");
+  await modalClick("Add layer");
+  assert.equal(visibleEditor().querySelectorAll(".layer-card").length, 3);
+  await click("Undo");
+  await click("Back to canvas");
+  assert.equal(document.querySelectorAll(".paper path").length, 4);
+  await unmount(app);
+
+  app = mount(Canvas, { target: document.body, props });
+  await update();
+  await click("Import file");
+  await modalClick("Cancel");
+  assert.equal(session.current.isDirty(), false);
+  await dropOn(document.querySelector('[aria-label="Canvas frames"]'));
+  assert.match(document.querySelector("dialog").textContent, /New frame/);
+  await modalClick("Create frame");
+  assert.equal(document.querySelectorAll(".paper path").length, 2);
+  await click("Edit map");
+  await click("Import file");
+  const checks = document.querySelectorAll("dialog input[type=checkbox]");
+  checks[checks.length - 1].click();
+  await update();
+  await modalClick("Add layer");
+  await click("Back to canvas");
+  await click("Import file");
+  const select = document.querySelector("dialog select");
+  select.value = "geographic";
+  select.dispatchEvent(new window.Event("change", { bubbles: true }));
+  await update();
+  await modalClick("Create frame");
+  // The fixture doesn't decode raster pixels. Board previews still use real blob URLs.
+  project.previewCanvasFile = async () => ({
+    kind: "image",
+    name: "Scan.png",
+    width: 600,
+    height: 400,
+    image: {
+      id: crypto.randomUUID(),
+      mimeType: "image/png",
+      data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=",
+    },
+  });
+  await click("Import file");
+  await modalClick("Create frame");
+  assert.equal(document.querySelectorAll(".paper image").length, 1);
+  await click("Undo layout");
+  assert.equal(document.querySelectorAll(".paper image").length, 0);
+  await click("Redo layout");
+  assert.equal(document.querySelectorAll(".paper image").length, 1);
+  project.saveMapCanvas = async (input) => {
+    batch = input;
+    return { revision: "r3" };
+  };
+  await click("Save canvas and new maps");
+  const [local, world, scan] = batch.newMaps;
+  assert.equal(batch.layout.frames[0].x, 100);
+  assert.equal(batch.layout.frames[0].y, 80);
+  assert.equal(local.layers.layers.length, 2);
+  assert.equal(local.layers.layers[0].locked, false);
+  assert.equal(local.layers.layers[1].locked, true);
+  assert.equal(local.collection.features.length, 4);
+  assert.equal(new Set(local.collection.features.map((f) => f.id)).size, 4);
+  assert.equal(
+    local.collection.features.find((f) => f.properties.daena.name === "Port").properties.daena.custom.port,
+    true,
+  );
+  assert.equal(world.descriptor.coordinateSpace.kind, "geographic");
+  assert.deepEqual(scan.descriptor.coordinateSpace.extent, [0, 0, 600, 400]);
+  assert.equal(scan.descriptor.coordinateSpace.origin, "top-left");
+  assert.equal(scan.descriptor.backgrounds[0].locked, true);
+  assert.equal(scan.descriptor.backgrounds[0].assetId, scan.images[0].id);
+  assert.equal(scan.layers.layers[0].locked, false);
 } finally {
   await unmount(app);
   clearMocks();

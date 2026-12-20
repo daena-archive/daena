@@ -1,12 +1,10 @@
 # Map Canvas
 
-The [current canvas](../maps/MAPS.md#map-canvases) supports blank maps in
-independent frames. The remaining proposal is to keep **Generate physical
-world** and replace **Import
-vector map** and **Import image map** with **New canvas** in both Create map
-menus. A canvas is an infinite board with independent map frames. Imported
-GeoJSON becomes editable on a new layer by default. Authors can lock it.
-The [current Maps contract](../maps/MAPS.md) applies until each change ships.
+The [current canvas](../maps/MAPS.md#map-canvases) supports independent frames,
+blank maps and [image and editable GeoJSON imports](../maps/MAPS.md#canvas-imports).
+The remaining proposal is to keep **Generate physical world** and replace
+**Import vector map** and **Import image map** with **New canvas** in both
+Create map menus after desktop verification.
 
 ## The first map an author should be able to make
 
@@ -213,8 +211,8 @@ such as overview and detail remain explicit author choices.
 
 ## Delivery and acceptance
 
-Keep today's two import actions reachable until Canvas supports both
-workflows. Verify each step in a disposable project before switching menus.
+Keep both standalone import actions reachable. Verify each workflow in a
+disposable project before switching menus.
 
 ### C0. Check the current editor and prototype the first edit
 
@@ -267,10 +265,13 @@ editor and frame panels before committing to the final workspace.
   layer and verify its links survive. Try a legacy base copy. Test a
   locked target, layer deletion with linked shapes, simultaneous selections
   across layers and keyboard-only recovery from a mistaken edit.
-- [ ] Add native file selection and drop previews for images and editable
-  GeoJSON on empty space and within a frame. Use the same validation and
-  placement rules for both entry points. Keep staged image data recoverable
-  for redo and release it on discard.
+- [x] Add [file selection and drop previews](../maps/MAPS.md#canvas-imports)
+  on empty space and within a frame. Use shared validation and placement,
+  retain staged images for redo and release them on discard.
+- [ ] Verify the native picker and OS file drops in the packaged app. Test
+  both a new frame and a selected frame, including high-DPI displays and
+  split panes. Check that a cancelled or late file stays out of other maps
+  and that discarded images leave no project assets.
 - [ ] Complete the North Coast example in both import orders. Try a polygon
   with a hole, mixed point and line features, repeated IDs, nested properties,
   oversize data, an unsafe SVG and cancelled alignment. Verify lock, edit,

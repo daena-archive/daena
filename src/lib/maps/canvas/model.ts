@@ -1,5 +1,10 @@
 import { CommandStack, createMapDocument, encodeLayersField, newVectorLayer, type MapDocument } from "../editor";
-import { DEFAULT_WORLD_SPACE } from "../editor/coordinate-space";
+import type { CanvasImage } from "./imports";
+import {
+  DEFAULT_WORLD_SPACE,
+  backgroundsFromDescriptor,
+  coordinateSpaceFromDescriptor,
+} from "../editor/coordinate-space";
 import type { VectorFeature } from "../native-vector/types";
 
 export type Rect = { x: number; y: number; width: number; height: number };
@@ -13,11 +18,12 @@ export type CanvasSave = {
   newMaps: ReturnType<typeof mapInput>[];
 };
 
-export function mapInput(id: string, name: string, { document }: CommandStack) {
+export function mapInput(id: string, name: string, { document }: CommandStack, images: CanvasImage[] = []) {
   return {
     id,
     name,
     descriptor: document.descriptor,
+    images,
     collection: document.collection,
     layers: encodeLayersField(document),
   };
@@ -80,8 +86,21 @@ function path(geometry: VectorFeature["geometry"], radius: number) {
 }
 
 // Bounded, non-interactive outlines. No OpenLayers instance or editable source.
-export function preview({ descriptor, collection, layers }: MapDocument) {
-  const [x, y, right, top] = (descriptor.coordinateSpace as { extent: number[] }).extent;
+export function preview(
+  { descriptor, collection, layers }: MapDocument,
+  urls: ReadonlyMap<string, string> = new Map(),
+) {
+  const space = coordinateSpaceFromDescriptor(descriptor);
+  const [x, y, right, top] = space.extent;
+  const down = space.kind === "image";
+  const images = backgroundsFromDescriptor(descriptor)
+    .sort((a, b) => a.order - b.order)
+    .flatMap((bg) => {
+      const url = urls.get(bg.assetId);
+      if (!url || !bg.visible) return [];
+      const [left, min, right, max] = bg.extent;
+      return [{ url, x: left, y: down ? min : -max, width: right - left, height: max - min, opacity: bg.opacity }];
+    });
   const byId = new Map(layers.map((layer) => [layer.id, layer]));
   const paths = collection.features
     .slice(0, 500)
@@ -101,5 +120,11 @@ export function preview({ descriptor, collection, layers }: MapDocument) {
       ];
     })
     .sort((a, b) => a.order - b.order);
-  return { paths, viewBox: [x, -top, right - x, top - y].join(" "), limited: collection.features.length > 500 };
+  return {
+    paths,
+    images,
+    down,
+    viewBox: [x, down ? y : -top, right - x, top - y].join(" "),
+    limited: collection.features.length > 500,
+  };
 }

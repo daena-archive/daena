@@ -1508,6 +1508,17 @@ pub fn validate_image_map_content(
                         &known,
                     )?;
                 }
+                for bg in &descriptor.backgrounds {
+                    if Some(&bg.asset_id) != descriptor.preview_asset_id.as_ref() {
+                        let (_, mime) = owned_map_asset(
+                            connection,
+                            &entity_id,
+                            &bg.asset_id,
+                            "background.assetId",
+                        )?;
+                        validate_image_source(&load_asset(&bg.asset_id)?, &mime)?;
+                    }
+                }
                 if let Some(preview_id) = descriptor.preview_asset_id.as_deref() {
                     let preview_bytes = load_asset(preview_id)?;
                     let (_, mime) =

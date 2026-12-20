@@ -9,6 +9,7 @@ export type MapCommandKind =
   | "MoveFeaturesToLayer"
   | "SetFeatureMetadata"
   | "CreateLayer"
+  | "ImportLayer"
   | "DuplicateLayer"
   | "DeleteLayer"
   | "RenameLayer"

@@ -1,4 +1,5 @@
 <script lang="ts">
+import MapPreview from "./MapPreview.svelte";
 import { Maximize, Minus, Plus, Pencil, Trash2, PanelsTopLeft } from "@lucide/svelte";
 import { clamp, dimension, position, fit, type Frame, type Camera, type Rect, type preview } from "./model";
 type Item = Frame & {
@@ -18,6 +19,7 @@ let {
   edit,
   remove,
   change,
+  importHere,
 }: {
   items: Item[];
   selected: string;
@@ -25,6 +27,7 @@ let {
   add: (rect: Rect) => void;
   edit: (frame: Frame) => void;
   remove: (frame: Frame) => void;
+  importHere: (id: string) => void;
   change: (frames: Frame[]) => void;
 } = $props();
 
@@ -41,6 +44,13 @@ let drag = $state.raw<{
 let ghost = $state.raw<Rect>();
 const current = $derived(items.find((f) => f.id === selected));
 const grid = $derived(24 * 2 ** (Math.log2(camera.scale) % 1));
+export function dropPosition(clientX: number, clientY: number) {
+  const box = board.getBoundingClientRect();
+  return {
+    x: position((clientX - box.left - camera.x) / camera.scale),
+    y: position((clientY - box.top - camera.y) / camera.scale),
+  };
+}
 export function fitAll() {
   camera = fit(items, board.clientWidth, board.clientHeight);
 }
@@ -176,20 +186,9 @@ function nudge(event: KeyboardEvent, frame: Frame, resize = false) {
           onkeydown={(event) => nudge(event, item)}>
           <span class="caption"
             >{item.map.name}{item.map.draft || item.map.session.current?.isDirty() ? " •" : ""}</span>
-          {#if image?.paths.length}
+          {#if image && (image.paths.length || image.images.length)}
             <svg viewBox={image.viewBox} aria-hidden="true" width="100%" height="100%">
-              <g transform="scale(1,-1)" fill-rule="evenodd">
-                {#each image.paths as path}
-                  <path
-                    d={path.d}
-                    fill={path.fill}
-                    fill-opacity={path.style.fillOpacity}
-                    opacity={path.opacity}
-                    stroke={path.style.stroke}
-                    stroke-width={path.style.strokeWidth}
-                    vector-effect="non-scaling-stroke" />
-                {/each}
-              </g>
+              <MapPreview {image} />
             </svg>
           {:else if active}
             <span class="hint">{item.map.unavailable ? "Map unavailable" : "Double-click to edit"}</span>
@@ -212,7 +211,7 @@ function nudge(event: KeyboardEvent, frame: Frame, resize = false) {
     <div class="empty">
       <PanelsTopLeft size={38} strokeWidth={1.4} />
       <strong>Start your first map</strong>
-      <span>Choose Draw a map or drag a custom frame with Draw frame.</span>
+      <span>Draw a map or drop an image or GeoJSON file here.</span>
     </div>
   {/if}
   <div class="controls">
@@ -222,6 +221,7 @@ function nudge(event: KeyboardEvent, frame: Frame, resize = false) {
       <span>{ghost?.width ?? current.width} × {ghost?.height ?? current.height}</span>
       <button class="edit" disabled={current.map.unavailable} onclick={() => edit(current)}
         ><Pencil size={14} />Edit map</button>
+      <button disabled={current.map.unavailable} onclick={() => importHere(current.mapId)}>Import here</button>
       <button
         title={current.map.draft ? "Remove draft from canvas" : "Remove frame and keep saved map"}
         aria-label="Remove frame"

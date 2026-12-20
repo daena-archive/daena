@@ -1481,13 +1481,46 @@ pub fn canonicalize_imported_base_with_space(
     bytes: &[u8],
     space: &VectorSpace,
 ) -> Result<Vec<u8>, CoreError> {
+    import_collection(bytes, space, None)
+}
+
+/// Read external IDs as untrusted input. Every import gets a fresh layer and
+/// fresh feature identities, even if the same file is added twice.
+pub fn import_editable(bytes: &[u8]) -> Result<Value, CoreError> {
+    let layer = Uuid::new_v4().to_string();
+    let space = VectorSpace::Planar {
+        extent: [-1e7, -1e7, 1e7, 1e7],
+        is_image: false,
+    };
+    let encoded = import_collection(bytes, &space, Some(&layer))?;
+    let canonical = canonicalize_committed_with_space(&encoded, &BTreeSet::from([layer]), &space)?;
+    parse_strict_json(&canonical)
+}
+
+fn import_collection(
+    bytes: &[u8],
+    space: &VectorSpace,
+    layer: Option<&str>,
+) -> Result<Vec<u8>, CoreError> {
     let value = parse_strict_json(bytes)?;
-    let object = object_keys(&value, "$", &["type", "features"])?;
+    let keys: &[&str] = if layer.is_some() {
+        &["type", "features", "bbox"]
+    } else {
+        &["type", "features"]
+    };
+    let object = object_keys(&value, "$", keys)?;
     require_type(object, "$", "FeatureCollection")?;
     let features = object
         .get("features")
         .and_then(Value::as_array)
         .ok_or_else(|| fail(CODE_SOURCE_INVALID, "$.features", "must be an array"))?;
+    if layer.is_some() && features.is_empty() {
+        return Err(fail(
+            CODE_SOURCE_INVALID,
+            "$.features",
+            "no features to import",
+        ));
+    }
     if features.len() > VECTOR_MAX_FEATURES {
         return Err(fail(
             CODE_LIMIT,
@@ -1516,10 +1549,12 @@ pub fn canonicalize_imported_base_with_space(
             &format!("{path}.geometry"),
             space,
         )?;
-        if !matches!(
-            geometry,
-            Geometry::Polygon { .. } | Geometry::MultiPolygon(_)
-        ) {
+        if layer.is_none()
+            && !matches!(
+                geometry,
+                Geometry::Polygon { .. } | Geometry::MultiPolygon(_)
+            )
+        {
             return Err(fail(
                 CODE_SOURCE_INVALID,
                 &format!("{path}.geometry"),
@@ -1551,8 +1586,14 @@ pub fn canonicalize_imported_base_with_space(
         let custom = parse_custom_properties(properties.as_ref(), &format!("{path}.properties"))?;
         parsed.push(Feature {
             id: Uuid::new_v4().to_string(),
-            layer_id: "base".into(),
-            semantic_type: "land".into(),
+            layer_id: layer.unwrap_or("base").into(),
+            semantic_type: match (&geometry, layer) {
+                (_, None) => "land",
+                (Geometry::Point(_) | Geometry::MultiPoint(_), _) => "marker",
+                (Geometry::LineString(_) | Geometry::MultiLineString(_), _) => "route",
+                _ => "region",
+            }
+            .into(),
             name,
             style: None,
             label: None,
@@ -2258,13 +2299,13 @@ mod tests {
     }
 
     #[test]
-    fn imported_base_strips_ids_and_properties() {
+    fn imported_base_replaces_ids_and_keeps_scalar_properties() {
         let input = serde_json::json!({
             "type": "FeatureCollection",
             "features": [{
                 "type": "Feature",
                 "id": "018f89ec-25fc-7816-8b47-6f80905f2869",
-                "properties": {"name": "Continent"},
+                "properties": {"name": "Continent", "population": 420},
                 "geometry": {
                     "type": "Polygon",
                     "coordinates": [[[0.0,0.0],[2.0,0.0],[2.0,2.0],[0.0,2.0],[0.0,0.0]]]
@@ -2276,7 +2317,11 @@ mod tests {
         let feature = &value["features"][0];
         assert_eq!(feature["properties"]["daena"]["layerId"], "base");
         assert_eq!(feature["properties"]["daena"]["semanticType"], "land");
-        assert_eq!(feature["properties"]["daena"]["name"], Value::Null);
+        assert_eq!(feature["properties"]["daena"]["name"], "Continent");
+        assert_eq!(
+            feature["properties"]["daena"]["custom"],
+            serde_json::json!({"population":420})
+        );
         assert_ne!(feature["id"], "018f89ec-25fc-7816-8b47-6f80905f2869");
         assert!(canonicalize_imported_base(
             &serde_json::to_vec(&serde_json::json!({

@@ -629,7 +629,7 @@ export class LocationStore {
   writingEditablePosted: boolean | null = null;
 
   // Map editor session. The project-wide saved-map list stays on the page.
-  mapsEditorMode = $state<"vector" | "physical">("vector");
+  mapsEditorMode = $state<"vector" | "physical" | "canvas">("vector");
   mapsVectorStart = $state<"import" | "geojson">("geojson");
   mapProviderMenuOpen = $state<"header" | "empty" | null>(null);
   mapsEditorKey = $state("welcome");
@@ -2760,13 +2760,14 @@ export class LocationStore {
     if (this.section === "language" && !(await this.canLeaveLanguageSection())) return;
     if (item.renderer === "maps") {
       if (!(await this.ctx.dismissSettings())) return;
-      const mapId = this.currentMapId();
+      const canvas = this.selected?.entity_type === "daena.maps:canvas" ? this.selected : null;
+      const mapId = canvas?.id ?? this.currentMapId();
       if (this.sandboxView?.renderer === "maps") {
         const mapsWelcome = this.sandboxView.view === null;
         if ((mapId === null && mapsWelcome) || (mapId !== null && !mapsWelcome)) return;
       }
       if (!(await this.leavePluginView())) return;
-      if (mapId) this.mapsEditorMode = "vector";
+      if (mapId) this.mapsEditorMode = canvas ? "canvas" : "vector";
       this.clearMapFocus();
       this.ctx.recordShellDeparture(departure);
       this.projectHomeOpen = false;
@@ -3608,10 +3609,14 @@ export class LocationStore {
 
   // ---- Map editor session ------------------------------------------------------------------------------------
 
+  private mapSessionKey() {
+    return this.mapsEditorMode === "canvas" ? this.mapsEditorKey : this.currentMapId();
+  }
+
   hasDirtyMap() {
     const draft = this.physicalDraft?.();
     if (draft?.preview || draft?.creating) return true;
-    const id = this.currentMapId();
+    const id = this.mapSessionKey();
     return Boolean(
       id &&
       this.sandboxView?.renderer === "maps" &&
@@ -3639,11 +3644,12 @@ export class LocationStore {
       const current = read();
       return discard && this.physicalDraft === read && !current.creating && current.preview === preview;
     }
-    const mapId = this.currentMapId();
+    const mapId = this.mapSessionKey();
     if (!mapId || !this.hasDirtyMap()) return true;
     const session = this.vectorSession.current;
+    if (session?.saving?.()) return false;
     const pending = this.mapPickPending ? "location pick" : session?.pendingTask?.();
-    const unchanged = () => this.vectorSession.current === session && this.currentMapId() === mapId;
+    const unchanged = () => this.vectorSession.current === session && this.mapSessionKey() === mapId;
     if (pending && !session?.isDirty() && this.mapSaveStates[mapId]?.status !== "dirty") {
       const discard = await this.ctx.confirmDialog({
         title: "Leave the map?",
@@ -3655,10 +3661,13 @@ export class LocationStore {
       return discard && unchanged() && !session?.isDirty();
     }
     const choice = await this.ctx.saveDiscardDialog(
-      "Save changes to this map before leaving?",
-      pending
-        ? `Only completed edits can be saved. Leaving discards the ${pending}. Cancel to finish it first.`
-        : "Discard removes all unsaved map edits. Cancel to keep editing.",
+      this.mapsEditorMode === "canvas"
+        ? "Save changes before leaving the canvas?"
+        : "Save changes to this map before leaving?",
+      session?.changes?.() ??
+        (pending
+          ? `Only completed edits can be saved. Leaving discards the ${pending}. Cancel to finish it first.`
+          : "Discard removes all unsaved map edits. Cancel to keep editing."),
     );
     if (!unchanged()) return false;
     if (choice !== "save") return choice === "discard";
@@ -3727,7 +3736,7 @@ export class LocationStore {
     this.mapReconcileNotice = "";
   }
 
-  async createMap(provider: "image" | "vector" | "physical" = "physical") {
+  async createMap(provider: "image" | "vector" | "physical" | "canvas" = "physical") {
     if (this.ctx.projectDiagnostics.length > 0) return;
     try {
       if (!(await this.flushAutoSave())) return;
@@ -3740,7 +3749,7 @@ export class LocationStore {
       this.ctx.recordShellDeparture(departure);
       // A file picker is provisional. Keep the current map and its details
       // until oncreated replaces them, including across a canceled import.
-      if (provider === "physical" || !this.currentMapId()) {
+      if (provider === "physical" || provider === "canvas" || !this.currentMapId()) {
         this.selected = null;
         this.fields = {};
         this.relationships = [];
@@ -3753,7 +3762,7 @@ export class LocationStore {
       this.loreWikiOpen = false;
       this.section = "maps";
       // Draft editor: no map entity until the native editor accepts/creates one.
-      this.mapsEditorMode = provider === "physical" ? "physical" : "vector";
+      this.mapsEditorMode = provider === "physical" || provider === "canvas" ? provider : "vector";
       this.mapsVectorStart = provider === "image" ? "import" : "geojson";
       this.mapsEditorKey = `draft-${Date.now()}`;
       this.sandboxView = { plugin: mapView.plugin, view: mapView.view, renderer: "maps" };
@@ -3999,7 +4008,7 @@ export class LocationStore {
   }
 
   async openSelectedMapEditor() {
-    if (!this.selected || this.selected.entity_type !== "daena.maps:world-map") return;
+    if (!this.selected || (!this.currentMapId() && this.selected.entity_type !== "daena.maps:canvas")) return;
     const mapsView = this.ctx.mapsNavigationItem();
     if (!mapsView) {
       this.ctx.setError("The Maps integration is not available.");

@@ -2877,6 +2877,39 @@ for (const section of ["language", "lore"]) {
     fixture.store.destroy();
   }
 
+  // A new canvas has no entity until save. Changing its selection on first
+  // save must neither lose the draft nor invalidate the departure guard.
+  {
+    const { store, ctx } = createFixture();
+    ctx.mapsNavigationItem = () => ({ renderer: "maps", plugin: { id: "daena.maps" }, view: { id: "maps" } });
+    await store.createMap("canvas");
+    assert.equal(store.mapsEditorMode, "canvas");
+    assert.equal(store.selected, null);
+    let dirty = true;
+    store.vectorSession.registerNativeVectorSession({
+      isDirty: () => dirty,
+      changes: () => "New maps · Port, Coast",
+      save: async () => {
+        store.selected = entity("board", { entity_type: "daena.maps:canvas" });
+        dirty = false;
+      },
+      teardown: () => {},
+    });
+    assert.equal(store.hasDirtyMap(), true);
+    ctx.saveDiscardDialog = async (_, message) => {
+      assert.match(message, /Port, Coast/);
+      return null;
+    };
+    assert.equal(await store.leavePluginView(), false);
+    ctx.saveDiscardDialog = async () => "save";
+    assert.equal(await store.leavePluginView(), true);
+    await store.openSelectedMapEditor();
+    assert.equal(store.mapsEditorMode, "canvas");
+    assert.equal(store.mapsEditorKey, "board");
+    assert.equal(store.mapSurfaceOpen, true);
+    store.destroy();
+  }
+
   // Physical previews have no entity. Only a confirmed discard of the same preview may leave.
   {
     const { store, ctx } = createFixture();

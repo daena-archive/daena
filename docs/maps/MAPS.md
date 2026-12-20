@@ -52,6 +52,53 @@ map entity
 The map entity is the shared identity. Providers do not create parallel map
 tables or isolated ownership systems.
 
+### Map canvases
+
+**Maps → Create map → New canvas** opens a pannable board for authoring
+blank vector maps. **Draw a map** opens a 640 × 420 map ready to draw a
+polygon on its first unlocked layer. **Draw frame** lets you drag a custom
+rectangle, name the new map on the board and choose **Edit map**. Standalone
+image and GeoJSON imports and physical generation remain available.
+[Importing into frames](../plans/map-canvas.md#c2-make-imports-part-of-authoring)
+is planned.
+
+Drag empty space to pan, scroll to zoom around the pointer and use **Fit all**
+to recover the overview. Drag a frame to move it or its corner to resize it.
+Arrow keys move a focused frame or resize it when its corner has focus.
+Shift changes the step from one to ten board units. Double-click a frame
+or press Enter to edit it in the full pane. **Back to canvas** preserves
+completed edits. Finish or cancel a partial shape first. Escape handles
+active tools and selection before returning to the board.
+
+Each new frame starts in local world units with its own positive extent,
+origin at the lower left, and independent geometry, layers, style and scale.
+The dashed boundary marks the drawable area. Resizing a frame preserves the
+map's aspect ratio and coordinates. Board previews show up to the first 500
+vector features with hidden layers suppressed. Open the map to see all
+details, including labels and images. Board navigation and previews are
+temporary. Only the focused frame runs an interactive renderer.
+
+A canvas is a separate entity of type `daena.maps:canvas`. Its version 1
+`maps:canvasLayout` stores an ordered list of frames, each with a stable
+UUID, a unique map entity reference, integer position and size. The board
+has no page edge. A layout supports up to 100 frames, positions within
+±10,000,000 and dimensions from 120 to 8,192 board units. Each frame's map
+is a normal [authored vector map](#authored-vector-maps) in Maps.
+
+- **Save canvas and new maps** publishes the listed drafts, their canonical
+  sources and the layout together. Before the first save, return to the
+  board to name the canvas and its maps. Linking and attaching images require
+  a saved map. Removal of an unsaved frame is undoable until layout save.
+- **Save layout** checks the layout revision independently of existing map
+  revisions. Each saved map uses its own [history and save](#commands-history-and-saving).
+  Saving the layout leaves edits to existing maps pending. Leaving with
+  changes offers to save or discard them or stay. A failed save keeps
+  pending drafts available. Repeating an identical request is safe.
+- Removing a saved frame leaves its map and feature links intact. Archiving a
+  map makes the frame unavailable until restored. Remove the placement and
+  save the layout before permanently deleting the map or changing its type.
+  Archiving or deleting the canvas leaves the maps in the project.
+
 ## Core principles
 
 ### Daena owns durable state

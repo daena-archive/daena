@@ -400,6 +400,8 @@ export const project = {
     }),
   listAssets: (entityId: string) => invoke<Asset[]>("project_list_assets", { entityId }),
   listSharedAssets: () => invoke<Asset[]>("project_list_shared_assets"),
+  saveMapCanvas: (input: import("../maps/canvas/model").CanvasSave, requestId: string) =>
+    invoke<FieldValue>("project_save_map_canvas", { input, requestId }),
   importImageMapFile: (sourcePath: string) =>
     invoke<{ entity: Entity; source: Asset; preview: Asset }>("project_import_image_map_file", { sourcePath }),
   attachMapRasterAsset: (mapEntityId: string, sourcePath: string) =>

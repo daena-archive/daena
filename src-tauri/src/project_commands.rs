@@ -927,6 +927,19 @@ pub(super) async fn project_duplicate_map_raster_asset(
 }
 
 #[tauri::command]
+pub(super) async fn project_save_map_canvas(
+    state: tauri::State<'_, SharedCore>,
+    input: daena_core::maps::canvas::Save,
+    request_id: String,
+) -> Result<FieldValue, String> {
+    with_core(state, move |core| {
+        core.project(trusted_shell())?
+            .save_map_canvas(input, Some(&request_id))
+    })
+    .await
+}
+
+#[tauri::command]
 pub(super) async fn project_import_vector_map_file(
     state: tauri::State<'_, SharedCore>,
     source_path: String,

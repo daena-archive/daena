@@ -7,3 +7,4 @@ export { default as Translate } from "ol/interaction/Translate.js";
 export { default as Editor } from "../src/lib/maps/native-vector/NativeVectorMapEditor.svelte";
 export { NativeVectorSession } from "../src/lib/maps/native-vector/session";
 export { project } from "../src/lib/project/client";
+export { default as Canvas } from "../src/lib/maps/canvas/MapCanvas.svelte";

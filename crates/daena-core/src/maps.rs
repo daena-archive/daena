@@ -36,6 +36,7 @@ pub const PHYSICAL_EVENT_ON_MAP_RELATIONSHIP: &str = "physical-event-on-map";
 
 pub mod atlas;
 pub mod calendar;
+pub mod canvas;
 pub mod image;
 pub mod physical;
 pub mod vector;
@@ -990,7 +991,12 @@ pub fn validate_field(
             |row| row.get(0),
         )
         .map_err(CoreError::from)?;
-    if key == "map" {
+    if key == canvas::FIELD {
+        if entity_type.as_deref() != Some(canvas::ENTITY) {
+            return Err(invalid("canvas layout belongs only on a map canvas"));
+        }
+        canvas::validate(connection, value)
+    } else if key == "map" {
         if entity_type.as_deref() != Some(MAP_ENTITY_TYPE) {
             return Err(invalid("map descriptor belongs only on a map entity"));
         }
@@ -1399,6 +1405,19 @@ pub fn validate_image_map_content(
     connection: &Connection,
     mut load_asset: impl FnMut(&str) -> Result<Vec<u8>, CoreError>,
 ) -> Result<(), CoreError> {
+    let mut boards = connection
+        .prepare("SELECT entity_id,value FROM entity_fields WHERE namespace=?1 AND key=?2")?;
+    for row in boards.query_map([MAP_NAMESPACE, canvas::FIELD], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+    })? {
+        let (id, raw) = row?;
+        validate_field(
+            connection,
+            &id,
+            canvas::FIELD,
+            &serde_json::from_str(&raw).map_err(|error| invalid(error.to_string()))?,
+        )?;
+    }
     let mut source_dimensions = std::collections::BTreeMap::new();
     let mut maps = connection
         .prepare("SELECT entity_id, value FROM entity_fields WHERE namespace=?1 AND key='map'")?;

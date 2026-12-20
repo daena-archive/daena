@@ -26,9 +26,8 @@ for (const key of Object.getOwnPropertyNames(window)) {
   if (!(key in globalThis)) Object.defineProperty(globalThis, key, { configurable: true, get: () => window[key] });
 }
 mockIPC(async () => null, { shouldMockEvents: true });
-const { mount, unmount, Editor, NativeVectorSession, OlMap, Draw, Modify, Select, Translate, project } = await import(
-  pathToFileURL(resolve(outDir, "drawing.js")).href
-);
+const { mount, unmount, Editor, Canvas, NativeVectorSession, OlMap, Draw, Modify, Select, Translate, project } =
+  await import(pathToFileURL(resolve(outDir, "drawing.js")).href);
 let map;
 const viewport = OlMap.prototype.getViewport;
 OlMap.prototype.getViewport = function () {
@@ -56,7 +55,8 @@ let app = mount(Editor, { target: document.body, props: { mapId: "test", session
 const update = () => new Promise((done) => setTimeout(done, 10));
 const button = (label) =>
   [...document.querySelectorAll("button")].find(
-    (node) => node.textContent.trim() === label || node.getAttribute("aria-label") === label,
+    (node) =>
+      !node.closest("[hidden]") && (node.textContent.trim() === label || node.getAttribute("aria-label") === label),
   );
 const click = async (label) => {
   const node = button(label);
@@ -194,6 +194,150 @@ try {
   await click("Undo");
   assert.equal(document.querySelectorAll(".layer-card").length, 0);
   assert(button("North Coast"));
+  assert.equal(session.current.isDirty(), false);
+
+  await unmount(app);
+  let canvas = null;
+  let batch;
+  const props = {
+    session,
+    canvas,
+    onback: () => {},
+    onsaved: (entity) => {
+      canvas = entity;
+    },
+  };
+  app = mount(Canvas, { target: document.body, props });
+  await update();
+  assert.equal(session.current.isDirty(), false);
+  await click("Draw a map");
+  await click("Back to canvas");
+  await click("Remove frame");
+  assert.equal(session.current.isDirty(), false);
+  await click("Undo layout");
+  const drawIsland = async (x) => {
+    await click("Edit map");
+    map.getPixelFromCoordinate = ([a, b]) => [a, -b];
+    interaction(Draw).appendCoordinates([
+      [x, 50],
+      [x + 100, 50],
+      [x + 70, 180],
+    ]);
+    await update();
+    assert.equal(session.current.pendingTask(), "unfinished shape");
+    await click("Finish");
+    await click("Back to canvas");
+    assert.equal(document.querySelectorAll(".ol-viewport").length, 0);
+  };
+  await click("Select Map 1");
+  await drawIsland(50);
+  const board = document.querySelector('[aria-label="Canvas frames"]');
+  const drag = async (target, x, y, right, bottom) => {
+    target.setPointerCapture = () => {};
+    for (const [type, clientX, clientY] of [
+      ["pointerdown", x, y],
+      ["pointermove", right, bottom],
+      ["pointerup", right, bottom],
+    ]) {
+      target.dispatchEvent(new window.PointerEvent(type, { pointerId: 1, button: 0, bubbles: true, clientX, clientY }));
+      await update();
+    }
+  };
+  await click("Draw frame");
+  await drag(board, 704, 0, 1504, 500);
+  const paper = button("Select Map 2");
+  const resize = document.querySelector("[data-resize]");
+  const arrow = (target, key) =>
+    target.dispatchEvent(new window.KeyboardEvent("keydown", { key, bubbles: true, shiftKey: true }));
+  arrow(resize, "ArrowRight");
+  await update();
+  arrow(paper, "ArrowRight");
+  await update();
+  await drawIsland(250);
+  await click("Undo layout");
+  assert.equal(document.querySelectorAll(".paper path").length, 2);
+  await click("Select Map 1");
+  await click("Edit map");
+  await click("Undo");
+  await click("Back to canvas");
+  assert.equal(document.querySelectorAll(".paper path").length, 1);
+  await click("Edit map");
+  await click("Redo");
+  await click("Back to canvas");
+  const requests = [];
+  project.getEntity = async (id) => ({ id, name: batch.newMaps.find((m) => m.id === id)?.name ?? batch.name });
+  project.saveMapCanvas = async (input, request) => {
+    requests.push(request);
+    if (requests.length === 1) throw Error("No reply");
+    batch = input;
+    return { revision: "r1" };
+  };
+  await click("Save canvas and new maps");
+  assert.equal(session.current.isDirty(), true);
+  await click("Save canvas and new maps");
+  assert.equal(requests[0], requests[1]);
+  assert.equal(batch.layout.frames.length, 2);
+  const [first, second] = batch.newMaps;
+  assert.notEqual(first.id, second.id);
+  assert.notEqual(first.descriptor.sourceAssetId, second.descriptor.sourceAssetId);
+  assert.notEqual(first.layers.layers[0].id, second.layers.layers[0].id);
+  assert.deepEqual(
+    batch.layout.frames.map((f) => f.mapId),
+    [first.id, second.id],
+  );
+  assert.equal(batch.layout.frames[1].x, 704);
+  assert.equal(batch.layout.frames[1].width, 810);
+  assert.equal(second.descriptor.coordinateSpace.extent[2], 800);
+  assert.deepEqual(
+    batch.newMaps.map((m) => m.collection.features[0].geometry.coordinates[0][0][0]),
+    [50, 250],
+  );
+  assert.equal(session.current.isDirty(), false);
+  await unmount(app);
+  project.listFields = async (id) => {
+    if (id === canvas.id) return [{ namespace: "maps", key: "canvasLayout", value: batch.layout, revision: "r1" }];
+    const m = batch.newMaps.find((m) => m.id === id);
+    return [
+      { namespace: "maps", key: "map", value: m.descriptor },
+      { namespace: "maps", key: "layers", value: m.layers },
+    ];
+  };
+  project.listAssets = async (id) => [{ id: batch.newMaps.find((m) => m.id === id).descriptor.sourceAssetId }];
+  project.readAssetBytes = async (id) =>
+    new TextEncoder().encode(JSON.stringify(batch.newMaps.find((m) => m.descriptor.sourceAssetId === id).collection));
+  app = mount(Canvas, { target: document.body, props: { ...props, canvas } });
+  await update();
+  assert.equal(document.querySelectorAll(".paper path").length, 2);
+  await drag(document.querySelector('[aria-label="Canvas frames"]'), 20, 40, 120, 90);
+  assert.equal(document.querySelector(".frame").style.left, "100px");
+  await click("Zoom in");
+  await click("Fit all");
+  assert.equal(session.current.isDirty(), false);
+  await click("Select Map 2");
+  await click("Edit map");
+  await click("Add layer");
+  await click("Back to canvas");
+  assert.equal(session.current.isDirty(), true);
+  await drag(button("Select Map 2"), 20, 40, 120, 90);
+  let moved;
+  project.saveMapCanvas = async (input) => {
+    moved = input;
+    return { revision: "r2" };
+  };
+  await click("Save layout");
+  assert.equal(moved.expectedRevision, "r1");
+  assert.equal(moved.layout.frames[1].x, 804);
+  assert.deepEqual(moved.newMaps, []);
+  assert.equal(session.current.isDirty(), true, "saving layout must not save edits to an existing map");
+  await click("Select Map 1");
+  await click("Edit map");
+  assert.equal(document.querySelectorAll(".focused-frame:not([hidden]) .layer-card").length, 1);
+  await click("Back to canvas");
+  await click("Select Map 2");
+  await click("Edit map");
+  assert.equal(document.querySelectorAll(".focused-frame:not([hidden]) .layer-card").length, 2);
+  await click("Undo");
+  await click("Back to canvas");
   assert.equal(session.current.isDirty(), false);
 } finally {
   await unmount(app);

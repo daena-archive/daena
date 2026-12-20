@@ -1,6 +1,8 @@
 # Map Canvas
 
-**Proposal for Maps.** Keep **Generate physical world** and replace **Import
+The [current canvas](../maps/MAPS.md#map-canvases) supports blank maps in
+independent frames. The remaining proposal is to keep **Generate physical
+world** and replace **Import
 vector map** and **Import image map** with **New canvas** in both Create map
 menus. A canvas is an infinite board with independent map frames. Imported
 GeoJSON becomes editable on a new layer by default. Authors can lock it.
@@ -239,16 +241,21 @@ workflows. Verify each step in a disposable project before switching menus.
 
 ### C1. Prove two independent maps on one board
 
+The [blank-frame workflow](../maps/MAPS.md#map-canvases) currently opens one
+map at full pane size. Test this focus model alongside the proposed in-place
+editor and frame panels before committing to the final workspace.
+
 - [ ] Reuse the shared tool and layer controls, sketch feedback, point
   editing and shape list for blank creation. Pan mid-polygon, remove
   a point, finish, reshape, change layer and undo. Check exactly which
   geometry changed, the highlighted row and the visible drawing target.
   Repeat on a standalone map and check shared physical overlay tools.
-- [ ] Start with an internal New canvas entry. Support blank frames, pan,
+- [x] Start with an internal New canvas entry. Support blank frames, pan,
   zoom, Fit all, move, resize, enter, exit and drawing with the existing
   editor. Cover canvas identity, validated layout, draft switching and first
   save before adding file imports.
-- [ ] Draw in two frames at different scales. Move one, undo a layout edit,
+- [ ] Repeat the two-frame workflow in the packaged desktop app.
+  Draw in two frames at different scales. Move one, undo a layout edit,
   undo a feature edit and reopen. Verify geometry, frame positions, units,
   IDs and links separately. Cancel an unsaved frame, replay a first save
   and force a stale layout revision. Verify no partial creation.

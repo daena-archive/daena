@@ -62,6 +62,7 @@ import HostView from "$lib/plugins/HostView.svelte";
 import SandboxView from "$lib/plugins/SandboxView.svelte";
 import { type WebviewInstanceRef, type WebviewMountPlan } from "$lib/plugins/webview-pool";
 import { capabilityLabel, installedAtLabel, shortDigest } from "$lib/plugins/labels";
+import MapCanvas from "$lib/maps/canvas/MapCanvas.svelte";
 import NativeVectorMapEditor from "$lib/maps/native-vector/NativeVectorMapEditor.svelte";
 import PhysicalMapEditor from "$lib/maps/physical/PhysicalMapEditor.svelte";
 import WikiView from "$lib/lore/WikiView.svelte";
@@ -1397,6 +1398,9 @@ function observePanel(panel: HTMLElement) {
             >Create map</button>
           {#if loc.mapProviderMenuOpen === "header"}<div class="map-provider-menu" role="menu">
               <div class="map-provider-row">
+                <button type="button" role="menuitem" onclick={() => void loc.createMap("canvas")}>New canvas</button>
+              </div>
+              <div class="map-provider-row">
                 <button type="button" role="menuitem" onclick={() => void loc.createMap("physical")}
                   >Generate physical world</button
                 ><span class="map-help-wrapper"
@@ -1678,6 +1682,10 @@ function observePanel(panel: HTMLElement) {
                   {#if loc.mapProviderMenuOpen === "empty"}<div
                       class="map-provider-menu empty-map-provider-menu"
                       role="menu">
+                      <div class="map-provider-row">
+                        <button type="button" role="menuitem" onclick={() => void loc.createMap("canvas")}
+                          >New canvas</button>
+                      </div>
                       <div class="map-provider-row">
                         <button type="button" role="menuitem" onclick={() => void loc.createMap("physical")}
                           >Generate physical world</button
@@ -2019,7 +2027,23 @@ function observePanel(panel: HTMLElement) {
                 </div>
               {/if}
               <div class="map-surface">
-                {#if loc.mapsEditorMode === "physical"}
+                {#if loc.mapsEditorMode === "canvas"}
+                  {#key loc.mapsEditorKey}
+                    <MapCanvas
+                      {focused}
+                      session={loc.vectorSession}
+                      canvas={loc.selected?.entity_type === "daena.maps:canvas" ? loc.selected : null}
+                      onback={() => void loc.leavePluginView()}
+                      onfullscreen={(enabled) => (loc.editorFullscreen = enabled)}
+                      onopen={(id) => void loc.openMapEntityFromLink(id)}
+                      onsaved={async (canvas, maps) => {
+                        for (const item of [...maps, canvas]) entityActions.cacheCreatedMap(item);
+                        loc.bumpCollectionRefresh();
+                        loc.selected = canvas;
+                        await loc.loadSelectedState(canvas);
+                      }} />
+                  {/key}
+                {:else if loc.mapsEditorMode === "physical"}
                   {#key `${loc.mapsEditorKey}:${loc.mapReloadCounter}`}
                     <PhysicalMapEditor
                       {focused}
@@ -2125,7 +2149,8 @@ function observePanel(panel: HTMLElement) {
                 {#if loc.section === "maps"}<button
                     class="quiet-button"
                     type="button"
-                    onclick={() => void loc.openSelectedMapEditor()}>Open map editor</button
+                    onclick={() => void loc.openSelectedMapEditor()}
+                    >{loc.selected?.entity_type === "daena.maps:canvas" ? "Open canvas" : "Open map editor"}</button
                   >{/if}
               {/snippet}
               <div class="editor-header-controls">

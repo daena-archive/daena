@@ -1399,6 +1399,16 @@ impl ProjectStore {
             )
             .optional()?
             .ok_or_else(|| CoreError::NotFound("entity not found".into()))?;
+        if entity_type.is_some() && entity_type != current.1 {
+            if current.1.as_deref() == Some(crate::maps::canvas::ENTITY) {
+                return Err(CoreError::Validation(
+                    "A map canvas must keep its entity type".into(),
+                ));
+            }
+            if current.1.as_deref() == Some(crate::maps::MAP_ENTITY_TYPE) {
+                crate::maps::canvas::ensure_unplaced(&self.connection, &id)?;
+            }
+        }
         let now = chrono_like_now();
         let request_id = self.request_id(request_id)?;
         let result = serde_json::to_value(&Entity {
@@ -1548,6 +1558,7 @@ impl ProjectStore {
             self.revision_for_entity(&id)?,
             "entity",
         )?;
+        crate::maps::canvas::ensure_unplaced(&self.connection, &id)?;
         let related_entities = self
             .connection
             .prepare(

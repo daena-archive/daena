@@ -1,6 +1,7 @@
 /** Packaged Maps fields that store provider JSON, not author-facing values. */
 
 export const MAPS_PROVIDER_FIELD_KEYS = [
+  "canvasLayout",
   "map",
   "locations",
   "physicalChronology",

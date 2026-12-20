@@ -50,6 +50,7 @@ mod recovery;
 mod runtime_assets;
 mod store_assets;
 mod store_backup;
+mod store_canvas;
 mod store_entities;
 mod store_git;
 mod store_map_layers;

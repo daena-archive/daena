@@ -187,6 +187,7 @@ import {
   duplicateLayerCommand,
   duplicateOffset,
   encodeLayersField,
+  extentOfGeometry,
   extentOf,
   listedBackgrounds,
   measurementSummary,
@@ -232,6 +233,8 @@ import {
 
 let {
   focused = true,
+  frame,
+  suspended = false,
   session,
   mapId,
   mapName,
@@ -248,6 +251,13 @@ let {
   onstate,
 }: {
   focused?: boolean;
+  frame?: {
+    canvasName: string;
+    draft?: CommandStack;
+    preview: (document: import("../editor").MapDocument) => void;
+    save: () => Promise<boolean>;
+  };
+  suspended?: boolean;
   session: NativeVectorSession;
   mapId?: string;
   mapName?: string;
@@ -997,6 +1007,18 @@ function publish(status: string, detail: unknown = null) {
 }
 
 async function requestBack() {
+  if (frame) {
+    if (busy) return;
+    const task = physicalTask();
+    if (task) {
+      notice = `Finish or cancel the ${task} before returning to the canvas.`;
+      return;
+    }
+    editor?.flush();
+    editor?.clearSelection();
+    if (commandStack) frame.preview(commandStack.document);
+    if (fullscreen) await setFullscreen(false);
+  }
   publish("back");
 }
 
@@ -1604,8 +1626,15 @@ function scheduleEpoch(offset: number) {
   }, 180);
 }
 
+// Keep each visited frame's history and revisions, but only one live renderer.
+$effect(() => {
+  if (!frame) return;
+  if (suspended) untrack(destroyEditor);
+  else if (!busy && !loadFailed && commandStack && host && !editor) untrack(mountEditor);
+});
+
 function mountEditor() {
-  if (!host) return;
+  if (!host || suspended) return;
   destroyEditor();
   mountedSpaceKey = coordinateSpaceKey(coordinateSpace);
   const created = createMapAdapter(host, {
@@ -1622,6 +1651,7 @@ function mountEditor() {
       return activeLayerId;
     },
     coordinateSpace,
+    showMapBounds: !!frame,
     drawingControls: physicalMap
       ? undefined
       : {
@@ -1650,11 +1680,23 @@ function mountEditor() {
           const generated = new Set(derivedPhysical.features.map((feature) => feature.id));
           collection = { ...collection, features: collection.features.filter((feature) => !generated.has(feature.id)) };
         }
+        if (frame) {
+          const [left, bottom, right, top] = coordinateSpace.extent;
+          const outside = collection.features.some((feature) => {
+            const bounds = extentOfGeometry(feature.geometry);
+            return bounds && (bounds[0] < left || bounds[1] < bottom || bounds[2] > right || bounds[3] > top);
+          });
+          if (outside) {
+            notice = "Keep shapes inside the map boundary. The last edit was reverted.";
+            editor?.syncDocument(openLayersCollection(), layers, runtimeLayerRasters());
+            return;
+          }
+        }
         const command = captureReplaceCollection(commandStack.document, collection, payload.label, payload.coalesceKey);
         if (command) dispatchCommand(command);
         return;
       }
-      if (payload.type === "set-view" && !physicalMap) {
+      if (payload.type === "set-view" && !physicalMap && !frame) {
         const previous = defaultViewFromDescriptor(commandStack.document.descriptor, coordinateSpace);
         if (
           previous.center[0] === payload.center[0] &&
@@ -1756,6 +1798,14 @@ async function load() {
   linkAnchors = new Map();
   featureLinks = new Map();
   try {
+    if (frame?.draft) {
+      commandStack = frame.draft;
+      activeLayerId = commandStack.document.layers.find(layerAcceptsEdits)?.id ?? null;
+      loaded = cloneCollection(commandStack.document.collection);
+      syncUiFromStack(true);
+      tool = activeLayerId && !draft.features.length ? "polygon" : "select";
+      return;
+    }
     const fields = await project.listFields(mapId);
     if (generation !== loadGeneration) return;
     const descriptorField = fields.find((field) => field.namespace === "maps" && field.key === "map");
@@ -1959,6 +2009,12 @@ async function toggleExport() {
 }
 
 async function save(): Promise<boolean> {
+  if (frame?.draft) {
+    if (busy || sketch || physicalTask()) return false;
+    editor?.flush();
+    frame.preview(frame.draft.document);
+    return frame.save();
+  }
   if (!mapId || !sourceAsset || !mapField || !layersField || !commandStack || busy || loadFailed) return false;
   if (!dirty) {
     applyEditorEvent({ type: "save-succeeded" });
@@ -2960,6 +3016,11 @@ function onKey(event: KeyboardEvent) {
     selectedFeatureIds = [];
     return;
   }
+  if (event.key === "Escape" && frame) {
+    event.preventDefault();
+    void requestBack();
+    return;
+  }
   const meta = event.metaKey || event.ctrlKey;
   if (!meta && event.code === "Space") {
     if (
@@ -3027,6 +3088,7 @@ onMount(() => {
       await save();
     },
     isDirty,
+    saving: () => busy,
     refreshPins: async () => {
       repairLink = null;
       navigationNotice = "";
@@ -3091,16 +3153,25 @@ onMount(() => {
     class:view-loading={mapViewLoading}
     aria-label="Native vector map editor">
     <WorkspaceTopbar
-      title={studioOpen ? "Atlas Studio" : physicalMap ? "Physical world" : "Vector map"}
-      subtitle={studioOpen && studioStage
-        ? studioStage
-        : physicalMap
-          ? dirty
-            ? `Unsaved authored changes · ${unitsLabel}`
-            : "Generated world map"
-          : dirty
-            ? `Unsaved changes · ${unitsLabel}`
-            : unitsLabel}
+      backLabel={frame ? "Back to canvas" : "Back to workspace"}
+      title={frame
+        ? `${frame.canvasName} / ${mapName ?? "Map"}`
+        : studioOpen
+          ? "Atlas Studio"
+          : physicalMap
+            ? "Physical world"
+            : "Vector map"}
+      subtitle={frame?.draft
+        ? "New map · Save with canvas"
+        : studioOpen && studioStage
+          ? studioStage
+          : physicalMap
+            ? dirty
+              ? `Unsaved authored changes · ${unitsLabel}`
+              : "Generated world map"
+            : dirty
+              ? `Unsaved changes · ${unitsLabel}`
+              : unitsLabel}
       icon={brandIcon}
       onBack={() => void requestBack()}
       actionsLabel={physicalMap ? "Physical map actions" : "Vector drawing tools"}>
@@ -3139,8 +3210,12 @@ onMount(() => {
             class:active={linkArming || linkPanelOpen}
             aria-pressed={linkArming || linkPanelOpen}
             aria-label={linkArming ? "Click map to choose a location" : "Link location"}
-            title={linkArming ? "Click map to choose a location" : "Link location"}
-            disabled={!mapId || picking || !!sketch}
+            title={frame?.draft
+              ? "Save the canvas before linking"
+              : linkArming
+                ? "Click map to choose a location"
+                : "Link location"}
+            disabled={!!frame?.draft || !mapId || picking || !!sketch}
             onclick={() => requestLinkFromToolbar()}><Link2 {...iconProps} /></button>
         {/if}
         {#if !studioOpen}
@@ -3154,9 +3229,9 @@ onMount(() => {
           <button
             type="button"
             class="icon-button save"
-            aria-label={busy ? "Saving…" : dirty ? "Save" : "Saved"}
-            title={busy ? "Saving…" : dirty ? "Save" : "Saved"}
-            disabled={busy || !!sketch || !dirty}
+            aria-label={busy ? "Saving…" : frame?.draft ? "Save canvas and new maps" : dirty ? "Save" : "Saved"}
+            title={busy ? "Saving…" : frame?.draft ? "Save canvas and new maps" : dirty ? "Save" : "Saved"}
+            disabled={busy || !!sketch || (!frame?.draft && !dirty)}
             onclick={() => void save()}><Save {...iconProps} /></button>
         {/if}
         {#if studioOpen}
@@ -3416,7 +3491,7 @@ onMount(() => {
                   <button
                     type="button"
                     class="quiet-button small"
-                    disabled={physicalMap || busy || rasterLayerCount >= IMAGE_MAX_RASTER_LAYERS}
+                    disabled={!!frame?.draft || physicalMap || busy || rasterLayerCount >= IMAGE_MAX_RASTER_LAYERS}
                     onclick={() => void addRasterLayer()}>
                     {physicalMap ? "Add raster layer" : "PNG layer"}
                   </button>
@@ -3866,7 +3941,7 @@ onMount(() => {
                     <button
                       type="button"
                       class="quiet-button small"
-                      disabled={busy || listedRasters.length >= IMAGE_MAX_RASTER_LAYERS}
+                      disabled={!!frame?.draft || busy || listedRasters.length >= IMAGE_MAX_RASTER_LAYERS}
                       onclick={() => void addRaster()}>Add image</button>
                     <button type="button" class="quiet-button small" onclick={() => editor?.fitExtent()}>Fit</button>
                     <button type="button" class="quiet-button small" onclick={() => editor?.actualPixels()}
@@ -4367,6 +4442,7 @@ onMount(() => {
                         <button
                           type="button"
                           class="quiet-button small"
+                          disabled={!!frame?.draft}
                           onclick={() => openLinkPanel(pickAnchorFor(primary))}>Link entity</button>
                       {/if}
                     </div>

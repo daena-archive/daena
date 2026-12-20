@@ -3,6 +3,8 @@ export type NativeVectorSessionApi = {
   refreshPins?: () => Promise<void>;
   preparePick?: () => Promise<boolean>;
   pendingTask?: () => string | null;
+  saving?: () => boolean;
+  changes?: () => string;
   isDirty: () => boolean;
   teardown: () => void;
 };

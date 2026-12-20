@@ -1,5 +1,6 @@
 import Map from "ol/Map.js";
 import Feature from "ol/Feature.js";
+import { fromExtent } from "ol/geom/Polygon.js";
 import Point from "ol/geom/Point.js";
 import CircleStyle from "ol/style/Circle.js";
 import View from "ol/View.js";
@@ -121,6 +122,7 @@ export function createMapAdapter(
     backgrounds?: readonly RuntimeBackground[];
     background?: RuntimeBackground | null;
     rasters?: ReadonlyMap<string, RasterLayerSource>;
+    showMapBounds?: boolean;
     initialView?: MapAdapterView | null;
     onViewChange?: (view: MapAdapterView) => void;
     readOnly?: boolean;
@@ -176,11 +178,23 @@ export function createMapAdapter(
     constrainOnlyCenter: true,
   });
 
+  // A blank frame has no image or base geometry to show its editable area.
+  const bounds = session.showMapBounds
+    ? [
+        new VectorLayer({
+          source: new VectorSource({ features: [new Feature(fromExtent(extent))], wrapX: false }),
+          style: new Style({
+            stroke: new Stroke({ color: "#597f79", width: 1.5, lineDash: [6, 4] }),
+            fill: new Fill({ color: "rgba(94,148,134,0.08)" }),
+          }),
+        }),
+      ]
+    : [];
   let map: Map;
   try {
     map = new Map({
       target: container,
-      layers: [backgrounds.group, registry.group, previewLayer],
+      layers: [...bounds, backgrounds.group, registry.group, previewLayer],
       view,
       controls: [],
       interactions: defaultInteractions({ altShiftDragRotate: false, pinchRotate: false }),

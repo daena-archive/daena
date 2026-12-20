@@ -83,7 +83,7 @@ async function leave(next?: EntityFieldsTabId) {
 }
 
 function onKeydown(event: KeyboardEvent) {
-  if (event.key === "Escape") {
+  if (event.key === "Escape" && !event.defaultPrevented && !event.isComposing) {
     event.preventDefault();
     void leave();
     return;

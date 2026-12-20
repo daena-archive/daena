@@ -1603,7 +1603,7 @@ function applyRelationshipDelete(id: string) {
   gap: 2px;
 }
 .family-topbar-nav {
-  flex: 0 1 auto;
+  flex: 0 0 auto;
   min-width: 0;
   overflow-x: auto;
 }
@@ -1990,7 +1990,7 @@ function applyRelationshipDelete(id: string) {
 .legend-sep {
   opacity: 0.45;
 }
-@media (max-width: 900px) {
+@container workbench (max-width: 900px) {
   .family-topbar {
     grid-template-columns: 1fr;
     gap: 8px;
@@ -2009,10 +2009,8 @@ function applyRelationshipDelete(id: string) {
     padding: 10px 12px;
   }
   .workspace.has-dock {
-    grid-template-columns: 1fr;
-  }
-  .dock {
-    max-height: min(45vh, 520px);
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr) minmax(0, 45%);
   }
 }
 @media (prefers-reduced-motion: reduce) {

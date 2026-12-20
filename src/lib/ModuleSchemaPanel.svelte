@@ -2558,7 +2558,9 @@ function removeCustomTemplate(id: string) {
 
 <style>
 .module-schema-panel {
+  container: schema / inline-size;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 18px;
 }
 .panel-hero {
@@ -3142,15 +3144,18 @@ code {
   gap: 8px;
   margin-top: 4px;
 }
-@media (max-width: 899px) {
+@container schema (width < 900px) {
   .panel-hero {
     grid-template-columns: 1fr;
   }
   .hero-stats {
     grid-column: 1;
   }
+  .tab-bar {
+    flex-wrap: wrap;
+  }
   .tab {
-    flex: 1 1 0;
+    flex: 1 1 auto;
     min-height: 34px;
     padding: 6px 10px;
     font-size: 12.5px;
@@ -3168,8 +3173,11 @@ code {
     flex-direction: column;
     align-items: stretch;
   }
+  .save-actions {
+    flex-wrap: wrap;
+  }
   .save-button {
-    width: 100%;
+    flex: 1 1 auto;
     justify-content: center;
   }
 }

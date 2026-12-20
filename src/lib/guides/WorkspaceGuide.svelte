@@ -32,7 +32,8 @@ let card = $state<{ top: number; left: number } | null>(null);
 
 function targetEl(): HTMLElement | null {
   if (!step?.target || typeof document === "undefined") return null;
-  const el = document.querySelector<HTMLElement>(step.target);
+  const scope = document.querySelector('.location-view[data-focused="true"]') ?? document;
+  const el = scope.querySelector<HTMLElement>(step.target);
   if (!el) return null;
   const rect = el.getBoundingClientRect();
   if (rect.width < 2 || rect.height < 2) return null;
@@ -101,14 +102,22 @@ $effect(() => {
   if (!open) return;
   void stepIndex;
   void steps;
+  // A first load moves New from the header to the empty collection. The
+  // target can also move without resizing when the split divider changes.
+  const root = document.querySelector(".group-content") ?? document.body;
+  const changes = new MutationObserver(measure);
+  changes.observe(root, { subtree: true, childList: true, attributeFilter: ["data-focused"] });
+  const sizes = new ResizeObserver(measure);
+  for (const panel of root.querySelectorAll(".location-view")) sizes.observe(panel);
   void tick().then(measure);
-  const onWin = () => measure();
-  window.addEventListener("resize", onWin);
-  window.addEventListener("scroll", onWin, true);
+  window.addEventListener("resize", measure);
+  window.addEventListener("scroll", measure, true);
   document.addEventListener("click", onDocClick, true);
   return () => {
-    window.removeEventListener("resize", onWin);
-    window.removeEventListener("scroll", onWin, true);
+    changes.disconnect();
+    sizes.disconnect();
+    window.removeEventListener("resize", measure);
+    window.removeEventListener("scroll", measure, true);
     document.removeEventListener("click", onDocClick, true);
   };
 });

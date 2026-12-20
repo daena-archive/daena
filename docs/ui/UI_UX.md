@@ -353,6 +353,12 @@ identifies the focused group for navigation and shortcuts. A narrow window
 can show compact tab buttons or fold the split to one visible pane while
 keeping both groups open.
 
+Each workspace adapts to its own group width. In a narrow group, Wiki puts
+the navigation above the article and the reference cards below it. Tree
+places details below the canvas and keeps the selected person in view as
+the canvas changes size. Project and Settings move navigation above their
+controls. Find and Replace stay within the editor when the divider moves.
+
 See [Work side by side](TABS.md#work-side-by-side) for layout and sizing,
 [Keyboard shortcuts](TABS.md#keyboard-shortcuts) for controls, and
 [Desktop behavior and limits](TABS_DESKTOP.md) for editor and platform details.
@@ -402,7 +408,9 @@ chosen month. New dates before the calendar's first year require **Allow
 years before the first year**. Changing that rule leaves existing stored
 dates intact. Restoring a calendar updates open date editors. Chronology
 uses the displayed calendar for the outline and selection details. The
-item count follows the year and search filters.
+item count follows the year and search filters. Selecting a point keeps
+the current zoom. With just one point and no visible era, **Fit** centers
+a week on a date-only event or six hours on an explicitly timed event.
 
 ### Writing Studio
 

@@ -732,6 +732,7 @@ function observePanel(panel: HTMLElement) {
 
 <div
   class="location-view"
+  data-focused={focused}
   inert={loc.archivingEntityId !== null}
   onkeydown={handlePaneKey}
   {@attach observePanel}

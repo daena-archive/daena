@@ -292,8 +292,9 @@ function openOnMiddleClick(event: MouseEvent, id: string) {
     opacity: 0.35;
   }
 }
-@media (max-width: 900px) {
+@container workbench (max-width: 900px) {
   .kb-sidebar {
+    max-height: 28vh;
     border-right: 0;
     border-bottom: 1px solid var(--theme-neutral-border, #e1e4de);
   }

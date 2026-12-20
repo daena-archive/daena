@@ -4,6 +4,35 @@ import {
   discoverTimelineFieldSpecs,
   timelineDateAnchor,
 } from "../packages/modules/timeline/src/projection.ts";
+import { formatAxisDate, singlePointWindow } from "../packages/modules/timeline/src/event-utils.ts";
+import { normalizeCalendarDefinition } from "../packages/modules/timeline/src/calendar.ts";
+
+const landfall = { startValue: "1850-12-31", start: new Date("1850-12-31T00:00:00Z"), end: null };
+const timed = { startValue: "1850-12-31T12:30:00", start: new Date("1850-12-31T12:30:00Z"), end: null };
+assert.deepEqual(singlePointWindow([landfall]), {
+  start: new Date("1850-12-27T12:00:00Z"),
+  end: new Date("1851-01-03T12:00:00Z"),
+});
+assert.deepEqual(singlePointWindow([timed]), {
+  start: new Date("1850-12-31T09:30:00Z"),
+  end: new Date("1850-12-31T15:30:00Z"),
+});
+assert.equal(singlePointWindow([landfall, timed]), null);
+assert.equal(singlePointWindow([{ ...landfall, end: timed.start }]), null);
+assert.equal(singlePointWindow([]), null);
+const named = normalizeCalendarDefinition({ months: [{ name: "Frost", days: 30 }] });
+assert.ok(named?.months.length);
+for (const calendar of [null, named]) {
+  const at = new Date("2026-12-31T14:00:00.000Z");
+  for (const [scale, ms] of [
+    ["hour", 3600000],
+    ["minute", 60000],
+    ["second", 1000],
+    ["millisecond", 1],
+  ]) {
+    assert.notEqual(formatAxisDate(at, calendar, scale), formatAxisDate(new Date(at.getTime() + ms), calendar, scale));
+  }
+}
 
 const loreManifest = {
   id: "daena.lore",

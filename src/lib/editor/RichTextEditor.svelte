@@ -2934,6 +2934,7 @@ $: inTable = editorState?.isActive("table") ?? false;
 .editor-shell {
   position: relative;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   grid-template-rows: auto auto minmax(390px, 1fr) auto;
   overflow: hidden;
   border: 1px solid var(--line);
@@ -3627,6 +3628,7 @@ $: inTable = editorState?.isActive("table") ?? false;
 .search-bar {
   grid-row: 2;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 4px;
   padding: 8px 12px;
   background: var(--surface-muted);

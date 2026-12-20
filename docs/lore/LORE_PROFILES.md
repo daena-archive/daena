@@ -2072,8 +2072,9 @@ Entering a reason alone can annotate an existing change. A new history
 row requires a value change. Invalid scores revert to the previous value.
 
 In a [Timeline event](../ui/UI_UX.md#timeline), **Save changes** applies
-to one entry. Other drafts stay open. Leaving the Profile tab or closing
-the dialog offers Save, Discard and Cancel for remaining edits.
+to one entry. Other drafts stay open. Switching tabs, pressing Escape or
+choosing **Done** offers Save, Discard and Cancel for remaining edits.
+Cancel keeps the draft scores and reasons in the dialog.
 Removing a Profile deletes its history and associated event links, leaving
 the events and other participants' changes intact. A replacement Profile
 starts with its own history.

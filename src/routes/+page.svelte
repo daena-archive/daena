@@ -133,7 +133,7 @@ import * as calendarCache from "$lib/chronology/calendarCache";
 import * as eraContextCache from "$lib/chronology/eraContextCache";
 import { formatWithCalendar, type CalendarDefinition } from "../../packages/modules/timeline/src/calendar";
 import { observeModalDialogs } from "$lib/shell/modal-dialogs";
-import { anyRectOverlaps } from "$lib/plugins/popover-overlap";
+import { anyRectOverlaps, reserveMenuSpace } from "$lib/plugins/popover-overlap";
 import {
   createWebviewFocusRouter,
   hasPaneControlFocus,
@@ -790,7 +790,7 @@ $effect(() => {
   document.body.classList.toggle("modal-open", modalOpen);
   if (!modalOpen) return;
   const onKey = (event: KeyboardEvent) => {
-    if (event.key !== "Escape" || checkpointPrompt) return;
+    if (event.key !== "Escape" || checkpointPrompt || dialogState.open) return;
     if (quickOpenOpen) {
       event.preventDefault();
       closeQuickOpen();
@@ -830,10 +830,8 @@ $effect(() => {
     } else if (loc.assetDialog) {
       event.preventDefault();
       loc.assetDialog = null;
-    } else if (loc.fieldsDialogOpen) {
-      event.preventDefault();
-      loc.fieldsDialogOpen = false;
     }
+    // EntityFieldsDialog owns Escape so it can await the Profile leave decision.
   };
   window.addEventListener("keydown", onKey, true);
   return () => {
@@ -1377,8 +1375,8 @@ const modalOverlayOpen = $derived(
 /**
  * Anchored popovers: the project switcher (inline in the sidebar, or a flyout when the rail is collapsed),
  * the status center, the tab strip menus, workspace layout menu and rail context menu, which opens
- * beside the rail and can cover a plugin webview. They hide an embedded plugin webview only when their
- * rectangle overlaps its placeholder.
+ * beside the rail. Top menus temporarily move the native child below the menu. Other overlapping
+ * popovers hide it until dismissed.
  */
 const anchoredPopoverOpen = $derived(
   showProjectMenu ||
@@ -1461,12 +1459,21 @@ $effect(() => {
 
 async function measureAnchoredPopovers() {
   await tick();
-  const popovers = [...document.querySelectorAll("[data-shell-popover]")].map((el) => el.getBoundingClientRect());
+  const menus: DOMRect[] = [];
+  const popovers: DOMRect[] = [];
+  if (anchoredPopoverOpen) {
+    for (const el of document.querySelectorAll<HTMLElement>("[data-shell-popover]")) {
+      const topMenu = ["workspace-layout", "tab-list", "tab-menu"].includes(el.dataset.shellPopover ?? "");
+      (topMenu ? menus : popovers).push(el.getBoundingClientRect());
+    }
+  }
   const covered: WebviewInstanceRef[] = [];
   for (const el of document.querySelectorAll<HTMLElement>(".sandbox-view-container")) {
     const { pluginId, instanceId } = el.dataset;
-    if (anchoredPopoverOpen && pluginId && instanceId && anyRectOverlaps(popovers, [el.getBoundingClientRect()]))
+    if (!pluginId || !instanceId) continue;
+    if (!reserveMenuSpace(el, menus) || anyRectOverlaps(popovers, [el.getBoundingClientRect()])) {
       covered.push({ pluginId, instanceId });
+    }
   }
   coveredWebviews = covered;
 }
@@ -1492,7 +1499,7 @@ $effect(() => {
   void shownWebviews;
   void popoverGroup;
   const observer = new ResizeObserver(onResize);
-  for (const el of document.querySelectorAll("[data-shell-popover], .sandbox-view-container")) observer.observe(el);
+  for (const el of document.querySelectorAll("[data-shell-popover], .sandbox-view-shell")) observer.observe(el);
   return () => {
     observer.disconnect();
     window.removeEventListener("resize", onResize);

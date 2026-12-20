@@ -60,7 +60,7 @@ let {
         <button
           class="switch-group"
           type="button"
-          aria-label={`Switch to other side (${foldedCount} tabs)`}
+          aria-label={`Switch to other side (${foldedCount} ${foldedCount === 1 ? "tab" : "tabs"})`}
           title="Switch to other side"
           onclick={onSwitchGroup}><Columns2 size={15} aria-hidden="true" />{foldedCount}</button>
       {/if}

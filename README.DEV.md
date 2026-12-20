@@ -72,6 +72,7 @@ deno task test:maps    # native-vector, physical, atlas
 
 # Focused
 deno task test:markdown
+deno task test:split-layout:macos # WebKit layout checks on macOS with Swift
 deno task check:writing-tabs
 deno task check:timeline-calendar
 deno task check:maps:native-vector

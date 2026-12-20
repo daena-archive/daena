@@ -38,6 +38,16 @@ for (const path of componentPaths) {
 }
 
 const shell = await read("src/routes/+page.svelte");
+const shellEscape = shell.slice(
+  shell.indexOf('if (event.key !== "Escape"'),
+  shell.indexOf('window.addEventListener("keydown", onKey, true)'),
+);
+assert.ok(shellEscape.includes("closeQuickOpen()"));
+assert.doesNotMatch(
+  shellEscape,
+  /fieldsDialogOpen\s*=\s*false/,
+  "capturing Escape must not bypass the Profile leave guard",
+);
 compile(shell, { filename: resolve(root, "src/routes/+page.svelte"), css: "injected" });
 
 for (const component of ["AppSidebar", "GlobalToolbar", "LocationView", "QuickOpen", "StatusCenter"]) {

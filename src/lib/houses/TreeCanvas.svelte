@@ -15,6 +15,7 @@ import "@xyflow/svelte/dist/style.css";
 import type { Snippet } from "svelte";
 import { TREE_KEYBOARD } from "$lib/entity-lifecycle/vocabulary.ts";
 import { resolveBuiltinTokens } from "$lib/theme.ts";
+import TreeViewport from "./TreeViewport.svelte";
 import FamilyPersonNode from "./FamilyPersonNode.svelte";
 import FamilyRelationshipEdge from "./FamilyRelationshipEdge.svelte";
 import FamilyUnionNode from "./FamilyUnionNode.svelte";
@@ -353,6 +354,7 @@ function onCanvasKeydown(event: KeyboardEvent) {
         onSelectPerson(null);
         onSelectRelationship(null);
       }}>
+      <TreeViewport {selectedPersonId} />
       <Controls showLock={false} position="top-right" />
       {#if showMinimap}
         <MiniMap
@@ -450,7 +452,7 @@ function onCanvasKeydown(event: KeyboardEvent) {
     transition: none !important;
   }
 }
-@media (max-width: 900px) {
+@container workbench (max-width: 900px) {
   .canvas :global(.svelte-flow__minimap) {
     width: 112px;
     height: 72px;

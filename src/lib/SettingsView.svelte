@@ -852,12 +852,12 @@ async function handleClose() {
   font-size: 11px;
   line-height: 1.4;
 }
-@media (max-width: 760px) {
+@container workbench (max-width: 900px) {
   .settings-view {
     padding: 18px 16px 28px;
   }
   .settings-layout {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
   .settings-nav {
     flex-direction: row;

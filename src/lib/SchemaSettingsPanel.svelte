@@ -541,7 +541,7 @@ function handleDirtyChange(next: boolean) {
   border-color: var(--line-soft);
   color: var(--ink-muted);
 }
-@media (max-width: 640px) {
+@container workbench (max-width: 640px) {
   .settings-section-heading {
     padding: 14px 14px 13px;
   }

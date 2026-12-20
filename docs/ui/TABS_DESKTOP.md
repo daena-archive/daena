@@ -29,10 +29,11 @@ used inactive editor is released. Its tab remains available, but opening
 it again starts a fresh editor. Undo history can end when an editor is
 released or a project closes.
 
-A modal dialog or Quick Open hides both embedded views. A tab menu hides
-only the views it overlaps. Dismissing the overlay restores the visible
-editors. If an entry lookup finishes after a dialog opens, it leaves the
-dialog in place.
+A modal dialog or Quick Open hides both embedded views. Opening **Layout**
+or a tab menu moves any overlapping embedded view below the menu. If the
+menu covers its full height, that view stays hidden until dismissal.
+Closing the menu restores the editor’s original bounds. If an entry lookup
+finishes after a dialog opens, it leaves the dialog in place.
 
 When a pane is hidden, typing should reach only the visible editor. The
 macOS check confirmed that hiding one manuscript left typing and undo

@@ -891,12 +891,12 @@ summary:focus-visible {
 .action-feedback.success {
   color: var(--success);
 }
-@media (max-width: 760px) {
+@container workbench (max-width: 900px) {
   .project-center {
     padding: 18px 16px 28px;
   }
   .project-layout {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
   .project-nav {
     position: static;

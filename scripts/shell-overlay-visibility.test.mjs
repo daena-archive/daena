@@ -4,11 +4,11 @@ import { resolve } from "node:path";
 
 import { compile } from "svelte/compiler";
 
-import { anyRectOverlaps, rectsOverlap } from "../src/lib/plugins/popover-overlap.ts";
+import { anyRectOverlaps, menuInset, rectsOverlap } from "../src/lib/plugins/popover-overlap.ts";
 
 // Plugin webviews are native children drawn above the main webview.
 // - A modal overlay hides every embedded plugin webview.
-// - An anchored popover (project switcher, status center) hides them only when its rectangle overlaps a placeholder.
+// - Top menus reserve space. Other anchored popovers hide only overlapping children.
 
 const rect = (left, top, width, height) => ({ left, top, right: left + width, bottom: top + height });
 
@@ -46,6 +46,16 @@ assert.equal(
   "one overlapping popover among several is enough",
 );
 
+const left = rect(220, 140, 610, 650);
+const right = rect(830, 140, 610, 650);
+const layout = rect(630, 110, 158, 84);
+const tabs = rect(400, 44, 260, 330);
+assert.equal(menuInset([layout], left), 54, "Layout leaves the editor visible below it");
+assert.equal(menuInset([layout, tabs], left), 234, "clear the lower menu edge");
+assert.equal(menuInset([layout, tabs], right), 0, "the other group keeps its bounds");
+assert.equal(menuInset([], left), 0, "closing restores the full document");
+assert.equal(menuInset([rect(500, 44, 350, 800)], left), null, "no space for a native child");
+
 const read = (path) => readFile(resolve(import.meta.dirname, "..", path), "utf8");
 const between = (source, start, end) => {
   const from = source.indexOf(start);
@@ -81,7 +91,8 @@ assert.match(measuring, /await tick\(\)/, "measurement waits for the DOM to rend
 assert.match(measuring, /\[data-shell-popover\]/, "popovers are found by their stable hook");
 assert.match(measuring, /\.sandbox-view-container/, "placeholders are the sandbox view containers");
 assert.match(measuring, /anyRectOverlaps\(/, "the overlap decision is the tested helper");
-assert.match(measuring, /anchoredPopoverOpen && /, "a closed popover never hides a webview");
+assert.match(measuring, /reserveMenuSpace\(/);
+assert.match(measuring, /"workspace-layout".*"tab-list".*"tab-menu"/);
 assert.match(
   shell,
   /if \(!anchoredPopoverOpen\) return;\s*const onResize = \(\) => void measureAnchoredPopovers\(\);\s*window\.addEventListener\("resize", onResize\);/,

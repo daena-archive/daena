@@ -18,6 +18,7 @@ import {
   eraEnd,
   eventYear,
   formatAxisDate,
+  singlePointWindow,
   groupForEvent,
   layerLabel,
   loadCalendarOptions,
@@ -849,11 +850,11 @@ export function mountTimeline(element: HTMLElement, source: TimelineProjectionSo
                   chart?.setSelection([]);
                   chart?.moveTo(event.start, { animation: { duration: 220, easingFunction: "easeInOutQuad" } });
                 } else {
-                  chart?.setSelection([event.id], {
-                    focus: true,
-                    animation: {},
+                  chart?.setSelection([event.id]);
+                  chart?.focus(event.id, {
+                    zoom: false,
+                    animation: { duration: 220, easingFunction: "easeInOutQuad" },
                   });
-                  chart?.focus(event.id, { animation: { duration: 220, easingFunction: "easeInOutQuad" } });
                 }
                 renderSelection(
                   detailPanel,
@@ -983,12 +984,20 @@ export function mountTimeline(element: HTMLElement, source: TimelineProjectionSo
                 groups,
                 options,
               );
-              chart.fit({ animation: false });
+              // vis-timeline only pans when fitting a lone point. Reset its
+              // range explicitly so Fit also recovers from a manual zoom.
+              const pointWindow = yearFilteredEras.length === 0 ? singlePointWindow(visible) : null;
+              const fit = (animate: boolean) => {
+                const animation = animate ? { duration: 320, easingFunction: "easeInOutQuad" as const } : false;
+                if (pointWindow) chart?.setWindow(pointWindow.start, pointWindow.end, { animation });
+                else chart?.fit({ animation });
+              };
+              fit(false);
               if (selectedEventId) chart.setSelection([selectedEventId]);
 
               zoomInButton.onclick = () => chart?.zoomIn(0.4);
               zoomOutButton.onclick = () => chart?.zoomOut(0.4);
-              fitButton.onclick = () => chart?.fit({ animation: { duration: 320, easingFunction: "easeInOutQuad" } });
+              fitButton.onclick = () => fit(true);
 
               chart.on("select", (properties) => {
                 const selectedId = properties.items[0];

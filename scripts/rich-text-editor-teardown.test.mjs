@@ -525,7 +525,7 @@ await scenario("Return adds a namesake once and cannot toggle it off", async () 
   );
 });
 
-await scenario("event Profile keeps sibling drafts, guards tab and Done, and removes only matching links", async () => {
+await scenario("event Profile guards drafts on Escape, tab change and Done", async () => {
   const original = window.__TAURI_INTERNALS__;
   const event = globalThis.CustomEvent;
   globalThis.CustomEvent = window.CustomEvent;
@@ -600,6 +600,30 @@ await scenario("event Profile keeps sibling drafts, guards tab and Done, and rem
         await wait(15);
       };
       draft("Rowan", 8);
+      await renderDialog(
+        harness.EntityFieldsDialog,
+        {
+          title: "Siege",
+          tabs: [{ id: "profile", label: "Profile" }],
+          activeTab: "profile",
+          beforeLeaveProfile: () => app.canLeave(),
+          onClose: () => {},
+        },
+        async (dialog) => {
+          dialog.querySelector("[role=dialog]").dispatchEvent(
+            new window.KeyboardEvent("keydown", {
+              key: "Escape",
+              bubbles: true,
+              cancelable: true,
+            }),
+          );
+          assert.match(harness.dialogState.current.message, /Rowan/);
+          harness.resolveDialog(null);
+          await wait(5);
+          assert.equal(section("Rowan").querySelector("input").value, "8");
+          assert.equal(records.size, 0);
+        },
+      );
       draft("Mira", 6);
       await save("Rowan");
       assert.equal(section("Mira")?.querySelector("input").value, "6", target.textContent);
@@ -629,13 +653,33 @@ await scenario("event Profile keeps sibling drafts, guards tab and Done, and rem
           harness.resolveDialog(null);
           await wait(5);
           assert.equal(dialog.querySelector("[aria-selected=true]").textContent.trim(), "Profile");
+          const escape = () =>
+            dialog
+              .querySelector("[role=dialog]")
+              .dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+          assert.equal(escape(), false);
+          assert.match(harness.dialogState.current.message, /Rowan/);
+          harness.resolveDialog(null);
+          await wait(5);
+          assert.ok(!closed);
+          assert.equal(section("Rowan").querySelector("input").value, "7");
           action("Done");
           assert.ok(!closed);
+          harness.resolveDialog(null);
+          await wait(5);
+          escape();
           harness.resolveDialog("save");
           await wait(20);
           assert.ok(closed, target.textContent);
           assert.equal(records.get("Rowan").value.reason, "Rowan7");
           assert.equal(records.get("Mira").value.reason, "Mira9");
+          closed = false;
+          draft("Rowan", 2);
+          escape();
+          harness.resolveDialog("discard");
+          await wait(5);
+          assert.ok(closed);
+          assert.equal(records.get("Rowan").value.reason, "Rowan7");
         },
       );
     });

@@ -128,7 +128,7 @@ const actionContent = $derived(actions ?? children);
   gap: 2px;
 }
 .workspace-topbar-nav {
-  flex: 0 1 auto;
+  flex: 0 0 auto;
   min-width: 0;
   overflow-x: auto;
 }
@@ -231,7 +231,7 @@ const actionContent = $derived(actions ?? children);
   flex-wrap: wrap;
   justify-content: flex-end;
 }
-@media (max-width: 900px) {
+@container workbench (max-width: 900px) {
   .workspace-topbar {
     grid-template-columns: 1fr;
     align-items: start;
@@ -242,7 +242,7 @@ const actionContent = $derived(actions ?? children);
     justify-content: flex-start;
   }
 }
-@media (max-width: 650px) {
+@container workbench (max-width: 650px) {
   .workspace-topbar {
     padding: 9px 12px;
   }

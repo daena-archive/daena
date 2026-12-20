@@ -646,6 +646,16 @@ const reset = duplicatedProfilePreset({ ...editedBundled, builtin: true, hidden:
 assert.equal(reset.builtin, undefined);
 assert.equal(reset.hidden, undefined);
 assert.equal(reset.name, "House rules copy");
+const courageFields = (formula) => ({
+  name: "Trial",
+  components: [
+    { kind: "attribute", name: "Courage", min: 1, max: 9 },
+    { kind: "derived", name: "Courage doubled", formula },
+  ],
+});
+const trial = blankProfilePreset(courageFields("{attribute-courage} * 2"));
+assert.throws(() => blankProfilePreset(courageFields("Courage * 2")), /Courage doubled.*unknown function/);
+assert.throws(() => applyPresetFields(trial, courageFields("Courage * 2")), /Courage doubled.*unknown function/);
 const blank = blankProfilePreset({ name: "Blank", entityTypes: ["daena.lore:place"] });
 assert.deepEqual(blank.components, []);
 assert.deepEqual(blank.entityTypes, ["daena.lore:place"]);

@@ -132,7 +132,7 @@ export function timelineDateAnchor(value: unknown): { date: Date; source: Calend
   if (!source) return null;
   const date = new Date(0);
   // BCE values carry a positive magnitude + era; anchoring needs the signed year.
-  date.setUTCFullYear(signedGregorianYear(source), (source.month ?? 1) - 1, source.day ?? 1);
+  date.setUTCFullYear(signedGregorianYear(source), (source.month ?? 1) - 1, source.day ?? source.anchorDay ?? 1);
   date.setUTCHours(source.hour ?? 0, source.minute ?? 0, source.second ?? 0, 0);
   return Number.isFinite(date.getTime()) ? { date, source } : null;
 }

@@ -34,6 +34,7 @@ import type { FieldDefinition, ModuleContext, ModuleManifest, UUID } from "../..
 import type { CalendarDefinition } from "../../../packages/modules/timeline/src/calendar";
 import type { confirmDialog, saveDiscardDialog } from "$lib/dialogs.svelte";
 import type { EntityFieldsTabId } from "$lib/shell/entityFields";
+import { archivedLabels } from "$lib/entity-lifecycle/referenceLabels";
 import { entityIdsInMarkdown } from "../../../packages/modules/writing/src/document-source.ts";
 import type { EraContext } from "$lib/modules/chronology";
 import {
@@ -1068,6 +1069,10 @@ export class LocationStore {
       $effect(() => {
         const ids = this.referenceIds;
         const missing = new Set(ids);
+        for (const link of this.relationships) {
+          missing.add(link.source_id);
+          missing.add(link.target_id);
+        }
         if (missing.size) for (const entity of this.ctx.entities) missing.delete(entity.id);
         // Keep known labels while a cache refresh looks up the same archived IDs again.
         const previous = untrack(() => this.archivedReferences);
@@ -1076,14 +1081,7 @@ export class LocationStore {
         if (!missing.size) return;
         let cancelled = false;
         const read = async () => {
-          const found: Entity[] = [];
-          let offset = 0;
-          while (!cancelled && missing.size) {
-            const page = await this.ctx.project.queryEntities({ archived: true, offset, limit: 100 });
-            for (const row of page.items) if (missing.delete(row.id)) found.push(row);
-            if (!page.has_more || !page.items.length) break;
-            offset += page.items.length;
-          }
+          const found = await archivedLabels(this.ctx.project, missing, () => cancelled);
           if (!cancelled) this.archivedReferences = found;
         };
         void read().catch(() => {});
@@ -2623,6 +2621,9 @@ export class LocationStore {
   async releasePluginView() {
     const pluginId = this.sandboxView?.renderer === "webview" ? this.sandboxView.plugin.id : null;
     const instanceId = this.ctx.shownWebviewInstance;
+    // Only release the dirty marker once all departure guards have agreed.
+    const mapId = this.currentMapId();
+    if (this.sandboxView?.renderer === "maps" && mapId) delete this.mapSaveStates[mapId];
     this.editorFullscreen = false;
     this.hostView = null;
     this.sandboxView = null;

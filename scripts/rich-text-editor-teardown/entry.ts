@@ -57,3 +57,12 @@ export { default as RelationshipMetadataDialog } from "../../src/lib/Relationshi
 export { default as ModuleSchemaPanel } from "../../src/lib/ModuleSchemaPanel.svelte";
 export { foldProfile } from "../../src/lib/lore/profileHistory";
 export { evaluateProfile } from "../../src/lib/lore/profile";
+
+export { default as ProfileEventChanges } from "$lib/lore/ProfileEventChanges.svelte";
+export { default as EntityFieldsDialog } from "$lib/shell/EntityFieldsDialog.svelte";
+export { default as RelationshipPicker } from "$lib/RelationshipPicker.svelte";
+export { default as WikiView } from "$lib/lore/WikiView.svelte";
+export { default as loreManifest } from "../../packages/modules/lore/manifest.json";
+export { dialogState, resolveDialog } from "$lib/dialogs.svelte";
+export { deleteProfile } from "$lib/lore/profileStore";
+export { default as WikiParent } from "./WikiParent.svelte";

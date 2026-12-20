@@ -216,7 +216,8 @@ export function profileValidationErrors(input: unknown): string[] {
   const ids = new Set<string>();
   const formulaNodes: { id: string; dependencies: string[] }[] = [];
   document.components.forEach((raw, index) => {
-    const label = `Component ${index + 1}`;
+    const name = (raw as { name?: unknown } | null)?.name;
+    const label = typeof name === "string" && name.trim() ? name.trim() : `Component ${index + 1}`;
     if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
       errors.push(`${label} is invalid`);
       return;

@@ -439,8 +439,15 @@ export async function deleteProfile(
   context: ModuleContext,
   ownerEntityId: string,
   stored: StoredProfile,
+  timeline: ModuleContext,
 ): Promise<void> {
   const records = await listAllRecords<unknown>(context, PROFILE_CHANGE_COLLECTION, ownerEntityId);
+  // Include stale links from earlier removals as well as current history.
+  const links = await timeline.relationships.list(ownerEntityId as UUID);
+  for (const link of links) {
+    if (link.type === PROFILE_CHANGE_RELATIONSHIP && link.targetId === ownerEntityId)
+      await timeline.relationships.delete(link.id, PROFILE_CHANGE_RELATIONSHIP, { expectedRevision: link.revision });
+  }
   for (const record of records) {
     await context.records.delete(PROFILE_CHANGE_COLLECTION, record.id as UUID, ownerEntityId as UUID, {
       expectedRevision: record.revision,

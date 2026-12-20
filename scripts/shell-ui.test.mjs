@@ -45,6 +45,15 @@ for (const component of ["AppSidebar", "GlobalToolbar", "LocationView", "QuickOp
 }
 
 const locationView = components.get("src/lib/location/LocationView.svelte");
+assert.match(locationView, /WikiView\s+refreshEpoch=\{loc.collectionRefreshEpoch\}/);
+assert.match(locationView, /projectionSandboxOpen\("lore"\)\s*\?\s*loc.collectionRefreshEpoch/);
+assert.match(
+  locationView,
+  /empty-map-provider-menu[\s\S]*?Help for Import vector map[\s\S]*?aria-describedby=\{vectorHelpId\}[\s\S]*?id=\{vectorHelpId\}[\s\S]*?Polygon and MultiPolygon/,
+);
+assert.match(locationView, /empty-map-provider-menu \.map-help-tooltip\s*\{[^}]*position:\s*static/);
+assert.match(locationView, /empty-map-provider-menu \.map-help:hover \+ \.map-help-tooltip/);
+assert.match(locationView, /empty-map-provider-menu \.map-help:focus \+ \.map-help-tooltip/);
 for (const component of [
   "SettingsView",
   "ProjectCenter",

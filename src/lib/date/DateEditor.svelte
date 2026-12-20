@@ -38,7 +38,7 @@ let {
   onSelectCalendar?: (id: string) => void;
 } = $props();
 
-let allowNegativeYears = $derived(calendar?.allowNegativeYears ?? false);
+let yearInput = $state<HTMLInputElement>();
 
 let rawDate = $derived(parseCalendarDate(value));
 let timeDraftOpen = $state(false);
@@ -67,12 +67,25 @@ let maxDay = $derived(
   ),
 );
 
+let dateError = $derived.by(() => {
+  const year = draftParts.year ?? parts?.year;
+  if (year === undefined && (displayMonth !== undefined || displayDay !== undefined))
+    return "Enter a year to save this date.";
+  if (displayDay !== undefined && displayMonth === undefined) return "Enter a month to save the day.";
+  if (calendar && !calendar.allowNegativeYears && year !== undefined && year < (calendar.startingYear ?? 1))
+    return `Choose year ${calendar.startingYear ?? 1} or later on this calendar.`;
+  return "";
+});
 let invalidDay = $derived(
-  displayDay !== undefined && (displayDay < 1 || !Number.isInteger(displayDay) || displayDay > maxDay),
+  displayMonth !== undefined &&
+    displayDay !== undefined &&
+    (displayDay < 1 || !Number.isInteger(displayDay) || displayDay > maxDay),
 );
 
+let canTime = $derived(parts?.day !== undefined && !invalidDay && !dateError);
 $effect(() => {
-  onInvalidChange?.(invalidDay);
+  onInvalidChange?.(invalidDay || !!dateError);
+  yearInput?.setCustomValidity(dateError || (invalidDay ? "Check the day of the month." : ""));
 });
 
 // Discard deferred picks whenever the value is replaced from the outside.
@@ -100,8 +113,12 @@ function updatePart(part: "year" | "month" | "day", raw: string, min: number, ma
       if (!commitPatch({ year: draftParts.year ?? parts?.year, precision: "year" }))
         draftParts = { ...draftParts, month: undefined };
     } else if (part === "day") {
-      if (!commitPatch({ ...draftParts, precision: "month" })) draftParts = { ...draftParts, day: undefined };
-    } else onClear();
+      if (!commitPatch({ ...draftParts, day: undefined, precision: "month" }))
+        draftParts = { ...draftParts, day: undefined };
+    } else {
+      draftParts = {};
+      onClear();
+    }
     return;
   }
   const n = Number(raw);
@@ -152,14 +169,11 @@ function removeTime() {
     <label
       >Year<input
         type="number"
+        bind:this={yearInput}
         aria-label={`${label} year`}
         value={draftParts.year ?? parts?.year ?? (rawDate as any)?.year ?? ""}
         onchange={(e) =>
-          updatePart(
-            "year",
-            (e.currentTarget as HTMLInputElement).value,
-            allowNegativeYears ? Number.MIN_SAFE_INTEGER : 1,
-          )} /></label>
+          updatePart("year", (e.currentTarget as HTMLInputElement).value, Number.MIN_SAFE_INTEGER)} /></label>
     {#if months.length > 0}
       <label
         >Month<select
@@ -186,10 +200,10 @@ function removeTime() {
         min="1"
         max={maxDay}
         aria-invalid={invalidDay}
-        value={displayDay ?? (rawDate as any)?.day ?? ""}
+        value={displayDay ?? ""}
         onchange={(e) => updatePart("day", (e.currentTarget as HTMLInputElement).value, 1, maxDay)} /></label>
   </div>
-  {#if showTimeFields}
+  {#if showTimeFields && canTime}
     {@const maxHour = 23}
     <div class="date-time-row">
       <div class="date-time-fields">
@@ -260,14 +274,14 @@ function removeTime() {
     <button
       type="button"
       class="date-time-add"
-      disabled={rawDate === null}
-      title={rawDate === null ? "Enter a year first" : undefined}
+      disabled={!canTime}
+      title={!canTime ? "Enter a full date first" : undefined}
       onclick={() => {
         timeDraftOpen = true;
       }}>Add time</button>
   {/if}
   <div class="date-editor-footer">
-    {#if invalidDay}
+    {#if dateError}<small role="alert">{dateError}</small>{:else if invalidDay}
       <small role="alert">Enter a day from 1 to {maxDay}. This change has not been saved.</small>
     {:else}
       <small class="date-preview"

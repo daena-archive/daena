@@ -2043,7 +2043,12 @@ bundled definitions. Portable rows omit `ownerEntityId`.
 Custom is the only universal preset. The others declare qualified entity
 types. Genre presets declare `genre`; Custom, Culture, and Concept omit it.
 The picker suggests presets whose types include the current entity, plus
-Custom, and groups the rest by genre.
+Custom, and groups the rest by genre. For Custom or another empty preset,
+name the first numeric attribute before creating the Profile. To define
+several fields, use **Presets → New preset → Add component** first.
+Derived components reference the component IDs shown under their names.
+For example, `{attribute-courage} * 2` doubles Courage. Saving the preset
+checks formulas against the same rules used to create a Profile.
 
 Presets are copy-on-create. The picker reads stored records, not seed
 constants. Preset updates do not rewrite instances. The picker shows a
@@ -2054,18 +2059,24 @@ with no genre. That last group has no invented genre name. Each row shows an
 entity-type badge, or Universal when the preset declares no types. The manager
 edits name, description, icon (`custom`, `dnd`, `fantasy`, or `scifi`), genre,
 entity types, and components. An unknown stored icon displays as `custom`
-until a known icon is saved. If no preset records
-exist, creating a Profile starts empty and leaves `presetOrigin` unset.
+until a known icon is saved. If no preset records exist, creating a Profile
+uses the named first attribute and leaves `presetOrigin` unset.
 `presetOrigin` stores the preset record ID. Legacy `"custom"`, `"dnd"`,
 `"fantasy"`, and `"scifi"` values are accepted on read and rewritten to the
 Character and Custom record IDs.
 
 ### Timeline
 
-- Historical Profile changes
-- Event-linked modifications
-- Historical Profile inspection
-- Change history
+**Edit at date** shows the baseline plus changes through that date.
+Entering a reason alone can annotate an existing change. A new history
+row requires a value change. Invalid scores revert to the previous value.
+
+In a [Timeline event](../ui/UI_UX.md#timeline), **Save changes** applies
+to one entry. Other drafts stay open. Leaving the Profile tab or closing
+the dialog offers Save, Discard and Cancel for remaining edits.
+Removing a Profile deletes its history and associated event links, leaving
+the events and other participants' changes intact. A replacement Profile
+starts with its own history.
 
 ### Entity Support
 

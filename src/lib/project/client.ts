@@ -248,6 +248,7 @@ export const project = {
         offset: query.offset ?? null,
         limit: query.limit ?? null,
         archived: query.archived ?? null,
+        wiki: query.wiki ?? false,
       },
     }),
   search: (query: string) => invoke<Entity[]>("project_search", { query }),

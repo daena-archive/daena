@@ -89,6 +89,8 @@ pub struct EntityListQuery {
     pub offset: Option<u64>,
     pub limit: Option<u32>,
     pub archived: Option<bool>,
+    #[serde(default)]
+    pub wiki: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

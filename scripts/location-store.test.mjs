@@ -416,13 +416,19 @@ for (const type of ["daena.lore:character", "language"]) {
     },
   });
   const { store } = fixture;
-  store.documentBody = "[[]](hidden) and [[]](gone)";
+  store.relationships = [{ source_id: "a", target_id: "hidden", relationship_type: "originates_from" }];
+  store.documentBody = "[[]](gone)";
   flushSync();
   await tick();
   assert.deepEqual(
     store.archivedReferences.map((entry) => entry.name),
     ["Mira Vale"],
   );
+  store.relationships = [];
+  store.documentBody = "[[]](hidden) and [[]](gone)";
+  flushSync();
+  await tick();
+  assert.equal(store.archivedReferences[0]?.name, "Mira Vale");
   assert.equal(
     fixture.state.entities.some((entry) => entry.deleted),
     false,
@@ -2896,12 +2902,21 @@ for (const section of ["language", "lore"]) {
     const { store, ctx } = createFixture();
     store.section = "maps";
     store.selected = worldMap();
+    openMap(store);
+    let prompts = 0;
+    ctx.saveDiscardDialog = async () => {
+      prompts++;
+      return "discard";
+    };
+    assert.equal(await store.leavePluginView(), true);
+    assert.equal(prompts, 1);
     const id = store.currentMapId();
     assert.ok(id);
     ctx.mapsNavigationItem = () => ({ renderer: "maps", plugin: { id: "daena.maps" }, view: { id: "maps" } });
     await store.createMap(mode);
     assert.match(store.mapsEditorKey, /^draft-/);
     await store.leavePluginView();
+    assert.equal(prompts, 1, "canceling an import after discard must not ask twice");
     assert.equal(store.currentMapId(), id);
     store.destroy();
   }

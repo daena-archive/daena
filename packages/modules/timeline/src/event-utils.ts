@@ -1,12 +1,12 @@
-import { parseCalendarDate, type CalendarDate } from "./calendar-date";
+import { parseCalendarDate, type CalendarDate } from "./calendar-date.ts";
 import {
   calendarDateToParts,
   formatCalendarParts,
   formatWithCalendar,
   normalizeCalendarDefinition,
   type CalendarDefinition,
-} from "./calendar";
-import { type TimelineContribution, type TimelineFieldRole, type TimelineLayer } from "./projection";
+} from "./calendar.ts";
+import { type TimelineContribution, type TimelineFieldRole, type TimelineLayer } from "./projection.ts";
 
 export type EventColors = { fill: string; border: string; text: string };
 
@@ -254,9 +254,15 @@ export function formatStoredDate(value: unknown, definitions: ReadonlyMap<string
   return formatWithCalendar(value, definitionForValue(value, definitions));
 }
 
-export function rangeLabel(event: TimelineEvent, definitions: ReadonlyMap<string, CalendarDefinition>) {
-  const start = formatStoredDate(event.startValue, definitions);
-  const end = event.endValue ? formatStoredDate(event.endValue, definitions) : "";
+export function chronologyCount(visible: number, undated: number) {
+  return undated
+    ? `${visible} placed · ${undated} unplaced or relative`
+    : `${visible} ${visible === 1 ? "item" : "items"}`;
+}
+
+export function rangeLabel(event: TimelineEvent, definition: CalendarDefinition | null) {
+  const start = formatWithCalendar(event.startValue, definition);
+  const end = event.endValue ? formatWithCalendar(event.endValue, definition) : "";
   if (!event.endValue || end === "Undated" || end === start)
     return event.startLabel ? `${event.startLabel}: ${start}` : start;
   const startText = event.startLabel ? `${event.startLabel}: ${start}` : start;

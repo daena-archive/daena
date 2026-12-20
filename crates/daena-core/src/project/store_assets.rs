@@ -789,8 +789,9 @@ impl ProjectStore {
                 "wiki page export requires a Markdown document".into(),
             ));
         }
+        let names = self.wiki_reference_names()?;
         let body = document
-            .map(|document| rewrite_markdown_entity_links_as_labels(&document.body))
+            .map(|document| rewrite_markdown_entity_links_as_labels(&document.body, &names))
             .unwrap_or_default();
 
         let mut fields = self
@@ -815,35 +816,19 @@ impl ProjectStore {
                 .then_with(|| left.2.cmp(&right.2))
         });
 
-        let names = entities
-            .iter()
-            .map(|entity| (entity.id.as_str(), entity.name.as_str()))
-            .collect::<BTreeMap<_, _>>();
         let relationships = self.list_relationships(entity.id.clone())?;
         let mut outbound = relationships
             .iter()
             .filter(|relationship| relationship.source_id == entity.id)
             .map(|relationship| {
-                (
-                    wiki_relationship_label(manifest, &relationship.relationship_type),
-                    names
-                        .get(relationship.target_id.as_str())
-                        .copied()
-                        .unwrap_or(relationship.target_id.as_str()),
-                )
+                wiki_connection(manifest, relationship, names.get(&relationship.target_id))
             })
             .collect::<Vec<_>>();
         let mut inbound = relationships
             .iter()
             .filter(|relationship| relationship.target_id == entity.id)
             .map(|relationship| {
-                (
-                    wiki_relationship_label(manifest, &relationship.relationship_type),
-                    names
-                        .get(relationship.source_id.as_str())
-                        .copied()
-                        .unwrap_or(relationship.source_id.as_str()),
-                )
+                wiki_connection(manifest, relationship, names.get(&relationship.source_id))
             })
             .collect::<Vec<_>>();
         outbound.sort();

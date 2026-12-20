@@ -1,6 +1,6 @@
 import type { Core, ElementDefinition, NodeSingular } from "cytoscape";
 import { bindGraphNavigation } from "./graph-navigation.ts";
-import { defaultHiddenGraphRelations, relationTypeLabel } from "./graphFilters.ts";
+import { connectionLabel, graphCounts, defaultHiddenGraphRelations, relationTypeLabel } from "./graphFilters.ts";
 import type { LoreEntityRef, LoreGraphSource, LoreRelationshipRef } from "./projection-source.ts";
 
 type NodeColors = { fill: string; border: string; text: string };
@@ -80,6 +80,7 @@ function createGraphStyles(): HTMLStyleElement {
     .lore-graph-details-list li { padding: 3px 7px; border-radius: 999px; background: var(--surface-warm); }
     .lore-graph-map-button { width: fit-content; padding: 5px 9px; border: 1px solid var(--line-strong); border-radius: 7px; background: var(--surface); color: var(--ink-muted); font: 600 10px Inter, ui-sans-serif, system-ui, sans-serif; cursor: pointer; }
     .lore-graph-map-button:hover, .lore-graph-map-button:focus-visible { border-color: var(--accent); color: var(--theme-warning-text, #55351f); outline: none; }
+    .lore-graph-shell [hidden] { display:none; }
     .lore-graph-empty { margin: 0; padding: 28px 18px; color: var(--ink-muted); font: 12px/1.5 Inter, ui-sans-serif, system-ui, sans-serif; }
     @media (max-width: 760px) {
       .lore-graph-toolbar { align-items: flex-start; flex-direction: column; }
@@ -200,6 +201,7 @@ function renderSelection(
   relationships: LoreRelationshipRef[],
   source: LoreGraphSource,
   hiddenRelationTypes: Set<string>,
+  hiddenTypes: Set<string>,
 ) {
   const entity = isGraphNode(nodeOrEntity) ? entities.get(nodeOrEntity.id()) : nodeOrEntity;
   if (!entity) return;
@@ -212,7 +214,8 @@ function renderSelection(
     .map((relationship) => {
       const otherId = relationship.sourceId === entity.id ? relationship.targetId : relationship.sourceId;
       const other = entities.get(otherId);
-      return other ? `${relationTypeLabel(relationship.type)} · ${other.name}` : null;
+      if (!other || hiddenTypes.has(displayType(other.type))) return null;
+      return connectionLabel(relationship.type, entity.name, other.name, relationship.targetId === entity.id);
     })
     .filter((label): label is string => Boolean(label));
   details.replaceChildren();
@@ -322,9 +325,7 @@ export function mountLoreGraph(element: HTMLElement, source: LoreGraphSource) {
     element.className = "projection-graph";
     const shell = document.createElement("div");
     shell.className = "lore-graph-shell";
-    source.reportSurfaceMeta?.({
-      subtitle: `${entities.length} entities · ${relationships.length} links`,
-    });
+    if (!entities.length) source.reportSurfaceMeta?.({ subtitle: "0 entities · 0 links" });
     shell.append(style);
 
     if (entities.length === 0) {
@@ -536,9 +537,36 @@ export function mountLoreGraph(element: HTMLElement, source: LoreGraphSource) {
       if (visible.length > 0) graph.fit(visible, 72);
     };
 
+    const resetFilters = document.createElement("button");
+    resetFilters.type = "button";
+    resetFilters.textContent = "Show all";
+    resetFilters.onclick = () => {
+      hiddenTypes.clear();
+      hiddenRelationTypes.clear();
+      for (const [type, button] of legendButtons) {
+        button.classList.remove("is-hidden");
+        button.setAttribute("aria-pressed", "true");
+        button.title = type;
+      }
+      for (const input of relationInputs.values()) input.checked = true;
+      syncRelationsSummary();
+      syncGraphVisibility(true);
+    };
+    const empty = document.createElement("p");
+    empty.className = "lore-graph-empty";
+    empty.textContent = "All entity types are hidden. ";
+    empty.append(resetFilters);
+    shell.insertBefore(empty, canvas);
     const syncGraphVisibility = (relayout = false) => {
       if (!graph) return;
       applyGraphVisibility(graph, hiddenTypes, hiddenRelationTypes);
+      const count = graph.nodes().not(".type-hidden").length;
+      const links = graph.edges().not(".type-hidden").length;
+      source.reportSurfaceMeta?.({ subtitle: graphCounts(count, entities.length, links, relationships.length) });
+      empty.hidden = count > 0;
+      canvas.hidden = !count;
+      details.hidden = !count;
+      if (count) graph.resize();
       const selected = graph.nodes("node.selected").not(".type-hidden");
       if (selected.length === 0) {
         graph.elements().removeClass("selected");
@@ -546,7 +574,7 @@ export function mountLoreGraph(element: HTMLElement, source: LoreGraphSource) {
         details.replaceChildren(hint);
       } else {
         applyNeighborhoodHighlight(graph, selected[0]);
-        renderSelection(details, selected[0], entityMap, relationships, source, hiddenRelationTypes);
+        renderSelection(details, selected[0], entityMap, relationships, source, hiddenRelationTypes, hiddenTypes);
       }
       if (relayout) arrangeGraph();
     };
@@ -644,7 +672,7 @@ export function mountLoreGraph(element: HTMLElement, source: LoreGraphSource) {
         graph!.elements().removeClass("selected");
         node.addClass("selected");
         node.connectedEdges().not(".type-hidden").addClass("selected");
-        renderSelection(details, node, entityMap, relationships, source, hiddenRelationTypes);
+        renderSelection(details, node, entityMap, relationships, source, hiddenRelationTypes, hiddenTypes);
         applyNeighborhoodHighlight(graph!, node);
       },
       (entityId) => {

@@ -7,6 +7,7 @@ import loreManifestJson from "../../../packages/modules/lore/manifest.json";
 import type { ProfileComponent, ProfileComponentKind, ProfileDocument } from "./profile.ts";
 import { PROFILE_COMPONENT_KINDS } from "./profile.ts";
 import {
+  presetComponentId,
   applyPresetFields,
   blankProfilePreset,
   createProfilePreset,
@@ -455,6 +456,7 @@ function onKeydown(event: KeyboardEvent) {
                 <label>
                   Name
                   <input bind:value={draft.name} maxlength="80" />
+                  {#if draft.name.trim()}<small>{draft.id || presetComponentId(draft.kind, draft.name)}</small>{/if}
                 </label>
                 <label>
                   Kind
@@ -483,6 +485,9 @@ function onKeydown(event: KeyboardEvent) {
                 <label class="formula">
                   Formula
                   <input bind:value={draft.formula} />
+                  {#if draft.kind === "derived"}<small
+                      >Use component IDs in braces, e.g. {"{attribute-courage} * 2"}.</small
+                    >{/if}
                 </label>
                 <button class="quiet-button" type="button" onclick={() => removeComponent(draft.key)}>Remove</button>
               </div>

@@ -1,4 +1,6 @@
 <script lang="ts">
+import { archivedLabels, referenceLabel } from "$lib/entity-lifecycle/referenceLabels";
+import { entityIdsInMarkdown } from "../../../packages/modules/writing/src/document-source.ts";
 import { onMount, type Snippet } from "svelte";
 import {
   ArrowLeft,
@@ -53,6 +55,7 @@ import {
 let {
   manifest,
   enabledManifests = [],
+  refreshEpoch = 0,
   initialEntityId = null as string | null,
   projectId,
   aiEnabled,
@@ -69,6 +72,7 @@ let {
 }: {
   manifest: ModuleManifest;
   enabledManifests?: ManifestLike[];
+  refreshEpoch?: number;
   initialEntityId?: string | null;
   projectId: string;
   aiEnabled: boolean;
@@ -111,6 +115,7 @@ let mapLocations = $state<any[]>([]);
 let loading = $state(true);
 let tocSearch = $state("");
 let searching = $state(false);
+let archivedNotice = $state("");
 let searchError = $state("");
 let searchRequest = 0;
 let wikiPage = $state(0);
@@ -160,12 +165,10 @@ function fieldsForType(entityType: string | null) {
 }
 
 function entityName(id: string) {
-  return (
-    (entity?.id === id
-      ? entity.name
-      : [...entities, ...recentEntities, ...referenceEntities].find((candidate) => candidate.id === id)?.name) ??
-    id.slice(0, 8)
-  );
+  return referenceLabel(referenceEntities, id);
+}
+function archived(id: string) {
+  return referenceEntities.some((row) => row.id === id && row.deleted);
 }
 
 function entityTypeOf(id: string) {
@@ -194,7 +197,7 @@ const grouped = $derived(
         count: counts.get(type) ?? list.length,
         list: list.map((candidate) => ({
           id: candidate.id,
-          name: candidate.name,
+          name: referenceLabel(entities, candidate.id),
           typeLabel: labelForType(candidate.entity_type),
         })),
       }))
@@ -417,6 +420,7 @@ $effect(() => {
 
 $effect(() => {
   const query = tocSearch.trim();
+  refreshEpoch;
   const entityTypes = [...allEntityTypes];
   const page = wikiPage;
   const request = ++searchRequest;
@@ -425,6 +429,7 @@ $effect(() => {
   const timer = window.setTimeout(() => {
     void project
       .queryEntities({
+        wiki: true,
         query: query || undefined,
         entityTypes,
         sortField: "name",
@@ -461,12 +466,20 @@ $effect(() => {
 });
 
 $effect(() => {
+  refreshEpoch;
   const id = currentId;
   if (id) void loadEntity(id);
 });
 
+let recentRequest = 0;
+let publishedTotal = $state(0);
+const publishedLabel = $derived(`${publishedTotal} published ${publishedTotal === 1 ? "page" : "pages"}`);
+$effect(() => {
+  refreshEpoch;
+  void loadAll();
+});
 async function loadAll() {
-  loading = true;
+  const request = ++recentRequest;
   try {
     const recent = await project.queryEntities({
       entityTypes: [...allEntityTypes],
@@ -474,20 +487,24 @@ async function loadAll() {
       sortDirection: "desc",
       limit: 6,
     });
+    if (request !== recentRequest) return;
     recentEntities = recent.items;
+    publishedTotal = recent.total;
+  } catch (cause) {
+    if (request === recentRequest) searchError = cause instanceof Error ? cause.message : String(cause);
   } finally {
-    loading = false;
+    if (request === recentRequest && !currentId) loading = false;
   }
 }
 
 async function loadEntity(id: string) {
+  archivedNotice = "";
   const request = ++entityLoadRequest;
   loading = true;
   try {
-    const knownEntity = entities.find((candidate) => candidate.id === id) ?? null;
     const [loadedEntity, documents, storedFields, storedRelationships, storedAssets, storedMapLocations] =
       await Promise.all([
-        knownEntity ? Promise.resolve(knownEntity) : project.getEntity(id),
+        project.getEntity(id),
         project.listDocuments(id),
         project.listFields(id).catch(() => []),
         project.listRelationships(id).catch(() => []),
@@ -496,16 +513,22 @@ async function loadEntity(id: string) {
       ]);
     if (request !== entityLoadRequest || currentId !== id) return;
     const relatedIds = [
-      ...new Set(
-        (storedRelationships as any[])
+      ...new Set([
+        ...entityIdsInMarkdown(documents[0]?.body ?? ""),
+        ...(storedRelationships as any[])
           .flatMap((relationship) => [relationship.source_id, relationship.target_id])
           .filter((candidate) => typeof candidate === "string" && candidate !== id),
-      ),
+      ]),
     ] as string[];
-    referenceEntities = (
+    const references = (
       await Promise.all(relatedIds.map((relatedId) => project.getEntity(relatedId).catch(() => null)))
     ).filter((candidate): candidate is Entity => candidate !== null);
     if (request !== entityLoadRequest || currentId !== id) return;
+    const missing = new Set(relatedIds);
+    for (const item of references) missing.delete(item.id);
+    const deleted = await archivedLabels(project, missing, () => request !== entityLoadRequest).catch(() => []);
+    if (request !== entityLoadRequest || currentId !== id) return;
+    referenceEntities = [...references, ...deleted];
     entity = loadedEntity;
     documentBody = documents[0]?.body ?? "";
     fields = Object.fromEntries((storedFields as any[]).map((field) => [field.key, field.value]));
@@ -546,7 +569,7 @@ onMount(() => {
     .catch(() => {
       profilePresets = [];
     });
-  void loadAll();
+
   const onProfileChanged = (event: Event) => {
     const entityId = (event as CustomEvent<{ entityId?: string }>).detail?.entityId;
     if (entityId && entityId === currentId) {
@@ -582,6 +605,10 @@ function resetProfileAsOf() {
 }
 
 function openEntity(id: string, intent?: OpenIntent) {
+  if (archived(id)) {
+    archivedNotice = entityName(id) + " can be restored in Project → Archive.";
+    return;
+  }
   if (intent === "new-tab" || intent === "side") {
     onOpenEntityInNewTab?.(id, intent);
     return;
@@ -680,7 +707,9 @@ function handleEdit() {
 <section class="kb-shell" aria-label="Lore knowledge base">
   <WorkspaceTopbar
     title={`${manifest.name} knowledge base`}
-    subtitle={`${wikiTotal} published pages`}
+    subtitle={tocSearch.trim()
+      ? `${wikiTotal} ${wikiTotal === 1 ? "match" : "matches"} · ${publishedLabel}`
+      : publishedLabel}
     icon={BookOpen}
     onBack={onClose}
     {nav}
@@ -705,6 +734,7 @@ function handleEdit() {
       {isMac} />
 
     <main class="kb-content" bind:this={content}>
+      {#if archivedNotice}<p class="kb-alert" role="status">{archivedNotice}</p>{/if}
       {#if searchError}<p class="kb-alert" role="alert">Search is unavailable: {searchError}</p>{/if}
       {#if loading && !entity && entities.length === 0}
         <div class="kb-loading" aria-live="polite">Loading knowledge base…</div>
@@ -715,7 +745,7 @@ function handleEdit() {
             <h1>A living reference for everything in your world.</h1>
             <p>Search across names, article text, and structured details—or browse the collection by category.</p>
             <div class="home-stats">
-              <span><strong>{wikiTotal}</strong> pages</span>
+              <span><strong>{publishedTotal}</strong> pages</span>
               <span><strong>{grouped.length}</strong> categories</span>
               <span><strong>{recent.length}</strong> recently updated</span>
             </div>
@@ -755,11 +785,13 @@ function handleEdit() {
                 <h2>Browse by category</h2>
               </div>
             </div>
-            {#if grouped.length === 0}
+            {#if !publishedTotal && !searching && !searchError && !tocSearch.trim()}
               <div class="empty-state">
                 <BookOpen size={25} strokeWidth={1.5} /><strong>No wiki pages yet</strong>
                 <p>Create a Lore entry to begin building this knowledge base.</p>
               </div>
+            {:else if !grouped.length}
+              <p>{searching ? "Searching…" : "No matching pages."}</p>
             {:else}
               <div class="category-grid">
                 {#each grouped as group}
@@ -804,7 +836,11 @@ function handleEdit() {
             {#if documentBody}
               <div class="article-body">
                 {#key currentId}
-                  <MarkdownArticle markdown={documentBody} {entities} onOpenEntity={openEntity} showOutline={false} />
+                  <MarkdownArticle
+                    markdown={documentBody}
+                    entities={referenceEntities}
+                    onOpenEntity={openEntity}
+                    showOutline={false} />
                 {/key}
               </div>
             {:else}
@@ -877,6 +913,7 @@ function handleEdit() {
                             <div class="wiki-rel-target">
                               <button
                                 type="button"
+                                disabled={archived(target.id)}
                                 onclick={(event) => openEntity(target.id, openIntent(event, isMac))}
                                 onauxclick={(event) => openEntityOnMiddleClick(event, target.id)}>{target.name}</button>
                               {@render wikiAttrChips(target.attributes)}
@@ -944,7 +981,7 @@ function handleEdit() {
             <section class="rail-card connections-card">
               <h2><Link2 size={13} strokeWidth={1.8} /> Connections</h2>
               {#if outbound.length === 0 && inbound.length === 0}
-                <p class="card-empty">No linked pages yet.</p>
+                <p class="card-empty">No other pages link here yet.</p>
               {:else}
                 {#if groupedOutbound.length > 0}<h3>From this page</h3>
                   {#each groupedOutbound as group (group.moduleId)}
@@ -953,6 +990,7 @@ function handleEdit() {
                       {#each group.relationships as relationship}<li>
                           <span>{humanizeType(relationship.relationship_type)}</span><button
                             type="button"
+                            disabled={archived(relationship.target_id)}
                             onclick={(event) => openEntity(relationship.target_id, openIntent(event, isMac))}
                             onauxclick={(event) => openEntityOnMiddleClick(event, relationship.target_id)}
                             >{entityName(relationship.target_id)}</button>
@@ -967,6 +1005,7 @@ function handleEdit() {
                       {#each group.relationships as relationship}<li>
                           <span>{humanizeType(relationship.relationship_type)}</span><button
                             type="button"
+                            disabled={archived(relationship.source_id)}
                             onclick={(event) => openEntity(relationship.source_id, openIntent(event, isMac))}
                             onauxclick={(event) => openEntityOnMiddleClick(event, relationship.source_id)}
                             >{entityName(relationship.source_id)}<small

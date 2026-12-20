@@ -367,6 +367,18 @@ use Back once in the same tab to return to the same Tree root and person
 dock. Forward opens the person in Lore again. Identity edits refresh Library,
 Wiki, Graph, Timeline and Tree labels without changing the entity ID.
 
+Relationship pickers distinguish namesakes with short IDs. Selecting an
+entry closes the results. Use the linked row's Remove action to unlink it.
+An open Wiki article and World graph refresh after relationship changes in
+another pane. Graph counts show visible entities and links against project
+totals. When filters hide every type, **Show all** restores visibility.
+
+Wiki search uses the visible labels of inline references. An automatic label
+tracks a rename and a custom label keeps its wording. Markdown and standalone
+HTML exports preserve both kinds of labels and include relationship details
+in each direction. Archived targets retain their names. Restore a target in
+**Project → Archive** before opening its page.
+
 ### Timeline
 
 New defaults to the current tab. Calendar creation and template creation use the
@@ -378,7 +390,19 @@ filters show schema names, not raw type IDs.
 An event can start and end on the same date. An earlier end blocks creation
 or saving a changed date range until corrected. If a chosen month or year
 makes the day invalid, the field shows the allowed range and keeps the
-previous saved date until the author corrects the draft.
+previous saved date until the author corrects the draft. Year-only and
+month-only dates are valid. A month needs a year, a day needs a month and
+a time needs a full date. For a custom month, the stored Gregorian start
+day (`anchorDay`) preserves the conversion without adding day precision.
+Older month-only records without this information use the first day of the
+stored Gregorian month.
+
+The epoch must be a real Gregorian day. Each season boundary must fit its
+chosen month. New dates before the calendar's first year require **Allow
+years before the first year**. Changing that rule leaves existing stored
+dates intact. Restoring a calendar updates open date editors. Chronology
+uses the displayed calendar for the outline and selection details. The
+item count follows the year and search filters.
 
 ### Writing Studio
 

@@ -23,6 +23,7 @@ import {
   loadCalendarOptions,
   matchesTimelineQuery,
   physicalOffset,
+  chronologyCount,
   rangeLabel,
   relativeOffsetLabel,
 } from "./event-utils";
@@ -214,7 +215,7 @@ function renderSelection(
   details: HTMLElement,
   event: TimelineEvent,
   source: TimelineProjectionSource,
-  definitions: ReadonlyMap<string, CalendarDefinition>,
+  definition: CalendarDefinition | null,
   displayCalendarName: string,
   typeLabels: ReadonlyMap<string, string>,
 ) {
@@ -232,7 +233,7 @@ function renderSelection(
   const divider = document.createElement("hr");
   divider.className = "timeline-inspector-divider";
   const range = document.createElement("small");
-  range.textContent = rangeLabel(event, definitions);
+  range.textContent = rangeLabel(event, definition);
   const calendar = document.createElement("small");
   calendar.textContent = `Displayed on the ${displayCalendarName} calendar`;
   details.append(kicker, name, type, divider, range, calendar);
@@ -273,7 +274,6 @@ function renderOutline(
   outline: HTMLElement,
   events: TimelineEvent[],
   definition: CalendarDefinition | null,
-  definitions: ReadonlyMap<string, CalendarDefinition>,
   selectedId: string | null,
   onSelect: (event: TimelineEvent) => void,
   typeLabels: ReadonlyMap<string, string>,
@@ -299,7 +299,7 @@ function renderOutline(
     const name = document.createElement("strong");
     name.textContent = event.entity.name;
     const range = document.createElement("small");
-    range.textContent = rangeLabel(event, definitions);
+    range.textContent = rangeLabel(event, definition);
     const meta = document.createElement("span");
     meta.className = "timeline-card-meta";
     const kind = document.createElement("span");
@@ -314,7 +314,7 @@ function renderOutline(
   }
 }
 
-function toDataItem(event: TimelineEvent, definitions: ReadonlyMap<string, CalendarDefinition>): DataItem {
+function toDataItem(event: TimelineEvent, definition: CalendarDefinition | null): DataItem {
   const partial = [event.startValue, event.endValue]
     .filter((value) => value !== undefined)
     .some((value) => ["year", "month"].includes(parseCalendarDate(value)?.precision ?? "day"));
@@ -327,7 +327,7 @@ function toDataItem(event: TimelineEvent, definitions: ReadonlyMap<string, Calen
     content: itemLabel,
     group: groupForEvent(event),
     start: event.start,
-    title: `${event.entity.name}\n${rangeLabel(event, definitions)}`,
+    title: `${event.entity.name}\n${rangeLabel(event, definition)}`,
     className: [
       `timeline-${groupForEvent(event)}`,
       event.layer === "lifelines" ? "timeline-lifeline" : "",
@@ -640,10 +640,7 @@ export function mountTimeline(element: HTMLElement, source: TimelineProjectionSo
             shell.className = "timeline-shell";
             const calendarName = selectedCalendarOption?.name ?? "Gregorian";
             source.reportSurfaceMeta?.({
-              subtitle:
-                scopedUndated.length > 0
-                  ? `${plotted.length} placed · ${scopedUndated.length} unplaced or relative · ${calendarName}`
-                  : `${plotted.length} items · ${calendarName}`,
+              subtitle: `${chronologyCount(visible.length, scopedUndated.length)} · ${calendarName}`,
             });
             shell.append(style);
             let details: HTMLElement | null = null;
@@ -862,7 +859,7 @@ export function mountTimeline(element: HTMLElement, source: TimelineProjectionSo
                   detailPanel,
                   event,
                   source,
-                  calendarDefinitions,
+                  selectedCalendar,
                   selectedCalendarOption?.name ?? "Gregorian",
                   typeLabels,
                 );
@@ -889,7 +886,6 @@ export function mountTimeline(element: HTMLElement, source: TimelineProjectionSo
                     outline,
                     visible,
                     selectedCalendar,
-                    calendarDefinitions,
                     selectedEventId,
                     selectEvent,
                     typeLabels,
@@ -937,7 +933,7 @@ export function mountTimeline(element: HTMLElement, source: TimelineProjectionSo
                   detailPanel,
                   selectedEvent,
                   source,
-                  calendarDefinitions,
+                  selectedCalendar,
                   selectedCalendarOption?.name ?? "Gregorian",
                   typeLabels,
                 );
@@ -982,7 +978,7 @@ export function mountTimeline(element: HTMLElement, source: TimelineProjectionSo
                     };
                     return item;
                   }),
-                  ...visible.map((event) => toDataItem(event, calendarDefinitions)),
+                  ...visible.map((event) => toDataItem(event, selectedCalendar)),
                 ],
                 groups,
                 options,

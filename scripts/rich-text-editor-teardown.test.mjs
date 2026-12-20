@@ -172,7 +172,7 @@ async function renderDialog(component, props, test) {
   try {
     harness.flushSync();
     await wait(0);
-    await test(target, (label) => harness.flushSync(() => button(label).click()));
+    await test(target, (label) => harness.flushSync(() => button(label).click()), app);
   } finally {
     await harness.unmount(app);
     target.remove();
@@ -341,7 +341,7 @@ await scenario(
       schemaVersion: 1,
       components: [
         { id: "class", name: "Class", kind: "tag", value: { type: "text", value: null } },
-        { id: "str", name: "Strength", kind: "attribute", value: { type: "number", value: 18 } },
+        { id: "str", name: "Strength", kind: "attribute", min: 1, max: 21, value: { type: "number", value: 18 } },
         {
           id: "mod",
           name: "Modifier",
@@ -406,6 +406,11 @@ await scenario(
             harness.flushSync(() => el.dispatchEvent(new window.Event("change", { bubbles: true })));
             await wait(5);
           };
+          for (const invalid of [22, 0]) {
+            await change("Strength", invalid);
+            assert.equal(get("Strength").value, "18");
+            assert.match(target.textContent, /Strength is (above|below)/);
+          }
           await change("Hit Points current", 25);
           assert.match(target.textContent, /Hit Points current cannot exceed max/);
           assert.equal(get("Hit Points current").value, "12");
@@ -442,6 +447,23 @@ await scenario(
           await change("Strength", 21);
           assert.equal(score("1201-2-1").get("str"), 16);
           assert.equal(score("1201-2-27").get("str"), 21);
+          click("Clear date");
+          click("Edit at date");
+          await change("Edit at date year", 1158);
+          const count = changes.length;
+          get("Increase Strength").click();
+          const year = get("Edit at date year");
+          year.value = "1157";
+          year.dispatchEvent(new window.Event("change", { bubbles: true }));
+          await wait(20);
+          assert.equal(get("Strength").value, "18");
+          const reason = target.querySelector('.history-add input[placeholder="Optional"]');
+          reason.value = "No score edit";
+          reason.dispatchEvent(new window.Event("change", { bubbles: true }));
+          await wait(20);
+          assert.equal(changes.length, count + 1);
+          assert.equal(score("1157").get("str"), 18);
+          assert.equal(score("1158").get("str"), 19);
         },
       );
     } finally {
@@ -455,6 +477,326 @@ function inputValue(el, value, event = "input") {
   el.value = value;
   harness.flushSync(() => el.dispatchEvent(new window.Event(event, { bubbles: true })));
 }
+await scenario("partial dates keep their precision and incomplete drafts block submission", async () => {
+  for (const value of ["", "1500", "1500-6"]) {
+    const writes = [];
+    await renderDialog(
+      harness.DateEditor,
+      { label: "Starts", value, onChange: (next) => writes.push(next), onClear: () => writes.push(null) },
+      (target) => {
+        assert.ok(target.querySelector(".date-time-add").disabled);
+        if (value === "1500-6") return;
+        inputValue(target.querySelector('[aria-label="Starts day"]'), 19, "change");
+        assert.match(target.textContent, value ? /Enter a month/ : /Enter a year/);
+        assert.equal(target.querySelector('[aria-label="Starts year"]').checkValidity(), false);
+        assert.deepEqual(writes, []);
+        inputValue(target.querySelector('[aria-label="Starts month"]'), 6, "change");
+        if (!value) inputValue(target.querySelector('[aria-label="Starts year"]'), 1500, "change");
+        assert.deepEqual(writes, ["1500-6-19"]);
+      },
+    );
+  }
+});
+
+const pressReturn = (el) =>
+  harness.flushSync(() => el.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
+const optionsPage = (items) => ({ items, total: items.length, offset: 0, limit: 20, hasMore: false });
+
+await scenario("Return adds a namesake once and cannot toggle it off", async () => {
+  const added = [];
+  const namesakes = ["west", "east"].map((id) => ({ id, name: "Bayport", context: "#" + id }));
+  await renderDialog(
+    harness.RelationshipPicker,
+    {
+      field: { label: "Origin", targetEntityTypes: ["place"] },
+      selectedIds: [],
+      search: async () => optionsPage(namesakes),
+      onChange: (ids) => added.push(ids),
+    },
+    async (target) => {
+      const input = target.querySelector("input");
+      input.focus();
+      await wait(15);
+      assert.match(target.textContent, /Bayport#west.*Bayport#east/s);
+      pressReturn(input);
+      pressReturn(input);
+      assert.deepEqual(added, [["west"]]);
+    },
+  );
+});
+
+await scenario("event Profile keeps sibling drafts, guards tab and Done, and removes only matching links", async () => {
+  const original = window.__TAURI_INTERNALS__;
+  const event = globalThis.CustomEvent;
+  globalThis.CustomEvent = window.CustomEvent;
+  const people = ["Rowan", "Mira"];
+  const links = [];
+  const records = new Map();
+  const profile = {
+    schemaVersion: 1,
+    components: [{ id: "c", kind: "attribute", name: "Courage", value: { type: "number", value: 4 } }],
+  };
+  window.__TAURI_INTERNALS__ = {
+    invoke: async (cmd, args) => {
+      if (cmd === "project_get_entity") return { id: args.id, name: args.id, revision: "1" };
+      if (cmd === "project_list_fields") return [{ key: "startsAt", value: "1175" }];
+      const { method, payload } = args;
+      const owner = payload.ownerEntityId;
+      const record = {
+        id: owner,
+        owner_entity_id: owner,
+        revision: "1",
+        created_at: "2026",
+        collection: payload.collection,
+        value: payload.value,
+      };
+      if (method === "record.list")
+        return payload.collection === "profile"
+          ? [{ ...record, value: profile }]
+          : records.has(owner)
+            ? [records.get(owner)]
+            : [];
+      if (method === "record.create" || method === "record.update") {
+        records.set(owner, record);
+        return record;
+      }
+      if (method === "relationship.list") return links;
+      if (method === "relationship.create") {
+        const link = { ...payload, id: payload.target_id, revision: "1" };
+        links.push(link);
+        return link;
+      }
+      throw Error(method);
+    },
+  };
+  try {
+    const props = {
+      projectId: "p",
+      eventId: "siege",
+      eventDate: "1175",
+      ownerTypes: ["person"],
+      search: async (q) =>
+        optionsPage(people.filter((id) => !q.excludeIds.includes(id)).map((id) => ({ id, name: id }))),
+    };
+    await renderDialog(harness.ProfileEventChanges, props, async (target, click, app) => {
+      for (const name of people) {
+        const picker = target.querySelector("input[type=search]");
+        picker.blur();
+        picker.focus();
+        await wait(15);
+        pressReturn(picker);
+        await wait(10);
+        assert.ok(target.textContent.includes(name), target.textContent);
+      }
+      const section = (name) =>
+        [...target.querySelectorAll("li")].find((li) => li.querySelector("strong")?.textContent === name);
+      const draft = (name, value) => {
+        const [score, reason] = section(name).querySelectorAll("input");
+        inputValue(score, value, "change");
+        inputValue(reason, name + value, "change");
+      };
+      const save = async (name) => {
+        section(name).querySelector(".primary-button").click();
+        await wait(15);
+      };
+      draft("Rowan", 8);
+      draft("Mira", 6);
+      await save("Rowan");
+      assert.equal(section("Mira")?.querySelector("input").value, "6", target.textContent);
+      await save("Mira");
+      assert.equal(links.length, 2);
+      draft("Rowan", 7);
+      draft("Mira", 9);
+      await save("Mira");
+      assert.equal(section("Rowan").querySelector("input").value, "7");
+      let closed = false;
+      await renderDialog(
+        harness.EntityFieldsDialog,
+        {
+          title: "Siege",
+          tabs: [
+            { id: "profile", label: "Profile" },
+            { id: "relationships", label: "Relationships" },
+          ],
+          activeTab: "profile",
+          beforeLeaveProfile: () => app.canLeave(),
+          onClose: () => (closed = true),
+        },
+        async (dialog, action) => {
+          assert.doesNotMatch(dialog.textContent, /Changes save automatically/);
+          action("Relationships");
+          assert.match(harness.dialogState.current.message, /Rowan/);
+          harness.resolveDialog(null);
+          await wait(5);
+          assert.equal(dialog.querySelector("[aria-selected=true]").textContent.trim(), "Profile");
+          action("Done");
+          assert.ok(!closed);
+          harness.resolveDialog("save");
+          await wait(20);
+          assert.ok(closed, target.textContent);
+          assert.equal(records.get("Rowan").value.reason, "Rowan7");
+          assert.equal(records.get("Mira").value.reason, "Mira9");
+        },
+      );
+    });
+    const removed = [];
+    const timeline = {
+      relationships: {
+        list: async () => [
+          ...links.map((link) => ({ id: link.id, targetId: link.target_id, type: link.relationship_type })),
+          { id: "old", type: "changes_profile", targetId: "Rowan" },
+          { id: "other", type: "born_in", targetId: "Rowan" },
+        ],
+        delete: async (id) => removed.push(id),
+      },
+    };
+    await harness.deleteProfile(
+      {
+        records: {
+          list: async () => [records.get("Rowan")],
+          delete: async (collection, id, owner) => assert.equal(owner, "Rowan"),
+        },
+      },
+      "Rowan",
+      { id: "profile", revision: "1" },
+      timeline,
+    );
+    assert.deepEqual(removed, ["Rowan", "old"]);
+  } finally {
+    if (harness.dialogState.current) harness.resolveDialog(null);
+    window.__TAURI_INTERNALS__ = original;
+    globalThis.CustomEvent = event;
+  }
+});
+
+await scenario("Custom requires a named first attribute before creating a sheet", async () => {
+  const original = window.__TAURI_INTERNALS__;
+  const custom = globalThis.CustomEvent;
+  globalThis.CustomEvent = window.CustomEvent;
+  const presets = [];
+  let sheet;
+  window.__TAURI_INTERNALS__ = {
+    invoke: async (cmd, { method, payload }) => {
+      const isPreset = payload.collection === "profile-preset";
+      if (method === "record.list")
+        return isPreset ? presets : payload.collection === "profile" && sheet ? [sheet] : [];
+      const record = { ...payload, revision: "1", id: payload.id ?? "sheet" };
+      if (isPreset) presets.push(record);
+      else sheet = record;
+      return record;
+    },
+  };
+  try {
+    await renderDialog(
+      harness.ProfileEditor,
+      { projectId: "p", entityId: "person", entityName: "Rowan", open: true },
+      async (target, click) => {
+        const custom = [...target.querySelectorAll(".preset-card")].find(
+          (item) => item.querySelector("strong").textContent === "Custom",
+        );
+        harness.flushSync(() => custom.click());
+        assert.ok(target.querySelector(".dialog-footer .primary-button").disabled);
+        inputValue(target.querySelector('input[placeholder="Courage"]'), "Courage");
+        click("Create Profile");
+        await wait(15);
+        assert.equal(sheet.value.components[0].name, "Courage");
+        inputValue(target.querySelector('[aria-label="Courage"]'), "6", "change");
+        await wait(10);
+        assert.equal(sheet.value.components[0].value.value, 6);
+      },
+    );
+  } finally {
+    window.__TAURI_INTERNALS__ = original;
+    globalThis.CustomEvent = custom;
+  }
+});
+
+await scenario(
+  "Wiki resolves archived links, refreshes names and details, and separates matches from totals",
+  async () => {
+    const original = window.__TAURI_INTERNALS__;
+    const person = { id: "person", name: "Nora", entity_type: "daena.lore:person" };
+    const port = { id: "west", name: "Bayport", entity_type: "daena.lore:place", deleted: true };
+    const east = { ...port, id: "east", deleted: false };
+    let note = "Western coast";
+    let linked = true;
+    const links = () =>
+      linked
+        ? [
+            {
+              id: "origin",
+              relationship_type: "originates_from",
+              source_id: person.id,
+              target_id: port.id,
+              metadata: JSON.stringify({ note }),
+            },
+          ]
+        : [];
+    window.__TAURI_INTERNALS__ = {
+      invoke: async (cmd, args) => {
+        if (cmd === "project_query_entities") {
+          const { query } = args;
+          const items = query.archived
+            ? port.deleted
+              ? [port]
+              : []
+            : [person, east, port].filter((e) => !e.deleted && (!query.query || e.name.includes(query.query)));
+          return { ...optionsPage(items), type_counts: [], has_more: false };
+        }
+        if (cmd === "project_get_entity")
+          return args.id === person.id ? { ...person } : port.deleted ? null : { ...port };
+        if (cmd === "project_list_documents") return [{ body: "Lives in [[]](west)." }];
+        if (cmd === "project_list_relationships") return links();
+        return [];
+      },
+    };
+    try {
+      const props = {
+        projectId: "p",
+        manifest: harness.loreManifest,
+        initialEntityId: "person",
+        onSelectEntity: () => assert.fail("archived navigation"),
+      };
+      await renderDialog(harness.WikiParent, { props }, async (target, click, app) => {
+        await wait(20);
+        assert.match(target.textContent, /Bayport \(archived\)/);
+        assert.match(target.textContent, /Western coast/);
+        assert.doesNotMatch(target.textContent, /No linked pages/);
+        const mention = target.querySelector(".entity-reference");
+        assert.match(mention.textContent, /Bayport/);
+        harness.flushSync(() => mention.click());
+        assert.match(target.textContent, /restored in Project/);
+        port.deleted = false;
+        note = "Inland coast";
+        app.refresh();
+        await wait(20);
+        assert.match(target.textContent, /Inland coast/);
+        assert.doesNotMatch(target.textContent, /Western coast|\(archived\)/);
+        const input = target.querySelector('input[placeholder="Search the knowledge base"]');
+        inputValue(input, "Bayport");
+        await wait(230);
+        assert.match(target.textContent, /#east/);
+        assert.match(target.textContent, /#west/);
+        port.name = "Harbor";
+        linked = false;
+        app.refresh();
+        await wait(20);
+        assert.equal(target.querySelector(".entity-reference").textContent.trim(), "Harbor");
+        assert.doesNotMatch(target.textContent, /Inland coast/);
+      });
+      await renderDialog(harness.WikiView, { ...props, initialEntityId: null }, async (target) => {
+        inputValue(target.querySelector('input[placeholder="Search the knowledge base"]'), "Qyx");
+        await wait(230);
+        assert.match(target.textContent, /0 matches · 3 published pages/);
+        assert.match(target.textContent, /No matching pages/);
+        assert.doesNotMatch(target.textContent, /No wiki pages yet/);
+      });
+    } finally {
+      window.__TAURI_INTERNALS__ = original;
+    }
+  },
+);
+
 await scenario("a rejected pin cannot submit its previous coordinates", async () => {
   const original = window.__TAURI_INTERNALS__;
   const edits = [];

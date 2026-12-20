@@ -2,8 +2,12 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { stripTypeScriptTypes } from "node:module";
 import vm from "node:vm";
+import { Window } from "happy-dom";
+import cytoscape from "cytoscape";
 import { bindGraphNavigation } from "../packages/modules/lore/src/graph-navigation.ts";
 import {
+  connectionLabel,
+  graphCounts,
   defaultHiddenGraphRelations,
   isHouseGraphRelation,
   relationTypeLabel,
@@ -16,6 +20,12 @@ assert.equal(isHouseGraphRelation("family_godparent_of"), true);
 assert.equal(isHouseGraphRelation("located_in"), false);
 assert.equal(isHouseGraphRelation("member_of"), false);
 
+for (const verb of ["created", "owned"]) {
+  assert.equal(connectionLabel(verb + "_by", "Nora", "Lantern", true), `Lantern · ${verb} by · Nora`);
+  assert.equal(connectionLabel(verb + "_by", "Lantern", "Nora", false), `${verb} by · Nora`);
+}
+assert.equal(graphCounts(0, 4, 0, 2), "0 of 4 entities · 0 of 2 links visible");
+assert.equal(graphCounts(2, 4, 0, 2), "2 of 4 entities · 0 of 2 links visible");
 const hidden = defaultHiddenGraphRelations(["located_in", "family_parent_of", "ally_of", "family_partner_with"]);
 assert.deepEqual([...hidden].sort(), ["family_parent_of", "family_partner_with"]);
 assert.equal(relationTypeLabel("family_parent_of"), "Parent");
@@ -25,6 +35,75 @@ const source = await readFile(new URL("../packages/modules/lore/src/index.ts", i
 assert.match(source, /aria-label", "Zoom out"/);
 assert.match(source, /aria-label", "Zoom in"/);
 assert.match(source, /zoomOutButton, zoomInButton, fitButton/);
+
+// Mount the plugin with a real headless Cytoscape graph in the DOM harness.
+{
+  const window = new Window();
+  const { document } = window;
+  const root = document.createElement("div");
+  document.body.append(root);
+  let graph, subtitle;
+  const context = {
+    document,
+    window,
+    navigator: window.navigator,
+    Node: window.Node,
+    ResizeObserver: window.ResizeObserver,
+    AbortController: window.AbortController,
+    bindGraphNavigation: (...args) => {
+      const previous = globalThis.window;
+      globalThis.window = window;
+      try {
+        return bindGraphNavigation(...args);
+      } finally {
+        if (previous) globalThis.window = previous;
+        else delete globalThis.window;
+      }
+    },
+    relationTypeLabel,
+    connectionLabel,
+    graphCounts,
+    defaultHiddenGraphRelations,
+    headless: ({ elements }) => (graph = cytoscape({ headless: true, elements: structuredClone(elements) })),
+  };
+  const program = source
+    .replace(/^import .*$/gm, "")
+    .replace("export function mountLoreGraph", "function mountLoreGraph")
+    .replace('await import("cytoscape")', "{default:headless}");
+  vm.runInNewContext(stripTypeScriptTypes(program), context);
+  const entries = [
+    { id: "a", name: "Lantern", type: "artifact" },
+    { id: "b", name: "Nora", type: "person" },
+  ];
+  const links = ["created_by", "owned_by"].map((type) => ({ id: type, type, sourceId: "a", targetId: "b" }));
+  const cleanup = context.mountLoreGraph(root, {
+    module: { schemas: [] },
+    listEntities: async () => entries,
+    listRelationships: async () => links,
+    mapsNavigationEnabled: () => false,
+    reportSurfaceMeta: (meta) => (subtitle = meta.subtitle),
+  });
+  try {
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(subtitle, "2 of 2 entities · 2 of 2 links visible", root.textContent.slice(-120));
+    graph.getElementById("b").emit("tap");
+    const details = root.querySelector(".lore-graph-details");
+    assert.match(details.textContent, /Lantern · created by · Nora/);
+    for (const input of root.querySelectorAll('input[type="checkbox"]')) input.click();
+    assert.match(details.textContent, /0 connections/);
+    assert.match(subtitle, /0 of 2 links/);
+    for (const button of root.querySelectorAll(".lore-graph-legend-item")) button.click();
+    assert.match(subtitle, /0 of 2 entities/);
+    const empty = root.querySelector(".lore-graph-empty");
+    assert.equal(empty.hidden, false);
+    empty.querySelector("button").click();
+    assert.equal(empty.hidden, true);
+    assert.match(subtitle, /2 of 2 entities · 2 of 2 links/);
+  } finally {
+    cleanup();
+    await window.happyDOM.close();
+  }
+}
 
 // A tab ID survives closing and reopening the graph. A lookup from its previous view must not.
 {

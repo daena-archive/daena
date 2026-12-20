@@ -30,6 +30,21 @@ function shell(names, overrides) {
   return context;
 }
 
+// Restoring a calendar must refresh open editors as well as collection pages.
+{
+  const calls = [];
+  const route = shell(["handleArchiveChanged"], {
+    projectInfo: { root: "p" },
+    project: { listEntities: async () => [] },
+    entities: [],
+    ensureCalendarCache: async (force) => calls.push(force),
+    locations: { all: () => [{ bumpCollectionRefresh: () => calls.push("collection") }] },
+    refreshArchivedCount: async () => {},
+  });
+  await route.handleArchiveChanged();
+  assert.deepEqual(calls, [true, "collection"]);
+}
+
 // Sort all active entries at full timestamp precision before taking six.
 {
   const entities = Array.from("ABCDEFGZ", (id, index) => ({

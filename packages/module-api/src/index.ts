@@ -290,6 +290,8 @@ export interface EntityCreateInput {
 }
 
 export interface CalendarDate {
+  /** Gregorian day on which a custom month begins. The authored date still has month precision. */
+  anchorDay?: number;
   calendar: string;
   era: "BCE" | "CE";
   year: number;

@@ -467,6 +467,8 @@ let {
 }: Props = $props();
 
 /** The icon each projection sandbox shows in its topbar. The table itself lives with the location store. */
+const vectorHelpId = $props.id();
+let profileChanges = $state<ReturnType<typeof ProfileEventChanges>>();
 const PROJECTION_ICONS: Record<ProjectionSandboxKey, typeof Network> = { lore: Network, timeline: CalendarRange };
 
 function dismissMapConflict() {
@@ -1201,6 +1203,7 @@ function observePanel(panel: HTMLElement) {
       bind:element={loc.specializedSurfaceElement}
       onScroll={loc.rememberSpecializedSurfaceScroll}>
       <WikiView
+        refreshEpoch={loc.collectionRefreshEpoch}
         isMac={workspace.isMac()}
         manifest={workspace.manifestForWorkspaceSection("lore")!}
         enabledManifests={modules.filter((module) => module.enabled)}
@@ -1332,7 +1335,7 @@ function observePanel(panel: HTMLElement) {
           icon={PROJECTION_ICONS[loc.projectionSandboxKey()!]}
           nav={workspaceViewNavShown ? workspaceViewSwitcher : undefined}
           onBack={() => void loc.closeProjectionView()} />
-        {#key `${projection.pluginId}:${projection.viewId}`}
+        {#key `${projection.pluginId}:${projection.viewId}:${loc.projectionSandboxOpen("lore") ? loc.collectionRefreshEpoch : 0}`}
           {#key shownWebviewInstance}
             <SandboxView
               pluginId={projection.pluginId}
@@ -1690,8 +1693,12 @@ function observePanel(panel: HTMLElement) {
                         <button type="button" role="menuitem" onclick={() => void loc.createMap("vector")}
                           >Import vector map</button
                         ><span class="map-help-wrapper"
-                          ><button type="button" class="map-help" aria-label="Help for Import vector map">?</button
-                          ><span class="map-help-tooltip" role="tooltip"
+                          ><button
+                            type="button"
+                            class="map-help"
+                            aria-label="Help for Import vector map"
+                            aria-describedby={vectorHelpId}>?</button
+                          ><span id={vectorHelpId} class="map-help-tooltip" role="tooltip"
                             >Import a GeoJSON collection of Polygon and MultiPolygon features only. Draw points and
                             lines on editable layers afterward.</span
                           ></span>
@@ -2702,6 +2709,7 @@ function observePanel(panel: HTMLElement) {
               <section class="inspector-section inspector-section-plain">
                 <h3>Profile Changes</h3>
                 <ProfileEventChanges
+                  bind:this={profileChanges}
                   projectId={projectInfo.root}
                   eventId={loc.selected.id}
                   eventDate={loc.fields.startsAt}
@@ -2816,6 +2824,7 @@ function observePanel(panel: HTMLElement) {
             bind:activeTab={loc.fieldsDialogTab}
             relationships={fieldsRelationships}
             profile={fieldsProfile}
+            beforeLeaveProfile={profileChanges ? () => profileChanges!.canLeave() : undefined}
             assets={fieldsAssets}
             maps={fieldsMaps}
             backlinks={fieldsBacklinks}
@@ -4696,7 +4705,35 @@ function observePanel(panel: HTMLElement) {
   top: auto;
   bottom: calc(100% + 6px);
   right: auto;
-  left: 0;
+  left: 50%;
+  width: 240px;
+  transform: translateX(-50%);
+}
+/* Keep help inside the empty collection's scroll viewport. */
+.empty-map-provider-menu .map-provider-row {
+  flex-wrap: wrap;
+}
+.empty-map-provider-menu .map-help-wrapper {
+  display: contents;
+}
+.empty-map-provider-menu .map-help-tooltip {
+  display: none;
+  position: static;
+  /* Grow upward so revealing help never moves the pointer off the button. */
+  order: -1;
+  flex: 0 0 100%;
+  width: auto;
+  white-space: normal;
+  text-align: left;
+}
+.empty-map-provider-menu .map-help-tooltip::after {
+  display: none;
+}
+.empty-map-provider-menu .map-help:hover + .map-help-tooltip,
+.empty-map-provider-menu .map-help:focus + .map-help-tooltip {
+  display: block;
+  opacity: 1;
+  visibility: visible;
 }
 .empty-create:hover {
   background: var(--warning-line);

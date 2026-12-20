@@ -273,7 +273,7 @@ export const BUNDLED_PROFILE_PRESET_SEEDS: BundledProfilePresetSeed[] = [
     id: CUSTOM_PRESET_ID,
     legacyKey: "custom",
     name: "Custom",
-    description: "Blank sheet. Field schema comes later.",
+    description: "Choose your first attribute or define a reusable preset.",
     icon: "custom",
     components: [],
   },

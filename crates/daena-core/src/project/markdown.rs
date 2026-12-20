@@ -144,7 +144,17 @@ pub(super) fn markdown_relationship_heading(value: &str) -> String {
     }
 }
 
-pub(super) fn rewrite_markdown_entity_links_as_labels(body: &str) -> String {
+pub(super) fn rewrite_markdown_entity_links_as_labels(
+    body: &str,
+    names: &BTreeMap<String, String>,
+) -> String {
+    let label_for = |label: &str, id: &str| {
+        if label.trim().is_empty() {
+            markdown_escape_label(names.get(id).map(String::as_str).unwrap_or("Missing entry"))
+        } else {
+            label.to_owned()
+        }
+    };
     let mut output = String::with_capacity(body.len());
     let mut in_fence = false;
     for (line_index, line) in body.split('\n').enumerate() {
@@ -177,7 +187,10 @@ pub(super) fn rewrite_markdown_entity_links_as_labels(body: &str) -> String {
                     let label_start = cursor + 2;
                     let label_end = label_start + label_end;
                     if let Some(id_end) = line[label_end + 3..].find(')') {
-                        output.push_str(&line[label_start..label_end]);
+                        output.push_str(&label_for(
+                            &line[label_start..label_end],
+                            &line[label_end + 3..label_end + 3 + id_end],
+                        ));
                         cursor = label_end + 3 + id_end + 1;
                         continue;
                     }
@@ -190,8 +203,10 @@ pub(super) fn rewrite_markdown_entity_links_as_labels(body: &str) -> String {
                     let target_start = label_end + 2;
                     if let Some(target_end) = line[target_start..].find(')') {
                         let target_end = target_start + target_end;
-                        if line[target_start..target_end].starts_with("daena://entity/") {
-                            output.push_str(&line[label_start..label_end]);
+                        if let Some(id) =
+                            line[target_start..target_end].strip_prefix("daena://entity/")
+                        {
+                            output.push_str(&label_for(&line[label_start..label_end], id));
                             cursor = target_end + 1;
                             continue;
                         }
@@ -227,6 +242,30 @@ pub(super) fn wiki_display_value(value: &serde_json::Value) -> String {
             .filter(|value| !value.is_empty())
             .collect::<Vec<_>>()
             .join(", "),
+        serde_json::Value::Object(_)
+            if (value.get("calendar").is_some() || value.get("precision").is_some())
+                && super::is_calendar_date_object(value) =>
+        {
+            // Match the Gregorian digits shown on Wiki relationship chips.
+            let mut label = value["year"].to_string();
+            if value["era"] == "BCE" && !label.starts_with('-') {
+                label.insert(0, '-');
+            }
+            for (key, separator) in [
+                ("month", '-'),
+                ("day", '-'),
+                ("hour", 'T'),
+                ("minute", ':'),
+                ("second", ':'),
+            ] {
+                let Some(part) = value.get(key) else {
+                    break;
+                };
+                label.push(separator);
+                label.push_str(&part.to_string());
+            }
+            label
+        }
         serde_json::Value::Object(_) => serde_json::to_string(value).unwrap_or_default(),
     }
 }
@@ -269,6 +308,43 @@ pub(super) fn wiki_field_label(
             })
         })
         .map(|field| field.label.clone())
+}
+
+pub(super) fn wiki_connection(
+    manifest: &PluginManifest,
+    relationship: &super::Relationship,
+    name: Option<&String>,
+) -> (String, String) {
+    let kind = &relationship.relationship_type;
+    let label = wiki_relationship_label(manifest, kind);
+    let mut text = name.cloned().unwrap_or_else(|| "Missing entry".into());
+    let metadata =
+        serde_json::from_str::<serde_json::Value>(&relationship.metadata).unwrap_or_default();
+    let fields = manifest
+        .schemas
+        .iter()
+        .flat_map(|schema| &schema.fields)
+        .find(|field| field.relationship_type.as_ref() == Some(kind))
+        .and_then(|field| field.metadata_fields.as_ref());
+    let mut append = |label: &str, value: &serde_json::Value| {
+        let rendered = wiki_display_value(value);
+        if !rendered.trim().is_empty() {
+            text.push_str(&format!(
+                " · {label}: {}",
+                rendered.replace(['\n', '\r'], " ")
+            ));
+        }
+    };
+    if let Some(fields) = fields.filter(|fields| !fields.is_empty()) {
+        for field in fields {
+            append(&field.label, &metadata[&field.key]);
+        }
+    } else if let Some(object) = metadata.as_object() {
+        for (key, value) in object {
+            append(&markdown_relationship_heading(key), value);
+        }
+    }
+    (label, text)
 }
 
 pub(super) fn wiki_relationship_label(

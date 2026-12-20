@@ -53,14 +53,14 @@ function isOne() {
   return (field as { cardinality?: string }).cardinality === "one";
 }
 
-function toggle(entity: AsyncEntityOption, nextSelected: boolean) {
+function add(entity: AsyncEntityOption) {
+  if (selectedIds.includes(entity.id)) return;
   if (isOne()) {
-    onChange(nextSelected ? [entity.id] : []);
+    onChange([entity.id]);
     return;
   }
   const next = new Set(selectedIds);
-  if (nextSelected) next.add(entity.id);
-  else next.delete(entity.id);
+  next.add(entity.id);
   onChange([...next]);
 }
 
@@ -144,7 +144,8 @@ $effect(() => {
     {placeholder}
     ariaLabel={field.label}
     emptyMessage="No matching entities."
-    onToggle={(entity, selected) => toggle(entity, selected)} />
+    excludeIds={selectedIds}
+    onSelect={add} />
   {#if canCreate}
     <button type="button" class="relationship-create" onclick={() => void createNamed()}
       >{creating ? "Creating…" : `Create “${createQuery.trim()}”`}</button>

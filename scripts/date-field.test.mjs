@@ -8,6 +8,7 @@ import {
   serializeCalendarDate,
   signedGregorianYear,
 } from "../src/lib/date.ts";
+import { timelineDateAnchor } from "../packages/modules/timeline/src/projection.ts";
 import { patchCalendarDate } from "../src/lib/date/dateField.ts";
 import { calendarDateToParts } from "../packages/modules/timeline/src/calendar.ts";
 
@@ -47,6 +48,35 @@ assert.equal(patchCalendarDate("", { year: 842 }, null, "gregorian"), "842");
 assert.equal(patchCalendarDate("842", { month: 3 }, null, "gregorian"), "842-3");
 assert.equal(patchCalendarDate("", { month: 3 }, null, "gregorian"), null);
 
+for (const partial of ["1500", "1500-6"]) {
+  assert.equal(patchCalendarDate(partial, { hour: 12, precision: "hour" }, null, "gregorian"), null);
+}
+assert.equal(patchCalendarDate("1500-6-19", { hour: 12, precision: "hour" }, null, "gregorian"), "1500-6-19T12");
+assert.equal(patchCalendarDate("1500", { day: 19 }, null, "gregorian"), null);
+const lunar = {
+  months: Array.from({ length: 10 }, () => ({ days: 36 })),
+  weekdays: [],
+  seasons: [],
+  startingYear: 1,
+  epoch: { year: 2010, month: 1, day: 1 },
+};
+const frost = patchCalendarDate("", { year: 4, month: 1 }, lunar, "lunar");
+const full = patchCalendarDate(frost, { day: 5 }, lunar, "lunar");
+for (const month of [frost, patchCalendarDate(full, { precision: "month" }, lunar, "lunar")]) {
+  const stored = serializeCalendarDate(parseCalendarDate(JSON.parse(JSON.stringify(month))));
+  assert.equal(stored.day, undefined);
+  assert.equal(stored.anchorDay, 16);
+  assert.equal(timelineDateAnchor(stored).date.toISOString().slice(0, 10), "2012-12-16");
+  const parts = calendarDateToParts(stored, lunar);
+  assert.deepEqual([parts.year, parts.month, parts.day, parts.precision], [4, 1, undefined, "month"]);
+  assert.equal(patchCalendarDate(month, { hour: 9, precision: "hour" }, lunar, "lunar"), null);
+}
+assert.equal(patchCalendarDate(full, { year: -2 }, lunar, "lunar"), null);
+assert.equal(
+  calendarDateToParts(patchCalendarDate(full, { year: -2 }, { ...lunar, allowNegativeYears: true }, "lunar"), lunar)
+    .year,
+  -2,
+);
 assert.equal(patchCalendarDate("2025-2", { day: 30 }, null, "gregorian"), null);
 assert.equal(patchCalendarDate("2024-2", { day: 29 }, null, "gregorian"), "2024-2-29");
 assert.equal(patchCalendarDate("2025-1-31", { month: 2 }, null, "gregorian"), null);

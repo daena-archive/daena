@@ -128,6 +128,7 @@ import {
   isEraRelationshipField,
   type EraContext,
 } from "$lib/modules/chronology";
+import { referenceLabel } from "$lib/entity-lifecycle/referenceLabels";
 import * as calendarCache from "$lib/chronology/calendarCache";
 import * as eraContextCache from "$lib/chronology/eraContextCache";
 import { formatWithCalendar, type CalendarDefinition } from "../../packages/modules/timeline/src/calendar";
@@ -3045,7 +3046,7 @@ function searchEntitiesPaged(field?: FieldDefinition): AsyncEntitySearchFn {
       limit: query.limit,
     });
     const result = toAsyncEntityPage(page, { excludeIds: query.excludeIds });
-    return field ? result : describeNamesakes(result, project.listDocuments);
+    return describeNamesakes(result, project.listDocuments);
   };
 }
 
@@ -3098,6 +3099,7 @@ async function handleArchiveChanged() {
   const refreshed = await project.listEntities().catch(() => null);
   if (root !== projectInfo?.root) return;
   if (refreshed) entities = refreshed;
+  await ensureCalendarCache(true);
   for (const store of locations.all()) store.bumpCollectionRefresh();
   await refreshArchivedCount();
 }
@@ -3733,8 +3735,15 @@ async function createWithOption(
         if (!Number.isFinite(numberValue)) throw new Error(`${field.label} must be a number`);
         fieldsForCreate[field.key] = numberValue;
       } else if (field.type === "date") {
-        if (!isCompleteCalendarDate(value)) throw new Error(`${field.label} needs a year, month, and day`);
-        fieldsForCreate[field.key] = parseCalendarDate(value) ?? value;
+        const parsed = parseCalendarDate(value);
+        if (
+          !parsed ||
+          (parsed.precision === "month"
+            ? !parsed.month
+            : parsed.precision !== "year" && !isCompleteCalendarDate(parsed))
+        )
+          throw new Error(`Complete or clear ${field.label}.`);
+        fieldsForCreate[field.key] = parsed;
       } else {
         fieldsForCreate[field.key] = value;
       }
@@ -4568,6 +4577,7 @@ async function saveRelationshipMetadata(relationship: Relationship, metadata: Re
     expectedRevision: relationship.revision,
   });
   for (const store of locations.all()) {
+    if (store.loreWikiOpen) store.bumpCollectionRefresh();
     if (store.relationships.some((row) => row.id === updated.id))
       store.relationships = store.relationships.map((current) => (current.id === updated.id ? updated : current));
   }
@@ -5860,7 +5870,7 @@ function locationActions(loc: LocationStore) {
     );
   }
   function relationshipSourceName(relationship: Relationship) {
-    return entities.find((entity) => entity.id === relationship.source_id)?.name ?? relationship.source_id;
+    return referenceLabel(loc.referenceEntities, relationship.source_id);
   }
   function definitionForRelationship(relationship: Relationship): FieldDefinition | null {
     const manifests = modules.filter((module) => module.enabled).map((module) => module as unknown as ModuleManifest);
@@ -5886,7 +5896,7 @@ function locationActions(loc: LocationStore) {
   }
   function relationshipTargetName(relationship: Relationship, definition?: FieldDefinition) {
     const id = definition && loc.selected ? relationshipOtherId(definition, relationship) : relationship.target_id;
-    return entities.find((entity) => entity.id === id)?.name ?? id;
+    return referenceLabel(loc.referenceEntities, id);
   }
   function openRelationshipMetadata(relationship: Relationship) {
     loc.metadataDialog = { relationship, definition: definitionForRelationship(relationship) };

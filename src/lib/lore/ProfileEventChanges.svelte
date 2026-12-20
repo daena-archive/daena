@@ -1,4 +1,5 @@
 <script lang="ts">
+import { saveDiscardDialog } from "$lib/dialogs.svelte";
 import type { ModuleManifest, UUID } from "../../../packages/module-api/src/index";
 import type { AsyncEntitySearchFn } from "$lib/entity-lifecycle/asyncEntityQuery.ts";
 import { parseCalendarDate } from "$lib/date";
@@ -19,6 +20,7 @@ import {
 } from "./profileStore";
 
 type Row = {
+  dirty: boolean;
   entityId: string;
   name: string;
   relationshipId: string;
@@ -48,13 +50,14 @@ const timeline = $derived(buildModuleContext(timelineManifestJson as unknown as 
 const dated = $derived(Boolean(parseCalendarDate(eventDate)));
 
 let rows = $state<Row[]>([]);
+const dateKey = $derived(JSON.stringify(eventDate));
 let loading = $state(true);
 let error = $state("");
 let saving = $state(false);
 
 $effect(() => {
   const id = eventId;
-  eventDate;
+  dateKey;
   let cancelled = false;
   loading = true;
   error = "";
@@ -73,20 +76,23 @@ $effect(() => {
   };
 });
 
-async function loadRows(id: string): Promise<Row[]> {
+async function loadRows(id: string, only?: string): Promise<Row[]> {
   const rels = (await timeline.relationships.list(id as UUID)).filter(
     (relationship) => relationship.type === PROFILE_CHANGE_RELATIONSHIP && relationship.sourceId === id,
   );
   const next: Row[] = [];
   for (const relationship of rels) {
-    const entity = await project.getEntity(relationship.targetId).catch(() => null);
+    if (only && only !== relationship.targetId) continue;
+    const entity = await project.getEntity(relationship.targetId);
     if (!entity || entity.deleted) continue;
     const profile = await loadProfile(lore, entity.id);
     const changes = profile ? await loadProfileChanges(lore, entity.id) : [];
     const change = changesForEvent(changes, id)[0] ?? null;
+    if (!change) continue;
     const eventDates = await eventDatesForChanges(changes, { eventId: id, date: eventDate });
     const folded = profile && !profile.invalid ? foldProfile(profile.value, changes, eventDate, eventDates) : null;
     next.push({
+      dirty: false,
       entityId: entity.id,
       name: entity.name,
       relationshipId: relationship.id,
@@ -101,22 +107,29 @@ async function loadRows(id: string): Promise<Row[]> {
 }
 
 async function addEntity(entityId: string) {
-  if (rows.some((row) => row.entityId === entityId)) return;
+  if (saving || rows.some((row) => row.entityId === entityId)) return;
   error = "";
   try {
     const entity = await project.getEntity(entityId);
     if (!entity || entity.deleted) throw new Error("That entity is gone.");
     const profile = await loadProfile(lore, entity.id);
     const changes = profile ? await loadProfileChanges(lore, entity.id) : [];
+    // Reuse a leftover link from an older Profile removal only when
+    // the author explicitly adds this participant again.
+    const link = (await timeline.relationships.list(eventId as UUID)).find(
+      (row) => row.type === PROFILE_CHANGE_RELATIONSHIP && row.sourceId === eventId && row.targetId === entityId,
+    );
     const eventDates = await eventDatesForChanges(changes, { eventId, date: eventDate });
     const folded = profile && !profile.invalid ? foldProfile(profile.value, changes, eventDate, eventDates) : null;
+    if (rows.some((row) => row.entityId === entityId)) return;
     rows = [
       ...rows,
       {
+        dirty: false,
         entityId: entity.id,
         name: entity.name,
-        relationshipId: "",
-        relationshipRevision: "",
+        relationshipId: link?.id ?? "",
+        relationshipRevision: link?.revision ?? "",
         profile,
         change: changesForEvent(changes, eventId)[0] ?? null,
         draft: folded,
@@ -144,7 +157,7 @@ async function removeRow(row: Row) {
 }
 
 async function saveRow(row: Row) {
-  if (!row.profile || !row.draft || !dated) return;
+  if (!row.profile || !row.draft || !dated || saving) return;
   const errors = profileValidationErrors(row.draft);
   if (errors.length) {
     error = errors[0];
@@ -184,7 +197,9 @@ async function saveRow(row: Row) {
         expectedRevision: row.relationshipRevision,
       });
     }
-    rows = await loadRows(eventId);
+    const saved = change ? (await loadRows(eventId, row.entityId))[0] : undefined;
+    rows = rows.flatMap((item) => (item.entityId !== row.entityId ? [item] : saved ? [saved] : []));
+    return true;
   } catch (cause) {
     error = cause instanceof Error ? cause.message : String(cause);
   } finally {
@@ -192,8 +207,22 @@ async function saveRow(row: Row) {
   }
 }
 
+export async function canLeave() {
+  if (saving) return false;
+  const pending = rows.filter((row) => row.dirty);
+  if (!pending.length) return true;
+  const choice = await saveDiscardDialog(
+    "Save Profile changes?",
+    "Unsaved changes for " + pending.map((row) => row.name).join(", ") + ".",
+  );
+  if (choice !== "save") return choice === "discard";
+  for (const row of pending) if (!(await saveRow(row))) return false;
+  return true;
+}
+
 function patchValue(row: Row, component: ProfileComponent, value: ProfileComponent["value"]) {
   if (!row.draft) return;
+  row.dirty = true;
   row.draft = {
     ...row.draft,
     components: row.draft.components.map((candidate) =>
@@ -234,14 +263,14 @@ function parseNumber(raw: string): number | null {
         <li>
           <div class="head">
             <strong>{row.name}</strong>
-            <button type="button" class="quiet" onclick={() => void removeRow(row)}>Remove</button>
+            <button type="button" class="quiet" disabled={saving} onclick={() => void removeRow(row)}>Remove</button>
           </div>
           {#if !row.profile}
             <p class="copy">This entity has no Profile.</p>
           {:else if row.profile.invalid}
             <p class="copy">{row.profile.error}</p>
           {:else if row.draft}
-            <div class="fields">
+            <div class="fields" oninput={() => (row.dirty = true)}>
               {#each row.draft.components.filter((component) => component.kind !== "derived") as component (component.id)}
                 <label>
                   <span>{component.name}</span>
@@ -338,6 +367,7 @@ function parseNumber(raw: string): number | null {
                   value={row.reason}
                   disabled={!dated || saving}
                   onchange={(event) => {
+                    row.dirty = true;
                     row.reason = event.currentTarget.value;
                     rows = [...rows];
                   }} />

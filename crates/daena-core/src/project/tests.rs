@@ -5638,7 +5638,7 @@ fn wiki_page_export_is_manifest_aware_standalone_and_safe() {
         .save_document(SaveDocument {
             entity_id: person.id.clone(),
             body: format!(
-                "## Early life\n\nVisited [[The Glass Library]]({}).\n\n<script>alert('no')</script>",
+                "## Early life\n\nVisited [[The Glass Library]]({0}). The library is [[]]({0}). See [[our port]]({0}).\n\n<script>alert('no')</script>",
                 place.id
             ),
             format: Some("markdown".into()),
@@ -5658,7 +5658,7 @@ fn wiki_page_export_is_manifest_aware_standalone_and_safe() {
             source_id: person.id.clone(),
             target_id: place.id.clone(),
             relationship_type: "originates_from".into(),
-            metadata: None,
+            metadata: Some(serde_json::json!({"note":"Western port"}).to_string()),
         })
         .unwrap();
     let manifest: daena_plugin_api::PluginManifest = daena_plugin_api::parse_manifest(
@@ -5677,7 +5677,12 @@ fn wiki_page_export_is_manifest_aware_standalone_and_safe() {
     let markdown = std::fs::read_to_string(markdown_path).unwrap();
     assert!(markdown.contains("# Ada / Archivist"));
     assert!(markdown.contains("| Occupation | Royal archivist |"));
-    assert!(markdown.contains("Visited The Glass Library."));
+    assert!(
+        markdown
+            .contains("Visited The Glass Library. The library is The Glass Library. See our port."),
+        "{markdown}"
+    );
+    assert!(markdown.contains("Note: Western port"));
     assert!(markdown.contains("**Origin:** The Glass Library"));
     assert!(!markdown.contains("[[The Glass Library]]"));
 
@@ -5692,11 +5697,175 @@ fn wiki_page_export_is_manifest_aware_standalone_and_safe() {
     let html = std::fs::read_to_string(html_path).unwrap();
     assert!(html.contains("<!doctype html>"));
     assert!(html.contains("<h2>Early life</h2>"));
+    assert!(html.contains("The library is The Glass Library. See our port."));
+    assert!(html.contains("Note: Western port"));
+    for format in [WikiPageExportFormat::Markdown, WikiPageExportFormat::Html] {
+        let incoming = std::fs::read_to_string(
+            store
+                .export_wiki_page_to(&place.id, &destination, format, &manifest)
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(incoming.contains("Note: Western port"));
+    }
+    store
+        .update_entity(place.id.clone(), Some("Bayport".into()), None)
+        .unwrap();
+    let search = |query: &str| {
+        store
+            .query_entities(EntityListQuery {
+                wiki: true,
+                entity_types: vec!["daena.lore:person".into(), "daena.lore:place".into()],
+                query: Some(query.into()),
+                ..Default::default()
+            })
+            .unwrap()
+            .items
+    };
+    assert_eq!(search("Bayport").len(), 2);
+    assert!(search(&place.id[..8]).is_empty());
+    assert_eq!(search("our port")[0].id, person.id);
+    store.rebuild_search().unwrap();
+    assert_eq!(search("Bayport").len(), 2);
+    store.delete_entity(place.id.clone()).unwrap();
+    let archived = std::fs::read_to_string(
+        store
+            .export_wiki_page_to(
+                &person.id,
+                &destination,
+                WikiPageExportFormat::Markdown,
+                &manifest,
+            )
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(
+        archived.contains("The library is Bayport (archived)"),
+        "{archived}"
+    );
+    assert!(archived.contains("**Origin:** Bayport (archived)"));
+    assert!(!archived.contains(&place.id));
     assert!(html.contains("&lt;script&gt;alert(&#39;no&#39;)&lt;/script&gt;"));
     assert!(!html.contains("<script>"));
     assert!(!html.contains("https://"));
 
     std::fs::remove_dir_all(&destination).unwrap();
+}
+
+#[test]
+fn wiki_labels_connection_details_and_custom_month_survive_rebuild() {
+    let root = std::env::temp_dir().join(format!("daena-wiki-rebuild-{}", Uuid::new_v4()));
+    let store = ProjectStore::open_directory(&root).unwrap();
+    let create = |name: &str, kind: &str| {
+        store
+            .create_entity(CreateEntity {
+                name: name.into(),
+                entity_type: Some(kind.into()),
+            })
+            .unwrap()
+    };
+    let person = create("Nora", "daena.lore:person");
+    let lamp = create("Lantern", "daena.lore:artifact");
+    let calendar = create("Lunar", "daena.timeline:calendar");
+    let event = create("Dawn", "daena.timeline:event");
+    let month = serde_json::json!({"calendar":calendar.id,"year":2012,"month":12,"anchorDay":16,"precision":"month","era":"CE"});
+    assert!(is_calendar_date_object(&month));
+    store
+        .set_field(FieldValue {
+            entity_id: event.id.clone(),
+            namespace: "timeline".into(),
+            key: "startsAt".into(),
+            value: month.clone(),
+            revision: String::new(),
+        })
+        .unwrap();
+    store
+        .save_document(SaveDocument {
+            entity_id: lamp.id.clone(),
+            body: format!("Made by [[]]({}).", person.id),
+            format: Some("markdown".into()),
+        })
+        .unwrap();
+    for (kind, metadata) in [
+        (
+            "created_by",
+            serde_json::json!({"commissioned":true,"role":"forger","date":{"calendar":"gregorian","year":1190,"precision":"year"}}),
+        ),
+        (
+            "owned_by",
+            serde_json::json!({"start":"1200","end":"1250","manner":"gifted","condition":"worn"}),
+        ),
+    ] {
+        store
+            .create_relationship(RelationshipInput {
+                source_id: lamp.id.clone(),
+                target_id: person.id.clone(),
+                relationship_type: kind.into(),
+                metadata: Some(metadata.to_string()),
+            })
+            .unwrap();
+    }
+    store
+        .update_entity(person.id.clone(), Some("Elin".into()), None)
+        .unwrap();
+    store.flush_checkpoint("wiki-rebuild").unwrap();
+    drop(store);
+    let check = |store: &ProjectStore| {
+        let fields = store.list_fields(event.id.clone()).unwrap();
+        assert_eq!(
+            fields
+                .iter()
+                .find(|field| field.key == "startsAt")
+                .unwrap()
+                .value,
+            month
+        );
+        assert_eq!(
+            store
+                .query_entities(EntityListQuery {
+                    wiki: true,
+                    query: Some("Elin".into()),
+                    ..Default::default()
+                })
+                .unwrap()
+                .total,
+            2
+        );
+    };
+    let reopened = ProjectStore::open_directory(&root).unwrap();
+    check(&reopened);
+    drop(reopened);
+    std::fs::remove_dir_all(root.join(".daena")).unwrap();
+    let rebuilt = ProjectStore::open_directory(&root).unwrap();
+    check(&rebuilt);
+    let manifest = daena_plugin_api::parse_manifest(include_str!(
+        "../../../../packages/modules/lore/manifest.json"
+    ))
+    .unwrap();
+    for id in [&person.id, &lamp.id] {
+        for format in [WikiPageExportFormat::Markdown, WikiPageExportFormat::Html] {
+            let path = rebuilt
+                .export_wiki_page_to(id, root.join("exports"), format, &manifest)
+                .unwrap();
+            let text = std::fs::read_to_string(path).unwrap();
+            for detail in [
+                "Role: forger",
+                "Commissioned: Yes",
+                "Date: 1190",
+                "Starts: 1200",
+                "Ends: 1250",
+                "Manner: gifted",
+                "Condition: worn",
+            ] {
+                assert!(text.contains(detail), "missing {detail} in {text}");
+            }
+            if id == &lamp.id {
+                assert!(text.contains("Made by Elin."));
+            }
+        }
+    }
+    drop(rebuilt);
+    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]

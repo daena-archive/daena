@@ -302,6 +302,20 @@ export function calendarHasStructure(definition: CalendarDefinition): boolean {
 
 export function validateCalendarDefinition(definition: CalendarDefinition): CalendarIssue[] {
   const issues: CalendarIssue[] = [];
+  if (definition.epoch) {
+    const { year, month = 1, day = 1 } = definition.epoch;
+    if (
+      !Number.isInteger(year) ||
+      !Number.isInteger(month) ||
+      month < 1 ||
+      month > 12 ||
+      !Number.isInteger(day) ||
+      day < 1 ||
+      day > daysInCalendarMonth(null, year, month)
+    ) {
+      issues.push({ level: "error", message: "Choose a real Gregorian date for the epoch." });
+    }
+  }
   for (const month of definition.months) {
     if (!month.name) issues.push({ level: "error", message: "A month must have a name." });
     if (!Number.isInteger(month.days) || month.days < 1) {
@@ -314,11 +328,23 @@ export function validateCalendarDefinition(definition: CalendarDefinition): Cale
   const monthCount = definition.months.length;
   if (monthCount > 0) {
     for (const season of definition.seasons) {
-      if (season.startMonth > monthCount || season.endMonth > monthCount) {
-        issues.push({
-          level: "error",
-          message: `${season.name || "A season"} refers to a month that does not exist.`,
-        });
+      for (const [month, day] of [
+        [season.startMonth, season.startDay],
+        [season.endMonth, season.endDay],
+      ]) {
+        const unit = definition.months[month - 1];
+        if (unit) {
+          if (!Number.isInteger(day) || day < 1 || day > unit.days)
+            issues.push({
+              level: "error",
+              message: `${season.name || "A season"} needs a day from 1 to ${unit.days} in ${unit.name}.`,
+            });
+        } else {
+          issues.push({
+            level: "error",
+            message: `${season.name || "A season"} refers to a month that does not exist.`,
+          });
+        }
       }
     }
   }
@@ -443,7 +469,8 @@ export function calendarDateToParts(value: unknown, definition: CalendarDefiniti
     };
   }
   if ((date.precision ?? "day") === "month" || date.day === undefined) {
-    const storedDay = utcDayNumber(signedYear, date.month, 1);
+    // New month-only records anchor the exact Gregorian start of the custom month.
+    const storedDay = utcDayNumber(signedYear, date.month, date.anchorDay ?? 1);
     const delta = storedDay - epochDayNumber(definition);
     const yearOffset = Math.floor(delta / yearLength);
     let doy = (delta % yearLength) + 1;
@@ -504,7 +531,14 @@ export function partsToCalendarDate(parts: CalendarParts, definition: CalendarDe
     const doy = dayOfYear(definition, parts.month, 1);
     const dayNumber = epochDayNumber(definition) + (parts.year - startingYear(definition)) * yearLength + (doy - 1);
     const gregorian = fromUtcDayNumber(dayNumber);
-    return { calendar: "gregorian", era: "CE", year: gregorian.year, month: gregorian.month, precision: "month" };
+    return {
+      calendar: "gregorian",
+      era: "CE",
+      year: gregorian.year,
+      month: gregorian.month,
+      anchorDay: gregorian.day,
+      precision: "month",
+    };
   }
   const doy = dayOfYear(definition, parts.month, parts.day);
   const dayNumber = epochDayNumber(definition) + (parts.year - startingYear(definition)) * yearLength + (doy - 1);

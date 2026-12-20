@@ -120,7 +120,10 @@ Polygon and MultiPolygon features. Import assigns fresh IDs to read-only
 base land, keeps interior rings, takes the feature name from `properties.name`
 and stores other scalar properties as custom values. Unsupported values
 such as nested objects stop import with a property path. Add points and
-lines on editable layers. Canceling file selection keeps the current map.
+lines on editable layers. Both Create map menus explain these limits before
+file selection. Canceling file selection keeps the current map. After
+[discarding edits](#commands-history-and-saving), canceling an import
+returns to map details without another save prompt.
 
 Authored vector maps may contain points, multi-points, lines, multi-lines,
 polygons, and multi-polygons. Geometry collections remain unsupported until

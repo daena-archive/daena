@@ -26,6 +26,13 @@ export function patchCalendarDate(
   if (!currentParts && patch.year === undefined) return null;
 
   const nextParts: Record<string, unknown> = { ...currentParts, ...patch };
+  if (calendar && !calendar.allowNegativeYears && Number(nextParts.year) < (calendar.startingYear ?? 1)) return null;
+  if (nextParts.day !== undefined && nextParts.month === undefined && patch.precision !== "year") return null;
+  if (
+    ["hour", "minute", "second"].includes(patch.precision ?? "") &&
+    (nextParts.day === undefined || nextParts.month === undefined)
+  )
+    return null;
   if (patch.precision === undefined) {
     const hasMonth = nextParts.month !== undefined;
     const hasDay = nextParts.day !== undefined;
@@ -72,7 +79,7 @@ export function patchCalendarDate(
   }
   const stored = partsToCalendarDate(nextParts as Parameters<typeof partsToCalendarDate>[0], calendar);
   stored.calendar = calId;
-  if (prev) {
+  if (prev && stored.precision !== "month" && stored.precision !== "year") {
     stored.hour = patch.hour ?? prev.hour;
     stored.minute = patch.minute ?? prev.minute;
     stored.second = patch.second ?? prev.second;
@@ -94,5 +101,5 @@ export function patchCalendarDate(
     else if (stored.minute !== undefined) stored.precision = "minute";
     else if (stored.hour !== undefined) stored.precision = "hour";
   }
-  return serializeCalendarDate(stored);
+  return serializeCalendarDate(stored) || null;
 }

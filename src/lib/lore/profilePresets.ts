@@ -4,6 +4,7 @@ import {
   defaultValueForKind,
   emptyProfile,
   emptyValue,
+  profileValidationErrors,
   PROFILE_COLLECTION,
   PROFILE_COMPONENT_KINDS,
   PROFILE_SCHEMA_VERSION,
@@ -304,7 +305,7 @@ function resolvedPresetIcon(current: string | undefined, fields: ProfilePresetFi
   return storedPresetIcon(fields.icon) ?? (current || undefined);
 }
 
-function presetComponentId(kind: string, name: string): string {
+export function presetComponentId(kind: string, name: string): string {
   const slug = name
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, "-")
@@ -339,7 +340,7 @@ function normalizePresetComponents(
 ): ProfileComponent[] {
   const byId = new Map(existing.map((component) => [component.id, component]));
   const ids = new Set<string>();
-  return drafts.map((draft) => {
+  const components = drafts.map((draft) => {
     const name = draft.name?.trim() ?? "";
     if (!name) throw new Error("Component name is required");
     if (!PROFILE_COMPONENT_KINDS.includes(draft.kind)) throw new Error("Unknown component kind");
@@ -363,6 +364,9 @@ function normalizePresetComponents(
     if (draft.kind === "derived" && formula) next.formula = formula;
     return withDerivedDependencies(next);
   });
+  const errors = profileValidationErrors({ schemaVersion: PROFILE_SCHEMA_VERSION, components });
+  if (errors.length) throw new Error(errors[0]);
+  return components;
 }
 
 export function presetFromProfile(

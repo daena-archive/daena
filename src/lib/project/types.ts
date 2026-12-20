@@ -148,6 +148,7 @@ export interface EntityListQuery {
   offset?: number;
   limit?: number;
   archived?: boolean;
+  wiki?: boolean;
 }
 export interface EntityTypeCount {
   entity_type: string | null;

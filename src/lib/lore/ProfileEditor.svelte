@@ -24,6 +24,7 @@ import {
   applyDndAncestry,
   dndAncestriesByLineage,
   matchingDndAncestry,
+  blankProfilePreset,
   defaultProfilePresetId,
   ensureBundledProfilePresets,
   groupProfilePresets,
@@ -50,9 +51,10 @@ import {
   unlinkEventProfileChange,
   saveProfile,
   saveProfileValues,
+  updateProfileChange,
   type StoredProfile,
 } from "./profileStore";
-import { effectiveChangeDate, foldProfile, type StoredProfileChange } from "./profileHistory";
+import { unlinkedChangeAt, effectiveChangeDate, foldProfile, type StoredProfileChange } from "./profileHistory";
 
 const PRESET_ICONS: Record<LegacyPresetOrigin, Component> = {
   custom: UserRound,
@@ -116,6 +118,7 @@ let removing = $state(false);
 let error = $state("");
 let presets = $state<LoadedProfilePreset[]>([]);
 let presetManager = $state<"manage" | "save" | null>(null);
+let firstAttribute = $state("");
 let selectedPreset = $state(CUSTOM_PRESET_ID);
 let presetChosen = false;
 const presetGroups = $derived(groupProfilePresets(presets, entityType));
@@ -179,7 +182,12 @@ const tabs = $derived.by(() => {
     [
       { id: "identity", title: "Identity", layout: "identity", items: of("tag") },
       { id: "abilities", title: "Abilities", layout: "abilities", items: abilities },
-      { id: "stats", title: "Combat", layout: "stats", items: stats },
+      {
+        id: "stats",
+        title: isDndPresetOrigin(draft.presetOrigin) ? "Combat" : "Attributes",
+        layout: "stats",
+        items: stats,
+      },
       { id: "vitals", title: "Vitals", layout: "vitals", items: vitals },
       { id: "conditions", title: "Flags", layout: "chips", items: of("condition") },
     ] satisfies SheetSection[]
@@ -215,6 +223,9 @@ const preview = $derived(
 $effect(() => {
   const id = entityId;
   const project = projectId;
+  historyDate = null;
+  historyReason = "";
+  firstAttribute = "";
   presetChosen = false;
   let cancelled = false;
   persistGeneration += 1;
@@ -256,6 +267,7 @@ $effect(() => {
 $effect(() => {
   const id = entityId;
   const dialogOpen = open;
+  let revision = 0;
   const applyLoaded = (
     next: Awaited<ReturnType<typeof loadEditorState>>,
     asOf: ReturnType<typeof parseCalendarDate> | undefined = parseCalendarDate(untrack(() => historyDate)) ?? undefined,
@@ -274,7 +286,10 @@ $effect(() => {
     const changedId = (event as CustomEvent<{ entityId?: string }>).detail?.entityId;
     if (changedId !== id) return;
     const moduleContext = untrack(() => buildModuleContext(loreManifestJson as unknown as ModuleManifest, projectId));
-    void loadEditorState(moduleContext, id).then((next) => applyLoaded(next));
+    const request = ++revision;
+    void loadEditorState(moduleContext, id).then((next) => {
+      if (request === revision) applyLoaded(next);
+    });
   };
   const onTimeline = (event: Event) => {
     const changedId = (event as CustomEvent<{ eventId?: string }>).detail?.eventId;
@@ -282,6 +297,7 @@ $effect(() => {
     const current = untrack(() => changes);
     if (!current.some((change) => change.value.eventId === changedId) && !dialogOpen) return;
     void resolveEventDates(current.map((change) => change.value.eventId ?? "")).then((dates) => {
+      if (current !== changes) return;
       eventDates = dates;
       const currentStored = untrack(() => stored);
       if (currentStored && !currentStored.invalid) {
@@ -297,6 +313,7 @@ $effect(() => {
   window.addEventListener(PROFILE_CHANGED_EVENT, onChanged);
   window.addEventListener(PROFILE_TIMELINE_EVENT, onTimeline);
   return () => {
+    revision++;
     window.removeEventListener(PROFILE_CHANGED_EVENT, onChanged);
     window.removeEventListener(PROFILE_TIMELINE_EVENT, onTimeline);
   };
@@ -352,7 +369,7 @@ async function persist(next: ProfileDocument) {
       const saved = await saveProfile(context, ownerId, current, next);
       if (generation !== persistGeneration) return;
       stored = saved;
-      draft = cloneProfileData(saved.value);
+      draft = foldProfile(saved.value, changes, parseCalendarDate(historyDate) ?? undefined, eventDates);
       error = "";
     } catch (cause) {
       if (generation !== persistGeneration) return;
@@ -386,6 +403,7 @@ async function persistDraft(next: ProfileDocument) {
   }
   draft = next;
   const at = parseCalendarDate(historyDate);
+  const reason = historyReason;
   if (!at && !changes.some((change) => !change.invalid)) {
     await persist(next);
     return;
@@ -403,13 +421,13 @@ async function persistDraft(next: ProfileDocument) {
         next,
         changes,
         eventDates,
-        at ? { date: at, reason: historyReason } : undefined,
+        at ? { date: at, reason } : undefined,
       );
       if (generation !== persistGeneration) return;
       stored = saved.profile;
       changes = saved.changes;
-      eventDates = await resolveEventDates(saved.changes.map((change) => change.value.eventId ?? ""));
-      draft = foldProfile(saved.profile.value, saved.changes, at ?? undefined, eventDates);
+      // The author can switch years while the write is in flight.
+      draft = foldProfile(saved.profile.value, saved.changes, parseCalendarDate(historyDate) ?? undefined, eventDates);
       error = "";
     } catch (cause) {
       if (generation !== persistGeneration) return;
@@ -417,6 +435,30 @@ async function persistDraft(next: ProfileDocument) {
     }
   });
   await writeChain;
+}
+
+function saveReason(reason: string) {
+  historyReason = reason;
+  const date = parseCalendarDate(historyDate);
+  if (!date || invalidHistoryDate) return;
+  const generation = persistGeneration;
+  writeChain = writeChain.then(async () => {
+    if (generation !== persistGeneration) return;
+    const row = unlinkedChangeAt(changes, date);
+    if (!row) return;
+    try {
+      const value = { ...row.value };
+      if (reason.trim()) value.reason = reason.trim();
+      else delete value.reason;
+      const updated = await updateProfileChange(context, entityId, row, value);
+      if (generation === persistGeneration) {
+        changes = changes.map((item) => (item.id === row.id ? updated : item));
+        error = "";
+      }
+    } catch (cause) {
+      if (generation === persistGeneration) error = cause instanceof Error ? cause.message : String(cause);
+    }
+  });
 }
 
 function parseOptionalNumber(raw: string): number | null {
@@ -434,7 +476,13 @@ async function addProfile() {
   error = "";
   creating = true;
   try {
-    const created = await createProfile(context, entityId, profileForPresetSelection(presets, selectedPreset));
+    const sheet = profileForPresetSelection(presets, selectedPreset);
+    if (!sheet.components.length)
+      sheet.components = blankProfilePreset({
+        name: "Custom",
+        components: [{ kind: "attribute", name: firstAttribute }],
+      }).components;
+    const created = await createProfile(context, entityId, sheet);
     stored = created;
     changes = [];
     eventDates = new Map();
@@ -455,7 +503,7 @@ async function removeProfile() {
   if (
     !(await confirmDialog({
       title: "Remove Profile?",
-      message: `Remove the Profile from ${entityName}? This does not archive the entity.`,
+      message: `Remove the Profile from ${entityName}? This deletes the Profile's history and its links to Timeline events. The events and Lore entry remain.`,
       confirmLabel: "Remove Profile",
       danger: true,
     }))
@@ -464,7 +512,7 @@ async function removeProfile() {
   error = "";
   removing = true;
   try {
-    await deleteProfile(context, entityId, stored);
+    await deleteProfile(context, entityId, stored, timeline);
     stored = null;
     changes = [];
     eventDates = new Map();
@@ -495,6 +543,7 @@ async function patchComponent(id: string, patch: Partial<ProfileComponent>) {
 }
 
 function close() {
+  error = stored?.error ?? "";
   open = false;
   historyDateOpen = false;
   invalidHistoryDate = false;
@@ -615,7 +664,12 @@ async function removeHistoryRow(change: StoredProfileChange) {
     inputmode="numeric"
     aria-label={component.name}
     value={component.value.type === "number" ? displayNumber(component.value.value) : ""}
-    onchange={(event) => void setNumber(component, event.currentTarget.value)} />
+    onchange={(event) => {
+      const field = event.currentTarget;
+      const raw = field.value;
+      if (component.value.type === "number") field.value = displayNumber(component.value.value);
+      void setNumber(component, raw);
+    }} />
 {/snippet}
 
 {#snippet textInput(component: ProfileComponent)}
@@ -800,12 +854,16 @@ async function removeHistoryRow(change: StoredProfileChange) {
               aria-pressed={selectedPreset === preset.id}
               disabled={creating}
               onclick={() => {
+                error = "";
                 presetChosen = true;
                 selectedPreset = preset.id;
               }}>
               <span class="preset-icon" aria-hidden="true"><Icon size={18} strokeWidth={1.8} /></span>
               <strong>{preset.document.name}</strong>
-              <span>{preset.document.description ?? ""}</span>
+              <span
+                >{preset.id === CUSTOM_PRESET_ID && !preset.document.components.length
+                  ? "Choose your first attribute or define a reusable preset."
+                  : (preset.document.description ?? "")}</span>
               {#if selectedPreset === preset.id}
                 <span class="preset-check" aria-hidden="true"><Check size={14} strokeWidth={2.2} /></span>
               {/if}
@@ -823,7 +881,8 @@ async function removeHistoryRow(change: StoredProfileChange) {
                 {/each}
               </ul>
             {:else}
-              <p>No components. Create Profile starts an empty sheet.</p>
+              <label>First attribute<input bind:value={firstAttribute} placeholder="Courage" maxlength="80" /></label>
+              <p>For multiple fields, choose Presets → New preset → Add component.</p>
             {/if}
           </section>
         </div>
@@ -831,7 +890,11 @@ async function removeHistoryRow(change: StoredProfileChange) {
           <button class="quiet-button" type="button" disabled={creating} onclick={() => (presetManager = "manage")}
             >Presets</button>
           <button class="quiet-button" type="button" disabled={creating} onclick={close}>Cancel</button>
-          <button class="primary-button" type="button" disabled={creating} onclick={() => void addProfile()}>
+          <button
+            class="primary-button"
+            type="button"
+            disabled={creating || (!selectedPresetPreview.length && !firstAttribute.trim())}
+            onclick={() => void addProfile()}>
             {creating ? "Creating…" : "Create Profile"}
           </button>
         </footer>
@@ -1088,8 +1151,7 @@ async function removeHistoryRow(change: StoredProfileChange) {
                     disabled={invalidHistoryDate}
                     value={historyReason}
                     onchange={(event) => {
-                      historyReason = event.currentTarget.value;
-                      void persistDraft(draft);
+                      saveReason(event.currentTarget.value);
                     }} />
                 </label>
               {/if}

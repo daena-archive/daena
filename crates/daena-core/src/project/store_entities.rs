@@ -426,6 +426,54 @@ impl ProjectStore {
         Ok(entity)
     }
 
+    pub(super) fn wiki_reference_names(&self) -> Result<BTreeMap<String, String>, CoreError> {
+        let mut statement = self
+            .connection
+            .prepare("SELECT id,name,deleted FROM entities")?;
+        let rows = statement.query_map([], |row| {
+            let mut name: String = row.get(1)?;
+            if row.get::<_, bool>(2)? {
+                name.push_str(" (archived)");
+            }
+            Ok((row.get(0)?, name))
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    // Passage search needs the original Markdown and offsets. Only Wiki substitutes
+    // live labels, and only documents containing references need a second look.
+    fn wiki_reference_matches(&self, query: &str, types: &[String]) -> Result<String, CoreError> {
+        let names = self.wiki_reference_names()?;
+        let terms = query.to_lowercase();
+        let words = terms
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>();
+        let types =
+            serde_json::to_string(types).map_err(|e| CoreError::Serialization(e.to_string()))?;
+        let mut statement = self.connection.prepare(
+            "SELECT d.entity_id,d.body FROM entities e JOIN documents d ON e.id=d.entity_id
+             WHERE e.deleted=0 AND (?1='[]' OR e.entity_type IN (SELECT value FROM json_each(?1)))
+             AND (instr(d.body,']](')>0 OR instr(d.body,'daena://entity/')>0)",
+        )?;
+        let mut matches = Vec::<String>::new();
+        let mut rows = statement.query([types])?;
+        while let Some(row) = rows.next()? {
+            let body: String = row.get(1)?;
+            let visible = rewrite_markdown_entity_links_as_labels(&body, &names).to_lowercase();
+            if !words.is_empty()
+                && words.iter().all(|term| {
+                    visible
+                        .split(|c: char| !c.is_alphanumeric())
+                        .any(|word| word.starts_with(term))
+                })
+            {
+                matches.push(row.get(0)?);
+            }
+        }
+        serde_json::to_string(&matches).map_err(|e| CoreError::Serialization(e.to_string()))
+    }
+
     pub fn query_entities(&self, query: EntityListQuery) -> Result<EntityPage, CoreError> {
         if query
             .query
@@ -487,8 +535,20 @@ impl ProjectStore {
                 }
             }
         } else if !search_terms.is_empty() {
-            from.push_str(" JOIN (SELECT entity_id, MIN(rank) AS rank FROM world_search WHERE world_search MATCH ? GROUP BY entity_id) search ON search.entity_id=e.id");
             params.push(SqlValue::Text(search_terms.clone()));
+            if query.wiki {
+                from.push_str(" JOIN (SELECT entity_id, MIN(rank) AS rank FROM (
+                    SELECT entity_id, rank FROM world_search WHERE world_search MATCH ?
+                    AND NOT (source_key LIKE 'document:%' AND (instr(content,']](')>0 OR instr(content,'daena://entity/')>0))
+                    UNION ALL SELECT value,0 FROM json_each(?)
+                ) GROUP BY entity_id) search ON search.entity_id=e.id");
+                params.push(SqlValue::Text(self.wiki_reference_matches(
+                    query.query.as_deref().unwrap_or_default(),
+                    &query.entity_types,
+                )?));
+            } else {
+                from.push_str(" JOIN (SELECT entity_id, MIN(rank) AS rank FROM world_search WHERE world_search MATCH ? GROUP BY entity_id) search ON search.entity_id=e.id");
+            }
         }
 
         let entity_types = query

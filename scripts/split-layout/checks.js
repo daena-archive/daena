@@ -79,6 +79,78 @@ async function test(component, props, run) {
     await unmount(app);
   }
 }
+async function profileOverview() {
+  pane.style.width = innerWidth + "px";
+  const score = (value) => ({ type: "number", value });
+  const field = (name, value) => ({
+    id: name,
+    name,
+    kind: "attribute",
+    min: 0,
+    max: 10,
+    value: score(value),
+    bands: { direction: "higher", low: 3, high: 8 },
+  });
+  const patch = (componentId, n) => ({ componentId, value: score(n) });
+  const change = (id, year, reason, patches) => ({
+    id,
+    created_at: id,
+    collection: "profile-change",
+    revision: "1",
+    value: { schemaVersion: 1, date: { year }, reason, patches },
+  });
+  profileRecords = [
+    {
+      id: "profile",
+      collection: "profile",
+      revision: "1",
+      value: {
+        schemaVersion: 1,
+        components: [
+          field("Agility", 7),
+          field("Perception", 8),
+          field("Presence", 3),
+          field("Strength", 3),
+          {
+            id: "navigation",
+            kind: "proficiency",
+            name: "Navigation",
+            scale: ["Novice", "Adept", "Expert"],
+            value: { type: "rank", value: "Adept" },
+          },
+          {
+            id: "gold",
+            kind: "resource",
+            name: "Gold",
+            value: { type: "resource", current: 18, max: null, unit: "gp" },
+          },
+        ],
+      },
+    },
+    change("1", 1156, "Injury", [patch("Agility", 4)]),
+    change("2", 1158, "Apprenticeship", [patch("Agility", 9), patch("Presence", 5)]),
+  ];
+  const app = mount(ProfileEditor, {
+    target: pane,
+    props: { projectId: "fixture", entityId: person.id, entityType: person.type, entityName: person.name, open: true },
+  });
+  try {
+    await wait(95);
+    fits(".profile-card");
+    fits(".highlights");
+    fits(".measure");
+    check(get('.measure[data-score="Agility"] small').textContent === "+2", "Wrong change from starting score");
+    check(box(".track").width > 85, "Insufficient room for score bar");
+    get('.measure[data-score="Agility"]').click();
+    await wait(20);
+    fits(".frame");
+    fits(".profile-card ol");
+    check(get(".profile-card ol").textContent.includes("4 → 9"), "Backdated injury missing from chart");
+    check(pane.querySelectorAll(".plot path").length === 2, "Expected two steps");
+  } finally {
+    await unmount(app);
+  }
+}
 async function profileSetup() {
   profileRecords = [];
   pane.style.width = innerWidth + "px";
@@ -133,6 +205,19 @@ async function profileSetup() {
     await wait(40);
     fits("article");
     check(get("article").textContent.includes("Unset → Expert"), "Missing rank transition");
+    click("Overview");
+    await wait(10);
+    fits(".profile-card");
+    fits(".measure");
+    get(".measure").click();
+    await wait(20);
+    fits(".frame");
+    fits(".profile-card ol");
+    check(get(".profile-card ol").textContent.includes("Unset → Expert"), "Rank chart text missing");
+    check(document.activeElement === get(".profile-card .back"), "Focus lost on field inspection");
+    click("Back to overview");
+    await wait(10);
+    check(document.activeElement === get(".measure"), "Focus lost returning to rank");
     click("Customize this Profile");
     fits(".definition");
     check(get('[aria-label="Rank 1"]').disabled, "Historical rank is editable");
@@ -149,6 +234,7 @@ async function profileSetup() {
 }
 async function run() {
   await profileSetup();
+  await profileOverview();
   pane.style.display = "flex";
   pane.style.flexDirection = "column";
   await test(SandboxView, { pluginId: "daena.writing", instanceId: "writing", title: "Manuscript" }, async (width) => {
@@ -301,6 +387,7 @@ async function run() {
   await wait(100);
   check(innerWidth === 480, "Timeline viewport did not resize");
   await profileSetup();
+  await profileOverview();
   for (const startsAt of ["1850-12-31", "1850-12-31T12:30:00"]) {
     const target = document.createElement("div");
     pane.append(target);

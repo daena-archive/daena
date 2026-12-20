@@ -1222,6 +1222,149 @@ await scenario(
   },
 );
 
+await scenario("Profile and Wiki share dated scores, author pins and field progression", async () => {
+  const original = window.__TAURI_INTERNALS__,
+    custom = globalThis.CustomEvent;
+  globalThis.CustomEvent = window.CustomEvent;
+  const mira = { id: "mira", name: "Mira", entity_type: "daena.lore:person" };
+  const score = (value) => ({ type: "number", value });
+  const field = (name, value) => ({
+    id: name,
+    name,
+    kind: "attribute",
+    min: 0,
+    max: 10,
+    value: score(value),
+    bands: { direction: "higher", low: 3, high: 8 },
+  });
+  const sheet = {
+    id: "profile",
+    revision: "1",
+    value: { schemaVersion: 1, components: [field("Presence", 3), field("Agility", 7)] },
+  };
+  const row = (id, year, value, reason, eventId) => ({
+    id,
+    revision: "1",
+    created_at: id,
+    value: {
+      schemaVersion: 1,
+      date: { year },
+      reason,
+      eventId,
+      patches: [{ componentId: "Agility", value: score(value) }],
+    },
+  });
+  const changes = [row("2", 1160, 9, "Finished training", "training"), row("1", 1156, 4, "Injury")];
+  let writes = 0;
+  window.__TAURI_INTERNALS__ = {
+    invoke: async (cmd, args) => {
+      if (cmd === "project_get_entity")
+        return args.id === "training" ? { id: "training", name: "Apprenticeship" } : mira;
+      if (cmd === "project_list_fields")
+        return args.entityId === "training" ? [{ key: "startsAt", value: { year: 1158 } }] : [];
+      if (cmd === "project_query_entities") return { ...optionsPage([mira]), type_counts: [], has_more: false };
+      if (cmd === "project_list_documents") return [{ body: "Mira" }];
+      const { method, payload } = args;
+      if (method === "record.list")
+        return payload.collection === "profile"
+          ? [structuredClone(sheet)]
+          : payload.collection === "profile-change"
+            ? structuredClone(changes)
+            : [];
+      if (method === "record.create" && payload.collection === "profile-preset") return { ...payload, revision: "1" };
+      if (method === "record.update") {
+        assert.equal(payload.collection, "profile");
+        sheet.value = payload.value;
+        sheet.revision = "2";
+        writes++;
+        return sheet;
+      }
+      return [];
+    },
+  };
+  try {
+    await renderDialog(
+      harness.ProfileEditor,
+      { projectId: "p", entityId: mira.id, entityName: mira.name, open: true },
+      async (target, click) => {
+        const get = (name) => target.querySelector('[aria-label="' + name + '"]');
+        const agility = () => target.querySelector('.measure[data-score="Agility"]');
+        const inspect = () => harness.flushSync(() => agility().click());
+        const summary = () => target.querySelector(".profile-card").textContent;
+        assert.match(summary(), /Strengths.*Agility.*9.*Weaknesses.*Presence.*3/s);
+        assert.equal(agility().querySelector(".mark").style.left, "70%");
+        assert.equal(agility().querySelector("small").textContent, "+2");
+        inputValue(get("Compare with"), "date", "change");
+        inputValue(get("Compare since year"), "1156", "change");
+        assert.equal(agility().querySelector("small").textContent, "+5");
+        inspect();
+        await wait(1);
+        assert.match(summary(), /Strength at or above 8|strength at or above 8/);
+        assert.match(summary(), /1156.*7 → 4.*Injury.*1158.*4 → 9.*Apprenticeship/s);
+        assert.equal(target.querySelectorAll(".plot path").length, 2);
+        click("Back to overview");
+        await wait(1);
+        assert.equal(document.activeElement, agility());
+        click("As of");
+        inputValue(get("As of year"), "1156", "change");
+        await wait(5);
+        assert.doesNotMatch(summary(), /Strengths/);
+        inputValue(get("Compare with"), "date", "change");
+        inputValue(get("Compare since year"), "1158", "change");
+        assert.match(summary(), /on or before/);
+        inspect();
+        await wait(1);
+        assert.doesNotMatch(summary(), /Finished training/);
+        assert.equal(target.querySelectorAll(".plot path").length, 1);
+        harness.flushSync(() => target.querySelector(".profile-card input[type=checkbox]").click());
+        assert.match(summary(), /Later.*Finished training/s);
+        assert.ok(target.querySelector(".plot path[stroke-dasharray]"));
+        click("Starting values");
+        assert.doesNotMatch(summary(), /Finished training|Injury/);
+        click("Latest");
+        click("Apprenticeship · Edit entry");
+        assert.equal(get("Agility").value, "9");
+        click("Back to Profile");
+        await wait(5);
+        assert.equal(writes, 0);
+        inspect();
+        await wait(1);
+        click("Edit pin and rules");
+        assert.equal(get("Field name").value, "Agility");
+        inputValue(get("Author pin"), "strength", "change");
+        inputValue(get("Author note"), "Sure-footed");
+        click("Save this Profile");
+        await wait(20);
+        assert.equal(writes, 1);
+        assert.equal(sheet.value.components[1].pin.note, "Sure-footed");
+        assert.match(summary(), /Author pins/);
+        click("Text list");
+        assert.equal(get("Agility").textContent, "9");
+      },
+    );
+    await renderDialog(
+      harness.WikiView,
+      { projectId: "p", manifest: harness.loreManifest, initialEntityId: "mira", onSelectEntity: () => {} },
+      async (target, click) => {
+        await wait(25);
+        const card = () => target.querySelector(".profile-card");
+        assert.match(card().textContent, /Strengths.*Agility.*9/s);
+        click("Add a date");
+        inputValue(target.querySelector('[aria-label="View at date year"]'), "1156", "change");
+        await wait(5);
+        assert.doesNotMatch(card().textContent, /Strengths/);
+        harness.flushSync(() => card().querySelector('[data-source="pin"]').click());
+        assert.match(card().textContent, /Sure-footed.*7 → 4.*Injury/s);
+        assert.doesNotMatch(card().textContent, /Apprenticeship|Edit entry/);
+        assert.equal(writes, 1);
+      },
+    );
+  } finally {
+    window.__TAURI_INTERNALS__ = original;
+    globalThis.CustomEvent = custom;
+  }
+});
+
 await scenario(
   "Wiki resolves archived links, refreshes names and details, and separates matches from totals",
   async () => {

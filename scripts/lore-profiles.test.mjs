@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { parseCalendarDate } from "../src/lib/date.ts";
 import {
   profileHighlight,
   allocationRemaining,
@@ -16,9 +17,20 @@ import {
   profileValidationErrors,
   withDerivedDependencies,
 } from "../src/lib/lore/profile.ts";
+import {
+  overviewFields,
+  overviewGroups,
+  fieldProgress,
+  highlightExplanation,
+  progressPlot,
+} from "../src/lib/lore/profileOverview.ts";
 import { evaluateFormula, parseFormula } from "../src/lib/lore/profileFormula.ts";
 import {
-  beginProfileEdit, editPatches, previewChange, profileSequence,
+  profileAt,
+  beginProfileEdit,
+  editPatches,
+  previewChange,
+  profileSequence,
   applyPatches,
   changesForEvent,
   foldProfile,
@@ -1387,4 +1399,125 @@ assert.deepEqual(reused.components[1].bands, agility.bands);
 assert.equal(reused.components[1].value.value, 0);
 agility.bands.high = 4;
 assert.match(profileValidationErrors(configured)[0], /non-overlapping/);
+// Dated overview, author pins and progression.
+{
+  const fantasy = profileFromPreset("fantasy");
+  assert.ok(overviewFields(fantasy, fantasy).every((i) => !i.highlight));
+  const points = (value) => ({ type: "number", value });
+  const field = (id, value) => ({
+    kind: "attribute",
+    id,
+    name: id,
+    value: points(value),
+    min: 0,
+    max: 10,
+    bands: { direction: "higher", low: 3, high: 8 },
+  });
+  const mira = parseProfile({
+    schemaVersion: 1,
+    components: [
+      { ...field("Agility", 7), pin: { kind: "strength", note: "Sure-footed" } },
+      field("Presence", 3),
+      field("Focus", 3),
+      field("Endurance", 0),
+      field("Dexterity", null),
+      { ...field("Fatigue", 2), bands: { direction: "lower", low: 2, high: 8 } },
+      { ...field("Hidden", 10), hidden: true },
+      { ...field("Double", null), kind: "derived", formula: "{Agility} * 2", max: 20 },
+      {
+        kind: "skill",
+        id: "Pilot",
+        name: "Pilot",
+        scale: ["Novice", "Adept", "Expert"],
+        value: { type: "rank", value: "Novice" },
+        bands: { direction: "higher", low: 1, high: 3 },
+      },
+      { kind: "trait", id: "Temper", name: "Temper", value: { type: "text", value: "Patient" } },
+      { kind: "resource", id: "Gold", name: "Gold", value: { type: "resource", current: 3, max: 30, unit: "gp" } },
+    ],
+  });
+  const ratings = overviewFields(mira, mira);
+  assert.deepEqual(
+    ratings.filter((i) => i.highlight === "Weakness").map((i) => i.field.id),
+    ["Presence", "Focus", "Endurance", "Pilot"],
+  );
+  assert.equal(ratings.find((i) => i.field.id === "Endurance").percent, 0);
+  assert.equal(ratings.find((i) => i.field.id === "Dexterity").percent, null);
+  assert.equal(ratings.find((i) => i.field.id === "Fatigue").highlight, "Strength");
+  assert.match(highlightExplanation(ratings.find((i) => i.field.id === "Fatigue")), /Lower is better/);
+  assert.ok(!ratings.some((i) => i.field.hidden));
+  assert.equal(ratings.find((i) => i.field.id === "Gold").scale, null);
+  assert.equal(ratings.find((i) => i.field.id === "Gold").now.text, "3 / 30 gp");
+  assert.equal(ratings.find((i) => i.field.id === "Temper").now.text, "Patient");
+  assert.equal(overviewGroups(ratings)[0].rows.length, 6);
+  assert.deepEqual(parseProfile(JSON.parse(JSON.stringify(mira))).components[0].pin, {
+    kind: "strength",
+    note: "Sure-footed",
+  });
+  assert.equal(presetFromProfile(mira, { name: "Scouts" }).components[0].pin, undefined);
+  assert.throws(
+    () => parseProfile({ ...mira, components: [{ ...mira.components[0], pin: { kind: "unknown" } }] }),
+    /author pin/,
+  );
+  assert.equal(profileHighlight({ ...field("Zero", 0), max: 0 }), null);
+  const entry = (id, year, n, eventId) => ({
+    id,
+    createdAt: id,
+    revision: "1",
+    value: parseProfileChange({
+      schemaVersion: 1,
+      date: { year },
+      eventId,
+      patches: [{ componentId: "Agility", value: points(n) }],
+    }),
+  });
+  const rows = [
+    entry("1", 1157, 9, "training"),
+    entry("2", 1156, 4),
+    entry("3", 1159, null),
+    entry("4", 1161, 8),
+    entry("5", 1162, 2, "missing"),
+  ];
+  const dates = new Map([["training", { year: 1158 }]]);
+  const seq = profileSequence(mira, rows, dates);
+  const at = (year) => profileAt(mira, seq, parseCalendarDate({ year }));
+  assert.equal(profileAt(mira, seq, null), mira);
+  assert.deepEqual(
+    [at(1155), at(1156), at(1157), at(1158), profileAt(mira, seq)].map((p) => p.components[0].value.value),
+    [7, 4, 4, 9, 8],
+  );
+  const dated = overviewFields(at(1158), mira, at(1156));
+  assert.deepEqual([dated[0].percent, dated[0].marker, dated[0].delta, dated[0].highlight], [90, 70, 5, "Strength"]);
+  const steps = fieldProgress(dated[0], seq, seq[1].date);
+  assert.deepEqual(
+    steps.map((s) => [s.before.score, s.after.score, s.later]),
+    [
+      [7, 4, false],
+      [4, 9, false],
+      [9, null, true],
+      [null, 8, true],
+    ],
+  );
+  const chart = progressPlot(dated[0], steps);
+  assert.match(chart.segments[0].d, / H.+ V/);
+  assert.equal(chart.segments[3].d, "");
+  assert.equal(chart.points[3].y, null);
+  const derived = dated.find((i) => i.field.id === "Double");
+  assert.equal(derived.highlight, null);
+  assert.deepEqual(
+    fieldProgress(derived, seq).map((s) => s.after.score),
+    [8, 18, null, 16],
+  );
+  const same = profileSequence(baseline, dayRows, datesAtBattle);
+  const end = profileAt(baseline, same, day);
+  assert.deepEqual(end, foldProfile(baseline, dayRows, day, datesAtBattle));
+  assert.deepEqual(
+    fieldProgress(
+      overviewFields(end, baseline).find((i) => i.field.id === "str"),
+      same,
+      day,
+    ).map((s) => s.after.score),
+    [12, 16, 20],
+  );
+}
 console.log("lore profiles passed");

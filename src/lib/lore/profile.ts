@@ -44,6 +44,7 @@ export type ProfileComponent = {
   decimals?: number;
   hidden?: boolean;
   presetDefault?: ProfileValue;
+  pin?: { kind: "strength" | "weakness"; note?: string };
   bands?: { direction: "higher" | "lower"; low: number; high: number };
   value: ProfileValue;
 };
@@ -257,6 +258,15 @@ export function profileValidationErrors(input: unknown): string[] {
     }
     if (component.hidden !== undefined && typeof component.hidden !== "boolean")
       errors.push(label + " visibility is invalid");
+    if (component.pin !== undefined) {
+      const pin = component.pin as ProfileComponent["pin"];
+      if (
+        !pin ||
+        !["strength", "weakness"].includes(pin.kind) ||
+        (pin.note !== undefined && typeof pin.note !== "string")
+      )
+        errors.push(label + " needs a valid author pin");
+    }
     if (component.bands !== undefined) {
       const bands = component.bands as ProfileComponent["bands"];
       const ranked = value?.type === "rank";
@@ -432,6 +442,7 @@ function readProfile(input: unknown): ProfileDocument {
       const formula =
         kind === "derived" && typeof component.formula === "string" ? component.formula.trim() : undefined;
       const dependencies = formulaDependencies(formula);
+      const pin = component.pin as ProfileComponent["pin"];
       const override = kind === "derived" && isFiniteNumber(component.override) ? component.override : undefined;
       const decimals = Number.isInteger(component.decimals) ? (component.decimals as number) : undefined;
       return {
@@ -446,6 +457,7 @@ function readProfile(input: unknown): ProfileDocument {
           ? { presetDefault: parseValue(component.presetDefault, "Preset default", [])! }
           : {}),
         ...(component.hidden ? { hidden: true } : {}),
+        ...(pin ? { pin: { kind: pin.kind, ...(pin.note?.trim() ? { note: pin.note.trim() } : {}) } } : {}),
         ...(component.bands ? { bands: { ...(component.bands as NonNullable<ProfileComponent["bands"]>) } } : {}),
         ...(decimals !== undefined ? { decimals } : {}),
         ...(formula ? { formula, ...(dependencies ? { dependencies } : {}) } : {}),
@@ -622,17 +634,41 @@ export function newComponent(kind: ProfileComponentKind, name = ""): ProfileComp
   return component;
 }
 
-export function profileHighlight(field: ProfileComponent, computed?: number | null) {
-  const bands = field.bands;
-  if (!bands || field.hidden) return null;
-  const value =
-    field.kind === "derived"
-      ? computed
-      : field.value.type === "number"
-        ? field.value.value
-        : field.value.type === "rank" && field.value.value && field.scale?.includes(field.value.value)
-          ? field.scale.indexOf(field.value.value) + 1
-          : null;
-  if (value == null || !Number.isFinite(value) || (value > bands.low && value < bands.high)) return null;
-  return value >= bands.high === (bands.direction === "higher") ? "Strength" : "Weakness";
+export function profileScale(field: ProfileComponent) {
+  if (field.kind === "resource") return null;
+  if (field.value.type === "rank" && field.scale && field.scale.length > 1)
+    return { min: 1, max: field.scale.length, ranks: field.scale };
+  if (field.value.type === "number" && isFiniteNumber(field.min) && isFiniteNumber(field.max) && field.max > field.min)
+    return { min: field.min, max: field.max, ranks: undefined };
+  return null;
+}
+
+export function profileScore(field: ProfileComponent, computed?: number | null) {
+  if (field.kind === "derived") return computed ?? null;
+  const v = field.value;
+  if (v.type === "number") return v.value;
+  if (v.type === "rank" && v.value && field.scale?.includes(v.value)) return field.scale.indexOf(v.value) + 1;
+  return null;
+}
+
+export function profileHighlight(field: ProfileComponent) {
+  const { bands } = field;
+  if (!bands || field.hidden || field.kind === "derived" || field.kind === "resource") return null;
+  const scale = profileScale(field);
+  const value = profileScore(field);
+  if (
+    !scale ||
+    !isFiniteNumber(value) ||
+    value < scale.min ||
+    value > scale.max ||
+    !isFiniteNumber(bands.low) ||
+    !isFiniteNumber(bands.high) ||
+    bands.low < scale.min ||
+    bands.high > scale.max ||
+    bands.low >= bands.high ||
+    (value > bands.low && value < bands.high)
+  )
+    return null;
+  const highScore = value >= bands.high;
+  return highScore === (bands.direction === "higher") ? "Strength" : "Weakness";
 }

@@ -1,9 +1,9 @@
 # Lore Profile authoring
 
 [Current behavior](../lore/LORE_PROFILES.md#27-current-product) and
-[ADR 0006](../adr/0006-lore-profiles.md) remain authoritative. LP1, LP2 and LP4 share the value editor.
-Desktop acceptance for all three remains open. LP3 can build on the
-date controls, ordered field transitions and optional highlight rules.
+[ADR 0006](../adr/0006-lore-profiles.md) remain authoritative. Desktop
+acceptance for LP1–LP4 remains open. The shared editor and Wiki use the
+same dated values for [Overview and progression](../lore/LORE_PROFILES.md#overview-and-progression).
 Target LP1–LP4 for the first release. LP5 remains a proposal for author
 testing before any change to shipped defaults.
 
@@ -33,8 +33,8 @@ reopening the project.
   1159 and 1160 automatically. Verify actual transitions on each row.
 - Check that [field customization](../lore/LORE_PROFILES.md#customizing-fields)
   works without memorizing IDs or entering comma-separated preset ranks.
-- The Wiki summary lists values. LP3 should help authors distinguish a
-  high score from a recent gain and decide whether a low number matters.
+- Check that authors can distinguish a high score from a recent gain
+  and explain why a low number receives a label or stays neutral.
 
 ## LP1 · Create with starting values
 
@@ -99,34 +99,28 @@ removing and recreating one participant's Profile.
 
 ## LP3 · Show strengths, weaknesses and development
 
-Build from the same dated values as LP2. Start with a compact visual in
-the Wiki and a detailed **Overview** in the editor. Selecting a field
-opens its history and relevant events. Keep the text list available.
+Use the [overview and progression contract](../lore/LORE_PROFILES.md#overview-and-progression)
+to check that the compact Wiki and detailed editor agree with LP2's dates
+and LP4's rules. Preserve a neutral summary for older Profiles without pins
+or rules.
 
-- Use horizontal bars with exact scores and scale endpoints. Group like
-  scales together. Show a starting marker and an optional change since a
-  chosen date. Give ordered ranks labeled steps. Show resources as separate
-  quantities and traits and conditions in words.
-- Keep **Strengths** and **Weaknesses** intentional. Offer author-pinned
-  highlights and optional preset rules with direction and explicit bands.
-  For example, on a custom 0–10 skill, 8–10 can count as a strength and
-  0–3 as a weakness. A gain from 1 to 3 is still in the low band. Explain
-  each label on inspection. Distinguish author notes from dated calculations.
-- Without a rule, show scores neutrally. Exclude unset values, invalid
-  ranges, unordered labels and calculated duplicates from automatic
-  highlights. Never infer that more corruption is good, low wealth is a
-  character weakness or a default score is a population average. Allow
-  lower-is-better and neutral fields. Avoid forced winners for ties.
-- Use a stepped history plot with dated markers for numeric fields and
-  ranks. No invented intermediate scores. Provide the equivalent ordered
-  text transitions. Mark history beyond the selected date only on request.
+**Desktop acceptance.** Repeat the Mira example at full width and 480 px.
+Check the starting marker, exact scores, scale endpoints and the difference
+between a gain of 2 from starting values and 5 from the injury. Confirm
+that selecting a field opens its ordered steps, transitions and events.
+Verify that later changes remain hidden until requested. Check a missing
+score between two known dates and two events on one day. Compare the graph
+with the text list using only the keyboard, then a screen reader. Verify
+that color alone carries no meaning and that long charts scroll.
 
-**Verify** equal Fantasy defaults yield no invented weaknesses. Check
-zero versus unset, inverse scales, tied scores, an entirely qualitative
-Profile and a faction with resources. Test the Mira dates in a narrow
-split and with keyboard and screen reader. Labels and changes must remain
-legible without color. Ship neutral summaries first if storing rules or
-pins needs additional schema work.
+Ask authors to explain a rise from 1 to 3 within a 0–3 weakness band and
+an inverse scale. Check zero versus unset, tied scores, equal Fantasy
+defaults, invalid ranges, unordered labels and calculated duplicates.
+Corruption and wealth must stay neutral without explicit interpretation.
+Check labeled rank steps, a faction with resources and a Profile consisting
+only of descriptive traits and conditions. Verify pin and note persistence
+after reopening, their separation from calculated labels at earlier dates
+and their exclusion from **Save as Preset**.
 
 ## LP4 · Edit the Profile or the project preset
 
@@ -234,9 +228,9 @@ drafts and accidental edits to other characters as release blockers.
    can show affected dates and the history policy is agreed.
 2. Should a project enforce a starting budget? Keep it advisory initially.
    Test hard limits separately with rule-driven authors.
-3. Should author highlights change with the story? Start with descriptive
-   pins clearly separated from calculated strengths. Explore dated pins
-   only if authors need historical interpretations.
+3. Should author highlights change with the story? Pins currently apply
+   at every date. Explore dated pins only if authors need historical
+   interpretations.
 
 **Later work.** Revisit [cross-character comparison](../lore/LORE_PROFILES.md#18-profile-comparison)
 after compatible scales can be matched reliably. Verify different dates

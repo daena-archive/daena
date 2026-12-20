@@ -3227,6 +3227,7 @@ fn entity_owned_profile_rows_survive_rebuild_and_reject_missing_owner() {
         "value": {"type": "number", "value": 7}
     }]);
     let mut instance = fields.clone();
+    instance[0]["pin"] = serde_json::json!({"kind": "strength", "note": "Sure-footed"});
     instance[0]["presetDefault"] = serde_json::json!({"type": "number", "value": 5});
     let profile = store
         .create_module_record(

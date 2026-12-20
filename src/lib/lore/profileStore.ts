@@ -17,7 +17,6 @@ import {
   beginProfileEdit,
   transitions,
   type ProfileEdit,
-  foldProfile,
   parseProfileChange,
   patchedProfileErrors,
   recordedPatchErrors,
@@ -175,17 +174,15 @@ export async function eventDatesForChanges(
   return dates;
 }
 
-export async function loadFoldedProfile(
-  context: ModuleContext,
-  ownerEntityId: string,
-  asOf?: unknown,
-): Promise<{ profile: StoredProfile | null; changes: StoredProfileChange[]; folded: ProfileDocument | null }> {
-  const profile = await loadProfile(context, ownerEntityId);
-  if (!profile || profile.invalid)
-    return { profile, changes: [], folded: profile?.invalid ? null : (profile?.value ?? null) };
-  const changes = await loadProfileChanges(context, ownerEntityId, profile.value);
-  const eventDates = await resolveEventDates(changes.map((change) => change.value.eventId ?? ""));
-  return { profile, changes, folded: foldProfile(profile.value, changes, asOf, eventDates) };
+export async function loadProfileTimeline(context: ModuleContext, owner: string) {
+  const profile = await loadProfile(context, owner);
+  const changes = profile && !profile.invalid ? await loadProfileChanges(context, owner, profile.value) : [];
+  const names = new Map<string, string>();
+  const dates = await resolveEventDates(
+    changes.map((c) => c.value.eventId ?? ""),
+    names,
+  );
+  return { profile, changes, names, dates };
 }
 
 export async function createProfile(

@@ -25,14 +25,16 @@ let {
   document: doc,
   original,
   changes = [],
+  initialField,
   onchange,
 }: {
   document: ProfileDocument;
   original?: ProfileDocument;
   changes?: StoredProfileChange[];
+  initialField?: string;
   onchange: (next: ProfileDocument) => void;
 } = $props();
-let selected = $state(untrack(() => doc.components[0]?.id ?? ""));
+let selected = $state(untrack(() => initialField ?? doc.components[0]?.id ?? ""));
 let query = $state("");
 let kind = $state<ProfileComponentKind>("attribute");
 let undo = $state.raw<{ doc: ProfileDocument; selected: string }[]>([]);
@@ -103,6 +105,7 @@ async function add(duplicate = false) {
       field.value.type === "resource" ? { ...field.value, current: null, max: null } : { ...field.value, value: null };
     delete next.override;
     delete next.presetDefault;
+    delete next.pin;
   }
   query = "";
   commit({ ...doc, components: [...doc.components, next] }, next.id);
@@ -317,7 +320,29 @@ async function insertRef(id: string) {
             onchange={(next) => patch({ value: next.components[0].value })} />
         {/key}
       {/if}
-      {#if field.bands || ((field.value.type === "rank" || field.value.type === "number") && low != null && high != null && low < high)}
+      {#if original}
+        <label
+          >Author pin<select
+            aria-label="Author pin"
+            value={field.pin?.kind ?? ""}
+            onchange={(e) => {
+              const kind = e.currentTarget.value;
+              patch({ pin: kind === "strength" || kind === "weakness" ? { kind, note: field.pin?.note } : undefined });
+            }}>
+            <option value="">No pin</option><option value="strength">Strength</option><option value="weakness"
+              >Weakness</option>
+          </select></label>
+        {#if field.pin}
+          <label
+            >Author note<input
+              aria-label="Author note"
+              value={field.pin.note ?? ""}
+              placeholder="Optional context"
+              oninput={(e) => patch({ pin: { kind: field.pin!.kind, note: e.currentTarget.value } })} /></label>
+          <small>Shown at every date on this Profile only. The pin is independent of score rules.</small>
+        {/if}
+      {/if}
+      {#if field.bands || (field.kind !== "derived" && field.kind !== "resource" && (field.value.type === "rank" || field.value.type === "number") && low != null && high != null && low < high)}
         <label
           >Highlight rules<select
             aria-label="Highlight rules"
@@ -353,7 +378,7 @@ async function insertRef(id: string) {
                 ></label>
             {/each}
           </div>
-          <span>Sample · {profileHighlight(field, computed.get(field.id)) ?? "Neutral"}</span>
+          <span>Sample · {profileHighlight(field) ?? "Neutral"}</span>
         {/if}
       {/if}
     {:else}<p>Add a field to begin.</p>{/if}

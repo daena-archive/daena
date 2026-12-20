@@ -34,10 +34,10 @@ import { buildModuleContext } from "$lib/modules/context";
 import type { ModuleManifest as PluginModuleManifest } from "../../../packages/module-api/src/index";
 import loreManifestJson from "../../../packages/modules/lore/manifest.json";
 import ProfileCard from "./ProfileCard.svelte";
-import { loadFoldedProfile, PROFILE_CHANGED_EVENT, PROFILE_TIMELINE_EVENT } from "./profileStore";
+import { loadProfileTimeline, PROFILE_CHANGED_EVENT, PROFILE_TIMELINE_EVENT } from "./profileStore";
 import { loadAllProfilePresets, type LoadedProfilePreset } from "./profilePresets";
 import * as calendarCache from "$lib/chronology/calendarCache";
-import type { ProfileDocument } from "./profile";
+import { profileAt, profileSequence } from "./profileHistory";
 import WorkspaceTopbar from "$lib/layout/WorkspaceTopbar.svelte";
 import WikiExportMenu from "./WikiExportMenu.svelte";
 import WikiSidebar from "./WikiSidebar.svelte";
@@ -106,10 +106,15 @@ let fields = $state<Record<string, unknown>>({});
 let relationships = $state<any[]>([]);
 let assets = $state<Asset[]>([]);
 let profileMediaUrl = $state("");
-let profile = $state<ProfileDocument | null>(null);
+let profileAsOf = $state<unknown>(null);
+let timeline = $state.raw<Awaited<ReturnType<typeof loadProfileTimeline>> | null>(null);
+let profileRequest = 0;
+const baseline = $derived(timeline?.profile && !timeline.profile.invalid ? timeline.profile.value : null);
+const sequence = $derived(baseline && timeline ? profileSequence(baseline, timeline.changes, timeline.dates) : []);
+const cutoff = $derived(parseCalendarDate(profileAsOf) ?? undefined);
+const profile = $derived(baseline ? profileAt(baseline, sequence, cutoff) : null);
 let profilePresets = $state<LoadedProfilePreset[]>([]);
 let profileError = $state("");
-let profileAsOf = $state<unknown>(null);
 let profileAsOfOpen = $state(false);
 let mapLocations = $state<any[]>([]);
 let loading = $state(true);
@@ -535,28 +540,28 @@ async function loadEntity(id: string) {
     relationships = storedRelationships as any[];
     assets = storedAssets;
     mapLocations = storedMapLocations;
-    profile = null;
+    timeline = null;
     profileError = "";
-    await reloadFoldedProfile(id, request);
+    await reloadProfile(id, request);
   } finally {
     if (request === entityLoadRequest) loading = false;
   }
 }
 
-async function reloadFoldedProfile(id: string, request = entityLoadRequest) {
+async function reloadProfile(id: string, request = entityLoadRequest) {
+  const ticket = ++profileRequest;
   try {
-    const loaded = await loadFoldedProfile(
+    const loaded = await loadProfileTimeline(
       buildModuleContext(loreManifestJson as unknown as PluginModuleManifest, projectId),
       id,
-      parseCalendarDate(profileAsOf) ? profileAsOf : undefined,
     );
-    if (request !== entityLoadRequest || currentId !== id) return;
+    if (request !== entityLoadRequest || ticket !== profileRequest || currentId !== id) return;
     profileError = loaded.profile?.error ?? "";
-    profile = loaded.folded;
+    timeline = loaded;
   } catch {
-    if (request === entityLoadRequest && currentId === id) {
-      profile = null;
-      profileError = "";
+    if (request === entityLoadRequest && ticket === profileRequest && currentId === id) {
+      timeline = null;
+      profileError = "Could not load this Profile.";
     }
   }
 }
@@ -573,7 +578,7 @@ onMount(() => {
   const onProfileChanged = (event: Event) => {
     const entityId = (event as CustomEvent<{ entityId?: string }>).detail?.entityId;
     if (entityId && entityId === currentId) {
-      void reloadFoldedProfile(entityId);
+      void reloadProfile(entityId);
       void loadAllProfilePresets(buildModuleContext(loreManifestJson as unknown as PluginModuleManifest, projectId))
         .then((loaded) => {
           profilePresets = loaded;
@@ -582,7 +587,7 @@ onMount(() => {
     }
   };
   const onTimeline = () => {
-    if (currentId) void reloadFoldedProfile(currentId);
+    if (currentId) void reloadProfile(currentId);
   };
   window.addEventListener(PROFILE_CHANGED_EVENT, onProfileChanged);
   window.addEventListener(PROFILE_TIMELINE_EVENT, onTimeline);
@@ -655,7 +660,7 @@ async function goToMain() {
   relationships = [];
   assets = [];
   mapLocations = [];
-  profile = null;
+  timeline = null;
   profileError = "";
 }
 
@@ -939,18 +944,15 @@ function handleEdit() {
                     selectedCalendarId={parseCalendarDate(profileAsOf)?.calendar ?? GREGORIAN_CALENDAR_ID}
                     onChange={(next: unknown) => {
                       profileAsOf = next;
-                      if (currentId) void reloadFoldedProfile(currentId);
                     }}
                     onClear={() => {
                       profileAsOf = null;
                       profileAsOfOpen = false;
-                      if (currentId) void reloadFoldedProfile(currentId);
                     }}
                     onSelectCalendar={(id) => {
                       const parsed = parseCalendarDate(profileAsOf);
                       if (!parsed) return;
                       profileAsOf = { ...parsed, calendar: id };
-                      if (currentId) void reloadFoldedProfile(currentId);
                     }}
                     onOpen={() => {
                       profileAsOfOpen = true;
@@ -958,8 +960,14 @@ function handleEdit() {
                 </div>
                 <ProfileCard
                   {profile}
+                  baseline={baseline ?? profile}
+                  {sequence}
+                  names={timeline?.names}
+                  {cutoff}
                   presets={profilePresets}
-                  asOfLabel={parseCalendarDate(profileAsOf) ? formatCalendarDate(profileAsOf) : ""} />
+                  asOfLabel={cutoff
+                    ? "Profile · " + formatCalendarDate(cutoff) + " · " + cutoff.calendar
+                    : "Profile · Latest"} />
               {/if}
               {#if visibleFields.length === 0 && groupedWikiRelationships.length === 0 && !profile && !profileError}<p
                   class="card-empty">

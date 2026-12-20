@@ -195,6 +195,16 @@ export function profileSequence(
   });
 }
 
+export type ProfileSequence = ReturnType<typeof profileSequence>;
+
+// null selects the baseline, undefined the latest point. The last entry
+// at a date includes every same-day assignment in its stored order.
+export function profileAt(baseline: ProfileDocument, sequence: ProfileSequence, cutoff?: CalendarDate | null) {
+  if (cutoff === null) return baseline;
+  if (!cutoff) return sequence.at(-1)?.after ?? baseline;
+  return sequence.findLast((row) => compareCalendarDates(row.date, cutoff) <= 0)?.after ?? baseline;
+}
+
 export function foldProfile(
   baseline: ProfileDocument,
   changes: readonly StoredProfileChange[],

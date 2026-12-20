@@ -4,7 +4,7 @@ This document is the Lore Profile product spec. The current product is section
 27. Sections 8 and 14 specify preset behavior. Architectural constraints are
 [ADR 0006](../adr/0006-lore-profiles.md).
 The [Profile authoring plan](../plans/lore-profiles.md) tracks remaining work
-on editing, history, visual summaries and presets.
+on desktop acceptance, author testing and presets.
 
 ## 1. Overview
 
@@ -1604,8 +1604,8 @@ former Entity Profile Templates concept.
 
 **Save as Preset** opens a draft containing the field definitions, visibility,
 highlight rules, formulas, point pool and starting defaults. The author's
-personal scores, overrides, reasons, dated changes and event links stay with
-the entity. For example, raising Agility from the Fantasy default of 5 to 7
+personal scores, overrides, pins, notes, reasons, dated changes and event
+links stay with the entity. For example, raising Agility from the Fantasy default of 5 to 7
 at creation and later to 9 still produces a preset default of 5.
 
 New Profiles retain a copy of each supplied default even if the source is
@@ -1775,7 +1775,7 @@ rather than only comparing current values.
 
 # 19. Profile History Visualization
 
-Profiles should provide a history view for individual components.
+Select a field in the [Profile overview](#overview-and-progression) to see its history.
 
 Example:
 
@@ -1794,7 +1794,7 @@ Swordsmanship
      220 230 240 250 260 270
 ```
 
-The graph should identify relevant Timeline events.
+The ordered list below the graph identifies relevant Timeline events.
 
 This is particularly useful for:
 
@@ -2096,8 +2096,44 @@ which direction is favorable and two inclusive thresholds. On a 0–10
 scale where higher is better, 0–3 can indicate a weakness and 8–10 a
 strength. Reversing the direction swaps these labels. Rank positions start
 at 1. The editor previews the rule. Unset values and fields without a rule
-stay neutral. The [visual overview](../plans/lore-profiles.md#lp3--show-strengths-weaknesses-and-development)
-remains planned.
+stay neutral. Changing a rule on this Profile affects how every date is
+interpreted. The scores and history stay intact.
+
+### Overview and progression
+
+The Wiki shows a compact Profile at the selected date. **Overview** in the
+editor shows the same scores with more detail. **Show all fields** includes
+unset fields. Hidden fields stay out of both views. **Text list** shows
+values grouped by kind, including descriptive traits and conditions.
+
+Bars group fields with the same kind, units and scale. The endpoints give
+the range, and the tick marks the starting value when known. Ordered ranks
+have one segment per rank. Resource amounts retain their units and
+capacities. Unbounded scores appear as numbers. In the editor, **Compare
+with** shows changes since starting values or a chosen date up to the
+current view. A comparison changes only the displayed differences.
+
+**Strengths** and **Weaknesses** follow explicit [score rules](#customizing-fields).
+Select a label to see its thresholds and direction. A score that rose from
+1 to 3 still counts as a weakness if the low band extends through 3 and
+higher is better. All matching fields qualify, including ties. Unordered
+labels, derived results and resources receive no automatic classification.
+Bundled presets start neutral.
+
+For an author's interpretation, select a field in Overview and edit its
+pin, or use **Customize this Profile**. Choose Strength or Weakness and
+optionally add a note. **Author pins** apply to the individual Profile at
+every date, independently of score rules. A pin can describe a qualitative
+field. Choose **No pin** to remove the pin and note.
+
+Select a field in either view to see dated transitions, reasons and linked
+events. The editor can open the exact entry for correction. Numeric and
+rank charts use one step per relevant entry, including separate entries
+at the same date. Horizontal spacing represents order. A gap means the
+score was unset. Calculated fields follow changes in their results.
+**Show later entries** reveals later history with dashed steps and labels
+while keeping the selected score and highlights unchanged. See
+[Data integrity](#24-data-integrity) for ordering and event-date rules.
 
 ### Preset compatibility
 

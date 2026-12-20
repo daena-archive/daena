@@ -33,7 +33,7 @@ import {
   beginProfileEdit,
   editDirty,
   editPatches,
-  foldProfile,
+  profileAt,
   profileSequence,
   transitions,
   unlinkedChangeAt,
@@ -46,8 +46,7 @@ import {
   commitProfileEdit,
   createProfile,
   deleteProfile,
-  loadProfile,
-  loadProfileChanges,
+  loadProfileTimeline,
   PROFILE_CHANGED_EVENT,
   PROFILE_TIMELINE_EVENT,
   removeProfileEntry,
@@ -104,14 +103,17 @@ let generation = 0,
 const snapshot = $derived(stored?.value);
 const sequence = $derived(snapshot ? profileSequence(snapshot, changes, dates) : []);
 const skipped = $derived(changes.filter((c) => !sequence.some((row) => row.change.id === c.id)));
+let initialField = $state<string>();
+function customize(field?: string) {
+  if (!snapshot || busy) return;
+  initialField = field;
+  draft = snapshot;
+  mode = "customize";
+  if (body) body.scrollTop = 0;
+}
+const cutoff = $derived(view === "Latest" ? undefined : view === "Starting values" ? null : date);
 const current = $derived(
-  !snapshot
-    ? null
-    : view === "Starting values"
-      ? snapshot
-      : view === "As of" && (!date || invalid)
-        ? null
-        : foldProfile(snapshot, changes, view === "As of" ? date : undefined, dates),
+  !snapshot || (view === "As of" && (!date || invalid)) ? null : profileAt(snapshot, sequence, cutoff),
 );
 const dirty = $derived(
   edit ? editDirty(edit) : draft && snapshot ? JSON.stringify(draft) !== JSON.stringify(snapshot) : false,
@@ -171,13 +173,10 @@ async function refresh(initial = false) {
     ticket = ++request;
   try {
     if (initial) await ensureBundledProfilePresets(ctx);
-    const [profile, library] = await Promise.all([loadProfile(ctx, owner), loadProfilePresets(ctx)]);
-    const rows = profile ? await loadProfileChanges(ctx, owner, profile.value) : [];
-    const titles = new Map<string, string>();
-    const live = await resolveEventDates(
-      rows.map((c) => c.value.eventId ?? ""),
-      titles,
-    );
+    const [{ profile, changes: rows, names: titles, dates: live }, library] = await Promise.all([
+      loadProfileTimeline(ctx, owner),
+      loadProfilePresets(ctx),
+    ]);
     if (ticket !== request) return;
     if (editing) {
       external = true;
@@ -530,6 +529,7 @@ async function removeProfile() {
             <ProfileDefinitionEditor
               document={draft}
               original={stored.value}
+              {initialField}
               {changes}
               onchange={(next) => (draft = next)} />
           {:else if draft}
@@ -617,7 +617,17 @@ async function removeProfile() {
                 </p>{/each}
             {:else if !current}<p>Choose a valid date to view these values.</p>
             {:else if tab === "Overview"}
-              <ProfileCard profile={current} {presets} asOfLabel={view === "As of" && date ? label(date) : view} />
+              <ProfileCard
+                profile={current}
+                baseline={stored.value}
+                {sequence}
+                {names}
+                {cutoff}
+                detailed
+                oncustomize={customize}
+                onentry={(row) => begin(row.date, row.change.value.eventId, row.change.id)}
+                {presets}
+                asOfLabel={view === "As of" && date ? label(date) : view} />
             {:else}
               <ProfileValueEditor profile={current} readonly onchange={() => {}} />
             {/if}
@@ -629,13 +639,7 @@ async function removeProfile() {
             <button type="button" class="danger" disabled={busy} onclick={removeProfile}>Remove Profile</button>
             <span class="spacer"></span>
             {#if !stored.invalid}
-              <button
-                type="button"
-                disabled={busy}
-                onclick={() => {
-                  draft = stored!.value;
-                  mode = "customize";
-                }}>Customize this Profile</button>
+              <button type="button" disabled={busy} onclick={() => customize()}>Customize this Profile</button>
               <button type="button" disabled={busy} onclick={() => (manager = "save")}>Save as Preset</button>
             {/if}
             <button type="button" disabled={busy} onclick={() => (manager = "manage")}>Manage presets</button>

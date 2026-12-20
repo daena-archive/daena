@@ -28,6 +28,7 @@ let {
   canUndo,
   canRedo,
   editorReady,
+  sketching = false,
   onset,
   ontogglesnap,
   ontogglesnapconfig,
@@ -43,6 +44,7 @@ let {
   canUndo: boolean;
   canRedo: boolean;
   editorReady: boolean;
+  sketching?: boolean;
   onset: (tool: VectorDrawMode) => void;
   ontogglesnap: () => void;
   ontogglesnapconfig: () => void;
@@ -53,7 +55,7 @@ let {
 const iconProps = { size: 16, strokeWidth: 1.8, "aria-hidden": true } as const;
 </script>
 
-<nav class="map-tool-rail" aria-label="Editing tools">
+<nav class="map-tool-rail" aria-label="Editing tools" inert={sketching}>
   <div class="tool-group" role="group" aria-label="Navigate">
     <button
       type="button"
@@ -96,8 +98,8 @@ const iconProps = { size: 16, strokeWidth: 1.8, "aria-hidden": true } as const;
       class="icon-button"
       class:active={tool === "polygon"}
       aria-pressed={tool === "polygon"}
-      aria-label="Polygon"
-      title="Polygon (G)"
+      aria-label={physicalMap ? "Polygon" : "Region"}
+      title={physicalMap ? "Polygon (G)" : "Region (G) · Draw a polygon"}
       disabled={!canDraw}
       onclick={() => onset("polygon")}><Hexagon {...iconProps} /></button>
     <button
@@ -263,7 +265,7 @@ const iconProps = { size: 16, strokeWidth: 1.8, "aria-hidden": true } as const;
   opacity: 0.38;
   cursor: not-allowed;
 }
-@media (max-width: 900px) {
+@container map-editor (max-width: 900px) {
   .map-tool-rail {
     flex-direction: row;
     flex-wrap: wrap;

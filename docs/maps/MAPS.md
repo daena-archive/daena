@@ -283,6 +283,37 @@ Hidden and locked layers remain non-editable at interaction, command, and core
 validation boundaries. Locked layers may be eligible snapping references only
 through an explicit setting.
 
+### Drawing on an authored map
+
+On image and vector maps, **New drawing layer** starts a region when no
+layer is ready for drawing. **Draw on** identifies the destination for
+new geometry. Only visible, unlocked drawing layers are eligible. Choose
+another tool for points, lines, rectangles, freehand shapes or tracing.
+
+While placing a line or region, **Undo point** (Backspace or the usual Undo
+shortcut) removes the last sketch point. **Finish** (Enter) needs two
+distinct points for a line or three for a region. A rectangle takes two
+opposite corners. **Cancel** (Escape) drops only the unfinished shape.
+Finish or cancel before switching tools or layers. Hold Space to pan
+without dropping the sketch.
+
+After drawing, name the selected shape or choose **Draw another**. In
+**Select**, drag to move the whole selection. Double-click a selected
+outline or choose **Edit points** to change its shape. Drag a handle, click
+an edge to insert a point or Alt-click a point to remove it. **Done** or
+Escape returns to Select. Each completed drag is one undo step.
+
+**Layers and properties** toggles the sidebar. It starts closed in panes
+up to 760 pixels wide. Expand **Shapes** under a layer to select or fit
+overlapping shapes by name. Shift-click to extend a selection. Use **Move
+to layer** to move editable shapes together without changing their IDs.
+
+On a previously imported vector map, select one base shape under
+**Imported geography** and choose **Copy to drawing layer**. The copy
+starts at the original coordinates on a new editable layer with a fresh
+ID. Existing links stay with the read-only original. Undo removes the
+copy and its layer together.
+
 ### Commands, history, and saving
 
 Every authoring action is represented by a Daena command containing sufficient
@@ -343,9 +374,8 @@ that consequence before completing the operation. The original physical map
 remains recoverable, and an author may instead create a separate editable vector
 map from a complete physical snapshot.
 
-Imported GeoJSON does not need a physical detachment step. Once accepted into
-an authored map, its canonical Daena geometry participates in ordinary editing
-and saving.
+Imported GeoJSON uses [Copy to drawing layer](#drawing-on-an-authored-map)
+for read-only base land. Editing the copy is independent of physical epochs.
 
 ## Physical-world contract
 

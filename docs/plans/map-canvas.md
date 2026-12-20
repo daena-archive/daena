@@ -59,10 +59,11 @@ draft and view. Never redirect an invalid drop into another map.
 
 Improve the shared authored map editor for standalone maps and canvas
 frames. Preserve the [Maps authoring rules](../maps/MAPS.md#interactive-authoring).
-Check these observations from the existing controls in the desktop app
-before changing them.
+Use the original controls as a baseline for checking the
+[current editor](../maps/MAPS.md#drawing-on-an-authored-map) and the proposed
+canvas in the desktop app.
 
-| Current interaction | Proposed change |
+| Original interaction | Target interaction |
 | --- | --- |
 | The tool rail disables drawing when the active layer cannot accept edits. | Show the current tool and **Drawing on** layer together. Explain a blocked target and offer **Choose layer** or **New drawing layer** beside it. |
 | Add vector, New overlay, Add raster layer and Add raster are separate actions. | Use one **Add** menu with **Drawing layer**, **Image** and **GeoJSON**. Put overlay family and image format details in properties. |
@@ -215,23 +216,31 @@ workflows. Verify each step in a disposable project before switching menus.
 
 ### C0. Check the current editor and prototype the first edit
 
-- [ ] Before changing the shared editor, watch authors draw on an image,
+- [ ] Compare the previous packaged editor with the
+  [current drawing workflow](../maps/MAPS.md#drawing-on-an-authored-map).
+  Watch authors draw on an image,
   edit a boundary, find an overlapping shape and move it to another layer
   in the packaged app. Record where the current workflow blocks them,
   requires help or changes an unintended shape. Include an imported
   read-only base and a map with several editable layers.
-- [ ] Prototype the [drawing and editing interactions](#drawing-and-editing-inside-a-map)
-  in one focused map before building out the board. Test the island task
-  from a blank start, the image task and the GeoJSON task without hints
+- [ ] Test the [drawing and editing interactions](#drawing-and-editing-inside-a-map)
+  in one focused map before building out the board. Use an empty drawing
+  layer for the island task until blank creation is available. Test it
+  alongside the image task and the GeoJSON base copy without hints
   from a facilitator. Track time to first completed shape, wrong-layer
   edits, accidental moves and successful corrections. Use the same tasks
   again in C1 and C2. Target zero unintended edits and completion without
   assistance before switching menus.
+- [ ] Check sketch correction with snapping, invalid outlines and small
+  panes. Compare finishing or cancelling before switching layers with a
+  prompt to continue or discard. Check overlap selection, shape naming,
+  style inheritance and keyboard access with large layers. Keep advanced
+  placement and editable file import in C2.
 
 ### C1. Prove two independent maps on one board
 
-- [ ] Deliver the shared tool and layer controls, sketch feedback, point
-  editing and shape list alongside blank creation. Pan mid-polygon, remove
+- [ ] Reuse the shared tool and layer controls, sketch feedback, point
+  editing and shape list for blank creation. Pan mid-polygon, remove
   a point, finish, reshape, change layer and undo. Check exactly which
   geometry changed, the highlighted row and the visible drawing target.
   Repeat on a standalone map and check shared physical overlay tools.

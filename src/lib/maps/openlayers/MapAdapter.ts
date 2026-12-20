@@ -23,7 +23,12 @@ import {
 import { createBackgroundRegistry, type RuntimeBackground } from "./background-registry";
 import { collectionSignature, createFeatureCodec } from "./feature-codec";
 import { anchorForFeature, featureAtPixel } from "./hit-testing";
-import { createInteractionManager, type MeasureReadout, type SnapOptions } from "./interaction-manager";
+import {
+  createInteractionManager,
+  type DrawingControls,
+  type MeasureReadout,
+  type SnapOptions,
+} from "./interaction-manager";
 import { createLayerRegistry, type RasterLayerSource } from "./layer-registry";
 import { HOVER_PREVIEW_ID } from "../physical/landmass-selection";
 import { bindMapLifecycle } from "./lifecycle";
@@ -70,6 +75,9 @@ export type MapAdapter = {
   setZoom: (zoom: number) => void;
   currentView: () => MapAdapterView;
   hasSketch: () => boolean;
+  finishSketch: () => void;
+  undoPoint: () => void;
+  cancelSketch: () => void;
   markPoint: (point: [number, number] | null) => void;
   panBy: (dx: number, dy: number) => void;
   panCardinal: (x: number, y: number) => void;
@@ -105,6 +113,7 @@ export function createMapAdapter(
     onSelect?: (feature: VectorFeature | null) => void;
     onSelectionChange?: (ids: string[]) => void;
     onDoubleClick?: (featureId: string) => void;
+    drawingControls?: DrawingControls;
     pickArmed?: boolean;
     onMapPick?: (anchor: MapAnchor) => void;
     onCoordinateClick?: (authored: [number, number], modifiers: { shiftKey: boolean; altKey: boolean }) => boolean;
@@ -217,6 +226,7 @@ export function createMapAdapter(
     getPickArmed: () => Boolean(session.pickArmed),
     readOnly,
     onSourceCommitted: () => commitSource("Edit geometry"),
+    drawingControls: session.drawingControls,
     onSelectionChange: emitSelection,
     onDiagnostic: session.onDiagnostic,
     onMeasureReadout: session.onMeasureReadout,
@@ -314,7 +324,16 @@ export function createMapAdapter(
     });
   });
   map.on("dblclick", (event) => {
-    if (session.pickArmed || interactions.currentMode() !== "static") return;
+    if (session.pickArmed) return;
+    if (interactions.currentMode() === "select" && session.drawingControls) {
+      const id = featureAtPixel(map, registry, event.pixel)?.getId();
+      if (id !== undefined && registry.selectedIds.has(String(id))) {
+        event.preventDefault();
+        session.drawingControls.onEditPoints(String(id));
+        return false;
+      }
+    }
+    if (interactions.currentMode() !== "static") return;
     const feature = featureAtPixel(map, registry, event.pixel);
     if (feature?.getId() !== undefined) session.onDoubleClick?.(String(feature.getId()));
   });
@@ -408,6 +427,9 @@ export function createMapAdapter(
     setZoom: (zoom) => view.setZoom(zoom),
     currentView,
     hasSketch: interactions.hasSketch,
+    finishSketch: interactions.finishSketch,
+    undoPoint: interactions.undoPoint,
+    cancelSketch: interactions.cancelSketch,
     markPoint(point) {
       previewSource.clear(true);
       if (!point) return;

@@ -339,6 +339,9 @@ export function createLayerRegistry(
       return spatialIndex.size();
     },
     syncIndex(collection) {
+      // Modify and Translate mutate selected OL features in place. Their cached
+      // pre-gesture signatures would otherwise make Undo skip the geometry update.
+      for (const id of selectedIds) featureSignatures.delete(id);
       rebuildIndex(collection);
     },
     setHovered(id) {

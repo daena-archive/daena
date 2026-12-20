@@ -9,6 +9,7 @@ export type OverlayFamily = "political" | "cultural" | "religious" | "linguistic
 export type VectorDrawMode =
   | "static"
   | "select"
+  | "edit-points"
   | "trace"
   | "point"
   | "linestring"

@@ -1,6 +1,10 @@
 import Feature from "ol/Feature.js";
 import LineString from "ol/geom/LineString.js";
 import MultiLineString from "ol/geom/MultiLineString.js";
+import MultiPoint from "ol/geom/MultiPoint.js";
+import SimpleGeometry from "ol/geom/SimpleGeometry.js";
+import { unByKey } from "ol/Observable.js";
+import type { EventsKey } from "ol/events.js";
 import type MultiPolygon from "ol/geom/MultiPolygon.js";
 import Point from "ol/geom/Point.js";
 import type Polygon from "ol/geom/Polygon.js";
@@ -20,7 +24,7 @@ import CircleStyle from "ol/style/Circle.js";
 import Fill from "ol/style/Fill.js";
 import Stroke from "ol/style/Stroke.js";
 import Style from "ol/style/Style.js";
-import { altKeyOnly, platformModifierKeyOnly } from "ol/events/condition.js";
+import { altKeyOnly, noModifierKeys, platformModifierKeyOnly } from "ol/events/condition.js";
 import type { MapCoordinateSpace } from "../../../../packages/plugin-sdk/src/maps";
 import {
   formatMeasurement,
@@ -56,6 +60,15 @@ export type MeasureReadout = {
   point?: [number, number];
 };
 
+export type SketchProgress = { points: number; canFinish: boolean };
+
+export type DrawingControls = {
+  isPanning: () => boolean;
+  onSketch: (progress: SketchProgress | null) => void;
+  onDrawn: (id: string) => void;
+  onEditPoints: (id: string) => void;
+};
+
 export type InteractionManager = {
   select: Select;
   configureMode: (mode: VectorDrawMode) => void;
@@ -66,6 +79,9 @@ export type InteractionManager = {
   dispose: () => void;
   currentMode: () => VectorDrawMode;
   hasSketch: () => boolean;
+  finishSketch: () => void;
+  undoPoint: () => void;
+  cancelSketch: () => void;
 };
 
 const DEFAULT_SNAP: SnapOptions = { enabled: true, vertex: true, edge: true, intersection: true };
@@ -113,6 +129,7 @@ export function createInteractionManager(options: {
   getPickArmed: () => boolean;
   readOnly: boolean;
   onSourceCommitted: () => void;
+  drawingControls?: DrawingControls;
   onSelectionChange: () => void;
   onMeasureReadout?: (readout: MeasureReadout | null) => void;
   onDiagnostic?: (code: string, detail: string) => void;
@@ -123,6 +140,17 @@ export function createInteractionManager(options: {
   let activeLayerId = options.getActiveLayerId();
   let draw: Draw | null = null;
   let drawing = false;
+  let sketchListener: EventsKey | undefined;
+  let progress: SketchProgress | null = null;
+  const controls = options.drawingControls;
+
+  function clearSketch() {
+    drawing = false;
+    if (sketchListener) unByKey(sketchListener);
+    sketchListener = undefined;
+    if (progress) controls?.onSketch(null);
+    progress = null;
+  }
   let snap: Snap | null = null;
   let snapOptions: SnapOptions = { ...DEFAULT_SNAP };
   let measureSketch: Feature<Geometry> | null = null;
@@ -258,7 +286,7 @@ export function createInteractionManager(options: {
   const select = new Select({
     layers: (layer) => registry.isSelectableVectorLayer(layer),
     hitTolerance: 6,
-    multi: true,
+    multi: !controls,
     condition: () => !options.getPickArmed() && (currentMode === "select" || currentMode === "static"),
     filter: featureSelectable,
   });
@@ -303,7 +331,7 @@ export function createInteractionManager(options: {
   };
 
   const removeDrawingInteractions = () => {
-    drawing = false;
+    clearSketch();
     if (draw) map.removeInteraction(draw);
     if (snap) map.removeInteraction(snap);
     draw = null;
@@ -403,9 +431,21 @@ export function createInteractionManager(options: {
     const selecting = currentMode === "select";
     const measuring = isMeasureMode(currentMode);
     select.setActive(currentMode === "static" || selecting);
-    modify.setActive(selecting);
+    const editingPoints = currentMode === "edit-points";
+    modify.setActive(editingPoints || (selecting && !controls));
     translate.setActive(selecting);
     dragBox.setActive(selecting || (currentMode === "static" && options.allowLockedBoxSelection === true));
+
+    if (editingPoints) {
+      const geometry = select.getFeatures().item(0)?.getGeometry();
+      if (geometry instanceof SimpleGeometry) {
+        const handles = new Feature(new MultiPoint(geometry.getFlatCoordinates().slice(), geometry.getLayout()));
+        handles.set("kind", "vertices");
+        overlaySource.addFeature(handles);
+      }
+      attachSnap();
+      return;
+    }
 
     if (measuring) {
       const drawType =
@@ -446,6 +486,8 @@ export function createInteractionManager(options: {
     if (!source) return;
     draw = new Draw({
       source,
+      condition: (event) => !controls?.isPanning() && noModifierKeys(event),
+      finishCondition: () => drawMode === "rectangle" || !progress || progress.canFinish,
       type:
         drawMode === "point"
           ? "Point"
@@ -460,14 +502,32 @@ export function createInteractionManager(options: {
       traceSource: registry.snapSource,
       stopClick: true,
     });
-    draw.on("drawstart", () => {
+    draw.on("drawstart", ({ feature }) => {
       drawing = true;
+      if (!controls || drawMode === "point" || drawMode === "freehand") return;
+      const geometry = feature.getGeometry();
+      if (!(geometry instanceof SimpleGeometry)) return;
+      const update = () => {
+        // OpenLayers includes the moving pointer and, for polygons, a closing point.
+        const flat = geometry.getFlatCoordinates();
+        const stride = geometry.getStride();
+        const required = drawMode === "polygon" ? 3 : 2;
+        const transientPoints = drawMode === "polygon" ? 2 : 1;
+        const points = drawMode === "rectangle" ? 1 : Math.max(1, flat.length / stride - transientPoints);
+        if (progress?.points === points) return;
+        const distinct = new Set<string>();
+        for (let i = 0; i < points * stride && distinct.size < required; i += stride) {
+          distinct.add(flat[i] + "," + flat[i + 1]);
+        }
+        progress = { points, canFinish: distinct.size === required };
+        controls.onSketch(progress);
+      };
+      sketchListener = geometry.on("change", update);
+      update();
     });
-    draw.on("drawabort", () => {
-      drawing = false;
-    });
+    draw.on("drawabort", clearSketch);
     draw.on("drawend", (event) => {
-      drawing = false;
+      clearSketch();
       const feature = event.feature as Feature<Geometry>;
       feature.setId(crypto.randomUUID());
       feature.setProperties({
@@ -490,7 +550,10 @@ export function createInteractionManager(options: {
         }
         feature.setGeometry(codec.readGeometry(simplified));
       }
-      queueMicrotask(() => options.onSourceCommitted());
+      queueMicrotask(() => {
+        options.onSourceCommitted();
+        controls?.onDrawn(String(feature.getId()));
+      });
     });
     map.addInteraction(draw);
     attachSnap();
@@ -582,5 +645,12 @@ export function createInteractionManager(options: {
     },
     currentMode: () => currentMode,
     hasSketch: () => drawing || traceStart !== null,
+    finishSketch: () => {
+      if (progress?.canFinish) draw?.finishDrawing();
+    },
+    undoPoint: () => {
+      if (progress) draw?.removeLastPoint();
+    },
+    cancelSketch: () => draw?.abortDrawing(),
   };
 }

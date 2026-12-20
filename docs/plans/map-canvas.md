@@ -2,9 +2,9 @@
 
 The [current canvas](../maps/MAPS.md#map-canvases) supports independent frames,
 blank maps and [image and editable GeoJSON imports](../maps/MAPS.md#canvas-imports).
-The remaining proposal is to keep **Generate physical world** and replace
-**Import vector map** and **Import image map** with **New canvas** in both
-Create map menus after desktop verification.
+Both Create map menus now offer **New canvas** and **Generate physical
+world**. The remaining workspace proposals below need comparison with the
+current full-pane editor and [desktop verification](#c3-switch-creation-and-verify-recovery).
 
 ## The first map an author should be able to make
 
@@ -172,15 +172,12 @@ Block incompatible projections that require reprojection. Never stretch
 data to fit without consent. Resizing a frame changes the viewport and
 preserves the map's aspect ratio, coordinates, anchors and measurement scale.
 
-## Proposed ownership and saving
+## Ownership and saving checks
 
-Keep one normal [map entity](../maps/MAPS.md#product-model) per new frame,
-with its own ordered layers, canonical GeoJSON, images, links and revision.
-Propose a Maps canvas entity with a versioned layout containing stable frame
-IDs, map IDs, finite positions, positive sizes and stacking order. The board
-has no fixed edge in the UI. Bound zoom, numeric precision and frame count
-in storage. Keep board navigation and previews disposable. Map relationships
-such as overview and detail remain explicit author choices.
+Use the [current layout and save rules](../maps/MAPS.md#map-canvases)
+and [ownership decision](../adr/0009-map-canvas-ownership.md) to check the
+following scenarios. Keep map relationships such as overview and detail
+explicit author choices.
 
 - Show canvases and standalone maps in Maps. Expand a canvas to reach its
   frames. Existing authored maps open directly with their original IDs,
@@ -211,8 +208,8 @@ such as overview and detail remain explicit author choices.
 
 ## Delivery and acceptance
 
-Keep both standalone import actions reachable. Verify each workflow in a
-disposable project before switching menus.
+Verify both entry points and the previously standalone import workflows
+in a disposable project. Retain the outstanding packaged checks below.
 
 ### C0. Check the current editor and prototype the first edit
 
@@ -280,22 +277,26 @@ editor and frame panels before committing to the final workspace.
 
 ### C3. Switch creation and verify recovery
 
-- [ ] Add existing-map placement, frame navigation from search and Lore,
-  archive handling and compact keyboard-accessible controls. Replace both
-  menus together. Keep prior direct map links working and verify physical
-  generation still opens independently.
-- [ ] Run focused core, native-vector, host and module contract checks. In
-  the packaged app follow the [Maps UX checks](maps-ux.md#checks-for-every-phase)
+- [x] Add live placement, navigation from search and Lore, restore and
+  removal controls and keyboard frame switching. Use one shared menu for
+  both Create map entry points.
+- [ ] In the packaged app confirm direct links still work, physical generation
+  opens separately and archived frames can be restored or removed. Follow
+  the [Maps UX checks](maps-ux.md#checks-for-every-phase)
   across panes and themes. Test a file picker cancellation, a conflicting
   edit in another pane and a late import after changing frames.
-- [ ] Round-trip a clean checkpoint and rebuild after deleting `.daena/`
-  in a disposable copy. Compare layouts, IDs, links, image bytes and geometry.
-  Exercise external edits, missing targets and malformed asset paths. Verify
-  a dirty runtime is protected. Pan across 50 frames and check that live
-  editors remain bounded by focused panes and preview memory stabilizes.
-- [ ] Update [Maps](../maps/MAPS.md#map-descriptors-and-sources), schemas,
-  help and the [workflow audit](maps-ux.md#later-and-open-questions) when
-  behavior ships. Record any accepted storage decision in the ADR history.
+- [x] Cover shared placements and archived targets in clean checkpoint
+  rebuilds after deleting `.daena/` in disposable projects. Compare layouts,
+  IDs, links, image bytes and geometry. Reject missing targets on save.
+- [x] Cover external edits to a canvas checkpoint, missing target files
+  and malformed asset paths. Protect a dirty runtime and allow retry after
+  reconciling external changes. Run focused core, native-vector, host and
+  module contract checks.
+- [ ] Pan across 50 frames in the desktop app. Check that live editors
+  remain bounded by focused panes and preview memory stabilizes.
+- [x] Update [Maps](../maps/MAPS.md#map-canvases), the layout schema, menu
+  help, [workflow audit](maps-ux.md#later-and-open-questions) and
+  [ownership decision](../adr/0009-map-canvas-ownership.md).
 
 ## Later and open questions
 

@@ -5,7 +5,15 @@ import {
   backgroundsFromDescriptor,
   coordinateSpaceFromDescriptor,
 } from "../editor/coordinate-space";
-import type { VectorFeature } from "../native-vector/types";
+import { BASE_LAYER_ID, DEFAULT_VECTOR_LAYER_STYLE, type VectorFeature } from "../native-vector/types";
+
+export type CanvasMap = {
+  id: string;
+  name: string;
+  coordinateSpace: import("../../../../packages/plugin-sdk/src/maps").MapCoordinateSpace;
+  archiveRevision: string | null;
+  canvases: string[];
+};
 
 export type Rect = { x: number; y: number; width: number; height: number };
 export type Frame = Rect & { id: string; mapId: string };
@@ -102,11 +110,13 @@ export function preview(
       return [{ url, x: left, y: down ? min : -max, width: right - left, height: max - min, opacity: bg.opacity }];
     });
   const byId = new Map(layers.map((layer) => [layer.id, layer]));
+  // Older imports can have base geography outside the authored layer list.
+  const base = { kind: "vector", defaultVisible: true, style: DEFAULT_VECTOR_LAYER_STYLE, order: -1, opacity: 1 };
   const paths = collection.features
     .slice(0, 500)
     .flatMap((feature) => {
       const props = feature.properties.daena;
-      const layer = byId.get(props.layerId);
+      const layer = byId.get(props.layerId) ?? (props.layerId === BASE_LAYER_ID ? base : undefined);
       if (!layer?.defaultVisible || layer.kind !== "vector") return [];
       const style = { ...layer.style, ...props.style };
       return [

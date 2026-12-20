@@ -89,6 +89,45 @@ impl ProjectStore {
         Ok(assets)
     }
 
+    pub fn canvas_maps(&self) -> Result<Vec<canvas::MapSummary>, CoreError> {
+        let mut placements = std::collections::HashMap::<String, Vec<String>>::new();
+        let mut statement = self.connection.prepare(
+            "SELECT json_extract(frame.value,'$.mapId'), e.name
+             FROM entity_fields f JOIN entities e ON e.id=f.entity_id, json_each(f.value,'$.frames') frame
+             WHERE f.namespace=?1 AND f.key=?2 AND e.deleted=0 ORDER BY e.name COLLATE NOCASE,e.id")?;
+        let mut rows = statement.query([maps::MAP_NAMESPACE, canvas::FIELD])?;
+        while let Some(row) = rows.next()? {
+            placements.entry(row.get(0)?).or_default().push(row.get(1)?);
+        }
+        let mut statement = self.connection.prepare(&format!(
+            "SELECT e.id,e.name,e.deleted,json_extract(f.value,'$.coordinateSpace') {}
+             ORDER BY e.name COLLATE NOCASE,e.id",
+            canvas::AUTHORED_MAPS
+        ))?;
+        let mut rows = statement.query([
+            maps::MAP_NAMESPACE,
+            maps::MAP_ENTITY_TYPE,
+            maps::VECTOR_PROVIDER,
+        ])?;
+        let mut result = Vec::new();
+        while let Some(row) = rows.next()? {
+            let id: String = row.get(0)?;
+            result.push(canvas::MapSummary {
+                canvases: placements.remove(&id).unwrap_or_default(),
+                archive_revision: if row.get::<_, bool>(2)? {
+                    Some(self.revision_for_entity(&id)?)
+                } else {
+                    None
+                },
+                id,
+                name: row.get(1)?,
+                coordinate_space: serde_json::from_str(&row.get::<_, String>(3)?)
+                    .map_err(|e| CoreError::Validation(e.to_string()))?,
+            });
+        }
+        Ok(result)
+    }
+
     /// Only new maps participate in the layout mutation. Existing maps retain
     /// their own editor, asset revisions and save transaction.
     pub fn save_map_canvas(
@@ -204,9 +243,6 @@ impl ProjectStore {
                 self.stage_canvas_images(&map.images, &map.descriptor, &mut affected, &mut guard)?;
             sources.push((source, hash, canonical.len() as i64, path, images));
         }
-        if !targets.is_empty() {
-            return Err(CoreError::Validation("Missing new map for frame".into()));
-        }
         let request_id = self.request_id(request_id)?;
         let result =
             serde_json::to_value(&field).map_err(|e| CoreError::Serialization(e.to_string()))?;
@@ -216,6 +252,28 @@ impl ProjectStore {
             &affected,
             &fingerprint,
         )?;
+        // Existing placements can survive archival. Check newly linked maps
+        // in the write transaction without claiming their source revisions.
+        for id in targets {
+            let available: bool = tx.query_row(
+                &format!(
+                    "SELECT EXISTS(SELECT 1 {} AND e.id=?4 AND e.deleted=0)",
+                    canvas::AUTHORED_MAPS
+                ),
+                [
+                    maps::MAP_NAMESPACE,
+                    maps::MAP_ENTITY_TYPE,
+                    maps::VECTOR_PROVIDER,
+                    id,
+                ],
+                |row| row.get(0),
+            )?;
+            if !available {
+                return Err(CoreError::Validation(
+                    "Only saved, active authored maps can be placed on a canvas".into(),
+                ));
+            }
+        }
         let now = chrono_like_now();
         let insert = "INSERT INTO entities(id,name,entity_type,created_at,updated_at) VALUES (?1,?2,?3,?4,?4)";
         if input.expected_revision.is_none() {
@@ -298,6 +356,146 @@ mod tests {
         }
         json!({"canvasId":Uuid::new_v4().to_string(),"name":"Atlas","expectedRevision":null,
             "layout":{"schemaVersion":1,"frames":frames},"newMaps":maps})
+    }
+
+    #[test]
+    fn map_canvas_live_placement_survives_archive_and_rebuild() {
+        let root = std::env::temp_dir().join(format!("daena-canvas-{}", Uuid::new_v4()));
+        let store = ProjectStore::open_directory(&root).unwrap();
+        let mut data = board();
+        store
+            .save_map_canvas(serde_json::from_value(data.clone()).unwrap(), None)
+            .unwrap();
+        let id = data["newMaps"][0]["id"].as_str().unwrap().to_owned();
+        let source = data["newMaps"][0]["descriptor"]["sourceAssetId"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let bytes = store.asset_bytes(source.clone()).unwrap();
+        let original = store.get_entity(&id).unwrap().unwrap();
+        data["canvasId"] = json!(Uuid::new_v4().to_string());
+        data["name"] = json!("Detail");
+        data["newMaps"] = json!([]);
+        data["layout"]["frames"].as_array_mut().unwrap().pop();
+        data["layout"]["frames"][0]["id"] = json!(Uuid::new_v4().to_string());
+        let save = |value: &Value| {
+            store.save_map_canvas(serde_json::from_value(value.clone()).unwrap(), None)
+        };
+        let mut missing = data.clone();
+        missing["layout"]["frames"][0]["mapId"] = json!(Uuid::new_v4().to_string());
+        assert!(save(&missing).is_err());
+        let saved = save(&data).unwrap();
+        assert_eq!(
+            store.get_entity(&id).unwrap().unwrap().revision,
+            original.revision
+        );
+        let listed = store.canvas_maps().unwrap();
+        assert_eq!(listed.len(), 2);
+        assert_eq!(
+            listed.iter().find(|m| m.id == id).unwrap().canvases,
+            ["Atlas", "Detail"]
+        );
+        store.delete_entity(id.clone()).unwrap();
+        let mut archived = data.clone();
+        archived["canvasId"] = json!(Uuid::new_v4().to_string());
+        assert!(save(&archived).is_err());
+        data["expectedRevision"] = json!(saved.revision);
+        data["layout"]["frames"][0]["x"] = json!(14);
+        let moved = save(&data).unwrap();
+        assert!(matches!(save(&data), Err(CoreError::Conflict(_))));
+        store.flush_checkpoint("placements").unwrap();
+        drop(store);
+        std::fs::remove_dir_all(root.join(".daena")).unwrap();
+        let store = ProjectStore::open_directory(&root).unwrap();
+        let reopened = &store.list_fields(moved.entity_id).unwrap()[0];
+        assert_eq!(reopened.value, moved.value);
+        let archived = store
+            .canvas_maps()
+            .unwrap()
+            .into_iter()
+            .find(|m| m.id == id)
+            .unwrap();
+        let revision = archived.archive_revision.unwrap();
+        store
+            .restore_entity_with_options(id.clone(), Some(&revision), None)
+            .unwrap();
+        data["layout"]["frames"] = json!([]);
+        data["expectedRevision"] = json!(reopened.revision);
+        store
+            .save_map_canvas(serde_json::from_value(data).unwrap(), None)
+            .unwrap();
+        assert_eq!(store.asset_bytes(source).unwrap(), bytes);
+        assert_eq!(
+            store
+                .canvas_maps()
+                .unwrap()
+                .iter()
+                .find(|m| m.id == id)
+                .unwrap()
+                .canvases,
+            ["Atlas"]
+        );
+        drop(store);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn map_canvas_protects_dirty_layout_and_rejects_incomplete_checkpoint() {
+        use std::fs;
+        let root = std::env::temp_dir().join(format!("daena-canvas-{}", Uuid::new_v4()));
+        let mut store = ProjectStore::open_directory(&root).unwrap();
+        let mut data = board();
+        let saved = store
+            .save_map_canvas(serde_json::from_value(data.clone()).unwrap(), None)
+            .unwrap();
+        store.flush_checkpoint("original").unwrap();
+        let entities = root.join("entities");
+        let canvas_file = entities.join(&saved.entity_id).join("entity.json");
+        let target = entities.join(data["newMaps"][0]["id"].as_str().unwrap());
+        let original = fs::read(&canvas_file).unwrap();
+        store
+            .export_worker
+            .take()
+            .unwrap()
+            .stop_without_drain()
+            .unwrap();
+        store.suppress_sync.set(true);
+        data["expectedRevision"] = json!(saved.revision);
+        data["newMaps"] = json!([]);
+        data["layout"]["frames"][0]["y"] = json!(771);
+        let moved = store
+            .save_map_canvas(serde_json::from_value(data).unwrap(), None)
+            .unwrap();
+        drop(store);
+        let external = String::from_utf8(original.clone())
+            .unwrap()
+            .replace("Atlas", "External");
+        assert_ne!(external.as_bytes(), original);
+        fs::write(&canvas_file, &external).unwrap();
+        let store = ProjectStore::open_directory(&root).unwrap();
+        assert!(store.flush_checkpoint("external edit").is_err());
+        assert_eq!(
+            store.list_fields(saved.entity_id).unwrap()[0].value,
+            moved.value
+        );
+        assert_eq!(fs::read_to_string(&canvas_file).unwrap(), external);
+        fs::write(&canvas_file, original).unwrap();
+        store.flush_checkpoint("retry").unwrap();
+        drop(store);
+        fs::remove_dir_all(root.join(".daena")).unwrap();
+        let assets = target.join("assets.json");
+        let bytes = fs::read(&assets).unwrap();
+        let mut malformed: Value = serde_json::from_slice(&bytes).unwrap();
+        assert!(malformed["assets"][0]["path"].is_string());
+        malformed["assets"][0]["path"] = json!("../outside.geojson");
+        fs::write(&assets, serde_json::to_vec(&malformed).unwrap()).unwrap();
+        assert!(ProjectStore::open_directory(&root).is_err());
+        assert!(!root.join(".daena/index.sqlite").exists());
+        fs::write(&assets, bytes).unwrap();
+        fs::remove_dir_all(target).unwrap();
+        assert!(ProjectStore::open_directory(&root).is_err());
+        assert!(!root.join(".daena/index.sqlite").exists());
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

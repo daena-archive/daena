@@ -927,6 +927,13 @@ pub(super) async fn project_duplicate_map_raster_asset(
 }
 
 #[tauri::command]
+pub(super) async fn project_canvas_maps(
+    state: tauri::State<'_, SharedCore>,
+) -> Result<Vec<daena_core::maps::canvas::MapSummary>, String> {
+    with_read_project(state, |project| project.canvas_maps()).await
+}
+
+#[tauri::command]
 pub(super) async fn project_preview_canvas_file(
     state: tauri::State<'_, SharedCore>,
     source_path: String,

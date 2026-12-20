@@ -2886,7 +2886,10 @@ for (const section of ["language", "lore"]) {
     assert.equal(store.mapsEditorMode, "canvas");
     assert.equal(store.selected, null);
     let dirty = true;
+    const targets = [];
     store.vectorSession.registerNativeVectorSession({
+      hasFrame: (id) => id === "port",
+      focusFrame: async (request) => targets.push(request),
       isDirty: () => dirty,
       changes: () => "New maps · Port, Coast",
       save: async () => {
@@ -2895,6 +2898,13 @@ for (const section of ["language", "lore"]) {
       },
       teardown: () => {},
     });
+    await store.handleMapsNavigation({ mapEntityId: "port", featureId: "harbor" });
+    await store.handleMapsNavigation({ mapEntityId: "port", linkId: "lighthouse" });
+    assert.deepEqual(targets, [
+      { mapEntityId: "port", featureId: "harbor" },
+      { mapEntityId: "port", linkId: "lighthouse" },
+    ]);
+    assert.equal(store.hasMapFrame("elsewhere"), false);
     assert.equal(store.hasDirtyMap(), true);
     ctx.saveDiscardDialog = async (_, message) => {
       assert.match(message, /Port, Coast/);

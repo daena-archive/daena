@@ -2,18 +2,38 @@
 import { onMount, tick, untrack } from "svelte";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { SvelteMap } from "svelte/reactivity";
-import { PanelsTopLeft, Plus, Redo2, Undo2, Frame as FrameIcon } from "@lucide/svelte";
+import {
+  ChevronLeft,
+  ChevronRight,
+  Link2,
+  PanelsTopLeft,
+  Plus,
+  Redo2,
+  Undo2,
+  Frame as FrameIcon,
+} from "@lucide/svelte";
 import { confirmDialog, dialogState } from "$lib/dialogs.svelte";
 import WorkspaceTopbar from "$lib/layout/WorkspaceTopbar.svelte";
 import { project, type Entity } from "$lib/project/client";
 import NativeVectorMapEditor from "../native-vector/NativeVectorMapEditor.svelte";
-import { NativeVectorSession } from "../native-vector/session";
+import { NativeVectorSession, type FrameTarget } from "../native-vector/session";
 import { parseVectorCollection } from "../native-vector/source";
 import { CommandStack, type MapDocument } from "../editor";
 import { backgroundsFromDescriptor, coordinateSpaceFromDescriptor } from "../editor/coordinate-space";
+import ExistingMapPicker from "./ExistingMapPicker.svelte";
 import CanvasImport from "./CanvasImport.svelte";
 import { frameSize, imageBytes, referencedImages, type CanvasImage, type ImportFile, type ImportPlan } from "./imports";
-import { position, blankMap, mapInput, preview, type CanvasSave, type Layout, type Frame, type Rect } from "./model";
+import {
+  position,
+  blankMap,
+  mapInput,
+  preview,
+  type CanvasMap,
+  type CanvasSave,
+  type Layout,
+  type Frame,
+  type Rect,
+} from "./model";
 import BoardViewport from "./BoardViewport.svelte";
 
 let {
@@ -24,6 +44,8 @@ let {
   onsaved,
   onfullscreen,
   onopen,
+  onchanged,
+  onrepair,
 }: {
   focused?: boolean;
   canvas: Entity | null;
@@ -31,10 +53,26 @@ let {
   onback: () => void;
   onsaved: (canvas: Entity, maps: Entity[]) => Promise<void>;
   onfullscreen?: (enabled: boolean) => void;
+  onrepair?: (linkId: string, mapId: string) => void;
+  onchanged?: (id: string) => void;
   onopen?: (id: string) => void;
 } = $props();
 
 class FrameMap {
+  readonly frameId: string;
+  constructor(frameId: string) {
+    this.frameId = frameId;
+  }
+  archiveRevision = $state<string>();
+  get archived() {
+    return !!this.archiveRevision;
+  }
+  generation = 0;
+  describe(source?: CanvasMap) {
+    this.name = source?.name ?? "Missing map";
+    this.archiveRevision = source?.archiveRevision ?? undefined;
+    this.unavailable = !source || this.archived;
+  }
   session = new NativeVectorSession();
   editor = $state<ReturnType<typeof NativeVectorMapEditor>>();
   staged: CanvasImage[] = [];
@@ -81,6 +119,10 @@ let viewport = $state<BoardViewport>();
 let retry: { json: string; request: string } | undefined;
 let disposed = false;
 let workspace: HTMLElement;
+let choosing = $state(false);
+let focusTarget = $state.raw<FrameTarget>();
+let switching = $state(false);
+let revealOnReturn = false;
 let opening = $state(false);
 let importing = $state.raw<{ file: ImportFile; target: string; point?: { x: number; y: number } }>();
 let hover = $state("");
@@ -88,23 +130,31 @@ const destination = $derived(importing?.target ? maps.get(importing.target) : un
 // Every new preview must read the current stack, even for consecutive
 // imports into the same editor after undo or redo.
 const targetDocument = $derived(importing ? (maps.get(importing.target)?.editor?.importTarget() ?? null) : null);
-const blocked = $derived(opening || !!importing);
+const blocked = $derived(choosing || switching || opening || !!importing);
 const noImages = new Map<string, string>();
 const added = $derived(frames.filter((f) => maps.get(f.mapId)?.draft));
 const dirty = $derived(!loading && (JSON.stringify(frames) !== baseline || (!revision && name !== "Untitled canvas")));
 const saveLabel = $derived(added.length ? "Save canvas and new maps" : revision ? "Save layout" : "Save canvas");
 const items = $derived(frames.map((f) => ({ ...f, map: maps.get(f.mapId)! })));
 
-async function loadPreview(mapId: string) {
+async function loadPreview(mapId: string, summary?: CanvasMap) {
   const map = maps.get(mapId)!;
+  const generation = ++map.generation;
+  const stale = () => disposed || maps.get(mapId) !== map || generation !== map.generation;
   try {
-    const entity = await project.getEntity(mapId);
-    if (!entity || entity.deleted) {
-      map.name = entity?.name ?? "Missing map";
-      map.unavailable = true;
+    const source = summary ?? (await project.canvasMaps()).find((m) => m.id === mapId);
+    if (stale()) return;
+    map.describe(source);
+    if (map.unavailable) {
+      if (editing === mapId && !frameBusy(mapId)) {
+        editing = "";
+        focusTarget = undefined;
+        onfullscreen?.(false);
+      }
+      if (!frameBusy(mapId)) map.visited = false;
+      map.image = undefined;
       return;
     }
-    map.name = entity.name;
     const fields = await project.listFields(mapId);
     const descriptor = fields.find((f) => f.namespace === "maps" && f.key === "map")
       ?.value as MapDocument["descriptor"];
@@ -119,13 +169,14 @@ async function loadPreview(mapId: string) {
         const asset = assets.find((a) => a.id === bg.assetId);
         if (!asset || map.urls.has(bg.assetId)) continue;
         const bytes = await project.readAssetBytes(asset.id);
-        if (disposed || !maps.has(mapId)) return;
+        if (stale()) return;
         map.urls.set(asset.id, URL.createObjectURL(new Blob([new Uint8Array(bytes)], { type: asset.mime_type })));
       }
     }
+    if (stale()) return;
     map.update(map.editor?.importTarget() ?? { descriptor, collection, layers: layers.layers });
   } catch {
-    if (!map.visited) map.name = "Preview unavailable";
+    if (!stale() && !map.visited) map.name = "Preview unavailable";
   }
 }
 
@@ -135,17 +186,24 @@ async function openCanvas() {
     const layout = field?.value as Layout | undefined;
     if (!field?.revision || layout?.schemaVersion !== 1 || !Array.isArray(layout.frames))
       throw new Error("This canvas has no supported layout.");
+    const saved = new Map((await project.canvasMaps()).map((m) => [m.id, m]));
+    if (disposed) return;
     revision = field.revision;
     frames = layout.frames;
     baseline = JSON.stringify(frames);
-    for (const f of frames) maps.set(f.mapId, new FrameMap());
+    for (const f of frames) {
+      const map = new FrameMap(f.id);
+      map.describe(saved.get(f.mapId));
+      maps.set(f.mapId, map);
+    }
     loading = false;
     await tick();
     viewport?.fitAll();
     // Bound peak memory while reading source assets, even on a large board.
     for (const f of frames) {
       if (disposed) return;
-      if (maps.has(f.mapId)) await loadPreview(f.mapId);
+      const source = saved.get(f.mapId);
+      if (source && !source.archiveRevision && maps.has(f.mapId)) await loadPreview(f.mapId, source);
     }
   } catch (cause) {
     failure = String(cause);
@@ -160,6 +218,12 @@ function change(next: Frame[]) {
 function history(redo: boolean) {
   const from = redo ? after : before;
   if (!from.length || saving || editing) return;
+  const next = from[from.length - 1];
+  const hidden = changedMaps().find((item) => !next.some((f) => f.id === item.id));
+  if (hidden) {
+    failure = "Save your edits to " + hidden.map.name + " before removing its frame.";
+    return;
+  }
   if (redo) {
     before = [...before, frames];
     after = from.slice(0, -1);
@@ -167,7 +231,7 @@ function history(redo: boolean) {
     after = [...after, frames];
     before = from.slice(0, -1);
   }
-  frames = from[from.length - 1];
+  frames = next;
   if (!frames.some((f) => f.id === selected)) selected = "";
 }
 
@@ -212,10 +276,7 @@ async function acceptImport(plan: ImportPlan) {
     edit(frame);
   } else {
     const size = frameSize(coordinateSpaceFromDescriptor(plan.base.descriptor));
-    const point = request.point ?? {
-      x: frames.length ? position(Math.max(...frames.map((f) => f.x + f.width)) + 64) : 0,
-      y: frames.at(-1)?.y ?? 0,
-    };
+    const point = request.point ?? nextPosition();
     add({ ...point, ...size }, plan);
     if (!request.point) {
       await tick();
@@ -261,16 +322,56 @@ function nativeDrop() {
   return () => stop?.();
 }
 
+function nextPosition() {
+  return {
+    x: frames.length ? position(Math.max(...frames.map((f) => f.x + f.width)) + 64) : 0,
+    y: frames.at(-1)?.y ?? 0,
+  };
+}
+
+async function place(source: CanvasMap) {
+  choosing = false;
+  if (frames.length >= 100 || saving || source.archiveRevision || frames.some((f) => f.mapId === source.id)) return;
+  // Removing and replacing before saving keeps the original frame identity.
+  const map = maps.get(source.id) ?? new FrameMap(crypto.randomUUID());
+  map.name = source.name;
+  maps.set(source.id, map);
+  const frame = { id: map.frameId, mapId: source.id, ...nextPosition(), ...frameSize(source.coordinateSpace) };
+  change([...frames, frame]);
+  selected = frame.id;
+  drawing = false;
+  failure = "";
+  void loadPreview(source.id, source);
+  await tick();
+  if (!disposed) viewport?.fitAll();
+}
+
+async function restore(frame: Frame) {
+  const expectedRevision = maps.get(frame.mapId)?.archiveRevision;
+  if (saving || blocked || !expectedRevision) return;
+  saving = true;
+  failure = "";
+  try {
+    await project.restoreEntity(frame.mapId, { expectedRevision });
+    if (disposed) return;
+    await loadPreview(frame.mapId);
+    onchanged?.(frame.mapId);
+  } catch (cause) {
+    failure = String(cause);
+  } finally {
+    saving = false;
+  }
+}
+
 function add(rect?: Rect, plan?: ImportPlan) {
   if (frames.length >= 100 || saving) return;
   const box = rect ?? {
-    x: frames.length ? position(Math.max(...frames.map((f) => f.x + f.width)) + 64) : 0,
-    y: frames.at(-1)?.y ?? 0,
+    ...nextPosition(),
     width: 640,
     height: 420,
   };
   const frame = { ...box, id: crypto.randomUUID(), mapId: crypto.randomUUID() };
-  const map = new FrameMap();
+  const map = new FrameMap(frame.id);
   map.name = plan?.name ?? `Map ${maps.size + 1}`;
   map.draft = plan ? new CommandStack(plan.base) : blankMap(box);
   if (plan) {
@@ -289,6 +390,42 @@ function add(rect?: Rect, plan?: ImportPlan) {
       edit(frame);
     });
   }
+}
+
+async function navigate(frameId: string, target?: FrameTarget) {
+  const frame = frames.find((f) => f.id === frameId);
+  if (!frame || blocked || saving || loading || dialogState.open) return;
+  const map = maps.get(frame.mapId)!;
+  drawing = false;
+  if (!editing && !target) {
+    selected = frame.id;
+    viewport?.focusFrame(frame);
+    return;
+  }
+  if (map.unavailable) return;
+  switching = true;
+  try {
+    if (editing && !(await maps.get(editing)?.editor?.leaveFrame())) return;
+    if (disposed) return;
+    focusTarget = undefined;
+    revealOnReturn = true;
+    const visited = map.visited;
+    edit(frame);
+    await tick();
+    if (target?.linkId && visited) await map.session.current?.refreshPins?.();
+    if (!disposed && editing === frame.mapId) focusTarget = target;
+  } finally {
+    switching = false;
+  }
+}
+
+function step(direction: number) {
+  const eligible = items.filter((f) => !editing || !f.map.unavailable);
+  if (!eligible.length || (editing && eligible.length === 1)) return;
+  const index = eligible.findIndex((f) => f.id === selected);
+  const next =
+    index < 0 ? (direction > 0 ? 0 : eligible.length - 1) : (index + direction + eligible.length) % eligible.length;
+  void navigate(eligible[next].id);
 }
 
 function edit(f: Frame) {
@@ -334,6 +471,8 @@ function changes() {
     .join("\n");
 }
 function pending() {
+  if (choosing) return "map selection";
+  if (switching) return "frame switch";
   if (blocked) return "file import";
   return maps.get(editing)?.session.current?.pendingTask?.() ?? null;
 }
@@ -434,9 +573,26 @@ async function saveAll() {
   }
 }
 
+function frameBusy(mapId: string) {
+  const api = maps.get(mapId)?.session.current;
+  return !!(api?.isDirty() || api?.saving?.() || api?.pendingTask?.() || importing?.target === mapId);
+}
+
 onMount(() => {
   const off = nativeDrop();
   const unregister = session.registerNativeVectorSession({
+    hasFrame: (mapId) => !loading && frames.some((f) => f.mapId === mapId && !maps.get(mapId)?.unavailable),
+    focusFrame: async (target) => {
+      const frame = frames.find((f) => f.mapId === target.mapEntityId);
+      if (frame) await navigate(frame.id, target);
+    },
+    frameBusy,
+    refreshFrame: (mapId) => {
+      const map = maps.get(mapId);
+      if (!map || map.draft || frameBusy(mapId)) return;
+      if (editing !== mapId) map.visited = false;
+      void loadPreview(mapId);
+    },
     save: saveAll,
     changes,
     saving: () => saving || !!maps.get(editing)?.session.current?.saving?.(),
@@ -454,9 +610,20 @@ onMount(() => {
 });
 
 function onKey(event: KeyboardEvent) {
-  if (blocked || !focused || editing || saving || loading || dialogState.open || event.defaultPrevented) return;
+  if (blocked || !focused || saving || loading || dialogState.open || event.defaultPrevented) return;
   if (event.target instanceof HTMLElement && event.target.closest("input,textarea,select,[contenteditable=true]"))
     return;
+  if (
+    event.altKey &&
+    !event.metaKey &&
+    !event.ctrlKey &&
+    (event.code === "BracketLeft" || event.code === "BracketRight")
+  ) {
+    event.preventDefault();
+    step(event.code === "BracketRight" ? 1 : -1);
+    return;
+  }
+  if (editing) return;
   if (event.metaKey || event.ctrlKey) {
     if (event.key.toLowerCase() === "z") history(event.shiftKey);
     else if (event.key.toLowerCase() === "s") void saveLayout();
@@ -471,7 +638,42 @@ function onKey(event: KeyboardEvent) {
 </script>
 
 <svelte:window onkeydown={onKey} />
+{#snippet navigation(disabled: boolean)}
+  {#if frames.length && (!editing || frames.length > 1)}
+    <div class="navigator" role="group" aria-label="Frame navigation">
+      <button
+        disabled={disabled || frames.length === 1}
+        aria-label="Previous frame"
+        title="Previous frame (Alt+[)"
+        onclick={() => step(-1)}><ChevronLeft size={15} /></button>
+      <select
+        aria-label="Select frame"
+        {disabled}
+        value={selected}
+        onchange={(event) => void navigate(event.currentTarget.value)}>
+        <option value="" disabled>Select frame</option>
+        {#each items as item (item.id)}
+          <option value={item.id} disabled={!!editing && item.map.unavailable}>
+            {item.map.name}{item.map.archived
+              ? " · Archived"
+              : item.map.draft || item.map.session.current?.isDirty()
+                ? " •"
+                : ""}
+          </option>
+        {/each}
+      </select>
+      <button
+        disabled={disabled || frames.length === 1}
+        aria-label="Next frame"
+        title="Next frame (Alt+])"
+        onclick={() => step(1)}><ChevronRight size={15} /></button>
+    </div>
+  {/if}
+{/snippet}
 <section bind:this={workspace} class="canvas-workspace" aria-label="Map canvas" aria-busy={saving}>
+  {#if choosing}
+    <ExistingMapPicker {frames} {place} cancel={() => (choosing = false)} />
+  {/if}
   {#if hover}<div class="drop-hint">{hover}</div>{/if}
   {#if opening}<div role="status">Reading map file…</div>{/if}
   {#if importing}
@@ -505,21 +707,15 @@ function onKey(event: KeyboardEvent) {
         ><FrameIcon size={15} />Draw frame</button>
       <button disabled={loading || frames.length >= 100} onclick={() => add()}><Plus size={16} />Draw a map</button>
       <button disabled={loading || frames.length >= 100} onclick={() => void beginImport()}>Import file</button>
+      <button disabled={loading || frames.length >= 100} onclick={() => (choosing = true)}
+        ><Link2 size={15} />Add existing map</button>
       <button class="primary" disabled={loading || (!!revision && !dirty)} onclick={() => void saveLayout()}
         >{saving ? "Saving…" : saveLabel}</button>
     </WorkspaceTopbar>
     {#if !loading}
       <div class="summary">
         {#if !revision}<input aria-label="Canvas name" maxlength="200" bind:value={name} />{/if}
-        {#if frames.length}
-          <select aria-label="Select frame" bind:value={selected} onchange={() => (drawing = false)}>
-            <option value="">Select frame</option>
-            {#each items as item (item.id)}
-              <option value={item.id}
-                >{item.map.name}{item.map.draft || item.map.session.current?.isDirty() ? " •" : ""}</option>
-            {/each}
-          </select>
-        {/if}
+        {@render navigation(false)}
         <span>{frames.length} / 100 frames</span>
         {#if added.length}<span class="new">New maps · {added.map((f) => maps.get(f.mapId)!.name).join(", ")}</span
           >{/if}
@@ -532,6 +728,7 @@ function onKey(event: KeyboardEvent) {
         {drawing}
         {add}
         {edit}
+        {restore}
         {remove}
         {change} />
     {/if}
@@ -544,10 +741,13 @@ function onKey(event: KeyboardEvent) {
           focused={focused && editing === mapId && !saving && !blocked}
           session={map.session}
           {mapId}
+          focusLinkId={focusTarget?.mapEntityId === mapId ? focusTarget.linkId : undefined}
+          focusFeatureId={focusTarget?.mapEntityId === mapId ? focusTarget.featureId : undefined}
           mapName={map.name}
           suspended={editing !== mapId}
           frame={{
             canvasName: name,
+            navigation,
             draft: map.draft,
             preview: map.update,
             save: () => saveLayout(true),
@@ -559,8 +759,20 @@ function onKey(event: KeyboardEvent) {
             committed: map.committed,
           }}
           {onopen}
+          onrepair={(linkId) => onrepair?.(linkId, mapId)}
           onstate={(status, detail) => {
-            if (status === "back") editing = "";
+            if (status === "back") {
+              focusTarget = undefined;
+              editing = "";
+              if (revealOnReturn) {
+                revealOnReturn = false;
+                void tick().then(() => {
+                  const frame = frames.find((f) => f.mapId === mapId);
+                  if (frame && !disposed && !editing) viewport?.focusFrame(frame);
+                });
+              }
+            }
+            if (status === "saved" && !map.draft) onchanged?.(mapId);
             if (status === "fullscreen") onfullscreen?.(!!(detail as { enabled: boolean }).enabled);
           }} />
       </div>
@@ -652,7 +864,37 @@ button:disabled {
 .layout :global(.workspace-topbar-actions) {
   flex-wrap: wrap;
 }
-@container (max-width: 870px) {
+.navigator {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+}
+.navigator select {
+  width: clamp(92px, 16cqw, 175px);
+  text-overflow: ellipsis;
+}
+.navigator button {
+  padding: 6px;
+}
+button.primary {
+  max-width: none;
+}
+@container (max-width: 760px) {
+  .focused-frame :global(.workspace-topbar) {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    padding: 8px 12px;
+  }
+  .focused-frame :global(.workspace-topbar-brand) {
+    width: 100%;
+  }
+  .focused-frame :global(.workspace-topbar-actions) {
+    max-width: 100%;
+  }
+}
+@container (max-width: 1070px) {
   .layout :global(.workspace-topbar) {
     display: flex;
     flex-wrap: wrap;

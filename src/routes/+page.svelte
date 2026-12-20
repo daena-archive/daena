@@ -3030,6 +3030,7 @@ async function refreshAfterEntityMutation(options?: { entityId?: string; removed
   if (era) eraContextCache.invalidate(era);
   for (const store of locations.all()) {
     store.bumpCollectionRefresh();
+    if (options?.entityId) store.vectorSession.current?.refreshFrame?.(options.entityId);
     if (entityAffectsKinshipTree(affectedEntity)) store.bumpKinshipRefresh();
     else if (store.selected && store.selected.id !== options?.entityId) void store.refreshSelectedKinship();
     if (era && store.selected && store.eraContexts.some((context) => context.id === era)) {
@@ -3559,6 +3560,17 @@ async function editMapLocation(location: MapLocation, loc: LocationStore = focus
 }
 
 // A map can already own the other pane. Deliver the action there as well as focusing it.
+function mapNavigationDestination(source: LocationStore, mapId: string) {
+  if (source.hasMapFrame(mapId) || source.isEditingMap(mapId)) return source;
+  const direct = mapDestination(source, mapId);
+  if (direct !== source) return direct;
+  const canvas = locations.all().find((store) => store.hasMapFrame(mapId));
+  if (!canvas) return source;
+  const group = locations.owner(canvas);
+  if (group) focusShellGroup(group.id);
+  return canvas === focusedLocation() ? canvas : null;
+}
+
 function mapDestination(source: LocationStore, mapId: string) {
   if (!locations.redirectEntry(source, mapId)) return source;
   const owner = focusedLocation();
@@ -4177,9 +4189,9 @@ async function selectQuickOpenItem(item: QuickOpenItem, intent: OpenIntent = "cu
   const entityId =
     action.kind === "entity" ? action.entityId : action.kind === "map-feature" ? action.mapEntityId : undefined;
   if (action.kind === "map-feature") {
-    const target = mapDestination(loc, action.mapEntityId);
+    const target = mapNavigationDestination(loc, action.mapEntityId);
     if (!target) return;
-    if (target !== loc || target.isEditingMap(action.mapEntityId)) {
+    if (target !== loc || target.hasMapFrame(action.mapEntityId) || target.isEditingMap(action.mapEntityId)) {
       await target.handleMapsNavigation(action);
       return;
     }
@@ -4399,6 +4411,30 @@ async function archiveEntity(
   const index = Array.from(rows ?? []).findIndex((row) => row.dataset.collectionId === target.id);
   shellNavigationBusy = true;
   try {
+    if (target.entity_type === "daena.maps:world-map") {
+      const open = locations.all().map((s) => s.vectorSession.current);
+      if (open.some((api) => api?.frameBusy?.(target.id))) {
+        error = "Finish and save your edits in the linked frame before archiving this map.";
+        return false;
+      }
+      try {
+        const map = (await project.canvasMaps()).find((m) => m.id === target.id);
+        if (map && (map.canvases.length || open.some((api) => api?.hasFrame?.(target.id)))) {
+          const owners = map.canvases.length ? map.canvases.join(", ") : "an unsaved canvas layout";
+          if (
+            !(await confirmDialog(
+              archiveConfirmOptions(target.name, {
+                dirtyNote: "Linked frames in " + owners + " will be unavailable until you restore this map.",
+              }),
+            ))
+          )
+            return false;
+        }
+      } catch (cause) {
+        error = friendlyError(cause);
+        return false;
+      }
+    }
     const archived = await locations.withArchiveGuard(loc, target.id, () => commitArchive(target, loc));
     await tick();
     if (!archived) {
@@ -5639,7 +5675,7 @@ onMount(() => {
     "maps-navigation",
     (event) => {
       const store = event.payload.instanceId == null ? focusedLocation() : focusWebview(event.payload);
-      if (store) void mapDestination(store, event.payload.mapEntityId)?.handleMapsNavigation(event.payload);
+      if (store) void mapNavigationDestination(store, event.payload.mapEntityId)?.handleMapsNavigation(event.payload);
     },
   )
     .then((cleanup) => {

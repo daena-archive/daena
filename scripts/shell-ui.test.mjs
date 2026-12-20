@@ -57,10 +57,13 @@ for (const component of ["AppSidebar", "GlobalToolbar", "LocationView", "QuickOp
 const locationView = components.get("src/lib/location/LocationView.svelte");
 assert.match(locationView, /WikiView\s+refreshEpoch=\{loc.collectionRefreshEpoch\}/);
 assert.match(locationView, /projectionSandboxOpen\("lore"\)\s*\?\s*loc.collectionRefreshEpoch/);
+assert.equal(locationView.match(/@render mapCreationOptions\(\)/g)?.length, 2);
 assert.match(
   locationView,
-  /empty-map-provider-menu[\s\S]*?Help for Import vector map[\s\S]*?aria-describedby=\{vectorHelpId\}[\s\S]*?id=\{vectorHelpId\}[\s\S]*?Polygon and MultiPolygon/,
+  /Help for New canvas[\s\S]*?aria-describedby=\{canvasHelpId\}[\s\S]*?id=\{canvasHelpId\}[\s\S]*?editable GeoJSON/,
 );
+assert.match(locationView, /loc.createMap\("physical"\)/);
+assert.doesNotMatch(locationView, /Import (vector|image) map|loc.createMap\("(vector|image)"\)/);
 assert.match(locationView, /empty-map-provider-menu \.map-help-tooltip\s*\{[^}]*position:\s*static/);
 assert.match(locationView, /empty-map-provider-menu \.map-help:hover \+ \.map-help-tooltip/);
 assert.match(locationView, /empty-map-provider-menu \.map-help:focus \+ \.map-help-tooltip/);

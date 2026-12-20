@@ -3862,8 +3862,7 @@ export class LocationStore {
     this.keepMapAfterPick = false;
   }
 
-  async repairMapLink(linkId: string) {
-    const mapId = this.currentMapId();
+  async repairMapLink(linkId: string, mapId = this.currentMapId()) {
     if (!mapId) return;
     const request = ++this.mapFocusRequest;
     try {
@@ -3873,7 +3872,7 @@ export class LocationStore {
         (await this.ctx.project.listMapLocations(pin.entityId)).find(
           (item) => item.id === linkId && item.mapEntityId === mapId,
         );
-      if (request !== this.mapFocusRequest || !this.isEditingMap(mapId)) return;
+      if (request !== this.mapFocusRequest || !(this.isEditingMap(mapId) || this.hasMapFrame(mapId))) return;
       if (!pin || !location)
         throw new Error("The original link no longer exists. Create a new location from the entity.");
       await this.beginMapPick({ kind: "rebind", entityId: pin.entityId, location, mapEntityId: mapId });
@@ -4024,9 +4023,21 @@ export class LocationStore {
     }
   }
 
+  hasMapFrame(mapId: string) {
+    return (
+      this.sandboxView?.renderer === "maps" &&
+      this.mapsEditorMode === "canvas" &&
+      !!this.vectorSession.current?.hasFrame?.(mapId)
+    );
+  }
+
   /** Body of the page's `maps-navigation` listener. The listener itself stays on the page. */
   async handleMapsNavigation(payload: { mapEntityId: string; linkId?: string; featureId?: string }) {
     try {
+      if (this.hasMapFrame(payload.mapEntityId)) {
+        await this.vectorSession.current?.focusFrame?.(payload);
+        return;
+      }
       if (this.isEditingMap(payload.mapEntityId)) {
         if (payload.linkId || payload.featureId) await this.focusMapTarget(payload.mapEntityId, payload, true);
         return;

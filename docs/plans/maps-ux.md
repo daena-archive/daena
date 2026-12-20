@@ -118,9 +118,11 @@ empty results.
   before rendering. Distinguish Save file from Save preset. Check
   stale previews, cancellation and retry against [Atlas 5b](atlas-redesign.md#desktop-verification).
 - [ ] **Other Maps workflows.** Follow the [Mapper audit](mapper.md#later)
-  from choosing a blank, image or vector map through import, first edit
-  and reopening. Compare these tasks with the proposed
-  [Map Canvas](map-canvas.md) before replacing either import action.
+  through first edit and reopening. In both **Create map** menus verify
+  **New canvas** covers drawing, image import, editable GeoJSON and placing
+  a saved map. Follow a Lore link into a frame, remove the frame and open
+  the same map directly. Check **Generate physical world** separately.
+  See the [desktop checks](map-canvas.md#c3-switch-creation-and-verify-recovery).
   Decide whether an explicit **Set opening view** should
   replace automatic view edits on authored maps. Check an existing saved
   view, ordinary navigation, undo, image calibration and cancelled imports.

@@ -54,10 +54,13 @@ const dropOn = async (target) => {
   await update();
 };
 let map;
+const renderers = new WeakMap();
 const viewport = OlMap.prototype.getViewport;
 OlMap.prototype.getViewport = function () {
   map = this;
-  return viewport.call(this);
+  const element = viewport.call(this);
+  renderers.set(element, this);
+  return element;
 };
 const descriptor = {
   schemaVersion: 1,
@@ -94,7 +97,8 @@ const key = async (key, options = {}) => {
   await update();
 };
 const interaction = (Type) =>
-  map
+  renderers
+    .get(document.querySelector(".ol-viewport"))
     .getInteractions()
     .getArray()
     .find((item) => item instanceof Type);
@@ -330,6 +334,13 @@ try {
   project.listAssets = async (id) => [{ id: batch.newMaps.find((m) => m.id === id).descriptor.sourceAssetId }];
   project.readAssetBytes = async (id) =>
     new TextEncoder().encode(JSON.stringify(batch.newMaps.find((m) => m.descriptor.sourceAssetId === id).collection));
+  project.canvasMaps = async () =>
+    batch.newMaps.map((m) => ({
+      ...m,
+      coordinateSpace: m.descriptor.coordinateSpace,
+      archiveRevision: null,
+      canvases: ["Atlas"],
+    }));
   app = mount(Canvas, { target: document.body, props: { ...props, canvas } });
   await update();
   assert.equal(document.querySelectorAll(".paper path").length, 2);
@@ -363,6 +374,37 @@ try {
   assert.equal(document.querySelectorAll(".focused-frame:not([hidden]) .layer-card").length, 2);
   await click("Undo");
   await click("Back to canvas");
+  assert.equal(session.current.isDirty(), false);
+
+  // Navigate a linked map without changing the layout, and keep one interactive renderer.
+  await click("Previous frame");
+  assert.equal(document.querySelector('[aria-label="Select frame"]').value, batch.layout.frames[0].id);
+  await click("Zoom to frame");
+  await click("Edit map");
+  await click("Next frame");
+  assert.equal(document.querySelectorAll(".ol-viewport").length, 1);
+  assert.match(document.querySelector(".focused-frame:not([hidden])").textContent, /Map 2/);
+  await session.current.focusFrame({ mapEntityId: first.id, featureId: first.collection.features[0].id });
+  await update();
+  assert.match(document.querySelector(".focused-frame:not([hidden])").textContent, /Map 1/);
+  assert.equal(interaction(Select).getFeatures().item(0)?.getId(), first.collection.features[0].id);
+  assert.equal(session.current.isDirty(), false);
+  project.listMapPins = async () => [
+    {
+      id: "coast",
+      entityId: "place",
+      anchor: { kind: "provider-feature", featureId: second.collection.features[0].id, fallbackPoint: [0.2, 0.2] },
+    },
+  ];
+  await session.current.focusFrame({ mapEntityId: second.id, linkId: "coast" });
+  await update();
+  assert.equal(interaction(Select).getFeatures().item(0)?.getId(), second.collection.features[0].id);
+  project.listMapPins = async () => [];
+  await key("[", { altKey: true, code: "BracketLeft" });
+  assert.match(document.querySelector(".focused-frame:not([hidden])").textContent, /Map 1/);
+  await key("]", { altKey: true, code: "BracketRight" });
+  await click("Back to canvas");
+  assert.equal(document.querySelector('[aria-label="Select frame"]').value, batch.layout.frames[1].id);
   assert.equal(session.current.isDirty(), false);
 
   // The native reader already assigned new identities to the selected file.
@@ -446,6 +488,69 @@ try {
   assert.equal(document.querySelectorAll(".paper path").length, 4);
   await unmount(app);
 
+  // Place saved authored maps without republishing their sources.
+  const savedMaps = batch.newMaps;
+  let archived = false;
+  project.canvasMaps = async () =>
+    savedMaps.map((m) => ({
+      ...m,
+      coordinateSpace: m.descriptor.coordinateSpace,
+      archiveRevision: archived && m.id === first.id ? "archived" : null,
+      canvases: ["Atlas"],
+    }));
+  project.getEntity = async (id) =>
+    id === first.id && archived ? null : (savedMaps.find((m) => m.id === id) ?? { id, name: "Links" });
+  app = mount(Canvas, { target: document.body, props });
+  await update();
+  await click("Add existing map");
+  await modalClick("Cancel");
+  assert.equal(session.current.isDirty(), false);
+  await click("Add existing map");
+  const search = document.querySelector('[aria-label="Search saved maps"]');
+  search.value = "map 1";
+  search.dispatchEvent(new window.Event("input", { bubbles: true }));
+  await update();
+  assert(!button("Place Map 2"));
+  await click("Place Map 1");
+  assert.equal(session.current.hasFrame(first.id), true);
+  assert.equal(document.querySelectorAll(".paper path").length, 1);
+  await click("Add existing map");
+  assert(button("Place Map 1").disabled);
+  await modalClick("Cancel");
+  await click("Edit map");
+  await click("Add layer");
+  await click("Back to canvas");
+  await click("Undo layout");
+  assert(session.current.hasFrame(first.id), "undo cannot hide a dirty original");
+  await click("Dismiss");
+  await click("Edit map");
+  await click("Undo");
+  await click("Back to canvas");
+  await click("Save canvas");
+  assert.deepEqual(moved.newMaps, []);
+  assert.equal(moved.layout.frames[0].mapId, first.id);
+  const originalFrame = moved.layout.frames[0].id;
+  await click("Remove frame");
+  await click("Add existing map");
+  await click("Place Map 1");
+  assert.equal(document.querySelector(".frame").dataset.id, originalFrame);
+  archived = true;
+  session.current.refreshFrame(first.id);
+  await update();
+  assert.equal(session.current.hasFrame(first.id), false);
+  project.restoreEntity = async (id, options) => {
+    assert.equal(options.expectedRevision, "archived");
+    assert.equal(id, first.id);
+    archived = false;
+  };
+  await click("Restore map");
+  assert.equal(session.current.hasFrame(first.id), true);
+  await click("Remove frame");
+  await click("Save layout");
+  assert.deepEqual(moved.layout.frames, []);
+  assert.deepEqual(moved.newMaps, []);
+  await unmount(app);
+
   app = mount(Canvas, { target: document.body, props });
   await update();
   await click("Import file");
@@ -510,6 +615,48 @@ try {
   assert.equal(scan.descriptor.backgrounds[0].locked, true);
   assert.equal(scan.descriptor.backgrounds[0].assetId, scan.images[0].id);
   assert.equal(scan.layers.layers[0].locked, false);
+  await unmount(app);
+
+  // Traverse a large saved board without mounting an editor per preview.
+  const fifty = Array.from({ length: 50 }, (_, i) => ({
+    id: crypto.randomUUID(),
+    mapId: crypto.randomUUID(),
+    x: 700 * i,
+    y: 0,
+    width: 640,
+    height: 420,
+  }));
+  project.canvasMaps = async () =>
+    fifty.map((frame, i) => ({
+      id: frame.mapId,
+      name: "Region " + (i + 1),
+      coordinateSpace: descriptor.coordinateSpace,
+      archiveRevision: null,
+      canvases: ["Regions"],
+    }));
+  project.listFields = async (id) =>
+    id === canvas.id
+      ? [{ namespace: "maps", key: "canvasLayout", value: { schemaVersion: 1, frames: fifty }, revision: "regions" }]
+      : [
+          { namespace: "maps", key: "map", value: descriptor },
+          { namespace: "maps", key: "layers", value: { layers: [] } },
+        ];
+  project.listAssets = async () => [{ id: "source" }];
+  project.readAssetBytes = async () =>
+    new TextEncoder().encode(JSON.stringify({ type: "FeatureCollection", features: [original] }));
+  app = mount(Canvas, { target: document.body, props: { ...props, canvas } });
+  await update();
+  assert.equal(document.querySelectorAll(".paper path").length, 50, "legacy geography appears in each preview");
+  await click("Next frame");
+  await click("Edit map");
+  for (let i = 1; i < 50; ++i) {
+    await click("Next frame");
+    assert.equal(document.querySelectorAll(".ol-viewport").length, 1);
+  }
+  await click("Back to canvas");
+  assert.equal(document.querySelectorAll(".ol-viewport").length, 0);
+  assert.equal(document.querySelector('[aria-label="Select frame"]').value, fifty[49].id);
+  assert.equal(session.current.isDirty(), false);
 } finally {
   await unmount(app);
   clearMocks();

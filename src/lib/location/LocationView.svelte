@@ -468,7 +468,8 @@ let {
 }: Props = $props();
 
 /** The icon each projection sandbox shows in its topbar. The table itself lives with the location store. */
-const vectorHelpId = $props.id();
+const canvasHelpId = $props.id();
+const physicalHelpId = canvasHelpId + "-physical";
 let profileChanges = $state<ReturnType<typeof ProfileEventChanges>>();
 const PROJECTION_ICONS: Record<ProjectionSandboxKey, typeof Network> = { lore: Network, timeline: CalendarRange };
 
@@ -1397,40 +1398,7 @@ function observePanel(panel: HTMLElement) {
             onclick={() => (loc.mapProviderMenuOpen = loc.mapProviderMenuOpen === "header" ? null : "header")}
             >Create map</button>
           {#if loc.mapProviderMenuOpen === "header"}<div class="map-provider-menu" role="menu">
-              <div class="map-provider-row">
-                <button type="button" role="menuitem" onclick={() => void loc.createMap("canvas")}>New canvas</button>
-              </div>
-              <div class="map-provider-row">
-                <button type="button" role="menuitem" onclick={() => void loc.createMap("physical")}
-                  >Generate physical world</button
-                ><span class="map-help-wrapper"
-                  ><button type="button" class="map-help" aria-label="Help for Generate physical world">?</button><span
-                    class="map-help-tooltip"
-                    role="tooltip"
-                    >Create a whole world from scratch — continents, oceans, climate and hazards are generated. The base
-                    world can't be edited directly; copy any part you want to change into an editable layer.</span
-                  ></span>
-              </div>
-              <div class="map-provider-row">
-                <button type="button" role="menuitem" onclick={() => void loc.createMap("vector")}
-                  >Import vector map</button
-                ><span class="map-help-wrapper"
-                  ><button type="button" class="map-help" aria-label="Help for Import vector map">?</button><span
-                    class="map-help-tooltip"
-                    role="tooltip"
-                    >Import a GeoJSON collection of Polygon and MultiPolygon features only. Draw points and lines on
-                    editable layers afterward.</span
-                  ></span>
-              </div>
-              <div class="map-provider-row">
-                <button type="button" role="menuitem" onclick={() => void loc.createMap("image")}
-                  >Import image map</button
-                ><span class="map-help-wrapper"
-                  ><button type="button" class="map-help" aria-label="Help for Import image map">?</button><span
-                    class="map-help-tooltip"
-                    role="tooltip">Use any picture (PNG, JPG, SVG) as a background and draw your map on top of it.</span
-                  ></span>
-              </div>
+              {@render mapCreationOptions()}
             </div>{/if}
         </div>
       {:else if loc.section === "writing" && loc.writingView === "manuscripts"}
@@ -1682,46 +1650,7 @@ function observePanel(panel: HTMLElement) {
                   {#if loc.mapProviderMenuOpen === "empty"}<div
                       class="map-provider-menu empty-map-provider-menu"
                       role="menu">
-                      <div class="map-provider-row">
-                        <button type="button" role="menuitem" onclick={() => void loc.createMap("canvas")}
-                          >New canvas</button>
-                      </div>
-                      <div class="map-provider-row">
-                        <button type="button" role="menuitem" onclick={() => void loc.createMap("physical")}
-                          >Generate physical world</button
-                        ><span class="map-help-wrapper"
-                          ><button type="button" class="map-help" aria-label="Help for Generate physical world"
-                            >?</button
-                          ><span class="map-help-tooltip" role="tooltip"
-                            >Create a whole world from scratch — continents, oceans, climate and hazards are generated.
-                            The base world can't be edited directly; copy any part you want to change into an editable
-                            layer.</span
-                          ></span>
-                      </div>
-                      <div class="map-provider-row">
-                        <button type="button" role="menuitem" onclick={() => void loc.createMap("vector")}
-                          >Import vector map</button
-                        ><span class="map-help-wrapper"
-                          ><button
-                            type="button"
-                            class="map-help"
-                            aria-label="Help for Import vector map"
-                            aria-describedby={vectorHelpId}>?</button
-                          ><span id={vectorHelpId} class="map-help-tooltip" role="tooltip"
-                            >Import a GeoJSON collection of Polygon and MultiPolygon features only. Draw points and
-                            lines on editable layers afterward.</span
-                          ></span>
-                      </div>
-                      <div class="map-provider-row">
-                        <button type="button" role="menuitem" onclick={() => void loc.createMap("image")}
-                          >Import image map</button
-                        ><span class="map-help-wrapper"
-                          ><button type="button" class="map-help" aria-label="Help for Import image map">?</button><span
-                            class="map-help-tooltip"
-                            role="tooltip"
-                            >Use any picture (PNG, JPG, SVG) as a background and draw your map on top of it.</span
-                          ></span>
-                      </div>
+                      {@render mapCreationOptions()}
                     </div>{/if}
                 </div>
               {/snippet}
@@ -2036,6 +1965,8 @@ function observePanel(panel: HTMLElement) {
                       onback={() => void loc.leavePluginView()}
                       onfullscreen={(enabled) => (loc.editorFullscreen = enabled)}
                       onopen={(id) => void loc.openMapEntityFromLink(id)}
+                      onchanged={(entityId) => void loc.ctx.refreshAfterEntityMutation({ entityId })}
+                      onrepair={(linkId, mapId) => void loc.repairMapLink(linkId, mapId)}
                       onsaved={async (canvas, maps) => {
                         for (const item of [...maps, canvas]) entityActions.cacheCreatedMap(item);
                         loc.bumpCollectionRefresh();
@@ -2863,6 +2794,35 @@ function observePanel(panel: HTMLElement) {
     </section>
   {/if}
 </div>
+
+{#snippet mapCreationOptions()}
+  <div class="map-provider-row">
+    <button type="button" role="menuitem" aria-describedby={canvasHelpId} onclick={() => void loc.createMap("canvas")}
+      >New canvas</button>
+    <span class="map-help-wrapper">
+      <button type="button" class="map-help" aria-label="Help for New canvas" aria-describedby={canvasHelpId}>?</button>
+      <span id={canvasHelpId} class="map-help-tooltip" role="tooltip"
+        >Draw maps, import images or editable GeoJSON, or place existing maps together on a canvas.</span>
+    </span>
+  </div>
+  <div class="map-provider-row">
+    <button
+      type="button"
+      role="menuitem"
+      aria-describedby={physicalHelpId}
+      onclick={() => void loc.createMap("physical")}>Generate physical world</button>
+    <span class="map-help-wrapper">
+      <button
+        type="button"
+        class="map-help"
+        aria-label="Help for Generate physical world"
+        aria-describedby={physicalHelpId}>?</button>
+      <span id={physicalHelpId} class="map-help-tooltip" role="tooltip"
+        >Generate continents, oceans, climate and hazards. Copy parts of the base world to an editable layer to change
+        them.</span>
+    </span>
+  </div>
+{/snippet}
 
 <style>
 .location-view {

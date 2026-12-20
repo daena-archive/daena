@@ -1,4 +1,9 @@
+export type FrameTarget = { mapEntityId: string; linkId?: string; featureId?: string };
 export type NativeVectorSessionApi = {
+  hasFrame?: (mapId: string) => boolean;
+  focusFrame?: (target: FrameTarget) => Promise<void>;
+  refreshFrame?: (mapId: string) => void;
+  frameBusy?: (mapId: string) => boolean;
   save: () => Promise<void>;
   refreshPins?: () => Promise<void>;
   preparePick?: () => Promise<boolean>;

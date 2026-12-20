@@ -54,12 +54,18 @@ tables or isolated ownership systems.
 
 ### Map canvases
 
-**Maps → Create map → New canvas** opens a pannable board for authoring
-blank maps and [importing files](#canvas-imports). **Draw a map** opens a
-640 × 420 map ready to draw a
+Both **Create map** menus offer **New canvas** and **Generate physical
+world**. Choose **New canvas** to draw, [import files](#canvas-imports) or
+place existing maps. **Draw a map** opens a 640 × 420 map ready to draw a
 polygon on its first unlocked layer. **Draw frame** lets you drag a custom
-rectangle, name the new map on the board and choose **Edit map**. Standalone
-image and GeoJSON imports and physical generation remain available.
+rectangle, name the new map on the board and choose **Edit map**.
+
+**Add existing map** searches saved authored maps by name. Each linked
+frame opens the original map. Saving edits updates that map wherever it
+appears. A map can appear once on each canvas and on several canvases.
+Opening the map directly in Maps still works. Its feature IDs, links,
+calibration and any read-only base geography stay intact. Physical worlds
+open separately.
 
 Drag empty space to pan, scroll to zoom around the pointer and use **Fit all**
 to recover the overview. Drag a frame to move it or its corner to resize it.
@@ -68,6 +74,14 @@ Shift changes the step from one to ten board units. Double-click a frame
 or press Enter to edit it in the full pane. **Back to canvas** preserves
 completed edits. Finish or cancel a partial shape first. Escape handles
 active tools and selection before returning to the board.
+
+Select a name in the frame list to center it on the board or switch maps
+inside the editor. **Previous frame** and **Next frame** also work with
+Alt+[ and Alt+]. **Zoom to frame** fits the selected frame. Navigation
+leaves the layout clean. Quick Open feature results and Lore locations
+can focus the corresponding feature or pin in an open canvas, including
+in another pane. An open standalone editor can receive the same links.
+Without an open destination, the map opens directly.
 
 Each blank frame starts in local world units with its own positive extent,
 origin at the lower left, and independent geometry, layers, style and scale.
@@ -82,7 +96,9 @@ A canvas is a separate entity of type `daena.maps:canvas`. Its version 1
 UUID, a unique map entity reference, integer position and size. The board
 has no page edge. A layout supports up to 100 frames, positions within
 ±10,000,000 and dimensions from 120 to 8,192 board units. Each frame's map
-is a normal [authored vector map](#authored-vector-maps) in Maps.
+is a normal [authored vector map](#authored-vector-maps) in Maps. See the
+[layout schema](../../schemas/maps-domain-v1.json) and
+[ownership decision](../adr/0009-map-canvas-ownership.md).
 
 - **Save canvas and new maps** publishes the listed drafts, their canonical
   sources and the layout together. Before the first save, return to the
@@ -93,10 +109,13 @@ is a normal [authored vector map](#authored-vector-maps) in Maps.
   Saving the layout leaves edits to existing maps pending. Leaving with
   changes offers to save or discard them or stay. A failed save keeps
   pending drafts available. Repeating an identical request is safe.
-- Removing a saved frame leaves its map and feature links intact. Archiving a
-  map makes the frame unavailable until restored. Remove the placement and
-  save the layout before permanently deleting the map or changing its type.
-  Archiving or deleting the canvas leaves the maps in the project.
+- **Remove frame** keeps a saved map and its feature links. Save pending
+  edits to the map first. Archiving a map warns about affected canvases.
+  An archived frame offers **Restore map** or **Remove frame**. Existing
+  layouts can still be saved, but new placements require an active map.
+  Before permanent deletion or a type change, remove all placements and
+  save their layouts, including any on archived canvases. Archiving or
+  deleting the canvas leaves its maps in the project.
 
 ### Canvas imports
 
@@ -104,8 +123,8 @@ On the board, **Import file** or drop on empty space to create a new frame.
 To add content to an existing map, select its frame and choose **Import
 here**, drop on the frame or use **Import file** inside the editor.
 The preview names the destination. Review one file at a time. Cancelling
-leaves the previous selection and draft intact. The standalone
-[vector import](#authored-vector-maps) retains its read-only base layer.
+leaves the previous selection and draft intact. Existing maps with
+[read-only base land](#authored-vector-maps) keep that layer.
 
 - **GeoJSON** accepts a nonempty FeatureCollection of points, lines,
   polygons and their multi-part forms. Every file creates a new editable
@@ -134,7 +153,7 @@ leaves the previous selection and draft intact. The standalone
   the external file after acceptance has no effect on the draft.
 
 See the [remaining canvas checks](../plans/map-canvas.md#c2-make-imports-part-of-authoring)
-for desktop verification and the proposed menu transition.
+for desktop verification across panes and themes.
 
 ## Core principles
 
@@ -199,15 +218,11 @@ begin blank or from imported GeoJSON. Import normalizes untrusted input into the
 Daena feature contract; the imported file is not treated as a live external
 authority after acceptance.
 
-**Import vector map** accepts a GeoJSON FeatureCollection containing only
-Polygon and MultiPolygon features. Import assigns fresh IDs to read-only
-base land, keeps interior rings, takes the feature name from `properties.name`
-and stores other scalar properties as custom values. Unsupported values
-such as nested objects stop import with a property path. Add points and
-lines on editable layers. Both Create map menus explain these limits before
-file selection. Canceling file selection keeps the current map. After
-[discarding edits](#commands-history-and-saving), canceling an import
-returns to map details without another save prompt.
+Older standalone GeoJSON imports contain read-only Polygon and MultiPolygon
+base land with Daena IDs, interior rings, feature names and custom scalar
+properties. **Copy to drawing layer** creates an editable feature with a
+fresh ID. Links to the base feature stay with the original. For new files,
+[canvas imports](#canvas-imports) create editable layers by default.
 
 Authored vector maps may contain points, multi-points, lines, multi-lines,
 polygons, and multi-polygons. Geometry collections remain unsupported until

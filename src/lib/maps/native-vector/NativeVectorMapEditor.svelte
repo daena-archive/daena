@@ -254,6 +254,7 @@ let {
   focused?: boolean;
   frame?: {
     canvasName: string;
+    navigation: import("svelte").Snippet<[boolean]>;
     images: () => CanvasImage[];
     committed: () => void;
     importFile: () => void;
@@ -1013,20 +1014,24 @@ function publish(status: string, detail: unknown = null) {
   onstate?.(status, detail);
 }
 
-async function requestBack() {
+export async function leaveFrame() {
   if (frame) {
-    if (busy) return;
+    if (busy) return false;
     const task = physicalTask();
     if (task) {
-      notice = `Finish or cancel the ${task} before returning to the canvas.`;
-      return;
+      notice = `Finish or cancel the ${task} before switching frames.`;
+      return false;
     }
     editor?.flush();
     editor?.clearSelection();
     if (commandStack) frame.preview(commandStack.document);
     if (fullscreen) await setFullscreen(false);
   }
-  publish("back");
+  return true;
+}
+
+async function requestBack() {
+  if (await leaveFrame()) publish("back");
 }
 
 async function setFullscreen(enabled: boolean) {
@@ -3198,20 +3203,25 @@ onMount(() => {
             : "Vector map"}
       subtitle={frame?.draft
         ? "New map · Save with canvas"
-        : studioOpen && studioStage
-          ? studioStage
-          : physicalMap
-            ? dirty
-              ? `Unsaved authored changes · ${unitsLabel}`
-              : "Generated world map"
-            : dirty
-              ? `Unsaved changes · ${unitsLabel}`
-              : unitsLabel}
+        : frame
+          ? dirty
+            ? "Linked map · Unsaved changes"
+            : "Linked map · Edits update the original"
+          : studioOpen && studioStage
+            ? studioStage
+            : physicalMap
+              ? dirty
+                ? `Unsaved authored changes · ${unitsLabel}`
+                : "Generated world map"
+              : dirty
+                ? `Unsaved changes · ${unitsLabel}`
+                : unitsLabel}
       icon={brandIcon}
       onBack={() => void requestBack()}
       actionsLabel={physicalMap ? "Physical map actions" : "Vector drawing tools"}>
       <div class="header-actions" data-workspace-topbar-actions>
         {#if frame}
+          {@render frame.navigation(busy || !!sketch)}
           <button
             type="button"
             class="quiet-button small"

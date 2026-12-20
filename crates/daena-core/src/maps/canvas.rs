@@ -1,6 +1,24 @@
 use super::*;
 use base64::{engine::general_purpose::STANDARD, Engine};
 
+/// Lightweight picker and archive information. No geometry or images are read.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MapSummary {
+    pub id: String,
+    pub name: String,
+    pub archive_revision: Option<String>,
+    pub coordinate_space: Value,
+    pub canvases: Vec<String>,
+}
+
+pub(crate) const AUTHORED_MAPS: &str = "
+    FROM entities e
+    JOIN entity_fields f ON f.entity_id=e.id AND f.namespace=?1 AND f.key='map'
+    JOIN entity_fields l ON l.entity_id=e.id AND l.namespace=?1 AND l.key='layers'
+    JOIN assets a ON a.entity_id=e.id AND a.id=json_extract(f.value,'$.sourceAssetId')
+    WHERE e.entity_type=?2 AND json_extract(f.value,'$.provider.id')=?3";
+
 pub const ENTITY: &str = "daena.maps:canvas";
 pub const FIELD: &str = "canvasLayout";
 

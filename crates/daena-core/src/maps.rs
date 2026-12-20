@@ -984,10 +984,22 @@ pub fn validate_field(
     key: &str,
     value: &Value,
 ) -> Result<(), CoreError> {
+    validate_map_field(connection, entity_id, key, value, false)
+}
+
+// Checkpoint recovery must also validate archived data, which can be restored.
+// Normal field writes still require a live entity.
+fn validate_map_field(
+    connection: &Connection,
+    entity_id: &str,
+    key: &str,
+    value: &Value,
+    include_archived: bool,
+) -> Result<(), CoreError> {
     let entity_type: Option<String> = connection
         .query_row(
-            "SELECT entity_type FROM entities WHERE id=?1 AND deleted=0",
-            [entity_id],
+            "SELECT entity_type FROM entities WHERE id=?1 AND (deleted=0 OR ?2)",
+            rusqlite::params![entity_id, include_archived],
             |row| row.get(0),
         )
         .map_err(CoreError::from)?;
@@ -1411,11 +1423,12 @@ pub fn validate_image_map_content(
         Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
     })? {
         let (id, raw) = row?;
-        validate_field(
+        validate_map_field(
             connection,
             &id,
             canvas::FIELD,
             &serde_json::from_str(&raw).map_err(|error| invalid(error.to_string()))?,
+            true,
         )?;
     }
     let mut source_dimensions = std::collections::BTreeMap::new();
@@ -1428,7 +1441,7 @@ pub fn validate_image_map_content(
         let (entity_id, raw) = row?;
         let value: Value =
             serde_json::from_str(&raw).map_err(|error| invalid(error.to_string()))?;
-        validate_field(connection, &entity_id, "map", &value)?;
+        validate_map_field(connection, &entity_id, "map", &value, true)?;
         let descriptor: MapDescriptor = serde_json::from_value(value)
             .map_err(|error| invalid(format!("invalid map descriptor: {error}")))?;
         let provider = provider_spec(&descriptor.provider)?;
@@ -1539,7 +1552,7 @@ pub fn validate_image_map_content(
         let (entity_id, raw) = row?;
         let value: Value =
             serde_json::from_str(&raw).map_err(|error| invalid(error.to_string()))?;
-        validate_field(connection, &entity_id, "layers", &value)?;
+        validate_map_field(connection, &entity_id, "layers", &value, true)?;
         let Some((width, height)) = source_dimensions.get(&entity_id) else {
             continue;
         };

@@ -116,6 +116,7 @@ export const project = {
       options: { directory: true, multiple: false, ...(title ? { title } : {}) },
     }),
   pickFile: () => invoke<DialogSelection>("plugin:dialog|open", { options: { directory: false, multiple: false } }),
+  canvasMaps: () => invoke<import("../maps/canvas/model").CanvasMap[]>("project_canvas_maps"),
   pickCanvasFile: () =>
     invoke<DialogSelection>("plugin:dialog|open", {
       options: {

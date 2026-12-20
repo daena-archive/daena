@@ -1975,6 +1975,97 @@ fn bundled_workspace_manifests_do_not_declare_duplicate_sidebar_views() {
 }
 
 #[test]
+fn new_project_defaults_follow_bundled_manifests() {
+    let root =
+        std::env::temp_dir().join(format!("daena-manifest-defaults-{}", uuid::Uuid::new_v4()));
+    let mut base: serde_json::Value = serde_json::from_str(include_str!(
+        "../../packages/modules/language/manifest.json"
+    ))
+    .unwrap();
+    base.as_object_mut()
+        .unwrap()
+        .remove("enabledForNewProjects");
+    base.as_object_mut().unwrap().remove("enabledByDefault");
+    for (disabled_by, expected) in [
+        (Some("enabledForNewProjects"), false),
+        (Some("enabledByDefault"), false),
+        (None, true),
+    ] {
+        let mut manifest = base.clone();
+        if let Some(key) = disabled_by {
+            manifest[key] = false.into();
+        }
+        let mut host = PluginHost::new();
+        host.register_bundled_json(&manifest.to_string()).unwrap();
+        let mut core = CoreService::new();
+        open_project_directory(&mut core, &host, &root).unwrap();
+        let project = core.project(trusted_shell()).unwrap();
+        assert_eq!(
+            project.module_states().unwrap().is_empty(),
+            disabled_by != Some("enabledForNewProjects")
+        );
+        sync_project_usage(project, &mut host).unwrap();
+        assert_eq!(
+            project.is_module_enabled("daena.language").unwrap(),
+            expected
+        );
+        drop(core);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+}
+
+#[test]
+fn bundled_module_defaults_apply_only_to_new_projects() {
+    let root = std::env::temp_dir().join(format!("daena-defaults-{}", uuid::Uuid::new_v4()));
+    let open = |expected_maps: bool, change: Option<bool>| {
+        let core = new_shared_core();
+        let host = bundled_plugin_host(core.clone()).unwrap();
+        let session = current_session(&core).unwrap();
+        let info = open_project_directory(&mut session.core.lock().unwrap(), &host, &root).unwrap();
+        let plugins = Arc::new(Mutex::new(host));
+        tauri::async_runtime::block_on(sync_project_usage_and_wait(core.clone(), plugins.clone()))
+            .unwrap();
+        let service = session.core.lock().unwrap();
+        let project = service.project(trusted_shell()).unwrap();
+        assert_eq!(
+            project.is_module_enabled("daena.maps").unwrap(),
+            expected_maps
+        );
+        assert_eq!(
+            !plugins
+                .lock()
+                .unwrap()
+                .declarations
+                .views(&info.root, "daena.maps")
+                .is_empty(),
+            expected_maps
+        );
+        if let Some(enabled) = change {
+            project
+                .set_module_enabled("daena.maps".into(), enabled)
+                .unwrap();
+        }
+        project.flush_checkpoint("verify module defaults").unwrap();
+    };
+    open(true, Some(false));
+    open(false, None);
+    std::fs::remove_dir_all(root.join(".daena")).unwrap();
+    open(false, Some(true));
+    open(true, None);
+    std::fs::remove_dir_all(&root).unwrap();
+
+    // A portable project predating Maps has no saved choice for it.
+    std::fs::create_dir(&root).unwrap();
+    daena_core::write_json(
+        &root.join("project.json"),
+        &daena_core::ProjectManifest::new("Older"),
+    )
+    .unwrap();
+    open(false, None);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn physical_events_survive_module_lifecycle_and_clean_rebuild() {
     let root = std::env::temp_dir().join(format!("daena-maps-startup-{}", uuid::Uuid::new_v4()));
     let project = ProjectStore::open_directory(&root).unwrap();

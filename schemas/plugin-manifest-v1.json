@@ -899,6 +899,9 @@
             "null"
           ]
         },
+        "enabledForNewProjects": {
+          "type": "boolean"
+        },
         "entrypoints": {
           "$ref": "#/$defs/Entrypoints"
         },
@@ -1677,6 +1680,9 @@
       "type": "object"
     },
     "enabledByDefault": {
+      "type": "boolean"
+    },
+    "enabledForNewProjects": {
       "type": "boolean"
     },
     "entrypoints": {

@@ -113,8 +113,19 @@ impl CoreService {
         path: impl AsRef<std::path::Path>,
         project_records: &[(String, String)],
     ) -> Result<ProjectInfo, CoreError> {
+        self.open_directory_without_flush_with_modules(context, path, project_records, &[])
+    }
+
+    pub fn open_directory_without_flush_with_modules(
+        &mut self,
+        context: AuthorityContext,
+        path: impl AsRef<std::path::Path>,
+        project_records: &[(String, String)],
+        new_project_modules: &[(&str, bool)],
+    ) -> Result<ProjectInfo, CoreError> {
         self.require_trusted_shell(context, "open project directory")?;
-        let project = ProjectStore::open_directory_with_project_records(path, project_records)?;
+        let project =
+            ProjectStore::open_directory_with_modules(path, project_records, new_project_modules)?;
         let info = project
             .info()
             .ok_or_else(|| CoreError::Validation("project has no directory root".into()))?;

@@ -440,12 +440,7 @@ pub(super) async fn project_open_default(
         let host = plugins
             .lock()
             .map_err(|_| CoreError::Conflict("plugin host lock poisoned".into()))?;
-        let records = super::broker::project_record_collections(&host);
-        core.open_directory_without_flush_with_project_records(
-            trusted_shell(),
-            project_directory,
-            &records,
-        )?;
+        open_project_directory(core, &host, project_directory)?;
         Ok(())
     })
     .await;

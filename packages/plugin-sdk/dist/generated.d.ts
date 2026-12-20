@@ -335,6 +335,7 @@ export interface PluginManifest {
     commands: Command[];
     dependencies: Record<string, Dependency>;
     enabledByDefault?: boolean;
+    enabledForNewProjects?: boolean;
     entrypoints: Entrypoints;
     events: Events;
     hostApi: string;

@@ -87,6 +87,29 @@ pub(super) fn record_owner_constraint_from_declaration(
     }
 }
 
+pub(super) fn open_project_directory(
+    core: &mut CoreService,
+    host: &PluginHost,
+    path: impl AsRef<Path>,
+) -> Result<ProjectInfo, CoreError> {
+    // Leave modules without an override to normal project synchronization.
+    let overrides = host
+        .catalog
+        .list()
+        .filter(|entry| entry.package_root.as_os_str().is_empty())
+        .filter_map(|entry| {
+            let manifest = &entry.manifest;
+            Some((manifest.id.as_str(), manifest.enabled_for_new_projects?))
+        })
+        .collect::<Vec<_>>();
+    core.open_directory_without_flush_with_modules(
+        trusted_shell(),
+        path,
+        &project_record_collections(host),
+        &overrides,
+    )
+}
+
 pub(super) fn project_record_collections(host: &PluginHost) -> Vec<(String, String)> {
     host.catalog
         .list()
@@ -1334,8 +1357,7 @@ pub(super) async fn project_open(
         let host = plugins
             .lock()
             .map_err(|_| CoreError::Conflict("plugin host lock poisoned".into()))?;
-        let records = project_record_collections(&host);
-        core.open_directory_without_flush_with_project_records(trusted_shell(), path, &records)?;
+        open_project_directory(core, &host, path)?;
         Ok(())
     })
     .await;
@@ -1379,13 +1401,7 @@ pub(super) async fn project_open_directory(
         let host = plugins
             .lock()
             .map_err(|_| CoreError::Conflict("plugin host lock poisoned".into()))?;
-        let records = project_record_collections(&host);
-        let info = core.open_directory_without_flush_with_project_records(
-            trusted_shell(),
-            path,
-            &records,
-        )?;
-        Ok(info)
+        open_project_directory(core, &host, path)
     })
     .await;
     if result.is_ok() {
@@ -1428,13 +1444,7 @@ pub(super) async fn project_new(
         let host = plugins
             .lock()
             .map_err(|_| CoreError::Conflict("plugin host lock poisoned".into()))?;
-        let records = project_record_collections(&host);
-        let info = core.open_directory_without_flush_with_project_records(
-            trusted_shell(),
-            path,
-            &records,
-        )?;
-        Ok(info)
+        open_project_directory(core, &host, path)
     })
     .await;
     if result.is_ok() {

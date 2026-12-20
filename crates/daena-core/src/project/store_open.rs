@@ -72,6 +72,14 @@ impl ProjectStore {
         path: impl AsRef<Path>,
         project_records: &[(String, String)],
     ) -> Result<Self, CoreError> {
+        Self::open_directory_with_modules(path, project_records, &[])
+    }
+
+    pub(crate) fn open_directory_with_modules(
+        path: impl AsRef<Path>,
+        project_records: &[(String, String)],
+        new_project_modules: &[(&str, bool)],
+    ) -> Result<Self, CoreError> {
         let root = path.as_ref();
         std::fs::create_dir_all(root).map_err(|error| CoreError::NotFound(error.to_string()))?;
         if root.join("daena.sqlite").exists() {
@@ -142,6 +150,11 @@ impl ProjectStore {
                 .unwrap_or("Daena Archive project");
             let metadata = crate::storage::ProjectManifest::new(name);
             metadata.validate(&metadata_path)?;
+            // Seed the initial checkpoint under the session lock. Rebuilding an
+            // existing project without its runtime must never reapply defaults.
+            for &(id, enabled) in new_project_modules {
+                crate::storage::initialize_plugin_state(root, id, enabled)?;
+            }
             crate::storage::write_json(&metadata_path, &metadata)?;
         }
         let gitignore = crate::storage::normalized_project_path(root, ".gitignore")?;

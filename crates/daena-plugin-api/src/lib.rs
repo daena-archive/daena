@@ -824,6 +824,14 @@ pub struct PluginManifest {
     pub publisher: String,
     #[serde(rename = "enabledByDefault")]
     pub enabled_by_default: Option<bool>,
+    #[serde(
+        rename = "enabledForNewProjects",
+        default,
+        deserialize_with = "present_bool",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(feature = "gen", schemars(with = "bool"))]
+    pub enabled_for_new_projects: Option<bool>,
     pub stability: Option<PluginStability>,
     #[serde(rename = "hostApi")]
     pub host_api: String,
@@ -845,6 +853,13 @@ pub struct PluginManifest {
     pub services: Services,
     pub events: Events,
     pub migrations: Vec<Migration>,
+}
+
+// An omitted switch inherits the fallback. An explicit null is not a boolean.
+fn present_bool<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<bool>, D::Error> {
+    bool::deserialize(deserializer).map(Some)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

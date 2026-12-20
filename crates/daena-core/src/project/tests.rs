@@ -2862,6 +2862,40 @@ fn checkpoint_export_stages_existing_assets_from_the_transaction_tree() {
 }
 
 #[test]
+fn module_defaults_are_part_of_the_initial_checkpoint_only() {
+    let root = std::env::temp_dir().join(format!("daena-module-defaults-{}", Uuid::new_v4()));
+    let defaults = [("example.one", true), ("example.two", false)];
+    let store = ProjectStore::open_directory_with_modules(&root, &[], &defaults).unwrap();
+    assert_eq!(store.sync_summary().unwrap().state, "clean");
+    let initial = canonical_files(&root);
+    let check_defaults = |project: &ProjectStore| {
+        let states = project.module_states().unwrap();
+        let actual: Vec<_> = states
+            .iter()
+            .map(|m| (m.module_id.as_str(), m.enabled))
+            .collect();
+        assert_eq!(actual, defaults);
+    };
+    check_defaults(&store);
+    drop(store);
+
+    let changed = [
+        ("example.one", false),
+        ("example.two", true),
+        ("example.three", true),
+    ];
+    for rebuild in [false, true] {
+        if rebuild {
+            std::fs::remove_dir_all(root.join(".daena")).unwrap();
+        }
+        let reopened = ProjectStore::open_directory_with_modules(&root, &[], &changed).unwrap();
+        check_defaults(&reopened);
+        assert_eq!(canonical_files(&root), initial);
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn disabled_module_survives_directory_reopen() {
     let root = std::env::temp_dir().join(format!("daena-disabled-module-{}", Uuid::new_v4()));
     let store = ProjectStore::open_directory(&root).unwrap();

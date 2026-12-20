@@ -147,6 +147,7 @@ fn manifest_schema() -> Value {
             "version": ref_to("semver"),
             "publisher": ref_to("identifier"),
             "enabledByDefault": {"type": "boolean"},
+            "enabledForNewProjects": {"type": "boolean"},
             "stability": ref_to("PluginStability"),
             "hostApi": {"type": "string", "minLength": 1, "maxLength": 128},
             "kind": ref_to("PluginKind"),

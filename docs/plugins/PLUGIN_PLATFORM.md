@@ -229,7 +229,8 @@ Rules:
   are prefixed by the plugin ID.
 - Unknown manifest keys are rejected for manifest version 1. Optional
   defaulted fields already in v1 include `records`, `themes`,
-  `enabledByDefault`, and `stability`. Entity types may declare catalog
+  `enabledByDefault`, [`enabledForNewProjects`](#bundled-module-defaults),
+  and `stability`. Entity types may declare catalog
   `icon` and `iconColor`. Minor host API releases may add further optional
   defaulted fields; they do not require a new manifest version or a versioned
   extension block. Removing or renaming a field is major.
@@ -408,6 +409,19 @@ Three crashes or resource-limit terminations during one application session
 quarantine the plugin for that project until the user explicitly retries. The
 host records bounded diagnostic information without including document bodies
 or plugin-private data by default.
+
+#### Bundled module defaults
+
+Bundled modules use `enabledByDefault`, which defaults to `true` when
+omitted. Set `enabledForNewProjects` only when new projects should start
+with a different setting. The desktop app saves this override in the first
+checkpoint. Reopening a project or rebuilding its local database preserves
+its saved settings.
+
+Existing projects with no saved setting still use `enabledByDefault`.
+For example, the [Maps manifest](../../packages/modules/maps/manifest.json)
+sets `enabledForNewProjects` to `true` and keeps `enabledByDefault` at
+`false` so an older project without Maps stays that way.
 
 ### 9. Data ownership, schemas, and migrations
 
@@ -831,8 +845,8 @@ rule:
 - TS gained Rust's template-preset typing, relationship
   `entityTypes`/`targetEntityTypes` duplicate/empty checks, and non-empty
   `views`/`commands` rule checks.
-- `schemas/fixtures/manifest/` holds an 18-fixture battery (one manifest per
-  rejection class) indexed in `index.json`. Both validators must agree with the
+- `schemas/fixtures/manifest/` holds the shared manifest fixtures indexed
+  in `index.json`. Both validators must agree with the
   indexed `expected` outcomes, enforced by
   `crates/daena-plugin-api/tests/fixture_battery.rs`, `npm run
 check:manifest-fixtures`, and the dual-validator conformance test
@@ -855,7 +869,7 @@ check:manifest-fixtures`, and the dual-validator conformance test
   not followed by a regen fails the check; a gen-gated cargo test
   (`committed_schemas_match_generation`) does the same in-process.
 - `schemas/fixtures/manifest/` is gitignored and regenerable:
-  `npm run gen:manifest-fixtures` re-derives the 18 fixtures plus `index.json`
+  `npm run gen:manifest-fixtures` re-derives the fixtures plus `index.json`
   from the Lore manifest (`packages/modules/lore/manifest.json`), so the
   directory contents can be deleted and rebuilt on demand (~50 ms). The
   dependent checks auto-generate first via npm `pre` hooks

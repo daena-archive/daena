@@ -619,6 +619,10 @@ services. Plugins receive only authorized plain data and narrow operations.
 They do not receive renderer execution, database handles, arbitrary local URLs,
 cache paths, destination paths, or ambient filesystem and network access.
 
+Maps starts enabled in new projects. Existing projects keep their saved
+choice. If an older project has no Maps setting, Maps stays off until the
+author enables it. See [bundled module defaults](../plugins/PLUGIN_PLATFORM.md#bundled-module-defaults).
+
 Disabling Maps removes its UI and service contributions without deleting map
 entities, fields, sources, layers, presets, or links.
 

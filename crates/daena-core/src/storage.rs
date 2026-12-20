@@ -554,6 +554,34 @@ impl FilesystemRepository {
     }
 }
 
+pub(crate) fn initialize_plugin_state(
+    root: &Path,
+    plugin_id: &str,
+    enabled: bool,
+) -> Result<(), CoreError> {
+    validate_component(plugin_id, root, "plugin.id")?;
+    let path = normalized_project_path(root, &format!("plugins/{plugin_id}.json"))?;
+    if path.try_exists()? {
+        return Ok(());
+    }
+    write_json(
+        &path,
+        &PluginStateFile {
+            plugin_id: plugin_id.into(),
+            namespaces: Vec::new(),
+            enabled,
+            data_version: 0,
+            schema_version: 0,
+            schema_checksum: digest_bytes(&canonical_json_bytes(&serde_json::json!([]))?),
+            selected_package_version: None,
+            migrations: Vec::new(),
+            preserved_state: serde_json::json!({}),
+            records: Vec::new(),
+            schema_overlay: None,
+        },
+    )
+}
+
 impl PluginStateFile {
     fn validate(&self, path: &Path) -> Result<(), CoreError> {
         validate_component(&self.plugin_id, path, "plugin.id")?;

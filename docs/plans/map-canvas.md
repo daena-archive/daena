@@ -3,8 +3,9 @@
 The [current canvas](../maps/MAPS.md#map-canvases) supports independent frames,
 blank maps and [image and editable GeoJSON imports](../maps/MAPS.md#canvas-imports).
 Both Create map menus now offer **New canvas** and **Generate physical
-world**. The remaining workspace proposals below need comparison with the
-current full-pane editor and [desktop verification](#c3-switch-creation-and-verify-recovery).
+world**. The next priority is the [C4 workspace prototype](#c4-workspace-and-in-place-editing).
+Use the full-pane editor as the comparison and keep the outstanding C0–C3
+desktop and usability checks open. C5–C7 describe proposed follow-ups.
 
 ## The first map an author should be able to make
 
@@ -297,6 +298,64 @@ editor and frame panels before committing to the final workspace.
 - [x] Update [Maps](../maps/MAPS.md#map-canvases), the layout schema, menu
   help, [workflow audit](maps-ux.md#later-and-open-questions) and
   [ownership decision](../adr/0009-map-canvas-ownership.md).
+
+### C4. Workspace and in-place editing
+
+Can an author edit *North Coast* while keeping *Harbour* in sight and
+still tell which map and layer will receive the next stroke?
+
+- [ ] Prototype the [two levels of interaction](#one-workspace-two-levels-of-interaction).
+  Double-click or press Enter to draw inside a highlighted frame. Keep
+  neighboring previews visible. Offer **Focus** for full-pane work and a
+  visible return to the board. Switching views should preserve the current
+  tool, sketch, selection and history. Keep one live renderer per pane.
+- [ ] Keep a frame list beside the board and expose the active map's layers
+  and shapes while editing. Show properties for the selected frame or
+  feature. Make panels collapsible so narrow panes retain drawing space.
+  Make the active target, linked status and save scope visible in both views.
+- [ ] Separate board movement from map navigation and drawing. Test drags
+  across frame edges, overlapping frames, zoom, file drops, undo, Escape
+  and shortcuts in a split pane. Switching maps must respect unfinished
+  work. Confirm that navigating alone changes neither layout nor map data.
+- [ ] Compare the island and [North Coast tasks](#starting-with-an-existing-map-or-image)
+  in both views using the [desktop matrix](maps-ux.md#checks-for-every-phase).
+  Record time to the first shape, wrong-target edits and lost context.
+  Require zero unintended edits and intact drafts after switching views.
+  Repeat the C3 memory check before choosing the default interaction.
+
+### C5. Drawing and shape editing polish
+
+Use the C4 observations to prioritize the [editing interactions](#selecting-reshaping-and-organizing)
+that still need work in the shared editor.
+
+- [ ] Make snap targets, vertex handles, point removal and invalid segments
+  visible. Check that authors can correct a bad outline, resume an unfinished
+  sketch and undo one drag at a time without losing a completed shape.
+- [ ] Add selection underneath overlaps, inline naming and styling, and
+  multi-selection with drag or keyboard moves between layers. Verify mixed
+  styles, locked layers, holes, stable IDs and Lore links on a large import.
+
+### C6. Composition and reuse
+
+- [ ] Distinguish an independent duplicate from a live placement. Preview
+  ID and link choices and coordinate conversion before copying shapes or
+  layers between frames. Edit the copy and verify the original is unchanged.
+- [ ] Prototype frame alignment guides, snapping and distribution. Undo a
+  group arrangement and compare both frame positions and map coordinates.
+- [ ] Evaluate loose reference images and improved registration against
+  the [ownership and accuracy questions](#later-and-open-questions). Test a
+  scan against known landmarks and verify alignment after reopening.
+
+### C7. Presentation and export
+
+- [ ] Start with a single frame, then preview a selection of frames with
+  titles, legends, scale bars and north arrows. Specify clipping, per-map
+  scale, fonts, background visibility and output limits before rendering.
+- [ ] Evaluate high-resolution PNG and PDF output from captured project data.
+  Compare geometry, labels and dimensions to the preview. Check cancellation,
+  stale previews and memory limits. Preserve existing Atlas export guarantees.
+- [ ] Explore read-only physical-world previews only after measuring render
+  costs and defining epoch and scale. Confirm the accepted world is unchanged.
 
 ## Later and open questions
 

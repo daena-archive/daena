@@ -122,7 +122,8 @@ empty results.
   **New canvas** covers drawing, image import, editable GeoJSON and placing
   a saved map. Follow a Lore link into a frame, remove the frame and open
   the same map directly. Check **Generate physical world** separately.
-  See the [desktop checks](map-canvas.md#c3-switch-creation-and-verify-recovery).
+  Use the [desktop checks](map-canvas.md#c3-switch-creation-and-verify-recovery)
+  to compare [in-place and full-pane editing](map-canvas.md#c4-workspace-and-in-place-editing).
   Decide whether an explicit **Set opening view** should
   replace automatic view edits on authored maps. Check an existing saved
   view, ordinary navigation, undo, image calibration and cancelled imports.

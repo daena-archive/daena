@@ -70,10 +70,24 @@ open separately.
 Drag empty space to pan, scroll to zoom around the pointer and use **Fit all**
 to recover the overview. Drag a frame to move it or its corner to resize it.
 Arrow keys move a focused frame or resize it when its corner has focus.
-Shift changes the step from one to ten board units. Double-click a frame
-or press Enter to edit it in the full pane. **Back to canvas** preserves
-completed edits. Finish or cancel a partial shape first. Escape handles
-active tools and selection before returning to the board.
+Shift changes the step from one to ten board units. **Panels** toggles a
+list of named frames with previews. On wide boards, edit the selected
+frame's position and dimensions in Properties. These changes use layout
+undo and leave the map's coordinates intact.
+
+In the [workspace prototype](../plans/map-canvas.md#c4-workspace-and-in-place-editing),
+double-click a frame or press Enter to edit inside its highlighted boundary.
+Drag or scroll outside it to navigate the surrounding board. Inside,
+the current map tool handles pointer gestures. **Center frame** brings the
+frame back into view. **Fit map** shows the map bounds inside that frame.
+On wide panes the active map's layers appear under Frames and the right
+panel shows frame information or the selected shape's properties.
+
+**Focus** expands the active map to the editing area. Choose **In place**
+to see the surrounding previews again. Both views use the same sketch,
+selection and undo history. **Back to canvas** preserves completed edits.
+Finish or cancel a partial shape before switching maps or returning to the
+board. Escape handles active tools and selection first.
 
 Select a name in the frame list to center it on the board or switch maps
 inside the editor. **Previous frame** and **Next frame** also work with
@@ -122,8 +136,10 @@ is a normal [authored vector map](#authored-vector-maps) in Maps. See the
 On the board, **Import file** or drop on empty space to create a new frame.
 To add content to an existing map, select its frame and choose **Import
 here**, drop on the frame or use **Import file** inside the editor.
-The preview names the destination. Review one file at a time. Cancelling
-leaves the previous selection and draft intact. Existing maps with
+While editing in place, drop files inside the active frame. Return to the
+board to drop on another frame or create a new one. The preview names
+the destination. Review one file at a time. Cancelling leaves the previous
+selection and draft intact. Existing maps with
 [read-only base land](#authored-vector-maps) keep that layer.
 
 - **GeoJSON** accepts a nonempty FeatureCollection of points, lines,

@@ -1,6 +1,6 @@
 <script lang="ts">
 import { confirmDialog, dialogState } from "$lib/dialogs.svelte";
-import { onMount, tick, untrack, type Component } from "svelte";
+import { onMount, tick, untrack, type Component, type Snippet } from "svelte";
 import { listen } from "@tauri-apps/api/event";
 import {
   ChevronDown,
@@ -28,6 +28,10 @@ import {
   RefreshCw,
   RotateCcw,
   Save,
+  Scan,
+  Minus,
+  Plus,
+  PanelsTopLeft,
   Scissors,
   Search,
   Settings2,
@@ -254,7 +258,12 @@ let {
   focused?: boolean;
   frame?: {
     canvasName: string;
-    navigation: import("svelte").Snippet<[boolean]>;
+    navigation: Snippet<[boolean]>;
+    frameList: Snippet;
+    frameDetails: Snippet;
+    editStage: Snippet<[Snippet, Snippet, boolean]>;
+    focusMode: boolean;
+    toggleFocus: () => void;
     images: () => CanvasImage[];
     committed: () => void;
     importFile: () => void;
@@ -419,6 +428,7 @@ let sidebarWidth = $state(300);
 let editorWidth = $state(0);
 let showPanel = $state<boolean | undefined>();
 const panelOpen = $derived(physicalMap || (showPanel ?? (editorWidth === 0 || editorWidth > 760)));
+const wideFrame = $derived(!!frame && !frame.focusMode && !suspended && panelOpen && editorWidth >= 1130);
 let detachLayerId = $state<string | null>(null);
 let detachError = $state("");
 
@@ -3224,6 +3234,14 @@ onMount(() => {
           {@render frame.navigation(busy || !!sketch)}
           <button
             type="button"
+            class="quiet-button small focus-frame"
+            aria-pressed={frame.focusMode}
+            title={frame.focusMode ? "Return to in-place editing" : "Expand the active map to fill the editing area"}
+            onclick={frame.toggleFocus}>
+            {#if frame.focusMode}<PanelsTopLeft size={14} />In place{:else}<Scan size={14} />Focus{/if}
+          </button>
+          <button
+            type="button"
             class="quiet-button small"
             disabled={busy || !!sketch || loadFailed}
             onclick={frame.importFile}>Import file</button>
@@ -3419,6 +3437,7 @@ onMount(() => {
     <div
       class="editor-body"
       class:hide-panel={!panelOpen}
+      class:wide-frame={wideFrame}
       class:studio={studioOpen}
       inert={atlasOpen || busy || loadFailed}
       aria-busy={mapViewLoading}
@@ -3441,6 +3460,9 @@ onMount(() => {
           onundo={undoEdit}
           onredo={redoEdit} />
         <aside class="map-layers-panel" aria-label="Map layers" inert={!!sketch}>
+          {#if frame && !frame.focusMode && !suspended}
+            {@render frame.frameList()}
+          {/if}
           <div class="map-panel-head">
             <div class="map-panel-head-copy">
               <span class="panel-kicker">Map layers</span>
@@ -4262,7 +4284,7 @@ onMount(() => {
               {@const primaryLabel = primary.properties.daena.label ?? defaultFeatureLabel(primary)}
               {@const primaryStyle = primary.properties.daena.style ?? {}}
               {@const linkedEntity = selectedFeatures.length === 1 ? featureLinks.get(primary.id) : null}
-              <details class="map-section-group" open>
+              <details class="map-section-group" class:feature-inspector={wideFrame} open>
                 <summary>
                   <ChevronRight size={14} strokeWidth={1.8} aria-hidden="true" />
                   <strong
@@ -4565,6 +4587,16 @@ onMount(() => {
               </p>
             {/if}
           </div>
+          {#if wideFrame && frame && !selectedFeatures.length}
+            <aside class="feature-inspector" aria-label="Map properties">
+              {@render frame.frameDetails()}
+              <div class="target-summary">
+                <span class="panel-kicker">Drawing on</span>
+                <strong>{canDraw ? activeLayer?.name : "Choose a visible, unlocked layer"}</strong>
+                <span class="section-note">{shapeCount} {shapeCount === 1 ? "shape" : "shapes"} · {unitsLabel}</span>
+              </div>
+            </aside>
+          {/if}
         </aside>
 
         <button
@@ -4763,32 +4795,61 @@ onMount(() => {
               {/if}
             </div>
           {/if}
-          <!-- svelte-ignore a11y_no_noninteractive_tabindex a11y_no_noninteractive_element_interactions -->
-          <div
-            class="canvas"
-            class:picking={picking || linkArming}
-            class:panning={spacePanning || tool === "static"}
-            tabindex="0"
-            role="application"
-            aria-label="Native vector map canvas">
-            <div class="map-host" bind:this={host}></div>
+          {#snippet mapNavigation()}
             {#if editor}
-              <MapViewControls
-                zoom={defaultView.zoom}
-                min={0}
-                max={viewMaxZoom}
-                onzoom={(zoom) => {
-                  editor?.setZoom(zoom);
-                }}
-                onpan={(x, y) => editor?.panCardinal(x > 0 ? 1 : x < 0 ? -1 : 0, y > 0 ? 1 : y < 0 ? -1 : 0)} />
+              <div class="inline-zoom" role="group" aria-label="Map view">
+                <button
+                  type="button"
+                  aria-label="Zoom map out"
+                  title="Zoom map out"
+                  onclick={() => editor?.setZoom(Math.max(0, editor.currentView().zoom - 1))}
+                  ><Minus size={14} /></button>
+                <button
+                  type="button"
+                  title="Fit the map boundary inside this frame"
+                  onclick={() => editor?.fitMapBounds()}>Fit map</button>
+                <button
+                  type="button"
+                  aria-label="Zoom map in"
+                  title="Zoom map in"
+                  onclick={() => editor?.setZoom(Math.min(viewMaxZoom, editor.currentView().zoom + 1))}
+                  ><Plus size={14} /></button>
+              </div>
             {/if}
-            {#if measureReadout}
-              <div class="measure-readout" role="status">{measureReadout}</div>
-            {/if}
-            {#if busy}
-              <div class="map-busy" role="status"><strong>Loading…</strong></div>
-            {/if}
-          </div>
+          {/snippet}
+          {#snippet mapSurface()}
+            <!-- svelte-ignore a11y_no_noninteractive_tabindex a11y_no_noninteractive_element_interactions -->
+            <div
+              class="canvas"
+              class:picking={picking || linkArming}
+              class:panning={spacePanning || tool === "static"}
+              tabindex="0"
+              role="application"
+              aria-label="Native vector map canvas">
+              <div class="map-host" bind:this={host}></div>
+              {#if editor && (!frame || frame.focusMode)}
+                <MapViewControls
+                  zoom={defaultView.zoom}
+                  min={0}
+                  max={viewMaxZoom}
+                  onzoom={(zoom) => {
+                    editor?.setZoom(zoom);
+                  }}
+                  onpan={(x, y) => editor?.panCardinal(x > 0 ? 1 : x < 0 ? -1 : 0, y > 0 ? 1 : y < 0 ? -1 : 0)} />
+              {/if}
+              {#if measureReadout}
+                <div class="measure-readout" role="status">{measureReadout}</div>
+              {/if}
+              {#if busy}
+                <div class="map-busy" role="status"><strong>Loading…</strong></div>
+              {/if}
+            </div>
+          {/snippet}
+          {#if frame}
+            {@render frame.editStage(mapSurface, mapNavigation, suspended)}
+          {:else}
+            {@render mapSurface()}
+          {/if}
           {#if linkPanelOpen && mapId}
             <MapLocationLinkPanel
               {mapId}
@@ -4883,6 +4944,55 @@ onMount(() => {
   grid-template-columns: 44px var(--sidebar-width, 300px) 6px minmax(0, 1fr);
   grid-template-rows: minmax(0, 1fr);
   background: var(--canvas, #f7f6f2);
+}
+.inline-zoom {
+  display: flex;
+  border-left: 1px solid var(--line, #ccd4d0);
+  padding-left: 6px;
+}
+.inline-zoom button {
+  display: flex;
+  align-items: center;
+  white-space: nowrap;
+  font: inherit;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  padding: 6px;
+  border: 0;
+  border-radius: 5px;
+}
+.inline-zoom button:hover {
+  background: color-mix(in srgb, currentColor 9%, transparent);
+}
+.focus-frame {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.editor-body.wide-frame {
+  position: relative;
+  --inspector-width: clamp(230px, 19cqw, 294px);
+  padding-right: var(--inspector-width);
+}
+.feature-inspector {
+  position: absolute;
+  right: 0;
+  top: 0;
+  bottom: 0;
+  width: var(--inspector-width);
+  border-left: 1px solid var(--line, #e4e1d8);
+  background: var(--surface);
+  overflow: auto;
+  box-sizing: border-box;
+}
+.target-summary {
+  display: grid;
+  gap: 7px;
+  border-top: 1px solid var(--line, #e4e1d8);
+  padding: 16px 14px;
+  font-size: 13px;
+  overflow-wrap: anywhere;
 }
 .editor-body.studio {
   grid-template-columns: minmax(0, 1fr);
@@ -5975,6 +6085,10 @@ onMount(() => {
   min-width: 0;
   min-height: 0;
   background: #0d1b2a;
+}
+:global(.live-frame) .canvas {
+  overflow: hidden;
+  background: var(--surface, #fffefa);
 }
 .map-host {
   position: absolute;

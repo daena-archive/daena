@@ -228,6 +228,15 @@ try {
   await unmount(app);
   let canvas = null;
   let batch;
+  // Give the pane a desktop width while keeping the synthetic board in
+  // board coordinates for drag/resize assertions.
+  const nativeWidth = Object.getOwnPropertyDescriptor(window.HTMLElement.prototype, "clientWidth");
+  Object.defineProperty(window.HTMLElement.prototype, "clientWidth", {
+    configurable: true,
+    get() {
+      return this.matches(".canvas-workspace,.native-vector-editor") ? 1360 : (nativeWidth?.get?.call(this) ?? 0);
+    },
+  });
   const props = {
     session,
     canvas,
@@ -254,7 +263,23 @@ try {
     ]);
     await update();
     assert.equal(session.current.pendingTask(), "unfinished shape");
+    const stroke = interaction(Draw);
+    const live = document.querySelector(".live-frame .ol-viewport");
+    assert(live);
+    await click("Focus");
+    assert.equal(interaction(Draw), stroke);
+    assert.equal(session.current.pendingTask(), "unfinished shape");
+    assert(document.querySelector(".focus-mode .live-frame"));
+    await click("In place");
+    assert.equal(document.querySelector(".live-frame .ol-viewport"), live);
+    assert.equal(interaction(Draw), stroke);
+    if (x === 250) {
+      await key("[", { altKey: true, code: "BracketLeft" });
+      assert.equal(session.current.pendingTask(), "unfinished shape");
+      assert.equal(interaction(Draw), stroke, "switching frames cannot cancel an unfinished sketch");
+    }
     await click("Finish");
+    assert(document.querySelector(".feature-inspector [aria-label='Feature name']"));
     await click("Back to canvas");
     assert.equal(document.querySelectorAll(".ol-viewport").length, 0);
   };
@@ -349,6 +374,47 @@ try {
   await click("Zoom in");
   await click("Fit all");
   assert.equal(session.current.isDirty(), false);
+  await click("Go to Map 1");
+  const widthField = document.querySelector('[aria-label="Frame width"]');
+  assert.equal(widthField.value, "640");
+  widthField.value = "900";
+  widthField.dispatchEvent(new window.Event("change", { bubbles: true }));
+  await update();
+  assert.equal(document.querySelector(".frame.active").style.width, "900px");
+  await click("Undo layout");
+  assert.equal(widthField.value, "640");
+  assert.equal(session.current.isDirty(), false);
+  const beforeEdit = document.querySelector(".frame.active").getAttribute("style");
+  button("Select Map 1").dispatchEvent(new window.MouseEvent("dblclick", { bubbles: true }));
+  await update();
+  const surrounding = button("Switch to Map 2");
+  assert(surrounding);
+  const liveMap = renderers.get(document.querySelector(".ol-viewport"));
+  liveMap.setSize([420, 280]);
+  await click("Zoom map in");
+  const closeZoom = liveMap.getView().getZoom();
+  await click("Fit map");
+  const wholeMapZoom = liveMap.getView().getZoom();
+  assert(wholeMapZoom < closeZoom);
+  await drag(surrounding, 50, 40, 150, 90);
+  assert.equal(session.current.isDirty(), false);
+  await click("Center frame");
+  assert.equal(liveMap.getView().getZoom(), wholeMapZoom, "centering the board preserves the inner map camera");
+  await dropOn(surrounding);
+  assert.match(document.querySelector('[role="alert"]').textContent, /Drop on the map being edited/);
+  await click("Dismiss");
+  await click("Back to canvas");
+  assert.equal(document.querySelector(".frame.active").getAttribute("style"), beforeEdit);
+  assert.equal(session.current.isDirty(), false);
+  button("Go to Map 1").dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+  await update();
+  await click("Go to Map 2");
+  assert.match(document.querySelector(".live-caption").textContent, /Map 2/);
+  button("Switch to Map 1").dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+  await update();
+  assert.match(document.querySelector(".live-caption").textContent, /Map 1/);
+  await click("Back to canvas");
+  assert.equal(session.current.isDirty(), false);
   await click("Select Map 2");
   await click("Edit map");
   await click("Add layer");
@@ -387,6 +453,9 @@ try {
   await session.current.focusFrame({ mapEntityId: first.id, featureId: first.collection.features[0].id });
   await update();
   assert.match(document.querySelector(".focused-frame:not([hidden])").textContent, /Map 1/);
+  assert.equal(interaction(Select).getFeatures().item(0)?.getId(), first.collection.features[0].id);
+  await click("Focus");
+  await click("In place");
   assert.equal(interaction(Select).getFeatures().item(0)?.getId(), first.collection.features[0].id);
   assert.equal(session.current.isDirty(), false);
   project.listMapPins = async () => [
@@ -657,6 +726,7 @@ try {
   assert.equal(document.querySelectorAll(".ol-viewport").length, 0);
   assert.equal(document.querySelector('[aria-label="Select frame"]').value, fifty[49].id);
   assert.equal(session.current.isDirty(), false);
+  if (nativeWidth) Object.defineProperty(window.HTMLElement.prototype, "clientWidth", nativeWidth);
 } finally {
   await unmount(app);
   clearMocks();

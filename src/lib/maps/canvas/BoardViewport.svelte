@@ -1,7 +1,8 @@
 <script lang="ts">
+import type { Snippet } from "svelte";
 import MapPreview from "./MapPreview.svelte";
 import { Maximize, Minus, Plus, Pencil, Trash2, PanelsTopLeft } from "@lucide/svelte";
-import { clamp, dimension, position, fit, type Frame, type Camera, type Rect, type preview } from "./model";
+import { clamp, dimension, position, fit, editCamera, type Frame, type Camera, type Rect, type preview } from "./model";
 type Item = Frame & {
   map: {
     name: string;
@@ -14,6 +15,9 @@ type Item = Frame & {
 };
 let {
   items,
+  live,
+  mapNavigation,
+  focusMode = false,
   selected = $bindable(),
   drawing,
   add,
@@ -24,6 +28,9 @@ let {
   importHere,
 }: {
   items: Item[];
+  live?: Snippet;
+  mapNavigation?: Snippet;
+  focusMode?: boolean;
   selected: string;
   drawing: boolean;
   add: (rect: Rect) => void;
@@ -35,7 +42,8 @@ let {
 } = $props();
 
 let board: HTMLDivElement;
-let camera = $state<Camera>({ x: 0, y: 0, scale: 1 });
+let width = $state(0);
+let height = $state(0);
 let drag = $state.raw<{
   id: number;
   x: number;
@@ -46,6 +54,9 @@ let drag = $state.raw<{
 }>();
 let ghost = $state.raw<Rect>();
 const current = $derived(items.find((f) => f.id === selected));
+// Svelte resets a manually panned camera when the active frame or the
+// available stage size changes. Board edits keep their original camera.
+let camera = $derived<Camera>(live && current ? editCamera(current, items, width, height) : { x: 0, y: 0, scale: 1 });
 const grid = $derived(24 * 2 ** (Math.log2(camera.scale) % 1));
 export function dropPosition(clientX: number, clientY: number) {
   const box = board.getBoundingClientRect();
@@ -64,7 +75,8 @@ export function fitAll() {
 
 function zoom(factor: number, x = board.clientWidth / 2, y = board.clientHeight / 2) {
   if (drag) return;
-  const scale = clamp(camera.scale * factor, 0.000001, 8);
+  const base = live && current ? editCamera(current, items, width, height).scale : undefined;
+  const scale = clamp(camera.scale * factor, base ? base * 0.55 : 0.000001, base ? base * 1.2 : 8);
   const ratio = scale / camera.scale;
   camera = { x: x - (x - camera.x) * ratio, y: y - (y - camera.y) * ratio, scale };
 }
@@ -78,7 +90,7 @@ function start(event: PointerEvent) {
   const target = event.target as HTMLElement;
   const frame = items.find((f) => f.id === target.closest<HTMLElement>("[data-id]")?.dataset.id);
   const mode =
-    event.button === 1
+    live || event.button === 1
       ? "pan"
       : drawing
         ? "draw"
@@ -87,7 +99,7 @@ function start(event: PointerEvent) {
           : target.closest("[data-resize]")
             ? "resize"
             : "move";
-  selected = mode === "draw" ? "" : (frame?.id ?? "");
+  if (!live) selected = mode === "draw" ? "" : (frame?.id ?? "");
   drag = { id: event.pointerId, mode, frame, x: event.clientX, y: event.clientY, start: { ...camera } };
   // Capture on the button to preserve double-click and keyboard activation.
   (target.closest("button") ?? board).setPointerCapture(event.pointerId);
@@ -145,6 +157,7 @@ function nudge(event: KeyboardEvent, frame: Frame, resize = false) {
     edit(frame);
     return;
   }
+  if (live) return;
   selected = frame.id;
   const step = event.shiftKey ? 10 : 1;
   const x = event.key === "ArrowLeft" ? -step : event.key === "ArrowRight" ? step : 0;
@@ -160,13 +173,19 @@ function nudge(event: KeyboardEvent, frame: Frame, resize = false) {
 }
 </script>
 
-<div class="surface">
+<div
+  class="surface"
+  class:editing={!!live}
+  class:focus-mode={focusMode}
+  bind:clientWidth={width}
+  bind:clientHeight={height}>
   <div
     class="board"
     class:drawing
     class:panning={drag?.mode === "pan"}
     role="application"
-    aria-label="Canvas frames"
+    aria-label={live ? "Surrounding frames" : "Canvas frames"}
+    hidden={focusMode}
     bind:this={board}
     onpointerdown={start}
     onpointermove={move}
@@ -175,20 +194,22 @@ function nudge(event: KeyboardEvent, frame: Frame, resize = false) {
     onwheel={wheel}
     style:background-size={grid + "px " + grid + "px"}
     style:background-position={camera.x + "px " + camera.y + "px"}>
-    {#each items as item (item.id)}
+    {#each live ? items.filter((item) => item.id !== selected && !focusMode) : items as item (item.id)}
       {@const active = selected === item.id}
       {@const image = item.map.image}
       <div class="frame" class:active data-id={item.id} style={placed(active && ghost ? ghost : item)}>
         <button
           type="button"
           class="paper"
-          aria-label={"Select " + item.map.name}
+          aria-label={(live ? "Switch to " : "Select ") + item.map.name}
+          title={live ? "Double-click or press Enter to edit " + item.map.name : undefined}
+          disabled={!!live && item.map.unavailable}
           aria-pressed={active}
           onclick={() => {
-            if (!drawing) selected = item.id;
+            if (!drawing && !live) selected = item.id;
           }}
           ondblclick={() => {
-            if (!drawing) edit(item);
+            if (!drawing && !item.map.unavailable) edit(item);
           }}
           onkeydown={(event) => nudge(event, item)}>
           <span class="caption"
@@ -217,46 +238,68 @@ function nudge(event: KeyboardEvent, frame: Frame, resize = false) {
       <div class="frame ghost" style={placed(ghost)}>{ghost.width} × {ghost.height}</div>
     {/if}
   </div>
-  {#if !items.length && !drawing}
-    <div class="empty">
-      <PanelsTopLeft size={38} strokeWidth={1.4} />
-      <strong>Start your first map</strong>
-      <span>Draw a map, add an existing map or drop an image or GeoJSON file here.</span>
+  {#if live}
+    <div class="live-frame" data-id={current?.id} style={focusMode || !current ? undefined : placed(current)}>
+      {#if !focusMode && current}
+        <span class="live-caption">{current.map.name} · Editing</span>
+      {/if}
+      {@render live()}
+    </div>
+    {#if !focusMode && current}
+      <div class="controls live-controls">
+        <button
+          onclick={() => {
+            cancel();
+            camera = editCamera(current, items, width, height);
+          }}
+          title="Return to the active frame"><Maximize size={14} />Center frame</button>
+        {@render mapNavigation?.()}
+        <span>Drag outside the frame to pan</span>
+      </div>
+    {/if}
+  {:else}
+    {#if !items.length && !drawing}
+      <div class="empty">
+        <PanelsTopLeft size={38} strokeWidth={1.4} />
+        <strong>Start your first map</strong>
+        <span>Draw a map, add an existing map or drop an image or GeoJSON file here.</span>
+      </div>
+    {/if}
+    <div class="controls">
+      {#if current && !drawing}
+        {#if current.map.draft}<input maxlength="200" aria-label="New map name" bind:value={current.map.name} />
+        {:else}<strong>{current.map.name}</strong>{/if}
+        <span>{ghost?.width ?? current.width} × {ghost?.height ?? current.height}</span>
+        <button title="Zoom to frame" aria-label="Zoom to frame" onclick={() => focusFrame(current)}
+          ><Maximize size={14} /></button>
+        {#if current.map.archived}
+          <button class="edit" onclick={() => restore(current)}>Restore map</button>
+        {:else}
+          <button class="edit" disabled={current.map.unavailable} onclick={() => edit(current)}
+            ><Pencil size={14} />Edit map</button>
+          <button disabled={current.map.unavailable} onclick={() => importHere(current.mapId)}>Import here</button>
+        {/if}
+        <button
+          title={current.map.draft ? "Remove draft from canvas" : "Remove frame and keep saved map"}
+          aria-label="Remove frame"
+          onclick={() => remove(current)}><Trash2 size={15} /></button>
+        {#if current.map.image?.limited}<span>Preview limited to 500 shapes</span>{/if}
+      {:else}
+        <span>{drawing ? "Drag to draw a frame · Esc to cancel" : "Drag to pan · Scroll to zoom"}</span>
+      {/if}
+      <div class="zoom">
+        <button aria-label="Zoom out" onclick={() => zoom(0.8)}><Minus size={15} /></button>
+        <span>{Math.round(camera.scale * 100)}%</span>
+        <button aria-label="Zoom in" onclick={() => zoom(1.25)}><Plus size={15} /></button>
+        <button onclick={fitAll}><Maximize size={14} />Fit all</button>
+      </div>
     </div>
   {/if}
-  <div class="controls">
-    {#if current && !drawing}
-      {#if current.map.draft}<input maxlength="200" aria-label="New map name" bind:value={current.map.name} />
-      {:else}<strong>{current.map.name}</strong>{/if}
-      <span>{ghost?.width ?? current.width} × {ghost?.height ?? current.height}</span>
-      <button title="Zoom to frame" aria-label="Zoom to frame" onclick={() => focusFrame(current)}
-        ><Maximize size={14} /></button>
-      {#if current.map.archived}
-        <button class="edit" onclick={() => restore(current)}>Restore map</button>
-      {:else}
-        <button class="edit" disabled={current.map.unavailable} onclick={() => edit(current)}
-          ><Pencil size={14} />Edit map</button>
-        <button disabled={current.map.unavailable} onclick={() => importHere(current.mapId)}>Import here</button>
-      {/if}
-      <button
-        title={current.map.draft ? "Remove draft from canvas" : "Remove frame and keep saved map"}
-        aria-label="Remove frame"
-        onclick={() => remove(current)}><Trash2 size={15} /></button>
-      {#if current.map.image?.limited}<span>Preview limited to 500 shapes</span>{/if}
-    {:else}
-      <span>{drawing ? "Drag to draw a frame · Esc to cancel" : "Drag to pan · Scroll to zoom"}</span>
-    {/if}
-    <div class="zoom">
-      <button aria-label="Zoom out" onclick={() => zoom(0.8)}><Minus size={15} /></button>
-      <span>{Math.round(camera.scale * 100)}%</span>
-      <button aria-label="Zoom in" onclick={() => zoom(1.25)}><Plus size={15} /></button>
-      <button onclick={fitAll}><Maximize size={14} />Fit all</button>
-    </div>
-  </div>
 </div>
 
 <style>
 .surface {
+  container-type: inline-size;
   position: relative;
   min-height: 0;
   flex: 1;
@@ -265,6 +308,59 @@ function nudge(event: KeyboardEvent, frame: Frame, resize = false) {
   --border: var(--theme-neutral-border, #ccd4d0);
   --frame-accent: var(--accent, #42786c);
   color: var(--ink);
+}
+.editing .frame {
+  opacity: 0.74;
+}
+.editing .frame:is(:hover, :focus-within) {
+  opacity: 1;
+}
+.editing .paper {
+  cursor: grab;
+}
+.editing .board.panning .paper {
+  cursor: grabbing;
+}
+.live-frame {
+  position: absolute;
+  z-index: 1;
+  background: var(--surface);
+  outline: 2px solid var(--frame-accent);
+  box-shadow: 0 6px 20px #12281f1c;
+}
+.live-caption {
+  position: absolute;
+  bottom: calc(100% + 2px);
+  left: -2px;
+  background: var(--frame-accent);
+  color: var(--surface);
+  padding: 4px 9px;
+  border-radius: 5px 5px 0 0;
+  max-width: 100%;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  overflow: hidden;
+  font-size: 12px;
+  font-weight: 600;
+  pointer-events: none;
+}
+.focus-mode .live-frame {
+  inset: 0;
+  outline: none;
+}
+.surface .live-controls {
+  bottom: 9px;
+  padding: 3px 7px;
+  gap: 12px;
+}
+.live-controls span {
+  opacity: 0.75;
+  padding-right: 6px;
+}
+@container (max-width: 610px) {
+  .live-controls span {
+    display: none;
+  }
 }
 .board {
   position: absolute;

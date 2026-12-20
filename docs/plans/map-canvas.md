@@ -237,9 +237,9 @@ in a disposable project. Retain the outstanding packaged checks below.
 
 ### C1. Prove two independent maps on one board
 
-The [blank-frame workflow](../maps/MAPS.md#map-canvases) currently opens one
-map at full pane size. Test this focus model alongside the proposed in-place
-editor and frame panels before committing to the final workspace.
+Compare the original full-pane [blank-frame workflow](../maps/MAPS.md#map-canvases)
+with the [C4 prototype](#c4-workspace-and-in-place-editing) before choosing
+the final workspace.
 
 - [ ] Reuse the shared tool and layer controls, sketch feedback, point
   editing and shape list for blank creation. Pan mid-polygon, remove
@@ -304,18 +304,18 @@ editor and frame panels before committing to the final workspace.
 Can an author edit *North Coast* while keeping *Harbour* in sight and
 still tell which map and layer will receive the next stroke?
 
-- [ ] Prototype the [two levels of interaction](#one-workspace-two-levels-of-interaction).
+- [x] Prototype the [two levels of interaction](#one-workspace-two-levels-of-interaction).
   Double-click or press Enter to draw inside a highlighted frame. Keep
   neighboring previews visible. Offer **Focus** for full-pane work and a
   visible return to the board. Switching views should preserve the current
   tool, sketch, selection and history. Keep one live renderer per pane.
-- [ ] Keep a frame list beside the board and expose the active map's layers
+- [x] Keep a frame list beside the board and expose the active map's layers
   and shapes while editing. Show properties for the selected frame or
   feature. Make panels collapsible so narrow panes retain drawing space.
   Make the active target, linked status and save scope visible in both views.
-- [ ] Separate board movement from map navigation and drawing. Test drags
-  across frame edges, overlapping frames, zoom, file drops, undo, Escape
-  and shortcuts in a split pane. Switching maps must respect unfinished
+- [ ] Verify board movement stays separate from map navigation and drawing.
+  Test drags across frame edges, overlapping frames, zoom, file drops,
+  undo, Escape and shortcuts in a split pane. Switching maps must respect unfinished
   work. Confirm that navigating alone changes neither layout nor map data.
 - [ ] Compare the island and [North Coast tasks](#starting-with-an-existing-map-or-image)
   in both views using the [desktop matrix](maps-ux.md#checks-for-every-phase).

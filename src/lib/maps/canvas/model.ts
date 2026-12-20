@@ -72,6 +72,28 @@ export function fit(frames: Frame[], width: number, height: number): Camera {
   return { x: (width - (right + left) * scale) / 2, y: (height - (bottom + top) * scale) / 2, scale };
 }
 
+// The edit view has its own camera. Reserve a gutter for the surrounding
+// board, with more room on the side occupied by neighboring maps.
+export function editCamera(frame: Frame, frames: Frame[], width: number, height: number): Camera {
+  if (!width || !height) return { x: 0, y: 0, scale: 1 };
+  const left = frames.some((f) => f.x < frame.x);
+  const right = frames.some((f) => f.x > frame.x);
+  const gutter = left && right ? 0.39 : left || right ? 0.32 : 0.12;
+  const scale = Math.max(
+    0.000001,
+    Math.min(
+      (width - Math.min(width * gutter, Math.max(104, width - 500), 440)) / frame.width,
+      (height - Math.min(height * 0.35, 140)) / frame.height,
+    ),
+  );
+  const origin = left === right ? 0.5 : left ? 0.8 : 0.2;
+  return {
+    x: (width - frame.width * scale) * origin - frame.x * scale,
+    y: (height - frame.height * scale) / 2 - frame.y * scale,
+    scale,
+  };
+}
+
 function path(geometry: VectorFeature["geometry"], radius: number) {
   const point = ([x, y]: number[]) =>
     `M${x - radius},${y}a${radius},${radius} 0 1,0 ${2 * radius},0a${radius},${radius} 0 1,0 ${-2 * radius},0`;

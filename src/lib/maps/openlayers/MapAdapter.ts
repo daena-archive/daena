@@ -84,6 +84,7 @@ export type MapAdapter = {
   panCardinal: (x: number, y: number) => void;
   resetView: () => void;
   fitExtent: () => void;
+  fitMapBounds: () => void;
   fitSelection: (ids?: readonly string[]) => void;
   actualPixels: () => void;
   focusFeature: (featureId: string) => boolean;
@@ -466,6 +467,12 @@ export function createMapAdapter(
     },
     resetView: fitContent,
     fitExtent: fitContent,
+    fitMapBounds() {
+      const size = map.getSize();
+      if (!size || size.some((n) => n <= 0)) return;
+      const inset = Math.min(12, Math.min(...size) / 8);
+      view.fit(extent, { size, padding: [inset, inset, inset, inset], maxZoom });
+    },
     fitSelection,
     actualPixels() {
       applyingView = true;

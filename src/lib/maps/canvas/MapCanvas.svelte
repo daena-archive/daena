@@ -1,8 +1,9 @@
 <script lang="ts">
-import { onMount, tick, untrack } from "svelte";
+import { onMount, tick, untrack, type Snippet } from "svelte";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { SvelteMap } from "svelte/reactivity";
 import {
+  PanelLeft,
   ChevronLeft,
   ChevronRight,
   Link2,
@@ -34,6 +35,8 @@ import {
   type Frame,
   type Rect,
 } from "./model";
+import FrameProperties from "./FrameProperties.svelte";
+import MapPreview from "./MapPreview.svelte";
 import BoardViewport from "./BoardViewport.svelte";
 
 let {
@@ -111,6 +114,10 @@ let after = $state.raw<Frame[][]>([]);
 let baseline = $state("[]");
 let selected = $state("");
 let editing = $state("");
+let focusMode = $state(false);
+let boardPanels = $state<boolean>();
+let workspaceWidth = $state(0);
+const showPanels = $derived(boardPanels ?? workspaceWidth > 850);
 let drawing = $state(false);
 let loading = $state(!!initial);
 let saving = $state(false);
@@ -136,6 +143,8 @@ const added = $derived(frames.filter((f) => maps.get(f.mapId)?.draft));
 const dirty = $derived(!loading && (JSON.stringify(frames) !== baseline || (!revision && name !== "Untitled canvas")));
 const saveLabel = $derived(added.length ? "Save canvas and new maps" : revision ? "Save layout" : "Save canvas");
 const items = $derived(frames.map((f) => ({ ...f, map: maps.get(f.mapId)! })));
+
+const current = $derived(items.find((f) => f.id === selected));
 
 async function loadPreview(mapId: string, summary?: CanvasMap) {
   const map = maps.get(mapId)!;
@@ -301,6 +310,12 @@ function nativeDrop() {
         const frameId = hit.closest<HTMLElement>("[data-id]")?.dataset.id;
         const frame = frames.find((f) => f.id === frameId);
         if (!editing && !board) return;
+        // Never redirect a drop on a neighboring preview into the active map.
+        if (editing && !focusMode && !hit.closest(".live-frame")) {
+          if (payload.type === "drop")
+            failure = "Drop on the map being edited, or return to the board to import elsewhere.";
+          return;
+        }
         const target = editing || frame?.mapId || "";
         hover = target ? "Add to " + maps.get(target)?.name : "Create new frame";
         if (payload.type !== "drop") return;
@@ -432,6 +447,7 @@ function edit(f: Frame) {
   const map = maps.get(f.mapId)!;
   if (map.unavailable || saving) return;
   failure = "";
+  if (!editing) focusMode = false;
   selected = f.id;
   editing = f.mapId;
   map.visited = true;
@@ -670,7 +686,78 @@ function onKey(event: KeyboardEvent) {
     </div>
   {/if}
 {/snippet}
-<section bind:this={workspace} class="canvas-workspace" aria-label="Map canvas" aria-busy={saving}>
+{#snippet frameList()}
+  <nav class="frame-list" aria-label="Frames">
+    <div class="list-title">Frames <span>{items.length}</span></div>
+    <div class="frame-rows">
+      {#each items as item (item.id)}
+        <button
+          type="button"
+          class="frame-row"
+          aria-label={"Go to " + item.map.name}
+          aria-current={selected === item.id ? "true" : undefined}
+          disabled={!!editing && item.map.unavailable}
+          onkeydown={(event) => {
+            if (!editing && event.key === "Enter" && !item.map.unavailable) {
+              event.preventDefault();
+              edit(item);
+            }
+          }}
+          onclick={() => {
+            if (item.mapId !== editing) void navigate(item.id);
+          }}
+          ondblclick={() => {
+            if (!editing && !item.map.unavailable) edit(item);
+          }}>
+          <span class="swatch">
+            {#if item.map.image}
+              <svg aria-hidden="true" viewBox={item.map.image.viewBox}><MapPreview image={item.map.image} /></svg>
+            {/if}
+          </span>
+          <span class="row-name"
+            >{item.map.name}<small
+              >{item.map.archived
+                ? "Archived"
+                : item.map.unavailable
+                  ? "Unavailable"
+                  : item.map.draft
+                    ? "New map"
+                    : item.map.session.current?.isDirty()
+                      ? "Linked · Unsaved"
+                      : "Linked map"}</small
+            ></span>
+        </button>
+      {/each}
+    </div>
+  </nav>
+{/snippet}
+
+{#snippet editStage(content: Snippet, mapNavigation: Snippet, suspended: boolean)}
+  <BoardViewport
+    items={suspended ? [] : items}
+    {selected}
+    live={content}
+    {mapNavigation}
+    {focusMode}
+    drawing={false}
+    edit={(frame) => void navigate(frame.id)}
+    {add}
+    {remove}
+    {restore}
+    {change}
+    importHere={(id) => void beginImport(id)} />
+{/snippet}
+
+{#snippet frameDetails()}
+  {#if current}<FrameProperties item={current} />{/if}
+{/snippet}
+
+<section
+  bind:this={workspace}
+  bind:clientWidth={workspaceWidth}
+  class="canvas-workspace"
+  aria-label="Map canvas"
+  aria-busy={saving}>
   {#if choosing}
     <ExistingMapPicker {frames} {place} cancel={() => (choosing = false)} />
   {/if}
@@ -715,22 +802,45 @@ function onKey(event: KeyboardEvent) {
     {#if !loading}
       <div class="summary">
         {#if !revision}<input aria-label="Canvas name" maxlength="200" bind:value={name} />{/if}
+        {#if frames.length}
+          <button
+            type="button"
+            title="Frames and properties"
+            aria-label="Frames and properties"
+            aria-pressed={showPanels}
+            onclick={() => (boardPanels = !showPanels)}><PanelLeft size={15} />Panels</button>
+        {/if}
         {@render navigation(false)}
         <span>{frames.length} / 100 frames</span>
         {#if added.length}<span class="new">New maps · {added.map((f) => maps.get(f.mapId)!.name).join(", ")}</span
           >{/if}
       </div>
-      <BoardViewport
-        bind:this={viewport}
-        importHere={(id) => void beginImport(id)}
-        {items}
-        bind:selected
-        {drawing}
-        {add}
-        {edit}
-        {restore}
-        {remove}
-        {change} />
+      <div class="board-workspace">
+        {#if showPanels && items.length}<aside class="outline">{@render frameList()}</aside>{/if}
+        <BoardViewport
+          bind:this={viewport}
+          importHere={(id) => void beginImport(id)}
+          {items}
+          bind:selected
+          {drawing}
+          {add}
+          {edit}
+          {restore}
+          {remove}
+          {change} />
+        {#if showPanels && items.length && workspaceWidth > 1040}
+          <aside class="properties" aria-label="Frame properties">
+            {#if current}
+              <FrameProperties
+                item={current}
+                update={(rect) => change(frames.map((f) => (f.id === selected ? { ...f, ...rect } : f)))} />
+            {:else}
+              <h3>Properties</h3>
+              <p>Select a frame to see its position and size.</p>
+            {/if}
+          </aside>
+        {/if}
+      </div>
     {/if}
   </div>
   {#each maps as [mapId, map] (mapId)}
@@ -748,6 +858,11 @@ function onKey(event: KeyboardEvent) {
           frame={{
             canvasName: name,
             navigation,
+            frameList,
+            frameDetails,
+            editStage,
+            focusMode,
+            toggleFocus: () => (focusMode = !focusMode),
             draft: map.draft,
             preview: map.update,
             save: () => saveLayout(true),
@@ -781,6 +896,108 @@ function onKey(event: KeyboardEvent) {
 </section>
 
 <style>
+.board-workspace {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+}
+.outline,
+.properties {
+  flex: 0 0 clamp(178px, 18cqw, 235px);
+  min-width: 0;
+  overflow: auto;
+  border-right: 1px solid var(--theme-neutral-border, #d9dedc);
+}
+.properties {
+  border: 0;
+  border-left: 1px solid var(--theme-neutral-border, #d9dedc);
+  font-size: 12px;
+}
+.properties h3,
+.properties p {
+  margin: 16px;
+}
+.frame-list {
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 0;
+  min-height: 0;
+  max-height: min(28%, 235px);
+  border-bottom: 1px solid var(--theme-neutral-border, #d9dedc);
+  font-size: 12px;
+}
+.outline .frame-list {
+  max-height: 100%;
+  border: 0;
+}
+.list-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 14px 15px 9px;
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+}
+.list-title span {
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+.frame-rows {
+  overflow: auto;
+  padding: 0 7px 8px;
+}
+button.frame-row {
+  display: flex;
+  gap: 10px;
+  text-align: left;
+  border: 0;
+  width: 100%;
+  max-width: none;
+  padding: 7px;
+}
+button.frame-row[aria-current="true"] {
+  background: var(--theme-success-bg, #e1efe9);
+  color: var(--theme-success-text, #254f44);
+}
+.row-name,
+.row-name small {
+  display: block;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+.row-name small {
+  font-weight: 400;
+  font-size: 11px;
+  opacity: 0.75;
+  margin-top: 2px;
+}
+.swatch {
+  width: 38px;
+  height: 28px;
+  flex-shrink: 0;
+  border: 1px solid var(--theme-neutral-border, #d9dedc);
+  border-radius: 4px;
+  overflow: hidden;
+  background: var(--surface);
+}
+.swatch svg {
+  width: 100%;
+  height: 100%;
+}
+@container (max-width: 650px) {
+  .outline {
+    position: absolute;
+    z-index: 4;
+    max-height: 50%;
+    background: var(--surface);
+    box-shadow: 0 6px 16px #1a322326;
+    width: 180px;
+  }
+}
 .drop-hint {
   position: absolute;
   inset: 8px;
@@ -880,7 +1097,7 @@ button:disabled {
 button.primary {
   max-width: none;
 }
-@container (max-width: 760px) {
+@container (max-width: 895px) {
   .focused-frame :global(.workspace-topbar) {
     display: flex;
     flex-wrap: wrap;

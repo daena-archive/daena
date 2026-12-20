@@ -798,8 +798,8 @@ $effect(() => {
       event.preventDefault();
       closeCreateForm();
     } else if (loc.profileEditorOpen) {
-      event.preventDefault();
-      loc.profileEditorOpen = false;
+      // Profile and its nested preset dialog handle Escape after checking drafts.
+      return;
     } else if (entityEditDialog) {
       event.preventDefault();
       if (!entityEditDialog.busy) closeEntityEditDialog();

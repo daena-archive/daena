@@ -6,6 +6,9 @@ import SandboxView from "$lib/plugins/SandboxView.svelte";
 import { reserveMenuSpace } from "$lib/plugins/popover-overlap.ts";
 import Settings from "$lib/SettingsView.svelte";
 import Editor from "$lib/editor/RichTextEditor.svelte";
+import ProfileEditor from "$lib/lore/ProfileEditor.svelte";
+import { BUNDLED_PROFILE_PRESET_SEEDS } from "$lib/lore/profilePresetSeed.ts";
+import { bundledPresetDocument } from "$lib/lore/profilePresets.ts";
 import GlobalToolbar from "$lib/shell/GlobalToolbar.svelte";
 import Guide from "$lib/guides/WorkspaceGuide.svelte";
 import { timelineGuideSteps } from "$lib/guides/timeline.ts";
@@ -14,11 +17,25 @@ import "$lib/shell/controls.css";
 const person = { id: "m", name: "Mira Vale", type: "daena.lore:person", entity_type: "daena.lore:person" };
 let nativeBounds;
 let nativeVisible;
+let profileRecords = [];
 window.__TAURI_INTERNALS__ = {
   invoke: async (cmd, args) => {
     if (cmd === "plugin_mount_webview" || cmd === "plugin_resize_webview") nativeBounds = args.bounds;
     if (cmd === "plugin_set_webview_visible") nativeVisible = args.visible;
     if (cmd === "project_get_entity") return person;
+    if (cmd === "trusted_module_rpc" && args.method === "record.list" && args.payload.collection === "profile-preset")
+      return BUNDLED_PROFILE_PRESET_SEEDS.map((seed) => ({
+        id: seed.id,
+        value: bundledPresetDocument(seed),
+        revision: "1",
+      }));
+    if (cmd === "trusted_module_rpc" && args.method === "record.create") {
+      const row = { ...args.payload, id: crypto.randomUUID(), revision: "1", created_at: "1" };
+      profileRecords.push(row);
+      return row;
+    }
+    if (cmd === "trusted_module_rpc" && args.method === "record.list")
+      return profileRecords.filter((row) => row.collection === args.payload.collection);
     if (cmd === "project_query_entities") return { items: [person], total: 1, type_counts: [] };
     if (cmd === "project_list_documents") return [{ body: "Mira navigates the archipelago with a silver compass." }];
     return [];
@@ -62,7 +79,76 @@ async function test(component, props, run) {
     await unmount(app);
   }
 }
+async function profileSetup() {
+  profileRecords = [];
+  pane.style.width = innerWidth + "px";
+  const app = mount(ProfileEditor, {
+    target: pane,
+    props: { projectId: "fixture", entityId: person.id, entityType: person.type, entityName: person.name, open: true },
+  });
+  try {
+    await wait(80);
+    const click = (label) => {
+      const button = [...pane.querySelectorAll("button")].find((node) => node.textContent.trim() === label);
+      if (!button) throw Error("Missing " + label);
+      flushSync(() => button.click());
+    };
+    for (const selector of [".dialog", ".setup", ".setup aside", ".setup section", ".dialog-footer"]) fits(selector);
+    check(box(".dialog-footer").bottom <= innerHeight, "Profile actions clipped");
+    check(box('[aria-label="Strength"]').width > 40, "Score too narrow");
+    click("Start blank");
+    click("Add field");
+    const kind = get("form select");
+    kind.value = "proficiency";
+    kind.dispatchEvent(new Event("change", { bubbles: true }));
+    await wait(20);
+    fits(".setup form");
+    const enter = (selector, value) => {
+      const field = get(selector);
+      field.value = value;
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+    };
+    enter("form input", "Navigation");
+    enter("form label.wide input", "Novice, Adept, Expert");
+    await wait(20);
+    click("Add to Profile");
+    await wait(20);
+    fits('[aria-label="Navigation"]');
+    check(document.activeElement === get('[aria-label="Navigation"]'), "Added rank lost focus");
+    check(!get(".dialog-footer .primary-button").disabled, "Blank start cannot be saved");
+    click("Create Profile");
+    await wait(40);
+    click("Record change");
+    const year = get('[aria-label="Change date year"]');
+    year.value = "1158";
+    year.dispatchEvent(new Event("change", { bubbles: true }));
+    await wait(15);
+    click("Set values");
+    const rank = get('[aria-label="Navigation"]');
+    rank.value = "Expert";
+    rank.dispatchEvent(new Event("change", { bubbles: true }));
+    await wait(15);
+    fits(".review");
+    click("Save 1 change");
+    await wait(40);
+    fits("article");
+    check(get("article").textContent.includes("Unset → Expert"), "Missing rank transition");
+    click("Customize this Profile");
+    fits(".definition");
+    check(get('[aria-label="Rank 1"]').disabled, "Historical rank is editable");
+    click("Back to Profile");
+    await wait(10);
+    click("Manage presets");
+    await wait(30);
+    click("Duplicate");
+    fits(".definition");
+    fits('[aria-label="Preset name"]');
+  } finally {
+    await unmount(app);
+  }
+}
 async function run() {
+  await profileSetup();
   pane.style.display = "flex";
   pane.style.flexDirection = "column";
   await test(SandboxView, { pluginId: "daena.writing", instanceId: "writing", title: "Manuscript" }, async (width) => {
@@ -214,6 +300,7 @@ async function run() {
   webkit.messageHandlers.timeline.postMessage("narrow");
   await wait(100);
   check(innerWidth === 480, "Timeline viewport did not resize");
+  await profileSetup();
   for (const startsAt of ["1850-12-31", "1850-12-31T12:30:00"]) {
     const target = document.createElement("div");
     pane.append(target);

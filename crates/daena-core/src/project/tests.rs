@@ -3221,12 +3221,19 @@ fn entity_owned_profile_rows_survive_rebuild_and_reject_missing_owner() {
             entity_type: Some("daena.lore:person".into()),
         })
         .unwrap();
+    let fields = serde_json::json!([{
+        "id": "agility", "kind": "attribute", "name": "Agility", "min": 0, "max": 10,
+        "hidden": true, "bands": {"direction": "higher", "low": 3, "high": 8},
+        "value": {"type": "number", "value": 7}
+    }]);
+    let mut instance = fields.clone();
+    instance[0]["presetDefault"] = serde_json::json!({"type": "number", "value": 5});
     let profile = store
         .create_module_record(
             "daena.lore",
             "profile",
             &owner.id,
-            serde_json::json!({"schemaVersion": 1, "presetOrigin": "dnd", "components": []}),
+            serde_json::json!({"schemaVersion": 1, "presetOrigin": "dnd", "components": instance}),
             None,
         )
         .unwrap();
@@ -3235,7 +3242,10 @@ fn entity_owned_profile_rows_survive_rebuild_and_reject_missing_owner() {
             "daena.lore",
             "profile-change",
             &owner.id,
-            serde_json::json!({"schemaVersion": 1, "patches": []}),
+            serde_json::json!({
+                "schemaVersion": 1, "date": {"year": 1158}, "reason": "Training",
+                "patches": [{"componentId": "agility", "value": {"type": "number", "value": 9}}]
+            }),
             None,
         )
         .unwrap();
@@ -3244,7 +3254,7 @@ fn entity_owned_profile_rows_survive_rebuild_and_reject_missing_owner() {
             "daena.lore",
             "profile-preset",
             Some("ef2bce76-ca39-59f5-ab9d-28a0b665eb15"),
-            serde_json::json!({"schemaVersion": 1, "name": "Custom", "components": []}),
+            serde_json::json!({"schemaVersion": 1, "name": "Custom", "components": fields}),
             None,
         )
         .unwrap();
@@ -3263,11 +3273,21 @@ fn entity_owned_profile_rows_survive_rebuild_and_reject_missing_owner() {
         Some(owner.id.as_str())
     );
     assert_eq!(profiles[0].value["presetOrigin"], "dnd");
+    assert_eq!(profiles[0].value["components"], instance);
+    let presets = rebuilt
+        .list_project_module_records(
+            "daena.lore",
+            "profile-preset",
+            ModuleRecordListParams::default(),
+        )
+        .unwrap();
+    assert_eq!(presets[0].value["components"], fields);
     let changes = rebuilt
         .list_module_records("daena.lore", "profile-change", &owner.id, None, 10, 0)
         .unwrap();
     assert_eq!(changes.len(), 1);
     assert_eq!(changes[0].id, change.id);
+    assert_eq!(changes[0].value, change.value);
     assert_eq!(
         changes[0].owner_entity_id.as_deref(),
         Some(owner.id.as_str())

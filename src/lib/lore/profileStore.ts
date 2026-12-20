@@ -13,18 +13,18 @@ import {
 import { ensureBundledProfilePresets } from "./profilePresets";
 import { LEGACY_PRESET_IDS } from "./profilePresetSeed";
 import {
-  changesForEvent,
-  dateAfter,
+  editPatches,
+  beginProfileEdit,
+  transitions,
+  type ProfileEdit,
   foldProfile,
-  latestChangeDate,
   parseProfileChange,
   patchedProfileErrors,
+  recordedPatchErrors,
   matchingProfileChangeRels,
   PROFILE_CHANGE_COLLECTION,
   PROFILE_CHANGE_RELATIONSHIP,
   PROFILE_CHANGE_SCHEMA_VERSION,
-  unlinkedChangeAt,
-  valuePatches,
   type ProfileChangeDocument,
   type StoredProfileChange,
 } from "./profileHistory";
@@ -110,16 +110,20 @@ export async function loadProfile(context: ModuleContext, ownerEntityId: string)
 export async function loadProfileChanges(
   context: ModuleContext,
   ownerEntityId: string,
+  baseline?: ProfileDocument,
 ): Promise<StoredProfileChange[]> {
   const records = await listAllRecords<unknown>(context, PROFILE_CHANGE_COLLECTION, ownerEntityId);
   const changes: StoredProfileChange[] = [];
   for (const record of records) {
     try {
+      const value = parseProfileChange(record.value);
+      const error = baseline ? recordedPatchErrors(baseline, value.patches)[0] : undefined;
       changes.push({
         id: record.id,
         revision: record.revision,
         createdAt: record.createdAt,
-        value: parseProfileChange(record.value),
+        value,
+        ...(error ? { invalid: true, error } : {}),
       });
     } catch (cause) {
       changes.push({
@@ -139,7 +143,10 @@ export async function loadProfileChanges(
   return changes;
 }
 
-export async function resolveEventDates(eventIds: readonly string[]): Promise<Map<string, unknown>> {
+export async function resolveEventDates(
+  eventIds: readonly string[],
+  names?: Map<string, string>,
+): Promise<Map<string, unknown>> {
   const dates = new Map<string, unknown>();
   const unique = [...new Set(eventIds.filter(Boolean))];
   await Promise.all(
@@ -147,6 +154,7 @@ export async function resolveEventDates(eventIds: readonly string[]): Promise<Ma
       try {
         const entity = await project.getEntity(eventId);
         if (!entity || entity.deleted) return;
+        names?.set(eventId, entity.name);
         const fields = await project.listFields(eventId);
         const startsAt = fields.find((field) => field.key === "startsAt")?.value;
         dates.set(eventId, startsAt);
@@ -175,7 +183,7 @@ export async function loadFoldedProfile(
   const profile = await loadProfile(context, ownerEntityId);
   if (!profile || profile.invalid)
     return { profile, changes: [], folded: profile?.invalid ? null : (profile?.value ?? null) };
-  const changes = await loadProfileChanges(context, ownerEntityId);
+  const changes = await loadProfileChanges(context, ownerEntityId, profile.value);
   const eventDates = await resolveEventDates(changes.map((change) => change.value.eventId ?? ""));
   return { profile, changes, folded: foldProfile(profile.value, changes, asOf, eventDates) };
 }
@@ -209,158 +217,108 @@ export async function saveProfile(
   return next;
 }
 
-export async function saveProfileValues(
+// In addition to the target record revision, check the inputs to the
+// draft. A newly inserted earlier row can change its meaning.
+export async function assertProfileCurrent(
   context: ModuleContext,
-  ownerEntityId: string,
+  owner: string,
   stored: StoredProfile,
-  next: ProfileDocument,
   changes: StoredProfileChange[],
-  eventDates: ReadonlyMap<string, unknown>,
-  at?: { date: unknown; reason?: string },
-): Promise<{ profile: StoredProfile; changes: StoredProfileChange[] }> {
-  if (at) {
-    return writeUnlinkedChange(context, ownerEntityId, stored, next, changes, eventDates, at);
+  edit?: ProfileEdit,
+) {
+  const [fresh, rows] = await Promise.all([
+    loadProfile(context, owner),
+    loadProfileChanges(context, owner, stored.value),
+  ]);
+  if (!fresh || fresh.invalid || stored.id !== fresh.id)
+    throw Error("The Profile was replaced or removed. Your draft is still open.");
+  const sameRows =
+    changes.length === rows.length &&
+    changes.every((c) => rows.some((row) => row.id === c.id && row.revision === c.revision));
+  let conflict = stored.revision !== fresh.revision || !sameRows;
+  let details = transitions(stored.value, fresh.value);
+  if (edit) {
+    const dates = await resolveEventDates([...rows.map((c) => c.value.eventId ?? ""), edit.eventId ?? ""]);
+    const sources = new Set(changes.map((c) => c.value.eventId));
+    sources.add(edit.eventId);
+    for (const [id, value] of edit.dates)
+      if (
+        sources.has(id) &&
+        JSON.stringify(parseCalendarDate(dates.get(id))) !== JSON.stringify(parseCalendarDate(value))
+      )
+        conflict = true;
+    if (rows.some((c) => c.value.eventId && !edit.dates.has(c.value.eventId) && dates.has(c.value.eventId)))
+      conflict = true;
+    if (edit.eventId && !parseCalendarDate(dates.get(edit.eventId)))
+      throw Error("The event is missing or no longer dated. Your draft is still open.");
+    if (conflict) {
+      const latest = beginProfileEdit(fresh.value, rows, dates, edit.date, edit.eventId, edit.target?.id);
+      details = transitions(edit.original, latest.original);
+    }
   }
-  if (!changes.some((change) => !change.invalid)) {
-    return { profile: await saveProfile(context, ownerEntityId, stored, next), changes };
-  }
-  // A current edit must never replace a user-dated record. Use the same
-  // forward change as when the latest score came from a Timeline event.
-  const folded = foldProfile(stored.value, changes, undefined, eventDates);
-  const patches = valuePatches(folded, next);
-  if (!patches.length) return { profile: stored, changes };
-  const constraint = patchedProfileErrors(folded, patches);
-  if (constraint.length) throw new Error(constraint[0]);
-  const created = await createProfileChange(context, ownerEntityId, {
+  if (conflict)
+    throw Error(
+      "Saved Profile, date or history changed. " +
+        details.map((d) => d.name + " " + d.from + " → " + d.to).join(", ") +
+        " Your draft is still open. Review it before discarding and reopening.",
+    );
+}
+
+export async function commitProfileEdit(
+  context: ModuleContext,
+  timeline: ModuleContext,
+  owner: string,
+  stored: StoredProfile,
+  edit: ProfileEdit,
+) {
+  const patches = editPatches(edit);
+  const { target, eventId, date } = edit;
+  if (!patches.length) throw Error("Change at least one value or confirm removal.");
+  await assertProfileCurrent(context, owner, stored, edit.changes, edit);
+  const errors = patchedProfileErrors(edit.before, patches);
+  if (errors.length) throw Error(errors[0]);
+  const reason = edit.reason.trim();
+  const value = parseProfileChange({
     schemaVersion: PROFILE_CHANGE_SCHEMA_VERSION,
-    date: dateAfter(latestChangeDate(changes, eventDates)),
-    patches,
-  });
-  return { profile: stored, changes: [...changes, created] };
-}
-
-async function writeUnlinkedChange(
-  context: ModuleContext,
-  ownerEntityId: string,
-  stored: StoredProfile,
-  next: ProfileDocument,
-  changes: StoredProfileChange[],
-  eventDates: ReadonlyMap<string, unknown>,
-  at: { date: unknown; reason?: string },
-): Promise<{ profile: StoredProfile; changes: StoredProfileChange[] }> {
-  const date = parseCalendarDate(at.date);
-  if (!date) throw new Error("Choose a date for this change");
-  const target = unlinkedChangeAt(changes, date);
-  const reason = at.reason?.trim() ?? "";
-  return writeChange(
-    context,
-    ownerEntityId,
-    stored,
-    next,
-    changes,
-    eventDates,
-    target,
-    {
-      schemaVersion: PROFILE_CHANGE_SCHEMA_VERSION,
-      date,
-      ...(reason ? { reason } : {}),
-      patches: [],
-    },
     date,
-  );
-}
-
-async function writeChange(
-  context: ModuleContext,
-  ownerEntityId: string,
-  stored: StoredProfile,
-  next: ProfileDocument,
-  changes: StoredProfileChange[],
-  eventDates: ReadonlyMap<string, unknown>,
-  target: StoredProfileChange | undefined,
-  base: ProfileChangeDocument,
-  asOf: unknown | undefined,
-): Promise<{ profile: StoredProfile; changes: StoredProfileChange[] }> {
-  const others = changes.filter((change) => change.id !== target?.id);
-  const before = foldProfile(stored.value, others, asOf, eventDates);
-  const patches = valuePatches(before, next);
-  const nextReason = base.reason?.trim() ?? "";
-  const prevReason = target?.value.reason ?? "";
-  if (!patches.length) {
-    if (target && nextReason !== prevReason) {
-      const updated = await updateProfileChange(
-        context,
-        ownerEntityId,
-        target,
-        withChangeReason({ ...target.value }, nextReason),
+    patches,
+    ...(eventId ? { eventId } : {}),
+    ...(reason ? { reason } : {}),
+  });
+  let createdLink = false;
+  if (eventId) {
+    const links = matchingProfileChangeRels(await timeline.relationships.list(eventId as UUID), eventId, owner);
+    if (!links.length) {
+      const source = await project.getEntity(eventId);
+      if (!source?.revision) throw Error("Reload the event and try again.");
+      await timeline.relationships.create(
+        { sourceId: eventId as UUID, targetId: owner as UUID, type: PROFILE_CHANGE_RELATIONSHIP, metadata: {} },
+        { expectedRevision: source.revision, requestId: crypto.randomUUID() },
       );
-      return { profile: stored, changes: replaceChange(changes, updated) };
+      createdLink = true;
     }
-    if (target) {
-      await deleteProfileChange(context, ownerEntityId, target);
-      return { profile: stored, changes: others };
-    }
-    return { profile: stored, changes };
   }
-  const constraint = patchedProfileErrors(before, patches);
-  if (constraint.length) throw new Error(constraint[0]);
-  const value = withChangeReason({ ...base, patches }, nextReason);
-  if (target) {
-    const updated = await updateProfileChange(context, ownerEntityId, target, value);
-    return { profile: stored, changes: replaceChange(changes, updated) };
+  try {
+    if (target) await updateProfileChange(context, owner, target, value);
+    else await createProfileChange(context, owner, value);
+  } catch (error) {
+    if (createdLink && eventId && !(await loadProfileChanges(context, owner)).some((c) => c.value.eventId === eventId))
+      await unlinkEventProfileChange(timeline, owner, eventId);
+    throw error;
   }
-  const created = await createProfileChange(context, ownerEntityId, value);
-  return { profile: stored, changes: [...changes, created] };
 }
 
-function replaceChange(changes: StoredProfileChange[], next: StoredProfileChange): StoredProfileChange[] {
-  return changes.map((change) => (change.id === next.id ? next : change));
-}
-
-export async function upsertEventProfileChange(
+export async function removeProfileEntry(
   context: ModuleContext,
-  ownerEntityId: string,
-  stored: StoredProfile,
-  next: ProfileDocument,
+  timeline: ModuleContext,
+  owner: string,
+  target: StoredProfileChange,
   changes: StoredProfileChange[],
-  eventDates: ReadonlyMap<string, unknown>,
-  eventId: string,
-  date: unknown,
-  reason?: string,
-): Promise<StoredProfileChange[]> {
-  const parsed = parseCalendarDate(date);
-  if (!parsed) throw new Error("Set Starts on this event to date Profile changes.");
-  const matches = changesForEvent(changes, eventId);
-  const [target, ...dupes] = matches;
-  for (const dupe of dupes) await deleteProfileChange(context, ownerEntityId, dupe);
-  const remaining = changes.filter((change) => !dupes.some((dupe) => dupe.id === change.id));
-  const trimmed = reason?.trim() ?? "";
-  const result = await writeChange(
-    context,
-    ownerEntityId,
-    stored,
-    next,
-    remaining,
-    eventDates,
-    target,
-    {
-      schemaVersion: PROFILE_CHANGE_SCHEMA_VERSION,
-      date: parsed,
-      eventId,
-      ...(trimmed ? { reason: trimmed } : {}),
-      patches: [],
-    },
-    parsed,
-  );
-  return result.changes;
-}
-
-function withChangeReason(document: ProfileChangeDocument, reason: string): ProfileChangeDocument {
-  if (!reason) {
-    const { reason: _ignored, ...rest } = document;
-    return rest;
-  }
-  return { ...document, reason };
+) {
+  await deleteProfileChange(context, owner, target);
+  const eventId = target.value.eventId;
+  if (eventId && !changes.some((c) => c.id !== target.id && c.value.eventId === eventId))
+    await unlinkEventProfileChange(timeline, owner, eventId);
 }
 
 export async function unlinkEventProfileChange(

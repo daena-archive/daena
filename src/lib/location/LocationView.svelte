@@ -2699,6 +2699,7 @@ function observePanel(panel: HTMLElement) {
           <div class="fields-tab">
             {#if loc.selected && inspector.canEditLoreProfile(loc.selected.entity_type) && projectInfo?.root}
               <ProfileEditor
+                search={inspector.searchEntitiesPaged()}
                 projectId={projectInfo.root}
                 entityId={loc.selected.id}
                 entityName={loc.selected.name}

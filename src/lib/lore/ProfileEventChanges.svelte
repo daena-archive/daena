@@ -1,5 +1,6 @@
 <script lang="ts">
-import { saveDiscardDialog } from "$lib/dialogs.svelte";
+import { untrack } from "svelte";
+import { saveDiscardDialog, confirmDialog } from "$lib/dialogs.svelte";
 import type { ModuleManifest, UUID } from "../../../packages/module-api/src/index";
 import type { AsyncEntitySearchFn } from "$lib/entity-lifecycle/asyncEntityQuery.ts";
 import { parseCalendarDate } from "$lib/date";
@@ -8,200 +9,154 @@ import { buildModuleContext } from "$lib/modules/context";
 import AsyncEntityPicker from "$lib/entity-lifecycle/AsyncEntityPicker.svelte";
 import loreManifestJson from "../../../packages/modules/lore/manifest.json";
 import timelineManifestJson from "../../../packages/modules/timeline/manifest.json";
-import { formatProfileValue, profileValidationErrors, type ProfileComponent, type ProfileDocument } from "./profile.ts";
-import { changesForEvent, foldProfile, PROFILE_CHANGE_RELATIONSHIP, type StoredProfileChange } from "./profileHistory";
+import { profileValidationErrors } from "./profile.ts";
 import {
-  deleteProfileChange,
-  eventDatesForChanges,
+  beginProfileEdit,
+  changesForEvent,
+  editDirty,
+  editPatches,
+  PROFILE_CHANGE_RELATIONSHIP,
+  type ProfileEdit,
+} from "./profileHistory";
+import {
+  assertProfileCurrent,
+  commitProfileEdit,
   loadProfile,
   loadProfileChanges,
-  upsertEventProfileChange,
+  removeProfileEntry,
+  resolveEventDates,
   type StoredProfile,
 } from "./profileStore";
+import ProfileChangeForm from "./ProfileChangeForm.svelte";
 
 type Row = {
-  dirty: boolean;
   entityId: string;
   name: string;
-  relationshipId: string;
-  relationshipRevision: string;
   profile: StoredProfile | null;
-  change: StoredProfileChange | null;
-  draft: ProfileDocument | null;
-  reason: string;
+  edit: ProfileEdit | null;
+  names: Map<string, string>;
+  removing: boolean;
 };
-
 let {
   projectId,
   eventId,
   eventDate,
   search,
   ownerTypes,
-}: {
-  projectId: string;
-  eventId: string;
-  eventDate: unknown;
-  search: AsyncEntitySearchFn;
-  ownerTypes: string[];
-} = $props();
-
+}: { projectId: string; eventId: string; eventDate: unknown; search: AsyncEntitySearchFn; ownerTypes: string[] } =
+  $props();
 const lore = $derived(buildModuleContext(loreManifestJson as unknown as ModuleManifest, projectId));
 const timeline = $derived(buildModuleContext(timelineManifestJson as unknown as ModuleManifest, projectId));
-const dated = $derived(Boolean(parseCalendarDate(eventDate)));
-
-let rows = $state<Row[]>([]);
+const dated = $derived(parseCalendarDate(eventDate));
+let rows = $state.raw<Row[]>([]);
+let loading = $state(true),
+  error = $state(""),
+  saving = $state(false);
+let generation = 0;
+let loadedEvent = "";
 const dateKey = $derived(JSON.stringify(eventDate));
-let loading = $state(true);
-let error = $state("");
-let saving = $state(false);
 
 $effect(() => {
   const id = eventId;
   dateKey;
-  let cancelled = false;
+  const request = ++generation;
+  const pending = loadedEvent === id ? untrack(() => rows.filter((r) => r.edit && editDirty(r.edit))) : [];
+  loadedEvent = id;
   loading = true;
   error = "";
-  void loadRows(id)
-    .then((next) => {
-      if (!cancelled) rows = next;
+  void timeline.relationships
+    .list(id as UUID)
+    .then(async (links) => {
+      const ids = new Set(
+        links.filter((r) => r.type === PROFILE_CHANGE_RELATIONSHIP && r.sourceId === id).map((r) => r.targetId),
+      );
+      const fresh = await Promise.all([...ids].map((owner) => loadRow(owner, false)));
+      if (request !== generation) return;
+      rows = [
+        ...pending,
+        ...fresh.filter((r): r is Row => !!r && !pending.some((draft) => draft.entityId === r.entityId)),
+      ];
+      if (pending.length)
+        error =
+          "The event date changed. Your unsaved values are still shown at the original date. Discard and reopen to use the new date.";
     })
-    .catch((cause) => {
-      if (!cancelled) error = cause instanceof Error ? cause.message : String(cause);
+    .catch((e) => {
+      if (request === generation) error = String(e);
     })
     .finally(() => {
-      if (!cancelled) loading = false;
+      if (request === generation) loading = false;
     });
   return () => {
-    cancelled = true;
+    generation++;
   };
 });
 
-async function loadRows(id: string, only?: string): Promise<Row[]> {
-  const rels = (await timeline.relationships.list(id as UUID)).filter(
-    (relationship) => relationship.type === PROFILE_CHANGE_RELATIONSHIP && relationship.sourceId === id,
+async function loadRow(entityId: string, adding: boolean): Promise<Row | null> {
+  const entity = await project.getEntity(entityId);
+  if (!entity || entity.deleted) return null;
+  const profile = await loadProfile(lore, entityId);
+  const changes = profile ? await loadProfileChanges(lore, entityId, profile.value) : [];
+  if (!adding && !changesForEvent(changes, eventId).length) return null;
+  const names = new Map<string, string>();
+  const dates = await resolveEventDates(
+    changes.map((c) => c.value.eventId ?? ""),
+    names,
   );
-  const next: Row[] = [];
-  for (const relationship of rels) {
-    if (only && only !== relationship.targetId) continue;
-    const entity = await project.getEntity(relationship.targetId);
-    if (!entity || entity.deleted) continue;
-    const profile = await loadProfile(lore, entity.id);
-    const changes = profile ? await loadProfileChanges(lore, entity.id) : [];
-    const change = changesForEvent(changes, id)[0] ?? null;
-    if (!change) continue;
-    const eventDates = await eventDatesForChanges(changes, { eventId: id, date: eventDate });
-    const folded = profile && !profile.invalid ? foldProfile(profile.value, changes, eventDate, eventDates) : null;
-    next.push({
-      dirty: false,
-      entityId: entity.id,
-      name: entity.name,
-      relationshipId: relationship.id,
-      relationshipRevision: relationship.revision,
-      profile,
-      change,
-      draft: folded,
-      reason: change?.value.reason ?? "",
-    });
-  }
-  return next;
+  dates.set(eventId, eventDate);
+  names.set(eventId, "This event");
+  const edit =
+    profile && !profile.invalid && dated ? beginProfileEdit(profile.value, changes, dates, dated, eventId) : null;
+  return { entityId, name: entity.name, profile, edit, names, removing: false };
 }
 
-async function addEntity(entityId: string) {
-  if (saving || rows.some((row) => row.entityId === entityId)) return;
-  error = "";
+async function addEntity(id: string) {
+  const request = generation;
   try {
-    const entity = await project.getEntity(entityId);
-    if (!entity || entity.deleted) throw new Error("That entity is gone.");
-    const profile = await loadProfile(lore, entity.id);
-    const changes = profile ? await loadProfileChanges(lore, entity.id) : [];
-    // Reuse a leftover link from an older Profile removal only when
-    // the author explicitly adds this participant again.
-    const link = (await timeline.relationships.list(eventId as UUID)).find(
-      (row) => row.type === PROFILE_CHANGE_RELATIONSHIP && row.sourceId === eventId && row.targetId === entityId,
-    );
-    const eventDates = await eventDatesForChanges(changes, { eventId, date: eventDate });
-    const folded = profile && !profile.invalid ? foldProfile(profile.value, changes, eventDate, eventDates) : null;
-    if (rows.some((row) => row.entityId === entityId)) return;
-    rows = [
-      ...rows,
-      {
-        dirty: false,
-        entityId: entity.id,
-        name: entity.name,
-        relationshipId: link?.id ?? "",
-        relationshipRevision: link?.revision ?? "",
-        profile,
-        change: changesForEvent(changes, eventId)[0] ?? null,
-        draft: folded,
-        reason: changesForEvent(changes, eventId)[0]?.value.reason ?? "",
-      },
-    ];
-  } catch (cause) {
-    error = cause instanceof Error ? cause.message : String(cause);
+    const row = await loadRow(id, true);
+    if (request === generation && row && !rows.some((r) => r.entityId === id)) rows = [...rows, row];
+  } catch (e) {
+    error = String(e);
   }
 }
-
-async function removeRow(row: Row) {
-  error = "";
-  try {
-    if (row.change) await deleteProfileChange(lore, row.entityId, row.change);
-    if (row.relationshipId) {
-      await timeline.relationships.delete(row.relationshipId as UUID, PROFILE_CHANGE_RELATIONSHIP, {
-        expectedRevision: row.relationshipRevision,
-      });
-    }
-    rows = rows.filter((candidate) => candidate.entityId !== row.entityId);
-  } catch (cause) {
-    error = cause instanceof Error ? cause.message : String(cause);
-  }
+function replace(row: Row, next: Row | null) {
+  rows = rows.flatMap((r) => (r.entityId === row.entityId ? (next ? [next] : []) : [r]));
 }
 
 async function saveRow(row: Row) {
-  if (!row.profile || !row.draft || !dated || saving) return;
-  const errors = profileValidationErrors(row.draft);
-  if (errors.length) {
-    error = errors[0];
-    return;
+  if (!row.profile || !row.edit || !dated || saving) return false;
+  const edit = row.edit;
+  const problem = profileValidationErrors(edit.draft)[0];
+  if (problem && !row.removing) {
+    error = problem;
+    return false;
   }
+  const deleting = row.removing || !editPatches(edit).length;
+  if (deleting && !edit.target) {
+    error = "Change a value to record an entry.";
+    return false;
+  }
+  if (
+    deleting &&
+    !(await confirmDialog({
+      title: "Remove event change?",
+      message: "Remove this participant’s change and event link?",
+      confirmLabel: "Remove",
+      danger: true,
+    }))
+  )
+    return false;
   error = "";
   saving = true;
   try {
-    const changes = await loadProfileChanges(lore, row.entityId);
-    const eventDates = await eventDatesForChanges(changes, { eventId, date: eventDate });
-    const nextChanges = await upsertEventProfileChange(
-      lore,
-      row.entityId,
-      row.profile,
-      row.draft,
-      changes,
-      eventDates,
-      eventId,
-      eventDate,
-      row.reason,
-    );
-    const change = changesForEvent(nextChanges, eventId)[0];
-    if (change && !row.relationshipId) {
-      const source = await project.getEntity(eventId);
-      if (!source?.revision) throw new Error("Reload the event and try again.");
-      await timeline.relationships.create(
-        {
-          sourceId: eventId as UUID,
-          targetId: row.entityId as UUID,
-          type: PROFILE_CHANGE_RELATIONSHIP,
-          metadata: {},
-        },
-        { expectedRevision: source.revision, requestId: crypto.randomUUID() },
-      );
-    } else if (!change && row.relationshipId) {
-      await timeline.relationships.delete(row.relationshipId as UUID, PROFILE_CHANGE_RELATIONSHIP, {
-        expectedRevision: row.relationshipRevision,
-      });
-    }
-    const saved = change ? (await loadRows(eventId, row.entityId))[0] : undefined;
-    rows = rows.flatMap((item) => (item.entityId !== row.entityId ? [item] : saved ? [saved] : []));
+    if (deleting && edit.target) {
+      await assertProfileCurrent(lore, row.entityId, row.profile, edit.changes, edit);
+      await removeProfileEntry(lore, timeline, row.entityId, edit.target, edit.changes);
+    } else await commitProfileEdit(lore, timeline, row.entityId, row.profile, edit);
+    replace(row, await loadRow(row.entityId, false));
     return true;
-  } catch (cause) {
-    error = cause instanceof Error ? cause.message : String(cause);
+  } catch (e) {
+    error = e instanceof Error ? e.message : String(e);
+    return false;
   } finally {
     saving = false;
   }
@@ -209,250 +164,100 @@ async function saveRow(row: Row) {
 
 export async function canLeave() {
   if (saving) return false;
-  const pending = rows.filter((row) => row.dirty);
+  const pending = rows.filter((r) => r.edit && editDirty(r.edit));
   if (!pending.length) return true;
   const choice = await saveDiscardDialog(
     "Save Profile changes?",
-    "Unsaved changes for " + pending.map((row) => row.name).join(", ") + ".",
+    "Unsaved changes for " + pending.map((r) => r.name).join(", ") + ".",
   );
   if (choice !== "save") return choice === "discard";
-  for (const row of pending) if (!(await saveRow(row))) return false;
+  for (const row of pending) if (!(await saveRow(row.removing ? { ...row, removing: false } : row))) return false;
   return true;
-}
-
-function patchValue(row: Row, component: ProfileComponent, value: ProfileComponent["value"]) {
-  if (!row.draft) return;
-  row.dirty = true;
-  row.draft = {
-    ...row.draft,
-    components: row.draft.components.map((candidate) =>
-      candidate.id === component.id ? { ...candidate, value } : candidate,
-    ),
-  };
-  rows = [...rows];
-}
-
-function parseNumber(raw: string): number | null {
-  const trimmed = raw.trim();
-  if (!trimmed) return null;
-  const value = Number(trimmed);
-  return Number.isFinite(value) ? value : null;
 }
 </script>
 
-{#if loading}
-  <p class="copy">Loading Profile changes…</p>
+{#if loading}<p>Loading Profile changes…</p>
 {:else}
-  {#if error}<p class="copy" role="alert">{error}</p>{/if}
-  {#if !dated}
-    <p class="copy">Set Starts on this event to date Profile changes.</p>
-  {/if}
+  {#if error}<p role="alert">{error}</p>{/if}
+  {#if !dated}<p>Set Starts on this event to date Profile changes.</p>{/if}
   <AsyncEntityPicker
     {search}
     entityTypes={ownerTypes}
-    excludeIds={rows.map((row) => row.entityId)}
+    excludeIds={rows.map((r) => r.entityId)}
+    disabled={saving || !dated}
     placeholder="Add an entity…"
     ariaLabel="Add entity Profile changes"
     resultsSectionLabel="Entities"
     onSelect={(entity) => void addEntity(entity.id)} />
-  {#if rows.length === 0}
-    <p class="copy">No Profile changes on this event.</p>
-  {:else}
-    <ul>
-      {#each rows as row (row.entityId)}
-        <li>
-          <div class="head">
-            <strong>{row.name}</strong>
-            <button type="button" class="quiet" disabled={saving} onclick={() => void removeRow(row)}>Remove</button>
-          </div>
-          {#if !row.profile}
-            <p class="copy">This entity has no Profile.</p>
-          {:else if row.profile.invalid}
-            <p class="copy">{row.profile.error}</p>
-          {:else if row.draft}
-            <div class="fields" oninput={() => (row.dirty = true)}>
-              {#each row.draft.components.filter((component) => component.kind !== "derived") as component (component.id)}
-                <label>
-                  <span>{component.name}</span>
-                  {#if component.value.type === "number"}
-                    <input
-                      type="text"
-                      inputmode="numeric"
-                      value={component.value.value ?? ""}
-                      disabled={!dated || saving}
-                      onchange={(event) =>
-                        patchValue(row, component, {
-                          type: "number",
-                          value: parseNumber(event.currentTarget.value),
-                        })} />
-                  {:else if component.value.type === "boolean"}
-                    <select
-                      value={component.value.value === null ? "" : component.value.value ? "yes" : "no"}
-                      disabled={!dated || saving}
-                      onchange={(event) => {
-                        const raw = event.currentTarget.value;
-                        patchValue(row, component, {
-                          type: "boolean",
-                          value: raw === "" ? null : raw === "yes",
-                        });
-                      }}>
-                      <option value="">—</option>
-                      <option value="yes">Yes</option>
-                      <option value="no">No</option>
-                    </select>
-                  {:else if component.value.type === "rank" || component.value.type === "enum"}
-                    <select
-                      value={component.value.value ?? ""}
-                      disabled={!dated || saving}
-                      onchange={(event) => {
-                        const type = component.value.type;
-                        if (type !== "rank" && type !== "enum") return;
-                        patchValue(row, component, {
-                          type,
-                          value: event.currentTarget.value || null,
-                        });
-                      }}>
-                      <option value="">—</option>
-                      {#each component.scale ?? [] as option}
-                        <option value={option}>{option}</option>
-                      {/each}
-                    </select>
-                  {:else if component.value.type === "resource"}
-                    <span class="resource">
-                      <input
-                        type="text"
-                        inputmode="numeric"
-                        aria-label="{component.name} current"
-                        value={component.value.current ?? ""}
-                        disabled={!dated || saving}
-                        onchange={(event) => {
-                          if (component.value.type !== "resource") return;
-                          patchValue(row, component, {
-                            ...component.value,
-                            current: parseNumber(event.currentTarget.value),
-                          });
-                        }} />
-                      <span>/</span>
-                      <input
-                        type="text"
-                        inputmode="numeric"
-                        aria-label="{component.name} max"
-                        value={component.value.max ?? ""}
-                        disabled={!dated || saving}
-                        onchange={(event) => {
-                          if (component.value.type !== "resource") return;
-                          patchValue(row, component, {
-                            ...component.value,
-                            max: parseNumber(event.currentTarget.value),
-                          });
-                        }} />
-                    </span>
-                  {:else}
-                    <input
-                      type="text"
-                      value={component.value.type === "text"
-                        ? (component.value.value ?? "")
-                        : formatProfileValue(component)}
-                      disabled={!dated || saving}
-                      onchange={(event) =>
-                        patchValue(row, component, { type: "text", value: event.currentTarget.value || null })} />
-                  {/if}
-                </label>
-              {/each}
-              <label>
-                <span>Reason</span>
-                <input
-                  type="text"
-                  placeholder="Optional"
-                  value={row.reason}
-                  disabled={!dated || saving}
-                  onchange={(event) => {
-                    row.dirty = true;
-                    row.reason = event.currentTarget.value;
-                    rows = [...rows];
-                  }} />
-              </label>
-            </div>
-            <button class="primary-button" type="button" disabled={!dated || saving} onclick={() => void saveRow(row)}>
-              Save changes
-            </button>
-          {/if}
-        </li>
-      {/each}
-    </ul>
-  {/if}
+  {#if !rows.length}<p>No Profile changes on this event.</p>{/if}
+  <ul inert={saving}>
+    {#each rows as row (row.entityId)}
+      <li>
+        <div class="head">
+          <strong>{row.name}</strong>
+          <button
+            type="button"
+            onclick={() => replace(row, row.edit?.target ? { ...row, removing: !row.removing } : null)}
+            >{row.removing ? "Cancel removal" : "Remove"}</button>
+        </div>
+        {#if !row.profile}<p>This entity has no Profile.</p>
+        {:else if row.profile.invalid}<p>{row.profile.error}</p>
+        {:else if row.edit}
+          <ProfileChangeForm
+            edit={row.edit}
+            names={row.names}
+            remove={row.removing}
+            onchange={(edit) => replace(row, { ...row, edit })} />
+          <button
+            class="primary-button"
+            type="button"
+            disabled={saving || (!row.removing && !editDirty(row.edit))}
+            onclick={() => saveRow(row)}>{row.removing ? "Confirm removal" : "Save changes"}</button>
+        {/if}
+      </li>
+    {/each}
+  </ul>
 {/if}
 
 <style>
-.copy {
-  margin: 8px 0;
-  color: var(--ink-soft);
-  font-size: 11px;
-  line-height: 1.45;
-}
-ul {
-  display: grid;
-  gap: 12px;
-  margin: 10px 0 0;
-  padding: 0;
-  list-style: none;
-}
+ul,
 li {
   display: grid;
-  gap: 8px;
-  padding: 10px 0 0;
+  gap: 12px;
+  padding: 0;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+}
+li {
   border-top: 1px solid var(--line);
+  padding-block: 12px;
+}
+p,
+.head {
+  font-size: 13px;
+  color: var(--ink-soft);
 }
 .head {
   display: flex;
-  gap: 8px;
   align-items: center;
   justify-content: space-between;
 }
-.head strong {
-  font-size: 12px;
-}
-.quiet {
-  border: 0;
-  background: transparent;
-  color: var(--ink-soft);
-  cursor: pointer;
-  font: 700 10px var(--font-body);
-}
-.fields {
-  display: grid;
-  gap: 8px;
-}
-.fields label {
-  display: grid;
-  gap: 4px;
-}
-.fields span {
-  color: var(--ink-muted);
-  font-size: 10px;
-  font-weight: 700;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-}
-.fields input,
-.fields select {
-  width: 100%;
-  min-height: 28px;
-  padding: 4px 8px;
+button {
   border: 1px solid var(--line);
-  border-radius: 6px;
-  background: var(--canvas);
+  background: var(--surface);
   color: var(--ink);
-}
-.resource {
-  display: flex;
-  gap: 6px;
-  align-items: center;
-  text-transform: none;
-  letter-spacing: 0;
-  font-weight: 500;
+  padding: 7px 12px;
+  border-radius: 7px;
+  cursor: pointer;
 }
 .primary-button {
-  width: fit-content;
+  background: var(--accent-dark);
+  color: var(--on-accent);
+}
+button:disabled {
+  opacity: 0.5;
+}
+[role="alert"] {
+  color: var(--danger);
 }
 </style>

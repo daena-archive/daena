@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import {
+  profileHighlight,
   allocationRemaining,
   allocationSpent,
   componentHasValue,
@@ -17,11 +18,10 @@ import {
 } from "../src/lib/lore/profile.ts";
 import { evaluateFormula, parseFormula } from "../src/lib/lore/profileFormula.ts";
 import {
+  beginProfileEdit, editPatches, previewChange, profileSequence,
   applyPatches,
   changesForEvent,
-  dateAfter,
   foldProfile,
-  latestUnlinkedChange,
   parseProfileChange,
   patchedProfileErrors,
   matchingProfileChangeRels,
@@ -39,6 +39,7 @@ import {
   canonicalPresetOrigin,
 } from "../src/lib/lore/profilePresetSeed.ts";
 import {
+  capturePresetDefaults,
   applyDndAncestry,
   bundledPresetDocument,
   defaultProfilePresetId,
@@ -725,13 +726,13 @@ assert.equal(editedTemplate.icon, "dnd");
 assert.equal(editedTemplate.components.find((component) => component.id === "attribute-strength").name, "Might");
 assert.equal(editedTemplate.components.find((component) => component.id === "attribute-strength").value.value, 10);
 assert.equal(editedTemplate.components.find((component) => component.id === "tag-omen").value.value, null);
-const clamped = applyPresetFields(played, {
-  name: played.name,
-  components: [
-    { id: "attribute-strength", kind: "attribute", name: "Strength", min: 12, max: 15 },
-  ],
-});
-assert.equal(clamped.components[0].value.value, 12);
+assert.throws(
+  () => applyPresetFields(played, {
+    name: played.name,
+    components: [{ id: "attribute-strength", kind: "attribute", name: "Strength", min: 12, max: 15 }],
+  }),
+  /Strength is below min/,
+);
 const locationSeed = BUNDLED_PROFILE_PRESET_SEEDS.find((preset) => preset.name === "D&D Location");
 const location = bundledPresetDocument(locationSeed);
 const treasure = location.components.find((component) => component.name === "Treasure");
@@ -1203,22 +1204,8 @@ assert.equal(
 const current = foldProfile(baseline, storedChanges, undefined, liveDates);
 assert.deepEqual(valuePatches(baseline, current), [{ componentId: "str", value: { type: "number", value: 16 } }]);
 assert.equal(applyPatches(baseline, []).components[0].value.value, 10);
-assert.deepEqual(dateAfter({ calendar: "gregorian", year: 247, era: "CE", precision: "year" }), {
-  calendar: "gregorian",
-  year: 248,
-  era: "CE",
-  precision: "year",
-});
-assert.equal(dateAfter({ calendar: "gregorian", year: 247, month: 3, day: 15, era: "CE", precision: "day" }).month, 3);
-assert.equal(dateAfter({ calendar: "gregorian", year: 247, month: 3, day: 15, era: "CE", precision: "day" }).day, 15);
-assert.equal(dateAfter({ calendar: "gregorian", year: 247, month: 3, day: 15, era: "CE", precision: "day" }).year, 248);
-assert.deepEqual(dateAfter({ calendar: "gregorian", year: 5, era: "BCE", precision: "year" }).year, 4);
-assert.equal(dateAfter({ calendar: "gregorian", year: 1, era: "BCE", precision: "year" }).era, "CE");
 assert.equal(changesForEvent(twoEvents, "battle").length, 1);
 assert.equal(unlinkedChangeAt(storedChanges, early.date)?.id, "c1");
-assert.equal(latestUnlinkedChange([{ id: "c1", revision: "1", createdAt: "1", value: early }], liveDates)?.id, "c1");
-assert.equal(latestUnlinkedChange(storedChanges, liveDates)?.id, undefined);
-assert.equal(latestUnlinkedChange(twoEvents, bothDates)?.id, undefined);
 assert.deepEqual(patchedProfileErrors(baseline, [{ componentId: "str", value: { type: "number", value: 99 } }]), []);
 const bounded = parseProfile({
   schemaVersion: 1,
@@ -1310,4 +1297,94 @@ assert.equal(
   true,
 );
 
+// A manual row and two linked events share a date. Storage order is deliberately reversed.
+const day = early.date;
+const datesAtBattle = new Map([
+  ["battle", day],
+  ["feast", day],
+]);
+const third = {
+  ...storedChanges[1],
+  id: "c3",
+  createdAt: "3",
+  value: { ...linked, eventId: "feast", patches: [{ componentId: "str", value: { type: "number", value: 20 } }] },
+};
+const dayRows = [third, storedChanges[1], storedChanges[0]];
+const pending = beginProfileEdit(baseline, [third, storedChanges[1]], datesAtBattle, day);
+pending.draft = applyPatches(pending.original, early.patches);
+assert.equal(evaluateProfile(pending.before).get("str"), 20);
+assert.deepEqual(
+  previewChange(pending).sameDay.map((r) => r.change.id),
+  ["c2", "c3", "draft"],
+);
+assert.equal(evaluateProfile(previewChange(pending).final).get("str"), 12);
+assert.ok(patchedProfileErrors(baseline, [{ componentId: "missing", value: { type: "number", value: 1 } }]).length);
+assert.ok(patchedProfileErrors(baseline, [{ componentId: "str", value: { type: "text", value: "incorrect" } }]).length);
+assert.deepEqual(
+  profileSequence(baseline, [{ ...third, createdAt: "10" }, storedChanges[1]], datesAtBattle).map(
+    (row) => row.change.id,
+  ),
+  ["c2", "c3"],
+);
+assert.deepEqual(
+  profileSequence(baseline, [{ ...third, createdAt: "2" }, storedChanges[1]], datesAtBattle).map(
+    (row) => row.change.id,
+  ),
+  ["c2", "c3"],
+);
+const dayEdit = beginProfileEdit(baseline, dayRows, datesAtBattle, day, "battle");
+assert.equal(evaluateProfile(dayEdit.before).get("str"), 12);
+assert.equal(evaluateProfile(dayEdit.original).get("str"), 16);
+dayEdit.draft = applyPatches(dayEdit.draft, [{ componentId: "str", value: { type: "number", value: 17 } }]);
+const preview = previewChange(dayEdit);
+assert.deepEqual(
+  preview.sameDay.map((r) => [r.change.id, evaluateProfile(r.after).get("str")]),
+  [
+    ["c1", 12],
+    ["c2", 17],
+    ["c3", 20],
+  ],
+);
+assert.equal(evaluateProfile(preview.final).get("str"), 20);
+assert.equal(evaluateProfile(previewChange(dayEdit, true).final).get("str"), 20);
+assert.equal(dayRows[1].value.patches[0].value.value, 16);
+const manualEdit = beginProfileEdit(baseline, dayRows, datesAtBattle, day);
+assert.equal(manualEdit.target.id, "c1");
+assert.equal(evaluateProfile(manualEdit.original).get("str"), 12);
+assert.equal(beginProfileEdit(baseline, dayRows, datesAtBattle, { ...day, calendar: "winter" }).target, undefined);
+const redundant = beginProfileEdit(applyPatches(baseline, early.patches), dayRows, datesAtBattle, day);
+redundant.reason = "Explicitly trained";
+assert.deepEqual(editPatches(redundant), early.patches);
+assert.equal(profileSequence(baseline, dayRows, new Map()).length, 1);
+const { definitionErrors, fieldReferences } = await import("../src/lib/lore/profileDefinitions.ts");
+assert.equal(fieldReferences(baseline.components, dayRows, "str").protected, true);
+assert.ok(definitionErrors({ ...baseline, components: baseline.components.slice(1) }, baseline, dayRows).length);
+const newScout = profileFromPreset("fantasy");
+newScout.components[0].value.value = 17;
+const snapshot = parseProfile(
+  JSON.parse(JSON.stringify(capturePresetDefaults(newScout, profileFromPreset("fantasy")))),
+);
+const changedSource = profileFromPreset("fantasy");
+changedSource.components[0].value.value = 11;
+for (const origin of [changedSource, undefined]) {
+  const saved = presetFromProfile(snapshot, { name: "Scout" }, origin);
+  assert.equal(saved.components[0].value.value, 5);
+  assert.equal(saved.components[0].presetDefault, undefined);
+}
+const configured = profileFromPreset("fantasy");
+const agility = configured.components[1];
+agility.bands = { direction: "lower", low: 5, high: 10 };
+assert.equal(profileHighlight(agility), "Strength");
+assert.equal(profileHighlight({ ...agility, value: { type: "number", value: 10 } }), "Weakness");
+assert.equal(profileHighlight({ ...agility, value: { type: "number", value: null } }), null);
+agility.hidden = true;
+assert.ok(!profileCardRows(configured).some((r) => r.id === agility.id));
+const canonical = parseProfile(JSON.parse(JSON.stringify(configured)));
+assert.deepEqual(canonical.components[1].bands, agility.bands);
+assert.equal(canonical.components[1].hidden, true);
+const reused = presetFromProfile(canonical, { name: "Hidden scout" });
+assert.deepEqual(reused.components[1].bands, agility.bands);
+assert.equal(reused.components[1].value.value, 0);
+agility.bands.high = 4;
+assert.match(profileValidationErrors(configured)[0], /non-overlapping/);
 console.log("lore profiles passed");

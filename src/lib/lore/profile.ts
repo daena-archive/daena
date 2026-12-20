@@ -42,6 +42,9 @@ export type ProfileComponent = {
   dependencies?: string[];
   override?: number;
   decimals?: number;
+  hidden?: boolean;
+  presetDefault?: ProfileValue;
+  bands?: { direction: "higher" | "lower"; low: number; high: number };
   value: ProfileValue;
 };
 
@@ -248,6 +251,32 @@ export function profileValidationErrors(input: unknown): string[] {
       }
     }
     const value = parseValue(component.value, label, errors);
+    if (component.presetDefault !== undefined) {
+      const initial = parseValue(component.presetDefault, label + " preset default", errors);
+      if (initial && initial.type !== value?.type) errors.push(label + " preset default type does not match");
+    }
+    if (component.hidden !== undefined && typeof component.hidden !== "boolean")
+      errors.push(label + " visibility is invalid");
+    if (component.bands !== undefined) {
+      const bands = component.bands as ProfileComponent["bands"];
+      const ranked = value?.type === "rank";
+      const lower = ranked ? 1 : min;
+      const upper = ranked ? scale?.length : max;
+      if (
+        !bands ||
+        !["higher", "lower"].includes(bands.direction) ||
+        (!ranked && value?.type !== "number") ||
+        lower === undefined ||
+        upper === undefined ||
+        !isFiniteNumber(bands.low) ||
+        !isFiniteNumber(bands.high) ||
+        bands.low < lower ||
+        bands.high > upper ||
+        bands.low >= bands.high ||
+        (ranked && (!Number.isInteger(bands.low) || !Number.isInteger(bands.high)))
+      )
+        errors.push(label + " needs non-overlapping highlight bands within its scale");
+    }
     if (value?.type === "number" && value.value !== null) {
       if (min !== undefined && value.value < min) errors.push(`${label} is below min`);
       if (max !== undefined && value.value > max) errors.push(`${label} is above max`);
@@ -350,19 +379,24 @@ function parseAllocation(raw: unknown, errors: string[]): ProfileAllocation | un
   return { pool };
 }
 
+export function allocatedAttributes(profile: ProfileDocument) {
+  return profile.components.filter(
+    (
+      component,
+    ): component is ProfileComponent & {
+      min: number;
+      max: number;
+      value: Extract<ProfileValue, { type: "number" }>;
+    } =>
+      component.kind === "attribute" &&
+      component.min !== undefined &&
+      component.max !== undefined &&
+      component.value.type === "number",
+  );
+}
+
 export function allocationSpent(profile: ProfileDocument): number {
-  return profile.components.reduce((sum, component) => {
-    if (
-      component.kind !== "attribute" ||
-      component.min === undefined ||
-      component.max === undefined ||
-      component.value.type !== "number" ||
-      component.value.value === null
-    ) {
-      return sum;
-    }
-    return sum + component.value.value;
-  }, 0);
+  return allocatedAttributes(profile).reduce((sum, component) => sum + (component.value.value ?? 0), 0);
 }
 
 export function allocationRemaining(profile: ProfileDocument): number | null {
@@ -371,6 +405,7 @@ export function allocationRemaining(profile: ProfileDocument): number | null {
 }
 
 export function parseProfile(input: unknown): ProfileDocument {
+  if (new TextEncoder().encode(JSON.stringify(input)).length > 65536) throw Error("Profile exceeds 64 KiB.");
   const errors = profileValidationErrors(input);
   if (errors.length) throw new Error(errors[0]);
   return readProfile(input);
@@ -407,6 +442,11 @@ function readProfile(input: unknown): ProfileDocument {
         min: typeof component.min === "number" ? component.min : undefined,
         max: typeof component.max === "number" ? component.max : undefined,
         unit: typeof component.unit === "string" ? component.unit : undefined,
+        ...(component.presetDefault
+          ? { presetDefault: parseValue(component.presetDefault, "Preset default", [])! }
+          : {}),
+        ...(component.hidden ? { hidden: true } : {}),
+        ...(component.bands ? { bands: { ...(component.bands as NonNullable<ProfileComponent["bands"]>) } } : {}),
         ...(decimals !== undefined ? { decimals } : {}),
         ...(formula ? { formula, ...(dependencies ? { dependencies } : {}) } : {}),
         ...(override !== undefined ? { override } : {}),
@@ -481,7 +521,7 @@ export function componentHasValue(component: ProfileComponent): boolean {
 }
 
 export function profileCardShows(component: ProfileComponent, evaluated: number | null = null): boolean {
-  if (!component.name.trim()) return false;
+  if (component.hidden || !component.name.trim()) return false;
   if (component.kind === "trait") return true;
   if (component.kind === "derived") return Boolean(component.formula?.trim()) || component.override !== undefined;
   return componentHasValue(component);
@@ -580,4 +620,19 @@ export function newComponent(kind: ProfileComponentKind, name = ""): ProfileComp
   };
   if (kind === "derived") component.formula = "";
   return component;
+}
+
+export function profileHighlight(field: ProfileComponent, computed?: number | null) {
+  const bands = field.bands;
+  if (!bands || field.hidden) return null;
+  const value =
+    field.kind === "derived"
+      ? computed
+      : field.value.type === "number"
+        ? field.value.value
+        : field.value.type === "rank" && field.value.value && field.scale?.includes(field.value.value)
+          ? field.scale.indexOf(field.value.value) + 1
+          : null;
+  if (value == null || !Number.isFinite(value) || (value > bands.low && value < bands.high)) return null;
+  return value >= bands.high === (bands.direction === "higher") ? "Strength" : "Weakness";
 }

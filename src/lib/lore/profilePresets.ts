@@ -18,6 +18,7 @@ import {
   CUSTOM_PRESET_ID,
   canonicalPresetOrigin,
   isCustomPresetOrigin,
+  isDndPresetOrigin,
   type BundledProfilePresetSeed,
   type LegacyPresetOrigin,
 } from "./profilePresetSeed.ts";
@@ -182,7 +183,7 @@ export async function migrateLegacyPresetOrigins(context: ModuleContext, entityI
   if (failures.length) throw new Error(failures[0]);
 }
 
-function stableJson(value: unknown): string {
+export function stableJson(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(stableJson).join(",")}]`;
   if (value && typeof value === "object") {
     return `{${Object.entries(value as Record<string, unknown>)
@@ -265,7 +266,10 @@ function withoutPresetValueProgress(
   component: ProfileComponent,
   origin: ProfileComponent | undefined,
 ): ProfileComponent {
-  const value = origin ? cloneProfileData(origin.value) : startingPresetValue(component);
+  const value = cloneProfileData(
+    component.presetDefault ??
+      (origin?.value.type === component.value.type ? origin.value : startingPresetValue(component)),
+  );
   if (value.type === "resource" && component.value.type === "resource") {
     value.unit = component.unit ?? component.value.unit ?? value.unit;
   }
@@ -275,6 +279,8 @@ function withoutPresetValueProgress(
     name: component.name,
     value,
   };
+  if (component.hidden) next.hidden = true;
+  if (component.bands) next.bands = { ...component.bands };
   if (component.scale) next.scale = [...component.scale];
   if (component.min !== undefined) next.min = component.min;
   if (component.max !== undefined) next.max = component.max;
@@ -320,17 +326,14 @@ function templateComponentValue(
   if (previous && previous.kind === draft.kind) {
     const value = cloneProfileData(previous.value);
     if (value.type === "resource" && draft.unit !== undefined) value.unit = draft.unit.trim() || null;
-    if (value.type === "number" && typeof value.value === "number") {
-      if (typeof draft.min === "number" && value.value < draft.min) value.value = draft.min;
-      if (typeof draft.max === "number" && value.value > draft.max) value.value = draft.max;
-    }
     return value;
   }
   const scale = draft.scale?.some((item) => item.trim()) ?? false;
   if (draft.kind === "proficiency" || (scale && draft.kind === "skill")) return { type: "rank", value: null };
   const value = defaultValueForKind(draft.kind);
   if (value.type === "number" && typeof draft.min === "number") return { type: "number", value: draft.min };
-  if (value.type === "resource") return { type: "resource", current: null, max: null, unit: draft.unit?.trim() || null };
+  if (value.type === "resource")
+    return { type: "resource", current: null, max: null, unit: draft.unit?.trim() || null };
   return value;
 }
 
@@ -353,6 +356,8 @@ function normalizePresetComponents(
       throw new Error(`${name} min cannot exceed max`);
     }
     const next: ProfileComponent = { id, kind: draft.kind, name, value: templateComponentValue(draft, previous) };
+    if (previous?.bands) next.bands = { ...previous.bands };
+    if (previous?.hidden) next.hidden = true;
     if (scale?.length) next.scale = scale;
     if (draft.min !== undefined) next.min = draft.min;
     if (draft.max !== undefined) next.max = draft.max;
@@ -367,6 +372,20 @@ function normalizePresetComponents(
   const errors = profileValidationErrors({ schemaVersion: PROFILE_SCHEMA_VERSION, components });
   if (errors.length) throw new Error(errors[0]);
   return components;
+}
+
+// The author's starting scores may already differ from preset defaults.
+// Keep a copy independent of future edits or deletion of the source preset.
+export function capturePresetDefaults(draft: ProfileDocument, defaults: ProfileDocument): ProfileDocument {
+  if (!draft.presetOrigin) return draft;
+  const byId = new Map(defaults.components.map((c) => [c.id, c.value]));
+  return {
+    ...draft,
+    components: draft.components.map((c) => {
+      const initial = byId.get(c.id);
+      return initial && c.kind !== "derived" ? { ...c, presetDefault: cloneProfileData(initial) } : c;
+    }),
+  };
 }
 
 export function presetFromProfile(
@@ -547,10 +566,14 @@ export function groupManagerProfilePresets(presets: readonly LoadedProfilePreset
     grouped.set(genre, list);
   }
   for (const list of grouped.values()) {
-    list.sort((left, right) => left.document.name.localeCompare(right.document.name) || left.id.localeCompare(right.id));
+    list.sort(
+      (left, right) => left.document.name.localeCompare(right.document.name) || left.id.localeCompare(right.id),
+    );
   }
   return [...grouped.entries()]
-    .sort(([left], [right]) => managerGenreRank(left) - managerGenreRank(right) || (left ?? "").localeCompare(right ?? ""))
+    .sort(
+      ([left], [right]) => managerGenreRank(left) - managerGenreRank(right) || (left ?? "").localeCompare(right ?? ""),
+    )
     .map(([genre, items]) => ({ genre, presets: items }));
 }
 
@@ -670,6 +693,13 @@ export function dndAncestriesByLineage(): { lineage: string; ancestries: DndAnce
     else groups.push({ lineage: ancestry.lineage, ancestries: [ancestry] });
   }
   return groups;
+}
+
+export function hasDndAncestryField(profile: ProfileDocument) {
+  return (
+    isDndPresetOrigin(profile.presetOrigin) &&
+    profile.components.some((c) => c.id === SPECIES_ID && !c.hidden && c.value.type === "text")
+  );
 }
 
 export function matchingDndAncestry(profile: ProfileDocument): DndAncestry | undefined {

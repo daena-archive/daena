@@ -399,71 +399,98 @@ await scenario(
         { projectId: "p", entityId: "person", entityName: "Mira", open: true },
         async (target, click) => {
           const get = (name) => target.querySelector('[aria-label="' + name + '"]');
-          const change = async (name, value) => {
-            const el = get(name);
-            assert.ok(el, name + " missing " + target.textContent.slice(0, 220));
-            el.value = String(value);
-            harness.flushSync(() => el.dispatchEvent(new window.Event("change", { bubbles: true })));
-            await wait(5);
-          };
+          const enter = (name, value) => inputValue(get(name), value);
+          const setDate = (label, year) => inputValue(get(label + " year"), String(year), "change");
+          click("Edit starting values");
           for (const invalid of [22, 0]) {
-            await change("Strength", invalid);
-            assert.equal(get("Strength").value, "18");
+            enter("Strength", invalid);
             assert.match(target.textContent, /Strength is (above|below)/);
+            assert.ok(target.querySelector(".dialog-footer .primary-button").disabled);
+            assert.equal(profile.components[1].value.value, 18);
           }
-          await change("Hit Points current", 25);
+          enter("Strength", 18);
+          enter("Hit Points current", 25);
           assert.match(target.textContent, /Hit Points current cannot exceed max/);
-          assert.equal(get("Hit Points current").value, "12");
-          await change("Class", "Ranger");
+          enter("Hit Points current", 12);
+          enter("Class", "Ranger");
+          click("Save starting values");
+          await wait(15);
           assert.equal(profile.components[0].value.value, "Ranger");
-          assert.equal(profile.components[3].value.current, 12);
-          click("Edit at date");
-          await change("Edit at date year", 1200);
-          await change("Strength", 12);
-          await change("Edit at date year", 1201);
-          await change("Strength", 16);
-          assert.equal(changes.length, 2);
-          await change("Edit at date month", 2);
-          await change("Edit at date day", 30);
-          assert.ok(get("Increase Strength").closest("[inert]"));
-          get("Increase Strength").click();
+          assert.equal(changes.length, 0);
+          click("Record change");
+          setDate("Change date", 1200);
+          inputValue(get("Change date month"), "2", "change");
+          inputValue(get("Change date day"), "30", "change");
           await wait(5);
-          assert.equal(changes.length, 2);
-          await change("Edit at date day", 27);
-          assert.equal(changes.length, 2);
-          click("Clear date");
-          await change("Strength", 20);
+          assert.ok([...target.querySelectorAll("button")].find((b) => b.textContent.trim() === "Set values").disabled);
+          inputValue(get("Change date day"), "27", "change");
+          await wait(5);
+          click("Set values");
+          enter("Strength", 12);
+          click("Save 1 change");
+          await wait(15);
+          assert.equal(changes.length, 1);
           const score = (year) => harness.evaluateProfile(harness.foldProfile(profile, changes, year));
-          assert.equal(score("1199").get("str"), 18);
-          assert.equal(score("1200").get("str"), 12);
-          assert.equal(score("1201-2-1").get("str"), 16);
-          assert.equal(score("1201").get("mod"), 3);
-          assert.equal(score(undefined).get("str"), 20);
-          assert.equal(profile.components[0].value.value, "Ranger");
-          click("Edit at date");
-          await change("Edit at date year", 1201);
-          await change("Edit at date month", 2);
-          await change("Edit at date day", 27);
-          await change("Strength", 21);
-          assert.equal(score("1201-2-1").get("str"), 16);
-          assert.equal(score("1201-2-27").get("str"), 21);
-          click("Clear date");
-          click("Edit at date");
-          await change("Edit at date year", 1158);
-          const count = changes.length;
-          get("Increase Strength").click();
-          const year = get("Edit at date year");
-          year.value = "1157";
-          year.dispatchEvent(new window.Event("change", { bubbles: true }));
+          assert.equal(score("1200-2-1").get("str"), 18);
+          assert.equal(score("1200-2-27").get("str"), 12);
+          click("Latest");
+          click("Record change");
+          setDate("Change date", 1201);
+          click("Set values");
+          harness.flushSync(() => get("Increase Strength").click());
+          harness.flushSync(() => get("Increase Strength").click());
+          enter("Hit Points current", 16);
+          inputValue(target.querySelector('input[placeholder="Optional"]'), "Training");
+          assert.equal(changes.length, 1);
+          click("Back to Profile");
+          assert.equal(harness.dialogState.current.kind, "save");
+          harness.resolveDialog(null);
+          await wait(5);
+          assert.equal(get("Strength").value, "14");
+          click("Save 2 changes");
           await wait(20);
-          assert.equal(get("Strength").value, "18");
-          const reason = target.querySelector('.history-add input[placeholder="Optional"]');
-          reason.value = "No score edit";
-          reason.dispatchEvent(new window.Event("change", { bubbles: true }));
-          await wait(20);
-          assert.equal(changes.length, count + 1);
+          assert.equal(changes.length, 2);
+          assert.equal(changes[1].value.patches.length, 2);
+          assert.equal(changes[1].value.reason, "Training");
+          assert.equal(score("1201").get("mod"), 2);
+          click("Latest");
+          click("Record change");
+          setDate("Change date", 1158);
+          click("Set values");
+          inputValue(target.querySelector('input[placeholder="Optional"]'), "No score edit");
+          assert.ok(target.querySelector(".dialog-footer .primary-button").disabled);
+          enter("Strength", 19);
+          assert.match(target.textContent, /Later entries/);
+          click("Save 1 change");
+          await wait(15);
           assert.equal(score("1157").get("str"), 18);
           assert.equal(score("1158").get("str"), 19);
+          assert.equal(score(undefined).get("str"), 14);
+          assert.equal(changes.length, 3);
+          click("Values");
+          setDate("As of", 1157);
+          assert.equal(get("Strength").textContent, "18");
+          click("Record change");
+          setDate("Change date", 1201);
+          click("Edit manual entry");
+          click("Back to Profile");
+          await wait(5);
+          assert.equal(get("As of year").value, "1157");
+          assert.equal(get("Strength").textContent, "18");
+          assert.equal(changes.length, 3);
+          click("Starting values");
+          assert.ok(!target.textContent.includes("Edit starting values"));
+          click("Customize this Profile");
+          click("Strength");
+          assert.ok(
+            [...target.querySelectorAll("button")].find((b) => b.textContent.trim() === "Remove field").disabled,
+          );
+          inputValue(get("Field name"), "Might");
+          click("Save this Profile");
+          await wait(15);
+          assert.equal(profile.components[1].name, "Might");
+          assert.equal(score("1201").get("str"), 14);
+          assert.equal(profile.components[1].value.value, 18);
         },
       );
     } finally {
@@ -592,8 +619,8 @@ await scenario("event Profile guards drafts on Escape, tab change and Done", asy
         [...target.querySelectorAll("li")].find((li) => li.querySelector("strong")?.textContent === name);
       const draft = (name, value) => {
         const [score, reason] = section(name).querySelectorAll("input");
-        inputValue(score, value, "change");
-        inputValue(reason, name + value, "change");
+        inputValue(score, value);
+        inputValue(reason, name + value);
       };
       const save = async (name) => {
         section(name).querySelector(".primary-button").click();
@@ -713,47 +740,487 @@ await scenario("event Profile guards drafts on Escape, tab change and Done", asy
   }
 });
 
-await scenario("Custom requires a named first attribute before creating a sheet", async () => {
+async function withProfileSetup(test, entityType = "daena.lore:person", hidePresets = false) {
   const original = window.__TAURI_INTERNALS__;
   const custom = globalThis.CustomEvent;
   globalThis.CustomEvent = window.CustomEvent;
   const presets = [];
-  let sheet;
+  const db = { sheet: null, presets, fail: false, writes: 0 };
   window.__TAURI_INTERNALS__ = {
     invoke: async (cmd, { method, payload }) => {
       const isPreset = payload.collection === "profile-preset";
       if (method === "record.list")
-        return isPreset ? presets : payload.collection === "profile" && sheet ? [sheet] : [];
-      const record = { ...payload, revision: "1", id: payload.id ?? "sheet" };
-      if (isPreset) presets.push(record);
-      else sheet = record;
+        return isPreset ? presets : payload.collection === "profile" && db.sheet ? [db.sheet] : [];
+      const record = { ...payload, revision: "1", id: payload.id ?? (isPreset ? crypto.randomUUID() : "sheet") };
+      if (isPreset) {
+        if (hidePresets) record.value = { ...record.value, hidden: true };
+        if (method === "record.update") {
+          const index = presets.findIndex((p) => p.id === record.id);
+          assert.ok(index >= 0);
+          record.revision = String(Number(presets[index].revision) + 1);
+          presets[index] = record;
+        } else presets.push(record);
+      } else {
+        if (payload.collection !== "profile" || method !== "record.create")
+          throw Error("Unexpected " + method + " " + payload.collection);
+        if (db.fail) throw Error("Cannot save Rowan");
+        db.writes++;
+        db.sheet = record;
+      }
       return record;
     },
   };
+  const props = { projectId: "p", entityId: "person", entityName: "Rowan", entityType, open: true };
   try {
-    await renderDialog(
-      harness.ProfileEditor,
-      { projectId: "p", entityId: "person", entityName: "Rowan", open: true },
-      async (target, click) => {
-        const custom = [...target.querySelectorAll(".preset-card")].find(
-          (item) => item.querySelector("strong").textContent === "Custom",
+    await renderDialog(harness.ProfileEditor, props, async (target, click) => {
+      const get = (name) => target.querySelector('[aria-label="' + name + '"]');
+      const choose = (name) => {
+        const button = [...target.querySelectorAll(".preset-card")].find(
+          (b) => b.querySelector("strong").textContent.trim() === name,
         );
-        harness.flushSync(() => custom.click());
-        assert.ok(target.querySelector(".dialog-footer .primary-button").disabled);
-        inputValue(target.querySelector('input[placeholder="Courage"]'), "Courage");
-        click("Create Profile");
-        await wait(15);
-        assert.equal(sheet.value.components[0].name, "Courage");
-        inputValue(target.querySelector('[aria-label="Courage"]'), "6", "change");
-        await wait(10);
-        assert.equal(sheet.value.components[0].value.value, 6);
-      },
-    );
+        assert.ok(button, "missing preset " + name);
+        harness.flushSync(() => button.click());
+      };
+      await test({ db, get, choose, target, click });
+    });
+    if (db.sheet)
+      await renderDialog(harness.ProfileEditor, props, async (target, click) => {
+        click("Overview");
+        assert.ok(target.querySelector(".profile-card"));
+        assert.equal(db.writes, 1);
+      });
   } finally {
+    if (harness.dialogState.current) harness.resolveDialog(null);
     window.__TAURI_INTERNALS__ = original;
     globalThis.CustomEvent = custom;
   }
-});
+}
+
+await scenario("Create a custom Profile with ranked and descriptive fields without a new preset", () =>
+  withProfileSetup(async ({ db, target, get, choose, click }) => {
+    choose("Custom");
+    assert.ok(target.querySelector(".dialog-footer .primary-button").disabled);
+    async function add(name, kind, ranks) {
+      click("Add field");
+      inputValue(target.querySelector('input[placeholder="Courage"]'), name);
+      inputValue(target.querySelector("form select"), kind, "change");
+      if (ranks) inputValue(target.querySelector("form label.wide input"), ranks);
+      click("Add to Profile");
+      await wait(1);
+      assert.ok(get(name), name);
+    }
+    await add("Sailing", "proficiency", "Novice, Adept, Expert");
+    inputValue(get("Sailing"), "Adept", "change");
+    await add("Motto", "trait");
+    inputValue(get("Motto"), "Hold fast");
+    await add("Injured", "condition");
+    inputValue(get("Injured"), "false", "change");
+    await add("Courage", "attribute");
+    inputValue(get("Courage"), "0");
+    await add("Luck", "attribute");
+    assert.equal(db.writes, 0);
+    click("Create Profile");
+    await wait(15);
+    assert.deepEqual(
+      db.sheet.value.components.map((c) => c.value.value),
+      ["Adept", "Hold fast", false, 0, null],
+    );
+    assert.equal(db.presets.length, 15);
+    assert.match(target.querySelector(".profile-card").textContent, /Adept/);
+  }, "daena.lore:traveler"),
+);
+
+await scenario("Start blank creates a text-only Profile even with every preset hidden", () =>
+  withProfileSetup(
+    async ({ db, get, click, target }) => {
+      assert.equal(target.querySelectorAll(".preset-card").length, 0);
+      assert.equal(target.querySelector(".blank").getAttribute("aria-pressed"), "true");
+      click("Add field");
+      inputValue(target.querySelector('input[placeholder="Courage"]'), "Vulnerability");
+      inputValue(target.querySelector("form select"), "trait", "change");
+      click("Add to Profile");
+      await wait(1);
+      inputValue(get("Vulnerability"), "Fear of heights");
+      click("Create Profile");
+      await wait(10);
+      assert.equal(db.sheet.value.presetOrigin, undefined);
+      assert.equal(db.sheet.value.components.length, 1);
+      assert.match(target.querySelector(".profile-card").textContent, /Fear of heights/);
+      assert.ok(db.presets.every((preset) => preset.value.hidden));
+    },
+    "daena.lore:traveler",
+    true,
+  ),
+);
+
+await scenario("Starting values stay local across search, invalid scores, discard prompts and failed creation", () =>
+  withProfileSetup(async ({ db, target, get, choose, click }) => {
+    assert.equal(target.querySelectorAll(".preset-card").length, 15);
+    for (const preset of db.presets) {
+      choose(preset.value.name);
+      assert.equal(target.querySelectorAll("[data-field]").length, preset.value.components.length, preset.value.name);
+    }
+    inputValue(get("Search presets"), "D&D Character");
+    assert.equal(target.querySelectorAll(".preset-card").length, 1);
+    choose("D&D Character");
+    inputValue(get("Search presets"), "");
+    inputValue(get("Ancestry"), "mountain-dwarf", "change");
+    assert.equal(get("Speed").value, "25");
+    assert.equal(get("Strength Modifier").textContent, "1");
+    assert.equal(get("Species"), null);
+    inputValue(get("Ancestry"), "", "change");
+    assert.equal(get("Strength").value, "10");
+    inputValue(get("Strength"), "18");
+    assert.equal(get("Strength Modifier").textContent, "4");
+    inputValue(get("Hit Points current"), "12");
+    inputValue(get("Hit Points max"), "9");
+    assert.ok(target.querySelector(".dialog-footer .primary-button").disabled);
+    assert.match(target.textContent, /Hit Points current cannot exceed max/);
+    inputValue(get("Hit Points max"), "15");
+    choose("Fantasy Character");
+    assert.equal(harness.dialogState.current.confirmLabel, "Discard");
+    harness.resolveDialog(false);
+    await wait(2);
+    assert.equal(get("Strength").value, "18");
+    assert.equal(db.writes, 0);
+    db.fail = true;
+    click("Create Profile");
+    await wait(10);
+    assert.match(target.textContent, /Cannot save Rowan/);
+    assert.equal(get("Strength").value, "18");
+    db.fail = false;
+    click("Create Profile");
+    await wait(10);
+    assert.equal(db.writes, 1);
+    assert.equal(db.sheet.value.components[0].value.value, 18);
+    assert.equal(db.presets.find((p) => p.value.name === "D&D Character").value.components[0].value.value, 10);
+    assert.equal(target.querySelector('[aria-selected="true"]').textContent, "Overview");
+  }),
+);
+
+await scenario("A late preset reload preserves a redistributed starting draft", () =>
+  withProfileSetup(async ({ db, get, choose, click, target }) => {
+    window.dispatchEvent(new window.CustomEvent("daena:profile-changed", { detail: { entityId: "person" } }));
+    choose("Fantasy Character");
+    inputValue(get("Agility"), "7");
+    inputValue(get("Presence"), "3");
+    await wait(10);
+    assert.match(target.querySelector('.preset-card[aria-pressed="true"]').textContent, /Fantasy Character/);
+    assert.equal(get("Agility").value, "7");
+    click("Create Profile");
+    await wait(10);
+    const scores = harness.evaluateProfile(db.sheet.value);
+    assert.equal(scores.get("attribute-agility"), 7);
+    assert.equal(scores.get("attribute-presence"), 3);
+  }),
+);
+
+await scenario("Fantasy allocation can be undone, restored or discarded via Escape", () =>
+  withProfileSetup(async ({ db, target, get, choose, click }) => {
+    choose("Fantasy Character");
+    assert.match(target.textContent, /40 of 40 assigned/);
+    click("Distribute from zero");
+    assert.equal(get("Agility").value, "0");
+    click("Undo redistribution");
+    assert.equal(get("Agility").value, "5");
+    harness.flushSync(() => get("Increase Agility").click());
+    assert.match(target.textContent, /41 of 40 assigned/);
+    assert.ok(!target.querySelector(".dialog-footer .primary-button").disabled);
+    harness.flushSync(() => get("Restore Agility").click());
+    assert.equal(get("Agility").value, "5");
+    inputValue(get("Agility"), "7");
+    inputValue(get("Presence"), "3");
+    get("Agility").dispatchEvent(
+      new window.KeyboardEvent("keydown", { bubbles: true, key: "Escape", cancelable: true }),
+    );
+    assert.equal(harness.dialogState.current.confirmLabel, "Discard");
+    harness.resolveDialog(false);
+    await wait(1);
+    assert.equal(get("Presence").value, "3");
+    click("Start blank");
+    harness.resolveDialog(true);
+    await wait(1);
+    assert.equal(target.querySelectorAll("[data-field]").length, 0);
+    click("Cancel");
+    await wait(1);
+    assert.equal(db.writes, 0);
+    assert.equal(target.querySelector('[role="dialog"]'), null);
+  }),
+);
+
+await scenario("Project edits, hide and reset preserve the in-progress Profile and affect future selections", () =>
+  withProfileSetup(async ({ db, click, target, get, choose }) => {
+    choose("Fantasy Character");
+    inputValue(get("Agility"), "7");
+    const stored = () => db.presets.find((p) => p.value.name === "Fantasy Character").value;
+    const fantasy = () =>
+      [...target.querySelectorAll('[aria-labelledby="preset-manager-title"] li')].find((li) =>
+        li.textContent.includes("Fantasy Character"),
+      );
+    const action = (label, root = fantasy()) =>
+      harness.flushSync(() => [...root.querySelectorAll("button")].find((b) => b.textContent.trim() === label).click());
+    const manager = () => target.querySelector('[aria-labelledby="preset-manager-title"]');
+    click("Presets");
+    await wait(10);
+    action("Edit");
+    action("Agility", manager());
+    inputValue(manager().querySelector('[aria-label="Agility"]'), "9");
+    click("Save preset");
+    await wait(15);
+    assert.equal(stored().components.find((c) => c.name === "Agility").value.value, 9);
+    action("Done", manager());
+    await wait(2);
+    assert.equal(get("Agility").value, "7");
+    click("Presets");
+    await wait(10);
+    action("Use");
+    harness.resolveDialog(true);
+    await wait(10);
+    assert.equal(get("Agility").value, "9");
+    click("Create Profile");
+    await wait(15);
+    click("Manage presets");
+    await wait(10);
+    action("Hide");
+    await wait(10);
+    assert.equal(stored().hidden, true);
+    action("Reset");
+    const confirm = () => manager().querySelector('[role="alertdialog"]');
+    assert.match(confirm().textContent, /Agility/);
+    action("Cancel", confirm());
+    assert.equal(stored().hidden, true);
+    action("Reset");
+    action("Reset", confirm());
+    await wait(15);
+    assert.ok(!stored().hidden);
+    assert.equal(stored().components.find((c) => c.name === "Agility").value.value, 5);
+    assert.equal(db.sheet.value.components.find((c) => c.name === "Agility").value.value, 9);
+  }),
+);
+
+await scenario("Project preset copies use the shared value editor and never edit their source", () =>
+  withProfileSetup(async ({ db, click, target, get }) => {
+    click("Presets");
+    await wait(10);
+    const manager = () => [...target.querySelectorAll("[role=dialog]")].at(-1);
+    const field = (name) => manager().querySelector('[aria-label="' + name + '"]');
+    const action = (label, root = manager()) =>
+      harness.flushSync(() => [...root.querySelectorAll("button")].find((b) => b.textContent.trim() === label).click());
+    const fantasy = [...manager().querySelectorAll("li")].find((li) => li.textContent.includes("Fantasy Character"));
+    action("Duplicate", fantasy);
+    assert.equal(db.presets.length, 15);
+    inputValue(field("Preset name"), "Scouts");
+    inputValue(field("Point pool"), "50");
+    action("Magic");
+    inputValue(field("Field name"), "Arcana");
+    inputValue(field("Arcana"), "8");
+    inputValue(field("Maximum"), "7");
+    assert.match(manager().textContent, /Arcana is above max/);
+    assert.equal(field("Arcana").value, "8");
+    action("Undo");
+    inputValue(field("Highlight rules"), "higher", "change");
+    inputValue(field("High threshold"), "8");
+    inputValue(field("Low threshold"), "8");
+    assert.match(manager().textContent, /non-overlapping/);
+    inputValue(field("Low threshold"), "3");
+    action("Weapons");
+    action("Add rank");
+    const ranks = manager().querySelectorAll('input[aria-label^="Rank "]');
+    inputValue([...ranks].at(-1), "Mythic");
+    inputValue(field("Weapons"), "Mythic", "change");
+    inputValue(field("New field kind"), "derived", "change");
+    action("Add field");
+    await wait(1);
+    inputValue(field("Field name"), "Dreamwalking");
+    inputValue(field("Formula"), "Arcana * 2");
+    assert.match(manager().textContent, /unknown function/);
+    inputValue(field("Formula"), "");
+    inputValue(field("Insert field"), "attribute-magic", "change");
+    await wait(2);
+    assert.equal(field("Formula").value, "{attribute-magic}");
+    inputValue(field("Formula"), field("Formula").value + " * 2");
+    assert.match(manager().textContent, /Result · 16/);
+    action("Save preset");
+    await wait(12);
+    assert.equal(db.presets.length, 16, manager().textContent);
+    action("Use this preset");
+    await wait(10);
+    assert.equal(get("Arcana").value, "8");
+    assert.equal(get("Dreamwalking").textContent, "16");
+    inputValue(get("Arcana"), "11");
+    click("Create Profile");
+    await wait(15);
+    assert.equal(db.sheet.value.allocation.pool, 50);
+    assert.equal(db.sheet.value.components.find((c) => c.name === "Weapons").value.value, "Mythic");
+    assert.equal(db.sheet.value.components.find((c) => c.name === "Arcana").bands.high, 8);
+    assert.ok(
+      db.presets.find((p) => p.value.name === "Fantasy Character").value.components.some((c) => c.name === "Magic"),
+    );
+    db.presets.splice(
+      db.presets.findIndex((p) => p.value.name === "Scouts"),
+      1,
+    );
+    click("Save as Preset");
+    await wait(15);
+    inputValue(field("Preset name"), "Recovered scouts");
+    action("Arcana");
+    assert.equal(field("Arcana").value, "8");
+    action("Save preset");
+    await wait(15);
+    const recovered = db.presets.find((p) => p.value.name === "Recovered scouts").value;
+    assert.equal(recovered.components.find((c) => c.name === "Arcana").value.value, 8);
+    assert.equal(db.sheet.value.components.find((c) => c.name === "Arcana").value.value, 11);
+  }),
+);
+
+await scenario(
+  "Editing one row among three same-day changes preserves later assignments, reasons and conflicts",
+  async () => {
+    const original = window.__TAURI_INTERNALS__,
+      custom = globalThis.CustomEvent;
+    globalThis.CustomEvent = window.CustomEvent;
+    const score = (value) => ({ type: "number", value });
+    const patch = (value, componentId = "a") => ({ componentId, value: score(value) });
+    const profile = {
+      schemaVersion: 1,
+      components: [
+        { id: "a", kind: "attribute", name: "Agility", value: score(7) },
+        { id: "p", kind: "attribute", name: "Presence", value: score(3) },
+      ],
+    };
+    const row = (id, eventId, patches) => ({
+      id,
+      created_at: id,
+      owner_entity_id: "mira",
+      revision: "1",
+      collection: "profile-change",
+      value: { schemaVersion: 1, date: { year: 1158 }, eventId, patches },
+    });
+    const rows = [
+      row("3", "feast", [patch(10), patch(5, "p")]),
+      row("1", undefined, [patch(4)]),
+      row("2", "training", [patch(9)]),
+    ];
+    let moves = 1158;
+    const unlinked = [];
+    const writes = [];
+    window.__TAURI_INTERNALS__ = {
+      invoke: async (cmd, args) => {
+        if (cmd === "project_get_entity") return { id: args.id, name: args.id, revision: "1" };
+        if (cmd === "project_list_fields")
+          return [{ key: "startsAt", value: { year: args.entityId === "feast" ? moves : 1158 } }];
+        const { method, payload } = args;
+        if (method === "record.list")
+          return payload.collection === "profile"
+            ? [{ id: "profile", value: profile, revision: "1" }]
+            : payload.collection === "profile-change"
+              ? structuredClone(rows)
+              : [];
+        if (method === "record.create" && payload.collection === "profile-preset") return { ...payload, revision: "1" };
+        if (method === "relationship.list")
+          return [
+            {
+              id: "link",
+              source_id: "training",
+              target_id: "mira",
+              relationship_type: "changes_profile",
+              revision: "1",
+            },
+          ];
+        if (method === "record.delete") {
+          const index = rows.findIndex((r) => r.id === payload.id);
+          assert.ok(index >= 0);
+          rows.splice(index, 1);
+          return;
+        }
+        if (method === "relationship.delete") {
+          unlinked.push(payload.id);
+          return;
+        }
+        if (method === "record.update") {
+          const entry = rows.find((r) => r.id === payload.id);
+          assert.ok(entry, JSON.stringify(payload));
+          entry.value = payload.value;
+          entry.revision = String(Number(entry.revision) + 1);
+          writes.push(entry.id);
+          return entry;
+        }
+        throw Error(method);
+      },
+    };
+    try {
+      await renderDialog(
+        harness.ProfileEditor,
+        { projectId: "p", entityId: "mira", entityName: "Mira", open: true },
+        async (target, click) => {
+          const scoreInput = () => target.querySelector('[aria-label="Agility"]');
+          click("History");
+          click("training");
+          assert.equal(scoreInput().value, "9");
+          assert.equal(target.querySelector('[aria-label="Presence"]').value, "3");
+          inputValue(scoreInput(), "8");
+          assert.match(target.textContent, /End of date · Agility 10/);
+          click("Save 1 change");
+          await wait(20);
+          assert.deepEqual(writes, ["2"], target.querySelector('[role="alert"]')?.textContent);
+          assert.deepEqual(rows[2].value.patches, [patch(8)]);
+          assert.deepEqual(rows[0].value.patches, [patch(10), patch(5, "p")]);
+          click("Edit entry");
+          inputValue(target.querySelector('input[placeholder="Optional"]'), "Injury");
+          click("Save reason");
+          await wait(20);
+          assert.equal(rows[1].value.reason, "Injury");
+          assert.deepEqual(rows[1].value.patches, [patch(4)]);
+          moves = 1159;
+          window.dispatchEvent(
+            new window.CustomEvent("daena:profile-timeline-changed", { detail: { eventId: "feast" } }),
+          );
+          await wait(15);
+          click("Values");
+          assert.equal(scoreInput().textContent, "8");
+          click("History");
+          click("training");
+          inputValue(scoreInput(), "6");
+          rows[2].revision = "3";
+          rows[2].value.patches = [patch(7)];
+          click("Save 1 change");
+          await wait(20);
+          assert.match(target.textContent, /Agility 8 → 7/);
+          assert.equal(scoreInput().value, "6");
+          assert.deepEqual(writes, ["2", "1"]);
+          click("Back to Profile");
+          harness.resolveDialog("discard");
+          await wait(15);
+          click("Unlink");
+          assert.match(target.textContent, /manual entry already exists/);
+          click("Remove entry");
+          click("Confirm removal");
+          assert.match(harness.dialogState.current.title, /Remove this entry/);
+          harness.resolveDialog(false);
+          await wait(10);
+          assert.equal(rows.length, 3);
+          click("Confirm removal");
+          harness.resolveDialog(true);
+          await wait(20);
+          assert.deepEqual(
+            rows.map((r) => r.id),
+            ["3", "2"],
+          );
+          click("Unlink");
+          harness.resolveDialog(true);
+          await wait(20);
+          assert.deepEqual(unlinked, ["link"], target.querySelector('[role="alert"]')?.textContent);
+          assert.equal(rows[1].value.eventId, undefined);
+          assert.equal(rows[1].value.date.year, 1158);
+          assert.deepEqual(rows[0].value.patches, [patch(10), patch(5, "p")]);
+        },
+      );
+    } finally {
+      window.__TAURI_INTERNALS__ = original;
+      globalThis.CustomEvent = custom;
+    }
+  },
+);
 
 await scenario(
   "Wiki resolves archived links, refreshes names and details, and separates matches from totals",

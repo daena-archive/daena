@@ -3,6 +3,8 @@
 This document is the Lore Profile product spec. The current product is section
 27. Sections 8 and 14 specify preset behavior. Architectural constraints are
 [ADR 0006](../adr/0006-lore-profiles.md).
+The [Profile authoring plan](../plans/lore-profiles.md) tracks remaining work
+on editing, history, visual summaries and presets.
 
 ## 1. Overview
 
@@ -652,7 +654,8 @@ Presets are **templates, not restrictions**.
 
 Creating a Profile from a preset copies the preset's components into a new
 independent Profile instance. The instance retains a `presetOrigin`
-reference (the preset record ID) for display purposes only.
+reference (the preset record ID) to identify the source. New copies retain
+the original defaults for [Save as Preset](#14-user-defined-presets).
 
 After creation, the user can:
 
@@ -662,7 +665,7 @@ After creation, the user can:
 - Change scales
 - Change values
 - Add formulas
-- Add custom categories
+- Hide fields without breaking references
 
 Preset updates never overwrite existing Profile instances.
 
@@ -672,7 +675,8 @@ When creating a Profile on an entity, the picker shows:
 
 **Suggested** — presets whose declared entity types include the current
 entity's qualified type, plus universal presets. Custom is here because it
-declares no types. It is not a separate action.
+declares no types. **Start blank** is always available independently of
+preset records, including when Custom is hidden or has been customized.
 
 **All Presets** — every other preset, grouped by genre. Presets with no genre
 appear together. Do not invent a genre to hold them.
@@ -1598,9 +1602,18 @@ Authors may save any Profile as a reusable preset through "Save as Preset"
 in the Profile editor. User-defined presets serve the same purpose as the
 former Entity Profile Templates concept.
 
-"Save as Preset" copies structure: component kinds, names, scales, units,
-formulas, allocation rules, and starting defaults. It does not copy the
-entity's current progressed values.
+**Save as Preset** opens a draft containing the field definitions, visibility,
+highlight rules, formulas, point pool and starting defaults. The author's
+personal scores, overrides, reasons, dated changes and event links stay with
+the entity. For example, raising Agility from the Fantasy default of 5 to 7
+at creation and later to 9 still produces a preset default of 5.
+
+New Profiles retain a copy of each supplied default even if the source is
+later edited or deleted. For older Profiles without a saved default, a
+matching field in the current source preset supplies it when the value type
+matches. Otherwise numeric fields with a minimum use that minimum and other
+values start unset. Review the defaults before saving. A default outside
+the current scale needs an explicit correction.
 
 A user preset defines:
 
@@ -1927,24 +1940,32 @@ The resulting Profile is independent of future preset modifications.
 
 # 24. Data Integrity
 
-The Profile system must maintain historical integrity.
+**Edit starting values** changes the baseline until the first history
+entry. After that, starting values are read-only. **Record change** requires
+an explicit date or dated event. Previously generated dates remain in the
+project. Selecting a view never creates or updates a record.
 
-Before the first change, current edits update the baseline. Once history
-exists, each current value edit adds a new change one year after the latest
-effective date. For example, a score of 16 in 1201 remains 16 when the
-current score changes to 20. Use **Edit at date** to choose a different
-date. An invalid day blocks edits until corrected or cleared.
+A dated view includes every applicable entry through the selected date.
+Entries with equal effective dates apply in creation order, then by record
+ID for ties. Each assignment replaces the previous value of that field.
+Derived results use the inputs at the chosen point in history.
 
-If a resource exceeds its maximum, the editor names the resource and
-restores the previous value. Other valid edits can still save.
+**Edit entry** starts with the values immediately after that particular
+entry. A correction compares against the values just before it. For
+example, a manual change sets Agility to 4, training sets it to 9 and a
+feast sets it to 10 on the same date. Editing training shows 9. Changing
+it to 8 makes the feast read 8 → 10. The end-of-date score remains 10.
+A reason-only edit retains explicit assignments even when an earlier
+correction has made the before and after scores equal.
 
-Removing a Profile component with historical data should require explicit confirmation.
-
-Deleting a Timeline event that produced Profile changes should correctly recalculate affected historical states.
-
-Derived values must always be recalculated from the applicable historical inputs.
-
-Invalid formulas must not corrupt Profile data.
+Invalid dates, scores outside their bounds, resources over capacity and
+invalid formulas block saving. Correct the highlighted problem in the
+draft. Unreadable records, incompatible assignments and links to missing,
+deleted or undated events are listed separately and excluded from calculated
+values. Saving checks for changed revisions and moved events. A conflict
+keeps the draft open so the author can compare saved values before
+discarding and reopening. Profile, preset and change records each have
+a 64 KiB limit.
 
 ---
 
@@ -2042,39 +2063,109 @@ bundled definitions. Portable rows omit `ownerEntityId`.
 
 Custom is the only universal preset. The others declare qualified entity
 types. Genre presets declare `genre`; Custom, Culture, and Concept omit it.
-The picker suggests presets whose types include the current entity, plus
-Custom, and groups the rest by genre. For Custom or another empty preset,
-name the first numeric attribute before creating the Profile. To define
-several fields, use **Presets → New preset → Add component** first.
-Derived components reference the component IDs shown under their names.
-For example, `{attribute-courage} * 2` doubles Courage. Saving the preset
-checks formulas against the same rules used to create a Profile.
+Search matches names, descriptions, genres and entity types. Suggested
+presets include the entity's type and universal presets. The rest are grouped
+by genre. Each choice shows the intended types, field count and any point pool.
+
+Open **Presets** during creation or **Manage presets** on a saved Profile.
+**New preset** and **Duplicate** open unsaved drafts. **Save as copy**
+switches an edit to a separate draft. **Use this preset** returns to setup.
+Switching presets asks before replacing an edited starting draft. A preset
+edit affects future copies only. **Reset** shows the differences and asks
+before restoring the shipped definition and visibility. Only user presets
+can be deleted.
+
+### Customizing fields
+
+**Customize this Profile** changes one entity. The project preset editor
+uses the same field controls and adds editable starting defaults and type
+suggestions. Search by name, select a field, move it within its group,
+duplicate it or undo a draft edit. Define ranks in order from lowest to
+highest. Insert a formula reference by field name. Its stable ID survives
+renames. The preview reports the calculated result or missing inputs.
+Out-of-range defaults, duplicate ranks and circular references block saving.
+
+Hide a field to omit it from the value list and summary while keeping
+its data available to formulas and History. A field used by a formula
+or history cannot be removed. On an individual Profile, recorded fields
+keep their bounds, units and scale. Existing formulas are locked once
+history begins. Add a separate field for a new calculation.
+
+Highlight rules are optional. For a bounded score or ordered rank, choose
+which direction is favorable and two inclusive thresholds. On a 0–10
+scale where higher is better, 0–3 can indicate a weakness and 8–10 a
+strength. Reversing the direction swaps these labels. Rank positions start
+at 1. The editor previews the rule. Unset values and fields without a rule
+stay neutral. The [visual overview](../plans/lore-profiles.md#lp3--show-strengths-weaknesses-and-development)
+remains planned.
+
+### Preset compatibility
 
 Presets are copy-on-create. The picker reads stored records, not seed
-constants. Preset updates do not rewrite instances. The picker shows a
-read-only component preview before Create Profile copies the selected preset.
+constants. Preset updates do not rewrite instances. The picker edits a local copy.
 The manager lists every preset, including hidden ones, grouped by genre.
 D&D, Fantasy, and Sci-Fi come first, then other genre labels, then presets
 with no genre. That last group has no invented genre name. Each row shows an
 entity-type badge, or Universal when the preset declares no types. The manager
 edits name, description, icon (`custom`, `dnd`, `fantasy`, or `scifi`), genre,
 entity types, and components. An unknown stored icon displays as `custom`
-until a known icon is saved. If no preset records exist, creating a Profile
-uses the named first attribute and leaves `presetOrigin` unset.
+until a known icon is saved. A blank start leaves `presetOrigin` unset.
 `presetOrigin` stores the preset record ID. Legacy `"custom"`, `"dnd"`,
 `"fantasy"`, and `"scifi"` values are accepted on read and rewritten to the
 Character and Custom record IDs.
 
+### Creating a Profile
+
+In **Add Profile**, select a preset or **Start blank**. Set values before
+saving or accept the preset defaults immediately. The first field group
+and calculated results open automatically. Expand other groups as needed.
+Counts show how many fields have values. Zero, No and unset are distinct.
+Type a number, step it up or down, or clear it. **Restore** returns an
+edited preset field to its original value. Formulas update as inputs change.
+
+**Add field** adds an attribute, skill, ranked proficiency, text trait,
+resource, yes/no condition or tag to this Profile alone. Enter ranks from
+lowest to highest, separated by commas. At least one field is required.
+A Profile may contain only descriptive fields and values may be left unset.
+New fields can be removed before saving. No project preset is required.
+
+The optional point budget counts numeric attributes with both bounds.
+Fantasy Character begins with 40 of 40 points assigned. Lower a score to
+free points or choose **Distribute from zero** if all counted fields allow
+zero. **Undo redistribution** restores their previous values. Exceeding the
+budget is allowed. Invalid scores and resource amounts block creation.
+The setup budget applies only to starting values.
+
+Switching starting points or closing with edits offers **Keep editing**
+and **Discard**. A failed save leaves the draft available for correction.
+**Create Profile** saves one independent starting state without history and
+opens **Overview**. Use the section tabs to edit the saved Profile.
+
 ### Timeline
 
-**Edit at date** shows the baseline plus changes through that date.
-Entering a reason alone can annotate an existing change. A new history
-row requires a value change. Invalid scores revert to the previous value.
+Choose **Starting values**, **As of** or **Latest** for Overview and
+Values. History lists all dates, field transitions, reasons and sources.
+Select a date to inspect its result or an event name to edit that
+participant's entry. **Back to Profile** returns to the Profile.
+
+**Record change** starts at the selected date in As of. Otherwise choose
+a date or find a dated Timeline event. Edit several values and an optional
+reason together. Review the same-day order, end-of-date values, affected
+later entries and latest result. Saving writes one change. A second manual
+edit at the same calendar date opens the existing manual entry. Each event
+keeps its own entry. A new entry requires a value change. See
+[Data integrity](#24-data-integrity) for ordering and correction rules.
+
+Moving an event moves its effects. **Unlink** keeps the change at the
+event's current date as a manual entry, preserving its order. Resolve an
+existing manual entry at that date first. Removing a change or reverting
+its last assignment requires confirmation.
 
 In a [Timeline event](../ui/UI_UX.md#timeline), **Save changes** applies
-to one entry. Other drafts stay open. Switching tabs, pressing Escape or
-choosing **Done** offers Save, Discard and Cancel for remaining edits.
-Cancel keeps the draft scores and reasons in the dialog.
+to one participant. Other drafts stay open. Switching tabs, pressing Escape
+or choosing **Done** offers Save, Discard and Cancel for remaining edits.
+Cancel keeps scores and reasons in the dialog.
+
 Removing a Profile deletes its history and associated event links, leaving
 the events and other participants' changes intact. A replacement Profile
 starts with its own history.

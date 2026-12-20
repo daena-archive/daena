@@ -45,7 +45,7 @@ const shellEscape = shell.slice(
 assert.ok(shellEscape.includes("closeQuickOpen()"));
 assert.doesNotMatch(
   shellEscape,
-  /fieldsDialogOpen\s*=\s*false/,
+  /(?:fieldsDialogOpen|profileEditorOpen)\s*=\s*false/,
   "capturing Escape must not bypass the Profile leave guard",
 );
 compile(shell, { filename: resolve(root, "src/routes/+page.svelte"), css: "injected" });

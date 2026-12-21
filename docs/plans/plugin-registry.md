@@ -1,4 +1,4 @@
-# Plugin registry remainder
+# Registry operations and rollout
 
 The registry design is in [`PLUGIN_REGISTRY.md`](../plugins/PLUGIN_REGISTRY.md). Host refresh, catalog install, and `daena-plugin keygen` / `sign` already live in this repository.
 
@@ -18,12 +18,42 @@ A [repeat refresh](https://github.com/daena-archive/plugin-registry/actions/runs
 reported seven downloads, matching four for 1.0.0 and three for 1.1.0 at
 observation time. Those counters include verification and test downloads.
 
-1. Protect `main`. At the E5 check GitHub reported an unprotected branch
-   with no applicable branch rules. Require review and validation and
-   prevent force pushes. Verify the effective rules on the branch.
-2. Observe a scheduled run. Check that the new snapshot reuses verified
-   assets and matches cumulative GitHub counts without another registration.
-3. In a disposable deployment, simulate a discovery outage and confirm Pages
-   still publishes updated revocations. The desktop should keep the previous
-   listings and reject a newly revoked download. Restore the feed and verify
-   the next successful refresh.
+## E7 operations
+
+The [active GitHub ruleset](https://github.com/daena-archive/plugin-registry/rules/30136623)
+targets `main` with no bypass actors. One independent approval and an
+up-to-date GitHub Actions `validate` check are required. New commits dismiss
+stale approvals. Force pushes and deletion are blocked. The Pages
+environment accepts only `main`. Run `npm run check:operations` from the
+registry checkout with GitHub CLI administration visibility to recheck
+the effective policy. Keep [ownership verification](../plugins/PLUGIN_REGISTRY.md#identity-proof)
+in review. With one maintainer, a second eligible reviewer is needed for
+the maintainer’s own PRs.
+
+### Outage and recovery
+
+An isolated GitHub Pages deployment and a macOS Tauri test profile
+exercised this sequence with a synthetic publisher. Repeat it in a
+disposable repository when changing publication or the desktop refresh
+path. Keep the production index and signing keys out of the drill.
+
+1. Publish signed 1.0.0, refresh and verify its download reaches review.
+2. Revoke that digest, simulate HTTP 503 for release discovery and leave
+   partial files in the collector output. The workflow deployed the
+   separately staged trust file and reported the discovery failure.
+   Daena retained the previous listing and save time. The same download
+   failed with `package digest is revoked`.
+3. Restore the feed with a signed 1.1.0, retaining the revocation. The
+   collector reused the cached asset, excluded it as revoked and fetched
+   the replacement. The next refresh showed a fresh catalog and the
+   replacement reached registered-publisher review.
+
+### Remaining checks
+
+- Observe a production `schedule` event. Verify the deployment and cache
+  restore, compare eligible cumulative GitHub counters to the published
+  metadata at observation time, and confirm no registration change.
+  Manual deployments and the disposable rehearsal do not close this check.
+- Land the independently staged trust artifact, cache statistics, policy
+  audit and review checklist through the protected registry PR process.
+  Verify the effective settings and the first deployment after merge.

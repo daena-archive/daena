@@ -414,12 +414,12 @@ project write. The controlled pauses tested the two sides of commit.
 
 ## E7 — Enforce registry operations
 
-Before accepting external registrations, complete the
-[registry operations checklist](plugin-registry.md). Verify effective
-branch protection, required review and validation, and no force pushes.
-Observe scheduled deployment and compare cumulative downloads. Exercise a
-discovery outage and recovery in a disposable deployment, including fresh
-revocations with cached listings. Preserve publisher ownership review.
+The live registry requires independent review and validation and blocks
+force pushes. A disposable GitHub Pages deployment verified revocation
+during a discovery outage and recovery with a replacement release.
+Before general registration, finish the [operations checklist](plugin-registry.md#remaining-checks),
+including a scheduled deployment and comparison of cumulative downloads.
+Keep publisher identity, keys and repository ownership under human review.
 
 ## E8 — Qualify the desktop release
 

@@ -114,8 +114,13 @@ other host. Compromise or downtime of Pages must not grant extra authority and
 must not block local packages. The current host uses the Pages URLs above.
 Tagged or commit-pinned snapshots remain an option for a future release.
 
-Protect `main`, require reviews, and disable force-push. Git history is the
-transparency log for identity and revocation.
+The [registry ruleset](https://github.com/daena-archive/plugin-registry/rules/30136623)
+requires a pull request, one independent approval and the GitHub Actions
+`validate` check against up-to-date `main`. New commits dismiss stale
+reviews. No bypasses, force pushes or branch deletion are allowed.
+Only `main` can deploy to the Pages environment. Git history records
+identity changes and revocations. See [operations](../plans/plugin-registry.md#e7-operations)
+for verification and recovery.
 
 ### 7. Review is human and host-owned
 

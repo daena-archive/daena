@@ -3480,15 +3480,27 @@ onMount(() => {
     {#if conflict}
       <p class="error" role="alert">
         This map changed elsewhere. Export a recovery copy of your draft, keep editing or reload the saved map.
-        <button type="button" disabled={busy} onclick={() => void reloadSavedMap()}>Reload saved map</button>
-        <button type="button" onclick={() => void exportDraft()}>Export draft</button>
-        <button type="button" onclick={() => applyEditorEvent({ type: "keep-editing" })}>Keep editing</button>
+        <span class="recovery-actions">
+          <button type="button" class="review-action quiet-button" disabled={busy} onclick={() => void reloadSavedMap()}
+            >Reload saved map</button>
+          <button type="button" class="review-action quiet-button" onclick={() => void exportDraft()}
+            >Export draft</button>
+          <button
+            type="button"
+            class="review-action quiet-button"
+            onclick={() => applyEditorEvent({ type: "keep-editing" })}>Keep editing</button>
+        </span>
       </p>
     {/if}
     {#if diagnostic && (!conflict || editorState.status === "error")}
       <p class="error" role="alert" data-code={diagnosticCode}>
         {diagnostic}
-        {#if loadFailed}<button type="button" onclick={() => void load()}>Retry opening map</button>{/if}
+        {#if loadFailed}
+          <span class="recovery-actions">
+            <button type="button" class="review-action primary-button" onclick={() => void load()}
+              >Retry opening map</button>
+          </span>
+        {/if}
       </p>
     {/if}
     {#if pinsFailed && !loadFailed}
@@ -6505,6 +6517,12 @@ onMount(() => {
 }
 .navigation-notice button:hover {
   border-color: var(--accent);
+}
+.recovery-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
 }
 .hint,
 .error {

@@ -47,7 +47,12 @@ async function compare(next: string) {
         <strong>{name ? name + " · " : ""}{snapshotChangeLabel(item)}</strong>
         {#if item.startsWith("entities/")}<small>{item}</small>{/if}
       </div>
-      <button class="quiet-button" {disabled} aria-expanded={path === item} onclick={() => void compare(item)}>
+      <button
+        type="button"
+        class="review-action quiet-button"
+        {disabled}
+        aria-expanded={path === item}
+        onclick={() => void compare(item)}>
         {path === item ? "Close" : "Compare"}
       </button>
     </div>
@@ -60,21 +65,30 @@ async function compare(next: string) {
           <div>
             <strong>Current branch</strong>
             <pre dir="auto">{review.current}</pre>
-            <button class="quiet-button" {disabled} onclick={() => resolve(item, token, "current")}
-              >Use current…</button>
+            <button
+              type="button"
+              class="review-action quiet-button"
+              {disabled}
+              onclick={() => resolve(item, token, "current")}>Use current…</button>
           </div>
           <div>
             <strong>Incoming branch</strong>
             <pre dir="auto">{review.incoming}</pre>
-            <button class="quiet-button" {disabled} onclick={() => resolve(item, token, "incoming")}
-              >Use incoming…</button>
+            <button
+              type="button"
+              class="review-action quiet-button"
+              {disabled}
+              onclick={() => resolve(item, token, "incoming")}>Use incoming…</button>
           </div>
         </div>
         <details>
           <summary>Working file on disk</summary>
           <pre dir="auto">{review.working}</pre>
-          <button class="quiet-button" {disabled} onclick={() => resolve(item, token, "working")}
-            >Use working file…</button>
+          <button
+            type="button"
+            class="review-action quiet-button"
+            {disabled}
+            onclick={() => resolve(item, token, "working")}>Use working file…</button>
         </details>
       {:else}
         <p role="status">Loading versions…</p>
@@ -95,9 +109,14 @@ async function compare(next: string) {
 }
 .row {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
+}
+.row > div {
+  flex: 1 1 12rem;
+  min-width: 0;
 }
 small,
 p {

@@ -7,4 +7,5 @@ export { mockIPC } from "@tauri-apps/api/mocks";
 export { default as DialogHost } from "../src/lib/DialogHost.svelte";
 export { saveDiscardDialog } from "../src/lib/dialogs.svelte";
 export { default as MapEditor } from "../src/lib/maps/native-vector/NativeVectorMapEditor.svelte";
+export { default as DetachPhysicalLayerDialog } from "../src/lib/maps/physical/DetachPhysicalLayerDialog.svelte";
 export { NativeVectorSession } from "../src/lib/maps/native-vector/session";

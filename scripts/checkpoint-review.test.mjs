@@ -4,6 +4,7 @@ import { pathToFileURL } from "node:url";
 import { Window } from "happy-dom";
 import { build } from "vite";
 import { svelte } from "@sveltejs/vite-plugin-svelte";
+import { checkReviewActions, loadReviewStyles } from "./review-actions.mjs";
 
 const root = resolve(import.meta.dirname, "..");
 const outDir = resolve(root, "node_modules/.cache/checkpoint-review");
@@ -15,18 +16,31 @@ await build({
   resolve: { alias: { $lib: resolve(root, "src/lib") } },
   build: {
     outDir,
-    lib: { entry: resolve(root, "scripts/checkpoint-review-entry.ts"), formats: ["es"], fileName: () => "dialog.js" },
+    lib: {
+      entry: resolve(root, "scripts/checkpoint-review-entry.ts"),
+      formats: ["es"],
+      fileName: () => "dialog.js",
+      cssFileName: "dialog",
+    },
   },
 });
 const window = new Window();
 const { document } = window;
+await loadReviewStyles(document, resolve(outDir, "dialog.css"));
 Object.assign(globalThis, { window, document });
 for (const key of Object.getOwnPropertyNames(window)) {
   if (!(key in globalThis)) Object.defineProperty(globalThis, key, { configurable: true, get: () => window[key] });
 }
-const { mount, unmount, flushSync, CheckpointReviewDialog, ProjectCenter, dialogState, resolveDialog } = await import(
-  pathToFileURL(resolve(outDir, "dialog.js")).href
-);
+const {
+  mount,
+  unmount,
+  flushSync,
+  CheckpointReviewDialog,
+  SchemaImpactReview,
+  ProjectCenter,
+  dialogState,
+  resolveDialog,
+} = await import(pathToFileURL(resolve(outDir, "dialog.js")).href);
 
 const choices = [];
 const review = {
@@ -57,10 +71,14 @@ for (const [label, choice] of [
   ["Use portable files", "external"],
 ]) {
   const app = render(review);
+  button(label).focus();
+  assert.equal(window.getComputedStyle(button(label)).outlineStyle, "solid");
+  checkReviewActions(document, "Cancel", "Use portable files", "Keep local");
   assert.match(document.body.textContent, /My pending draft/);
   assert.equal(document.querySelector("pre b"), null);
   assert.match(document.body.textContent, /<b>External<\/b>/);
   click(label);
+  checkReviewActions(document, "Back", "Save both and apply");
   click("Back");
   assert.equal(choices.length, 0);
   click(label);
@@ -70,10 +88,33 @@ for (const [label, choice] of [
 }
 const blocked = render({ ...review, externalError: "Missing asset" });
 assert.equal(button("Use portable files").disabled, true);
+checkReviewActions(document, "Use portable files");
 click("Cancel");
 assert.deepEqual(choices, [null]);
 await unmount(blocked);
 console.log("Checkpoint review choices, confirmation, cancellation and invalid external files passed");
+
+for (const ok of [true, false]) {
+  const preview = {
+    ok,
+    changeKind: "additive",
+    unresolvedTypeRemovals: [],
+    errors: [],
+    warnings: [],
+    affectedTypes: [],
+    affectedFields: [],
+    affectedTemplates: [],
+    compatibilityNotes: [],
+  };
+  const app = mount(SchemaImpactReview, {
+    target: document.body,
+    props: { preview, onCancel: () => {}, onConfirm: () => {} },
+  });
+  flushSync();
+  assert.equal(button("Confirm save").disabled, !ok);
+  checkReviewActions(document, "Cancel", "Confirm save");
+  await unmount(app);
+}
 
 for (const outcome of ["cancelled", "failed", "restored"]) {
   const center = mount(ProjectCenter, {

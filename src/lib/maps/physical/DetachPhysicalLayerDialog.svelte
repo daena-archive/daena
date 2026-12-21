@@ -97,9 +97,11 @@ function trapFocus(event: KeyboardEvent) {
     {:else}<p>Entire layer ({totalSourceLayerFeatureCount})</p>{/if}
     {#if error}<p class="error" role="alert">{error}</p>{/if}
     <div class="actions">
-      <button type="button" disabled={busy} onclick={oncancel}>Cancel</button><button
+      <button type="button" class="review-action quiet-button" disabled={busy} onclick={oncancel}>Cancel</button>
+      <button
         bind:this={confirmButton}
         type="button"
+        class="review-action primary-button"
         disabled={busy}
         onclick={() => onconfirm(scope)}>Detach snapshot</button>
     </div>
@@ -137,7 +139,11 @@ label {
   align-items: center;
 }
 .actions {
+  --surface: #20374b;
+  --line-strong: #527088;
+  --ink: #f7f0e5;
   display: flex;
+  flex-wrap: wrap;
   justify-content: end;
   gap: 0.6rem;
 }

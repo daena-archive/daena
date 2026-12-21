@@ -6,6 +6,7 @@ import { pathToFileURL } from "node:url";
 import { Window } from "happy-dom";
 import { build } from "vite";
 import { svelte } from "@sveltejs/vite-plugin-svelte";
+import { checkReviewActions, loadReviewStyles } from "./review-actions.mjs";
 
 const source = await readFile(new URL("../src/lib/GitSettingsPanel.svelte", import.meta.url), "utf8");
 
@@ -67,9 +68,7 @@ await build({
 });
 const window = new Window();
 const { document } = window;
-const styles = document.createElement("style");
-styles.textContent = await readFile(resolve(outDir, "panel.css"), "utf8");
-document.head.append(styles);
+const styles = await loadReviewStyles(document, resolve(outDir, "panel.css"));
 function checkReaderButtons() {
   const buttons = document.querySelectorAll("dialog .quiet-button");
   assert.ok(buttons.length >= 4);
@@ -158,7 +157,9 @@ async function click(label) {
 await settle();
 assert.deepEqual(calls, [], "do not flush a conflicted checkout for a staging preview");
 assert.match(document.body.textContent, /Coast · Document/);
+checkReviewActions(document, "Compare");
 await click("Compare");
+checkReviewActions(document, "Close", "Use current…", "Use incoming…", "Use working file…");
 assert.match(document.body.textContent, /Local coast/);
 assert.match(document.body.textContent, /<b>Incoming coast<\/b>/);
 assert.equal(document.querySelector("pre b"), null);

@@ -3,9 +3,9 @@
 The goal is for an independent developer to publish a useful extension and
 for a writer to discover it, understand its access, use it across editing
 sessions and remove it without losing work. E1 has macOS results and open
-checks. E2 has local tooling and desktop evidence. E3 has a desktop
-implementation with fixture-based discovery checks. E4 has local registry and
-desktop checks. Live publication remains open. E5 follows that rollout.
+checks. E2 has local tooling and desktop evidence. E3–E5 have macOS
+results from the live GitHub registry. Keep the remaining platform,
+recovery, npm distribution and registry operations checks open.
 
 The [platform contract](../plugins/PLUGIN_PLATFORM.md), [SDK guide](../plugins/PLUGIN_SDK.md),
 [registry design](../plugins/PLUGIN_REGISTRY.md) and
@@ -24,10 +24,11 @@ parts of Daena and returns to unfinished work.
 
 ### Reference extension — Continuity Tracker
 
-The standalone reference workspace is `../continuity-tracker` relative to
-the Daena repository. It uses packed SDK and CLI dependencies and has its
-own build and tests. The two archives in its `dist/` directory use a local,
-unregistered test key. Neither release is published.
+The [standalone reference workspace](https://github.com/daena-archive/continuity-tracker)
+is `../continuity-tracker` relative to Daena. It uses packed SDK, CLI and
+test host dependencies and has its own build and tests. E1 used an example
+publisher and a local key. The [published versions](#e5--prove-the-complete-publishing-and-installation-flow)
+use a separate registered identity and cannot access the example ID’s records.
 
 A writer notices that Mara crosses a bridge in a chapter set after its
 destruction. They want to keep writing now and resolve the contradiction
@@ -147,18 +148,22 @@ grants, and disabling allowed code removal. The example archives, contract
 fixtures, plugin suite, type checks and frontend build passed.
 
 **Registry handoff.** The [registry repository](../plugins/PLUGIN_REGISTRY.md#registry-repository-layout)
-owns the compiler and its output tests. The local workflow checks include a
-registered publisher and assert the emitted trust and catalog files. After
-the registry changes land, verify both GitHub workflows and Pages publication
-using the [operations checklist](plugin-registry.md). Local tests cannot
-establish deployed behavior. Keep live release discovery in E4 and
-cross-platform lifecycle checks in E1.
+owns the compiler and its output tests. The [operations checklist](plugin-registry.md)
+tracks remaining publication and policy checks. Cross-platform lifecycle
+checks remain in E1.
+
+**npm distribution.** The public 0.1.0 tarballs predate the record and
+relationship SDK helpers, CLI signing and scaffolding changes, and test
+host record support used by the reference workspace. The CLI and test host
+both pin the SDK version. Release the three packages together with matching
+pins, then verify a clean consumer can build, sign and test the tracker
+without vendored tarballs. Keep the source checkout instructions until then.
 
 ## E3 — Make Extensions accessible and understandable
 
 The [administration contract](../plugins/PLUGIN_PLATFORM.md#12-user-experience-and-administration)
-defines the desktop behavior. Keep using discovery and update fixtures
-until E4 supplies live release metadata.
+defines the desktop behavior. Keep the multi-extension discovery fixtures
+for ranking, missing counts and compatibility cases absent from the live feed.
 
 | Surface   | What the user should be able to do                                                                                                                                                                             |
 | --------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -230,8 +235,8 @@ frontend tests, type checks and `rtk deno task build`.
   counts, incompatible and installed versions, release notes and a long
   unbroken name. A 200% panel zoom check covered narrow layout and focus.
 - Keep full-window zoom, spoken screen reader announcements and other
-  desktop platforms open for accessibility testing. Recheck discovery,
-  registered-key review and updates against a published release in E4.
+  desktop platforms open for accessibility testing. E5 covers discovery,
+  registered-key review and updates against published releases.
 
 ## E4 — Publish a useful GitHub registry
 
@@ -304,10 +309,10 @@ real CLI-signed archives. Discover ranked Continuity Tracker first with
 opened, the registered-key warning appeared for Crossing Notes and
 cancellation discarded the temporary download.
 
-**Still open.** Verify the deployed workflows and the three Pages files.
-Repeat browsing, review and updates with a live signed GitHub Release.
-Keep the reference extension’s public registration and two-project install
-in E5. A simulated release cannot verify repository control or Pages delivery.
+The deployed registry published an empty catalog before registration,
+then a matching trust snapshot, catalog and metadata after the reviewed PR.
+See E5 for the desktop release checks and the [operations checklist](plugin-registry.md)
+for branch protection, scheduled publication and outage testing.
 
 ## E5 — Prove the complete publishing and installation flow
 
@@ -318,6 +323,49 @@ and use it in two disposable projects. Repeat E1 with saved issues. Publish
 the second version without a registry PR and verify discovery, declined and
 accepted permission changes, recovery and removal. Record remaining platform
 gaps and fix blocking issues before declaring the flow ready.
+
+### Live verification on macOS
+
+The [registration PR](https://github.com/daena-archive/plugin-registry/pull/1)
+registered `com.github.daena-archive.continuity` under the GitHub organization’s
+publisher key. The extension was built outside Daena from a clean npm install
+using the repository’s vendored tarballs. Both public assets matched the
+locally signed archives. The second release needed no registration change.
+
+- **Discover and install.** A clean Tauri profile fetched
+  [v1.0.0](https://github.com/daena-archive/continuity-tracker/releases/tag/v1.0.0)
+  from Pages and GitHub Releases. The sole listing appeared first in
+  **Most downloaded** with source and tag links, compatibility and notes.
+  Review identified the registered key and focused Cancel. Cancel returned
+  focus to Review. Installation left the tracker disabled until enabled.
+- **Save and update.** StoryA retained a two-entry issue after restart.
+  Two entries named Mara had distinct IDs and the issue could be relinked.
+  After [v1.1.0](https://github.com/daena-archive/continuity-tracker/releases/tag/v1.1.0)
+  appeared, installing the package left 1.0.0 active. Declining the extra
+  permission still allowed edits. Accepting showed the direct relationship.
+  StoryB started disabled and empty, then saved a separate issue. Rollback
+  in StoryA retained a resolution made in 1.1.0 and allowed reopening.
+- **Remove and reinstall.** StoryB’s use blocked removing 1.1.0 from StoryA.
+  Disabling and uninstalling 1.0.0 kept the records. Reinstalling that file
+  left the newer installed version selected for enablement. The issue,
+  links and note survived. Linked-entry and status filters worked.
+- **Editing failures.** On a rebuilt copy, two live webviews detected a
+  conflicting edit and preserved the second draft for comparison. Renaming
+  and deleting an entry retained its ID and note. Removing write access
+  left the failed edit recoverable in the open view. Retry succeeded when
+  access was restored.
+- **Recovery.** A portable copy rebuilt without `.daena/`. Restoring the
+  pre-update backup recovered 1.0.0 and its issue. Neither copy inherited
+  grants. A separate local migration fixture advanced the data version
+  and blocked unsafe rollback. Restoring its pre-migration backup recovered
+  1.1.0. Incorrect deletion confirmation failed. Confirmed deletion removed
+  the tracker records and the backup restored them in another copy.
+
+**Remaining checks.** Repeat the live flow on Windows and Linux. Keep the
+E1 draft-loss, interrupted-save and network-disabled checks open. A single
+live extension cannot demonstrate ordering among multiple publishers.
+Use the E4 fixtures for that case and verify the order against live counts
+once another publisher registers.
 
 ## Deferred decisions
 

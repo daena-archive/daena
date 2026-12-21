@@ -351,7 +351,7 @@ the broker permits the operation.
 | `document.read` / `document.write`                | Read or create/update entity documents.                                                                     |
 | `field.read:self` / `field.write:self`            | Read or write fields in owned namespaces.                                                                   |
 | `field.read:shared`                               | Read fields explicitly shared by another plugin.                                                            |
-| `record.read:self` / `record.write:self`          | List or change records in collections declared by this plugin.                                              |
+| `record.read:self` / `record.write:self`          | List or change records in declared collections. Read access also permits local [draft recovery](#recovering-unfinished-edits).                                              |
 | `relationship.read` / `relationship.write`        | Read or create relationships.                                                                               |
 | `asset.read:self`                                 | Read metadata for plugin-owned assets.                                                                      |
 | `asset.read:shared`                               | Read project-visible assets (`referenceScope = project`) owned by another entity/namespace when authorized. |
@@ -700,6 +700,35 @@ packages still install only with explicit consent. Publisher signatures never
 grant capabilities. See [registry policy](./PLUGIN_REGISTRY.md) for
 registration, key rotation and revocation.
 
+### Recovering unfinished edits
+
+Check `(await client.bootstrap()).optionalFeatures.includes("drafts@1")`
+before offering recovery. With SDK 0.2.0, use the public `client.call`
+transport. The workspace SDK also has `listDrafts` and `changeDraft` helpers.
+The [host limits and scope](PLUGIN_PLATFORM.md#local-recovery-copies)
+apply even when several views are open.
+
+```js
+const drafts = await client.call("draft.list", {});
+const copy = await client.call("draft.change", {
+  id: crypto.randomUUID(),
+  expectedRevision: "",
+  value: { issueId, baseRevision, note, requestId },
+});
+// For later edits, pass copy.id and copy.revision. Keep the returned revision.
+// After a successful save or explicit discard, remove that exact revision.
+await client.call("draft.change", {
+  id: copy.id, expectedRevision: copy.revision, value: null,
+});
+```
+
+Serialize writes per draft. Only announce recovery after acknowledgement.
+Keep the edit visible if the host rejects a write. On conflict, reload
+the copies and preserve both edits. Before submitting a project change,
+keep its exact payload and request ID in the recovery copy. On reopen,
+check for an already committed change. Retry an unchanged attempt with
+its original ID and base revision. A new edit needs a fresh request ID.
+
 ## 12. Upgrade, rollback, and removal
 
 After testing the first version, add the issue collection and UI, run the
@@ -709,10 +738,10 @@ Install that file while 0.1.0 is enabled. Decline the update once and
 check that the original view still works. Then accept it and test the
 new permissions.
 
-When a save fails, leave the view open. Compare conflicting edits or restore
-write access and retry. Copy the draft before closing the view, disabling
-the extension or changing versions. An in-memory draft cannot survive
-webview destruction.
+When a save fails, compare conflicting edits or restore write access and
+retry. Without an acknowledged recovery copy, keep the view open or copy
+the text first. Save before changing versions because recovery copies are
+bound to the current package.
 
 In **Project → Extensions**, enable the extension in the current project
 before updating or rolling back.

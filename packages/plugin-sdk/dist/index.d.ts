@@ -1,4 +1,4 @@
-import type { EntityRecord, Event, Migration, MigrationAuthoringOptions, MigrationOperation, PluginManifest, PluginRpcError, PluginAppearance, PluginBootstrap, Service, MutationOptions, AiRequestStartPayload, AiRequestIdPayload, AssetMetadataUpdatePayload, AssetDeletePayload, AssetUploadBeginPayload, EntityPageRecord, EntityQueryPayload, RecordCreatePayload, RecordDeletePayload, RecordListPayload, RecordUpdatePayload, RelationshipRecord } from "./generated.js";
+import type { EntityRecord, Event, Migration, MigrationAuthoringOptions, MigrationOperation, PluginManifest, PluginRpcError, PluginAppearance, PluginBootstrap, Service, MutationOptions, AiRequestStartPayload, AiRequestIdPayload, AssetMetadataUpdatePayload, AssetDeletePayload, AssetUploadBeginPayload, EntityPageRecord, EntityQueryPayload, DraftChangePayload, RecordCreatePayload, RecordDeletePayload, RecordListPayload, RecordUpdatePayload, RelationshipRecord } from "./generated.js";
 export * from "./generated.js";
 export type { MetadataFieldDefinition } from "./generated.js";
 export * from "./maps.js";
@@ -33,6 +33,11 @@ export interface PluginRecord<T = unknown> {
     revision: string;
 }
 type RequestOptions = Pick<MutationOptions, "requestId">;
+export interface PluginDraft<T = unknown> {
+    id: string;
+    revision: string;
+    value: T;
+}
 export interface PluginRpcClient {
     call<T>(method: string, payload: unknown, requestId?: string): Promise<T>;
     bootstrap(): Promise<PluginBootstrap>;
@@ -43,6 +48,12 @@ export interface PluginRpcClient {
     createEntity(name: string, entityType?: string, options?: MutationOptions): Promise<EntityRecord>;
     updateEntity(id: string, name?: string, entityType?: string | null, options?: MutationOptions): Promise<EntityRecord>;
     deleteEntity(id: string, options?: MutationOptions): Promise<void>;
+    /** Requires the drafts@1 bootstrap feature. Recovery copies are local to this project and package. */
+    listDrafts<T = unknown>(): Promise<PluginDraft<T>[]>;
+    /** Use an empty revision to create, the returned revision to replace and null to discard. */
+    changeDraft<T>(input: DraftChangePayload & {
+        value: T | null;
+    }): Promise<PluginDraft<T> | null>;
     listRecords<T = unknown>(input: RecordListPayload): Promise<PluginRecord<T>[]>;
     createRecord<T>(input: RecordCreatePayload & {
         value: T;

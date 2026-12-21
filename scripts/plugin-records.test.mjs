@@ -30,6 +30,15 @@ const input = {
   value: { name: "Mara crossed the bridge", links: ["mara", "bridge"], status: "open" },
 };
 const check = (code) => (e) => e instanceof PluginRpcException && e.code === code;
+const reader = new FakePluginHost({ manifest, grants: ["record.read:self"] });
+const edit = { id: "a", expectedRevision: "", value: input };
+const copyDraft = await reader.client().changeDraft(edit);
+assert.deepEqual(await reader.client().listDrafts(), [copyDraft]);
+await assert.rejects(reader.client().changeDraft(edit), check("revision-conflict"));
+assert.deepEqual(await reader.client().listRecords({ collection }), []);
+await reader.client().changeDraft({ ...edit, expectedRevision: copyDraft.revision, value: null });
+assert.deepEqual(await reader.client().listDrafts(), []);
+await assert.rejects(new FakePluginHost({ manifest, grants: [] }).client().listDrafts(), check("capability-denied"));
 const request = { requestId: crypto.randomUUID() };
 const issue = await first.createRecord(input, request);
 assert.equal(issue.moduleId, manifest.id);

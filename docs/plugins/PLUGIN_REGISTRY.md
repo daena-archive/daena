@@ -96,8 +96,16 @@ signing **public key**, not `keyId` alone. The index may also list revoked
 package digests and plugin identities. Publisher-wide key revocation is an
 entry with publisher and no public key.
 
-Unsigned local packages with explicit consent remain allowed. A registry
-listing does not forbid local unsigned install.
+A valid local signature from an unregistered publisher is shown as signed
+with unconfirmed identity. The user can review and install the file.
+Refreshing unrelated publisher keys leaves this review and installed code
+usable on restart. A signature claiming a registered publisher must match
+one of that publisher’s pinned keys. Invalid signatures and revoked keys,
+package IDs, versions or digests are rejected in either workflow.
+
+Unsigned local files require explicit consent. Discover downloads always
+require a registered signature and an exact match to the selected listing.
+If the trust status changes between review and install, review again.
 
 ### 6. GitHub Pages distributes the snapshots
 

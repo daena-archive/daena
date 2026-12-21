@@ -97,6 +97,8 @@ export interface AssetUploadBeginPayload { entityId: string; expectedRevision: s
 export interface AssetUploadCommitPayload { contentHash: string; handle: string }
 export interface DocumentListPayload { entityId: string }
 export interface DocumentSavePayload { body: string; entityId: string; expectedRevision: string; format?: string | null }
+export interface DraftChangePayload { expectedRevision: string; id: string; value: unknown }
+export type DraftListPayload = Record<string, unknown>;
 export interface EntityCreatePayload { document?: EntityCreateDocument | null; fields?: EntityCreateField[]; name: string; relationships?: EntityCreateRelationship[]; type?: string | null }
 export interface EntityDeletePayload { expectedRevision: string; id: string }
 export interface EntityGetPayload { id: string }
@@ -166,6 +168,8 @@ export interface BrokerMethodPayloads {
   "asset.upload.commit": AssetUploadCommitPayload;
   "document.list": DocumentListPayload;
   "document.save": DocumentSavePayload;
+  "draft.change": DraftChangePayload;
+  "draft.list": DraftListPayload;
   "entity.create": EntityCreatePayload;
   "entity.delete": EntityDeletePayload;
   "entity.get": EntityGetPayload;

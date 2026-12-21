@@ -4,8 +4,8 @@ The goal is for an independent developer to publish a useful extension and
 for a writer to discover it, understand its access, use it across editing
 sessions and remove it without losing work. E1 has macOS results and open
 checks. E2 has local tooling and desktop evidence. E3–E5 have macOS
-results from the live GitHub registry. Keep the remaining platform,
-recovery and registry operations checks open.
+results from the live GitHub registry. E6 covers reliability, E7 covers
+registry operations and E8 covers release qualification.
 
 The [platform contract](../plugins/PLUGIN_PLATFORM.md), [SDK guide](../plugins/PLUGIN_SDK.md),
 [registry design](../plugins/PLUGIN_REGISTRY.md) and
@@ -25,8 +25,8 @@ parts of Daena and returns to unfinished work.
 ### Reference extension — Continuity Tracker
 
 The [standalone reference workspace](https://github.com/daena-archive/continuity-tracker)
-is `../continuity-tracker` relative to Daena. It uses packed SDK, CLI and
-test host dependencies and has its own build and tests. E1 used an example
+is `../continuity-tracker` relative to Daena. It uses version `0.2.0` of the
+SDK, CLI and test host from npm and has its own build and tests. E1 used an example
 publisher and a local key. The [published versions](#e5--prove-the-complete-publishing-and-installation-flow)
 use a separate registered identity and cannot access the example ID’s records.
 
@@ -114,20 +114,12 @@ edits and recovery.
   deletion confirmation was refused. Confirmed deletion created a backup
   and removed the tracker records.
 
-**E1 remains open** for the following checks.
-
-- Revoke `record.write:self`, edit, save, then close the tracker tab and
-  reopen it. The tracker blocks switching issues with a dirty draft, but
-  the SDK has no way to tell the shell to warn before destroying the view.
-  In-memory edits can be lost. Provide a way to warn on user navigation or
-  recover the draft within the same project. Verify isolation across projects
-  and respect forced shutdown and permission revocation.
-- Interrupt a save in flight and reopen the project. Check for a single
-  committed change or a visible failure with a recoverable draft. Repeat
-  install and restart with networking disabled. Local packages worked
-  without registry access, but the machine was online.
-- Repeat the desktop scenarios on Windows and Linux, including the native
-  picker, webview teardown and backup recovery.
+**Remaining checks.** [E6](#e6--protect-drafts-and-local-installation)
+covers losing in-memory edits on navigation, write denial, forced shutdown
+and interrupted saves. Local packages worked without registry access while
+the machine was online. [E8](#e8--qualify-the-desktop-release) covers
+network-disabled installation and restart and the native picker, webview
+teardown and backup recovery on Windows and Linux.
 
 ## E2 — Bring author tooling and documentation into agreement
 
@@ -362,11 +354,87 @@ The tracker now uses the npm lockfile and requires no local tarballs.
   1.1.0. Incorrect deletion confirmation failed. Confirmed deletion removed
   the tracker records and the backup restored them in another copy.
 
-**Remaining checks.** Repeat the live flow on Windows and Linux. Keep the
-E1 draft-loss, interrupted-save and network-disabled checks open. A single
+**Remaining checks.** Repeat the live flow on Windows and Linux. See E6 for
+recovery and E8 for network-disabled checks. A single
 live extension cannot demonstrate ordering among multiple publishers.
 Use the E4 fixtures for that case and verify the order against live counts
 once another publisher registers.
+
+## E6 — Protect drafts and local installation
+
+A writer who closes an extension after a failed save must be able to
+recover the edit in the same project. Give sandboxed views a bounded,
+host-managed recovery store independent of project writes. Preserve the
+record ID, base revision and request ID across interruption. Make recovery
+visible, distinguish it from a committed save and support explicit discard.
+Never require a response from extension code before forced shutdown.
+
+- Revoke write access, edit, fail to save and close the view. Reopen the
+  project, recover the draft, restore access and retry. Verify a second
+  project and concurrent views cannot overwrite the first draft. Check
+  conflict comparison, discard, permission withdrawal and data deletion.
+- Interrupt a save on either side of commit. Reopen to one committed change
+  or a recoverable edit. A retry must never create another issue.
+- Review a signed local package from an unregistered publisher before and
+  after refreshing Discover. Install, restart and reopen it. Verify the
+  unconfirmed signer warning, reject mismatched registered keys and
+  revocations, and require a registered key for catalog downloads.
+
+### E6 desktop evidence and remaining checks
+
+The [recovery contract](../plugins/PLUGIN_PLATFORM.md#local-recovery-copies)
+is opt-in for extension authors. Continuity Tracker 1.2.0 is a development
+build using the public SDK 0.2.0 transport. Its published predecessors
+still hold drafts in memory. Wait for confirmation of the local copy
+before leaving. Recovery requires the same project database and package.
+
+- **macOS desktop.** A temporary signed build in an isolated Tauri profile
+  retained a denied edit across webview destruction, project close and app
+  restart. The second project showed no draft. Restoring write access and
+  retrying produced one issue. Discard returned to the saved note.
+  Confirmed data deletion cleared a separate project’s draft.
+- **Interruption.** A test build paused before dispatch and after commit.
+  Closing and reopening the project recovered the pending creation for
+  retry and recognized the committed update without another write.
+  Automated checks cover withdrawn read access.
+- **Concurrent edits.** Two native views resumed the same draft and edited
+  it differently. Both copies survived project close. Saving one and opening
+  the other showed the conflict and both notes. Loading the saved version
+  discarded only the selected draft.
+- **Local trust.** The desktop reviewed an unregistered signature as
+  unconfirmed before and after a live catalog refresh. The installed
+  extension loaded on restart. A second unregistered local install worked
+  with the populated snapshot. A registered publisher with the wrong key
+  was refused. [Registry policy](../plugins/PLUGIN_REGISTRY.md#5-keys-and-revocation-use-the-host-snapshot-model)
+  governs catalog downloads and revocation.
+
+Repeat these checks in the packaged app under E8. Exercise closing during
+an outstanding local copy and an abrupt process interruption during a
+project write. The controlled pauses tested the two sides of commit.
+
+## E7 — Enforce registry operations
+
+Before accepting external registrations, complete the
+[registry operations checklist](plugin-registry.md). Verify effective
+branch protection, required review and validation, and no force pushes.
+Observe scheduled deployment and compare cumulative downloads. Exercise a
+discovery outage and recovery in a disposable deployment, including fresh
+revocations with cached listings. Preserve publisher ownership review.
+
+## E8 — Qualify the desktop release
+
+After E6 and E7, repeat E1 and E5 on packaged builds for each supported
+platform. Record results separately for macOS, Windows and Linux.
+
+- Exercise the native picker, isolation, teardown, save interruption,
+  upgrades, rollback and backup recovery. Install and restart offline
+  with networking disabled.
+- Complete the [E3 exit check](#e3-desktop-evidence-and-remaining-checks)
+  with keyboard-only navigation, spoken screen reader output and 200%
+  full-window zoom.
+- Audit the [platform release requirements](../plugins/PLUGIN_PLATFORM.md#test-and-release-requirements),
+  including fuzz and concurrency coverage. Keep multi-publisher sorting
+  fixtures and check live ranking when a second publisher registers.
 
 ## Deferred decisions
 

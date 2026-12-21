@@ -90,7 +90,7 @@ const CAPABILITY_DESCRIPTIONS: Record<string, string> = {
   "field.read:self": "Read values in fields added by this extension.",
   "field.read:shared": "Read fields other extensions have shared.",
   "field.write:self": "Change values in fields added by this extension.",
-  "record.read:self": "Read records saved by this extension.",
+  "record.read:self": "Read its records and keep local recovery copies of unfinished edits on this device.",
   "record.write:self": "Create, edit or delete this extension’s own records.",
   "relationship.read": "See links between entries.",
   "relationship.write": "Create or remove links between project entries.",

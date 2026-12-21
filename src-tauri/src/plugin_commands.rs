@@ -343,10 +343,12 @@ pub(super) async fn plugin_delete_data(
         close_plugin_webview(&app, &plugin_id);
         project.set_module_enabled(plugin_id.clone(), false)?;
         let backup = project.delete_plugin_data(&plugin_id, &confirmation)?;
-        plugins
+        let mut host = plugins
             .lock()
-            .map_err(|_| CoreError::Conflict("plugin host lock poisoned".into()))?
-            .clear_project_usage(&project_id, &plugin_id)
+            .map_err(|_| CoreError::Conflict("plugin host lock poisoned".into()))?;
+        host.clear_project_drafts(&project_id, &plugin_id)
+            .map_err(|error| CoreError::Conflict(error.to_string()))?;
+        host.clear_project_usage(&project_id, &plugin_id)
             .map_err(|error| CoreError::Conflict(error.to_string()))?;
         Ok(backup)
     })

@@ -3480,3 +3480,82 @@ fn service_dispatch_enforces_in_flight_cap() {
         assert!(handle.join().unwrap().is_ok());
     }
 }
+
+#[test]
+fn recovery_drafts_follow_live_read_access_and_survive_denied_writes() {
+    use serde_json::json;
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = PluginHost::new();
+    host.state_path = Some(dir.path().join("state.json"));
+    let id = "com.example.drafts";
+    let mut manifest = manifest(id, "drafts");
+    manifest.capabilities = vec![
+        "record.read:self".into(),
+        "record.write:self".into(),
+        "entity.read".into(),
+    ];
+    let declared = manifest.capabilities.clone();
+    host.catalog
+        .insert_for_test(CatalogEntry {
+            manifest,
+            package_root: PathBuf::new(),
+            digest: "a".repeat(64),
+            embedded_wasm: None,
+        })
+        .unwrap();
+    let grant = |host: &mut PluginHost, n: usize| {
+        host.grants
+            .set(
+                "project",
+                id,
+                &declared,
+                declared[..n].iter().cloned().collect(),
+            )
+            .unwrap();
+    };
+    grant(&mut host, 3);
+    let session = host.bootstrap(id, "project", "view").unwrap();
+    let mut write = RpcRequest {
+        rpc_version: RPC_VERSION,
+        session_id: session.id,
+        request_id: "copy".into(),
+        method: "draft.change".into(),
+        payload: json!({"id":"one","expectedRevision":"","value":{"note":"private"}}),
+    };
+    let list = RpcRequest {
+        method: "draft.list".into(),
+        payload: json!({}),
+        ..write.clone()
+    };
+    let copy = host.draft_rpc("view", &write, "db").unwrap();
+    assert!(host.draft_rpc("view", &write, "db").is_err());
+    assert!(host.draft_rpc("second", &list, "db").is_err());
+    assert_eq!(host.draft_rpc("view", &list, "new-db").unwrap(), json!([]));
+    grant(&mut host, 0);
+    assert!(host.draft_rpc("view", &list, "db").is_err());
+    grant(&mut host, 1);
+    assert_eq!(host.draft_rpc("view", &list, "db").unwrap(), json!([]));
+    host.grants
+        .set(
+            "project",
+            id,
+            &declared,
+            ["record.read:self".into(), "entity.read".into()].into(),
+        )
+        .unwrap();
+    assert_eq!(host.draft_rpc("view", &list, "db").unwrap(), json!([copy]));
+    write.payload["expectedRevision"] = copy["revision"].clone();
+    write.payload["value"] = json!("x".repeat(16385));
+    assert!(host.draft_rpc("view", &write, "db").is_err());
+    write.payload["value"] = json!("keep");
+    let updated = host.draft_rpc("view", &write, "db").unwrap();
+    write.payload["value"] = json!(null);
+    assert!(host.draft_rpc("view", &write, "db").is_err());
+    write.payload["expectedRevision"] = updated["revision"].clone();
+    host.draft_rpc("view", &write, "db").unwrap();
+    assert_eq!(host.draft_rpc("view", &list, "db").unwrap(), json!([]));
+    write.payload = json!({"id":"two","expectedRevision":"","value":"again"});
+    host.draft_rpc("view", &write, "db").unwrap();
+    host.clear_project_drafts("project", id).unwrap();
+    assert_eq!(host.draft_rpc("view", &list, "db").unwrap(), json!([]));
+}

@@ -6648,7 +6648,7 @@ function panelId(group: ShellTabGroup) {
       <ExtensionDialog
         trigger={extensionTrigger}
         title={`Delete ${deleteTarget.name} data?`}
-        intro="Daena creates a backup, then deletes this extension’s fields, records, assets and settings in this project. The extension stays installed."
+        intro="Daena creates a backup, then deletes this extension’s fields, records, assets and settings in this project. Local drafts are also deleted and are excluded from the backup. The extension stays installed."
         cancel={() => (deleteTarget = null)}
         confirm={confirmDeleteData}
         busy={deleteBusy}

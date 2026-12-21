@@ -154,7 +154,7 @@ The initial capability vocabulary is:
 | `text.transfer`                      | Hand UTF-8 text too large for one event to the app in chunks. The app decides whether to save it.                       |
 | `search.query`                       | Query the core search service.                                                                                          |
 | `schema.overlay`                     | Contribute a project-owned schema overlay for the caller's namespaces.                                                  |
-| `record.read:self`                   | List records in collections declared by the caller, including project-scoped collections.                               |
+| `record.read:self`                   | List the caller’s records and manage its local [recovery copies](#local-recovery-copies).                               |
 | `record.write:self`                  | Create, update and delete records in those collections.                                                                 |
 | `ai.text.generate`                   | Request brokered unstructured text inference. Does not imply data or network grants.                                    |
 | `ai.text.generate-structured`        | Request brokered structured text inference. Does not imply data or network grants.                                      |
@@ -430,6 +430,30 @@ For example, the [Maps manifest](../../packages/modules/maps/manifest.json)
 sets `enabledForNewProjects` to `true` and keeps `enabledByDefault` at
 `false` so an older project without Maps stays that way.
 
+#### Local recovery copies
+
+Host API 1.2.0 adds the optional webview feature `drafts@1`. A sandboxed
+extension with `record.read:self` may keep unfinished edits on this device.
+This works after losing `record.write:self` so a denied save can be retried.
+Project mutations still require their usual write grants. The host checks
+the current session and grants on every call. A copy is accessible only
+with the grants held when it was written, except for `record.write:self`.
+
+The profile separates copies by project path and database epoch, extension
+ID and exact package digest. A different build, moved project or rebuilt
+database cannot resume the previous copy. Copies persist across webview
+teardown and restart. They are excluded from project checkpoints, backups
+and exports. Confirmed extension data deletion removes local copies for
+that project path and extension across builds.
+
+`draft.list` returns the accessible copies, newest first. `draft.change`
+creates, replaces or discards one copy with a revision check. Each scope
+holds up to eight copies with IDs of 1–128 UTF-8 bytes and JSON values up
+to 16 KiB each. Errors leave the previous copy intact. Acknowledgement
+means the local copy was replaced, without committing any project data.
+Views must surface failed writes. Shutdown never waits for extension code.
+See [author guidance](PLUGIN_SDK.md#recovering-unfinished-edits).
+
 ### 9. Data ownership, schemas, and migrations
 
 The core continues to own the database, entity graph, documents, relationships,
@@ -553,7 +577,10 @@ Cancel keeps the local file or discards the temporary download. The
 review uses the verified manifest even when a listing supplies a display
 name. A registered signing key identifies the publisher but cannot
 establish that the code is safe. For an unrecognized key the review
-explains that the signer cannot be confirmed. Unsigned files require
+explains that the signer cannot be confirmed. For local files this applies
+only to unregistered publishers. A registered publisher must sign with a
+matching key. See [verification rules](PLUGIN_REGISTRY.md#5-keys-and-revocation-use-the-host-snapshot-model).
+Unsigned files require
 **Install unsigned extension**. Invalid or revoked packages cannot proceed.
 A changed digest or trust status requires another review.
 
@@ -759,6 +786,7 @@ catalog. Its core entity and content methods include:
 entity.list  entity.query  entity.get  entity.create  entity.update  entity.delete
 document.list  document.save  entry.save
 field.read  field.list  field.set
+draft.list  draft.change
 relationship.list  relationship.create  relationship.delete
 asset.list  asset.register  asset.read.begin  asset.shared.read.begin  asset.shared.list
 asset.replace.begin  asset.replace.commit  asset.transfer.cancel

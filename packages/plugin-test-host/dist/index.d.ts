@@ -29,6 +29,7 @@ export declare class FakePluginHost implements PluginRpcTransport {
     private readonly records;
     private readonly relationships;
     private readonly committedRequests;
+    private readonly drafts;
     private readonly queues;
     private readonly subscriptions;
     private readonly services;

@@ -1340,7 +1340,8 @@ pub(super) fn plugin_protocol_response(
                             host_api: entry.manifest.host_api.clone(),
                             granted_capabilities: session.grants.iter().cloned().collect(),
                             optional_features: vec![
-                                daena_plugin_api::APPEARANCE_FEATURE.to_string()
+                                daena_plugin_api::APPEARANCE_FEATURE.to_string(),
+                                "drafts@1".to_string(),
                             ],
                             appearance: current_plugin_appearance(),
                             package_digest: entry.digest,
@@ -1430,6 +1431,24 @@ pub(super) fn plugin_protocol_response(
                 } else if request.method == "appearance.get" {
                     serde_json::to_value(current_plugin_appearance())
                         .map_err(|error| error.to_string())?
+                } else if matches!(request.method.as_str(), "draft.list" | "draft.change") {
+                    // Keep the project bound until the recovery operation finishes.
+                    let core_session = current_session(core)?;
+                    let core = core_session.core.lock().map_err(|_| "core lock poisoned")?;
+                    let project = core
+                        .project(AuthorityContext::plugin())
+                        .map_err(|e| e.to_string())?;
+                    if project
+                        .info()
+                        .is_none_or(|info| info.root != session.project_id)
+                    {
+                        return Err("Draft session is no longer active".into());
+                    }
+                    plugins
+                        .lock()
+                        .map_err(|_| "plugin host lock poisoned")?
+                        .draft_rpc(webview_label, &request, project.database_epoch())
+                        .map_err(|e| e.to_string())?
                 } else if request.method == "schema.list" {
                     // Core before plugin host, matching module_list_manifests.
                     let core_session = current_session(core)?;

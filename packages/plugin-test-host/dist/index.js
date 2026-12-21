@@ -35,6 +35,7 @@ export class FakePluginHost {
     records = new Map();
     relationships = new Map();
     committedRequests = new Map();
+    drafts = new Map();
     queues = new Map();
     subscriptions = new Set();
     services = new Map();
@@ -137,6 +138,25 @@ export class FakePluginHost {
                     case "entity.delete":
                         this.require("entity.delete");
                         return this.remove(payload);
+                    case "draft.list":
+                        this.require("record.read:self");
+                        return structuredClone([...this.drafts.values()].reverse());
+                    case "draft.change": {
+                        this.require("record.read:self");
+                        const { id, value, expectedRevision } = payload;
+                        const draft = this.drafts.get(id);
+                        if ((draft?.revision ?? "") !== expectedRevision || (!draft && value === null))
+                            throw failure("revision-conflict", "recovery copy changed");
+                        const bytes = (text) => new TextEncoder().encode(text).length;
+                        if (!id || bytes(id) > 128 || bytes(JSON.stringify(value)) > 16384 || (!draft && this.drafts.size >= 8))
+                            throw failure("payload.invalid", "draft recovery limits exceeded");
+                        this.drafts.delete(id);
+                        if (value === null)
+                            return null;
+                        const row = { id, value: structuredClone(value), revision: String(this.nextRevision++) };
+                        this.drafts.set(id, row);
+                        return structuredClone(row);
+                    }
                     case "record.list":
                     case "record.create":
                     case "record.update":
@@ -220,7 +240,7 @@ export class FakePluginHost {
             version: this.manifest.version,
             hostApi: this.manifest.hostApi,
             grantedCapabilities: [...this.grants].sort(),
-            optionalFeatures: [APPEARANCE_FEATURE],
+            optionalFeatures: [APPEARANCE_FEATURE, "drafts@1"],
             appearance: {
                 preference: "system",
                 resolved: "light",

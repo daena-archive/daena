@@ -30,8 +30,8 @@ pub use trust::{
 
 const SIGNATURE_FILE: &str = "signature.json";
 /// Host API version packages are checked against. Minor bumps add surface
-/// (1.1.0: the `accent-text` theme token); see ADR 0007.
-const HOST_API_VERSION: &str = "1.1.0";
+/// (1.1.0 added accent-text and 1.2.0 adds optional webview recovery drafts).
+const HOST_API_VERSION: &str = "1.2.0";
 pub const MAX_PLUGIN_ICON_SVG_BYTES: usize = 32 * 1024;
 type PackageFiles = Vec<(String, Vec<u8>)>;
 type PackageTree = (PackageFiles, BTreeSet<String>);
@@ -444,7 +444,7 @@ pub fn verify_archive_bytes(
         &manifest.publisher,
         &manifest.id,
         &manifest.version,
-        &policy.trust,
+        policy,
     )?;
     if !signed && !policy.allow_unsigned {
         return Err(PackageError(
@@ -568,7 +568,7 @@ fn verify_installed(
         &manifest.publisher,
         &manifest.id,
         &manifest.version,
-        &policy.trust,
+        policy,
     )?;
     if !signed && !policy.allow_unsigned {
         return Err(PackageError(
@@ -903,8 +903,9 @@ fn verify_signature(
     publisher: &str,
     plugin_id: &str,
     version: &str,
-    trust: &TrustSnapshot,
+    policy: &VerificationPolicy,
 ) -> Result<bool, PackageError> {
+    let trust = &policy.trust;
     if trust.digest_revoked(digest) {
         return Err(PackageError("package digest is revoked".into()));
     }
@@ -937,13 +938,17 @@ fn verify_signature(
     let key: [u8; 32] = key
         .try_into()
         .map_err(|_| PackageError("invalid Ed25519 public key length".into()))?;
-    if trust.pins_publishers() && !trust.key_is_pinned(publisher, signature) {
+    // A local file can have a valid signature without a registered identity.
+    // Pins for an unrelated publisher must not change its review or restart.
+    if !trust.key_is_pinned(publisher, signature) {
         if trust.pinned_identity(publisher).is_some() {
             return Err(PackageError(
                 "signature key is not trusted for publisher".into(),
             ));
         }
-        return Err(PackageError("publisher is not trusted".into()));
+        if policy.require_signature && trust.pins_publishers() {
+            return Err(PackageError("publisher is not trusted".into()));
+        }
     }
     let verifying = VerifyingKey::from_bytes(&key)
         .map_err(|e| PackageError(format!("invalid public key: {e}")))?;

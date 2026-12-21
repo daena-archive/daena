@@ -375,6 +375,8 @@ export function createPluginRpcClient(transport) {
     return {
         call: (method, payload, requestId) => callTransport(transport, method, payload, requestId),
         bootstrap: () => callTransport(transport, "plugin.bootstrap", {}),
+        listDrafts: () => callTransport(transport, "draft.list", {}),
+        changeDraft: (input) => callTransport(transport, "draft.change", input),
         listEntities: async (entityType) => (await callTransport(transport, "entity.list", entityType ? { entityType } : {})).map(normalizeEntity),
         queryEntities: async (query = {}) => normalizeEntityPage(await callTransport(transport, "entity.query", query)),
         getEntity: async (id) => {

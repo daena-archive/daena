@@ -593,6 +593,12 @@ export interface DocumentSavePayload {
     expectedRevision: string;
     format?: string | null;
 }
+export interface DraftChangePayload {
+    expectedRevision: string;
+    id: string;
+    value: unknown;
+}
+export type DraftListPayload = Record<string, unknown>;
 export interface EntityCreatePayload {
     document?: EntityCreateDocument | null;
     fields?: EntityCreateField[];
@@ -850,6 +856,8 @@ export interface BrokerMethodPayloads {
     "asset.upload.commit": AssetUploadCommitPayload;
     "document.list": DocumentListPayload;
     "document.save": DocumentSavePayload;
+    "draft.change": DraftChangePayload;
+    "draft.list": DraftListPayload;
     "entity.create": EntityCreatePayload;
     "entity.delete": EntityDeletePayload;
     "entity.get": EntityGetPayload;

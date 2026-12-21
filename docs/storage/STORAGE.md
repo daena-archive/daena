@@ -424,6 +424,24 @@ fails, Daena keeps the previous runtime and reports a failed checkpoint.
 Review the files before exporting. The checkout may already be at the
 requested commit.
 
+### What a Git snapshot protects
+
+[Snapshots](../git/GIT_INTEGRATION.md) record the selected portable changes
+on top of the previous commit. A successful local save can be newer than
+the latest snapshot. A push transfers committed history, including earlier
+versions. It cannot protect pending drafts, omitted changes, runtime-only
+records or local recovery archives.
+
+For example, selecting a document that links to a new image while omitting
+the image can leave the live project healthy and the snapshot incomplete.
+The clean checkpoint guarantee applies to the verified portable tree.
+Assess a historical commit independently using only its own records and
+asset bytes. Keep the original until a restored copy has been verified.
+
+The [remote backup plan](../plans/snapshots.md) requires a fresh-device
+recovery check. The existing backup options below remain available
+independently of Git.
+
 ### Portable and recovery backups
 
 Use a **portable backup** to move a project. Daena pins a clean generation,

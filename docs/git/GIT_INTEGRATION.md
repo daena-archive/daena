@@ -19,19 +19,24 @@ It supplements, and does not override, these authorities:
   commands in plugin webviews.
 
 If this document conflicts with those boundaries, the stricter authority and
-storage rule wins. Git must remain an optional, user-controlled helper around
-canonical files. It must not become a collaboration protocol, automatic sync
-engine, semantic merge resolver, or plugin-reachable filesystem API.
+storage rule wins. The live project and its portable checkpoint follow the
+[storage contract](../storage/STORAGE.md). Runtime data and local conflict
+copies stay outside Git.
 
-The Project Center → Snapshots surface described here is current product. The product
-summary is in [`ARCHITECTURE.md`](../ARCHITECTURE.md).
+**Available today.** In **Project Center → Snapshots**, authors can enable
+local history, review changes and manually push commits to a remote.
+Connecting a remote schedules no transfers. Restoring from upstream is a
+destructive recovery operation. There is no ordinary pull or automatic
+backup. Review [what a Git snapshot protects](../storage/STORAGE.md#what-a-git-snapshot-protects)
+before relying on a remote copy.
 
-The governing rule is:
-
-> The live project and its portable checkpoint follow the
-> [storage contract](../storage/STORAGE.md). Git records optional snapshots
-> of portable files. Authors explicitly choose every repository change.
-> Runtime data and local conflict copies stay outside Git.
+**Planned direction.** [Snapshots and remote backup](../plans/snapshots.md)
+starts with a review of creation, history and detail, plus a read-only
+project view of a selected snapshot. Later phases prioritize recovery and
+keeping one author's devices up to date. Collaboration is deferred.
+[ADR 0010](../adr/0010-snapshot-backup.md) requires separate opt-ins for
+automatic push and automatic pull. Both start off, including for existing
+repositories. The sections below describe the current contract.
 
 ---
 
@@ -57,7 +62,9 @@ The governing rule is:
 ### 1.2 Non-goals
 
 - Embedding libgit2/gitoxide or replacing the system `git` binary.
-- Auto-commit on autosave, background push/pull, or always-on sync.
+- Auto-commit on autosave, transfers without consent, always-on sync or
+  a collaboration protocol. Background push and pull remain out of scope
+  for the current manual workflow.
 - Automatically resolving semantic Git merge conflicts.
 - Staging noncanonical paths (anything outside the canonical allowlist).
 - Bare `git push --force` (lease-protected force only).
@@ -134,9 +141,9 @@ revised.
    `git pull --ff-only` alone is insufficient after a non-ff divergence.
 8. **Index rebuild after history moves.** After hard reset or restore-from-
    upstream, rebuild/reconcile so `.daena/index.sqlite` matches canonical files.
-9. **Snapshot browsing is read-only.** Listing and previewing files at a commit
-   must not write the working tree. Only hard reset mutates the tree to match a
-   snapshot.
+9. **Snapshot browsing is read-only.** Listing or previewing files leaves
+   the branch, staging area, checkout and live project unchanged. Restoring
+   an older snapshot requires a separate action under decisions 2 and 3.
 10. **Plugins never get Git.** No broker methods, no webview invoke of
     `project_git_*`.
 11. **Cache the absent-repository probe.** `git_status` may answer from a
@@ -303,10 +310,11 @@ keep `git_tool_info` on the same path so behavior stays uniform.
 
 ### 6.1 History
 
-- Load commit history through `git_log` (extend to about 50 entries if needed).
-- Each entry exposes at least `hash`, `date`, and `subject`.
-- History is rendered in Project Center → Snapshots (the rail must not leave `gitLog`
-  fetched-but-unused).
+**Snapshot history** shows up to 50 recent commits with subject and date.
+Expand a row to read the message. **Review changes** shows the files that
+changed in that snapshot, using the first parent for merges. The commit
+hash is available in technical details. Exploring the complete project at
+that point in time is [planned for B0](../plans/snapshots.md#b0--local-snapshot-experience).
 
 ### 6.2 Snapshot file list
 
@@ -331,16 +339,20 @@ Flow:
 1. Flush autosave.
 2. Danger `alertdialog` with irreversible consequences (later commits,
    uncommitted work, possible remote divergence).
-3. `git reset --hard <hash>`.
-4. Rebuild/reconcile disposable index from canonical files.
+3. Require a clean checkpoint and a verified rollback archive under the
+   [storage contract](../storage/STORAGE.md#8-git-backups-plugins-and-derived-data).
+4. Run `git reset --hard <hash>` and import the validated checkout into
+   the runtime. If import fails after HEAD moves, preserve the previous
+   runtime and require review before export.
 5. Refresh status, preflight, log, and remotes/upstream divergence.
 6. If an upstream is configured and local/remote history diverged, show the
    **remote recovery** banner.
 
-Daena may capture enough pre-reset metadata (previous HEAD, upstream name/url,
-branch) to drive the recovery banner; it must not invent a second backup store
-outside Git/`ORIG_HEAD`/remotes unless a later revision of this document says
-so.
+Daena can retain previous HEAD, upstream and branch information for recovery.
+The runtime rollback archive protects project data. Use Git's own references,
+reflog and remotes for history recovery. Keep a single rollback archive system
+under the storage contract. [B4](../plans/snapshots.md#b4--bring-updates-to-another-device)
+proposes a history-preserving alternative to hard reset.
 
 ---
 
@@ -361,6 +373,10 @@ Remotes are repository state under `.git/`, not app-profile `settings.json`, and
 not canonical project files.
 
 ### 7.2 Push and pull helpers
+
+Push is manual. Fetch is currently part of explicit upstream recovery.
+**Restore from remote** discards local state and must never serve as a
+routine update action.
 
 - Default push: `git push <remote> <branch>` when the user asks.
 - Force path after reset: `git push --force-with-lease <remote> <branch>` only,
@@ -401,10 +417,10 @@ must match.
 | `git_finish_merge(token, message)` | Recheck checkpoint, merge and staging state before committing | No selective restaging |
 | `git_show_tree(hash)` | Canonical-filtered tree | Read-only |
 | `git_show_file(hash, path)` | Canonical + size/binary guard | Read-only |
-| `git_reset_hard(hash)` | Hard reset + divergence hints | Shell rebuilds index after |
+| `git_reset_hard(hash)` | Verified rollback archive, reset, import and divergence hints | Refresh shell state afterward |
 | `git_remote_list` / `add` / `set_url` / `remove` | Remote CRUD | Validate URL; confirm remove in UI |
 | `git_push(remote, branch, forceWithLease)` | Push / lease force-push | No bare `--force` |
-| `git_restore_from_upstream` | Fetch + reset to upstream | Regret path; rebuild index after |
+| `git_restore_from_upstream` | Fetch, archive, reset and import upstream | Explicit recovery only |
 
 Wire each through `src-tauri/src/lib.rs` `generate_handler!` and
 `src/lib/project/client.ts`.

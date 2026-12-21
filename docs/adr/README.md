@@ -18,6 +18,7 @@ instructions belong with the implementation.
 | [0007](./0007-plugin-theme-packs.md)                       | Declarative, install-scoped, host-painted theme packs          | [`PLUGIN_PLATFORM.md`](../plugins/PLUGIN_PLATFORM.md), [`PLUGIN_SDK.md`](../plugins/PLUGIN_SDK.md) |
 | [0008](./0008-reviewed-external-imports.md)                | Reviewed imports, source preservation and attachment ownership | [`EXTERNAL_IMPORT_SYSTEM.md`](../import/EXTERNAL_IMPORT_SYSTEM.md) |
 | [0009](./0009-map-canvas-ownership.md) | Map identity, live placements and save boundaries | [`MAPS.md`](../maps/MAPS.md#map-canvases) |
+| [0010](./0010-snapshot-backup.md) | Independent backup and pull consent, isolated history browsing | [Git integration](../git/GIT_INTEGRATION.md) |
 
 ## Maintenance policy
 

@@ -58,9 +58,10 @@ The current product direction includes:
 - provider-neutral AI assistance that never becomes a second data model
   or mutation authority.
 
-Collaboration, cloud synchronization, public publishing, mobile targets, and
-unrestricted native extensions are separate future products, not hidden
-assumptions in the core architecture.
+The [Snapshots plan](./plans/snapshots.md) prioritizes local history,
+remote backup and recovery for one author across devices. Collaboration,
+hosted synchronization services, public publishing, mobile targets and
+unrestricted native extensions remain separate future decisions.
 
 ## Non-negotiable principles
 
@@ -78,8 +79,10 @@ assumptions in the core architecture.
 5. **Plugins are isolated.** Third-party code never enters the main webview and
    never receives ambient Tauri, filesystem, shell, process, or network access.
 6. **Users control destructive or external actions.** Git commits, resets,
-   pushes, imports, plugin grants, and destructive data operations require
-   explicit host UI actions.
+   pushes, imports, plugin grants and destructive data operations require
+   explicit host UI actions. Today each Git transfer is manual. For planned
+   backup automation, [ADR 0010](./adr/0010-snapshot-backup.md) limits prior
+   consent to each direction the author explicitly enables on that device.
 7. **Clean checkpoints must rebuild.** Derived projections are disposable, and
    a clean portable checkpoint must reconstruct the project. Dirty runtime
    database state is not disposable and must never be silently discarded.
@@ -325,8 +328,8 @@ Rust core flushes committed runtime changes, validates the resulting portable
 checkpoint, rejects unresolved conflicts, and presents exact staging paths
 before a commit. Project Center → Snapshots supports selective
 commits, explicit file choices in an existing Git merge, history browsing,
-read-only snapshot previews, explicit hard reset,
-remotes, and lease-protected remote recovery. `.daena/` and SQLite files are
+read-only change previews, explicit hard reset, remotes and lease-protected
+remote recovery. `.daena/` and SQLite files are
 never staged by built-in Git helpers. Git subprocesses spawn headlessly (no
 console window on Windows) and off the app’s main thread, and background
 status refreshes may serve a cached absent-repository answer; the

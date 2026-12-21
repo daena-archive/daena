@@ -192,7 +192,7 @@ docker run --rm \
 - [Plugin SDK](./docs/plugins/PLUGIN_SDK.md)
 - [Plugin platform](docs/plugins/PLUGIN_PLATFORM.md)
 - [Maps, physical worlds, and Atlas](./docs/maps/MAPS.md)
-- [Git integration](./docs/git/GIT_INTEGRATION.md)
+- [Git integration](./docs/git/GIT_INTEGRATION.md) and [Snapshots and backup plan](./docs/plans/snapshots.md)
 
 ## License
 

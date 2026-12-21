@@ -1,0 +1,319 @@
+# Snapshots and remote backup
+
+**Next up is B0. All phases are open.** The goal is for one author to
+inspect an older project, recover it after losing a device and safely
+continue work on another device. Collaboration is deferred.
+
+The [Git contract](../git/GIT_INTEGRATION.md) describes today's manual
+workflow. [ADR 0010](../adr/0010-snapshot-backup.md) sets the consent and
+isolation boundaries. The sequence below is a delivery plan. Labels and
+implementation choices are proposals until verified against the desktop app.
+
+| Phase | Author outcome | Depends on |
+| --- | --- | --- |
+| [B0](#b0--local-snapshot-experience) | Create, find, compare and explore a snapshot locally | Existing Snapshots |
+| [B1](#b1--connect-a-backup-destination) | Connect a repository and check what would be sent | B0 |
+| [B2](#b2--back-up-snapshots) | Push manually or opt into backup after a snapshot | B1 |
+| [B3](#b3--recover-on-a-new-device) | Recover a usable project from the remote alone | B1, B2 and the B0 reader |
+| [B4](#b4--bring-updates-to-another-device) | Pull manually or opt into safe updates | B3 and verified rollback |
+| [B5](#b5--reconcile-offline-work) | Reconcile unsnapshotted edits and divergent histories inside Daena | B4 |
+| [B6](#b6--resolve-structured-changes) | Resolve complex project data with domain-specific controls | B5 and stable format rules |
+| [B7](#b7--collaboration) | Deferred to a separate product decision | No backup phase depends on B7 |
+
+## Delivery boundaries
+
+Keep Git commands in the trusted desktop host and Rust core. Use the existing
+system Git wrapper, project-session checks and portable validation. Provide
+typed results to the shell. Plugins receive no Git or remote credentials.
+Keep network and history operations off the UI thread. Report cancellation,
+progress and failures without losing local work.
+
+Use one repeatable test setup across phases. Start with a disposable project
+containing linked entries, Markdown, a plugin record and an attachment.
+Add a bare Git remote and two independent project directories with separate
+device settings for B1 onward. Compare actual refs, record identities and
+bytes as well as what the author sees. Use a test transport that can record,
+delay, reject or interrupt transfers.
+
+## B0 — Local snapshot experience
+
+Start with the current **Project Center → Snapshots** and the status center.
+This phase must work offline with no remote. Keep the existing recovery and
+[conflict flows](../git/GIT_INTEGRATION.md#45-resolving-conflicts) reachable.
+
+### B0.1 — Review the current UI
+
+Walk through enabling Snapshots, making the first snapshot, choosing a
+subset, finding an older version, inspecting a deletion and returning to an
+unfinished draft. Record where authors lose context or cannot tell which
+action changes their work. Check narrow windows, long titles, keyboard
+navigation, focus return, loading, empty history and blocked checkpoints.
+Use the same fixtures to compare the revised flows before closing B0.
+
+### B0.2 — Create a snapshot
+
+- Lead with what has changed since the last snapshot. Group by author-facing
+  entry and file role. Show additions, edits, deletions and attachments.
+  Allow inspection of selected changes before committing, including new files.
+- Show selected and omitted counts, the exact paths on demand, a short
+  title and optional notes. Keep deterministic suggestions and optional AI
+  separate. Preserve the message and valid selections on failure.
+- Finish pending saves across both editor groups and native views. Recheck
+  the checkpoint and selected contents. If an edit arrived after review,
+  show what changed and ask for review again. Keep the local result visible
+  independently of any future upload result.
+- Explain when a selection omits a dependency such as an attachment. A
+  selective commit can leave a tree that cannot reconstruct a project.
+  Warn before creating it and distinguish that state in history and backup.
+
+### B0.3 — History and individual snapshot detail
+
+Show the latest local snapshot and any later unsnapshotted work separately.
+Provide a way to reach versions beyond the first 50 and find one by title
+or date. Preserve list position and selection when returning from detail.
+Pin the selection to a full commit ID even if history changes during a read.
+
+Give each snapshot its full message, date, author, change summary and
+three distinct actions. Keep hashes, parents and stored paths available
+under technical details.
+
+| Action | What the author sees |
+| --- | --- |
+| **Review changes** | Before and after against the first parent. Show a first commit as additions, preserve the old side of deletions and explain a merge with no file differences. |
+| **Open read-only** | The complete project as recorded, including unchanged items. No restore confirmation or branch switch. |
+| **Restore…** | A separate, explicitly confirmed change to the live project. Preserve the [current hard-reset warnings](../git/GIT_INTEGRATION.md#64-hard-reset) until the B4 replacement ships. |
+
+### B0.4 — Explore a historical project
+
+Open a clearly marked **Read-only snapshot** view with its title, date and
+a persistent **Return to live project** action. Support browsing, search,
+following links, reading documents, inspecting fields and relationships,
+and viewing supported attachments and maps. Resolve names, links, search
+results and asset bytes from that version, including entries since renamed
+or deleted. Never silently fill gaps with today's records.
+
+Use a host-owned reader bound to the project session and commit. Read only
+validated portable paths and blobs. If indexes are required, build disposable
+ones outside the live project. Reuse the clean-checkout validation rules.
+Keep the authoring session alive, including selection, scroll position and
+pending drafts. Closing the view releases temporary data and invalidates
+late responses. Recover abandoned temporary storage safely after interruption.
+
+Enforce read-only access in Rust as well as the UI. Prevent edits, autosave,
+migration of source data, plugin execution, external actions and remote
+operations from the historical view. Offer a safe record or file preview
+for unsupported modules, unavailable assets and older formats. If the tree
+cannot open as a project, explain why and retain safe change review.
+
+**B0 acceptance**
+
+- Exercise B0.1 again in the rendered UI and exercise native editor and
+  asset boundaries on desktop. Confirm selection, cancellation, retry and
+  focus behavior. Review a root commit, a merge, a partial snapshot and
+  the oldest entry in a history of at least 51 snapshots.
+- In a disposable project, change a name, document, relationship and asset,
+  then delete an entry. Open the older version with a draft in the other
+  pane. Verify old search results, links and attachment hashes. Return with
+  the draft and navigation intact. Repeat offline and with export blocked.
+- Compare HEAD, branch, refs, staged contents, working files, live database
+  epoch and generation before and after browsing with writers quiescent.
+  Expect no changes. Reject direct write requests against the reader.
+  Exercise malformed paths, symlinks, missing blobs, low disk space,
+  cancellation, project switching and restart.
+
+## B1 — Connect a backup destination
+
+Support an existing private or public repository. Recommend private storage,
+warn that public history can expose deleted text, assets and author details,
+and label visibility unknown when it cannot be verified. Show the destination,
+branch and any difference between fetch and push URLs. Require explicit
+confirmation before the first transfer. Use system Git authentication and
+show actionable errors without retaining credentials in project files or logs.
+
+Keep **Enable Snapshots**, **Back up after each snapshot** and **Pull updates
+automatically** separate. Ship each automation control with its working
+phase. Manual commands stay available with automation off.
+
+| Automatic push | Automatic pull | Permitted background work once implemented |
+| --- | --- | --- |
+| Off | Off | None. Remote checks and transfers require a manual action. |
+| On | Off | Upload eligible snapshots and verify delivery. Leave incoming changes for manual review. |
+| Off | On | Check and apply safe incoming updates. Keep local snapshots on this device. |
+| On | On | Both operations within their respective limits. Pause on divergence. |
+
+Bind each grant to this device, project, repository, destination and branch.
+Recheck it before dispatch and before applying a result. Disabling a grant
+cancels queued work in that direction. Explain any transfer already sent
+and verify its outcome before retrying. A changed destination or branch,
+new clone or restored device requires fresh consent. Do not infer permission
+from upstream configuration or an earlier manual action.
+
+**Verify** all four combinations with a recording remote, including upgrades
+from existing repositories, restart, opt-out while offline and URL changes.
+Test missing Git, authentication cancellation, unreachable remotes, empty
+repositories, unrelated histories, detached HEAD and multiple remotes.
+Opening a local-only project must produce zero remote requests.
+
+## B2 — Back up snapshots
+
+Offer **Back up now** and separately opt into upload after each successful
+local snapshot. Autosave never creates a commit. Keep editing and snapshot
+creation available offline. Retry pending uploads with bounded backoff while
+Daena is running and resume after reopening. Serialize remote work for the
+project. Reconcile uncertain outcomes against the actual destination before
+retrying. Pause for authentication failures, quota limits, remote rewrites,
+unrelated history and non-fast-forward rejection. Never force a push.
+
+Check the outgoing history as well as the latest tree. Git can transfer
+earlier commits containing files absent from today's staging preview. Block
+automatic publication of unreviewed external history or nonportable content.
+Validate the proposed recovery point independently of the live runtime,
+including required asset bytes. If a partial snapshot cannot rebuild, keep
+it local and explain how to create a complete follow-up snapshot. Recheck
+all history that the follow-up would send.
+
+Show these facts independently in Snapshots and summarize them in the status
+center. For example, **Last snapshot backed up at 14:10 · 3 later edits on
+this device** remains accurate after another save.
+
+| Signal | Evidence required |
+| --- | --- |
+| Saved locally | Acknowledged runtime save. Pending editor input remains visible. |
+| Snapshotted | A local commit exists. Identify changes excluded from it. |
+| Backup pending or failed | Show pending snapshots, last confirmed backup, cause and retry action. |
+| Snapshot backed up | A validated recovery point is confirmed reachable on the selected remote branch. Show its identity and confirmation time. |
+| In sync | At the last successful check both tips matched. Show local edits separately and mark stale information offline. |
+
+**Verify** with a disposable bare remote. Disconnect before upload and after
+remote acceptance, restart, make several offline snapshots and reconnect.
+Confirm one reachable history with no duplicate commits. Test rejected
+pushes, stale credentials, a changed remote tip, missing assets, large files,
+partial selections and history containing private local files. A failed
+upload must leave the local snapshot intact. Require the B3 restore drill
+before presenting remote backup as a complete recovery option.
+
+## B3 — Recover on a new device
+
+Offer **Restore from remote backup** from the welcome screen. Select a
+repository, branch, recovery point and new destination. Show the latest
+usable version and explain any newer unusable one. Validate in isolation
+before publishing a new project folder. Never overwrite an existing project.
+Retain history and configure the selected upstream for manual use. Leave
+both automations off. Identify missing packages separately from their saved
+project data.
+
+**Verify** on a fresh profile with only the remote available. Compare project
+identity, records, Markdown, relationships, plugin-owned records and asset
+hashes with the selected snapshot. In a disposable recovered copy remove
+`.daena/`, reopen and compare again. Test a damaged latest version, wrong
+project, unsafe paths, incomplete attachments, insufficient space and a
+cancelled download. Keep the source and existing destinations untouched.
+
+## B4 — Bring updates to another device
+
+Add manual **Check for updates**, **Review incoming changes** and **Pull**.
+Fetching may update remote tracking information. It must leave the live
+project untouched. Show incoming snapshots and affected entries using B0.
+Offer an independent automatic pull preference for checks on project open
+and reconnection. Apply only a validated fast-forward with no local work
+at risk. No background merging, resets, history condensation or force pushes.
+
+| Observed state | Action |
+| --- | --- |
+| Same tips or local ahead | Nothing to pull. Upload only with its own permission. |
+| Remote ahead, clean local project | Preview or apply the verified update within the author's chosen mode. |
+| Uncommitted changes, pending drafts, external edits or interrupted operation | Preserve work, pause and offer review. |
+| Both sides advanced | Preserve both histories and offer B5 reconciliation when available. |
+| Unknown, rewritten or unrelated history | Stop and explain the mismatch. Never replace either side automatically. |
+
+Prepare and validate incoming data outside the active project. Check both
+editor groups, native drafts, runtime generation and epoch, checkpoint
+inventory, staged and unstaged changes, untracked files at risk, project
+identity and both tips again before applying. Abort on a stale result.
+Require a verified rollback archive and a recoverable transition spanning
+Git, portable files and runtime replacement. Refresh all open views and
+reject delayed saves from the previous epoch. Surface recovery if interrupted.
+
+**Proposed restore change.** Make ordinary restore create a new snapshot
+with the selected historical contents and retain the intervening history. Keep hard reset,
+condensation and lease-protected rewriting behind separate advanced warnings.
+Pause automation after a history rewrite until the author reviews the new
+relationship between versions. An incoming update must never silently undo
+an intentional reset or a restore to an older recovery point.
+
+**Verify** with two disposable devices. Advance one, inspect on the other,
+then pull and reopen. Inject a late edit, remote movement, failed archive,
+failed import and interruption at each installation boundary. Recover a
+consistent state without losing acknowledged work. For A → B → C, restoring
+B as D must retain C and allow a normal fast-forward on the other device.
+
+## B5 — Reconcile offline work
+
+Handle both common cases inside Daena. Start with an explicit author action.
+Keep the original live version available until the reviewed result validates.
+
+1. **Unsnapshotted edits.** If the laptop has local edits and another device
+   advanced the remote, offer **Create snapshot and review updates** or
+   **Later**. Explain what would be recorded and whether it could be uploaded.
+   A local snapshot used as a merge parent travels with a later push, even
+   if its text is removed during resolution. Keep private rollback copies
+   outside that history. Never discard drafts or silently commit them.
+   Block if any editor cannot confirm a save.
+2. **Offline snapshots on both devices.** Pin the common ancestor and both
+   tips. Prepare a three-way merge in isolated storage. Show cleanly combined
+   changes alongside conflicts. Reuse B0 inspection and existing file choices.
+   Show the original, local and incoming text and an editable result. Support
+   choosing a complete side or resolving a deletion. Preserve both versions
+   of attachments for review. Explain unsupported cases and allow cancellation
+   without changing the live project.
+
+Keep unfinished choices locally and support resume after restart. Invalidate
+a stale review when the project or either tip changes. Validate the entire
+result, including references, ownership and asset bytes, even when Git
+reports a clean merge. After explicit confirmation, install through B4's
+rollback boundary and record a two-parent snapshot. Any upload follows the
+separate push preference and outgoing-history review. Preserve the existing
+workflow for merges already started outside Daena.
+
+**Verify** both scenarios with two offline copies. Cover independent edits,
+overlapping paragraphs, edit versus deletion, binary replacements, invalid
+references, stale resolutions and cancellation halfway through. Restart
+during review and installation. Verify both parents, recovery copies and a
+clean rebuild of the final project. Pull-only mode must never publish a merge.
+
+## Deferred work and open decisions
+
+### B6 — Resolve structured changes
+
+After B5, define identity and compatibility rules for fields, relationships,
+maps and plugin records before combining them automatically. Preserve
+unknown data and offer whole-version choices where semantics are uncertain.
+Verify independent changes, same-field collisions and incompatible schemas
+against round-trip fixtures for each supported format.
+
+### B7 — Collaboration
+
+Deferred. Multiple authors, invitations, permissions, attribution workflows,
+presence and live editing require separate product and trust decisions.
+Revisit only after single-author recovery and offline reconciliation pass.
+A future proposal must specify ownership, access revocation and tests for
+concurrent independent authors. No collaboration service is required here.
+
+### Decisions to settle before implementation
+
+- **B1** — Decide whether provider-specific repository creation and visibility
+  checks justify account integration. Start with existing repository URLs.
+- **B2** — Define supported file-size limits and how to handle large assets
+  and external object stores. Require a fresh-device restore test before
+  claiming coverage. Scheduled snapshot creation remains a separate
+  [save reliability question](save-reliability.md#open-decisions).
+- **B4** — Decide the default restore behavior and treatment of advanced
+  history maintenance before enabling automatic pull. Test intentional
+  resets with both automation preferences enabled.
+- **B5** — Decide retention, location and publication rules for any additional
+  safety snapshots. Until then use explicit local snapshots and verified
+  rollback archives.
+
+For each phase run focused Rust tests, rendered UI checks and native checks
+where desktop boundaries change. Carry interruption and cross-platform
+coverage into the [save reliability matrix](save-reliability.md#phase-5--failure-and-recovery-matrix).

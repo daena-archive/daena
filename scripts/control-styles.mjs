@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import { BUILTIN_THEME_TOKENS } from "../packages/plugin-sdk/dist/generated.js";
 
 // Component test bundles don't mount +page.svelte, which loads the shell controls.
-export async function loadReviewStyles(document, componentCss, theme = "light") {
+export async function loadControlStyles(document, componentCss, theme = "light") {
   const root = document.documentElement;
   root.dataset.theme = theme;
   for (const [token, value] of Object.entries(BUILTIN_THEME_TOKENS[theme])) {
@@ -12,7 +12,7 @@ export async function loadReviewStyles(document, componentCss, theme = "light") 
   root.style.setProperty("--focus-ring-strong", "var(--accent-soft)");
   const styles = document.createElement("style");
   const controls = await readFile(new URL("../src/lib/shell/controls.css", import.meta.url), "utf8");
-  styles.textContent = controls + "\n" + (await readFile(componentCss, "utf8"));
+  styles.textContent = componentCss ? controls + "\n" + (await readFile(componentCss, "utf8")) : controls;
   document.head.append(styles);
   return styles;
 }

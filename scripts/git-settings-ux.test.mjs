@@ -6,7 +6,7 @@ import { pathToFileURL } from "node:url";
 import { Window } from "happy-dom";
 import { build } from "vite";
 import { svelte } from "@sveltejs/vite-plugin-svelte";
-import { checkReviewActions, loadReviewStyles } from "./review-actions.mjs";
+import { checkReviewActions, loadControlStyles } from "./control-styles.mjs";
 
 const source = await readFile(new URL("../src/lib/GitSettingsPanel.svelte", import.meta.url), "utf8");
 
@@ -68,20 +68,20 @@ await build({
 });
 const window = new Window();
 const { document } = window;
-const styles = await loadReviewStyles(document, resolve(outDir, "panel.css"));
+await loadControlStyles(document, resolve(outDir, "panel.css"));
 function checkReaderButtons() {
   const buttons = document.querySelectorAll("dialog .quiet-button");
   assert.ok(buttons.length >= 4);
+  const zoom = document.querySelector("dialog button[aria-label='Zoom in']");
+  zoom.focus();
+  assert.equal(document.activeElement, zoom);
+  assert.equal(window.getComputedStyle(zoom).outlineStyle, "solid");
   for (const button of buttons) {
     const style = window.getComputedStyle(button);
     assert.equal(style.display, "inline-flex", button.textContent);
     assert.equal(style.borderRadius, "8px", button.textContent);
-    assert.equal(style.cursor, button.disabled ? "default" : "pointer", button.textContent);
+    assert.equal(style.cursor, button.disabled ? "not-allowed" : "pointer", button.textContent);
   }
-  const zoom = document.querySelector("dialog button[aria-label='Zoom in']");
-  zoom.focus();
-  assert.ok(document.activeElement === zoom);
-  assert.match(styles.textContent, /\.snapshot-reader \.quiet-button:focus-visible/);
 }
 Object.assign(globalThis, { window, document });
 for (const key of Object.getOwnPropertyNames(window)) {
@@ -441,6 +441,8 @@ async function typeIn(selector, value) {
   input.dispatchEvent(new window.Event("input", { bubbles: true }));
   await settle();
 }
+assert.equal(window.getComputedStyle(document.querySelector("#git-commit-message")).borderRadius, "8px");
+assert.equal(window.getComputedStyle(document.querySelector(".git-change-list input")).width, "16px");
 await typeIn("#git-commit-message", "Coast draft");
 await new Promise((resolve) => setTimeout(resolve, 230));
 await settle();
@@ -537,6 +539,7 @@ assert.deepEqual(
 );
 assert.match(document.querySelector("dialog .stored").textContent, /Currents/);
 assert.equal(window.getComputedStyle(document.querySelector("dialog .toolbar label")).borderRadius, "8px");
+assert.equal(window.getComputedStyle(document.querySelector("dialog .toolbar input")).width, "16px");
 document.querySelector("dialog .toolbar input").click();
 await settle();
 assert.ok(!document.querySelector("dialog article svg circle"));

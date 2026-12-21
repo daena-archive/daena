@@ -1780,30 +1780,6 @@ function applyRelationshipDelete(id: string) {
   min-height: 0;
   overflow: auto;
 }
-.quiet-button,
-.primary-button {
-  padding: 8px 12px;
-  border: 1px solid var(--line-strong);
-  border-radius: 8px;
-  background: var(--surface);
-  color: var(--ink-soft, var(--ink));
-  font-size: 12px;
-  cursor: pointer;
-}
-.quiet-button:hover {
-  background: var(--surface-muted, var(--surface));
-  color: var(--ink);
-}
-.primary-button {
-  border-color: transparent;
-  background: var(--accent-dark);
-  color: var(--on-accent);
-  font-weight: 600;
-}
-.primary-button:hover {
-  border-color: var(--accent-soft);
-  box-shadow: var(--shadow-sm);
-}
 .workspace {
   display: grid;
   flex: 1 1 auto;

@@ -407,7 +407,7 @@ onDestroy(() => {
         <div class="context-list">
           {#each contextChoices as choice}
             <label>
-              <input type="checkbox" bind:checked={selectedContext[choice.id]} />
+              <input class="choice-input" type="checkbox" bind:checked={selectedContext[choice.id]} />
               <span><strong>{choice.label}</strong><small>{choice.value}</small></span>
             </label>
           {/each}
@@ -718,14 +718,6 @@ header p,
   padding: 8px;
   border-radius: 8px;
   background: var(--theme-success-bg, #f5f7f4);
-  cursor: pointer;
-}
-.context-list input[type="checkbox"] {
-  flex: none;
-  width: 16px;
-  height: 16px;
-  min-height: 0;
-  margin: 0;
   cursor: pointer;
 }
 .context-list span {

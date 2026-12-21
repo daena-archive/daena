@@ -72,6 +72,7 @@ deno task test:plugins # plugin-contract, manifest-fixtures, isolation, conforma
 deno task test:maps    # native-vector, physical, atlas
 
 # Focused
+deno task check:ui-controls
 deno task test:markdown
 deno task test:split-layout:macos # WebKit layout checks on macOS with Swift
 deno task check:writing-tabs
@@ -82,6 +83,20 @@ deno task check:maps:atlas
 ```
 
 Run `deno task` to list every available task.
+
+### Shared controls
+
+In the main window, use `primary-button`, `quiet-button` or `danger-button` on
+buttons, `control-field` on text and number inputs, selects and textareas, and
+`choice-input` on checkboxes and radio buttons. The [shell stylesheet](src/lib/shell/controls.css)
+provides theme colors, sizing and interaction states. Keep layout adjustments
+local to the component. A parent's scoped CSS cannot supply a child dialog's
+button styles. Plugin webviews load their own stylesheets.
+
+`deno task check:ui-controls` checks the shared classes in both built-in themes
+and mounts representative dialogs, editors and recovery screens. When adding
+a new control state, exercise it with the component's compiled CSS and check
+the resulting appearance and interaction, including keyboard focus.
 
 ### Plugin and SDK checks
 

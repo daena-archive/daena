@@ -60,24 +60,20 @@ onMount(() => {
     </p>
   {/if}
   <footer>
-    <button type="button" class="review-action quiet-button" onclick={() => choose(null)}>Cancel</button>
+    <button type="button" class="quiet-button" onclick={() => choose(null)}>Cancel</button>
     {#if selection}
-      <button type="button" class="review-action quiet-button" onclick={() => (selection = null)}>Back</button>
-      <button type="button" class="review-action primary-button" onclick={() => choose(selection)}
-        >Save both and apply</button>
+      <button type="button" class="quiet-button" onclick={() => (selection = null)}>Back</button>
+      <button type="button" class="primary-button" onclick={() => choose(selection)}>Save both and apply</button>
     {:else}
       {#if review.differences.length}
         <button
           type="button"
-          class="review-action quiet-button"
+          class="quiet-button"
           disabled={!!review.externalError}
           onclick={() => (selection = "external")}>Use portable files</button>
       {/if}
-      <button
-        type="button"
-        class="review-action primary-button"
-        disabled={!!review.localError}
-        onclick={() => (selection = "local")}>Keep local</button>
+      <button type="button" class="primary-button" disabled={!!review.localError} onclick={() => (selection = "local")}
+        >Keep local</button>
     {/if}
   </footer>
 </dialog>

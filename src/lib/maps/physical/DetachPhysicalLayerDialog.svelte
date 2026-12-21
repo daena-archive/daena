@@ -90,18 +90,24 @@ function trapFocus(event: KeyboardEvent) {
     </p>
     {#if hasSelectionChoice}
       <label
-        ><input bind:this={selectedRadio} type="radio" name="detach-scope" value="selected" bind:group={scope} />
+        ><input
+          class="choice-input"
+          bind:this={selectedRadio}
+          type="radio"
+          name="detach-scope"
+          value="selected"
+          bind:group={scope} />
         Selected features ({selectedFeatureCount})</label>
       <label
-        ><input type="radio" name="detach-scope" value="layer" bind:group={scope} /> Entire layer ({totalSourceLayerFeatureCount})</label>
+        ><input class="choice-input" type="radio" name="detach-scope" value="layer" bind:group={scope} /> Entire layer ({totalSourceLayerFeatureCount})</label>
     {:else}<p>Entire layer ({totalSourceLayerFeatureCount})</p>{/if}
     {#if error}<p class="error" role="alert">{error}</p>{/if}
     <div class="actions">
-      <button type="button" class="review-action quiet-button" disabled={busy} onclick={oncancel}>Cancel</button>
+      <button type="button" class="quiet-button" disabled={busy} onclick={oncancel}>Cancel</button>
       <button
         bind:this={confirmButton}
         type="button"
-        class="review-action primary-button"
+        class="primary-button"
         disabled={busy}
         onclick={() => onconfirm(scope)}>Detach snapshot</button>
     </div>

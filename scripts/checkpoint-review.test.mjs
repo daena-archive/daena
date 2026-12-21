@@ -4,7 +4,7 @@ import { pathToFileURL } from "node:url";
 import { Window } from "happy-dom";
 import { build } from "vite";
 import { svelte } from "@sveltejs/vite-plugin-svelte";
-import { checkReviewActions, loadReviewStyles } from "./review-actions.mjs";
+import { checkReviewActions, loadControlStyles } from "./control-styles.mjs";
 
 const root = resolve(import.meta.dirname, "..");
 const outDir = resolve(root, "node_modules/.cache/checkpoint-review");
@@ -26,7 +26,7 @@ await build({
 });
 const window = new Window();
 const { document } = window;
-await loadReviewStyles(document, resolve(outDir, "dialog.css"));
+await loadControlStyles(document, resolve(outDir, "dialog.css"));
 Object.assign(globalThis, { window, document });
 for (const key of Object.getOwnPropertyNames(window)) {
   if (!(key in globalThis)) Object.defineProperty(globalThis, key, { configurable: true, get: () => window[key] });

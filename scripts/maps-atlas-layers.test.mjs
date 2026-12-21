@@ -8,7 +8,7 @@ import { pathToFileURL } from "node:url";
 import { Window } from "happy-dom";
 import { build } from "vite";
 import { svelte } from "@sveltejs/vite-plugin-svelte";
-import { checkReviewActions, loadReviewStyles } from "./review-actions.mjs";
+import { checkReviewActions, loadControlStyles } from "./control-styles.mjs";
 
 import { visibleTile, studioTileLoader, prefetchTiles } from "../src/lib/maps/atlas/tile-requests.ts";
 import TileState from "ol/TileState.js";
@@ -235,7 +235,7 @@ await build({
 });
 const window = new Window();
 const { document } = window;
-await loadReviewStyles(document, resolve(outDir, "atlas.css"), "dark");
+await loadControlStyles(document, resolve(outDir, "atlas.css"), "dark");
 Object.assign(globalThis, { window, document });
 Object.defineProperty(globalThis, "localStorage", { configurable: true, value: window.localStorage });
 for (const key of Object.getOwnPropertyNames(window)) {
@@ -337,18 +337,26 @@ const attach = async (Component, props) => {
   await settle();
   return { target, component };
 };
-{
+for (const selectedFeatureCount of [0, 1]) {
   const dialog = await attach(DetachPhysicalLayerDialog, {
     sourceLayerName: "Rivers",
     epochOffsetYears: 0,
-    selectedFeatureCount: 0,
+    selectedFeatureCount,
     totalSourceLayerFeatureCount: 3,
     initialScope: "layer",
     onconfirm: () => {},
     oncancel: () => {},
   });
   checkReviewActions(dialog.target, "Cancel", "Detach snapshot");
-  assert.equal(document.activeElement.textContent.trim(), "Detach snapshot");
+  if (selectedFeatureCount) {
+    const choices = dialog.target.querySelectorAll('input[type="radio"]');
+    assert.equal(choices.length, 2);
+    assert.equal(document.activeElement, choices[0]);
+    assert.equal(window.getComputedStyle(choices[0]).width, "16px");
+    assert.equal(choices[1].checked, true);
+  } else {
+    assert.equal(document.activeElement.textContent.trim(), "Detach snapshot");
+  }
   assert.equal(window.getComputedStyle(document.activeElement).outlineStyle, "solid");
   await unmount(dialog.component);
 }

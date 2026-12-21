@@ -3481,14 +3481,11 @@ onMount(() => {
       <p class="error" role="alert">
         This map changed elsewhere. Export a recovery copy of your draft, keep editing or reload the saved map.
         <span class="recovery-actions">
-          <button type="button" class="review-action quiet-button" disabled={busy} onclick={() => void reloadSavedMap()}
+          <button type="button" class="quiet-button" disabled={busy} onclick={() => void reloadSavedMap()}
             >Reload saved map</button>
-          <button type="button" class="review-action quiet-button" onclick={() => void exportDraft()}
-            >Export draft</button>
-          <button
-            type="button"
-            class="review-action quiet-button"
-            onclick={() => applyEditorEvent({ type: "keep-editing" })}>Keep editing</button>
+          <button type="button" class="quiet-button" onclick={() => void exportDraft()}>Export draft</button>
+          <button type="button" class="quiet-button" onclick={() => applyEditorEvent({ type: "keep-editing" })}
+            >Keep editing</button>
         </span>
       </p>
     {/if}
@@ -3497,8 +3494,7 @@ onMount(() => {
         {diagnostic}
         {#if loadFailed}
           <span class="recovery-actions">
-            <button type="button" class="review-action primary-button" onclick={() => void load()}
-              >Retry opening map</button>
+            <button type="button" class="primary-button" onclick={() => void load()}>Retry opening map</button>
           </span>
         {/if}
       </p>

@@ -7002,11 +7002,6 @@ function panelId(group: ShellTabGroup) {
   color: var(--ink);
   font-family: Inter, ui-sans-serif, system-ui, sans-serif;
 }
-:global(button),
-:global(input),
-:global(select) {
-  font: inherit;
-}
 .studio-shell {
   /* The outer shell includes the rail. Each location measures its own available width. */
   container: workbench / inline-size;
@@ -7388,17 +7383,6 @@ function panelId(group: ShellTabGroup) {
 }
 :global(body.modal-open) {
   overflow: hidden;
-}
-:global(button),
-:global(input),
-:global(select) {
-  -webkit-tap-highlight-color: transparent;
-}
-:global(button:focus-visible),
-:global(input:focus-visible),
-:global(select:focus-visible) {
-  outline: 3px solid rgba(180, 119, 63, 0.28);
-  outline-offset: 2px;
 }
 .primary-button:active {
   transform: translateY(1px);

@@ -234,6 +234,7 @@ async function remove() {
         <label class="field">
           <span>{field.label}</span>
           <select
+            class="control-field"
             value={String(draft[field.key] ?? "")}
             onchange={(event) => setDraft(field.key, (event.currentTarget as HTMLSelectElement).value)}>
             {#each field.options ?? [] as option}
@@ -264,6 +265,7 @@ async function remove() {
       {:else if field.type === "boolean"}
         <label class="field check">
           <input
+            class="choice-input"
             type="checkbox"
             checked={Boolean(draft[field.key])}
             onchange={(event) => setDraft(field.key, (event.currentTarget as HTMLInputElement).checked)} />
@@ -273,6 +275,7 @@ async function remove() {
         <label class="field">
           <span>{field.label}</span>
           <input
+            class="control-field"
             type="number"
             value={draft[field.key] ?? ""}
             onchange={(event) => setDraft(field.key, Number((event.currentTarget as HTMLInputElement).value))} />
@@ -281,6 +284,7 @@ async function remove() {
         <label class="field"
           ><span>{field.label}</span>
           <textarea
+            class="control-field"
             rows="3"
             value={String(draft[field.key] ?? "")}
             oninput={(event) => setDraft(field.key, (event.currentTarget as HTMLTextAreaElement).value)}></textarea
@@ -289,6 +293,7 @@ async function remove() {
         <label class="field">
           <span>{field.label}</span>
           <input
+            class="control-field"
             value={String(draft[field.key] ?? "")}
             oninput={(event) => setDraft(field.key, (event.currentTarget as HTMLInputElement).value)} />
         </label>
@@ -377,14 +382,6 @@ async function remove() {
   min-height: 34px;
   cursor: pointer;
 }
-.field.check input {
-  flex: none;
-  width: 16px;
-  height: 16px;
-  min-height: 0;
-  margin: 0;
-  cursor: pointer;
-}
 .field.check span {
   font-weight: 500;
 }
@@ -396,30 +393,11 @@ async function remove() {
   border-radius: 8px;
   padding: 8px 10px;
 }
-input:not([type="checkbox"]),
-textarea,
-select {
-  width: 100%;
-  box-sizing: border-box;
+.control-field {
   padding: 7px 9px;
-  border: 1px solid var(--line-strong);
-  border-radius: 8px;
+  border-color: var(--line-strong);
   background: var(--surface);
-  color: var(--ink);
   font-size: 13px;
-}
-input:not([type="checkbox"]):not([type="hidden"]),
-select {
-  height: 34px;
-  min-height: 34px;
-  padding: 0 9px;
-}
-input:focus-visible,
-textarea:focus-visible,
-select:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 1px;
-  border-color: var(--accent);
 }
 .actions {
   display: flex;
@@ -432,31 +410,6 @@ select:focus-visible {
   bottom: 0;
   padding-top: 10px;
   background: linear-gradient(transparent, var(--surface) 30%);
-}
-.quiet-button,
-.primary-button,
-.danger-button {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  min-height: 34px;
-  padding: 0 12px;
-  border-radius: 8px;
-  font-size: 12px;
-  font-weight: 600;
-  cursor: pointer;
-  box-shadow: 0 1px 2px rgba(48, 45, 38, 0.05);
-}
-.quiet-button {
-  border: 1px solid var(--theme-warning-border, #ded8cd);
-  background: var(--surface);
-  color: var(--ink-soft, var(--ink));
-}
-.quiet-button:hover {
-  border-color: var(--theme-warning-border, #cbbda9);
-  background: var(--surface-muted);
-  color: var(--ink);
 }
 .icon-button {
   display: inline-flex;
@@ -485,36 +438,6 @@ select:focus-visible {
   color: var(--accent);
   font-size: 10px;
   cursor: pointer;
-}
-.primary-button {
-  border: 1px solid transparent;
-  background: var(--accent-dark, var(--accent));
-  color: #fff;
-}
-.primary-button:hover {
-  background: #2b4535;
-}
-.danger-button {
-  border: 1px solid var(--theme-danger-border, #e2c4bb);
-  background: var(--surface);
-  color: var(--theme-danger-text, #8a3b2d);
-}
-.danger-button:hover {
-  background: var(--theme-danger-bg, #f8ece8);
-}
-.icon-button:focus-visible,
-.quiet-button:focus-visible,
-.primary-button:focus-visible,
-.danger-button:focus-visible {
-  outline: 3px solid var(--focus-ring, rgba(180, 119, 63, 0.24));
-  outline-offset: 2px;
-}
-.primary-button:disabled,
-.danger-button:disabled,
-.quiet-button:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
-  box-shadow: none;
 }
 @media (prefers-reduced-motion: reduce) {
   .panel {

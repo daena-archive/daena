@@ -139,9 +139,9 @@ const canConfirm = $derived(preview.ok && preview.unresolvedTypeRemovals.length 
     {/if}
 
     <div class="impact-actions">
-      <button type="button" class="review-action quiet-button" disabled={busy} onclick={onCancel}
+      <button type="button" class="quiet-button" disabled={busy} onclick={onCancel}
         ><X size={14} strokeWidth={1.8} aria-hidden="true" /> Cancel</button>
-      <button type="button" class="review-action primary-button" disabled={busy || !canConfirm} onclick={onConfirm}>
+      <button type="button" class="primary-button" disabled={busy || !canConfirm} onclick={onConfirm}>
         {#if busy}Saving…{:else}Confirm save{/if}
       </button>
     </div>

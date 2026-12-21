@@ -41,6 +41,7 @@ onMount(() => {
       {#each preview.layers as layer}
         <label
           ><input
+            class="choice-input"
             type="checkbox"
             checked={layer.defaultVisible !== toggled.includes(layer.id)}
             onchange={() =>
@@ -189,11 +190,6 @@ onMount(() => {
 .toolbar label:has(:focus-visible) {
   outline: 3px solid var(--focus-ring, var(--accent-dark));
   outline-offset: 2px;
-}
-.toolbar input {
-  margin: 0;
-  cursor: pointer;
-  accent-color: var(--accent-dark);
 }
 .viewport {
   overflow: auto;

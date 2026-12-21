@@ -49,7 +49,7 @@ async function compare(next: string) {
       </div>
       <button
         type="button"
-        class="review-action quiet-button"
+        class="quiet-button"
         {disabled}
         aria-expanded={path === item}
         onclick={() => void compare(item)}>
@@ -65,30 +65,21 @@ async function compare(next: string) {
           <div>
             <strong>Current branch</strong>
             <pre dir="auto">{review.current}</pre>
-            <button
-              type="button"
-              class="review-action quiet-button"
-              {disabled}
-              onclick={() => resolve(item, token, "current")}>Use current…</button>
+            <button type="button" class="quiet-button" {disabled} onclick={() => resolve(item, token, "current")}
+              >Use current…</button>
           </div>
           <div>
             <strong>Incoming branch</strong>
             <pre dir="auto">{review.incoming}</pre>
-            <button
-              type="button"
-              class="review-action quiet-button"
-              {disabled}
-              onclick={() => resolve(item, token, "incoming")}>Use incoming…</button>
+            <button type="button" class="quiet-button" {disabled} onclick={() => resolve(item, token, "incoming")}
+              >Use incoming…</button>
           </div>
         </div>
         <details>
           <summary>Working file on disk</summary>
           <pre dir="auto">{review.working}</pre>
-          <button
-            type="button"
-            class="review-action quiet-button"
-            {disabled}
-            onclick={() => resolve(item, token, "working")}>Use working file…</button>
+          <button type="button" class="quiet-button" {disabled} onclick={() => resolve(item, token, "working")}
+            >Use working file…</button>
         </details>
       {:else}
         <p role="status">Loading versions…</p>

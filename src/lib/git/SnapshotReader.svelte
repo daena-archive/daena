@@ -295,21 +295,10 @@ header > button {
   flex-shrink: 0;
 }
 dialog :global(.quiet-button) {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  font-family: inherit;
-  font-weight: 600;
-  min-height: var(--control-min-height, 34px);
   overflow-wrap: anywhere;
 }
 .back {
   margin-bottom: 12px;
-}
-dialog :global(button:focus-visible) {
-  outline: 3px solid var(--focus-ring, var(--accent-dark));
-  outline-offset: 2px;
 }
 header h2 {
   margin: 4px 0;

@@ -1321,7 +1321,7 @@ onDestroy(() => {
         {/if}
         <label class="create-input-field">
           <span>Merge message</span>
-          <input bind:value={mergeMessage} disabled={busy} />
+          <input class="control-field" bind:value={mergeMessage} disabled={busy} />
         </label>
         <div>
           <button
@@ -1387,6 +1387,7 @@ onDestroy(() => {
                     <li class:selected={groupIsSelected(group.id)}>
                       <label>
                         <input
+                          class="choice-input"
                           type="checkbox"
                           disabled={busy}
                           checked={groupIsSelected(group.id)}
@@ -1433,8 +1434,8 @@ onDestroy(() => {
                   {#each subset.issues as issue}<li>{selectionIssue(issue)}</li>{/each}
                 </ul>
                 <label
-                  ><input type="checkbox" bind:checked={acceptIncomplete} /> Save anyway, even if this version cannot open
-                  independently</label>
+                  ><input class="choice-input" type="checkbox" bind:checked={acceptIncomplete} /> Save anyway, even if this
+                  version cannot open independently</label>
               {:else}
                 No missing dependencies found.
               {/if}
@@ -1466,6 +1467,7 @@ onDestroy(() => {
               <label class="create-input-field git-message-field" for="git-commit-message">
                 <span>Title on the first line; optional notes below</span>
                 <textarea
+                  class="control-field"
                   id="git-commit-message"
                   rows="4"
                   bind:value={commitMessage}
@@ -1478,7 +1480,7 @@ onDestroy(() => {
                 {#if aiEnabled && (aiMessageBusy || !commitMessage.trim())}
                   <button
                     type="button"
-                    class="quiet-button git-ai-action"
+                    class="quiet-button"
                     disabled={busy || (!aiMessageBusy && (!preflight?.ready || selectedPaths.length === 0))}
                     onclick={() => void (aiMessageBusy ? cancelAiMessage() : generateAiMessage())}>
                     {#if aiMessageBusy}<X size={14} strokeWidth={1.8} aria-hidden="true" /> Cancel AI{:else}<Sparkles
@@ -1517,7 +1519,7 @@ onDestroy(() => {
         <p class="settings-empty">{loading ? "Loading history…" : "No snapshots yet."}</p>
       {:else}
         <input
-          class="history-search"
+          class="control-field history-search"
           type="search"
           aria-label="Filter loaded snapshots"
           placeholder="Filter loaded snapshots by title, author or date"
@@ -1731,7 +1733,7 @@ onDestroy(() => {
                         </details>
                       </div>
                       <label class="diff-wrap-toggle">
-                        <input type="checkbox" bind:checked={wrapDiffLines} />
+                        <input class="choice-input" type="checkbox" bind:checked={wrapDiffLines} />
                         <span>Wrap lines</span>
                       </label>
                     </div>
@@ -1848,6 +1850,7 @@ onDestroy(() => {
                       {#if !automatic && backups && status.branch && !remote.blockedReason}
                         <label class="auto-backup">
                           <input
+                            class="choice-input"
                             type="checkbox"
                             checked={false}
                             disabled={busy || loading || needsReview}
@@ -1966,6 +1969,7 @@ onDestroy(() => {
             <label class="create-input-field" for="git-remote-name">
               <span>Name</span>
               <input
+                class="control-field"
                 id="git-remote-name"
                 bind:value={remoteName}
                 placeholder={remotes.length === 0 ? "origin" : "upstream"} />
@@ -1981,6 +1985,7 @@ onDestroy(() => {
           <label class="create-input-field" for="git-remote-url">
             <span>Repository URL</span>
             <input
+              class="control-field"
               id="git-remote-url"
               type="text"
               inputmode="url"
@@ -2082,7 +2087,11 @@ onDestroy(() => {
       {#if confirmation.squash}
         <label class="create-input-field squash-message-field" for="squash-message">
           <span>Snapshot message <small>(optional)</small></span>
-          <input id="squash-message" bind:value={squashMessage} placeholder="Consolidate snapshot history" />
+          <input
+            class="control-field"
+            id="squash-message"
+            bind:value={squashMessage}
+            placeholder="Consolidate snapshot history" />
         </label>
       {/if}
       <div class="new-form-actions">
@@ -2155,11 +2164,6 @@ onDestroy(() => {
 }
 .history-search {
   padding: 10px 12px;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  color: var(--ink);
-  background: var(--canvas);
-  min-width: 0;
   font-size: 13px;
 }
 .git-history-actions .danger-button {
@@ -2367,11 +2371,6 @@ onDestroy(() => {
 }
 .git-message-actions {
   justify-content: flex-start;
-}
-.git-ai-action {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
 }
 .git-commit-footer {
   padding-top: 10px;
@@ -2814,8 +2813,6 @@ onDestroy(() => {
 .diff-wrap-toggle input {
   width: 14px;
   height: 14px;
-  margin: 0;
-  accent-color: var(--accent-dark);
 }
 .git-file-preview {
   margin: 0;
@@ -2928,88 +2925,6 @@ onDestroy(() => {
   color: var(--ink-soft);
   font-size: 13px;
 }
-.primary-button,
-.quiet-button,
-:global(.snapshot-reader .quiet-button),
-.danger-button {
-  border: 0;
-  border-radius: 8px;
-  cursor: pointer;
-  font-size: 12px;
-  padding: 9px 12px;
-}
-.primary-button {
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  background: var(--accent-dark);
-  color: #fff;
-  box-shadow:
-    0 2px 0 #263d30,
-    0 7px 16px rgba(42, 68, 51, 0.16);
-  transition:
-    background 0.16s ease,
-    box-shadow 0.16s ease,
-    transform 0.16s ease;
-}
-.primary-button:hover {
-  background: #2b4535;
-  box-shadow:
-    0 2px 0 #263d30,
-    0 10px 20px rgba(42, 68, 51, 0.2);
-  transform: translateY(-1px);
-}
-.primary-button:active {
-  box-shadow:
-    0 1px 0 #263d30,
-    0 3px 8px rgba(42, 68, 51, 0.14);
-  transform: translateY(1px);
-}
-.primary-button:focus-visible {
-  outline: 3px solid rgba(180, 119, 63, 0.32);
-  outline-offset: 2px;
-}
-.quiet-button,
-:global(.snapshot-reader .quiet-button) {
-  border: 1px solid var(--theme-warning-border, #ded8cd);
-  background: var(--surface);
-  color: var(--ink-soft);
-  box-shadow: 0 1px 2px rgba(48, 45, 38, 0.05);
-  transition:
-    background 0.16s ease,
-    border-color 0.16s ease,
-    box-shadow 0.16s ease,
-    color 0.16s ease,
-    transform 0.16s ease;
-}
-.quiet-button:hover,
-:global(.snapshot-reader .quiet-button:enabled:hover) {
-  border-color: var(--theme-warning-border, #cbbda9);
-  background: var(--theme-warning-bg, #f7f3eb);
-  color: var(--ink);
-  box-shadow: 0 3px 8px rgba(48, 45, 38, 0.08);
-  transform: translateY(-1px);
-}
-.quiet-button:active,
-:global(.snapshot-reader .quiet-button:enabled:active) {
-  box-shadow: 0 1px 2px rgba(48, 45, 38, 0.05);
-  transform: translateY(1px);
-}
-.quiet-button:focus-visible,
-:global(.snapshot-reader .quiet-button:focus-visible) {
-  outline: 3px solid rgba(180, 119, 63, 0.24);
-  outline-offset: 2px;
-}
-.danger-button,
-:global(.danger-button) {
-  background: #a1482f;
-  color: #fff;
-}
-.primary-button:disabled,
-.quiet-button:disabled,
-:global(.snapshot-reader .quiet-button:disabled),
-.danger-button:disabled {
-  opacity: 0.55;
-  cursor: default;
-}
 .create-input-field {
   display: grid;
   gap: 6px;
@@ -3020,33 +2935,16 @@ onDestroy(() => {
   font-size: 10px;
   font-weight: 700;
 }
-.create-input-field > input,
-.create-input-field > textarea {
-  width: 100%;
-  box-sizing: border-box;
+.create-input-field > .control-field {
+  border-color: var(--line-strong);
   padding: 10px 11px;
-  border: 1px solid var(--line-strong);
-  border-radius: 8px;
-  outline: 0;
-  background: var(--canvas);
-  color: var(--ink);
-  font: inherit;
   font-size: 12px;
-}
-.create-input-field > textarea {
-  min-height: 78px;
-  resize: vertical;
-  line-height: 1.5;
-}
-.create-input-field > input:focus,
-.create-input-field > textarea:focus {
-  border-color: var(--accent-soft);
-  box-shadow: 0 0 0 3px rgba(180, 119, 63, 0.1);
 }
 .git-message-field {
   position: relative;
 }
 .git-message-field > textarea {
+  line-height: 1.5;
   min-height: 104px;
 }
 .modal-backdrop {

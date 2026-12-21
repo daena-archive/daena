@@ -5,7 +5,7 @@ import { pathToFileURL } from "node:url";
 import { Window } from "happy-dom";
 import { build } from "vite";
 import { svelte } from "@sveltejs/vite-plugin-svelte";
-import { loadReviewStyles } from "./review-actions.mjs";
+import { loadControlStyles } from "./control-styles.mjs";
 
 const root = resolve(import.meta.dirname, "..");
 const outDir = resolve(root, "node_modules/.cache/form-controls");
@@ -60,7 +60,7 @@ function checkBox(input) {
   input.click();
   assert.equal(input.checked, !checked);
 }
-const styles = await loadReviewStyles(document, resolve(outDir, "controls.css"));
+const styles = await loadControlStyles(document, resolve(outDir, "controls.css"));
 await render(ui.CalendarPicker, { calendars: [], selectedId: "", onSelect: noop }, async (target) => {
   target.querySelector("button").click();
   await ui.tick();
@@ -93,7 +93,12 @@ await render(
   },
   (target) => checkBox(target.querySelector(".context-list input")),
 );
-const metadataFields = [{ key: "verified", label: "Verified", type: "boolean" }];
+const metadataFields = [
+  { key: "verified", label: "Verified", type: "boolean" },
+  { key: "kind", label: "Kind", type: "enum", options: ["biological", "adoptive"] },
+  { key: "customLabel", label: "Custom label", type: "text" },
+  { key: "notes", label: "Notes", type: "text" },
+];
 await render(
   ui.FamilyRelationshipPanel,
   {
@@ -104,7 +109,16 @@ await render(
     onDeleted: noop,
     onClose: noop,
   },
-  (target) => checkBox(target.querySelector(".check input")),
+  (target) => {
+    checkBox(target.querySelector(".check input"));
+    for (const selector of ["select", "input:not([type])", "textarea"]) {
+      const field = target.querySelector(selector);
+      field.focus();
+      assert.equal(style(field).outlineStyle, "solid", selector);
+      assert.equal(style(field).borderRadius, "8px", selector);
+      assert.equal(style(field).width, "100%", selector);
+    }
+  },
 );
 const query = async () => ({ items: [], hasMore: false, total: 0 });
 await render(

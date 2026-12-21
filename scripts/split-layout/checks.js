@@ -239,6 +239,15 @@ async function profileSetup() {
   }
 }
 async function run() {
+  // WebKit can ignore min-height on a native select even when the CSS matches.
+  pane.style.width = "240px";
+  pane.innerHTML = `<select class="control-field"><option>Current version</option></select>
+    <label style="display:flex;gap:8px"><input type="checkbox" class="choice-input">
+      Back up after each snapshot, including attachments</label>`;
+  check(box("select").height >= 36, "short native select");
+  check(box("select").width === pane.clientWidth, "select width");
+  check(box("input").width === 16 && box("input").height === 16, "distorted checkbox");
+  pane.replaceChildren();
   await profileSetup();
   await profileOverview();
   pane.style.display = "flex";

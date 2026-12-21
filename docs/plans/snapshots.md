@@ -1,6 +1,6 @@
 # Snapshots and remote backup
 
-**Next up is B0. All phases are open.** The goal is for one author to
+**B0 is complete. B1–B7 have not started.** The goal is for one author to
 inspect an older project, recover it after losing a device and safely
 continue work on another device. Collaboration is deferred.
 
@@ -41,6 +41,12 @@ Start with the current **Project Center → Snapshots** and the status center.
 This phase must work offline with no remote. Keep the existing recovery and
 [conflict flows](../git/GIT_INTEGRATION.md#45-resolving-conflicts) reachable.
 
+The [Git contract](../git/GIT_INTEGRATION.md#43-selective-commit) describes
+selection checks, [paged history](../git/GIT_INTEGRATION.md#61-history)
+and [read-only exploration](../git/GIT_INTEGRATION.md#65-open-read-only).
+Keep the following scenarios as regression checks for backup and recovery.
+Remote eligibility belongs to B1 and B2.
+
 ### B0.1 — Review the current UI
 
 Walk through enabling Snapshots, making the first snapshot, choosing a
@@ -48,7 +54,8 @@ subset, finding an older version, inspecting a deletion and returning to an
 unfinished draft. Record where authors lose context or cannot tell which
 action changes their work. Check narrow windows, long titles, keyboard
 navigation, focus return, loading, empty history and blocked checkpoints.
-Use the same fixtures to compare the revised flows before closing B0.
+Keep first-time setup, new-file diffs, historical names and paging beyond
+50 rows in the rendered and disposable Git checks.
 
 ### B0.2 — Create a snapshot
 
@@ -64,7 +71,8 @@ Use the same fixtures to compare the revised flows before closing B0.
   independently of any future upload result.
 - Explain when a selection omits a dependency such as an attachment. A
   selective commit can leave a tree that cannot reconstruct a project.
-  Warn before creating it and distinguish that state in history and backup.
+  Warn before creating it and distinguish that state in history. Carry the
+  distinction into backup when checking what would be sent in B1.
 
 ### B0.3 — History and individual snapshot detail
 
@@ -119,7 +127,15 @@ cannot open as a project, explain why and retain safe change review.
   epoch and generation before and after browsing with writers quiescent.
   Expect no changes. Reject direct write requests against the reader.
   Exercise malformed paths, symlinks, missing blobs, low disk space,
-  cancellation, project switching and restart.
+  cancellation, project switching and restart. Verify a locked reader,
+  a live project and an unmarked folder survive cleanup of an abandoned
+  extraction.
+- Exercise a saved map image and vector geometry, including zoom and
+  layer visibility. Retain a record fallback for unsupported formats.
+  Run the dedicated large-tree check with
+  `rtk cargo test -p daena-core --locked --offline git_snapshot_large_tree -- --ignored`.
+  It reads 1,000 entries and their documents and checks recovery from the
+  portable files after removing the disposable runtime.
 
 ## B1 — Connect a backup destination
 

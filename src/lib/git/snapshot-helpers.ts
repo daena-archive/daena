@@ -56,13 +56,12 @@ export function changeKind(status: string): "added" | "modified" | "deleted" {
   return code === "A" ? "added" : code === "D" ? "deleted" : "modified";
 }
 
-export function groupSnapshotChanges(changes: GitChange[], entityList: Entity[]): SnapshotChangeGroup[] {
+export function groupSnapshotChanges(changes: GitChange[]): SnapshotChangeGroup[] {
   const groups = new Map<string, GitChange[]>();
-  const entityNames = new Map(entityList.map((entity) => [entity.id, entity.name]));
   for (const change of changes) {
     const entityId = change.path.startsWith("entities/") ? change.path.split("/")[1] : null;
     const label = entityId
-      ? (entityNames.get(entityId) ?? `Deleted entity (${entityId.slice(0, 8)})`)
+      ? (change.entity_name ?? `Entry (${entityId.slice(0, 8)})`)
       : change.path.startsWith("plugins/")
         ? "Plugins"
         : change.path.startsWith("assets/")
@@ -73,7 +72,7 @@ export function groupSnapshotChanges(changes: GitChange[], entityList: Entity[])
   return [...groups.entries()].map(([label, groupedChanges]) => ({
     label,
     changes: groupedChanges,
-    kind: label.startsWith("Deleted entity")
+    kind: groupedChanges.every((change) => changeStatus(change.status) === "D")
       ? "deleted"
       : groupedChanges.some((change) => change.path.endsWith("/entity.json") && changeStatus(change.status) === "A")
         ? "added"

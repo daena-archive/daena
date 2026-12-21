@@ -669,6 +669,9 @@ pub fn run() {
                 .path()
                 .app_data_dir()
                 .map_err(|error| error.to_string())?;
+            if let Ok(cache) = app.path().app_cache_dir() {
+                let _ = daena_core::cleanup_snapshot_cache(&cache.join("snapshot-readers"));
+            }
             let settings_store = SettingsStore::new(&app_data);
             if let Ok(settings) = settings_store.load() {
                 if let Some(state) = PLUGIN_APPEARANCE.get() {
@@ -860,6 +863,9 @@ pub fn run() {
             project_git_staging_preview,
             project_git_init,
             project_git_log,
+            project_git_open_snapshot,
+            project_git_inspect_snapshot,
+            project_git_cancel_snapshot,
             project_git_commit,
             project_git_super_squash,
             project_git_show_tree,

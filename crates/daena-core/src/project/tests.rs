@@ -1913,6 +1913,459 @@ fn recovery_copy_is_markdown_and_stays_outside_canonical_sources() {
 }
 
 #[test]
+fn git_history_pages_keep_the_original_tip_and_deleted_entry_names() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = ProjectStore::open_directory(temp.path()).unwrap();
+    store.git_init().unwrap();
+    let git = |args: &[&str]| {
+        let result = store.run_git(args).unwrap();
+        assert!(
+            result.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        String::from_utf8(result.stdout).unwrap().trim().to_owned()
+    };
+    git(&["config", "user.name", "Page test"]);
+    git(&["config", "user.email", "tests@daena.local"]);
+    git(&["config", "commit.gpgsign", "false"]);
+    let entity = store
+        .create_entity(CreateEntity {
+            name: "Earlier name".into(),
+            entity_type: None,
+        })
+        .unwrap();
+    store.git_commit("First version".into(), None).unwrap();
+    let root = git(&["rev-parse", "HEAD"]);
+    let path = format!("entities/{}/entity.json", entity.id);
+    let initial = store.git_show_changes(&root).unwrap();
+    assert!(initial
+        .iter()
+        .any(|c| c.status == "A" && c.entity_name.as_deref() == Some("Earlier name")));
+    git(&["rm", "--", &path]);
+    git(&["commit", "-qm", "Removed"]);
+    let deleted = git(&["rev-parse", "HEAD"]);
+    let changes = store.git_show_changes(&deleted).unwrap();
+    assert_eq!(changes[0].entity_name.as_deref(), Some("Earlier name"));
+    assert!(store
+        .git_show_diff(&deleted, &path)
+        .unwrap()
+        .contains("Earlier name"));
+    let tree = git(&["rev-parse", "HEAD^{tree}"]);
+    let mut tip = deleted;
+    for n in 0..49 {
+        tip = git(&[
+            "commit-tree",
+            &tree,
+            "-p",
+            &tip,
+            "-m",
+            &format!("Entry {n}"),
+        ]);
+    }
+    git(&["update-ref", "HEAD", &tip]);
+    let page = store.git_log().unwrap();
+    assert_eq!(page.len(), 50);
+    assert_eq!(page[0].hash, tip);
+    assert_eq!(page[49].subject, "Removed");
+    git(&["commit", "--allow-empty", "-qm", "Arrived later"]);
+    let tail = store.git_log_page(Some(&tip), 50).unwrap();
+    assert_eq!(tail.len(), 1);
+    assert_eq!(tail[0].hash, root);
+    assert!(store.git_log_page(Some("--all"), 50).is_err());
+    let merge = git(&[
+        "commit-tree",
+        &tree,
+        "-p",
+        &tip,
+        "-p",
+        &root,
+        "-m",
+        "No file changes",
+    ]);
+    assert!(store.git_show_changes(&merge).unwrap().is_empty());
+}
+
+#[test]
+#[ignore = "large disposable Git tree and full portable rebuild"]
+fn git_snapshot_large_tree_and_portable_rebuild() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let store = ProjectStore::open_directory(root).unwrap();
+    store.git_init().unwrap();
+    let git = |args: &[&str]| {
+        let output = store.run_git(args).unwrap();
+        assert!(
+            output.status.success(),
+            "{args:?} {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    };
+    git(&["config", "user.name", "Test"]);
+    git(&["config", "user.email", "test@daena.local"]);
+    git(&["config", "commit.gpgsign", "false"]);
+    let entity = store
+        .create_entity(CreateEntity {
+            name: "Template".into(),
+            entity_type: None,
+        })
+        .unwrap();
+    store
+        .save_document(SaveDocument {
+            entity_id: entity.id.clone(),
+            body: "History ".repeat(1024),
+            format: Some("markdown".into()),
+        })
+        .unwrap();
+    let mut snapshot = store.export_snapshot().unwrap();
+    for n in 1..1000 {
+        let id = Uuid::new_v4().to_string();
+        snapshot.entities.push(Entity {
+            id: id.clone(),
+            name: format!("Chapter {n}"),
+            ..entity.clone()
+        });
+        snapshot.documents.push(Document {
+            id: Uuid::new_v4().to_string(),
+            entity_id: id,
+            ..snapshot.documents[0].clone()
+        });
+    }
+    store
+        .import_snapshot_with_mode_and_sync_with_request_and_search(
+            &snapshot, true, true, None, false,
+        )
+        .unwrap();
+    store.flush_checkpoint("large tree").unwrap();
+    git(&["add", "--all"]);
+    git(&["commit", "-qm", "Long history"]);
+    let hash = git(&["rev-parse", "HEAD"]);
+    let cache = tempfile::tempdir().unwrap();
+    let job = SnapshotRead {
+        cache: cache.path(),
+        scopes: &crate::RecordScopes::default(),
+        cancelled: &std::sync::atomic::AtomicBool::new(false),
+    };
+    let past = store.git_open_snapshot(&hash, &job).unwrap();
+    assert_eq!(past.snapshot.entities.len(), 1000);
+    assert_eq!(past.snapshot.documents.len(), 1000);
+    assert!(past
+        .snapshot
+        .entities
+        .iter()
+        .any(|e| e.name == "Chapter 999"));
+    drop(store);
+    std::fs::remove_dir_all(root.join(".daena")).unwrap();
+    let rebuilt = ProjectStore::open_directory(root).unwrap();
+    assert_eq!(rebuilt.list_entities().unwrap().len(), 1000);
+    assert_eq!(rebuilt.export_snapshot().unwrap().documents.len(), 1000);
+    assert_eq!(std::fs::read_dir(cache.path()).unwrap().count(), 0);
+}
+
+#[test]
+fn git_snapshot_review_detects_concurrent_editor_and_external_edits() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = ProjectStore::open_directory(temp.path()).unwrap();
+    store.git_init().unwrap();
+    let make = |name: &str| {
+        store
+            .create_entity(CreateEntity {
+                name: name.into(),
+                entity_type: None,
+            })
+            .unwrap()
+    };
+    let a = make("Left");
+    let b = make("Right");
+    let old = store.git_staging_preview().unwrap();
+    store
+        .update_entity(a.id, Some("New draft".into()), None)
+        .unwrap();
+    let external = temp.path().join(format!("entities/{}/entity.json", b.id));
+    std::fs::write(&external, "External edit").unwrap();
+    assert!(store.flush_checkpoint("save both editors").is_err());
+    assert!(store
+        .git_commit_reviewed("Stale".into(), None, Some(&old.review_token))
+        .is_err());
+    assert_eq!(std::fs::read_to_string(external).unwrap(), "External edit");
+    assert!(store.git_staged_paths().unwrap().is_empty());
+    assert!(store.git_log().unwrap().is_empty());
+}
+
+#[test]
+fn git_snapshot_inspection_uses_exact_selection_and_historical_map_assets() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = ProjectStore::open_directory(temp.path()).unwrap();
+    store.git_init().unwrap();
+    for (key, value) in [
+        ("user.name", "Test"),
+        ("user.email", "test@daena.local"),
+        ("commit.gpgsign", "false"),
+    ] {
+        assert!(store
+            .run_git(&["config", key, value])
+            .unwrap()
+            .status
+            .success());
+    }
+    let cache = tempfile::tempdir().unwrap();
+    let job = SnapshotRead {
+        cache: cache.path(),
+        scopes: &crate::RecordScopes::default(),
+        cancelled: &std::sync::atomic::AtomicBool::new(false),
+    };
+    let create = |name: &str| {
+        store
+            .create_entity(CreateEntity {
+                name: name.into(),
+                entity_type: None,
+            })
+            .unwrap()
+    };
+    let coast = create("Coast");
+    store.git_commit("Baseline".into(), None).unwrap();
+    let town = create("Harbor");
+    let unrelated = create("Other");
+    let map = store
+        .import_image_map(
+            "Bay".into(),
+            crate::maps::encode_transparent_png(12, 8).unwrap(),
+            "image/png".into(),
+            "bay.png".into(),
+            None,
+        )
+        .unwrap();
+    let save = |body: String| {
+        store
+            .save_document(SaveDocument {
+                entity_id: coast.id.clone(),
+                body,
+                format: Some("markdown".into()),
+            })
+            .unwrap()
+    };
+    save(format!(
+        "Walk to [[]]({}) or [Harbor](daena://entity/{}). \x60[[]]({})\x60",
+        town.id,
+        town.id,
+        Uuid::new_v4()
+    ));
+    let mut selected = store.git_preflight().unwrap().staging_paths;
+    selected.retain(|p| !p.contains(&unrelated.id));
+    let inspect = |paths: &[String]| store.git_inspect_snapshot(None, paths, &job);
+    assert_eq!(inspect(&selected).unwrap(), Vec::<String>::new());
+    let without_town: Vec<_> = selected
+        .iter()
+        .filter(|p| !p.contains(&town.id))
+        .cloned()
+        .collect();
+    let missing = inspect(&without_town).unwrap();
+    assert_eq!(missing.len(), 1);
+    assert!(missing[0].contains(&town.id));
+    assert!(missing[0].contains("Coast"));
+    let without_asset: Vec<_> = selected
+        .iter()
+        .filter(|p| **p != map.preview.path)
+        .cloned()
+        .collect();
+    assert!(inspect(&without_asset)
+        .unwrap_err()
+        .to_string()
+        .contains("bay.png"));
+    assert!(inspect(&["assets/../project.json".into()]).is_err());
+    assert!(store.git_staged_paths().unwrap().is_empty());
+    store
+        .git_commit("Partial".into(), Some(without_town))
+        .unwrap();
+    let partial = store.git_log().unwrap()[0].hash.clone();
+    assert_eq!(
+        store
+            .git_inspect_snapshot(Some(&partial), &[], &job)
+            .unwrap(),
+        missing
+    );
+    let relation = store
+        .create_relationship(RelationshipInput {
+            source_id: coast.id.clone(),
+            target_id: town.id.clone(),
+            relationship_type: "near".into(),
+            metadata: None,
+        })
+        .unwrap();
+    store.git_commit("Complete".into(), None).unwrap();
+    let hash = store.git_log().unwrap()[0].hash.clone();
+    store.delete_relationship(relation.id.clone()).unwrap();
+    save("changed".into());
+    store.delete_entity(town.id.clone()).unwrap();
+    let reader = ProjectStore::open_read_only(temp.path()).unwrap();
+    let past = reader.git_open_snapshot(&hash, &job).unwrap();
+    assert_eq!(past.snapshot.relationships[0].id, relation.id);
+    assert!(past.snapshot.documents[0].body.contains("Harbor"));
+    assert!(past
+        .snapshot
+        .entities
+        .iter()
+        .any(|e| e.name == "Harbor" && !e.deleted));
+    assert!(past.images[&map.preview.path].starts_with("data:image/png;base64,"));
+    assert!(past.maps[&map.source.id].contains("FeatureCollection"));
+    assert!(reader
+        .update_entity(coast.id, Some("Rejected".into()), None)
+        .is_err());
+    assert_eq!(std::fs::read_dir(cache.path()).unwrap().count(), 0);
+}
+
+#[test]
+fn git_snapshot_reader_is_pinned_and_leaves_live_and_staged_edits_alone() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let store = ProjectStore::open_directory(root).unwrap();
+    store.git_init().unwrap();
+    let git = |args: &[&str]| {
+        let output = store.run_git(args).unwrap();
+        assert!(
+            output.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        output.stdout
+    };
+    git(&["config", "user.name", "History Reader"]);
+    git(&["config", "user.email", "tests@daena.local"]);
+    git(&["config", "commit.gpgsign", "false"]);
+    assert!(store.git_log().unwrap().is_empty());
+    let entity = store
+        .create_entity(CreateEntity {
+            name: "Original Coast".into(),
+            entity_type: None,
+        })
+        .unwrap();
+    let bytes = b"\x89PNG\r\n\x1a\nimage preview";
+    let asset = store
+        .register_asset_bytes_with_options(
+            upload_input(&entity.id, "coast.png", "image/png"),
+            bytes.to_vec(),
+            Some(&entity.revision),
+            None,
+        )
+        .unwrap();
+    let save = |body: &str| {
+        store
+            .save_document(SaveDocument {
+                entity_id: entity.id.clone(),
+                body: body.into(),
+                format: Some("markdown".into()),
+            })
+            .unwrap()
+    };
+    save("At the shore\n");
+    store.git_commit("Original".into(), None).unwrap();
+    let original = store.git_log().unwrap().remove(0);
+    assert_eq!(original.author, "History Reader");
+    assert!(original.parents.is_empty());
+    assert!(original.hash.len() >= 40);
+    store
+        .update_entity(entity.id.clone(), Some("New Coast".into()), None)
+        .unwrap();
+    save("Later chapter\n");
+    let old = store.git_preflight().unwrap();
+    save("Unreviewed change\n");
+    store.flush_checkpoint("latest").unwrap();
+    assert!(matches!(
+        store.git_commit_reviewed("Stale".into(), None, Some(&old.review_token)),
+        Err(CoreError::Conflict(_))
+    ));
+    assert!(store.git_staged_paths().unwrap().is_empty());
+    store.git_commit("Renamed".into(), None).unwrap();
+    assert_eq!(store.git_log().unwrap()[0].parents, [original.hash.clone()]);
+    let new = store
+        .create_entity(CreateEntity {
+            name: "Untracked".into(),
+            entity_type: None,
+        })
+        .unwrap();
+    let new_path = format!("entities/{}/entity.json", new.id);
+    store.flush_checkpoint("new").unwrap();
+    assert!(store
+        .git_worktree_diff(&[new_path.clone()])
+        .unwrap()
+        .contains("Untracked"));
+    git(&["add", "--", &new_path]);
+    let document = format!("entities/{}/document.md", entity.id);
+    std::fs::write(root.join(&document), "External edit\n").unwrap();
+    assert!(store.git_staging_preview().is_err());
+    let state = || {
+        (
+            git(&["symbolic-ref", "HEAD"]),
+            git(&["show-ref"]),
+            git(&["ls-files", "--stage"]),
+            canonical_files(root),
+            store.content_generation().unwrap(),
+            store.database_epoch().to_owned(),
+        )
+    };
+    let before = state();
+    let reader = ProjectStore::open_read_only(root).unwrap();
+    let scopes = crate::RecordScopes::default();
+    let cache = tempfile::tempdir().unwrap();
+    let job = SnapshotRead {
+        cache: cache.path(),
+        scopes: &scopes,
+        cancelled: &std::sync::atomic::AtomicBool::new(false),
+    };
+    let past = reader.git_open_snapshot(&original.hash, &job).unwrap();
+    assert_eq!(past.snapshot.entities.len(), 1);
+    assert_eq!(past.snapshot.entities[0].name, "Original Coast");
+    assert_eq!(past.snapshot.documents[0].body, "At the shore\n");
+    assert_eq!(past.snapshot.assets[0].content_hash, asset.content_hash);
+    assert!(past.images[&asset.path].starts_with("data:image/png;base64,"));
+    assert!(reader.git_open_snapshot("HEAD", &job).is_err());
+    assert!(reader.git_open_snapshot(&"a".repeat(40), &job).is_err());
+    assert_eq!(before, state());
+    // Construct a tree with a missing blob even when Git packs its objects.
+    let missing = "f".repeat(original.hash.len());
+    git(&[
+        "update-index",
+        "--add",
+        "--cacheinfo",
+        &format!("100644,{missing},assets/missing"),
+    ]);
+    let tree = String::from_utf8(git(&["write-tree", "--missing-ok"])).unwrap();
+    let hash = String::from_utf8(git(&["commit-tree", tree.trim(), "-m", "Offline"])).unwrap();
+    let failure = reader.git_open_snapshot(hash.trim(), &job).err().unwrap();
+    assert!(
+        failure.to_string().contains("Missing snapshot file"),
+        "{failure}"
+    );
+    git(&["update-index", "--force-remove", "assets/missing"]);
+    assert_eq!(std::fs::read_dir(cache.path()).unwrap().count(), 0);
+    // A partial commit must not borrow the missing attachment from the
+    // current working tree or runtime, even if both copies are intact.
+    git(&["rm", "--cached", "--", &asset.path]);
+    git(&["commit", "-qm", "Incomplete"]);
+    let partial = store.git_log().unwrap().remove(0);
+    assert!(reader.git_open_snapshot(&partial.hash, &job).is_err());
+    let oid = store
+        .git_rev_parse(&format!("{}:{}", original.hash, asset.path))
+        .unwrap()
+        .unwrap();
+    git(&[
+        "update-index",
+        "--add",
+        "--cacheinfo",
+        &format!("120000,{oid},assets/link"),
+    ]);
+    git(&["commit", "-qm", "Link"]);
+    let link = store.git_log().unwrap().remove(0);
+    assert!(reader
+        .git_open_snapshot(&link.hash, &job)
+        .err()
+        .unwrap()
+        .to_string()
+        .contains("unsupported Git entry"));
+}
+
+#[test]
 fn git_conflict_review_survives_blocked_export_and_rebuilds_from_merge() {
     for (choice, expected) in [
         (GitConflictChoice::Current, "Current\n"),

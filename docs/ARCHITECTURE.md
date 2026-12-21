@@ -328,9 +328,10 @@ Rust core flushes committed runtime changes, validates the resulting portable
 checkpoint, rejects unresolved conflicts, and presents exact staging paths
 before a commit. Project Center → Snapshots supports selective
 commits, explicit file choices in an existing Git merge, history browsing,
-read-only change previews, explicit hard reset, remotes and lease-protected
-remote recovery. `.daena/` and SQLite files are
-never staged by built-in Git helpers. Git subprocesses spawn headlessly (no
+read-only historical projects, explicit hard reset, remotes and
+lease-protected remote recovery. The [snapshot reader](./git/GIT_INTEGRATION.md#65-open-read-only)
+validates historical files separately from the live runtime. Built-in Git
+helpers never stage `.daena/` or SQLite files. Git subprocesses spawn headlessly (no
 console window on Windows) and off the app’s main thread, and background
 status refreshes may serve a cached absent-repository answer; the
 Snapshots surface re-probes repository detection whenever it opens. See

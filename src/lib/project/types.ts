@@ -919,6 +919,8 @@ export interface GitConflictReview {
   working: string;
 }
 export interface GitPreflight {
+  review_token: string;
+  file_status: Record<string, string>;
   ready: boolean;
   diagnostics: string[];
   canonical_paths: string[];
@@ -928,12 +930,28 @@ export interface GitPreflight {
   merge_token: string | null;
   unmerged_paths: string[];
 }
+export interface GitSnapshot {
+  name: string;
+  snapshot: {
+    entities: Entity[];
+    documents: Document[];
+    fields: FieldValue[];
+    relationships: Relationship[];
+    assets: Asset[];
+    module_records: { module_id: string; collection: string; id: string; owner_entity_id?: string; value: unknown }[];
+  };
+  images: Record<string, string>;
+  maps: Record<string, string>;
+}
 export interface GitLogEntry {
+  author: string;
+  parents: string[];
   hash: string;
   date: string;
   subject: string;
 }
 export interface GitChange {
+  entity_name: string | null;
   status: string;
   path: string;
 }

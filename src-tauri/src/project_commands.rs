@@ -241,8 +241,124 @@ pub(super) async fn project_git_init(
 #[tauri::command]
 pub(super) async fn project_git_log(
     state: tauri::State<'_, SharedCore>,
+    anchor: Option<String>,
+    offset: Option<u32>,
 ) -> Result<Vec<GitLogEntry>, String> {
-    with_read_project(state, daena_core::ProjectStore::git_log).await
+    with_read_project(state, move |project| {
+        project.git_log_page(anchor.as_deref(), offset.unwrap_or_default())
+    })
+    .await
+}
+
+static SNAPSHOT_READS: Mutex<BTreeMap<String, Arc<AtomicBool>>> = Mutex::new(BTreeMap::new());
+
+struct SnapshotJob(String);
+
+impl Drop for SnapshotJob {
+    fn drop(&mut self) {
+        if let Ok(mut reads) = SNAPSHOT_READS.lock() {
+            reads.remove(&self.0);
+        }
+    }
+}
+
+#[tauri::command]
+pub(super) fn project_git_cancel_snapshot(request_id: String) {
+    if let Ok(reads) = SNAPSHOT_READS.lock() {
+        if let Some(cancelled) = reads.get(&request_id) {
+            cancelled.store(true, Ordering::Relaxed);
+        }
+    }
+}
+
+async fn with_snapshot_read<T: Send + 'static>(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, SharedCore>,
+    plugins: tauri::State<'_, SharedPluginHost>,
+    project_id: String,
+    request_id: String,
+    read: impl FnOnce(&ProjectStore, &daena_core::SnapshotRead<'_>) -> Result<T, CoreError>
+        + Send
+        + 'static,
+) -> Result<T, String> {
+    let cache = app
+        .path()
+        .app_cache_dir()
+        .map_err(|e| e.to_string())?
+        .join("snapshot-readers");
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let job = {
+        let mut reads = SNAPSHOT_READS
+            .lock()
+            .map_err(|_| "snapshot jobs unavailable")?;
+        if reads.contains_key(&request_id) {
+            return Err("Duplicate snapshot request".into());
+        }
+        reads.insert(request_id.clone(), cancelled.clone());
+        SnapshotJob(request_id)
+    };
+    let records = {
+        let host = plugins
+            .lock()
+            .map_err(|_| "plugin host lock poisoned".to_owned())?;
+        super::broker::project_record_collections(&host)
+    };
+    with_read_project(state, move |project| {
+        let _job = job;
+        if project.info().is_none_or(|info| info.root != project_id) {
+            return Err(CoreError::Conflict("The active project changed.".into()));
+        }
+        read(
+            project,
+            &daena_core::SnapshotRead {
+                cache: &cache,
+                scopes: &records,
+                cancelled: &cancelled,
+            },
+        )
+    })
+    .await
+}
+
+#[tauri::command]
+pub(super) async fn project_git_open_snapshot(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, SharedCore>,
+    plugins: tauri::State<'_, SharedPluginHost>,
+    project_id: String,
+    request_id: String,
+    hash: String,
+) -> Result<daena_core::GitSnapshot, String> {
+    with_snapshot_read(
+        app,
+        state,
+        plugins,
+        project_id,
+        request_id,
+        move |project, job| project.git_open_snapshot(&hash, job),
+    )
+    .await
+}
+
+#[tauri::command]
+pub(super) async fn project_git_inspect_snapshot(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, SharedCore>,
+    plugins: tauri::State<'_, SharedPluginHost>,
+    project_id: String,
+    request_id: String,
+    hash: Option<String>,
+    paths: Vec<String>,
+) -> Result<Vec<String>, String> {
+    with_snapshot_read(
+        app,
+        state,
+        plugins,
+        project_id,
+        request_id,
+        move |project, job| project.git_inspect_snapshot(hash.as_deref(), &paths, job),
+    )
+    .await
 }
 
 #[tauri::command]
@@ -250,10 +366,11 @@ pub(super) async fn project_git_commit(
     state: tauri::State<'_, SharedCore>,
     message: String,
     paths: Option<Vec<String>>,
+    review_token: String,
 ) -> Result<GitStatus, String> {
     flush_project_checkpoint(state.clone(), "git commit").await?;
     with_read_project(state, move |project| {
-        project.git_commit_after_checkpoint(message, paths)
+        project.git_commit_reviewed(message, paths, Some(&review_token))
     })
     .await
 }

@@ -538,18 +538,23 @@ pub struct GitStatus {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GitLogEntry {
     pub hash: String,
+    pub author: String,
+    pub parents: Vec<String>,
     pub date: String,
     pub subject: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GitChange {
+    pub entity_name: Option<String>,
     pub status: String,
     pub path: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct GitPreflight {
+    pub review_token: String,
+    pub file_status: std::collections::BTreeMap<String, String>,
     pub ready: bool,
     pub diagnostics: Vec<String>,
     pub canonical_paths: Vec<String>,

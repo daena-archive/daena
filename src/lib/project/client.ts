@@ -37,6 +37,7 @@ import type {
   GitPreflight,
   GitRemote,
   GitResetResult,
+  GitSnapshot,
   GitStatus,
   GitToolInfo,
   HostViewData,
@@ -227,9 +228,14 @@ export const project = {
   gitFinishMerge: (token: string, message: string) => invoke<GitStatus>("project_git_finish_merge", { token, message }),
   gitStagingPreview: () => invoke<GitPreflight>("project_git_staging_preview"),
   gitInit: () => invoke<GitStatus>("project_git_init"),
-  gitLog: () => invoke<GitLogEntry[]>("project_git_log"),
-  gitCommit: (message: string, paths?: string[]) =>
-    invoke<GitStatus>("project_git_commit", { message, paths: paths ?? null }),
+  gitLog: (anchor?: string, offset = 0) => invoke<GitLogEntry[]>("project_git_log", { anchor: anchor ?? null, offset }),
+  gitOpenSnapshot: (hash: string, projectId: string, requestId: string) =>
+    invoke<GitSnapshot>("project_git_open_snapshot", { hash, projectId, requestId }),
+  gitInspectSnapshot: (projectId: string, requestId: string, hash: string | null, paths: string[]) =>
+    invoke<string[]>("project_git_inspect_snapshot", { projectId, requestId, hash, paths }),
+  gitCancelSnapshot: (requestId: string) => invoke<void>("project_git_cancel_snapshot", { requestId }),
+  gitCommit: (message: string, paths: string[], reviewToken: string) =>
+    invoke<GitStatus>("project_git_commit", { message, paths, reviewToken }),
   gitSuperSquash: (message: string) => invoke<GitResetResult>("project_git_super_squash", { message }),
   gitToolInfo: () => invoke<GitToolInfo>("git_tool_info"),
   gitShowTree: (hash: string) => invoke<string[]>("project_git_show_tree", { hash }),

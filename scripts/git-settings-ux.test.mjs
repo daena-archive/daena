@@ -78,7 +78,9 @@ Object.assign(project, {
     repository: true,
     unmerged_paths: phase === "conflict" ? [path] : [],
   }),
-  gitLog: async () => [{ hash: "abc1234", date: "2026-01-02", subject: "First snapshot" }],
+  gitLog: async () => [
+    { hash: "abc1234", date: "2026-01-02", subject: "First snapshot", author: "Writer", parents: [] },
+  ],
   gitRemoteList: async () => [],
   listEntities: async () => [{ id: "coast", name: "Coast" }],
   gitStagingPreview: async () => {
@@ -152,5 +154,223 @@ assert.deepEqual(calls.slice(-3), ["flush", ["index", "Merge project changes"], 
 assert.match(document.body.textContent, /Create snapshot/);
 assert.deepEqual(errors, []);
 await unmount(panel);
-await window.happyDOM.close();
+
 console.log("Rendered snapshot conflict comparison, cancellation, portable review and merge passed");
+
+// Exercise the same panel from an uninitialized project through a stale
+// creation attempt, a retry and browsing across a history page boundary.
+const history = Array.from({ length: 51 }, (_, index) => ({
+  hash: (51 - index).toString(16).padStart(40, "0"),
+  subject: index === 50 ? "Before the flood" : "Coast revision " + (51 - index),
+  author: "Ada",
+  date: "2026-03-01T09:10:12Z",
+  parents: index === 50 ? [] : [(50 - index).toString(16).padStart(40, "0")],
+}));
+let enabled = false;
+let attempt = 0;
+let saved = false;
+const selected = [];
+const historyCalls = [];
+let failRead = false;
+let rejectSubset = true;
+let loadingRequest;
+let cancelled;
+let lateRead;
+Object.assign(project, {
+  gitStatus: async () => ({ repository: enabled, unmerged_paths: [], branch: "main" }),
+  gitInit: async () => {
+    enabled = true;
+    return project.gitStatus();
+  },
+  gitLog: async (anchor, offset = 0) => {
+    historyCalls.push([anchor, offset]);
+    return saved ? history.slice(offset, offset + 50) : [];
+  },
+  gitStagingPreview: async () => ({
+    staging_paths: saved ? [] : [path, "assets/files/map.png"],
+    ready: true,
+    file_status: { [path]: "Added", "assets/files/map.png": "Added" },
+    review_token: "preview-" + attempt,
+  }),
+  gitWorktreeDiff: async ([file]) => (file === path ? "+New writing" : ""),
+  gitCommit: async (message, files, token) => {
+    selected.push([message, files, token]);
+    if (!attempt++) throw new Error("Files changed since review");
+    saved = true;
+    return project.gitStatus();
+  },
+  gitShowMessage: async () => "Before the flood\n\nRead this first",
+  gitShowChanges: async () => [{ path, status: "D", entity_name: "Original coast" }],
+  gitShowDiff: async () => "-Deleted text",
+  gitInspectSnapshot: async (_root, _request, hash, files) => {
+    if (hash) return ["Missing linked entry in Old town"];
+    assert.deepEqual(files, [path]);
+    if (rejectSubset) throw new Error("Missing attachment map.png");
+    return [];
+  },
+  gitCancelSnapshot: async (id) => (cancelled = id),
+  gitOpenSnapshot: async (hash, root, requestId) => {
+    assert.equal(root, "/history");
+    if (lateRead) {
+      loadingRequest = requestId;
+      return lateRead;
+    }
+    assert.equal(hash, history[50].hash);
+    if (failRead) throw new Error("Missing asset");
+    return {
+      name: "Historic world",
+      snapshot: {
+        entities: [
+          { id: "coast", name: "Original coast", entity_type: "daena.maps:world-map" },
+          { id: "town", name: "Old town" },
+        ],
+        documents: [{ entity_id: "coast", body: "<img src=x> Tide pools and [[]](town)" }],
+        fields: [
+          { entity_id: "town", key: "Harbor", namespace: "town", value: "North" },
+          {
+            entity_id: "coast",
+            namespace: "maps",
+            key: "map",
+            value: {
+              schemaVersion: 1,
+              provider: { id: "daena-openlayers" },
+              sourceAssetId: "source",
+              coordinateSpace: { kind: "image", origin: "top-left", units: "pixels", extent: [0, 0, 100, 50] },
+            },
+          },
+          {
+            entity_id: "coast",
+            namespace: "maps",
+            key: "layers",
+            value: { layers: [{ id: "cities", name: "Cities", kind: "vector", defaultVisible: true }] },
+          },
+        ],
+        relationships: [{ source_id: "town", target_id: "coast", relationship_type: "near" }],
+        assets: [],
+        module_records: [],
+      },
+      images: {},
+      maps: {
+        source: JSON.stringify({
+          type: "FeatureCollection",
+          features: [
+            {
+              type: "Feature",
+              id: "1",
+              geometry: { type: "Point", coordinates: [50, 12] },
+              properties: { daena: { layerId: "cities", name: "Old port" } },
+            },
+          ],
+        }),
+      },
+    };
+  },
+});
+const app = mount(Panel, {
+  target: document.body,
+  props: { projectOpen: true, projectId: "/history", onError: (e) => errors.push(e), beforeWrite: async () => true },
+});
+await settle();
+await click("Enable snapshots");
+assert.match(document.body.textContent, /No snapshots yet/);
+assert.equal(document.querySelectorAll(".git-change-list input:checked").length, 2);
+document.querySelectorAll(".git-change-list input")[1].click();
+await settle();
+assert.match(document.body.textContent, /Partial snapshot · 1 omitted/);
+document.querySelector(".inspect").click();
+await settle();
+assert.match(document.body.textContent, /New writing/);
+async function typeIn(selector, value) {
+  const input = document.querySelector(selector);
+  input.value = value;
+  input.dispatchEvent(new window.Event("input", { bubbles: true }));
+  await settle();
+}
+await typeIn("#git-commit-message", "Coast draft");
+await new Promise((resolve) => setTimeout(resolve, 230));
+await settle();
+assert.match(document.body.textContent, /Missing attachment map.png/);
+assert.ok(
+  [...document.querySelectorAll("button")].find((button) => button.textContent.trim() === "Create snapshot").disabled,
+);
+document.querySelector(".selection-note input").click();
+await settle();
+rejectSubset = false;
+await click("Create snapshot");
+assert.deepEqual(errors, ["Files changed since review"]);
+assert.equal(document.querySelector("#git-commit-message").value, "Coast draft");
+assert.equal(document.querySelectorAll(".git-change-list input")[1].checked, false);
+await new Promise((resolve) => setTimeout(resolve, 210));
+await settle();
+assert.match(document.body.textContent, /No missing dependencies found/);
+await click("Create snapshot");
+assert.deepEqual(selected, [
+  ["Coast draft", [path], "preview-0"],
+  ["Coast draft", [path], "preview-1"],
+]);
+assert.match(document.body.textContent, /Saved “Coast draft” locally/);
+await typeIn(".history-search", "flood");
+await click("Load older snapshots");
+assert.deepEqual(historyCalls.at(-1), [history[0].hash, 50]);
+assert.equal(document.querySelectorAll(".git-history-toggle").length, 1);
+document.querySelector(".git-history-toggle").click();
+await settle();
+assert.match(document.body.textContent, /Missing linked entry in Old town/);
+await click("Review changes");
+assert.match(document.querySelector(".git-snapshot-dialog").textContent, /Original coast/);
+assert.match(document.querySelector(".git-snapshot-dialog").textContent, /Deleted text/);
+document.querySelector("#git-snapshot-close").click();
+await settle();
+await click("Open read-only");
+assert.match(document.querySelector("dialog").textContent, /Historic world/);
+await typeIn("dialog input", "pools");
+assert.equal(document.querySelectorAll("dialog nav button").length, 2);
+await click("Original coast");
+assert.equal(document.querySelector("dialog img"), null);
+assert.equal(document.querySelector("dialog svg circle[cx='500']").getAttribute("cy"), "120");
+document.querySelector("dialog button[aria-label='Zoom in']").click();
+await settle();
+assert.equal(document.querySelector("dialog svg[aria-label='Historical map preview']").style.width, "200%");
+document.querySelector("dialog .toolbar input").click();
+await settle();
+assert.equal(document.querySelector("dialog svg circle[cx='500']"), null);
+assert.match(document.querySelector("dialog article").textContent, /Tide pools/);
+await click("Old town");
+assert.match(document.querySelector("dialog article").textContent, /North/);
+await click("Return to live project");
+assert.equal(document.querySelector(".history-search").value, "flood");
+assert.equal(document.querySelector("dialog"), null);
+assert.equal(document.activeElement.textContent.trim(), "Open read-only");
+let finishLate;
+lateRead = new Promise((resolve) => (finishLate = resolve));
+await click("Open read-only");
+assert.match(document.querySelector("dialog").textContent, /Reading and validating/);
+document.querySelector("dialog").dispatchEvent(new window.Event("cancel", { cancelable: true }));
+await settle();
+assert.ok(loadingRequest);
+assert.equal(cancelled, loadingRequest);
+finishLate({});
+await settle();
+assert.equal(document.querySelector("dialog"), null);
+lateRead = null;
+failRead = true;
+await click("Open read-only");
+assert.match(document.querySelector("dialog").textContent, /Missing asset/);
+await click("Return to live project");
+assert.match(document.body.textContent, /Project preview unavailable/);
+document.querySelector(".git-history-toggle").click();
+await settle();
+project.gitInspectSnapshot = async () => {
+  throw new Error("Missing attachment map.png");
+};
+document.querySelector(".git-history-toggle").click();
+await settle();
+assert.match(document.body.textContent, /Missing attachment map.png/);
+assert.ok(
+  [...document.querySelectorAll("button")].find((button) => button.textContent.trim() === "Open read-only").disabled,
+);
+await click("Review changes");
+assert.match(document.querySelector(".git-snapshot-dialog").textContent, /Deleted text/);
+await unmount(app);
+await window.happyDOM.close();
+console.log("Rendered selection, stale retry, pinned history, deletion, isolated reading and return passed");

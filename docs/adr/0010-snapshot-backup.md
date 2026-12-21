@@ -1,6 +1,6 @@
 # ADR 0010 — Snapshot backup consent and read-only history
 
-**Accepted direction · Implementation pending**
+**Accepted · Local read-only history implemented · Remote automation pending**
 
 ## Context
 

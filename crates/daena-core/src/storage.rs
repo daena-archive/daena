@@ -1626,7 +1626,10 @@ pub fn read_canonical_project_with_project_records(
                         return Err(codec_error(
                             &assets_path,
                             "asset.path",
-                            "asset must be a file below assets/",
+                            format!(
+                                "Missing or invalid attachment {} ({})",
+                                asset.filename, asset.path
+                            ),
                         ));
                     }
                     if digest_file(&asset_path)? != asset.content_hash {
@@ -1667,7 +1670,7 @@ pub fn read_canonical_project_with_project_records(
             return Err(codec_error(
                 &manifest_path,
                 "relationship.target-reference",
-                relationship.target_id.clone(),
+                format!("Missing linked entry {}", relationship.target_id),
             ));
         }
     }

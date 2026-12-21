@@ -26,6 +26,15 @@ impl ProjectStore {
         message: String,
         paths: Option<Vec<String>>,
     ) -> Result<GitStatus, CoreError> {
+        self.git_commit_reviewed(message, paths, None)
+    }
+
+    pub fn git_commit_reviewed(
+        &self,
+        message: String,
+        paths: Option<Vec<String>>,
+        review_token: Option<&str>,
+    ) -> Result<GitStatus, CoreError> {
         if message.trim().is_empty() {
             return Err(CoreError::NotFound("commit message cannot be empty".into()));
         }
@@ -35,6 +44,9 @@ impl ProjectStore {
                 "cannot commit while canonical diagnostics remain: {}",
                 preflight.block_reason()
             )));
+        }
+        if review_token.is_some_and(|token| token != preflight.review_token) {
+            return Err(CoreError::Conflict("Project files changed since the preview. Review the refreshed changes before creating a snapshot.".into()));
         }
         if preflight.staging_paths.is_empty() {
             return Err(CoreError::Git(
@@ -130,31 +142,58 @@ impl ProjectStore {
     }
 
     pub fn git_log(&self) -> Result<Vec<GitLogEntry>, CoreError> {
-        if !self.git_status()?.repository {
+        self.git_log_page(None, 0)
+    }
+
+    pub fn git_log_page(
+        &self,
+        anchor: Option<&str>,
+        offset: u32,
+    ) -> Result<Vec<GitLogEntry>, CoreError> {
+        if !self.git_repository_is_project_root_cached(false)? {
             return Ok(Vec::new());
         }
+        let tip = match anchor {
+            Some(hash) => {
+                git_snapshot::full_oid(hash)?;
+                hash
+            }
+            None => {
+                if !self
+                    .run_git(&["rev-parse", "--verify", "--quiet", "HEAD"])?
+                    .status
+                    .success()
+                {
+                    return Ok(Vec::new());
+                }
+                "HEAD"
+            }
+        };
         let output = self.run_git(&[
             "log",
             "-50",
-            "--date=iso-strict",
-            "--pretty=format:%h%x09%ad%x09%s",
+            &format!("--skip={offset}"),
+            "-z",
+            "--pretty=format:%H%x00%aI%x00%an%x00%P%x00%s",
+            tip,
+            "--",
         ])?;
         if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            if stderr.contains("does not have any commits yet") {
-                return Ok(Vec::new());
-            }
-            return Err(CoreError::NotFound(stderr.trim().into()));
+            return Err(CoreError::Git(
+                String::from_utf8_lossy(&output.stderr).trim().into(),
+            ));
         }
-        Ok(String::from_utf8_lossy(&output.stdout)
-            .lines()
-            .filter_map(|line| {
-                let mut parts = line.splitn(3, '\t');
-                Some(GitLogEntry {
-                    hash: parts.next()?.into(),
-                    date: parts.next()?.into(),
-                    subject: parts.next()?.into(),
-                })
+        let log = String::from_utf8_lossy(&output.stdout);
+        Ok(log
+            .split('\0')
+            .collect::<Vec<_>>()
+            .chunks_exact(5)
+            .map(|fields| GitLogEntry {
+                hash: fields[0].into(),
+                date: fields[1].into(),
+                author: fields[2].into(),
+                parents: fields[3].split_whitespace().map(str::to_owned).collect(),
+                subject: fields[4].into(),
             })
             .collect())
     }
@@ -167,6 +206,8 @@ impl ProjectStore {
     pub fn git_preflight_after_checkpoint(&self) -> Result<GitPreflight, CoreError> {
         if !self.git_repository_is_project_root_cached(false)? {
             return Ok(GitPreflight {
+                review_token: String::new(),
+                file_status: BTreeMap::new(),
                 ready: false,
                 diagnostics: vec!["project is not a git repository".into()],
                 canonical_paths: Vec::new(),
@@ -238,8 +279,39 @@ impl ProjectStore {
         {
             diagnostics.push("Stage any remaining project changes in Git, then refresh.".into());
         }
+        let ready = diagnostics.is_empty() && merge_token.is_none();
+        let mut file_status = BTreeMap::new();
+        let mut review_token = String::new();
+        if ready && !staging_paths.is_empty() {
+            let root = self.project_root()?;
+            let added: BTreeSet<_> = entries
+                .iter()
+                .filter(|(x, _, _)| matches!(x, b'A' | b'?' | b'R' | b'C'))
+                .map(|(_, _, path)| path)
+                .collect();
+            let mut fingerprint = Sha256::new();
+            fingerprint.update(serde_json::to_vec(&(
+                &self.database_epoch,
+                self.git_rev_parse("HEAD")?,
+            ))?);
+            for path in &staging_paths {
+                let digest = crate::sync::hash_path(root, path)?;
+                let kind = if digest.is_none() {
+                    "Deleted"
+                } else if added.contains(path) {
+                    "Added"
+                } else {
+                    "Modified"
+                };
+                file_status.insert(path.clone(), kind.to_owned());
+                fingerprint.update(serde_json::to_vec(&(path, digest))?);
+            }
+            review_token = format!("{:x}", fingerprint.finalize());
+        }
         Ok(GitPreflight {
-            ready: diagnostics.is_empty() && merge_token.is_none(),
+            review_token,
+            file_status,
+            ready,
             merge_token,
             diagnostics,
             canonical_paths,
@@ -524,52 +596,49 @@ impl ProjectStore {
     }
 
     pub fn git_show_changes(&self, hash: &str) -> Result<Vec<GitChange>, CoreError> {
-        if !self.git_status()?.repository {
+        if !self.git_repository_is_project_root_cached(false)? {
             return Err(CoreError::Git("project is not a git repository".into()));
         }
-        let hash = hash.trim();
-        if hash.is_empty() {
-            return Err(CoreError::Validation("commit hash cannot be empty".into()));
-        }
+        git_snapshot::full_oid(hash)?;
         let output = self.run_git(&[
             "diff-tree",
             "--diff-merges=first-parent",
             "--root",
             "--no-commit-id",
             "--name-status",
+            "-z",
             "-r",
             "--find-renames",
             hash,
+            "--",
         ])?;
         if !output.status.success() {
             return Err(CoreError::Git(
                 String::from_utf8_lossy(&output.stderr).trim().into(),
             ));
         }
-        Ok(String::from_utf8_lossy(&output.stdout)
-            .lines()
-            .filter_map(|line| {
-                let mut parts = line.split('\t');
-                let status = parts.next()?.trim();
-                let first_path = parts.next()?.trim();
-                let path = if status.starts_with('R') || status.starts_with('C') {
-                    parts.next().unwrap_or(first_path).trim()
-                } else {
-                    first_path
-                };
-                if status.is_empty() || path.is_empty() || !Self::is_canonical_git_path(path) {
-                    return None;
-                }
-                Some(GitChange {
+        let data = String::from_utf8_lossy(&output.stdout);
+        let mut parts = data.split_terminator('\0');
+        let mut changes = Vec::new();
+        while let Some(status) = parts.next() {
+            if status.starts_with(['R', 'C']) {
+                parts.next();
+            }
+            let Some(path) = parts.next() else { break };
+            if Self::is_canonical_git_path(path) {
+                changes.push(GitChange {
                     status: status.into(),
                     path: path.into(),
-                })
-            })
-            .collect())
+                    entity_name: None,
+                });
+            }
+        }
+        self.name_snapshot_changes(hash, &mut changes)?;
+        Ok(changes)
     }
 
     pub fn git_show_diff(&self, hash: &str, path: &str) -> Result<String, CoreError> {
-        if !self.git_status()?.repository {
+        if !self.git_repository_is_project_root_cached(false)? {
             return Err(CoreError::Git("project is not a git repository".into()));
         }
         let hash = hash.trim();
@@ -585,8 +654,11 @@ impl ProjectStore {
             ));
         }
         let output = self.run_git(&[
+            "--literal-pathspecs",
             "diff-tree",
             "--diff-merges=first-parent",
+            "--no-ext-diff",
+            "--no-textconv",
             "--root",
             "-p",
             "--no-commit-id",
@@ -603,7 +675,7 @@ impl ProjectStore {
     }
 
     pub fn git_show_file(&self, hash: &str, path: &str) -> Result<String, CoreError> {
-        if !self.git_status()?.repository {
+        if !self.git_repository_is_project_root_cached(false)? {
             return Err(CoreError::Git("project is not a git repository".into()));
         }
         let hash = hash.trim();
@@ -644,7 +716,7 @@ impl ProjectStore {
     }
 
     pub fn git_show_message(&self, hash: &str) -> Result<String, CoreError> {
-        if !self.git_status()?.repository {
+        if !self.git_repository_is_project_root_cached(false)? {
             return Err(CoreError::Git("project is not a git repository".into()));
         }
         let hash = hash.trim();
@@ -661,7 +733,7 @@ impl ProjectStore {
     }
 
     pub fn git_show_tree(&self, hash: &str) -> Result<Vec<String>, CoreError> {
-        if !self.git_status()?.repository {
+        if !self.git_repository_is_project_root_cached(false)? {
             return Err(CoreError::Git("project is not a git repository".into()));
         }
         let hash = hash.trim();
@@ -953,50 +1025,86 @@ impl ProjectStore {
                 "snapshot diffs are limited to canonical paths".into(),
             ));
         }
-        let head = self.run_git(&["rev-parse", "--verify", "HEAD"])?;
-        if !head.status.success() {
-            let mut combined = String::new();
-            for path in paths {
-                let output = self.run_git(&[
-                    "diff",
-                    "--no-index",
-                    "--no-color",
-                    "--no-ext-diff",
-                    "--unified=3",
-                    "/dev/null",
-                    path,
-                ])?;
-                if !output.status.success() && output.status.code() != Some(1) {
-                    return Err(CoreError::Git(
-                        String::from_utf8_lossy(&output.stderr).trim().into(),
-                    ));
-                }
-                combined.push_str(&String::from_utf8_lossy(&output.stdout));
-            }
-            return Ok(combined);
+        let root = self.project_root()?;
+        for path in paths {
+            crate::normalized_project_path(root, path)?;
         }
-        let mut args = vec![
-            "diff".to_string(),
-            "HEAD".to_string(),
-            "--no-color".to_string(),
-            "--no-ext-diff".to_string(),
-            "--unified=3".to_string(),
-            "--".to_string(),
+        let mut combined = String::new();
+        let mut diff = vec![
+            "--literal-pathspecs",
+            "diff",
+            "HEAD",
+            "--no-color",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--unified=3",
+            "--",
         ];
-        args.extend(paths.iter().cloned());
-        let args = args.iter().map(String::as_str).collect::<Vec<_>>();
-        let output = self.run_git(&args)?;
-        if !output.status.success() {
-            return Err(CoreError::Git(
-                String::from_utf8_lossy(&output.stderr).trim().into(),
-            ));
+        let head = self.run_git(&["rev-parse", "--verify", "--quiet", "HEAD"])?;
+        let mut untracked = BTreeSet::new();
+        if head.status.success() {
+            let mut args = vec![
+                "--literal-pathspecs",
+                "ls-files",
+                "--others",
+                "--exclude-standard",
+                "-z",
+                "--",
+            ];
+            args.extend(paths.iter().map(String::as_str));
+            let files = self.run_git(&args)?;
+            if !files.status.success() {
+                return Err(CoreError::Git(
+                    String::from_utf8_lossy(&files.stderr).trim().into(),
+                ));
+            }
+            untracked.extend(
+                files
+                    .stdout
+                    .split(|b| *b == 0)
+                    .map(|p| String::from_utf8_lossy(p).into_owned()),
+            );
         }
-        Ok(String::from_utf8_lossy(&output.stdout).into())
+        let options = diff.len();
+        for path in paths {
+            if head.status.success() && !untracked.contains(path) {
+                diff.push(path);
+                continue;
+            }
+            let output = self.run_git(&[
+                "diff",
+                "--no-index",
+                "--no-color",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--unified=3",
+                "--",
+                "/dev/null",
+                path,
+            ])?;
+            if !output.status.success() && output.status.code() != Some(1) {
+                return Err(CoreError::Git(
+                    String::from_utf8_lossy(&output.stderr).trim().into(),
+                ));
+            }
+            combined.push_str(&String::from_utf8_lossy(&output.stdout));
+        }
+        if diff.len() > options {
+            let output = self.run_git(&diff)?;
+            if !output.status.success() {
+                return Err(CoreError::Git(
+                    String::from_utf8_lossy(&output.stderr).trim().into(),
+                ));
+            }
+            combined.push_str(&String::from_utf8_lossy(&output.stdout));
+        }
+        Ok(combined)
     }
 
     pub(crate) fn run_git(&self, args: &[&str]) -> Result<std::process::Output, CoreError> {
         let root = self.project_root()?;
         git_command(args)
+            .env("GIT_NO_LAZY_FETCH", "1")
             .current_dir(root)
             .output()
             .map_err(|error| CoreError::NotFound(format!("git is unavailable: {error}")))

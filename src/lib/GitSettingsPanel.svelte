@@ -12,7 +12,8 @@ import {
   FileText,
 } from "@lucide/svelte";
 import { listen } from "@tauri-apps/api/event";
-import { onDestroy, untrack } from "svelte";
+import { onDestroy, tick, untrack } from "svelte";
+import SnapshotReader from "$lib/git/SnapshotReader.svelte";
 import GitConflictReview from "$lib/git/GitConflictReview.svelte";
 import { formatDiffLineForDisplay } from "$lib/git/diff-display";
 import {
@@ -73,6 +74,31 @@ let preflight = $state<GitPreflight | null>(null);
 let remotes = $state<GitRemote[]>([]);
 let entities = $state<Entity[]>([]);
 let log = $state<GitLogEntry[]>([]);
+let historyQuery = $state("");
+let hasOlder = $state(false);
+let loadingOlder = $state(false);
+let reader = $state<GitLogEntry | null>(null);
+let unavailable = $state<string[]>([]);
+type Inspection = { issues: string[]; failed: boolean };
+let inspected = $state<Record<string, Inspection>>({});
+let inspecting = $state("");
+let subset = $state<Inspection | null>(null);
+let acceptIncomplete = $state(false);
+let returnFocus: HTMLElement | null = null;
+let previewPath = $state("");
+let previewText = $state("");
+let previewToken = 0;
+let snapshotResult = $state("");
+let visibleLog = $derived.by(() => {
+  const term = historyQuery.trim().toLocaleLowerCase();
+  return term
+    ? log.filter((entry) =>
+        [entry.subject, entry.author, entry.date.slice(0, 10), snapshotDateLabel(entry.date)].some((field) =>
+          field?.toLocaleLowerCase().includes(term),
+        ),
+      )
+    : log;
+});
 let selectedGroupIds = $state<string[]>([]);
 let commitMessage = $state("");
 let messageExpanded = $state(true);
@@ -118,7 +144,7 @@ let aiMessageLastSequence = $state(-1);
 let aiMessageUnlisten: (() => void) | null = null;
 let wrapDiffLines = $state(false);
 let expandedSnapshotGroups = $state<string[]>([]);
-let snapshotChangeGroups = $derived(groupSnapshotChanges(snapshotChanges, entities));
+let snapshotChangeGroups = $derived(groupSnapshotChanges(snapshotChanges));
 let commitMessageTitle = $derived(snapshotMessageTitle(commitMessage));
 let commitMessageBody = $derived(snapshotMessageBody(commitMessage));
 let diffLines = $derived(
@@ -184,9 +210,7 @@ $effect(() => {
 });
 
 $effect(() => {
-  if (!selectedCommit) return;
-  const frame = window.requestAnimationFrame(() => document.getElementById("git-snapshot-close")?.focus());
-  return () => window.cancelAnimationFrame(frame);
+  snapshotDialog?.querySelector<HTMLButtonElement>("#git-snapshot-close")?.focus();
 });
 
 $effect(() => {
@@ -381,14 +405,71 @@ let changeGroups = $derived(buildChangeGroups(preflight?.staging_paths ?? [], en
 let selectedPaths = $derived(selectedPathsFromGroups(selectedGroupIds, changeGroups));
 let selectedFileCount = $derived(selectedPaths.length);
 let totalChangeCount = $derived(preflight?.staging_paths.length ?? 0);
+const partial = $derived(selectedFileCount > 0 && selectedFileCount < totalChangeCount);
+
+// Only proposed selections may use today's entry names. Historical warnings
+// must stay meaningful even after a rename or deletion.
+const liveNames = $derived(new Map(entities.map((entity) => [entity.id, entity.name])));
+function selectionIssue(issue: string) {
+  return issue.replace(/\b[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\b/gi, (id) =>
+    liveNames.has(id) ? "“" + liveNames.get(id) + "”" : id,
+  );
+}
+
+function inspect(hash: string | null, paths: string[], done: (result: Inspection) => void) {
+  const requestId = crypto.randomUUID();
+  const root = projectId;
+  let active = true;
+  let pending = false;
+  async function run() {
+    pending = true;
+    try {
+      const issues = await project.gitInspectSnapshot(root, requestId, hash, paths);
+      if (active) done({ issues, failed: false });
+    } catch (cause) {
+      if (active) done({ issues: [friendly(cause)], failed: true });
+    } finally {
+      pending = false;
+    }
+  }
+  // Coalesce rapid checkbox changes before copying a large project.
+  const timer = hash ? undefined : setTimeout(run, 180);
+  if (hash) void run();
+  return () => {
+    active = false;
+    clearTimeout(timer);
+    if (pending) void project.gitCancelSnapshot(requestId).catch(() => {});
+  };
+}
+
+$effect(() => {
+  subset = null;
+  acceptIncomplete = false;
+  if (partial && preflight?.ready) return inspect(null, [...selectedPaths], (result) => (subset = result));
+});
+
+$effect(() => {
+  const hash = expandedHistoryHash;
+  inspecting = hash ?? "";
+  if (hash)
+    return inspect(hash, [], (result) => {
+      inspected[hash] = result;
+      inspecting = "";
+    });
+});
+
 let snapshotBlockReason = $derived(
   !preflight?.ready
     ? "Resolve the snapshot diagnostics before continuing."
     : selectedPaths.length === 0
       ? "Select at least one change."
-      : !commitMessage.trim()
-        ? "Add a snapshot message."
-        : "",
+      : partial && !subset
+        ? "Checking selected files…"
+        : partial && subset?.issues.length && !acceptIncomplete
+          ? "Review the incomplete selection."
+          : !commitMessage.trim()
+            ? "Add a snapshot message."
+            : "",
 );
 
 function groupIsSelected(groupId: string) {
@@ -481,6 +562,13 @@ function resetProjectState() {
   remotes = [];
   entities = [];
   log = [];
+  reader = null;
+  returnFocus = null;
+  historyQuery = "";
+  unavailable = [];
+  inspected = {};
+  hasOlder = false;
+  snapshotResult = "";
   selectedGroupIds = [];
   selectionProjectId = null;
   commitMessage = "";
@@ -504,6 +592,10 @@ function resetProjectState() {
 
 async function refresh(resetSelection = false, expectedProjectId = projectId, expectedOpen = projectOpen) {
   const token = ++refreshToken;
+  previewToken++;
+  previewPath = "";
+  previewText = "";
+  loadingOlder = false;
   loading = true;
   loadError = "";
   previewError = "";
@@ -533,6 +625,7 @@ async function refresh(resetSelection = false, expectedProjectId = projectId, ex
       preflight = nextPreflight;
       remotes = nextRemotes;
       log = nextLog;
+      hasOlder = nextLog.length === 50;
       entities = nextEntities;
       const groups = buildChangeGroups(nextPreflight?.staging_paths ?? [], nextEntities);
       if (resetSelection || selectionProjectId !== expectedProjectId) {
@@ -564,6 +657,49 @@ $effect(() => {
   untrack(resetProjectState);
   void refresh(true, expectedProjectId, expectedOpen);
 });
+
+async function olderHistory() {
+  if (loadingOlder || loading || !log.length) return;
+  const id = refreshToken;
+  loadingOlder = true;
+  try {
+    const next = await project.gitLog(log[0].hash, log.length);
+    if (id !== refreshToken) return;
+    log = [...log, ...next];
+    hasOlder = next.length === 50;
+  } catch (cause) {
+    if (id === refreshToken) onError(friendly(cause));
+  } finally {
+    if (id === refreshToken) loadingOlder = false;
+  }
+}
+
+async function previewFile(path: string) {
+  const request = ++previewToken;
+  previewPath = previewPath === path ? "" : path;
+  if (!previewPath) return;
+  previewText = "Loading changes…";
+  try {
+    const diff = await project.gitWorktreeDiff([path]);
+    if (request !== previewToken) return;
+    previewText =
+      diff
+        .split("\n")
+        .filter((line) => !isDiffMetadata(line))
+        .map((line) => formatDiffLineForDisplay(path, line))
+        .join("\n")
+        .trimEnd() || "No text preview available.";
+  } catch (cause) {
+    if (request === previewToken) previewText = friendly(cause);
+  }
+}
+
+async function restoreHistoryFocus() {
+  const button = returnFocus;
+  returnFocus = null;
+  await tick();
+  button?.focus({ preventScroll: true });
+}
 
 function askResolve(path: string, token: string, choice: "current" | "incoming" | "working") {
   askConfirmation(
@@ -626,15 +762,21 @@ function generateMessage() {
 async function initializeGit() {
   await withBusy("Enabling snapshots…", async () => {
     notifyStatus(await project.gitInit());
-    await refresh();
+    await refresh(true);
   });
 }
 
 async function commitSelected() {
-  if (!commitMessage.trim() || selectedPaths.length === 0) return;
-  if (!(await prepareWrite())) return;
+  if (!preflight?.ready || snapshotBlockReason || busy || aiMessageBusy) return;
+  const review = preflight.review_token;
+  const paths = [...selectedPaths];
+  const message = formatSnapshotMessage(commitMessage);
+  snapshotResult = "";
   await withBusy("Creating snapshot…", async () => {
-    notifyStatus(await project.gitCommit(formatSnapshotMessage(commitMessage), selectedPaths));
+    if (!(await prepareWrite())) return;
+    notifyStatus(await project.gitCommit(message, paths, review));
+    snapshotResult = `Saved “${snapshotMessageTitle(message)}” locally.`;
+    historyQuery = "";
     commitMessage = "";
     messageExpanded = true;
   });
@@ -755,7 +897,7 @@ async function selectCommit(hash: string) {
       selectedCommitMessage = message;
       historyMessages = { ...historyMessages, [hash]: message };
       snapshotChanges = changes;
-      const groups = groupSnapshotChanges(changes, entities);
+      const groups = groupSnapshotChanges(changes);
       expandedSnapshotGroups = groups[0] ? [groups[0].label] : [];
       firstChangedPath = changes[0]?.path ?? null;
     }
@@ -774,6 +916,8 @@ function closeSnapshotModal() {
   changeDiff = "";
   snapshotChanges = [];
   expandedSnapshotGroups = [];
+  diffLoading = false;
+  void restoreHistoryFocus();
 }
 
 async function selectSnapshotChange(path: string) {
@@ -861,6 +1005,7 @@ onDestroy(() => {
   refreshToken += 1;
   snapshotLoadToken += 1;
   diffRequestToken += 1;
+  previewToken++;
   cancelAiMessage();
 });
 </script>
@@ -873,12 +1018,13 @@ onDestroy(() => {
     <div class="hero-copy">
       <span class="kicker">VERSIONING</span>
       <strong>Snapshots</strong>
-      <p>Save named versions of this project’s canonical files. Every snapshot is a Git commit you can restore.</p>
+      <p>Save versions on this device. Explore an earlier snapshot without changing the live project.</p>
     </div>
     <div class="hero-stats" aria-label="Snapshot summary">
       <span class="stat-pill"
         ><GitBranch size={12} strokeWidth={1.8} aria-hidden="true" /> {status?.branch || "No repo"}</span>
-      <span class="stat-pill"><History size={12} strokeWidth={1.8} aria-hidden="true" /> {log.length} snapshots</span>
+      <span class="stat-pill"
+        ><History size={12} strokeWidth={1.8} aria-hidden="true" /> {log.length}{hasOlder ? "+" : ""} snapshots</span>
       <span class="stat-pill"><Cable size={12} strokeWidth={1.8} aria-hidden="true" /> {remotes.length} remotes</span>
     </div>
   </div>
@@ -993,6 +1139,7 @@ onDestroy(() => {
       </section>
     {/if}
 
+    {#if snapshotResult}<p role="status" class="snapshot-result">{snapshotResult}</p>{/if}
     {#if conflicts.length}
       <section class="git-block elevated">
         <h3>Resolve snapshot conflicts</h3>
@@ -1049,9 +1196,13 @@ onDestroy(() => {
             <span class="heading-icon"><FileText size={14} strokeWidth={1.8} aria-hidden="true" /></span>
             <h3>Create snapshot</h3>
           </div>
-          <span class="block-hint">Canonical files only</span>
+          <span class="block-hint">Local snapshot</span>
         </div>
-        <p class="git-section-copy">Choose what to preserve, add a short message, then create the snapshot.</p>
+        <p class="git-section-copy">
+          {log.length
+            ? `Changes since “${log[0].subject}” · ${snapshotDateLabel(log[0].date)}`
+            : "Choose the files to include in your first snapshot."}
+        </p>
         {#if preflight && !preflight.ready}
           <div class="git-diagnostics" role="alert">
             <strong>Snapshot blocked</strong>
@@ -1063,7 +1214,7 @@ onDestroy(() => {
           </div>
         {/if}
         {#if changeGroups.length === 0}
-          <p class="settings-empty">Working tree has no canonical changes to commit.</p>
+          <p class="settings-empty">No project files have changed since the last snapshot.</p>
         {:else}
           <div class="git-disclosure">
             <button
@@ -1084,7 +1235,7 @@ onDestroy(() => {
             {#if changesExpanded}
               <div class="git-disclosure-body">
                 <div class="git-change-toolbar">
-                  <small>Selection is limited to canonical project files.</small>
+                  <small>Expand a group to inspect its files before saving.</small>
                   <div class="git-actions">
                     <button type="button" class="quiet-button" onclick={selectAllGroups}>Select all</button>
                     <button type="button" class="quiet-button" onclick={clearGroups}>Select none</button>
@@ -1096,6 +1247,7 @@ onDestroy(() => {
                       <label>
                         <input
                           type="checkbox"
+                          disabled={busy}
                           checked={groupIsSelected(group.id)}
                           onchange={() => toggleGroup(group.id)} />
                         <span>
@@ -1103,12 +1255,50 @@ onDestroy(() => {
                           <small>{group.subtitle}</small>
                         </span>
                       </label>
+                      <details class="file-review">
+                        <summary
+                          >{group.paths.length}
+                          {group.paths.length === 1 ? "file" : "files"} · {[
+                            ...new Set(group.paths.map((path) => preflight?.file_status[path])),
+                          ].join(" / ")}</summary>
+                        {#each group.paths as path}
+                          <button
+                            class="inspect"
+                            aria-expanded={previewPath === path}
+                            onclick={() => void previewFile(path)}>
+                            <span>{preflight.file_status[path]} · {snapshotChangeLabel(path)}</span>
+                            <code>{path}</code>
+                          </button>
+                          {#if previewPath === path}<pre class="working-preview" dir="auto">{previewText}</pre>{/if}
+                        {/each}
+                      </details>
                     </li>
                   {/each}
                 </ul>
               </div>
             {/if}
           </div>
+          {#if partial}
+            <div class:git-diagnostics={subset?.issues.length} class="selection-note" role="status">
+              <strong>Partial snapshot · {totalChangeCount - selectedFileCount} omitted</strong>
+              Omitted changes stay on this device.
+              {#if !subset}
+                Checking dependencies…
+              {:else if subset.issues.length}
+                <p>
+                  {subset.failed ? "Daena could not validate this selection." : "This selection has missing links."}
+                </p>
+                <ul>
+                  {#each subset.issues as issue}<li>{selectionIssue(issue)}</li>{/each}
+                </ul>
+                <label
+                  ><input type="checkbox" bind:checked={acceptIncomplete} /> Save anyway, even if this version cannot open
+                  independently</label>
+              {:else}
+                No missing dependencies found.
+              {/if}
+            </div>
+          {/if}
           <div class="git-commit-card">
             <button
               type="button"
@@ -1165,7 +1355,7 @@ onDestroy(() => {
               <button
                 type="button"
                 class="primary-button"
-                disabled={busy || Boolean(snapshotBlockReason)}
+                disabled={busy || aiMessageBusy || Boolean(snapshotBlockReason)}
                 onclick={() => void commitSelected()}>Create snapshot</button>
             </div>
           </div>
@@ -1178,15 +1368,21 @@ onDestroy(() => {
         <div class="heading-left">
           <span class="heading-icon"><History size={14} strokeWidth={1.8} aria-hidden="true" /></span>
           <h3>Snapshot history</h3>
-          <span class="count-badge">{log.length}</span>
+          <span class="count-badge">{log.length}{hasOlder ? "+" : ""}</span>
         </div>
         <span class="block-hint">Newest first</span>
       </div>
       {#if log.length === 0}
-        <p class="settings-empty">No snapshots yet.</p>
+        <p class="settings-empty">{loading ? "Loading history…" : "No snapshots yet."}</p>
       {:else}
+        <input
+          class="history-search"
+          type="search"
+          aria-label="Filter loaded snapshots"
+          placeholder="Filter loaded snapshots by title, author or date"
+          bind:value={historyQuery} />
         <ul class="git-log-list">
-          {#each log as entry}
+          {#each visibleLog as entry (entry.hash)}
             <li class:expanded={expandedHistoryHash === entry.hash}>
               <button
                 type="button"
@@ -1200,7 +1396,12 @@ onDestroy(() => {
                 </span>
                 <span class="git-history-copy">
                   <strong>{entry.subject || "Untitled snapshot"}</strong>
-                  <small>{snapshotDateLabel(entry.date)}</small>
+                  <small
+                    >{entry.hash === log[0]?.hash ? "Latest · " : ""}{snapshotDateLabel(entry.date)} · {entry.author}{inspected[
+                      entry.hash
+                    ]?.issues.length
+                      ? " · Check dependencies"
+                      : ""}</small>
                 </span>
               </button>
               {#if expandedHistoryHash === entry.hash}
@@ -1214,13 +1415,44 @@ onDestroy(() => {
                   <details class="git-technical-details">
                     <summary>Technical details</summary>
                     <code>{entry.hash}</code>
+                    {#each entry.parents as parent}<code>Parent · {parent}</code>{/each}
                   </details>
+                  {#if inspecting === entry.hash}
+                    <p role="status">Checking snapshot files…</p>
+                  {:else if inspected[entry.hash]?.issues.length}
+                    {@const check = inspected[entry.hash]}
+                    <div class="git-diagnostics" role="status">
+                      <strong
+                        >{check.failed ? "Project preview unavailable" : "Incomplete snapshot · missing links"}</strong>
+                      <ul>
+                        {#each check.issues as issue}<li>{issue}</li>{/each}
+                      </ul>
+                      {#if check.failed}Use Review changes to inspect individual files. Collapse and reopen to retry.{/if}
+                    </div>
+                  {/if}
+                  {#if unavailable.includes(entry.hash)}
+                    <p role="status">Project preview unavailable. Review the changed files for details.</p>
+                  {/if}
                   <div class="git-history-actions">
+                    <button
+                      class="primary-button"
+                      disabled={busy ||
+                        inspecting === entry.hash ||
+                        !inspected[entry.hash] ||
+                        inspected[entry.hash].failed}
+                      onclick={(event) => {
+                        returnFocus = event.currentTarget;
+                        unavailable = unavailable.filter((hash) => hash !== entry.hash);
+                        reader = entry;
+                      }}>Open read-only</button>
                     <button
                       type="button"
                       class="quiet-button"
                       disabled={busy}
-                      onclick={() => void selectCommit(entry.hash)}>Review changes</button>
+                      onclick={(event) => {
+                        returnFocus = event.currentTarget;
+                        void selectCommit(entry.hash);
+                      }}>Review changes</button>
                     <button type="button" class="danger-button" disabled={blocked} onclick={() => askReset(entry.hash)}
                       >Restore this snapshot…</button>
                   </div>
@@ -1229,6 +1461,24 @@ onDestroy(() => {
             </li>
           {/each}
         </ul>
+        {#if !visibleLog.length}<p class="settings-empty">No matching snapshots in the loaded history.</p>{/if}
+        {#if hasOlder}
+          <button class="quiet-button" disabled={loading || loadingOlder} onclick={() => void olderHistory()}
+            >{loadingOlder ? "Loading…" : "Load older snapshots"}</button>
+        {/if}
+      {/if}
+      {#if reader}
+        {@const entry = reader}
+        <SnapshotReader
+          {projectId}
+          {entry}
+          close={() => {
+            reader = null;
+            void restoreHistoryFocus();
+          }}
+          unavailable={() => {
+            if (!unavailable.includes(entry.hash)) unavailable = [...unavailable, entry.hash];
+          }} />
       {/if}
       {#if selectedCommit}
         {@const snapshotEntry = log.find((entry) => entry.hash === selectedCommit)}
@@ -1246,7 +1496,9 @@ onDestroy(() => {
                 <span class="panel-kicker">SNAPSHOT DETAILS</span>
                 <strong id="snapshot-title">{snapshotEntry?.subject ?? "Snapshot details"}</strong>
                 <small class="git-snapshot-meta"
-                  >{snapshotEntry ? snapshotDateLabel(snapshotEntry.date) : "Snapshot"}</small>
+                  >{snapshotEntry
+                    ? `${snapshotDateLabel(snapshotEntry.date)} · ${snapshotEntry.author}`
+                    : "Snapshot"}</small>
                 {#if selectedCommitMessage}
                   {@const messageBody = snapshotMessageBody(selectedCommitMessage)}
                   {#if messageBody}
@@ -1268,13 +1520,19 @@ onDestroy(() => {
             <div class="git-snapshot-summary">
               <div>
                 <strong>{snapshotChanges.length} changed {snapshotChanges.length === 1 ? "file" : "files"}</strong>
-                <span>The first change is selected automatically.</span>
+                <span>{snapshotEntry?.parents.length ? "Compared with the first parent" : "First snapshot"}</span>
               </div>
               <button type="button" class="danger-button" disabled={blocked} onclick={() => askReset(selectedCommit!)}
                 >Restore this snapshot…</button>
             </div>
             {#if snapshotChanges.length === 0}
-              <p class="settings-empty">{busy ? "Loading changes…" : "No canonical file changes in this snapshot."}</p>
+              <p class="settings-empty">
+                {busy
+                  ? "Loading changes…"
+                  : (snapshotEntry?.parents.length ?? 0) > 1
+                    ? "This merge records both histories. The project files match the first parent."
+                    : "No project file changes in this snapshot."}
+              </p>
             {:else}
               <div class="git-snapshot-layout">
                 <div class="git-snapshot-files">
@@ -1553,6 +1811,70 @@ onDestroy(() => {
 {/if}
 
 <style>
+.snapshot-result {
+  color: var(--theme-success-text, #3f8b4d);
+  font-size: 13px;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.file-review {
+  margin: 6px 0 0 24px;
+  font-size: 12px;
+  color: var(--ink-soft);
+  min-width: 0;
+}
+.file-review summary {
+  cursor: pointer;
+}
+.inspect {
+  width: 100%;
+  display: grid;
+  gap: 3px;
+  border: 0;
+  padding: 9px 0;
+  text-align: left;
+  color: var(--accent-dark);
+  font-size: 12px;
+  background: none;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.inspect code {
+  color: var(--ink-soft);
+  font-size: 11px;
+  white-space: normal;
+}
+.working-preview {
+  max-height: 240px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  padding: 10px;
+  background: var(--surface);
+  color: var(--ink);
+  border-radius: 7px;
+}
+.history-search {
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  color: var(--ink);
+  background: var(--canvas);
+  min-width: 0;
+  font-size: 13px;
+}
+.git-history-actions .danger-button {
+  margin-inline-start: auto;
+}
+.git-history-details,
+.git-section-copy {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.git-log-list li.expanded .git-history-copy strong {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
 .merge-paths {
   margin: 0;
   max-height: 30vh;
@@ -1819,6 +2141,15 @@ onDestroy(() => {
   border-color: var(--theme-danger-border, #e5c4b4);
   background: var(--theme-danger-bg, #fff4ee);
 }
+.selection-note {
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.selection-note strong,
+.selection-note label {
+  display: block;
+  margin-block: 6px;
+}
 .git-diagnostics {
   padding: 11px 13px;
   border: 1px solid var(--theme-danger-border, #e5c4b4);
@@ -2006,12 +2337,16 @@ onDestroy(() => {
 .git-repository-group .git-remote-list {
   margin-bottom: 0;
 }
-.git-snapshot-dialog {
+.dialog.git-snapshot-dialog {
   width: calc(100vw - 64px);
   max-width: 1400px;
-  min-width: 960px;
+  min-width: 0;
+  overflow-wrap: anywhere;
   max-height: calc(100vh - 48px);
   overflow: auto;
+}
+.git-snapshot-dialog .new-form-heading > div {
+  min-width: 0;
 }
 .git-snapshot-meta {
   display: block;
@@ -2240,7 +2575,7 @@ onDestroy(() => {
   .git-history-details {
     padding-left: 12px;
   }
-  .git-snapshot-dialog {
+  .dialog.git-snapshot-dialog {
     width: calc(100vw - 24px);
     min-width: 0;
   }

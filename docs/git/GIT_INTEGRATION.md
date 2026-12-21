@@ -24,15 +24,15 @@ storage rule wins. The live project and its portable checkpoint follow the
 copies stay outside Git.
 
 **Available today.** In **Project Center → Snapshots**, authors can enable
-local history, review changes and manually push commits to a remote.
+local history, inspect changes, [open an older project read-only](#65-open-read-only)
+and manually push commits to a remote.
 Connecting a remote schedules no transfers. Restoring from upstream is a
 destructive recovery operation. There is no ordinary pull or automatic
 backup. Review [what a Git snapshot protects](../storage/STORAGE.md#what-a-git-snapshot-protects)
 before relying on a remote copy.
 
 **Planned direction.** [Snapshots and remote backup](../plans/snapshots.md)
-starts with a review of creation, history and detail, plus a read-only
-project view of a selected snapshot. Later phases prioritize recovery and
+tracks outstanding local browsing work and later phases for recovery and
 keeping one author's devices up to date. Collaboration is deferred.
 [ADR 0010](../adr/0010-snapshot-backup.md) requires separate opt-ins for
 automatic push and automatic pull. Both start off, including for existing
@@ -205,8 +205,25 @@ git add --all -- <user_selected_paths>
 git commit -m <message>
 ```
 
-Empty selection and empty message are errors. Re-run preflight inside
-`git_commit` so the UI cannot commit a stale preview.
+Enabling Snapshots selects all initial groups. Expand a group to inspect
+its paths and preview text changes, including new files. A partial selection
+shows the omitted count. Daena checks the tree that would result from
+applying just those changes to the last snapshot, or to an empty tree
+for the first one. The check uses the portable project rules and follows
+internal entry references in Markdown. It leaves the staging area alone.
+
+For example, if a new map is selected without its image, the warning
+identifies the missing attachment. Select the image too, or acknowledge
+the warning to save the incomplete version. The same choice is required
+for unresolved document links or when the check cannot finish. Passing
+this check cannot guarantee that every third-party module can display
+its data.
+
+Empty selection and empty message are errors. Before committing, the shell
+flushes drafts and the core repeats preflight. If the database epoch, HEAD,
+eligible paths or their contents differ from the preview, review the
+refreshed list. The message and still-available groups remain selected
+for retry. A successful local commit leaves omitted edits on this device.
 
 ### 4.4 Generated commit message
 
@@ -310,11 +327,21 @@ keep `git_tool_info` on the same path so behavior stays uniform.
 
 ### 6.1 History
 
-**Snapshot history** shows up to 50 recent commits with subject and date.
-Expand a row to read the message. **Review changes** shows the files that
-changed in that snapshot, using the first parent for merges. The commit
-hash is available in technical details. Exploring the complete project at
-that point in time is [planned for B0](../plans/snapshots.md#b0--local-snapshot-experience).
+**Snapshot history** loads 50 commits at a time. Filter loaded rows by
+title, author or date. **Load older snapshots** continues from the same
+history even when another commit arrives. Refresh to start from today's
+tip. The latest row and the work since that snapshot are shown separately.
+
+Expand a row for its full message and a check of the saved files. Missing
+document links are flagged and the available entries remain readable.
+When the project fails validation, **Open read-only** is unavailable.
+Collapse and reopen the row to retry. **Review changes** stays available
+even when a local checkpoint is blocked. Technical details include
+the commit and its parents. **Review changes** compares with the first
+parent, including the old side of deleted files. Names come from that
+snapshot or its parent for removed entries. A merge can record both
+histories with no file changes. **Open read-only** includes unchanged
+entries as well. **Restore this snapshot…** remains a separate hard reset.
 
 ### 6.2 Snapshot file list
 
@@ -353,6 +380,35 @@ The runtime rollback archive protects project data. Use Git's own references,
 reflog and remotes for history recovery. Keep a single rollback archive system
 under the storage contract. [B4](../plans/snapshots.md#b4--bring-updates-to-another-device)
 proposes a history-preserving alternative to hard reset.
+
+### 6.5 Open read-only
+
+Select **Open read-only** to explore the project at a particular commit.
+Search entry names and document text, follow internal entry references,
+inspect fields and relationships, and view attachment information and
+module records. Archived entries remain labeled. **Return to live project**
+closes the reader and keeps the history filter and expanded row.
+
+Checks and reads use private temporary folders in the application cache.
+Allow space for the portable tree, including attachments. Closing the
+reader or changing the selection cancels pending extraction. Each operation
+releases its temporary files when it finishes. At startup and before a new
+read, Daena checks for interrupted extractions and skips active readers.
+
+Opening a version does not check out a branch, stage files, start a writer
+or run historical plugins. The live editors retain their navigation and
+drafts. Missing records and attachments cannot be supplied by the live
+project. For a partial or incompatible snapshot, use **Review changes**
+to inspect the available differences.
+
+Documents display Markdown as text with internal entry links. Module
+records display as data. For supported authored maps, zoom, scroll and
+toggle layers against the saved image and geometry. This simplified
+preview uses the reader’s own styling. Unsupported maps remain available
+as fields and attachments. PNG, JPEG, WebP and map geometry previews
+share a 16 MiB source budget per snapshot. Other attachments retain their
+names, sizes and hashes. The reader accepts regular non-executable project
+files with at most 64 MiB of non-asset content in total.
 
 ---
 
@@ -412,7 +468,11 @@ must match.
 | --- | --- | --- |
 | `git_tool_info` | `git --version` | `{ available, version, error? }` |
 | `git_status(reprobe?)` / `git_init` / `git_preflight` / `git_log` | Existing; `git_status` may serve a cached absent-repository probe unless `reprobe` is set (§3, decision 11) | The Snapshots surface always passes `reprobe`; background refreshes must not; log length may increase |
-| `git_commit(message, paths?)` | Preflight + subset check + add + commit | `paths` default = all staging paths only if UI sends full set; prefer explicit paths from UI |
+| `git_commit(message, paths, reviewToken)` | Repeat preflight and compare reviewed content before staging | The shell sends the selected paths |
+| `git_log_page(anchor, offset)` | Read up to 50 entries from a pinned history | Full IDs, parents, title, date and author |
+| `git_inspect_snapshot` | Check a selected subset or an expanded history row | Selected paths against HEAD or a full commit ID |
+| `git_open_snapshot` | Validate a separate portable tree and return read-only data | Full commit ID and active project identity |
+| `git_cancel_snapshot` | Stop extraction for one request | Independent of other inspections and readers |
 | `git_review_conflict(path)` / `git_resolve_conflict(path, token, choice)` | Compare, preserve and stage one reviewed file | Independent of checkpoint export |
 | `git_finish_merge(token, message)` | Recheck checkpoint, merge and staging state before committing | No selective restaging |
 | `git_show_tree(hash)` | Canonical-filtered tree | Read-only |
@@ -445,8 +505,8 @@ progressively disclosed:
    the optional AI action is explicitly labeled. The primary action states why
    it is blocked and still sends the underlying canonical paths.
 4. **Snapshot history** — compact, newest-first rows. Expanding one row lazily
-   loads its message body and reveals **Review changes** plus the destructive
-   **Restore this snapshot…** action. Snapshot review automatically selects the
+   loads its message body and reveals **Open read-only**, **Review changes**
+   and the destructive **Restore this snapshot…** action. Snapshot review automatically selects the
    first changed file, uses author-facing file labels, and keeps commit hashes
    and stored paths behind technical-details disclosures.
 5. **Sync & repository** — collapsed by default at the bottom. It owns remote

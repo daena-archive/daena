@@ -2,7 +2,20 @@
 import { displayLanguage } from "$lib/i18n";
 import { ui } from "$lib/i18n/ui";
 import { onDestroy, onMount, tick, untrack } from "svelte";
-import { Info, Layers, MapPin, Pencil, Route, Search, X } from "@lucide/svelte";
+import { confirmDialog, dialogState } from "$lib/dialogs.svelte";
+import {
+  Info,
+  Layers,
+  MapPin,
+  Pencil,
+  Route,
+  PanelLeftOpen,
+  PanelLeftClose,
+  X,
+  Undo2,
+  Redo2,
+  Save,
+} from "@lucide/svelte";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import Map from "ol/Map.js";
 import View from "ol/View.js";
@@ -10,10 +23,14 @@ import Feature from "ol/Feature.js";
 import LineString from "ol/geom/LineString.js";
 import MultiLineString from "ol/geom/MultiLineString.js";
 import Point from "ol/geom/Point.js";
+import Graticule from "ol/layer/Graticule.js";
 import TileLayer from "ol/layer/Tile.js";
 import VectorLayer from "ol/layer/Vector.js";
+import VectorTileLayer from "ol/layer/VectorTile.js";
 import VectorSource from "ol/source/Vector.js";
+import VectorTileSource from "ol/source/VectorTile.js";
 import XYZ from "ol/source/XYZ.js";
+import { prefetchTiles, studioTileLoader } from "./tile-requests.ts";
 import CircleStyle from "ol/style/Circle.js";
 import Fill from "ol/style/Fill.js";
 import Stroke from "ol/style/Stroke.js";
@@ -22,6 +39,7 @@ import Text from "ol/style/Text.js";
 import Draw from "ol/interaction/Draw.js";
 import { defaults as defaultInteractions } from "ol/interaction/defaults.js";
 import GeoJSON from "ol/format/GeoJSON.js";
+import { createXYZ } from "ol/tilegrid.js";
 import { fromLonLat, toLonLat, transformExtent } from "ol/proj.js";
 import "ol/ol.css";
 import {
@@ -36,7 +54,10 @@ import {
   type MapPin as ProjectMapPin,
 } from "$lib/project/client";
 import type { MapLayerDefinition } from "../native-vector/types";
+import EpochControl from "../native-vector/EpochControl.svelte";
+import { formatEpoch } from "../native-vector/epoch-utils";
 import MapViewControls from "../native-vector/MapViewControls.svelte";
+import { previewPins, type LocationEdit, type ChangeLocation } from "../editor/location-commands";
 import MapLocationLinkPanel from "../native-vector/MapLocationLinkPanel.svelte";
 import FindPlacePanel from "../physical/FindPlacePanel.svelte";
 import RouteSuggestPanel from "../physical/RouteSuggestPanel.svelte";
@@ -76,6 +97,26 @@ import { bindMapLifecycle, type MapLifecycle } from "../openlayers/lifecycle";
 import { createAtlasRenderCompletionTracker } from "./render-completion.ts";
 import MapLayerVisibilityList from "../MapLayerVisibilityList.svelte";
 import { ATLAS_DETAIL_ALGORITHM_VERSION, atlasStyleLabel, isAtlasLayerEnabledByDefault } from "./constants.ts";
+import {
+  coastVectorStyle,
+  ORBITAL_MONTHS,
+  contourVectorStyle,
+  lakeVectorStyle,
+  riverVectorStyle,
+  streamVectorStyle,
+  TERRAIN_IMAGERY_STYLE_ID,
+  TERRAIN_RELIEF_STYLE_ID,
+  type TerrainVectorLayerId,
+} from "./terrain-vectors.ts";
+import {
+  layerSelection,
+  terrainLayers,
+  toggleLayer,
+  TERRAIN_SELECTION_VERSION,
+  type LayerRow,
+} from "./layer-selection.ts";
+import type { StudioView, StudioApi, MapPoint } from "./studio-navigation";
+import { mercatorHeight } from "./export-size.ts";
 import AtlasOverlayPanel from "./AtlasOverlayPanel.svelte";
 import { simplifyFreehandGeometry } from "../native-vector/geometry.ts";
 import { daenaProperties, featureName, type VectorFeature } from "../native-vector/types.ts";
@@ -106,9 +147,6 @@ import {
   type OverlayDrawTool,
 } from "./overlay-family.ts";
 
-const EPOCH_MIN = -100_000;
-const EPOCH_MAX = 100_000;
-const EPOCH_STEP = 10;
 const VIEWER_ROLE_ALIASES: Record<string, string[]> = {
   ocean: ["ocean"],
   ice: ["ice"],
@@ -124,49 +162,155 @@ const VIEWER_ROLE_ALIASES: Record<string, string[]> = {
 
 let {
   mapId,
+  mapName,
+  focused = true,
+  takePreviewLocation,
+  resume,
+  loading = $bindable(true),
   viewerLayers = [],
-  overlayAuthoring = null,
+  linkEdits,
+  changeLocation,
+  overlayAuthoring: editorOverlays = null,
   stage = $bindable($ui("Opening Atlas Studio…")),
-  onexport,
   onready,
 }: {
   mapId: string;
+  mapName?: string;
+  focused?: boolean;
+  takePreviewLocation?: (id: string) => [number, number] | null;
   viewerLayers?: Pick<MapLayerDefinition, "id" | "name" | "defaultVisible">[];
+  linkEdits: LocationEdit[];
+  changeLocation: ChangeLocation;
   overlayAuthoring?: AtlasOverlayAuthoring | null;
   stage?: string;
-  onexport?: (request: AtlasRenderRequest) => void;
-  onready?: (api: {
-    refresh: () => void;
-    requestRegenerate: () => void;
-    toggleHelp: () => void;
-    exportView: () => AtlasRenderRequest | null;
-  }) => void;
+  loading?: boolean;
+  resume?: StudioView;
+  onready?: (api: StudioApi) => void;
 } = $props();
 
+const studioId = $props.id();
+let studioRoot = $state<HTMLElement | null>(null);
 let host = $state<HTMLDivElement | null>(null);
 let session = $state<AtlasStudioSessionStatus | null>(null);
 let capabilities = $state<AtlasRenderCapabilities | null>(null);
 let error = $state("");
 let stale = $state("");
 let cursor = $state("—");
-let loading = $state(true);
-let styleId = $state("daena-atlas-relief");
+
+let styleId = $state(TERRAIN_IMAGERY_STYLE_ID);
+let seasonMonth = $state(0);
+let terrainRows = $state<LayerRow[]>([]);
+let legacyTheme = $state(false);
+const styleChoice = $derived(capabilities?.terrainStyles.find((style) => style.styleId === styleId));
+const terrainStyle = $derived(legacyTheme ? undefined : styleChoice);
+const visibleRoles = $derived(new Set(terrainRows.filter((row) => row.enabled).map((row) => row.id)));
+
+// Preset visibility belongs to this view. Never dispatch map edits just to apply a preset.
+let visibility = $state<Record<string, boolean>>({});
+const overlayAuthoring = $derived.by((): AtlasOverlayAuthoring | null => {
+  if (!editorOverlays) return null;
+  return {
+    ...editorOverlays,
+    layers: editorOverlays.layers.map((layer) => ({
+      ...layer,
+      defaultVisible: visibility[layer.id] ?? layer.defaultVisible,
+    })),
+    setVisible: (id, visible) => {
+      visibility[id] = visible;
+    },
+  };
+});
 let offsetYears = $state(0);
 let timeKind = $state<"physical-offset-year" | "calendar-year">("physical-offset-year");
 let authoredYear = $state(1);
 let layers = $state<Array<{ id: string; name: string; enabled: boolean }>>([]);
 let hits = $state<AtlasStudioInspectHit[]>([]);
-let surface = $state<AtlasStudioSurfaceSample | null>(null);
-let picked = $state<{ lng: number; lat: number; x: number; y: number; flip: boolean } | null>(null);
+type LocalSample = AtlasStudioSurfaceSample & { stream?: { order: number; accumulation: number; melt: boolean } };
+let surface = $state<LocalSample | null>(null);
+let sampleFailed = $state(false);
+let picked = $state<{
+  lng: number;
+  lat: number;
+  x: number;
+  y: number;
+  pixelX: number;
+  pixelY: number;
+  flip: boolean;
+} | null>(null);
 let placeModal = $state(false);
 let guideOpen = $state(false);
-let pickedSample = $state<{ lng: number; lat: number; surface: AtlasStudioSurfaceSample } | null>(null);
+let pickedSample = $state<{ lng: number; lat: number; surface: LocalSample } | null>(null);
 let pickedHits = $state<AtlasStudioInspectHit[]>([]);
-let modalSample = $state<{ lng: number; lat: number; surface: AtlasStudioSurfaceSample } | null>(null);
+let modalSample = $state<{ lng: number; lat: number; surface: LocalSample } | null>(null);
 let sampledPoint = $state<{ lng: number; lat: number } | null>(null);
 let pinSeq = 0;
+let inspectedZoom: number | undefined;
 const modalSurface = $derived(modalSample?.surface ?? null);
 const modalCoords = $derived(modalSample ? `${modalSample.lng.toFixed(4)}°, ${modalSample.lat.toFixed(4)}°` : "");
+
+const TERRAIN_GUIDE = [
+  {
+    term: "Mean temperature",
+    help: "Average over a full orbit. Longer months have more weight when the planet moves at different speeds along its orbit.",
+  },
+  {
+    term: "Season",
+    help: "Each month spans 30° of solar longitude. Month 1 centres on the northern spring equinox. Months 4 and 10 centre on opposite solstices. Local temperatures can peak later. Duration uses 24-hour days.",
+  },
+  {
+    term: "Snow and sea ice",
+    help: "End-of-month cover on the climate grid. Local slopes and melt change visible snow. The ice edge follows 50% ice cover. Sea ice thickness is volume per ocean area, including open leads.",
+  },
+  {
+    term: "Ocean depth",
+    help: "Imagery follows the seafloor from pale shelves through darker basins to the deepest trenches. The shoreline and island slopes follow the terrain at the chosen epoch.",
+  },
+  {
+    term: "Sea temperature",
+    help: "Estimated liquid temperature at the surface. The model uses the regional climate with a lower bound at the ocean’s freezing point. Grey marks unresolved water. Ice can hide the water underneath. Annual values weight each month by its duration.",
+  },
+  {
+    term: "Ocean currents",
+    help: "Pale arrows show upper-ocean flow over open water. Longer arrows mean faster currents. The annual view averages directions and speeds as vectors. Small seas may be unresolved on the climate grid.",
+  },
+  {
+    term: "Drainage",
+    help: "Stream density follows local runoff and relief. Mean runoff estimates liquid water supplied within the native cell per 24 hours over the orbit, including released glacier ice. Water from upstream rivers is excluded.",
+  },
+  {
+    term: "Terrain and stream measurements",
+    help: "Local relief is the largest height difference from a neighboring native cell. A summit is higher than every neighbor. Stream order counts branch mergers. Weight estimates contributing grid points at full runoff.",
+  },
+  {
+    term: "Storms and hazards",
+    help: "Storm genesis and passage density each use the highest annual value on this world as 100%. Earthquake and volcanic colors show a share of the hazard scale. These percentages do not predict the chance of an event.",
+  },
+  {
+    term: "Lake outlets and meltwater",
+    help: "Teal marks channels leaving overflowing lakes. Cyan marks reaches and small streams in cells where glacier ice melts. Closed basins drain inland. Pale crust marks dry salt flats.",
+  },
+  {
+    term: "Wind",
+    help: "Arrows point downwind. Longer arrows indicate faster flow. The annual view averages vectors by month duration. Opposing winds can cancel.",
+  },
+  {
+    term: "Monthly extremes",
+    help: "The warmest and coldest monthly means over one orbit. Their timing depends on the planet and its oceans.",
+  },
+  {
+    term: "Height correction",
+    help: "How much the local surface height changes the temperature estimate relative to the surrounding climate cells. Air over the ocean uses sea level.",
+  },
+  { term: "Precipitation", help: "Rain and snow, measured as millimetres of water over one orbit." },
+  {
+    term: "P / PET",
+    help: "Precipitation divided by potential evapotranspiration. A value below one means atmospheric demand exceeds precipitation. We omit this ratio when PET rounds to zero.",
+  },
+  {
+    term: "Biome",
+    help: "The map softens biome group boundaries with terrain detail. The Biome reading identifies the native cell. Grey marks unavailable data on thematic maps.",
+  },
+];
 
 const FIELD_GUIDE: Array<{ term: string; help: string }> = [
   {
@@ -198,20 +342,12 @@ const FIELD_GUIDE: Array<{ term: string; help: string }> = [
     get help() { return $ui("Yearly precipitation, with the solstice split showing which season brings the rain."); },
   },
   {
-    get term() { return $ui("Humidity"); },
-    get help() { return $ui("Remaining moisture in the air versus local saturation, as a percent. It is not a weather-station humidity reading."); },
-  },
-  {
     get term() { return $ui("Aridity"); },
     get help() { return $ui("How much evaporative demand goes unmet by rain: humid, sub-humid, semi-arid, or arid land."); },
   },
   {
-    get term() { return $ui("Surface current"); },
-    get help() { return $ui("Year-round surface-ocean drift near this coast: direction and strength of the major gyres, not a shipping chart."); },
-  },
-  {
     get term() { return $ui("Biome"); },
-    get help() { return $ui("A derived reading of temperature, rain, humidity, aridity, and elevation — an interpretation for worldbuilding, not painted decoration."); },
+    get help() { return $ui("A derived reading of temperature, rain, aridity, and elevation — an interpretation for worldbuilding, not painted decoration."); },
   },
   {
     get term() { return $ui("Storms"); },
@@ -225,19 +361,21 @@ const FIELD_GUIDE: Array<{ term: string; help: string }> = [
 let placeDialog = $state<HTMLDivElement | null>(null);
 let placeOpener: HTMLElement | null = null;
 let linking = $state(false);
+let linkCompleted = $state(false);
 let linkArming = $state(false);
 let linkAnchor = $state<MapAnchor | null>(null);
 let pickPanel = $state<HTMLDivElement | null>(null);
 let placeHeading = $state<HTMLElement | null>(null);
 let confirmCache = $state(false);
 let showHelp = $state(false);
-type SidebarPane = "layers" | "find" | "draw" | "inspect";
-type FindTopic = "places" | "routes";
+type SidebarPane = "layers" | "places" | "routes" | "draw" | "inspect";
+let collapsed = $state(false);
 let sidebarPane = $state<SidebarPane>("layers");
-let findTopic = $state<FindTopic>("places");
+let sidebarBody = $state<HTMLDivElement>();
 const sidebarPanes: Array<{ id: SidebarPane; label: string }> = $derived([
   { id: "layers", label: $ui("Layers") },
-  { id: "find", label: $ui("Find") },
+  { id: "places", label: $ui("Places") },
+  { id: "routes", label: $ui("Routes") },
   { id: "draw", label: $ui("Draw") },
   { id: "inspect", label: $ui("Inspect") },
 ]);
@@ -253,10 +391,38 @@ let routeSearching = $state(false);
 let routeError = $state("");
 let routingArming = $state(false);
 let routingStart = $state<[number, number] | null>(null);
+let routingEnd = $state<[number, number] | null>(null);
 let routeRequest = 0;
+let placeRequest = 0;
 let unlisten: UnlistenFn | undefined;
 let map: Map | null = null;
 let tileSource: XYZ | null = null;
+let tileRequests = new AbortController();
+let prefetchRequests = new AbortController();
+function stopPrefetch() {
+  if (prefetchTimer) clearTimeout(prefetchTimer);
+  prefetchRequests.abort();
+  prefetchRequests = new AbortController();
+}
+type TerrainVectorSource = VectorTileSource<Feature>;
+type TerrainVectorLayer = VectorTileLayer<TerrainVectorSource>;
+let iceSource: TerrainVectorSource | null = null;
+let currentSource: TerrainVectorSource | null = null;
+let currentLayer: TerrainVectorLayer | null = null;
+let windSource: TerrainVectorSource | null = null;
+let iceLayer: TerrainVectorLayer | null = null;
+let windLayer: TerrainVectorLayer | null = null;
+let coastSource: TerrainVectorSource | null = null;
+let coastLayer: TerrainVectorLayer | null = null;
+let riverSource: TerrainVectorSource | null = null;
+let riverLayer: TerrainVectorLayer | null = null;
+let streamSource: TerrainVectorSource | null = null;
+let streamLayer: TerrainVectorLayer | null = null;
+let lakeSource: TerrainVectorSource | null = null;
+let lakeLayer: TerrainVectorLayer | null = null;
+let contourSource: TerrainVectorSource | null = null;
+let contourLayer: TerrainVectorLayer | null = null;
+let graticuleLayer: Graticule | null = null;
 let findPlaceSource: VectorSource | null = null;
 let findPlaceLayer: VectorLayer | null = null;
 let namedWaterSource: VectorSource | null = null;
@@ -275,11 +441,25 @@ let overlaySelectedId = $state<string | null>(null);
 let overlayLinkSeedName = $state("");
 let overlayLinkSeedRole = $state("");
 let overlayDetectHint = $state("");
-let overlayDetectBusy = false;
+let overlayDetectBusy = $state(false);
+let sketchStarted = $state(false);
+let landmassSelection = $state<LandmassSelection | null>(null);
+const activeOverlay = $derived(overlayAuthoring?.layers.find((layer) => layer.id === overlayAuthoring?.activeLayerId));
+const drawableOverlayId = $derived(activeOverlay?.defaultVisible && !activeOverlay.locked ? activeOverlay.id : null);
+const pending = $derived(
+  sketchStarted
+    ? "unfinished shape"
+    : landmassSelection || overlayDetectBusy
+      ? "landmass selection"
+      : routingArming && routingStart
+        ? "route start"
+        : linkArming || (linking && !linkCompleted)
+          ? "location link"
+          : null,
+);
 let landmassRequest = 0;
 let overlaySyncing = false;
 let overlayCreateName = $state("");
-let landmassSelection = $state<LandmassSelection | null>(null);
 let includeOccupied = $state(false);
 let landmassHover = $state<LandmassSelection | null>(null);
 let landmassHoverTimer: ReturnType<typeof setTimeout> | undefined;
@@ -298,7 +478,7 @@ let inspectHover: ReturnType<typeof setTimeout> | undefined;
 let inspectSeq = 0;
 let statusTimer: ReturnType<typeof setInterval> | undefined;
 let prefetchTimer: ReturnType<typeof setTimeout> | undefined;
-let mountedControls = false;
+let mounted = false;
 const renderCompletion = createAtlasRenderCompletionTracker();
 const overlayGeoJson = new GeoJSON({
   dataProjection: "EPSG:4326",
@@ -315,42 +495,27 @@ function deviceScale() {
   return 1;
 }
 
-function formatEpoch(offset: number) {
-  if (offset === 0) return $ui("at epoch");
-  if (offset < 0) return $ui("years before epoch");
-  return $ui("years after epoch");
-}
-
-function parseEpochYears(raw: string) {
-  const digits = raw.replace(/[^\d]/g, "");
-  const value = digits ? Number(digits) : 0;
-  return Math.min(EPOCH_MAX, value);
-}
-
-function clampEpoch(offset: number, step = 1) {
-  const snapped = step > 1 ? Math.round(offset / step) * step : Math.round(offset);
-  return Math.min(EPOCH_MAX, Math.max(EPOCH_MIN, snapped));
-}
-
 function wrapLon(value: number) {
   return wrapLongitude(value);
 }
 
-function fillWidthZoom(width: number, tileSize: number) {
-  return Math.max(0, Math.log2(Math.max(1, width) / Math.max(1, tileSize)));
+function overviewZoom() {
+  if (!host || !session) return 0;
+  return Math.max(0, Math.log2(host.clientWidth / session.tileSize) - 1);
 }
 
-function overviewZoom(width: number, tileSize: number) {
-  return Math.max(0, fillWidthZoom(width, tileSize) - 1);
+function fitWorldZoom() {
+  if (!host || !session || !host.clientWidth || !host.clientHeight) return 0;
+  return Math.min(session.maxZoom, Math.log2(Math.min(host.clientWidth, host.clientHeight) / session.tileSize));
 }
 
-function applyWorldConstraints() {
-  const container = host;
-  const status = session;
-  worldMinZoom = 0;
-  map?.getView().setMinZoom(0);
-  if (!container || !status) return 0;
-  return overviewZoom(container.clientWidth, status.tileSize);
+function updateZoomLimit() {
+  // Short split panes can be smaller than a single tile. OpenLayers can
+  // shrink level zero on screen while the tile grid still starts at zero.
+  const minimum = Math.min(0, Math.floor(fitWorldZoom()));
+  if (minimum === worldMinZoom) return;
+  worldMinZoom = minimum;
+  map?.getView().setMinZoom(minimum);
 }
 
 function mapCenterLonLat(): [number, number] {
@@ -483,47 +648,137 @@ function physicalLayerLabel(layer: { id: string; name: string }) {
   return customName && customName !== layer.name ? customName : $ui(layer.name);
 }
 
-const studioLayerBook = $derived([
-  {
-    id: "overlays",
-    label: $ui("Overlays"),
-    layers:
-      overlayAuthoring?.layers.map((layer) => ({
-        id: layer.id,
-        name: layer.name,
-        enabled: layer.defaultVisible,
-        meta: $ui(overlayFamilyLabel(overlayLayerFamily(layer))),
-        overlay: true,
-      })) ?? [],
-  },
-  {
-    id: "physical",
-    label: $ui("Physical"),
-    layers: layers.map((layer) => ({
-      id: layer.id,
-      name: physicalLayerLabel(layer),
-      enabled: layer.enabled,
-    })),
-  },
-]);
-
-function atlasLayerIds() {
-  return [
-    ...layers.filter((layer) => layer.enabled).map((layer) => layer.id),
-    ...(overlayAuthoring?.layers.filter((layer) => layer.defaultVisible).map((layer) => layer.id) ?? []),
+const selectedMonth = $derived(terrainStyle?.fixedMonth ?? seasonMonth);
+const displayedStyle = $derived(
+  session?.kind === "terrain" &&
+    session.styleId === styleId &&
+    epochReady() &&
+    (session.seasonMonth ?? 0) === selectedMonth
+    ? terrainStyle
+    : undefined,
+);
+const legend = $derived(
+  session?.seasonMonth ? (displayedStyle?.monthlyLegend ?? displayedStyle?.legend) : displayedStyle?.legend,
+);
+const legacyStyleChoices = $derived(
+  capabilities?.styles.filter((id) => !capabilities?.terrainStyles.some((style) => style.styleId === id)) ?? [],
+);
+const styleGroups = $derived.by(() => {
+  const choices = [
+    ...(capabilities?.terrainStyles ?? []),
+    ...legacyStyleChoices.map((styleId) => ({ styleId, maxZoom: capabilities?.studioMaxZoom })),
   ];
+  const groups: Array<{ question: string; ids: string[]; styles: typeof choices }> = [
+    { question: "What does the world look like?", ids: ["imagery", "relief", "political", "antique"], styles: [] },
+    { question: "What shapes the land and water?", ids: ["geology", "biome", "hydrology", "bathymetry"], styles: [] },
+    { question: "How does climate vary?", ids: ["temperature", "precipitation", "freeze", "aridity"], styles: [] },
+    { question: "Where are the hazards?", ids: ["storms", "storm-tracks", "earthquake", "volcanic"], styles: [] },
+  ];
+  const other = { question: "Other styles", ids: [], styles: [] as typeof choices };
+  for (const style of choices) {
+    const name = style.styleId.replace(/^daena-atlas-/, "").replace(/-nh-(summer|winter)$/, "");
+    const group = groups.find(({ ids }) => ids.includes(name)) ?? other;
+    group.styles.push(style);
+  }
+  return [...groups, other].filter((group) => group.styles.length);
+});
+const viewSummary = $derived(
+  [
+    styleLabel(styleId),
+    timeKind === "calendar-year" ? "Year " + authoredYear : formatEpoch(offsetYears),
+    terrainStyle ? (selectedMonth ? "Month " + selectedMonth : "Annual") : "",
+  ]
+    .filter(Boolean)
+    .join(" · "),
+);
+const emptyReasons: Record<string, string> = {
+  "sea-temperature": "No ocean at this epoch",
+  "ocean-currents": "No ocean at this epoch",
+  coastlines: "No ocean coast at this epoch",
+  lakes: "No lakes with water at this epoch",
+  rivers: "No mapped rivers at this epoch",
+  streams: "No land for streams at this epoch",
+};
+function terrainHint(id: string) {
+  if (!epochReady()) return;
+  if (session?.emptyTerrainLayers?.includes(id)) return emptyReasons[id];
+  if (id === "streams" && viewZoom <= 7.99) return "Zoom to 8 for streams";
+  if (id === "rivers") {
+    const first = session?.firstRiverZoom;
+    const level = rasterZoom(viewZoom);
+    if (first != null && level < first) return "Zoom to " + first + " for rivers";
+    if (level < 11) return "Minor tributaries at zoom 11";
+  }
+  if (id === "ice-edge") return "Only where ice cover crosses 50%";
+  if (id === "ocean-currents") return "Arrows need open water and flow ≥ 0.001 m/s";
+}
+const studioLayerBook = $derived.by(() => {
+  const terrain = Boolean(terrainStyle);
+  type StudioLayer = {
+    id: string;
+    name: string;
+    enabled: boolean;
+    meta?: string;
+    overlay?: boolean;
+  };
+  // Terrain tiles ignore every server-drawn layer, so their toggles would do nothing.
+  const physical: StudioLayer[] = (terrain ? [] : layers).map((layer) => ({
+    id: layer.id,
+    name: layer.name,
+    enabled: layer.enabled,
+  }));
+  const groups: Array<{ id: string; label: string; layers: StudioLayer[] }> = [
+    {
+      id: "overlays",
+      label: "Overlays",
+      layers:
+        overlayAuthoring?.layers.map((layer) => ({
+          id: layer.id,
+          name: layer.name,
+          enabled: layer.defaultVisible,
+          meta: overlayFamilyLabel(overlayLayerFamily(layer)),
+          overlay: true,
+        })) ?? [],
+    },
+  ];
+  if (terrain) {
+    groups.push({
+      id: "terrain",
+      label: `Terrain · zoom ${terrainStyle?.maxZoom}`,
+      layers: terrainRows.map((row) => ({ ...row, meta: terrainHint(row.id) })),
+    });
+  }
+  if (physical.length > 0) groups.push({ id: "physical", label: "Physical", layers: physical });
+  return groups;
+});
+
+function selectedLayers() {
+  const overlays = overlayAuthoring?.layers.filter((layer) => layer.defaultVisible).map((layer) => layer.id) ?? [];
+  return layerSelection(terrainStyle ? terrainRows : layers, overlays, Boolean(terrainStyle));
+}
+
+function selectStyle(id: string, explicitIds?: string[], legacy = false) {
+  styleId = id;
+  legacyTheme = Boolean(
+    legacy &&
+    styleChoice &&
+    styleId !== TERRAIN_IMAGERY_STYLE_ID &&
+    styleId !== TERRAIN_RELIEF_STYLE_ID &&
+    !styleChoice.terrainOnly,
+  );
+  terrainRows = terrainStyle ? terrainLayers(terrainStyle, explicitIds) : [];
 }
 
 function studioRequest() {
   return {
-    schemaVersion: 1,
     mapEntityId: mapId,
     offsetYears,
     algorithmVersion: ATLAS_DETAIL_ALGORITHM_VERSION,
     level: "standard" as const,
     variant: 0,
     styleId,
-    activeLayerIds: atlasLayerIds(),
+    ...selectedLayers(),
+    ...(terrainStyle && selectedMonth ? { seasonMonth: selectedMonth } : {}),
     projection: "web-mercator",
     timeKind,
     authoredYear: timeKind === "calendar-year" ? authoredYear : null,
@@ -541,11 +796,43 @@ function toMicro(value: number) {
   return Math.round(value * 1_000_000);
 }
 
+function captureView(): StudioView {
+  const target = pendingFocus?.point;
+  return {
+    camera:
+      target && pendingFocus?.center
+        ? { center: target, zoom: Math.max(4, mapZoom()) }
+        : map
+          ? { center: mapCenterLonLat(), zoom: mapZoom() }
+          : resume?.camera,
+    inspection: target ?? (picked ? [picked.lng, picked.lat] : undefined),
+    settings: capabilities
+      ? {
+          styleId,
+          legacy: legacyTheme,
+          terrainIds: layerSelection(terrainRows, [], true).activeLayerIds,
+          legacyIds: layers.filter((row) => row.enabled).map((row) => row.id),
+          visibility: { ...visibility },
+          seasonMonth,
+          offsetYears,
+          timeKind,
+          authoredYear,
+        }
+      : resume?.settings,
+  };
+}
+
 async function loadCapabilities() {
-  capabilities = await project.atlasCapabilities(mapId);
-  styleId = capabilities.styles.includes("daena-atlas-relief")
-    ? "daena-atlas-relief"
-    : (capabilities.styles[0] ?? "daena-atlas-relief");
+  const available = await project.atlasCapabilities(mapId);
+  if (!mounted) return;
+  capabilities = available;
+  selectStyle(
+    capabilities.styles.includes(TERRAIN_IMAGERY_STYLE_ID)
+      ? TERRAIN_IMAGERY_STYLE_ID
+      : capabilities.styles.includes(TERRAIN_RELIEF_STYLE_ID)
+        ? TERRAIN_RELIEF_STYLE_ID
+        : (capabilities.styles[0] ?? TERRAIN_IMAGERY_STYLE_ID),
+  );
   if (capabilities.calendarBinding) {
     authoredYear = capabilities.calendarBinding.calendarReferenceYear;
   }
@@ -556,14 +843,40 @@ async function loadCapabilities() {
       name: layer.name,
       enabled: viewerLayerEnabled(layer.id) ?? (layer.defaultVisible || isAtlasLayerEnabledByDefault(layer.id)),
     }));
+  const settings = resume?.settings;
+  if (settings) {
+    if (capabilities.styles.includes(settings.styleId)) {
+      selectStyle(settings.styleId, settings.terrainIds, settings.legacy);
+      seasonMonth = settings.seasonMonth;
+    }
+    visibility = { ...settings.visibility };
+    layers = layers.map((row) => ({ ...row, enabled: settings.legacyIds.includes(row.id) }));
+    offsetYears = settings.offsetYears;
+    if (capabilities.timeModes.includes(settings.timeKind)) {
+      timeKind = settings.timeKind;
+      authoredYear = settings.authoredYear;
+    }
+  }
+}
+
+function failSession(cause: unknown) {
+  if (!mounted) return;
+  renderCompletion.invalidate();
+  loading = false;
+  stage = "Atlas unavailable";
+  error = cause instanceof Error ? cause.message : String(cause);
 }
 
 async function openSession() {
+  if (!mounted) return;
+  if (debounce) clearTimeout(debounce);
+  debounce = undefined;
   if (opening) {
     reopenPending = true;
     return;
   }
   opening = true;
+  renderCompletion.invalidate();
   reopenPending = false;
   loading = true;
   error = "";
@@ -572,16 +885,63 @@ async function openSession() {
   stage = $ui("Snapshotting…");
   try {
     if (!capabilities) await loadCapabilities();
+    if (!mounted) return;
     const previous = session;
-    const keepCenter = map ? mapCenterLonLat() : null;
-    const keepZoom = map?.getView().getZoom();
-    const next = await project.atlasStudioOpen(studioRequest(), deviceScale());
+
+    const request = studioRequest();
+    const next = await project.atlasStudioOpen(request, deviceScale());
+    const current = studioRequest();
+    if (
+      !mounted ||
+      reopenPending ||
+      request.styleId !== styleId ||
+      request.mapEntityId !== current.mapEntityId ||
+      request.offsetYears !== current.offsetYears ||
+      request.timeKind !== current.timeKind ||
+      request.authoredYear !== current.authoredYear ||
+      request.schemaVersion !== current.schemaVersion ||
+      request.seasonMonth !== current.seasonMonth
+    ) {
+      void project.atlasStudioClose(next.sessionToken).catch(() => undefined);
+      return;
+    }
+    // Re-sample the same point across months, including a pinned place.
+    // A new epoch can move the shoreline or change the river id.
+    const compare =
+      previous?.kind === "terrain" &&
+      next.kind === "terrain" &&
+      previous.mapEntityId === next.mapEntityId &&
+      previous.offsetYears === next.offsetYears &&
+      (previous.styleId !== next.styleId ||
+        (previous.seasonMonth ?? 0) !== (next.seasonMonth ?? 0) ||
+        ["sea-temperature", "no-ice", "no-hillshade", "labels"].some(
+          (id) => previous.activeLayerIds.includes(id) !== next.activeLayerIds.includes(id),
+        ));
+    const location = compare ? (picked ?? sampledPoint) : previous?.offsetYears === next.offsetYears ? picked : null;
+    const pinned = Boolean(picked);
+    ++inspectSeq;
+    if (inspectHover) clearTimeout(inspectHover);
+    surface = null;
+    sampledPoint = null;
+    pickedSample = null;
+    pickedHits = [];
+    hits = [];
+    modalSample = null;
+    placeModal = false;
+    clearPicked();
+    tileRequests.abort();
+    tileRequests = new AbortController();
+    stopPrefetch();
     session = next;
-    styleId = next.styleId;
-    offsetYears = next.offsetYears;
+    if (request.offsetYears === offsetYears && offsetYears !== next.offsetYears) {
+      clearFindPlace();
+      clearRouting();
+      offsetYears = next.offsetYears;
+    }
     if (map && tileSource) {
       stage = $ui("Updating map…");
-      configureTileSource(tileSource, next);
+      applySessionView(next);
+      syncTerrainVisibility();
       watchRenderCompletion(next, () => tileSource?.refresh());
     } else {
       stage = $ui("Mounting map…");
@@ -589,33 +949,190 @@ async function openSession() {
       mapLifecycle = undefined;
       map = null;
       tileSource = null;
+      riverSource?.dispose();
+      streamSource?.dispose();
+      iceSource?.dispose();
+      windSource?.dispose();
+      currentSource?.dispose();
+      iceSource = windSource = currentSource = null;
+      iceLayer = windLayer = currentLayer = null;
+      coastSource?.dispose();
+      lakeSource?.dispose();
+      contourSource?.dispose();
+      coastSource = null;
+      coastLayer = null;
+      riverSource = null;
+      streamSource = null;
+      streamLayer = null;
+      riverLayer = null;
+      lakeSource = null;
+      lakeLayer = null;
+      contourSource = null;
+      contourLayer = null;
+      graticuleLayer = null;
       findPlaceLayer = null;
       findPlaceSource = null;
       namedWaterLayer = null;
       namedWaterSource = null;
       routeLayer = null;
       routeSource = null;
-      const overview = applyWorldConstraints();
-      const center: [number, number] = keepCenter ?? [0, 20];
-      mountMap(next, { center, zoom: keepZoom ?? overview });
+      updateZoomLimit();
+      const overview = overviewZoom();
+      const center: MapPoint = resume?.camera?.center ?? [0, 20];
+      const zoom = Math.min(resume?.camera?.zoom ?? overview, next.maxZoom);
+      mountMap(next, { center, zoom });
+    }
+    if (pendingFocus && map) applyFocus();
+    else if (location) {
+      if (pinned) setPicked(location.lng, location.lat, false);
+      inspectAt(location.lng, location.lat, pinned);
     }
     if (previous && previous.sessionToken !== next.sessionToken) {
       void project.atlasStudioClose(previous.sessionToken).catch(() => undefined);
     }
     queueMicrotask(() => map?.updateSize());
   } catch (cause) {
-    error = cause instanceof Error ? cause.message : String(cause);
-    loading = false;
+    if (!reopenPending && !debounce) failSession(cause);
   } finally {
     opening = false;
-    if (reopenPending) queueMicrotask(() => void openSession());
+    if (mounted && reopenPending) queueMicrotask(() => void openSession());
   }
 }
 
 function scheduleSession() {
-  if (!mountedControls) return;
+  if (!mounted || !capabilities) return;
   if (debounce) clearTimeout(debounce);
   debounce = setTimeout(() => void openSession(), 300);
+}
+
+function syncTerrainVisibility() {
+  const terrain = session?.kind === "terrain";
+  iceLayer?.setVisible(Boolean(terrain && visibleRoles.has("ice-edge")));
+  currentLayer?.setVisible(Boolean(terrain && visibleRoles.has("ocean-currents")));
+  windLayer?.setVisible(Boolean(terrain && visibleRoles.has("wind")));
+  coastLayer?.setVisible(Boolean(terrain && visibleRoles.has("coastlines")));
+  riverLayer?.setVisible(Boolean(terrain && visibleRoles.has("rivers")));
+  streamLayer?.setVisible(Boolean(terrain && visibleRoles.has("streams")));
+  lakeLayer?.setVisible(Boolean(terrain && visibleRoles.has("lakes")));
+  contourLayer?.setVisible(Boolean(terrain && visibleRoles.has("contours")));
+  graticuleLayer?.setVisible(Boolean(terrain && visibleRoles.has("graticule")));
+}
+
+function zoomForResolution(resolution: number) {
+  return map?.getView().getZoomForResolution(resolution) ?? 0;
+}
+
+function riverLabel(id: string) {
+  if (!id || session?.kind === "terrain") return "";
+  const pin = namedWaterPins.find((entry) => entry.featureId === id);
+  return pin?.label?.trim() ?? "";
+}
+
+function syncTerrainStyles() {
+  const relief = session?.styleId === TERRAIN_RELIEF_STYLE_ID;
+  riverLayer?.setStyle(riverVectorStyle(relief, zoomForResolution, riverLabel));
+  streamLayer?.setStyle(streamVectorStyle(relief, zoomForResolution));
+  iceLayer?.setStyle(new Style({ stroke: new Stroke({ color: "#1a9bbd", width: 1.5 }) }));
+  currentLayer?.setStyle(new Style({ stroke: new Stroke({ color: "#d3f6ff", width: 1.8 }) }));
+  windLayer?.setStyle(new Style({ stroke: new Stroke({ color: "#edae4c", width: 1.6 }) }));
+  coastLayer?.setStyle(coastVectorStyle());
+  lakeLayer?.setStyle(lakeVectorStyle());
+  contourLayer?.setStyle(contourVectorStyle(zoomForResolution));
+}
+
+function vectorUrlFunction(status: AtlasStudioSessionStatus, layer: TerrainVectorLayerId) {
+  return (tileCoordinate: number[] | null) => {
+    const template = status.vectorUrlTemplate;
+    if (!template || status.kind !== "terrain" || !tileCoordinate) return undefined;
+    const [z, x, y] = tileCoordinate;
+    const width = 2 ** z;
+    const wrappedX = ((x % width) + width) % width;
+    const url = template
+      .replace("{z}", String(z))
+      .replace("{x}", String(wrappedX))
+      .replace("{y}", String(y))
+      .replace("{layer}", layer);
+    return tileUrlAllowed(url, status.sessionToken) ? url : undefined;
+  };
+}
+
+function makeVectorSource(status: AtlasStudioSessionStatus, layer: TerrainVectorLayerId): TerrainVectorSource {
+  const source = new VectorTileSource<Feature>({
+    format: new GeoJSON({ dataProjection: "EPSG:4326", featureProjection: "EPSG:3857" }),
+    projection: "EPSG:3857",
+    tileGrid: createXYZ({ minZoom: 0, maxZoom: status.maxZoom, tileSize: status.tileSize }),
+    wrapX: true,
+    transition: 0,
+    overlaps: true,
+    tileLoadFunction: studioTileLoader(tileRequests.signal, true),
+  });
+  source.setTileUrlFunction(vectorUrlFunction(status, layer));
+  return source;
+}
+
+function bindVectorSource(
+  current: TerrainVectorSource | null,
+  status: AtlasStudioSessionStatus,
+  layer: TerrainVectorLayerId,
+): TerrainVectorSource {
+  current?.dispose();
+  return makeVectorSource(status, layer);
+}
+
+// A thematic boundary must keep the colours in its key, even at
+// fractional zooms and when downsampling a high-DPI tile.
+function interpolateRaster(status: AtlasStudioSessionStatus) {
+  return (
+    status.kind !== "terrain" || !capabilities?.terrainStyles.find((style) => style.styleId === status.styleId)?.legend
+  );
+}
+
+function makeRasterSource(status: AtlasStudioSessionStatus) {
+  return new XYZ({
+    projection: "EPSG:3857",
+    tileSize: status.tileSize,
+    minZoom: 0,
+    maxZoom: status.maxZoom,
+    wrapX: true,
+    interpolate: interpolateRaster(status),
+    tileLoadFunction: studioTileLoader(tileRequests.signal, false),
+  });
+}
+
+function applySessionView(status: AtlasStudioSessionStatus) {
+  if (!map) return;
+  const view = map.getView();
+  view.setMaxZoom(status.maxZoom);
+  const zoom = view.getZoom();
+  if (zoom !== undefined && zoom > status.maxZoom) {
+    view.setZoom(status.maxZoom);
+    viewZoom = status.maxZoom;
+  }
+  // Use a fresh source identity to prevent stale interim parent tiles.
+  const previous = tileSource;
+  tileSource = makeRasterSource(status);
+  configureTileSource(tileSource, status);
+  const layer = map.getLayers().item(0);
+  if (layer instanceof TileLayer) layer.setSource(tileSource);
+  previous?.dispose();
+  riverSource = bindVectorSource(riverSource, status, "rivers");
+  streamSource = bindVectorSource(streamSource, status, "streams");
+  iceSource = bindVectorSource(iceSource, status, "ice-edge");
+  windSource = bindVectorSource(windSource, status, "wind");
+  iceLayer?.setSource(iceSource);
+  windLayer?.setSource(windSource);
+  currentSource = bindVectorSource(currentSource, status, "ocean-currents");
+  currentLayer?.setSource(currentSource);
+  coastSource = bindVectorSource(coastSource, status, "coastline");
+  lakeSource = bindVectorSource(lakeSource, status, "lakes");
+  contourSource = bindVectorSource(contourSource, status, "contours");
+  riverLayer?.setSource(riverSource);
+  streamLayer?.setSource(streamSource);
+  coastLayer?.setSource(coastSource);
+  lakeLayer?.setSource(lakeSource);
+  contourLayer?.setSource(contourSource);
+  syncTerrainStyles();
+  syncTerrainVisibility();
 }
 
 function configureTileSource(source: XYZ, status: AtlasStudioSessionStatus) {
@@ -650,22 +1167,125 @@ function watchRenderCompletion(status: AtlasStudioSessionStatus, prepare: () => 
   );
 }
 
+let pendingFocus: { point: MapPoint; featureId?: string; center: boolean } | null = null;
+let focusSequence = 0;
+
+function focusLocation(point: MapPoint, featureId?: string) {
+  clearPicked();
+  pendingFocus = { point, featureId, center: true };
+  if (map && !opening && !error) applyFocus();
+}
+
+function applyFocus() {
+  if (!pendingFocus || !map || !session) return;
+  const {
+    point: [lng, lat],
+    featureId,
+    center,
+  } = pendingFocus;
+  const sequence = ++focusSequence;
+  const token = session.sessionToken;
+  const feature = featureId && overlayFeatureForHit(featureId);
+  if (feature) {
+    visibility[feature.properties.daena.layerId] = true;
+    overlaySelectedId = feature.id;
+    collapsed = false;
+    sidebarPane = "draw";
+  } else overlaySelectedId = null;
+  if (center) {
+    map.getView().cancelAnimations();
+    map.getView().setCenter(pointOnView(lng, Math.max(-85, Math.min(85, lat))));
+    setViewZoom(Math.max(4, mapZoom()));
+  }
+  // Wait for the new pixel transform before placing the spot popover.
+  map.once("postrender", () => {
+    if (!mounted || session?.sessionToken !== token || sequence !== focusSequence) return;
+    pendingFocus = null;
+    pickedSample = null;
+    pickedHits = [];
+    setPicked(lng, lat, false);
+    inspectAt(lng, lat, true);
+    if (center && focused) host?.focus({ preventScroll: true });
+  });
+  map.render();
+}
+
 function mountMap(status: AtlasStudioSessionStatus, initial?: { center: [number, number]; zoom: number }) {
   const container = host;
   if (!container) return;
-  tileSource = new XYZ({
-    projection: "EPSG:3857",
-    tileSize: status.tileSize,
-    minZoom: 0,
-    maxZoom: status.maxZoom,
-    wrapX: true,
-  });
+  tileSource = makeRasterSource(status);
   configureTileSource(tileSource, status);
+  const rivers = makeVectorSource(status, "rivers");
+  const streams = makeVectorSource(status, "streams");
+  const coasts = makeVectorSource(status, "coastline");
+  const lakes = makeVectorSource(status, "lakes");
+  const contours = makeVectorSource(status, "contours");
+  riverSource = rivers;
+  streamSource = streams;
+  coastSource = coasts;
+  lakeSource = lakes;
+  contourSource = contours;
+  const terrain = status.kind === "terrain";
+  riverLayer = new VectorTileLayer({
+    source: rivers,
+    declutter: true,
+    visible: terrain && visibleRoles.has("rivers"),
+    zIndex: 5,
+  });
+  streamLayer = new VectorTileLayer({
+    source: streams,
+    visible: terrain && visibleRoles.has("streams"),
+    // OpenLayers `minZoom` is exclusive; streams start at zoom 8.
+    minZoom: 7.99,
+    zIndex: 4.5,
+  });
+  iceSource = makeVectorSource(status, "ice-edge");
+  currentSource = makeVectorSource(status, "ocean-currents");
+  currentLayer = new VectorTileLayer({
+    source: currentSource,
+    visible: terrain && visibleRoles.has("ocean-currents"),
+    zIndex: 5.3,
+  });
+  windSource = makeVectorSource(status, "wind");
+  iceLayer = new VectorTileLayer({ source: iceSource, visible: terrain && visibleRoles.has("ice-edge"), zIndex: 5.2 });
+  windLayer = new VectorTileLayer({ source: windSource, visible: terrain && visibleRoles.has("wind"), zIndex: 5.4 });
+  coastLayer = new VectorTileLayer({
+    source: coasts,
+    visible: terrain && visibleRoles.has("coastlines"),
+    zIndex: 4,
+  });
+  lakeLayer = new VectorTileLayer({
+    source: lakes,
+    visible: terrain && visibleRoles.has("lakes"),
+    zIndex: 3,
+  });
+  contourLayer = new VectorTileLayer({
+    source: contours,
+    visible: terrain && visibleRoles.has("contours"),
+    zIndex: 2,
+  });
+  syncTerrainStyles();
+  graticuleLayer = new Graticule({
+    strokeStyle: new Stroke({ color: "rgba(80, 88, 96, 0.55)", width: 1 }),
+    showLabels: false,
+    visible: terrain && visibleRoles.has("graticule"),
+    wrapX: true,
+    zIndex: 6,
+  });
   try {
     map = new Map({
       target: container,
       layers: [
         new TileLayer({ source: tileSource, preload: 1 }),
+        contourLayer,
+        lakeLayer,
+        coastLayer,
+        streamLayer,
+        riverLayer,
+        graticuleLayer,
+        iceLayer,
+        windLayer,
+        currentLayer,
         authoredOverlayLayer(),
         landmassSelectionLayer(),
         routeOverlayLayer(),
@@ -674,21 +1294,22 @@ function mountMap(status: AtlasStudioSessionStatus, initial?: { center: [number,
       ],
       view: new View({
         projection: "EPSG:3857",
-        center: fromLonLat(initial?.center ?? [0, 20]),
-        zoom: initial?.zoom ?? applyWorldConstraints(),
-        minZoom: 0,
+        center: fromLonLat(initial ? [initial.center[0], Math.max(-85, Math.min(85, initial.center[1]))] : [0, 20]),
+        zoom: initial?.zoom ?? overviewZoom(),
+        minZoom: worldMinZoom,
         maxZoom: status.maxZoom,
         multiWorld: true,
+        constrainOnlyCenter: true,
         constrainResolution: false,
       }),
       controls: [],
       interactions: defaultInteractions({ altShiftDragRotate: false, pinchRotate: false }),
     });
   } catch (cause) {
-    error = cause instanceof Error ? cause.message : $ui("OpenLayers failed to create the Atlas view.");
-    loading = false;
+    failSession(cause);
     return;
   }
+  syncOverlayDraw();
   map.on("pointermove", (event) => {
     const [longitude, latitude] = toLonLat(event.coordinate);
     cursor = `${longitude.toFixed(4)}°, ${latitude.toFixed(4)}°`;
@@ -701,19 +1322,16 @@ function mountMap(status: AtlasStudioSessionStatus, initial?: { center: [number,
   });
   map.getViewport().addEventListener("pointerleave", () => clearLandmassHover());
   map.on("singleclick", (event) => {
+    cancelPendingFocus();
     if (inspectHover) clearTimeout(inspectHover);
-    const suggestionId = map?.forEachFeatureAtPixel(event.pixel, (feature) => feature.get("suggestionId"));
-    if (typeof suggestionId === "number" && !routingArming) {
-      const suggestion = routeResult?.suggestions.find((item: RouteSuggestion) => item.id === suggestionId);
-      if (suggestion) selectRoute(suggestion);
+    if (
+      dialogState.open ||
+      (linking && !linkArming) ||
+      overlayAuthoring?.busy ||
+      overlayTool === "polygon" ||
+      overlayTool === "freehand"
+    )
       return;
-    }
-    const candidateId = map?.forEachFeatureAtPixel(event.pixel, (feature) => feature.get("candidateId"));
-    if (typeof candidateId === "number") {
-      const candidate = findPlaceResult?.candidates.find((item: FindPlaceCandidate) => item.id === candidateId);
-      if (candidate) selectFindPlace(candidate);
-      return;
-    }
     const [longitude, latitude] = toLonLat(event.coordinate);
     if (routingArming) {
       pickRoutingPoint(longitude, latitude);
@@ -735,31 +1353,91 @@ function mountMap(status: AtlasStudioSessionStatus, initial?: { center: [number,
       );
       return;
     }
-    if (overlayTool === "select") {
+    if (sidebarPane === "places" || sidebarPane === "routes") {
+      const suggestionId = map?.forEachFeatureAtPixel(event.pixel, (feature) => feature.get("suggestionId"));
+      if (sidebarPane === "routes" && typeof suggestionId === "number") {
+        const suggestion = routeResult?.suggestions.find((item: RouteSuggestion) => item.id === suggestionId);
+        if (suggestion) selectRoute(suggestion);
+        return;
+      }
+      const candidateId = map?.forEachFeatureAtPixel(event.pixel, (feature) => feature.get("candidateId"));
+      if (sidebarPane === "places" && typeof candidateId === "number") {
+        const candidate = findPlaceResult?.candidates.find((item: FindPlaceCandidate) => item.id === candidateId);
+        if (candidate) selectFindPlace(candidate);
+        return;
+      }
+    }
+    if (sidebarPane === "draw") {
       const regionId = map?.forEachFeatureAtPixel(event.pixel, (feature) => {
         const id = feature.getId();
-        return typeof id === "string" ? id : null;
+        return typeof id === "string" && overlayFeatureForHit(id) ? id : null;
       });
       if (typeof regionId === "string") {
+        const feature = overlayFeatureForHit(regionId);
+        if (feature) overlayAuthoring?.setActiveLayer(feature.properties.daena.layerId);
+        clearPicked();
         overlaySelectedId = regionId;
         return;
       }
     }
-    if (overlayTool === "freehand" || overlayTool === "polygon") return;
+    overlaySelectedId = null;
     pickedSample = null;
     pickedHits = [];
     setPicked(longitude, latitude);
     inspectAt(longitude, latitude, true);
   });
+  // A pinned readout can arrive before its vector tile. Recheck the
+  // rendered segment after a zoom, layer toggle or session change.
+  map.on("rendercomplete", () => {
+    if (!picked || !pickedSample || !surface || session?.kind !== "terrain") return;
+    if (pickedSample.lng !== picked.lng || pickedSample.lat !== picked.lat) return;
+    const stream = visibleStream(picked.lng, picked.lat);
+    const previous = pickedSample.surface.stream;
+    if (
+      stream?.order === previous?.order &&
+      stream?.accumulation === previous?.accumulation &&
+      stream?.melt === previous?.melt
+    )
+      return;
+    pickedSample.surface.stream = stream;
+    surface.stream = stream;
+  });
+  map.on("postrender", () => {
+    if (picked) setPicked(picked.lng, picked.lat, false);
+  });
+  map.on("movestart", stopPrefetch);
   map.on("moveend", () => {
     if (!map) return;
     const zoom = mapZoom();
     if (viewZoom !== zoom) viewZoom = zoom;
-    if (picked) setPicked(picked.lng, picked.lat, false);
-    schedulePrefetch(status);
+    if (picked) {
+      setPicked(picked.lng, picked.lat, false);
+      if (inspectedZoom !== rasterZoom()) inspectAt(picked.lng, picked.lat, true);
+    }
+    if (session) schedulePrefetch(session);
   });
+  const location = takePreviewLocation?.(mapId);
+  if (!pendingFocus && location) pendingFocus = { point: location, center: true };
+  if (!pendingFocus && resume?.inspection) pendingFocus = { point: resume.inspection, center: false };
   watchRenderCompletion(status);
-  mapLifecycle = bindMapLifecycle(map, container, () => applyWorldConstraints());
+  // OpenLayers can resize before our ResizeObserver runs. Use its previous
+  // viewport so opening a panel keeps the selected point on the map without
+  // pulling the user back to a point they deliberately panned away from.
+  map.on("change:size", ({ oldValue }) => {
+    const size = map?.getSize();
+    if (!map || !picked || !oldValue || !size || size[0] < 32 || size[1] < 32) return;
+    const { pixelX, pixelY, lng, lat } = picked;
+    if (pixelX < 0 || pixelX > oldValue[0] || pixelY < 0 || pixelY > oldValue[1]) return;
+    const x = pixelX + (size[0] - oldValue[0]) / 2;
+    const y = pixelY + (size[1] - oldValue[1]) / 2;
+    const safeX = Math.min(size[0] - 16, Math.max(16, x));
+    const safeY = Math.min(size[1] - 16, Math.max(16, y));
+    if (x !== safeX || y !== safeY) {
+      map.getView().centerOn(pointOnView(lng, Math.max(-85, Math.min(85, lat))), size, [safeX, safeY]);
+    }
+  });
+  mapLifecycle = bindMapLifecycle(map, container, updateZoomLimit);
+  if (!opening) applyFocus();
 }
 
 function schedulePrefetch(status: AtlasStudioSessionStatus) {
@@ -769,7 +1447,7 @@ function schedulePrefetch(status: AtlasStudioSessionStatus) {
 
 function prefetchRing(status: AtlasStudioSessionStatus) {
   if (!map || !session || session.sessionToken !== status.sessionToken) return;
-  const z = Math.min(status.maxZoom, Math.max(0, Math.floor(mapZoom())));
+  const z = Math.min(status.maxZoom, Math.max(0, rasterZoom()));
   const [west, south, east, north] = mapLonLatExtent();
   const n = 2 ** z;
   const lonToX = (lon: number) => Math.floor(((lon + 180) / 360) * n);
@@ -782,39 +1460,48 @@ function prefetchRing(status: AtlasStudioSessionStatus) {
   const visibleMaxX = lonToX(east);
   const visibleMinY = Math.max(0, latToY(north));
   const visibleMaxY = Math.min(n - 1, latToY(south));
-  const minX = visibleMinX - 1;
-  const maxX = visibleMaxX + 1;
-  const minY = Math.max(0, visibleMinY - 1);
-  const maxY = Math.min(n - 1, visibleMaxY + 1);
-  const template = status.tileUrlTemplate;
+  const ring = prefetchTiles(n, visibleMinX, visibleMaxX, visibleMinY, visibleMaxY);
+  for (const [x, y] of ring) {
+    const url = `${status.tileUrlTemplate.replace("{z}", String(z)).replace("{x}", String(x)).replace("{y}", String(y))}&priority=prefetch`;
+    if (tileUrlAllowed(url, status.sessionToken))
+      void fetch(url, { signal: prefetchRequests.signal }).catch(() => undefined);
+  }
+  if (!ring.length || ring.length === 8) return;
+  const template = status.vectorUrlTemplate;
+  if (!template || status.kind !== "terrain") return;
+  const layers = [
+    visibleRoles.has("rivers") ? "rivers" : "",
+    visibleRoles.has("streams") ? "streams" : "",
+    visibleRoles.has("ice-edge") ? "ice-edge" : "",
+    visibleRoles.has("wind") ? "wind" : "",
+    visibleRoles.has("ocean-currents") ? "ocean-currents" : "",
+    visibleRoles.has("coastlines") ? "coastline" : "",
+    visibleRoles.has("lakes") ? "lakes" : "",
+    visibleRoles.has("contours") ? "contours" : "",
+  ].filter((layer) => layer.length > 0);
   let requested = 0;
-  for (let x = minX; x <= maxX; x += 1) {
-    const wrapped = ((x % n) + n) % n;
-    for (let y = minY; y <= maxY; y += 1) {
-      if (x >= visibleMinX && x <= visibleMaxX && y >= visibleMinY && y <= visibleMaxY) continue;
-      const url = `${template.replace("{z}", String(z)).replace("{x}", String(wrapped)).replace("{y}", String(y))}&priority=prefetch`;
-      void fetch(url).catch(() => undefined);
+  for (const layer of layers) {
+    for (const [wrapped, y] of ring) {
+      const url = `${template
+        .replace("{z}", String(z))
+        .replace("{x}", String(wrapped))
+        .replace("{y}", String(y))
+        .replace("{layer}", layer)}?priority=prefetch`;
+      if (!tileUrlAllowed(url, status.sessionToken)) continue;
+      void fetch(url, { signal: prefetchRequests.signal }).catch(() => undefined);
       requested += 1;
       if (requested >= 8) return;
     }
   }
 }
 
-function currentViewExportHeight(west: number, south: number, east: number, north: number, widthPx: number) {
-  const latSpan = Math.max(1, north - south);
-  let lonSpan = (east - west + 360_000_000) % 360_000_000;
-  if (lonSpan === 0) lonSpan = 360_000_000;
-  return Math.max(256, Math.min(2048, Math.round((widthPx * latSpan) / Math.max(1, lonSpan))));
-}
-
 function isWorldOverviewView() {
   if (!map) return true;
-  return mapZoom() <= applyWorldConstraints() + 0.05;
+  return mapZoom() <= overviewZoom() + 0.05;
 }
 
 function worldExportRequest(): AtlasRenderRequest {
   return {
-    schemaVersion: 1,
     offsetYears,
     algorithmVersion: ATLAS_DETAIL_ALGORITHM_VERSION,
     level: "detailed",
@@ -832,7 +1519,8 @@ function worldExportRequest(): AtlasRenderRequest {
       northLatMicro: 90_000_000,
     },
     unlockAspect: false,
-    activeLayerIds: atlasLayerIds(),
+    ...(terrainStyle && selectedMonth ? { seasonMonth: selectedMonth } : {}),
+    ...selectedLayers(),
     timeKind,
     authoredYear: timeKind === "calendar-year" ? authoredYear : null,
     bindingRevision: null,
@@ -843,14 +1531,16 @@ function currentViewExport(): AtlasRenderRequest | null {
   if (!map) return null;
   if (isWorldOverviewView()) return worldExportRequest();
   const [westDegrees, southDegrees, eastDegrees, northDegrees] = mapLonLatExtent();
-  const west = toMicro(westDegrees);
-  const east = toMicro(eastDegrees);
+  // A multi-world view can pan arbitrarily far past the first dateline.
+  if (eastDegrees - westDegrees >= 360) return worldExportRequest();
+  const west = toMicro(wrapLon(westDegrees));
+  const east = toMicro(wrapLon(eastDegrees));
   const south = Math.max(-85_051_129, toMicro(southDegrees));
   const north = Math.min(85_051_129, toMicro(northDegrees));
   const widthPx = 2048;
-  const heightPx = currentViewExportHeight(west, south, east, north, widthPx);
+  const extent = { westLonMicro: west, southLatMicro: south, eastLonMicro: east, northLatMicro: north };
+  const heightPx = mercatorHeight(extent, widthPx);
   return {
-    schemaVersion: 1,
     offsetYears,
     algorithmVersion: ATLAS_DETAIL_ALGORITHM_VERSION,
     level: "detailed",
@@ -861,14 +1551,10 @@ function currentViewExport(): AtlasRenderRequest | null {
     dpi: 72,
     format: "png",
     projection: "web-mercator",
-    extent: {
-      westLonMicro: west,
-      southLatMicro: south,
-      eastLonMicro: east === 180_000_000 ? 180_000_000 : east,
-      northLatMicro: north,
-    },
+    extent,
+    ...(terrainStyle && selectedMonth ? { seasonMonth: selectedMonth } : {}),
     unlockAspect: true,
-    activeLayerIds: atlasLayerIds(),
+    ...selectedLayers(),
     timeKind,
     authoredYear: timeKind === "calendar-year" ? authoredYear : null,
     bindingRevision: null,
@@ -878,12 +1564,13 @@ function currentViewExport(): AtlasRenderRequest | null {
 async function regenerate() {
   error = "";
   confirmCache = false;
+  loading = true;
   stage = $ui("Regenerating cache…");
   try {
     await project.atlasStudioRegenerateCache();
     await openSession();
   } catch (cause) {
-    error = cause instanceof Error ? cause.message : String(cause);
+    failSession(cause);
   }
 }
 
@@ -907,10 +1594,11 @@ function shiftMap(longitudeDegrees: number, latitudeDegrees = 0) {
 }
 
 function resetView() {
-  const zoom = applyWorldConstraints();
-  viewZoom = zoom;
-  map?.getView().setCenter(fromLonLat([0, 20]));
-  map?.getView().setZoom(zoom);
+  if (!host || !session) return;
+  updateZoomLimit();
+  map?.getView().cancelAnimations();
+  map?.getView().setCenter(fromLonLat([0, 0]));
+  setViewZoom(fitWorldZoom());
 }
 
 function titleCase(value: string) {
@@ -924,33 +1612,43 @@ function formatMetres(mm: number) {
   return `${metres < 0 ? "−" : ""}${text} m`;
 }
 
-function formatElevation(elevationMm: number, waterSurfaceMm: number, surface: string) {
+function formatElevation({ elevationMm, waterSurfaceMm, surface, terrainClimate }: AtlasStudioSurfaceSample) {
   const relative = elevationMm - waterSurfaceMm;
   const height = formatMetres(relative);
-  if (surface === "ocean" || surface === "lake") {
+  if (
+    surface === "ocean" ||
+    surface === "lake" ||
+    terrainClimate?.marine ||
+    terrainClimate?.season?.seaIcePpm != null
+  ) {
     return relative < 0 ? `${formatMetres(-relative)} below water` : `${height} at water`;
   }
-  return $ui("{0} above water", height);
+  return relative < 0 ? $ui("{0} below water level", formatMetres(-relative)) : $ui("{0} above water", height);
+}
+
+function formatPrecipitation(sample: AtlasStudioSurfaceSample, legacyUnit = "mm/year") {
+  return `${sample.precipitationMm.toLocaleString($displayLanguage)} ${sample.terrainClimate ? $ui("mm/orbit") : $ui(legacyUnit)}`;
 }
 
 function formatTemperature(centiC: number) {
-  return `${(centiC / 100).toFixed(1)} °C`;
+  return `${(Math.abs(centiC) < 5 ? 0 : centiC / 100).toFixed(1)} °C`;
+}
+
+function riverUnits(milli: number) {
+  return (milli / 1000).toLocaleString("en-US", { maximumFractionDigits: 3 });
+}
+
+function flowReading(e: number, n: number, precision: number) {
+  const speed = Math.hypot(e, n);
+  if (speed < 10 ** -precision) return `Below ${10 ** -precision} m/s`;
+  const bearing = Math.round((Math.atan2(e, n) * 180) / Math.PI + 360) % 360;
+  return `${speed.toFixed(precision)} m/s toward ${bearing}°`;
 }
 
 function formatWind(eastMilli: number, northMilli: number) {
   const speed = Math.hypot(eastMilli, northMilli);
   const strength = speed < 400 ? "light" : speed < 1_200 ? "moderate" : "strong";
   return $ui("{0} east {1}, north {2}", strength, (eastMilli / 1000).toFixed(1), (northMilli / 1000).toFixed(1));
-}
-
-function formatCurrent(eastMilli: number, northMilli: number) {
-  const speed = Math.hypot(eastMilli, northMilli);
-  if (speed < 1) return $ui("none");
-  return $ui("annual east {0}, north {1}", (eastMilli / 1000).toFixed(2), (northMilli / 1000).toFixed(2));
-}
-
-function formatHumidity(ppm: number) {
-  return $ui("{0}% of saturation", Math.round(ppm / 10_000));
 }
 
 function formatAridity(ppm: number) {
@@ -960,10 +1658,11 @@ function formatAridity(ppm: number) {
   return "arid";
 }
 
-function formatDivergence(ppm: number) {
-  if (ppm < -20_000) return "Converging";
-  if (ppm > 20_000) return "Diverging";
-  return "Neutral";
+function formatDivergence(nanoPerS: number) {
+  // Typical surface divergence is 1e-6 to 1e-5 s⁻¹, so the neutral band is ±1e-6 s⁻¹.
+  const scaled = nanoPerS / 1_000;
+  const label = scaled < -1 ? "Converging" : scaled > 1 ? "Diverging" : "Neutral";
+  return `${label} (${scaled.toFixed(1)} ×10⁻⁶ s⁻¹)`;
 }
 
 function formatFreeze(value: AtlasStudioSurfaceSample["freeze"]) {
@@ -976,6 +1675,11 @@ function formatShare(ppm: number) {
   return `${Math.round(ppm / 10_000)}%`;
 }
 
+function formatHazard(ppm: number) {
+  if (ppm > 0 && ppm < 50) return "< 0.005%";
+  return `${Number((ppm / 10_000).toFixed(2))}%`;
+}
+
 const SIDEBAR_MIN = 260;
 const SIDEBAR_MAX = 560;
 const SIDEBAR_DEFAULT = 312;
@@ -984,7 +1688,7 @@ const SIDEBAR_STORAGE_KEY = "daena:atlas-sidebar-width";
 function readSidebarWidth() {
   try {
     const raw = Number(localStorage.getItem(SIDEBAR_STORAGE_KEY));
-    if (!Number.isFinite(raw)) return SIDEBAR_DEFAULT;
+    if (!Number.isFinite(raw) || raw <= 0) return SIDEBAR_DEFAULT;
     return Math.min(SIDEBAR_MAX, Math.max(SIDEBAR_MIN, Math.round(raw)));
   } catch {
     return SIDEBAR_DEFAULT;
@@ -992,9 +1696,12 @@ function readSidebarWidth() {
 }
 
 let sidebarWidth = $state(readSidebarWidth());
+let paneWidth = $state(0);
+const maxSidebarWidth = $derived(paneWidth > 690 ? Math.min(SIDEBAR_MAX, Math.floor(paneWidth * 0.45)) : SIDEBAR_MAX);
+const shownSidebarWidth = $derived(Math.min(sidebarWidth, maxSidebarWidth));
 
 function setSidebarWidth(next: number) {
-  sidebarWidth = Math.min(SIDEBAR_MAX, Math.max(SIDEBAR_MIN, Math.round(next)));
+  sidebarWidth = Math.min(maxSidebarWidth, Math.max(SIDEBAR_MIN, Math.round(next)));
   try {
     localStorage.setItem(SIDEBAR_STORAGE_KEY, String(sidebarWidth));
   } catch {
@@ -1008,45 +1715,102 @@ function startSidebarResize(event: PointerEvent) {
   event.preventDefault();
   handle.setPointerCapture(event.pointerId);
   const originX = event.clientX;
-  const originWidth = sidebarWidth;
+  const originWidth = shownSidebarWidth;
   const onMove = (move: PointerEvent) => {
     setSidebarWidth(originWidth + (move.clientX - originX));
   };
   const onUp = () => {
     handle.removeEventListener("pointermove", onMove);
     handle.removeEventListener("pointerup", onUp);
+    handle.removeEventListener("pointercancel", onUp);
   };
   handle.addEventListener("pointermove", onMove);
   handle.addEventListener("pointerup", onUp);
+  handle.addEventListener("pointercancel", onUp);
 }
 
 function onSidebarResizeKey(event: KeyboardEvent) {
   if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
   event.preventDefault();
-  setSidebarWidth(sidebarWidth + (event.key === "ArrowRight" ? 16 : -16));
+  setSidebarWidth(shownSidebarWidth + (event.key === "ArrowRight" ? 16 : -16));
+}
+
+// The inspector should use the same detail as the visible XYZ tile.
+// At fractional zoom OpenLayers chooses the closest grid resolution.
+function rasterZoom(zoom = mapZoom()) {
+  const view = map?.getView();
+  if (!view || !tileSource) return Math.max(0, Math.floor(zoom));
+  const resolution = view.getResolutionForZoom(zoom);
+  return tileSource.getTileGridForProjection(view.getProjection()).getZForResolution(resolution, tileSource.zDirection);
+}
+
+function pointOnView(lng: number, lat: number) {
+  const point = fromLonLat([lng, lat]);
+  const view = map?.getView();
+  const center = view?.getCenter();
+  const extent = view?.getProjection().getExtent();
+  if (center && extent) {
+    const width = extent[2] - extent[0];
+    point[0] += width * Math.round((center[0] - point[0]) / width);
+  }
+  return point;
+}
+
+// Hit-test the vector already painted by OpenLayers. No additional grid
+// routing on hover, and clipped segments retain their source attributes.
+function visibleStream(lng: number, lat: number): LocalSample["stream"] {
+  if (!map || session?.kind !== "terrain" || !visibleRoles.has("streams") || mapZoom() <= 7.99) return;
+  const pixel = map.getPixelFromCoordinate(pointOnView(lng, lat));
+  if (!pixel) return;
+  return map.forEachFeatureAtPixel(
+    pixel,
+    (feature) => {
+      const order = Number(feature.get("order")),
+        accumulation = Number(feature.get("accumulation"));
+      if (!Number.isFinite(order) || !Number.isFinite(accumulation)) return;
+      return { order, accumulation, melt: feature.get("source") === "glacier-melt" };
+    },
+    { layerFilter: (layer) => layer === streamLayer, hitTolerance: 3 },
+  );
 }
 
 function inspectAt(lng: number, lat: number, pin = false) {
   const token = session?.sessionToken;
   if (!token || !map) return;
   const seq = ++inspectSeq;
-  if (pin) pinSeq = seq;
+  if (pin) {
+    if (sampledPoint?.lng !== lng || sampledPoint.lat !== lat) {
+      surface = null;
+      sampledPoint = null;
+      hits = [];
+    }
+    sampleFailed = false;
+    if (inspectHover) clearTimeout(inspectHover);
+    pinSeq = seq;
+  }
+  inspectedZoom = rasterZoom();
   void project
-    .atlasStudioInspect(token, toMicro(lng), toMicro(lat), Math.floor(mapZoom()))
+    .atlasStudioInspect(token, toMicro(lng), toMicro(lat), inspectedZoom)
     .then((next) => {
       if (seq !== inspectSeq) return;
       hits = next.hits;
-      surface = next.surface;
+      surface = { ...next.surface, stream: visibleStream(lng, lat) };
       sampledPoint = { lng, lat };
       if (seq === pinSeq) {
-        pickedSample = { lng, lat, surface: next.surface };
+        pickedSample = { lng, lat, surface };
         pickedHits = next.hits;
       }
     })
     .catch(() => {
       if (seq !== inspectSeq) return;
       hits = [];
-      if (seq === pinSeq) pickedHits = [];
+      surface = null;
+      sampledPoint = null;
+      if (seq === pinSeq) {
+        pickedHits = [];
+        pickedSample = null;
+        sampleFailed = true;
+      }
     });
 }
 
@@ -1057,17 +1821,41 @@ function scheduleInspect(lng: number, lat: number) {
 
 function setPicked(lng: number, lat: number, focus = true) {
   if (!map) return;
-  const pixel = map.getPixelFromCoordinate(fromLonLat([lng, lat]));
+  const pixel = map.getPixelFromCoordinate(pointOnView(lng, Math.max(-85, Math.min(85, lat))));
+  if (!pixel) return;
   const size = map.getSize() ?? [0, 0];
   const width = size[0] ?? 0;
   const height = size[1] ?? 0;
-  const x = Math.min(Math.max(pixel[0], 8), Math.max(8, width - 8));
-  const y = Math.min(Math.max(pixel[1], 70), Math.max(70, height - 70));
-  picked = { lng, lat, x, y, flip: pixel[0] > width * 0.6 };
+  const flip = pixel[0] > width / 2;
+  const side = Math.min(300, width);
+  const x = flip ? Math.min(width, Math.max(side, pixel[0])) : Math.max(0, Math.min(width - side, pixel[0]));
+  const y = Math.min(Math.max(pixel[1], 110), Math.max(110, height - 110));
+  if (
+    picked?.lng !== lng ||
+    picked.lat !== lat ||
+    picked.x !== x ||
+    picked.y !== y ||
+    picked.flip !== flip ||
+    picked.pixelX !== pixel[0] ||
+    picked.pixelY !== pixel[1]
+  ) {
+    picked = { lng, lat, x, y, pixelX: pixel[0], pixelY: pixel[1], flip };
+  }
   if (focus) void tick().then(() => pickPanel?.focus());
 }
 
+function cancelPendingFocus() {
+  pendingFocus = null;
+  ++focusSequence;
+}
+
 function clearPicked(focusMap = false) {
+  if (picked) {
+    ++inspectSeq;
+    pickedSample = null;
+    pickedHits = [];
+    sampleFailed = false;
+  }
   picked = null;
   if (focusMap) host?.focus();
 }
@@ -1126,8 +1914,10 @@ function pointAnchorFor(lng: number, lat: number): MapAnchor {
 }
 
 function openLinkPanel(lng: number, lat: number) {
+  cancelPendingFocus();
   linkAnchor = pointAnchorFor(lng, lat);
   linkArming = false;
+  linkCompleted = false;
   linking = true;
   clearPicked(false);
 }
@@ -1146,12 +1936,17 @@ function nameClaimHit(hit: AtlasStudioInspectHit) {
     fallbackPoint: [nx, ny],
   };
   linkArming = false;
+  linkCompleted = false;
   linking = true;
   clearPicked(false);
 }
 
+function visibleHit(hit: AtlasStudioInspectHit) {
+  return session?.kind !== "terrain" || hit.kind !== PHYSICAL_RIVER_FEATURE_KIND || visibleRoles.has("rivers");
+}
+
 function pickNameActions() {
-  return pickedHits.flatMap((hit) => {
+  return pickedHits.filter(visibleHit).flatMap((hit) => {
     if (claimableHit(hit)) {
       const named = namedWaterPins.some((pin) => pin.featureKind === hit.kind && pin.featureId === hit.id);
       return [
@@ -1182,10 +1977,19 @@ async function nameOverlayFeature(featureId: string) {
   const authoring = overlayAuthoring;
   const feature = overlayFeatureForHit(featureId);
   if (!authoring || !feature) return;
+  if (authoring.busy || !(await finishTool()) || !mounted) return;
   if (authoring.dirty) {
-    overlayDetectHint = $ui("Saving overlay…");
+    const confirmed = await confirmDialog({
+      title: $ui("Save the map before linking a Place?"),
+      message: $ui("The Place needs a saved region. This will save all completed map edits."),
+      confirmLabel: $ui("Save and continue"),
+    });
+    if (!confirmed || !mounted) return;
     try {
-      await authoring.save();
+      if (!(await authoring.save()) || !mounted) {
+        overlayDetectHint = "Resolve the save problem before linking this region.";
+        return;
+      }
     } catch {
       overlayDetectHint = $ui("Save the overlay before creating a Place.");
       return;
@@ -1211,11 +2015,13 @@ async function nameOverlayFeature(featureId: string) {
   overlayTool = "select";
   overlayDetectHint = "";
   linkArming = false;
+  linkCompleted = false;
   linking = true;
   clearPicked(false);
 }
 
 async function onPlaceLinked() {
+  linkCompleted = true;
   await syncNamedWater();
   const anchor = linkAnchor;
   if (anchor?.kind !== "provider-feature" || anchor.featureKind !== "geojson-feature") return;
@@ -1228,27 +2034,32 @@ function namedWaterOverlayLayer() {
   namedWaterSource = new VectorSource();
   namedWaterLayer = new VectorLayer({
     source: namedWaterSource,
+    declutter: true,
     zIndex: 21,
     style: (feature) =>
       new Style({
-        image: new CircleStyle({
-          radius: 5,
-          fill: new Fill({
-            color:
-              feature.get("kind") === PHYSICAL_LANDMASS_FEATURE_KIND
-                ? "#d5ab6c"
-                : feature.get("kind") === ATLAS_OROMETRY_FEATURE_KIND
-                  ? "#c4a882"
-                  : "#7ec8e3",
-          }),
-          stroke: new Stroke({ color: "#1b2822", width: 1.2 }),
-        }),
+        image: feature.get("cartographic")
+          ? undefined
+          : new CircleStyle({
+              radius: 5,
+              fill: new Fill({
+                color:
+                  feature.get("kind") === PHYSICAL_LANDMASS_FEATURE_KIND
+                    ? "#d5ab6c"
+                    : feature.get("kind") === ATLAS_OROMETRY_FEATURE_KIND
+                      ? "#c4a882"
+                      : "#7ec8e3",
+              }),
+              stroke: new Stroke({ color: "#1b2822", width: 1.2 }),
+            }),
         text: new Text({
           text: String(feature.get("label") ?? ""),
           fill: new Fill({ color: "#edf2ec" }),
           stroke: new Stroke({ color: "#1b2822", width: 3 }),
           font: "700 12px system-ui",
-          offsetY: -12,
+          offsetY: feature.get("cartographic") ? -6 : -12,
+          textAlign: feature.get("cartographic") ? "left" : "center",
+          offsetX: feature.get("cartographic") ? 5 : 0,
         }),
       }),
   });
@@ -1256,12 +2067,34 @@ function namedWaterOverlayLayer() {
   return namedWaterLayer;
 }
 
+$effect(() => {
+  void linkEdits;
+  if (mounted) untrack(() => void syncNamedWater());
+});
+
+let pinRequest = 0;
 async function syncNamedWater() {
-  const pins = await project.listMapPins(mapId).catch(() => []);
+  const request = ++pinRequest;
+  const token = session?.sessionToken;
+  // The terrain snapshot already includes the names for this epoch.
+  // Never leave old labels on screen while pin metadata is loading.
+  namedWaterSource?.clear();
+  if (namedWaterSource && session?.kind === "terrain" && visibleRoles.has("labels")) {
+    for (const { id, text, point } of session.labels ?? []) {
+      const feature = new Feature({
+        geometry: new Point(fromLonLat(point.map((n) => n / 1e6))),
+        label: text,
+        cartographic: true,
+      });
+      feature.setId("label:" + id);
+      namedWaterSource.addFeature(feature);
+    }
+  }
+  const pins = previewPins(mapId, await project.listMapPins(mapId).catch(() => []), linkEdits);
+  if (!mounted || request !== pinRequest || session?.sessionToken !== token) return;
   namedPlacePins = pins;
   namedWaterPins = pins.filter((pin) => isLoreBindableFeatureKind(pin.featureKind));
-  namedWaterSource?.clear();
-  if (!namedWaterSource) return;
+  if (!namedWaterSource || session?.kind === "terrain") return;
   for (const pin of namedWaterPins) {
     const anchor = pin.anchor as MapAnchor | undefined;
     const fallback =
@@ -1279,15 +2112,94 @@ async function syncNamedWater() {
     });
     namedWaterSource.addFeature(feature);
   }
+  riverLayer?.changed();
 }
 
 function closeLinkPanel(focusMap = false) {
+  linkArming = false;
   linking = false;
+  linkAnchor = null;
+  overlayLinkSeedName = "";
+  overlayLinkSeedRole = "";
   if (focusMap) host?.focus();
 }
 
+function resetTool() {
+  clearOverlayDraw();
+  if (overlayTool === "landmass" || landmassSelection || overlayDetectBusy) clearLandmassSelection();
+  overlayTool = "select";
+  overlayDetectHint = "";
+  if (routingArming) clearRouting();
+  linkArming = false;
+  if (linking) closeLinkPanel();
+}
+
+async function finishTool() {
+  if (pending) {
+    const discard = await confirmDialog({
+      title: "Discard the " + pending + "?",
+      message: "Continue to finish this task or discard it to switch tools. Completed edits will stay on the map.",
+      cancelLabel: "Continue editing",
+      confirmLabel: "Discard",
+      danger: true,
+    });
+    if (!discard || !mounted) return false;
+  }
+  resetTool();
+  return true;
+}
+
+async function selectPane(next: SidebarPane) {
+  if (sidebarPane === next) {
+    collapsed = false;
+    return true;
+  }
+  if (!(await finishTool())) return false;
+  overlaySelectedId = null;
+  sidebarPane = next;
+  collapsed = false;
+  if (sidebarBody) sidebarBody.scrollTop = 0;
+  return true;
+}
+
+async function selectTool(next: OverlayDrawTool, hint: string) {
+  if (next === overlayTool && !linkArming && !linking) return;
+  if (!(await finishTool())) return;
+  cancelPendingFocus();
+  clearPicked();
+  overlayTool = next;
+  overlayDetectHint = hint;
+  host?.focus({ preventScroll: true });
+}
+
+function onStudioKey(event: KeyboardEvent) {
+  if (
+    !focused ||
+    event.defaultPrevented ||
+    dialogState.open ||
+    placeModal ||
+    overlayAuthoring?.busy ||
+    event.isComposing ||
+    (event.target instanceof HTMLElement && event.target.closest("input, textarea, select, [contenteditable=true]"))
+  )
+    return;
+  const key = event.key.toLowerCase();
+  if ((event.metaKey || event.ctrlKey) && (key === "z" || key === "s")) {
+    event.preventDefault();
+    if (pending || (event.repeat && key === "s")) return;
+    if (key === "s") {
+      if (overlayAuthoring?.dirty) void overlayAuthoring.save();
+    } else if (event.shiftKey) {
+      if (overlayAuthoring?.canRedo) overlayAuthoring.redo();
+    } else if (overlayAuthoring?.canUndo) overlayAuthoring.undo();
+  } else if (event.key === "Escape" && (overlayTool !== "select" || routingArming || linkArming || linking)) {
+    event.preventDefault();
+    void finishTool();
+  }
+}
+
 function onViewportKey(event: KeyboardEvent) {
-  if (!map) return;
+  if (!map || !focused || event.defaultPrevented || dialogState.open || overlayAuthoring?.busy) return;
   const reduced = prefersReducedMotion();
   const animate = !reduced;
   if (event.key === "ArrowLeft" || event.key === "ArrowRight" || event.key === "ArrowUp" || event.key === "ArrowDown") {
@@ -1308,36 +2220,24 @@ function onViewportKey(event: KeyboardEvent) {
     map.getView().animate({ zoom: mapZoom() - 1, duration: reduced ? 0 : 200 });
   } else if (event.key === "0" || event.key === "Home") {
     event.preventDefault();
-    map.getView().setCenter(fromLonLat([0, 20]));
-    map.getView().setZoom(applyWorldConstraints());
+    resetView();
   } else if (event.key === "Enter") {
     event.preventDefault();
+    if (overlayTool !== "select" || linkArming || linking) return;
     const center = mapCenterLonLat();
+    if (routingArming) {
+      if (!event.repeat) pickRoutingPoint(center[0], center[1]);
+      return;
+    }
     pickedSample = null;
+    pickedHits = [];
     setPicked(center[0], center[1]);
     inspectAt(center[0], center[1], true);
   } else if (event.key === "Escape") {
+    if (overlayTool !== "select" || routingArming || linkArming || linking) return;
     event.preventDefault();
-    if (landmassSelection) {
-      clearLandmassSelection();
-      return;
-    }
-    if (routingArming || routeSearching || routeResult || routeError) {
+    if (sidebarPane === "routes" && (routeSearching || routeResult || routeError)) {
       clearRouting();
-      return;
-    }
-    if (linking) {
-      closeLinkPanel(true);
-      return;
-    }
-    if (linkArming) {
-      linkArming = false;
-      host?.focus();
-      return;
-    }
-    if (overlayTool !== "select") {
-      overlayTool = "select";
-      overlayDetectHint = "";
       return;
     }
     if (overlaySelectedId) {
@@ -1346,14 +2246,15 @@ function onViewportKey(event: KeyboardEvent) {
     }
     clearPicked();
     hits = [];
-  } else if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "z") {
-    event.preventDefault();
-    if (event.shiftKey) overlayAuthoring?.redo();
-    else overlayAuthoring?.undo();
-  } else if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "s") {
-    event.preventDefault();
-    void overlayAuthoring?.save();
-  } else if ((event.key === "Delete" || event.key === "Backspace") && overlaySelectedId) {
+  } else if (
+    (event.key === "Delete" || event.key === "Backspace") &&
+    sidebarPane === "draw" &&
+    overlayTool === "select" &&
+    !pending &&
+    drawableOverlayId &&
+    overlaySelectedId &&
+    overlayFeatureForHit(overlaySelectedId)?.properties.daena.layerId === drawableOverlayId
+  ) {
     event.preventDefault();
     overlayAuthoring?.deleteFeatures([overlaySelectedId]);
     overlaySelectedId = null;
@@ -1365,20 +2266,41 @@ function onViewportKey(event: KeyboardEvent) {
   }
 }
 
-function toggleStudioHelp() {
-  showHelp = !showHelp;
-  if (showHelp) sidebarPane = "inspect";
+async function toggleStudioHelp() {
+  if (sidebarPane !== "inspect" || collapsed) {
+    if (!(await selectPane("inspect"))) return;
+    showHelp = true;
+  } else showHelp = !showHelp;
 }
 
+function navigateTabs(event: KeyboardEvent, current: SidebarPane) {
+  const index = sidebarPanes.findIndex((pane) => pane.id === current);
+  const count = sidebarPanes.length;
+  const destinations: Record<string, number> = {
+    ArrowRight: (index + 1) % count,
+    ArrowLeft: (index + count - 1) % count,
+    Home: 0,
+    End: count - 1,
+  };
+  const next = destinations[event.key];
+  if (next === undefined) return;
+  event.preventDefault();
+  const tab = studioRoot?.querySelectorAll<HTMLButtonElement>(".sidebar-tabs button")[next];
+  tab?.focus();
+}
 function sidebarPaneBadge(id: SidebarPane) {
-  if (id === "find") {
-    return (findPlaceResult?.candidateCount ?? 0) + (routeResult?.suggestionCount ?? 0);
-  }
+  if (id === "places") return findPlaceResult?.candidateCount ?? 0;
+  if (id === "routes") return routeResult?.suggestionCount ?? 0;
   return 0;
 }
 
 function setOffsetYears(next: number) {
-  offsetYears = clampEpoch(next, EPOCH_STEP);
+  offsetYears = next;
+  changeTime();
+}
+
+function changeTime() {
+  cancelPendingFocus();
   clearFindPlace();
   clearRouting();
   scheduleSession();
@@ -1401,35 +2323,84 @@ function hexToRgba(hex: string, alpha: number) {
 function authoredOverlayStyle(feature: Feature) {
   const id = String(feature.getId() ?? "");
   const vector = overlayAuthoring?.features.find((item) => item.id === id);
-  const layer = overlayAuthoring?.layers.find((item) => item.id === vector?.properties.daena.layerId);
+  const book = overlayAuthoring?.layers ?? [];
+  const index = book.findIndex((item) => item.id === vector?.properties.daena.layerId);
+  const layer = book[index];
   const override = vector?.properties.daena.style ?? {};
   const fill = override.fill ?? layer?.style.fill ?? "#8f6fd1";
   const stroke = override.stroke ?? layer?.style.stroke ?? "#5e4893";
   const fillOpacity = (layer?.opacity ?? 1) * (override.fillOpacity ?? layer?.style.fillOpacity ?? 0.35);
   const strokeWidth = override.strokeWidth ?? layer?.style.strokeWidth ?? 1.5;
   const selected = id === overlaySelectedId;
-  const name = vector?.properties.daena.name;
-  return new Style({
+  const outline = hexToRgba(stroke, override.strokeOpacity ?? layer?.style.strokeOpacity ?? 1);
+  const name = session?.kind === "terrain" && !visibleRoles.has("labels") ? undefined : vector?.properties.daena.name;
+  const paint = new Style({
+    // The layer book is sorted top first, independent of feature insertion order.
+    zIndex: index < 0 ? 0 : book.length - index,
+    image: new CircleStyle({
+      declutterMode: "none",
+      radius: 3,
+      fill: new Fill({ color: hexToRgba(fill, fillOpacity) }),
+      stroke: new Stroke({ color: outline, width: strokeWidth }),
+    }),
     fill: new Fill({ color: hexToRgba(fill, selected ? Math.min(1, fillOpacity + 0.18) : fillOpacity) }),
     stroke: new Stroke({
-      color: selected ? "#f3d39a" : hexToRgba(stroke, override.strokeOpacity ?? layer?.style.strokeOpacity ?? 1),
+      color: selected ? "#f3d39a" : outline,
       width: selected ? Math.max(2.4, strokeWidth) : strokeWidth,
     }),
-    text: name
-      ? new Text({
-          text: name,
-          font: "600 12px system-ui",
-          fill: new Fill({ color: "#f7f0e5" }),
-          stroke: new Stroke({ color: "#0d1b2a", width: 3 }),
-        })
-      : undefined,
   });
+  if (!name) return paint;
+  // Match the print anchor once per feature, including multipart lines.
+  const geometry = feature.getGeometry();
+  if (!geometry || !("getFirstCoordinate" in geometry) || typeof geometry.getFirstCoordinate !== "function")
+    return paint;
+  return [
+    paint,
+    new Style({
+      geometry: new Point(geometry.getFirstCoordinate()),
+      zIndex: book.length + 1,
+      text: new Text({
+        text: name,
+        font: "600 12px system-ui",
+        offsetX: 5,
+        offsetY: -6,
+        textAlign: "left",
+        fill: new Fill({ color: "#18222c" }),
+        stroke: new Stroke({ color: "#faf8e7", width: 2 }),
+      }),
+    }),
+  ];
+}
+
+// Match print's shortest longitudinal segments without changing saved coordinates.
+// Keep polygon holes on the same copy of the world as their exterior.
+function displayGeometry(geometry: VectorFeature["geometry"]): VectorFeature["geometry"] {
+  function path(points: number[][], near = points[0]?.[0]) {
+    return points.map((position) => {
+      const lon = position[0];
+      near = Math.abs(near - lon) <= 180 ? lon : lon + 360 * Math.round((near - lon) / 360);
+      return near === lon ? position : [near, ...position.slice(1)];
+    });
+  }
+  const polygon = (rings: number[][][]) => rings.map((ring) => path(ring, rings[0]?.[0]?.[0]));
+  switch (geometry.type) {
+    case "LineString":
+      return { type: geometry.type, coordinates: path(geometry.coordinates) };
+    case "MultiLineString":
+      return { type: geometry.type, coordinates: geometry.coordinates.map((line) => path(line)) };
+    case "Polygon":
+      return { type: geometry.type, coordinates: polygon(geometry.coordinates) };
+    case "MultiPolygon":
+      return { type: geometry.type, coordinates: geometry.coordinates.map(polygon) };
+    default:
+      return geometry;
+  }
 }
 
 function readOlOverlayFeature(feature: VectorFeature): Feature | null {
   try {
     const read = overlayGeoJson.readFeature(
-      { type: "Feature", id: feature.id, geometry: feature.geometry, properties: {} },
+      { type: "Feature", id: feature.id, geometry: displayGeometry(feature.geometry), properties: {} },
       overlayGeoJsonOptions,
     );
     const olFeature = (Array.isArray(read) ? read[0] : read) as Feature | undefined;
@@ -1454,6 +2425,7 @@ function authoredOverlayLayer() {
   overlaySource = new VectorSource();
   overlayLayer = new VectorLayer({
     source: overlaySource,
+    declutter: true,
     zIndex: 10,
     style: (feature) => authoredOverlayStyle(feature as Feature),
   });
@@ -1470,7 +2442,6 @@ function syncAuthoredOverlays() {
     for (const layer of authoring.layers) {
       if (!layer.defaultVisible) continue;
       for (const feature of overlayFeaturesForLayer(authoring.features, layer.id)) {
-        if (feature.geometry.type !== "Polygon" && feature.geometry.type !== "MultiPolygon") continue;
         const olFeature = readOlOverlayFeature(feature);
         if (olFeature) overlaySource.addFeature(olFeature);
       }
@@ -1481,6 +2452,8 @@ function syncAuthoredOverlays() {
 }
 
 function clearOverlayDraw() {
+  overlayDraw?.abortDrawing();
+  sketchStarted = false;
   if (overlayDraw && map) map.removeInteraction(overlayDraw);
   overlayDraw = null;
 }
@@ -1509,7 +2482,7 @@ function vectorGeometryFromOl(feature: Feature): VectorFeature["geometry"] | nul
 function commitDrawnFeature(olFeature: Feature) {
   const authoring = overlayAuthoring;
   const layerId = authoring?.activeLayerId;
-  if (!authoring || !layerId) {
+  if (!authoring || !layerId || layerId !== drawableOverlayId || authoring.busy) {
     overlaySource?.removeFeature(olFeature);
     overlayDetectHint = $ui("Create an overlay first.");
     return;
@@ -1544,7 +2517,7 @@ function commitDrawnFeature(olFeature: Feature) {
   overlaySource?.removeFeature(olFeature);
   overlaySelectedId = feature.id;
   overlayTool = "select";
-  overlayDetectHint = $ui("Region added. Name it as a Place, then save.");
+  overlayDetectHint = $ui("Region added. Save the map to keep it.");
   authoring.addFeature(feature);
   paintOverlayFeature(feature);
 }
@@ -1552,14 +2525,24 @@ function commitDrawnFeature(olFeature: Feature) {
 function syncOverlayDraw() {
   clearOverlayDraw();
   if (!map || !overlaySource || (overlayTool !== "freehand" && overlayTool !== "polygon")) return;
-  const layer = overlayAuthoring?.layers.find((item) => item.id === overlayAuthoring.activeLayerId);
-  if (!layer || layer.locked || !layer.defaultVisible) return;
+  if (!drawableOverlayId) {
+    overlayTool = "select";
+    overlayDetectHint = "";
+    return;
+  }
   overlayDraw = new Draw({
-    source: overlaySource,
+    stopClick: true,
     type: "Polygon",
     freehand: overlayTool === "freehand",
   });
+  overlayDraw.on("drawstart", () => {
+    sketchStarted = true;
+  });
+  overlayDraw.on("drawabort", () => {
+    sketchStarted = false;
+  });
   overlayDraw.on("drawend", (event) => {
+    sketchStarted = false;
     commitDrawnFeature(event.feature);
   });
   map.addInteraction(overlayDraw);
@@ -1623,7 +2606,7 @@ function clearLandmassHover() {
 }
 
 function scheduleLandmassHover(longitude: number, latitude: number) {
-  if (overlayTool !== "landmass" || overlayDetectBusy || !landmassHydrologyReady()) return;
+  if (overlayTool !== "landmass" || overlayDetectBusy || !epochReady()) return;
   if (hoverCoversPoint(landmassHover, longitude, latitude)) return;
   if (hoverCoversPoint(landmassSelection, longitude, latitude)) {
     clearLandmassHover();
@@ -1637,7 +2620,7 @@ async function hoverLandmassAt(longitude: number, latitude: number) {
   const token = session?.sessionToken;
   const epoch = offsetYears;
   const generation = session?.capturedContentGeneration;
-  if (!token || overlayTool !== "landmass" || overlayDetectBusy || !landmassHydrologyReady() || generation == null) {
+  if (!token || overlayTool !== "landmass" || overlayDetectBusy || !epochReady() || generation == null) {
     return;
   }
   if (hoverCoversPoint(landmassHover, longitude, latitude)) return;
@@ -1650,7 +2633,7 @@ async function hoverLandmassAt(longitude: number, latitude: number) {
       session?.sessionToken !== token ||
       offsetYears !== epoch ||
       session?.capturedContentGeneration !== generation ||
-      !landmassHydrologyReady()
+      !epochReady()
     ) {
       return;
     }
@@ -1718,8 +2701,16 @@ function addFromLandmassSelection() {
   commitLandmassSelection(layerId, true);
 }
 
-function landmassHydrologyReady() {
-  return Boolean(session && session.mapEntityId === mapId && session.offsetYears === offsetYears);
+function epochReady(): boolean {
+  return Boolean(
+    !error &&
+    !stale &&
+    session &&
+    session.mapEntityId === mapId &&
+    session.offsetYears === offsetYears &&
+    session.timeKind === timeKind &&
+    (timeKind !== "calendar-year" || session.authoredYear === authoredYear),
+  );
 }
 
 async function invertLandmassSelection() {
@@ -1728,7 +2719,7 @@ async function invertLandmassSelection() {
   const epoch = offsetYears;
   const generation = session?.capturedContentGeneration;
   if (!selection || !token || overlayDetectBusy) return;
-  if (!landmassHydrologyReady() || generation == null) {
+  if (!epochReady() || generation == null) {
     overlayDetectHint = $ui("Wait for the epoch to finish updating.");
     return;
   }
@@ -1749,7 +2740,7 @@ async function invertLandmassSelection() {
         session?.sessionToken !== token ||
         offsetYears !== epoch ||
         session?.capturedContentGeneration !== generation ||
-        !landmassHydrologyReady()
+        !epochReady()
       ) {
         return;
       }
@@ -1777,7 +2768,7 @@ async function selectDetectedRegion(longitude: number, latitude: number, shiftKe
   const epoch = offsetYears;
   const generation = session?.capturedContentGeneration;
   if (!token || overlayDetectBusy) return;
-  if (!landmassHydrologyReady() || generation == null) {
+  if (!epochReady() || generation == null) {
     overlayDetectHint = $ui("Wait for the epoch to finish updating.");
     return;
   }
@@ -1791,7 +2782,7 @@ async function selectDetectedRegion(longitude: number, latitude: number, shiftKe
       session?.sessionToken !== token ||
       offsetYears !== epoch ||
       session?.capturedContentGeneration !== generation ||
-      !landmassHydrologyReady()
+      !epochReady()
     ) {
       return;
     }
@@ -1857,6 +2848,8 @@ function syncFindPlaceOverlay() {
 }
 
 function clearFindPlace() {
+  placeRequest++;
+  findPlaceSearching = false;
   findPlaceResult = null;
   findPlaceSelectedId = null;
   findPlaceError = "";
@@ -1865,6 +2858,7 @@ function clearFindPlace() {
 
 function clearRouting() {
   routeRequest += 1;
+  routingEnd = null;
   routingArming = false;
   routingStart = null;
   routeResult = null;
@@ -1876,17 +2870,17 @@ function clearRouting() {
 
 function armRouting() {
   if (routingArming) {
-    clearRouting();
+    void finishTool();
     return;
   }
-  if (linkArming) linkArming = false;
+  if (linkArming || linking) return;
   overlayTool = "select";
   overlayDetectHint = "";
   routeRequest += 1;
   routeSearching = false;
+  cancelPendingFocus();
   routingArming = true;
-  findTopic = "routes";
-  sidebarPane = "find";
+  routingEnd = null;
   routingStart = null;
   routeResult = null;
   routeSelectedId = null;
@@ -1903,7 +2897,8 @@ function pickRoutingPoint(longitude: number, latitude: number) {
   }
   const start = routingStart;
   routingArming = false;
-  void runSuggestRoutes(start, [longitude, latitude]);
+  routingEnd = [longitude, latitude];
+  void runSuggestRoutes(start, routingEnd);
 }
 
 function selectRoute(suggestion: RouteSuggestion) {
@@ -1927,7 +2922,8 @@ function acceptRoute(suggestion: RouteSuggestion) {
   clearRouting();
 }
 
-function routeLineGeometry(geometry: VectorFeature["geometry"]) {
+function routeLineGeometry(saved: VectorFeature["geometry"]) {
+  const geometry = displayGeometry(saved);
   if (geometry.type === "LineString") {
     return new LineString(geometry.coordinates.map((point) => fromLonLat([point[0], point[1]])));
   }
@@ -1992,7 +2988,11 @@ function routeOverlayLayer() {
 function syncRouteOverlay() {
   routeSource?.clear();
   if (!routeSource) return;
+  const hidden = new Set(overlayAuthoring?.layers.filter((layer) => !layer.defaultVisible).map((layer) => layer.id));
+  // Routes in authored layers already use their layer's style, order and label.
+  const authored = new Set(overlayAuthoring?.features.map((feature) => feature.id));
   for (const feature of overlayAuthoring?.routeFeatures ?? []) {
+    if (authored.has(feature.id) || hidden.has(feature.properties.daena.layerId)) continue;
     const geometry = feature.geometry;
     const line = routeLineGeometry(geometry);
     if (!line) continue;
@@ -2000,7 +3000,7 @@ function syncRouteOverlay() {
     olFeature.setId(feature.id);
     routeSource.addFeature(olFeature);
   }
-  if (routeResult) {
+  if (routeResult?.suggestions.length) {
     for (const suggestion of routeResult.suggestions) {
       const geometry = routeGeometryFromSuggestion(suggestion);
       if (!geometry) continue;
@@ -2022,6 +3022,8 @@ function syncRouteOverlay() {
     }
   } else if (routingStart) {
     routeSource.addFeature(new Feature({ geometry: new Point(fromLonLat(routingStart)), routePoint: "start" }));
+    if (routingEnd)
+      routeSource.addFeature(new Feature({ geometry: new Point(fromLonLat(routingEnd)), routePoint: "end" }));
   }
   routeLayer?.changed();
 }
@@ -2040,12 +3042,12 @@ async function runSuggestRoutes(start: [number, number], end: [number, number]) 
       endLatitudeMicrodegrees: endLat,
       existingRoutes: existingRoutePolylines(overlayAuthoring?.routeFeatures ?? []),
     });
-    if (generation !== routeRequest) return;
+    if (!mounted || generation !== routeRequest) return;
     routeResult = next;
     routeSelectedId = next.suggestions[0]?.id ?? null;
     syncRouteOverlay();
   } catch (cause) {
-    if (generation !== routeRequest) return;
+    if (!mounted || generation !== routeRequest) return;
     routeError = cause instanceof Error ? cause.message : String(cause);
     routeResult = null;
     routeSelectedId = null;
@@ -2056,50 +3058,42 @@ async function runSuggestRoutes(start: [number, number], end: [number, number]) 
 }
 
 function selectFindPlace(candidate: FindPlaceCandidate) {
+  if (!epochReady()) return;
   findPlaceSelectedId = candidate.id;
   findPlaceLayer?.changed();
-  const [lng, lat] = candidatePoint(candidate);
-  if (map) {
-    const view = map.getView();
-    const zoom = Math.max(view.getZoom() ?? 3, 3);
-    if (prefersReducedMotion()) {
-      view.setCenter(fromLonLat([lng, lat]));
-      view.setZoom(zoom);
-    } else {
-      view.animate({ center: fromLonLat([lng, lat]), zoom, duration: 280 });
-    }
-  }
-  inspectAt(lng, lat, true);
+  focusLocation(candidatePoint(candidate));
 }
 
 function pinFindPlace(candidate: FindPlaceCandidate) {
-  selectFindPlace(candidate);
+  if (!epochReady()) return;
   const [lng, lat] = candidatePoint(candidate);
+  findPlaceSelectedId = candidate.id;
+  findPlaceLayer?.changed();
+  map?.getView().setCenter(pointOnView(lng, Math.max(-85, Math.min(85, lat))));
   openLinkPanel(lng, lat);
 }
 
 async function runFindPlace(query: FindPlaceQuery) {
+  clearFindPlace();
+  const generation = placeRequest;
+  if (sidebarBody) sidebarBody.scrollTop = 0;
   findPlaceSearching = true;
-  findPlaceError = "";
   try {
     const compact = Object.fromEntries(
       Object.entries(query).filter(([, value]) => value !== null && value !== undefined),
     ) as FindPlaceQuery;
     const next = await project.physicalFindPlace(mapId, offsetYears, compact);
+    if (!mounted || generation !== placeRequest) return;
     findPlaceResult = next;
-    findPlaceSelectedId = next.candidates[0]?.id ?? null;
+    const first = next.candidates[0];
     syncFindPlaceOverlay();
-    if (next.candidates[0]) selectFindPlace(next.candidates[0]);
+    if (sidebarPane === "places" && !picked && !pending && !linking && first) selectFindPlace(first);
   } catch (cause) {
+    if (!mounted || generation !== placeRequest) return;
     findPlaceError = cause instanceof Error ? cause.message : String(cause);
   } finally {
-    findPlaceSearching = false;
+    if (generation === placeRequest) findPlaceSearching = false;
   }
-}
-
-function setOffsetYearsAbs(raw: string) {
-  const magnitude = parseEpochYears(raw);
-  setOffsetYears(offsetYears < 0 ? -magnitude : magnitude);
 }
 
 async function applyPreset(id: string) {
@@ -2117,51 +3111,78 @@ async function applyPreset(id: string) {
     timeKind = "physical-offset-year";
     offsetYears = time.offsetYears;
   }
+  cancelPendingFocus();
   const style = preset.style as { id?: string } | undefined;
-  if (style?.id) styleId = style.id;
-  const ids = new Set((preset.activeLayerIds as string[] | undefined) ?? []);
-  layers = layers.map((layer) => ({ ...layer, enabled: ids.has(layer.id) }));
+  const ids = (preset.activeLayerIds as string[] | undefined) ?? [];
+  const explicit = preset.layerSelectionVersion === TERRAIN_SELECTION_VERSION;
+  selectStyle(style?.id ?? styleId, explicit ? ids : undefined, !explicit);
+  seasonMonth = explicit ? Number(preset.seasonMonth ?? 0) : 0;
+  if (!terrainStyle) layers = layers.map((layer) => ({ ...layer, enabled: ids.includes(layer.id) }));
+  visibility = explicit
+    ? Object.fromEntries((editorOverlays?.layers ?? []).map(({ id }) => [id, ids.includes(id)]))
+    : {};
   clearFindPlace();
   clearRouting();
   await openSession();
 }
 
 onMount(() => {
+  mounted = true;
   void listen<AtlasStudioProgress>(ATLAS_STUDIO_PROGRESS_EVENT, (event) => {
-    if (event.payload.mapEntityId !== mapId) return;
+    if (!mounted || !loading || event.payload.mapEntityId !== mapId) return;
+    if (!opening && event.payload.sessionToken !== session?.sessionToken) return;
     stage = `${$ui(event.payload.stage)} · ${event.payload.completed}/${event.payload.total}`;
-  }).then((fn) => {
-    unlisten = fn;
-  });
+  })
+    .then((fn) => {
+      if (mounted) unlisten = fn;
+      else fn();
+    })
+    .catch(() => {
+      /* Session opening and retry work without progress events. */
+    });
+  // Only the poll that advances the generation carries refreshed labels.
+  let polling = false;
   statusTimer = setInterval(() => {
     const token = session?.sessionToken;
-    if (!token) return;
+    if (!token || polling || opening) return;
+    polling = true;
     void project
       .atlasStudioStatus(token)
       .then((next) => {
+        if (!mounted || opening || session?.sessionToken !== token) return;
         if (next.errorCode === "atlas.studio.stale") {
           stale = next.error ?? "The project changed after this Atlas session.";
+        } else if (next.capturedContentGeneration > session.capturedContentGeneration) {
+          session.capturedContentGeneration = next.capturedContentGeneration;
+          session.labels = next.labels;
+          session.hasLegacyConstraints = next.hasLegacyConstraints;
         }
       })
-      .catch(() => undefined);
+      .catch(() => undefined)
+      .finally(() => {
+        polling = false;
+      });
   }, 2000);
   onready?.({
-    refresh: () => void openSession(),
-    requestRegenerate: () => {
+    capture: captureView,
+    focus: focusLocation,
+    updatePresets: (presets) => {
+      if (capabilities) capabilities.presets = presets;
+    },
+    pendingTask: () => pending,
+    finishTool,
+    refresh: async () => {
+      if (await finishTool()) void openSession();
+    },
+    requestRegenerate: async () => {
+      if (!(await finishTool())) return;
+      collapsed = false;
       confirmCache = true;
     },
     toggleHelp: () => toggleStudioHelp(),
     exportView: () => currentViewExport(),
   });
-  void loadCapabilities()
-    .then(() => {
-      mountedControls = true;
-      return openSession();
-    })
-    .catch((cause) => {
-      error = cause instanceof Error ? cause.message : String(cause);
-      loading = false;
-    });
+  void openSession();
 });
 
 $effect(() => {
@@ -2191,6 +3212,7 @@ $effect(() => {
 $effect(() => {
   mapId;
   session?.capturedContentGeneration;
+  session?.sessionToken;
   untrack(() => {
     if (landmassSelection || landGeometryCache || landmassHover) {
       clearLandmassSelection("Landmass selection cleared because the map changed.");
@@ -2201,16 +3223,20 @@ $effect(() => {
 
 $effect(() => {
   overlaySelectedId;
+  visibleRoles.has("labels");
   overlayAuthoring?.layers;
   overlayAuthoring?.features;
   untrack(() => overlayLayer?.changed());
 });
 
 $effect(() => {
+  overlayAuthoring?.layers.map((layer) => layer.defaultVisible);
+  overlayAuthoring?.features;
   overlayAuthoring?.routeFeatures.map((feature: VectorFeature) => feature.id).join();
   routeResult;
   routeSelectedId;
   routingStart;
+  routingEnd;
   untrack(() => syncRouteOverlay());
 });
 
@@ -2223,14 +3249,18 @@ $effect(() => {
 
 $effect(() => {
   overlayTool;
-  overlayAuthoring?.activeLayerId;
+  drawableOverlayId;
   untrack(() => {
     if (overlayTool !== "landmass") clearLandmassHover();
-    if (overlayTool !== "select" && (routingArming || routeSearching || routeResult || routeError)) {
-      clearRouting();
-    }
     syncOverlayDraw();
   });
+});
+
+$effect(() => {
+  const node = studioRoot;
+  if (!node) return;
+  node.addEventListener("keydown", onStudioKey);
+  return () => node.removeEventListener("keydown", onStudioKey);
 });
 
 $effect(() => {
@@ -2242,6 +3272,10 @@ $effect(() => {
 });
 
 onDestroy(() => {
+  mounted = false;
+  ++inspectSeq;
+  tileRequests.abort();
+  stopPrefetch();
   renderCompletion.invalidate();
   unlisten?.();
   if (debounce) clearTimeout(debounce);
@@ -2251,8 +3285,28 @@ onDestroy(() => {
   mapLifecycle?.dispose();
   mapLifecycle = undefined;
   clearOverlayDraw();
+  streamSource?.dispose();
+  streamSource = null;
+  streamLayer = null;
+  riverSource?.dispose();
+  iceSource?.dispose();
+  windSource?.dispose();
+  currentSource?.dispose();
+  iceSource = windSource = currentSource = null;
+  iceLayer = windLayer = currentLayer = null;
+  coastSource?.dispose();
+  lakeSource?.dispose();
+  contourSource?.dispose();
   map = null;
   tileSource = null;
+  riverSource = null;
+  coastSource = null;
+  lakeSource = null;
+  contourSource = null;
+  riverLayer = null;
+  coastLayer = null;
+  lakeLayer = null;
+  contourLayer = null;
   findPlaceLayer = null;
   findPlaceSource = null;
   namedWaterLayer = null;
@@ -2267,103 +3321,331 @@ onDestroy(() => {
 });
 </script>
 
-{#snippet surfaceFields(sample: AtlasStudioSurfaceSample)}
-  <dl class="place-hero">
+{#snippet seasonFields(sample: AtlasStudioSurfaceSample)}
+  {@const season = sample.terrainClimate?.season}
+  {@const marine = sample.terrainClimate?.marine}
+  {#if marine}
     <div>
-      <dt>{$ui("Temperature")}</dt>
+      <dt>{$ui("Seafloor")}</dt>
+      <dd>{marine.setting}</dd>
+    </div>
+    <div>
+      <dt>{$ui("Water depth")}</dt>
+      <dd>{formatMetres(marine.depthMm)}</dd>
+    </div>
+    <div>
+      <dt>{season ? $ui("Sea temperature (est.)") : $ui("Mean sea temperature (est.)")}</dt>
+      <dd>{marine.temperatureCentiC == null ? $ui("Unresolved") : formatTemperature(marine.temperatureCentiC)}</dd>
+    </div>
+    <div>
+      <dt>{season ? $ui("Ocean current") : $ui("Mean ocean current")}</dt>
+      <dd>
+        {marine.currentUmS ? flowReading(marine.currentUmS[0] / 1e6, marine.currentUmS[1] / 1e6, 3) : $ui("Unresolved")}
+      </dd>
+    </div>
+  {/if}
+  {#if season}
+    <div>
+      <dt>{$ui("Month {0}", season.month)}</dt>
+      <dd>{$ui("{0} days", (season.durationMilliDays / 1000).toLocaleString($displayLanguage, { maximumFractionDigits: 3 }))}</dd>
+    </div>
+    <div>
+      <dt>{$ui("Monthly air")}</dt>
+      <dd>{formatTemperature(season.temperatureCentiC)}</dd>
+    </div>
+    {#if season.landSnowPpm != null}
+      <div>
+        <dt>{$ui("Regional snow")}</dt>
+        <dd>{formatShare(season.landSnowPpm)}</dd>
+      </div>
+      <div>
+        <dt>{$ui("Regional precipitation")}</dt>
+        <dd>{$ui("{0} mm/month", season.landPrecipitationMm?.toLocaleString($displayLanguage))}</dd>
+      </div>
+    {/if}
+    {#if season.seaIcePpm != null && season.seaIceThicknessMm != null}
+      <div>
+        <dt>{$ui("Sea ice")}</dt>
+        <dd>{formatShare(season.seaIcePpm)}</dd>
+      </div>
+      <div>
+        <dt>{$ui("Mean ice thickness")}</dt>
+        <dd>{$ui("{0} m", (season.seaIceThicknessMm / 1000).toLocaleString($displayLanguage, { maximumFractionDigits: 3 }))}</dd>
+      </div>
+    {/if}
+  {/if}
+  <div>
+    <dt>{season ? $ui("Wind") : $ui("Mean wind")}</dt>
+    <dd>{flowReading(sample.windEastMilli / 1000, sample.windNorthMilli / 1000, 1)}</dd>
+  </div>
+{/snippet}
+
+{#snippet monthlyFields(local: NonNullable<AtlasStudioSurfaceSample["terrainClimate"]>)}
+  <div>
+    <dt>{$ui("Warmest month")}</dt>
+    <dd>{formatTemperature(local.warmestMonthCentiC)}</dd>
+  </div>
+  <div>
+    <dt>{$ui("Coldest month")}</dt>
+    <dd>{formatTemperature(local.coldestMonthCentiC)}</dd>
+  </div>
+  <div>
+    <dt>{$ui("Height correction")}</dt>
+    <dd>{formatTemperature(local.elevationAdjustmentCentiC)}</dd>
+  </div>
+{/snippet}
+
+{#snippet moistureFields(sample: AtlasStudioSurfaceSample)}
+  {#if sample.terrainClimate}
+    {@const pet = sample.terrainClimate.petMm}
+    <div>
+      <dt><abbr title={$ui("Potential evapotranspiration")}>{$ui("PET")}</abbr></dt>
+      <dd>{$ui("{0} mm/orbit", pet.toLocaleString($displayLanguage))}</dd>
+    </div>
+    <div>
+      <dt>{$ui("P / PET")}</dt>
+      <dd>{pet > 0 ? (sample.precipitationMm / pet).toFixed(2) : $ui("Unavailable · PET below 1 mm")}</dd>
+    </div>
+  {/if}
+{/snippet}
+
+{#snippet geologyFields(geology: NonNullable<AtlasStudioSurfaceSample["geology"]>)}
+  <div>
+    <dt>{$ui("Material")}</dt>
+    <dd>{geology.material}</dd>
+  </div>
+  <div>
+    <dt>{$ui("Tectonic setting")}</dt>
+    <dd>{geology.setting}</dd>
+  </div>
+{/snippet}
+
+{#snippet drainageFields(drainage: NonNullable<NonNullable<AtlasStudioSurfaceSample["terrainClimate"]>["drainage"]>)}
+  {#if drainage.basinSurface}
+    <div>
+      <dt>{$ui("Basin surface")}</dt>
+      <dd>
+        {drainage.basinSurface === "overflowing-lake"
+          ? $ui("Overflowing lake")
+          : drainage.basinSurface === "closed-lake"
+            ? $ui("Closed saline lake")
+            : $ui("Dry salt flat")}
+      </dd>
+    </div>
+  {/if}
+  <div>
+    <dt>{$ui("Drainage")}</dt>
+    <dd>{drainage.closedBasin ? $ui("Closed basin") : $ui("To ocean")}</dd>
+  </div>
+  {#if drainage.runoffUmDay != null}
+    <div>
+      <dt>{$ui("Mean runoff (est.)")}</dt>
+      <dd>
+        {drainage.runoffUmDay === 0
+          ? $ui("Below 0.001 mm/day")
+          : drainage.runoffUmDay >= 65025
+            ? $ui("≥ 65 mm/day")
+            : $ui("{0} mm/day", riverUnits(drainage.runoffUmDay))}
+      </dd>
+    </div>
+  {/if}
+  {#if drainage.glacierMelt}
+    <div>
+      <dt>{$ui("Local supply")}</dt>
+      <dd>{$ui("Includes glacier melt")}</dd>
+    </div>
+  {/if}
+{/snippet}
+
+{#snippet riverFields(river: NonNullable<AtlasStudioSurfaceSample["river"]>)}
+  {#if river.source}
+    <div>
+      <dt>{$ui("Reach")}</dt>
+      <dd>{river.source === "lake-outlet" ? $ui("Lake outlet") : $ui("Receives glacier melt")}</dd>
+    </div>
+  {/if}
+  <div>
+    <dt>{$ui("Channel width")}</dt>
+    <dd>{riverUnits(river.widthMm)} m</dd>
+  </div>
+  <div>
+    <dt>{$ui("Mean depth")}</dt>
+    <dd>{riverUnits(river.meanDepthMm)} m</dd>
+  </div>
+  <div>
+    <dt>{$ui("Flow speed")}</dt>
+    <dd>{riverUnits(river.speedMmS)} m/s</dd>
+  </div>
+  <div>
+    <dt>{$ui("Downstream")}</dt>
+    <dd>
+      <span class="flow-arrow" aria-hidden="true" style:transform={`rotate(${river.bearingDeg}deg)`}>↑</span>
+      {$ui("{0}° from north", river.bearingDeg)}
+    </dd>
+  </div>
+  <div>
+    <dt>{$ui("Discharge")}</dt>
+    <dd>{riverUnits(river.dischargeLS)} m³/s</dd>
+  </div>
+{/snippet}
+
+{#snippet themeReading(sample: LocalSample)}
+  {@const reading = sample.terrainClimate?.thematic}
+  {#if sample.stream && visibleRoles.has("streams") && viewZoom > 7.99}
+    <div>
+      <dt>{$ui("Illustrative stream")}</dt>
+      <dd>
+        {$ui("Order {0} · weight {1}", sample.stream.order, sample.stream.accumulation)}{sample.stream.melt ? $ui(" · glacier melt") : ""}
+      </dd>
+    </div>
+    <div>
+      <dt>{$ui("Measured discharge")}</dt>
+      <dd>{$ui("Unavailable for small streams")}</dd>
+    </div>
+  {/if}
+  {#if sample.terrainClimate?.landform}
+    {@const land = sample.terrainClimate.landform}
+    <div>
+      <dt>{$ui("Native slope")}</dt>
+      <dd>{(land.slopePpm / 10000).toFixed(2)}%</dd>
+    </div>
+    <div>
+      <dt>{$ui("Local relief")}</dt>
+      <dd>{land.reliefM.toLocaleString($displayLanguage)} m{land.localHigh ? $ui(" · local summit") : ""}</dd>
+    </div>
+  {/if}
+  {#if reading}
+    <div>
+      <dt>{reading.title}</dt>
+      <dd><i class="theme-chip" style:background={`rgb(${reading.color.join(",")})`}></i>{reading.value}</dd>
+    </div>
+  {/if}
+{/snippet}
+
+{#snippet surfaceFields(sample: LocalSample)}
+  <dl class="place-hero">
+    {@render themeReading(sample)}
+    <div>
+      <dt>{sample.terrainClimate ? $ui("Mean temperature") : $ui("Temperature")}</dt>
       <dd>{formatTemperature(sample.temperatureCentiC)}</dd>
     </div>
     <div>
-      <dt>{$ui("Rainfall")}</dt>
-      <dd>{$ui("{0} mm", sample.precipitationMm.toLocaleString($displayLanguage))}</dd>
-    </div>
-    <div>
-      <dt>{$ui("Humidity")}</dt>
-      <dd>{formatHumidity(sample.humidityPpm)}</dd>
+      <dt>{sample.terrainClimate ? $ui("Precipitation") : $ui("Rainfall")}</dt>
+      <dd>{formatPrecipitation(sample, "mm")}</dd>
     </div>
   </dl>
   <div class="place-sheet">
+    {#if sample.geology}
+      <section aria-label={$ui("Geology")}>
+        <h3>{$ui("Geology")}</h3>
+        <dl>{@render geologyFields(sample.geology)}</dl>
+      </section>
+    {/if}
+    {#if sample.terrainClimate?.drainage}
+      <section aria-label={$ui("Drainage")}>
+        <h3>{$ui("Drainage")}</h3>
+        <dl>{@render drainageFields(sample.terrainClimate.drainage)}</dl>
+      </section>
+    {/if}
+    {#if sample.river && visibleRoles.has("rivers")}
+      <section aria-label={$ui("River")}>
+        <h3>{$ui("River · orbital mean")}</h3>
+        <dl>{@render riverFields(sample.river)}</dl>
+      </section>
+    {/if}
+    {#if sample.terrainClimate}
+      <section aria-label={$ui("Local conditions")}>
+        <h3>{sample.terrainClimate.season ? $ui("Season") : $ui("Orbital mean")}</h3>
+        <dl>{@render seasonFields(sample)}</dl>
+      </section>
+    {/if}
     <section aria-label={$ui("Temperature")}>
       <h3>{$ui("Temperature")}</h3>
       <dl>
-        <div>
-          <dt>{$ui("Northern-summer solstice")}</dt>
-          <dd>{formatTemperature(sample.temperatureNhSummerCentiC)}</dd>
-        </div>
-        <div>
-          <dt>{$ui("Northern-winter solstice")}</dt>
-          <dd>{formatTemperature(sample.temperatureNhWinterCentiC)}</dd>
-        </div>
+        {#if sample.terrainClimate}
+          {@render monthlyFields(sample.terrainClimate)}
+        {:else}
+          <div>
+            <dt>{$ui("Northern-summer solstice")}</dt>
+            <dd>{formatTemperature(sample.temperatureNhSummerCentiC)}</dd>
+          </div>
+          <div>
+            <dt>{$ui("Northern-winter solstice")}</dt>
+            <dd>{formatTemperature(sample.temperatureNhWinterCentiC)}</dd>
+          </div>
+        {/if}
         <div>
           <dt>{$ui("Annual range")}</dt>
           <dd>{formatTemperature(sample.seasonalRangeCentiC)}</dd>
         </div>
         <div>
-          <dt>{$ui("Freeze")}</dt>
+          <dt>{sample.terrainClimate ? $ui("Air below 0 °C") : $ui("Freeze")}</dt>
           <dd>{formatFreeze(sample.freeze)}</dd>
         </div>
       </dl>
     </section>
-    <section aria-label={$ui("Wind")}>
-      <h3>{$ui("Wind")}</h3>
-      <dl>
-        <div>
-          <dt>{$ui("Prevailing")}</dt>
-          <dd>{formatWind(sample.windEastMilli, sample.windNorthMilli)}</dd>
-        </div>
-        <div>
-          <dt>{$ui("Northern-summer")}</dt>
-          <dd>{formatWind(sample.windEastNhSummerMilli, sample.windNorthNhSummerMilli)}</dd>
-        </div>
-        <div>
-          <dt>{$ui("Northern-winter")}</dt>
-          <dd>{formatWind(sample.windEastNhWinterMilli, sample.windNorthNhWinterMilli)}</dd>
-        </div>
-        <div>
-          <dt>{$ui("Circulation")}</dt>
-          <dd>{titleCase(sample.windBand)}</dd>
-        </div>
-        <div>
-          <dt>{$ui("Northern-summer circulation")}</dt>
-          <dd>{titleCase(sample.windBandNhSummer)}</dd>
-        </div>
-        <div>
-          <dt>{$ui("Northern-winter circulation")}</dt>
-          <dd>{titleCase(sample.windBandNhWinter)}</dd>
-        </div>
-        <div>
-          <dt>{$ui("Wind flow")}</dt>
-          <dd>{formatDivergence(sample.windDivergencePpm)}</dd>
-        </div>
-        <div>
-          <dt>{$ui("Northern-summer flow")}</dt>
-          <dd>{formatDivergence(sample.windDivergenceNhSummerPpm)}</dd>
-        </div>
-        <div>
-          <dt>{$ui("Northern-winter flow")}</dt>
-          <dd>{formatDivergence(sample.windDivergenceNhWinterPpm)}</dd>
-        </div>
-      </dl>
-    </section>
+    {#if !sample.terrainClimate}
+      <section aria-label={$ui("Wind")}>
+        <h3>{$ui("Wind")}</h3>
+        <dl>
+          <div>
+            <dt>{$ui("Prevailing")}</dt>
+            <dd>{formatWind(sample.windEastMilli, sample.windNorthMilli)}</dd>
+          </div>
+          <div>
+            <dt>{$ui("Northern-summer")}</dt>
+            <dd>{formatWind(sample.windEastNhSummerMilli, sample.windNorthNhSummerMilli)}</dd>
+          </div>
+          <div>
+            <dt>{$ui("Northern-winter")}</dt>
+            <dd>{formatWind(sample.windEastNhWinterMilli, sample.windNorthNhWinterMilli)}</dd>
+          </div>
+          <div>
+            <dt>{$ui("Circulation")}</dt>
+            <dd>{titleCase(sample.windBand)}</dd>
+          </div>
+          <div>
+            <dt>{$ui("Northern-summer circulation")}</dt>
+            <dd>{titleCase(sample.windBandNhSummer)}</dd>
+          </div>
+          <div>
+            <dt>{$ui("Northern-winter circulation")}</dt>
+            <dd>{titleCase(sample.windBandNhWinter)}</dd>
+          </div>
+          <div>
+            <dt>{$ui("Wind flow")}</dt>
+            <dd>{formatDivergence(sample.windDivergenceNanoPerS)}</dd>
+          </div>
+          <div>
+            <dt>{$ui("Northern-summer flow")}</dt>
+            <dd>{formatDivergence(sample.windDivergenceNhSummerNanoPerS)}</dd>
+          </div>
+          <div>
+            <dt>{$ui("Northern-winter flow")}</dt>
+            <dd>{formatDivergence(sample.windDivergenceNhWinterNanoPerS)}</dd>
+          </div>
+        </dl>
+      </section>
+    {/if}
     <section aria-label={$ui("Water")}>
       <h3>{$ui("Water")}</h3>
       <dl>
-        <div>
-          <dt>{$ui("Northern-summer rainfall")}</dt>
-          <dd>{$ui("{0} mm", sample.precipitationNhSummerMm.toLocaleString($displayLanguage))}</dd>
-        </div>
-        <div>
-          <dt>{$ui("Northern-winter rainfall")}</dt>
-          <dd>{$ui("{0} mm", sample.precipitationNhWinterMm.toLocaleString($displayLanguage))}</dd>
-        </div>
-        <div>
-          <dt>{$ui("Aridity")}</dt>
-          <dd>{formatAridity(sample.aridityPpm)}</dd>
-        </div>
-        <div>
-          <dt>{$ui("Surface current")}</dt>
-          <dd>{formatCurrent(sample.currentEastMilli, sample.currentNorthMilli)}</dd>
-        </div>
+        {#if sample.terrainClimate}
+          {@render moistureFields(sample)}
+        {:else}
+          <div>
+            <dt>{$ui("Northern-summer rainfall")}</dt>
+            <dd>{$ui("{0} mm", sample.precipitationNhSummerMm.toLocaleString($displayLanguage))}</dd>
+          </div>
+          <div>
+            <dt>{$ui("Northern-winter rainfall")}</dt>
+            <dd>{$ui("{0} mm", sample.precipitationNhWinterMm.toLocaleString($displayLanguage))}</dd>
+          </div>
+          <div>
+            <dt>{$ui("Aridity")}</dt>
+            <dd>{formatAridity(sample.aridityPpm)}</dd>
+          </div>
+        {/if}
       </dl>
     </section>
     <section aria-label={$ui("Land and climate")}>
@@ -2373,99 +3655,118 @@ onDestroy(() => {
           <dt>{$ui("Surface")}</dt>
           <dd>{titleCase(sample.surface)}</dd>
         </div>
-        {#if sample.iceThicknessMm > 0}
-          <div>
-            <dt>{$ui("Ice cover")}</dt>
-            <dd>{formatMetres(sample.iceThicknessMm)}</dd>
-          </div>
-        {/if}
         <div>
           <dt>{$ui("Why this biome")}</dt>
           <dd>{sample.biomeReason}</dd>
         </div>
-        <div>
-          <dt>{$ui("Storms")}</dt>
-          <dd>{sample.stormReason}</dd>
-        </div>
-        <div>
-          <dt>{$ui("Storm suitability")}</dt>
-          <dd>{formatShare(sample.stormSuitabilityPpm)}</dd>
-        </div>
-        <div>
-          <dt>{$ui("Storm tracks")}</dt>
-          <dd>{formatShare(sample.stormTrackPpm)}</dd>
-        </div>
-        <div>
-          <dt>{$ui("Storm intensity")}</dt>
-          <dd>{formatShare(sample.stormIntensityPpm)}</dd>
-        </div>
+        {#if sample.terrainClimate?.hazardPpm}
+          <div>
+            <dt>{$ui("Earthquake hazard")}</dt>
+            <dd>{$ui("{0} of scale", formatHazard(sample.terrainClimate.hazardPpm[0]))}</dd>
+          </div>
+          <div>
+            <dt>{$ui("Volcanic hazard")}</dt>
+            <dd>{$ui("{0} of scale", formatHazard(sample.terrainClimate.hazardPpm[1]))}</dd>
+          </div>
+        {/if}
+        {#if !sample.terrainClimate || sample.stormReason}
+          <div>
+            <dt>{$ui("Storms")}</dt>
+            <dd>{sample.stormReason}</dd>
+          </div>
+          <div>
+            <dt>{sample.terrainClimate ? $ui("Storm genesis") : $ui("Storm suitability")}</dt>
+            <dd>{formatHazard(sample.stormSuitabilityPpm)}</dd>
+          </div>
+          <div>
+            <dt>{$ui("Storm tracks")}</dt>
+            <dd>{formatHazard(sample.stormTrackPpm)}</dd>
+          </div>
+          <div>
+            <dt>{sample.terrainClimate ? $ui("Potential intensity") : $ui("Storm intensity")}</dt>
+            <dd>{formatHazard(sample.stormIntensityPpm)}</dd>
+          </div>
+        {/if}
       </dl>
     </section>
   </div>
 {/snippet}
 
-<section class="studio" aria-label={$ui("Atlas Studio")}>
-  <div class="body" style={`--atlas-sidebar-width: ${sidebarWidth}px`}>
-    <aside class="atlas-sidebar" aria-label={$ui("Atlas Studio controls")}>
-      <header class="sidebar-head">
-        <div class="sidebar-brand">
-          <span>{$ui("Atlas")}</span>
-          <strong>{styleLabel(styleId)}</strong>
-        </div>
-        <label class="style-field"> {$ui("Style")} <select bind:value={styleId} onchange={() => scheduleSession()}>
-            {#each capabilities?.styles ?? [] as id}
-              <option value={id}>{styleLabel(id)}</option>
-            {/each}
-          </select>
-        </label>
-        {#if (capabilities?.presets.length ?? 0) > 0}
-          <label class="style-field"> {$ui("Preset")} <select onchange={(event) => void applyPreset(event.currentTarget.value)}>
-              <option value="">{$ui("Saved presets")}</option>
-              {#each capabilities?.presets ?? [] as preset}
-                <option value={preset.id}>{preset.name}</option>
-              {/each}
-            </select>
-          </label>
-        {/if}
-        <div class="epoch-card" aria-label={$ui("World epoch")}>
-          <div class="epoch-copy">
-            <span>{$ui("Epoch")}</span>
-            <strong>{formatEpoch(offsetYears)}</strong>
-          </div>
-          <input
-            type="range"
-            min={EPOCH_MIN}
-            max={EPOCH_MAX}
-            step={EPOCH_STEP}
-            value={offsetYears}
-            aria-label={$ui("Epoch offset")}
-            disabled={timeKind === "calendar-year"}
-            oninput={(event) => setOffsetYears(clampEpoch(Number(event.currentTarget.value), EPOCH_STEP))} />
-          <input
-            class="epoch-year"
-            type="text"
-            inputmode="numeric"
-            autocomplete="off"
-            spellcheck="false"
-            value={Math.abs(offsetYears).toLocaleString($displayLanguage)}
-            aria-label={$ui("Years from epoch")}
-            disabled={timeKind === "calendar-year"}
-            onchange={(event) => setOffsetYearsAbs(event.currentTarget.value)} />
-        </div>
-        {#if capabilities?.timeModes.includes("calendar-year")}
-          <div class="time-row">
-            <label> {$ui("Time")} <select bind:value={timeKind} onchange={() => scheduleSession()}>
-                <option value="physical-offset-year">{$ui("Physical offset")}</option>
-                <option value="calendar-year">{$ui("Authored year")}</option>
-              </select>
-            </label>
-            {#if timeKind === "calendar-year"}
-              <label> {$ui("Year")} <input type="number" bind:value={authoredYear} oninput={() => scheduleSession()} />
-              </label>
-            {/if}
-          </div>
-        {/if}
-      </header>
+<section class="studio" aria-label={$ui("Atlas Studio")} bind:this={studioRoot} bind:clientWidth={paneWidth}>
+  {#if overlayAuthoring}
+    {@const edits = overlayAuthoring}
+    <div class="edit-bar" role="group" aria-label={$ui("Map edits")}>
+      <div class="edit-title">
+        <strong title={mapName}>{mapName || $ui("Physical world")}</strong>
+        <span role="status" class:unsaved={edits.dirty}>
+          {edits.busy ? $ui("Saving…") : edits.dirty ? $ui("Unsaved changes") : $ui("Saved")}
+        </span>
+      </div>
+      <button
+        type="button"
+        title={$ui("Undo")}
+        aria-label={$ui("Undo")}
+        disabled={!edits.canUndo || edits.busy || !!pending}
+        onclick={() => edits.undo()}><Undo2 size={15} /><span>{$ui("Undo")}</span></button>
+      <button
+        type="button"
+        title={$ui("Redo")}
+        aria-label={$ui("Redo")}
+        disabled={!edits.canRedo || edits.busy || !!pending}
+        onclick={() => edits.redo()}><Redo2 size={15} /><span>{$ui("Redo")}</span></button>
+      <button
+        type="button"
+        class="save-map"
+        disabled={!edits.dirty || edits.busy || !!pending}
+        title={pending ? $ui("Finish or cancel the {0} first", $ui(pending)) : $ui("Save all completed edits")}
+        onclick={() => void edits.save()}><Save size={15} /> {$ui("Save map")}</button>
+    </div>
+  {/if}
+  <div class="tool-strip" inert={overlayAuthoring?.busy}>
+    <button
+      type="button"
+      class="toggle-controls"
+      aria-expanded={!collapsed}
+      aria-controls={studioId + "-controls"}
+      title={collapsed ? $ui("Show Atlas controls") : $ui("Hide Atlas controls")}
+      aria-label={collapsed ? $ui("Show Atlas controls") : $ui("Hide Atlas controls")}
+      onclick={() => (collapsed = !collapsed)}>
+      {#if collapsed}<PanelLeftOpen size={16} />{:else}<PanelLeftClose size={16} />{/if}
+    </button>
+    <div class="sidebar-tabs" role="tablist" aria-label={$ui("Atlas tools")}>
+      {#each sidebarPanes as pane (pane.id)}
+        {@const badge = sidebarPaneBadge(pane.id)}
+        <button
+          type="button"
+          role="tab"
+          tabindex={sidebarPane === pane.id ? 0 : -1}
+          onkeydown={(event) => navigateTabs(event, pane.id)}
+          id={`${studioId}-atlas-tab-${pane.id}`}
+          aria-selected={sidebarPane === pane.id}
+          aria-controls={`${studioId}-atlas-pane-${pane.id}`}
+          class:active={sidebarPane === pane.id}
+          class:dirty={pane.id === "draw" && Boolean(overlayAuthoring?.dirty)}
+          onclick={() => void selectPane(pane.id)}>
+          {#if pane.id === "layers"}<Layers size={14} strokeWidth={1.8} />
+          {:else if pane.id === "places"}<MapPin size={14} strokeWidth={1.8} />
+          {:else if pane.id === "routes"}<Route size={14} strokeWidth={1.8} />
+          {:else if pane.id === "draw"}<Pencil size={14} strokeWidth={1.8} />
+          {:else}<Info size={14} strokeWidth={1.8} />{/if}
+          <span>{pane.label}</span>
+          {#if badge > 0}<em>{badge}</em>{/if}
+        </button>
+      {/each}
+    </div>
+
+    <button type="button" class="view-summary" title={viewSummary} onclick={() => void selectPane("layers")}
+      >{viewSummary}</button>
+  </div>
+  <div
+    class="body"
+    class:collapsed
+    inert={overlayAuthoring?.busy}
+    style={`--atlas-sidebar-width: ${shownSidebarWidth}px`}>
+    <aside id={studioId + "-controls"} class="atlas-sidebar" aria-label={$ui("Atlas Studio controls")}>
       {#if confirmCache}
         <div class="confirm" role="alertdialog" aria-labelledby="atlas-cache-title" aria-describedby="atlas-cache-copy">
           <strong id="atlas-cache-title">{$ui("Regenerate disposable Atlas cache?")}</strong>
@@ -2476,39 +3777,209 @@ onDestroy(() => {
           </div>
         </div>
       {/if}
-      <div class="sidebar-tabs" role="tablist" aria-label={$ui("Atlas tools")}>
-        {#each sidebarPanes as pane (pane.id)}
-          {@const badge = sidebarPaneBadge(pane.id)}
-          <button
-            type="button"
-            role="tab"
-            id={`atlas-tab-${pane.id}`}
-            aria-selected={sidebarPane === pane.id}
-            aria-controls={`atlas-pane-${pane.id}`}
-            class:active={sidebarPane === pane.id}
-            class:dirty={pane.id === "draw" && Boolean(overlayAuthoring?.dirty)}
-            onclick={() => (sidebarPane = pane.id)}>
-            {#if pane.id === "layers"}<Layers size={14} strokeWidth={1.8} />
-            {:else if pane.id === "find"}<Search size={14} strokeWidth={1.8} />
-            {:else if pane.id === "draw"}<Pencil size={14} strokeWidth={1.8} />
-            {:else}<Info size={14} strokeWidth={1.8} />{/if}
-            <span>{pane.label}</span>
-            {#if badge > 0}<em>{badge}</em>{/if}
-          </button>
-        {/each}
-      </div>
-      <div class="sidebar-body">
+      <div class="sidebar-body" bind:this={sidebarBody} inert={linking || linkArming}>
+        <header class="sidebar-head" hidden={sidebarPane !== "layers"} inert={!!pending}>
+          <label class="style-field">
+            {$ui("Style")}
+            <select
+              value={styleId}
+              onchange={(event) => {
+                selectStyle(event.currentTarget.value);
+                scheduleSession();
+              }}>
+              {#each styleGroups as group}
+                <optgroup label={$ui(group.question)}>
+                  {#each group.styles as style}
+                    <option value={style.styleId}>{$ui("{0} · zoom {1}", styleLabel(style.styleId), style.maxZoom)}</option>
+                  {/each}
+                </optgroup>
+              {/each}
+            </select>
+          </label>
+          {#if (capabilities?.presets.length ?? 0) > 0}
+            <label class="style-field">
+              {$ui("Preset")}
+              <select
+                onchange={(event) => {
+                  void applyPreset(event.currentTarget.value);
+                  event.currentTarget.value = "";
+                }}>
+                <option value="">{$ui("Saved presets")}</option>
+                {#each capabilities?.presets ?? [] as preset}
+                  <option value={preset.id}>{preset.name}</option>
+                {/each}
+              </select>
+            </label>
+          {/if}
+          {#if terrainStyle}
+            <label
+              class="style-field"
+              title={$ui("Orbital months follow solar longitude. Seasons reverse across the equator. River sizes are orbital means.")}>
+              {$ui("Season")}
+              <select
+                aria-label={$ui("Season")}
+                disabled={Boolean(terrainStyle.fixedMonth)}
+                value={String(selectedMonth)}
+                onchange={(event) => {
+                  seasonMonth = Number(event.currentTarget.value);
+                  void openSession();
+                }}>
+                <option value="0">{$ui("Annual overview")}</option>
+                {#each ORBITAL_MONTHS as label, i}
+                  <option value={String(i + 1)}>{$ui(label)}</option>
+                {/each}
+              </select>
+            </label>
+          {/if}
+          {#if timeKind === "physical-offset-year"}
+            <EpochControl value={offsetYears} oncommit={setOffsetYears} />
+          {/if}
+          {#if capabilities?.timeModes.includes("calendar-year")}
+            <div class="time-row">
+              <label>
+                {$ui("Time")}
+                <select
+                  aria-label={$ui("Time mode")}
+                  value={timeKind}
+                  onchange={(event) => {
+                    timeKind = event.currentTarget.value === "calendar-year" ? "calendar-year" : "physical-offset-year";
+                    changeTime();
+                  }}>
+                  <option value="physical-offset-year">{$ui("Physical offset")}</option>
+                  <option value="calendar-year">{$ui("Authored year")}</option>
+                </select>
+              </label>
+              {#if timeKind === "calendar-year"}
+                <label>
+                  {$ui("Year")}
+                  <input aria-label={$ui("Authored year")} type="number" bind:value={authoredYear} oninput={changeTime} />
+                </label>
+              {/if}
+            </div>
+          {/if}
+        </header>
+
+        <div
+          hidden={sidebarPane !== "places"}
+          id={`${studioId}-atlas-pane-places`}
+          role="tabpanel"
+          aria-labelledby={`${studioId}-atlas-tab-places`}>
+          <FindPlacePanel
+            variant="studio"
+            disabled={loading || !epochReady()}
+            searching={findPlaceSearching}
+            error={findPlaceError}
+            result={findPlaceResult}
+            selectedId={findPlaceSelectedId}
+            onsearch={(query) => void runFindPlace(query)}
+            onselect={selectFindPlace}
+            onpin={pinFindPlace}
+            onclear={clearFindPlace} />
+        </div>
+        <div
+          hidden={sidebarPane !== "routes"}
+          id={`${studioId}-atlas-pane-routes`}
+          role="tabpanel"
+          aria-labelledby={`${studioId}-atlas-tab-routes`}>
+          <RouteSuggestPanel
+            variant="studio"
+            disabled={loading || !epochReady()}
+            searching={routeSearching}
+            error={routeError}
+            arming={routingArming}
+            startPicked={Boolean(routingStart)}
+            start={routingStart}
+            end={routingEnd}
+            result={routeResult}
+            selectedId={routeSelectedId}
+            onarm={armRouting}
+            onselect={selectRoute}
+            onaccept={acceptRoute}
+            oncancel={() => (routingArming ? void finishTool() : clearRouting())} />
+        </div>
         {#if sidebarPane === "layers"}
-          <div class="sidebar-pane" id="atlas-pane-layers" role="tabpanel" aria-labelledby="atlas-tab-layers">
+          <div
+            class="sidebar-pane"
+            id={`${studioId}-atlas-pane-layers`}
+            role="tabpanel"
+            aria-labelledby={`${studioId}-atlas-tab-layers`}>
+            {#if legend}
+              {@const reading = surface?.terrainClimate?.thematic}
+              <section class="theme-key" aria-label={$ui("Map legend")}>
+                <strong>{legend.title}{legend.unit ? " · " + legend.unit : ""}</strong>
+                <span class="key-reading">
+                  {#if reading}
+                    <i style:background={`rgb(${reading.color.join(",")})`}></i>
+                    {picked ? $ui("Selected") : $ui("Sample")} · {reading.value}
+                  {:else if sampledPoint}{$ui("No reading here")}
+                  {:else}{$ui("Select a spot to see its value")}{/if}
+                </span>
+                {#if legend.stops.length}
+                  <div class="key-stops">
+                    {#each legend.stops as [label, color]}
+                      <span><i style:background={`rgb(${color.join(",")})`}></i>{label}</span>
+                    {/each}
+                  </div>
+                {/if}
+                {#if legend.classes.length}
+                  <div class="key-classes">
+                    {#each legend.classes as [label, color]}
+                      <span><i style:background={`rgb(${color.join(",")})`}></i>{titleCase(label)}</span>
+                    {/each}
+                  </div>
+                {/if}
+              </section>
+            {/if}
+            {#if displayedStyle && visibleRoles.has("sea-temperature") && session?.activeLayerIds.includes("sea-temperature")}
+              {@const sea = surface?.terrainClimate?.marine?.temperatureCentiC}
+              <strong
+                >{$ui("Sea temperature")} · {sea != null
+                  ? formatTemperature(sea)
+                  : session?.emptyTerrainLayers?.includes("sea-temperature")
+                    ? $ui("No ocean at this epoch")
+                    : sampledPoint
+                      ? $ui("No reading here")
+                      : $ui("Select a spot")}</strong>
+              <div
+                class="sea-scale"
+                role="img"
+                aria-label={$ui("Estimated sea temperature in degrees Celsius, from −3 or colder through 12 and 27 to 45 or warmer")}>
+                <span>≤ −3°</span><span>12°</span><span>27°</span><span>≥ 45 °C</span>
+              </div>
+            {/if}
+            {#if styleChoice && styleId !== TERRAIN_IMAGERY_STYLE_ID && styleId !== TERRAIN_RELIEF_STYLE_ID && !styleChoice.terrainOnly}
+              <button
+                type="button"
+                onclick={() => {
+                  selectStyle(styleId, undefined, !legacyTheme);
+                  scheduleSession();
+                }}>
+                {legacyTheme ? $ui("Use terrain layers · zoom 12") : $ui("Use legacy layers · zoom 8")}
+              </button>
+            {/if}
+            {#if session?.kind === "terrain" && session.hasLegacyConstraints}
+              <p>{$ui("Stored constraints only apply to legacy layers. Choose a legacy style to include them in a print.")}</p>
+            {/if}
+            <p class="visibility-note">
+              {$ui("Visibility applies to this view and its export. Set overlay defaults in Physical map.")}
+            </p>
             <MapLayerVisibilityList
               variant="studio"
               groups={studioLayerBook}
               activeId={overlayAuthoring?.activeLayerId ?? null}
-              onSelect={(id) => {
-                overlayAuthoring?.setActiveLayer(id);
-                sidebarPane = "draw";
+              onSelect={async (id) => {
+                if (await selectPane("draw")) overlayAuthoring?.setActiveLayer(id);
               }}
               onToggle={(id) => {
+                if (terrainRows.some((row) => row.id === id)) {
+                  terrainRows = toggleLayer(terrainRows, id);
+                  if (["sea-temperature", "no-ice", "no-hillshade", "labels"].includes(id)) {
+                    void openSession();
+                    return;
+                  }
+                  syncTerrainVisibility();
+                  return;
+                }
                 const overlay = overlayAuthoring?.layers.find((layer) => layer.id === id);
                 if (overlay && overlayAuthoring) {
                   overlayAuthoring.setVisible(id, !overlay.defaultVisible);
@@ -2518,70 +3989,20 @@ onDestroy(() => {
                 scheduleSession();
               }} />
           </div>
-        {:else if sidebarPane === "find"}
-          <div class="sidebar-pane find-pane" id="atlas-pane-find" role="tabpanel" aria-labelledby="atlas-tab-find">
-            <div class="find-topics" role="tablist" aria-label={$ui("Search")}>
-              <button
-                type="button"
-                role="tab"
-                id="atlas-find-places"
-                aria-selected={findTopic === "places"}
-                aria-controls="atlas-find-places-panel"
-                class:active={findTopic === "places"}
-                onclick={() => (findTopic = "places")}>
-                <MapPin size={13} strokeWidth={1.8} /> {$ui("Places")} {#if findPlaceResult}<em>{findPlaceResult.candidateCount}</em>{/if}
-              </button>
-              <button
-                type="button"
-                role="tab"
-                id="atlas-find-routes"
-                aria-selected={findTopic === "routes"}
-                aria-controls="atlas-find-routes-panel"
-                class:active={findTopic === "routes"}
-                onclick={() => (findTopic = "routes")}>
-                <Route size={13} strokeWidth={1.8} /> {$ui("Routes")} {#if routeResult}<em>{routeResult.suggestionCount}</em>{/if}
-              </button>
-            </div>
-            {#if findTopic === "places"}
-              <div id="atlas-find-places-panel" role="tabpanel" aria-labelledby="atlas-find-places">
-                <FindPlacePanel
-                  variant="studio"
-                  disabled={loading}
-                  searching={findPlaceSearching}
-                  error={findPlaceError}
-                  result={findPlaceResult}
-                  selectedId={findPlaceSelectedId}
-                  onsearch={(query) => void runFindPlace(query)}
-                  onselect={selectFindPlace}
-                  onpin={pinFindPlace}
-                  onclear={clearFindPlace} />
-              </div>
-            {:else}
-              <div id="atlas-find-routes-panel" role="tabpanel" aria-labelledby="atlas-find-routes">
-                <RouteSuggestPanel
-                  variant="studio"
-                  disabled={loading}
-                  searching={routeSearching}
-                  error={routeError}
-                  arming={routingArming}
-                  startPicked={Boolean(routingStart)}
-                  result={routeResult}
-                  selectedId={routeSelectedId}
-                  onarm={armRouting}
-                  onselect={selectRoute}
-                  onaccept={acceptRoute}
-                  oncancel={clearRouting} />
-              </div>
-            {/if}
-          </div>
         {:else if sidebarPane === "draw"}
-          <div class="sidebar-pane" id="atlas-pane-draw" role="tabpanel" aria-labelledby="atlas-tab-draw">
+          <div
+            class="sidebar-pane"
+            id={`${studioId}-atlas-pane-draw`}
+            role="tabpanel"
+            aria-labelledby={`${studioId}-atlas-tab-draw`}>
             {#if overlayAuthoring}
               <AtlasOverlayPanel
                 authoring={overlayAuthoring}
-                bind:tool={overlayTool}
+                tool={overlayTool}
+                pending={!!pending}
+                onToolChange={selectTool}
                 bind:selectedFeatureId={overlaySelectedId}
-                bind:detectHint={overlayDetectHint}
+                detectHint={overlayDetectHint}
                 bind:createName={overlayCreateName}
                 selection={landmassSelection}
                 bind:includeOccupied
@@ -2601,49 +4022,66 @@ onDestroy(() => {
               <p class="pane-empty">{$ui("This map has no overlay authoring session.")}</p>
             {/if}
           </div>
-        {:else}
+        {:else if sidebarPane === "inspect"}
           <div
             class="sidebar-pane inspect-pane"
-            id="atlas-pane-inspect"
+            id={`${studioId}-atlas-pane-inspect`}
             role="tabpanel"
-            aria-labelledby="atlas-tab-inspect">
+            aria-labelledby={`${studioId}-atlas-tab-inspect`}>
             <section class="place" aria-label={$ui("Place")} aria-live="polite">
               <strong>{$ui("Place")}</strong>
               {#if surface}
                 <dl class="place-summary">
+                  {@render themeReading(surface)}
                   <div>
                     <dt>{$ui("Coordinates")}</dt>
-                    <dd>{cursor}</dd>
+                    <dd>{sampledPoint ? `${sampledPoint.lng.toFixed(4)}°, ${sampledPoint.lat.toFixed(4)}°` : "—"}</dd>
                   </div>
                   <div>
-                    <dt>{$ui("Biome")}</dt>
+                    <dt>{surface.terrainClimate ? $ui("Native biome") : $ui("Biome")}</dt>
                     <dd>{titleCase(surface.climate)}</dd>
                   </div>
                   <div>
                     <dt>{$ui("Surface")}</dt>
-                    <dd>{formatElevation(surface.elevationMm, surface.waterSurfaceMm, surface.surface)}</dd>
+                    <dd>{formatElevation(surface)}</dd>
                   </div>
                   <div>
-                    <dt>{$ui("Temperature")}</dt>
+                    <dt>{surface.terrainClimate ? $ui("Mean temperature") : $ui("Temperature")}</dt>
                     <dd>{formatTemperature(surface.temperatureCentiC)}</dd>
                   </div>
                   <div>
-                    <dt>{$ui("Rainfall")}</dt>
-                    <dd>{$ui("{0} mm/year", surface.precipitationMm.toLocaleString($displayLanguage))}</dd>
-                  </div>
-                  <div>
-                    <dt>{$ui("Humidity")}</dt>
-                    <dd>{formatHumidity(surface.humidityPpm)}</dd>
+                    <dt>{surface.terrainClimate ? $ui("Precipitation") : $ui("Rainfall")}</dt>
+                    <dd>{formatPrecipitation(surface)}</dd>
                   </div>
                 </dl>
+                {#if surface.terrainClimate}
+                  <strong>{$ui("Local climate")}</strong>
+                  <dl class="place-summary">
+                    {@render seasonFields(surface)}
+                    {@render monthlyFields(surface.terrainClimate)}
+                    {@render moistureFields(surface)}
+                  </dl>
+                {/if}
+                {#if surface.terrainClimate?.drainage}
+                  <strong>{$ui("Drainage")}</strong>
+                  <dl class="place-summary">{@render drainageFields(surface.terrainClimate.drainage)}</dl>
+                {/if}
+                {#if surface.geology}
+                  <strong>{$ui("Geology")}</strong>
+                  <dl class="place-summary">{@render geologyFields(surface.geology)}</dl>
+                {/if}
+                {#if surface.river && visibleRoles.has("rivers")}
+                  <strong>{$ui("River · orbital mean")}</strong>
+                  <dl class="place-summary">{@render riverFields(surface.river)}</dl>
+                {/if}
               {:else}
                 <p>{$ui("Move or click the map to sample this point.")}</p>
               {/if}
             </section>
-            {#if hits.length > 0}
+            {#if hits.some(visibleHit)}
               <div class="inspect" role="region" aria-label={$ui("Feature inspection")}>
                 <strong>{$ui("Features")}</strong>
-                {#each hits as hit}
+                {#each hits.filter(visibleHit) as hit}
                   <p>
                     <span>{namedPlaceLabel(hit)}</span>
                     <small>{hit.kind}{hit.derived ? $ui(" · derived") : ""}</small>
@@ -2662,7 +4100,7 @@ onDestroy(() => {
                   <li>{$ui("Arrows pan (Shift for a larger step)")}</li>
                   <li>{$ui("+ / − zoom")}</li>
                   <li>{$ui("Home or 0 resets the view")}</li>
-                  <li>{$ui("Enter inspects the map center")}</li>
+                  <li>{$ui("Enter inspects the map center or sets the next route point")}</li>
                   <li>{$ui("Escape clears inspection, drawing, or suggested routing")}</li>
                   <li>{$ui("⌘/Ctrl+Z undo overlay edits")}</li>
                   <li>{$ui("⌘/Ctrl+S save overlay edits")}</li>
@@ -2675,7 +4113,7 @@ onDestroy(() => {
       <button
         type="button"
         class="sidebar-foot"
-        onclick={() => (sidebarPane = "inspect")}
+        onclick={() => void selectPane("inspect")}
         aria-label={$ui("Open place inspection")}>
         <span>{cursor}</span>
         {#if surface}
@@ -2692,75 +4130,114 @@ onDestroy(() => {
       aria-orientation="vertical"
       aria-label={$ui("Resize Atlas sidebar")}
       aria-valuemin={SIDEBAR_MIN}
-      aria-valuemax={SIDEBAR_MAX}
-      aria-valuenow={sidebarWidth}
+      aria-valuemax={maxSidebarWidth}
+      aria-valuenow={shownSidebarWidth}
       title={$ui("Drag to resize · Double-click to reset")}
       onpointerdown={startSidebarResize}
       ondblclick={() => setSidebarWidth(SIDEBAR_DEFAULT)}
       onkeydown={onSidebarResizeKey}></button>
     <div class="frame">
-      {#if error}
-        {@const diagnostic = explainStudioError(error)}
-        <p class="error" role="alert">
-          <strong>{diagnostic.title}</strong>
-          <span>{diagnostic.action}</span>
-          {#if diagnostic.code}<code>{diagnostic.code}</code>{/if}
-          <button type="button" onclick={() => void openSession()}>{$ui("Retry")}</button>
-        </p>
-      {:else if stale}
-        {@const diagnostic = explainStudioError(
-          stale.includes("atlas.studio.stale") ? stale : `atlas.studio.stale: ${stale}`,
-        )}
-        <p class="stale" role="status">
-          <strong>{diagnostic.title}</strong>
-          <span>{diagnostic.action}</span>
-          {#if diagnostic.code}<code>{diagnostic.code}</code>{/if}
-          <button type="button" onclick={() => void openSession()}>{$ui("Refresh Atlas")}</button>
-        </p>
-      {:else if loading}
-        <div class="map-busy" role="status">
-          <strong>{stage}</strong>
+      <div class="map-space">
+        {#if error}
+          {@const diagnostic = explainStudioError(error)}
+          <p class="error" role="alert">
+            <strong>{diagnostic.title}</strong>
+            <span>{diagnostic.action}</span>
+            {#if diagnostic.code}<code>{diagnostic.code}</code>{/if}
+            <button
+              type="button"
+              onclick={async () => {
+                if (await finishTool()) void openSession();
+              }}>{$ui("Retry")}</button>
+          </p>
+        {:else if stale}
+          {@const diagnostic = explainStudioError(
+            stale.includes("atlas.studio.stale") ? stale : `atlas.studio.stale: ${stale}`,
+          )}
+          <p class="stale" role="status">
+            <strong>{diagnostic.title}</strong>
+            <span>{diagnostic.action}</span>
+            {#if diagnostic.code}<code>{diagnostic.code}</code>{/if}
+            <button
+              type="button"
+              onclick={async () => {
+                if (await finishTool()) void openSession();
+              }}>{$ui("Refresh Atlas")}</button>
+          </p>
+        {:else if loading}
+          <div class="map-busy" role="status">
+            <strong>{stage}</strong>
+          </div>
+        {/if}
+        <!-- OpenLayers owns pointer events and Studio provides keyboard navigation on this surface. -->
+        <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+        <div
+          class="viewport"
+          role="application"
+          id={studioId + "-atlas-studio-map"}
+          bind:this={host}
+          tabindex="0"
+          aria-label={$ui("Atlas Studio map")}
+          aria-keyshortcuts="ArrowLeft ArrowRight ArrowUp ArrowDown + - Home Enter Escape">
         </div>
-      {/if}
-      <div
-        class="viewport"
-        id="atlas-studio-map"
-        bind:this={host}
-        tabindex="-1"
-        aria-label={$ui("Atlas Studio map")}
-        aria-keyshortcuts="ArrowLeft ArrowRight ArrowUp ArrowDown + - Home Enter Escape">
+        <MapViewControls
+          zoom={viewZoom}
+          min={worldMinZoom}
+          max={session?.maxZoom ?? 8}
+          onzoom={setViewZoom}
+          onfit={resetView}
+          onpan={shiftMap} />
+        {#if linking && linkAnchor}
+          <MapLocationLinkPanel
+            {mapId}
+            bind:anchor={linkAnchor}
+            arming={linkArming}
+            onclose={() => closeLinkPanel(true)}
+            seedName={overlayLinkSeedName}
+            seedRole={overlayLinkSeedRole}
+            {linkEdits}
+            {changeLocation}
+            onlinked={() => void onPlaceLinked()}
+            onresnap={() => {
+              linkArming = true;
+              host?.focus();
+            }} />
+        {/if}
+        {#if routingArming}
+          <span class="route-centre" aria-hidden="true"></span>
+        {/if}
+        {#if routingArming || linkArming || overlayTool !== "select"}
+          <div class="pick-arming" role="status">
+            <span>
+              {#if routingArming}
+                <strong>{$ui("Land route")}</strong> · {routingStart
+                  ? $ui("Click the end on land or press Enter at the centre")
+                  : $ui("Click the start on land or press Enter at the centre")}
+              {:else if linkArming}
+                <strong>{$ui("Location link")}</strong> · {$ui("Click the target point")}
+              {:else}
+                <strong>{activeOverlay?.name}</strong> ·
+                {#if overlayTool === "polygon"}
+                  {$ui("Click to add vertices. Double-click to finish")}
+                {:else if overlayTool === "freehand"}
+                  {$ui("Drag to draw. Release to finish")}
+                {:else if landmassSelection}
+                  {$ui("Choose Add to overlay or New overlay in Draw")}
+                {:else}
+                  {$ui("Click land to select a landmass")}
+                {/if}
+              {/if}
+            </span>
+            <button type="button" onclick={() => void finishTool()}>{$ui("Cancel · Esc")}</button>
+          </div>
+        {:else if routeSearching}
+          <p class="pick-arming" role="status">{$ui("Finding land routes…")}</p>
+        {/if}
+        {#if picked && !error && !stale}
+          <span class="spot-marker" style:left={picked.pixelX + "px"} style:top={picked.pixelY + "px"}></span>
+        {/if}
       </div>
-      <MapViewControls
-        zoom={viewZoom}
-        min={worldMinZoom}
-        max={session?.maxZoom ?? 8}
-        onzoom={setViewZoom}
-        onpan={shiftMap} />
-      {#if linking && linkAnchor}
-        <MapLocationLinkPanel
-          {mapId}
-          bind:anchor={linkAnchor}
-          arming={linkArming}
-          onclose={() => closeLinkPanel(true)}
-          seedName={overlayLinkSeedName}
-          seedRole={overlayLinkSeedRole}
-          onlinked={() => void onPlaceLinked()}
-          onresnap={() => {
-            linking = false;
-            linkArming = true;
-            host?.focus();
-          }} />
-      {/if}
-      {#if routingArming}
-        <p class="pick-arming" role="status">
-          {routingStart ? $ui("Click the end on land · Escape to cancel") : $ui("Click the start on land · Escape to cancel")}
-        </p>
-      {:else if routeSearching}
-        <p class="pick-arming" role="status">{$ui("Finding land routes…")}</p>
-      {:else if linkArming}
-        <p class="pick-arming" role="status">{$ui("Click the map to choose a link location · Escape to cancel")}</p>
-      {/if}
-      {#if picked}
+      {#if picked && !error && !stale}
         <div
           class="pick-overlay"
           class:flip={picked.flip}
@@ -2773,11 +4250,22 @@ onDestroy(() => {
             <X size={13} strokeWidth={2} aria-hidden="true" />
           </button>
           <strong>{picked.lng.toFixed(4)}°, {picked.lat.toFixed(4)}°</strong>
+          {#if Math.abs(picked.lat) > 85}
+            <span>{$ui("Beyond the Web Mercator view. Readings use the original latitude.")}</span>
+          {/if}
           {#if pickedSample}
             <span
-              >{$ui("{0} · {1} · {2} mm/year", titleCase(pickedSample.surface.climate), formatTemperature(pickedSample.surface.temperatureCentiC), pickedSample.surface.precipitationMm.toLocaleString(
-                "en-US",
-              ))}</span>
+              >{titleCase(pickedSample.surface.climate)} · {formatTemperature(pickedSample.surface.temperatureCentiC)} · {formatPrecipitation(
+                pickedSample.surface,
+              )}</span>
+            {#if pickedSample.surface.river && visibleRoles.has("rivers")}
+              {@const river = pickedSample.surface.river}
+              <span>{$ui("River · {0} m wide · {1} m/s", riverUnits(river.widthMm), riverUnits(river.speedMmS))}</span>
+            {/if}
+          {:else if sampleFailed}
+            <span>{$ui("Readings unavailable at this point.")}</span>
+            <button type="button" onclick={() => picked && inspectAt(picked.lng, picked.lat, true)}
+              >{$ui("Retry readings")}</button>
           {:else}
             <span>{$ui("Sampling this point…")}</span>
           {/if}
@@ -2785,8 +4273,10 @@ onDestroy(() => {
             {#each pickNameActions() as action (action.label)}
               <button type="button" onclick={action.run}>{action.label}</button>
             {/each}
-            <button type="button" onclick={() => picked && openLinkPanel(picked.lng, picked.lat)}> {$ui("Link to entity")} </button>
-            <button type="button" onclick={() => openPlaceDetails(true)}>{$ui("Place details")}</button>
+            <button type="button" onclick={() => picked && openLinkPanel(picked.lng, picked.lat)}>
+              {$ui("Link to entity")}
+            </button>
+            <button type="button" disabled={!pickedSample} onclick={() => openPlaceDetails(true)}>{$ui("Place details")}</button>
           </div>
         </div>
       {/if}
@@ -2814,12 +4304,7 @@ onDestroy(() => {
           {#if modalSurface}
             <span class="place-kicker">{$ui("Place details")}</span>
             <strong id="place-modal-title">{titleCase(modalSurface.climate)}</strong>
-            <span class="place-sub"
-              >{modalCoords} · {formatElevation(
-                modalSurface.elevationMm,
-                modalSurface.waterSurfaceMm,
-                modalSurface.surface,
-              )}</span>
+            <span class="place-sub">{modalCoords} · {formatElevation(modalSurface)}</span>
           {:else}
             <span class="place-kicker">{$ui("Place details")}</span>
             <strong id="place-modal-title">{$ui("No sample yet")}</strong>
@@ -2840,7 +4325,7 @@ onDestroy(() => {
           </button>
           {#if guideOpen}
             <dl id="place-guide-list">
-              {#each FIELD_GUIDE as entry}
+              {#each modalSurface?.terrainClimate ? TERRAIN_GUIDE : FIELD_GUIDE as entry}
                 <div>
                   <dt>{entry.term}</dt>
                   <dd>{entry.help}</dd>
@@ -2870,6 +4355,8 @@ onDestroy(() => {
 .studio {
   position: relative;
   display: flex;
+  flex-direction: column;
+  container-type: inline-size;
   min-height: 0;
   width: 100%;
   height: 100%;
@@ -2877,12 +4364,103 @@ onDestroy(() => {
   background: #0d1b2a;
   color: #edf2ec;
 }
+.edit-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 8px 12px;
+  border-bottom: 1px solid #405047;
+  background: #1b2b24;
+  font: 12px/1.4 system-ui;
+}
+.edit-title {
+  flex: 1;
+  min-width: 90px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 12px;
+}
+.edit-title strong {
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 14px;
+}
+.edit-title span,
+.visibility-note {
+  color: #bfcec6;
+}
+.visibility-note {
+  margin: 0;
+}
+.edit-title .unsaved {
+  color: #efc688;
+}
+.edit-bar button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 32px;
+}
+.edit-bar button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.edit-bar .save-map:enabled {
+  background: #e2bc84;
+  color: #17281e;
+}
+.edit-bar button:enabled:hover {
+  filter: brightness(1.12);
+}
+@container (max-width: 530px) {
+  .edit-bar button span {
+    display: none;
+  }
+}
 .body {
+  flex: 1;
   display: grid;
-  grid-template-columns: var(--atlas-sidebar-width, 312px) 6px minmax(0, 1fr);
+  grid-template-columns: var(--atlas-sidebar-width) 6px minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
   min-height: 0;
   height: 100%;
   width: 100%;
+}
+.sidebar-head[hidden],
+.body.collapsed .atlas-sidebar,
+.body.collapsed .sidebar-resizer {
+  display: none;
+}
+.body.collapsed {
+  grid-template-columns: minmax(0, 1fr);
+}
+@container (max-width:690px) {
+  .body:not(.collapsed) {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 56fr) minmax(0, 44fr);
+  }
+  .body .frame {
+    grid-row: 1;
+  }
+  .body .atlas-sidebar {
+    border-top: 1px solid #405047;
+  }
+  .body .sidebar-resizer,
+  .body .sidebar-foot {
+    display: none;
+  }
+}
+.key-reading {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: #f4dbb5;
+  font-variant-numeric: tabular-nums;
 }
 .sidebar-resizer {
   width: 6px;
@@ -2905,30 +4483,75 @@ onDestroy(() => {
   background: #15211d;
   font: 12px/1.4 system-ui;
 }
+.theme-key {
+  display: grid;
+  gap: 9px;
+  margin: 12px 0;
+  font-size: 12px;
+  line-height: 1.35;
+}
+.key-classes {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: 6px;
+}
+.key-classes span {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.theme-chip,
+.theme-key i {
+  display: inline-block;
+  width: 12px;
+  height: 12px;
+  flex: none;
+  border-radius: 2px;
+  box-shadow: inset 0 0 0 1px #0002;
+}
+.theme-chip {
+  margin-right: 6px;
+  vertical-align: middle;
+}
+.key-stops {
+  display: flex;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+.key-stops span {
+  flex: 1;
+  min-width: 0;
+  font-size: 11px;
+}
+.key-stops i {
+  display: block;
+  width: 100%;
+  border-radius: 0;
+  margin-bottom: 4px;
+}
+.sea-scale {
+  display: grid;
+  grid-template-columns: 31.25% 31.25% 1fr auto;
+  margin: 8px 12px;
+  font-size: 11px;
+  padding-top: 12px;
+  background: linear-gradient(to right in srgb-linear, #2f4197, #2aa7a6 31.25%, #e6cd70 62.5%, #bc392d) top / 100% 8px
+    no-repeat;
+}
+.sea-scale span:nth-child(2),
+.sea-scale span:nth-child(3) {
+  justify-self: start;
+  transform: translateX(-50%);
+}
 .sidebar-head {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  margin: -10px -12px 10px;
   gap: 10px;
   padding: 12px 12px 10px;
   border-bottom: 1px solid rgb(255 255 255 / 8%);
   background: #1b2822;
 }
-.sidebar-brand {
-  display: grid;
-  gap: 1px;
-}
-.sidebar-brand span {
-  font-size: 10px;
-  font-weight: 700;
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
-  color: #d5ab6c;
-}
-.sidebar-brand strong {
-  font-size: 14px;
-  font-weight: 700;
-  letter-spacing: -0.01em;
-}
-.style-field,
 .atlas-sidebar label,
 .time-row label {
   display: grid;
@@ -2960,6 +4583,7 @@ onDestroy(() => {
 }
 .atlas-sidebar select,
 .atlas-sidebar input[type="number"] {
+  min-width: 0;
   border: 1px solid var(--theme-neutral-border-strong, #405047);
   border-radius: 7px;
   padding: 7px 8px;
@@ -2970,94 +4594,95 @@ onDestroy(() => {
   letter-spacing: 0;
   font-weight: 500;
 }
-.epoch-card {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) 5.6em;
-  gap: 6px 8px;
-  align-items: center;
-  padding: 8px;
-  border: 1px solid rgb(255 255 255 / 8%);
-  border-radius: 10px;
-  background: rgb(0 0 0 / 18%);
-}
-.epoch-copy {
-  grid-column: 1 / -1;
+.tool-strip {
   display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 8px;
-}
-.epoch-copy span {
-  font-size: 10px;
-  font-weight: 700;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-  color: #b8c8bc;
-}
-.epoch-copy strong {
-  font-size: 11px;
-  font-weight: 600;
-  color: #edf2ec;
-}
-.epoch-card input[type="range"] {
-  width: 100%;
-  accent-color: #d5ab6c;
-}
-.epoch-year {
-  width: 100%;
-  border: 1px solid var(--theme-neutral-border-strong, #405047);
-  border-radius: 6px;
-  padding: 4px 5px;
-  background: #0f1a16;
-  color: #edf2ec;
-  font: 12px system-ui;
-  font-variant-numeric: tabular-nums;
-  text-align: right;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  background: #1b2822;
+  padding: 5px 8px;
+  border-bottom: 1px solid #36483f;
 }
 .sidebar-tabs {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  display: flex;
+  flex-wrap: wrap;
   gap: 2px;
-  padding: 8px 8px 0;
-  background: #1b2822;
 }
-.sidebar-tabs button {
+.tool-strip button {
   position: relative;
-  display: grid;
-  justify-items: center;
-  gap: 3px;
-  min-height: 44px;
-  padding: 6px 4px 7px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-height: 32px;
+  padding: 4px 9px;
   border: 0;
-  border-radius: 9px 9px 0 0;
+  border-radius: 6px;
   background: transparent;
-  color: #aebdb1;
-  font: 650 10px/1.1 system-ui;
-  letter-spacing: 0.02em;
+  color: #c1cfc5;
+  font: 600 12px/1.3 system-ui;
 }
-.sidebar-tabs button:hover {
+.tool-strip .toggle-controls {
+  background: #304139;
+  color: #edf2ec;
+}
+.tool-strip .view-summary {
+  margin-left: auto;
+  font-weight: 500;
+  min-height: 24px;
+  overflow-wrap: anywhere;
+}
+@container (max-width: 810px) {
+  .tool-strip {
+    gap: 2px;
+  }
+  .tool-strip .view-summary {
+    font-size: 11px;
+    min-height: 20px;
+    padding: 2px 6px;
+  }
+  .sidebar-tabs button {
+    padding: 4px 6px;
+  }
+}
+@container (max-width: 490px) {
+  .tool-strip .view-summary {
+    flex-basis: 100%;
+    justify-content: flex-start;
+  }
+  .sidebar-tabs {
+    flex: 1;
+    justify-content: space-evenly;
+  }
+  .sidebar-tabs button {
+    font-size: 11px;
+    padding: 4px 3px;
+  }
+  .sidebar-tabs button :global(svg),
+  .sidebar-tabs button em {
+    display: none;
+  }
+}
+.tool-strip button:hover {
   color: #edf2ec;
   background: rgb(255 255 255 / 5%);
 }
 .sidebar-tabs button.active {
   background: #15211d;
   color: #edf2ec;
-  box-shadow: inset 0 2px 0 #d5ab6c;
+  box-shadow: inset 0 -2px 0 #d5ab6c;
 }
 .sidebar-tabs button.dirty::after {
   content: "";
   position: absolute;
-  top: 6px;
-  right: 8px;
+  top: 1px;
+  right: 1px;
   width: 6px;
   height: 6px;
   border-radius: 50%;
   background: #d5ab6c;
 }
 .sidebar-tabs em {
-  position: absolute;
-  top: 4px;
-  right: 6px;
   min-width: 14px;
   height: 14px;
   padding: 0 4px;
@@ -3076,51 +4701,10 @@ onDestroy(() => {
   background: #15211d;
 }
 .sidebar-pane,
-.find-pane,
 .inspect-pane {
   display: grid;
   gap: 12px;
   align-content: start;
-}
-.find-topics {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 6px;
-}
-.find-topics button {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  min-height: 32px;
-  padding: 4px 8px;
-  border: 1px solid var(--theme-neutral-border-strong, #405047);
-  border-radius: 8px;
-  background: #0f1a16;
-  color: #aebdb1;
-  font: 650 11px/1.1 system-ui;
-  cursor: pointer;
-  transition:
-    background 180ms ease,
-    border-color 180ms ease,
-    color 180ms ease;
-}
-.find-topics button.active {
-  border-color: #d5ab6c;
-  background: rgb(213 171 108 / 16%);
-  color: #edf2ec;
-}
-.find-topics em {
-  min-width: 14px;
-  height: 14px;
-  padding: 0 4px;
-  border-radius: 999px;
-  background: #d5ab6c;
-  color: #1b2822;
-  font: 700 9px/14px system-ui;
-  font-style: normal;
-  font-variant-numeric: tabular-nums;
 }
 .pane-empty {
   margin: 0;
@@ -3162,6 +4746,10 @@ onDestroy(() => {
 .place p {
   margin: 0;
 }
+.flow-arrow {
+  display: inline-block;
+  font-weight: 700;
+}
 .place-summary > div {
   display: grid;
   grid-template-columns: 7.2em minmax(0, 1fr);
@@ -3169,6 +4757,7 @@ onDestroy(() => {
   align-items: baseline;
 }
 .place dt {
+  overflow-wrap: anywhere;
   color: var(--theme-neutral-text-muted, #aebdb1);
   font-weight: 500;
 }
@@ -3190,15 +4779,41 @@ onDestroy(() => {
   position: relative;
   display: flex;
   min-width: 0;
-  min-height: 360px;
-  height: 100%;
+  min-height: 0;
+  container-type: inline-size;
+  flex-direction: column;
   background: #0d1b2a;
+}
+.map-space {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+.route-centre {
+  left: 50%;
+  top: 50%;
+  background: radial-gradient(circle, #fff 1px, #172920 2px, transparent 3px);
+}
+.route-centre,
+.spot-marker {
+  position: absolute;
+  pointer-events: none;
+  transform: translate(-50%, -50%);
+  width: 12px;
+  height: 12px;
+  border: 2px solid white;
+  border-radius: 50%;
+  box-shadow:
+    0 0 0 2px #172920,
+    inset 0 0 0 1px #172920;
 }
 .pick-overlay {
   position: absolute;
   z-index: 2;
   display: grid;
   gap: 4px;
+  box-sizing: border-box;
   max-width: min(280px, calc(100% - 24px));
   padding: 8px 30px 8px 10px;
   border: 1px solid var(--theme-neutral-border-strong, #405047);
@@ -3207,6 +4822,8 @@ onDestroy(() => {
   color: #edf2ec;
   font: 12px/1.4 system-ui;
   box-shadow: 0 8px 24px rgb(0 0 0 / 45%);
+  max-height: calc(100% - 24px);
+  overflow: auto;
   transform: translate(12px, -50%);
 }
 .pick-close {
@@ -3223,6 +4840,26 @@ onDestroy(() => {
 .pick-overlay.flip {
   transform: translate(calc(-100% - 12px), -50%);
 }
+@container (max-width:610px) {
+  .map-space :global(.map-link-panel) {
+    top: 8px;
+    max-height: calc(100% - 16px);
+  }
+  .map-space :global(.pan-pad) {
+    display: none;
+  }
+  .frame .pick-overlay {
+    position: relative;
+    left: auto !important;
+    top: auto !important;
+    transform: none;
+    max-width: 100%;
+    max-height: 40%;
+    overflow: auto;
+    border-radius: 0;
+    box-shadow: none;
+  }
+}
 .pick-overlay span {
   color: #b8c8bc;
 }
@@ -3236,17 +4873,30 @@ onDestroy(() => {
 .pick-arming {
   position: absolute;
   z-index: 2;
-  bottom: 12px;
+  top: 12px;
   left: 50%;
   transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  width: max-content;
+  max-width: calc(100% - 24px);
+  box-sizing: border-box;
   margin: 0;
-  padding: 6px 12px;
-  border: 1px solid var(--theme-neutral-border-strong, #405047);
-  border-radius: 999px;
+  padding: 6px 10px;
+  border: 1px solid #738478;
+  border-radius: 10px;
   background: #1b2822f2;
   color: #edf2ec;
   font: 12px/1.4 system-ui;
-  white-space: nowrap;
+}
+.pick-arming span {
+  flex: 1 1 auto;
+  overflow-wrap: anywhere;
+}
+.pick-arming strong {
+  color: #efc688;
 }
 .place-backdrop {
   position: fixed;
@@ -3443,25 +5093,36 @@ button {
 .error,
 .stale {
   position: absolute;
-  z-index: 1;
+  z-index: 4;
+  inset: 12px auto auto 12px;
+  box-sizing: border-box;
   margin: 0;
-  padding: 8px 12px;
-  font: 12px/1.4 system-ui;
-  pointer-events: none;
+  padding: 12px 14px;
+  border: 1px solid #6c7267;
+  border-radius: 10px;
+  background: #192722f7;
+  box-shadow: 0 6px 20px rgb(0 0 0 / 30%);
+  font: 12px/1.45 system-ui;
+  color: #edf2ec;
+  overflow-wrap: anywhere;
   display: grid;
   gap: 4px;
   max-width: min(420px, calc(100% - 24px));
+  max-height: calc(100% - 24px);
+  overflow: auto;
 }
 .error button,
 .stale button {
-  pointer-events: auto;
+  margin-top: 4px;
   justify-self: start;
+  background: #e2bc84;
+  color: #17281e;
 }
-.error {
-  color: #f5a49c;
+.error strong {
+  color: #ffb6ae;
 }
-.stale {
-  color: var(--theme-warning-text, #d5ab6c);
+.stale strong {
+  color: #efd198;
 }
 .error code,
 .stale code {

@@ -1,5 +1,6 @@
 <script lang="ts">
-import { messages } from "$lib/i18n";
+import { displayLanguage, messages } from "$lib/i18n";
+import { ui } from "$lib/i18n/ui";
 import type { Entity, EntityTypeColor, IconRef } from "$lib/project/client";
 import type { WorkspaceSection } from "$lib/modules/workspace";
 import EntityGlyph from "$lib/entity-colors/EntityGlyph.svelte";
@@ -77,7 +78,7 @@ function sectionIcon(section: WorkspaceSection) {
       <p>{$messages.workspace.homeDescription}</p>
     </div>
     <div class="project-home-actions">
-      {#if workspaces.length > 0}
+      {#if workspaces.length > 0 && (activeEntityCount || recents.length)}
         <button type="button" class="primary-button" onclick={onNewEntry}
           ><Plus size={14} strokeWidth={1.8} aria-hidden="true" /> {$messages.workspace.newEntry}</button>
       {/if}
@@ -88,18 +89,53 @@ function sectionIcon(section: WorkspaceSection) {
     </div>
   </div>
 
+  {#if recents.length}
+    <section class="project-home-section" aria-labelledby="recent-work-title">
+      <div class="project-home-section-heading">
+        <div>
+          <span class="panel-kicker">{$messages.workspace.continueWork}</span>
+          <h2 id="recent-work-title">{$messages.workspace.recentlyUpdated}</h2>
+        </div>
+        <small>{$messages.workspace.allWorkspaces}</small>
+      </div>
+      <div class="project-home-recents">
+        {#each recents as recent}
+          <button type="button" class="project-home-recent" onclick={() => onOpenEntity(recent.entity)}>
+            <EntityGlyph
+              icon={recent.icon}
+              iconColor={recent.iconColor}
+              pluginId={recent.pluginId}
+              size={14}
+              box={30} />
+            <span>
+              <strong>{recent.entity.name}</strong>
+              <small>{recent.typeLabel} · {recent.updatedLabel}</small>
+            </span>
+            <Clock3 class="project-home-card-icon" size={14} strokeWidth={1.8} aria-hidden="true" />
+          </button>
+        {/each}
+      </div>
+    </section>
+  {:else if workspaces.length && !activeEntityCount}
+    <div class="project-home-empty">
+      <strong>{$ui("Create your first entry")}</strong>
+      <p>{$ui("Choose a template to start writing or building your world.")}</p>
+      <button type="button" class="primary-button" onclick={onNewEntry}>{$ui("New entry")}</button>
+    </div>
+  {/if}
+
   <div class="project-home-stats" aria-label={$messages.workspace.projectSummary}>
     <div>
       <strong>{activeEntityCount}</strong>
-      <span>{$messages.workspace.activeEntries}</span>
+      <span>{$displayLanguage === "en" ? (activeEntityCount === 1 ? "active entry" : "active entries") : $messages.workspace.activeEntries}</span>
     </div>
     <div>
       <strong>{workspaces.length}</strong>
-      <span>{$messages.workspace.enabledWorkspaces}</span>
+      <span>{$displayLanguage === "en" ? (workspaces.length === 1 ? "enabled workspace" : "enabled workspaces") : $messages.workspace.enabledWorkspaces}</span>
     </div>
     <div class:attention={snapshotChangeCount > 0}>
       <strong>{snapshotChangeCount}</strong>
-      <span>{$messages.workspace.snapshotReady}</span>
+      <span>{$displayLanguage === "en" ? (snapshotChangeCount === 1 ? "snapshot-ready change" : "snapshot-ready changes") : $messages.workspace.snapshotReady}</span>
     </div>
   </div>
 
@@ -130,40 +166,6 @@ function sectionIcon(section: WorkspaceSection) {
             </span>
             <span class="project-home-workspace-count">{workspace.count}</span>
             <ChevronRight class="project-home-card-icon" size={15} strokeWidth={1.8} aria-hidden="true" />
-          </button>
-        {/each}
-      </div>
-    {/if}
-  </section>
-
-  <section class="project-home-section" aria-labelledby="recent-work-title">
-    <div class="project-home-section-heading">
-      <div>
-        <span class="panel-kicker">{$messages.workspace.continueWork}</span>
-        <h2 id="recent-work-title">{$messages.workspace.recentlyUpdated}</h2>
-      </div>
-      <small>{$messages.workspace.allWorkspaces}</small>
-    </div>
-    {#if recents.length === 0}
-      <div class="project-home-empty">
-        <strong>{$messages.workspace.firstEntry}</strong>
-        <p>{$messages.workspace.firstEntryHint}</p>
-      </div>
-    {:else}
-      <div class="project-home-recents">
-        {#each recents as recent}
-          <button type="button" class="project-home-recent" onclick={() => onOpenEntity(recent.entity)}>
-            <EntityGlyph
-              icon={recent.icon}
-              iconColor={recent.iconColor}
-              pluginId={recent.pluginId}
-              size={14}
-              box={30} />
-            <span>
-              <strong>{recent.entity.name}</strong>
-              <small>{recent.typeLabel} · {recent.updatedLabel}</small>
-            </span>
-            <Clock3 class="project-home-card-icon" size={14} strokeWidth={1.8} aria-hidden="true" />
           </button>
         {/each}
       </div>

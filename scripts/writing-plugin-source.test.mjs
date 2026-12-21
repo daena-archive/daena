@@ -16,6 +16,11 @@ import {
   pickWritingManifest,
   writingShortcutForKey,
 } from "../packages/modules/writing/src/plugin-protocol.ts";
+import {
+  WRITING_HELD_TEXT_MESSAGE,
+  decideWritingLoad,
+  revisionAfterSaved,
+} from "../packages/modules/writing/src/load-rule.ts";
 import { entityIdsInMarkdown, loadWritingDocument } from "../packages/modules/writing/src/document-source.ts";
 import {
   MAX_WRITING_AI_LABEL_LENGTH,
@@ -141,6 +146,11 @@ assert.deepEqual(parseWritingHostMessage({ type: "writing.flush", requestId: "f-
 });
 assert.equal(parseWritingHostMessage({ type: "writing.flush", requestId: "" }), null);
 assert.equal(parseWritingHostMessage({ type: "writing.flush" }), null);
+const labelUpdate = { type: "writing.reference", token: "load", id: "e-1", name: "Mira", deleted: true };
+assert.deepEqual(parseWritingHostMessage(labelUpdate), labelUpdate);
+assert.equal(parseWritingHostMessage({ ...labelUpdate, token: "" }), null);
+assert.equal(parseWritingHostMessage({ ...labelUpdate, deleted: "no" }), null);
+assert.deepEqual(parseWritingHostMessage({ type: "writing.focus" }), { type: "writing.focus" });
 assert.deepEqual(parseWritingHostMessage({ type: "writing.saved", entityId: "e1", revision: "r2" }), {
   type: "writing.saved",
   entityId: "e1",
@@ -570,6 +580,7 @@ assert.equal(isWritingConflictAction("merge"), false);
       },
       onError: (cause) => (overrides.errors ?? []).push(cause),
       onPending: (waiting) => pending.push(waiting),
+      now: overrides.now,
       setTimer: clock.setTimer,
       clearTimer: clock.clearTimer,
     });
@@ -577,6 +588,17 @@ assert.equal(isWritingConflictAction("merge"), false);
   };
 
   assert.equal(WRITING_DRAFT_IDLE_MS, 500);
+  {
+    let now = 0;
+    const { sync, clock, sent } = make({ now: () => now });
+    for (; now <= 800; now += 200) sync.change("e1", "t1", String(now));
+    assert.deepEqual(clock.pendingDelays(), [200], "a continuous burst reaches the shell within one second");
+    await clock.fire();
+    assert.equal(sent[0].draft.text, "800");
+    sync.change("e1", "t1", "new burst");
+    assert.deepEqual(clock.pendingDelays(), [WRITING_DRAFT_IDLE_MS]);
+    sync.dispose();
+  }
   // Changes coalesce: the idle timer restarts and only the last text is published, tagged with its load.
   {
     const { sync, clock, sent, pending } = make();
@@ -727,6 +749,13 @@ assert.deepEqual(
   ),
   ["id-1", "a b"],
 );
+assert.deepEqual(
+  entityIdsInMarkdown(
+    "Read [[Departure]](id-2), [again](daena://entity/id-2), [[]](id-3), [[wiki]], [[web]](https://example.com).",
+  ),
+  ["id-2", "id-3"],
+  "references still resolve after the editor saves imported links in native syntax",
+);
 assert.deepEqual(entityIdsInMarkdown("No links, only [web](https://example.com)."), []);
 assert.deepEqual(entityIdsInMarkdown("[bad](daena://entity/%E0%A4%A)"), [], "a malformed escape is skipped");
 
@@ -825,6 +854,11 @@ assert.deepEqual(entityIdsInMarkdown("[bad](daena://entity/%E0%A4%A)"), [], "a m
   const workspace = fs.readFileSync("packages/modules/writing/src/WritingWorkspace.svelte", "utf8");
   assert.match(workspace, /border-bottom: 0;/, "the panel runs flush to the window's bottom edge");
   assert.match(workspace, /case "writing\.load"/);
+  assert.match(
+    workspace,
+    /\{#key source\}\s+<MarkdownArticle/,
+    "following an entity link replaces the previous article",
+  );
   assert.match(workspace, /<RichTextEditor/, "the webview edits with the shared rich-text editor");
   assert.match(workspace, /case "writing\.flush"/);
   assert.match(workspace, /chooseConflict\("reload"\)/);
@@ -905,7 +939,11 @@ assert.deepEqual(entityIdsInMarkdown("[bad](daena://entity/%E0%A4%A)"), [], "a m
   }
   assert.match(dialog, /AiProposalPreview/, "the shared proposal preview");
   assert.match(dialog, /event\.key !== "Escape"[\s\S]*?if \(!busy\) close\(\);/, "Escape closes unless a request runs");
-  assert.match(dialog, /onDestroy\(\(\) => active\?\.dispose\(\)\)/, "unmounting stops the request");
+  assert.match(
+    dialog,
+    /onDestroy\(\(\) => \{\s*abortStart = true;\s*active\?\.dispose\(\);/,
+    "unmounting stops both pending starts and active requests",
+  );
   assert.match(dialog, /startAiRun\(/);
   assert.doesNotMatch(dialog + workspace, /@tauri-apps|__TAURI|\blisten\(|ai-stream/, "no shell events in the webview");
   for (const file of ["ai-flow.ts", "ai-run.ts"]) {
@@ -950,17 +988,24 @@ assert.deepEqual(entityIdsInMarkdown("[bad](daena://entity/%E0%A4%A)"), [], "a m
   assert.equal(aiCanStart("generate", "", "Write a haiku."), true);
   assert.deepEqual(aiActionRequest([{ id: "mine" }], "mine", "", "", "ctx"), generate("ctx"), "a user's own template");
   assert.deepEqual(aiActionRequest([], "unknown", "x", "x", "ctx"), rewrite("x", "x"));
-  for (const source of [
-    fs.readFileSync("src/routes/+page.svelte", "utf8"),
-    fs.readFileSync("packages/modules/writing/src/WritingWorkspace.svelte", "utf8"),
-  ]) {
-    const open = source.slice(source.indexOf("function openAiAction"), source.indexOf("function openAiAction") + 600);
-    assert.match(
-      open,
-      /aiActionRequest\((aiPromptTemplates|aiState\.templates), action, markdown, plainText, context\)/,
-    );
-    assert.doesNotMatch(open, /action === "generate"/, "the mode comes from the shared rule");
-  }
+  const workspace = fs.readFileSync("packages/modules/writing/src/WritingWorkspace.svelte", "utf8");
+  const workspaceOpen = workspace.slice(
+    workspace.indexOf("function openAiAction"),
+    workspace.indexOf("function openAiAction") + 600,
+  );
+  assert.match(
+    workspaceOpen,
+    /aiActionRequest\((aiPromptTemplates|aiState\.templates), action, markdown, plainText, context\)/,
+  );
+  assert.doesNotMatch(workspaceOpen, /action === "generate"/, "the mode comes from the shared rule");
+  const shellStore = fs.readFileSync("src/lib/location/location-store.svelte.ts", "utf8");
+  const shellOpen = shellStore.slice(shellStore.indexOf("openAiAction ="), shellStore.indexOf("openAiAction =") + 700);
+  assert.match(
+    shellOpen,
+    /aiActionRequest\(this\.ctx\.aiPromptTemplates, action, markdown, plainText, context\)/,
+    "the shell editor uses the shared request",
+  );
+  assert.doesNotMatch(shellOpen, /action === "generate"/, "the mode comes from the shared rule");
 }
 
 // AI flow: what the webview asks the broker, mapped from the shell's own request.
@@ -1096,8 +1141,14 @@ assert.deepEqual(entityIdsInMarkdown("[bad](daena://entity/%E0%A4%A)"), [], "a m
   assert.match(validateAiProposal("- item"), /block-level Markdown/);
   assert.match(validateAiProposal("text <b>bold</b>"), /HTML markup/);
   const page = fs.readFileSync("src/routes/+page.svelte", "utf8");
-  assert.match(page, /import \{ validateAiProposal \} from "\$lib\/ai\/proposal"/, "the shell uses the shared rule");
+  const proposalStore = fs.readFileSync("src/lib/location/location-store.svelte.ts", "utf8");
+  assert.match(
+    proposalStore,
+    /import \{ validateAiProposal \} from "\$lib\/ai\/proposal"/,
+    "the shell uses the shared rule",
+  );
   assert.doesNotMatch(page, /function validateAiProposal/, "and no longer keeps its own copy");
+  assert.doesNotMatch(proposalStore, /function validateAiProposal/, "and no longer keeps its own copy");
 
   // Events: a poll repeats the buffer, so applied sequences are skipped; the stream builds the proposal.
   const event = (sequence, phase, extra = {}) => ({
@@ -1147,7 +1198,7 @@ assert.deepEqual(entityIdsInMarkdown("[bad](daena://entity/%E0%A4%A)"), [], "a m
       event(1, "cancelled", { output: "partial" }),
     ]);
     assert.equal(cancelled.phase, "cancelled");
-    assert.equal(cancelled.proposal, "partial");
+    assert.equal(cancelled.proposal, "");
     assert.equal(cancelled.error, "");
     const late = applyAiEvents(initialAiRunState(), [
       event(0, "delta", { delta: "part" }),
@@ -1187,7 +1238,7 @@ assert.deepEqual(entityIdsInMarkdown("[bad](daena://entity/%E0%A4%A)"), [], "a m
       event(1, "delta", { delta: "tail" }),
       event(2, "failed", { error: "boom" }),
     ]);
-    assert.equal(intact.proposal, "head tail", "without holes the partial text stays, as in the shell");
+    assert.equal(intact.proposal, "", "a failed request has no acceptable proposal");
   }
 }
 
@@ -1321,7 +1372,7 @@ assert.deepEqual(entityIdsInMarkdown("[bad](daena://entity/%E0%A4%A)"), [], "a m
     assert.equal(views.at(-1).phase, "running");
     await clock.fire();
     assert.equal(views.at(-1).phase, "cancelled");
-    assert.equal(views.at(-1).proposal, "Half");
+    assert.equal(views.at(-1).proposal, "");
     assert.equal(views.at(-1).cancelPending, false);
     assert.equal(clock.count(), 0);
     assert.equal(methods().at(-1), "ai.request.citations");
@@ -1418,6 +1469,92 @@ assert.deepEqual(entityIdsInMarkdown("[bad](daena://entity/%E0%A4%A)"), [], "a m
     assert.equal(methods().filter((method) => method === "ai.request.poll").length, WRITING_AI_MAX_POLL_FAILURES);
     assert.deepEqual(methods().slice(-2), ["ai.request.cancel", "ai.request.citations"], "and the request is stopped");
   }
+}
+
+// Keep rule (keep-alive slice 4): a load for the entity and revision the editor shows keeps the editor and its undo
+// history; any other load replaces it; text the shell has not received is never discarded by a load.
+{
+  const shown = { entityId: "e-1", shownRevision: "r-2" };
+  const decide = (current, unsent, entityId, revision) =>
+    decideWritingLoad({ current, unsent, incoming: { entityId, revision } });
+
+  // Same entity and revision: keep.
+  assert.deepEqual(decide(shown, false, "e-1", "r-2"), { action: "keep", republish: false });
+  // A different revision (the same manuscript edited in another tab, or an external edit): replace.
+  assert.deepEqual(decide(shown, false, "e-1", "r-3"), { action: "replace" });
+  // A different entity: replace.
+  assert.deepEqual(decide(shown, false, "e-2", "r-2"), { action: "replace" });
+  // Nothing shown yet: replace (the first load).
+  assert.deepEqual(decide(null, false, "e-1", "r-2"), { action: "replace" });
+  // Empty revisions (an entry without a document yet) are still compared, and match.
+  assert.deepEqual(decide({ entityId: "e-1", shownRevision: "" }, false, "e-1", ""), {
+    action: "keep",
+    republish: false,
+  });
+
+  // Unsent text, same entity and revision: keep the editor and publish the text again.
+  assert.deepEqual(decide(shown, true, "e-1", "r-2"), { action: "keep", republish: true });
+  // Unsent text, different revision or entity: keep the editor and report it. Never replace.
+  assert.deepEqual(decide(shown, true, "e-1", "r-3"), { action: "hold" });
+  assert.deepEqual(decide(shown, true, "e-2", "r-2"), { action: "hold" });
+  // Unsent text survives every path: no combination of entity and revision replaces an editor that holds it.
+  for (const entityId of ["e-1", "e-2"])
+    for (const revision of ["r-2", "r-3", ""])
+      assert.notEqual(decide(shown, true, entityId, revision).action, "replace", `${entityId}/${revision}`);
+
+  // writing.saved: the saved revision becomes the shown one when it is this entity's and nothing is unsent.
+  assert.equal(revisionAfterSaved(shown, { entityId: "e-1", revision: "r-3" }, false), "r-3");
+  assert.equal(revisionAfterSaved(shown, { entityId: "e-1", revision: "r-3" }, true), null, "unsent text: unchanged");
+  assert.equal(revisionAfterSaved(shown, { entityId: "e-2", revision: "r-3" }, false), null, "another entity");
+  assert.equal(revisionAfterSaved(null, { entityId: "e-1", revision: "r-3" }, false), null, "no editor");
+  // After a save the next load names the saved revision, so the editor is kept: undo survives the first autosave.
+  const savedRevision = revisionAfterSaved(shown, { entityId: "e-1", revision: "r-3" }, false);
+  assert.equal(decide({ ...shown, shownRevision: savedRevision }, false, "e-1", "r-3").action, "keep");
+  assert.match(WRITING_HELD_TEXT_MESSAGE, /not saved/);
+
+  // The component applies the rule: load-rule.ts decides, and only the replace path may reset the draft queue.
+  const workspace = fs.readFileSync("packages/modules/writing/src/WritingWorkspace.svelte", "utf8");
+  const part = (from, to) => workspace.slice(workspace.indexOf(from), workspace.indexOf(to));
+  assert.match(workspace, /from "\.\/load-rule\.ts"/);
+  const startLoad = part("function startLoad(", "function keepEditor(");
+  assert.match(startLoad, /decideWritingLoad\(\{/, "startLoad asks the rule");
+  assert.match(startLoad, /unsent: textWouldBeLost\(\)/, "unpublished editor changes and held text count as unsent");
+  assert.match(startLoad, /shownRevision: view\.shownRevision/);
+  assert.match(startLoad, /revision: message\.revision/, "the load's revision is what is compared");
+  assert.ok(
+    startLoad.indexOf('decision.action === "keep"') < startLoad.indexOf("sync.reset()") &&
+      startLoad.indexOf('decision.action === "hold"') < startLoad.indexOf("sync.reset()"),
+    "keep and hold return before the draft queue is reset",
+  );
+  assert.equal(workspace.split("sync.reset()").length, 2, "the draft queue is reset only by the replace path");
+  const keep = part("function keepEditor(", "function holdEditor(");
+  assert.doesNotMatch(keep, /sync\.reset\(|view = |closeAiDialog\(\)/, "keeping touches neither editor nor dialog");
+  assert.match(keep, /source\.token = message\.token;/, "the new load token is adopted");
+  assert.match(keep, /source\.placeholder = message\.placeholder;/);
+  assert.match(keep, /shellEditable = message\.editable;/);
+  assert.match(keep, /sync\.change\(source\.entityId, source\.token, source\.markdown\);\s*void sync\.publishNow\(\);/);
+  assert.match(keep, /const seq = \+\+loadSeq;/, "a load still in flight cannot replace the kept editor");
+  // An AI run the hide cancelled keeps its dialog, which shows the cancellation; the dialog follows the new token.
+  assert.match(keep, /if \(aiDialog\) aiDialog\.token = message\.token;/);
+  assert.match(keep, /if \(aiSnapshot\) aiSnapshot\.token = message\.token;/);
+  const hold = part("function holdEditor(", "async function refreshTitle(");
+  assert.match(hold, /heldText = true;/);
+  assert.match(hold, /saveError = WRITING_HELD_TEXT_MESSAGE;/, "reported through the save-error path");
+  assert.doesNotMatch(hold, /token|sync\.|view = /, "a held editor keeps its token and its text");
+  // Text typed while an entry loads is not lost to the editor swap.
+  const show = part("async function show(", "async function resolveMentions(");
+  assert.equal(show.split("textWouldBeLost()").length, 3, "both ways out of show() check for unsent text first");
+  // writing.saved stores the revision.
+  const savedCase = part('case "writing.saved"', 'case "writing.conflict"');
+  assert.match(savedCase, /revisionAfterSaved\(/);
+  assert.match(savedCase, /view\.shownRevision = revision;/);
+  assert.match(workspace, /shownRevision: message\.revision/, "an applied load sets the shown revision");
+  // Hide never resets the editor: the leave flush ran and suspend only hides, so the webview needs no hold message.
+  assert.doesNotMatch(
+    fs.readFileSync("packages/modules/writing/src/plugin-protocol.ts", "utf8"),
+    /writing\.hold|writing\.suspend/,
+    "no new Writing host message",
+  );
 }
 
 // Bundle markers: the committed bundle is the broker-only build of this entry.

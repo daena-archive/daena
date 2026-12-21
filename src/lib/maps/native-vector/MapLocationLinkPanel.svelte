@@ -1,4 +1,5 @@
 <script lang="ts">
+import { untrack } from "svelte";
 import { schemaLabels } from "$lib/i18n/manifest-copy";
 import { ui } from "$lib/i18n/ui";
 import {
@@ -12,6 +13,8 @@ import {
 } from "../../../../packages/plugin-sdk/src/maps";
 import { project, type Entity, type MapLocation, type MapPin } from "$lib/project/client";
 
+import { previewPins, sameAnchor, type LocationEdit, type ChangeLocation } from "../editor/location-commands";
+
 type CreateTypeOption = { value: string; label: string };
 
 let {
@@ -22,6 +25,8 @@ let {
   seedRole = "",
   onclose,
   onresnap,
+  linkEdits,
+  changeLocation,
   onlinked,
   onopen,
 }: {
@@ -32,6 +37,8 @@ let {
   seedRole?: string;
   onclose: () => void;
   onresnap: () => void;
+  linkEdits: LocationEdit[];
+  changeLocation: ChangeLocation;
   onlinked?: (entityId: string) => void;
   onopen?: (entityId: string) => void;
 } = $props();
@@ -48,22 +55,20 @@ let createType = $state("");
 let status = $state("");
 let busy = $state(false);
 let existing = $state<MapPin[]>([]);
-let pointX = $state("0.500");
-let pointY = $state("0.500");
+let pointX = $state<number | undefined>();
+let pointY = $state<number | undefined>();
+let confirmedX = $state("");
+let confirmedY = $state("");
 
-function pinMatchesAnchor(pin: MapPin, value: MapAnchor | null): boolean {
-  if (!value) return false;
-  const candidate = pin.anchor as MapAnchor | undefined;
-  if (value.kind === "provider-feature") {
-    return (
-      (candidate?.kind === "provider-feature" && candidate.featureId === value.featureId) ||
-      (pin.anchorKind === "provider-feature" && pin.featureId === value.featureId)
-    );
-  }
-  return candidate?.kind === value.kind && JSON.stringify(candidate) === JSON.stringify(value);
-}
-
-const contextualExisting = $derived(existing.filter((pin) => pinMatchesAnchor(pin, anchor)));
+const contextualExisting = $derived(
+  previewPins(mapId, existing, linkEdits).filter((pin) => sameAnchor(pin.anchor, anchor)),
+);
+const duplicate = $derived(
+  contextualExisting.some((pin) => pin.entityId === selectedEntityId && pin.role === (role.trim() || "story-location")),
+);
+const pendingCoordinates = $derived(
+  anchor?.kind !== "provider-feature" && (String(pointX ?? "") !== confirmedX || String(pointY ?? "") !== confirmedY),
+);
 
 function entityTypeLabel(entityType: string | null | undefined): string {
   return $schemaLabels.type(entityType);
@@ -114,14 +119,12 @@ function anchorPoint(value: MapAnchor | null): [number, number] | null {
 }
 
 function fillCoordinates(value: MapAnchor | null) {
-  const point = anchorPoint(value);
-  if (!point) {
-    pointX = "0.500";
-    pointY = "0.500";
-    return;
-  }
-  pointX = point[0].toFixed(3);
-  pointY = point[1].toFixed(3);
+  const [x, y] = anchorPoint(value) ?? [0.5, 0.5];
+  pointX = x;
+  pointY = y;
+  confirmedX = String(x);
+  confirmedY = String(y);
+  status = "";
 }
 
 function applyCoordinates() {
@@ -155,8 +158,11 @@ async function refreshEntities() {
   }
 }
 
+let pinRequest = 0;
 async function refreshExisting() {
-  existing = await project.listMapPins(mapId).catch(() => []);
+  const request = ++pinRequest;
+  const pins = await project.listMapPins(mapId).catch(() => null);
+  if (request === pinRequest && pins) existing = pins;
 }
 
 function buildLocation(label: string): MapLocation {
@@ -172,6 +178,7 @@ function buildLocation(label: string): MapLocation {
 }
 
 async function linkExisting() {
+  if (busy || pendingCoordinates || duplicate) return;
   if (!selectedEntityId) {
     status = $ui("Choose an entity");
     return;
@@ -184,9 +191,8 @@ async function linkExisting() {
   busy = true;
   status = "";
   try {
-    await project.upsertMapLocation(entity.id, buildLocation(entity.name));
-    await refreshExisting();
-    status = $ui("Linked");
+    await changeLocation(entity.id, buildLocation(entity.name));
+    status = $ui("Link added. Save the map to keep it.");
     onlinked?.(entity.id);
   } catch (cause) {
     status = cause instanceof Error ? cause.message : String(cause);
@@ -196,6 +202,7 @@ async function linkExisting() {
 }
 
 async function createAndLink() {
+  if (busy || pendingCoordinates) return;
   const name = createName.trim();
   if (!name) {
     status = $ui("Enter a name");
@@ -208,12 +215,23 @@ async function createAndLink() {
   busy = true;
   status = "";
   try {
+    const location = buildLocation(name);
     const created = await project.createEntity(name, createType);
-    await project.upsertMapLocation(created.id, buildLocation(created.name));
+    try {
+      await changeLocation(created.id, { ...location, label: created.name });
+    } catch (cause) {
+      createName = "";
+      mode = "existing";
+      search = created.name;
+      await refreshEntities();
+      selectedEntityId = created.id;
+      throw new Error(
+        `${created.name} was created. Retry the link from Existing. ${cause instanceof Error ? cause.message : String(cause)}`,
+      );
+    }
     createName = "";
     await refreshEntities();
-    await refreshExisting();
-    status = $ui("Created {0}", created.name);
+    status = $ui("Created {0}. Save the map to keep the link.", created.name);
     onlinked?.(created.id);
   } catch (cause) {
     status = cause instanceof Error ? cause.message : String(cause);
@@ -225,9 +243,8 @@ async function createAndLink() {
 async function unlink(pin: MapPin) {
   busy = true;
   try {
-    await project.unlinkMapLocation(pin.entityId, pin.id);
-    await refreshExisting();
-    status = $ui("Unlinked");
+    await changeLocation(pin.entityId, pin.id);
+    status = $ui("Link removed. Save the map to keep this change.");
     onlinked?.(pin.entityId);
   } catch (cause) {
     status = cause instanceof Error ? cause.message : String(cause);
@@ -279,6 +296,9 @@ $effect(() => {
 
 $effect(() => {
   void mapId;
+  void linkEdits;
+  // The last message belongs to the previous undo/redo state.
+  if (!untrack(() => busy)) status = "";
   void refreshExisting();
 });
 
@@ -309,11 +329,14 @@ $effect(() => {
   {#if !arming && anchor}
     {#if anchor.kind !== "provider-feature"}
       <div class="coords">
-        <label>{$ui("X")}<input type="number" min="0" max="1" step="0.001" bind:value={pointX} /></label>
-        <label>{$ui("Y")}<input type="number" min="0" max="1" step="0.001" bind:value={pointY} /></label>
+        <label>{$ui("X")}<input type="number" min="0" max="1" step="any" bind:value={pointX} /></label>
+        <label>{$ui("Y")}<input type="number" min="0" max="1" step="any" bind:value={pointY} /></label>
       </div>
       <div class="row">
         <button type="button" class="quiet" onclick={applyCoordinates}>{$ui("Apply coordinates")}</button>
+        {#if pendingCoordinates}<button type="button" class="quiet" onclick={() => fillCoordinates(anchor)}
+            >{$ui("Reset coordinates")}</button
+          >{/if}
         <button type="button" class="quiet" onclick={onresnap}>{$ui("Use map click")}</button>
       </div>
     {/if}
@@ -369,9 +392,10 @@ $effect(() => {
       <button
         type="button"
         class="primary"
-        disabled={busy || !anchor || !selectedEntityId}
+        disabled={busy || !anchor || !selectedEntityId || pendingCoordinates || duplicate}
         onclick={() => void linkExisting()}>{$ui("Link entity")}</button>
     {:else}
+      <p class="hint">{$ui("The new entry saves immediately. Undo and Discard affect its map link only.")}</p>
       <input
         type="text"
         placeholder={role === "lake"
@@ -399,11 +423,13 @@ $effect(() => {
       <button
         type="button"
         class="primary"
-        disabled={busy || !anchor || !createName.trim() || !createType}
+        disabled={busy || !anchor || pendingCoordinates || !createName.trim() || !createType}
         onclick={() => void createAndLink()}>{$ui("Create and link")}</button>
     {/if}
   {/if}
 
+  {#if pendingCoordinates && !status}<p role="status">{$ui("Apply or reset the coordinates before linking.")}</p>{/if}
+  {#if duplicate && mode === "existing"}<p role="status">{$ui("Already linked here with this role.")}</p>{/if}
   {#if status}<p class="status" role="status">{status}</p>{/if}
 </aside>
 

@@ -9,6 +9,7 @@ import type { Entity, Relationship } from "$lib/project/client";
 import type { CalendarDefinition } from "../../packages/modules/timeline/src/calendar";
 import {
   GREGORIAN_CALENDAR_ID,
+  reversedDateRange,
   isGregorianCalendarId,
   parseCalendarDate,
   serializeCalendarDate,
@@ -62,6 +63,8 @@ function metadataText(kind: "metadata" | "metadataOption" | "variant", key: stri
 const metadataFields = () => (definition?.metadataFields ?? []).map(field => ({
   ...field, label: metadataText("metadata", field.key, field.label),
 }));
+const sourceName = () =>
+  entities.find((entity) => entity.id === relationship.source_id)?.name ?? relationship.source_id;
 const targetEntity = () => entities.find((entity) => entity.id === relationship.target_id);
 const targetName = () => targetEntity()?.name ?? relationship.target_id;
 const titleId = () => `relationship-metadata-title-${relationship.id}`;
@@ -92,6 +95,7 @@ function setValue(key: string, value: unknown) {
   draft = { ...draft, [key]: value };
   const nextErrors = { ...fieldErrors };
   delete nextErrors[key];
+  if (key === "kind") delete nextErrors.customLabel;
   fieldErrors = nextErrors;
   saveError = "";
 }
@@ -172,6 +176,12 @@ async function submit() {
     if (message) errors[field.key] = message;
     if (!hasValue(next[field.key])) delete next[field.key];
   }
+  if (
+    next.kind === "custom" &&
+    metadataFields().some((field) => field.key === "customLabel") &&
+    !textValue("customLabel").trim()
+  )
+    errors.customLabel = "Enter a custom label.";
   if (Object.keys(errors).length > 0) {
     fieldErrors = errors;
     return;
@@ -243,12 +253,12 @@ onMount(() => {
     <header class="relationship-metadata-header">
       <div>
         <span class="relationship-metadata-kicker">{$ui("RELATIONSHIP DETAILS")}</span>
-        <h2 id={titleId()}>{$schemaLabels.relationship(relationship.relationship_type)}</h2>
-        <p>
+        <h2 id={titleId()}>
+          {$schemaLabels.relationship(relationship.relationship_type)} · {sourceName()}
           <span style="display:inline-flex;vertical-align:middle" aria-hidden="true"
             ><ArrowRight size={12} strokeWidth={1.8} /></span>
           {targetName()}
-        </p>
+        </h2>
       </div>
       <button
         type="button"
@@ -357,6 +367,9 @@ onMount(() => {
               >{/if}
           </div>
         {/each}
+        {#if reversedDateRange(draft.start, draft.end)}<p class="relationship-metadata-error" role="alert">
+            {$ui("The end date is earlier than the start date. Save only if this is intentional.")}
+          </p>{/if}
         {#if saveError}<p class="relationship-metadata-error" role="alert">{$nativeErrorText(saveError)}</p>{/if}
         <footer class="relationship-metadata-actions">
           <button type="button" class="relationship-metadata-secondary" onclick={onClose}>{$ui("Cancel")}</button>
@@ -408,11 +421,6 @@ h2 {
   margin: 4px 0 0;
   color: var(--ink);
   font: 700 21px/1.2 var(--font-display, Georgia, serif);
-}
-.relationship-metadata-header p {
-  margin: 5px 0 0;
-  color: var(--ink-soft);
-  font-size: 12px;
 }
 .relationship-metadata-close {
   width: 30px;

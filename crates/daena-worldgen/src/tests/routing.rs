@@ -2,7 +2,9 @@ use std::collections::VecDeque;
 
 use crate::grid::{CubeSphere, NONE};
 use crate::noise::{derive_seed, hash_u01, noise_on_sphere, SeedDomain};
-use crate::routing::{route, validate_routing, BasinBalance, RoutingScratch};
+use crate::routing::{
+    route, route_with_cancel, validate_routing, BasinBalance, DomainIndex, RoutingScratch,
+};
 
 fn terrain(n: u32, seed: u64, ocean_fraction: f64) -> (CubeSphere, Vec<f32>, Vec<u8>) {
     let grid = CubeSphere::new(n, 6_371_000.0).unwrap();
@@ -141,7 +143,8 @@ fn balance_closes_pits_and_zero_evap_closes_none() {
         &mut scratch,
         Some(&BasinBalance {
             runoff_m_yr: &runoff,
-            evap_m_yr: &dry,
+            lake_loss_m_yr: &dry,
+            ice_m_yr: &dry,
         }),
     );
     assert_eq!(zero.closed_basins, 0);
@@ -159,7 +162,8 @@ fn balance_closes_pits_and_zero_evap_closes_none() {
         &mut scratch,
         Some(&BasinBalance {
             runoff_m_yr: &trickle,
-            evap_m_yr: &wet_air,
+            lake_loss_m_yr: &wet_air,
+            ice_m_yr: &dry,
         }),
     );
     validate_routing(&scratch.receiver, &scratch.stack).unwrap();
@@ -181,6 +185,7 @@ fn bowl_stays_closed_until_runoff_exceeds_evaporation() {
     let mut scratch = RoutingScratch::new(n);
     let trickle = vec![1.0e-8f32; n];
     let arid = vec![1.0e6f32; n];
+    let none = vec![0.0f32; n];
     let shut = route(
         &grid,
         &h,
@@ -189,7 +194,8 @@ fn bowl_stays_closed_until_runoff_exceeds_evaporation() {
         &mut scratch,
         Some(&BasinBalance {
             runoff_m_yr: &trickle,
-            evap_m_yr: &arid,
+            lake_loss_m_yr: &arid,
+            ice_m_yr: &none,
         }),
     );
     validate_routing(&scratch.receiver, &scratch.stack).unwrap();
@@ -198,7 +204,6 @@ fn bowl_stays_closed_until_runoff_exceeds_evaporation() {
     assert!(shut.carved < shut.pits);
 
     let flood = vec![5.0f32; n];
-    let none = vec![0.0f32; n];
     let open = route(
         &grid,
         &h,
@@ -207,7 +212,8 @@ fn bowl_stays_closed_until_runoff_exceeds_evaporation() {
         &mut scratch,
         Some(&BasinBalance {
             runoff_m_yr: &flood,
-            evap_m_yr: &none,
+            lake_loss_m_yr: &none,
+            ice_m_yr: &none,
         }),
     );
     validate_routing(&scratch.receiver, &scratch.stack).unwrap();
@@ -242,4 +248,79 @@ fn bowl() -> (CubeSphere, Vec<f32>, Vec<u8>, u32) {
         .unwrap();
     h[pit] = -20.0;
     (grid, h, domain, pit as u32)
+}
+
+#[test]
+fn active_index_route_matches_full_route() {
+    let (grid, h, domain) = terrain(32, 11, 0.3);
+    let n = h.len();
+    let full_index = DomainIndex::full(n);
+    let mut full = RoutingScratch::with_index(&full_index);
+    route_with_cancel(
+        &grid,
+        &h,
+        &domain,
+        &full_index,
+        None,
+        &mut full,
+        None,
+        &|| false,
+    )
+    .unwrap();
+    let active_index = DomainIndex::active(&grid, &domain);
+    let active_elev: Vec<f32> = active_index
+        .cells()
+        .iter()
+        .map(|&cell| h[cell as usize])
+        .collect();
+    let mut active = RoutingScratch::with_index(&active_index);
+    route_with_cancel(
+        &grid,
+        &active_elev,
+        &domain,
+        &active_index,
+        None,
+        &mut active,
+        None,
+        &|| false,
+    )
+    .unwrap();
+    for (slot, &cell) in active_index.cells().iter().enumerate() {
+        let receiver = active_index.cell(active.receiver[slot] as usize);
+        assert_eq!(receiver, full.receiver[cell as usize], "receiver at {cell}");
+        assert_eq!(
+            active.area[slot], full.area[cell as usize],
+            "drainage at {cell}"
+        );
+    }
+}
+
+#[test]
+fn chunked_drainage_matches_whole_stack_order() {
+    use crate::routing::accumulate_with_weight;
+
+    let (grid, h, domain) = terrain(16, 7, 0.2);
+    let n = h.len();
+    let mut scratch = RoutingScratch::new(n);
+    scratch.parallel_min_cells = 0;
+    scratch.chunk_cells = 8;
+    route(&grid, &h, &domain, None, &mut scratch, None);
+
+    let mut expect = vec![0.0f64; n];
+    for (cell, slot) in expect.iter_mut().enumerate() {
+        *slot = grid.area_m2(cell as u32);
+    }
+    for idx in (0..scratch.stack.len()).rev() {
+        let c = scratch.stack[idx] as usize;
+        let r = scratch.receiver[c] as usize;
+        if r != c {
+            let add = expect[c];
+            expect[r] += add;
+        }
+    }
+
+    assert!(scratch.chunks.len() > 1, "chunks {}", scratch.chunks.len());
+    let index = crate::routing::DomainIndex::full(n);
+    accumulate_with_weight(&grid, &index, &mut scratch, &vec![1.0f32; n]);
+    assert_eq!(scratch.area, expect);
 }

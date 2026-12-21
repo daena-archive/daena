@@ -11,6 +11,8 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use rayon::prelude::*;
+mod monthly;
+pub use monthly::MonthlyGrid;
 
 /// Missing neighbour.
 pub const NONE: u32 = u32::MAX;
@@ -35,12 +37,15 @@ const AXIS_NEIGHBORS: [usize; 4] = [0, 2, 4, 6];
 struct GridTables {
     /// Steradians, one face, index `j * n + i`.
     area_sr: Vec<f64>,
-    /// Radians. Index `k * n * n + j * n + i`, valid for interior cells.
+    /// Interior distances in radians. A quadrant each for E and N,
+    /// then half a face for NE. Borders have independent tables.
     dist_rad: Vec<f32>,
     /// Global neighbour ids. Length `6 * (4n − 4)`.
     border_nb: Vec<[u32; 8]>,
     /// Radians. `0` where the neighbour is [`NONE`].
     border_dist: Vec<[f32; 8]>,
+    /// `tan` of each cell-centre angle along one face axis.
+    tan_centre: Vec<f64>,
 }
 
 fn cache() -> &'static Mutex<BTreeMap<u32, Arc<GridTables>>> {
@@ -48,15 +53,61 @@ fn cache() -> &'static Mutex<BTreeMap<u32, Arc<GridTables>>> {
     CACHE.get_or_init(|| Mutex::new(BTreeMap::new()))
 }
 
-fn tables_for(n: u32) -> Arc<GridTables> {
+/// Drop every cached grid table. Tests use this to force uncached builds.
+#[cfg(test)]
+pub(crate) fn clear_tables_cache() {
     let map = cache();
     let mut guard = map.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(existing) = guard.get(&n) {
-        return Arc::clone(existing);
+    guard.clear();
+}
+
+fn tables_for(n: u32) -> Arc<GridTables> {
+    let map = cache();
+    // Never hold the lock during `build_tables`: that work runs on the rayon
+    // pool, and a stolen job can call `CubeSphere::new` for another size.
+    let existing = {
+        let guard = map.lock().unwrap_or_else(|e| e.into_inner());
+        guard.get(&n).map(Arc::clone)
+    };
+    if let Some(existing) = existing {
+        return existing;
     }
     let built = Arc::new(build_tables(n));
-    guard.insert(n, Arc::clone(&built));
-    built
+    let mut guard = map.lock().unwrap_or_else(|e| e.into_inner());
+    // Another thread may have built the same size while we released the lock.
+    Arc::clone(guard.entry(n).or_insert(built))
+}
+
+/// A projected direction shared by grids of different resolutions.
+#[derive(Clone, Copy, Debug)]
+pub struct CubePoint {
+    face: u32,
+    u: f64,
+    v: f64,
+}
+
+impl From<[f64; 3]> for CubePoint {
+    #[inline]
+    fn from(p: [f64; 3]) -> Self {
+        let face = face_of(p);
+        let pn = dot(p, FACE_BASIS[face as usize][0]);
+        let pu = dot(p, FACE_BASIS[face as usize][1]);
+        let pv = dot(p, FACE_BASIS[face as usize][2]);
+        let inv = if pn.abs() < 1e-30 { 0.0 } else { 1.0 / pn };
+        let a = (pu * inv).atan();
+        let b = (pv * inv).atan();
+        Self {
+            face,
+            u: a / std::f64::consts::FRAC_PI_2 + 0.5,
+            v: b / std::f64::consts::FRAC_PI_2 + 0.5,
+        }
+    }
+}
+
+impl CubePoint {
+    fn coords(self, n: u32) -> (u32, f64, f64) {
+        (self.face, self.u * f64::from(n), self.v * f64::from(n))
+    }
 }
 
 /// Cube-sphere cell complex of resolution `n` (cells along one face edge).
@@ -120,17 +171,19 @@ impl CubeSphere {
     /// `(face, i, j)` of a cell id.
     #[inline]
     pub fn decode(&self, cell: u32) -> (u32, u32, u32) {
-        let face = cell / self.nn;
-        let rem = cell % self.nn;
-        let j = rem / self.n;
-        let i = rem % self.n;
-        (face, i, j)
+        // Every valid face size is a power of two. The low two groups
+        // of bits are the column and row, followed by the face number.
+        let bits = self.n.trailing_zeros();
+        let mask = self.n - 1;
+        (cell >> (2 * bits), cell & mask, (cell >> bits) & mask)
     }
 
     /// Unit vector of the cell centre.
     pub fn position(&self, cell: u32) -> [f64; 3] {
         let (face, i, j) = self.decode(cell);
-        unit_on_face(face, self.n, i, j)
+        let ta = self.tables.tan_centre[i as usize];
+        let tb = self.tables.tan_centre[j as usize];
+        unit_from_tangents(face, ta, tb)
     }
 
     /// `(latitude, longitude)` in radians. Latitude is `asin(z)`, longitude `atan2(y, x)`.
@@ -148,17 +201,7 @@ impl CubeSphere {
 
     /// Face and continuous coordinates where cell centres sit at integer + 0.5.
     pub fn face_coords(&self, p: [f64; 3]) -> (u32, f64, f64) {
-        let face = face_of(p);
-        let pn = dot(p, FACE_BASIS[face as usize][0]);
-        let pu = dot(p, FACE_BASIS[face as usize][1]);
-        let pv = dot(p, FACE_BASIS[face as usize][2]);
-        let inv = if pn.abs() < 1e-30 { 0.0 } else { 1.0 / pn };
-        let a = (pu * inv).atan();
-        let b = (pv * inv).atan();
-        let nf = self.n as f64;
-        let fi = (a / std::f64::consts::FRAC_PI_2 + 0.5) * nf;
-        let fj = (b / std::f64::consts::FRAC_PI_2 + 0.5) * nf;
-        (face, fi, fj)
+        CubePoint::from(p).coords(self.n)
     }
 
     /// Eight neighbours in order E, NE, N, NW, W, SW, S, SE. [`NONE`] if absent.
@@ -177,12 +220,50 @@ impl CubeSphere {
         }
     }
 
+    /// Four cells sharing an edge. At cube corners a diagonal can alias
+    /// an axis neighbour and claim its slot first in the eight-way list.
+    /// Resolve the axes independently to keep each exchange reciprocal.
+    pub fn edge_neighbors(&self, cell: u32) -> [u32; 4] {
+        let (face, i, j) = self.decode(cell);
+        if is_interior(self.n, i, j) {
+            return [cell + 1, cell + self.n, cell - 1, cell - self.n];
+        }
+        AXIS_NEIGHBORS
+            .map(|k| self.chart_cell(face, i as i32 + NEIGHBOR_DI[k], j as i32 + NEIGHBOR_DJ[k]))
+    }
+
     /// Great-circle distance in metres to neighbour `k`. `0` when the neighbour is absent.
     pub fn neighbor_distance(&self, cell: u32, k: usize) -> f32 {
+        assert!(k < 8, "neighbor index out of range");
         let (face, i, j) = self.decode(cell);
         let radians = if is_interior(self.n, i, j) {
-            let idx = k * self.nn as usize + (j * self.n + i) as usize;
-            self.tables.dist_rad[idx]
+            // Reflect either tangent and reverse endpoints without swapping
+            // axes. This preserves the arithmetic order of the dot product.
+            let last = self.n - 1;
+            let half = self.n / 2;
+            let index = match k {
+                0 | 4 => {
+                    let x = i - u32::from(k == 4);
+                    j.min(last - j) * half + x.min(last - 1 - x)
+                }
+                2 | 6 => {
+                    let y = j - u32::from(k == 6);
+                    self.nn / 4 + y.min(last - 1 - y) * half + i.min(last - i)
+                }
+                _ => {
+                    // Map the step to NE. A half-turn about the face
+                    // centre followed by reversal keeps the step NE.
+                    let x = if NEIGHBOR_DI[k] < 0 { last - i } else { i };
+                    let y = if NEIGHBOR_DJ[k] < 0 { last - j } else { j };
+                    let (x, y) = if y >= half {
+                        (last - 1 - x, last - 1 - y)
+                    } else {
+                        (x, y)
+                    };
+                    self.nn / 2 + y * self.n + x
+                }
+            };
+            self.tables.dist_rad[index as usize]
         } else {
             self.tables.border_dist[self.border_index(face, i, j)][k]
         };
@@ -191,8 +272,7 @@ impl CubeSphere {
 
     /// Cell area in square metres.
     pub fn area_m2(&self, cell: u32) -> f64 {
-        let (_face, i, j) = self.decode(cell);
-        let sr = self.tables.area_sr[(j * self.n + i) as usize];
+        let sr = self.tables.area_sr[(cell & (self.nn - 1)) as usize];
         sr * self.radius_m * self.radius_m
     }
 
@@ -233,6 +313,137 @@ impl CubeSphere {
     /// Nearest cell sample.
     pub fn sample_nearest(&self, field: &[f32], p: [f64; 3]) -> f32 {
         field[self.cell_at(p) as usize]
+    }
+
+    /// Bilinear cell ids and weights. Weights are non-negative and sum to 1.
+    /// A corner past the face edge is the cell across that edge.
+    pub fn bilinear_stencil(&self, p: impl Into<CubePoint>) -> ([u32; 4], [f64; 4]) {
+        let (face, fx, fy) = p.into().coords(self.n);
+        self.bilinear_stencil_at(face, fx, fy)
+    }
+
+    /// Catmull-Rom cell ids and weights on the face coordinates.
+    ///
+    /// Weights sum to 1 and may be negative, so a cell centre reproduces that
+    /// cell. Off-face taps use the same cross-edge cell as [`Self::sample_face`].
+    /// A tap that leaves through a cube corner does not exist: inside that
+    /// corner the stencil is bilinear, and it blends across the last cell
+    /// before the corner so the value and the slope stay continuous.
+    pub fn bicubic_stencil(&self, p: impl Into<CubePoint>) -> ([u32; 16], [f64; 16]) {
+        let (face, fx, fy) = p.into().coords(self.n);
+        let alpha = corner_bicubic_weight(fx, fy, self.n as f64);
+        if alpha <= 0.0 {
+            return pack_bilinear(self.bilinear_stencil_at(face, fx, fy));
+        }
+        let Some((mut cells, mut weights)) = self.bicubic_stencil_at(face, fx, fy) else {
+            return pack_bilinear(self.bilinear_stencil_at(face, fx, fy));
+        };
+        if alpha >= 1.0 {
+            return (cells, weights);
+        }
+        for weight in &mut weights {
+            *weight *= alpha;
+        }
+        let (bilinear_cells, bilinear_weights) = self.bilinear_stencil_at(face, fx, fy);
+        let remain = 1.0 - alpha;
+        for (cell, weight) in bilinear_cells.into_iter().zip(bilinear_weights) {
+            let add = weight * remain;
+            if add == 0.0 {
+                continue;
+            }
+            if let Some(slot) = cells.iter().position(|id| *id == cell) {
+                weights[slot] += add;
+            } else if let Some(slot) = weights.iter().position(|value| *value == 0.0) {
+                cells[slot] = cell;
+                weights[slot] = add;
+            } else {
+                weights[0] += add;
+            }
+        }
+        (cells, weights)
+    }
+
+    fn bilinear_stencil_at(&self, face: u32, fx: f64, fy: f64) -> ([u32; 4], [f64; 4]) {
+        let u = fx - 0.5;
+        let v = fy - 0.5;
+        let i0 = floor_i32(u);
+        let j0 = floor_i32(v);
+        let tx = u - f64::from(i0);
+        let ty = v - f64::from(j0);
+        let coords = [(i0, j0), (i0 + 1, j0), (i0, j0 + 1), (i0 + 1, j0 + 1)];
+        let mut weights = [
+            (1.0 - tx) * (1.0 - ty),
+            tx * (1.0 - ty),
+            (1.0 - tx) * ty,
+            tx * ty,
+        ];
+        let n = self.n as i32;
+        let mut cells = [0u32; 4];
+        let mut missing = 0.0;
+        for (slot, (i, j)) in coords.into_iter().enumerate() {
+            let i_out = !(0..n).contains(&i);
+            let j_out = !(0..n).contains(&j);
+            if i_out && j_out {
+                // Three faces meet here. There is no fourth cell, and a
+                // diagonal ghost is not continuous with the neighbouring chart.
+                missing += weights[slot];
+                weights[slot] = 0.0;
+            } else {
+                cells[slot] = self.chart_cell(face, i, j);
+            }
+        }
+        if missing > 0.0 {
+            let keep = 1.0 - missing;
+            if keep > 0.0 {
+                for weight in &mut weights {
+                    *weight /= keep;
+                }
+            }
+        }
+        (cells, weights)
+    }
+
+    fn bicubic_stencil_at(&self, face: u32, fx: f64, fy: f64) -> Option<([u32; 16], [f64; 16])> {
+        let u = fx - 0.5;
+        let v = fy - 0.5;
+        let iu = floor_i32(u);
+        let iv = floor_i32(v);
+        let tx = u - f64::from(iu);
+        let ty = v - f64::from(iv);
+        let wx = catmull_rom_weights(tx);
+        let wy = catmull_rom_weights(ty);
+        let mut cells = [0u32; 16];
+        let mut weights = [0.0; 16];
+        for jj in 0..4i32 {
+            for ii in 0..4i32 {
+                let id = self.bicubic_cell(face, iu - 1 + ii, iv - 1 + jj)?;
+                let slot = (jj * 4 + ii) as usize;
+                cells[slot] = id;
+                weights[slot] = wx[ii as usize] * wy[jj as usize];
+            }
+        }
+        Some((cells, weights))
+    }
+
+    fn chart_cell(&self, face: u32, i: i32, j: i32) -> u32 {
+        let n = self.n as i32;
+        if (0..n).contains(&i) && (0..n).contains(&j) {
+            self.id(face, i as u32, j as u32)
+        } else {
+            extrapolated_cell(self.n, face, i, j)
+        }
+    }
+
+    /// `None` when `(i, j)` leaves the face through a cube corner.
+    fn bicubic_cell(&self, face: u32, i: i32, j: i32) -> Option<u32> {
+        let n = self.n as i32;
+        let i_out = !(0..n).contains(&i);
+        let j_out = !(0..n).contains(&j);
+        if i_out && j_out {
+            None
+        } else {
+            Some(self.chart_cell(face, i, j))
+        }
     }
 
     /// Bilinear sample that ignores parents where `mask` is `0`.
@@ -277,14 +488,24 @@ impl CubeSphere {
     /// Face-local bilinear weights. A corner outside the face uses the cell
     /// [`extrapolated_cell`] would pick, shifted from that cell centre to the
     /// virtual node by a tangent gradient.
-    fn sample_chart(
+    pub(crate) fn sample_chart(
         &self,
         face: u32,
         fx: f64,
         fy: f64,
         value_at: &impl Fn(u32) -> Option<f64>,
     ) -> Option<f64> {
-        let n = self.n as i32;
+        self.sample_chart_with(face, fx, fy, value_at, None)
+    }
+
+    fn sample_chart_with(
+        &self,
+        face: u32,
+        fx: f64,
+        fy: f64,
+        value_at: &impl Fn(u32) -> Option<f64>,
+        halo: Option<&ChartHalo<'_>>,
+    ) -> Option<f64> {
         let u = fx - 0.5;
         let v = fy - 0.5;
         let i0f = u.floor();
@@ -305,7 +526,7 @@ impl CubeSphere {
             if weight == 0.0 {
                 continue;
             }
-            let Some(value) = self.chart_corner(face, i, j, n, value_at) else {
+            let Some(value) = self.chart_corner(face, i, j, value_at, halo) else {
                 continue;
             };
             acc += value * weight;
@@ -323,9 +544,10 @@ impl CubeSphere {
         face: u32,
         i: i32,
         j: i32,
-        n: i32,
         value_at: &impl Fn(u32) -> Option<f64>,
+        halo: Option<&ChartHalo<'_>>,
     ) -> Option<f64> {
+        let n = self.n as i32;
         if (0..n).contains(&i) && (0..n).contains(&j) {
             return value_at(self.id(face, i as u32, j as u32));
         }
@@ -335,83 +557,11 @@ impl CubeSphere {
         // neighbours. A masked anchor drops the corner. The shifted value is
         // clamped to the anchor neighbourhood's range (slope limiter), so a
         // sharp contrast across the edge cannot overshoot.
-        let anchor = extrapolated_cell(self.n, face, i, j);
-        let base = value_at(anchor)?;
-        let target = virtual_centre(self.n, face, i, j);
-        let shifted = base + self.tangent_step(anchor, target, base, value_at);
-        let (mut lo, mut hi) = (base, base);
-        for nb in self.neighbors(anchor) {
-            if nb == NONE {
-                continue;
-            }
-            if let Some(value) = value_at(nb) {
-                lo = lo.min(value);
-                hi = hi.max(value);
-            }
+        let make = || CornerFit::new(self, face, i, j);
+        match halo {
+            Some(cache) => cache.corner(face, i, j).get_or_init(make).sample(value_at),
+            None => make().sample(value_at),
         }
-        Some(shifted.clamp(lo, hi))
-    }
-
-    fn tangent_step(
-        &self,
-        anchor: u32,
-        target: [f64; 3],
-        base: f64,
-        value_at: &impl Fn(u32) -> Option<f64>,
-    ) -> f64 {
-        let centre = self.position(anchor);
-        let (east, north) = local_east_north(centre);
-        let mut a00 = 0.0;
-        let mut a01 = 0.0;
-        let mut a11 = 0.0;
-        let mut b0 = 0.0;
-        let mut b1 = 0.0;
-        for nb in self.neighbors(anchor) {
-            if nb == NONE {
-                continue;
-            }
-            let Some(value) = value_at(nb) else {
-                continue;
-            };
-            let pk = self.position(nb);
-            let dx = dot(
-                [pk[0] - centre[0], pk[1] - centre[1], pk[2] - centre[2]],
-                east,
-            );
-            let dy = dot(
-                [pk[0] - centre[0], pk[1] - centre[1], pk[2] - centre[2]],
-                north,
-            );
-            let dh = value - base;
-            a00 += dx * dx;
-            a01 += dx * dy;
-            a11 += dy * dy;
-            b0 += dx * dh;
-            b1 += dy * dh;
-        }
-        let det = a00 * a11 - a01 * a01;
-        if det.abs() < 1e-18 {
-            return 0.0;
-        }
-        let gx = (b0 * a11 - a01 * b1) / det;
-        let gy = (a00 * b1 - a01 * b0) / det;
-        let tx = dot(
-            [
-                target[0] - centre[0],
-                target[1] - centre[1],
-                target[2] - centre[2],
-            ],
-            east,
-        );
-        let ty = dot(
-            [
-                target[0] - centre[0],
-                target[1] - centre[1],
-                target[2] - centre[2],
-            ],
-            north,
-        );
-        gx * tx + gy * ty
     }
 
     fn border_index(&self, face: u32, i: u32, j: u32) -> usize {
@@ -557,6 +707,99 @@ impl CubeSphere {
     }
 }
 
+/// Cache the virtual one-cell border for repeated sweeps of changing
+/// fields. Only the geometry is shared, never the field or slope limits.
+pub(crate) struct ChartHalo<'a> {
+    grid: &'a CubeSphere,
+    corners: Vec<std::sync::OnceLock<CornerFit>>,
+}
+
+impl<'a> ChartHalo<'a> {
+    pub(crate) fn new(grid: &'a CubeSphere) -> Self {
+        let count = 6 * border_count(grid.n + 2);
+        Self {
+            grid,
+            corners: (0..count).map(|_| std::sync::OnceLock::new()).collect(),
+        }
+    }
+
+    fn corner(&self, face: u32, i: i32, j: i32) -> &std::sync::OnceLock<CornerFit> {
+        let n = self.grid.n + 2;
+        let slot = border_slot(n, (i + 1) as u32, (j + 1) as u32).unwrap();
+        &self.corners[(face * border_count(n) + slot) as usize]
+    }
+
+    pub(crate) fn sample(&self, field: &[f64], face: u32, fx: f64, fy: f64) -> f64 {
+        self.grid
+            .sample_chart_with(face, fx, fy, &|id| Some(field[id as usize]), Some(self))
+            .unwrap_or(0.0)
+    }
+}
+
+struct CornerFit {
+    anchor: u32,
+    neighbors: [u32; 8],
+    offsets: [[f64; 2]; 8],
+    target: [f64; 2],
+}
+
+impl CornerFit {
+    fn new(grid: &CubeSphere, face: u32, i: i32, j: i32) -> Self {
+        let anchor = extrapolated_cell(grid.n, face, i, j);
+        let centre = grid.position(anchor);
+        let (east, north) = local_east_north(centre);
+        let project = |p: [f64; 3]| {
+            let delta = [p[0] - centre[0], p[1] - centre[1], p[2] - centre[2]];
+            [dot(delta, east), dot(delta, north)]
+        };
+        let neighbors = grid.neighbors(anchor);
+        let offsets = neighbors.map(|nb| {
+            if nb == NONE {
+                [0.0; 2]
+            } else {
+                project(grid.position(nb))
+            }
+        });
+        let target = project(virtual_centre(grid.n, face, i, j));
+        Self {
+            anchor,
+            neighbors,
+            offsets,
+            target,
+        }
+    }
+
+    fn sample(&self, value_at: &impl Fn(u32) -> Option<f64>) -> Option<f64> {
+        let base = value_at(self.anchor)?;
+        let (mut lo, mut hi) = (base, base);
+        let (mut a00, mut a01, mut a11) = (0.0_f64, 0.0, 0.0);
+        let (mut b0, mut b1) = (0.0, 0.0);
+        for (k, &nb) in self.neighbors.iter().enumerate() {
+            if nb == NONE {
+                continue;
+            }
+            let Some(value) = value_at(nb) else { continue };
+            lo = lo.min(value);
+            hi = hi.max(value);
+            let [dx, dy] = self.offsets[k];
+            let dh = value - base;
+            a00 += dx * dx;
+            a01 += dx * dy;
+            a11 += dy * dy;
+            b0 += dx * dh;
+            b1 += dy * dh;
+        }
+        let det = a00 * a11 - a01 * a01;
+        if det.abs() < 1e-18 {
+            return Some(base);
+        }
+        let gx = (b0 * a11 - a01 * b1) / det;
+        let gy = (a00 * b1 - a01 * b0) / det;
+        let shifted = base + (gx * self.target[0] + gy * self.target[1]);
+        Some(shifted.clamp(lo, hi))
+    }
+}
+
 /// Bilinear (or cross-face) weights. `sample` is a dot with the field.
 pub(crate) enum ChartStencil {
     /// At most four cells. Unused slots have weight 0.
@@ -566,10 +809,32 @@ pub(crate) enum ChartStencil {
 }
 
 impl ChartStencil {
+    /// Check once before sampling many fields at the same position.
+    pub(crate) fn positive_quad(&self) -> Option<impl Fn(&[f32]) -> f64> {
+        let Self::Quad { cells, weights } = self else {
+            return None;
+        };
+        if !weights.iter().all(|w| *w > 0.) {
+            return None;
+        }
+        let [a, b, c, d] = cells.map(|i| i as usize);
+        let [wa, wb, wc, wd] = *weights;
+        Some(move |field: &[f32]| {
+            f64::from(field[a]) * wa
+                + f64::from(field[b]) * wb
+                + f64::from(field[c]) * wc
+                + f64::from(field[d]) * wd
+        })
+    }
+
     /// Weighted sum of `field`. A cross-face expansion can carry negative
     /// weights; that sum is clamped to the range of the stencil's cells so a
     /// sharp contrast next to a face edge cannot overshoot (slope limiter).
+    #[inline]
     pub(crate) fn sample(&self, field: &[f32]) -> f64 {
+        if let Some(sample) = self.positive_quad() {
+            return sample(field);
+        }
         match self {
             Self::Quad { cells, weights } => limited_sum(field, cells, weights),
             Self::Wide { cells, weights } => limited_sum(field, cells, weights),
@@ -621,25 +886,7 @@ pub fn upsample(
     parent_field: &[f32],
     child: &CubeSphere,
 ) -> Result<Vec<f32>, String> {
-    if child.n != parent.n * 2 {
-        return Err(format!(
-            "upsample requires child.n = 2 * parent.n ({} vs {})",
-            child.n, parent.n
-        ));
-    }
-    if parent_field.len() != parent.cell_count() {
-        return Err("upsample field length does not match parent grid".to_string());
-    }
-    let mut out = vec![0.0f32; child.cell_count()];
-    out.par_iter_mut().enumerate().for_each(|(cell, dest)| {
-        let (face, i, j) = child.decode(cell as u32);
-        let fx = (i as f64 + 0.5) / 2.0;
-        let fy = (j as f64 + 0.5) / 2.0;
-        *dest = parent
-            .sample_face(parent_field, None, face, fx, fy)
-            .unwrap_or(0.0);
-    });
-    Ok(out)
+    upsample_with_cancel(parent, parent_field, child, &|| false).map_err(cancel_error_text)
 }
 
 /// Area-weighted mean of the four children. `child.n` must be `2 * parent.n`.
@@ -648,31 +895,7 @@ pub fn downsample(
     field: &[f32],
     parent: &CubeSphere,
 ) -> Result<Vec<f32>, String> {
-    if child.n != parent.n * 2 {
-        return Err(format!(
-            "downsample requires child.n = 2 * parent.n ({} vs {})",
-            child.n, parent.n
-        ));
-    }
-    if field.len() != child.cell_count() {
-        return Err("downsample field length does not match child grid".to_string());
-    }
-    let mut out = vec![0.0f32; parent.cell_count()];
-    out.par_iter_mut().enumerate().for_each(|(cell, dest)| {
-        let mut wsum = 0.0f64;
-        let mut vsum = 0.0f64;
-        for kid in parent.child_ids(cell as u32) {
-            let area = child.area_m2(kid);
-            wsum += area;
-            vsum += area * f64::from(field[kid as usize]);
-        }
-        *dest = if wsum == 0.0 {
-            0.0
-        } else {
-            (vsum / wsum) as f32
-        };
-    });
-    Ok(out)
+    downsample_with_cancel(child, field, parent, &|| false).map_err(cancel_error_text)
 }
 
 /// Maximum of the four children. `child.n` must be `2 * parent.n`.
@@ -701,45 +924,158 @@ pub fn downsample_max(
     Ok(out)
 }
 
+/// Cells per resample chunk. These kernels are cheap per cell, so a large
+/// chunk keeps barriers few and the cancellation gap well under 100 ms.
+const RESAMPLE_CHUNK: usize = 4_194_304;
+
+/// Map a cancellation-aware error back to the public `String` form.
+fn cancel_error_text(error: crate::WorldError) -> String {
+    match error {
+        crate::WorldError::Internal(text) => text,
+        other => other.to_string(),
+    }
+}
+
 /// Resample `field` from `src` onto `dst`. Resolutions must differ by a power of two.
 /// Upsampling repeats bilinear doubling. Downsampling repeats the four-child mean.
 pub fn resample(src: &CubeSphere, field: &[f32], dst: &CubeSphere) -> Result<Vec<f32>, String> {
+    resample_with_cancel(src, field, dst, &|| false).map_err(cancel_error_text)
+}
+
+/// Resample with a cancellation check between fixed cell chunks.
+pub(crate) fn resample_with_cancel(
+    src: &CubeSphere,
+    field: &[f32],
+    dst: &CubeSphere,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<Vec<f32>, crate::WorldError> {
     if src.n == dst.n {
         if field.len() != src.cell_count() {
-            return Err("resample field length mismatch".to_string());
+            return Err(crate::WorldError::Internal(
+                "resample field length mismatch".to_string(),
+            ));
         }
         return Ok(field.to_vec());
     }
     if src.n > dst.n {
         if !src.n.is_multiple_of(dst.n) {
-            return Err("resample resolutions are not nested".to_string());
+            return Err(crate::WorldError::Internal(
+                "resample resolutions are not nested".to_string(),
+            ));
         }
         let mut cur_grid = src.clone();
         let mut cur = field.to_vec();
         while cur_grid.n > dst.n {
-            let next = CubeSphere::new(cur_grid.n / 2, cur_grid.radius_m)?;
-            cur = downsample(&cur_grid, &cur, &next)?;
+            let next = CubeSphere::new(cur_grid.n / 2, cur_grid.radius_m)
+                .map_err(crate::WorldError::Internal)?;
+            cur = downsample_with_cancel(&cur_grid, &cur, &next, cancelled)?;
             cur_grid = next;
         }
         Ok(cur)
     } else {
         if !dst.n.is_multiple_of(src.n) {
-            return Err("resample resolutions are not nested".to_string());
+            return Err(crate::WorldError::Internal(
+                "resample resolutions are not nested".to_string(),
+            ));
         }
         let mut cur_grid = src.clone();
         let mut cur = field.to_vec();
         while cur_grid.n < dst.n {
-            let next = CubeSphere::new(cur_grid.n * 2, cur_grid.radius_m)?;
-            cur = upsample(&cur_grid, &cur, &next)?;
+            let next = CubeSphere::new(cur_grid.n * 2, cur_grid.radius_m)
+                .map_err(crate::WorldError::Internal)?;
+            cur = upsample_with_cancel(&cur_grid, &cur, &next, cancelled)?;
             cur_grid = next;
         }
         Ok(cur)
     }
 }
 
-/// Axis neighbour slots: E, N, W, S.
-pub fn axis_neighbor_slots() -> [usize; 4] {
-    AXIS_NEIGHBORS
+fn upsample_with_cancel(
+    parent: &CubeSphere,
+    parent_field: &[f32],
+    child: &CubeSphere,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<Vec<f32>, crate::WorldError> {
+    if child.n != parent.n * 2 {
+        return Err(crate::WorldError::Internal(format!(
+            "upsample requires child.n = 2 * parent.n ({} vs {})",
+            child.n, parent.n
+        )));
+    }
+    if parent_field.len() != parent.cell_count() {
+        return Err(crate::WorldError::Internal(
+            "upsample field length does not match parent grid".to_string(),
+        ));
+    }
+    let n = child.cell_count();
+    let chunk = crate::scaled_chunk(RESAMPLE_CHUNK);
+    let mut out = vec![0.0f32; n];
+    for start in (0..n).step_by(chunk) {
+        if cancelled() {
+            return Err(crate::WorldError::Cancelled);
+        }
+        let end = (start + chunk).min(n);
+        out[start..end]
+            .par_iter_mut()
+            .enumerate()
+            .for_each(|(offset, dest)| {
+                let cell = start + offset;
+                let (face, i, j) = child.decode(cell as u32);
+                let fx = (i as f64 + 0.5) / 2.0;
+                let fy = (j as f64 + 0.5) / 2.0;
+                *dest = parent
+                    .sample_face(parent_field, None, face, fx, fy)
+                    .unwrap_or(0.0);
+            });
+    }
+    Ok(out)
+}
+
+fn downsample_with_cancel(
+    child: &CubeSphere,
+    field: &[f32],
+    parent: &CubeSphere,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<Vec<f32>, crate::WorldError> {
+    if child.n != parent.n * 2 {
+        return Err(crate::WorldError::Internal(format!(
+            "downsample requires child.n = 2 * parent.n ({} vs {})",
+            child.n, parent.n
+        )));
+    }
+    if field.len() != child.cell_count() {
+        return Err(crate::WorldError::Internal(
+            "downsample field length does not match child grid".to_string(),
+        ));
+    }
+    let n = parent.cell_count();
+    let chunk = crate::scaled_chunk(RESAMPLE_CHUNK);
+    let mut out = vec![0.0f32; n];
+    for start in (0..n).step_by(chunk) {
+        if cancelled() {
+            return Err(crate::WorldError::Cancelled);
+        }
+        let end = (start + chunk).min(n);
+        out[start..end]
+            .par_iter_mut()
+            .enumerate()
+            .for_each(|(offset, dest)| {
+                let cell = start + offset;
+                let mut wsum = 0.0f64;
+                let mut vsum = 0.0f64;
+                for kid in parent.child_ids(cell as u32) {
+                    let area = child.area_m2(kid);
+                    wsum += area;
+                    vsum += area * f64::from(field[kid as usize]);
+                }
+                *dest = if wsum == 0.0 {
+                    0.0
+                } else {
+                    (vsum / wsum) as f32
+                };
+            });
+    }
+    Ok(out)
 }
 
 fn is_interior(n: u32, i: u32, j: u32) -> bool {
@@ -768,26 +1104,30 @@ fn border_slot(n: u32, i: u32, j: u32) -> Option<u32> {
 
 fn build_tables(n: u32) -> GridTables {
     let nn = (n * n) as usize;
+    let nu = n as usize;
+    let tan_centre: Vec<f64> = (0..n).map(|i| centre_tangent(n, i)).collect();
     let mut area_sr = vec![0.0f64; nn];
-    for j in 0..n {
-        for i in 0..n {
-            area_sr[(j * n + i) as usize] = cell_solid_angle(n, i, j);
+    area_sr.par_chunks_mut(nu).enumerate().for_each(|(j, row)| {
+        for (i, slot) in row.iter_mut().enumerate() {
+            *slot = cell_solid_angle(n, i as u32, j as u32);
         }
-    }
-    let mut dist_rad = vec![0.0f32; 8 * nn];
-    if n >= 3 {
-        for j in 1..n - 1 {
-            for i in 1..n - 1 {
-                let p = unit_on_face(0, n, i, j);
-                let local = (j * n + i) as usize;
-                for k in 0..8 {
-                    let ii = (i as i32 + NEIGHBOR_DI[k]) as u32;
-                    let jj = (j as i32 + NEIGHBOR_DJ[k]) as u32;
-                    let q = unit_on_face(0, n, ii, jj);
-                    dist_rad[k * nn + local] = angular_sep(p, q) as f32;
+    });
+    let mut dist_rad = vec![0.0f32; nn];
+    let (axes, ne) = dist_rad.split_at_mut(nn / 2);
+    let (east, north) = axes.split_at_mut(nn / 4);
+    // Reversing a step next to the border can put its first endpoint
+    // on row or column zero. Include these in the reflected tables.
+    for (plane, stride, di, dj) in [(east, nu / 2, 1, 0), (north, nu / 2, 0, 1), (ne, nu, 1, 1)] {
+        plane
+            .par_chunks_mut(stride)
+            .enumerate()
+            .for_each(|(j, row)| {
+                for (i, slot) in row.iter_mut().enumerate().take(nu - 1) {
+                    let p = unit_from_tangents(0, tan_centre[i], tan_centre[j]);
+                    let q = unit_from_tangents(0, tan_centre[i + di], tan_centre[j + dj]);
+                    *slot = angular_sep(p, q) as f32;
                 }
-            }
-        }
+            });
     }
     let bcount = border_count(n) as usize;
     let mut border_nb = vec![[NONE; 8]; 6 * bcount];
@@ -830,7 +1170,63 @@ fn build_tables(n: u32) -> GridTables {
         dist_rad,
         border_nb,
         border_dist,
+        tan_centre,
     }
+}
+
+fn floor_i32(value: f64) -> i32 {
+    let floored = value.floor();
+    if floored >= f64::from(i32::MAX) {
+        i32::MAX
+    } else if floored <= f64::from(i32::MIN) {
+        i32::MIN
+    } else {
+        floored as i32
+    }
+}
+
+fn catmull_rom_weights(t: f64) -> [f64; 4] {
+    let t2 = t * t;
+    let t3 = t2 * t;
+    [
+        -0.5 * t3 + t2 - 0.5 * t,
+        1.5 * t3 - 2.5 * t2 + 1.0,
+        -1.5 * t3 + 2.0 * t2 + 0.5 * t,
+        0.5 * t3 - 0.5 * t2,
+    ]
+}
+
+fn smoothstep_unit(edge0: f64, edge1: f64, x: f64) -> f64 {
+    let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// 0 inside the cube-corner square where a 4×4 tap is missing, 1 one cell
+/// clear of that square. Flat at both ends.
+fn corner_bicubic_weight(fx: f64, fy: f64, n: f64) -> f64 {
+    let dx = fx.min(n - fx);
+    let dy = fy.min(n - fy);
+    let dist = if dx <= 1.5 && dy <= 1.5 {
+        0.0
+    } else if dx <= 1.5 {
+        dy - 1.5
+    } else if dy <= 1.5 {
+        dx - 1.5
+    } else {
+        let ex = dx - 1.5;
+        let ey = dy - 1.5;
+        ex.hypot(ey)
+    };
+    smoothstep_unit(0.0, 1.0, dist)
+}
+
+fn pack_bilinear(stencil: ([u32; 4], [f64; 4])) -> ([u32; 16], [f64; 16]) {
+    let (cells4, weights4) = stencil;
+    let mut cells = [cells4[0]; 16];
+    let mut weights = [0.0; 16];
+    cells[..4].copy_from_slice(&cells4);
+    weights[..4].copy_from_slice(&weights4);
+    (cells, weights)
 }
 
 fn virtual_centre(n: u32, face: u32, i: i32, j: i32) -> [f64; 3] {
@@ -868,13 +1264,18 @@ fn omega(x: f64, y: f64) -> f64 {
     (x * y / (1.0 + x * x + y * y).sqrt()).atan()
 }
 
-fn unit_on_face(face: u32, n: u32, i: u32, j: u32) -> [f64; 3] {
+fn centre_tangent(n: u32, i: u32) -> f64 {
     let nf = n as f64;
-    let a = ((i as f64 + 0.5) / nf - 0.5) * std::f64::consts::FRAC_PI_2;
-    let b = ((j as f64 + 0.5) / nf - 0.5) * std::f64::consts::FRAC_PI_2;
+    (((i as f64 + 0.5) / nf - 0.5) * std::f64::consts::FRAC_PI_2).tan()
+}
+
+fn unit_on_face(face: u32, n: u32, i: u32, j: u32) -> [f64; 3] {
+    unit_from_tangents(face, centre_tangent(n, i), centre_tangent(n, j))
+}
+
+#[inline]
+fn unit_from_tangents(face: u32, ta: f64, tb: f64) -> [f64; 3] {
     let basis = FACE_BASIS[face as usize];
-    let ta = a.tan();
-    let tb = b.tan();
     let mut p = [0.0; 3];
     for c in 0..3 {
         p[c] = basis[0][c] + ta * basis[1][c] + tb * basis[2][c];
@@ -899,7 +1300,7 @@ fn cell_at_n(n: u32, p: [f64; 3]) -> u32 {
     face * n * n + (j as u32) * n + (i as u32)
 }
 
-fn face_of(p: [f64; 3]) -> u32 {
+pub(crate) fn face_of(p: [f64; 3]) -> u32 {
     let ax = p[0].abs();
     let ay = p[1].abs();
     let az = p[2].abs();

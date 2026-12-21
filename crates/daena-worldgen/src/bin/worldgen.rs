@@ -40,6 +40,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let settings = WorldSettings {
         seed: args.seed.unwrap_or(base.seed),
         resolution: args.resolution.unwrap_or(base.resolution),
+        radius_m: args.radius_m.unwrap_or(base.radius_m),
         land_fraction: args.land_fraction.unwrap_or(base.land_fraction),
         plate_count: args.plate_count.unwrap_or(base.plate_count),
         continent_layout: args.layout.unwrap_or(base.continent_layout),
@@ -49,12 +50,17 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         ..base
     };
     let mut progress = NoProgress;
-    let world = generate(&settings, &mut progress)?;
+    let world = match args.water_m3 {
+        Some(volume) => {
+            daena_worldgen::generate_with_water_inventory(&settings, volume, &mut progress)?
+        }
+        None => generate(&settings, &mut progress)?,
+    };
     // `--hash` is accepted. The elevation hash is always part of the JSON line.
     let _ = args.hash;
     std::fs::create_dir_all(&args.out)?;
     if args.layers.is_empty() {
-        println!("{}", report_json(&world, args.preset));
+        println!("{}", report_json(&world, args.preset, args.water_m3));
         return Ok(());
     }
     let need_shade = args.globe || args.layers.iter().any(|layer| layer.shaded());
@@ -84,7 +90,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             write_png(&args.out.join(name), size, size, &rgb)?;
         }
     }
-    println!("{}", report_json(&world, args.preset));
+    println!("{}", report_json(&world, args.preset, args.water_m3));
     Ok(())
 }
 
@@ -93,7 +99,9 @@ struct Args {
     list_presets: bool,
     seed: Option<u64>,
     resolution: Option<u32>,
+    radius_m: Option<f64>,
     land_fraction: Option<f64>,
+    water_m3: Option<u64>,
     plate_count: Option<u32>,
     layout: Option<ContinentLayout>,
     activity: Option<f64>,
@@ -113,7 +121,9 @@ impl Args {
         let mut list_presets = false;
         let mut seed: Option<u64> = None;
         let mut resolution: Option<u32> = None;
+        let mut radius_m = None;
         let mut land_fraction: Option<f64> = None;
+        let mut water_m3 = None;
         let mut plate_count: Option<u32> = None;
         let mut layout: Option<ContinentLayout> = None;
         let mut activity: Option<f64> = None;
@@ -145,6 +155,15 @@ impl Args {
                         WorldError::InvalidSettings(format!("unknown preset {text}"))
                     })?);
                 }
+                "--radius-m" => {
+                    radius_m = Some(
+                        take_value(&mut tokens, &mut index, "--radius-m")?
+                            .parse()
+                            .map_err(|_| {
+                                WorldError::InvalidSettings("--radius-m must be a number".into())
+                            })?,
+                    );
+                }
                 "--seed" => {
                     seed = Some(
                         take_value(&mut tokens, &mut index, "--seed")?
@@ -162,6 +181,15 @@ impl Args {
                                 WorldError::InvalidSettings("--n is not a u32".to_string())
                             })?,
                     )
+                }
+                "--water-m3" => {
+                    let value = take_value(&mut tokens, &mut index, "--water-m3")?;
+                    water_m3 = Some(value.parse().map_err(|_| {
+                        WorldError::InvalidSettings(
+                            "--water-m3 must be a nonnegative integer volume in cubic metres"
+                                .into(),
+                        )
+                    })?);
                 }
                 "--land" => {
                     land_fraction = Some(
@@ -278,7 +306,9 @@ impl Args {
             list_presets,
             seed,
             resolution,
+            radius_m,
             land_fraction,
+            water_m3,
             plate_count,
             layout,
             activity,
@@ -297,6 +327,9 @@ impl Args {
 /// Planet flags as typed. A field that was not given keeps the base value.
 #[derive(Default)]
 struct PlanetOverrides {
+    mean_density_kg_m3: Option<u32>,
+    surface_pressure_pa: Option<u32>,
+    ocean_salinity_mg_kg: Option<u32>,
     star_luminosity: Option<f64>,
     star_mass: Option<f64>,
     orbit_au: Option<f64>,
@@ -312,6 +345,11 @@ impl PlanetOverrides {
     /// Each flag that was given replaces its field of `base`.
     fn apply(&self, base: PlanetSettings) -> PlanetSettings {
         PlanetSettings {
+            mean_density_kg_m3: self.mean_density_kg_m3.unwrap_or(base.mean_density_kg_m3),
+            surface_pressure_pa: self.surface_pressure_pa.unwrap_or(base.surface_pressure_pa),
+            ocean_salinity_mg_kg: self
+                .ocean_salinity_mg_kg
+                .unwrap_or(base.ocean_salinity_mg_kg),
             star_luminosity: self.star_luminosity.unwrap_or(base.star_luminosity),
             star_mass: self.star_mass.unwrap_or(base.star_mass),
             orbit_au: self.orbit_au.unwrap_or(base.orbit_au),
@@ -335,6 +373,29 @@ fn take_planet_flag(
     planet: &mut PlanetOverrides,
 ) -> Result<bool, WorldError> {
     let parsed = match flag {
+        "--salinity-g-kg" => {
+            let salt = parse_f64(tokens, index, flag)? * 1000.;
+            if !(0.0..=42000.0).contains(&salt) || (salt - salt.round()).abs() > 1e-8 {
+                return Err(WorldError::InvalidSettings(
+                    "salinity must be 0–42 g/kg with at most three decimal places".into(),
+                ));
+            }
+            planet.ocean_salinity_mg_kg = Some(salt.round() as u32);
+            return Ok(true);
+        }
+        "--density-kg-m3" | "--pressure-pa" => {
+            let value = take_value(tokens, index, flag)?
+                .parse::<u32>()
+                .map_err(|_| {
+                    WorldError::InvalidSettings(format!("{flag} requires a positive integer"))
+                })?;
+            if flag == "--density-kg-m3" {
+                planet.mean_density_kg_m3 = Some(value);
+            } else {
+                planet.surface_pressure_pa = Some(value);
+            }
+            return Ok(true);
+        }
         "--luminosity" => Some(parse_f64(tokens, index, flag)?),
         "--star-mass" => Some(parse_f64(tokens, index, flag)?),
         "--orbit-au" => Some(parse_f64(tokens, index, flag)?),
@@ -390,7 +451,7 @@ fn default_layers() -> Vec<Layer> {
     ]
 }
 
-fn report_json(world: &World, preset: Option<Preset>) -> String {
+fn report_json(world: &World, preset: Option<Preset>, water_m3: Option<u64>) -> String {
     let mut out = String::new();
     out.push('{');
     out.push_str("\"settings\":{");
@@ -401,6 +462,10 @@ fn report_json(world: &World, preset: Option<Preset>) -> String {
     push_f64(&mut out, "radius_m", world.settings.radius_m);
     out.push(',');
     push_f64(&mut out, "land_fraction", world.settings.land_fraction);
+    if let Some(volume) = water_m3 {
+        out.push(',');
+        push_u64(&mut out, "water_m3", volume);
+    }
     out.push(',');
     push_u32(&mut out, "plate_count", world.settings.plate_count);
     out.push(',');
@@ -423,7 +488,7 @@ fn report_json(world: &World, preset: Option<Preset>) -> String {
     out.push(',');
     push_f64(&mut out, "river_min_m3s", world.settings.river_min_m3s);
     out.push(',');
-    push_planet(&mut out, &world.settings.planet);
+    push_planet(&mut out, &world.settings.planet, world.settings.radius_m);
     out.push(',');
     out.push_str("\"erosion\":{");
     push_f64(&mut out, "m", world.settings.erosion.m);
@@ -465,6 +530,14 @@ fn report_json(world: &World, preset: Option<Preset>) -> String {
         "sea_level_shift_m",
         f64::from(world.sea_level_shift_m),
     );
+    if water_m3.is_some() {
+        out.push(',');
+        push_u64(
+            &mut out,
+            "reference_capacity_m3",
+            world.reference_water_inventory_m3(),
+        );
+    }
     out.push(',');
     push_f64(
         &mut out,
@@ -524,7 +597,21 @@ fn report_json(world: &World, preset: Option<Preset>) -> String {
         out.push(',');
         push_u32(&mut out, "clamped_cells", level.clamped_cells);
         out.push(',');
+        push_u64(&mut out, "clamp_events", level.clamp_events);
+        out.push(',');
         push_u32(&mut out, "closed_basins", level.closed_basins);
+        out.push(',');
+        push_u32(&mut out, "breached_basins", level.breached_basins);
+        out.push(',');
+        push_u32(
+            &mut out,
+            "kept_subsiding_basins",
+            level.kept_subsiding_basins,
+        );
+        out.push(',');
+        push_u32(&mut out, "kept_glacial_basins", level.kept_glacial_basins);
+        out.push(',');
+        push_u32(&mut out, "kept_arid_basins", level.kept_arid_basins);
         out.push(',');
         push_u32(&mut out, "glaciated_cells", level.glaciated_cells);
         out.push(',');
@@ -549,12 +636,14 @@ fn report_json(world: &World, preset: Option<Preset>) -> String {
         out.push(',');
         push_f64(&mut out, "residual_k", pass.residual_k);
         out.push(',');
+        push_f64(&mut out, "rms_k", pass.rms_k);
+        out.push(',');
         push_f64(&mut out, "wall_ms", pass.wall_ms);
         out.push('}');
     }
     out.push(']');
     out.push(',');
-    push_climate(&mut out, world);
+    push_climate(&mut out, world, water_m3);
     out.push(',');
     push_str(
         &mut out,
@@ -565,7 +654,7 @@ fn report_json(world: &World, preset: Option<Preset>) -> String {
     out
 }
 
-fn push_climate(out: &mut String, world: &World) {
+fn push_climate(out: &mut String, world: &World, water_m3: Option<u64>) {
     let stats = &world.climate.stats;
     out.push_str("\"climate\":{");
     push_f64(out, "t_global_c", stats.t_global_c);
@@ -603,19 +692,86 @@ fn push_climate(out: &mut String, world: &World) {
     out.push_str("},");
     push_str(out, "climate_hash", &world.climate_hash().to_string());
     out.push(',');
-    push_water(out, world);
+    push_water(out, world, water_m3);
     out.push(',');
     push_str(out, "hydrology_hash", &world.hydrology_hash().to_string());
     out.push(',');
     push_str(out, "biome_hash", &world.biome_hash().to_string());
+    out.push(',');
+    push_hazards(out, world);
 }
 
-fn push_water(out: &mut String, world: &World) {
+fn push_hazards(out: &mut String, world: &World) {
+    let stats = &world.hazards.stats;
+    out.push_str("\"hazards\":{");
+    push_f64(out, "quakes_per_yr", stats.quakes_per_yr);
+    out.push(',');
+    push_f64(
+        out,
+        "quake_near_convergent_share",
+        stats.quake_near_convergent_share,
+    );
+    out.push(',');
+    push_f64(out, "eruptions_per_yr", stats.eruptions_per_yr);
+    out.push(',');
+    push_f64(out, "arc_eruption_share", stats.arc_eruption_share);
+    out.push(',');
+    push_f64(out, "storms_per_yr", stats.storms_per_yr);
+    out.push(',');
+    push_u32(out, "subduction_arc_dormant", stats.subduction_arc_dormant);
+    out.push(',');
+    push_u32(
+        out,
+        "subduction_arc_moderate",
+        stats.subduction_arc_moderate,
+    );
+    out.push(',');
+    push_u32(
+        out,
+        "subduction_arc_vigorous",
+        stats.subduction_arc_vigorous,
+    );
+    out.push(',');
+    push_u32(out, "hotspot_dormant", stats.hotspot_dormant);
+    out.push(',');
+    push_u32(out, "hotspot_moderate", stats.hotspot_moderate);
+    out.push(',');
+    push_u32(out, "hotspot_vigorous", stats.hotspot_vigorous);
+    out.push(',');
+    push_u32(out, "rift_dormant", stats.rift_dormant);
+    out.push(',');
+    push_u32(out, "rift_moderate", stats.rift_moderate);
+    out.push(',');
+    push_u32(out, "rift_vigorous", stats.rift_vigorous);
+    out.push(',');
+    push_u32(out, "non_dormant_sources", stats.non_dormant_sources);
+    out.push(',');
+    push_f64(out, "mean_land_drought", stats.mean_land_drought);
+    out.push(',');
+    push_f64(out, "mean_land_flood", stats.mean_land_flood);
+    out.push(',');
+    push_f64(out, "mean_land_heat", stats.mean_land_heat);
+    out.push(',');
+    push_f64(out, "mean_heat", stats.mean_heat);
+    out.push(',');
+    push_f64(out, "mean_extreme_rain", stats.mean_extreme_rain);
+    out.push(',');
+    push_str(out, "hazard_hash", &stats.hazard_hash.to_string());
+    out.push('}');
+}
+
+fn push_water(out: &mut String, world: &World, water_m3: Option<u64>) {
     let hydro = &world.hydrology;
     let mut fresh = 0u32;
     let mut saline = 0u32;
     let mut flat = 0u32;
     let mut lake_area = 0.0;
+    let mut wet_area = 0.0;
+    let mut flat_area = 0.0;
+    let mut volume = 0.0;
+    let mut deepest = 0.0f64;
+    let mut giant = 0;
+    let mut overflowing = 0;
     let mut largest = 0.0f64;
     let mut endorheic = 0.0;
     let mut lake_in = 0.0;
@@ -626,13 +782,23 @@ fn push_water(out: &mut String, world: &World) {
             LakeKind::SaltFlat => flat += 1,
         }
         lake_area += lake.area_m2;
+        if lake.kind == LakeKind::SaltFlat {
+            flat_area += lake.area_m2;
+        } else {
+            wet_area += lake.area_m2;
+            volume += lake.volume_m3;
+            let floor = world.elevation_m[lake.minimum_cell as usize];
+            deepest = deepest.max(lake.level_m - f64::from(floor));
+            giant += u32::from(lake.area_m2 >= 1.0e11);
+            overflowing += u32::from(lake.outflow_m3 > 0.0);
+        }
         largest = largest.max(lake.area_m2);
         lake_in += lake.inflow_m3;
         if lake.kind != LakeKind::Fresh {
             endorheic += lake.inflow_m3;
         }
     }
-    let mut runoff = 0.0;
+    let mut runoff = hydro.glacier_melt_m3;
     let mut glacier = 0.0;
     let mut sheet = 0.0;
     let mut perennial = 0.0;
@@ -642,10 +808,12 @@ fn push_water(out: &mut String, world: &World) {
         max_q = max_q.max(river.max_discharge_m3s);
     }
     let mut land_area = 0.0;
+    let mut ocean_volume = 0.0;
     let mut land_class = [0.0; 26];
     for cell in 0..world.grid.cell_count() {
         let area = world.grid.area_m2(cell as u32);
         if world.ocean.get(cell).copied().unwrap_or(1) == 1 {
+            ocean_volume -= area * f64::from(world.elevation_m[cell]);
             let months = world.climate.sea_ice_months.get(cell).copied().unwrap_or(0);
             if months >= 11 {
                 perennial += area;
@@ -692,6 +860,34 @@ fn push_water(out: &mut String, world: &World) {
     out.push(',');
     push_f64(out, "lake_area_km2", lake_area / 1.0e6);
     out.push(',');
+    push_f64(out, "wet_lake_area_km2", wet_area / 1.0e6);
+    out.push(',');
+    push_f64(out, "salt_flat_area_km2", flat_area / 1.0e6);
+    out.push(',');
+    push_f64(out, "lake_volume_km3", volume / 1.0e9);
+    out.push(',');
+    push_f64(out, "ocean_volume_km3", ocean_volume / 1.0e9);
+    out.push(',');
+    push_f64(
+        out,
+        "glacier_melt_km3_per_orbit",
+        hydro.glacier_melt_m3 / 1.0e9,
+    );
+    if let Some(reference) = water_m3 {
+        out.push(',');
+        push_f64(
+            out,
+            "ocean_and_lakes_minus_target_km3",
+            (ocean_volume + volume - reference as f64) / 1.0e9,
+        );
+    }
+    out.push(',');
+    push_f64(out, "max_lake_depth_m", deepest);
+    out.push(',');
+    push_u32(out, "wet_lakes_at_least_100k_km2", giant);
+    out.push(',');
+    push_u32(out, "overflowing_lakes", overflowing);
+    out.push(',');
     push_f64(out, "largest_lake_km2", largest / 1.0e6);
     out.push(',');
     push_f64(out, "endorheic_inflow_share", share);
@@ -713,6 +909,49 @@ fn push_water(out: &mut String, world: &World) {
     push_f64(out, "sea_ice_perennial_km2", perennial / 1.0e6);
     out.push(',');
     push_f64(out, "sea_ice_seasonal_km2", seasonal / 1.0e6);
+
+    // Effective thickness already includes open leads. Weight both fields
+    // by ocean area and the duration of each orbital sector.
+    let field = &world.climate_field;
+    let weights = world.settings.planet.orbital_month_weights();
+    let n = field.grid.cell_count();
+    let mut volume = 0.0;
+    let mut covered = 0.0;
+    let mut current_sum = 0.0;
+    let mut current_peak = 0.0_f64;
+    let mut wet = 0.0;
+    for (cell, &water) in field.ocean_fraction.iter().enumerate() {
+        let area = field.grid.area_m2(cell as u32) * f64::from(water);
+        for (month, weight) in weights.iter().enumerate() {
+            let i = month * n + cell;
+            let share = area * weight / 12.0;
+            volume += share * f64::from(field.sea_ice_thickness_m[i]);
+            let [u, v] = field.ocean_current_ms[i].map(f64::from);
+            let speed = (u * u + v * v).sqrt();
+            wet += share;
+            current_sum += speed * share;
+            current_peak = current_peak.max(speed);
+            covered += share * f64::from(field.s_ocean[i]);
+        }
+    }
+    out.push(',');
+    push_f64(out, "sea_ice_mean_area_km2", covered / 1.0e6);
+    out.push(',');
+    push_f64(out, "sea_ice_mean_volume_km3", volume / 1.0e9);
+    out.push(',');
+    push_f64(
+        out,
+        "sea_ice_gross_transport_km3",
+        field.sea_ice_transport_m3 / 1.0e9,
+    );
+    out.push_str("},\"ocean\":{");
+    push_f64(
+        out,
+        "mean_current_ms",
+        if wet > 0.0 { current_sum / wet } else { 0.0 },
+    );
+    out.push(',');
+    push_f64(out, "peak_current_ms", current_peak);
     out.push_str("},\"biomes\":{");
     let mut first = true;
     for id in 0..26u8 {
@@ -736,8 +975,38 @@ fn push_water(out: &mut String, world: &World) {
     out.push('}');
 }
 
-fn push_planet(out: &mut String, planet: &PlanetSettings) {
+fn push_planet(out: &mut String, planet: &PlanetSettings, radius_m: f64) {
     out.push_str("\"planet\":{");
+    let air = planet.atmosphere(radius_m);
+    push_f64(
+        out,
+        "mean_density_kg_m3",
+        f64::from(planet.mean_density_kg_m3),
+    );
+    out.push(',');
+    push_f64(
+        out,
+        "surface_pressure_pa",
+        f64::from(planet.surface_pressure_pa),
+    );
+    out.push(',');
+    let sea = planet.ocean_properties();
+    push_f64(
+        out,
+        "ocean_salinity_g_kg",
+        f64::from(planet.ocean_salinity_mg_kg) / 1000.,
+    );
+    out.push(',');
+    push_f64(out, "ocean_freezing_c", sea.freezing_c);
+    out.push(',');
+    push_f64(out, "ocean_density_kg_m3", sea.density_kg_m3);
+    out.push(',');
+    push_f64(out, "ocean_specific_heat_j_kg_k", sea.specific_heat_j_kg_k);
+    out.push(',');
+    push_f64(out, "gravity_m_s2", air.gravity_m_s2());
+    out.push(',');
+    push_f64(out, "column_mass_kg_m2", air.column_mass_kg_m2(0.));
+    out.push(',');
     push_f64(out, "star_luminosity", planet.star_luminosity);
     out.push(',');
     push_f64(out, "star_mass", planet.star_mass);

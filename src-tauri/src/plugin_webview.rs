@@ -131,10 +131,110 @@ pub(super) struct PluginWebviewBounds {
     pub(super) viewport_height: f64,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub(super) struct EmbeddedPluginWebviewState {
     pub(super) bounds: PluginWebviewBounds,
     pub(super) ready: bool,
+    /// What the document was loaded with (see `embedded_mount_key`). A mount
+    /// with `reuse` adopts the live webview only when this equals the new key.
+    pub(super) mount_key: String,
+    /// The shell hid this webview (overlay or suspend). A document that
+    /// finishes loading while it is set stays hidden instead of popping up
+    /// over whatever the shell shows now.
+    pub(super) hidden: bool,
+    pub(super) focused: bool,
+    // Clicks are ordered against the shortcut itself. A passive focus/blur
+    // report may also predate the actual native responder change.
+    pub(super) focus_after: u64,
+    pub(super) responder_at: u64,
+    pub(super) focus_token: uuid::Uuid,
+}
+
+/// One embedded plugin instance, as the shell names it in `retain`.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub(super) struct WebviewInstanceRef {
+    pub(super) plugin_id: String,
+    pub(super) instance_id: String,
+}
+
+/// What `plugin_mount_webview` did, as the shell sees it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub(super) enum MountOutcome {
+    /// The live webview was adopted with new bounds and its document untouched.
+    Reused,
+    /// A new webview was created (any previous one with this label closed).
+    Created,
+}
+
+/// Everything that is read once, when the document loads: the plugin, the view
+/// and every mount param. A JSON array, so no value can run into its
+/// neighbour and `None` differs from an empty string.
+pub(super) fn embedded_mount_key(
+    plugin_id: &str,
+    view_id: Option<&str>,
+    map_entity_id: Option<&str>,
+    link_id: Option<&str>,
+    entity_id: Option<&str>,
+    module_state: Option<&str>,
+) -> String {
+    serde_json::json!([
+        plugin_id,
+        view_id,
+        map_entity_id,
+        link_id,
+        entity_id,
+        module_state
+    ])
+    .to_string()
+}
+
+/// A mount adopts the live webview only when the caller asked for reuse and the
+/// stored key (None when the label has no state) equals the new one.
+pub(super) fn mount_should_reuse(reuse: bool, stored_key: Option<&str>, new_key: &str) -> bool {
+    reuse && stored_key == Some(new_key)
+}
+
+/// Turns the shell's `retain` list into labels. An instance the host would
+/// not accept in a label is an error: the whole mount is refused, not skipped.
+pub(super) fn retain_labels(retain: &[WebviewInstanceRef]) -> Result<BTreeSet<String>, String> {
+    retain
+        .iter()
+        .map(|item| plugin_instance_label(&item.plugin_id, &item.instance_id))
+        .collect()
+}
+
+pub(super) fn mount_retention(
+    retain: &[WebviewInstanceRef],
+    label: &str,
+) -> Result<BTreeSet<String>, String> {
+    let mut kept = retain_labels(retain)?;
+    kept.insert(label.to_owned());
+    if kept.len() > 5 {
+        return Err("at most five embedded webviews can be retained".into());
+    }
+    Ok(kept)
+}
+
+/// The embedded labels a mount closes: every `plugin:` webview that is not the
+/// one being mounted, not retained, and not an external bare window
+/// (`is_window`). The mounting label is never in the result.
+pub(super) fn embedded_labels_to_close(
+    existing: &[(String, bool)],
+    mounting: &str,
+    retain: &BTreeSet<String>,
+) -> Vec<String> {
+    existing
+        .iter()
+        .filter(|(label, is_window)| {
+            label.starts_with("plugin:")
+                && !is_window
+                && label != mounting
+                && !retain.contains(label)
+        })
+        .map(|(label, _)| label.clone())
+        .collect()
 }
 
 pub(super) fn embedded_webview_states(
@@ -285,7 +385,11 @@ pub(super) async fn plugin_mount_webview(
     entity_id: Option<String>,
     module_state: Option<String>,
     bounds: PluginWebviewBounds,
-) -> Result<(), String> {
+    reuse: bool,
+    retain: Vec<WebviewInstanceRef>,
+) -> Result<MountOutcome, String> {
+    let label = plugin_instance_label(&plugin_id, &instance_id)?;
+    let retained = mount_retention(&retain, &label)?;
     let bounds = native_plugin_bounds(&app, bounds)?;
     let project_id = current_info(state.inner())?
         .map(|info| info.root)
@@ -322,28 +426,79 @@ pub(super) async fn plugin_mount_webview(
         )?;
         (policy, url, plugin_webview_init_script(host.translations_for(&entry.manifest)))
     };
-    let label = plugin_instance_label(&plugin_id, &instance_id)?;
+    let mount_key = embedded_mount_key(
+        &plugin_id,
+        view_id.as_deref(),
+        map_entity_id.as_deref(),
+        link_id.as_deref(),
+        entity_id.as_deref(),
+        module_state.as_deref(),
+    );
 
-    // Only one embedded plugin view occupies the workspace. Do not close a
-    // legacy external plugin window with the same identity.
-    for (other_label, webview) in app.webviews() {
-        if other_label.starts_with("plugin:")
-            && other_label != label
-            && app.get_webview_window(&other_label).is_none()
-        {
-            // Its session origin is that label; cancel before it goes away.
-            cancel_plugin_webview_ai(&app, &other_label);
-            if let Ok(mut states) = embedded_webview_states().lock() {
-                states.remove(&other_label);
-            }
+    // The shell names the instances that survive this mount (`retain`);
+    // every other embedded webview closes, so nothing leaks. A closed
+    // webview's session origin is its label: cancel its AI first. The
+    // mounting label is never closed by this loop, and a legacy external
+    // plugin window is left alone.
+    let existing = app
+        .webviews()
+        .into_keys()
+        .map(|existing_label| {
+            let is_window = app.get_webview_window(&existing_label).is_some();
+            (existing_label, is_window)
+        })
+        .collect::<Vec<_>>();
+    for other_label in embedded_labels_to_close(&existing, &label, &retained) {
+        cancel_plugin_webview_ai(&app, &other_label);
+        if let Ok(mut states) = embedded_webview_states().lock() {
+            states.remove(&other_label);
+        }
+        if let Some(webview) = app.get_webview(&other_label) {
             let _ = webview.close();
         }
     }
 
-    // Always recreate the embedded webview on mount. Reusing an existing
-    // child and only resizing it drops query params such as mapEntityId, so
-    // opening a saved map (or switching maps) would keep the previous source
-    // loaded and never hit asset.read / uploadMap for the requested entity.
+    // Reuse adopts a live webview whose document was loaded with exactly
+    // these params. Query params are read only at document load, so any other
+    // mount recreates the webview: keeping it would keep the previous source
+    // (for example the old mapEntityId) and never load the requested entity.
+    if app.get_webview_window(&label).is_none() {
+        if let Some(webview) = app.get_webview(&label) {
+            let adopted = {
+                let mut states = embedded_webview_states()
+                    .lock()
+                    .map_err(|_| "embedded webview state lock poisoned".to_string())?;
+                match states.get_mut(&label) {
+                    Some(state)
+                        if mount_should_reuse(
+                            reuse,
+                            Some(state.mount_key.as_str()),
+                            &mount_key,
+                        ) =>
+                    {
+                        state.bounds = bounds;
+                        state.hidden = true;
+                        Some(state.ready)
+                    }
+                    _ => None,
+                }
+            };
+            if let Some(ready) = adopted {
+                // A document that is still loading is positioned and shown by
+                // its page-load handler, using the bounds stored above.
+                if ready {
+                    webview
+                        .set_position(tauri::LogicalPosition::new(bounds.x, bounds.y))
+                        .map_err(|error| error.to_string())?;
+                    webview
+                        .set_size(tauri::LogicalSize::new(bounds.width, bounds.height))
+                        .map_err(|error| error.to_string())?;
+                    webview.hide().map_err(|error| error.to_string())?;
+                }
+                return Ok(MountOutcome::Reused);
+            }
+        }
+    }
     if let Some(window) = app.get_webview_window(&label) {
         window.close().map_err(|error| error.to_string())?;
     }
@@ -359,25 +514,35 @@ pub(super) async fn plugin_mount_webview(
     let main = app
         .get_window("main")
         .ok_or_else(|| "main window is not available".to_string())?;
+    let focus_token = uuid::Uuid::new_v4();
     let builder = tauri::WebviewBuilder::new(label.clone(), url)
+        .focused(false)
+        .initialization_script(embedded_focus_script(focus_token))
         .use_https_scheme(true)
         .initialization_script(init_script)
         .on_navigation(move |url| plugin_navigation_allowed(url, &navigation_policy))
         .on_page_load(move |webview, payload| {
             if matches!(payload.event(), tauri::webview::PageLoadEvent::Finished) {
-                let _ = webview.eval(&plugin_language_script());
-                let bounds = embedded_webview_states()
+                let loaded = embedded_webview_states()
                     .lock()
                     .ok()
                     .and_then(|mut states| {
                         let state = states.get_mut(webview.label())?;
+                        if state.focus_token != focus_token {
+                            return None;
+                        }
                         state.ready = true;
-                        Some(state.bounds)
+                        Some((state.bounds, state.hidden))
                     });
-                if let Some(bounds) = bounds {
+                if let Some((bounds, hidden)) = loaded {
+                    let _ = webview.eval(&plugin_language_script());
                     let _ = webview.set_position(tauri::LogicalPosition::new(bounds.x, bounds.y));
                     let _ = webview.set_size(tauri::LogicalSize::new(bounds.width, bounds.height));
-                    let _ = webview.show();
+                    if !hidden {
+                        let _ = show_embedded_webview(&webview);
+                    } else {
+                        let _ = webview.hide();
+                    }
                 }
             }
         });
@@ -393,6 +558,12 @@ pub(super) async fn plugin_mount_webview(
             EmbeddedPluginWebviewState {
                 bounds,
                 ready: false,
+                mount_key,
+                hidden: true,
+                focused: false,
+                focus_after: 0,
+                responder_at: 0,
+                focus_token,
             },
         );
     }
@@ -406,7 +577,7 @@ pub(super) async fn plugin_mount_webview(
         }
         return Err(error.to_string());
     }
-    Ok(())
+    Ok(MountOutcome::Created)
 }
 
 #[tauri::command]
@@ -424,10 +595,9 @@ pub(super) async fn plugin_resize_webview(
     let ready = embedded_webview_states()
         .lock()
         .map(|mut states| {
-            let state = states.entry(label).or_insert(EmbeddedPluginWebviewState {
-                bounds,
-                ready: true,
-            });
+            let Some(state) = states.get_mut(&label) else {
+                return false;
+            };
             state.bounds = bounds;
             state.ready
         })
@@ -496,6 +666,103 @@ pub(super) fn plugin_webview_post(
     webview.eval(&script).map_err(|error| error.to_string())
 }
 
+// A child can finish loading after its visibility command has returned.
+// Notify the shell only once the native reveal actually succeeds.
+fn show_embedded_webview(webview: &tauri::Webview) -> tauri::Result<()> {
+    if let Err(error) = webview.show() {
+        // Do not let a queued focus operation mistake a failed reveal for
+        // a visible child while the attachment is waiting to retry.
+        if let Ok(mut states) = embedded_webview_states().lock() {
+            if let Some(state) = states.get_mut(webview.label()) {
+                state.hidden = true;
+            }
+        }
+        return Err(error);
+    }
+    if let Some((plugin_id, instance_id)) = parse_plugin_instance_label(webview.label()) {
+        let _ = webview.app_handle().emit_to(
+            "main",
+            "plugin-webview-shown",
+            serde_json::json!({"pluginId": plugin_id, "instanceId": instance_id}),
+        );
+    }
+    Ok(())
+}
+
+pub(super) fn group_focus_current(
+    states: &BTreeMap<String, EmbeddedPluginWebviewState>,
+    requested_at: u64,
+) -> bool {
+    states
+        .values()
+        .all(|state| state.focus_after <= requested_at)
+}
+
+pub(super) fn record_group_focus(
+    states: &mut BTreeMap<String, EmbeddedPluginWebviewState>,
+    label: &str,
+    requested_at: u64,
+    applied_at: u64,
+) {
+    if !group_focus_current(states, requested_at) {
+        return;
+    }
+    for (key, state) in states {
+        state.focus_after = requested_at;
+        state.responder_at = applied_at;
+        state.focused = key == label;
+    }
+}
+
+/// Group shortcuts must move the native first responder too. A folded or
+/// loading child cannot take focus until its visibility operation completes.
+#[tauri::command]
+pub(super) fn focus_tab_group(
+    webview: tauri::Webview,
+    target: Option<WebviewInstanceRef>,
+    requested_at: u64,
+) -> Result<bool, String> {
+    if webview.label() != "main" {
+        return Err("only the shell can focus a tab group".into());
+    }
+    let child = if let Some(target) = target {
+        let label = plugin_instance_label(&target.plugin_id, &target.instance_id)?;
+        let visible = embedded_webview_states()
+            .lock()
+            .map_err(|_| "embedded webview state lock poisoned".to_string())?
+            .get(&label)
+            .is_some_and(|state| state.ready && !state.hidden);
+        if visible {
+            webview.app_handle().get_webview(&label)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    // A pointer event can overtake this IPC. Check at dispatch, before
+    // changing first responder, and never hold the state lock across AppKit.
+    {
+        let states = embedded_webview_states()
+            .lock()
+            .map_err(|_| "embedded webview state lock poisoned".to_string())?;
+        if !group_focus_current(&states, requested_at) {
+            return Ok(false);
+        }
+    }
+    let at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64;
+    let responder = child.as_ref().unwrap_or(&webview);
+    responder.set_focus().map_err(|error| error.to_string())?;
+    let mut states = embedded_webview_states()
+        .lock()
+        .map_err(|_| "embedded webview state lock poisoned".to_string())?;
+    record_group_focus(&mut states, responder.label(), requested_at, at);
+    Ok(child.is_some())
+}
+
 /// Hides or shows the embedded plugin webview so shell overlays can cover it.
 /// A webview that is not mounted is not an error.
 #[tauri::command]
@@ -510,11 +777,166 @@ pub(super) fn plugin_set_webview_visible(
         return Ok(());
     };
     if visible {
-        webview.show()
+        let ready = embedded_webview_states()
+            .lock()
+            .map_err(|_| "embedded webview state lock poisoned".to_string())?
+            .get_mut(&label)
+            .is_some_and(|state| {
+                state.hidden = false;
+                state.ready
+            });
+        if !ready {
+            return Ok(());
+        }
+        show_embedded_webview(&webview)
     } else {
-        webview.hide()
+        hide_embedded_webview(&app, &webview)
     }
     .map_err(|error| error.to_string())
+}
+
+/// Child events never bubble into the shell. Capture trusted events before plugin code runs.
+/// The closure can report only focus, never a plugin id, tab id or command.
+fn embedded_focus_script(token: uuid::Uuid) -> String {
+    format!(
+        r#"(() => {{
+        if (window !== window.top) return;
+        const send = window.fetch.bind(window);
+        const now = Date.now.bind(Date);
+        const report = event => {{
+            if (!event.isTrusted) return;
+            send("/__focus", {{method:"POST", body:"{token}:" + now() + ":" + event.type}}).catch(() => {{}});
+        }};
+        window.addEventListener("pointerdown", report, true);
+        window.addEventListener("focus", report);
+        window.addEventListener("blur", report);
+    }})();"#
+    )
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub(super) enum EmbeddedFocusEvent {
+    PointerDown,
+    Focus,
+    Blur,
+}
+
+pub(super) fn record_embedded_focus(
+    states: &mut BTreeMap<String, EmbeddedPluginWebviewState>,
+    label: &str,
+    body: &[u8],
+) -> Option<(EmbeddedFocusEvent, u64)> {
+    let (token, report) = std::str::from_utf8(body).ok()?.split_once(':')?;
+    let (sent_at, value) = report.split_once(':')?;
+    let sent_at = sent_at.parse().ok()?;
+    let state = states.get(label)?;
+    if state.hidden
+        || sent_at <= state.focus_after
+        || state.focus_token != uuid::Uuid::parse_str(token).ok()?
+    {
+        return None;
+    }
+    let event = match value {
+        "pointerdown" => EmbeddedFocusEvent::PointerDown,
+        "focus" => EmbeddedFocusEvent::Focus,
+        "blur" => EmbeddedFocusEvent::Blur,
+        _ => return None,
+    };
+    if event != EmbeddedFocusEvent::PointerDown && sent_at <= state.responder_at {
+        return None;
+    }
+    if event == EmbeddedFocusEvent::Blur {
+        states.get_mut(label)?.focused = false;
+    } else {
+        for (key, state) in states {
+            if event == EmbeddedFocusEvent::PointerDown {
+                state.focus_after = sent_at;
+            }
+            state.focused = key == label;
+        }
+    }
+    Some((event, sent_at))
+}
+
+pub(super) fn embedded_focus_changed(label: &str, body: &[u8]) {
+    let Some((plugin_id, instance_id)) = parse_plugin_instance_label(label) else {
+        return;
+    };
+    let event = embedded_webview_states()
+        .lock()
+        .ok()
+        .and_then(|mut states| {
+            let (kind, sent_at) = record_embedded_focus(&mut states, label, body)?;
+            let overtaken = kind == EmbeddedFocusEvent::PointerDown
+                && sent_at <= states.get(label)?.responder_at;
+            Some((kind, sent_at, overtaken))
+        });
+    if let Some((kind, sent_at, overtaken)) = event {
+        if let Some(app) = APP_HANDLE.get() {
+            // A click can precede the native set_focus call while its report
+            // arrives afterwards. Repair the actual responder as well as the
+            // flags, provided no newer action or hide has superseded it.
+            if overtaken {
+                let label = label.to_owned();
+                let _ = app.run_on_main_thread(move || {
+                    let current = embedded_webview_states().lock().ok().is_some_and(|states| {
+                        states.get(&label).is_some_and(|state| {
+                            state.focus_after == sent_at && state.ready && !state.hidden
+                        })
+                    });
+                    if current {
+                        if let Some(child) = app.get_webview(&label) {
+                            let _ = child.set_focus();
+                        }
+                    }
+                });
+            }
+            let _ = app.emit_to(
+                "main",
+                "plugin-webview-focus",
+                serde_json::json!({
+                    "pluginId": plugin_id, "instanceId": instance_id, "kind": kind, "sentAt": sent_at
+                }),
+            );
+        }
+    }
+}
+
+/// Only the child losing keyboard focus needs a new first responder.
+fn hide_embedded_webview(app: &tauri::AppHandle, webview: &tauri::Webview) -> tauri::Result<()> {
+    let focused = embedded_webview_states()
+        .lock()
+        .ok()
+        .is_some_and(|mut states| {
+            states.get_mut(webview.label()).is_some_and(|state| {
+                state.hidden = true;
+                std::mem::take(&mut state.focused)
+            })
+        });
+    if focused {
+        if let Some(main) = app.get_webview("main") {
+            let _ = main.set_focus();
+        }
+    }
+    webview.hide()
+}
+
+/// Keeps a pooled instance alive but out of play: its AI requests are
+/// cancelled and it is hidden (focus moves to `main` first). Nothing closes
+/// and its session stays valid. A webview that is not mounted is not an error.
+#[tauri::command]
+pub(super) fn plugin_suspend_webview(
+    app: tauri::AppHandle,
+    plugin_id: String,
+    instance_id: String,
+) -> Result<(), String> {
+    let label = plugin_instance_label(&plugin_id, &instance_id)?;
+    let Some(webview) = app.get_webview(&label) else {
+        return Ok(());
+    };
+    cancel_plugin_webview_ai(&app, &label);
+    hide_embedded_webview(&app, &webview).map_err(|error| error.to_string())
 }
 
 pub(super) fn validate_plugin_view(

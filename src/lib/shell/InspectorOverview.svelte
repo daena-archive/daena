@@ -54,7 +54,13 @@ let {
   {#if chips.length}
     <div class="chips" role="group" aria-label={$messages.inspector.moreFields}>
       {#each chips as chip (chip.id)}
-        <button type="button" class="chip" onclick={() => onOpenTab(chip.id)}>
+        <button
+          type="button"
+          class="chip"
+          onclick={(event) => {
+            event.currentTarget.focus();
+            onOpenTab(chip.id);
+          }}>
           <span>{chip.label}</span>
           {#if chip.count !== undefined}<em>{chip.count}</em>{/if}
         </button>
@@ -62,7 +68,13 @@ let {
     </div>
   {/if}
 
-  <button class="edit-fields" type="button" onclick={() => onOpenTab()}>{$messages.inspector.editFields}</button>
+  <button
+    class="edit-fields"
+    type="button"
+    onclick={(event) => {
+      event.currentTarget.focus();
+      onOpenTab();
+    }}>{$messages.inspector.editFields}</button>
 </div>
 
 <style>

@@ -9,6 +9,7 @@ fn manifest(kind: PluginKind) -> PluginManifest {
         version: "1.0.0".into(),
         publisher: "com.example".into(),
         enabled_by_default: None,
+        enabled_for_new_projects: None,
         stability: None,
         host_api: ">=1.0.0 <2.0.0".into(),
         kind,

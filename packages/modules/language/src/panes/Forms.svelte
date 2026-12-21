@@ -4,7 +4,7 @@ import { untrack } from "svelte";
 import type { EntitySummary, ModuleContext, ModuleRecord } from "../../../../module-api/src/index";
 import type { LexemeValue } from "../lexeme";
 import { confirm } from "../confirm.svelte";
-import { normalizeLexeme, PART_OF_SPEECH_SUGGESTIONS, serializeLexeme } from "../lexeme";
+import { lexemeOption, normalizeLexeme, PART_OF_SPEECH_SUGGESTIONS, serializeLexeme } from "../lexeme";
 import {
   clearOverride,
   emptyOperation,
@@ -596,7 +596,7 @@ async function handleSubmit(event: SubmitEvent) {
           onchange={handleLexemeChange}>
           <option value={""}>{$pluginText("Type a stem")}</option>
           {#each records as record (record.id)}
-            <option value={record.id}>{record.value.lemma}</option>
+            <option value={record.id}>{lexemeOption(record)}</option>
           {/each}
         </select>
       </label>

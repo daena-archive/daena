@@ -1,6 +1,6 @@
 <script lang="ts">
 import { ui } from "$lib/i18n/ui";
-import { Hexagon, MousePointer2, Pencil, Plus, Redo2, Save, Trash2, Undo2 } from "@lucide/svelte";
+import { Hexagon, MousePointer2, Pencil, Plus, Trash2 } from "@lucide/svelte";
 import { featureName } from "../native-vector/types";
 import LandmassSelectionBar from "../physical/LandmassSelectionBar.svelte";
 import type { LandmassSelection } from "../physical/landmass-selection.ts";
@@ -15,9 +15,11 @@ import {
 
 let {
   authoring,
-  tool = $bindable("select"),
+  tool,
+  onToolChange: setTool,
+  pending = false,
   selectedFeatureId = $bindable(null),
-  detectHint = $bindable(""),
+  detectHint = "",
   createName = $bindable(""),
   selection = null,
   includeOccupied = $bindable(false),
@@ -30,7 +32,9 @@ let {
   onNamePlace,
 }: {
   authoring: AtlasOverlayAuthoring;
-  tool?: OverlayDrawTool;
+  tool: OverlayDrawTool;
+  onToolChange: (tool: OverlayDrawTool, hint: string) => void;
+  pending?: boolean;
   selectedFeatureId?: string | null;
   detectHint?: string;
   createName?: string;
@@ -45,13 +49,9 @@ let {
   onNamePlace?: (featureId: string) => void;
 } = $props();
 
-function setTool(next: OverlayDrawTool, hint: string) {
-  tool = next;
-  detectHint = hint;
-}
-
 const iconProps = { size: 13, strokeWidth: 1.8 };
-const listboxId = "atlas-overlay-name-list";
+const nameId = $props.id();
+const listboxId = nameId + "-options";
 let suggestOpen = $state(false);
 let suggestIndex = $state(-1);
 let nameField = $state<HTMLInputElement | null>(null);
@@ -82,6 +82,7 @@ function applySuggestion(label: string) {
 }
 
 function createOverlay() {
+  setTool("select", "");
   const id = authoring.createLayer(createName);
   if (!id) return;
   createName = "";
@@ -120,136 +121,102 @@ function regionFill(featureId: string) {
 </script>
 
 <section class="overlays" aria-label={$ui("Overlay authoring")}>
-  <div class="block">
-    <span class="kicker">{$ui("Layer")}</span>
-    <p class="note">{$ui("Name it anything. Suggestions only set a starting color.")}</p>
-    <div class="create-row">
-      <div
-        class="suggest"
-        onfocusout={(event) => {
-          const next = event.relatedTarget as Node | null;
-          if (next && event.currentTarget.contains(next)) return;
-          closeSuggestions();
-        }}>
-        <label class="name-label" for="atlas-overlay-name">{$ui("Name")}</label>
-        <input
-          id="atlas-overlay-name"
-          bind:this={nameField}
-          bind:value={createName}
-          type="text"
-          role="combobox"
-          aria-autocomplete="list"
-          aria-expanded={suggestOpen}
-          aria-controls={listboxId}
-          aria-activedescendant={suggestIndex >= 0 ? `${listboxId}-${suggestIndex}` : undefined}
-          placeholder={$ui("Political, kingdoms, trade…")}
-          autocomplete="off"
-          spellcheck="false"
-          disabled={authoring.busy}
-          onfocus={() => (suggestOpen = true)}
-          oninput={() => {
-            suggestOpen = true;
-            suggestIndex = -1;
-          }}
-          onkeydown={onNameKey} />
-        {#if suggestOpen && suggestions.length > 0}
-          <ul class="suggest-list" id={listboxId} role="listbox" aria-label={$ui("Layer name suggestions")}>
-            {#each suggestions as item, index (item.family)}
-              <li>
-                <button
-                  type="button"
-                  id={`${listboxId}-${index}`}
-                  role="option"
-                  aria-selected={index === suggestIndex}
-                  class:active={index === suggestIndex}
-                  onpointerdown={(event) => {
-                    event.preventDefault();
-                    applySuggestion(item.label);
-                  }}>
-                  <span>{item.label}</span>
-                  <small>{$ui("Preset")}</small>
-                </button>
-              </li>
-            {/each}
-          </ul>
-        {/if}
-      </div>
-      <button type="button" class="primary" disabled={authoring.busy} onclick={createOverlay}>
-        <Plus {...iconProps} /> {$ui("Create")} </button>
-    </div>
-    {#if createName.trim()}
-      <p class="hint">
-        {inferredFamily === "custom"
-          ? $ui("Creates “{0}” as a custom layer.", createName.trim())
-          : $ui("“{0}” will use {1} colors. Rename anytime.", createName.trim(), overlayFamilyLabel(inferredFamily))}
-      </p>
-    {/if}
-    {#if authoring.layers.length > 0}
-      <div class="layer-switch" role="group" aria-label={$ui("Overlays")}>
-        {#each authoring.layers as layer (layer.id)}
-          <button
-            type="button"
-            aria-pressed={layer.id === authoring.activeLayerId}
-            class:active={layer.id === authoring.activeLayerId}
+  {#snippet createLayer()}
+    <div class="block">
+      {#if !activeLayer}<span class="kicker">{$ui("New layer")}</span>{/if}
+      <p class="note">{$ui("Name it anything. Suggestions only set a starting color.")}</p>
+      <div class="create-row">
+        <div
+          class="suggest"
+          onfocusout={(event) => {
+            const next = event.relatedTarget as Node | null;
+            if (next && event.currentTarget.contains(next)) return;
+            closeSuggestions();
+          }}>
+          <label class="name-label" for={nameId}>{$ui("Name")}</label>
+          <input
+            id={nameId}
+            bind:this={nameField}
+            bind:value={createName}
+            type="text"
+            role="combobox"
+            aria-autocomplete="list"
+            aria-expanded={suggestOpen}
+            aria-controls={listboxId}
+            aria-activedescendant={suggestIndex >= 0 ? `${listboxId}-${suggestIndex}` : undefined}
+            placeholder={$ui("Political, kingdoms, trade…")}
+            autocomplete="off"
+            spellcheck="false"
             disabled={authoring.busy}
-            onclick={() => authoring.setActiveLayer(layer.id)}>
-            <span class="swatch" style:background={layer.style.fill}></span>
-            {layer.name}
-          </button>
-        {/each}
+            onfocus={() => (suggestOpen = true)}
+            oninput={() => {
+              suggestOpen = true;
+              suggestIndex = -1;
+            }}
+            onkeydown={onNameKey} />
+          {#if suggestOpen && suggestions.length > 0}
+            <ul class="suggest-list" id={listboxId} role="listbox" aria-label={$ui("Layer name suggestions")}>
+              {#each suggestions as item, index (item.family)}
+                <li>
+                  <button
+                    type="button"
+                    id={`${listboxId}-${index}`}
+                    role="option"
+                    aria-selected={index === suggestIndex}
+                    class:active={index === suggestIndex}
+                    onpointerdown={(event) => {
+                      event.preventDefault();
+                      applySuggestion(item.label);
+                    }}>
+                    <span>{item.label}</span>
+                    <small>{$ui("Preset")}</small>
+                  </button>
+                </li>
+              {/each}
+            </ul>
+          {/if}
+        </div>
+        <button type="button" class="primary" disabled={authoring.busy} onclick={createOverlay}>
+          <Plus {...iconProps} /> {$ui("Create")}
+        </button>
       </div>
-    {/if}
-  </div>
-
+      {#if createName.trim()}
+        <p class="hint">
+          {inferredFamily === "custom"
+            ? $ui("Creates “{0}” as a custom layer.", createName.trim())
+            : $ui("“{0}” will use {1} colors. Rename anytime.", createName.trim(), overlayFamilyLabel(inferredFamily))}
+        </p>
+      {/if}
+    </div>
+  {/snippet}
   {#if !activeLayer}
     <p class="note empty">{$ui("Create a layer to draw and manage regions.")}</p>
+    {@render createLayer()}
   {:else}
     <div class="block">
-      <span class="kicker">{$ui("Active layer")}</span>
-      <label> {$ui("Rename")} <input
-          value={activeLayer.name}
-          disabled={authoring.busy || activeLayer.locked}
-          onchange={(event) => authoring.renameLayer(activeLayer.id, event.currentTarget.value)} />
+      <label>
+        <span class="kicker">{$ui("Draw on")}</span>
+        <select
+          value={activeLayer.id}
+          disabled={authoring.busy || pending}
+          onchange={(event) => {
+            setTool("select", "");
+            selectedFeatureId = null;
+            authoring.setActiveLayer(event.currentTarget.value);
+          }}>
+          {#each authoring.layers as layer (layer.id)}
+            <option value={layer.id}
+              >{layer.name}{layer.locked ? $ui(" · Locked") : !layer.defaultVisible ? $ui(" · Hidden") : ""}</option>
+          {/each}
+        </select>
       </label>
-      <div class="style-grid" aria-label={$ui("Layer appearance")}>
-        <label> {$ui("Fill")} <input
-            type="color"
-            value={activeLayer.style.fill}
-            disabled={authoring.busy || activeLayer.locked}
-            oninput={(event) => authoring.updateLayerStyle(activeLayer.id, { fill: event.currentTarget.value })} />
-        </label>
-        <label> {$ui("Stroke")} <input
-            type="color"
-            value={activeLayer.style.stroke}
-            disabled={authoring.busy || activeLayer.locked}
-            oninput={(event) => authoring.updateLayerStyle(activeLayer.id, { stroke: event.currentTarget.value })} />
-        </label>
-        <label class="span"> {$ui("Fill opacity")} <input
-            type="range"
-            min="0"
-            max="1"
-            step="0.05"
-            value={activeLayer.style.fillOpacity}
-            disabled={authoring.busy || activeLayer.locked}
-            oninput={(event) =>
-              authoring.updateLayerStyle(activeLayer.id, { fillOpacity: Number(event.currentTarget.value) })} />
-          <em>{Math.round(activeLayer.style.fillOpacity * 100)}%</em>
-        </label>
-        <label class="span"> {$ui("Layer opacity")} <input
-            type="range"
-            min="0"
-            max="1"
-            step="0.05"
-            value={activeLayer.opacity}
-            disabled={authoring.busy || activeLayer.locked}
-            oninput={(event) => authoring.updateLayerOpacity(activeLayer.id, Number(event.currentTarget.value))} />
-          <em>{Math.round(activeLayer.opacity * 100)}%</em>
-        </label>
-      </div>
-    </div>
-
-    <div class="block">
-      <span class="kicker">{$ui("Draw")}</span>
+      {#if activeLayer.locked}
+        <p class="note">{$ui("Unlock this layer in Physical map, choose another layer or create one below.")}</p>
+      {:else if !activeLayer.defaultVisible}
+        <p class="note">{$ui("This layer is hidden in this view.")}</p>
+        <button type="button" class="primary" onclick={() => authoring.setVisible(activeLayer.id, true)}
+          >{$ui("Show layer")}</button>
+      {/if}
       <div class="tools" role="toolbar" aria-label={$ui("Region tools")}>
         <button
           type="button"
@@ -294,92 +261,159 @@ function regionFill(featureId: string) {
         onadd={() => onAddFromSelection?.()}
         oninvert={() => onInvertSelection?.()}
         onclear={() => onClearSelection?.()} />
-      <div class="history">
-        <button type="button" disabled={!authoring.canUndo || authoring.busy} onclick={() => authoring.undo()}>
-          <Undo2 {...iconProps} /> {$ui("Undo")} </button>
-        <button type="button" disabled={!authoring.canRedo || authoring.busy} onclick={() => authoring.redo()}>
-          <Redo2 {...iconProps} /> {$ui("Redo")} </button>
-        <button type="button" disabled={!authoring.dirty || authoring.busy} onclick={() => void authoring.save()}>
-          <Save {...iconProps} />
-          {authoring.busy ? $ui("Saving…") : authoring.dirty ? $ui("Save") : $ui("Saved")}
-        </button>
-      </div>
     </div>
-
-    <div class="block">
-      <span class="kicker">{$ui("Regions")}</span>
-      {#if regions.length === 0}
-        <p class="note">{$ui("Draw, or add a landmass, then name it as a Place.")}</p>
-      {:else}
-        <ul class="region-list">
-          {#each regions as feature (feature.id)}
-            <li class:active={feature.id === selectedFeatureId}>
-              <input
-                type="color"
-                value={regionFill(feature.id)}
-                aria-label={$ui("{0} fill", featureName(feature) || $ui("Unnamed region"))}
-                disabled={authoring.busy || activeLayer.locked}
-                oninput={(event) => authoring.updateFeatureStyle(feature.id, { fill: event.currentTarget.value })}
-                onfocus={() => (selectedFeatureId = feature.id)} />
-              <input
-                class="region-name"
-                value={featureName(feature) ?? ""}
-                placeholder={$ui("Unnamed region")}
-                aria-label={$ui("Region name")}
-                disabled={authoring.busy || activeLayer.locked}
-                onfocus={() => (selectedFeatureId = feature.id)}
-                onchange={(event) => authoring.renameFeature(feature.id, event.currentTarget.value.trim() || null)} />
-              <button
-                type="button"
-                class="icon-danger"
-                aria-label={$ui("Delete {0}", featureName(feature) || $ui("unnamed region"))}
-                disabled={authoring.busy || activeLayer.locked}
-                onclick={() => {
-                  if (selectedFeatureId === feature.id) selectedFeatureId = null;
-                  authoring.deleteFeatures([feature.id]);
-                }}>
-                <Trash2 {...iconProps} />
-              </button>
-            </li>
-          {/each}
-        </ul>
-      {/if}
-      {#if selected}
-        <button
-          type="button"
-          class="primary"
-          disabled={authoring.busy || !onNamePlace}
-          onclick={() => onNamePlace?.(selected.id)}> {$ui("Place")} </button>
-        <div class="style-grid" aria-label={$ui("Selected region appearance")}>
-          <label> {$ui("Stroke")} <input
+    <div inert={pending}>
+      <details class="block">
+        <summary>{$ui("Layer settings")}</summary>
+        <label>
+          {$ui("Rename")}
+          <input
+            value={activeLayer.name}
+            disabled={authoring.busy || activeLayer.locked}
+            onchange={(event) => authoring.renameLayer(activeLayer.id, event.currentTarget.value)} />
+        </label>
+        <div class="style-grid" aria-label={$ui("Layer appearance")}>
+          <label>
+            {$ui("Fill")}
+            <input
               type="color"
-              value={regionStyle.stroke}
+              value={activeLayer.style.fill}
               disabled={authoring.busy || activeLayer.locked}
-              oninput={(event) => authoring.updateFeatureStyle(selected.id, { stroke: event.currentTarget.value })} />
+              oninput={(event) => authoring.updateLayerStyle(activeLayer.id, { fill: event.currentTarget.value })} />
           </label>
-          <label> {$ui("Fill opacity")} <input
+          <label>
+            {$ui("Stroke")}
+            <input
+              type="color"
+              value={activeLayer.style.stroke}
+              disabled={authoring.busy || activeLayer.locked}
+              oninput={(event) => authoring.updateLayerStyle(activeLayer.id, { stroke: event.currentTarget.value })} />
+          </label>
+          <label class="span">
+            {$ui("Fill opacity")}
+            <input
               type="range"
               min="0"
               max="1"
               step="0.05"
-              value={regionStyle.fillOpacity}
+              value={activeLayer.style.fillOpacity}
               disabled={authoring.busy || activeLayer.locked}
               oninput={(event) =>
-                authoring.updateFeatureStyle(selected.id, { fillOpacity: Number(event.currentTarget.value) })} />
-            <em>{Math.round(regionStyle.fillOpacity * 100)}%</em>
+                authoring.updateLayerStyle(activeLayer.id, { fillOpacity: Number(event.currentTarget.value) })} />
+            <em>{Math.round(activeLayer.style.fillOpacity * 100)}%</em>
+          </label>
+          <label class="span">
+            {$ui("Layer opacity")}
+            <input
+              type="range"
+              min="0"
+              max="1"
+              step="0.05"
+              value={activeLayer.opacity}
+              disabled={authoring.busy || activeLayer.locked}
+              oninput={(event) => authoring.updateLayerOpacity(activeLayer.id, Number(event.currentTarget.value))} />
+            <em>{Math.round(activeLayer.opacity * 100)}%</em>
           </label>
         </div>
-      {/if}
+      </details>
+      <details class="block"><summary>{$ui("New layer")}</summary>{@render createLayer()}</details>
     </div>
-    <button
-      type="button"
-      class="danger"
-      disabled={activeLayer.locked || authoring.busy}
-      onclick={() => authoring.deleteLayer(activeLayer.id)}> {$ui("Delete layer")} </button>
+    <div inert={pending}>
+      <div class="block">
+        <span class="kicker">{$ui("Regions")}</span>
+        {#if regions.length === 0}
+          <p class="note">{$ui("Draw, or add a landmass, then name it as a Place.")}</p>
+        {:else}
+          <ul class="region-list">
+            {#each regions as feature (feature.id)}
+              <li class:active={feature.id === selectedFeatureId}>
+                <input
+                  type="color"
+                  value={regionFill(feature.id)}
+                  aria-label={$ui("{0} fill", featureName(feature) || $ui("Unnamed region"))}
+                  disabled={authoring.busy || activeLayer.locked}
+                  oninput={(event) => authoring.updateFeatureStyle(feature.id, { fill: event.currentTarget.value })}
+                  onfocus={() => (selectedFeatureId = feature.id)} />
+                <input
+                  class="region-name"
+                  value={featureName(feature) ?? ""}
+                  placeholder={$ui("Unnamed region")}
+                  aria-label={$ui("Region name")}
+                  disabled={authoring.busy || activeLayer.locked}
+                  onfocus={() => (selectedFeatureId = feature.id)}
+                  onchange={(event) => authoring.renameFeature(feature.id, event.currentTarget.value.trim() || null)} />
+                <button
+                  type="button"
+                  class="icon-danger"
+                  aria-label={$ui("Delete {0}", featureName(feature) || $ui("unnamed region"))}
+                  disabled={authoring.busy || activeLayer.locked}
+                  onclick={() => {
+                    if (selectedFeatureId === feature.id) selectedFeatureId = null;
+                    authoring.deleteFeatures([feature.id]);
+                  }}>
+                  <Trash2 {...iconProps} />
+                </button>
+              </li>
+            {/each}
+          </ul>
+        {/if}
+        {#if selected}
+          <button
+            type="button"
+            class="primary"
+            disabled={authoring.busy || !onNamePlace}
+            onclick={() => onNamePlace?.(selected.id)}>
+            {$ui("Place")}
+          </button>
+          <div class="style-grid" aria-label={$ui("Selected region appearance")}>
+            <label>
+              {$ui("Stroke")}
+              <input
+                type="color"
+                value={regionStyle.stroke}
+                disabled={authoring.busy || activeLayer.locked}
+                oninput={(event) => authoring.updateFeatureStyle(selected.id, { stroke: event.currentTarget.value })} />
+            </label>
+            <label>
+              {$ui("Fill opacity")}
+              <input
+                type="range"
+                min="0"
+                max="1"
+                step="0.05"
+                value={regionStyle.fillOpacity}
+                disabled={authoring.busy || activeLayer.locked}
+                oninput={(event) =>
+                  authoring.updateFeatureStyle(selected.id, { fillOpacity: Number(event.currentTarget.value) })} />
+              <em>{Math.round(regionStyle.fillOpacity * 100)}%</em>
+            </label>
+          </div>
+        {/if}
+      </div>
+      <button
+        type="button"
+        class="danger"
+        disabled={activeLayer.locked || authoring.busy}
+        onclick={() => authoring.deleteLayer(activeLayer.id)}>
+        {$ui("Delete layer")}
+      </button>
+    </div>
   {/if}
 </section>
 
 <style>
+summary {
+  color: #d5ab6c;
+  cursor: pointer;
+  font-weight: 650;
+}
+details[open] summary {
+  margin-bottom: 8px;
+}
+.overlays > div[inert] {
+  opacity: 0.55;
+}
+.overlays > div:not(.block),
 .overlays {
   display: grid;
   gap: 10px;
@@ -402,7 +436,7 @@ function regionFill(featureId: string) {
 .note,
 .hint {
   margin: 0;
-  color: var(--theme-neutral-text-muted, #aebdb1);
+  color: #c0cdc4;
 }
 .hint {
   font-size: 11px;
@@ -413,7 +447,6 @@ function regionFill(featureId: string) {
   border-radius: 8px;
 }
 .create-row,
-.history,
 .tools {
   display: flex;
   flex-wrap: wrap;
@@ -492,35 +525,19 @@ function regionFill(featureId: string) {
   color: #aebdb1;
   font-size: 10px;
 }
-.layer-switch {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-.layer-switch button {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  min-height: 28px;
-  padding: 4px 8px;
-  border: 1px solid var(--theme-neutral-border-strong, #405047);
-  border-radius: 999px;
+.overlays select {
+  width: 100%;
+  min-width: 0;
+  border: 1px solid #61776a;
+  border-radius: 6px;
+  padding: 5px 8px;
   background: #0f1a16;
   color: #edf2ec;
-  cursor: pointer;
-  transition:
-    background 180ms ease,
-    border-color 180ms ease;
+  font: 600 12px system-ui;
 }
-.layer-switch button.active {
-  border-color: #d5ab6c;
-  background: rgb(213 171 108 / 16%);
-}
-.swatch {
-  width: 10px;
-  height: 10px;
-  border-radius: 99px;
-  box-shadow: 0 0 0 1px rgb(255 255 255 / 20%);
+.block,
+.block label {
+  min-width: 0;
 }
 .region-list {
   list-style: none;
@@ -554,7 +571,6 @@ function regionFill(featureId: string) {
 }
 .icon-danger,
 .tools button,
-.history button,
 .danger,
 .create-row button,
 .block > .primary {
@@ -592,7 +608,6 @@ function regionFill(featureId: string) {
   justify-self: start;
 }
 .tools button:disabled,
-.history button:disabled,
 .danger:disabled,
 .create-row button:disabled,
 .icon-danger:disabled {

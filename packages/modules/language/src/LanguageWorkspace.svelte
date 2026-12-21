@@ -3,6 +3,7 @@ import { pluginText } from "./i18n.ts";
 import { onMount, tick } from "svelte";
 import type { EntitySummary, ModuleContext, UUID } from "../../../module-api/src/index";
 import ConfirmModal from "./ConfirmModal.svelte";
+import { checkWithoutPrompt, confirmState } from "./confirm.svelte";
 import WorkspaceGuide from "../../../../src/lib/guides/WorkspaceGuide.svelte";
 import { dismissGuide, isGuideDismissed } from "../../../../src/lib/guides/persist.ts";
 import type { GuideMode } from "../../../../src/lib/guides/types.ts";
@@ -45,6 +46,8 @@ let pendingLexemeId: string | null = $state(null);
 // svelte-ignore state_referenced_locally
 let languageLoading = $state(Boolean(context.focusEntityId));
 let languageRequest = $state(0);
+/** Counts `language.resume` messages, so panes that skip a reload for an unchanged language read it again. */
+let resumeCount = $state(0);
 let guideOpen = $state(false);
 let guideMode: GuideMode = $state("tour");
 let guideIndex = $state(0);
@@ -102,15 +105,30 @@ async function showHostPane(next: Pane) {
 }
 
 /**
- * The host asks whether Language may be torn down. Pending is reported before
- * any guard runs, so the host knows a reply is coming. A throwing guard blocks
- * the teardown rather than leaving the host waiting for a reply forever.
+ * The host shows this kept webview again. Another tab may have edited the language, its lexicon or its other
+ * records meanwhile, so the language is read again (which makes the active pane load its data) and the pane the
+ * host names is shown. A different language than the one shown is loaded the same way.
  */
-async function answerLeaveRequest(requestId: string) {
-  bridge?.reportLeave({ kind: "leave-pending", requestId });
+async function resumeFromHost(entityId: string, next: Pane) {
+  resumeCount += 1;
+  await showHostPane(next);
+  await loadLanguage(entityId);
+}
+
+/**
+ * Only interactive checks can wait for the user. A final check runs hidden and must
+ * reply explicitly, including when a new edit would require a discard prompt.
+ */
+async function answerLeaveRequest(requestId: string, finalCheck: boolean) {
+  if (confirmState.open) {
+    bridge?.reportLeave({ kind: "leave-reply", requestId, allowed: false });
+    return;
+  }
+  if (!finalCheck) bridge?.reportLeave({ kind: "leave-pending", requestId });
   let allowed = false;
   try {
-    allowed = await canLeave();
+    if (finalCheck && document.activeElement instanceof HTMLElement) document.activeElement.blur();
+    allowed = finalCheck ? await checkWithoutPrompt(canLeave) : await canLeave();
   } catch (cause) {
     console.error("Language leave guard failed", cause);
   }
@@ -129,7 +147,10 @@ function isMutating() {
 
 onMount(() => {
   const unsubscribePane = bridge?.onPaneRequest((next) => void showHostPane(next));
-  const unsubscribeLeave = bridge?.onLeaveRequest((requestId) => void answerLeaveRequest(requestId));
+  const unsubscribeLeave = bridge?.onLeaveRequest(
+    (requestId, finalCheck) => void answerLeaveRequest(requestId, finalCheck),
+  );
+  const unsubscribeResume = bridge?.onResume((entityId, next) => void resumeFromHost(entityId, next));
 
   // Load language entity if focusEntityId is provided
   if (context.focusEntityId) {
@@ -140,6 +161,7 @@ onMount(() => {
     cancelled = true;
     unsubscribePane?.();
     unsubscribeLeave?.();
+    unsubscribeResume?.();
   };
 });
 
@@ -198,6 +220,8 @@ function onLanguageArchived(languageId: string) {
 }
 
 function roveTabs(event: KeyboardEvent, index: number) {
+  // Leave history chords for the webview's window keydown listener.
+  if (event.altKey && (event.key === "ArrowLeft" || event.key === "ArrowRight")) return;
   if (event.key !== "ArrowLeft" && event.key !== "ArrowRight" && event.key !== "Home" && event.key !== "End") {
     return;
   }
@@ -257,7 +281,7 @@ $effect(() => {
 });
 </script>
 
-<section class="language-workspace">
+<section class="language-workspace" inert={confirmState.open}>
   <div id="language-pane" class="language-panel language-main" role="tabpanel" aria-labelledby={`language-tab-${pane}`}>
     <div class="language-main-header">
       <nav class="language-breadcrumb" aria-label={$pluginText("Breadcrumb")}>
@@ -330,6 +354,7 @@ $effect(() => {
           {context}
           {selectedLanguage}
           active={pane === "overview"}
+          refreshToken={resumeCount}
           registerLeaveGuard={registerOverviewGuard}
           {onLanguageChanged}
           {onLanguageArchived} />
@@ -378,6 +403,7 @@ $effect(() => {
       </div>
       <div class="language-pane" hidden={pane !== "lexicon"}>
         <Lexicon
+          requestExport={bridge?.exportLexicon}
           {context}
           {selectedLanguage}
           active={pane === "lexicon"}

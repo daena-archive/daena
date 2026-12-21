@@ -43,6 +43,36 @@ pub enum Biome {
 }
 
 impl Biome {
+    /// Every class in id order.
+    pub const ALL: [Biome; 26] = [
+        Self::DeepOcean,
+        Self::Shelf,
+        Self::Trench,
+        Self::Reef,
+        Self::SeaIceSeasonal,
+        Self::SeaIcePerennial,
+        Self::FreshLake,
+        Self::SaltLake,
+        Self::SaltFlat,
+        Self::IceSheet,
+        Self::Glacier,
+        Self::Tundra,
+        Self::Alpine,
+        Self::BorealForest,
+        Self::ColdSteppe,
+        Self::ColdDesert,
+        Self::TemperateRainforest,
+        Self::TemperateForest,
+        Self::Mediterranean,
+        Self::Grassland,
+        Self::HotDesert,
+        Self::Savanna,
+        Self::TropicalSeasonalForest,
+        Self::TropicalRainforest,
+        Self::Wetland,
+        Self::Mangrove,
+    ];
+
     pub fn from_u8(value: u8) -> Option<Self> {
         Some(match value {
             0 => Self::DeepOcean,
@@ -194,6 +224,10 @@ impl Biome {
     }
 }
 
+/// Cells per biome chunk. Slope and classification are cheap per cell, so a
+/// large chunk keeps barriers few while checking often enough to cancel.
+const BIOME_CHUNK: usize = 524_288;
+
 /// One biome per cell.
 pub(crate) fn classify(
     grid: &CubeSphere,
@@ -201,6 +235,7 @@ pub(crate) fn classify(
     ocean: &[u8],
     climate: &ClimateSummary,
     hydro: &Hydrology,
+    cancelled: &dyn Fn() -> bool,
 ) -> Result<Vec<u8>, WorldError> {
     let n = grid.cell_count();
     if elevation.len() != n
@@ -220,14 +255,19 @@ pub(crate) fn classify(
             "biome inputs do not match the terrain grid".to_string(),
         ));
     }
-    let slopes: Vec<f64> = (0..n)
-        .into_par_iter()
-        .map(|cell| slope(grid, elevation, cell))
-        .collect();
-    let biome = (0..n)
-        .into_par_iter()
-        .map(|cell| classify_cell(grid, elevation, ocean, climate, hydro, &slopes, cell) as u8)
-        .collect();
+    let chunk = crate::scaled_chunk(BIOME_CHUNK);
+    let mut biome = Vec::with_capacity(n);
+    for start in (0..n).step_by(chunk) {
+        if cancelled() {
+            return Err(WorldError::Cancelled);
+        }
+        let end = (start + chunk).min(n);
+        let part: Vec<u8> = (start..end)
+            .into_par_iter()
+            .map(|cell| classify_cell(grid, elevation, ocean, climate, hydro, cell) as u8)
+            .collect();
+        biome.extend(part);
+    }
     Ok(biome)
 }
 
@@ -237,7 +277,6 @@ fn classify_cell(
     ocean: &[u8],
     climate: &ClimateSummary,
     hydro: &Hydrology,
-    slopes: &[f64],
     cell: usize,
 ) -> Biome {
     let h = f64::from(elevation[cell]);
@@ -255,6 +294,15 @@ fn classify_cell(
     let cold = f64::from(climate.t_cold_c[cell]);
     let annual = f64::from(climate.t_annual_c[cell]);
     let precip = f64::from(climate.p_annual_mm[cell]).max(0.0);
+    // Freezing temperatures alone cannot sustain a sheet of ice on
+    // bare, waterless rock. Preserve any ice transported from upstream.
+    if precip == 0.0 && hydro.ice_cover[cell] == 0 {
+        return if annual >= 18.0 {
+            Biome::HotDesert
+        } else {
+            Biome::ColdDesert
+        };
+    }
     let dry = f64::from(climate.p_dry_month_mm[cell]).max(0.0);
     let pet = f64::from(climate.pet_annual_mm[cell]).max(0.0);
     let aridity = if pet <= 0.0 {
@@ -282,8 +330,12 @@ fn classify_cell(
         temperate(aridity, precip, dry, annual)
     };
     if !matches!(class, Biome::IceSheet | Biome::Glacier) {
-        let wet_neighbour = beside_lake(grid, hydro, cell) || hydro.discharge_m3s[cell] >= 50.0;
-        if slopes[cell] < 0.0005 && aridity >= 1.2 && wet_neighbour {
+        // Slope is only needed for wetland candidates. Avoid a full
+        // terrain-sized slope field alongside the monthly climate.
+        if aridity >= 1.2
+            && (beside_lake(grid, hydro, cell) || hydro.discharge_m3s[cell] >= 50.0)
+            && slope(grid, elevation, cell) < 0.0005
+        {
             class = Biome::Wetland;
         }
         if beside_ocean(grid, ocean, cell) && h < 15.0 && cold >= 20.0 && aridity >= 0.5 {
@@ -440,10 +492,6 @@ fn east_north(up: [f64; 3]) -> ([f64; 3], [f64; 3]) {
 }
 
 pub(crate) fn hash_bits(biome: &[u8]) -> u64 {
-    let mut hash = 0xcbf2_9ce4_8422_2325u64;
-    for byte in biome {
-        hash ^= u64::from(*byte);
-        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-    }
-    hash
+    crate::hash_u8_values_with_cancel(crate::FNV_OFFSET, biome, &|| false)
+        .expect("a never-cancelled hash cannot be cancelled")
 }

@@ -124,6 +124,15 @@ const counts = summarizePackageCounts(
 assert.equal(counts.types, loreFlat.entityTypes.length - 1);
 assert.equal(counts.customized, true);
 
+for (const n of [1, 2]) {
+  const customFields = ["retired", "harbormaster"].slice(0, n).map((key) => ({ key, label: key, type: "text" }));
+  const merged = structuredClone(lore);
+  merged.schemas[0].fields.push(...customFields);
+  for (const manifest of [merged, lore]) {
+    assert.equal(summarizePackageCounts(manifest, { version: 1, customFields }).fields, loreFlat.fields.length + n);
+  }
+}
+
 const filtered = filterSchemaListItems(
   [
     {
@@ -294,15 +303,19 @@ const client = await read("src/lib/project/client.ts");
 assert.match(client, /SchemaOverlayPreviewResult/);
 assert.match(client, /previewModuleSchemaOverlay/);
 assert.match(client, /ModuleSchemaOverlayMutationResult/);
-assert.match(client, /acknowledgeImpact|acknowledge_impact/);
+const setter = client.slice(client.indexOf("setModuleSchemaOverlay:"), client.indexOf("enableModule:"));
+for (const argument of ["expectedRevision", "requestId", "acknowledgeImpact"]) {
+  assert.ok(setter.includes(argument + ":"), "Tauri expects camelCase for " + argument);
+}
 assert.match(client, /expected_revision.*request_id|setModuleSchemaOverlay/);
 
 const vocabulary = await read("src/lib/entity-lifecycle/vocabulary.ts");
 assert.match(vocabulary, /conflictCompare|conflictReapply/);
 
 const page = await read("src/routes/+page.svelte");
+const locationView = await read("src/lib/location/LocationView.svelte");
 assert.match(page, /SchemaFieldInput|schema-workbench\/SchemaFieldInput/);
-assert.match(page, /\.property-field select/);
+assert.match(locationView, /\.property-field select/);
 assert.doesNotMatch(page, /<\/select>\s*>/);
 assert.match(page, /managedSchemaPlugins/);
 assert.match(page, /managedSchemaPluginReason/);

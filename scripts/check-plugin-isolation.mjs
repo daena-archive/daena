@@ -36,6 +36,11 @@ assert.deepEqual(
 );
 
 const route = fs.readFileSync("src/routes/+page.svelte", "utf8");
+const locationView = fs.readFileSync("src/lib/location/LocationView.svelte", "utf8");
+// The per-location code (surfaces, switches, restore) lives in the location store; the table of projection sandboxes
+// beside it.
+const store = fs.readFileSync("src/lib/location/location-store.svelte.ts", "utf8");
+const projections = fs.readFileSync("src/lib/location/projection-sandboxes.ts", "utf8");
 const frame = fs.readFileSync("src/lib/plugins/SandboxView.svelte", "utf8");
 const plugin = fs.readFileSync("src-tauri/plugin-assets/shared/plugin.js", "utf8");
 const timelineHtml = fs.readFileSync("src-tauri/plugin-assets/timeline/index.html", "utf8");
@@ -51,7 +56,7 @@ const tauri = fs.readFileSync("src-tauri/tauri.conf.json", "utf8");
 const capability = fs.readFileSync("src-tauri/capabilities/plugin.json", "utf8");
 
 assert.equal(
-  /packages\/modules\/(?:index\.ts|[^/]+\/src\/index\.ts)/.test(route),
+  /packages\/modules\/(?:index\.ts|[^/]+\/src\/index\.ts)/.test(route + locationView),
   false,
   "main route must not import plugin runtime entrypoints",
 );
@@ -59,6 +64,7 @@ assert.doesNotMatch(frame, /srcdoc|sandbox=/, "main webview must not host plugin
 assert.match(frame, /mountPluginWebview/);
 assert.match(frame, /resizePluginWebview/);
 assert.match(frame, /unmountPluginWebview/);
+assert.match(frame, /suspendPluginWebview/);
 assert.doesNotMatch(
   plugin,
   /__TAURI_INTERNALS__|@tauri-apps/,
@@ -150,6 +156,7 @@ assert.doesNotMatch(
   "plugin isolation script must neutralize Tauri internals fail-soft",
 );
 assert.match(tauriSource, /plugin_unmount_webview/);
+assert.match(tauriSource, /plugin_suspend_webview/);
 assert.match(tauriSource, /use_https_scheme\(true\)/);
 assert.match(tauriSource, /register_uri_scheme_protocol\("plugin"/);
 assert.doesNotMatch(
@@ -194,76 +201,89 @@ for (const retired of ["src/lib/modules/projections.ts", "src/lib/ProjectionView
 }
 assert.match(transfer, /\("daena\.lore", "\/dist\/ui\/lore\.js"\)/);
 assert.match(transfer, /\("daena\.lore", "\/dist\/ui\/lore\.css"\)/);
-assert.match(fs.readFileSync("src/routes/+page.svelte", "utf8"), /CalendarEditor\.svelte/);
+assert.match(locationView, /CalendarEditor\.svelte/);
 assert.match(fs.readFileSync("src/lib/date.ts", "utf8"), /calendar-date\.ts/);
 assert.match(fs.readFileSync("src/lib/date.ts", "utf8"), /calendar\.ts/);
 assert.match(fs.readFileSync("src/lib/modules/chronology.ts", "utf8"), /era-scope\.ts/);
 assert.match(fs.readFileSync("src/lib/date/dateField.ts", "utf8"), /calendar\.ts/);
 
-function sourceSlice(start, end) {
-  const from = route.indexOf(start);
-  const to = route.indexOf(end);
+function sourceSlice(start, end, source = route) {
+  const from = source.indexOf(start);
+  const to = source.indexOf(end);
   assert.notEqual(from, -1, start);
   assert.notEqual(to, -1, end);
-  return route.slice(from, to);
+  return source.slice(from, to);
 }
 
 // The World graph and Chronology share one sandbox path: a table of plugin, shell view id, and surface.
-assert.match(route, /function projectionSandboxKey\(\): ProjectionSandboxKey \| null/);
-assert.match(route, /function projectionSandboxOpen\(key\?: ProjectionSandboxKey\): boolean/);
-const projectionTable = sourceSlice("const PROJECTION_SANDBOXES", "/** The projection whose sandbox");
+assert.match(store, /projectionSandboxKey\(\): ProjectionSandboxKey \| null/);
+assert.match(store, /projectionSandboxOpen\(key\?: ProjectionSandboxKey\): boolean/);
+const projectionTable = sourceSlice("export const PROJECTION_SANDBOXES", "\n};\n", projections);
 assert.match(
   projectionTable,
-  /lore: \{[^}]*pluginId: "daena\.lore"[^}]*viewId: "graph"[^}]*title: \$ui\("World graph"\)[^}]*subtitle: \$ui\("Explore entities and their connections"\)[^}]*icon: Network[^}]*surfaceKey: "workspace:lore:graph"/,
+  /lore: \{[^}]*pluginId: "daena\.lore"[^}]*viewId: "graph"[^}]*title: "World graph"[^}]*subtitle: "Explore entities and their connections"[^}]*surfaceKey: "workspace:lore:graph"/,
   "the World graph must open the daena.lore sandbox as the graph view",
 );
 assert.match(
   projectionTable,
-  /timeline: \{[^}]*pluginId: "daena\.timeline"[^}]*viewId: "chronology"[^}]*title: \$ui\("Chronology"\)[^}]*subtitle: \$ui\("Explore your world across time"\)[^}]*surfaceKey: "workspace:timeline:timeline"/,
+  /timeline: \{[^}]*pluginId: "daena\.timeline"[^}]*viewId: "chronology"[^}]*title: "Chronology"[^}]*subtitle: "Explore your world across time"[^}]*surfaceKey: "workspace:timeline:timeline"/,
   "Chronology must keep its daena.timeline sandbox",
 );
-const openProjection = sourceSlice("async function openProjection", "async function openLoreLibrary");
+assert.match(
+  locationView,
+  /const PROJECTION_ICONS: Record<ProjectionSandboxKey, typeof Network> = \{ lore: Network, timeline: CalendarRange \};/,
+  "each projection keeps its topbar icon",
+);
+const openProjection = sourceSlice("async openProjection", "async openLoreLibrary", store);
 assert.match(openProjection, /section === "timeline" \? "timeline" : "lore"/);
 assert.match(openProjection, /projectionSandboxOpen\(key\)/);
 assert.match(openProjection, /entry\.id === surface\.pluginId && entry\.enabled/);
-assert.ok(openProjection.includes('$ui("{0} is disabled, so {1} cannot open.", surface.moduleName, surface.title)'));
+assert.ok(openProjection.includes('localizeUi("{0} is disabled, so {1} cannot open.", surface.moduleName, surface.title)'));
 assert.match(openProjection, /renderer: \{ type: "sandboxed" \}/);
 assert.match(openProjection, /renderer: "webview"/);
 assert.doesNotMatch(openProjection, /projectionView|projectionModule/);
-const workspaceView = sourceSlice("function currentWorkspaceLocationView", "function currentModuleState");
+const workspaceView = sourceSlice(
+  "currentWorkspaceLocationView(): WorkspaceLocationView",
+  "currentModuleState()",
+  store,
+);
 assert.match(workspaceView, /projectionSandboxOpen\("lore"\)\) return "graph"/);
 assert.match(workspaceView, /projectionSandboxOpen\("timeline"\)\) return "timeline"/);
-const surfaceKey = sourceSlice("function specializedSurfaceKey()", "function specializedSurfaceKeyForLocation");
+const surfaceKey = sourceSlice(
+  "specializedSurfaceKey(): string | null",
+  "currentShellLocation(): ShellLocation",
+  store,
+);
 assert.match(
   surfaceKey,
-  /const projection = projectionSandboxKey\(\);\s*if \(projection\) return PROJECTION_SANDBOXES\[projection\]\.surfaceKey/,
+  /const projection = this\.projectionSandboxKey\(\);\s*if \(projection\) return PROJECTION_SANDBOXES\[projection\]\.surfaceKey/,
 );
 assert.ok(
   surfaceKey.indexOf("projectionSandboxKey()") < surfaceKey.indexOf("sandboxView?.view"),
   "projection surfaces must be matched before the generic sandbox branch",
 );
-const shellLocation = sourceSlice("function currentShellLocation()", "function recordCurrentShellLocation");
-assert.match(shellLocation, /sandboxView\?\.view && !projectionSandboxOpen\(\)/);
-const tabPresentation = sourceSlice("function currentTabPresentation()", "function workspaceHeadingKicker");
-assert.match(tabPresentation, /!projectionSandboxOpen\(\)/);
-const closeProjection = sourceSlice("async function closeProjectionView", "async function closePluginView");
+const shellLocation = sourceSlice("currentShellLocation(): ShellLocation", "async openHostView", store);
+assert.match(shellLocation, /sandboxView\?\.view && !this\.projectionSandboxOpen\(\)/);
+const tabPresentation = sourceSlice("function currentTabPresentation(", "function inactiveTabTitle");
+assert.match(tabPresentation, /!loc\.projectionSandboxOpen\(\)/);
+const closeProjection = sourceSlice("async closeProjectionView", "async closePluginView", store);
 assert.match(closeProjection, /recordShellDeparture\(departure\)/);
-assert.match(closeProjection, /if \(projectionSandboxOpen\(\)\) sandboxView = null/);
+assert.match(closeProjection, /if \(this\.projectionSandboxOpen\(\)\) this\.sandboxView = null/);
 assert.doesNotMatch(closeProjection, /shellHistoryBack|navigateShellHistory/);
-assert.match(route, /<WorkspaceTopbar/);
-assert.match(route, /\{:else if projectionSandboxKey\(\)\}/);
+assert.match(locationView, /<WorkspaceTopbar/);
+assert.match(locationView, /\{:else if loc\.projectionSandboxKey\(\)\}/);
 assert.match(
-  route,
-  /<SandboxView\s+pluginId=\{projection\.pluginId\}\s+instanceId=\{shownWebviewInstance\}\s+holdMount=\{shellNavigationBusy\}\s+title=\{projection\.title\}\s*\/>/,
+  locationView,
+  /<SandboxView\s+pluginId=\{projection\.pluginId\}\s+instanceId=\{shownWebviewInstance\}\s+holdMount=\{shellNavigationBusy\}\s+visible=\{webviewVisible\}\s+title=\{\$ui\(projection\.title\)\}\s+prepareMount=\{webviews\.prepareUnpooledMount\}\s*\/>/,
   "the World graph and Chronology mount one SandboxView with their table entry",
 );
 assert.match(
   route,
-  /!hostView &&\s*\(!sandboxView \|\| projectionSandboxOpen\(\)\) &&\s*\(section === "lore"/,
+  /!loc\.hostView &&\s*\(!loc\.sandboxView \|\| loc\.projectionSandboxOpen\(\)\) &&\s*\(loc\.section === "lore"/,
   "workspace view tabs stay visible while the World graph or Chronology is open",
 );
 assert.doesNotMatch(
-  route,
+  route + locationView,
   /\bprojectionView\b|projectionModule|\bProjectionView\b|ProjectionKind|lib\/modules\/projections|chronologySandboxOpen/,
   "the shell must not carry the trusted projection path",
 );
@@ -278,7 +298,7 @@ assert.match(
   "schema.list must be served on the /__rpc bridge that plugin webviews use",
 );
 assert.doesNotMatch(
-  route,
+  route + locationView,
   /pluginId="daena\.(?:timeline|lore)"[^>]*viewId=|<SandboxView[^>]*pluginId=\{projection\.pluginId\}[^>]*viewId=/,
   "projection webviews must omit viewId; the manifests declare no views",
 );
@@ -286,13 +306,31 @@ assert.doesNotMatch(
 // Language workspace: the content pane is the isolated daena.language webview, and the trusted
 // shell no longer carries a Language projection or a window-global leave guard.
 assert.match(
-  route,
-  /<SandboxView\s+pluginId="daena\.language"\s+instanceId=\{shownWebviewInstance\}\s+holdMount=\{shellNavigationBusy\}\s+viewId="language-workspace"/,
+  locationView,
+  /<SandboxView\s+pluginId="daena\.language"\s+instanceId=\{shownWebviewInstance\}\s+holdMount=\{shellNavigationBusy\}\s+visible=\{webviewVisible\}\s+viewId="language-workspace"/,
   "the Languages content pane must mount the isolated daena.language webview",
 );
-assert.doesNotMatch(route, /<ModuleMount\b/, "the shell must not mount Language through the trusted ModuleMount");
-assert.doesNotMatch(route, /projectionModule\("language"\)/, "Language must not be a trusted projection");
-assert.match(route, /listen<unknown>\(\s*"language-state"/, "the shell must listen for the Language webview state");
+// Language is pooled like Writing: it hides on leave, and its mount reports back so a reused instance is resumed.
+assert.match(
+  locationView,
+  /<SandboxView\s+pluginId="daena\.language"\s+instanceId=\{shownWebviewInstance\}\s+holdMount=\{shellNavigationBusy\}\s+visible=\{webviewVisible\}\s+viewId="language-workspace"\s+title=\{\$ui\("Language"\)\}\s+entityId=\{loc\.selected\?\.id\}\s+moduleState=\{webviews\.languageMountState\(shownWebviewInstance\)\}\s+pooled\s+prepareMount=\{webviews\.beginPooledLanguageMount\}\s+onmounted=\{webviews\.languageMounted\}\s*\/>/,
+  "the Language content pane must be a pooled SandboxView with its own mount hooks",
+);
+assert.doesNotMatch(
+  route + locationView,
+  /<ModuleMount\b/,
+  "the shell must not mount Language through the trusted ModuleMount",
+);
+assert.doesNotMatch(
+  route + locationView,
+  /projectionModule\("language"\)/,
+  "Language must not be a trusted projection",
+);
+assert.match(
+  route,
+  /listen<WebviewStatePayload>\(\s*"language-state"/,
+  "the shell must listen for the Language webview state",
+);
 const canLeaveGlobal = [...listSourceFiles("src"), ...listSourceFiles("packages")].filter((file) =>
   fs.readFileSync(file, "utf8").includes("__daena_canLeaveLanguage"),
 );
@@ -319,22 +357,22 @@ assert.match(tauriSource, /\("daena\.writing", "\/dist\/ui\/writing\.css"\)/);
 // Writing workspace: the content pane for manuscripts and reference pages is the isolated daena.writing webview,
 // kept mounted across selections. It is the only editor for them; there is no flag for the old path.
 assert.match(
-  route,
-  /<SandboxView\s+pluginId="daena\.writing"\s+instanceId=\{shownWebviewInstance\}\s+holdMount=\{shellNavigationBusy\}\s+viewId="writing-workspace"\s+title=\{\$ui\("Writing"\)\}\s*\/>/,
+  locationView,
+  /<SandboxView\s+pluginId="daena\.writing"\s+instanceId=\{shownWebviewInstance\}\s+holdMount=\{shellNavigationBusy\}\s+visible=\{webviewVisible\}\s+viewId="writing-workspace"\s+title=\{\$ui\("Writing"\)\}\s+pooled\s+prepareMount=\{webviews\.beginPooledWritingMount\}\s+onmounted=\{webviews\.writingMounted\}\s*\/>/,
   "the Writing content pane must mount the isolated daena.writing webview",
 );
 assert.doesNotMatch(
-  route,
+  route + locationView,
   /<SandboxView[^>]*pluginId="daena\.writing"[^>]*entityId=/,
   "the Writing webview is told the entity with writing.load, not remounted per entity",
 );
 assert.match(
-  route,
+  locationView,
   /\{#key shownWebviewInstance\}\s*<div class="writing-mount"/,
   "a Writing tab switch remounts under the other tab's instance",
 );
 assert.doesNotMatch(
-  route,
+  route + locationView,
   /\{#key[^}]*(?:selected|entityId|writingLoad)[^}]*\}\s*<div class="writing-mount"/,
   "the Writing webview must not be keyed on the entity",
 );
@@ -343,10 +381,14 @@ assert.deepEqual(
   [],
   "the daena:writing-webview developer flag is gone; the webview is the only Writing editor",
 );
-assert.match(route, /listen<unknown>\("writing-state"/, "the shell must listen for the Writing webview state");
 assert.match(
   route,
-  /if \(writingWebview\.mounted\) ids\.add\(WRITING_PLUGIN_ID\)/,
+  /listen<WebviewStatePayload>\(\s*"writing-state"/,
+  "the shell must listen for the Writing webview state",
+);
+assert.match(
+  route,
+  /if \(writingShownFor\(store\)\) return \{ pluginId: WRITING_PLUGIN_ID, instanceId \}/,
   "overlays must hide the Writing webview",
 );
 

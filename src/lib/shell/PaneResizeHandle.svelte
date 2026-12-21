@@ -5,12 +5,13 @@ interface Props {
   value: number;
   min: number;
   max: number;
+  divider?: boolean;
   direction?: 1 | -1;
   onResize: (delta: number) => void;
   onReset: () => void;
 }
 
-let { label, value, min, max, direction = 1, onResize, onReset }: Props = $props();
+let { label, value, min, max, direction = 1, divider = false, onResize, onReset }: Props = $props();
 let dragging = $state(false);
 
 function startResize(event: PointerEvent) {
@@ -18,6 +19,8 @@ function startResize(event: PointerEvent) {
   event.preventDefault();
   dragging = true;
   let previousX = event.clientX;
+  if (divider && event.isTrusted && event.currentTarget instanceof HTMLElement)
+    event.currentTarget.setPointerCapture(event.pointerId);
   const move = (next: PointerEvent) => {
     const delta = (next.clientX - previousX) * direction;
     previousX = next.clientX;
@@ -50,6 +53,7 @@ function handleDoubleClick(event: MouseEvent) {
 
 <button
   type="button"
+  class:divider
   class:dragging
   class="pane-resize-handle"
   aria-label={$ui("{0}. Current width {1} pixels. Double-click to reset.", label, Math.round(value))}
@@ -96,8 +100,8 @@ function handleDoubleClick(event: MouseEvent) {
   outline: 2px solid color-mix(in srgb, var(--accent-soft) 45%, transparent);
   outline-offset: -2px;
 }
-@media (max-width: 1180px) {
-  .pane-resize-handle {
+@container workbench (max-width: 1180px) {
+  .pane-resize-handle:not(.divider) {
     display: none;
   }
 }

@@ -4,19 +4,21 @@ import { manifestText, schemaLabels, setPackageLocalizations } from "$lib/i18n/m
 import { ui } from "$lib/i18n/ui";
 import { displayLanguage, menuCatalogs, messages } from "$lib/i18n";
 import { loreFieldLabel, loreTypeLabel } from "$lib/i18n/lore-labels";
+import { remoteTarget } from "$lib/ai/remote";
 import { onMount, tick, untrack } from "svelte";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { appVersion, appVersionSyncFallback } from "$lib/appVersion";
 const logoUrl = "/branding/logo.png";
 import { revokeAllResolvedAssetUrls } from "$lib/assets/resolve";
+import CheckpointReviewDialog from "$lib/CheckpointReviewDialog.svelte";
+import type { CheckpointChoice, CheckpointReview } from "$lib/project/client";
+import LocationView from "$lib/location/LocationView.svelte";
+import { LocationStore, isRevisionConflict, type PluginNavigationItem } from "$lib/location/location-store.svelte";
 import { installShellEditorHost, setShellEntityOpener, shellEditorHost } from "$lib/editor/shell-host";
-import { mimeTypeFor } from "$lib/assets/mime";
 import {
   project,
-  type Asset,
   type Entity,
-  type EntityPage,
   type Relationship,
   type MapLocation,
   type ProjectModuleManifest,
@@ -27,6 +29,7 @@ import {
   type PluginPackageReview,
   type PluginUpgradePlan,
   type AiSettings,
+  type AiConnection,
   type AiProviderStatus,
   type AiStreamEvent,
   type AiIndexStatus,
@@ -51,60 +54,46 @@ import {
   counterpartId,
   counterpartIds,
   coveredRelationshipIds,
-  defaultRelationshipMetadata,
-  endpointsForCreate,
   groupedRelationshipFields,
   manifestOwningRelationshipType,
-  relationshipsForField,
 } from "$lib/modules/contributed-fields";
-import { toHostRelationship } from "$lib/modules/host-relationship";
-import {
-  appearanceLabel,
-  buildManuscriptOutline,
-  collectOutlineIds,
-  collectPartOfEdges,
-  containmentNames,
-  defaultExpandedOutlineIds,
-  isManuscriptType,
-  MANUSCRIPT_OUTLINE_CAP,
-  outlinePathIds,
-  outlineRoleLabel,
-  paginateOutlineRoots,
-  parentByChild,
-  partOfEdgesFromRelationships,
-  WRITING_FEATURES,
-  WRITING_PART_OF,
-  type OutlineNode,
-} from "$lib/writing/outline";
+import { isManuscriptType, WRITING_FEATURES } from "$lib/writing/outline";
 import {
   emptyShellNavigationHistory,
-  recordShellLocation,
-  sameShellLocation,
   shellHistoryBack,
   shellHistoryForward,
   type ShellLocation,
   type ShellNavigationHistory,
-  type WorkspaceCollectionLocation,
-  type WorkspaceLocationView,
-  type WorkspacePaneDimensions,
 } from "$lib/navigation/history";
-import { openIntent, type OpenIntent } from "$lib/navigation/open-intent";
-import { isTabShortcut, tabShortcutForKey, type TabShortcut } from "$lib/navigation/tab-shortcuts";
+import { type OpenIntent } from "$lib/navigation/open-intent";
+import {
+  isTabShortcut,
+  captureTabGroupShortcut,
+  tabShortcutForKey,
+  type TabShortcut,
+} from "$lib/navigation/tab-shortcuts";
 import {
   activeGroup,
   activeTab,
   activateTab,
+  canDuplicateTab,
   closeAllTabs,
   closeOtherTabs,
   closeTab,
   closeTabsToRight,
   createTabsState,
   discardTab,
+  duplicateTab,
   findTab,
   findTabByIdentity,
   mostRecentTabForSection,
+  liveEntryId,
   moveTab,
-  openTab,
+  focusGroup,
+  groupActiveTab,
+  moveTabToGroup,
+  setSplitRatio,
+  type ShellTabGroup,
   parseTabsState,
   pruneTabs,
   reopenClosedTab,
@@ -112,29 +101,19 @@ import {
   setTabPinned,
   tabIdentity,
   tabsStorageKey,
-  updateTab,
   type NewTab,
   type ShellTab,
   type ShellTabsState,
   type TabIcon,
 } from "$lib/navigation/tabs";
 import {
-  collectionEntityTypes,
-  collectionTabForEntityType,
   presentCollectionPage,
-  DEFAULT_COLLECTION_QUERY,
   type LanguagePane,
-  type TimelineView,
   type WorkspaceSection,
   type ProjectSection,
   type SettingsSection,
-  type CollectionQuery,
   type CollectionResult,
-  type SortDirection,
-  type SortField,
-  type WritingView,
   workspaceCollectionTabs,
-  workspaceSectionDescription,
   workspaceSectionViewNav,
   workspaceModuleId,
 } from "$lib/modules/workspace";
@@ -145,21 +124,9 @@ import {
   viewRenderer,
   workspaceDescription,
   workspaceSectionLabel,
-  type NavigationRenderer,
 } from "$lib/modules/workspace-presentation";
 import {
-  collectionPaneDefault,
-  collectionPaneMax,
-  collectionPaneMin,
-  inspectorPaneDefault,
-  inspectorPaneMax,
-  inspectorPaneMin,
-  loadCollectionQuery,
-  loadWorkbenchLayout,
-  saveWorkbenchLayout,
-  type WorkbenchPane,
-} from "$lib/shell/workbench-persistence";
-import {
+  chronologyRangeError,
   chronologyWarnings,
   firstEraCalendarId,
   isChronologyDateKey,
@@ -167,32 +134,37 @@ import {
   isEraRelationshipField,
   type EraContext,
 } from "$lib/modules/chronology";
+import { referenceLabel } from "$lib/entity-lifecycle/referenceLabels";
 import * as calendarCache from "$lib/chronology/calendarCache";
 import * as eraContextCache from "$lib/chronology/eraContextCache";
-import CalendarEditor from "../../packages/modules/timeline/src/CalendarEditor.svelte";
 import { formatWithCalendar, type CalendarDefinition } from "../../packages/modules/timeline/src/calendar";
-import HostView from "$lib/plugins/HostView.svelte";
-import SandboxView from "$lib/plugins/SandboxView.svelte";
-import { anyRectOverlaps } from "$lib/plugins/popover-overlap";
+import { observeModalDialogs } from "$lib/shell/modal-dialogs";
+import { anyRectOverlaps, reserveMenuSpace } from "$lib/plugins/popover-overlap";
 import {
-  capabilityDescription,
-  capabilityLabel,
-  installedAtLabel,
-  runtimeTimestampLabel,
-  shortDigest,
-} from "$lib/plugins/labels";
-import NativeVectorMapEditor from "$lib/maps/native-vector/NativeVectorMapEditor.svelte";
-import PhysicalMapEditor from "$lib/maps/physical/PhysicalMapEditor.svelte";
-import { nativeVectorSession } from "$lib/maps/native-vector/session";
-import WikiView from "$lib/lore/WikiView.svelte";
-import ProjectHome from "$lib/shell/ProjectHome.svelte";
-import ProjectCenter from "$lib/ProjectCenter.svelte";
-import ProjectAiSettingsPanel from "$lib/ai/ProjectAiSettingsPanel.svelte";
+  createWebviewFocusRouter,
+  hasPaneControlFocus,
+  runWebviewOperation,
+  sameWebviewInstance,
+  type WebviewMountPlan,
+  emptyWebviewPool,
+  evicted,
+  findWebviewEntry,
+  markReady,
+  pruneHidden,
+  prunePlugins,
+  pruneTabs as pruneWebviewPoolTabs,
+  removeWebviews,
+  retainSet,
+  touch as touchWebviewPool,
+  webviewRefs,
+  type WebviewInstanceRef,
+  type WebviewPool,
+} from "$lib/plugins/webview-pool";
+import { capabilityDescription, capabilityLabel, shortDigest } from "$lib/plugins/labels";
+import { LocationGroups, type NewTabOptions } from "$lib/location/location-groups";
+import { isHistoryShortcut } from "../../packages/modules/history-shortcuts";
 import {
-  aiActionRequest,
   emptyAiProvider,
-  instructionFor,
-  promptTemplateCopy,
   mergePromptTemplates,
   overlayFromTemplates,
   type PromptOverlay,
@@ -200,41 +172,34 @@ import {
 } from "$lib/ai/promptTemplates";
 import AppSidebar from "$lib/shell/AppSidebar.svelte";
 import GlobalToolbar from "$lib/shell/GlobalToolbar.svelte";
+import PaneResizeHandle from "$lib/shell/PaneResizeHandle.svelte";
+import { MIN_PANE_WIDTH, splitPosition } from "$lib/shell/split-layout";
+import type { TabDropTarget } from "$lib/shell/tab-drag";
 import TabStrip from "$lib/shell/TabStrip.svelte";
-import { breadcrumbViewLabel, shellBreadcrumbs, tabTitleFromBreadcrumbs } from "$lib/shell/breadcrumbs";
+import { focusTabControl, watchTabStripLayout } from "$lib/shell/tab-strip-focus.svelte";
+import {
+  breadcrumbViewLabel,
+  houseTreeTabPresentation,
+  inactiveTabTooltip,
+  shellBreadcrumbs,
+  tabTitleFromBreadcrumbs,
+} from "$lib/shell/breadcrumbs";
 import { workspaceIcon } from "$lib/shell/workspace-icons";
-import WorkspaceHeader from "$lib/shell/WorkspaceHeader.svelte";
 import HostGuide from "$lib/guides/HostGuide.svelte";
 import { LORE_GUIDE_ID, loreGuideSteps, TIMELINE_GUIDE_ID, timelineGuideSteps } from "$lib/guides";
 import type { GuideStep } from "$lib/guides/types.ts";
-import WorkspaceViewNav from "$lib/shell/WorkspaceViewNav.svelte";
-import CollectionPane from "$lib/shell/CollectionPane.svelte";
-import ContentPane from "$lib/shell/ContentPane.svelte";
-import InspectorPane from "$lib/shell/InspectorPane.svelte";
-import InspectorSection from "$lib/shell/InspectorSection.svelte";
-import InspectorOverview from "$lib/shell/InspectorOverview.svelte";
-import EntityFieldsDialog from "$lib/shell/EntityFieldsDialog.svelte";
 import { type EntityFieldsTab, type EntityFieldsTabId } from "$lib/shell/entityFields";
-import ProfileEditor from "$lib/lore/ProfileEditor.svelte";
 import { ensureProjectProfilePresets } from "$lib/lore/profileStore";
-import ProfileEventChanges from "$lib/lore/ProfileEventChanges.svelte";
 import { canEditLoreProfile as entityTypeCanHaveProfile } from "$lib/lore/profile";
 import { notifyProfileTimelineChanged } from "$lib/lore/profileStore";
-import PaneResizeHandle from "$lib/shell/PaneResizeHandle.svelte";
-import StatusSummary from "$lib/shell/StatusSummary.svelte";
 import StatusCenter, { type StatusCenterItem, type StatusCenterTone } from "$lib/shell/StatusCenter.svelte";
 import "$lib/shell/controls.css";
-import SpecializedSurface from "$lib/shell/SpecializedSurface.svelte";
-import WorkspaceTopbar from "$lib/layout/WorkspaceTopbar.svelte";
-import WorkbenchState from "$lib/shell/WorkbenchState.svelte";
 import QuickOpen from "$lib/shell/QuickOpen.svelte";
 import EntityGlyph from "$lib/entity-colors/EntityGlyph.svelte";
 import { DEFAULT_TYPE_COLOR } from "$lib/entity-colors/presets";
 import { FALLBACK_ICON } from "$lib/entity-icons/catalog";
 import { trapModalTab } from "$lib/shell/modalFocus";
 import { rankQuickOpenItems, type QuickOpenItem } from "$lib/quick-open/model";
-import SettingsView from "$lib/SettingsView.svelte";
-import SchemaSettingsPanel from "$lib/SchemaSettingsPanel.svelte";
 import SchemaFieldInput from "$lib/schema-workbench/SchemaFieldInput.svelte";
 import {
   overlayValidationStatus,
@@ -244,19 +209,16 @@ import {
   schemaOverlayWorkbenchAllowed,
 } from "$lib/schema-workbench";
 import { allowLeaveSchemaEditor, isSchemaEditorDirty } from "$lib/schemaEditorGuard";
-import GitSettingsPanel from "$lib/GitSettingsPanel.svelte";
-import RelationshipPicker from "$lib/RelationshipPicker.svelte";
 import RelationshipMetadataDialog from "$lib/RelationshipMetadataDialog.svelte";
 import AssetDialog from "$lib/AssetDialog.svelte";
 import ExternalImportDialog from "$lib/ExternalImportDialog.svelte";
-import CalendarPicker from "$lib/CalendarPicker.svelte";
-import InspectorDateField from "$lib/date/InspectorDateField.svelte";
 import EntityHoverCard from "$lib/EntityHoverCard.svelte";
-import { confirmDialog, dialogState, promptDialog } from "$lib/dialogs.svelte";
+import { confirmDialog, dialogState, promptDialog, saveDiscardDialog } from "$lib/dialogs.svelte";
 import DialogHost from "$lib/DialogHost.svelte";
 import loreManifestJson from "../../packages/modules/lore/manifest.json";
 import timelineManifestJson from "../../packages/modules/timeline/manifest.json";
 import writingManifestJson from "../../packages/modules/writing/manifest.json";
+import { lexiconExport, normalizeLexeme, type LexemeValue } from "../../packages/modules/language/src/lexeme";
 import languageManifestJson from "../../packages/modules/language/manifest.json";
 import housesManifestJson from "../../packages/modules/houses/manifest.json";
 import {
@@ -265,26 +227,13 @@ import {
   readUpdateChannelPreference,
   type UpdateChannelPreference,
 } from "$lib/appUpdate.ts";
-import { formatHouseMemberSummary, houseMemberSummaries } from "$lib/houses/fetch.ts";
-import { classifyMutationError } from "$lib/houses/mutations.ts";
-import {
-  treeHistoryKey,
-  sameTreeSession,
-  HOUSE_TYPE,
-  PERSON_TYPE,
-  isKinshipRelationshipType,
-  type TreeSession,
-  type HouseMemberSummary,
-} from "$lib/houses/model.ts";
-import TreeSurface from "$lib/houses/TreeSurface.svelte";
-import EntityAvatar from "$lib/EntityAvatar.svelte";
-import EntityArchiveAction from "$lib/entity-lifecycle/EntityArchiveAction.svelte";
-import EntityEmptyState from "$lib/entity-lifecycle/EntityEmptyState.svelte";
+import { HOUSE_TYPE, PERSON_TYPE } from "$lib/houses/model.ts";
 import EntityIdentityDialog from "$lib/entity-lifecycle/EntityIdentityDialog.svelte";
-import EntityRowActions from "$lib/entity-lifecycle/EntityRowActions.svelte";
 import MutationStatus from "$lib/entity-lifecycle/MutationStatus.svelte";
 import { archiveConfirmOptions } from "$lib/entity-lifecycle/archive.ts";
 import {
+  namesakeContext,
+  describeNamesakes,
   toAsyncEntityPage,
   toShellSortDirection,
   toShellSortField,
@@ -292,62 +241,10 @@ import {
   type AsyncEntitySearchFn,
   type AsyncEntitySearchQuery,
 } from "$lib/entity-lifecycle/asyncEntityQuery.ts";
-import { createMutationController } from "$lib/entity-lifecycle/mutationState.ts";
 import { ENTITY_ACTIONS } from "$lib/entity-lifecycle/vocabulary.ts";
-import type { MutationSnapshot } from "$lib/entity-lifecycle/mutationState.ts";
-import {
-  Boxes,
-  Home,
-  Pencil,
-  Map as MapIcon,
-  PanelLeft,
-  PanelRight,
-  Plus,
-  Puzzle,
-  Settings,
-  Square,
-  ShieldCheck,
-  X,
-  Search,
-  ChevronDown,
-  ChevronRight,
-  UsersRound,
-  Sword,
-  TreePine,
-  CalendarRange,
-  Network,
-} from "@lucide/svelte";
-import {
-  LANGUAGE_PLUGIN_ID,
-  LanguageLeaveTracker,
-  isLanguagePane,
-  openableLinkHref,
-  parseLanguageStateEvent,
-  type LanguageStateEvent,
-} from "$lib/modules/language-bridge";
-import {
-  WRITING_PLUGIN_ID,
-  createWritingFlushBroker,
-  parseWritingStateEvent,
-  writingAiStateMessage,
-  writingConflictMessage,
-  writingFullscreenMessage,
-  writingLoadMessage,
-  writingMessageCurrent,
-  writingTitleMessage,
-  writingWebviewHandles,
-  type WritingBridgeDraft,
-  type WritingBridgeShortcut,
-  type WritingLoad,
-  type WritingStateEvent,
-} from "$lib/modules/writing-bridge";
-import RichTextEditor from "$lib/editor/RichTextEditor.svelte";
-import MarkdownArticle from "$lib/markdown/MarkdownArticle.svelte";
-import AiProposalPreview from "$lib/ai/AiProposalPreview.svelte";
-import { validateAiProposal } from "$lib/ai/proposal";
-import { reduceTextGenerationEvent } from "$lib/ai/stream";
-import { htmlToMarkdown } from "$lib/markdown";
-import { normalizeDocument } from "$lib/markdown/normalize";
+import { Boxes, Home, Plus, Puzzle, Settings, X, ChevronDown } from "@lucide/svelte";
+import { LANGUAGE_PLUGIN_ID, languageResumeMessage, parseLanguageStateEvent } from "$lib/modules/language-bridge";
+import { WRITING_PLUGIN_ID, parseWritingStateEvent, type WritingBridgeShortcut } from "$lib/modules/writing-bridge";
 import {
   applyThemePreference,
   normalizeProjectThemePack,
@@ -369,39 +266,24 @@ import {
 import { BUILTIN_THEME_TOKENS } from "../../packages/plugin-sdk/src/generated.ts";
 import {
   GREGORIAN_CALENDAR_ID,
+  compareRuntimeTimestamps,
+  reversedDateRange,
   isCompleteCalendarDate,
   isGregorianCalendarId,
   parseCalendarDate,
   serializeCalendarDate,
-  updatedDateLabel,
   type CalendarDate,
 } from "$lib/date";
-import {
-  hasMeaningfulDateValue,
-  isEmptyFieldValue,
-  isSentinelDateValue,
-  isStructuredFieldValue,
-  restoreStructuredFieldValue,
-  shouldPersistFieldValue,
-} from "$lib/fields/persistence";
-import {
-  aiJsonValueSchema,
-  aiScalarValue,
-  coerceAiFieldValue,
-  fieldDisplayValue,
-  fieldInputValue,
-  fieldRevisionKey,
-  fieldValueForSave,
-  suggestionConfidenceLabel,
-  suggestionConfidenceTone,
-} from "$lib/fields/values";
+import { isEmptyFieldValue } from "$lib/fields/persistence";
+import { fieldDisplayValue } from "$lib/fields/values";
 import { defaultCreateFieldValue, isCreateDropdownField, isCreateValuePopulated } from "$lib/shell/create-form-values";
 import { friendlyError, rawErrorMessage } from "$lib/shell/errors";
 import { isMapsProviderField } from "$lib/maps/provider-fields";
 installShellEditorHost();
 setShellEntityOpener((entityId, options) => {
-  if (options?.newTab) void openInNewTab(() => openEntityById(entityId));
-  else void openEntityById(entityId);
+  const loc = focusedLocation();
+  if (locations.redirectEntry(loc, entityId)) return;
+  void openEntityById(entityId, loc, false, options?.newTab);
 });
 
 type InstalledModule = ProjectModuleManifest;
@@ -420,13 +302,6 @@ type WorkspaceNavigationItem = {
   beta: boolean;
   renderer: "workspace" | "maps";
   view?: PluginAdminEntry["views"][number];
-};
-type PluginNavigationItem = {
-  kind: "plugin";
-  plugin: PluginAdminEntry;
-  view: PluginAdminEntry["views"][number];
-  key: string;
-  renderer: Exclude<NavigationRenderer, "workspace">;
 };
 type NavigationItem = WorkspaceNavigationItem | PluginNavigationItem;
 
@@ -454,7 +329,6 @@ let error = $state("");
 let projectTransitionBusy = $state(false);
 let projectTransitionMessage = $state("");
 let projectTransitionClosing = $state(false);
-let projectHomeOpen = $state(true);
 function homeNewTab(): NewTab {
   return { id: crypto.randomUUID(), location: { kind: "home" }, title: $ui("Home"), icon: { kind: "home" } };
 }
@@ -463,9 +337,6 @@ function freshShellTabs(): ShellTabsState {
 }
 let shellTabs = $state<ShellTabsState>(freshShellTabs());
 const shellNavigationHistory = $derived(activeTab(shellTabs).history);
-function setShellNavigationHistory(history: ShellNavigationHistory) {
-  shellTabs = updateTab(shellTabs, activeTab(shellTabs).id, { history });
-}
 $effect(() => {
   void shellTabs;
   void ready;
@@ -474,220 +345,236 @@ $effect(() => {
   return () => window.clearTimeout(timer);
 });
 let shellNavigationBusy = $state(false);
-let shellNavigationRestoring = false;
-let section = $state<WorkspaceSection>("lore");
-let writingView = $state<WritingView>("manuscripts");
-let timelineView = $state<TimelineView>("events");
-let loreGuideHint = $state(0);
-let timelineGuideHint = $state(0);
-let languagePane = $state<LanguagePane>("overview");
-/** Mount state of the Language webview: `mounted` while its content pane element exists, `ready` after it reports ready. */
-let languageWebview = $state({ mounted: false, ready: false });
-/** Can-leave requests to the Language webview, resolved by its leave-pending/leave-reply/ready messages. */
-const languageLeave = new LanguageLeaveTracker();
-/** A pane the shell asked the mounted Language webview to show and has not yet seen confirmed. */
-let languagePaneRequest: LanguagePane | null = null;
-/** Mount state of the Writing webview: `mounted` while its content pane element exists, `ready` after it reports ready. */
-let writingWebview = $state({ mounted: false, ready: false });
-/** Counts the webview's `ready` reports, so the AI state is posted again to a webview that restarted. */
-let writingReadyCount = $state(0);
+let finalizingClose = $state(false);
+let closingWebviews = $state(false);
 /**
- * The Writing webview's full screen, as the webview reports it. Kept apart from `editorFullscreen`: that one hides
- * every embedded webview, and this one needs the webview visible so it can fill the window.
+ * Embedded webviews the shell keeps alive (Writing and Language). The host owns what exists; this record decides which
+ * instances the next mount keeps (`retainSet`) and which are unmounted when their tab or plugin goes. Shell-global:
+ * one pool for every location. Each SandboxView owns visibility after its native mount.
  */
-let writingFullscreen = $state(false);
+let webviewPool = $state<WebviewPool>(emptyWebviewPool);
 /**
- * What the last `writing.load` was for (entity id and the shell's load counter), so an unchanged selection is
- * not reposted. Saving does not change it; a new entity or a reload from disk does.
+ * The pane each Language instance was created with, and for which language. The mount key contains it (it is the
+ * mount's `state` param), so the pane the user moved to since would make every later mount look like a different
+ * document and recreate the webview. A pooled instance keeps the state it was created with; `language.resume`
+ * carries the current pane. Used only while the pool still knows the instance (see `languageMountState`).
  */
-let writingLoadKey: string | null = null;
-/** The `writing.load` the shell last posted. Only its entity and token are accepted on drafts and conflict actions. */
-let writingLoad: WritingLoad | null = null;
-/** Asks the mounted Writing webview for text it has not published yet. */
-const writingFlush = createWritingFlushBroker({
-  post: (message) => postWritingMessage(message),
-  newRequestId: () => crypto.randomUUID(),
-  onTimeout: (requestId) =>
-    console.warn(`The Writing webview did not answer flush ${requestId}; continuing without its unsent text.`),
-});
-/** Drafts are applied one at a time, in arrival order, so a slow chunked draft cannot land after a newer one. */
-let writingDraftQueue: Promise<unknown> = Promise.resolve();
-/** The last `writing.editable` value the webview was told, so only changes are posted. */
-let writingEditablePosted: boolean | null = null;
-let housesView = $state<WorkspaceLocationView>("houses");
+const languageCreatedState = new Map<string, { entityId: string | undefined; pane: LanguagePane }>();
 let calendarDefinitions = $state<Record<string, CalendarDefinition>>({});
 /** Bounded calendar entity list from paged queries — avoids scanning the full entity cache. */
 let calendarEntities = $state<Entity[]>([]);
 let entities = $state<Entity[]>([]);
-let selected = $state<Entity | null>(null);
-let selectedLoading = $state(false);
-let selectedLoadError = $state("");
-let documentBody = $state("");
-let documentMode = $state<"read" | "edit">("edit");
-let fields = $state<Record<string, unknown>>({});
-let relationships = $state<Relationship[]>([]);
-let eraContexts = $state<EraContext[]>([]);
 let createEraContexts = $state<EraContext[]>([]);
-let metadataDialog = $state<{ relationship: Relationship; definition: FieldDefinition | null } | null>(null);
-let assets = $state<Asset[]>([]);
-let assetBusyId = $state<string | null>(null);
-let assetDialog = $state<Asset | null>(null);
-let entityEditDialog = $state<{ entity: Entity; name: string; entityType: string | null; busy: boolean } | null>(null);
-let profileEditorOpen = $state(false);
-let fieldsDialogOpen = $state(false);
-let fieldsDialogTab = $state<EntityFieldsTabId>("relationships");
-let entityMutationSnapshot = $state<MutationSnapshot>({ phase: "idle", message: "", detail: "" });
-const entityMutation = createMutationController({
-  get: () => entityMutationSnapshot,
-  set: (next) => {
-    entityMutationSnapshot = next;
-  },
+let entityEditDialog = $state<{
+  owner: LocationStore;
+  returnFocus: () => void;
+  entity: Entity;
+  name: string;
+  entityType: string | null;
+  busy: boolean;
+} | null>(null);
+const locations = new LocationGroups({
+  read: () => shellTabs,
+  write: publishTabs,
+  create: createLocation,
+  hideWebviews,
+  presentation: (store) => currentTabPresentation(store),
+  canLeaveSettings: async (store) =>
+    store.settingsSurface !== "project" || store.projectSection !== "fields" || allowLeaveSchemaEditor(),
 });
+
+// Publish the editor and its tabs in the same Svelte update. An outgoing
+// panel can still read its previous props while its group is being removed.
+let loc = $state.raw(locations.all()[0]);
+
+function publishTabs(state: ShellTabsState) {
+  loc = locations.get(state.activeGroupId);
+  shellTabs = state;
+}
+
+function focusedLocation(): LocationStore {
+  return loc;
+}
+
+function createLocation(groupId: string): LocationStore {
+  const store: LocationStore = new LocationStore({
+    project,
+    get entities() {
+      return entities;
+    },
+    get projectDiagnostics() {
+      // The portable conflict still blocks export. During review, let both
+      // editors commit their revision-checked drafts to SQLite first.
+      return savingDraftsForReview ? [] : projectDiagnostics;
+    },
+    get calendarDefinitions() {
+      return calendarDefinitions;
+    },
+    get ready() {
+      return ready;
+    },
+    get projectInfo() {
+      return projectInfo;
+    },
+    get adminPlugins() {
+      return adminPlugins;
+    },
+    get moduleCount() {
+      return modules.length;
+    },
+    get workspaceSectionOrder() {
+      return workspaceSectionOrder;
+    },
+    confirmDialog: (options) => confirmDialog(options),
+    saveDiscardDialog,
+    setError: (message) => {
+      error = message;
+    },
+    resetSelectionShellState: () => {
+      if (createOwner === store || !createOwner) createEraContexts = [];
+      if (createOwner === store) {
+        showCreateForm = false;
+        createOwner = null;
+      }
+    },
+    recordShellDeparture: (location) => recordShellDeparture(location, store),
+    redirectEntry: (id) => locations.redirectEntry(store, id),
+    entrySaved: (id) => locations.entrySaved(store, id),
+    mapLocationSaved: (id) => {
+      for (const pane of locations.all()) {
+        if (pane.selected?.id === id) {
+          void pane.refreshSelectedMapLocations(id).catch((cause) => {
+            error = friendlyError(cause);
+          });
+        }
+      }
+    },
+    closePluginWebview: async (pluginId, instanceId) => {
+      await runWebviewOperation(() => project.unmountPluginWebview(pluginId, instanceId)).catch(() => {});
+    },
+    dismissSettings: () => dismissSettings(store),
+    openSettings: (nextSection) => openSettings(nextSection, store),
+    openProjectCenter: (nextSection) => openProjectCenter(nextSection, store),
+    clearGlobalQuery: () => {
+      globalQuery = "";
+    },
+    refreshAdmin: () => refreshAdmin(),
+    pluginNavigationItemByKey: (key) => pluginNavigationItemByKey(key),
+    appendEntityToCache: (entity) => {
+      entities = [...entities, entity];
+    },
+    contextFor: (target) => contextFor(target ?? store.section),
+    contextOwningRelationshipType: (relationshipType) => contextOwningRelationshipType(relationshipType, store),
+    activeManifest: () => manifestForWorkspaceSection(store.section),
+    activeModuleId: () => workspaceModuleId(store.section),
+    definitions: () => definitions(store),
+    chronologyDateDefinitions: () => chronologyDateDefinitions(store),
+    namespaceForField: (definition) => namespaceForField(definition, store),
+    sectionEnabled: () => sectionEnabled(store),
+    mapsEnabled: () => mapsEnabled(),
+    sectionEntityTypes: () => sectionEntityTypes(store),
+    activeTabEntityTypes: () => activeTabEntityTypes(store),
+    manifestForWorkspaceSection: (target) => manifestForWorkspaceSection(target),
+    collectionTabsFor: (target) => collectionTabsFor(target),
+    enabledWorkspaceSections: () => enabledWorkspaceSections(),
+    allEntityTypesForSection: (target) => allEntityTypesForSection(target),
+    sectionForEntityType: (entityType) => sectionForEntityType(entityType),
+    collectionResult: () => collectionResult(store),
+    housesModuleContext: () =>
+      buildModuleContext(housesManifestJson as unknown as ModuleManifest, projectInfo?.root ?? "", {
+        availableServices: enabledServices(),
+      }),
+    upsertEntityInCache: (entity) => upsertEntityInCache(entity),
+    refreshAfterEntityMutation: (options) => {
+      if (options?.removed && options.entityId) {
+        pendingPluginRemovals = [...pendingPluginRemovals, { id: options.entityId, root: projectInfo?.root }];
+        return Promise.resolve();
+      }
+      return refreshAfterEntityMutation(options);
+    },
+    loadEraContexts: (eraIds) => loadEraContexts(eraIds),
+    notifyProfileTimelineChanged: (eventId) => notifyProfileTimelineChanged(eventId),
+    loadProjectStatus: (includeGit) => loadProjectStatus(includeGit),
+    get shownWebviewInstance() {
+      return shellTabs.groups.find((group) => group.id === groupId)?.activeTabId ?? "";
+    },
+    get writingWebviewShown() {
+      return writingShownFor(store);
+    },
+    get aiProvider() {
+      return aiProvider;
+    },
+    get aiPromptTemplates() {
+      return aiPromptTemplates;
+    },
+    markShownWebviewReady: (pluginId) => {
+      webviewPool = markReady(webviewPool, { pluginId, instanceId: store.ctx.shownWebviewInstance }, true);
+    },
+    openExternal: (href) => {
+      void shellEditorHost.openExternal(href);
+    },
+    openEntityFromWebview: (entityId, newTab, instanceId) => {
+      if (shellNavigationBusy || projectTransitionBusy || closingWebviews) return;
+      const external = instanceId === null;
+      if (!external) {
+        if (store.ctx.shownWebviewInstance !== instanceId || !webviewVisibleFor(store)) return;
+        focusShellGroup(groupId);
+      }
+      if (store !== focusedLocation() || locations.redirectEntry(store, entityId)) return;
+      void openEntityById(entityId, store, external, newTab);
+    },
+    runShellShortcut: (shortcut) => {
+      if (!webviewVisibleFor(store)) return;
+      focusShellGroup(groupId);
+      if (focusedLocation() === store) runShellShortcut(shortcut);
+    },
+    openEntityEditDialog: (entity) => {
+      void openEntityEditDialog(entity, store, true);
+    },
+    confirmWritingArchive: (entityId) => {
+      void confirmWritingArchive(entityId, store);
+    },
+    mapsNavigationItem: () => mapsNavigationItem(),
+    emptyInspectorDefinitions: () => emptyInspectorDefinitions(store),
+    selectedRelationshipIds: (definition) => selectedRelationshipIds(definition, store),
+    listenAiStream: (requestId, handler) =>
+      listen<AiStreamEvent>(`ai-stream:${requestId}`, (event) => handler(event.payload)),
+  });
+  return store;
+}
 type LifecycleToast = { message: string; actionLabel?: string; onAction?: () => void };
 let lifecycleToast = $state<LifecycleToast | null>(null);
-let lifecycleToastTimer = 0;
-let mapLocations = $state<MapLocation[]>([]);
+let lifecycleToastHovered = $state(false);
+let lifecycleToastFocused = $state(false);
 let modules = $state<InstalledModule[]>([]);
 let installedLocalizations = $state<InstalledModule[]>([]);
 $effect(() => setPackageLocalizations(modules.length ? modules : installedLocalizations));
 let globalQuery = $state("");
 let quickOpenOpen = $state(false);
 let quickOpenSearchLoading = $state(false);
-let filterOpen = $state(false);
-let expandedGroups = $state<Set<string>>(new Set());
 $effect(() => {
   document.documentElement.lang = $displayLanguage;
   void project.pluginLanguageSync($displayLanguage, menuCatalogs[$displayLanguage], Object.fromEntries(modules.map(({ id, name }) => [id, { source: name, title: $manifestText(id, "module", id, name) }]))).catch(() => {});
 });
-
 let railCollapsed = $state(localStorage.getItem("daena:rail-collapsed") === "true");
 
-let collectionQuery = $state<CollectionQuery>(loadCollectionQuery("lore"));
-const emptyEntityPage = (): EntityPage => ({
-  items: [],
-  total: 0,
-  offset: 0,
-  limit: DEFAULT_COLLECTION_QUERY.pageSize,
-  has_more: false,
-  type_counts: [],
-});
-let collectionPage = $state<EntityPage>(emptyEntityPage());
-let collectionLoading = $state(false);
-let collectionError = $state("");
-let collectionRequest = 0;
-/** Bumped to re-query the visible collection page without reloading every entity. */
-let collectionRefreshEpoch = $state(0);
-/** Bumped when kinship relationships or tree-relevant entities change outside TreeSurface. */
-let kinshipRefreshEpoch = $state(0);
-let houseCollectionSummaries = $state(new Map<string, HouseMemberSummary>());
-let houseSummaryRequest = 0;
-let houseSummariesPending = $state(false);
-let manuscriptOutline = $state<OutlineNode[]>([]);
-let manuscriptOutlineEntities = $state<Entity[]>([]);
-let manuscriptOutlineRequest = 0;
-let manuscriptOutlineLoading = $state(false);
-let manuscriptOutlineTruncated = $state(false);
-let manuscriptOutlineLibraryKey = "";
-let manuscriptExpanded = $state(new Set<string>());
-let manuscriptPathLabels = $state<Record<string, string>>({});
-let pendingManuscriptParentId = $state<string | null>(null);
-let writingAppearanceLabels = $state<Record<string, string>>({});
-
-let collectionScopeKey = "";
-let collectionQueryRestoring = false;
-let collectionListElement = $state<HTMLDivElement | null>(null);
-let collectionPaneElement = $state<HTMLElement | null>(null);
-let contentPaneElement = $state<HTMLElement | null>(null);
-let inspectorPaneElement = $state<HTMLElement | null>(null);
-let collectionScrollBySection = $state<Partial<Record<WorkspaceSection, number>>>({});
-let pendingCollectionScroll = $state<{ section: WorkspaceSection; scrollTop: number } | null>(null);
-let restoredWorkspacePaneDimensions = $state<WorkspacePaneDimensions | null>(null);
-let workbenchViewportWidth = $state(window.innerWidth);
-const initialWorkbenchLayout = loadWorkbenchLayout("lore");
-let workbenchPaneVisibility = $state<Record<WorkbenchPane, boolean>>(initialWorkbenchLayout.visibility);
-let workbenchPaneWidths = $state({
-  collection: initialWorkbenchLayout.collectionWidth,
-  inspector: initialWorkbenchLayout.inspectorWidth,
-});
-let specializedSurfaceElement = $state<HTMLElement | null>(null);
-let specializedSurfaceScrollByKey = $state<Record<string, number>>({});
-let pendingSpecializedSurfaceScroll = $state<{ key: string; scrollTop: number } | null>(null);
-
-$effect(() => {
-  const q = collectionQuery;
-  try {
-    const serializable = { ...q, excludedTypes: [...q.excludedTypes] };
-    localStorage.setItem(`daena:collection-query:${q.section}`, JSON.stringify(serializable));
-  } catch {}
-});
-
-$effect(() => {
-  collectionQueryRestoring = true;
-  collectionQuery = loadCollectionQuery(section);
-  expandedGroups = new Set();
-  void tick().then(() => {
-    collectionQueryRestoring = false;
-  });
-});
-
-$effect(() => {
-  const layout = loadWorkbenchLayout(section);
-  workbenchPaneVisibility = layout.visibility;
-  workbenchPaneWidths = {
-    collection: layout.collectionWidth,
-    inspector: layout.inspectorWidth,
-  };
-  restoredWorkspacePaneDimensions = null;
-});
 let name = $state("");
 let selectedCreateKey = $state("");
+let creationError = $state("");
 let createFieldValues = $state<Record<string, unknown>>({});
 let createDateCalendarByField = $state<Record<string, string>>({});
 let createDocumentBody = $state("");
 let showDiscardPrompt = $state(false);
 let pendingCreateDiscard = $state<(() => void) | null>(null);
-let isSaving = $state(false);
-let savedAt = $state("");
-let saveError = $state("");
-let editorFullscreen = $state(false);
-let hasUnsavedChanges = $state(false);
-let autoSaveTimer: number | null = null;
-const dateFieldDirtyTimers: Record<string, number> = {};
-let saveInFlight: Promise<boolean> | null = null;
-let saveQueued = false;
-let autoSaveFailureCount = 0;
-let documentRevision = 0;
-// Inspector definition keys with unsaved edits; persistDocumentSnapshot saves only these
-// (plus the document). Keys match definition.key, unique per selected entity's field set.
-const dirtyFieldKeys = new Set<string>();
-let loadedDocumentRevision = "";
-let loadedFieldRevisions: Record<string, string> = {};
-let loadedStructuredFieldKeys = new Set<string>();
-let selectedLoadToken = 0;
-let documentConflict = $state<{ paths: string[]; diagnostics: string[] } | null>(null);
-let conflictDiskBody = $state("");
-let mapSaveStates = $state<Record<string, { status: string; detail: unknown }>>({});
-let mapReloadCounter = $state(0);
-let mapsEditorKey = $state("welcome");
-let mapRecoveryBusy = $state(false);
-let mapFocusLinkId = $state<string | null>(null);
-let mapFocusFeatureId = $state<string | null>(null);
-let mapSelection = $state<unknown | null>(null);
-let mapPickPending = $state<
-  | null
-  | { kind: "link"; entityId: string; role: string; mapEntityId: string }
-  | { kind: "rebind"; entityId: string; location: MapLocation; mapEntityId: string }
->(null);
-let mapReconcileNotice = $state("");
-let mapPickNotice = $state("");
 let projectDiagnostics = $state<string[]>([]);
-let showSettings = $state(false);
-let settingsSurface = $state<"application" | "project">("application");
-let settingsSection = $state<SettingsSection>("general");
-let projectSection = $state<ProjectSection>("overview");
+let savingDraftsForReview = $state(false);
+let checkpointPrompt = $state<{ review: CheckpointReview; choose: (choice: CheckpointChoice | null) => void } | null>(
+  null,
+);
 let archivedCount = $state(0);
 let statusCenterOpen = $state(false);
-let tabStripPopoverOpen = $state(false);
+let popoverGroup = $state<string | null>(null);
+const tabStripPopoverOpen = $derived(popoverGroup !== null);
 let railMenuOpen = $state(false);
 let moduleSchemaOverlay = $state<ModuleSchemaOverlay>({ version: 1 });
 let moduleSchemaPackage = $state<{
@@ -803,6 +690,8 @@ function schemaReferenceEntityTypes(moduleId: string | null) {
   return types;
 }
 let aiSettings = $state<AiSettings>({
+  connections: [],
+  savedBindings: {},
   projectBindings: {},
   imageProvider: {
     enabled: false,
@@ -817,6 +706,7 @@ let aiSettings = $state<AiSettings>({
 let aiPromptTemplates = $state<PromptTemplate[]>(mergePromptTemplates());
 let aiStatus = $state<AiProviderStatus | null>(null);
 let aiModels = $state<string[]>([]);
+let aiStructuredModels = $state<string[]>([]);
 let aiModelsBusy = $state(false);
 let aiModelsMessage = $state("");
 let aiModelsMessageTimer: number | null = null;
@@ -825,53 +715,9 @@ let aiIndexStatus = $state<AiIndexStatus | null>(null);
 let aiIndexBusy = $state(false);
 let aiIndexMessage = $state("");
 let aiIndexMessageTimer: number | null = null;
-let aiIndexStatusMessageTimer: number | null = null;
-let remoteCredential = $state<{ provider: string; configured: boolean } | null>(null);
-let aiUsage = $state<{ inputTokens: number; outputTokens: number; totalTokens: number } | null>(null);
-let aiRewriteOpen = $state(false);
-let aiBusy = $state(false);
-let aiCancelPending = $state(false);
-let aiMode = $state<"rewrite" | "generate">("rewrite");
-let aiRequestId = $state<string | null>(null);
-let aiInstruction = $state("Rewrite this to be more vivid while preserving the meaning.");
-let aiStreamText = $state("");
-let aiPreviewOutput = $state("");
-let aiProgressMessage = $state("Preparing model…");
-let aiSourceSelection = $state("");
-let aiSourceSelectionPlain = $state("");
-let aiGenerationContext = $state("");
-let aiSourceBody = $state("");
-let aiSourceRevision = $state("");
-let aiLastSequence = $state(-1);
-let aiUnlisten: (() => void) | null = null;
-let editorRef = $state<{
-  insertAiTextAtRequest: (value: string) => string | null;
-  replaceAiTextWithMarkdown: (value: string) => string | null;
-  flushPendingChanges: () => void;
-} | null>(null);
-let aiFieldFillBusy = $state(false);
-let aiFieldFillOpen = $state(false);
-let aiFieldFillRequestId = $state<string | null>(null);
-let aiFieldFillStream = $state("");
-let aiFieldSuggestions = $state<Record<string, AiFieldSuggestion>>({});
-let aiFieldUnlisten: (() => void) | null = null;
-let aiStartCancelled = $state(false);
-let aiFieldFillStartCancelled = $state(false);
-let aiSourceEntityId = $state<string | null>(null);
-let aiFieldFillEntityId = $state<string | null>(null);
-let aiFieldFillLastSequence = $state(-1);
+let aiStatusRequest = 0;
+let providerGeneration = 0;
 let adminPlugins = $state<PluginAdminEntry[] | null>(null);
-let hostView = $state<{ plugin: PluginAdminEntry; view: PluginAdminEntry["views"][number] } | null>(null);
-let sandboxView = $state<{
-  plugin: PluginAdminEntry;
-  view: PluginAdminEntry["views"][number] | null;
-  renderer: "maps" | "webview";
-} | null>(null);
-let treeRootId = $state<string | null>(null);
-let treeSession = $state<TreeSession | null>(null);
-let treeRestoreNonce = $state(0);
-let loreWikiOpen = $state(false);
-let loreWikiEntityId = $state<string | null>(null);
 let adminBusy = $state(false);
 let pluginActionId = $state<string | null>(null);
 let installing = $state(false);
@@ -909,31 +755,30 @@ let searchMatches = $state<Entity[] | null>(null);
 let mapFeatureMatches = $state<MapFeatureSearchResult[] | null>(null);
 let searchRequest = 0;
 let showCreateForm = $state(false);
+let createOwner: LocationStore | null = null;
 let createDialogView = $state<CreateDialogView>("templates");
 let createMoreDetailsOpen = $state(false);
 let createBusy = $state(false);
 let createDialogElement = $state<HTMLElement | null>(null);
 let createDialogReturnFocus: HTMLElement | null = null;
-let dateEditorOpen = $state<Record<string, boolean>>({});
-let dateCalendarByField = $state<Record<string, string>>({});
 
 const toastDurationMs = 3500;
 function showToast(message: string) {
   error = message;
 }
 function showLifecycleToast(toast: LifecycleToast) {
-  if (lifecycleToastTimer) window.clearTimeout(lifecycleToastTimer);
   lifecycleToast = toast;
-  lifecycleToastTimer = window.setTimeout(() => {
-    lifecycleToast = null;
-    lifecycleToastTimer = 0;
-  }, toastDurationMs);
 }
 function dismissLifecycleToast() {
-  if (lifecycleToastTimer) window.clearTimeout(lifecycleToastTimer);
-  lifecycleToastTimer = 0;
   lifecycleToast = null;
+  lifecycleToastHovered = false;
+  lifecycleToastFocused = false;
 }
+$effect(() => {
+  if (!lifecycleToast || lifecycleToastHovered || lifecycleToastFocused) return;
+  const timer = window.setTimeout(dismissLifecycleToast, toastDurationMs);
+  return () => window.clearTimeout(timer);
+});
 $effect(() => {
   if (!error) return;
   const timeout = window.setTimeout(() => {
@@ -945,33 +790,33 @@ $effect(() => {
   const modalOpen =
     quickOpenOpen ||
     showCreateForm ||
-    aiRewriteOpen ||
-    editorFullscreen ||
+    loc.aiRewriteOpen ||
+    loc.editorFullscreen ||
     upgradePreview !== null ||
     confirmAction !== null ||
     deleteTarget !== null ||
     installConsent !== null ||
     installReview !== null ||
+    loc.metadataDialog !== null ||
+    loc.assetDialog !== null ||
     deleteBackupPath !== "" ||
-    metadataDialog !== null ||
-    assetDialog !== null ||
     showExternalImport ||
     entityEditDialog !== null ||
-    profileEditorOpen ||
-    fieldsDialogOpen;
+    loc.profileEditorOpen ||
+    loc.fieldsDialogOpen;
   document.body.classList.toggle("modal-open", modalOpen);
   if (!modalOpen) return;
   const onKey = (event: KeyboardEvent) => {
-    if (event.key !== "Escape") return;
+    if (event.key !== "Escape" || checkpointPrompt || dialogState.open) return;
     if (quickOpenOpen) {
       event.preventDefault();
       closeQuickOpen();
     } else if (showCreateForm) {
       event.preventDefault();
       closeCreateForm();
-    } else if (profileEditorOpen) {
-      event.preventDefault();
-      profileEditorOpen = false;
+    } else if (loc.profileEditorOpen) {
+      // Profile and its nested preset dialog handle Escape after checking drafts.
+      return;
     } else if (entityEditDialog) {
       event.preventDefault();
       if (!entityEditDialog.busy) closeEntityEditDialog();
@@ -993,19 +838,17 @@ $effect(() => {
     } else if (confirmAction) {
       event.preventDefault();
       confirmAction = null;
-    } else if (aiRewriteOpen) {
+    } else if (loc.aiRewriteOpen) {
       event.preventDefault();
-      closeAiRewrite();
-    } else if (metadataDialog) {
+      loc.closeAiRewrite();
+    } else if (loc.metadataDialog) {
       event.preventDefault();
-      metadataDialog = null;
-    } else if (assetDialog) {
+      loc.metadataDialog = null;
+    } else if (loc.assetDialog) {
       event.preventDefault();
-      assetDialog = null;
-    } else if (fieldsDialogOpen) {
-      event.preventDefault();
-      fieldsDialogOpen = false;
+      loc.assetDialog = null;
     }
+    // EntityFieldsDialog owns Escape so it can await the Profile leave decision.
   };
   window.addEventListener("keydown", onKey, true);
   return () => {
@@ -1014,33 +857,8 @@ $effect(() => {
   };
 });
 
-const activeModuleId = () =>
-  section === "lore"
-    ? "daena.lore"
-    : section === "timeline"
-      ? "daena.timeline"
-      : section === "writing"
-        ? "daena.writing"
-        : section === "language"
-          ? "daena.language"
-          : section === "houses"
-            ? "daena.houses"
-            : "daena.maps";
-const activeManifest = () => {
-  const fromProject = modules.find((module) => module.id === activeModuleId());
-  if (fromProject) return fromProject as unknown as ModuleManifest;
-  return (section === "lore"
-    ? loreManifestJson
-    : section === "timeline"
-      ? timelineManifestJson
-      : section === "writing"
-        ? writingManifestJson
-        : section === "language"
-          ? languageManifestJson
-          : section === "houses"
-            ? housesManifestJson
-            : null) as unknown as ModuleManifest | null;
-};
+const activeModuleId = () => workspaceModuleId(loc.section);
+const activeManifest = () => manifestForWorkspaceSection(loc.section);
 const workspaceSectionOrder: WorkspaceSection[] = ["lore", "houses", "timeline", "writing", "language", "maps"];
 function manifestForWorkspaceSection(target: WorkspaceSection): ModuleManifest | null {
   const moduleId = workspaceModuleId(target);
@@ -1072,26 +890,22 @@ function collectionTabsFor(target: WorkspaceSection) {
     ...tab, label: builtinCollectionLabel(tab.id, tab.label),
   }));
 }
-function activeCollectionTab(target: WorkspaceSection = section) {
+function activeCollectionTab(
+  target: WorkspaceSection = focusedLocation().section,
+  loc: LocationStore = focusedLocation(),
+) {
   const tabs = collectionTabsFor(target);
-  const id = target === "timeline" ? timelineView : target === "writing" ? writingView : null;
+  const id = target === "timeline" ? loc.timelineView : target === "writing" ? loc.writingView : null;
   return (id ? tabs.find((tab) => tab.id === id) : undefined) ?? tabs[0];
 }
-function applyCollectionTabForEntityType(entityType: string | null) {
-  const owner = sectionForEntityType(entityType) ?? section;
-  const tab = collectionTabForEntityType(collectionTabsFor(owner), entityType);
-  if (!tab) return;
-  if (owner === "writing") writingView = tab.id;
-  if (owner === "timeline") timelineView = tab.id;
-}
-function workspaceViewNavItems() {
-  const views = workspaceSectionViewNav(section, sectionEntityTypeDefs(section));
-  if (section === "lore") {
+function workspaceViewNavItems(loc: LocationStore) {
+  const views = workspaceSectionViewNav(loc.section, sectionEntityTypeDefs(loc.section));
+  if (loc.section === "lore") {
     const { library, wiki, graph } = $messages.workspace;
     const labels: Record<string, string> = { library, wiki, graph };
     return views.map((view) => ({ ...view, label: labels[view.id] ?? view.label }));
   }
-  if (section === "houses") {
+  if (loc.section === "houses") {
     return views.map((view) => ({
       ...view,
       label: view.id === "tree" ? $messages.workspace.tree : $messages.sections.houses,
@@ -1138,7 +952,7 @@ function workspaceEntityCount(target: WorkspaceSection) {
 function recentlyUpdatedEntities() {
   return [...entities]
     .filter((entity) => !entity.deleted)
-    .sort((left, right) => Date.parse(right.updated_at) - Date.parse(left.updated_at))
+    .sort((left, right) => compareRuntimeTimestamps(right.updated_at, left.updated_at))
     .slice(0, 6);
 }
 function workspaceNavigationItems(): WorkspaceNavigationItem[] {
@@ -1215,7 +1029,7 @@ function availableEditTypes(): string[] {
     for (const schema of mod.schemas) for (const t of schema.entityTypes) types.add(t.id);
   }
   // Keep current selection visible even if its type is disabled/custom or from maps
-  if (selected?.entity_type) types.add(selected.entity_type);
+  if (loc.selected?.entity_type) types.add(loc.selected.entity_type);
   if (entityEditDialog?.entity.entity_type) types.add(entityEditDialog.entity.entity_type);
   // Ensure map type is selectable if maps module exists in any state
   const hasMapDecl = modules.some((m) =>
@@ -1230,7 +1044,7 @@ function groupedEditTypes(): Array<{ heading: string; types: string[] }> {
     if (!mod.enabled) continue;
     for (const schema of mod.schemas) for (const t of schema.entityTypes) enabled.add(t.id);
   }
-  if (selected?.entity_type) enabled.add(selected.entity_type);
+  if (loc.selected?.entity_type) enabled.add(loc.selected.entity_type);
   if (entityEditDialog?.entity.entity_type) enabled.add(entityEditDialog.entity.entity_type);
   if (modules.some((m) => m.schemas.some((s) => schemaEntityTypeIds(s).includes("daena.maps:world-map"))))
     enabled.add("daena.maps:world-map");
@@ -1272,16 +1086,19 @@ function editTypeWarning(): string | null {
     return $ui("Languages own lexemes, phonemes and grammar records. Those records require the language type and will become read-only if the type changes.");
   }
   // Generic field/relationship hiding
-  const hasPopulated = Object.entries(fields).some(([, v]) => !isEmptyFieldValue(v)) || relationships.length > 0;
+  const hasPopulated =
+    Object.entries(loc.fields).some(([, v]) => !isEmptyFieldValue(v)) || loc.relationships.length > 0;
   if (hasPopulated)
     return $ui("Fields and relationships that don't apply to the new type will be hidden but preserved. You can revert the type to restore them.");
   return $ui("The entry will move to the collection for the new type.");
 }
-const definitions = () => {
+const definitions = (loc: LocationStore = focusedLocation()) => {
   const entityType =
-    selected?.entity_type ??
-    (section === "timeline" || section === "writing" ? activeCollectionTab()?.entityTypes[0] : undefined);
-  const active = activeManifest();
+    loc.selected?.entity_type ??
+    (loc.section === "timeline" || loc.section === "writing"
+      ? activeCollectionTab(loc.section, loc)?.entityTypes[0]
+      : undefined);
+  const active = manifestForWorkspaceSection(loc.section);
   if (!active) return [];
   return contributedRelationshipFields<FieldDefinition>(
     active,
@@ -1291,20 +1108,13 @@ const definitions = () => {
     schemaPluginId === active.id ? moduleSchemaOverlay : null,
   );
 };
-function namespaceForField(definition: FieldDefinition): string {
-  const manifest = activeManifest();
+function namespaceForField(definition: FieldDefinition, loc: LocationStore = focusedLocation()): string {
+  const manifest = manifestForWorkspaceSection(loc.section);
   return primarySchemaNamespace(manifest?.schemas, {
-    entityType: selected?.entity_type,
+    entityType: loc.selected?.entity_type,
     fieldKey: definition.key,
-    fallback: activeModuleId(),
+    fallback: workspaceModuleId(loc.section),
   });
-}
-function suggestionDisplayValue(key: string, suggestion: AiFieldSuggestion) {
-  const definition = definitions().find((candidate) => candidate.key === key);
-  if (definition?.type !== "relationship" || !Array.isArray(suggestion.value))
-    return fieldDisplayValue(suggestion.value);
-  const names = new Map(entities.map((entity) => [entity.id, entity.name]));
-  return suggestion.value.map((id) => names.get(String(id)) ?? String(id)).join(", ");
 }
 function createOptions(): CreateOption[] {
   return modules
@@ -1344,15 +1154,17 @@ function iconForCreateOption(option: CreateOption): { icon: IconRef; pluginId: s
 function selectedCreateOption() {
   return createOptions().find((option) => option.key === selectedCreateKey) ?? null;
 }
-function defaultCreateOption(options: CreateOption[]) {
-  const moduleId = workspaceModuleId(section);
-  const tabTypes = section === "timeline" || section === "writing" ? (activeCollectionTab()?.entityTypes ?? []) : null;
+function defaultCreateOption(options: CreateOption[], loc: LocationStore = focusedLocation()) {
+  const moduleId = workspaceModuleId(loc.section);
+  const tabTypes =
+    loc.section === "timeline" || loc.section === "writing"
+      ? (activeCollectionTab(loc.section, loc)?.entityTypes ?? [])
+      : null;
   return (
     options.find(
       (option) => option.module.id === moduleId && (tabTypes ? tabTypes.includes(option.template.entityType) : true),
     ) ??
     options.find((option) => tabTypes?.includes(option.template.entityType)) ??
-    options[0] ??
     null
   );
 }
@@ -1479,7 +1291,7 @@ function clearCreateDateField(key: string) {
   createDateCalendarByField = next;
 }
 
-function contextFor(currentSection = section): ModuleContext {
+function contextFor(currentSection = loc.section): ModuleContext {
   if (!projectInfo?.root) throw new Error($ui("No project is open"));
   const moduleId =
     currentSection === "lore"
@@ -1511,166 +1323,65 @@ function contextFor(currentSection = section): ModuleContext {
   });
 }
 
-function sectionEnabled() {
-  return modules.find((module) => module.id === activeModuleId())?.enabled ?? false;
+function sectionEnabled(loc: LocationStore = focusedLocation()) {
+  return modules.find((module) => module.id === workspaceModuleId(loc.section))?.enabled ?? false;
 }
 
 async function closeNativePluginWebviews(includeDetached = true) {
   try {
-    await project.closeAllPluginWebviews(includeDetached);
+    await runWebviewOperation(() => project.closeAllPluginWebviews(includeDetached));
   } catch {
     // The webview cleanup is best effort so browser previews remain usable.
   }
 }
 
-async function resolveDirtyMapSession(): Promise<boolean> {
-  const mapId = currentMapId();
-  if (!mapId || sandboxView?.renderer !== "maps" || mapSaveStates[mapId]?.status !== "dirty") return true;
-  if (mapsEditorMode === "physical") return true;
-  if (
-    await confirmDialog({
-      title: $ui("Save changes to this map before leaving?"),
-      message: $ui("Your map has unsaved edits."),
-      confirmLabel: $ui("Save"),
-    })
-  ) {
-    try {
-      await nativeVectorSession()?.save();
-      return nativeVectorSession()?.isDirty() !== true && mapSaveStates[mapId]?.status !== "dirty";
-    } catch (cause) {
-      error = friendlyError(cause);
-      return false;
-    }
-  }
-  return confirmDialog({
-    title: $ui("Discard unsaved map edits?"),
-    message: $ui("Choose Cancel to remain in the editor."),
-    confirmLabel: $ui("Discard"),
-    danger: true,
-  });
-}
-
-/**
- * Leaves whatever plugin surface is open. Native plugin webviews are only closed when a
- * full-surface view was open. Detached windows follow app language changes and stay
- * open across navigation. Project transitions explicitly close all windows.
- * The Language content pane is not one of those: its SandboxView owns its webview and
- * closes it when it unmounts, so closing every webview here would blank a pane that stays.
- */
-async function leavePluginView(options: { closeWebviews?: boolean } = {}): Promise<boolean> {
-  if (!(await resolveDirtyMapSession())) return false;
-  const fullSurfaceOpen = hostView !== null || sandboxView !== null;
-  editorFullscreen = false;
-  hostView = null;
-  sandboxView = null;
-  if (fullSurfaceOpen || options.closeWebviews) await closeNativePluginWebviews(options.closeWebviews ?? false);
-  return true;
-}
-
-type ProjectionSandboxKey = "lore" | "timeline";
-
-/**
- * Projections drawn as isolated plugin webviews in the content column: the Lore World graph and
- * Chronology. Each webview mounts its package entrypoint, so `viewId` is a shell-only id that the
- * manifests do not declare (validate_plugin_view rejects unlisted ids). That is why SandboxView is
- * mounted without a viewId for these surfaces.
- */
-const PROJECTION_SANDBOXES: Record<
-  ProjectionSandboxKey,
-  {
-    moduleName: string;
-    pluginId: string;
-    viewId: string;
-    title: string;
-    subtitle: string;
-    icon: typeof Network;
-    surfaceKey: string;
-  }
-> = $derived({
-  lore: {
-    moduleName: "Lore",
-    pluginId: "daena.lore",
-    viewId: "graph",
-    title: $ui("World graph"),
-    subtitle: $ui("Explore entities and their connections"),
-    icon: Network,
-    surfaceKey: "workspace:lore:graph",
-  },
-  timeline: {
-    moduleName: "Timeline",
-    pluginId: "daena.timeline",
-    viewId: "chronology",
-    title: $ui("Chronology"),
-    subtitle: $ui("Explore your world across time"),
-    icon: CalendarRange,
-    surfaceKey: "workspace:timeline:timeline",
-  },
-});
-
-/** The projection whose sandbox webview is the open full surface, if any. */
-function projectionSandboxKey(): ProjectionSandboxKey | null {
-  if (!sandboxView || sandboxView.renderer !== "webview" || !sandboxView.view) return null;
-  const pluginId = sandboxView.plugin.id;
-  const viewId = sandboxView.view.id;
-  const keys = Object.keys(PROJECTION_SANDBOXES) as ProjectionSandboxKey[];
+/** The Language workspace is an isolated webview drawn in the content column of the Languages section. */
+function languageShownFor(loc: LocationStore) {
   return (
-    keys.find(
-      (key) => PROJECTION_SANDBOXES[key].pluginId === pluginId && PROJECTION_SANDBOXES[key].viewId === viewId,
-    ) ?? null
+    ready &&
+    loc.section === "language" &&
+    loc.workbenchPaneVisibility.content &&
+    !loc.projectHomeOpen &&
+    !loc.showSettings &&
+    !loc.hostView &&
+    !loc.sandboxView &&
+    !loc.loreWikiOpen &&
+    enabledWorkspaceSections().includes("language")
   );
 }
+const languagePaneShown = $derived(languageShownFor(loc));
 
-/** True while the given projection is open, or any projection when `key` is omitted. */
-function projectionSandboxOpen(key?: ProjectionSandboxKey): boolean {
-  const open = projectionSandboxKey();
-  return open !== null && (key === undefined || open === key);
-}
-
-/** The Language workspace is an isolated webview drawn in the content column of the Languages section. */
-const languagePaneShown = $derived(
-  ready &&
-    section === "language" &&
-    workbenchPaneVisibility.content &&
-    !projectHomeOpen &&
-    !showSettings &&
-    !hostView &&
-    !sandboxView &&
-    !loreWikiOpen &&
-    enabledWorkspaceSections().includes("language"),
-);
-
-/**
- * A manuscript or reference page is selected in the Writing section. The Writing webview is the only editor for it:
- * the shell editor never renders for such an entry, even in states where the webview is not shown (see
- * `writingWebviewShown`), so a second editor can never take typing next to the webview's drafts.
- */
-const writingEntrySelected = $derived(section === "writing" && writingWebviewHandles(selected?.entity_type));
 /**
  * The Writing webview is the content column's editor for manuscripts and reference pages. It stays mounted while the
  * selection moves between them.
  */
-const writingWebviewShown = $derived(
-  writingEntrySelected &&
+function writingShownFor(loc: LocationStore) {
+  return (
+    loc.writingEntrySelected &&
     ready &&
-    workbenchPaneVisibility.content &&
-    !projectHomeOpen &&
-    !showSettings &&
-    !hostView &&
-    !sandboxView &&
-    !loreWikiOpen &&
-    enabledWorkspaceSections().includes("writing"),
-);
+    loc.workbenchPaneVisibility.content &&
+    !loc.projectHomeOpen &&
+    !loc.showSettings &&
+    !loc.hostView &&
+    !loc.sandboxView &&
+    !loc.loreWikiOpen &&
+    enabledWorkspaceSections().includes("writing")
+  );
+}
+const writingWebviewShown = $derived(writingShownFor(loc));
 /** The content column fills the window while the Writing webview is in full screen (see `writingFullscreen`). */
-const writingFullscreenShown = $derived(writingWebviewShown && writingFullscreen);
+const writingFullscreenShown = $derived(writingWebviewShown && loc.writingFullscreen);
 /** Same gate the standalone view row used: Lore, Timeline, Writing, and Houses, not a full plugin sandbox. */
-const workspaceViewNavShown = $derived(
-  ready &&
-    !showSettings &&
-    !projectHomeOpen &&
-    !hostView &&
-    (!sandboxView || projectionSandboxOpen()) &&
-    (section === "lore" || section === "timeline" || section === "writing" || section === "houses"),
-);
+function workspaceViewNavShown(loc: LocationStore) {
+  return (
+    ready &&
+    !loc.showSettings &&
+    !loc.projectHomeOpen &&
+    !loc.hostView &&
+    (!loc.sandboxView || loc.projectionSandboxOpen()) &&
+    (loc.section === "lore" || loc.section === "timeline" || loc.section === "writing" || loc.section === "houses")
+  );
+}
 
 /**
  * Modal shell overlays, which cover the whole window. Plugin webviews are native children drawn above
@@ -1680,442 +1391,329 @@ const workspaceViewNavShown = $derived(
  * The anchored popovers (project switcher, status center, tab menu, tab list, rail menu) are in
  * `anchoredPopoverOpen` instead.
  */
+let renderedModalOpen = $state(false);
 const modalOverlayOpen = $derived(
-  quickOpenOpen ||
+  renderedModalOpen ||
+    quickOpenOpen ||
     showCreateForm ||
     showDiscardPrompt ||
     projectTransitionBusy ||
-    editorFullscreen ||
-    aiRewriteOpen ||
+    locations
+      .all()
+      .some(
+        (store) =>
+          store.editorFullscreen ||
+          store.aiRewriteOpen ||
+          store.metadataDialog !== null ||
+          store.assetDialog !== null ||
+          store.profileEditorOpen ||
+          store.fieldsDialogOpen,
+      ) ||
     upgradePreview !== null ||
     confirmAction !== null ||
     deleteTarget !== null ||
     deleteBackupPath !== "" ||
     installConsent !== null ||
     installReview !== null ||
-    metadataDialog !== null ||
-    assetDialog !== null ||
     showExternalImport ||
     entityEditDialog !== null ||
-    profileEditorOpen ||
-    fieldsDialogOpen ||
     dialogState.open,
 );
 
 /**
  * Anchored popovers: the project switcher (inline in the sidebar, or a flyout when the rail is collapsed),
- * the status center, the tab strip's context menu and tab list, and the rail's context menu, which opens
- * beside the rail and can cover a plugin webview. They hide an embedded plugin webview only when their
- * rectangle overlaps its placeholder.
+ * the status center, the tab strip menus, workspace layout menu and rail context menu, which opens
+ * beside the rail. Top menus temporarily move the native child below the menu. Other overlapping
+ * popovers hide it until dismissed.
  */
-const anchoredPopoverOpen = $derived(showProjectMenu || statusCenterOpen || tabStripPopoverOpen || railMenuOpen);
-/** True while an open anchored popover overlaps the placeholder of an embedded plugin webview. */
-let popoverOverlapsWebview = $state(false);
+const anchoredPopoverOpen = $derived(
+  showProjectMenu ||
+    statusCenterOpen ||
+    tabStripPopoverOpen ||
+    railMenuOpen ||
+    locations.all().some((store) => store.layoutMenuOpen),
+);
+let coveredWebviews = $state<WebviewInstanceRef[]>([]);
 
-/** Tab id of the webview on screen. Every embedded view is this instance. */
-const shownWebviewInstance = $derived(activeTab(shellTabs).id);
-
-/**
- * Drops a forwarded event whose `instanceId` names some other tab.
- * `null` or a missing field is a bare external window and is still handled.
- * Read this before the state parsers; those parsers ignore the field.
- */
-function foreignWebviewInstance(payload: unknown): boolean {
-  if (typeof payload !== "object" || payload === null) return false;
-  const instanceId = (payload as { instanceId?: unknown }).instanceId;
-  return typeof instanceId === "string" && instanceId !== shownWebviewInstance;
+function shownWebviewFor(store: LocationStore): WebviewInstanceRef | undefined {
+  const instanceId = store.ctx.shownWebviewInstance;
+  if (writingShownFor(store)) return { pluginId: WRITING_PLUGIN_ID, instanceId };
+  if (languageShownFor(store)) return { pluginId: LANGUAGE_PLUGIN_ID, instanceId };
+  if (
+    ready &&
+    !store.showSettings &&
+    !store.projectHomeOpen &&
+    !store.hostView &&
+    !store.loreWikiOpen &&
+    store.sandboxView?.renderer === "webview"
+  )
+    return { pluginId: store.sandboxView.plugin.id, instanceId };
 }
 
-/** Embedded plugin webviews the shell is currently drawing (the Language or Writing pane, or a webview sandbox view). */
-const embeddedPluginWebviewIds = $derived.by(() => {
-  const ids = new Set<string>();
-  if (languageWebview.mounted) ids.add(LANGUAGE_PLUGIN_ID);
-  if (writingWebview.mounted) ids.add(WRITING_PLUGIN_ID);
-  const sandboxShown = ready && !showSettings && !projectHomeOpen && !hostView && !loreWikiOpen;
-  if (sandboxShown && sandboxView?.renderer === "webview") ids.add(sandboxView.plugin.id);
-  return [...ids];
+// Ownership survives overlays and folds. Visibility and focus are separate decisions.
+const shownWebviews = $derived(
+  locations
+    .all()
+    .map(shownWebviewFor)
+    .filter((ref) => ref !== undefined),
+);
+
+function webviewVisibleFor(store: LocationStore): boolean {
+  const ref = shownWebviewFor(store);
+  return (
+    !!ref &&
+    !((ref.pluginId === WRITING_PLUGIN_ID || ref.pluginId === LANGUAGE_PLUGIN_ID) && store.layout.covered) &&
+    (ref.pluginId !== WRITING_PLUGIN_ID || (store.writingLoadStatus === "sent" && !store.selectedLoading)) &&
+    !store.webviewFrozen &&
+    !finalizingClose &&
+    !closingWebviews &&
+    !modalOverlayOpen &&
+    !splitDrop &&
+    (!folded || store === foldedStore) &&
+    !coveredWebviews.some((covered) => sameWebviewInstance(covered, ref))
+  );
+}
+
+function visibleWebviewOwner(ref: WebviewInstanceRef) {
+  const store = locations.forWebview(shownWebviews, ref.pluginId, ref);
+  if (store && webviewVisibleFor(store)) return store;
+}
+
+function focusWebviewOwner(store: LocationStore) {
+  const group = locations.owner(store);
+  if (group) focusShellGroup(group.id);
+  if (store === focusedLocation()) return store;
+}
+
+function focusWebview(payload: unknown) {
+  const { pluginId, instanceId } = (payload ?? {}) as Partial<WebviewInstanceRef>;
+  if (typeof pluginId !== "string" || typeof instanceId !== "string") return;
+  const store = visibleWebviewOwner({ pluginId, instanceId });
+  if (store) return focusWebviewOwner(store);
+}
+
+const webviewFocus = createWebviewFocusRouter(visibleWebviewOwner, focusWebviewOwner, () => {
+  // Native pointer events never reach the shell's outside-click handlers.
+  for (const store of locations.all()) store.layoutMenuOpen = false;
+  popoverGroup = null;
+  showProjectMenu = false;
+  railMenuOpen = false;
+  statusCenterOpen = false;
 });
 
-async function setPluginWebviewVisibleQuietly(pluginId: string, visible: boolean) {
-  const instanceId = shownWebviewInstance;
-  try {
-    await project.setPluginWebviewVisible(pluginId, instanceId, visible);
-  } catch {
-    // Visibility is best effort; a webview that is not mounted yet has nothing to hide.
-  }
-}
+$effect(() => {
+  if (!shellNavigationBusy) untrack(webviewFocus.resume);
+});
 
-/**
- * Measures the open anchored popovers against the plugin placeholders, after the DOM has rendered them.
- * Only one embedded webview is drawn at a time (the Language and Writing panes and each sandbox view are exclusive branches
- * of the template), so one overlap with any `.sandbox-view-container` covers every embedded webview.
- */
 async function measureAnchoredPopovers() {
   await tick();
-  const rectsOf = (selector: string) =>
-    [...document.querySelectorAll(selector)].map((el) => el.getBoundingClientRect());
-  popoverOverlapsWebview =
-    anchoredPopoverOpen && anyRectOverlaps(rectsOf("[data-shell-popover]"), rectsOf(".sandbox-view-container"));
+  const menus: DOMRect[] = [];
+  const popovers: DOMRect[] = [];
+  if (anchoredPopoverOpen) {
+    for (const el of document.querySelectorAll<HTMLElement>("[data-shell-popover]")) {
+      const topMenu = ["workspace-layout", "tab-list", "tab-menu"].includes(el.dataset.shellPopover ?? "");
+      (topMenu ? menus : popovers).push(el.getBoundingClientRect());
+    }
+  }
+  const covered: WebviewInstanceRef[] = [];
+  for (const el of document.querySelectorAll<HTMLElement>(".sandbox-view-container")) {
+    const { pluginId, instanceId } = el.dataset;
+    if (!pluginId || !instanceId) continue;
+    if (!reserveMenuSpace(el, menus) || anyRectOverlaps(popovers, [el.getBoundingClientRect()])) {
+      covered.push({ pluginId, instanceId });
+    }
+  }
+  coveredWebviews = covered;
 }
 
 $effect(() => {
   // Re-measured when a popover opens or closes, and when the layout around it changes.
   void anchoredPopoverOpen;
+  void popoverGroup;
+  void splitAt;
+  void shownWebviews;
+  void foldedStore;
   void railCollapsed;
   void languagePaneShown;
   void writingWebviewShown;
-  void embeddedPluginWebviewIds;
   void measureAnchoredPopovers();
 });
 
 $effect(() => {
-  // The flyout and the status popover move with the window, so an open popover is measured again on resize.
+  // Watch both the overlay and its targets while open. Either pane can change size independently.
   if (!anchoredPopoverOpen) return;
   const onResize = () => void measureAnchoredPopovers();
   window.addEventListener("resize", onResize);
-  return () => window.removeEventListener("resize", onResize);
+  void shownWebviews;
+  void popoverGroup;
+  const observer = new ResizeObserver(onResize);
+  for (const el of document.querySelectorAll("[data-shell-popover], .sandbox-view-shell")) observer.observe(el);
+  return () => {
+    observer.disconnect();
+    window.removeEventListener("resize", onResize);
+  };
 });
+
+let previousShown: readonly WebviewInstanceRef[] = [];
+/** Stable across focus changes. */
+const liveTabIdKey = $derived(shellTabs.groups.flatMap((group) => group.tabs.map((tab) => tab.id)).join(","));
 
 $effect(() => {
-  // Re-applied when an embedded webview reports ready, in case an overlay opened during its mount,
-  // and when the shown tab changes, so visibility addresses that tab's instance.
-  void languageWebview.ready;
-  void writingWebview.ready;
-  void shownWebviewInstance;
-  const visible = !modalOverlayOpen && !popoverOverlapsWebview;
-  for (const pluginId of embeddedPluginWebviewIds) void setPluginWebviewVisibleQuietly(pluginId, visible);
+  // One place covers every way a pooled instance loses its owner: closing a tab (also close others, to the
+  // right, all, archive and a disabled plugin, which close tabs), and a project switch (fresh tabs). The tab's
+  // `SandboxView` only suspends when it is torn down, so the instance is unmounted here, never left suspended.
+  // Suspend and unmount can arrive in either order: suspend only hides, so neither order can bring it back.
+  const live = new Set(liveTabIdKey === "" ? [] : liveTabIdKey.split(","));
+  const enabled = new Set(modules.filter((module) => module.enabled).map((module) => module.id));
+  const modulesKnown = modules.length > 0;
+  const shown = shellNavigationBusy ? null : shownWebviews;
+  untrack(() => {
+    let next = pruneWebviewPoolTabs(webviewPool, live);
+    // A project that is still loading has no module list; that is not "every plugin is disabled".
+    if (modulesKnown) next = prunePlugins(next, enabled);
+    // Leaving for a native shell surface may add a fourth hidden editor without another mount.
+    if (shown) {
+      next = pruneHidden(next, previousShown, shown, Date.now());
+      previousShown = shown;
+    }
+    if (next === webviewPool) return;
+    const dropped = evicted(webviewPool, webviewRefs(next));
+    webviewPool = next;
+    for (const instance of dropped) {
+      if (instance.pluginId === LANGUAGE_PLUGIN_ID) languageCreatedState.delete(instance.instanceId);
+      void runWebviewOperation(() => project.unmountPluginWebview(instance.pluginId, instance.instanceId)).catch(
+        () => undefined,
+      );
+    }
+  });
 });
 
-/**
- * `{#key}` creates the next attachment before it destroys the previous one
- * (`BranchManager.ensure` mounts the new branch, then `#commit` destroys the
- * old). A stale cleanup must not clear state the new instance just set.
- */
-let languageMountGeneration = 0;
+const languageRef = (instanceId: string): WebviewInstanceRef => ({ pluginId: LANGUAGE_PLUGIN_ID, instanceId });
 
-/** Attachment for the Language content pane: tracks whether the pane element is in the document. */
-function trackLanguageMount() {
-  const generation = ++languageMountGeneration;
-  languageWebview.mounted = true;
-  languageWebview.ready = false;
-  languagePaneRequest = null;
-  languageLeave.releaseAll();
-  return () => {
-    if (generation !== languageMountGeneration) return;
-    languageWebview.mounted = false;
-    languageWebview.ready = false;
-    languagePaneRequest = null;
-    languageLeave.releaseAll();
+/** Commit eviction when submitting the mount. A late answer must never prune a newer neighbour. */
+function retainForMount(self: WebviewInstanceRef) {
+  const retain = retainSet(webviewPool, [self, ...shownWebviews]);
+  const dropped = evicted(webviewPool, retain);
+  webviewPool = removeWebviews(webviewPool, dropped);
+  for (const ref of dropped) if (ref.pluginId === LANGUAGE_PLUGIN_ID) languageCreatedState.delete(ref.instanceId);
+  return retain;
+}
+
+/** Register the entry before the host can emit ready. A failed adoption leaves the previous ready bit available for retry. */
+function beginPooledMount(self: WebviewInstanceRef, mountKey: string): WebviewMountPlan {
+  const before = findWebviewEntry(webviewPool, self);
+  const known = Boolean(before && before.mountKey === mountKey);
+  webviewPool = markReady(touchWebviewPool(webviewPool, self, mountKey, Date.now()), self, false);
+  return {
+    retain: retainForMount(self),
+    reuse: known,
+    restoreReady() {
+      if (known && before?.ready && findWebviewEntry(webviewPool, self)?.mountKey === mountKey)
+        webviewPool = markReady(webviewPool, self, true);
+    },
   };
 }
 
-async function postLanguageMessage(message: unknown, instanceId = shownWebviewInstance): Promise<boolean> {
-  try {
-    await project.postPluginWebviewMessage(LANGUAGE_PLUGIN_ID, instanceId, message);
-    return true;
-  } catch {
-    return false;
-  }
+function prepareUnpooledMount(self: WebviewInstanceRef): WebviewMountPlan {
+  return { retain: retainForMount(self), reuse: false };
 }
 
-/**
- * Moves the Language workspace to a pane. A mounted, ready webview is told through the host so
- * its leave guards run; the webview may answer with a different pane. Otherwise the next mount
- * reads `languagePane`.
- */
-function requestLanguagePane(next: LanguagePane) {
-  if (languagePane === next) return;
-  languagePane = next;
-  if (!languageWebview.mounted || !languageWebview.ready) {
-    languagePaneRequest = null;
+let exportingLexicon = false;
+async function exportSelectedLexicon(store: LocationStore, entityId: string) {
+  const entity = store.selected;
+  const root = projectInfo?.root;
+  if (exportingLexicon || !root || store.section !== "language" || entity?.id !== entityId || !sectionEnabled(store))
     return;
-  }
-  languagePaneRequest = next;
-  void postLanguageMessage({ type: "language.pane", pane: next }).then((sent) => {
-    if (!sent && languagePaneRequest === next) languagePaneRequest = null;
-  });
-}
-
-/** Asks the Language webview whether it may be torn down. Resolves true when it is not mounted or ready. */
-async function canLeaveLanguageSection(): Promise<boolean> {
-  if (section !== "language" || !languageWebview.mounted || !languageWebview.ready) return true;
-  // Captured before the await. `switchToTab` and `applyTabsChange` call this
-  // before they change `shellTabs`, so this is the outgoing tab.
-  const instanceId = shownWebviewInstance;
-  const requestId = crypto.randomUUID();
-  const decision = languageLeave.begin(requestId);
-  const sent = await postLanguageMessage({ type: "language.can-leave", requestId }, instanceId);
-  if (!sent) languageLeave.reply(requestId, true);
-  return decision;
-}
-
-function handleLanguageStateEvent(event: LanguageStateEvent) {
-  switch (event.kind) {
-    case "ready": {
-      if (!languageWebview.mounted) return;
-      languageWebview.ready = true;
-      languagePaneRequest = null;
-      languageLeave.releaseAll();
-      // The webview mounted with the pane it was given; if the shell moved on meanwhile, the shell wins.
-      if (event.pane !== null && event.pane !== languagePane)
-        void postLanguageMessage({ type: "language.pane", pane: languagePane });
-      return;
-    }
-    case "pane": {
-      if (!languageWebview.mounted) return;
-      if (event.pane === languagePane) {
-        languagePaneRequest = null;
-        return;
-      }
-      if (languagePaneRequest !== null) {
-        // Answer to a shell request that the webview refused: revert without a history entry.
-        languagePaneRequest = null;
-        languagePane = event.pane;
-        return;
-      }
-      recordShellDeparture(currentShellLocation());
-      languagePane = event.pane;
-      return;
-    }
-    case "leave-pending":
-      languageLeave.pending(event.requestId);
-      return;
-    case "leave-reply":
-      languageLeave.reply(event.requestId, event.allowed);
-      return;
-    case "entity-changed":
-      if (event.deleted) {
-        if (selected?.id === event.entityId) clearSelection();
-        void refreshAfterEntityMutation({ entityId: event.entityId, removed: true });
-      } else {
-        void refreshAfterEntityMutation({ entityId: event.entityId });
-      }
-      return;
-    case "open-link": {
-      const href = openableLinkHref(event.href);
-      if (href) void shellEditorHost.openExternal(href);
-      return;
-    }
-    case "open-entity":
-      if (event.newTab) void openInNewTab(() => openEntityById(event.entityId));
-      else void openEntityById(event.entityId);
-      return;
-    case "shortcut":
-      if (languageWebview.mounted) runShellShortcut(event.shortcut);
-      return;
-  }
-}
-
-/** See `languageMountGeneration`. Same `{#key}` setup-before-cleanup order. */
-let writingMountGeneration = 0;
-
-/** Attachment for the Writing content pane: tracks whether the pane element is in the document. */
-function trackWritingMount() {
-  const generation = ++writingMountGeneration;
-  writingWebview.mounted = true;
-  writingWebview.ready = false;
-  writingLoadKey = null;
-  writingLoad = null;
-  writingEditablePosted = null;
-  writingFullscreen = false;
-  writingFlush.releaseAll();
-  return () => {
-    if (generation !== writingMountGeneration) return;
-    writingWebview.mounted = false;
-    writingWebview.ready = false;
-    writingLoadKey = null;
-    writingLoad = null;
-    writingEditablePosted = null;
-    writingFullscreen = false;
-    writingFlush.releaseAll();
-  };
-}
-
-async function postWritingMessage(message: unknown, instanceId = shownWebviewInstance): Promise<boolean> {
+  exportingLexicon = true;
   try {
-    await project.postPluginWebviewMessage(WRITING_PLUGIN_ID, instanceId, message);
-    return true;
-  } catch {
-    return false;
+    const context = buildModuleContext(languageManifestJson as unknown as ModuleManifest, root);
+    const words: LexemeValue[] = [];
+    for (let offset = 0; ; offset += 100) {
+      const batch = await context.records.list<LexemeValue>("lexemes", entityId as UUID, {
+        limit: 100,
+        offset,
+        sort: "lemma",
+      });
+      if (projectInfo?.root !== root || store.selected?.id !== entityId) return;
+      words.push(...batch.map((row) => normalizeLexeme(row.value)));
+      if (batch.length < 100) break;
+    }
+    const saved = await project.saveLexiconJson(lexiconExport(entity.name, words));
+    if (saved) showToast(`Exported ${words.length} words from ${entity.name}.`);
+  } catch (cause) {
+    error = friendlyError(cause);
+  } finally {
+    exportingLexicon = false;
   }
 }
 
-/** Whether the webview may edit: not while an entry loads or fails to load, diagnostics block saving, AI works or a conflict waits. */
-const writingEditable = $derived(
-  !selectedLoading &&
-    !selectedLoadError &&
-    projectDiagnostics.length === 0 &&
-    !aiBusy &&
-    !aiRewriteOpen &&
-    !documentConflict,
-);
-
-function writingPlaceholder() {
-  return selected?.entity_type === "daena.writing:reference-page"
-    ? $ui("Write this reference page…")
-    : $ui("Write your manuscript…");
+function writingMounted(outcome: "reused" | "created", self: WebviewInstanceRef) {
+  const loc = locations.forWebview(shownWebviews, self.pluginId, self);
+  if (!loc) return;
+  // A reused webview already loaded its document and will not report ready again. A webview that is still
+  // loading reports it later, through the state event. `writing.load` is posted by the load effect, as for a
+  // new webview: the tracker above left `writingLoad` and `writingLoadKey` empty.
+  if (outcome === "reused" && findWebviewEntry(webviewPool, self)?.ready && !loc.writingWebview.ready) {
+    loc.writingWebview.ready = true;
+    loc.writingReadyCount += 1;
+  }
 }
 
 /**
- * Applies a draft the way typing in the shell editor would: `updateDocumentBody` marks the entry dirty, the
- * autosave timer saves the document and field edits in one `saveEntry`, and conflicts stay in the shell. The
- * webview cannot write anything itself. Resolves true when the text was taken.
+ * The `state` param of a Language mount. It is part of the mount key, so it must not follow the pane the user moved
+ * to inside a kept instance: that would make the next mount of the same tab look like a different document and
+ * recreate the webview. A pooled instance is mounted with the state it was created with (for the same language);
+ * the current pane reaches it through `language.resume`. Anything the pool does not know starts on the current pane.
  */
-async function applyWritingDraft(draft: WritingBridgeDraft): Promise<boolean> {
-  // A transfer is claimed first so a rejected draft does not leave its text waiting.
-  const text = "text" in draft ? draft.text : await project.takePluginTextTransfer(WRITING_PLUGIN_ID, draft.transfer);
-  if (!writingMessageCurrent(draft, selected?.id, writingLoad)) return false;
-  if (selectedLoading || selectedLoadError || projectDiagnostics.length > 0) return false;
-  if (text === documentBody) return false;
-  updateDocumentBody(text);
-  return true;
+function languageMountState(instanceId: string): { pane: LanguagePane } {
+  const loc = locations.forInstance(instanceId);
+  if (!loc) return { pane: "overview" };
+  const created = languageCreatedState.get(instanceId);
+  const pooled = Boolean(findWebviewEntry(webviewPool, languageRef(instanceId)));
+  return { pane: created && pooled && created.entityId === loc.selected?.id ? created.pane : loc.languagePane };
 }
 
-function enqueueWritingDraft(draft: WritingBridgeDraft): Promise<boolean> {
-  const applied = writingDraftQueue
-    .then(() => applyWritingDraft(draft))
-    .catch((cause) => {
-      console.warn("A Writing draft could not be applied", cause);
-      return false;
-    });
-  writingDraftQueue = applied;
-  return applied;
+/** Called by the pooled Language `SandboxView` right before the host mount. See `beginPooledMount`. */
+function beginPooledLanguageMount(self: WebviewInstanceRef, mountKey: string): WebviewMountPlan {
+  const state = languageMountState(self.instanceId);
+  const loc = locations.forInstance(self.instanceId);
+  const plan = beginPooledMount(self, mountKey);
+  if (!plan.reuse) languageCreatedState.set(self.instanceId, { entityId: loc?.selected?.id, pane: state.pane });
+  return plan;
 }
 
 /**
- * Collects the Writing webview's unsent text before the shell saves, leaves or reloads: asks for it, waits
- * (a little) for the answer and applies it. Anything published before the answer is applied first. Resolves
- * true when it handed the shell text that changed the document.
+ * The host finished mounting the pooled Language instance (`self` is the one on screen). A reused instance loaded
+ * long ago and reports ready only once, so it is marked ready here and told to read its data again with
+ * `language.resume`: the language and the pane's records may have changed in another tab. A created instance, or one
+ * still loading, reports ready itself, and the ready handler corrects its pane.
  */
-async function flushWritingWebview(): Promise<boolean> {
-  if (!writingWebview.mounted || !writingWebview.ready || writingLoad === null) return false;
-  // The flush post runs before this function awaits. Callers (`flushAutoSave`
-  // via `switchToTab` / `applyTabsChange`) run that before `shellTabs` changes,
-  // so the post addresses the outgoing tab. The default instance is read then.
-  const draft = await writingFlush.request();
-  const applied = draft ? await enqueueWritingDraft(draft) : false;
-  await writingDraftQueue;
-  return applied;
+function languageMounted(outcome: "reused" | "created", self: WebviewInstanceRef) {
+  const loc = locations.forWebview(shownWebviews, self.pluginId, self);
+  if (!loc) return;
+  if (outcome !== "reused" || !findWebviewEntry(webviewPool, self)?.ready || loc.languageWebview.ready) return;
+  loc.languageWebview.ready = true;
+  loc.languagePaneRequest = null;
+  loc.languageLeave.releaseAll();
+  const entityId = loc.selected?.id;
+  if (entityId) void loc.postLanguageMessage(languageResumeMessage(entityId, loc.languagePane), self.instanceId);
 }
 
-async function postWritingLoad(entityId: string, key: string) {
-  const instanceId = shownWebviewInstance;
-  // Reloading the entry the webview already shows: its unsent text reaches the shell before the editor is
-  // replaced, and if there was any it wins, so the webview keeps its editor and the shell saves that text.
-  if (writingLoad?.entityId === entityId && (await flushWritingWebview())) {
-    // The editor stays, but a rename may have changed the header, which a load would otherwise have refreshed.
-    if (selected?.id === entityId) void postWritingMessage(writingTitleMessage(entityId, selected.name), instanceId);
-    return;
-  }
-  if (writingLoadKey !== key) return;
-  const load: WritingLoad = { entityId, token: crypto.randomUUID() };
-  writingLoad = load;
-  writingEditablePosted = writingEditable;
-  const sent = await postWritingMessage(
-    writingLoadMessage(entityId, load.token, loadedDocumentRevision, {
-      editable: writingEditable,
-      placeholder: writingPlaceholder(),
-      mode: documentMode,
-    }),
-    instanceId,
-  );
-  if (sent) return;
-  if (writingLoadKey === key) writingLoadKey = null;
-  if (writingLoad === load) writingLoad = null;
+/**
+ * A `ready` report from an instance the shell is not showing. The shell ignores such events, but the pool must know
+ * that instance's document loaded, or a later reuse would wait for a report that already came.
+ */
+function noteHiddenWebviewReady(pluginId: string, payload: unknown) {
+  const instanceId = (payload as { instanceId?: unknown } | null)?.instanceId;
+  if (typeof instanceId !== "string") return;
+  const event = pluginId === LANGUAGE_PLUGIN_ID ? parseLanguageStateEvent(payload) : parseWritingStateEvent(payload);
+  if (event?.kind === "ready") webviewPool = markReady(webviewPool, { pluginId, instanceId }, true);
 }
-
-$effect(() => {
-  // The webview stays mounted across entities, so the shell tells it which one to show: once it is ready, and
-  // again whenever the selection or a reload from disk replaces what the shell holds.
-  if (!writingWebviewShown || !writingWebview.ready) return;
-  const entityId = selected?.id;
-  if (!entityId || selectedLoading) return;
-  const key = `${entityId}:${selectedLoadToken}`;
-  if (key === writingLoadKey) return;
-  writingLoadKey = key;
-  // Only the selection and the load counter decide when to post; what the message reads is not tracked.
-  void untrack(() => postWritingLoad(entityId, key));
-});
-
-$effect(() => {
-  // The webview runs the AI rewrite flow itself, so it is told whether AI is on, the provider's name and the
-  // editor prompt templates: after it reports ready, and again whenever any of them changes. It asks the broker
-  // for nothing of this. The shell's own AI dialog stays off for it: the shell editor is not rendered here.
-  void writingReadyCount;
-  if (!writingWebview.mounted || !writingWebview.ready) return;
-  const message = writingAiStateMessage({
-    enabled: projectInfo?.aiEnabled ?? false,
-    providerName: aiProvider.name,
-    templates: aiPromptTemplates,
-  });
-  void untrack(() => postWritingMessage(message));
-});
-
-$effect(() => {
-  // Editability follows the shell's state (loading, conflict, AI). The load message carries the value at its
-  // posting time; this posts the changes after it.
-  const editable = writingEditable;
-  if (!writingWebview.ready || writingLoad === null || writingLoad.entityId !== selected?.id) return;
-  if (editable === writingEditablePosted) return;
-  writingEditablePosted = editable;
-  void postWritingMessage({ type: "writing.editable", editable });
-});
-
-$effect(() => {
-  // A revision conflict found by the shell's own save path is shown in the webview's banner.
-  const conflict = documentConflict;
-  if (!conflict || !writingWebview.ready || writingLoad === null || writingLoad.entityId !== selected?.id) return;
-  void postWritingMessage(writingConflictMessage(writingLoad.entityId, conflict));
-});
-
-$effect(() => {
-  // The status area that showed save errors is hidden while the webview is shown, so the webview reports them.
-  const message = saveError;
-  if (!message || !writingWebview.ready || writingLoad === null || writingLoad.entityId !== selected?.id) return;
-  void postWritingMessage({ type: "writing.save-error", entityId: writingLoad.entityId, message });
-});
-
-/** Tells the webview its entry was saved; the revision is informational and does not change its token. */
-function notifyWritingSaved(entityId: string) {
-  if (!writingWebview.ready || writingLoad?.entityId !== entityId) return;
-  void postWritingMessage({ type: "writing.saved", entityId, revision: loadedDocumentRevision });
-}
-
-/** Runs the shell's own conflict action the user picked in the webview banner. */
-function handleWritingConflictAction(event: Extract<WritingStateEvent, { kind: "conflict-action" }>) {
-  if (!writingMessageCurrent(event, selected?.id, writingLoad) || !documentConflict) return;
-  switch (event.action) {
-    case "reload":
-      void reloadConflict();
-      return;
-    case "overwrite":
-      // The shell's own button is disabled while the canonical source needs attention.
-      if (documentConflict.diagnostics.length === 0) void overwriteConflict();
-      return;
-    case "recovery":
-      void saveConflictRecoveryCopy();
-      return;
-  }
-}
-
-/** Ends the Writing webview's full screen from the shell's side, and tells the webview to leave its own. */
-function exitWritingFullscreen() {
-  if (!writingFullscreen) return;
-  writingFullscreen = false;
-  if (writingWebview.ready) void postWritingMessage(writingFullscreenMessage(false));
-}
-
-// The full screen belongs to the entry on screen: choosing another entry, or leaving the Writing pane, ends it.
-$effect(() => {
-  void selected?.id;
-  void writingWebviewShown;
-  untrack(() => exitWritingFullscreen());
-});
 
 /** Moves among the tabs of the active group. A missing index does nothing. One tab does not cycle. */
 function runTabShortcut(shortcut: TabShortcut) {
   if (shortcut === "tab-new") {
-    void openInNewTab(openProjectHome, { position: "end" });
+    void openInNewTab(loc.openProjectHome, { position: "end", dedupe: false });
     return;
   }
   if (shortcut === "tab-close") {
@@ -2124,6 +1722,10 @@ function runTabShortcut(shortcut: TabShortcut) {
   }
   if (shortcut === "tab-reopen") {
     void reopenShellTab();
+    return;
+  }
+  if (shortcut === "tab-move-to-side" || shortcut === "tab-focus-left" || shortcut === "tab-focus-right") {
+    void runGroupShortcut(shortcut);
     return;
   }
   const tabs = activeGroup(shellTabs).tabs;
@@ -2147,87 +1749,33 @@ function runTabShortcut(shortcut: TabShortcut) {
  */
 function runShellShortcut(shortcut: WritingBridgeShortcut | TabShortcut) {
   if (!ready) return;
-  if (isTabShortcut(shortcut)) {
-    if (modalOverlayOpen) return;
-    runTabShortcut(shortcut);
-    return;
-  }
-  if (shortcut === "history-back") void navigateShellHistory("back");
+  if (shortcut === "quick-open" && quickOpenOpen) return closeQuickOpen();
+  if (modalOverlayOpen || shellNavigationBusy) return;
+  if (isTabShortcut(shortcut)) runTabShortcut(shortcut);
+  else if (shortcut === "history-back") void navigateShellHistory("back");
   else if (shortcut === "history-forward") void navigateShellHistory("forward");
-  else if (shortcut === "quick-open") {
-    if (quickOpenOpen) closeQuickOpen();
-    else openQuickOpen();
-  } else if (!quickOpenOpen && !showCreateForm && !entityEditDialog && !showExternalImport) {
-    // Global New (⌘/Ctrl+N) opens the full template gallery.
-    openCreationMenu();
-  }
+  else if (shortcut === "quick-open") openQuickOpen();
+  else openCreationMenu();
 }
 
 /** The webview's Archive button: the same confirmation as the entry's own Archive button, then the shell's archive. */
-async function confirmWritingArchive(entityId: string) {
-  const target = selected;
-  if (!target || target.id !== entityId || selectedLoading || projectDiagnostics.length > 0 || entityMutation.busy)
+async function confirmWritingArchive(entityId: string, loc: LocationStore = focusedLocation()) {
+  const target = loc.selected;
+  if (
+    !target ||
+    target.id !== entityId ||
+    loc.selectedLoading ||
+    projectDiagnostics.length > 0 ||
+    loc.entityMutation.busy
+  )
     return;
-  if (!(await confirmDialog(archiveConfirmOptions(target.name, { copy: $messages.inspector })))) return;
-  // The confirmation is modal, but archiving acts on whatever is selected, so the entry is checked again.
-  if (selected?.id !== entityId) return;
-  await archiveSelected();
-}
-
-/**
- * Writing state from the webview. Each entry-scoped message is checked against the selection, the way the shell's
- * own actions are; drafts and conflict actions also carry the load token (see writingMessageCurrent).
- */
-function handleWritingStateEvent(event: WritingStateEvent) {
-  switch (event.kind) {
-    case "ready":
-      if (!writingWebview.mounted) return;
-      // A webview that (re)started has shown nothing yet, so the effect above posts the selection again.
-      writingLoadKey = null;
-      writingLoad = null;
-      writingEditablePosted = null;
-      writingFullscreen = false;
-      writingFlush.releaseAll();
-      writingWebview.ready = true;
-      writingReadyCount += 1;
-      return;
-    case "draft":
-      if (writingWebview.mounted) void enqueueWritingDraft(event.draft);
-      return;
-    case "flush-reply":
-      // A reply nobody waits for any more (it came after the timeout) still carries text, which goes
-      // through the same checks as any other draft.
-      if (!writingFlush.reply(event.requestId, event.draft) && event.draft && writingWebview.mounted)
-        void enqueueWritingDraft(event.draft);
-      return;
-    case "conflict-action":
-      if (writingWebview.mounted) handleWritingConflictAction(event);
-      return;
-    case "open-link": {
-      const href = openableLinkHref(event.href);
-      if (href) void shellEditorHost.openExternal(href);
-      return;
-    }
-    case "open-entity":
-      if (event.newTab) void openInNewTab(() => openEntityById(event.entityId));
-      else void openEntityById(event.entityId);
-      return;
-    case "fullscreen":
-      // Only the entry on screen can change the full screen; a message for any other entry is stale.
-      if (writingWebview.mounted && event.entityId === selected?.id) writingFullscreen = event.on;
-      return;
-    case "shortcut":
-      if (writingWebview.mounted) runShellShortcut(event.shortcut);
-      return;
-    case "request-rename":
-      if (writingWebview.mounted && selected && event.entityId === selected.id) void openEntityEditDialog(selected);
-      return;
-    case "request-archive":
-      if (writingWebview.mounted) void confirmWritingArchive(event.entityId);
-      return;
-    default:
-      return;
+  if (!(await confirmDialog(archiveConfirmOptions(target.name, { copy: $messages.inspector })))) {
+    returnToWritingActions(loc, entityId);
+    return;
   }
+  // The confirmation is modal, but archiving acts on whatever is selected, so the entry is checked again.
+  if (!locations.owner(loc) || loc.selected?.id !== entityId) return;
+  await archiveSelected(loc);
 }
 
 function pluginViewLabel(item: { plugin: { id: string; name: string }; view: { id: string; title: string } }) {
@@ -2237,300 +1785,62 @@ function pluginViewLabel(item: { plugin: { id: string; name: string }; view: { i
 }
 
 function workspaceNavigationActive(target: WorkspaceSection) {
-  if (projectHomeOpen) return false;
+  if (loc.projectHomeOpen) return false;
   if (target === "maps") {
-    return section === "maps" && !hostView && (!sandboxView || sandboxView.plugin.id === workspaceModuleId(target));
+    return (
+      loc.section === "maps" &&
+      !loc.hostView &&
+      (!loc.sandboxView || loc.sandboxView.plugin.id === workspaceModuleId(target))
+    );
   }
-  return !hostView && !sandboxView && section === target;
+  return !loc.hostView && !loc.sandboxView && loc.section === target;
 }
 
 function pluginNavigationActive(item: PluginNavigationItem) {
   if (item.renderer === "host") {
-    return hostView?.plugin.id === item.plugin.id && hostView.view.id === item.view.id;
+    return loc.hostView?.plugin.id === item.plugin.id && loc.hostView.view.id === item.view.id;
   }
-  return sandboxView?.plugin.id === item.plugin.id && sandboxView.view?.id === item.view.id;
+  return loc.sandboxView?.plugin.id === item.plugin.id && loc.sandboxView.view?.id === item.view.id;
 }
 
 function navigationActive(item: NavigationItem) {
   return item.kind === "workspace" ? workspaceNavigationActive(item.section) : pluginNavigationActive(item);
 }
 
-function currentWorkspaceLocationView(): WorkspaceLocationView {
-  if (section === "lore") {
-    if (loreWikiOpen) return "wiki";
-    if (projectionSandboxOpen("lore")) return "graph";
-    return "library";
-  }
-  if (section === "timeline") {
-    if (projectionSandboxOpen("timeline")) return "timeline";
-    return timelineView;
-  }
-  if (section === "writing") return writingView;
-  if (section === "houses") return housesView;
-  return "default";
+function workbenchSupportsInspector(loc: LocationStore) {
+  return loc.section !== "language" && (loc.section !== "maps" || loc.sandboxView?.renderer !== "maps");
 }
 
-function currentModuleState(): Record<string, unknown> | null {
-  if (section === "language") return { pane: languagePane };
-  if (section === "houses" && housesView === "tree") return (treeSession as Record<string, unknown> | null) ?? null;
-  return null;
-}
-
-function restoreModuleState(section: WorkspaceSection, state: Record<string, unknown> | null | undefined) {
-  if (section === "language") {
-    requestLanguagePane(state && isLanguagePane(state.pane) ? state.pane : "overview");
-    return;
-  }
-  if (section === "houses") {
-    treeSession = (state as TreeSession | null) ?? null;
-  }
-}
-
-function currentWorkspaceCollectionLocation(): WorkspaceCollectionLocation {
-  const pendingScrollTop = pendingCollectionScroll?.section === section ? pendingCollectionScroll.scrollTop : null;
-  return {
-    query: {
-      textSearch: collectionQuery.textSearch,
-      sortField: collectionQuery.sortField,
-      sortDir: collectionQuery.sortDir,
-      pageSize: collectionQuery.pageSize,
-      page: collectionQuery.page,
-      excludedTypes: [...collectionQuery.excludedTypes].sort(),
-      viewMode: collectionQuery.viewMode,
-    },
-    expandedGroups: [...expandedGroups].sort(),
-    scrollTop: pendingScrollTop ?? collectionListElement?.scrollTop ?? collectionScrollBySection[section] ?? 0,
-  };
-}
-
-function measuredPaneWidth(element: HTMLElement | null, fallback: number) {
-  const width = element?.getBoundingClientRect().width ?? 0;
-  return width > 0 ? Math.round(width) : fallback;
-}
-
-function currentWorkspacePaneDimensions(): WorkspacePaneDimensions {
-  const fallback = restoredWorkspacePaneDimensions;
-  return {
-    collectionWidth: measuredPaneWidth(collectionPaneElement, fallback?.collectionWidth ?? 0),
-    contentWidth: measuredPaneWidth(contentPaneElement, fallback?.contentWidth ?? 0),
-    inspectorWidth: measuredPaneWidth(inspectorPaneElement, fallback?.inspectorWidth ?? 0),
-    viewportWidth: typeof window === "undefined" ? (fallback?.viewportWidth ?? 0) : window.innerWidth,
-  };
-}
-
-async function restoreWorkspacePaneDimensions(panes: WorkspacePaneDimensions) {
-  const viewportWidth = typeof window === "undefined" ? panes.viewportWidth : window.innerWidth;
-  restoredWorkspacePaneDimensions =
-    panes.viewportWidth > 0 && Math.abs(panes.viewportWidth - viewportWidth) <= 2 ? { ...panes } : null;
-  await tick();
-}
-
-function persistWorkbenchLayout() {
-  saveWorkbenchLayout(section, {
-    visibility: workbenchPaneVisibility,
-    collectionWidth: workbenchPaneWidths.collection,
-    inspectorWidth: workbenchPaneWidths.inspector,
-  });
-}
-
-function activePaneDimensions(): WorkspacePaneDimensions {
-  return {
-    collectionWidth: restoredWorkspacePaneDimensions?.collectionWidth || workbenchPaneWidths.collection,
-    contentWidth: restoredWorkspacePaneDimensions?.contentWidth || 640,
-    inspectorWidth: restoredWorkspacePaneDimensions?.inspectorWidth || workbenchPaneWidths.inspector,
-    viewportWidth: typeof window === "undefined" ? 0 : window.innerWidth,
-  };
-}
-
-function workbenchSupportsInspector() {
-  return section !== "language" && (section !== "maps" || sandboxView?.renderer !== "maps");
-}
-
-function resizeWorkbenchPane(pane: "collection" | "inspector", delta: number) {
-  const panes = activePaneDimensions();
-  if (pane === "collection")
-    panes.collectionWidth = Math.max(collectionPaneMin, Math.min(collectionPaneMax, panes.collectionWidth + delta));
-  else panes.inspectorWidth = Math.max(inspectorPaneMin, Math.min(inspectorPaneMax, panes.inspectorWidth + delta));
-  workbenchPaneWidths = {
-    collection: panes.collectionWidth,
-    inspector: panes.inspectorWidth,
-  };
-  restoredWorkspacePaneDimensions = panes;
-  persistWorkbenchLayout();
-}
-
-function resetWorkbenchPane(pane: "collection" | "inspector") {
-  const panes = activePaneDimensions();
-  if (pane === "collection") panes.collectionWidth = collectionPaneDefault;
-  else panes.inspectorWidth = inspectorPaneDefault;
-  workbenchPaneWidths = {
-    collection: panes.collectionWidth,
-    inspector: panes.inspectorWidth,
-  };
-  restoredWorkspacePaneDimensions = panes;
-  persistWorkbenchLayout();
-}
-
-async function toggleWorkbenchPane(pane: WorkbenchPane) {
-  // Hiding the content column tears down the Language and Writing webviews, so save and ask them first.
-  if (pane === "content" && workbenchPaneVisibility.content) {
-    if (!(await flushAutoSave())) return;
-    if (!(await canLeaveLanguageSection())) return;
-  }
-  const visible = !workbenchPaneVisibility[pane];
-  workbenchPaneVisibility = { ...workbenchPaneVisibility, [pane]: visible };
-  persistWorkbenchLayout();
-  if (pane === "content" && !visible) editorFullscreen = false;
-}
-
-function workspaceGridStyle() {
-  if (mapSurfaceOpen) return undefined;
+function workspaceGridStyle(loc: LocationStore) {
+  if (loc.mapSurfaceOpen) return undefined;
   // Full screen hides the other panes, so the content column is the only track.
   if (writingFullscreenShown) return "grid-template-columns: minmax(0, 1fr)";
-  const panes = activePaneDimensions();
-  const collectionVisible = workbenchPaneVisibility.collection;
-  const contentVisible = workbenchPaneVisibility.content;
-  const inspectorVisible = workbenchPaneVisibility.inspector && workbenchSupportsInspector();
+  const panes = loc.activePaneDimensions();
+  const { collection, inspector, covered, wide } = loc.layout;
+  const fluid = "minmax(0, 1fr)";
+  if (covered) return `grid-template-columns: ${fluid}`;
+  const details = inspector && workbenchSupportsInspector(loc);
+  // Keep at least 360px for the document, including at the largest saved widths.
   const columns: string[] = [];
-  if (workbenchViewportWidth <= 1180) {
-    if (collectionVisible && contentVisible) return "grid-template-columns: 220px minmax(320px, 1fr)";
-    if (collectionVisible && !contentVisible && inspectorVisible) return "grid-template-columns: 220px minmax(0, 1fr)";
-    return "grid-template-columns: minmax(0, 1fr)";
+  if (collection) {
+    const available = panes.viewportWidth - 80 - 360 - 36 - (details ? panes.inspectorWidth : 0);
+    columns.push(wide ? `${Math.min(available, panes.collectionWidth)}px 10px` : "min(32%, 245px)");
   }
-  if (collectionVisible) columns.push(`${Math.round(panes.collectionWidth)}px`);
-  if (collectionVisible && contentVisible) columns.push("10px");
-  if (contentVisible) columns.push("minmax(360px, 1fr)");
-  if (contentVisible && inspectorVisible) columns.push("10px");
-  if (inspectorVisible) columns.push(`${Math.round(panes.inspectorWidth)}px`);
-  return `grid-template-columns: ${columns.length ? columns.join(" ") : "minmax(0, 1fr)"}`;
+  columns.push(fluid);
+  if (details) columns.push(wide ? `10px ${panes.inspectorWidth}px` : "min(36%, 290px)");
+  return `grid-template-columns: ${columns.join(" ")}`;
 }
 
-function rememberCollectionScroll() {
-  if (!collectionListElement) return;
-  collectionScrollBySection[section] = collectionListElement.scrollTop;
+function recordCurrentShellLocation(loc = focusedLocation()) {
+  recordShellDeparture(loc.currentShellLocation(), loc);
 }
 
-function queueCollectionScroll(target: WorkspaceSection, scrollTop: number) {
-  collectionScrollBySection[target] = scrollTop;
-  pendingCollectionScroll = { section: target, scrollTop };
+function recordShellDeparture(location: ShellLocation, loc = focusedLocation()) {
+  if (ready) locations.record(loc, location);
 }
 
-async function applyWorkspaceCollectionLocation(location: WorkspaceCollectionLocation) {
-  collectionQueryRestoring = true;
-  collectionQuery = {
-    section,
-    ...location.query,
-    excludedTypes: [...location.query.excludedTypes],
-  };
-  expandedGroups = new Set(location.expandedGroups);
-  queueCollectionScroll(section, location.scrollTop);
-  await tick();
-  collectionQueryRestoring = false;
-}
-
-function specializedSurfaceKey(): string | null {
-  if (hostView) return `plugin:${hostView.plugin.id}:${hostView.view.id}`;
-  const projection = projectionSandboxKey();
-  if (projection) return PROJECTION_SANDBOXES[projection].surfaceKey;
-  if (sandboxView?.view && sandboxView.renderer !== "maps") {
-    return `plugin:${sandboxView.plugin.id}:${sandboxView.view.id}`;
-  }
-  if (loreWikiOpen) return "workspace:lore:wiki";
-  if (section === "houses" && housesView === "tree") return "workspace:houses:tree";
-  return null;
-}
-
-function specializedSurfaceKeyForLocation(location: ShellLocation): string | null {
-  if (location.kind === "plugin") return `plugin:${location.key}`;
-  if (location.kind !== "workspace") return null;
-  if (
-    location.view === "wiki" ||
-    location.view === "graph" ||
-    location.view === "timeline" ||
-    location.view === "tree"
-  ) {
-    return `workspace:${location.section}:${location.view}`;
-  }
-  return null;
-}
-
-function currentSpecializedSurfaceScrollTop() {
-  const key = specializedSurfaceKey();
-  if (!key) return 0;
-  return pendingSpecializedSurfaceScroll?.key === key
-    ? pendingSpecializedSurfaceScroll.scrollTop
-    : (specializedSurfaceElement?.scrollTop ?? specializedSurfaceScrollByKey[key] ?? 0);
-}
-
-function rememberSpecializedSurfaceScroll(scrollTop: number) {
-  const key = specializedSurfaceKey();
-  if (!key) return;
-  specializedSurfaceScrollByKey[key] = scrollTop;
-  if (pendingSpecializedSurfaceScroll?.key === key) pendingSpecializedSurfaceScroll = null;
-}
-
-async function restoreSpecializedSurfaceScroll(location: ShellLocation) {
-  if (location.kind === "home" || location.kind === "settings" || location.kind === "project") return;
-  const key = specializedSurfaceKeyForLocation(location);
-  if (!key) return;
-  pendingSpecializedSurfaceScroll = { key, scrollTop: location.surfaceScrollTop };
-  specializedSurfaceScrollByKey[key] = location.surfaceScrollTop;
-  await tick();
-  await new Promise<void>((resolve) => window.requestAnimationFrame(() => resolve()));
-  if (specializedSurfaceKey() !== key || !specializedSurfaceElement) return;
-  specializedSurfaceElement.scrollTop = location.surfaceScrollTop;
-  specializedSurfaceScrollByKey[key] = specializedSurfaceElement.scrollTop;
-  pendingSpecializedSurfaceScroll = null;
-}
-
-function currentShellLocation(): ShellLocation {
-  if (showSettings && settingsSurface === "project") return { kind: "project", section: projectSection };
-  if (showSettings) return { kind: "settings", section: settingsSection };
-  if (projectHomeOpen) return { kind: "home" };
-  if (hostView) {
-    return {
-      kind: "plugin",
-      key: `${hostView.plugin.id}:${hostView.view.id}`,
-      section,
-      entityId: selected?.id ?? null,
-      surfaceScrollTop: currentSpecializedSurfaceScrollTop(),
-    };
-  }
-  if (sandboxView?.view && !projectionSandboxOpen()) {
-    return {
-      kind: "plugin",
-      key: `${sandboxView.plugin.id}:${sandboxView.view.id}`,
-      section,
-      entityId: selected?.id ?? null,
-      surfaceScrollTop: currentSpecializedSurfaceScrollTop(),
-      moduleState: null,
-    };
-  }
-  return {
-    kind: "workspace",
-    section,
-    view: currentWorkspaceLocationView(),
-    entityId: section === "houses" && housesView === "tree" ? treeRootId : (selected?.id ?? null),
-    writingView,
-    timelineView,
-    collection: currentWorkspaceCollectionLocation(),
-    panes: currentWorkspacePaneDimensions(),
-    surfaceScrollTop: currentSpecializedSurfaceScrollTop(),
-    moduleState: currentModuleState(),
-  };
-}
-
-function recordCurrentShellLocation() {
-  if (!ready || shellNavigationRestoring) return;
-  setShellNavigationHistory(recordShellLocation(shellNavigationHistory, currentShellLocation()));
-}
-
-function recordShellDeparture(location: ShellLocation) {
-  if (!ready || shellNavigationRestoring) return;
-  setShellNavigationHistory(recordShellLocation(shellNavigationHistory, location));
-}
-
-async function openTreePerson(entityId: string) {
+async function openTreePerson(entityId: string, loc: LocationStore = focusedLocation()) {
+  if (locations.redirectEntry(loc, entityId)) return;
   let entity = entities.find((candidate) => candidate.id === entityId) ?? null;
   if (!entity) {
     try {
@@ -2542,24 +1852,12 @@ async function openTreePerson(entityId: string) {
     }
   }
   if (!entity || entity.deleted) return;
-  if (!(await flushAutoSave())) return;
-  if (!(await leavePluginView())) return;
-  section = "lore";
-  projectHomeOpen = false;
-  loreWikiOpen = false;
-  await selectEntity(entity);
-}
-
-async function openHostView(
-  plugin: PluginAdminEntry,
-  view: PluginAdminEntry["views"][number],
-  departure = currentShellLocation(),
-) {
-  if (!(await dismissSettings())) return;
-  if (!(await leavePluginView())) return;
-  recordShellDeparture(departure);
-  projectHomeOpen = false;
-  hostView = { plugin, view };
+  if (!(await loc.flushAutoSave())) return;
+  const departure = loc.currentShellLocation();
+  if (!(await loc.leavePluginView()) || locations.redirectEntry(loc, entityId)) return;
+  recordShellDeparture(departure, loc);
+  loc.showEntryWorkspace("lore");
+  await loc.selectEntity(entity, false);
 }
 
 function pluginViews(): PluginNavigationItem[] {
@@ -2613,12 +1911,12 @@ function pluginNavigationItemByKey(key: string): PluginNavigationItem | null {
   return pluginViews().find((item) => item.key === key) ?? null;
 }
 
-async function openNavigationItem(item: NavigationItem) {
+async function openNavigationItem(item: NavigationItem, loc: LocationStore = focusedLocation()) {
   if (item.kind === "workspace") {
-    await switchSection(item.section);
+    await loc.switchSection(item.section);
     return;
   }
-  await openPluginView(item);
+  await loc.openPluginView(item);
 }
 
 function mostRecentPluginTab(state: ShellTabsState, key: string): ShellTab | null {
@@ -2635,8 +1933,11 @@ function mostRecentPluginTab(state: ShellTabsState, key: string): ShellTab | nul
 function openSidebarNavigationItem(key: string, intent: OpenIntent = "current") {
   const item = [...workspaceNavigationItems(), ...pluginViews()].find((candidate) => candidate.key === key);
   if (!item) return;
-  if (intent === "new-tab") {
-    void openInNewTab(() => openNavigationItem(item), { dedupe: false });
+  if (intent !== "current") {
+    void openInNewTab((store) => openNavigationItem(item, store), {
+      dedupe: false,
+      group: intent === "side" ? "other" : "same",
+    });
     return;
   }
   const state = snapshotActiveTab();
@@ -2651,8 +1952,11 @@ function openSidebarNavigationItem(key: string, intent: OpenIntent = "current") 
 }
 
 function openHomeWithIntent(intent: OpenIntent) {
-  if (intent === "new-tab") {
-    void openInNewTab(() => openProjectHome());
+  if (intent !== "current") {
+    void openInNewTab((store) => store.openProjectHome(), {
+      destination: "home",
+      group: intent === "side" ? "other" : "same",
+    });
     return;
   }
   const state = snapshotActiveTab();
@@ -2661,7 +1965,7 @@ function openHomeWithIntent(intent: OpenIntent) {
     void switchToTab(home.id);
     return;
   }
-  void openProjectHome();
+  void loc.openProjectHome();
 }
 
 function updateRailCollapsed(collapsed: boolean) {
@@ -2669,93 +1973,12 @@ function updateRailCollapsed(collapsed: boolean) {
   localStorage.setItem("daena:rail-collapsed", String(collapsed));
 }
 
-async function openPluginView(item: PluginNavigationItem, departure = currentShellLocation()) {
-  if (!(await flushAutoSave())) return;
-  if (section === "language" && !(await canLeaveLanguageSection())) return;
-  if (item.renderer === "maps") {
-    if (!(await dismissSettings())) return;
-    const mapId = currentMapId();
-    if (sandboxView?.renderer === "maps") {
-      const mapsWelcome = sandboxView.view === null;
-      if ((mapId === null && mapsWelcome) || (mapId !== null && !mapsWelcome)) return;
-    }
-    if (mapId) {
-      const mapField = (await project.listFields(mapId)).find(
-        (field) => field.namespace === "maps" && field.key === "map",
-      );
-      const descriptor = mapField?.value as { provider?: { id?: string } } | undefined;
-      mapsEditorMode = "vector";
-    }
-    mapFocusLinkId = null;
-    mapFocusFeatureId = null;
-    if (!(await leavePluginView())) return;
-    recordShellDeparture(departure);
-    projectHomeOpen = false;
-    loreWikiOpen = false;
-    section = "maps";
-    sandboxView = mapId
-      ? { plugin: item.plugin, view: item.view, renderer: "maps" }
-      : { plugin: item.plugin, view: null, renderer: "maps" };
-    if (mapId) mapsEditorKey = mapId;
-    else if (!sandboxView.view) mapsEditorKey = "welcome";
-    return;
-  }
-  if (item.renderer === "host") {
-    await openHostView(item.plugin, item.view, departure);
-    return;
-  }
-  if (!(await dismissSettings())) return;
-  if (!(await leavePluginView())) return;
-  recordShellDeparture(departure);
-  projectHomeOpen = false;
-  sandboxView = { plugin: item.plugin, view: item.view, renderer: "webview" };
-}
-
-let mapsEditorMode = $state<"vector" | "physical">("vector");
-let mapsVectorStart = $state<"import" | "geojson">("geojson");
-let mapProviderMenuOpen = $state<"header" | "empty" | null>(null);
-const mapSurfaceOpen = $derived(section === "maps" && sandboxView?.renderer === "maps" && Boolean(sandboxView?.view));
-async function createMap(provider: "image" | "vector" | "physical" = "physical") {
-  if (projectDiagnostics.length > 0) return;
-  try {
-    if (!(await flushAutoSave())) return;
-    const departure = currentShellLocation();
-    mapProviderMenuOpen = null;
-    const mapView = mapsNavigationItem();
-    if (!mapView) throw new Error($ui("The Maps plugin view is not available"));
-    if (!(await dismissSettings())) return;
-    if (!(await leavePluginView())) return;
-    recordShellDeparture(departure);
-    selected = null;
-    fields = {};
-    relationships = [];
-    assets = [];
-    mapLocations = [];
-    mapFocusLinkId = null;
-    mapFocusFeatureId = null;
-    projectHomeOpen = false;
-    loreWikiOpen = false;
-    section = "maps";
-    // Draft editor: no map entity until the native editor accepts/creates one.
-    mapsEditorMode = provider === "physical" ? "physical" : "vector";
-    mapsVectorStart = provider === "image" ? "import" : "geojson";
-    mapsEditorKey = `draft-${Date.now()}`;
-    sandboxView = { plugin: mapView.plugin, view: mapView.view, renderer: "maps" };
-  } catch (cause) {
-    error = friendlyError(cause);
-  }
-}
-
-function currentMapId() {
-  return selected?.entity_type === "daena.maps:world-map" ? selected.id : null;
-}
-
 $effect(() => {
-  if (!mapProviderMenuOpen) return;
+  if (!loc.mapProviderMenuOpen) return;
   const handlePointerDown = (event: PointerEvent) => {
     const target = event.target as Element | null;
     if (target?.closest(".map-provider-menu") || target?.closest('[aria-haspopup="menu"]')) return;
-    mapProviderMenuOpen = null;
+    loc.mapProviderMenuOpen = null;
   };
   document.addEventListener("pointerdown", handlePointerDown, true);
   return () => document.removeEventListener("pointerdown", handlePointerDown, true);
@@ -2765,7 +1988,7 @@ type SavedMapEntry = Entity & { size: number };
 let savedMapsCache = $state<SavedMapEntry[] | null>(null);
 let savedMapsRequest = 0;
 $effect(() => {
-  const mapsWorkspaceOpen = section === "maps";
+  const mapsWorkspaceOpen = loc.section === "maps";
   void entities;
   if (!ready || !mapsWorkspaceOpen) {
     savedMapsCache = null;
@@ -2823,689 +2046,52 @@ $effect(() => {
   })();
 });
 
-let languageListRefreshed = false;
-$effect(() => {
-  if (!ready || section !== "language") {
-    languageListRefreshed = false;
-    return;
-  }
-  if (languageListRefreshed) return;
-  languageListRefreshed = true;
-  bumpCollectionRefresh();
-  if (!selected && collectionResult().entities.length > 0) void selectEntity(collectionResult().entities[0], false);
-});
-
 function savedMaps() {
   return savedMapsCache ?? [];
 }
 
 async function saveCurrentMap() {
   try {
-    if (mapsEditorMode === "physical") return;
-    await nativeVectorSession()?.save();
+    if (loc.mapsEditorMode === "physical") return;
+    await loc.vectorSession.current?.save();
   } catch (cause) {
     error = friendlyError(cause);
   }
 }
 
-function reloadMapOriginal() {
-  if (!currentMapId()) return;
-  mapReloadCounter += 1;
+function sectionEntityTypes(loc: LocationStore = focusedLocation()): string[] {
+  return manifestForWorkspaceSection(loc.section)?.schemas.flatMap(schemaEntityTypeIds) ?? [];
 }
 
-async function restoreMapDraft() {
-  const mapId = currentMapId();
-  if (!mapId || mapRecoveryBusy) return;
-  mapRecoveryBusy = true;
-  try {
-    const copies = await project.mapsRecoveryList(mapId);
-    if (copies.length === 0) throw new Error($ui("No recovery copy was found for this map."));
-    await project.mapsRecoveryRestore(mapId, copies[0].fileName);
-    mapSaveStates[mapId] = { status: "restoring", detail: null };
-    mapReloadCounter += 1;
-  } catch (cause) {
-    error = friendlyError(cause);
-  } finally {
-    mapRecoveryBusy = false;
-  }
+function activeTabEntityTypes(loc: LocationStore = focusedLocation()): string[] | undefined {
+  if (loc.section !== "writing" && loc.section !== "timeline") return undefined;
+  return activeCollectionTab(loc.section, loc)?.entityTypes ?? [];
 }
 
-function dismissMapConflict() {
-  const mapId = currentMapId();
-  if (!mapId) return;
-  mapSaveStates[mapId] = { status: "clean", detail: null };
+function collectionResult(loc: LocationStore = focusedLocation()): CollectionResult {
+  return presentCollectionPage(loc.collectionPage, loc.collectionQuery.viewMode, entityTypeLabel);
 }
 
-function mapConflictDetail(detail: unknown): { path?: string } {
-  return typeof detail === "object" && detail !== null ? (detail as { path?: string }) : {};
-}
-
-function sectionEntityTypes(): string[] {
-  return manifestForWorkspaceSection(section)?.schemas.flatMap(schemaEntityTypeIds) ?? [];
-}
-
-function activeTabEntityTypes(): string[] | undefined {
-  if (section !== "writing" && section !== "timeline") return undefined;
-  return activeCollectionTab()?.entityTypes ?? [];
-}
-
-$effect(() => {
-  if (!modules.length) return;
-  const timelineTabs = collectionTabsFor("timeline");
-  if (timelineTabs.length > 0 && !timelineTabs.some((tab) => tab.id === timelineView)) {
-    timelineView = timelineTabs[0].id;
-  }
-  const writingTabs = collectionTabsFor("writing");
-  if (writingTabs.length > 0 && !writingTabs.some((tab) => tab.id === writingView)) {
-    writingView = writingTabs[0].id;
-  }
-});
-
-$effect(() => {
-  const entityTypes = collectionEntityTypes({
-    entityTypes: new Set(sectionEntityTypes()),
-    tabEntityTypes: activeTabEntityTypes(),
-  });
-  const scopeKey = JSON.stringify([
-    section,
-    entityTypes,
-    collectionQuery.textSearch.trim(),
-    collectionQuery.sortField,
-    collectionQuery.sortDir,
-    collectionQuery.pageSize,
-    collectionQuery.excludedTypes,
-  ]);
-  if (collectionScopeKey && collectionScopeKey !== scopeKey && !collectionQueryRestoring) {
-    collectionPage = emptyEntityPage();
-    if (collectionQuery.page !== 0) collectionQuery.page = 0;
-  }
-  collectionScopeKey = scopeKey;
-});
-
-$effect(() => {
-  void collectionRefreshEpoch;
-  const active = ready && Boolean(projectInfo);
-  const page = collectionQuery.page;
-  const limit = collectionQuery.pageSize;
-  const entityTypes = collectionEntityTypes({
-    entityTypes: new Set(sectionEntityTypes()),
-    tabEntityTypes: activeTabEntityTypes(),
-  });
-  const query = collectionQuery.textSearch.trim();
-  const excludedEntityTypes = [...collectionQuery.excludedTypes];
-  const sortField = collectionQuery.sortField;
-  const sortDirection = collectionQuery.sortDir;
-  const request = ++collectionRequest;
-  collectionError = "";
-  const structureOutline =
-    section === "writing" &&
-    writingView === "manuscripts" &&
-    collectionQuery.viewMode === "grouped" &&
-    !collectionQuery.textSearch.trim();
-  if (!active) {
-    collectionPage = emptyEntityPage();
-    collectionLoading = false;
-    return;
-  }
-  if (structureOutline) {
-    collectionLoading = false;
-    return;
-  }
-  collectionLoading = true;
-  const timer = window.setTimeout(
-    () => {
-      void project
-        .queryEntities({
-          query: query || undefined,
-          entityTypes,
-          excludedEntityTypes,
-          sortField,
-          sortDirection,
-          offset: page * limit,
-          limit,
-        })
-        .then((result) => {
-          if (request !== collectionRequest) return;
-          if (page > 0 && result.items.length === 0 && result.total > 0) {
-            collectionQuery.page = Math.max(0, Math.ceil(result.total / limit) - 1);
-            return;
-          }
-          collectionPage = result;
-          for (const entity of result.items) upsertEntityInCache(entity);
-        })
-        .catch((cause) => {
-          if (request !== collectionRequest) return;
-          collectionPage = emptyEntityPage();
-          collectionError = friendlyError(cause);
-        })
-        .finally(() => {
-          if (request === collectionRequest) collectionLoading = false;
-        });
-    },
-    query ? 180 : 0,
-  );
-  return () => window.clearTimeout(timer);
-});
-
-$effect(() => {
-  const housesSection = ready && section === "houses" && housesView === "houses";
-  const ids = collectionPage.items
-    .filter((entity) => {
-      const type = entity.entity_type ?? "";
-      return type === HOUSE_TYPE || type.endsWith(":house");
-    })
-    .map((entity) => entity.id);
-  void collectionRefreshEpoch;
-  if (!housesSection || ids.length === 0) {
-    if (!housesSection) houseCollectionSummaries = new Map();
-    houseSummariesPending = false;
-    return;
-  }
-  const request = ++houseSummaryRequest;
-  houseSummariesPending = true;
-  const context = buildModuleContext(housesManifestJson as unknown as ModuleManifest, projectInfo?.root ?? "", {
-    availableServices: enabledServices(),
-  });
-  void houseMemberSummaries(context, ids)
-    .then((summaries) => {
-      if (request !== houseSummaryRequest) return;
-      houseCollectionSummaries = summaries;
-    })
-    .catch(() => {
-      if (request !== houseSummaryRequest) return;
-      houseCollectionSummaries = new Map();
-    })
-    .finally(() => {
-      if (request === houseSummaryRequest) houseSummariesPending = false;
-    });
-});
-
-async function queryWritingPartOf(entityIds: string[]) {
-  if (entityIds.length === 0 || !projectInfo?.root) return [];
-  const context = contextFor("writing");
-  const items: Array<{
-    id: string;
-    sourceId: string;
-    targetId: string;
-    type: string;
-    metadata?: unknown;
-  }> = [];
-  let offset = 0;
-  while (true) {
-    const page = await context.relationships.query({
-      entityIds: entityIds as UUID[],
-      relationshipTypes: [WRITING_PART_OF],
-      direction: "any",
-      offset,
-      limit: 200,
-    });
-    items.push(...page.items);
-    if (!page.hasMore || page.items.length === 0) break;
-    offset += page.items.length;
-  }
-  return partOfEdgesFromRelationships(
-    items.map((relationship) => ({
-      id: relationship.id,
-      source_id: relationship.sourceId,
-      target_id: relationship.targetId,
-      relationship_type: relationship.type,
-      metadata: relationship.metadata,
-    })),
-  );
-}
-
-async function listManuscriptOutlineSummaries(
-  entityTypes: string[],
-  excludedEntityTypes: string[],
-  sortField: SortField,
-  sortDirection: SortDirection,
-): Promise<{ items: Entity[]; truncated: boolean }> {
-  const items: Entity[] = [];
-  let offset = 0;
-  while (items.length < MANUSCRIPT_OUTLINE_CAP) {
-    const limit = Math.min(200, MANUSCRIPT_OUTLINE_CAP - items.length);
-    const page = await project.queryEntities({
-      entityTypes,
-      excludedEntityTypes,
-      sortField,
-      sortDirection,
-      offset,
-      limit,
-    });
-    items.push(...page.items);
-    if (!page.has_more || page.items.length === 0) return { items, truncated: false };
-    offset += page.items.length;
-  }
-  return { items, truncated: true };
-}
-
-async function manuscriptContainmentLabels(seed: string[]): Promise<Record<string, string>> {
-  const edges = await collectPartOfEdges(seed, queryWritingPartOf);
-  const ids = new Set(seed);
-  for (const edge of edges) {
-    ids.add(edge.sourceId);
-    ids.add(edge.targetId);
-  }
-  const names = new Map<string, string>();
-  for (const entity of [...manuscriptOutlineEntities, ...entities, ...collectionPage.items]) {
-    if (ids.has(entity.id)) names.set(entity.id, entity.name);
-  }
-  const missing = [...ids].filter((id) => !names.has(id));
-  for (let index = 0; index < missing.length; index += 500) {
-    const loaded = await contextFor("writing").entities.getMany(missing.slice(index, index + 500) as UUID[]);
-    for (const entity of loaded) names.set(entity.id, entity.name);
-  }
-  const parents = parentByChild(edges);
-  const labels: Record<string, string> = {};
-  for (const id of seed) labels[id] = appearanceLabel(containmentNames(id, parents, names));
-  return labels;
-}
-
-async function refreshWritingAppearanceLabels() {
-  if (!selected) {
-    writingAppearanceLabels = {};
-    return;
-  }
-  const sources = [
-    ...new Set(
-      relationships
-        .filter(
-          (relationship) =>
-            relationship.relationship_type === WRITING_FEATURES && relationship.target_id === selected!.id,
-        )
-        .map((relationship) => relationship.source_id),
-    ),
-  ];
-  if (sources.length === 0) {
-    writingAppearanceLabels = {};
-    return;
-  }
-  try {
-    const edges = await collectPartOfEdges(sources, queryWritingPartOf);
-    const ids = new Set(sources);
-    for (const edge of edges) {
-      ids.add(edge.sourceId);
-      ids.add(edge.targetId);
-    }
-    const names = new Map<string, string>();
-    for (const entity of entities) {
-      if (ids.has(entity.id)) names.set(entity.id, entity.name);
-    }
-    const missing = [...ids].filter((id) => !names.has(id));
-    if (missing.length > 0) {
-      const loaded = await contextFor("writing").entities.getMany(missing as UUID[]);
-      for (const entity of loaded) names.set(entity.id, entity.name);
-    }
-    const parents = parentByChild(edges);
-    const labels: Record<string, string> = {};
-    for (const id of sources) labels[id] = appearanceLabel(containmentNames(id, parents, names));
-    writingAppearanceLabels = labels;
-  } catch {
-    writingAppearanceLabels = {};
-  }
-}
-
-function relationshipRowTitle(relationship: Relationship, definition: FieldDefinition) {
-  const otherId = relationshipOtherId(definition, relationship);
-  if (relationship.relationship_type === WRITING_FEATURES && writingAppearanceLabels[otherId]) {
-    return writingAppearanceLabels[otherId];
-  }
-  return relationshipTargetName(relationship, definition);
-}
-
-$effect(() => {
-  const onManuscripts = ready && Boolean(projectInfo) && section === "writing" && writingView === "manuscripts";
-  const search = collectionQuery.textSearch.trim();
-  const grouped = collectionQuery.viewMode === "grouped";
-  const entityTypes = collectionEntityTypes({
-    entityTypes: new Set(sectionEntityTypes()),
-    tabEntityTypes: activeTabEntityTypes(),
-  });
-  const excludedEntityTypes = [...collectionQuery.excludedTypes];
-  const sortField = collectionQuery.sortField;
-  const sortDirection = collectionQuery.sortDir;
-  const pageItems = collectionPage.items;
-  void collectionRefreshEpoch;
-  if (!onManuscripts) {
-    if (section !== "writing" || writingView !== "manuscripts") {
-      manuscriptOutline = [];
-      manuscriptOutlineEntities = [];
-      manuscriptOutlineTruncated = false;
-      manuscriptOutlineLibraryKey = "";
-      manuscriptPathLabels = {};
-      manuscriptOutlineLoading = false;
-    }
-    return;
-  }
-  const request = ++manuscriptOutlineRequest;
-  if (search) {
-    manuscriptOutline = [];
-    manuscriptOutlineTruncated = false;
-    manuscriptOutlineLoading = false;
-    const seed = pageItems.map((entity) => entity.id);
-    if (seed.length === 0) {
-      manuscriptPathLabels = {};
-      return;
-    }
-    void (async () => {
-      try {
-        const labels = await manuscriptContainmentLabels(seed);
-        if (request !== manuscriptOutlineRequest) return;
-        manuscriptPathLabels = labels;
-      } catch {
-        if (request !== manuscriptOutlineRequest) return;
-        manuscriptPathLabels = {};
-      }
-    })();
-    return;
-  }
-  manuscriptPathLabels = {};
-  if (!grouped) {
-    manuscriptOutline = [];
-    manuscriptOutlineEntities = [];
-    manuscriptOutlineTruncated = false;
-    manuscriptOutlineLoading = false;
-    return;
-  }
-  if (entityTypes.length === 0) {
-    manuscriptOutline = [];
-    manuscriptOutlineEntities = [];
-    manuscriptOutlineTruncated = false;
-    manuscriptOutlineLoading = false;
-    return;
-  }
-  manuscriptOutlineLoading = true;
-  void (async () => {
-    try {
-      const { items, truncated } = await listManuscriptOutlineSummaries(
-        entityTypes,
-        excludedEntityTypes,
-        sortField,
-        sortDirection,
-      );
-      if (request !== manuscriptOutlineRequest) return;
-      const edges = await collectPartOfEdges(
-        items.map((entity) => entity.id),
-        queryWritingPartOf,
-      );
-      if (request !== manuscriptOutlineRequest) return;
-      const roots = buildManuscriptOutline(items, [], edges);
-      const libraryKey = roots.map((node) => node.id).join("\0");
-      if (libraryKey !== manuscriptOutlineLibraryKey) {
-        manuscriptOutlineLibraryKey = libraryKey;
-        manuscriptExpanded = defaultExpandedOutlineIds(roots);
-      } else {
-        const allowed = collectOutlineIds(roots);
-        manuscriptExpanded = new Set([...manuscriptExpanded].filter((id) => allowed.has(id)));
-      }
-      const lastPage = Math.max(0, Math.ceil(roots.length / Math.max(1, collectionQuery.pageSize)) - 1);
-      if (collectionQuery.page > lastPage) collectionQuery.page = lastPage;
-      manuscriptOutlineEntities = items;
-      manuscriptOutlineTruncated = truncated;
-      manuscriptOutline = roots;
-      for (const entity of items) upsertEntityInCache(entity);
-    } catch {
-      if (request !== manuscriptOutlineRequest) return;
-      manuscriptOutline = [];
-      manuscriptOutlineEntities = [];
-      manuscriptOutlineTruncated = false;
-    } finally {
-      if (request === manuscriptOutlineRequest) manuscriptOutlineLoading = false;
-    }
-  })();
-});
-
-$effect(() => {
-  const id = selected?.id;
-  if (!id || manuscriptOutline.length === 0) return;
-  const path = outlinePathIds(manuscriptOutline, id);
-  if (!path || path.length < 2) return;
-  const next = new Set(manuscriptExpanded);
-  let changed = false;
-  for (const ancestor of path.slice(0, -1)) {
-    if (!next.has(ancestor)) {
-      next.add(ancestor);
-      changed = true;
-    }
-  }
-  if (changed) manuscriptExpanded = next;
-});
-
-$effect(() => {
-  const pending = pendingCollectionScroll;
-  void collectionPage.items;
-  void manuscriptOutline;
-  if (
-    !pending ||
-    collectionLoading ||
-    manuscriptOutlineLoading ||
-    collectionQuery.section !== pending.section ||
-    section !== pending.section ||
-    projectHomeOpen ||
-    showSettings ||
-    hostView ||
-    sandboxView ||
-    loreWikiOpen
-  )
-    return;
-  pendingCollectionScroll = null;
-  void tick().then(() => {
-    if (!collectionListElement || section !== pending.section) return;
-    collectionListElement.scrollTop = pending.scrollTop;
-    collectionScrollBySection[pending.section] = collectionListElement.scrollTop;
-  });
-});
-
-function toggleTypeFilter(type: string) {
-  const idx = collectionQuery.excludedTypes.indexOf(type);
-  if (idx >= 0) {
-    collectionQuery.excludedTypes = collectionQuery.excludedTypes.filter((t) => t !== type);
-  } else {
-    collectionQuery.excludedTypes = [...collectionQuery.excludedTypes, type];
-  }
-}
-
-function toggleGroup(type: string) {
-  const next = new Set(expandedGroups);
-  if (next.has(type)) next.delete(type);
-  else next.add(type);
-  expandedGroups = next;
-}
-
-function collectionResult(): CollectionResult {
-  return presentCollectionPage(collectionPage, collectionQuery.viewMode, entityTypeLabel);
-}
-
-function entityFromOutlineNode(node: OutlineNode): Entity {
+function manuscriptStructureMode(loc: LocationStore) {
   return (
-    manuscriptOutlineEntities.find((entity) => entity.id === node.id) ??
-    entities.find((entity) => entity.id === node.id) ??
-    collectionPage.items.find((entity) => entity.id === node.id) ?? {
-      id: node.id,
-      name: node.name,
-      entity_type: node.entityType,
-      deleted: false,
-      created_at: "",
-      updated_at: "",
-      revision: "",
-    }
+    loc.section === "writing" &&
+    loc.writingView === "manuscripts" &&
+    loc.collectionQuery.viewMode === "grouped" &&
+    !loc.collectionQuery.textSearch.trim()
   );
 }
 
-function manuscriptStructureMode() {
-  return (
-    section === "writing" &&
-    writingView === "manuscripts" &&
-    collectionQuery.viewMode === "grouped" &&
-    !collectionQuery.textSearch.trim()
-  );
-}
-
-function manuscriptOutlinePage() {
-  return paginateOutlineRoots(manuscriptOutline, collectionQuery.page, collectionQuery.pageSize);
-}
-
-function collectionIsEmpty() {
-  if (manuscriptStructureMode()) {
-    return !manuscriptOutlineLoading && manuscriptOutline.length === 0;
+function collectionIsEmpty(loc: LocationStore = focusedLocation()) {
+  if (manuscriptStructureMode(loc)) {
+    return !loc.manuscriptOutlineLoading && loc.manuscriptOutline.length === 0;
   }
-  return collectionResult().total === 0;
-}
-
-function collectionHeadingCount() {
-  if (manuscriptStructureMode()) return collectOutlineIds(manuscriptOutline).size;
-  return collectionResult().total;
-}
-
-function collectionRowSubtitle(entity: Entity) {
-  if (
-    section === "houses" &&
-    ((entity.entity_type ?? "") === HOUSE_TYPE || (entity.entity_type ?? "").endsWith(":house"))
-  ) {
-    return formatHouseMemberSummary(houseCollectionSummaries.get(entity.id), {
-      pending: houseSummariesPending && !houseCollectionSummaries.has(entity.id),
-    });
-  }
-  if (section === "writing" && writingView === "manuscripts" && manuscriptPathLabels[entity.id]) {
-    const path = manuscriptPathLabels[entity.id];
-    if (path && path !== entity.name) return path;
-  }
-  return entityTypeLabel(entity.entity_type);
-}
-
-function toggleManuscriptOutlineNode(id: string) {
-  const next = new Set(manuscriptExpanded);
-  if (next.has(id)) next.delete(id);
-  else next.add(id);
-  manuscriptExpanded = next;
-}
-
-async function selectSearchResult(entity: Entity) {
-  if (!(await flushAutoSave())) return;
-  const owner = workspaceSectionOrder.find((target) =>
-    manifestForWorkspaceSection(target)?.schemas.some((schema) =>
-      schemaEntityTypeIds(schema).includes(entity.entity_type ?? ""),
-    ),
-  );
-  const nextSection: WorkspaceSection = owner && owner !== "maps" ? owner : "lore";
-  if (section === "language" && nextSection !== "language" && !(await canLeaveLanguageSection())) return;
-  const departure = currentShellLocation();
-  if (!(await leavePluginView())) return;
-  recordShellDeparture(departure);
-  section = nextSection;
-  applyCollectionTabForEntityType(entity.entity_type);
-  projectHomeOpen = false;
-  globalQuery = "";
-  collectionQuery.textSearch = "";
-  await selectEntity(entity, false);
-}
-
-async function switchSection(next: WorkspaceSection) {
-  if (!(await flushAutoSave())) return;
-  if (section === next && !projectHomeOpen && (next !== "maps" || sandboxView?.renderer === "maps") && !showSettings)
-    return;
-  if (section === "language" && next !== "language" && !(await canLeaveLanguageSection())) return;
-  const departure = currentShellLocation();
-  if (!(await dismissSettings())) return;
-  if (!(await leavePluginView())) return;
-  recordShellDeparture(departure);
-  const sectionChanged = section !== next;
-  section = next;
-  queueCollectionScroll(next, collectionScrollBySection[next] ?? 0);
-  projectHomeOpen = false;
-  if (sectionChanged) {
-    clearSelection();
-    collectionQuery.textSearch = "";
-  }
-}
-
-async function openProjectHome() {
-  if (!ready || (projectHomeOpen && !showSettings && !hostView && !sandboxView)) return;
-  if (!(await flushAutoSave())) return;
-  if (section === "language" && !(await canLeaveLanguageSection())) return;
-  const departure = currentShellLocation();
-  if (!(await dismissSettings())) return;
-  if (!(await leavePluginView())) return;
-  recordShellDeparture(departure);
-  projectHomeOpen = true;
-  globalQuery = "";
-}
-
-async function reconcileWorkspaceSection() {
-  if (enabledWorkspaceSections().includes(section)) return;
-  if (!(await flushAutoSave())) return;
-  if (!(await leavePluginView())) return;
-  section = enabledWorkspaceSections()[0] ?? "lore";
-  clearSelection();
-  collectionQuery.textSearch = "";
-  editorFullscreen = false;
-}
-
-async function switchWritingView(next: WritingView) {
-  const tabs = collectionTabsFor("writing");
-  const resolved = tabs.some((tab) => tab.id === next) ? next : (tabs[0]?.id ?? next);
-  if (!(await flushAutoSave())) return;
-  if (writingView === resolved && !projectHomeOpen) return;
-  const departure = currentShellLocation();
-  if (!(await leavePluginView())) return;
-  recordShellDeparture(departure);
-  projectHomeOpen = false;
-  writingView = resolved;
-  clearSelection();
-  collectionQuery.textSearch = "";
-}
-
-async function switchTimelineView(next: TimelineView) {
-  const tabs = collectionTabsFor("timeline");
-  const resolved = tabs.some((tab) => tab.id === next) ? next : (tabs[0]?.id ?? next);
-  if (!(await flushAutoSave())) return;
-  if (timelineView === resolved && !projectHomeOpen && !projectionSandboxOpen()) return;
-  const departure = currentShellLocation();
-  if (!(await leavePluginView())) return;
-  recordShellDeparture(departure);
-  projectHomeOpen = false;
-  timelineView = resolved;
-  clearSelection();
-  collectionQuery.textSearch = "";
-}
-
-async function switchHousesView(next: WorkspaceLocationView) {
-  const allowed: WorkspaceLocationView[] = ["houses", "tree"];
-  const resolved = allowed.includes(next) ? next : "houses";
-  if (!(await flushAutoSave())) return;
-  if (section === "houses" && housesView === resolved && !projectHomeOpen) {
-    if (resolved === "tree" && treeRootId) {
-      recordShellDeparture(currentShellLocation());
-      treeRootId = null;
-      treeSession = null;
-    }
-    return;
-  }
-  const departure = currentShellLocation();
-  if (!(await leavePluginView())) return;
-  recordShellDeparture(departure);
-  projectHomeOpen = false;
-  if (section !== "houses") section = "houses";
-  housesView = resolved;
-}
-
-async function switchLanguagePane(next: LanguagePane) {
-  if (!(await flushAutoSave())) return;
-  if (languagePane === next && !projectHomeOpen && section === "language") return;
-  const departure = currentShellLocation();
-  // The Language pane stays mounted across pane switches, so only a full-surface view needs closing here.
-  if (hostView || sandboxView) {
-    if (!(await leavePluginView())) return;
-  }
-  recordShellDeparture(departure);
-  projectHomeOpen = false;
-  requestLanguagePane(next);
+  return collectionResult(loc).total === 0;
 }
 
 function dismissTransientMenus(): boolean {
   let dismissed = false;
-  if (filterOpen) {
-    filterOpen = false;
+  if (loc.filterOpen) {
+    loc.filterOpen = false;
     dismissed = true;
   }
   if (showProjectMenu) {
@@ -3522,7 +2108,7 @@ function dismissTransientMenus(): boolean {
     dismissed = true;
   }
   if (tabStripPopoverOpen) {
-    tabStripPopoverOpen = false;
+    popoverGroup = null;
     dismissed = true;
   }
   if (railMenuOpen) {
@@ -3543,31 +2129,38 @@ function projectSectionLabel(destination: ProjectSection) {
   return $messages.workspace.project;
 }
 
-function sectionLabel() {
-  if (showSettings) return settingsSurface === "application" ? $messages.common.settings : projectSectionLabel(projectSection);
-  if (projectHomeOpen) return $messages.workspace.home;
-  return workspaceSectionLabel(section, $messages.sections);
+function sectionLabel(loc: LocationStore = focusedLocation()) {
+  if (loc.showSettings) return loc.settingsSurface === "application" ? $messages.common.settings : projectSectionLabel(loc.projectSection);
+  if (loc.projectHomeOpen) return $messages.workspace.home;
+  return workspaceSectionLabel(loc.section, $messages.sections);
 }
 
-function currentTabPresentation(): { title: string; tooltip: string; icon: TabIcon } {
-  const tab = activeCollectionTab();
+function currentTabPresentation(loc: LocationStore = focusedLocation()): {
+  title: string;
+  tooltip: string;
+  icon: TabIcon;
+} {
+  const tab = activeCollectionTab(loc.section, loc);
   const tabLabel = tab ? (tab.id === "reference" ? $ui("Reference pages") : tab.label) : null;
-  const owner = selected ? sectionForEntityType(selected.entity_type) : null;
-  const entityBelongs = Boolean(selected) && (!owner || owner === section);
+  const owner = loc.selected ? sectionForEntityType(loc.selected.entity_type) : null;
+  const entityBelongs = Boolean(loc.selected) && (!owner || owner === loc.section);
   const plugin =
-    hostView ??
-    (sandboxView?.view && sandboxView.renderer !== "maps" && !projectionSandboxOpen()
-      ? { plugin: sandboxView.plugin, view: sandboxView.view }
+    loc.hostView ??
+    (loc.sandboxView?.view && loc.sandboxView.renderer !== "maps" && !loc.projectionSandboxOpen()
+      ? { plugin: loc.sandboxView.plugin, view: loc.sandboxView.view }
       : null);
-  const entityName = entityBelongs && !projectHomeOpen && !showSettings && !plugin ? (selected?.name ?? null) : null;
+  if (!loc.projectHomeOpen && !loc.showSettings && !plugin && loc.section === "houses" && loc.housesView === "tree")
+    return houseTreeTabPresentation(loc, entities);
+  const entityName =
+    entityBelongs && !loc.projectHomeOpen && !loc.showSettings && !plugin ? (loc.selected?.name ?? null) : null;
   const specs = shellBreadcrumbs({
-    home: projectHomeOpen && !showSettings,
+    home: loc.projectHomeOpen && !loc.showSettings,
     homeLabel: $messages.workspace.home,
-    settingsLabel: showSettings ? sectionLabel() : null,
-    sectionLabel: workspaceSectionLabel(section, $messages.sections),
+    settingsLabel: loc.showSettings ? sectionLabel(loc) : null,
+    sectionLabel: workspaceSectionLabel(loc.section, $messages.sections),
     viewLabel: breadcrumbViewLabel({
-      section,
-      view: currentWorkspaceLocationView(),
+      section: loc.section,
+      view: loc.currentWorkspaceLocationView(),
       tabLabel,
     }),
     entityName,
@@ -3575,17 +2168,17 @@ function currentTabPresentation(): { title: string; tooltip: string; icon: TabIc
   });
   const { title, tooltip } = tabTitleFromBreadcrumbs(specs);
   const icon: TabIcon =
-    projectHomeOpen && !showSettings
+    loc.projectHomeOpen && !loc.showSettings
       ? { kind: "home" }
-      : showSettings && settingsSurface === "project"
+      : loc.showSettings && loc.settingsSurface === "project"
         ? { kind: "project" }
-        : showSettings
+        : loc.showSettings
           ? { kind: "settings" }
           : plugin
             ? { kind: "plugin", key: `${plugin.plugin.id}:${plugin.view.id}` }
-            : entityName && selected
-              ? { kind: "entity", section, entityType: selected.entity_type ?? "" }
-              : { kind: "section", section };
+            : entityName && loc.selected
+              ? { kind: "entity", section: loc.section, entityType: loc.selected.entity_type ?? "" }
+              : { kind: "section", section: loc.section };
   return { title, tooltip, icon };
 }
 
@@ -3603,94 +2196,35 @@ function inactiveTabTitle(tab: ShellTab): string {
   return entities.find((candidate) => candidate.id === entityId)?.name ?? tab.title;
 }
 
-function workspaceHeadingKicker() {
-  return section === "lore"
-    ? $messages.workspace.worldBible
-    : section === "timeline"
-      ? $ui("CHRONOLOGY")
-      : section === "maps"
-        ? $ui("MAP ATLAS")
-        : section === "houses"
-          ? $ui("HOUSES")
-          : section === "language"
-            ? $ui("LANGUAGE WORKSHOP")
-            : $ui("DRAFTING DESK");
+const collectionLabels = $derived({
+  writing: new Map(collectionTabsFor("writing").map((tab) => [tab.id, tab.label])),
+  timeline: new Map(collectionTabsFor("timeline").map((tab) => [tab.id, tab.label])),
+});
+
+function inactiveTabPresentation(tab: ShellTab) {
+  const { location } = tab;
+  if (location.kind === "workspace" && location.section === "houses" && location.view === "tree")
+    return houseTreeTabPresentation(location, entities);
+  const title = inactiveTabTitle(tab);
+  const label =
+    location.kind === "workspace" && (location.section === "writing" || location.section === "timeline")
+      ? collectionLabels[location.section].get(location.view)
+      : undefined;
+  return { title, tooltip: inactiveTabTooltip(tab, title, label), icon: tab.icon };
 }
 
-function workspaceHeadingDescription() {
-  if (section === "lore") return $messages.workspace.loreDescription;
-  if (section === "maps") return $ui("Keep every map beside its notes, links, and provider source.");
-  if (section === "houses") return $ui("Manage Houses and explore kinship in the family tree.");
-  if (section === "language") return $ui("Words, sounds, writing, and grammar for every language of your world.");
-  const tab = activeCollectionTab();
-  if (section === "timeline") {
-    if (tab?.id === "calendars") return $ui("Optional ways to name years, months, weeks, and seasons.");
-    if (tab?.id === "events" || !tab) return $ui("Events, eras, and the threads that connect them.");
-    return $ui("{0} in the chronology of your world.", tab.label);
-  }
-  if (tab?.id === "manuscripts") return $ui("Draft stories, essays, and other long-form work.");
-  if (tab?.id === "reference") return $ui("Build the pages, notes, and references behind the story.");
-  return tab
-    ? $ui("Draft and keep {0} beside the world they draw from.", tab.label.toLowerCase())
-    : $ui("Manuscripts and reference pages beside the world they draw from.");
-}
-
-function collectionLabel() {
-  if (section === "lore") return $messages.workspace.entries;
-  if (section === "language") return $ui("languages");
-  if (section === "maps") return $ui("maps");
-  if (section === "houses") return $ui("houses");
-  const tab = activeCollectionTab();
-  if (!tab) return $ui("entries");
-  if (tab.id === "reference") return $ui("reference pages");
-  return tab.label.toLowerCase();
-}
-
-function collectionKicker() {
-  if (section === "lore") return $messages.workspace.loreCollection;
-  if (section === "maps") return $ui("MAPS");
-  if (section === "houses") return $ui("HOUSES");
-  if (section === "language") return $ui("LANGUAGES");
-  const tab = activeCollectionTab();
-  if (section === "timeline" && (tab?.id === "events" || !tab)) return $ui("TIMELINE");
-  if (!tab) return $ui("ENTRIES");
-  if (tab.id === "reference") return $ui("REFERENCE PAGES");
-  return tab.label.toUpperCase();
-}
-
-function createLabel() {
-  if (section === "lore") return $messages.workspace.entry.toLocaleLowerCase($displayLanguage);
-  if (section === "language") return $ui("language");
-  if (section === "maps") return $ui("map");
-  if (section === "houses") return $ui("house");
-  const tab = activeCollectionTab();
+function createLabel(loc: LocationStore = focusedLocation()) {
+  if (loc.section === "lore") return defaultCreateOption(createOptions(), loc)?.template.name.toLowerCase() ?? $messages.workspace.entry.toLocaleLowerCase($displayLanguage);
+  if (loc.section === "language") return $ui("language");
+  if (loc.section === "maps") return $ui("map");
+  if (loc.section === "houses") return $ui("house");
+  const tab = activeCollectionTab(loc.section, loc);
   if (!tab) return $ui("entry");
   if (tab.id === "events") return $ui("event");
   if (tab.id === "calendars") return $ui("calendar");
   if (tab.id === "manuscripts") return $ui("manuscript");
   if (tab.id === "reference") return $ui("reference page");
   return tab.label.toLowerCase();
-}
-
-function emptyEditorKicker() {
-  if (section === "lore") return $messages.workspace.loreEntry;
-  if (section === "maps") return $ui("MAP");
-  if (section === "houses") return $ui("HOUSE");
-  const tab = activeCollectionTab();
-  if (!tab) return $ui("ENTRY");
-  if (tab.id === "events") return $ui("TIMELINE EVENT");
-  if (tab.id === "calendars") return $ui("CALENDAR");
-  if (tab.id === "manuscripts") return $ui("MANUSCRIPT");
-  if (tab.id === "reference") return $ui("REFERENCE PAGE");
-  return tab.label.toUpperCase();
-}
-
-function inspectorFieldLabel(definition: FieldDefinition) {
-  const owner = definition.relationshipType && manifestOwningRelationshipType(definition.relationshipType, modules);
-  const moduleId = owner ? owner.id : activeManifest()?.id;
-  return moduleId === "daena.lore" && namespaceForField(definition) === "lore"
-    ? loreFieldLabel($messages.loreFields, definition.key, definition.label)
-    : $manifestText(moduleId, "field", definition.key, definition.label);
 }
 
 function entityTypeLabel(entityType: string | null, fallback?: string) {
@@ -3701,201 +2235,24 @@ function entityTypeLabel(entityType: string | null, fallback?: string) {
     ? loreTypeLabel($messages.loreTypes, entityType, presentation.definition.name)
     : $manifestText(presentation.pluginId, "type", entityType, presentation.definition.name);
 }
-
-/** Opens the projection for the current section: Chronology in Timeline, otherwise the Lore World graph. */
-async function openProjection() {
-  if (!(await flushAutoSave())) return;
-  const key: ProjectionSandboxKey = section === "timeline" ? "timeline" : "lore";
-  const surface = PROJECTION_SANDBOXES[key];
-  if (!projectHomeOpen && !showSettings && projectionSandboxOpen(key)) return;
-  const departure = currentShellLocation();
-  if (!(await leavePluginView())) return;
-  recordShellDeparture(departure);
-  projectHomeOpen = false;
-  loreWikiOpen = false;
-  loreWikiEntityId = null;
-  if (!adminPlugins) await refreshAdmin();
-  const plugin = adminPlugins?.find((entry) => entry.id === surface.pluginId && entry.enabled) ?? null;
-  if (!plugin) {
-    error = $ui("{0} is disabled, so {1} cannot open.", surface.moduleName, surface.title);
-    return;
-  }
-  sandboxView = {
-    plugin,
-    // Shell-only id. The webview mounts the package entrypoint with no view
-    // id: validate_plugin_view rejects ids that manifest.views does not list.
-    view: { id: surface.viewId, title: surface.title, renderer: { type: "sandboxed" } },
-    renderer: "webview",
-  };
-}
-
-async function openLoreLibrary() {
-  if (!(await flushAutoSave())) return;
-  if (!projectHomeOpen && !showSettings && !loreWikiOpen && !hostView && !sandboxView) return;
-  const departure = currentShellLocation();
-  if (!(await dismissSettings())) return;
-  if (!(await leavePluginView())) return;
-  recordShellDeparture(departure);
-  projectHomeOpen = false;
-  loreWikiOpen = false;
-  loreWikiEntityId = null;
-}
-
-async function openLoreWiki(entityId?: string) {
-  if (!(await flushAutoSave())) return;
-  const showingWiki = !projectHomeOpen && !showSettings && loreWikiOpen && !hostView && !sandboxView;
-  if (showingWiki && entityId === undefined) return;
-  const departure = currentShellLocation();
-  if (!(await leavePluginView())) return;
-  recordShellDeparture(departure);
-  projectHomeOpen = false;
-  if (entityId === undefined) {
-    loreWikiEntityId =
-      selected?.entity_type && allEntityTypesForSection("lore").has(selected.entity_type) ? selected.id : null;
-  } else {
-    const entity = await restoreShellEntity(entityId);
-    loreWikiEntityId = entity ? entityId : null;
-  }
-  // Remount so an already-open wiki takes the entry this call names.
-  if (loreWikiOpen) {
-    loreWikiOpen = false;
-    await tick();
-  }
-  loreWikiOpen = true;
-}
-
 function allEntityTypesForSection(target: WorkspaceSection) {
   return new Set(manifestForWorkspaceSection(target)?.schemas.flatMap(schemaEntityTypeIds) ?? []);
 }
 
-async function closeLoreWiki() {
-  if (!(await flushAutoSave())) return;
-  const departure = currentShellLocation();
-  recordShellDeparture(departure);
-  loreWikiOpen = false;
-  loreWikiEntityId = null;
-}
-
-async function closeProjectionView() {
-  if (!(await flushAutoSave())) return;
-  const departure = currentShellLocation();
-  recordShellDeparture(departure);
-  if (projectionSandboxOpen()) sandboxView = null;
-}
-
-async function closePluginView() {
-  if (!(await flushAutoSave())) return;
-  const departure = currentShellLocation();
-  if (!(await leavePluginView())) return;
-  recordShellDeparture(departure);
-}
-
-async function openWorkspaceView(view: WorkspaceLocationView) {
-  if (view === "library") return openLoreLibrary();
-  if (view === "wiki") return openLoreWiki();
-  if (view === "graph" || view === "timeline") return openProjection();
-  if (view === "houses" || view === "tree") return switchHousesView(view);
-  if (section === "timeline" && collectionTabsFor("timeline").some((tab) => tab.id === view)) {
-    return switchTimelineView(view);
-  }
-  if (section === "writing" && collectionTabsFor("writing").some((tab) => tab.id === view)) {
-    return switchWritingView(view);
-  }
-  if (section === "houses") return switchHousesView(view);
-}
-
 async function handleLoreGuidePrimary(step: GuideStep) {
-  if (step.action === "library") await openLoreLibrary();
-  if (step.action === "wiki") await openLoreWiki();
-  if (step.action === "graph") await openProjection();
+  if (step.action === "library") await loc.openLoreLibrary();
+  if (step.action === "wiki") await loc.openLoreWiki();
+  if (step.action === "graph") await loc.openProjection();
   if (step.action === "inspector") {
-    await openLoreLibrary();
-    if (!workbenchPaneVisibility.inspector) void toggleWorkbenchPane("inspector");
+    await loc.openLoreLibrary();
+    if (!loc.layout.inspector) loc.togglePanel("inspector");
   }
 }
 
 async function handleTimelineGuidePrimary(step: GuideStep) {
-  if (step.action === "events") await switchTimelineView("events");
-  if (step.action === "calendars") await switchTimelineView("calendars");
-  if (step.action === "timeline") await openWorkspaceView("timeline");
-}
-
-async function restoreShellEntity(entityId: string | null) {
-  if (!entityId) {
-    if (selected) clearSelection();
-    return null;
-  }
-  let entity = entities.find((candidate) => candidate.id === entityId) ?? null;
-  if (!entity) {
-    try {
-      const loaded = await project.getEntity(entityId);
-      entity = loaded;
-      if (loaded && !entities.some((candidate) => candidate.id === loaded.id)) entities = [...entities, loaded];
-    } catch {
-      entity = null;
-    }
-  }
-  if (!entity || entity.deleted) {
-    if (selected) clearSelection();
-    return null;
-  }
-  await selectEntity(entity, false);
-  return entity;
-}
-
-async function restoreShellLocation(target: ShellLocation): Promise<boolean> {
-  const pluginItem = target.kind === "plugin" ? pluginNavigationItemByKey(target.key) : null;
-  if (target.kind === "plugin" && !pluginItem) return false;
-  shellNavigationRestoring = true;
-  try {
-    if (target.kind === "home") {
-      await openProjectHome();
-    } else if (target.kind === "settings") {
-      await openSettings(target.section);
-    } else if (target.kind === "project") {
-      await openProjectCenter(target.section);
-    } else if (target.kind === "plugin") {
-      await switchSection(target.section);
-      await restoreShellEntity(target.entityId);
-      await openPluginView(pluginItem!);
-      await restoreSpecializedSurfaceScroll(target);
-    } else {
-      await switchSection(target.section);
-      if (target.section === "lore") {
-        await openLoreLibrary();
-      } else if (target.section === "timeline") {
-        await switchTimelineView(target.timelineView);
-      } else if (target.section === "writing") {
-        await switchWritingView(target.writingView);
-      } else if (target.section === "houses") {
-        if (target.view === "tree") {
-          treeRootId = target.entityId;
-          treeRestoreNonce += 1;
-        }
-        restoreModuleState(target.section, target.moduleState);
-        await switchHousesView(target.view);
-      } else if (target.section === "language") {
-        restoreModuleState(target.section, target.moduleState);
-      }
-      await tick();
-      await applyWorkspaceCollectionLocation(target.collection);
-      const restoredEntity =
-        target.section === "houses" && target.view === "tree" ? null : await restoreShellEntity(target.entityId);
-      if (target.view === "wiki" || target.view === "graph" || target.view === "timeline") {
-        await openWorkspaceView(target.view);
-      }
-      await restoreWorkspacePaneDimensions(target.panes);
-      await restoreSpecializedSurfaceScroll(target);
-      const expected =
-        (target.section === "houses" && target.view === "tree") || restoredEntity || !target.entityId
-          ? target
-          : { ...target, entityId: null };
-      return sameShellLocation(currentShellLocation(), expected);
-    }
-    return sameShellLocation(currentShellLocation(), target);
-  } finally {
-    shellNavigationRestoring = false;
-  }
+  if (step.action === "events") await loc.switchTimelineView("events");
+  if (step.action === "calendars") await loc.switchTimelineView("calendars");
+  if (step.action === "timeline") await loc.openWorkspaceView("timeline");
 }
 
 function shellLocationAvailable(target: ShellLocation) {
@@ -3904,38 +2261,53 @@ function shellLocationAvailable(target: ShellLocation) {
   return true;
 }
 
-async function navigateShellHistory(direction: "back" | "forward") {
-  if (shellNavigationBusy) return;
+async function navigateShellHistory(direction: "back" | "forward", loc: LocationStore = focusedLocation()) {
+  if (modalOverlayOpen || shellNavigationBusy) return;
   if (dismissTransientMenus()) return;
-  const current = currentShellLocation();
-  let history = shellNavigationHistory;
+  const current = loc.currentShellLocation();
+  const tab = locations.tab(loc);
+  if (!tab) return;
+  let history = tab.history;
   let transition = direction === "back" ? shellHistoryBack(history, current) : shellHistoryForward(history, current);
   while (transition && !shellLocationAvailable(transition.target)) {
     history =
       direction === "back"
         ? { ...history, back: history.back.slice(0, -1) }
         : { ...history, forward: history.forward.slice(1) };
-    setShellNavigationHistory(history);
+
     transition = direction === "back" ? shellHistoryBack(history, current) : shellHistoryForward(history, current);
   }
-  if (!transition) return;
-  if (!(await flushAutoSave())) return;
-  if (current.kind === "workspace" && current.section === "language" && !(await canLeaveLanguageSection())) return;
+  if (!transition) {
+    if (history !== tab.history) locations.setHistory(loc, history);
+    return;
+  }
+  const { target, history: nextHistory } = transition;
+  // A singleton opened since this departure owns its own history. Keep
+  // the source tab intact when following the link to that other tab.
+  if (target.kind === "settings" || target.kind === "project") {
+    const existing = otherTabByIdentity(snapshotActiveTab(), target.kind, [tab.id]);
+    if (existing) {
+      if (!(await switchToTab(existing.id))) return;
+      if (target.kind === "settings") await openSettings(target.section);
+      else await openProjectCenter(target.section);
+      return;
+    }
+  }
+  const entityId = liveEntryId(target) ?? undefined;
   shellNavigationBusy = true;
   try {
-    if (await restoreShellLocation(transition.target)) setShellNavigationHistory(transition.history);
+    await locations.navigate(loc, entityId, async () => {
+      await locations.release(loc);
+      if ((await loc.restoreShellLocation(target)) && locations.tab(loc)?.id === tab.id)
+        locations.setHistory(loc, nextHistory);
+    });
   } finally {
     shellNavigationBusy = false;
   }
 }
 
-function snapshotActiveTab(state: ShellTabsState = shellTabs): ShellTabsState {
-  const presentation = currentTabPresentation();
-  return updateTab(state, activeTab(state).id, {
-    location: currentShellLocation(),
-    title: presentation.title,
-    icon: presentation.icon,
-  });
+function snapshotActiveTab(): ShellTabsState {
+  return locations.snapshot();
 }
 
 function persistShellTabs() {
@@ -3973,26 +2345,13 @@ async function switchToTab(tabId: string): Promise<boolean> {
   const found = findTab(shellTabs, tabId);
   if (!found) return false;
   if (found.group.id === shellTabs.activeGroupId && found.tab.id === activeTab(shellTabs).id) return true;
-  dismissTransientMenus();
-  if (!(await flushAutoSave())) return false;
-  const current = currentShellLocation();
-  if (current.kind === "workspace" && current.section === "language" && !(await canLeaveLanguageSection()))
-    return false;
   if (!shellLocationAvailable(found.tab.location)) {
-    shellTabs = closeTab(shellTabs, tabId, Date.now(), homeNewTab());
+    await closeShellTab(tabId);
     error = $ui("That tab's workspace is no longer available.");
     return false;
   }
-  const target = found.tab.location;
-  shellTabs = activateTab(snapshotActiveTab(), tabId, Date.now());
-  shellNavigationBusy = true;
-  try {
-    await restoreShellLocation(target);
-  } finally {
-    shellTabs = snapshotActiveTab();
-    shellNavigationBusy = false;
-  }
-  return true;
+  const changed = await applyTabsChange((state) => activateTab(state, tabId, Date.now()));
+  return changed && activeTab(shellTabs).id === tabId;
 }
 
 /**
@@ -4003,37 +2362,42 @@ async function switchToTab(tabId: string): Promise<boolean> {
  * and the user asked for another tab of it.
  */
 async function openInNewTab(
-  navigate: () => Promise<unknown>,
-  options: { position?: "after-active" | "end"; dedupe?: boolean } = {},
+  navigate: (store: LocationStore) => Promise<unknown>,
+  options: NewTabOptions & { group?: "same" | "other" } = {},
+  loc: LocationStore = focusedLocation(),
 ): Promise<void> {
   if (!ready || shellNavigationBusy) return;
+  if (loc !== focusedLocation()) return;
+  const restoreFocus = captureTabStripFocus();
   dismissTransientMenus();
-  if (!(await flushAutoSave())) return;
-  const current = currentShellLocation();
-  if (current.kind === "workspace" && current.section === "language" && !(await canLeaveLanguageSection())) return;
-  const id = crypto.randomUUID();
-  // Where the tab this was opened from stands. Opening that same place in a new tab is a deliberate copy, so
-  // the duplicate check below is skipped for it, however many tabs already show it; any other place that is
-  // open in another tab still switches there.
-  const originId = activeTab(shellTabs).id;
-  const originIdentity = tabIdentity(currentShellLocation());
   shellNavigationBusy = true;
   try {
-    shellTabs = openTab(
-      snapshotActiveTab(),
-      { id, location: currentShellLocation(), title: "", icon: currentTabPresentation().icon },
-      Date.now(),
-      { position: options.position },
-    );
-    let navigateError: unknown = null;
-    try {
-      await navigate();
-    } catch (cause) {
-      navigateError = cause;
-    } finally {
-      setShellNavigationHistory(emptyShellNavigationHistory());
+    const id = crypto.randomUUID();
+    if (options.group === "other") {
+      await locations.openToSide(loc, id, options.entityId, async (target) => {
+        try {
+          await navigate(target);
+        } finally {
+          locations.setHistory(target, emptyShellNavigationHistory());
+        }
+      });
+      return;
     }
-    const identity = tabIdentity(currentShellLocation());
+    let navigateError: unknown = null;
+    const origin = await locations.openNewTab(loc, id, options, async () => {
+      try {
+        await navigate(loc);
+      } catch (cause) {
+        navigateError = cause;
+      } finally {
+        locations.setHistory(loc, emptyShellNavigationHistory());
+      }
+    });
+    if (!origin) return;
+    // Opening the current location deliberately makes a copy. Other duplicates switch to the existing tab.
+    const originId = origin.id;
+    const originIdentity = tabIdentity(origin.location);
+    const identity = tabIdentity(loc.currentShellLocation());
     const existing =
       options.dedupe === false
         ? null
@@ -4041,49 +2405,69 @@ async function openInNewTab(
           ? null
           : otherTabByIdentity(shellTabs, identity, [id, originId]);
     if (existing) {
-      const location = existing.location;
-      shellTabs = activateTab(discardTab(shellTabs, id), existing.id, Date.now());
-      try {
-        await restoreShellLocation(location);
-      } finally {
-        shellTabs = snapshotActiveTab();
-      }
+      await locations.apply((state) => activateTab(discardTab(state, id), existing.id, Date.now()));
     } else {
-      shellTabs = snapshotActiveTab();
+      publishTabs(snapshotActiveTab());
     }
     if (navigateError) throw navigateError;
   } finally {
     shellNavigationBusy = false;
+    await restoreFocus?.();
   }
+}
+
+// Follow keyboard activation only when navigation started in the strip.
+// A leave prompt or the user may have moved focus while the tab was saving.
+function captureTabStripFocus() {
+  const focused = document.activeElement;
+  if (!focused?.matches('.tab-strip [role="tab"], .tab-strip .tab-narrow')) return;
+  const previous = activeTab(shellTabs).id;
+  return async () => {
+    await tick();
+    const id = activeTab(shellTabs).id;
+    if (id === previous && focused.isConnected) return;
+    if (!modalOverlayOpen && (document.activeElement === focused || document.activeElement === document.body))
+      focusTabControl(id);
+  };
 }
 
 async function applyTabsChange(change: (state: ShellTabsState) => ShellTabsState): Promise<boolean> {
   if (!ready || shellNavigationBusy) return false;
-  const beforeId = activeTab(shellTabs).id;
-  const preview = change(shellTabs);
-  if (preview === shellTabs) return false;
-  if (activeTab(preview).id === beforeId) {
-    shellTabs = preview;
-    return true;
-  }
+  const restoreFocus = captureTabStripFocus();
   dismissTransientMenus();
-  if (!(await flushAutoSave())) return false;
-  const current = currentShellLocation();
-  if (current.kind === "workspace" && current.section === "language" && !(await canLeaveLanguageSection()))
-    return false;
-  shellTabs = change(snapshotActiveTab());
   shellNavigationBusy = true;
   try {
-    await restoreShellLocation(activeTab(shellTabs).location);
+    return await locations.apply(change);
   } finally {
-    shellTabs = snapshotActiveTab();
     shellNavigationBusy = false;
+    await restoreFocus?.();
   }
-  return true;
 }
 
 async function closeShellTab(tabId: string): Promise<void> {
   await applyTabsChange((state) => closeTab(state, tabId, Date.now(), homeNewTab()));
+}
+
+async function duplicateShellTab(sourceId: string) {
+  const originalGroup = shellTabs.activeGroupId;
+  const id = crypto.randomUUID();
+  const changed = await applyTabsChange((state) => {
+    const source = findTab(state, sourceId);
+    if (!source) return state;
+    if (!shellLocationAvailable(source.tab.location)) {
+      error = "That tab's workspace is no longer available.";
+      return state;
+    }
+    return duplicateTab(state, sourceId, id, Date.now());
+  });
+  // A peer can acquire the entry during the save. That redirects focus
+  // even though the tab change itself was cancelled.
+  if (!changed && shellTabs.activeGroupId === originalGroup) return;
+  await tick();
+  // The menu restores focus to its source. Follow the copy or the live
+  // entry in the other group unless the user already moved focus.
+  if (document.activeElement?.id === `shell-tab-${sourceId}`)
+    document.getElementById(`shell-tab-${activeTab(shellTabs).id}`)?.focus({ preventScroll: true });
 }
 
 async function pinShellTab(id: string, pinned: boolean) {
@@ -4110,35 +2494,31 @@ async function reopenShellTab() {
   await applyTabsChange((state) => reopenClosedTab(state, Date.now()));
 }
 
-function pruneUnavailableShellTabs() {
-  shellTabs = pruneTabs(
-    snapshotActiveTab(),
-    (tab) => tab.id === activeTab(shellTabs).id || shellLocationAvailable(tab.location),
-    homeNewTab(),
-    Date.now(),
-  );
-}
-
-function closeTabsForEntity(entityId: string) {
-  const activeId = activeTab(shellTabs).id;
-  const ids = shellTabs.groups.flatMap((group) =>
-    group.tabs
-      .filter((tab) => {
-        if (tab.id === activeId) return false;
-        const location = tab.location;
-        return (location.kind === "workspace" || location.kind === "plugin") && location.entityId === entityId;
-      })
-      .map((tab) => tab.id),
-  );
-  if (ids.length === 0) return;
-  const now = Date.now();
-  let next = shellTabs;
-  for (const id of ids) next = closeTab(next, id, now, homeNewTab());
-  shellTabs = next;
+async function pruneUnavailableShellTabs(disabledId: string, confirmed: LocationStore[]) {
+  // Inspect live locations before reconciliation can turn a disabled
+  // workspace into the fallback section. Home and administration survive
+  // even when the store underneath them was using the disabled module.
+  let needsPruning = false;
+  const applied = await locations.apply((state) => {
+    const next = pruneTabs(
+      state,
+      ({ location }) => {
+        if (location.kind === "workspace") return workspaceModuleId(location.section) !== disabledId;
+        if (location.kind === "plugin") return !location.key.startsWith(disabledId + ":");
+        return true;
+      },
+      homeNewTab(),
+      Date.now(),
+    );
+    needsPruning = next !== state;
+    return next;
+  }, confirmed);
+  // apply also returns false when this module had no tabs.
+  return !needsPruning || applied;
 }
 
 async function openSettingsTab(nextSection?: SettingsSection) {
-  if (!ready || currentShellLocation().kind === "settings") {
+  if (!ready || loc.currentShellLocation().kind === "settings") {
     await openSettings(nextSection ?? "general");
     return;
   }
@@ -4148,11 +2528,11 @@ async function openSettingsTab(nextSection?: SettingsSection) {
     if (nextSection !== undefined) await openSettings(nextSection);
     return;
   }
-  await openInNewTab(() => openSettings(nextSection ?? "general"));
+  await openInNewTab((store) => openSettings(nextSection ?? "general", store));
 }
 
 async function openProjectCenterTab(nextSection?: ProjectSection) {
-  if (currentShellLocation().kind === "project") {
+  if (loc.currentShellLocation().kind === "project") {
     await openProjectCenter(nextSection ?? "overview");
     return;
   }
@@ -4162,145 +2542,56 @@ async function openProjectCenterTab(nextSection?: ProjectSection) {
     if (nextSection !== undefined) await openProjectCenter(nextSection);
     return;
   }
-  await openInNewTab(() => openProjectCenter(nextSection ?? "overview"));
+  await openInNewTab((store) => openProjectCenter(nextSection ?? "overview", store));
 }
 
-$effect(() => {
-  void section;
-  if (section !== "lore" && loreWikiOpen) {
-    loreWikiOpen = false;
-    loreWikiEntityId = null;
-  }
-});
-
-function dateForField(key: string) {
-  return parseCalendarDate(fields[key]);
-}
-function selectedCalendarId(key: string): string {
-  return calendarIdForStoredDate(dateForField(key), dateCalendarByField[key]);
-}
-function definitionForDateField(key: string): CalendarDefinition | null {
-  return calendarDefinitionForId(selectedCalendarId(key));
-}
-function dateFieldRevisionKey(key: string): string | null {
-  const definition = definitions().find((candidate) => candidate.key === key);
-  if (!definition) return null;
-  return fieldRevisionKey(namespaceForField(definition), key);
-}
-function dateFieldHadPersistedValue(key: string): boolean {
-  const revisionKey = dateFieldRevisionKey(key);
-  return revisionKey ? Object.prototype.hasOwnProperty.call(loadedFieldRevisions, revisionKey) : false;
-}
-function updateInspectorDateField(key: string, next: unknown) {
-  fields = { ...fields, [key]: next };
-  scheduleDateFieldDirty(key);
-}
-function setDateCalendar(key: string, calendarId: string) {
-  dateCalendarByField = { ...dateCalendarByField, [key]: calendarId };
-  const previous = dateForField(key);
-  if (!previous) {
-    dateEditorOpen = { ...dateEditorOpen, [key]: true };
-    return;
-  }
-  updateInspectorDateField(key, serializeCalendarDate({ ...previous, calendar: calendarId }));
-}
-function openDateEditor(key: string) {
-  dateEditorOpen = { ...dateEditorOpen, [key]: true };
-  dateCalendarByField = { ...dateCalendarByField, [key]: dateCalendarByField[key] ?? GREGORIAN_CALENDAR_ID };
-}
-function clearDateField(key: string) {
-  cancelDateFieldDirty(key);
-  fields = { ...fields, [key]: "" };
-  dateEditorOpen = { ...dateEditorOpen, [key]: false };
-  const next = { ...dateCalendarByField };
-  delete next[key];
-  dateCalendarByField = next;
-  if (dateFieldHadPersistedValue(key)) markEntryDirty({ fieldKey: key });
+function keyChanged(connection: AiConnection) {
+  if (aiProvider.id !== connection.id || aiProvider.endpoint !== connection.endpoint) return;
+  providerGeneration++;
+  aiStatus = null;
+  aiModels = [];
+  aiStructuredModels = [];
+  aiModelsMessage = "";
+  aiModelsBusy = false;
+  aiStatusRequest++;
+  aiIndexBusy = false;
+  aiIndexStatus = null;
+  showAiIndexMessage("");
+  if (connection.adapter !== "anthropic-compatible") void refreshAiIndexStatus();
 }
 
-function cancelDateFieldDirty(key?: string) {
-  if (key) {
-    const timer = dateFieldDirtyTimers[key];
-    if (timer) {
-      window.clearTimeout(timer);
-      delete dateFieldDirtyTimers[key];
-    }
-    return;
-  }
-  for (const timerKey of Object.keys(dateFieldDirtyTimers)) {
-    window.clearTimeout(dateFieldDirtyTimers[timerKey]);
-    delete dateFieldDirtyTimers[timerKey];
-  }
-}
-function dateFieldDirtyApplies(key: string): boolean {
-  const value = fields[key];
-  return hasMeaningfulDateValue(value) || (dateFieldHadPersistedValue(key) && isEmptyFieldValue(value));
-}
-function scheduleDateFieldDirty(key: string, delay = 500) {
-  cancelDateFieldDirty(key);
-  dateFieldDirtyTimers[key] = window.setTimeout(() => {
-    delete dateFieldDirtyTimers[key];
-    if (dateFieldDirtyApplies(key)) markEntryDirty({ fieldKey: key });
-  }, delay);
-}
-/** Apply pending debounced date edits immediately so navigation and manual saves cannot drop them. */
-function flushDateFieldDirty() {
-  const keys = Object.keys(dateFieldDirtyTimers);
-  if (keys.length === 0) return;
-  cancelDateFieldDirty();
-  for (const key of keys) {
-    if (dateFieldDirtyApplies(key)) markEntryDirty({ fieldKey: key });
-  }
+async function saveConnection(connection: AiConnection) {
+  const updated = await project.aiSaveConnection(connection);
+  aiSettings.connections = updated.connections;
 }
 
-function cancelAutoSave() {
-  if (autoSaveTimer !== null) {
-    window.clearTimeout(autoSaveTimer);
-    autoSaveTimer = null;
-  }
-}
-function scheduleAutoSave(delay = 900) {
-  cancelAutoSave();
-  if (!selected || !sectionEnabled() || documentConflict || projectDiagnostics.length > 0) return;
-  autoSaveTimer = window.setTimeout(() => {
-    autoSaveTimer = null;
-    void saveDocument();
-  }, delay);
-}
-function clearDirtyTracking() {
-  dirtyFieldKeys.clear();
-}
-function markEntryDirty(opts?: { fieldKey?: string; document?: boolean }) {
-  documentRevision += 1;
-  hasUnsavedChanges = true;
-  savedAt = "";
-  autoSaveFailureCount = 0;
-  if (opts?.fieldKey) dirtyFieldKeys.add(opts.fieldKey);
-  scheduleAutoSave();
-}
-function updateDocumentBody(value: string) {
-  if (selectedLoading || selectedLoadError || projectDiagnostics.length > 0) return;
-  documentBody = value;
-  markEntryDirty({ document: true });
-}
-function setEditorFullscreen(value: boolean) {
-  editorFullscreen = value;
-}
-async function setDocumentMode(mode: "read" | "edit") {
-  if (mode === documentMode) return;
-  if (documentMode === "edit" && !(await flushAutoSave())) return;
-  documentMode = mode;
-}
-function updateAiSetting(key: keyof typeof aiProvider, value: string | string[]) {
+async function selectConnection(connection: AiConnection) {
   const root = projectInfo?.root;
   if (!root) return;
+  const updated = await project.aiSelectConnection(root, connection, remoteTarget(aiProvider));
+  aiSettings.projectBindings[root] = updated.projectBindings[root];
+  aiSettings.savedBindings[root] = updated.savedBindings[root] ?? [];
+  if (projectInfo?.root !== root) return;
+  keyChanged(connection);
+}
+
+function updateAiSetting(key: keyof typeof aiProvider, value: string | string[] | number | boolean) {
+  const root = projectInfo?.root;
+  if (!root || !aiProvider.endpoint) return;
   aiStatus = null;
-  if (key === "id" || key === "endpoint") aiModels = [];
-  const current = aiSettings.projectBindings[root] ?? emptyAiProvider();
-  const next = { ...current, [key]: value };
-  aiSettings = { ...aiSettings, projectBindings: { ...aiSettings.projectBindings, [root]: next } };
-  void project.settingsUpdate({ ai: { projectId: root, provider: { [key]: value } } });
-  if (key === "id" || key === "endpoint") void refreshRemoteCredential();
+  const current = aiProvider;
+  const { id, name, adapter, endpoint } = current;
+  const expected = { id, name, adapter, endpoint };
+  const next = { ...current, ...(key === "model" ? { contextWindow: 0 } : {}), [key]: value };
+  if (key === "model" && adapter === "anthropic-compatible" && String(value).trim() !== current.model.trim()) {
+    next.capabilities = current.capabilities.filter((c) => c !== "text.generate.structured");
+  }
+  aiSettings.projectBindings[root] = next;
+  void project.settingsUpdate({ ai: { projectId: root, provider: { expected, [key]: value } } }).catch((cause) => {
+    if (projectInfo?.root !== root || aiProvider.id !== id || aiProvider.endpoint !== endpoint) return;
+    if (aiProvider[key] === value) aiSettings.projectBindings[root] = { ...aiProvider, [key]: current[key] };
+    showAiIndexMessage(friendlyError(cause));
+  });
 }
 async function saveAiPromptTemplates(templates: PromptTemplate[]) {
   aiPromptTemplates = templates;
@@ -4340,46 +2631,10 @@ function showAiIndexMessage(message: string) {
     aiIndexMessageTimer = null;
   }, toastDurationMs);
 }
-async function refreshRemoteCredential() {
-  const root = projectInfo?.root;
-  if (!root || !aiProvider.endpoint.trim().toLowerCase().startsWith("https://") || !aiProvider.id.trim()) {
-    remoteCredential = null;
-    return;
-  }
-  try {
-    remoteCredential = await project.aiProviderCredentialStatus(root);
-  } catch (_) {
-    remoteCredential = { provider: aiProvider.id, configured: false };
-  }
-}
-async function importRemoteCredential() {
-  const root = projectInfo?.root;
-  if (!root || !aiProvider.id.trim()) return;
-  try {
-    remoteCredential = await project.aiProviderImportCredential(root);
-  } catch (cause) {
-    showAiIndexMessage(friendlyError(cause));
-  }
-}
-async function saveRemoteCredential(apiKey: string): Promise<boolean> {
-  const root = projectInfo?.root;
-  if (!root || !aiProvider.id.trim()) return false;
-  try {
-    remoteCredential = await project.aiProviderSetCredential(root, apiKey);
-    return true;
-  } catch (cause) {
-    showAiIndexMessage(friendlyError(cause));
-    return false;
-  }
-}
-async function clearRemoteCredential() {
-  const root = projectInfo?.root;
-  if (!root || !aiProvider.id.trim()) return;
-  try {
-    remoteCredential = await project.aiProviderClearCredential(root);
-  } catch (cause) {
-    showAiIndexMessage(friendlyError(cause));
-  }
+function capturesProvider(root: string) {
+  const { id, endpoint } = aiProvider;
+  const generation = providerGeneration;
+  return () => generation === providerGeneration && projectInfo?.root === root && aiProvider.id === id && aiProvider.endpoint === endpoint;
 }
 async function setProjectAiEnabled(enabled: boolean) {
   if (!projectInfo) return;
@@ -4407,24 +2662,11 @@ async function setRemoteConsent(allowed: boolean) {
     !aiProvider.endpoint
   )
     return;
+  const expected = remoteTarget(aiProvider);
+  const root = projectInfo.root;
   try {
-    await project.aiRemoteSetConsent(projectInfo.root, allowed);
-    const consents = aiSettings.consents.filter(
-      (consent) => !(consent.projectId === projectInfo?.root && consent.provider === aiProvider.id),
-    );
-    aiSettings = {
-      ...aiSettings,
-      consents: allowed
-        ? [
-            ...consents,
-            {
-              projectId: projectInfo.root,
-              provider: aiProvider.id,
-              endpoint: aiProvider.endpoint,
-            },
-          ]
-        : consents,
-    };
+    const consents = await project.aiRemoteSetConsent(root, allowed, expected);
+    aiSettings.consents = consents;
   } catch (cause) {
     showAiIndexMessage(friendlyError(cause));
   }
@@ -4438,12 +2680,20 @@ async function connectAiProvider() {
     return;
   }
   if (aiStatusTimer !== null) window.clearTimeout(aiStatusTimer);
+  const current = capturesProvider(root);
+  const model = aiProvider.model;
   aiModelsBusy = true;
   aiModelsMessage = "";
   try {
     const result = await project.aiProviderConnect(root);
+    if (!current() || aiProvider.model !== model) return;
     aiStatus = result.status;
     aiModels = result.models;
+    aiStructuredModels = result.structuredModels;
+    if (aiProvider.adapter === "anthropic-compatible" && !result.status.error &&
+        aiProvider.capabilities.includes("text.generate.structured") && !aiStructuredModels.includes(model.trim())) {
+      updateAiSetting("capabilities", aiProvider.capabilities.filter((c) => c !== "text.generate.structured"));
+    }
     if (aiModels.length === 0) {
       aiModelsMessage = result.status.error ?? $ui("No models were returned.");
     } else {
@@ -4451,7 +2701,9 @@ async function connectAiProvider() {
       if (!aiProvider.model.trim() && aiModels.length === 1) updateAiSetting("model", aiModels[0]);
     }
   } catch (cause) {
+    if (!current() || aiProvider.model !== model) return;
     aiModels = [];
+    aiStructuredModels = [];
     aiStatus = {
       endpoint: aiProvider.endpoint,
       model: aiProvider.model,
@@ -4463,30 +2715,30 @@ async function connectAiProvider() {
     };
     aiModelsMessage = friendlyError(cause);
   } finally {
-    aiModelsBusy = false;
+    if (current()) aiModelsBusy = false;
   }
 }
 async function refreshAiIndexStatus() {
-  if (aiIndexStatusMessageTimer !== null) window.clearTimeout(aiIndexStatusMessageTimer);
+  const request = ++aiStatusRequest;
   if (!projectInfo?.aiEnabled) {
     aiIndexStatus = { available: false, state: null, provider: null, embeddingAvailable: false, message: null };
     return;
   }
+  const root = projectInfo?.root;
+  if (!root) return;
   try {
-    const status = await project.aiIndexStatus();
+    const status = await project.aiIndexStatus(root);
+    if (projectInfo?.root !== root || request !== aiStatusRequest) return;
     aiIndexStatus = status;
-    if (status.message) {
-      const message = status.message;
-      aiIndexStatusMessageTimer = window.setTimeout(() => {
-        if (aiIndexStatus?.message === message) aiIndexStatus = { ...aiIndexStatus, message: null };
-        aiIndexStatusMessageTimer = null;
-      }, toastDurationMs);
-    } else {
-      aiIndexStatusMessageTimer = null;
-    }
   } catch (cause) {
-    aiIndexStatus = { available: false, state: null, provider: null, embeddingAvailable: false, message: null };
-    showAiIndexMessage(friendlyError(cause));
+    if (projectInfo?.root !== root || request !== aiStatusRequest) return;
+    aiIndexStatus = {
+      available: false,
+      state: "failed",
+      provider: null,
+      embeddingAvailable: false,
+      message: friendlyError(cause),
+    };
   }
 }
 async function rebuildAiIndex() {
@@ -4500,8 +2752,11 @@ async function rebuildAiIndex() {
   }
   aiIndexBusy = true;
   showAiIndexMessage("");
+  const root = projectInfo.root;
+  const current = capturesProvider(root);
   try {
-    const result = await project.aiIndexRebuild();
+    const result = await project.aiIndexRebuild(root);
+    if (!current()) return;
     aiIndexStatus = {
       available: true,
       state: result.state,
@@ -4513,428 +2768,35 @@ async function rebuildAiIndex() {
       $ui("Indexed {0} chunks ({1} embedded, {2} reused).", result.chunkCount, result.embeddedCount, result.reusedCount),
     );
   } catch (cause) {
+    if (!current()) return;
     showAiIndexMessage(friendlyError(cause));
   } finally {
-    aiIndexBusy = false;
+    if (current()) {
+      aiIndexBusy = false;
+      void refreshAiIndexStatus();
+    }
   }
 }
 async function cancelAiIndex() {
+  const root = projectInfo?.root;
+  if (!root) return;
+  const current = capturesProvider(root);
   try {
-    await project.aiIndexCancel();
+    await project.aiIndexCancel(root);
+    if (!current()) return;
     showAiIndexMessage($ui("Cancellation requested."));
   } catch (cause) {
+    if (!current()) return;
     showAiIndexMessage(friendlyError(cause));
   }
 }
-function setAiSelection(markdown: string, plainText: string) {
-  if (aiRewriteOpen || aiBusy || aiPreviewOutput) return;
-  aiSourceSelection = markdown;
-  aiSourceSelectionPlain = plainText;
-}
-function openAiAction(action: string, markdown: string, plainText: string, context: string) {
-  if (!projectInfo?.aiEnabled) return;
-  const request = aiActionRequest(aiPromptTemplates, action, markdown, plainText, context);
-  if (!request) return;
-  aiSourceSelection = request.selectionMarkdown;
-  aiSourceSelectionPlain = request.selectionPlain;
-  aiGenerationContext = request.generationContext;
-  aiMode = request.mode;
-  aiInstruction = instructionFor(aiPromptTemplates, action);
-  aiRewriteOpen = true;
-}
-function emptyInspectorDefinitions() {
-  return definitions().filter((definition) => {
+function emptyInspectorDefinitions(loc: LocationStore = focusedLocation()) {
+  return definitions(loc).filter((definition) => {
     if (isMapsProviderField(definition)) return false;
     return definition.type === "relationship"
-      ? selectedRelationshipIds(definition).length === 0
-      : isEmptyFieldValue(fields[definition.key]);
+      ? selectedRelationshipIds(definition, loc).length === 0
+      : isEmptyFieldValue(loc.fields[definition.key]);
   });
-}
-function clearAiFieldListener() {
-  aiFieldUnlisten?.();
-  aiFieldUnlisten = null;
-}
-function closeAiFieldFill() {
-  if (aiFieldFillRequestId) void project.aiCancelText(aiFieldFillRequestId).catch(() => {});
-  aiFieldFillStartCancelled = true;
-  clearAiFieldListener();
-  aiFieldFillOpen = false;
-  aiFieldFillBusy = false;
-  aiFieldFillRequestId = null;
-  aiFieldFillEntityId = null;
-  aiFieldFillLastSequence = -1;
-  aiFieldFillStream = "";
-  aiFieldSuggestions = {};
-}
-function handleAiFieldFillEvent(payload: AiStreamEvent) {
-  if (aiFieldFillEntityId !== null && selected?.id !== aiFieldFillEntityId) return;
-  if (payload.sequence <= aiFieldFillLastSequence) return;
-  aiFieldFillLastSequence = payload.sequence;
-  if (payload.phase === "delta" && payload.delta) aiFieldFillStream += payload.delta;
-  if (payload.phase === "failed") {
-    clearAiFieldListener();
-    aiFieldFillBusy = false;
-    aiFieldFillRequestId = null;
-    error = payload.error ?? $ui("AI field suggestions failed");
-  } else if (payload.phase === "cancelled" || payload.phase === "deadline_exceeded") {
-    clearAiFieldListener();
-    aiFieldFillBusy = false;
-    aiFieldFillRequestId = null;
-    if (payload.phase === "deadline_exceeded") {
-      error = $ui("AI field generation reached its time limit before returning complete suggestions.");
-    }
-  } else if (payload.phase === "completed") {
-    clearAiFieldListener();
-    aiFieldFillBusy = false;
-    aiFieldFillRequestId = null;
-    try {
-      const parsed = JSON.parse(payload.output ?? aiFieldFillStream) as {
-        suggestions?: Record<string, { value?: unknown; values?: unknown; rationale?: unknown; confidence?: unknown }>;
-      };
-      const allowed = new Set(emptyInspectorDefinitions().map((definition) => definition.key));
-      const suggestions: Record<string, AiFieldSuggestion> = {};
-      for (const [key, value] of Object.entries(parsed.suggestions ?? {})) {
-        const definition = definitions().find((candidate) => candidate.key === key);
-        if (!definition || !allowed.has(key)) continue;
-        const rawValue = definition.multiple || definition.type === "relationship" ? value?.values : value?.value;
-        const normalizedValue = coerceAiFieldValue(definition, rawValue);
-        if (normalizedValue === null) continue;
-        if (definition?.type === "relationship") {
-          const allowedIds = new Set(
-            entities
-              .filter(
-                (entity) =>
-                  !entity.deleted &&
-                  (!definition.targetEntityTypes?.length ||
-                    definition.targetEntityTypes.includes(entity.entity_type ?? "")),
-              )
-              .map((entity) => entity.id),
-          );
-          if (!(normalizedValue as string[]).every((id) => allowedIds.has(id))) continue;
-        }
-        suggestions[key] = {
-          value: normalizedValue,
-          rationale: typeof value.rationale === "string" ? value.rationale.trim() : "",
-          confidence: String(value.confidence ?? "unknown"),
-        };
-      }
-      aiFieldSuggestions = suggestions;
-      if (Object.keys(suggestions).length === 0) {
-        aiFieldFillOpen = false;
-        error = $ui("AI found no supported suggestions for the empty fields.");
-      }
-    } catch {
-      aiFieldFillOpen = false;
-      error = $ui("AI returned invalid field suggestions.");
-    }
-  }
-}
-async function fillAiFields() {
-  if (!selected || aiFieldFillBusy) return;
-  if (!projectInfo?.aiEnabled) return;
-  const empty = emptyInspectorDefinitions();
-  if (empty.length === 0) return;
-  const endpoint = aiProvider.endpoint.trim();
-  const model = aiProvider.model.trim();
-  if (!endpoint || !model) {
-    error = $ui("Configure the active provider endpoint and model before filling fields.");
-    return;
-  }
-  aiFieldFillOpen = true;
-  aiFieldFillBusy = true;
-  aiFieldFillStream = "";
-  aiFieldSuggestions = {};
-  aiFieldFillLastSequence = -1;
-  aiFieldFillStartCancelled = false;
-  aiFieldFillEntityId = selected.id;
-  const fieldKeys = empty.map((definition) => definition.key);
-  const context = JSON.stringify({
-    entity: { name: selected.name, type: selected.entity_type },
-    document: documentBody,
-    populatedFields: Object.fromEntries(Object.entries(fields).filter(([, value]) => !isEmptyFieldValue(value))),
-    emptyFields: empty.map((definition) => ({
-      key: definition.key,
-      label: definition.label,
-      type: definition.type,
-      multiple: definition.multiple ?? definition.type === "relationship",
-      options: definition.options ?? [],
-      allowedEntities:
-        definition.type === "relationship"
-          ? entities
-              .filter(
-                (entity) =>
-                  !entity.deleted &&
-                  (!definition.targetEntityTypes?.length ||
-                    definition.targetEntityTypes.includes(entity.entity_type ?? "")),
-              )
-              .map((entity) => ({ id: entity.id, name: entity.name, type: entity.entity_type }))
-          : [],
-    })),
-  });
-  const suggestionProperties = Object.fromEntries(
-    empty.map((definition) => [
-      definition.key,
-      {
-        type: "object",
-        properties: {
-          ...(definition.multiple || definition.type === "relationship"
-            ? { values: aiJsonValueSchema(definition) }
-            : { value: aiJsonValueSchema(definition) }),
-          rationale: { type: "string", maxLength: 1000 },
-          confidence: { type: "string", maxLength: 32 },
-        },
-        required: [definition.multiple || definition.type === "relationship" ? "values" : "value"],
-        additionalProperties: false,
-      },
-    ]),
-  );
-  const outputContract = {
-    type: "object",
-    properties: {
-      suggestions: {
-        type: "object",
-        properties: suggestionProperties,
-        additionalProperties: false,
-      },
-    },
-    required: ["suggestions"],
-    additionalProperties: false,
-  };
-  const retrievalQuery =
-    `${selected.name} ${selected.entity_type ?? ""} ${empty.map((definition) => definition.label).join(" ")}`.slice(
-      0,
-      4000,
-    );
-  let startedRequestId: string | null = null;
-  try {
-    const requestId = await project.aiGenerateStructured(
-      projectInfo!.root,
-      `Fill only these empty fields: ${fieldKeys.join(", ")}. For multi-select and relationship fields, return up to five distinct values in the values array. For relationship fields, use only allowed entity IDs from the context. Use only configured options when options are provided. Return evidence-backed suggestions. Do not invent facts.`,
-      context,
-      outputContract,
-      aiFieldFillEntityId!,
-      retrievalQuery,
-      2,
-    );
-    startedRequestId = requestId;
-    if (aiFieldFillStartCancelled || selected?.id !== aiFieldFillEntityId) {
-      void project.aiCancelText(requestId).catch(() => {});
-      return;
-    }
-    aiFieldFillRequestId = requestId;
-    aiFieldUnlisten = await listen<AiStreamEvent>(`ai-stream:${requestId}`, (event) =>
-      handleAiFieldFillEvent(event.payload),
-    );
-    const buffered = await project.aiPollText(requestId);
-    for (const event of buffered) handleAiFieldFillEvent(event);
-  } catch (cause) {
-    if (startedRequestId) void project.aiCancelText(startedRequestId).catch(() => {});
-    clearAiFieldListener();
-    aiFieldFillBusy = false;
-    aiFieldFillRequestId = null;
-    if (aiFieldFillStartCancelled || selected?.id !== aiFieldFillEntityId) return;
-    error = friendlyError(cause);
-  }
-}
-async function acceptAiFieldSuggestion(key: string) {
-  if (selected?.id !== aiFieldFillEntityId) return;
-  const suggestion = aiFieldSuggestions[key];
-  const definition = definitions().find((candidate) => candidate.key === key);
-  if (
-    !suggestion ||
-    (definition?.type === "relationship"
-      ? selectedRelationshipIds(definition).length > 0
-      : !isEmptyFieldValue(fields[key]))
-  )
-    return;
-  if (definition?.type === "relationship") await updateRelationshipField(definition, suggestion.value as string[]);
-  else fields = { ...fields, [key]: suggestion.value };
-  const remaining = { ...aiFieldSuggestions };
-  delete remaining[key];
-  aiFieldSuggestions = remaining;
-  markEntryDirty({ fieldKey: key });
-}
-async function acceptAllAiFieldSuggestions() {
-  for (const key of Object.keys(aiFieldSuggestions)) await acceptAiFieldSuggestion(key);
-  if (Object.keys(aiFieldSuggestions).length === 0) closeAiFieldFill();
-}
-function discardAiFieldSuggestion(key: string) {
-  const remaining = { ...aiFieldSuggestions };
-  delete remaining[key];
-  aiFieldSuggestions = remaining;
-}
-function clearAiStreamListener() {
-  aiUnlisten?.();
-  aiUnlisten = null;
-}
-function closeAiRewrite() {
-  if (aiRequestId) void project.aiCancelText(aiRequestId).catch(() => {});
-  aiStartCancelled = true;
-  clearAiStreamListener();
-  aiRewriteOpen = false;
-  aiBusy = false;
-  aiCancelPending = false;
-  aiRequestId = null;
-  aiSourceEntityId = null;
-  aiStreamText = "";
-  aiPreviewOutput = "";
-  aiProgressMessage = $ui("Preparing model…");
-  aiUsage = null;
-  aiSourceSelection = "";
-  aiSourceSelectionPlain = "";
-  aiGenerationContext = "";
-  aiLastSequence = -1;
-  aiMode = "rewrite";
-}
-async function cancelAiRewrite() {
-  if (!aiBusy || aiCancelPending) return;
-  if (!aiRequestId) {
-    closeAiRewrite();
-    return;
-  }
-  aiCancelPending = true;
-  try {
-    await project.aiCancelText(aiRequestId);
-  } catch (cause) {
-    aiCancelPending = false;
-    error = friendlyError(cause);
-  }
-}
-function handleAiEvent(payload: AiStreamEvent) {
-  if (aiSourceEntityId !== null && selected?.id !== aiSourceEntityId) return;
-  if (payload.sequence <= aiLastSequence) return;
-  aiLastSequence = payload.sequence;
-  const nextStreamState = reduceTextGenerationEvent(
-    {
-      streamText: aiStreamText,
-      proposal: aiPreviewOutput,
-      progressMessage: aiProgressMessage,
-    },
-    payload,
-  );
-  aiStreamText = nextStreamState.streamText;
-  aiPreviewOutput = nextStreamState.proposal;
-  aiProgressMessage = nextStreamState.progressMessage;
-  if (payload.phase === "usage" && payload.output) {
-    try {
-      aiUsage = JSON.parse(payload.output);
-    } catch (_) {
-      aiUsage = null;
-    }
-  }
-  if (payload.phase === "completed") {
-    aiBusy = false;
-    aiCancelPending = false;
-    aiRequestId = null;
-    clearAiStreamListener();
-  } else if (payload.phase === "cancelled" || payload.phase === "deadline_exceeded") {
-    aiBusy = false;
-    aiCancelPending = false;
-    aiRequestId = null;
-    clearAiStreamListener();
-    if (payload.phase === "deadline_exceeded") {
-      error = aiPreviewOutput
-        ? $ui("AI generation reached its time limit. The partial proposal is preserved below.")
-        : $ui("AI generation reached its time limit before producing a proposal.");
-    }
-  } else if (payload.phase === "failed") {
-    aiBusy = false;
-    aiCancelPending = false;
-    aiRequestId = null;
-    clearAiStreamListener();
-    error = payload.error ?? $ui("The AI provider could not generate a proposal");
-  }
-}
-async function startAiRewrite() {
-  if (!selected || (aiMode === "rewrite" && !aiSourceSelection.trim()) || !aiInstruction.trim() || aiBusy) return;
-  const sourceSelection = aiSourceSelection;
-  const sourcePlain = aiSourceSelectionPlain;
-  const generationContext = aiGenerationContext;
-  if (!(await flushAutoSave())) return;
-  if (aiMode === "rewrite" && !sourceSelection.trim()) return;
-  aiSourceEntityId = selected.id;
-  aiSourceBody = documentBody;
-  aiSourceRevision = loadedDocumentRevision;
-  aiStreamText = "";
-  aiPreviewOutput = "";
-  aiProgressMessage = $ui("Preparing model…");
-  aiLastSequence = -1;
-  aiStartCancelled = false;
-  aiBusy = true;
-  aiCancelPending = false;
-  let startedRequestId: string | null = null;
-  try {
-    const sourceText =
-      aiMode === "generate" ? generationContext.trim() || documentBody.trim() || "[CURSOR]" : sourceSelection;
-    const retrievalQuery = [selected?.name, aiInstruction, sourcePlain].filter(Boolean).join(" ").slice(0, 4000);
-    const requestId = await project.aiGenerateText(
-      projectInfo!.root,
-      aiInstruction,
-      sourceText,
-      aiSourceEntityId,
-      retrievalQuery,
-      2,
-    );
-    startedRequestId = requestId;
-    if (aiStartCancelled || selected?.id !== aiSourceEntityId) {
-      void project.aiCancelText(requestId).catch(() => {});
-      return;
-    }
-    aiRequestId = requestId;
-    aiUnlisten = await listen<AiStreamEvent>(`ai-stream:${requestId}`, (event) => {
-      handleAiEvent(event.payload);
-    });
-    const buffered = await project.aiPollText(requestId);
-    for (const event of buffered) handleAiEvent(event);
-  } catch (cause) {
-    if (startedRequestId) void project.aiCancelText(startedRequestId).catch(() => {});
-    clearAiStreamListener();
-    aiBusy = false;
-    aiCancelPending = false;
-    aiRequestId = null;
-    if (aiStartCancelled || selected?.id !== aiSourceEntityId) return;
-    error = friendlyError(cause);
-  }
-}
-async function acceptAiRewrite() {
-  if (!selected || !aiPreviewOutput || aiBusy) return;
-  if (
-    selected.id !== aiSourceEntityId ||
-    documentBody !== aiSourceBody ||
-    loadedDocumentRevision !== aiSourceRevision
-  ) {
-    error = $ui("The entity or document changed while the rewrite was being prepared. Discard it and try again.");
-    return;
-  }
-  const validationError = validateAiProposal(aiPreviewOutput);
-  if (validationError) {
-    error = validationError;
-    return;
-  }
-  if (aiMode === "generate") {
-    const nextMarkdown = editorRef?.insertAiTextAtRequest(aiPreviewOutput);
-    if (nextMarkdown == null) {
-      error = $ui("The editor position is no longer available. Discard it and try again.");
-      return;
-    }
-    documentBody = nextMarkdown;
-    markEntryDirty({ document: true });
-    if (await saveDocument()) closeAiRewrite();
-    return;
-  }
-  const nextMarkdown = editorRef?.replaceAiTextWithMarkdown(aiPreviewOutput);
-  if (nextMarkdown === null || nextMarkdown === undefined) {
-    error = $ui("The selected text is no longer at the original position. Discard it and try again.");
-    return;
-  }
-  const bodyBefore = documentBody;
-  documentBody = nextMarkdown;
-  markEntryDirty({ document: true });
-  if (await saveDocument()) {
-    closeAiRewrite();
-  } else {
-    documentBody = bodyBefore;
-  }
 }
 async function persistRecentProjects(next: RecentProject[]) {
   recentProjects = next;
@@ -5059,12 +2921,7 @@ async function loadRecentProjects() {
     await loadThemePacks();
     updateChannelPreference = normalizeUpdateChannelPreference(settings.general.appearance.updateChannel);
     cacheUpdateChannelPreference(updateChannelPreference);
-    aiSettings = {
-      projectBindings: settings.ai.projectBindings ?? {},
-      imageProvider: settings.ai.imageProvider,
-      consents: settings.ai.consents ?? [],
-    };
-    await refreshRemoteCredential();
+    aiSettings = settings.ai;
     if (projectInfo) await loadAiPromptTemplates();
     if (recentProjects.length > 0 || settingsMigrated) return;
     const stored = JSON.parse(localStorage.getItem(recentProjectsKey) ?? "[]");
@@ -5110,30 +2967,6 @@ async function ensureCalendarCache(force = false) {
   syncCalendarCacheState();
 }
 
-function bumpCollectionRefresh() {
-  if (collectionListElement) queueCollectionScroll(section, collectionListElement.scrollTop);
-  collectionRefreshEpoch += 1;
-}
-
-function bumpKinshipRefresh() {
-  kinshipRefreshEpoch += 1;
-  void refreshSelectedKinship();
-}
-
-async function refreshSelectedKinship() {
-  if (!selected || projectDiagnostics.length > 0) return;
-  const entityId = selected.id;
-  const context = contextFor();
-  if (!context.module.capabilities.includes("relationship.read")) return;
-  try {
-    const listed = await context.relationships.list(entityId as UUID);
-    if (selected?.id !== entityId) return;
-    relationships = listed.map((relationship) => toHostRelationship(relationship));
-  } catch {
-    // Keep the prior inspector relationships if the refresh fails.
-  }
-}
-
 function entityAffectsKinshipTree(entity: Entity | null | undefined) {
   if (!entity?.entity_type) return false;
   const type = entity.entity_type;
@@ -5147,18 +2980,33 @@ function upsertEntityInCache(entity: Entity) {
   } else {
     entities = [...entities, entity];
   }
-  if (selected?.id === entity.id) selected = entity;
+  for (const store of locations.all()) if (store.selected?.id === entity.id) store.selected = entity;
 }
 
 function removeEntityFromCache(id: string) {
   entities = entities.filter((entity) => entity.id !== id);
 }
 
+// Language may report a committed deletion while a tab is changing. Let that
+// operation finish before taking the snapshot used to close the entry's tabs.
+let pendingPluginRemovals = $state.raw<{ id: string; root?: string }[]>([]);
+$effect(() => {
+  if (!ready || shellNavigationBusy || projectTransitionBusy || !pendingPluginRemovals.length) return;
+  const [next, ...rest] = pendingPluginRemovals;
+  pendingPluginRemovals = rest;
+  if (next.root !== projectInfo?.root) return;
+  shellNavigationBusy = true;
+  void untrack(() => refreshAfterEntityMutation({ entityId: next.id, removed: true }))
+    .catch((cause) => (error = friendlyError(cause)))
+    .finally(() => (shellNavigationBusy = false));
+});
+
 /** Patch one entity (or drop it) and re-query the current collection page/counts. */
-async function refreshAfterEntityMutation(options?: { entityId?: string; removed?: boolean }) {
+async function refreshAfterEntityMutation(options?: { entityId?: string; removed?: boolean; replacement?: NewTab }) {
   let affectedEntity = options?.entityId ? entities.find((entity) => entity.id === options.entityId) : undefined;
   if (options?.removed && options.entityId) {
     removeEntityFromCache(options.entityId);
+    await locations.entryRemoved(options.entityId, options.replacement ?? homeNewTab());
   } else if (options?.entityId) {
     try {
       const loaded = await project.getEntity(options.entityId);
@@ -5175,13 +3023,18 @@ async function refreshAfterEntityMutation(options?: { entityId?: string; removed
       // Keep the prior cache entry; collection re-query still runs.
     }
   }
-  bumpCollectionRefresh();
-  if (entityAffectsKinshipTree(affectedEntity)) bumpKinshipRefresh();
   if (affectedEntity?.entity_type === "daena.timeline:calendar") await ensureCalendarCache(true);
-  if (affectedEntity?.entity_type === "daena.timeline:era") {
-    eraContextCache.invalidate(affectedEntity.id);
-    if (selected && eraContexts.some((context) => context.id === affectedEntity.id)) {
-      eraContexts = await loadEraContexts(eraContexts.map((context) => context.id));
+  const era = affectedEntity?.entity_type === "daena.timeline:era" ? affectedEntity.id : null;
+  if (era) eraContextCache.invalidate(era);
+  for (const store of locations.all()) {
+    store.bumpCollectionRefresh();
+    if (options?.entityId) store.vectorSession.current?.refreshFrame?.(options.entityId);
+    if (entityAffectsKinshipTree(affectedEntity)) store.bumpKinshipRefresh();
+    else if (store.selected && store.selected.id !== options?.entityId) void store.refreshSelectedKinship();
+    if (era && store.selected && store.eraContexts.some((context) => context.id === era)) {
+      const id = store.selected.id;
+      const contexts = await loadEraContexts(store.eraContexts.map((context) => context.id));
+      if (store.selected?.id === id) store.eraContexts = contexts;
     }
   }
   await refreshArchivedCount();
@@ -5198,7 +3051,8 @@ function searchEntitiesPaged(field?: FieldDefinition): AsyncEntitySearchFn {
       offset: query.offset,
       limit: query.limit,
     });
-    return toAsyncEntityPage(page, { excludeIds: query.excludeIds });
+    const result = toAsyncEntityPage(page, { excludeIds: query.excludeIds });
+    return describeNamesakes(result, project.listDocuments);
   };
 }
 
@@ -5247,7 +3101,12 @@ async function refreshArchivedCount() {
 }
 
 async function handleArchiveChanged() {
-  bumpCollectionRefresh();
+  const root = projectInfo?.root;
+  const refreshed = await project.listEntities().catch(() => null);
+  if (root !== projectInfo?.root) return;
+  if (refreshed) entities = refreshed;
+  await ensureCalendarCache(true);
+  for (const store of locations.all()) store.bumpCollectionRefresh();
   await refreshArchivedCount();
 }
 
@@ -5310,43 +3169,56 @@ function openStatusDestination(section: ProjectSection) {
 function statusCenterItems(): StatusCenterItem[] {
   if (!ready || !projectInfo) return [];
   const items: StatusCenterItem[] = [];
-  const saving = saveInFlight !== null;
-  if (selected) {
+  for (const group of shellTabs.groups) {
+    const store = locations.get(group.id);
+    if (!store.selected) continue;
+    const id = "save-" + group.activeTabId;
+    const entry = store.selected.name;
+    const returnToDraft = () => {
+      statusCenterOpen = false;
+      focusShellGroup(group.id);
+    };
+    const saving = store.saveInFlight !== null;
+
     items.push(
-      documentConflict
+      store.documentConflict
         ? {
-            id: "save",
+            id,
             label: $ui("Document conflict"),
-            detail: $ui("The open draft and the project copy diverged. Compare or recover before continuing."),
+            detail: $ui("{0} has conflicting edits. Compare or recover before continuing.", entry),
             tone: "danger",
             actionLabel: $ui("Return to draft"),
-            onAction: () => (statusCenterOpen = false),
+            onAction: returnToDraft,
           }
-        : saveError
+        : store.saveError || store.hasPendingWritingDraft
           ? {
-              id: "save",
+              id,
               label: $ui("Save paused"),
-              detail: saveError,
+              detail: store.hasPendingWritingDraft
+                ? $ui("{0} has a Writing draft awaiting transfer.", entry)
+                : `${entry} — ${store.saveError}`,
               tone: "danger",
               actionLabel: $ui("Retry"),
               onAction: () => {
-                statusCenterOpen = false;
-                void saveDocument();
+                returnToDraft();
+                void store.flushAutoSave();
               },
             }
           : saving
-            ? { id: "save", label: $ui("Saving entry"), detail: selected.name, tone: "busy" }
-            : hasUnsavedChanges
+            ? { id, label: $ui("Saving entry"), detail: store.selected.name, tone: "busy" }
+            : store.hasUnsavedChanges
               ? {
-                  id: "save",
+                  id,
                   label: $ui("Unsaved changes"),
-                  detail: $ui("{0} is queued for local save.", selected.name),
+                  detail: $ui("{0} is queued for local save.", store.selected.name),
                   tone: "warning",
                 }
               : {
-                  id: "save",
+                  id,
                   label: $ui("Entry saved"),
-                  detail: savedAt ? $ui("Saved locally at {0}.", savedAt) : $ui("The open entry has no pending edits."),
+                  detail: store.savedAt
+                    ? $ui("{0} saved locally at {1}.", entry, store.savedAt)
+                    : $ui("{0} has no pending edits.", entry),
                   tone: "success",
                 },
     );
@@ -5354,14 +3226,14 @@ function statusCenterItems(): StatusCenterItem[] {
 
   const sync = projectInfo.sync;
   items.push(
-    sync.export_error
+    sync.export_error || projectDiagnostics.length
       ? {
           id: "checkpoint",
-          label: $ui("Checkpoint failed"),
-          detail: sync.export_error,
+          label: $ui("Checkpoint needs attention"),
+          detail: sync.export_error || projectDiagnostics[0],
           tone: "danger",
           actionLabel: $ui("Review"),
-          onAction: () => openStatusDestination("advanced"),
+          onAction: () => void importPortableCheckpoint(),
         }
       : sync.state === "pending"
         ? {
@@ -5393,7 +3265,7 @@ function statusCenterItems(): StatusCenterItem[] {
     onAction: () => openStatusDestination("snapshots"),
   });
 
-  const mapStates = Object.values(mapSaveStates).map((state) => state.status);
+  const mapStates = locations.all().flatMap((store) => Object.values(store.mapSaveStates).map((state) => state.status));
   const backgroundBusy =
     projectTransitionBusy ||
     aiIndexBusy ||
@@ -5409,7 +3281,7 @@ function statusCenterItems(): StatusCenterItem[] {
           detail: diagnostic ?? $ui("A map save or recovery task did not complete cleanly."),
           tone: "danger",
           actionLabel: diagnostic ? $ui("Diagnostics") : undefined,
-          onAction: diagnostic ? () => openStatusDestination("advanced") : undefined,
+          onAction: diagnostic ? () => void importPortableCheckpoint() : undefined,
         }
       : backgroundBusy
         ? {
@@ -5454,10 +3326,20 @@ function statusCenterSummary() {
 async function finishOpening(info?: ProjectInfo) {
   projectInfo = info ?? (await project.info());
   if (!projectInfo) throw new Error($ui("The project did not return an identity"));
+  if (projectInfo.sync.export_error) handlePortableFilesChanged(["checkpoint.json"]);
   rememberProjectTheme(projectInfo);
   applyCurrentAppearance();
+  aiStatus = null;
+  aiModels = [];
+  aiStructuredModels = [];
+  aiModelsMessage = "";
+  providerGeneration++;
+  aiModelsBusy = false;
+  aiStatusRequest++;
+  aiIndexStatus = null;
+  aiIndexBusy = false;
+  showAiIndexMessage("");
   await loadAiPromptTemplates();
-  await refreshRemoteCredential();
   modules = await project.listModuleManifests();
   if (modules.some((module) => module.id === "daena.lore" && module.enabled)) {
     try {
@@ -5466,25 +3348,25 @@ async function finishOpening(info?: ProjectInfo) {
       error = friendlyError(cause);
     }
   }
-  await reconcileWorkspaceSection();
+  await loc.reconcileWorkspaceSection();
   rememberProject(projectInfo);
   await loadEntities();
   await ensureCalendarCache();
   await refreshArchivedCount();
   await refreshGit();
   await refreshAdmin();
-  shellTabs = projectInfo ? loadShellTabs(projectInfo) : freshShellTabs();
-  projectHomeOpen = true;
+  locations.install(projectInfo ? loadShellTabs(projectInfo) : freshShellTabs());
   ready = true;
-  const restoredTab = activeTab(shellTabs);
-  if (restoredTab.location.kind !== "home") {
-    shellNavigationBusy = true;
-    try {
-      await restoreShellLocation(restoredTab.location);
-    } finally {
-      shellTabs = snapshotActiveTab();
-      shellNavigationBusy = false;
+  shellNavigationBusy = true;
+  try {
+    for (const group of shellTabs.groups) {
+      const store = locations.get(group.id);
+      store.projectHomeOpen = true;
+      if (locations.tab(store)?.location.kind !== "home") await locations.restore(group.id);
     }
+  } finally {
+    publishTabs(snapshotActiveTab());
+    shellNavigationBusy = false;
   }
 }
 
@@ -5499,6 +3381,7 @@ async function runProjectTransition(message: string, operation: () => Promise<vo
   } catch (cause) {
     error = friendlyError(cause);
   } finally {
+    closingWebviews = false;
     projectTransitionBusy = false;
     projectTransitionMessage = "";
     projectTransitionClosing = false;
@@ -5512,6 +3395,81 @@ async function openWorkspace() {
   });
 }
 
+/** Wait for the hiding render and native IPC before asking for final drafts.
+ * A failed hide must never authorize a move or a project close. */
+async function hideWebviews(stores: LocationStore[]) {
+  await tick();
+  try {
+    await runWebviewOperation(async () => {
+      for (const store of stores) {
+        const ref = shownWebviewFor(store);
+        if (ref) await project.setPluginWebviewVisible(ref.pluginId, ref.instanceId, false);
+      }
+    });
+    return true;
+  } catch (cause) {
+    error = friendlyError(cause);
+    return false;
+  }
+}
+
+/** Guard both groups, including a folded editor, before the overlay hides a Language prompt. */
+async function prepareProjectClose(): Promise<boolean> {
+  // A confirmation (including Restore) belongs to the project that opened it.
+  if (dialogState.open || shellNavigationBusy || projectTransitionBusy || closingWebviews) return false;
+  shellNavigationBusy = true;
+  let approved = false;
+  try {
+    const refusal = await locations.guard();
+    if (refusal) {
+      if (refusal === "save") error = "The project stayed open because a draft could not be saved.";
+      return false;
+    }
+    // Leave prompts need live children. Freeze input only once they finish, keeping
+    // the bridges attached until even the last debounced Writing edit is saved.
+    finalizingClose = true;
+    if (!(await locations.finishNativeEdits())) {
+      error = "The project stayed open because the last edits could not be confirmed.";
+      return false;
+    }
+    persistShellTabs();
+    closingWebviews = true;
+    await closeNativePluginWebviews();
+    webviewPool = emptyWebviewPool;
+    languageCreatedState.clear();
+    // Input already queued in the shell can arrive while the host is closing.
+    approved = locations.draftsClean();
+    if (!approved) error = "New edits arrived while closing. Review your changes and try again.";
+    return approved;
+  } finally {
+    finalizingClose = false;
+    if (!approved) closingWebviews = false;
+    shellNavigationBusy = false;
+  }
+}
+
+async function openExistingProject(path: string) {
+  let recoveryNotice = "";
+  try {
+    await project.openDirectory(path);
+  } catch (cause) {
+    const message = cause instanceof Error ? cause.message : String(cause);
+    if (!message.includes("Portable recovery available")) throw cause;
+    const details = message.split("Portable recovery available. ").at(-1) ?? "";
+    const approved = await confirmDialog({
+      title: "Recover a separate copy?",
+      message: `Daena can validate the remaining files in a new folder beside the original. Missing files cannot be recovered this way. ${details}`,
+      confirmLabel: "Recover a copy",
+    });
+    if (!approved) throw cause;
+    const copy = await project.recoverPortableCopy(path);
+    await project.openDirectory(copy);
+    recoveryNotice = `Opened the recovered project at ${copy}. Check the copy against a backup. Original inventory issue — ${details}`;
+  }
+  await finishOpening();
+  if (recoveryNotice) error = [recoveryNotice, error].filter(Boolean).join(" ");
+}
+
 async function pickAndOpenProject(intent: "create" | "open") {
   if (projectTransitionBusy) return;
   showProjectMenu = false;
@@ -5522,18 +3480,13 @@ async function pickAndOpenProject(intent: "create" | "open") {
     const path = typeof selection === "string" ? selection : null;
     if (!path) return;
     // Asked before the transition overlay opens, because the overlay hides the Language webview.
-    if (!(await canLeaveLanguageSection())) return;
-    await runProjectTransition(
-      intent === "create" ? $messages.projectSwitcher.creating : $messages.projectSwitcher.opening,
-      async () => {
-        if (!(await flushAutoSave())) return;
-        if (!(await leavePluginView({ closeWebviews: true }))) return;
-        persistShellTabs();
-        resetProjectSessionState();
-        await project.close();
-        await finishOpening(intent === "create" ? await project.create(path) : await project.openDirectory(path));
-      },
-    );
+    if (!(await prepareProjectClose())) return;
+    await runProjectTransition(intent === "create" ? $messages.projectSwitcher.creating : $messages.projectSwitcher.opening, async () => {
+      await project.close();
+      resetProjectSessionState();
+      if (intent === "create") await finishOpening(await project.create(path));
+      else await openExistingProject(path);
+    });
   } catch (cause) {
     error = friendlyError(cause);
   }
@@ -5550,302 +3503,45 @@ async function openProjectDirectory() {
 async function openRecentProject(path: string) {
   if (projectTransitionBusy) return;
   showProjectMenu = false;
-  if (!(await canLeaveLanguageSection())) return;
+  if (!(await prepareProjectClose())) return;
   await runProjectTransition($messages.projectSwitcher.opening, async () => {
-    if (!(await flushAutoSave())) return;
-    if (!(await leavePluginView({ closeWebviews: true }))) return;
-    persistShellTabs();
-    resetProjectSessionState();
     await project.close();
-    await finishOpening(await project.openDirectory(path));
+    resetProjectSessionState();
+    await openExistingProject(path);
   });
 }
 
 async function closeProject() {
   if (projectTransitionBusy) return;
   showProjectMenu = false;
-  if (!(await canLeaveLanguageSection())) return;
-  await runProjectTransition(
-    $messages.projectSwitcher.closing,
-    async () => {
-      if (!(await flushAutoSave())) return;
-      if (!(await leavePluginView({ closeWebviews: true }))) return;
-      persistShellTabs();
-      resetProjectSessionState();
-      await project.close();
-    },
-    { closing: true },
-  );
+  if (!(await prepareProjectClose())) return;
+  await runProjectTransition($messages.projectSwitcher.closing, async () => {
+    await project.close();
+    resetProjectSessionState();
+  });
 }
 
-async function flushAutoSave() {
-  // The Writing webview holds the editor while it is shown, so its unsent text comes first.
-  await flushWritingWebview();
-  editorRef?.flushPendingChanges();
-  flushDateFieldDirty();
-  cancelAutoSave();
-  if (!hasUnsavedChanges) return true;
-  return saveDocument();
-}
-
-async function loadSelectedState(entity: Entity) {
-  const token = ++selectedLoadToken;
-  const entityId = entity.id;
-  const isCurrent = () => token === selectedLoadToken && selected?.id === entityId;
-  selectedLoading = true;
-  selectedLoadError = "";
-  try {
-    closeAiFieldFill();
-    closeAiRewrite();
-    documentBody = "";
-    fields = {};
-    relationships = [];
-    eraContexts = [];
-    metadataDialog = null;
-    assets = [];
-    mapLocations = [];
-    loadedDocumentRevision = "";
-    loadedFieldRevisions = {};
-    loadedStructuredFieldKeys = new Set();
-    clearDirtyTracking();
-    const context = contextFor();
-    const documents = await project.listDocuments(entityId);
-    if (!isCurrent()) return;
-    const document = documents[0];
-    documentBody = normalizeDocument(document?.body ?? "", document?.format);
-    loadedDocumentRevision = document?.revision ?? "";
-    const storedFields = await project.listFields(entityId);
-    if (!isCurrent()) return;
-    const activeNamespaces = new Set(
-      activeManifest()
-        ?.schemas.filter((schema) => !entity.entity_type || schemaEntityTypeIds(schema).includes(entity.entity_type))
-        .map((schema) => schema.namespace) ?? [],
-    );
-    const relevantFields = storedFields.filter(
-      (field) => activeNamespaces.size === 0 || activeNamespaces.has(field.namespace),
-    );
-    const values = Object.fromEntries(relevantFields.map((field) => [field.key, field.value]));
-    loadedFieldRevisions = Object.fromEntries(
-      relevantFields.map((field) => [fieldRevisionKey(field.namespace, field.key), field.revision]),
-    );
-    loadedStructuredFieldKeys = new Set(
-      relevantFields
-        .filter((field) => isStructuredFieldValue(field.value))
-        .map((field) => fieldRevisionKey(field.namespace, field.key)),
-    );
-    dateEditorOpen = {};
-    cancelDateFieldDirty();
-    const nextDateCalendars: Record<string, string> = {};
-    fields = Object.fromEntries(
-      Object.entries(values).map(([key, value]) => {
-        const definition = definitions().find((candidate) => candidate.key === key);
-        if (definition?.type === "date") {
-          const date = parseCalendarDate(value);
-          if (date && !isGregorianCalendarId(date.calendar)) nextDateCalendars[key] = date.calendar;
-          const serialized = date ? serializeCalendarDate(date) : "";
-          if (isSentinelDateValue(serialized) || isSentinelDateValue(date)) return [key, ""];
-          return [key, serialized === "" ? String(value ?? "") : serialized];
-        }
-        if (definition && (definition.type === "number" || definition.type === "boolean" || definition.multiple))
-          return [key, value];
-        return [key, fieldDisplayValue(value)];
-      }),
-    );
-    dateCalendarByField = nextDateCalendars;
-    relationships = context.module.capabilities.includes("relationship.read")
-      ? (await context.relationships.list(entityId as UUID)).map((relationship) => ({
-          id: relationship.id,
-          source_id: relationship.sourceId,
-          target_id: relationship.targetId,
-          relationship_type: relationship.type,
-          metadata: JSON.stringify(relationship.metadata),
-          revision: relationship.revision,
-        }))
-      : [];
-    if (!isCurrent()) return;
-    eraContexts = await loadEraContexts(
-      relationships
-        .filter((relationship) => relationship.relationship_type === "during" && relationship.source_id === entityId)
-        .map((relationship) => relationship.target_id),
-    );
-    if (!isCurrent()) return;
-    hintDateCalendarsFromEras(eraContexts, false);
-    assets = context.module.capabilities.includes("asset.read:self")
-      ? (await context.assets.list(entityId as UUID)).map((asset) => ({
-          id: asset.id,
-          entity_id: asset.entityId,
-          namespace: asset.namespace,
-          filename: asset.filename,
-          content_hash: asset.contentHash,
-          size: asset.size,
-          mime_type: asset.mimeType,
-          path: asset.path,
-          created_at: asset.createdAt,
-          role: asset.role,
-          reference_scope: asset.referenceScope,
-          revision: asset.revision,
-        }))
-      : [];
-    if (!isCurrent()) return;
-    const nextMapLocations = entityId && mapsEnabled() ? await project.listMapLocations(entityId) : [];
-    if (!isCurrent()) return;
-    mapLocations = nextMapLocations;
-    savedAt = "";
-    void refreshWritingAppearanceLabels();
-  } catch (cause) {
-    if (isCurrent()) selectedLoadError = friendlyError(cause);
-    throw cause;
-  } finally {
-    if (isCurrent()) selectedLoading = false;
-  }
-}
-
-async function refreshSelectedMapLocations(entityId = selected?.id) {
-  mapLocations = entityId && mapsEnabled() ? await project.listMapLocations(entityId) : [];
-}
-
-async function openMapLocation(location: MapLocation) {
-  try {
-    const mapEntityId = location.mapEntityId;
-    if (!mapEntityId) throw new Error($ui("map-unavailable: this location is missing its map id"));
-    await project.mapsNavigation("openMap", { mapEntityId, linkId: location.id });
-  } catch (cause) {
-    const message = friendlyError(cause);
-    if (rawErrorMessage(cause).includes("link-unresolved")) {
-      mapReconcileNotice = $ui("This link is unresolved — the map feature it pointed to was removed or renumbered.");
-      return;
-    }
-    error = message;
-  }
-}
-
-async function ensureMapEditorOpen(mapEntityId: string) {
-  const departure = currentShellLocation();
-  const map = entities.find((entity) => entity.id === mapEntityId) ?? (await project.getEntity(mapEntityId));
-  if (!map) throw new Error($ui("map-unavailable: choose a saved map first"));
-  if (!(await flushAutoSave())) throw new Error($ui("Save the current draft before opening the map editor."));
-  const mapsView = mapsNavigationItem();
-  selected = map;
-  mapsEditorKey = map.id;
-  await loadSelectedState(map);
-  if (mapsView) await openPluginView(mapsView, departure);
-}
-
-async function beginMapPick(pending: NonNullable<typeof mapPickPending>) {
-  mapPickPending = pending;
-  mapPickNotice =
-    pending.kind === "rebind"
-      ? $ui("Click the map to rebind this location.")
-      : $ui("Click for a point, or use Path/Area to draw a route or region.");
-  await ensureMapEditorOpen(pending.mapEntityId);
-  if (mapsEditorMode === "vector") return;
-}
-
-async function applyMapPick(anchor: unknown) {
-  const pending = mapPickPending;
-  mapPickPending = null;
-  mapPickNotice = "";
-  if (!pending || !anchor) return;
-  try {
-    if (pending.kind === "link") {
-      const entity =
-        entities.find((candidate) => candidate.id === pending.entityId) ?? (await project.getEntity(pending.entityId));
-      if (!entity) throw new Error($ui("Choose an entity to link."));
-      const location: MapLocation = {
-        id: crypto.randomUUID(),
-        mapEntityId: pending.mapEntityId,
-        role: pending.role,
-        label: entity.name,
-        anchor,
-        validity: { from: null, to: null },
-      };
-      await project.upsertMapLocation(entity.id, location);
-      const departure = currentShellLocation();
-      if (!(await leavePluginView())) return;
-      recordShellDeparture(departure);
-      section =
-        entity.entity_type === "daena.timeline:event" ||
-        entity.entity_type === "daena.timeline:encounter" ||
-        entity.entity_type === "daena.timeline:era" ||
-        entity.entity_type === "daena.timeline:calendar"
-          ? "timeline"
-          : "lore";
-      await selectEntity(entity, false);
-      mapLocations = await project.listMapLocations(entity.id);
-    } else {
-      await project.upsertMapLocation(pending.entityId, { ...pending.location, anchor });
-      const entity =
-        entities.find((candidate) => candidate.id === pending.entityId) ?? (await project.getEntity(pending.entityId));
-      if (entity) {
-        const departure = currentShellLocation();
-        if (!(await leavePluginView())) return;
-        recordShellDeparture(departure);
-        section =
-          entity.entity_type === "daena.timeline:event" ||
-          entity.entity_type === "daena.timeline:encounter" ||
-          entity.entity_type === "daena.timeline:era" ||
-          entity.entity_type === "daena.timeline:calendar"
-            ? "timeline"
-            : "lore";
-        await selectEntity(entity, false);
-        mapLocations = await project.listMapLocations(entity.id);
-      }
-    }
-  } catch (cause) {
-    error = friendlyError(cause);
-  }
-}
-
-async function openMapEntityFromLink(entityId: string) {
-  try {
-    const entity = await project.getEntity(entityId);
-    if (!entity) throw new Error($ui("Linked entity was not found."));
-    if (!entities.some((candidate) => candidate.id === entity.id)) entities = [...entities, entity];
-    const target =
-      entity.entity_type === "daena.lore:person" ||
-      entity.entity_type === "daena.lore:place" ||
-      entity.entity_type === "daena.lore:faction" ||
-      entity.entity_type === "daena.lore:artifact" ||
-      entity.entity_type === "daena.lore:culture"
-        ? "lore"
-        : entity.entity_type?.startsWith("timeline") ||
-            entity.entity_type === "daena.timeline:event" ||
-            entity.entity_type === "daena.timeline:encounter" ||
-            entity.entity_type === "daena.timeline:era" ||
-            entity.entity_type === "daena.timeline:calendar"
-          ? "timeline"
-          : "lore";
-    const departure = currentShellLocation();
-    if (!(await leavePluginView())) return;
-    recordShellDeparture(departure);
-    section = target;
-    await selectEntity(entity, false);
-  } catch (cause) {
-    error = friendlyError(cause);
-  }
-}
-
-async function unlinkMapLocation(location: MapLocation) {
+async function unlinkMapLocation(location: MapLocation, loc: LocationStore = focusedLocation()) {
   if (
-    !selected ||
+    !loc.selected ||
     !(await confirmDialog({
       title: $ui("Unlink this location?"),
-      message: $ui("{0} will be unlinked from {1}. The entity and map feature will remain.", location.label || "This location", selected.name),
+      message: $ui("{0} will be unlinked from {1}. The entity and map feature will remain.", location.label || $ui("This location"), loc.selected.name),
       confirmLabel: $ui("Unlink"),
       danger: true,
     }))
   )
     return;
   try {
-    await project.unlinkMapLocation(selected.id, location.id);
-    mapLocations = await project.listMapLocations(selected.id);
+    await project.unlinkMapLocation(loc.selected.id, location.id);
+    loc.mapLocations = await project.listMapLocations(loc.selected.id);
   } catch (cause) {
     error = friendlyError(cause);
   }
 }
 
-async function editMapLocation(location: MapLocation) {
-  if (!selected) return;
+async function editMapLocation(location: MapLocation, loc: LocationStore = focusedLocation()) {
+  if (!loc.selected) return;
   const role = await promptDialog({
     title: $ui("Edit location role"),
     message: $ui("Describe what this location represents for this entity."),
@@ -5857,154 +3553,163 @@ async function editMapLocation(location: MapLocation) {
   const nextRole = role.trim();
   if (!nextRole) return;
   try {
-    await project.upsertMapLocation(selected.id, { ...location, role });
-    mapLocations = await project.listMapLocations(selected.id);
+    await project.upsertMapLocation(loc.selected.id, { ...location, role });
+    loc.mapLocations = await project.listMapLocations(loc.selected.id);
   } catch (cause) {
     error = friendlyError(cause);
   }
 }
 
-async function rebindMapLocation(location: MapLocation) {
-  if (!selected) return;
+// A map can already own the other pane. Deliver the action there as well as focusing it.
+function mapNavigationDestination(source: LocationStore, mapId: string) {
+  if (source.hasMapFrame(mapId) || source.isEditingMap(mapId)) return source;
+  const direct = mapDestination(source, mapId);
+  if (direct !== source) return direct;
+  const canvas = locations.all().find((store) => store.hasMapFrame(mapId));
+  if (!canvas) return source;
+  const group = locations.owner(canvas);
+  if (group) focusShellGroup(group.id);
+  return canvas === focusedLocation() ? canvas : null;
+}
+
+function mapDestination(source: LocationStore, mapId: string) {
+  if (!locations.redirectEntry(source, mapId)) return source;
+  const owner = focusedLocation();
+  return owner !== source && owner.currentMapId() === mapId ? owner : null;
+}
+
+async function rebindMapLocation(location: MapLocation, loc: LocationStore = focusedLocation()) {
+  if (!loc.selected) return;
   try {
-    await beginMapPick({ kind: "rebind", entityId: selected.id, location, mapEntityId: location.mapEntityId });
+    await mapDestination(loc, location.mapEntityId)?.beginMapPick({
+      kind: "rebind",
+      entityId: loc.selected.id,
+      location,
+      mapEntityId: location.mapEntityId,
+    });
   } catch (cause) {
     error = friendlyError(cause);
   }
 }
 
-function openEntityWithIntent(entity: Entity, intent: OpenIntent) {
-  if (intent === "new-tab") void openInNewTab(() => selectEntity(entity));
-  else void selectEntity(entity);
+function openHoveredEntity(entity: Entity, intent: OpenIntent, originTabId?: string) {
+  const origin = originTabId ? locations.forInstance(originTabId) : focusedLocation();
+  if (!origin || shellNavigationBusy) return;
+  const group = locations.owner(origin);
+  if (!group) return;
+  focusShellGroup(group.id);
+  openEntityWithIntent(entity, intent, origin);
 }
 
-async function selectEntity(entity: Entity, recordHistory = true) {
-  if (selected?.id === entity.id) return;
-  if (!(await flushAutoSave())) return;
-  if (section === "language" && !(await canLeaveLanguageSection())) return;
-  const departure = currentShellLocation();
-  if (section === "maps" && sandboxView?.renderer === "maps" && !(await leavePluginView())) return;
-  if (recordHistory) recordShellDeparture(departure);
-  editorFullscreen = false;
-  selected = entity;
-  applyCollectionTabForEntityType(entity.entity_type);
-  hasUnsavedChanges = false;
-  documentConflict = null;
-  documentRevision = 0;
-  clearDirtyTracking();
-  saveError = "";
-  error = "";
-  try {
-    await loadSelectedState(entity);
-  } catch (cause) {
-    error = friendlyError(cause);
-  }
+function openEntityWithIntent(entity: Entity, intent: OpenIntent, loc: LocationStore = focusedLocation()) {
+  if (locations.redirectEntry(loc, entity.id)) return;
+  if (intent === "side") {
+    const section = loc.section;
+    void openInNewTab(
+      async (store) => {
+        await store.switchSection(section);
+        await store.selectEntity(entity);
+      },
+      { group: "other", entityId: entity.id },
+      loc,
+    );
+  } else if (intent === "new-tab") void openInNewTab(() => loc.selectEntity(entity), { entityId: entity.id }, loc);
+  else void loc.selectEntity(entity);
 }
 
 /**
- * Opens an entity named by an editor link. Missing and deleted entities are ignored. From the Language
+ * Opens a live link or directs the author to Archive for a known archived reference. From the Language
  * section the switch goes through selectSearchResult, which runs the Language leave guard and moves a
  * non-language entity into its own section; everywhere else it is the same selectEntity path as the hover card.
  */
-async function openEntityById(entityId: string) {
-  let entity = entities.find((candidate) => candidate.id === entityId) ?? null;
+async function openEntityById(entityId: string, loc: LocationStore, external = false, newTab = false) {
+  const root = projectInfo?.root;
+  const tabId = locations.tab(loc)?.id;
+  const origin = tabIdentity(loc.currentShellLocation());
+  const current = () =>
+    ready &&
+    !modalOverlayOpen &&
+    !shellNavigationBusy &&
+    !projectTransitionBusy &&
+    !closingWebviews &&
+    root === projectInfo?.root &&
+    loc === focusedLocation() &&
+    locations.tab(loc)?.id === tabId &&
+    tabIdentity(loc.currentShellLocation()) === origin;
+  // Resolve references before committing a new tab. A stale link can still
+  // be in the local entity list after its target has been archived.
+  let entity = newTab ? null : entities.find((candidate) => candidate.id === entityId);
   if (!entity) {
     try {
       entity = await project.getEntity(entityId);
     } catch (cause) {
-      error = friendlyError(cause);
+      if (current()) error = friendlyError(cause);
       return;
     }
+    if (!current() || locations.redirectEntry(loc, entityId)) return;
   }
-  if (!entity || entity.deleted) return;
-  const target: Entity = entity;
+  if (!entity || entity.deleted) {
+    if (loc.archivedReferences.some((entry) => entry.id === entityId)) await openProjectCenterTab("archive");
+    return;
+  }
+  const target = entity;
   if (!entities.some((candidate) => candidate.id === target.id)) entities = [...entities, target];
-  if (section === "language") {
-    await selectSearchResult(target);
-    return;
-  }
-  await selectEntity(target);
+  const navigate = async () => {
+    if (external || loc.section === "language") {
+      await loc.selectSearchResult(target);
+      return;
+    }
+    await loc.selectEntity(target);
+  };
+  if (newTab) {
+    await openInNewTab(
+      navigate,
+      { entityId, destination: external || loc.section === "language" ? "search" : undefined },
+      loc,
+    );
+  } else await navigate();
 }
 
-async function openSelectedMapEditor() {
-  if (!selected || selected.entity_type !== "daena.maps:world-map") return;
-  const mapsView = mapsNavigationItem();
-  if (!mapsView) {
-    error = $ui("The Maps integration is not available.");
-    return;
-  }
+async function openGraphEntity(payload: unknown) {
+  const { pluginId, instanceId, entityId } = (payload ?? {}) as {
+    pluginId?: unknown;
+    instanceId?: unknown;
+    entityId?: unknown;
+  };
+  if (pluginId !== "daena.lore" || (instanceId !== null && typeof instanceId !== "string")) return;
+  if (typeof entityId !== "string" || !entityId || entityId.length > 128 || entityId.trim() !== entityId) return;
+  const blocked = () => !ready || modalOverlayOpen || shellNavigationBusy || projectTransitionBusy || closingWebviews;
+  if (blocked()) return;
+  const ref = instanceId === null ? null : { pluginId, instanceId };
+  const owner = () => (ref ? visibleWebviewOwner(ref) : focusedLocation());
+  const store = owner();
+  if (!store || (ref && !store.projectionSandboxOpen("lore")) || !focusWebviewOwner(store)) return;
+  // Reopening the graph creates a new view under the same tab and webview IDs.
+  const graphView = store.sandboxView;
+  const tabId = locations.tab(store)?.id;
+  const root = projectInfo?.root;
+  // The graph is a snapshot. Check both the entry and its source again before creating a tab.
+  const current = () =>
+    !blocked() &&
+    root === projectInfo?.root &&
+    locations.tab(store)?.id === tabId &&
+    store === focusedLocation() &&
+    owner() === store &&
+    (!ref || (store.sandboxView === graphView && store.projectionSandboxOpen("lore")));
   try {
-    mapsEditorKey = selected.id;
-    mapFocusLinkId = null;
-    mapFocusFeatureId = null;
-    await openPluginView(mapsView);
+    const entity = await project.getEntity(entityId);
+    if (!current() || !entity || entity.deleted || sectionForEntityType(entity.entity_type) !== "lore") return;
+    if (locations.redirectEntry(store, entityId)) return;
+    if (!entities.some((candidate) => candidate.id === entityId)) entities = [...entities, entity];
+    await openInNewTab((target) => target.selectSearchResult(entity), { entityId, destination: "search" }, store);
   } catch (cause) {
-    error = friendlyError(cause);
+    if (current()) error = friendlyError(cause);
   }
-}
-
-async function reloadSelectedFromDisk() {
-  if (!selected) return;
-  const current = entities.find((entity) => entity.id === selected?.id) ?? selected;
-  selected = current;
-  await loadSelectedState(current);
-  hasUnsavedChanges = false;
-  documentRevision = 0;
-  clearDirtyTracking();
-  documentConflict = null;
-  conflictDiskBody = "";
-  savedAt = "";
-  saveError = "";
 }
 
 function handlePortableFilesChanged(paths: string[]) {
   if (paths.length === 0) return;
-  projectDiagnostics = [
-    `Portable files changed externally (${paths.length}); review and import the checkpoint explicitly if needed.`,
-  ];
-}
-
-async function reloadConflict() {
-  try {
-    await reloadSelectedFromDisk();
-  } catch (cause) {
-    error = friendlyError(cause);
-  }
-}
-
-async function overwriteConflict() {
-  if (!selected) return;
-  try {
-    const [documents, storedFields] = await Promise.all([
-      project.listDocuments(selected.id),
-      project.listFields(selected.id),
-    ]);
-    loadedDocumentRevision = documents[0]?.revision ?? "";
-    loadedFieldRevisions = Object.fromEntries(
-      storedFields.map((field) => [fieldRevisionKey(field.namespace, field.key), field.revision]),
-    );
-    loadedStructuredFieldKeys = new Set(
-      storedFields
-        .filter((field) => isStructuredFieldValue(field.value))
-        .map((field) => fieldRevisionKey(field.namespace, field.key)),
-    );
-    documentConflict = null;
-    conflictDiskBody = "";
-    if (!(await saveDocument()) && !documentConflict && !saveError)
-      documentConflict = { paths: [], diagnostics: ["The draft could not be written as a new revision."] };
-  } catch (cause) {
-    documentConflict = { paths: [], diagnostics: [friendlyError(cause)] };
-  }
-}
-
-async function saveConflictRecoveryCopy() {
-  if (!selected) return;
-  try {
-    const path = await project.saveRecoveryCopy(selected.id, documentBody);
-    error = $ui("Draft saved as {0}", path);
-  } catch (cause) {
-    error = friendlyError(cause);
-  }
+  projectDiagnostics = [$ui("Portable files changed. Review both versions before the next checkpoint.")];
 }
 
 async function createWithOption(
@@ -6012,13 +3717,22 @@ async function createWithOption(
   requestedName: string,
   values: Record<string, unknown>,
   openingDocument: string,
+  loc: LocationStore = focusedLocation(),
 ) {
-  if (projectDiagnostics.length > 0 || createBusy || !requestedName.trim() || !option.module.enabled) return false;
-  const departure = currentShellLocation();
+  if (
+    chronologyRangeError(values) ||
+    projectDiagnostics.length > 0 ||
+    createBusy ||
+    !requestedName.trim() ||
+    !option.module.enabled
+  )
+    return false;
+  const departure = loc.currentShellLocation();
+  creationError = "";
   createBusy = true;
   try {
     // The new entry changes the section and the selection, so unsent text in the open entry is saved first.
-    if (!(await flushAutoSave())) return false;
+    if (!(await loc.flushAutoSave()) || projectDiagnostics.length) return false;
     const fieldsForCreate: Record<string, unknown> = {};
     const relationshipsForCreate: Record<string, UUID[]> = {};
     for (const { field, required } of createFieldsFor(option)) {
@@ -6042,8 +3756,15 @@ async function createWithOption(
         if (!Number.isFinite(numberValue)) throw new Error($ui("{0} must be a number", label));
         fieldsForCreate[field.key] = numberValue;
       } else if (field.type === "date") {
-        if (!isCompleteCalendarDate(value)) throw new Error($ui("{0} needs a year, month, and day", label));
-        fieldsForCreate[field.key] = parseCalendarDate(value) ?? value;
+        const parsed = parseCalendarDate(value);
+        if (
+          !parsed ||
+          (parsed.precision === "month"
+            ? !parsed.month
+            : parsed.precision !== "year" && !isCompleteCalendarDate(parsed))
+        )
+          throw new Error($ui("Complete or clear {0}.", label));
+        fieldsForCreate[field.key] = parsed;
       } else {
         fieldsForCreate[field.key] = value;
       }
@@ -6060,8 +3781,7 @@ async function createWithOption(
       relationships: relationshipsForCreate,
       document: writesDocuments && openingNote ? { body: openingNote, format: "markdown" } : undefined,
     });
-    // A new entity has no document row. Any expected revision conflicts
-    // ("document does not exist"), so the note is saved with none.
+    // The opening note expects an absent document, even if another writer acts during creation.
     let openingNoteError = "";
     if (!writesDocuments && openingNote) {
       try {
@@ -6073,41 +3793,43 @@ async function createWithOption(
         openingNoteError = $ui("{0} was created, but its opening note was not saved: {1}", created.name, friendlyError(cause));
       }
     }
-    recordShellDeparture(departure);
+    recordShellDeparture(departure, loc);
     const createdType = option.template.entityType ?? "";
     const isHouse = createdType === HOUSE_TYPE || createdType === "house" || createdType.endsWith(":house");
     const isPerson = createdType === PERSON_TYPE || createdType.endsWith(":person");
     const fromTree = departure.kind === "workspace" && departure.section === "houses" && departure.view === "tree";
-    projectHomeOpen = false;
+    loc.projectHomeOpen = false;
     name = "";
     showCreateForm = false;
+    createOwner = null;
     createDialogView = "templates";
     const returnFocus = createDialogReturnFocus;
     createDialogReturnFocus = null;
     resetCreateFields(null);
     await refreshAfterEntityMutation({ entityId: created.id });
     if (fromTree && (isHouse || isPerson)) {
-      section = "houses";
-      housesView = "tree";
-      treeRootId = created.id;
-      treeSession = {
+      loc.section = "houses";
+      loc.housesView = "tree";
+      loc.treeRootId = created.id;
+      loc.treeSession = {
         expansions: [],
         selectedPersonId: null,
         selectedRelationshipId: null,
         viewport: null,
         houseId: isHouse ? created.id : null,
       };
-      treeRestoreNonce += 1;
-      clearSelection();
+      loc.treeRestoreNonce += 1;
+      loc.clearSelection();
     } else {
-      section =
+      const section =
         workspaceSectionOrder.find((target) =>
           manifestForWorkspaceSection(target)?.schemas.some((schema) =>
             schemaEntityTypeIds(schema).includes(option.template.entityType),
           ),
-        ) ?? section;
-      applyCollectionTabForEntityType(option.template.entityType);
-      await selectEntity(
+        ) ?? loc.section;
+      loc.showEntryWorkspace(section);
+      loc.applyCollectionTabForEntityType(option.template.entityType);
+      await loc.selectEntity(
         {
           id: created.id,
           name: created.name,
@@ -6125,7 +3847,7 @@ async function createWithOption(
     void tick().then(() => returnFocus?.focus());
     return true;
   } catch (cause) {
-    error = friendlyError(cause);
+    creationError = friendlyError(cause);
     return false;
   } finally {
     createBusy = false;
@@ -6136,15 +3858,18 @@ async function createEntity(event: SubmitEvent) {
   event.preventDefault();
   const option = selectedCreateOption();
   if (!option) return;
-  await createWithOption(option, name, createFieldValues, createDocumentBody);
+  const owner = createOwner ?? focusedLocation();
+  if (locations.owner(owner)) await createWithOption(option, name, createFieldValues, createDocumentBody, owner);
 }
 
 function closeCreateForm() {
+  const loc = createOwner ?? focusedLocation();
   requestCreateDiscard(() => {
     showCreateForm = false;
+    createOwner = null;
     createDialogView = "templates";
     name = "";
-    pendingManuscriptParentId = null;
+    loc.pendingManuscriptParentId = null;
     resetCreateFields(null);
     const returnFocus = createDialogReturnFocus;
     createDialogReturnFocus = null;
@@ -6153,11 +3878,13 @@ function closeCreateForm() {
 }
 
 function rememberCreateReturnFocus() {
-  if (!showCreateForm)
-    createDialogReturnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  if (showCreateForm) return;
+  createOwner = focusedLocation();
+  createDialogReturnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
 }
 
 function activateCreateOption(option: CreateOption, initialName = "") {
+  const loc = createOwner ?? focusedLocation();
   const switchingTemplate = option.key !== selectedCreateKey;
   if (switchingTemplate || Object.keys(createFieldValues).length === 0) {
     name = initialName;
@@ -6165,14 +3892,15 @@ function activateCreateOption(option: CreateOption, initialName = "") {
     resetCreateFields(option);
   } else if (initialName) name = initialName;
   if (
-    pendingManuscriptParentId &&
+    loc.pendingManuscriptParentId &&
     (option.template.entityType === "daena.writing:manuscript" ||
       option.template.entityType === "manuscript" ||
       option.template.entityType.endsWith(":manuscript"))
   ) {
-    setCreateRelationshipValues("parent", [pendingManuscriptParentId]);
-    pendingManuscriptParentId = null;
+    setCreateRelationshipValues("parent", [loc.pendingManuscriptParentId]);
+    loc.pendingManuscriptParentId = null;
   }
+  creationError = "";
   createDialogView = "form";
   showCreateForm = true;
   setTimeout(() => document.getElementById("new-entity")?.focus(), 0);
@@ -6184,8 +3912,11 @@ function openFocusedCreate(optionKey?: string, initialName = "") {
     error = $ui("Enable a module with a creation template to get started.");
     return;
   }
-  const option = options.find((candidate) => candidate.key === optionKey) ?? defaultCreateOption(options);
-  if (!option) return;
+  const option = optionKey ? options.find((candidate) => candidate.key === optionKey) : defaultCreateOption(options);
+  if (!option) {
+    error = "The requested template is unavailable. Enable its workspace in Project → Extensions.";
+    return;
+  }
   rememberCreateReturnFocus();
   const activate = () => activateCreateOption(option, initialName);
   if (option.key !== selectedCreateKey && hasCreateValues()) requestCreateDiscard(activate);
@@ -6193,13 +3924,13 @@ function openFocusedCreate(optionKey?: string, initialName = "") {
 }
 
 function openNewManuscriptInSelected() {
-  if (!selected || !isManuscriptType(selected.entity_type)) return;
+  if (!loc.selected || !isManuscriptType(loc.selected.entity_type)) return;
   const key = createOptionKeyForEntityType("daena.writing:manuscript") ?? createOptionKeyForEntityType("manuscript");
   if (!key) {
     error = $ui("Enable Writing Studio with a Manuscript template to create manuscripts.");
     return;
   }
-  pendingManuscriptParentId = selected.id;
+  loc.pendingManuscriptParentId = loc.selected.id;
   openFocusedCreate(key);
 }
 
@@ -6242,7 +3973,7 @@ function openCreationMenu() {
 }
 
 function openContextualCreate() {
-  if (section === "houses" && housesView === "tree") {
+  if (loc.section === "houses" && loc.housesView === "tree") {
     openNewPerson();
     return;
   }
@@ -6252,7 +3983,10 @@ function openContextualCreate() {
     return;
   }
   const option = defaultCreateOption(options);
-  if (!option) return;
+  if (!option) {
+    error = "No template is available for this workspace. Check Project → Extensions.";
+    return;
+  }
   openFocusedCreate(option.key);
 }
 
@@ -6304,6 +4038,20 @@ function quickOpenShortcutLabel() {
   return isMac() ? $ui("⌘K") : $ui("Ctrl K");
 }
 
+let quickContext = $state.raw<Record<string, string>>({});
+$effect(() => {
+  const matches = quickOpenOpen ? (globalQuery.trim() ? searchMatches : recentlyUpdatedEntities()) : null;
+  let current = true;
+  quickContext = {};
+  if (matches)
+    void namesakeContext(matches, project.listDocuments).then((context) => {
+      if (current) quickContext = context;
+    });
+  return () => {
+    current = false;
+  };
+});
+
 function quickOpenItems(): QuickOpenItem[] {
   const query = globalQuery.trim();
   const entityItems: QuickOpenItem[] = (query ? (searchMatches ?? []) : recentlyUpdatedEntities().slice(0, 7)).map(
@@ -6313,7 +4061,7 @@ function quickOpenItems(): QuickOpenItem[] {
         id: `entity:${entity.id}`,
         category: query ? "Results" : "Recent",
         label: entity.name,
-        description: entityTypeLabel(entity.entity_type),
+        description: [entityTypeLabel(entity.entity_type), quickContext[entity.id]].filter(Boolean).join(" · "),
         keywords: [entity.entity_type ?? ""],
         icon: presentation.icon,
         pluginId: presentation.pluginId,
@@ -6382,6 +4130,14 @@ function quickOpenItems(): QuickOpenItem[] {
       action: { kind: "command", command: "template-gallery" },
     },
     {
+      id: "command:archive",
+      category: "Commands",
+      label: "Open Archive",
+      description: "Review and restore archived entries",
+      keywords: ["restore", "archived", "recover"],
+      action: { kind: "command", command: "archive" },
+    },
+    {
       id: "command:snapshots",
       category: "Commands",
       label: $ui("Open Snapshots"),
@@ -6410,7 +4166,7 @@ function quickOpenItems(): QuickOpenItem[] {
 }
 
 function openQuickOpen() {
-  if (!ready || showCreateForm || entityEditDialog || showExternalImport) return;
+  if (!ready || modalOverlayOpen || shellNavigationBusy) return;
   quickOpenOpen = true;
 }
 
@@ -6424,6 +4180,7 @@ function closeQuickOpen() {
 }
 
 async function selectQuickOpenItem(item: QuickOpenItem, intent: OpenIntent = "current") {
+  const loc = focusedLocation();
   const action = item.action;
   const matchedEntity =
     action.kind === "entity"
@@ -6431,25 +4188,31 @@ async function selectQuickOpenItem(item: QuickOpenItem, intent: OpenIntent = "cu
       : null;
   closeQuickOpen();
   await tick();
-  const run = async () => {
+  const entityId =
+    action.kind === "entity" ? action.entityId : action.kind === "map-feature" ? action.mapEntityId : undefined;
+  if (action.kind === "map-feature") {
+    const target = mapNavigationDestination(loc, action.mapEntityId);
+    if (!target) return;
+    if (target !== loc || target.hasMapFrame(action.mapEntityId) || target.isEditingMap(action.mapEntityId)) {
+      await target.handleMapsNavigation(action);
+      return;
+    }
+  } else if (entityId !== undefined && locations.redirectEntry(loc, entityId)) return;
+  const run = async (loc: LocationStore) => {
     if (action.kind === "entity") {
-      if (matchedEntity) await selectSearchResult(matchedEntity);
+      if (matchedEntity) await loc.selectSearchResult(matchedEntity);
       return;
     }
     if (action.kind === "map-feature") {
-      await ensureMapEditorOpen(action.mapEntityId);
-      mapFocusLinkId = null;
-      mapFocusFeatureId = null;
-      await tick();
-      mapFocusFeatureId = action.featureId;
+      await loc.handleMapsNavigation(action);
       return;
     }
     if (action.kind === "destination") {
-      if (action.destination === "home") await openProjectHome();
+      if (action.destination === "home") await loc.openProjectHome();
       else if (action.destination.startsWith("navigation:")) {
         const key = action.destination.slice("navigation:".length);
         const navItem = [...workspaceNavigationItems(), ...pluginViews()].find((candidate) => candidate.key === key);
-        if (navItem) await openNavigationItem(navItem);
+        if (navItem) await openNavigationItem(navItem, loc);
       }
       return;
     }
@@ -6462,301 +4225,269 @@ async function selectQuickOpenItem(item: QuickOpenItem, intent: OpenIntent = "cu
     if (action.kind === "command" && action.command === "template-gallery") openCreationMenu();
   };
   if (action.kind === "command" && action.command !== "template-gallery") {
-    if (action.command === "snapshots") await openProjectCenterTab("snapshots");
+    if (action.command === "snapshots" || action.command === "archive") await openProjectCenterTab(action.command);
     else if (action.command === "plugins") await openProjectCenterTab("extensions");
     else await openSettingsTab();
     return;
   }
   const workspaceDestination = action.kind === "destination" && action.destination.startsWith("navigation:");
-  if (intent === "new-tab") await openInNewTab(run, { dedupe: !workspaceDestination });
-  else await run();
-}
-
-function updateField(definition: FieldDefinition, event: Event) {
-  if (selectedLoading || selectedLoadError || projectDiagnostics.length > 0) return;
-  const target = event.currentTarget as HTMLInputElement | HTMLSelectElement;
-  let value: unknown;
-  if (definition.type === "boolean") {
-    value = (target as HTMLInputElement).checked;
-  } else if (definition.type === "number") {
-    const raw = target.value;
-    value = raw === "" ? "" : Number(raw);
-  } else if (target instanceof HTMLSelectElement && target.multiple) {
-    value = Array.from(target.selectedOptions, (option) => option.value);
-  } else {
-    value = target.value;
-  }
-  fields = { ...fields, [definition.key]: value };
-  markEntryDirty({ fieldKey: definition.key });
-}
-function isRevisionConflict(cause: unknown) {
-  return rawErrorMessage(cause).toLowerCase().includes("revision conflict");
-}
-
-async function persistDocumentSnapshot(): Promise<boolean> {
-  if (
-    !selected ||
-    selectedLoading ||
-    selectedLoadError ||
-    !sectionEnabled() ||
-    documentConflict ||
-    projectDiagnostics.length > 0
-  )
-    return false;
-  const entityId = selected.id;
-  const body = documentBody;
-  const revision = documentRevision;
-  const fieldsSnapshot = { ...fields };
-  const definitionsForSave = definitions().filter((definition) => {
-    if (definition.type === "relationship") return false;
-    if (!dirtyFieldKeys.has(definition.key)) return false;
-    const namespace = namespaceForField(definition);
-    const key = fieldRevisionKey(namespace, definition.key);
-    return shouldPersistFieldValue(
-      fieldsSnapshot[definition.key],
-      Object.prototype.hasOwnProperty.call(loadedFieldRevisions, key),
+  const destination =
+    action.kind === "entity"
+      ? "search"
+      : action.kind === "map-feature"
+        ? "map"
+        : action.kind === "destination" && action.destination === "home"
+          ? "home"
+          : undefined;
+  if (intent !== "current")
+    await openInNewTab(
+      run,
+      { dedupe: !workspaceDestination, entityId, destination, group: intent === "side" ? "other" : "same" },
+      loc,
     );
+  else await run(loc);
+}
+
+function returnToWritingActions(loc: LocationStore, entityId: string) {
+  // Let the modal finish restoring shell focus before handing it back to the native child.
+  requestAnimationFrame(() => {
+    if (focusedLocation() !== loc || loc.selected?.id !== entityId || !writingShownFor(loc) || !webviewVisibleFor(loc))
+      return;
+    void focusActiveGroupPanel();
   });
-  try {
-    await project.saveEntry(
-      {
-        document: { entity_id: entityId, body, format: "markdown" },
-        fields: definitionsForSave.map((definition) => {
-          const namespace = namespaceForField(definition);
-          const value = fieldValueForSave(definition, fieldsSnapshot[definition.key] ?? "");
-          const persistedValue =
-            definition.type === "date"
-              ? value
-                ? (parseCalendarDate(value) ?? value)
-                : value
-              : restoreStructuredFieldValue(
-                  value,
-                  loadedStructuredFieldKeys.has(fieldRevisionKey(namespace, definition.key)),
-                  definition.label,
-                );
-          return {
-            entity_id: entityId,
-            namespace,
-            key: definition.key,
-            value: persistedValue,
-            revision: loadedFieldRevisions[fieldRevisionKey(namespace, definition.key)] ?? "",
-          };
-        }),
-      },
-      { expectedRevision: loadedDocumentRevision || undefined },
-    );
-    const [documents, storedFields] = await Promise.all([
-      project.listDocuments(entityId),
-      project.listFields(entityId),
-    ]);
-    if (selected?.id === entityId) {
-      loadedDocumentRevision = documents[0]?.revision ?? "";
-      loadedFieldRevisions = Object.fromEntries(
-        storedFields.map((field) => [fieldRevisionKey(field.namespace, field.key), field.revision]),
-      );
-      loadedStructuredFieldKeys = new Set(
-        storedFields
-          .filter((field) => isStructuredFieldValue(field.value))
-          .map((field) => fieldRevisionKey(field.namespace, field.key)),
-      );
-    }
-    if (selected?.id === entityId && documentRevision === revision) {
-      hasUnsavedChanges = false;
-      clearDirtyTracking();
-      autoSaveFailureCount = 0;
-      saveError = "";
-      savedAt = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-      notifyWritingSaved(entityId);
-      void loadProjectStatus(false);
-      try {
-        const loaded = await project.getEntity(entityId);
-        if (loaded && !loaded.deleted) upsertEntityInCache(loaded);
-      } catch {
-        // Relationship OCC still refetches the source revision at create time.
-      }
-      if (selected.entity_type === "daena.timeline:era") {
-        eraContextCache.invalidate(entityId);
-      }
-      if (definitionsForSave.some((definition) => definition.key === "startsAt")) {
-        notifyProfileTimelineChanged(entityId);
-      }
-      const loadToken = selectedLoadToken;
-      const linkedEraIds = relationships
-        .filter((relationship) => relationship.relationship_type === "during" && relationship.source_id === entityId)
-        .map((relationship) => relationship.target_id);
-      if (linkedEraIds.length > 0) {
-        const nextEraContexts = await loadEraContexts(linkedEraIds);
-        if (loadToken === selectedLoadToken && selected?.id === entityId) eraContexts = nextEraContexts;
-      }
-    }
-    return true;
-  } catch (cause) {
-    if (isRevisionConflict(cause) && selected?.id === entityId) {
-      try {
-        const documents = await project.listDocuments(entityId);
-        conflictDiskBody = normalizeDocument(documents[0]?.body ?? "", documents[0]?.format);
-      } catch {
-        conflictDiskBody = "";
-      }
-      documentConflict = { paths: [], diagnostics: [] };
-      savedAt = "";
-      saveError = "";
-    } else {
-      saveError = friendlyError(cause);
-      autoSaveFailureCount += 1;
-      const retryDelay = Math.min(30_000, 2_000 * 2 ** Math.min(autoSaveFailureCount - 1, 4));
-      scheduleAutoSave(retryDelay);
-    }
-    return false;
-  }
 }
 
-async function saveDocument(): Promise<boolean> {
-  cancelAutoSave();
-  if (saveInFlight) {
-    saveQueued = true;
-    const currentResult = await saveInFlight;
-    if (!currentResult || !hasUnsavedChanges) return currentResult;
-    return saveDocument();
-  }
-  if (!hasUnsavedChanges) return true;
-  isSaving = true;
-  saveQueued = false;
-  const operation = persistDocumentSnapshot();
-  saveInFlight = operation;
-  const result = await operation;
-  if (saveInFlight === operation) saveInFlight = null;
-  isSaving = false;
-  const shouldSaveQueuedChanges = result && saveQueued && hasUnsavedChanges;
-  saveQueued = false;
-  return shouldSaveQueuedChanges ? saveDocument() : result;
-}
-async function openEntityEditDialog(target: Entity | null = selected) {
-  if (projectDiagnostics.length > 0) return;
-  if (!target) return;
-  if (selected?.id === target.id) {
-    if (!(await flushAutoSave())) return;
+async function openEntityEditDialog(
+  target: Entity | null = focusedLocation().selected,
+  loc: LocationStore = focusedLocation(),
+  fromWriting = false,
+) {
+  if (shellNavigationBusy || projectTransitionBusy || projectDiagnostics.length > 0) return;
+  if (!target || locations.redirectEntry(loc, target.id)) return;
+  const trigger = document.activeElement;
+  const returnFocus = () => {
+    if (loc.selected?.id !== target.id) return;
+    if (fromWriting) returnToWritingActions(loc, target.id);
+    else if (trigger instanceof HTMLElement) void tick().then(() => trigger.focus());
+  };
+  const tabId = locations.tab(loc)?.id;
+  const canOpen = () =>
+    !shellNavigationBusy &&
+    !projectTransitionBusy &&
+    locations.tab(loc)?.id === tabId &&
+    loc.selected?.id === target.id;
+  if (loc.selected?.id === target.id) {
+    if (!(await loc.flushAutoSave())) return;
   } else {
-    await selectEntity(target);
-    if (!(await flushAutoSave())) return;
+    await loc.selectEntity(target);
+    if (!(await loc.flushAutoSave())) return;
   }
+  if (!canOpen()) return;
   try {
     const loaded = await project.getEntity(target.id);
+    if (!canOpen()) return;
     if (loaded && !loaded.deleted) upsertEntityInCache(loaded);
   } catch {}
-  const current = entities.find((entity) => entity.id === target.id) ?? selected ?? target;
-  entityEditDialog = { entity: current, name: current.name, entityType: current.entity_type, busy: false };
-  entityMutation.reset();
+  const current = entities.find((entity) => entity.id === target.id) ?? loc.selected ?? target;
+  if (!canOpen()) return;
+  entityEditDialog = {
+    owner: loc,
+    returnFocus,
+    entity: current,
+    name: current.name,
+    entityType: current.entity_type,
+    busy: false,
+  };
+  loc.entityMutation.reset();
   setTimeout(() => document.getElementById("entity-edit-name")?.focus(), 0);
 }
 function closeEntityEditDialog() {
+  if (!entityEditDialog) return;
+  const { owner: loc, returnFocus } = entityEditDialog;
   entityEditDialog = null;
-  entityMutation.reset();
-  clearSavedMutationTimer();
-}
-
-let savedMutationTimer: ReturnType<typeof setTimeout> | null = null;
-function clearSavedMutationTimer() {
-  if (savedMutationTimer) {
-    clearTimeout(savedMutationTimer);
-    savedMutationTimer = null;
-  }
-}
-function scheduleClearSavedMutation() {
-  clearSavedMutationTimer();
-  savedMutationTimer = setTimeout(() => {
-    savedMutationTimer = null;
-    if (entityMutation.phase === "saved") entityMutation.reset();
-  }, 1800);
+  returnFocus();
+  loc.entityMutation.reset();
+  loc.clearSavedMutationTimer();
 }
 
 async function saveEntityEditDialog() {
-  if (!entityEditDialog) return;
-  const trimmed = entityEditDialog.name.trim();
+  const dialog = entityEditDialog;
+  if (!dialog || dialog.busy) return;
+  const loc = dialog.owner;
+  const trimmed = dialog.name.trim();
   if (!trimmed) {
     error = $ui("Name cannot be empty.");
     return;
   }
-  const current = entityEditDialog.entity;
+  const current = dialog.entity;
   const fresh = entities.find((e) => e.id === current.id) ?? current;
   const nameChanged = trimmed !== fresh.name;
-  const typeChanged = (entityEditDialog.entityType ?? null) !== (fresh.entity_type ?? null);
+  const typeChanged = (dialog.entityType ?? null) !== (fresh.entity_type ?? null);
   if (!nameChanged && !typeChanged) {
     closeEntityEditDialog();
     return;
   }
-  if (!fresh.revision) {
-    try {
-      const loaded = await project.getEntity(current.id);
-      if (loaded && !loaded.deleted) {
-        upsertEntityInCache(loaded);
-        entityEditDialog.entity = loaded;
+  dialog.busy = true;
+  try {
+    if (!fresh.revision) {
+      try {
+        const loaded = await project.getEntity(current.id);
+        if (loaded && !loaded.deleted) {
+          upsertEntityInCache(loaded);
+          dialog.entity = loaded;
+        }
+      } catch {}
+      if (entityEditDialog !== dialog) return;
+      const refreshed = entities.find((e) => e.id === current.id) ?? dialog.entity;
+      if (!refreshed?.revision) {
+        error = "The entity revision is unavailable. Reload the project and try again.";
+        return;
       }
-    } catch {}
-    const refreshed = entities.find((e) => e.id === current.id) ?? entityEditDialog.entity;
-    if (!refreshed?.revision) {
-      error = $ui("The entity revision is unavailable. Reload the project and try again.");
+      dialog.entity = refreshed;
+    }
+    const target = entities.find((e) => e.id === current.id) ?? dialog.entity;
+    const result = await loc.entityMutation.run(async () => {
+      return project.updateEntity(
+        target.id,
+        nameChanged ? trimmed : null,
+        typeChanged ? (dialog.entityType ?? null) : null,
+        { expectedRevision: target.revision },
+      );
+    }, trimmed);
+    if (!result.ok) {
+      error = friendlyError(result.error);
       return;
     }
-    entityEditDialog.entity = refreshed;
+    const updated = result.value;
+    if (loc.selected?.id === updated.id) loc.selected = updated;
+    await refreshAfterEntityMutation({ entityId: updated.id });
+    if (entityEditDialog !== dialog) return;
+    if (!locations.owner(loc) || loc.selected?.id !== updated.id) {
+      closeEntityEditDialog();
+      return;
+    }
+    if (typeChanged) {
+      const newSection = sectionForEntityType(updated.entity_type);
+      if (newSection && newSection !== loc.section) loc.section = newSection;
+      loc.applyCollectionTabForEntityType(updated.entity_type);
+      await loc.loadSelectedState(updated);
+    } else {
+      await loc.loadSelectedState(updated).catch(() => {});
+    }
+    // Keep Saved chrome in the editor footer briefly; cancel path still resets via closeEntityEditDialog.
+    if (entityEditDialog !== dialog) return;
+    entityEditDialog = null;
+    dialog.returnFocus();
+    loc.scheduleClearSavedMutation();
+  } finally {
+    dialog.busy = false;
   }
-  const target = entities.find((e) => e.id === current.id) ?? entityEditDialog.entity;
-  entityEditDialog.busy = true;
-  const result = await entityMutation.run(async () => {
-    return project.updateEntity(
-      target.id,
-      nameChanged ? trimmed : null,
-      typeChanged ? (entityEditDialog!.entityType ?? null) : null,
-      { expectedRevision: target.revision },
-    );
-  }, trimmed);
-  if (!result.ok) {
-    error = friendlyError(result.error);
-    if (entityEditDialog) entityEditDialog.busy = false;
-    return;
-  }
-  const updated = result.value;
-  selected = updated;
-  await refreshAfterEntityMutation({ entityId: updated.id });
-  if (typeChanged) {
-    const newSection = sectionForEntityType(updated.entity_type);
-    if (newSection && newSection !== section) section = newSection;
-    applyCollectionTabForEntityType(updated.entity_type);
-    await loadSelectedState(updated);
-  } else {
-    await loadSelectedState(updated).catch(() => {});
-  }
-  // Keep Saved chrome in the editor footer briefly; cancel path still resets via closeEntityEditDialog.
-  entityEditDialog = null;
-  scheduleClearSavedMutation();
 }
 async function renameSelected() {
   return openEntityEditDialog();
 }
 
-async function archiveEntity(target: Entity, options?: { skipConfirm?: boolean; returnFocus?: HTMLElement | null }) {
-  if (projectDiagnostics.length > 0) return;
-  if (selected?.id === target.id && !(await flushAutoSave())) return;
-  const owning = contextOwningEntityType(target.entity_type ?? "");
-  const result = await entityMutation.run(async () => {
+// A filtered collection refresh can finish after the archive guard releases the panel.
+let archiveFocus = $state.raw<{ tab: string; index: number; previous: Element | null } | null>(null);
+$effect(() => {
+  const pending = archiveFocus;
+  if (!pending || loc.collectionLoading || loc.manuscriptOutlineLoading) return;
+  archiveFocus = null;
+  void tick().then(() => {
+    if (activeTab(shellTabs).id !== pending.tab || modalOverlayOpen) return;
+    if (document.activeElement !== document.body && document.activeElement !== pending.previous) return;
+    const rows = loc.collectionListElement?.querySelectorAll<HTMLElement>("[data-collection-id]");
+    const row = rows?.[Math.min(pending.index, rows.length - 1)];
+    (row ?? loc.collectionPaneElement?.querySelector("input"))?.focus();
+  });
+});
+
+async function archiveEntity(
+  target: Entity,
+  options?: { skipConfirm?: boolean; returnFocus?: HTMLElement | null },
+  loc: LocationStore = focusedLocation(),
+) {
+  if (shellNavigationBusy || projectTransitionBusy || projectDiagnostics.length > 0) return false;
+  const section = loc.section;
+  const rows = loc.collectionListElement?.querySelectorAll<HTMLElement>("[data-collection-id]");
+  const index = Array.from(rows ?? []).findIndex((row) => row.dataset.collectionId === target.id);
+  shellNavigationBusy = true;
+  try {
+    if (target.entity_type === "daena.maps:world-map") {
+      const open = locations.all().map((s) => s.vectorSession.current);
+      if (open.some((api) => api?.frameBusy?.(target.id))) {
+        error = "Finish and save your edits in the linked frame before archiving this map.";
+        return false;
+      }
+      try {
+        const map = (await project.canvasMaps()).find((m) => m.id === target.id);
+        if (map && (map.canvases.length || open.some((api) => api?.hasFrame?.(target.id)))) {
+          const owners = map.canvases.length ? map.canvases.join(", ") : $ui("an unsaved canvas layout");
+          if (
+            !(await confirmDialog(
+              archiveConfirmOptions(target.name, {
+                dirtyNote: $ui("Linked frames in {0} will be unavailable until you restore this map.", owners),
+                copy: $messages.inspector,
+              }),
+            ))
+          )
+            return false;
+        }
+      } catch (cause) {
+        error = friendlyError(cause);
+        return false;
+      }
+    }
+    const archived = await locations.withArchiveGuard(loc, target.id, () => commitArchive(target, loc));
+    await tick();
+    if (!archived) {
+      options?.returnFocus?.focus();
+    } else if (
+      loc === focusedLocation() &&
+      loc.section === section &&
+      loc.layout.collection &&
+      loc.collectionPaneElement
+    ) {
+      archiveFocus = { tab: activeTab(shellTabs).id, index, previous: document.activeElement };
+    } else {
+      focusTabControl(activeTab(shellTabs).id);
+    }
+    return archived;
+  } finally {
+    shellNavigationBusy = false;
+  }
+}
+
+async function commitArchive(target: Entity, loc: LocationStore) {
+  const owning = contextOwningEntityType(target.entity_type ?? "", loc);
+  const result = await loc.entityMutation.run(async () => {
     const loaded = await project.getEntity(target.id);
     const current = loaded && !loaded.deleted ? loaded : (entities.find((entity) => entity.id === target.id) ?? target);
     if (!current.revision) throw new Error($ui("The entity revision is unavailable. Reload the project and try again."));
+    if (loc.selected?.id === target.id && !locations.draftsClean([loc]))
+      throw new Error($ui("The entry changed while archiving. Save your edits and try again."));
     await owning.entities.delete(current.id as UUID, { expectedRevision: current.revision });
     return current.name;
   }, target.name);
   if (!result.ok) {
     error = friendlyError(result.error);
-    queueMicrotask(() => options?.returnFocus?.focus());
-    return;
+    return false;
   }
   // Toast is the success signal for archive; do not leave a lingering Saved chrome.
-  entityMutation.reset();
+  loc.entityMutation.reset();
   if (isTimelineEventEntity(target.entity_type)) notifyProfileTimelineChanged(target.id);
-  const wasSelected = selected?.id === target.id;
-  if (wasSelected) clearSelection();
-  closeTabsForEntity(target.id);
-  await refreshAfterEntityMutation({ entityId: target.id, removed: true });
+  // If the archived document was the last tab, keep its collection and search.
+  const current = loc.currentShellLocation();
+  const replacement: NewTab | undefined =
+    current.kind === "workspace" && current.entityId === target.id
+      ? {
+          id: crypto.randomUUID(),
+          location: { ...current, entityId: null },
+          title: workspaceSectionLabel(current.section),
+          icon: { kind: "section", section: current.section },
+        }
+      : undefined;
+  await refreshAfterEntityMutation({ entityId: target.id, removed: true, replacement });
   showLifecycleToast({
     message: $messages.inspector.archived(result.value),
     actionLabel: $messages.inspector.viewArchive,
@@ -6765,25 +4496,23 @@ async function archiveEntity(target: Entity, options?: { skipConfirm?: boolean; 
       void openProjectCenterTab("archive");
     },
   });
-  await tick();
-  const nextFocus =
-    options?.returnFocus && document.contains(options.returnFocus)
-      ? options.returnFocus
-      : (collectionListElement?.querySelector<HTMLElement>(".collection-item-main, .row-actions-trigger") ??
-        collectionPaneElement?.querySelector<HTMLElement>("button, [href], input") ??
-        null);
-  nextFocus?.focus();
+  return true;
 }
 
-async function archiveSelected() {
-  if (!selected) return;
-  return archiveEntity(selected, {
-    returnFocus: document.activeElement instanceof HTMLElement ? document.activeElement : null,
-  });
+async function archiveSelected(loc: LocationStore = focusedLocation()) {
+  if (!loc.selected) return;
+  await archiveEntity(
+    loc.selected,
+    {
+      returnFocus: document.activeElement instanceof HTMLElement ? document.activeElement : null,
+    },
+    loc,
+  );
 }
 
 async function reloadEntityEditFromServer() {
   if (!entityEditDialog) return;
+  const loc = entityEditDialog.owner;
   try {
     const loaded = await project.getEntity(entityEditDialog.entity.id);
     if (!loaded || loaded.deleted) {
@@ -6792,146 +4521,63 @@ async function reloadEntityEditFromServer() {
       return;
     }
     entities = entities.map((entity) => (entity.id === loaded.id ? loaded : entity));
-    if (selected?.id === loaded.id) selected = loaded;
+    if (loc.selected?.id === loaded.id) loc.selected = loaded;
     entityEditDialog = {
+      owner: loc,
+      returnFocus: entityEditDialog.returnFocus,
       entity: loaded,
       name: loaded.name,
       entityType: loaded.entity_type,
       busy: false,
     };
-    entityMutation.reset();
+    loc.entityMutation.reset();
   } catch (cause) {
     error = friendlyError(cause);
   }
 }
 
-async function openHouseTree(entity: Entity) {
-  if (entity.entity_type !== HOUSE_TYPE) return;
-  if (!(await flushAutoSave())) return;
-  const departure = currentShellLocation();
-  if (!(await leavePluginView())) return;
-  recordShellDeparture(departure);
-  projectHomeOpen = false;
-  section = "houses";
-  housesView = "tree";
-  treeRootId = entity.id;
-  treeSession = {
+async function openHouseTree(entity: Entity, loc: LocationStore = focusedLocation()) {
+  if (entity.entity_type !== HOUSE_TYPE || locations.redirectEntry(loc, entity.id)) return;
+  if (!(await loc.flushAutoSave())) return;
+  const departure = loc.currentShellLocation();
+  if (!(await loc.leavePluginView()) || locations.redirectEntry(loc, entity.id)) return;
+  recordShellDeparture(departure, loc);
+  loc.projectHomeOpen = false;
+  loc.section = "houses";
+  loc.housesView = "tree";
+  loc.treeRootId = entity.id;
+  loc.treeSession = {
     expansions: [],
     selectedPersonId: null,
     selectedRelationshipId: null,
     viewport: null,
     houseId: entity.id,
   };
-  treeRestoreNonce += 1;
-  clearSelection();
+  loc.treeRestoreNonce += 1;
+  loc.clearSelection();
 }
-function selectedRelationshipIds(definition: FieldDefinition) {
-  if (!selected || !definition.relationshipType) return [];
-  return counterpartIds(selected.id, relationships, definition);
+function selectedRelationshipIds(definition: FieldDefinition, loc: LocationStore = focusedLocation()) {
+  if (!loc.selected || !definition.relationshipType) return [];
+  return counterpartIds(loc.selected.id, loc.relationships, definition);
 }
-function relationshipsForDefinition(definition: FieldDefinition) {
-  if (!selected) return [];
-  return relationshipsForField(selected.id, relationships, definition);
-}
-function relationshipDefinitions() {
-  return definitions().filter((candidate) => candidate.type === "relationship");
-}
-function eraRelationshipDefinition() {
-  return definitions().find(isEraRelationshipField) ?? null;
-}
-function chronologyDateDefinitions() {
-  return definitions().filter((candidate) => candidate.type === "date" && isChronologyDateKey(candidate.key));
-}
-function propertyDefinitions() {
-  return definitions().filter(
-    (candidate) =>
-      candidate.type !== "relationship" && !isChronologyDateKey(candidate.key) && !isMapsProviderField(candidate),
-  );
-}
-function otherRelationshipDefinitions() {
-  return relationshipDefinitions().filter(
-    (candidate) => !isEraRelationshipField(candidate) && candidate.key !== "profileChanges",
-  );
-}
-function groupedInspectorRelationships() {
-  return groupedRelationshipFields(
-    otherRelationshipDefinitions(),
-    modules.filter((module) => module.enabled !== false),
-    (field) => selectedRelationshipIds(field).length,
-    { sortByPopulated: false },
-  );
-}
-function relationshipGroupLinkCount(fields: FieldDefinition[]) {
-  return fields.reduce((total, definition) => total + selectedRelationshipIds(definition).length, 0);
-}
-function hasChronologySection() {
-  return Boolean(eraRelationshipDefinition()) || chronologyDateDefinitions().length > 0;
-}
-function hasCalendarEditorSection() {
-  return selected?.entity_type === "daena.timeline:calendar" && Boolean(projectInfo);
-}
-function hasDetailsSection() {
-  return propertyDefinitions().length > 0 || hasChronologySection() || hasCalendarEditorSection();
-}
-function relationshipLinkCount() {
-  return otherRelationshipDefinitions().reduce(
-    (total, definition) => total + selectedRelationshipIds(definition).length,
-    0,
-  );
-}
-function entityFieldsTabs(): EntityFieldsTab[] {
-  const tabs: EntityFieldsTab[] = [
-    { id: "relationships", label: $messages.inspector.relationships, count: relationshipLinkCount() },
-  ];
-  if (selected && (canEditLoreProfile(selected.entity_type) || isTimelineEventEntity(selected.entity_type))) {
-    tabs.push({ id: "profile", label: $messages.inspector.profile });
-  }
-  tabs.push({ id: "assets", label: $messages.inspector.assets, count: assets.length });
-  if (mapsEnabled()) tabs.push({ id: "maps", label: $messages.inspector.maps, count: mapLocations.length });
-  tabs.push({ id: "backlinks", label: $messages.inspector.backlinks, count: backlinkRelationships().length });
-  return tabs;
-}
-function openFieldsDialog(tab?: EntityFieldsTabId) {
-  const tabs = entityFieldsTabs();
-  const next = tab && tabs.some((candidate) => candidate.id === tab) ? tab : (tabs[0]?.id ?? "relationships");
-  fieldsDialogTab = next;
-  fieldsDialogOpen = true;
+function chronologyDateDefinitions(loc: LocationStore = focusedLocation()) {
+  return definitions(loc).filter((candidate) => candidate.type === "date" && isChronologyDateKey(candidate.key));
 }
 $effect(() => {
-  if (!selected) {
-    if (fieldsDialogOpen) fieldsDialogOpen = false;
+  if (!loc.selected) {
+    if (loc.fieldsDialogOpen) loc.fieldsDialogOpen = false;
     return;
   }
-  if (!fieldsDialogOpen) return;
-  const tabs = entityFieldsTabs();
-  if (!tabs.some((tab) => tab.id === fieldsDialogTab) && tabs[0]) fieldsDialogTab = tabs[0].id;
+  if (!loc.fieldsDialogOpen) return;
+  const tabs = locationActions(loc).inspector.entityFieldsTabs();
+  if (!tabs.some((tab) => tab.id === loc.fieldsDialogTab) && tabs[0]) loc.fieldsDialogTab = tabs[0].id;
 });
-const inspectorChronologyWarnings = $derived(
-  chronologyWarnings(
-    chronologyDateDefinitions().map((definition) => ({ label: definition.label, value: fields[definition.key] })),
-    eraContexts,
-    calendarDefinitions,
-  ),
-);
 async function loadEraContexts(eraIds: string[]): Promise<EraContext[]> {
   return eraContextCache.getMany(eraIds, {
     listFields: (entityId) => project.listFields(entityId),
     listRelationships: (entityId) => project.listRelationships(entityId),
     entityName: (entityId) => entities.find((entity) => entity.id === entityId)?.name ?? entityId,
   });
-}
-function hintDateCalendarsFromEras(contexts: EraContext[], persistDates = false) {
-  const calendarId = firstEraCalendarId(contexts);
-  if (!calendarId) return;
-  for (const definition of chronologyDateDefinitions()) {
-    const current = dateForField(definition.key);
-    if (current && !isGregorianCalendarId(current.calendar)) continue;
-    dateCalendarByField = { ...dateCalendarByField, [definition.key]: calendarId };
-    if (persistDates && current) {
-      fields = { ...fields, [definition.key]: serializeCalendarDate({ ...current, calendar: calendarId }) };
-      markEntryDirty({ fieldKey: definition.key });
-    }
-  }
 }
 function hintCreateDateCalendarsFromEras(contexts: EraContext[]) {
   const calendarId = firstEraCalendarId(contexts);
@@ -6942,42 +4588,6 @@ function hintCreateDateCalendarsFromEras(contexts: EraContext[]) {
     createDateCalendarByField = { ...createDateCalendarByField, [key]: calendarId };
     if (current) setCreateField(key, serializeCalendarDate({ ...current, calendar: calendarId }));
   }
-}
-function backlinkRelationships() {
-  if (!selected) return [];
-  const covered = coveredRelationshipIds(selected.id, relationships, otherRelationshipDefinitions());
-  return relationships.filter(
-    (relationship) => relationship.target_id === selected!.id && !covered.has(relationship.id),
-  );
-}
-function relationshipSourceName(relationship: Relationship) {
-  return entities.find((entity) => entity.id === relationship.source_id)?.name ?? relationship.source_id;
-}
-function definitionForRelationship(relationship: Relationship): FieldDefinition | null {
-  const manifests = modules.filter((module) => module.enabled).map((module) => module as unknown as ModuleManifest);
-  if (manifests.length === 0) {
-    const fallback = activeManifest();
-    if (fallback) manifests.push(fallback);
-  }
-  for (const manifest of manifests) {
-    for (const schema of manifest.schemas ?? []) {
-      const definition = schema.fields.find(
-        (field) =>
-          field.type === "relationship" &&
-          field.relationshipType === relationship.relationship_type &&
-          field.metadataFields !== undefined,
-      );
-      if (definition) return definition;
-    }
-  }
-  return null;
-}
-function relationshipOtherId(definition: FieldDefinition, relationship: Relationship) {
-  return counterpartId(selected?.id ?? "", relationship, definition) ?? relationship.target_id;
-}
-function relationshipTargetName(relationship: Relationship, definition?: FieldDefinition) {
-  const id = definition && selected ? relationshipOtherId(definition, relationship) : relationship.target_id;
-  return entities.find((entity) => entity.id === id)?.name ?? id;
 }
 function relationshipMetadataSummary(relationship: Relationship, definition: FieldDefinition | null) {
   let metadata: Record<string, unknown> = {};
@@ -7012,34 +4622,20 @@ function relationshipMetadataSummary(relationship: Relationship, definition: Fie
     })
     .join(" · ");
 }
-function openRelationshipMetadata(relationship: Relationship) {
-  metadataDialog = { relationship, definition: definitionForRelationship(relationship) };
-}
 async function saveRelationshipMetadata(relationship: Relationship, metadata: Record<string, unknown>) {
   const updated = await project.updateRelationship(relationship.id, metadata, {
     expectedRevision: relationship.revision,
   });
-  relationships = relationships.map((current) => (current.id === updated.id ? updated : current));
+  for (const store of locations.all()) {
+    if (store.loreWikiOpen) store.bumpCollectionRefresh();
+    if (store.relationships.some((row) => row.id === updated.id))
+      store.relationships = store.relationships.map((current) => (current.id === updated.id ? updated : current));
+  }
 }
-async function confirmRemoveRelationship(definition: FieldDefinition, relationship: Relationship) {
-  const target = relationshipTargetName(relationship, definition);
-  const label = inspectorFieldLabel(definition);
-  if (
-    !(await confirmDialog({
-      title: $ui("Remove {0}?", label),
-      message: $ui("{0} will be unlinked from {1}. The relationship can be recreated.", target, selected?.name ?? "this entry"),
-      confirmLabel: $ui("Remove"),
-      danger: true,
-    }))
-  )
-    return;
-  const otherId = relationshipOtherId(definition, relationship);
-  await updateRelationshipField(
-    definition,
-    selectedRelationshipIds(definition).filter((id) => id !== otherId),
-  );
-}
-function contextOwningRelationshipType(relationshipType: string): ModuleContext {
+function contextOwningRelationshipType(
+  relationshipType: string,
+  loc: LocationStore = focusedLocation(),
+): ModuleContext {
   const owner = manifestOwningRelationshipType(
     relationshipType,
     modules.filter((module) => module.enabled),
@@ -7049,9 +4645,9 @@ function contextOwningRelationshipType(relationshipType: string): ModuleContext 
       availableServices: enabledServices(),
     });
   }
-  return contextFor();
+  return contextFor(loc.section);
 }
-function contextOwningEntityType(entityType: string): ModuleContext {
+function contextOwningEntityType(entityType: string, loc: LocationStore = focusedLocation()): ModuleContext {
   const owner = modules.find(
     (module) =>
       module.enabled &&
@@ -7062,7 +4658,7 @@ function contextOwningEntityType(entityType: string): ModuleContext {
       availableServices: enabledServices(),
     });
   }
-  return contextFor();
+  return contextFor(loc.section);
 }
 async function createRelationshipTarget(definition: FieldDefinition, name: string): Promise<string | null> {
   const targetType = definition.targetEntityTypes?.[0];
@@ -7079,180 +4675,69 @@ async function createRelationshipTarget(definition: FieldDefinition, name: strin
     return null;
   }
 }
-async function updateRelationshipField(definition: FieldDefinition, targetIds: string[]) {
-  if (projectDiagnostics.length > 0) return;
-  if (!selected || !definition.relationshipType) return;
-  const desired = new Set(targetIds);
-  const current = relationshipsForDefinition(definition);
-  const currentIds = new Set(
-    current
-      .map((relationship) => counterpartId(selected!.id, relationship, definition))
-      .filter((id): id is string => Boolean(id)),
-  );
-  const toRemove = current.filter((relationship) => {
-    const otherId = counterpartId(selected!.id, relationship, definition);
-    return !otherId || !desired.has(otherId);
-  });
-  const toAdd = [...desired].filter((targetId) => !currentIds.has(targetId));
-  if (toRemove.length === 0 && toAdd.length === 0) return;
-  try {
-    const context = contextOwningRelationshipType(definition.relationshipType);
-    const removedIds = new Set<string>();
-    for (const relationship of toRemove) {
-      try {
-        await context.relationships.delete(relationship.id as UUID, relationship.relationship_type, {
-          expectedRevision: relationship.revision,
-        });
-        removedIds.add(relationship.id);
-      } catch (cause) {
-        if (classifyMutationError(cause).code === "relationship.missing") {
-          removedIds.add(relationship.id);
-          continue;
-        }
-        throw cause;
-      }
-    }
-    const created = [];
-    for (const otherId of toAdd) {
-      const endpoints = endpointsForCreate(selected!.id, otherId, definition);
-      const source = await project.getEntity(endpoints.sourceId);
-      const sourceRevision = source?.revision ?? "";
-      if (!sourceRevision) throw new Error($ui("The entity revision is unavailable. Reload the project and try again."));
-      if (source) upsertEntityInCache(source);
-      const createdRelationship = await context.relationships.create(
-        {
-          sourceId: endpoints.sourceId as UUID,
-          targetId: endpoints.targetId as UUID,
-          type: definition.relationshipType!,
-          metadata: defaultRelationshipMetadata(definition),
-        },
-        { expectedRevision: sourceRevision, requestId: crypto.randomUUID() },
-      );
-      created.push(toHostRelationship(createdRelationship));
-    }
-    relationships = [...relationships.filter((relationship) => !removedIds.has(relationship.id)), ...created];
-    await refreshAfterEntityMutation({ entityId: selected.id });
-    if (definition.relationshipType && isKinshipRelationshipType(definition.relationshipType)) {
-      bumpKinshipRefresh();
-    }
-    if (isEraRelationshipField(definition)) {
-      eraContextCache.invalidateMany(targetIds);
-      eraContexts = await loadEraContexts(targetIds);
-      hintDateCalendarsFromEras(eraContexts, true);
-    }
-    void refreshWritingAppearanceLabels();
-  } catch (cause) {
-    error = friendlyError(cause);
-  }
-}
 function canWriteAssets() {
-  return section === "lore" && (activeManifest()?.capabilities.includes("asset.write:self") ?? false);
+  return loc.section === "lore" && (activeManifest()?.capabilities.includes("asset.write:self") ?? false);
 }
-async function refreshSelectedAssets() {
-  if (!selected) {
-    assets = [];
-    return;
-  }
-  const namespaces = new Set(activeManifest()?.schemas.map((schema) => schema.namespace) ?? []);
-  assets = (await project.listAssets(selected.id)).filter((asset) => namespaces.has(asset.namespace));
-}
-async function attachAsset() {
-  if (projectDiagnostics.length > 0) return;
-  if (!selected) return;
+async function disableModule(id: string) {
+  if (shellNavigationBusy || projectTransitionBusy || closingWebviews) return false;
+  const affected = locations
+    .all()
+    .filter(
+      (store) =>
+        workspaceModuleId(store.section) === id ||
+        store.sandboxView?.plugin.id === id ||
+        store.hostView?.plugin.id === id,
+    );
+  shellNavigationBusy = true;
   try {
-    const selection = await project.pickFile();
-    const source = typeof selection === "string" ? selection : null;
-    if (!source) return;
-    const filename = source.split(/[\\/]/).pop() ?? "asset";
-    const asset = await project.registerAssetFile({
-      entity_id: selected.id,
-      namespace: primarySchemaNamespace(activeManifest()?.schemas, {
-        entityType: selected.entity_type,
-        fallback: activeModuleId(),
-      }),
-      source_path: source,
-      filename,
-      mime_type: mimeTypeFor(filename),
-    });
-    assets = [...assets, asset];
-  } catch (cause) {
-    error = friendlyError(cause);
-  }
-}
-function openAssetDialog(asset: Asset) {
-  if (projectDiagnostics.length > 0) return;
-  assetDialog = asset;
-}
-async function handleAssetSave(update: {
-  filename?: string;
-  role?: "attachment" | "profile";
-  referenceScope?: "entity" | "project";
-}) {
-  const current = assetDialog;
-  if (!current) return;
-  assetBusyId = current.id;
-  try {
-    await project.updateAssetMetadata(current.id, update, current.revision);
-    await refreshSelectedAssets();
-  } catch (cause) {
-    error = friendlyError(cause);
-    throw cause;
+    for (const store of affected) {
+      if (
+        !(await store.flushAutoSave()) ||
+        !(await store.canLeaveLanguageSection()) ||
+        !(await store.resolveDirtyMapSession())
+      )
+        return false;
+    }
+    return await locations.withConfirmedWebviews(
+      affected,
+      "The plugin stayed enabled because the last edits could not be confirmed.",
+      async () => {
+        // Keep the old manifests available for any queued shell edit until
+        // its save and the guarded removal have both succeeded.
+        const grants = adminPlugins?.find((plugin) => plugin.id === id)?.grantedCapabilities;
+        await project.disableModule(id);
+        try {
+          if (!(await locations.saveFrozenDrafts(affected)) || !(await pruneUnavailableShellTabs(id, affected)))
+            throw new Error("An editor still has pending changes.");
+        } catch (cause) {
+          try {
+            await project.enableModule(id, grants);
+          } catch (restoreError) {
+            throw new Error(
+              `Could not restore the plugin after tab cleanup failed. Keep the draft open. ${friendlyError(restoreError)}`,
+            );
+          }
+          error = `The plugin was re-enabled. ${friendlyError(cause)}`;
+          return false;
+        }
+        setAdminPluginEnabled(id, false);
+        modules = await project.listModuleManifests();
+        await reconcileModules();
+        return true;
+      },
+    );
   } finally {
-    assetBusyId = null;
+    shellNavigationBusy = false;
   }
 }
-async function handleAssetDelete() {
-  const current = assetDialog;
-  if (!current) return;
-  if (
-    !(await confirmDialog({
-      title: $ui("Delete {0}?", current.filename),
-      message: $ui("This file will be permanently removed from the project and the checkpoint. This cannot be undone."),
-      confirmLabel: $ui("Delete"),
-      danger: true,
-    }))
-  )
-    return;
-  assetBusyId = current.id;
-  try {
-    await project.deleteAsset(current.id, current.revision);
-    await refreshSelectedAssets();
-  } catch (cause) {
-    error = friendlyError(cause);
-    throw cause;
-  } finally {
-    assetBusyId = null;
+
+async function reconcileModules() {
+  for (const store of locations.all()) {
+    await store.refreshSelectedMapLocations();
+    await store.reconcileWorkspaceSection();
   }
 }
-async function handleAssetReplace() {
-  const current = assetDialog;
-  if (!current) return;
-  const selection = await project.pickFile();
-  const source = typeof selection === "string" ? selection : null;
-  if (!source) return;
-  const replacementName = source.split(/[\\/]/).pop() ?? "replacement";
-  if (
-    !(await confirmDialog({
-      title: $ui("Replace {0}?", current.filename),
-      message: $ui("Use {0} as the new content? The attachment name and metadata will stay unchanged.", replacementName),
-      confirmLabel: $ui("Replace"),
-    }))
-  )
-    return;
-  assetBusyId = current.id;
-  try {
-    await project.replaceAssetFile(current.id, source, mimeTypeFor(replacementName), current.revision);
-    await refreshSelectedAssets();
-    // refresh dialog with new revision
-    const refreshed = assets.find((a) => a.id === current.id) ?? null;
-    if (refreshed) assetDialog = refreshed;
-  } catch (cause) {
-    error = friendlyError(cause);
-    throw cause;
-  } finally {
-    assetBusyId = null;
-  }
-}
+
 async function toggleModule(id: ModuleId) {
   const installed = modules.find((module) => module.id === id);
   if (!installed) return;
@@ -7264,8 +4749,7 @@ async function toggleModule(id: ModuleId) {
       async (granted) => {
         await project.enableModule(id, granted);
         modules = await project.listModuleManifests();
-        await refreshSelectedMapLocations();
-        await reconcileWorkspaceSection();
+        await reconcileModules();
         await refreshAdmin();
       },
       installed.capabilities,
@@ -7273,15 +4757,10 @@ async function toggleModule(id: ModuleId) {
     return;
   }
   try {
-    if (id === "daena.maps" && !(await resolveDirtyMapSession())) return;
-    await project.disableModule(id);
-    modules = await project.listModuleManifests();
-    await refreshSelectedMapLocations();
-    await reconcileWorkspaceSection();
+    if (!(await disableModule(id))) return;
     await refreshAdmin();
     if (!selectedCreateOption()) selectedCreateKey = "";
     if (showCreateForm && !selectedCreateOption()) closeCreateForm();
-    pruneUnavailableShellTabs();
   } catch (cause) {
     error = friendlyError(cause);
   }
@@ -7324,34 +4803,34 @@ function setAdminPluginEnabled(id: string, enabled: boolean) {
     plugin.id === id ? { ...plugin, enabled, runtimeRunning: enabled ? plugin.runtimeRunning : false } : plugin,
   );
 }
-async function openSettings(nextSection: SettingsSection = "general") {
-  if (!(await flushAutoSave())) return;
-  if (showSettings && settingsSurface === "application" && settingsSection === nextSection) return;
-  if (!showSettings && section === "language" && !(await canLeaveLanguageSection())) return;
-  const departure = currentShellLocation();
-  if (showSettings && !(await beforeAdministrationNavigate())) return;
-  if (!(await leavePluginView())) return;
-  recordShellDeparture(departure);
-  showSettings = true;
-  settingsSurface = "application";
-  settingsSection = nextSection;
+async function openSettings(nextSection: SettingsSection = "general", loc: LocationStore = focusedLocation()) {
+  if (!(await loc.flushAutoSave())) return;
+  if (loc.showSettings && loc.settingsSurface === "application" && loc.settingsSection === nextSection) return;
+  if (!loc.showSettings && loc.section === "language" && !(await loc.canLeaveLanguageSection())) return;
+  const departure = loc.currentShellLocation();
+  if (loc.showSettings && !(await beforeAdministrationNavigate(null, loc))) return;
+  if (!(await loc.leavePluginView())) return;
+  recordShellDeparture(departure, loc);
+  loc.showSettings = true;
+  loc.settingsSurface = "application";
+  loc.settingsSection = nextSection;
   installSummary = null;
   deleteBackupPath = "";
   showProjectMenu = false;
 }
-async function openProjectCenter(nextSection: ProjectSection = "overview") {
-  if (!ready || !(await flushAutoSave())) return;
-  if (showSettings && settingsSurface === "project" && projectSection === nextSection) return;
-  if (!showSettings && section === "language" && !(await canLeaveLanguageSection())) return;
-  const departure = currentShellLocation();
+async function openProjectCenter(nextSection: ProjectSection = "overview", loc: LocationStore = focusedLocation()) {
+  if (!ready || !(await loc.flushAutoSave())) return;
+  if (loc.showSettings && loc.settingsSurface === "project" && loc.projectSection === nextSection) return;
+  if (!loc.showSettings && loc.section === "language" && !(await loc.canLeaveLanguageSection())) return;
+  const departure = loc.currentShellLocation();
   const wasEditingFields =
-    showSettings && settingsSurface === "project" && projectSection === "fields" && !!schemaPluginId;
-  if (showSettings && !(await beforeAdministrationNavigate(nextSection))) return;
-  if (!(await leavePluginView())) return;
-  recordShellDeparture(departure);
-  showSettings = true;
-  settingsSurface = "project";
-  projectSection = nextSection;
+    loc.showSettings && loc.settingsSurface === "project" && loc.projectSection === "fields" && !!schemaPluginId;
+  if (loc.showSettings && !(await beforeAdministrationNavigate(nextSection, loc))) return;
+  if (!(await loc.leavePluginView())) return;
+  recordShellDeparture(departure, loc);
+  loc.showSettings = true;
+  loc.settingsSurface = "project";
+  loc.projectSection = nextSection;
   installSummary = null;
   deleteBackupPath = "";
   showProjectMenu = false;
@@ -7369,7 +4848,7 @@ async function openProjectCenter(nextSection: ProjectSection = "overview") {
       await refreshModuleSchemaEditor(schemaPluginId);
     }
   }
-  if (nextSection === "advanced") {
+  if (nextSection === "ai") {
     showAiIndexMessage("");
     await refreshAiIndexStatus();
   }
@@ -7377,17 +4856,18 @@ async function openProjectCenter(nextSection: ProjectSection = "overview") {
 }
 function closeSettings() {
   recordCurrentShellLocation();
-  showSettings = false;
-  settingsSurface = "application";
-  settingsSection = "general";
-  projectSection = "overview";
+  loc.showSettings = false;
+  loc.settingsSurface = "application";
+  loc.settingsSection = "general";
+  loc.projectSection = "overview";
   statusCenterOpen = false;
 }
-function closeAdministrationTab() {
-  const kind = currentShellLocation().kind;
+function closeAdministrationTab(loc: LocationStore) {
+  const kind = loc.currentShellLocation().kind;
   const openCount = shellTabs.groups.reduce((count, group) => count + group.tabs.length, 0);
   if (openCount > 1 && (kind === "settings" || kind === "project")) {
-    void closeShellTab(activeTab(shellTabs).id);
+    const tab = locations.tab(loc);
+    if (tab) void closeShellTab(tab.id);
     return;
   }
   closeSettings();
@@ -7395,33 +4875,39 @@ function closeAdministrationTab() {
 function setSchemaEditorDirty(dirty: boolean) {
   schemaEditorDirty = dirty;
 }
-async function beforeSettingsNavigate(next: SettingsSection | null): Promise<boolean> {
-  if (next && next !== settingsSection) recordCurrentShellLocation();
+async function beforeSettingsNavigate(next: SettingsSection | null, loc: LocationStore): Promise<boolean> {
+  if (next && next !== loc.settingsSection) recordCurrentShellLocation(loc);
   return true;
 }
-async function beforeProjectNavigate(next: ProjectSection | null): Promise<boolean> {
-  if (projectSection === "fields" && next === "fields") return true;
-  if (projectSection === "fields") {
+async function beforeProjectNavigate(
+  next: ProjectSection | null,
+  loc: LocationStore = focusedLocation(),
+): Promise<boolean> {
+  if (loc.projectSection === "fields" && next === "fields") return true;
+  if (loc.projectSection === "fields") {
     if (!(await allowLeaveSchemaEditor())) return false;
     schemaEditorDirty = false;
   }
-  if (next && next !== projectSection) recordCurrentShellLocation();
+  if (next && next !== loc.projectSection) recordCurrentShellLocation(loc);
   return true;
 }
-async function beforeVisibleSettingsNavigate(next: SettingsSection | null): Promise<boolean> {
-  return beforeSettingsNavigate(next);
+async function beforeVisibleSettingsNavigate(next: SettingsSection | null, loc: LocationStore): Promise<boolean> {
+  return beforeSettingsNavigate(next, loc);
 }
-async function beforeVisibleProjectNavigate(next: ProjectSection | null): Promise<boolean> {
-  return beforeProjectNavigate(next);
+async function beforeVisibleProjectNavigate(next: ProjectSection | null, loc: LocationStore): Promise<boolean> {
+  return beforeProjectNavigate(next, loc);
 }
-async function beforeAdministrationNavigate(nextProjectSection: ProjectSection | null = null): Promise<boolean> {
-  if (!showSettings || settingsSurface === "application") return true;
-  return beforeProjectNavigate(nextProjectSection);
+async function beforeAdministrationNavigate(
+  nextProjectSection: ProjectSection | null = null,
+  loc: LocationStore = focusedLocation(),
+): Promise<boolean> {
+  if (!loc.showSettings || loc.settingsSurface === "application") return true;
+  return beforeProjectNavigate(nextProjectSection, loc);
 }
 /** Close settings from outside SettingsView (rail, plugin open, etc.). */
-async function dismissSettings(): Promise<boolean> {
-  if (!(await beforeAdministrationNavigate())) return false;
-  showSettings = false;
+async function dismissSettings(loc: LocationStore = focusedLocation()): Promise<boolean> {
+  if (!(await beforeAdministrationNavigate(null, loc))) return false;
+  loc.showSettings = false;
   return true;
 }
 async function refreshModuleSchemaEditor(moduleId: string) {
@@ -7489,7 +4975,7 @@ async function reassignSchemaEntities(fromTypeId: string, toTypeId: string) {
     offset += page.items.length;
   }
   await refreshSchemaEntityCounts();
-  bumpCollectionRefresh();
+  for (const store of locations.all()) store.bumpCollectionRefresh();
   if (moved > 0) {
     moduleSchemaMessageIsError = false;
     moduleSchemaMessage = $ui("Reassigned {0} {1} to the chosen type.", moved, moved === 1 ? "entity" : "entities");
@@ -7602,7 +5088,7 @@ async function saveModuleSchemaOverlay(overlay: ModuleSchemaOverlay, options?: {
   }
 }
 $effect(() => {
-  if (!showSettings || settingsSurface !== "project" || projectSection !== "extensions" || !ready) return;
+  if (!loc.showSettings || loc.settingsSurface !== "project" || loc.projectSection !== "extensions" || !ready) return;
   void refreshAdmin();
 });
 async function installFromPicker() {
@@ -7793,7 +5279,7 @@ async function retryPlugin(plugin: PluginAdminEntry) {
   try {
     await project.retryPlugin(plugin.id);
     modules = await project.listModuleManifests();
-    await reconcileWorkspaceSection();
+    await reconcileModules();
     await refreshAdmin();
     error = $ui("Retried {0}.", $manifestText(plugin.id, "module", plugin.id, plugin.name));
   } catch (cause) {
@@ -7831,8 +5317,7 @@ async function togglePluginEnabled(plugin: PluginAdminEntry) {
         try {
           await project.enableModule(plugin.id, granted);
           modules = await project.listModuleManifests();
-          await refreshSelectedMapLocations();
-          await reconcileWorkspaceSection();
+          await reconcileModules();
           await refreshAdmin();
         } finally {
           pluginActionId = null;
@@ -7844,16 +5329,8 @@ async function togglePluginEnabled(plugin: PluginAdminEntry) {
   }
   pluginActionId = plugin.id;
   try {
-    if (plugin.id === "daena.maps" && !(await resolveDirtyMapSession())) return;
-    await project.disableModule(plugin.id);
-    modules = await project.listModuleManifests();
-    await refreshSelectedMapLocations();
-    await reconcileWorkspaceSection();
-    setAdminPluginEnabled(plugin.id, false);
+    if (!(await disableModule(plugin.id))) return;
     await refreshAdmin();
-    if (hostView?.plugin.id === plugin.id) hostView = null;
-    if (sandboxView?.plugin.id === plugin.id) sandboxView = null;
-    pruneUnavailableShellTabs();
   } catch (cause) {
     error = friendlyError(cause);
   } finally {
@@ -7879,75 +5356,46 @@ async function reviewPluginCapabilities(plugin: PluginAdminEntry) {
     plugin.grantedCapabilities,
   );
 }
-function clearSelection() {
-  cancelAutoSave();
-  cancelDateFieldDirty();
-  editorFullscreen = false;
-  hasUnsavedChanges = false;
-  selected = null;
-  selectedLoading = false;
-  selectedLoadError = "";
-  documentBody = "";
-  fields = {};
-  relationships = [];
-  eraContexts = [];
-  createEraContexts = [];
-  metadataDialog = null;
-  assets = [];
-  savedAt = "";
-  saveError = "";
-  loadedDocumentRevision = "";
-  loadedFieldRevisions = {};
-  loadedStructuredFieldKeys = new Set();
-  documentConflict = null;
-  conflictDiskBody = "";
-  projectDiagnostics = [];
-  showCreateForm = false;
-}
 function resetProjectSessionState() {
+  dismissLifecycleToast();
+  archiveFocus = null;
   try {
     revokeAllResolvedAssetUrls();
   } catch {}
   calendarCache.invalidate();
   eraContextCache.clear();
-  selectedLoadToken += 1;
-  closeAiFieldFill();
-  closeAiRewrite();
-  clearSelection();
-  shellTabs = freshShellTabs();
+  // A new project can reuse the same group ids, but never its previous editors.
+  locations.destroy();
+  closingWebviews = false;
+  createEraContexts = [];
+  projectDiagnostics = [];
+  locations.install(freshShellTabs());
+  webviewPool = emptyWebviewPool;
+  previousShown = [];
+  languageCreatedState.clear();
   shellNavigationBusy = false;
-  collectionScrollBySection = {};
-  pendingCollectionScroll = null;
-  collectionQueryRestoring = false;
-  projectHomeOpen = true;
+  createOwner = null;
+  entityEditDialog = null;
+  loc.resetProjectWorkbench();
+  loc.projectHomeOpen = true;
   showExternalImport = false;
   projectInfo = null;
   rememberProjectTheme(null);
   projectStatusEpoch += 1;
   modules = [];
   adminPlugins = null;
-  hostView = null;
-  sandboxView = null;
+  loc.hostView = null;
+  loc.sandboxView = null;
   gitStatus = null;
-  mapSaveStates = {};
-  mapsEditorKey = "welcome";
-  mapReloadCounter = 0;
-  mapRecoveryBusy = false;
-  mapFocusLinkId = null;
-  mapFocusFeatureId = null;
-  mapSelection = null;
-  mapPickPending = null;
-  mapReconcileNotice = "";
-  mapPickNotice = "";
+  loc.resetMapEditorSession();
   searchMatches = null;
   globalQuery = "";
   quickOpenOpen = false;
   quickOpenSearchLoading = false;
-  collectionQuery.textSearch = "";
-  showSettings = false;
-  settingsSurface = "application";
-  settingsSection = "general";
-  projectSection = "overview";
+  loc.showSettings = false;
+  loc.settingsSurface = "application";
+  loc.settingsSection = "general";
+  loc.projectSection = "overview";
   statusCenterOpen = false;
   showCreateForm = false;
   createDialogView = "templates";
@@ -7969,14 +5417,14 @@ function resetProjectSessionState() {
 }
 async function openExternalImport() {
   showProjectMenu = false;
-  if (!(await flushAutoSave())) return;
+  if (!(await loc.flushAutoSave())) return;
   showExternalImport = true;
 }
 async function seedExample() {
   try {
-    if (!(await flushAutoSave())) return;
+    if (!(await loc.flushAutoSave())) return;
     await project.seedExample();
-    clearSelection();
+    loc.clearSelection();
     await loadEntities();
     await ensureCalendarCache(true);
     modules = await project.listModuleManifests();
@@ -8000,20 +5448,52 @@ async function rebuildSearchIndex() {
     if (request === searchRequest) throw new Error(friendlyError(cause));
   }
 }
+async function reviewDuringCreation() {
+  const view = createDialogView;
+  const details = createMoreDetailsOpen;
+  await importPortableCheckpoint();
+  // Choosing portable files remounts the project and replaces the owning pane.
+  // The form values are shell state and remain available in the new pane.
+  if (!showCreateForm && ready && selectedCreateOption()) {
+    createOwner = focusedLocation();
+    createDialogView = view;
+    createMoreDetailsOpen = details;
+    showCreateForm = true;
+  }
+}
+
 async function importPortableCheckpoint() {
-  if (!(await canLeaveLanguageSection())) return;
-  await runProjectTransition($ui("Importing checkpoint…"), async () => {
-    if (!(await flushAutoSave())) return;
-    if (!(await leavePluginView({ closeWebviews: true }))) return;
-    await project.importCheckpoint();
-    persistShellTabs();
-    resetProjectSessionState();
-    await finishOpening();
+  if (projectTransitionBusy || shellNavigationBusy || savingDraftsForReview) return;
+  statusCenterOpen = false;
+  savingDraftsForReview = true;
+  try {
+    if (!(await prepareProjectClose())) return;
+  } finally {
+    savingDraftsForReview = false;
+  }
+  await runProjectTransition($ui("Comparing checkpoint files…"), async () => {
+    const review = await project.reviewCheckpoint();
+    const choice = await new Promise<CheckpointChoice | null>((choose) => {
+      checkpointPrompt = { review, choose };
+    });
+    checkpointPrompt = null;
+    if (!choice) return;
+    if (!locations.draftsClean()) throw new Error($ui("New edits arrived. Save them and review the files again."));
+    projectTransitionMessage = $ui("Preserving both project versions…");
+    const [archive, warning] = await project.resolveCheckpoint(review.token, choice);
     projectDiagnostics = [];
+    if (choice === "external") {
+      resetProjectSessionState();
+      await finishOpening();
+    } else {
+      await refreshProjectStatus();
+    }
+    const message = `Both project versions were saved in ${archive}`;
+    error = warning ? `${message}. Project refresh needs attention. ${warning}` : message;
   });
 }
 async function createPortableBackup() {
-  if (!(await flushAutoSave())) throw new Error($ui("Save the current draft before creating a backup."));
+  if (!(await locations.flushDrafts())) throw new Error($ui("Save all drafts before creating a backup."));
   return project.backup();
 }
 async function exportMarkdownProject() {
@@ -8025,7 +5505,7 @@ async function exportMarkdownProject() {
     if (!destination) return;
     let output = "";
     await runProjectTransition($ui("Exporting Markdown…"), async () => {
-      if (!(await flushAutoSave())) return;
+      if (!(await locations.flushDrafts())) throw new Error($ui("Save all drafts before exporting Markdown."));
       output = await project.exportMarkdown(destination);
     });
     if (output) error = $ui("Markdown export written to {0}", output);
@@ -8034,19 +5514,21 @@ async function exportMarkdownProject() {
   }
 }
 async function createRecoveryBackup() {
-  if (!(await flushAutoSave())) throw new Error($ui("Save the current draft before creating a recovery backup."));
+  if (!(await locations.flushDrafts())) throw new Error($ui("Save all drafts before creating a recovery backup."));
   return project.recoveryBackup();
 }
 async function restoreRecoveryBackup(path: string) {
-  if (!(await canLeaveLanguageSection())) return;
+  if (projectTransitionBusy) return false;
+  if (!(await prepareProjectClose())) return false;
+  let restored = false;
   await runProjectTransition($ui("Restoring recovery backup…"), async () => {
-    if (!(await flushAutoSave())) return;
-    if (!(await leavePluginView({ closeWebviews: true }))) return;
-    await project.restoreRecoveryBackup(path);
-    persistShellTabs();
+    const warning = await project.restoreRecoveryBackup(path);
     resetProjectSessionState();
     await finishOpening();
+    restored = true;
+    if (warning) error = warning;
   });
+  return restored;
 }
 $effect(() => {
   const term = globalQuery.trim();
@@ -8073,6 +5555,7 @@ $effect(() => {
     });
 });
 onMount(() => {
+  const stopObservingDialogs = observeModalDialogs(document.body, (open) => (renderedModalOpen = open));
   void appVersion().then((v) => (displayVersion = v));
   void loadRecentProjects();
   void closeNativePluginWebviews();
@@ -8083,13 +5566,12 @@ onMount(() => {
   themeMedia.addEventListener("change", handleSystemThemeChange);
   const handleBeforeUnload = (event: BeforeUnloadEvent) => {
     persistShellTabs();
-    editorRef?.flushPendingChanges();
-    if (!hasUnsavedChanges) return;
+    if (!locations.hasPendingChanges()) return;
     event.preventDefault();
     event.returnValue = "";
   };
   const handleHistoryKey = (event: KeyboardEvent) => {
-    if (!ready || !event.altKey || event.metaKey || event.ctrlKey || event.shiftKey) return;
+    if (!ready || modalOverlayOpen || !event.altKey || event.metaKey || event.ctrlKey || event.shiftKey) return;
     if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
     // In a text field or editor, Alt+arrows move the caret by word.
     if (
@@ -8107,10 +5589,15 @@ onMount(() => {
     if (key === "k") {
       event.preventDefault();
       runShellShortcut("quick-open");
-    } else if (key === "n" && !quickOpenOpen && !showCreateForm && !entityEditDialog && !showExternalImport) {
+    } else if (key === "n") {
       event.preventDefault();
       runShellShortcut("create");
     }
+  };
+  const handleGroupKey = (event: KeyboardEvent) => {
+    const shortcut = captureTabGroupShortcut(event, isMac());
+    if (shortcut === null) return;
+    runShellShortcut(shortcut);
   };
   const handleTabKey = (event: KeyboardEvent) => {
     const shortcut = tabShortcutForKey(event, isMac());
@@ -8120,19 +5607,24 @@ onMount(() => {
   };
   const handleWritingFullscreenKey = (event: KeyboardEvent) => {
     // Escape with focus in the shell. Inside the webview, its editor reports the change itself.
-    if (event.key === "Escape") exitWritingFullscreen();
-  };
-  const handleWorkbenchResize = () => {
-    workbenchViewportWidth = window.innerWidth;
-    if (restoredWorkspacePaneDimensions)
-      restoredWorkspacePaneDimensions = { ...restoredWorkspacePaneDimensions, viewportWidth: window.innerWidth };
+    if (event.key === "Escape") loc.exitWritingFullscreen();
   };
   window.addEventListener("beforeunload", handleBeforeUnload);
   window.addEventListener("keydown", handleHistoryKey);
   window.addEventListener("keydown", handleQuickOpenKey);
+  window.addEventListener("keydown", handleGroupKey, true);
+  const handleShellPointer = () => {
+    const now = Date.now();
+    if (webviewFocus.shellPointer(now)) {
+      // Supersede a command already in transit to the native host.
+      void project.focusTabGroup(undefined, now).catch((cause) => {
+        error = friendlyError(cause);
+      });
+    }
+  };
+  window.addEventListener("pointerdown", handleShellPointer, true);
   window.addEventListener("keydown", handleTabKey);
   window.addEventListener("keydown", handleWritingFullscreenKey);
-  window.addEventListener("resize", handleWorkbenchResize);
   let closeListenerDisposed = false;
   let unlistenWindowClose: (() => void) | undefined;
   // Close handshake with the native side (src-tauri/src/app_close.rs). Checked against tauri 2.11.6 and
@@ -8147,8 +5639,8 @@ onMount(() => {
   //   It does not reach Rust.
   // So the handler always prevents the default. Its first await acknowledges the request (appCloseAck), which
   // disarms the native fallback timer. The shell then answers with appCloseConfirm (close now) or appCloseCancel
-  // (keep open). A shell that never acknowledges is closed by the fallback after 8 s. Once acknowledged, a
-  // request waits for the shell's answer, so a leave dialog left open is never overtaken by the timer.
+  // (keep open). A silent shell gets a native choice after 8 s. Once acknowledged, only an additional
+  // close request after the grace period can offer that choice. A timer cannot overtake a leave dialog.
   let closeDecisionPending = false;
   void getCurrentWindow()
     .onCloseRequested(async (event) => {
@@ -8163,22 +5655,13 @@ onMount(() => {
           await project.appCloseConfirm();
           return;
         }
-        if (!(await flushAutoSave())) {
-          error = $ui("The window stayed open because the current draft could not be saved.");
+        if (!(await prepareProjectClose())) {
           await keepWindowOpen();
           return;
         }
-        if (!(await canLeaveLanguageSection())) {
-          await keepWindowOpen();
-          return;
-        }
-        if (!(await leavePluginView({ closeWebviews: true }))) {
-          await keepWindowOpen();
-          return;
-        }
-        persistShellTabs();
         await project.appCloseConfirm();
       } catch (cause) {
+        closingWebviews = false;
         error = $ui("The window stayed open because closing failed: {0}", friendlyError(cause));
         await keepWindowOpen();
       } finally {
@@ -8191,7 +5674,9 @@ onMount(() => {
     })
     .catch(() => {});
   let unlisten: (() => void) | undefined;
-  void listen<string[]>("project-portable-files-changed", (event) => handlePortableFilesChanged(event.payload))
+  void listen<[string, string[]]>("project-portable-files-changed", ({ payload: [root, paths] }) => {
+    if (projectInfo?.root === root) handlePortableFilesChanged(paths);
+  })
     .then((cleanup) => {
       unlisten = cleanup;
     })
@@ -8205,102 +5690,20 @@ onMount(() => {
     })
     .catch(() => {});
   let unlistenMaps: (() => void) | undefined;
-  void listen<{ mapEntityId: string; linkId?: string }>("maps-navigation", async (event) => {
-    try {
-      let map = entities.find((entity) => entity.id === event.payload.mapEntityId && !entity.deleted) ?? null;
-      if (!map) {
-        const loaded = await project.getEntity(event.payload.mapEntityId);
-        if (loaded && !loaded.deleted) {
-          upsertEntityInCache(loaded);
-          map = loaded;
-        }
-      }
-      const item = mapsNavigationItem();
-      if (!map || !item) throw new Error($ui("map-unavailable: enable the Maps module to open this location"));
-      if (!(await flushAutoSave())) return;
-      if (!(await canLeaveLanguageSection())) return;
-      const departure = currentShellLocation();
-      if (!(await leavePluginView())) return;
-      selected = map;
-      mapsEditorKey = map.id;
-      await loadSelectedState(map);
-      await openPluginView(item, departure);
-      const linkId = event.payload.linkId ?? null;
-      // openPluginView clears focus; also re-assert when already on the same map so
-      // the vector editor retries focus after pins load.
-      mapFocusLinkId = null;
-      mapFocusFeatureId = null;
-      await tick();
-      mapFocusLinkId = linkId;
-    } catch (cause) {
-      error = friendlyError(cause);
-    }
-  })
+  void listen<{ mapEntityId: string; linkId?: string; pluginId?: string; instanceId?: string | null }>(
+    "maps-navigation",
+    (event) => {
+      const store = event.payload.instanceId == null ? focusedLocation() : focusWebview(event.payload);
+      if (store) void mapNavigationDestination(store, event.payload.mapEntityId)?.handleMapsNavigation(event.payload);
+    },
+  )
     .then((cleanup) => {
       unlistenMaps = cleanup;
     })
     .catch(() => {});
   let unlistenMapsState: (() => void) | undefined;
   void listen<{ mapEntityId: string; status: string; detail: unknown; instanceId?: unknown }>("maps-state", (event) => {
-    if (foreignWebviewInstance(event.payload)) return;
-    const { mapEntityId, status, detail } = event.payload;
-    if (status === "fullscreen") {
-      const enabled = typeof detail === "object" && detail !== null && "enabled" in detail && detail.enabled === true;
-      editorFullscreen = enabled;
-      return;
-    }
-    if (status === "back") {
-      editorFullscreen = false;
-      void closePluginView();
-      return;
-    }
-    if (mapEntityId) mapSaveStates[mapEntityId] = { status, detail };
-    if (status === "saved" && mapEntityId) {
-      void refreshAfterEntityMutation({ entityId: mapEntityId }).then(() => {
-        const map = entities.find((entity) => entity.id === mapEntityId && !entity.deleted);
-        if (map) {
-          selected = map;
-          void loadSelectedState(map).catch(() => {});
-        }
-      });
-    }
-    if (status === "reconcile") {
-      const reconcileDetail = detail as { unresolved?: unknown } | null;
-      const unresolved = Array.isArray(reconcileDetail?.unresolved) ? reconcileDetail.unresolved.length : 0;
-      mapReconcileNotice =
-        unresolved > 0
-          ? $ui("{0} link{1} on this map are unresolved — the features they pointed to were removed or renumbered.", unresolved, unresolved === 1 ? "" : $ui("s"))
-          : "";
-      if (selected && mapLocations.length > 0)
-        void project
-          .listMapLocations(selected.id)
-          .then((locations) => {
-            mapLocations = locations;
-          })
-          .catch(() => {});
-    }
-    if (status === "pick-complete") {
-      const pickDetail = detail as { anchor?: unknown } | null;
-      void applyMapPick(pickDetail?.anchor ?? null);
-    }
-    if (status === "pick-cancelled") {
-      mapPickPending = null;
-      mapPickNotice = "";
-    }
-    if (status === "open-entity") {
-      const openDetail = detail as { entityId?: string } | null;
-      if (openDetail?.entityId) void openMapEntityFromLink(openDetail.entityId);
-    }
-    if (status === "linked") {
-      void refreshAfterEntityMutation(mapEntityId ? { entityId: mapEntityId } : undefined);
-      if (selected)
-        void project
-          .listMapLocations(selected.id)
-          .then((locations) => {
-            mapLocations = locations;
-          })
-          .catch(() => {});
-    }
+    locations.forWebview(shownWebviews, "daena.maps", event.payload)?.handleMapsState(event.payload);
   })
     .then((cleanup) => {
       unlistenMapsState = cleanup;
@@ -8308,72 +5711,556 @@ onMount(() => {
     .catch(() => {});
   let unlistenMapsSelection: (() => void) | undefined;
   void listen<{ mapEntityId: string; anchor: unknown; instanceId?: unknown }>("maps-selection", (event) => {
-    if (foreignWebviewInstance(event.payload)) return;
-    if (event.payload.mapEntityId === currentMapId()) mapSelection = event.payload.anchor;
+    locations.forWebview(shownWebviews, "daena.maps", event.payload)?.handleMapsSelection(event.payload);
   })
     .then((cleanup) => {
       unlistenMapsSelection = cleanup;
     })
     .catch(() => {});
+  type WebviewStatePayload = { instanceId?: string | null };
   let unlistenLanguageState: (() => void) | undefined;
-  void listen<unknown>("language-state", (event) => {
-    if (foreignWebviewInstance(event.payload)) return;
+  void listen<WebviewStatePayload>("language-state", (event) => {
+    const store = locations.forWebview(shownWebviews, LANGUAGE_PLUGIN_ID, event.payload);
+    if (!store) {
+      noteHiddenWebviewReady(LANGUAGE_PLUGIN_ID, event.payload);
+      return;
+    }
     const message = parseLanguageStateEvent(event.payload);
-    if (message) handleLanguageStateEvent(message);
+    if (message?.kind === "export-lexicon") void exportSelectedLexicon(store, message.entityId);
+    else if (message) store.handleLanguageStateEvent(message, event.payload.instanceId ?? null);
   })
     .then((cleanup) => {
       unlistenLanguageState = cleanup;
     })
     .catch(() => {});
+  let unlistenWebviewFocus: (() => void) | undefined;
+  void listen<unknown>("plugin-webview-focus", (event) => {
+    webviewFocus.handle(event.payload, shellNavigationBusy);
+  })
+    .then((cleanup) => {
+      unlistenWebviewFocus = cleanup;
+    })
+    .catch(() => {});
+  let unlistenWebviewShown: (() => void) | undefined;
+  void listen<WebviewInstanceRef>("plugin-webview-shown", (event) => webviewFocus.shown(event.payload))
+    .then((cleanup) => {
+      unlistenWebviewShown = cleanup;
+    })
+    .catch(() => {});
+  let unlistenGraphEntity: (() => void) | undefined;
+  void listen<unknown>("lore-open-entity", (event) => void openGraphEntity(event.payload))
+    .then((cleanup) => {
+      unlistenGraphEntity = cleanup;
+    })
+    .catch(() => {});
   let unlistenShellShortcut: (() => void) | undefined;
   void listen<unknown>("shell-shortcut", (event) => {
-    if (isTabShortcut(event.payload)) runShellShortcut(event.payload);
+    if (isTabShortcut(event.payload)) return runShellShortcut(event.payload);
+    const { shortcut, instanceId } = (event.payload ?? {}) as { shortcut?: unknown; instanceId?: unknown };
+    if (
+      (isTabShortcut(shortcut) || isHistoryShortcut(shortcut)) &&
+      (instanceId === null || focusWebview(event.payload))
+    )
+      runShellShortcut(shortcut);
   })
     .then((cleanup) => {
       unlistenShellShortcut = cleanup;
     })
     .catch(() => {});
   let unlistenWritingState: (() => void) | undefined;
-  void listen<unknown>("writing-state", (event) => {
-    if (foreignWebviewInstance(event.payload)) return;
+  void listen<WebviewStatePayload>("writing-state", (event) => {
+    const store = locations.forWebview(shownWebviews, WRITING_PLUGIN_ID, event.payload);
+    if (!store) {
+      noteHiddenWebviewReady(WRITING_PLUGIN_ID, event.payload);
+      return;
+    }
     const message = parseWritingStateEvent(event.payload);
-    if (message) handleWritingStateEvent(message);
+    if (message) store.handleWritingStateEvent(message, event.payload.instanceId ?? null);
   })
     .then((cleanup) => {
       unlistenWritingState = cleanup;
     })
     .catch(() => {});
   return () => {
+    stopObservingDialogs();
     themeMedia.removeEventListener("change", handleSystemThemeChange);
     closeListenerDisposed = true;
     unlistenWindowClose?.();
     window.removeEventListener("beforeunload", handleBeforeUnload);
     window.removeEventListener("keydown", handleHistoryKey);
     window.removeEventListener("keydown", handleQuickOpenKey);
+    window.removeEventListener("keydown", handleGroupKey, true);
     window.removeEventListener("keydown", handleTabKey);
     window.removeEventListener("keydown", handleWritingFullscreenKey);
-    window.removeEventListener("resize", handleWorkbenchResize);
-    cancelAutoSave();
+    locations.destroy();
     if (aiModelsMessageTimer !== null) window.clearTimeout(aiModelsMessageTimer);
     unlisten?.();
     unlistenCheckpointExport?.();
-    if (aiRequestId) void project.aiCancelText(aiRequestId).catch(() => {});
-    if (aiFieldFillRequestId) void project.aiCancelText(aiFieldFillRequestId).catch(() => {});
-    clearAiStreamListener();
-    clearAiFieldListener();
     unlistenMaps?.();
     unlistenMapsState?.();
     unlistenMapsSelection?.();
     unlistenLanguageState?.();
+    window.removeEventListener("pointerdown", handleShellPointer, true);
+    webviewFocus.cancelShortcut();
+    unlistenWebviewFocus?.();
+    unlistenWebviewShown?.();
     unlistenShellShortcut?.();
+    unlistenGraphEntity?.();
     unlistenWritingState?.();
   };
 });
+
+function cacheCreatedMap(map: Entity) {
+  entities = [...entities.filter((entity) => entity.id !== map.id), map];
+  savedMapsCache = null;
+}
+
+async function reloadCurrentSchema() {
+  moduleSchemaSaveRequestId = null;
+  if (schemaPluginId) await refreshModuleSchemaEditor(schemaPluginId);
+}
+
+async function fetchCurrentSchema() {
+  if (!schemaPluginId) throw new Error("No plugin selected.");
+  const editor = await project.loadModuleSchemaEditor(schemaPluginId);
+  return { overlay: editor.overlay, revision: editor.revision };
+}
+
+function adoptSchemaRevision(revision: string) {
+  moduleSchemaContentRevision = revision;
+  moduleSchemaConflict = false;
+  moduleSchemaMessage = "Draft kept on the current revision. Save to reapply.";
+}
+
+// Only the shell owns navigation, project-wide settings and the webview pool.
+// Keep callbacks stable and pass changing values as reactive props.
+function locationActions(loc: LocationStore) {
+  function selectedCalendarId(key: string): string {
+    return calendarIdForStoredDate(loc.dateForField(key), loc.dateCalendarByField[key]);
+  }
+  function definitionForDateField(key: string): CalendarDefinition | null {
+    return calendarDefinitionForId(selectedCalendarId(key));
+  }
+
+  function suggestionDisplayValue(key: string, suggestion: AiFieldSuggestion) {
+    const definition = definitions(loc).find((candidate) => candidate.key === key);
+    if (definition?.type !== "relationship" || !Array.isArray(suggestion.value))
+      return fieldDisplayValue(suggestion.value);
+    const names = new Map(entities.map((entity) => [entity.id, entity.name]));
+    return suggestion.value.map((id) => names.get(String(id)) ?? String(id)).join(", ");
+  }
+  function relationshipRowTitle(relationship: Relationship, definition: FieldDefinition) {
+    const otherId = relationshipOtherId(definition, relationship);
+    if (relationship.relationship_type === WRITING_FEATURES && loc.writingAppearanceLabels[otherId]) {
+      return loc.writingAppearanceLabels[otherId];
+    }
+    return relationshipTargetName(relationship, definition);
+  }
+
+  function relationshipDefinitions() {
+    return definitions(loc).filter((candidate) => candidate.type === "relationship");
+  }
+  function eraRelationshipDefinition() {
+    return definitions(loc).find(isEraRelationshipField) ?? null;
+  }
+  function propertyDefinitions() {
+    return definitions(loc).filter(
+      (candidate) =>
+        candidate.type !== "relationship" && !isChronologyDateKey(candidate.key) && !isMapsProviderField(candidate),
+    );
+  }
+  function otherRelationshipDefinitions() {
+    return relationshipDefinitions().filter(
+      (candidate) => !isEraRelationshipField(candidate) && candidate.key !== "profileChanges",
+    );
+  }
+  function groupedInspectorRelationships() {
+    return groupedRelationshipFields(
+      otherRelationshipDefinitions(),
+      modules.filter((module) => module.enabled !== false),
+      (field) => selectedRelationshipIds(field, loc).length,
+      { sortByPopulated: false },
+    );
+  }
+  function relationshipGroupLinkCount(fields: FieldDefinition[]) {
+    return fields.reduce((total, definition) => total + selectedRelationshipIds(definition, loc).length, 0);
+  }
+  function hasChronologySection() {
+    return Boolean(eraRelationshipDefinition()) || chronologyDateDefinitions(loc).length > 0;
+  }
+  function hasCalendarEditorSection() {
+    return loc.selected?.entity_type === "daena.timeline:calendar" && Boolean(projectInfo);
+  }
+  function hasDetailsSection() {
+    return propertyDefinitions().length > 0 || hasChronologySection() || hasCalendarEditorSection();
+  }
+  function relationshipLinkCount() {
+    return otherRelationshipDefinitions().reduce(
+      (total, definition) => total + selectedRelationshipIds(definition, loc).length,
+      0,
+    );
+  }
+  function entityFieldsTabs(): EntityFieldsTab[] {
+    const tabs: EntityFieldsTab[] = [{ id: "relationships", label: "Relationships", count: relationshipLinkCount() }];
+    if (
+      loc.selected &&
+      (canEditLoreProfile(loc.selected.entity_type) || isTimelineEventEntity(loc.selected.entity_type))
+    ) {
+      tabs.push({ id: "profile", label: "Profile" });
+    }
+    tabs.push({ id: "assets", label: "Assets", count: loc.assets.length });
+    if (mapsEnabled())
+      tabs.push({
+        id: "maps",
+        label: "Maps",
+        count: loc.mapLocations.filter((location) => location.resolution !== "unresolved").length,
+      });
+    tabs.push({ id: "backlinks", label: "Backlinks", count: backlinkRelationships().length });
+    return tabs;
+  }
+  function openFieldsDialog(tab?: EntityFieldsTabId) {
+    const tabs = entityFieldsTabs();
+    const next = tab && tabs.some((candidate) => candidate.id === tab) ? tab : (tabs[0]?.id ?? "relationships");
+    loc.fieldsDialogTab = next;
+    loc.fieldsDialogOpen = true;
+  }
+  function backlinkRelationships() {
+    if (!loc.selected) return [];
+    const covered = coveredRelationshipIds(loc.selected.id, loc.relationships, otherRelationshipDefinitions());
+    return loc.relationships.filter(
+      (relationship) => relationship.target_id === loc.selected!.id && !covered.has(relationship.id),
+    );
+  }
+  function relationshipSourceName(relationship: Relationship) {
+    return referenceLabel(loc.referenceEntities, relationship.source_id);
+  }
+  function definitionForRelationship(relationship: Relationship): FieldDefinition | null {
+    const manifests = modules.filter((module) => module.enabled).map((module) => module as unknown as ModuleManifest);
+    if (manifests.length === 0) {
+      const fallback = manifestForWorkspaceSection(loc.section);
+      if (fallback) manifests.push(fallback);
+    }
+    for (const manifest of manifests) {
+      for (const schema of manifest.schemas ?? []) {
+        const definition = schema.fields.find(
+          (field) =>
+            field.type === "relationship" &&
+            field.relationshipType === relationship.relationship_type &&
+            field.metadataFields !== undefined,
+        );
+        if (definition) return definition;
+      }
+    }
+    return null;
+  }
+  function relationshipOtherId(definition: FieldDefinition, relationship: Relationship) {
+    return counterpartId(loc.selected?.id ?? "", relationship, definition) ?? relationship.target_id;
+  }
+  function relationshipTargetName(relationship: Relationship, definition?: FieldDefinition) {
+    const id = definition && loc.selected ? relationshipOtherId(definition, relationship) : relationship.target_id;
+    return referenceLabel(loc.referenceEntities, id);
+  }
+  function openRelationshipMetadata(relationship: Relationship) {
+    loc.metadataDialog = { relationship, definition: definitionForRelationship(relationship) };
+  }
+  async function confirmRemoveRelationship(definition: FieldDefinition, relationship: Relationship) {
+    const target = relationshipTargetName(relationship, definition);
+    const label = definition.label ?? relationship.relationship_type;
+    if (
+      !(await confirmDialog({
+        title: `Remove ${label}?`,
+        message: `${target} will be unlinked from ${loc.selected?.name ?? "this entry"}. The relationship can be recreated.`,
+        confirmLabel: "Remove",
+        danger: true,
+      }))
+    )
+      return;
+    const otherId = relationshipOtherId(definition, relationship);
+    await loc.updateRelationshipField(
+      definition,
+      selectedRelationshipIds(definition, loc).filter((id) => id !== otherId),
+    );
+  }
+
+  return {
+    navigation: {
+      recordShellDeparture: (location: ShellLocation) => recordShellDeparture(location, loc),
+      openTreePerson: (id: string) => openTreePerson(id, loc),
+      shellLocationAvailable,
+      navigateShellHistory: (direction: "back" | "forward") => navigateShellHistory(direction, loc),
+      openInNewTab,
+      openProjectCenterTab,
+      openEntityWithIntent: (entity: Entity, intent: OpenIntent) => openEntityWithIntent(entity, intent, loc),
+      openNewManuscriptInSelected,
+      openNewPerson,
+      openNewHouse,
+      openContextualCreate,
+      toggleCreateForm,
+      openHouseTree: (entity: Entity) => openHouseTree(entity, loc),
+    },
+    webviews: {
+      beginPooledWritingMount: beginPooledMount,
+      prepareUnpooledMount,
+      writingMounted,
+      languageMountState,
+      beginPooledLanguageMount,
+      languageMounted,
+    },
+    inspector: {
+      selectedCalendarId,
+      definitionForDateField,
+      worldCalendars,
+      emptyInspectorDefinitions: () => emptyInspectorDefinitions(loc),
+      suggestionDisplayValue,
+      searchEntitiesPaged,
+      resolveSelectedEntities,
+      unlinkMapLocation: (location: MapLocation) => unlinkMapLocation(location, loc),
+      editMapLocation: (location: MapLocation) => editMapLocation(location, loc),
+      rebindMapLocation: (location: MapLocation) => rebindMapLocation(location, loc),
+      selectedRelationshipIds: (definition: FieldDefinition) => selectedRelationshipIds(definition, loc),
+      eraRelationshipDefinition,
+      chronologyDateDefinitions: () => chronologyDateDefinitions(loc),
+      propertyDefinitions,
+      otherRelationshipDefinitions,
+      groupedInspectorRelationships,
+      relationshipGroupLinkCount,
+      hasChronologySection,
+      hasCalendarEditorSection,
+      hasDetailsSection,
+      entityFieldsTabs,
+      openFieldsDialog,
+      backlinkRelationships,
+      relationshipSourceName,
+      definitionForRelationship,
+      relationshipOtherId,
+      relationshipTargetName,
+      relationshipMetadataSummary,
+      openRelationshipMetadata,
+      confirmRemoveRelationship,
+      createRelationshipTarget,
+      relationshipRowTitle,
+      loreProfileOwnerTypes,
+      loreProfileEntityTypeOptions,
+      canEditLoreProfile,
+      isTimelineEventEntity,
+      syncCalendarCacheState,
+    },
+    schema: {
+      schemaOverlayCandidates,
+      managedSchemaPlugins,
+      schemaReferenceEntityTypes,
+      setSchemaEditorDirty,
+      schemaEntityCountForType,
+      reassignSchemaEntities,
+      selectSchemaPlugin,
+      previewModuleSchemaOverlay,
+      saveModuleSchemaOverlay,
+      reloadCurrentSchema,
+      fetchCurrentSchema,
+      adoptSchemaRevision,
+    },
+    aiActions: {
+      updateAiSetting,
+      saveAiPromptTemplates,
+      updateAiImageSetting,
+      saveConnection,
+      selectConnection,
+      keyChanged,
+      setProjectAiEnabled,
+      setRemoteConsent,
+      connectAiProvider,
+      refreshAiIndexStatus,
+      rebuildAiIndex,
+      cancelAiIndex,
+    },
+    extensionActions: {
+      installFromPicker,
+      refreshPluginRegistry,
+      installFromCatalog,
+      previewUpgrade,
+      selectedUninstallableVersion,
+      confirmRollback,
+      confirmUninstall,
+      retryPlugin,
+      openDeleteData,
+      togglePluginEnabled,
+      reviewPluginCapabilities,
+    },
+    administration: {
+      closeAdministrationTab: () => closeAdministrationTab(loc),
+      beforeVisibleSettingsNavigate: (next: SettingsSection | null) => beforeVisibleSettingsNavigate(next, loc),
+      beforeVisibleProjectNavigate: (next: ProjectSection | null) => beforeVisibleProjectNavigate(next, loc),
+      removeRecentProject,
+      resolvedSwatchTokens,
+      themePackChoices,
+      updateThemePreference,
+      updateProjectThemePack,
+      updateThemePack,
+      updateUpdateChannelPreference,
+      handleArchiveChanged,
+      openExternalImport,
+      seedExample,
+      rebuildSearchIndex,
+      importPortableCheckpoint,
+      createPortableBackup,
+      exportMarkdownProject,
+      createRecoveryBackup,
+      restoreRecoveryBackup,
+      restoreRecoveryCopy: project.restoreRecoveryCopy,
+    },
+    entityActions: {
+      openEntityEditDialog: (target: Entity | null = loc.selected) => openEntityEditDialog(target, loc),
+      archiveEntity: (target: Entity, options?: Parameters<typeof archiveEntity>[1]) =>
+        archiveEntity(target, options, loc),
+      archiveSelected: () => archiveSelected(loc),
+      reloadEntityEditFromServer,
+      upsertEntityInCache,
+      refreshAfterEntityMutation,
+      cacheCreatedMap,
+    },
+    workspace: {
+      activeModuleId: () => workspaceModuleId(loc.section),
+      activeManifest: () => manifestForWorkspaceSection(loc.section),
+      definitions: () => definitions(loc),
+      enabledServices,
+      showToast,
+      manifestForWorkspaceSection,
+      workspaceViewNavItems: () => workspaceViewNavItems(loc),
+      enabledWorkspaceSections,
+      iconForEntityType,
+      workspaceEntityCount,
+      recentlyUpdatedEntities,
+      contextFor,
+      workbenchSupportsInspector: () => workbenchSupportsInspector(loc),
+      workspaceGridStyle: () => workspaceGridStyle(loc),
+      sectionEntityTypes: () => sectionEntityTypes(loc),
+      collectionResult: () => collectionResult(loc),
+      manuscriptStructureMode: () => manuscriptStructureMode(loc),
+      collectionIsEmpty: () => collectionIsEmpty(loc),
+      sectionLabel: () => sectionLabel(loc),
+      createLabel: () => createLabel(loc),
+      entityTypeLabel,
+      isMac,
+      activeCollectionTab: () => activeCollectionTab(loc.section, loc),
+    },
+  };
+}
+const panels = $derived(shellTabs.groups.map((group) => ({ group, store: locations.get(group.id) })));
+let mainWidth = $state(0);
+const hasSide = $derived(panels.length === 2);
+const splitAt = $derived(hasSide && !writingFullscreenShown ? splitPosition(mainWidth, shellTabs.splitRatio) : null);
+const folded = $derived(hasSide && splitAt === null);
+watchTabStripLayout(
+  () => folded,
+  () => activeTab(shellTabs).id,
+  () => {
+    popoverGroup = null;
+  },
+);
+// Language can ask for confirmation from the folded pane during close or a side open.
+// Temporarily reveal it without changing the navigation owner or persisted focus.
+const foldedStore = $derived(locations.all().find((store) => store.languageLeavePending) ?? loc);
+const otherGroup = $derived(shellTabs.groups.find((group) => group.id !== shellTabs.activeGroupId));
+let splitDrop = $state<TabDropTarget>(null);
+
+function observeMain(node: HTMLElement) {
+  mainWidth = node.getBoundingClientRect().width;
+  let frame = 0;
+  const observer = new ResizeObserver(([entry]) => {
+    // Folding can also change the main column height. Apply the new width
+    // outside the observer delivery cycle so it can settle before measuring again.
+    cancelAnimationFrame(frame);
+    frame = requestAnimationFrame(() => {
+      mainWidth = entry.contentRect.width;
+    });
+  });
+  observer.observe(node);
+  return () => {
+    observer.disconnect();
+    cancelAnimationFrame(frame);
+  };
+}
+function resizeSplit(delta: number) {
+  if (splitAt === null || shellNavigationBusy) return;
+  const width = splitPosition(mainWidth, (splitAt + delta) / mainWidth);
+  if (width !== null) publishTabs(setSplitRatio(shellTabs, width / mainWidth));
+}
+function focusShellGroup(id: string) {
+  if (shellNavigationBusy || shellTabs.activeGroupId === id) return;
+  publishTabs(focusGroup(shellTabs, id, Date.now()));
+}
+async function runGroupShortcut(shortcut: "tab-move-to-side" | "tab-focus-left" | "tab-focus-right") {
+  if (shellNavigationBusy) return;
+  if (shortcut === "tab-move-to-side") {
+    const id = activeTab(shellTabs).id;
+    if (!(await moveToSide(id)) || activeTab(shellTabs).id !== id) return;
+  } else {
+    // A collapse and re-split can put the group named "right" on the left.
+    const target = shellTabs.groups[shortcut === "tab-focus-left" ? 0 : 1];
+    if (!hasSide || !target) return;
+    const pane = document.getElementById(panelId(target));
+    if (target.id === shellTabs.activeGroupId && pane && hasPaneControlFocus(pane, document.activeElement)) return;
+    dismissTransientMenus();
+    focusShellGroup(target.id);
+  }
+  await focusActiveGroupPanel();
+}
+
+async function focusActiveGroupPanel() {
+  const group = activeGroup(shellTabs);
+  const store = focusedLocation();
+  const now = Date.now();
+  // Wait for a folded destination to lose inert. Its native child can
+  // finish mounting much later, so retain its identity through the reveal.
+  await tick();
+  const panel = document.getElementById(panelId(group));
+  const current = () =>
+    !shellNavigationBusy &&
+    !modalOverlayOpen &&
+    focusedLocation() === store &&
+    shellTabs.activeGroupId === group.id &&
+    activeTab(shellTabs).id === group.activeTabId;
+  if (!panel || !current()) return;
+  panel.focus({ preventScroll: true });
+  const target = shownWebviewFor(store);
+  webviewFocus.groupShortcut(now, {
+    target,
+    current: () => {
+      if (!current() || document.activeElement !== panel) return false;
+      const shown = shownWebviewFor(store);
+      return target ? !!shown && sameWebviewInstance(target, shown) : !shown;
+    },
+    apply: (requestedAt) => project.focusTabGroup(webviewVisibleFor(store) ? target : undefined, requestedAt),
+    onFocused: () => {
+      if (target?.pluginId === WRITING_PLUGIN_ID) {
+        void store.postWritingMessage({ type: "writing.focus" }, target.instanceId);
+      }
+    },
+    onError: (cause) => {
+      error = friendlyError(cause);
+    },
+  });
+}
+
+function moveToSide(id: string) {
+  return applyTabsChange((state) => {
+    const source = findTab(state, id)?.group;
+    const other = state.groups.find((group) => group !== source);
+    return moveTabToGroup(state, id, other?.id ?? "new-right", Date.now());
+  });
+}
+function panelId(group: ShellTabGroup) {
+  return "shell-tabpanel-" + group.id;
+}
 </script>
 
 <svelte:head><title>{$ui("Daena Archive")}</title><link rel="icon" href={logoUrl} /></svelte:head>
 
-<main class="studio-shell" class:writing-fullscreen={writingFullscreenShown} aria-label={$ui("Daena Archive")}>
+<main
+  class="studio-shell"
+  class:writing-fullscreen={writingFullscreenShown}
+  inert={finalizingClose || closingWebviews || entityEditDialog !== null}
+  aria-label={$ui("Daena Archive")}>
   {#if projectTransitionBusy}
     <div class="project-transition-backdrop" role="status" aria-live="polite" aria-busy="true">
       <div class="project-transition-card">
@@ -8406,10 +6293,10 @@ onMount(() => {
       ariaLabel: $ui("Open {0}", pluginViewLabel(item)),
       active: navigationActive(item),
     }))}
-    homeActive={projectHomeOpen && !showSettings}
+    homeActive={loc.projectHomeOpen && !loc.showSettings}
     createOpen={showCreateForm}
-    projectCenterActive={showSettings && settingsSurface === "project"}
-    settingsActive={showSettings && settingsSurface === "application"}
+    projectCenterActive={loc.showSettings && loc.settingsSurface === "project"}
+    settingsActive={loc.showSettings && loc.settingsSurface === "application"}
     version={displayVersion}
     onCreateProject={createProjectDirectory}
     onOpenProject={openProjectDirectory}
@@ -8427,13 +6314,12 @@ onMount(() => {
     bind:menuOpen={railMenuOpen} />
 
   <div
-    id="shell-tabpanel"
-    role="tabpanel"
-    aria-labelledby={`shell-tab-${activeTab(shellTabs).id}`}
-    class:sandbox-active={Boolean(sandboxView)}
-    class:map-surface-open={mapSurfaceOpen}
+    class:sandbox-active={Boolean(loc.sandboxView)}
+    class:map-surface-open={loc.mapSurfaceOpen}
     class:language-surface={languagePaneShown}
     class:writing-surface={writingWebviewShown}
+    class:split={splitAt !== null}
+    {@attach observeMain}
     class="app-main">
     {#snippet tabIcon(icon: TabIcon)}
       {#if icon.kind === "home"}
@@ -8457,30 +6343,57 @@ onMount(() => {
           box={16} />
       {/if}
     {/snippet}
-    {#snippet shellTabsStrip()}
-      {@const current = activeTab(shellTabs)}
-      {@const presentation = currentTabPresentation()}
-      <TabStrip
-        tabs={activeGroup(shellTabs).tabs.map((tab) => {
-          if (tab.id === current.id) return { id: tab.id, ...presentation, active: true, pinned: tab.pinned };
-          const title = inactiveTabTitle(tab);
-          return { id: tab.id, title, tooltip: title, icon: tab.icon, active: false, pinned: tab.pinned };
-        })}
-        panelId="shell-tabpanel"
-        busy={shellNavigationBusy}
-        canReopen={shellTabs.closed.length > 0}
-        bind:popoverOpen={tabStripPopoverOpen}
-        onActivate={(id) => void switchToTab(id)}
-        onClose={(id) => void closeShellTab(id)}
-        onNew={() => void openInNewTab(openProjectHome, { position: "end" })}
-        onPin={(id, pinned) => void pinShellTab(id, pinned)}
-        onMove={(id, toIndex) => void moveShellTab(id, toIndex)}
-        onCloseOthers={(id) => void closeOtherShellTabs(id)}
-        onCloseToRight={(id) => void closeShellTabsToRight(id)}
-        onCloseAll={(id) => void closeAllShellTabs(id)}
-        onReopen={() => void reopenShellTab()}
-        icon={tabIcon} />
+    {#snippet groupStrip(group: ShellTabGroup)}
+      {@const peer = shellTabs.groups.find((candidate) => candidate.id !== group.id)}
+      {@const focused = group.id === shellTabs.activeGroupId}
+      {@const presentation = currentTabPresentation(locations.get(group.id))}
+      <div class="strip-slot" class:drop={splitDrop === "other" && !focused}>
+        <TabStrip
+          tabs={group.tabs.map((tab) => {
+            if (tab.id === group.activeTabId) return { id: tab.id, ...presentation, active: true, pinned: tab.pinned };
+            return { id: tab.id, ...inactiveTabPresentation(tab), active: false, pinned: tab.pinned };
+          })}
+          panelId={panelId(group)}
+          busy={shellNavigationBusy}
+          canReopen={locations.canReopen(group)}
+          bind:popoverOpen={
+            () => popoverGroup === group.id,
+            (open) => {
+              if (open || popoverGroup === group.id) popoverGroup = open ? group.id : null;
+            }
+          }
+          peerTabCount={peer?.tabs.length ?? 0}
+          {focused}
+          onFocusGroup={() => focusShellGroup(group.id)}
+          onMoveToSide={moveToSide}
+          canCloseSide={Boolean(peer?.tabs.some((tab) => !tab.pinned))}
+          onCloseSide={() => peer && void closeAllShellTabs(peer.activeTabId)}
+          onDragTarget={(target) => (splitDrop = target)}
+          onActivate={(id) => void switchToTab(id)}
+          onClose={(id) => void closeShellTab(id)}
+          onNew={() => {
+            focusShellGroup(group.id);
+            void openInNewTab(loc.openProjectHome, { position: "end", dedupe: false });
+          }}
+          canDuplicate={(id) => {
+            const location =
+              id === group.activeTabId
+                ? locations.get(group.id).currentShellLocation()
+                : group.tabs.find((tab) => tab.id === id)?.location;
+            return !!location && shellLocationAvailable(location) && canDuplicateTab(location, group.tabs.length);
+          }}
+          onDuplicate={(id) => void duplicateShellTab(id)}
+          onPin={(id, pinned) => void pinShellTab(id, pinned)}
+          onMove={(id, toIndex) => void moveShellTab(id, toIndex)}
+          onCloseOthers={(id) => void closeOtherShellTabs(id)}
+          onCloseToRight={(id) => void closeShellTabsToRight(id)}
+          onCloseAll={(id) => void closeAllShellTabs(id)}
+          onReopen={() => void reopenShellTab()}
+          icon={tabIcon} />
+      </div>
     {/snippet}
+    {#snippet shellTabsStrip()}{@render groupStrip(folded ? activeGroup(shellTabs) : shellTabs.groups[0])}{/snippet}
+    {#snippet rightTabsStrip()}{#if shellTabs.groups[1]}{@render groupStrip(shellTabs.groups[1])}{/if}{/snippet}
     {#snippet projectStatusControl()}
       <StatusCenter
         bind:open={statusCenterOpen}
@@ -8493,6 +6406,10 @@ onMount(() => {
     <GlobalToolbar
       {ready}
       tabs={shellTabsStrip}
+      otherTabs={rightTabsStrip}
+      {splitAt}
+      foldedCount={folded ? otherGroup?.tabs.length : 0}
+      onSwitchGroup={() => otherGroup && focusShellGroup(otherGroup.id)}
       quickOpenShortcut={quickOpenShortcutLabel()}
       navigationBusy={shellNavigationBusy}
       canGoBack={shellNavigationHistory.back.length > 0}
@@ -8520,6 +6437,22 @@ onMount(() => {
           tabindex="-1"
           onkeydown={handleCreateDialogKeydown}>
           <form class="create-dialog-form" onsubmit={createEntity}>
+            {#if creationError}<p role="alert" class="chronology-warning">{creationError}</p>{/if}
+            {#if reversedDateRange(createFieldValues.birth, createFieldValues.death)}<p
+                role="alert"
+                class="chronology-warning">
+                {$ui("Death is earlier than birth. Check these dates unless this is intentional.")}
+              </p>{/if}
+            {#if projectDiagnostics.length}
+              <div role="alert">
+                {$ui("Creation is paused. Review the portable files before creating this entry.")}
+                <button
+                  type="button"
+                  class="quiet-button"
+                  disabled={createBusy || projectTransitionBusy}
+                  onclick={() => void reviewDuringCreation()}>{$ui("Review portable files")}</button>
+              </div>
+            {/if}
             <div class="create-dialog-heading">
               <div>
                 {#if createDialogView === "templates"}<span class="panel-kicker">{$ui("CREATE")}</span><strong
@@ -8603,7 +6536,9 @@ onMount(() => {
                       onSelectCalendar={(id) => setCreateDateCalendar(item.field.key, id)} />
                   {/snippet}{#if chronologyCreateFields(createOption).length > 0}{#each chronologyCreateFields(createOption) as item}{@render createFieldControl(
                         item,
-                      )}{/each}{#each createChronologyWarnings() as warning}<p class="chronology-warning" role="status">
+                      )}{/each}{#if chronologyRangeError(createFieldValues)}<p class="chronology-warning" role="alert">
+                        {chronologyRangeError(createFieldValues)}
+                      </p>{/if}{#each createChronologyWarnings() as warning}<p class="chronology-warning" role="status">
                         {warning}
                       </p>{/each}{/if}{#each requiredCreateFields(createOption) as item}{@render createFieldControl(
                       item,
@@ -8646,7 +6581,14 @@ onMount(() => {
             {#if createDialogView === "form"}<div class="create-dialog-actions">
                 <button type="button" class="quiet-button" disabled={createBusy} onclick={closeCreateForm}
                   >{$ui("Cancel")}</button
-                ><button class="primary-button" type="submit" disabled={createBusy || !name.trim() || !createOption}
+                ><button
+                  class="primary-button"
+                  type="submit"
+                  disabled={createBusy ||
+                    !name.trim() ||
+                    !createOption ||
+                    projectDiagnostics.length > 0 ||
+                    !!chronologyRangeError(createFieldValues)}
                   >{createBusy ? $ui("Creating…") : $ui("Create {0}", createOption ? templateName(createOption) : $messages.workspace.entry)}</button>
               </div>{/if}
           </form>
@@ -8838,1942 +6780,90 @@ onMount(() => {
         </div>
       </div>
     {/if}
-    {#snippet workspaceViewSwitcher()}
-      <WorkspaceViewNav
-        label={$messages.workspace.views}
-        views={workspaceViewNavItems()}
-        activeView={currentWorkspaceLocationView()}
-        onSelect={(view) => void openWorkspaceView(view)} />
-    {/snippet}
-    {#if showSettings && settingsSurface === "application"}
-      <SettingsView
-        bind:section={settingsSection}
-        version={displayVersion}
-        {recentProjects}
-        {themePreference}
-        onThemeChange={updateThemePreference}
-        {themePack}
-        themePacks={themePackChoices()}
-        defaultSwatch={{
-          accent: resolvedSwatchTokens().accent,
-          surface: resolvedSwatchTokens().surface,
-          canvas: resolvedSwatchTokens().canvas,
-        }}
-        onThemePackChange={updateThemePack}
-        {updateChannelPreference}
-        onUpdateChannelChange={updateUpdateChannelPreference}
-        onRemoveRecent={removeRecentProject}
-        onClose={closeAdministrationTab}
-        onBeforeNavigate={beforeVisibleSettingsNavigate} />
-    {:else if showSettings && projectInfo}
-      <ProjectCenter
-        bind:section={projectSection}
-        summary={{
-          name: projectInfo.name,
-          root: projectInfo.root,
-          indexStatus: projectInfo.index_status,
-          sync: projectInfo.sync,
-          aiEnabled: projectInfo.aiEnabled,
-        }}
-        diagnostics={projectDiagnostics}
-        snapshotChangeCount={gitStatus?.canonical_changes.length ?? 0}
-        snapshotRepository={gitStatus?.repository ?? false}
-        snapshotBranch={gitStatus?.branch ?? null}
-        {archivedCount}
-        onClose={closeAdministrationTab}
-        onBeforeNavigate={beforeVisibleProjectNavigate}
-        onImportExternal={openExternalImport}
-        onExportMarkdown={exportMarkdownProject}
-        onPortableBackup={createPortableBackup}
-        onRecoveryBackup={createRecoveryBackup}
-        onRestoreRecoveryBackup={restoreRecoveryBackup}
-        onImportCheckpoint={importPortableCheckpoint}
-        onRebuildIndex={rebuildSearchIndex}
-        onSeedExample={seedExample}
-        typeLabel={entityTypeLabel}
-        onArchiveChanged={() => void handleArchiveChanged()}
-        onArchiveToast={showToast}
-        themePacks={themePackChoices()}
-        {projectThemePack}
-        projectThemeError={projectInfo.themePackError}
-        onProjectThemePackChange={(next) => void updateProjectThemePack(next)}>
-        {#snippet extensions()}
-          <div class="panel-hero">
-            <div class="hero-icon">
-              <Puzzle size={18} strokeWidth={1.8} aria-hidden="true" />
-            </div>
-            <div class="hero-copy">
-              <span class="kicker">{$ui("EXTENSIONS")}</span>
-              <strong>{$ui("Extensions")}</strong>
-              <p> {$ui("Add and manage the tools that power this project. Installs, updates, and rollbacks are verified and reversible.")} </p>
-            </div>
-            <div class="hero-stats">
-              <span class="stat-pill"
-                ><Puzzle size={16} strokeWidth={1.8} aria-hidden="true" /> {$ui("{0} installed", adminPlugins ? adminPlugins.length : 0)}</span>
-              <span class="stat-pill"
-                ><ShieldCheck size={16} strokeWidth={1.8} aria-hidden="true" /> {$ui("{0} enabled", adminPlugins ? adminPlugins.filter((p) => p.enabled).length : 0)}</span>
-            </div>
-          </div>
-          <div class="plugins-toolbar">
-            <button
-              type="button"
-              class="primary-button"
-              disabled={installing || adminBusy}
-              onclick={() => void installFromPicker()}>{installing ? $ui("Installing…") : $ui("Install extension…")}</button>
-            <button
-              type="button"
-              class="quiet-button"
-              disabled={registryBusy || installing}
-              onclick={() => void refreshPluginRegistry()}
-              >{registryBusy ? $ui("Refreshing catalog…") : $ui("Refresh catalog")}</button>
-            <span class="muted-note">{adminBusy ? $ui("Refreshing…") : ""}</span>
-          </div>
-          {#if registryError}
-            <p class="plugin-muted">{$ui("Catalog unavailable. Local install still works. {0}", $nativeErrorText(registryError))}</p>
-          {/if}
-          {#if registryCatalog.length > 0}
-            <div class="plugins-list">
-              {#each registryCatalog as entry (entry.id + entry.version)}
-                <article class="plugin-card">
-                  <header class="plugin-card-head">
-                    <div class="plugin-card-title">
-                      <strong>{$manifestText(entry.id, "module", entry.id, entry.name)}</strong><span class="plugin-id">{entry.id}</span>
-                    </div>
-                  </header>
-                  <div class="plugin-card-meta">
-                    <span>{$ui("v{0} · {1}", entry.version, entry.publisher)}</span>
-                  </div>
-                  <button
-                    type="button"
-                    class="quiet-button"
-                    disabled={installing}
-                    onclick={() => void installFromCatalog(entry)}>{$ui("Install from catalog")}</button>
-                </article>
-              {/each}
-            </div>
-          {/if}
-          {#if installSummary}
-            <div class="plugins-note"> {$ui("Installed {0} {1}{2}{3}.", installSummary.id, installSummary.version, installSummary.signed ? $ui(" (signed)") : $ui(" (unsigned)"), installSummary.digest
-                ? ` · ${shortDigest(installSummary.digest)}`
-                : "")} </div>
-          {/if}
-          <div class="plugins-list">
-            {#if adminPlugins === null}
-              <p class="search-state">{$ui("Loading extensions…")}</p>
-            {:else if adminPlugins.length === 0}
-              <p class="search-state">{$ui("No extensions installed. Choose an extension package to get started.")}</p>
-            {:else}
-              {#each adminPlugins as plugin (plugin.id)}
-                <article class="plugin-card">
-                  <header class="plugin-card-head">
-                    <div class="plugin-card-title">
-                      <strong>{$manifestText(plugin.id, "module", plugin.id, plugin.name)}</strong><span class="plugin-id">{plugin.id}</span>
-                    </div>
-                    <div class="plugin-badges">
-                      <span class:badge-off={!plugin.enabled} class="plugin-badge"
-                        >{plugin.enabled ? $ui("Enabled") : $ui("Disabled")}</span>
-                      <span
-                        class="plugin-badge"
-                        title={plugin.distribution.management === "app"
-                          ? $ui("This extension is included with Daena and managed by the application.")
-                          : $ui("This extension was installed separately from the application.")}
-                        >{plugin.distribution.origin === "bundled" ? $ui("Included with Daena") : $ui("Installed")}</span>
-                      {#if plugin.stability === "beta"}<span
-                          class="plugin-badge beta"
-                          title={$ui("Beta release: this plugin is useful but may be unstable")}>{$ui("Beta · unstable")}</span
-                        >{:else if plugin.stability === "experimental"}<span
-                          class="plugin-badge experimental"
-                          title={$ui("Experimental release: behavior may change")}>{$ui("Experimental")}</span
-                        >{/if}
-                      {#if plugin.lifecycle.failures > 0}<span
-                          class="plugin-badge danger"
-                          title={plugin.lifecycle.lastError ? $nativeErrorText(plugin.lifecycle.lastError) : ""}
-                          >{$ui("{0} failure{1}", plugin.lifecycle.failures, plugin.lifecycle.failures === 1 ? "" : $ui("s"))}</span
-                        >{/if}
-                    </div>
-                  </header>
-                  <div class="plugin-card-meta">
-                    <span>{$ui("v{0} · {1}", plugin.selectedVersion ?? plugin.version, plugin.publisher)}</span>
-                  </div>
-                  {#if !plugin.dependencyState.resolved}
-                    <p class="plugin-warning"> {$ui("Dependency problem: {0}", plugin.dependencyState.error ?? $ui("could not resolve dependencies"))} </p>
-                  {:else if plugin.dependencyState.order.length > 0}
-                    <p class="plugin-muted">{$ui("Loads after: {0}", plugin.dependencyState.order.join(" → "))}</p>
-                  {/if}
-                  {#if plugin.lifecycle.lastError}
-                    <p class="plugin-error" title={$nativeErrorText(plugin.lifecycle.lastError)}> {$ui("Last failure: {0}", $nativeErrorText(plugin.lifecycle.lastError))} </p>
-                  {/if}
-                  <div class="plugin-actions">
-                    <button
-                      type="button"
-                      class:on={plugin.enabled}
-                      class="plugin-toggle"
-                      onclick={() => void togglePluginEnabled(plugin)}
-                      disabled={adminBusy || pluginActionId !== null}
-                      >{pluginActionId === plugin.id ? $ui("Working…") : plugin.enabled ? $ui("Disable") : $ui("Enable")}</button>
-                    {#if plugin.enabled}<button
-                        type="button"
-                        class="quiet-button"
-                        onclick={() => void reviewPluginCapabilities(plugin)}
-                        disabled={adminBusy || pluginActionId !== null}>{$ui("Review capabilities")}</button
-                      >{/if}
-                    {#if selectedUninstallableVersion(plugin)}
-                      <button
-                        class="quiet-button"
-                        onclick={() => confirmUninstall(plugin, selectedUninstallableVersion(plugin)!.version)}
-                        disabled={adminBusy || plugin.enabled}
-                        title={plugin.enabled
-                          ? $ui("Disable the extension before uninstalling its selected code.")
-                          : $ui("Remove the selected extension code while preserving project data.")}
-                        >{plugin.enabled ? $ui("Disable to uninstall") : $ui("Uninstall code")}</button>
-                    {/if}
-                    {#if plugin.lifecycle.state === "quarantined"}<button
-                        class="quiet-button"
-                        onclick={() => retryPlugin(plugin)}
-                        disabled={adminBusy}>{$messages.inspector.retry}</button
-                      >{/if}
-                    <button class="quiet-button" onclick={() => openDeleteData(plugin)} disabled={adminBusy}
-                      >{$ui("Delete project data…")}</button>
-                  </div>
-                  {#if plugin.installedVersions.length > 0}
-                    <div class="version-list">
-                      {#each plugin.installedVersions as version (version.version)}
-                        <div class="version-row">
-                          <div class="version-copy">
-                            <span class="version-name"> {$ui("v{0}", version.version)} {#if version.isActiveCandidate}<span class="version-tag latest">{$ui("Latest")}</span>{/if}
-                              {#if version.isSelected}<span class="version-tag selected">{$ui("Selected")}</span>{/if}
-                              {#if version.bundled}<span class="version-tag bundled">{$ui("Bundled")}</span>{/if}
-                              {#if version.signed}<span class="version-tag signed">{$ui("Signed")}</span
-                                >{:else if !version.bundled}<span class="version-tag unsigned">{$ui("Unsigned")}</span>{/if}
-                            </span>
-                            <span class="version-detail"
-                              >{version.publisher}{version.installedAt
-                                ? $ui(" · installed {0}", installedAtLabel(version.installedAt))
-                                : ""}{version.digest ? ` · ${shortDigest(version.digest)}` : ""}</span>
-                          </div>
-                          <div class="version-actions">
-                            {#if version.isActiveCandidate && !version.isSelected}
-                              <button
-                                class="quiet-button"
-                                onclick={() => previewUpgrade(plugin, version.version)}
-                                disabled={adminBusy}>{$ui("Update to v{0}", version.version)}</button>
-                            {/if}
-                            {#if version.rollbackAvailable}
-                              <button
-                                class="quiet-button"
-                                onclick={() => confirmRollback(plugin, version.version)}
-                                disabled={adminBusy}>{$ui("Rollback")}</button>
-                            {/if}
-                            {#if !version.isSelected && plugin.distribution.canUninstall}
-                              <button
-                                class="quiet-button"
-                                onclick={() => confirmUninstall(plugin, version.version)}
-                                disabled={adminBusy}>{$ui("Uninstall code")}</button>
-                            {/if}
-                          </div>
-                        </div>
-                      {/each}
-                    </div>
-                  {/if}
-                  <details class="plugin-details">
-                    <summary>{$ui("Capabilities, namespaces, services & migrations")}</summary>
-                    <p class="plugin-muted">{$ui("Kind: {0}", plugin.kind)}</p>
-                    <p class="plugin-muted">{$ui("Compatibility: Host API {0}", plugin.hostApi)}</p>
-                    <p class="plugin-muted">{$ui("Data format {0}", plugin.dataVersion)}</p>
-                    <div class="plugin-details-grid">
-                      <section class="plugin-detail-section">
-                        <h4>{$ui("Capabilities")}</h4>
-                        <ul class="plugin-detail-list">
-                          {#each plugin.capabilities as capability}
-                            {@const granted = plugin.grantedCapabilities.includes(capability)}
-                            <li class:granted class="capability-row">
-                              <span class="capability-name">{capabilityLabel(capability)}</span><span class="cap-mark"
-                                >{granted ? "✓" : "—"}</span>
-                            </li>
-                          {/each}
-                        </ul>
-                      </section>
-                      <section class="plugin-detail-section">
-                        <h4>{$ui("Namespaces")}</h4>
-                        <ul class="plugin-detail-list">
-                          {#each plugin.namespaces as namespace}<li>{namespace}</li>{/each}
-                        </ul>
-                      </section>
-                      <section class="plugin-detail-section">
-                        <h4>{$ui("Services")}</h4>
-                        <ul class="plugin-detail-list">
-                          {#each plugin.services.provides as service}<li class="provides"> {$ui("provides")} <code>{service.name}@{service.major}</code>
-                            </li>{/each}
-                          {#each plugin.services.consumes as service}<li class="consumes"> {$ui("consumes")} <code>{service.name}@{service.major}</code>
-                            </li>{/each}
-                          {#if plugin.services.provides.length === 0 && plugin.services.consumes.length === 0}<li
-                              class="muted-item"> {$ui("none")} </li>{/if}
-                        </ul>
-                      </section>
-                      <section class="plugin-detail-section">
-                        <h4>{$ui("Events")}</h4>
-                        <ul class="plugin-detail-list">
-                          {#each plugin.events.publishes as event}<li class="provides"> {$ui("publishes")} <code>{event.name}@{event.version}</code>
-                            </li>{/each}
-                          {#each plugin.events.subscribes as event}<li class="consumes"> {$ui("subscribes")} <code>{event.name}@{event.version}</code>
-                            </li>{/each}
-                          {#if plugin.events.publishes.length === 0 && plugin.events.subscribes.length === 0}<li
-                              class="muted-item"> {$ui("none")} </li>{/if}
-                        </ul>
-                      </section>
-                      <section class="plugin-detail-section">
-                        <h4>{$ui("Migrations")}</h4>
-                        <ul class="plugin-detail-list">
-                          {#each plugin.migrations as migration}<li class="migration">
-                              <code>{migration.from} → {migration.to}</code>{migration.recovery === "backup"
-                                ? $ui(" · backs up")
-                                : ""}
-                            </li>{/each}
-                          {#if plugin.migrations.length === 0}<li class="muted-item">{$ui("no data migrations")}</li>{/if}
-                        </ul>
-                      </section>
-                    </div>
-                  </details>
-                </article>
-              {/each}
-            {/if}
-          </div>
-        {/snippet}
-        {#snippet fields()}
-          <SchemaSettingsPanel
-            projectOpen={ready}
-            candidates={schemaOverlayCandidates()}
-            managedPlugins={managedSchemaPlugins()}
-            selectedPluginId={schemaPluginId}
-            selectedPluginName={schemaPluginName}
-            packageManifest={moduleSchemaPackage}
-            overlay={moduleSchemaOverlay}
-            referenceEntityTypes={schemaReferenceEntityTypes(schemaPluginId)}
-            editorRemountKey={moduleSchemaRevision}
-            contentRevision={moduleSchemaContentRevision}
-            busy={moduleSchemaBusy}
-            message={moduleSchemaMessage}
-            messageIsError={moduleSchemaMessageIsError}
-            conflict={moduleSchemaConflict}
-            entityCountForType={schemaEntityCountForType}
-            onReassignEntities={reassignSchemaEntities}
-            onSelectPlugin={selectSchemaPlugin}
-            onPreview={previewModuleSchemaOverlay}
-            onSave={saveModuleSchemaOverlay}
-            onReloadCurrent={async () => {
-              moduleSchemaSaveRequestId = null;
-              if (schemaPluginId) await refreshModuleSchemaEditor(schemaPluginId);
-            }}
-            onFetchCurrent={async () => {
-              if (!schemaPluginId) throw new Error("No plugin selected.");
-              const editor = await project.loadModuleSchemaEditor(schemaPluginId);
-              return { overlay: editor.overlay, revision: editor.revision };
-            }}
-            onAdoptCurrentRevision={(revision) => {
-              moduleSchemaContentRevision = revision;
-              moduleSchemaConflict = false;
-              moduleSchemaMessageIsError = false;
-              moduleSchemaMessage = "Draft kept on the current revision. Save to reapply.";
-            }}
-            onDirtyChange={setSchemaEditorDirty} />
-        {/snippet}
-        {#snippet ai()}
-          <ProjectAiSettingsPanel
-            enabled={projectInfo?.aiEnabled ?? false}
-            provider={aiProvider}
-            imageProvider={aiSettings.imageProvider}
+    <div
+      class="group-content"
+      class:split={splitAt !== null}
+      class:drop={splitDrop === "new-right"}
+      style:--content-width={mainWidth + "px"}
+      style:--divider={splitAt !== null ? splitAt + "px" : undefined}>
+      {#each panels as { group, store } (store)}
+        {@const hidden = folded && store !== foldedStore}
+        <div class="group-pane" class:folded={hidden} inert={hidden || store.webviewFrozen}>
+          <LocationView
+            loc={store}
+            panelId={panelId(group)}
+            activeTabId={group.activeTabId}
+            focused={store === loc}
+            onFocusGroup={() => focusShellGroup(group.id)}
+            closingWebview={closingWebviews && !!shownWebviewFor(store)}
+            webviewVisible={webviewVisibleFor(store)}
+            {themePreference}
+            {themePack}
+            {projectThemePack}
+            {updateChannelPreference}
+            {ready}
+            bind:error
+            shellNavigationHistory={groupActiveTab(group).history}
+            shellNavigationBusy={shellNavigationBusy || hidden}
+            {entities}
+            {modules}
+            {projectDiagnostics}
+            {archivedCount}
+            {moduleSchemaOverlay}
+            {moduleSchemaPackage}
+            {moduleSchemaBusy}
+            {moduleSchemaMessage}
+            {moduleSchemaRevision}
+            {moduleSchemaContentRevision}
+            {moduleSchemaConflict}
+            {schemaPluginId}
+            {schemaPluginName}
+            {displayVersion}
+            {aiSettings}
+            {aiPromptTemplates}
             {aiStatus}
             {aiModels}
+            {aiStructuredModels}
             {aiModelsBusy}
             {aiModelsMessage}
-            {remoteCredential}
-            remoteConsent={aiSettings.consents.some(
-              (consent) => consent.projectId === projectInfo?.root && consent.provider === aiProvider.id,
-            )}
             {aiIndexStatus}
             {aiIndexBusy}
             {aiIndexMessage}
-            templates={aiPromptTemplates}
-            onToggleAi={(enabled) => void setProjectAiEnabled(enabled)}
-            onProviderChange={updateAiSetting}
-            onImageChange={updateAiImageSetting}
-            onConnect={() => void connectAiProvider()}
-            onRemoteImport={() => void importRemoteCredential()}
-            onRemoteSave={(apiKey) => saveRemoteCredential(apiKey)}
-            onRemoteClear={() => void clearRemoteCredential()}
-            onRemoteConsent={(allowed) => void setRemoteConsent(allowed)}
-            onAiIndexRefresh={() => void refreshAiIndexStatus()}
-            onAiIndexRebuild={() => void rebuildAiIndex()}
-            onAiIndexCancel={() => void cancelAiIndex()}
-            onTemplatesChange={(templates) => void saveAiPromptTemplates(templates)} />
-        {/snippet}
-        {#snippet snapshots()}
-          <GitSettingsPanel
-            projectOpen={ready}
-            projectId={projectInfo?.root ?? ""}
-            aiEnabled={projectInfo?.aiEnabled ?? false}
-            aiInstruction={instructionFor(aiPromptTemplates, "git-message")}
-            onError={(message) => (error = message)}
-            onStatusChange={(status) => (gitStatus = status)}
-            beforeWrite={flushAutoSave} />
-        {/snippet}
-      </ProjectCenter>
-    {:else if !ready}
-      <section class="welcome">
-        <div class="welcome-copy">
-          <span class="overline">{$messages.welcome.overline}</span>
-          <h1>{$messages.welcome.heading}<br /><em>{$messages.welcome.emphasis}</em></h1>
-          <p>{$messages.welcome.description}</p>
+            {adminPlugins}
+            {adminBusy}
+            {pluginActionId}
+            {installing}
+            {installSummary}
+            {registryCatalog}
+            {registryBusy}
+            {registryError}
+            {projectInfo}
+            {aiProvider}
+            bind:gitStatus
+            {recentProjects}
+            languagePaneShown={languageShownFor(store)}
+            writingWebviewShown={writingShownFor(store)}
+            workspaceViewNavShown={workspaceViewNavShown(store)}
+            shownWebviewInstance={group.activeTabId}
+            {...locationActions(store)} />
         </div>
-        <div class="welcome-map" aria-hidden="true">
-          <span class="map-marker marker-atlas"><MapIcon size={21} strokeWidth={1.65} /></span>
-          <span class="map-marker marker-people"><UsersRound size={21} strokeWidth={1.65} /></span>
-          <span class="map-marker marker-sword"><Sword size={21} strokeWidth={1.65} /></span>
-          <span class="map-marker marker-tree"><TreePine size={21} strokeWidth={1.65} /></span>
+      {/each}
+      {#if splitAt !== null}
+        <div class="group-divider">
+          <PaneResizeHandle
+            divider
+            label={$ui("Resize tab groups")}
+            value={splitAt}
+            min={MIN_PANE_WIDTH}
+            max={mainWidth - MIN_PANE_WIDTH}
+            onResize={resizeSplit}
+            onReset={() => publishTabs(setSplitRatio(shellTabs, 0.5))} />
         </div>
-        <div class="art-card">
-          <span>{$ui("ELDERMERE")}</span><strong>{$messages.welcome.artLine1}<br />{$messages.welcome.artLine2}</strong><small
-            >{$messages.welcome.fragments}</small>
-        </div>
-      </section>
-    {:else if projectHomeOpen}
-      <ProjectHome
-        projectName={projectInfo?.name ?? $messages.workspace.project}
-        activeEntityCount={entities.filter((entity) => !entity.deleted).length}
-        snapshotChangeCount={gitStatus?.canonical_changes.length ?? 0}
-        workspaces={enabledWorkspaceSections().map((target) => ({
-          section: target,
-          title: workspaceSectionLabel(target, $messages.sections),
-          description: workspaceDescription(target),
-          count: workspaceEntityCount(target),
-        }))}
-        recents={recentlyUpdatedEntities().map((entity) => {
-          const presentation = iconForEntityType(entity.entity_type);
-          return {
-            entity,
-            icon: presentation.icon,
-            pluginId: presentation.pluginId,
-            iconColor: presentation.iconColor,
-            typeLabel: entityTypeLabel(entity.entity_type),
-            updatedLabel: updatedDateLabel(entity.updated_at),
-          };
-        })}
-        onNewEntry={toggleCreateForm}
-        onSnapshots={() => void openProjectCenterTab("snapshots")}
-        onProjectCenter={() => void openProjectCenterTab()}
-        onExtensions={() => void openProjectCenterTab("extensions")}
-        onOpenWorkspace={(target) => void switchSection(target)}
-        onOpenEntity={(entity) => void selectSearchResult(entity)} />
-    {:else if hostView}
-      <SpecializedSurface
-        restoreKey={specializedSurfaceKey() ?? "host"}
-        restoreScrollTop={currentSpecializedSurfaceScrollTop()}
-        bind:element={specializedSurfaceElement}
-        onScroll={rememberSpecializedSurfaceScroll}>
-        <div class="host-view-shell">
-          <button class="quiet-button host-view-back" onclick={() => void closePluginView()}>{$ui("Back to workspace")}</button
-          ><HostView plugin={hostView.plugin} view={hostView.view} />
-        </div>
-      </SpecializedSurface>
-    {:else if loreWikiOpen}
-      <SpecializedSurface
-        restoreKey={specializedSurfaceKey() ?? "wiki"}
-        restoreScrollTop={currentSpecializedSurfaceScrollTop()}
-        bind:element={specializedSurfaceElement}
-        onScroll={rememberSpecializedSurfaceScroll}>
-        <WikiView
-          isMac={isMac()}
-          manifest={manifestForWorkspaceSection("lore")!}
-          enabledManifests={modules.filter((module) => module.enabled)}
-          initialEntityId={loreWikiEntityId}
-          projectId={projectInfo?.root ?? ""}
-          aiEnabled={projectInfo?.aiEnabled ?? false}
-          imageProvider={aiSettings.imageProvider}
-          textProvider={aiProvider}
-          promptTemplates={aiPromptTemplates}
-          onClose={() => void closeLoreWiki()}
-          onSelectEntity={(id) => {
-            const ent = entities.find((e) => e.id === id);
-            if (ent) void selectEntity(ent);
-          }}
-          onOpenEntityInNewTab={(id) => void openInNewTab(() => openLoreWiki(id))}
-          nav={workspaceViewNavShown ? workspaceViewSwitcher : undefined} />
-      </SpecializedSurface>
-    {:else if section === "houses" && housesView === "tree"}
-      {#snippet treeAvatar(entityId: string, name: string)}
-        <EntityAvatar {entityId} {name} />
-      {/snippet}
-      <SpecializedSurface
-        restoreKey={specializedSurfaceKey() ?? "workspace:houses:tree"}
-        restoreScrollTop={currentSpecializedSurfaceScrollTop()}
-        bind:element={specializedSurfaceElement}
-        onScroll={rememberSpecializedSurfaceScroll}>
-        <TreeSurface
-          context={buildModuleContext(housesManifestJson as unknown as ModuleManifest, projectInfo?.root ?? "", {
-            availableServices: enabledServices(),
-          })}
-          projectId={projectInfo?.root ?? ""}
-          initialRootId={treeRootId}
-          initialSession={treeSession}
-          restoreNonce={treeRestoreNonce}
-          {kinshipRefreshEpoch}
-          avatar={treeAvatar}
-          nav={workspaceViewNavShown ? workspaceViewSwitcher : undefined}
-          onNewPerson={openNewPerson}
-          onNewHouse={openNewHouse}
-          onOpenHouseEntry={(houseId) => {
-            void (async () => {
-              const entity = await project.getEntity(houseId);
-              if (!entity) return;
-              upsertEntityInCache(entity);
-              section = "houses";
-              housesView = "houses";
-              treeRootId = null;
-              treeSession = null;
-              await selectEntity(entity);
-            })();
-          }}
-          onArchiveHouse={(houseId) => {
-            void (async () => {
-              const entity = entities.find((item) => item.id === houseId) ?? (await project.getEntity(houseId));
-              if (!entity) return;
-              await archiveEntity(entity, { skipConfirm: true });
-              treeRootId = null;
-              treeSession = null;
-            })();
-          }}
-          onRenameHouse={async (houseId, name) => {
-            const entity = entities.find((item) => item.id === houseId) ?? (await project.getEntity(houseId));
-            if (!entity) return;
-            const updated = await project.updateEntity(houseId, name, null, {
-              expectedRevision: entity.revision,
-            });
-            upsertEntityInCache(updated);
-            await refreshAfterEntityMutation({ entityId: updated.id });
-          }}
-          onRootChange={(id) => {
-            if (id === treeRootId) return;
-            recordShellDeparture(currentShellLocation());
-            treeRootId = id;
-            treeSession = null;
-          }}
-          onSessionChange={(session) => {
-            if (sameTreeSession(treeSession, session)) return;
-            const historyChanged = treeHistoryKey(treeSession) !== treeHistoryKey(session);
-            if (historyChanged && treeRootId && treeSession) {
-              recordShellDeparture(currentShellLocation());
-            }
-            treeSession = session;
-          }}
-          onOpenEntity={(entityId) => void openTreePerson(entityId)}
-          onMembershipChanged={() => bumpCollectionRefresh()}
-          onKinshipChanged={() => void refreshSelectedKinship()}
-          onEditPersonIdentity={(personId) => {
-            void (async () => {
-              const entity = entities.find((item) => item.id === personId) ?? (await project.getEntity(personId));
-              if (!entity) return;
-              upsertEntityInCache(entity);
-              await openEntityEditDialog(entity);
-            })();
-          }}
-          onArchivePerson={(personId) => {
-            void (async () => {
-              const entity = entities.find((item) => item.id === personId) ?? (await project.getEntity(personId));
-              if (!entity) return;
-              await archiveEntity(entity, { skipConfirm: true });
-            })();
-          }}
-          onBack={() => {
-            const current = currentShellLocation();
-            const transition = shellHistoryBack(shellNavigationHistory, current);
-            if (transition && shellLocationAvailable(transition.target)) {
-              void navigateShellHistory("back");
-              return;
-            }
-            treeRootId = null;
-            treeSession = null;
-            treeRestoreNonce += 1;
-          }} />
-      </SpecializedSurface>
-    {:else if projectionSandboxKey()}
-      {@const projection = PROJECTION_SANDBOXES[projectionSandboxKey()!]}
-      <SpecializedSurface
-        restoreKey={specializedSurfaceKey() ?? projection.surfaceKey}
-        restoreScrollTop={currentSpecializedSurfaceScrollTop()}
-        bind:element={specializedSurfaceElement}
-        onScroll={rememberSpecializedSurfaceScroll}>
-        <section class="projection-sandbox-shell" aria-label={projection.title}>
-          <WorkspaceTopbar
-            title={projection.title}
-            subtitle={projection.subtitle}
-            icon={projection.icon}
-            nav={workspaceViewNavShown ? workspaceViewSwitcher : undefined}
-            onBack={() => void closeProjectionView()} />
-          {#key `${projection.pluginId}:${projection.viewId}`}
-            {#key shownWebviewInstance}
-              <SandboxView
-                pluginId={projection.pluginId}
-                instanceId={shownWebviewInstance}
-                holdMount={shellNavigationBusy}
-                title={projection.title} />
-            {/key}
-          {/key}
-        </section>
-      </SpecializedSurface>
-    {:else if sandboxView && sandboxView.renderer !== "maps"}
-      <SpecializedSurface
-        restoreKey={specializedSurfaceKey() ?? "sandbox"}
-        restoreScrollTop={currentSpecializedSurfaceScrollTop()}
-        bind:element={specializedSurfaceElement}
-        onScroll={rememberSpecializedSurfaceScroll}>
-        {#key `${sandboxView.plugin.id}:${sandboxView.view?.id ?? "default"}`}
-          {#key shownWebviewInstance}
-            <SandboxView
-              pluginId={sandboxView.plugin.id}
-              instanceId={shownWebviewInstance}
-              holdMount={shellNavigationBusy}
-              viewId={sandboxView.view?.id}
-              title={$manifestText(sandboxView.plugin.id, "module", sandboxView.plugin.id, sandboxView.plugin.name)} />
-          {/key}
-        {/key}
-      </SpecializedSurface>
-    {:else if enabledWorkspaceSections().length === 0}
-      {#if workspaceViewNavShown}
-        <div class="workspace-view-fallback">{@render workspaceViewSwitcher()}</div>
       {/if}
-      <section class="empty-workspace-state">
-        <div class="disabled-icon">◌</div>
-        <span class="overline">{$ui("WORKSPACE READY")}</span>
-        <h1>{$ui("Choose a workspace to begin.")}</h1>
-        <p>{$ui("No workspace modules are enabled in this project. Enable one from Project → Extensions to start working.")}</p>
-        <button class="primary-button" onclick={() => void openProjectCenterTab("extensions")}
-          >{$messages.workspace.openExtensions}</button>
-      </section>
-    {:else}
-      {#if projectDiagnostics.length && !writingWebviewShown}<div class="project-diagnostics" role="alert">
-          <span>{projectDiagnostics[0]}</span><button
-            class="quiet-button"
-            onclick={() => void importPortableCheckpoint()}>{$ui("Import checkpoint")}</button>
-        </div>{/if}
-      {#if !mapSurfaceOpen}
-        {#snippet workspaceHeaderActions()}
-          {#if section === "maps"}<div class="map-provider-create">
-              <button
-                class="primary-button"
-                type="button"
-                aria-haspopup="menu"
-                aria-expanded={mapProviderMenuOpen === "header"}
-                onclick={() => (mapProviderMenuOpen = mapProviderMenuOpen === "header" ? null : "header")}
-                >{$ui("Create map")}</button>
-              {#if mapProviderMenuOpen === "header"}<div class="map-provider-menu" role="menu">
-                  <div class="map-provider-row">
-                    <button type="button" role="menuitem" onclick={() => void createMap("physical")}
-                      >{$ui("Generate physical world")}</button
-                    ><span class="map-help-wrapper"
-                      ><button type="button" class="map-help" aria-label={$ui("Help for Generate physical world")}>?</button
-                      ><span class="map-help-tooltip" role="tooltip"
-                        >{$ui("Create a whole world from scratch — continents, oceans, climate and hazards are generated. The base world can't be edited directly; copy any part you want to change into an editable layer.")}</span
-                      ></span>
-                  </div>
-                  <div class="map-provider-row">
-                    <button type="button" role="menuitem" onclick={() => void createMap("vector")}
-                      >{$ui("Import vector map")}</button
-                    ><span class="map-help-wrapper"
-                      ><button type="button" class="map-help" aria-label={$ui("Help for Import vector map")}>?</button><span
-                        class="map-help-tooltip"
-                        role="tooltip"
-                        >{$ui("Import a GeoJSON file. Draw places, borders and routes as shapes you can edit.")}</span
-                      ></span>
-                  </div>
-                  <div class="map-provider-row">
-                    <button type="button" role="menuitem" onclick={() => void createMap("image")}
-                      >{$ui("Import image map")}</button
-                    ><span class="map-help-wrapper"
-                      ><button type="button" class="map-help" aria-label={$ui("Help for Import image map")}>?</button><span
-                        class="map-help-tooltip"
-                        role="tooltip"
-                        >{$ui("Use any picture (PNG, JPG, SVG) as a background and draw your map on top of it.")}</span
-                      ></span>
-                  </div>
-                </div>{/if}
-            </div>
-          {:else if section === "writing" && writingView === "manuscripts"}
-            <div class="heading-create-group" role="group" aria-label={$ui("Create")}>
-              <button
-                class="primary-button"
-                type="button"
-                aria-label={$messages.workspace.newNamed(createLabel())}
-                onclick={openContextualCreate}
-                ><span style="display:inline-flex;vertical-align:middle" aria-hidden="true"
-                  ><Plus size={14} strokeWidth={1.8} /></span>
-                {$messages.workspace.newEntry}</button>
-              {#if selected && isManuscriptType(selected.entity_type)}
-                <button
-                  class="quiet-button"
-                  type="button"
-                  aria-label={ENTITY_ACTIONS.newInManuscript}
-                  onclick={openNewManuscriptInSelected}>{ENTITY_ACTIONS.newInManuscript}</button>
-              {/if}
-            </div>
-          {:else if section === "houses"}
-            <div class="heading-create-group" role="group" aria-label={$ui("Create")}>
-              <button class="primary-button" type="button" aria-label={ENTITY_ACTIONS.newHouse} onclick={openNewHouse}
-                >{ENTITY_ACTIONS.newHouse}</button>
-            </div>
-          {:else}
-            <button
-              class="primary-button"
-              type="button"
-              data-guide="workspace-new"
-              aria-label={$messages.workspace.newNamed(createLabel())}
-              onclick={openContextualCreate}
-              ><span style="display:inline-flex;vertical-align:middle" aria-hidden="true"
-                ><Plus size={14} strokeWidth={1.8} /></span>
-              {$messages.workspace.newEntry}</button>
-          {/if}
-        {/snippet}
-        {#snippet workbenchPaneToggles()}
-          <div class="workbench-pane-toggles" role="group" aria-label={$messages.workspace.panes}>
-            <button
-              type="button"
-              aria-pressed={workbenchPaneVisibility.collection}
-              aria-label={$messages.workspace.showCollection}
-              title={$messages.workspace.showCollection}
-              onclick={() => void toggleWorkbenchPane("collection")}
-              ><PanelLeft size={15} strokeWidth={1.8} aria-hidden="true" /></button>
-            <button
-              type="button"
-              aria-pressed={workbenchPaneVisibility.content}
-              aria-label={$messages.workspace.showContent}
-              title={$messages.workspace.showContent}
-              onclick={() => void toggleWorkbenchPane("content")}
-              ><Square size={15} strokeWidth={1.8} aria-hidden="true" /></button>
-            {#if workbenchSupportsInspector()}
-              <button
-                type="button"
-                aria-pressed={workbenchPaneVisibility.inspector}
-                aria-label={$messages.workspace.showInspector}
-                title={$messages.workspace.showInspector}
-                onclick={() => void toggleWorkbenchPane("inspector")}
-                ><PanelRight size={15} strokeWidth={1.8} aria-hidden="true" /></button>
-            {/if}
-          </div>
-        {/snippet}
-        <WorkspaceHeader
-          kicker={workspaceHeadingKicker()}
-          title={sectionLabel()}
-          description={workspaceHeadingDescription()}
-          nav={workspaceViewNavShown ? workspaceViewSwitcher : undefined}
-          layout={workbenchPaneToggles}
-          actions={workspaceHeaderActions}
-          onGuide={section === "lore"
-            ? () => (loreGuideHint += 1)
-            : section === "timeline"
-              ? () => (timelineGuideHint += 1)
-              : undefined}
-          guideLabel={section === "lore"
-            ? $messages.workspace.guide
-            : section === "timeline"
-              ? $ui("Show timeline guide")
-              : $ui("Show guide")} />
-      {/if}
-      <section
-        class:maps-workspace={section === "maps" && sandboxView?.renderer === "maps"}
-        class:map-surface-expanded={mapSurfaceOpen}
-        class:workspace-grid-no-inspector={section === "language"}
-        class:language-surface={languagePaneShown}
-        class:writing-surface={writingWebviewShown}
-        class="workspace-grid"
-        style={workspaceGridStyle()}>
-        {#snippet collectionControls()}
-          <div class="collection-search">
-            <span><Search size={16} strokeWidth={1.8} aria-hidden="true" /></span><input
-              aria-label={$messages.workspace.search(collectionLabel())}
-              bind:value={collectionQuery.textSearch}
-              placeholder={$messages.workspace.search(collectionLabel())} /><button
-              class="filter-toggle"
-              class:active={filterOpen}
-              aria-label={$messages.workspace.filters}
-              onclick={() => (filterOpen = !filterOpen)}>⫶</button>
-            {#if filterOpen}<div
-                class="filter-popover"
-                role="dialog"
-                aria-label={$messages.workspace.collectionFilters}>
-                <fieldset class="filter-section">
-                  <legend>{$messages.workspace.sortBy}</legend>
-                  <div class="filter-row">
-                    <label
-                      ><input
-                        type="radio"
-                        name="sortField"
-                        value="name"
-                        checked={collectionQuery.sortField === "name"}
-                        onchange={() => (collectionQuery.sortField = "name")} />
-                      {$messages.workspace.name}</label
-                    ><label
-                      ><input
-                        type="radio"
-                        name="sortField"
-                        value="created_at"
-                        checked={collectionQuery.sortField === "created_at"}
-                        onchange={() => (collectionQuery.sortField = "created_at")} />
-                      {$messages.workspace.created}</label
-                    ><label
-                      ><input
-                        type="radio"
-                        name="sortField"
-                        value="updated_at"
-                        checked={collectionQuery.sortField === "updated_at"}
-                        onchange={() => (collectionQuery.sortField = "updated_at")} />
-                      {$messages.workspace.updated}</label
-                    ><button
-                      class="sort-dir-toggle"
-                      aria-label={collectionQuery.sortDir === "asc"
-                        ? $messages.workspace.ascending
-                        : $messages.workspace.descending}
-                      onclick={() => (collectionQuery.sortDir = collectionQuery.sortDir === "asc" ? "desc" : "asc")}
-                      >{collectionQuery.sortDir === "asc" ? "↑" : "↓"}</button>
-                  </div>
-                </fieldset>
-                <fieldset class="filter-section">
-                  <legend>{$messages.workspace.perPage}</legend>
-                  <div class="filter-row">
-                    {#each [25, 50, 100] as size}<label
-                        ><input
-                          type="radio"
-                          name="pageSize"
-                          value={size}
-                          checked={collectionQuery.pageSize === size}
-                          onchange={() => {
-                            collectionQuery.pageSize = size;
-                            collectionQuery.page = 0;
-                          }} />
-                        {size}</label
-                      >{/each}
-                  </div>
-                </fieldset>
-                <fieldset class="filter-section">
-                  <legend>{$messages.workspace.entityTypes}</legend>
-                  <div class="filter-type-list">
-                    {#each sectionEntityTypes() as type}<label
-                        ><input
-                          type="checkbox"
-                          checked={!collectionQuery.excludedTypes.includes(type)}
-                          onchange={() => toggleTypeFilter(type)} />
-                        {entityTypeLabel(type)}</label
-                      >{/each}
-                  </div>
-                </fieldset>
-              </div>{/if}
-          </div>
-        {/snippet}
-        {#snippet collectionItems()}
-          {#if collectionError}<p class="collection-error" role="alert">{$nativeErrorText(collectionError)}</p>{/if}
-          {#if collectionLoading && collectionPage.items.length === 0 && !manuscriptStructureMode()}<div
-              class="collection-loading"
-              role="status">
-              {$messages.workspace.loading(collectionLabel())}
-            </div>{:else if manuscriptStructureMode() && manuscriptOutlineLoading && manuscriptOutline.length === 0}<div
-              class="collection-loading"
-              role="status">
-              {$messages.workspace.loading(collectionLabel())}
-            </div>{:else if collectionIsEmpty()}
-            {#if section === "maps"}
-              <EntityEmptyState
-                title={collectionQuery.textSearch
-                  ? $messages.workspace.noMatches(collectionLabel())
-                  : $messages.workspace.empty(collectionLabel())}
-                message={collectionQuery.textSearch
-                  ? $messages.workspace.searchHint
-                  : $ui("Create a map through an installed map integration.")}
-                maps>
-                {#snippet actions()}
-                  <div class="empty-create-actions">
-                    <button
-                      class="empty-create"
-                      type="button"
-                      aria-haspopup="menu"
-                      aria-expanded={mapProviderMenuOpen === "empty"}
-                      onclick={() => (mapProviderMenuOpen = mapProviderMenuOpen === "empty" ? null : "empty")}
-                      ><span style="display:inline-flex;vertical-align:middle" aria-hidden="true"
-                        ><Plus size={16} strokeWidth={1.8} aria-hidden="true" /></span> {$ui("Create map")}</button>
-                    {#if mapProviderMenuOpen === "empty"}<div
-                        class="map-provider-menu empty-map-provider-menu"
-                        role="menu">
-                        <div class="map-provider-row">
-                          <button type="button" role="menuitem" onclick={() => void createMap("physical")}
-                            >{$ui("Generate physical world")}</button
-                          ><span class="map-help-wrapper"
-                            ><button type="button" class="map-help" aria-label={$ui("Help for Generate physical world")}
-                              >?</button
-                            ><span class="map-help-tooltip" role="tooltip"
-                              >{$ui("Create a whole world from scratch — continents, oceans, climate and hazards are generated. The base world can't be edited directly; copy any part you want to change into an editable layer.")}</span
-                            ></span>
-                        </div>
-                        <div class="map-provider-row">
-                          <button type="button" role="menuitem" onclick={() => void createMap("vector")}
-                            >{$ui("Import vector map")}</button
-                          ><span class="map-help-wrapper"
-                            ><button type="button" class="map-help" aria-label={$ui("Help for Import vector map")}>?</button
-                            ><span class="map-help-tooltip" role="tooltip"
-                              >{$ui("Import a GeoJSON file. Draw places, borders and routes as shapes you can edit.")}</span
-                            ></span>
-                        </div>
-                        <div class="map-provider-row">
-                          <button type="button" role="menuitem" onclick={() => void createMap("image")}
-                            >{$ui("Import image map")}</button
-                          ><span class="map-help-wrapper"
-                            ><button type="button" class="map-help" aria-label={$ui("Help for Import image map")}>?</button
-                            ><span class="map-help-tooltip" role="tooltip"
-                              >{$ui("Use any picture (PNG, JPG, SVG) as a background and draw your map on top of it.")}</span
-                            ></span>
-                        </div>
-                      </div>{/if}
-                  </div>
-                {/snippet}
-              </EntityEmptyState>
-            {:else}
-              <EntityEmptyState
-                title={collectionQuery.textSearch
-                  ? $messages.workspace.noMatches(collectionLabel())
-                  : $messages.workspace.empty(collectionLabel())}
-                message={collectionQuery.textSearch
-                  ? $messages.workspace.searchHint
-                  : $messages.workspace.startCollection(createLabel())}
-                createLabel={createLabel()}
-                onCreate={openContextualCreate} />
-            {/if}{:else if manuscriptStructureMode()}
-            {#if manuscriptOutlineTruncated}<p class="collection-loading" role="status"> {$ui("Outline includes the first {0} manuscripts.", MANUSCRIPT_OUTLINE_CAP)} </p>{/if}
-            {#snippet manuscriptCollectionRow(node: OutlineNode, depth: number, hasParent: boolean)}
-              {@const entity = entityFromOutlineNode(node)}
-              {@const rowIcon = iconForEntityType(entity.entity_type)}
-              {@const expanded = manuscriptExpanded.has(node.id)}
-              <div
-                class:selected={selected?.id === entity.id}
-                class="collection-item"
-                style={`--outline-depth: ${depth}`}>
-                {#if node.children.length > 0}<button
-                    type="button"
-                    class="outline-toggle"
-                    aria-expanded={expanded}
-                    aria-label={expanded ? $ui("Collapse {0}", entity.name) : $ui("Expand {0}", entity.name)}
-                    onclick={() => toggleManuscriptOutlineNode(node.id)}
-                    >{#if expanded}<ChevronDown size={16} strokeWidth={1.8} aria-hidden="true" />{:else}<ChevronRight
-                        size={16}
-                        strokeWidth={1.8}
-                        aria-hidden="true" />{/if}</button
-                  >{:else}<span class="outline-toggle-spacer" aria-hidden="true"></span>{/if}
-                <button
-                  type="button"
-                  class="collection-item-main"
-                  onclick={(event) => void openEntityWithIntent(entity, openIntent(event, isMac()))}
-                  onauxclick={(event) => {
-                    if (event.button === 1) void openEntityWithIntent(entity, "new-tab");
-                  }}
-                  onmousedown={(event) => {
-                    if (event.button === 1) event.preventDefault();
-                  }}>
-                  <EntityGlyph
-                    icon={rowIcon.icon}
-                    iconColor={rowIcon.iconColor}
-                    pluginId={rowIcon.pluginId}
-                    size={16}
-                    box={40} /><span class="item-copy"
-                    ><strong>{entity.name}</strong><small>{$ui(outlineRoleLabel(node, hasParent))}</small></span>
-                </button>
-                <EntityRowActions
-                  entityName={entity.name}
-                  onOpen={() => void selectEntity(entity)}
-                  onOpenInNewTab={() => openEntityWithIntent(entity, "new-tab")}
-                  onEditIdentity={() => void openEntityEditDialog(entity)}
-                  onArchive={() => void archiveEntity(entity)}
-                  contextHost=".collection-item" />
-              </div>
-            {/snippet}
-            {#snippet manuscriptOutlineTree(nodes: OutlineNode[], depth: number, hasParent: boolean)}
-              {#each nodes as node (node.id)}
-                {@render manuscriptCollectionRow(node, depth, hasParent)}
-                {#if node.children.length > 0 && manuscriptExpanded.has(node.id)}
-                  {@render manuscriptOutlineTree(node.children, depth + 1, true)}
-                {/if}
-              {/each}
-            {/snippet}
-            {@render manuscriptOutlineTree(manuscriptOutlinePage().items, 0, false)}
-          {:else if collectionQuery.viewMode === "grouped"}{#each collectionResult().groups ?? [] as group}{@const groupIcon =
-                iconForEntityType(group.type === "__uncategorized" ? null : group.type)}
-              <div class="collection-group">
-                <button type="button" class="collection-group-header" onclick={() => toggleGroup(group.type)}
-                  ><span class="group-chevron"
-                    >{#if expandedGroups.has(group.type)}<ChevronDown
-                        size={16}
-                        strokeWidth={1.8}
-                        aria-hidden="true" />{:else}<ChevronRight
-                        size={16}
-                        strokeWidth={1.8}
-                        aria-hidden="true" />{/if}</span
-                  ><EntityGlyph
-                    icon={groupIcon.icon}
-                    iconColor={groupIcon.iconColor}
-                    pluginId={groupIcon.pluginId}
-                    size={16}
-                    box={22} /><strong>{group.label}</strong><small>{group.count}</small></button
-                >{#if expandedGroups.has(group.type)}{#each group.entities as entity}{@const rowIcon =
-                      iconForEntityType(entity.entity_type)}
-                    <div class:selected={selected?.id === entity.id} class="collection-item">
-                      <button
-                        type="button"
-                        class="collection-item-main"
-                        onclick={(event) => void openEntityWithIntent(entity, openIntent(event, isMac()))}
-                        onauxclick={(event) => {
-                          if (event.button === 1) void openEntityWithIntent(entity, "new-tab");
-                        }}
-                        onmousedown={(event) => {
-                          if (event.button === 1) event.preventDefault();
-                        }}>
-                        <EntityGlyph
-                          icon={rowIcon.icon}
-                          iconColor={rowIcon.iconColor}
-                          pluginId={rowIcon.pluginId}
-                          size={16}
-                          box={40} /><span class="item-copy"
-                          ><strong>{entity.name}</strong><small>{collectionRowSubtitle(entity)}</small></span>
-                      </button>
-                      <EntityRowActions
-                        entityName={entity.name}
-                        openTree={section === "houses" && entity.entity_type === HOUSE_TYPE}
-                        onOpen={() => void selectEntity(entity)}
-                        onOpenInNewTab={() => openEntityWithIntent(entity, "new-tab")}
-                        onEditIdentity={() => void openEntityEditDialog(entity)}
-                        onArchive={() => void archiveEntity(entity)}
-                        onOpenTree={() => void openHouseTree(entity)}
-                        contextHost=".collection-item" />
-                    </div>{/each}{/if}
-              </div>{/each}{:else}{#each collectionResult().entities as entity}{@const rowIcon = iconForEntityType(
-                entity.entity_type,
-              )}
-              <div class:selected={selected?.id === entity.id} class="collection-item">
-                <button
-                  type="button"
-                  class="collection-item-main"
-                  onclick={(event) => void openEntityWithIntent(entity, openIntent(event, isMac()))}
-                  onauxclick={(event) => {
-                    if (event.button === 1) void openEntityWithIntent(entity, "new-tab");
-                  }}
-                  onmousedown={(event) => {
-                    if (event.button === 1) event.preventDefault();
-                  }}>
-                  <EntityGlyph
-                    icon={rowIcon.icon}
-                    iconColor={rowIcon.iconColor}
-                    pluginId={rowIcon.pluginId}
-                    size={16}
-                    box={40} /><span class="item-copy"
-                    ><strong>{entity.name}</strong><small>{collectionRowSubtitle(entity)}</small></span>
-                </button>
-                <EntityRowActions
-                  entityName={entity.name}
-                  openTree={section === "houses" && entity.entity_type === HOUSE_TYPE}
-                  onOpen={() => void selectEntity(entity)}
-                  onOpenInNewTab={() => openEntityWithIntent(entity, "new-tab")}
-                  onEditIdentity={() => void openEntityEditDialog(entity)}
-                  onArchive={() => void archiveEntity(entity)}
-                  onOpenTree={() => void openHouseTree(entity)}
-                  contextHost=".collection-item" />
-              </div>{/each}{/if}
-        {/snippet}
-        {#snippet collectionFooter()}
-          {#if manuscriptStructureMode() && manuscriptOutlinePage().total > 0}<nav
-              class="collection-pagination"
-              aria-label={$messages.workspace.collectionPages}>
-              <button
-                type="button"
-                disabled={collectionQuery.page === 0 || manuscriptOutlineLoading}
-                onclick={() => (collectionQuery.page = Math.max(0, collectionQuery.page - 1))}
-                >{$messages.workspace.previous}</button
-              ><span
-                >{$ui("{0}–{1} of {2}", manuscriptOutlinePage().offset + 1, Math.min(
-                  manuscriptOutlinePage().offset + manuscriptOutlinePage().items.length,
-                  manuscriptOutlinePage().total,
-                ), manuscriptOutlinePage().total)}</span
-              ><button
-                type="button"
-                disabled={!manuscriptOutlinePage().hasMore || manuscriptOutlineLoading}
-                onclick={() => (collectionQuery.page += 1)}>{$messages.workspace.next}</button>
-            </nav>{:else if collectionResult().total > 0}<nav
-              class="collection-pagination"
-              aria-label={$messages.workspace.collectionPages}>
-              <button
-                type="button"
-                disabled={collectionQuery.page === 0 || collectionLoading}
-                onclick={() => (collectionQuery.page = Math.max(0, collectionQuery.page - 1))}
-                >{$messages.workspace.previous}</button
-              ><span
-                >{$messages.workspace.onPage(
-                  collectionPage.offset + 1,
-                  Math.min(collectionPage.offset + collectionPage.items.length, collectionPage.total),
-                  collectionPage.total,
-                )}</span
-              ><button
-                type="button"
-                disabled={!collectionPage.has_more || collectionLoading}
-                onclick={() => (collectionQuery.page += 1)}>{$messages.workspace.next}</button>
-            </nav>{/if}
-        {/snippet}
-        {#if workbenchPaneVisibility.collection}<CollectionPane
-            kicker={collectionKicker()}
-            count={collectionHeadingCount()}
-            label={collectionLabel()}
-            viewMode={collectionQuery.viewMode}
-            groupedAriaLabel={section === "writing" && writingView === "manuscripts"
-              ? $messages.workspace.groupedByStructure
-              : $messages.workspace.groupedByType}
-            allowOverflow={collectionIsEmpty()}
-            controls={collectionControls}
-            children={collectionItems}
-            footer={collectionFooter}
-            hidden={mapSurfaceOpen}
-            bind:element={collectionPaneElement}
-            bind:listElement={collectionListElement}
-            onViewModeChange={(mode) => (collectionQuery.viewMode = mode)}
-            onScroll={rememberCollectionScroll} />{/if}
-        {#if !mapSurfaceOpen && workbenchPaneVisibility.collection && workbenchPaneVisibility.content}<PaneResizeHandle
-            label={$messages.workspace.resizeCollection}
-            value={activePaneDimensions().collectionWidth}
-            min={collectionPaneMin}
-            max={collectionPaneMax}
-            onResize={(delta) => resizeWorkbenchPane("collection", delta)}
-            onReset={() => resetWorkbenchPane("collection")} />{/if}
-
-        {#if languagePaneShown}
-          {#key selected?.id ?? "language"}
-            {#key shownWebviewInstance}
-              <div class="language-mount" {@attach trackLanguageMount}>
-                <SandboxView
-                  pluginId="daena.language"
-                  instanceId={shownWebviewInstance}
-                  holdMount={shellNavigationBusy}
-                  viewId="language-workspace"
-                  title={$ui("Language")}
-                  entityId={selected?.id}
-                  moduleState={{ pane: languagePane }} />
-              </div>
-            {/key}
-          {/key}
-        {:else if writingWebviewShown}
-          <div class="writing-content">
-            <!-- The webview draws over the content column, so the shell's messages sit above its slot, in flow. -->
-            {#if !writingFullscreen && (error || projectDiagnostics.length > 0)}
-              <div class="writing-notices">
-                {#if projectDiagnostics.length > 0}<div class="project-diagnostics" role="alert">
-                    <span>{projectDiagnostics[0]}</span><button
-                      class="quiet-button"
-                      onclick={() => void importPortableCheckpoint()}>{$ui("Import checkpoint")}</button>
-                  </div>{/if}
-                {#if error}<div class="writing-notice" role="alert" aria-live="assertive">
-                    <span>{$nativeErrorText(error)}</span><button aria-label={$ui("Dismiss")} onclick={() => (error = "")}
-                      ><X size={16} strokeWidth={1.8} aria-hidden="true" /></button>
-                  </div>{/if}
-              </div>
-            {/if}
-            {#key shownWebviewInstance}
-              <div class="writing-mount" {@attach trackWritingMount}>
-                <SandboxView
-                  pluginId="daena.writing"
-                  instanceId={shownWebviewInstance}
-                  holdMount={shellNavigationBusy}
-                  viewId="writing-workspace"
-                  title={$ui("Writing")} />
-              </div>
-            {/key}
-          </div>
-        {:else if workbenchPaneVisibility.content && !writingEntrySelected}
-          <!-- A manuscript or reference page never gets the shell editor: it is the webview's, or nothing (see `writingEntrySelected`). -->
-          {#snippet contentPaneBody()}
-            {#if section === "maps" && sandboxView?.renderer === "maps" && sandboxView.view}
-              {@const mapId = selected?.entity_type === "daena.maps:world-map" ? selected.id : null}
-              {@const mapState = mapId ? (mapSaveStates[mapId] ?? null) : null}
-              {@const mapDetail = mapConflictDetail(mapState?.detail)}
-              <div class="map-editor-shell">
-                {#if mapReconcileNotice || mapPickNotice}
-                  <div class="map-editor-notices">
-                    {#if mapReconcileNotice}<span class="map-reconcile-notice">{mapReconcileNotice}</span>{/if}
-                    {#if mapPickNotice}<span class="map-reconcile-notice">{mapPickNotice}</span>{/if}
-                  </div>
-                {/if}
-                {#if mapState?.status === "conflict"}
-                  <div class="map-conflict-banner" role="alert">
-                    <div class="map-conflict-copy">
-                      <strong>{$ui("This map changed on disk while you were editing")}</strong>
-                      <p>{$ui("Your draft was not saved over it. A recovery copy was exported so nothing is lost.")}</p>
-                      {#if mapDetail.path}<code>{mapDetail.path}</code>{/if}
-                    </div>
-                    <div class="map-conflict-actions">
-                      <button class="primary-button" type="button" disabled={mapRecoveryBusy} onclick={restoreMapDraft}
-                        >{mapRecoveryBusy ? $ui("Restoring…") : $ui("Restore draft")}</button
-                      ><button class="quiet-button" type="button" onclick={reloadMapOriginal}>{$ui("Reload original")}</button
-                      ><button class="quiet-button" type="button" onclick={dismissMapConflict}>{$ui("Keep editing")}</button>
-                    </div>
-                  </div>
-                {/if}
-                <div class="map-surface">
-                  {#if mapsEditorMode === "physical"}
-                    {#key `${mapsEditorKey}:${mapReloadCounter}`}
-                      <PhysicalMapEditor
-                        mapId={mapsEditorKey.startsWith("draft-") ? undefined : (mapId ?? undefined)}
-                        onstate={(status, detail) => {
-                          if (!mapId) return;
-                          mapSaveStates[mapId] = { status, detail };
-                        }}
-                        oncreated={async (map) => {
-                          entities = [...entities.filter((entity) => entity.id !== map.id), map];
-                          savedMapsCache = null;
-                          selected = map;
-                          mapsEditorKey = map.id;
-                          mapsEditorMode = "vector";
-                          await loadSelectedState(map);
-                        }}
-                        oncancel={() => {
-                          void leavePluginView();
-                        }} />
-                    {/key}
-                  {:else if mapsEditorMode === "vector"}
-                    {#key `${mapsEditorKey}:${mapReloadCounter}`}
-                      <NativeVectorMapEditor
-                        mapId={mapsEditorKey.startsWith("draft-") ? undefined : (mapId ?? undefined)}
-                        picking={Boolean(mapPickPending)}
-                        start={mapsEditorKey.startsWith("draft-") ? mapsVectorStart : "geojson"}
-                        focusLinkId={mapFocusLinkId ?? undefined}
-                        focusFeatureId={mapFocusFeatureId ?? undefined}
-                        onpick={(anchor) => void applyMapPick(anchor)}
-                        onopen={(entityId) => void openMapEntityFromLink(entityId)}
-                        onstate={(status, detail) => {
-                          if (status === "fullscreen") {
-                            editorFullscreen =
-                              typeof detail === "object" &&
-                              detail !== null &&
-                              "enabled" in detail &&
-                              detail.enabled === true;
-                            return;
-                          }
-                          if (status === "back") {
-                            void leavePluginView();
-                            return;
-                          }
-                          if (!mapId) return;
-                          mapSaveStates[mapId] = { status, detail };
-                        }}
-                        oncreated={async (map) => {
-                          entities = [...entities.filter((entity) => entity.id !== map.id), map];
-                          savedMapsCache = null;
-                          selected = map;
-                          mapsEditorKey = map.id;
-                          mapsEditorMode = "vector";
-                          await loadSelectedState(map);
-                        }}
-                        oncancel={() => {
-                          void leavePluginView();
-                        }} />
-                    {/key}
-                  {/if}
-                </div>
-              </div>
-            {:else}
-              <div class="editor-header">
-                <div class="editor-title">
-                  <span class="panel-kicker"
-                    >{selected ? entityTypeLabel(selected.entity_type).toUpperCase() : emptyEditorKicker()}</span>
-                  <div class="editor-title-row">
-                    <h2
-                      ondblclick={() => {
-                        if (selected) void openEntityEditDialog();
-                      }}
-                      title={selected ? $messages.workspace.doubleClickToEdit : undefined}
-                      style={selected ? "cursor:text" : undefined}>
-                      {selected?.name ?? (section === "maps" ? $ui("Choose a map") : $messages.workspace.chooseEntry)}
-                    </h2>
-                    {#if selected}
-                      <div class="editor-title-actions">
-                        <button
-                          class="quiet-button editor-title-icon"
-                          type="button"
-                          aria-label={$messages.workspace.editNamed(selected.name)}
-                          title={$messages.workspace.editIdentity}
-                          onclick={() => void openEntityEditDialog()}
-                          ><Pencil size={15} strokeWidth={1.8} aria-hidden="true" /></button>
-                        {#if section === "houses" && selected.entity_type === HOUSE_TYPE}
-                          {@const houseEntity = selected}
-                          <button
-                            class="quiet-button editor-title-icon"
-                            type="button"
-                            aria-label={$ui("{0} for {1}", ENTITY_ACTIONS.openTree, houseEntity.name)}
-                            title={ENTITY_ACTIONS.openTree}
-                            onclick={() => void openHouseTree(houseEntity)}
-                            ><TreePine size={15} strokeWidth={1.8} aria-hidden="true" /></button>
-                        {/if}
-                      </div>
-                    {/if}
-                  </div>
-                </div>
-                {#snippet editorStatusActions()}
-                  {#if section === "maps"}<button
-                      class="quiet-button"
-                      type="button"
-                      onclick={() => void openSelectedMapEditor()}>{$ui("Open map editor")}</button
-                    >{/if}
-                {/snippet}
-                <div class="editor-header-controls">
-                  {#if selected}<div class="document-mode-toggle" aria-label={$messages.workspace.documentMode}>
-                      <button
-                        type="button"
-                        class:active={documentMode === "read"}
-                        aria-pressed={documentMode === "read"}
-                        disabled={selectedLoading || Boolean(selectedLoadError)}
-                        onclick={() => void setDocumentMode("read")}>{$messages.workspace.article}</button
-                      ><button
-                        type="button"
-                        class:active={documentMode === "edit"}
-                        aria-pressed={documentMode === "edit"}
-                        disabled={selectedLoading || Boolean(selectedLoadError)}
-                        onclick={() => void setDocumentMode("edit")}>{$messages.workspace.edit}</button>
-                    </div>{/if}
-                  <StatusSummary
-                    visible={Boolean(selected)}
-                    loading={selectedLoading}
-                    loadError={selectedLoadError}
-                    saving={isSaving}
-                    {saveError}
-                    dirty={hasUnsavedChanges}
-                    {savedAt}
-                    actions={editorStatusActions}
-                    onRetryLoad={() => void reloadSelectedFromDisk()}
-                    onRetrySave={() => void flushAutoSave()} />
-                </div>
-              </div>
-              {#if selected}
-                {#if selectedLoading}
-                  <WorkbenchState
-                    kind="loading"
-                    title={$ui("Loading entry")}
-                    message={$ui("Reading the document, details, relationships, and assets.")} />
-                {:else if selectedLoadError}
-                  {#snippet retrySelectedLoad()}<button
-                      class="quiet-button"
-                      type="button"
-                      onclick={() => void reloadSelectedFromDisk()}>{$messages.inspector.retry}</button
-                    >{/snippet}
-                  <WorkbenchState
-                    kind="error"
-                    title={$ui("Entry unavailable")}
-                    message={$nativeErrorText(selectedLoadError)}
-                    actions={retrySelectedLoad} />
-                {:else}
-                  {@const activeConflict = documentConflict}
-                  {#if activeConflict}
-                    {#snippet conflictResolutionActions()}<div class="conflict-workbench-actions">
-                        {#if !activeConflict.diagnostics.length}<details class="conflict-compare">
-                            <summary>{$ui("Compare with the currently saved document")}</summary>
-                            <pre>{conflictDiskBody}</pre>
-                          </details>{/if}
-                        <div class="conflict-actions">
-                          <button class="quiet-button" type="button" onclick={reloadConflict}>{$ui("Reload disk")}</button
-                          ><button
-                            class="quiet-button"
-                            type="button"
-                            onclick={overwriteConflict}
-                            disabled={activeConflict.diagnostics.length > 0}>{$ui("Overwrite as new revision")}</button
-                          ><button class="quiet-button" type="button" onclick={saveConflictRecoveryCopy}
-                            >{$ui("Save recovery copy")}</button>
-                        </div>
-                      </div>{/snippet}
-                    <WorkbenchState
-                      kind="conflict"
-                      compact
-                      title={activeConflict.diagnostics.length
-                        ? $ui("Canonical source needs attention")
-                        : $ui("This entry changed elsewhere")}
-                      message={activeConflict.diagnostics.length
-                        ? activeConflict.diagnostics[0]
-                        : $ui("Your unsaved document and details are preserved. Choose how to reconcile them before saving.")}
-                      actions={conflictResolutionActions} />
-                  {/if}
-                  {#if aiRewriteOpen}
-                    <div class="ai-rewrite-modal-backdrop">
-                      <div
-                        class="ai-rewrite-panel"
-                        role="dialog"
-                        aria-modal="true"
-                        aria-labelledby="ai-rewrite-title"
-                        tabindex="-1"
-                        onkeydown={(event) => {
-                          if (event.key === "Escape" && !aiBusy) closeAiRewrite();
-                        }}>
-                        <div class="ai-rewrite-heading">
-                          <div>
-                            <span class="panel-kicker">{aiProvider.name || $ui("AI provider")}</span><strong
-                              id="ai-rewrite-title"
-                              >{aiCancelPending
-                                ? $ui("Cancelling request…")
-                                : aiBusy
-                                  ? aiMode === "generate"
-                                    ? $ui("Generating text…")
-                                    : $ui("Rewriting selection…")
-                                  : aiPreviewOutput
-                                    ? aiMode === "generate"
-                                      ? $ui("Review generated text")
-                                      : $ui("Review rewrite")
-                                    : aiMode === "generate"
-                                      ? $ui("Generate text")
-                                      : $ui("Rewrite selection")}</strong>
-                          </div>
-                        </div>
-                        {#if !aiBusy}<label class="ai-instruction"
-                            >{$ui("Instruction")}<textarea
-                              rows="2"
-                              bind:value={aiInstruction}
-                              disabled={aiBusy}
-                              placeholder={$ui("Tell {0} {1}", aiProvider.name || $ui("the AI provider"), aiMode === "generate" ? $ui("what to write at the cursor") : $ui("how to rewrite the selection"))}
-                            ></textarea
-                            ></label
-                          >{/if}
-                        <AiProposalPreview
-                          original={aiSourceSelectionPlain}
-                          bind:proposal={aiPreviewOutput}
-                          streamText={aiStreamText}
-                          progressMessage={aiProgressMessage}
-                          busy={aiBusy}
-                          cancelling={aiCancelPending}
-                          onCancel={() => void cancelAiRewrite()}
-                          onDiscard={closeAiRewrite}
-                          onAccept={() => void acceptAiRewrite()} />
-                        {#if aiUsage}<p class="muted-note"> {$ui("Provider usage: {0} input + {1} output tokens.", aiUsage.inputTokens, aiUsage.outputTokens)} </p>{/if}
-                        {#if !aiBusy && aiPreviewOutput}<div class="ai-rewrite-actions">
-                            <button class="primary-button" type="button" onclick={() => void acceptAiRewrite()}
-                              >{$ui("Accept proposal")}</button>
-                            <button
-                              class="quiet-button ai-retry-button"
-                              type="button"
-                              onclick={() => void startAiRewrite()}>{$messages.inspector.retry}</button>
-                            <button class="quiet-button ai-discard-button" type="button" onclick={closeAiRewrite}
-                              >{$ui("Discard")}</button>
-                          </div>
-                        {:else if !aiBusy}<div class="ai-rewrite-actions">
-                            <button
-                              class="primary-button"
-                              type="button"
-                              disabled={(aiMode === "rewrite" && !aiSourceSelection.trim()) || !aiInstruction.trim()}
-                              onclick={() => void startAiRewrite()}
-                              >{aiMode === "generate" ? $ui("Generate text") : $ui("Generate rewrite")}</button>
-                            <button class="quiet-button" type="button" onclick={closeAiRewrite}>{$ui("Cancel")}</button>
-                          </div>{/if}
-                      </div>
-                    </div>
-                  {/if}
-                  {#if documentMode === "read"}
-                    <MarkdownArticle
-                      markdown={documentBody}
-                      {entities}
-                      onOpenEntity={(id, intent) => {
-                        const target = entities.find((entity) => entity.id === id && !entity.deleted);
-                        if (target) void openEntityWithIntent(target, intent ?? "current");
-                      }} />
-                  {:else}
-                    {#key selected?.id}
-                      <RichTextEditor
-                        bind:this={editorRef}
-                        value={documentBody}
-                        {entities}
-                        searchEntities={searchEntitiesPaged()}
-                        entityId={selected?.id ?? null}
-                        defaultNamespace={primarySchemaNamespace(activeManifest()?.schemas, {
-                          entityType: selected?.entity_type,
-                          fallback: activeModuleId(),
-                        })}
-                        editable={!selectedLoading &&
-                          !selectedLoadError &&
-                          projectDiagnostics.length === 0 &&
-                          !aiBusy &&
-                          !aiRewriteOpen}
-                        fullscreen={editorFullscreen}
-                        aiEnabled={projectInfo?.aiEnabled ?? false}
-                        aiTemplates={aiPromptTemplates.filter((template) => template.kind === "editor").map((template) => ({ ...template, label: promptTemplateCopy($ui, template, "label") }))}
-                        onChange={updateDocumentBody}
-                        onSelectionChange={setAiSelection}
-                        onAiRequest={openAiAction}
-                        onSaveRequest={() => void flushAutoSave()}
-                        onFullscreenChange={setEditorFullscreen}
-                        placeholder={section === "writing"
-                          ? $ui("Write this {0}…", createLabel())
-                          : section === "maps"
-                            ? $ui("Describe this map and the world it contains…")
-                            : $messages.workspace.writeEntry} />
-                    {/key}
-                  {/if}
-                  <div class="editor-footer">
-                    <div>
-                      {#if entityMutation.phase !== "idle"}
-                        <MutationStatus
-                          snapshot={entityMutation.snapshot}
-                          onRetry={() => void archiveSelected()}
-                          onReload={() => void reloadEntityEditFromServer()}
-                          onReviewDraft={() => entityMutation.reset()} />
-                      {/if}
-                    </div>
-                    <div>
-                      {#if selected}
-                        <EntityArchiveAction
-                          entityName={selected.name}
-                          busy={entityMutation.busy}
-                          disabled={selectedLoading || projectDiagnostics.length > 0}
-                          onArchive={() => void archiveSelected()} />
-                      {/if}
-                    </div>
-                  </div>
-                {/if}
-              {:else}
-                <WorkbenchState
-                  kind="empty"
-                  title={section === "maps"
-                    ? $ui("Your map notes are waiting.")
-                    : section === "writing"
-                      ? writingView === "manuscripts"
-                        ? $ui("Your draft is waiting.")
-                        : writingView === "reference"
-                          ? $ui("Your reference desk is waiting.")
-                          : $messages.workspace.canvasWaiting
-                      : $messages.workspace.canvasWaiting}
-                  message={section === "maps"
-                    ? $ui("Select a map from the atlas, or create one with a map integration.")
-                    : $messages.workspace.selectOrCreate} />
-              {/if}
-            {/if}
-          {/snippet}
-          <ContentPane
-            fullscreen={editorFullscreen}
-            mapEditorActive={section === "maps" && sandboxView?.renderer === "maps" && Boolean(sandboxView.view)}
-            bind:element={contentPaneElement}
-            children={contentPaneBody} />
-        {/if}
-
-        {#if !mapSurfaceOpen && workbenchPaneVisibility.content && workbenchPaneVisibility.inspector && workbenchSupportsInspector()}<PaneResizeHandle
-            label={$messages.workspace.resizeInspector}
-            value={activePaneDimensions().inspectorWidth}
-            min={inspectorPaneMin}
-            max={inspectorPaneMax}
-            direction={-1}
-            onResize={(delta) => resizeWorkbenchPane("inspector", delta)}
-            onReset={() => resetWorkbenchPane("inspector")} />{/if}
-
-        {#if workbenchPaneVisibility.inspector && workbenchSupportsInspector() && selected}
-          {@const inspectedEntity = selected}
-          {#snippet inspectorBody()}
-            <InspectorOverview
-              typeLabel={entityTypeLabel(inspectedEntity.entity_type)}
-              entityName={inspectedEntity.name}
-              chips={entityFieldsTabs()}
-              aiEnabled={Boolean(projectInfo?.aiEnabled && emptyInspectorDefinitions().length)}
-              aiBusy={aiFieldFillBusy}
-              onFillAi={() => void fillAiFields()}
-              onOpenTab={openFieldsDialog}
-              notice={fieldsNotice}
-              details={inspectorDetails} />
-          {/snippet}
-          {#snippet fieldsNotice()}
-            {#if aiFieldFillOpen}<section class="inspector-ai-fill">
-                <div class="inspector-ai-fill-heading">
-                  <strong>{aiFieldFillBusy ? $ui("Finding field suggestions…") : $ui("Review field suggestions")}</strong><button
-                    class="quiet-button"
-                    type="button"
-                    onclick={closeAiFieldFill}>{aiFieldFillBusy ? $ui("Cancel") : $ui("Close")}</button>
-                </div>
-                {#if aiFieldFillBusy}<p> {$ui("Using this entry and related project context.")} </p>{:else if Object.keys(aiFieldSuggestions).length === 0}<p> {$ui("No suggestions are available.")} </p>{:else}{#each Object.entries(aiFieldSuggestions) as [key, suggestion]}{@const definition =
-                      definitions().find((candidate) => candidate.key === key)}
-                    <div class="inspector-ai-suggestion">
-                      <div class="inspector-ai-suggestion-heading">
-                        <strong>{definition?.label ?? key}</strong><button
-                          type="button"
-                          class={`inspector-ai-confidence confidence-${suggestionConfidenceTone(suggestion.confidence)}`}
-                          aria-label={$ui("{0} confidence{1}", suggestionConfidenceLabel(suggestion.confidence), suggestion.rationale ? $ui(". Show reasoning") : "")}
-                          >{suggestionConfidenceLabel(suggestion.confidence)}{#if suggestion.rationale}<span
-                              class="inspector-ai-reasoning"
-                              role="tooltip">{suggestion.rationale}</span
-                            >{/if}</button>
-                      </div>
-                      <span>{suggestionDisplayValue(key, suggestion)}</span>
-                      <div>
-                        <button class="quiet-button" type="button" onclick={() => acceptAiFieldSuggestion(key)}
-                          >{$ui("Accept")}</button
-                        ><button class="quiet-button" type="button" onclick={() => discardAiFieldSuggestion(key)}
-                          >{$ui("Discard")}</button>
-                      </div>
-                    </div>{/each}{/if}
-                {#if !aiFieldFillBusy}<div class="inspector-ai-fill-actions">
-                    {#if Object.keys(aiFieldSuggestions).length > 0}<button
-                        class="primary-button"
-                        type="button"
-                        onclick={() => void acceptAllAiFieldSuggestions()}>{$ui("Accept all")}</button
-                      >{/if}<button class="quiet-button" type="button" onclick={() => void fillAiFields()}
-                      >{$messages.inspector.retry}</button
-                    ><button class="quiet-button" type="button" onclick={closeAiFieldFill}>{$ui("Close")}</button>
-                  </div>{/if}
-              </section>{/if}
-          {/snippet}
-          {#snippet inspectorDetails()}
-            {#if hasDetailsSection()}
-              <InspectorSection
-                title={$messages.inspector.details}
-                count={propertyDefinitions().length + chronologyDateDefinitions().length}>
-                {#if hasChronologySection()}
-                  <section class="inspector-section inspector-section-plain">
-                    <h3>{$ui("Chronology")}</h3>
-                    {#if eraRelationshipDefinition()}
-                      {@const eraField = eraRelationshipDefinition()!}
-                      <div class="property-field">
-                        <span>{inspectorFieldLabel(eraField)}</span>
-                        <RelationshipPicker
-                          field={eraField}
-                          label={inspectorFieldLabel(eraField)}
-                          search={searchEntitiesPaged(eraField)}
-                          resolveSelected={resolveSelectedEntities}
-                          selectedIds={selectedRelationshipIds(eraField)}
-                          placeholder={$ui("Search eras…")}
-                          onChange={(ids) => void updateRelationshipField(eraField, ids)} />
-                      </div>
-                    {/if}
-                    {#each inspectorChronologyWarnings as warning}
-                      <p class="chronology-warning" role="status">{warning}</p>
-                    {/each}
-                    {#each chronologyDateDefinitions() as definition}
-                      <InspectorDateField
-                        label={inspectorFieldLabel(definition)}
-                        fieldKey={definition.key}
-                        value={fields[definition.key]}
-                        editorOpen={Boolean(dateEditorOpen[definition.key])}
-                        editorKey={`${selected?.id ?? ""}:${definition.key}`}
-                        calendar={definitionForDateField(definition.key)}
-                        calendars={worldCalendars() as any}
-                        selectedCalendarId={selectedCalendarId(definition.key)}
-                        required={Boolean(definition.required)}
-                        onChange={(next) => updateInspectorDateField(definition.key, next)}
-                        onClear={() => clearDateField(definition.key)}
-                        onSelectCalendar={(id) => setDateCalendar(definition.key, id)}
-                        onOpen={() => openDateEditor(definition.key)} />
-                    {/each}
-                  </section>
-                {/if}
-                {#if propertyDefinitions().length > 0}
-                  <section class="inspector-section inspector-section-plain">
-                    <h3>{$messages.inspector.properties}</h3>
-                    {#each propertyDefinitions() as definition}
-                      {@const label = inspectorFieldLabel(definition)}
-                      {#if definition.type === "date"}<InspectorDateField
-                          {label}
-                          fieldKey={definition.key}
-                          value={fields[definition.key]}
-                          editorOpen={Boolean(dateEditorOpen[definition.key])}
-                          editorKey={`${selected?.id ?? ""}:${definition.key}`}
-                          calendar={definitionForDateField(definition.key)}
-                          calendars={worldCalendars() as any}
-                          selectedCalendarId={selectedCalendarId(definition.key)}
-                          required={Boolean(definition.required)}
-                          onChange={(next) => updateInspectorDateField(definition.key, next)}
-                          onClear={() => clearDateField(definition.key)}
-                          onSelectCalendar={(id) => setDateCalendar(definition.key, id)}
-                          onOpen={() => openDateEditor(definition.key)} />{:else}<div class="property-field">
-                          <span
-                            >{label}{#if definition.required}<b>*</b>{/if}</span
-                          >{#if definition.type === "boolean"}<input
-                              type="checkbox"
-                              aria-label={label}
-                              checked={fieldInputValue(definition, fields[definition.key]) === true}
-                              onchange={(event) =>
-                                updateField(definition, event)} />{:else if definition.type === "number"}<input
-                              type="number"
-                              aria-label={label}
-                              value={fieldInputValue(definition, fields[definition.key])}
-                              placeholder={$messages.inspector.addField(label)}
-                              onchange={(event) =>
-                                updateField(
-                                  definition,
-                                  event,
-                                )} />{:else if definition.type === "enum" && definition.options?.length}<select
-                              aria-label={label}
-                              multiple={definition.multiple ?? false}
-                              value={definition.multiple
-                                ? Array.isArray(fields[definition.key])
-                                  ? fields[definition.key]
-                                  : []
-                                : String(fields[definition.key] ?? "")}
-                              onchange={(event) => updateField(definition, event)}
-                              >{#each definition.options ?? [] as option}<option value={option}>{$manifestText(activeManifest()?.id, "option", definition.key + "/" + option, option)}</option
-                                >{/each}</select
-                            >{:else if (definition as any).type === "oneof"}<select
-                              aria-label={label}
-                              value={String(fields[definition.key] ?? "")}
-                              onchange={(event) => updateField(definition, event)}
-                              ><option value="">{$messages.inspector.chooseField(label)}</option
-                              >{#each definition.options ?? [] as option}<option value={option}>{$manifestText(activeManifest()?.id, "option", definition.key + "/" + option, option)}</option>{/each}
-                              {#each (definition as any).oneOf ?? [] as variant}
-                                {#each variant.options ?? [] as opt}<option value={opt}>{$manifestText(activeManifest()?.id, "variant", definition.key, variant.label)}: {$manifestText(activeManifest()?.id, "option", definition.key + "/" + opt, opt)}</option
-                                  >{/each}
-                              {/each}</select
-                            >{:else}<input
-                              type="text"
-                              aria-label={label}
-                              value={fieldInputValue(definition, fields[definition.key])}
-                              placeholder={$messages.inspector.addField(label)}
-                              oninput={(event) => updateField(definition, event)} />{/if}
-                        </div>{/if}{/each}
-                  </section>
-                {/if}
-                {#if hasCalendarEditorSection()}
-                  <section class="inspector-section inspector-section-plain">
-                    <CalendarEditor
-                      context={contextFor("timeline")}
-                      entityId={inspectedEntity.id as UUID}
-                      onsaved={(definition) => {
-                        if (selected) {
-                          calendarCache.setDefinition(selected.id, definition);
-                          syncCalendarCacheState();
-                        }
-                      }}
-                      onOpenEra={(eraId) => {
-                        const entity = entities.find((candidate) => candidate.id === eraId);
-                        if (entity) void selectEntity(entity);
-                      }}
-                      onEraCreated={(created) => {
-                        void refreshAfterEntityMutation({ entityId: created.id }).then(() =>
-                          selectEntity({
-                            id: created.id,
-                            name: created.name,
-                            entity_type: created.type,
-                            deleted: created.deleted,
-                            created_at: created.createdAt,
-                            updated_at: created.updatedAt,
-                            revision: created.revision,
-                          }),
-                        );
-                      }} />
-                  </section>
-                {/if}
-              </InspectorSection>
-            {/if}
-          {/snippet}
-          {#snippet fieldsRelationships()}
-            <div class="fields-tab">
-              {#if otherRelationshipDefinitions().length === 0}<p class="inspector-group-empty">
-                  {$messages.inspector.noRelationships}
-                </p>{:else}{#snippet inspectorRelationshipField(definition: FieldDefinition)}<section
-                    class="inspector-section inspector-section-plain relationship-field-section">
-                    <div class="section-title">
-                      <h3>{inspectorFieldLabel(definition)}</h3>
-                      <span>{selectedRelationshipIds(definition).length}</span>
-                    </div>
-                    <RelationshipPicker
-                      field={{ ...definition, label: inspectorFieldLabel(definition) }}
-                      placeholder={$messages.inspector.searchEntities}
-                      search={searchEntitiesPaged(definition)}
-                      resolveSelected={resolveSelectedEntities}
-                      selectedIds={selectedRelationshipIds(definition)}
-                      hideChips
-                      onChange={(ids) => void updateRelationshipField(definition, ids)}
-                      onCreate={definition.relationshipType === "family_member_of"
-                        ? (name) => createRelationshipTarget(definition, name)
-                        : undefined} />
-                    {#if relationshipsForDefinition(definition).length > 0}<div
-                        class="relationship-detail-list"
-                        aria-label={$ui("{0} details", definition.label)}>
-                        {#each relationshipsForDefinition(definition) as relationship (relationship.id)}
-                          {@const relDefinition = definitionForRelationship(relationship) ?? definition}
-                          {@const summary = relationshipMetadataSummary(relationship, relDefinition)}
-                          <div class="relationship-detail-row">
-                            <button
-                              type="button"
-                              class="relationship-detail-copy related-item-trigger"
-                              data-entity-id={relationshipOtherId(definition, relationship)}
-                              aria-label={$ui("Preview {0}", relationshipTargetName(relationship, definition))}>
-                              <strong>{relationshipRowTitle(relationship, definition)}</strong>
-                              <small
-                                >{entityTypeLabel(
-                                  entities.find((entity) => entity.id === relationshipOtherId(definition, relationship))
-                                    ?.entity_type ?? null,
-                                )}{#if summary}
-                                  · {summary}{/if}</small>
-                            </button>
-                            <div class="relationship-detail-actions">
-                              {#if relDefinition.metadataFields?.length}
-                                <button
-                                  class="quiet-button relationship-details-button"
-                                  type="button"
-                                  aria-label={$ui("Edit details for {0} to {1}", inspectorFieldLabel(definition), relationshipTargetName(relationship, definition))}
-                                  onclick={() => openRelationshipMetadata(relationship)}
-                                  ><Pencil size={16} strokeWidth={1.8} aria-hidden="true" /></button>
-                              {/if}
-                              <button
-                                class="quiet-button relationship-remove-button"
-                                type="button"
-                                aria-label={$ui("Remove {0} from {1}", relationshipTargetName(relationship, definition), definition.label)}
-                                onclick={() => void confirmRemoveRelationship(definition, relationship)}
-                                ><X size={16} strokeWidth={1.8} aria-hidden="true" /></button>
-                            </div>
-                          </div>
-                        {/each}
-                      </div>{/if}
-                  </section>{/snippet}
-                {#each groupedInspectorRelationships() as group (`${inspectedEntity?.id ?? ""}:${group.moduleId}`)}
-                  {@const groupCount = relationshipGroupLinkCount(group.fields)}
-                  <InspectorSection title={$manifestText(group.moduleId, "module", group.moduleId, group.moduleName)} count={groupCount} open={groupCount > 0} sticky>
-                    {#each group.fields as definition (definition.key)}{@render inspectorRelationshipField(
-                        definition,
-                      )}{/each}
-                  </InspectorSection>
-                {/each}{/if}
-            </div>
-          {/snippet}
-          {#snippet fieldsProfile()}
-            <div class="fields-tab">
-              {#if selected && canEditLoreProfile(selected.entity_type) && projectInfo?.root}
-                <ProfileEditor
-                  projectId={projectInfo.root}
-                  entityId={selected.id}
-                  entityName={selected.name}
-                  entityType={selected.entity_type}
-                  entityTypeOptions={loreProfileEntityTypeOptions()}
-                  bind:open={profileEditorOpen} />
-              {/if}
-              {#if selected && isTimelineEventEntity(selected.entity_type) && projectInfo?.root}
-                <section class="inspector-section inspector-section-plain">
-                  <h3>{$ui("Profile Changes")}</h3>
-                  <ProfileEventChanges
-                    projectId={projectInfo.root}
-                    eventId={selected.id}
-                    eventDate={fields.startsAt}
-                    ownerTypes={loreProfileOwnerTypes()}
-                    search={searchEntitiesPaged()} />
-                </section>
-              {/if}
-            </div>
-          {/snippet}
-          {#snippet fieldsAssets()}
-            <div class="fields-tab">
-              <section class="inspector-section inspector-section-plain">
-                <div class="section-title">
-                  <h3>{$messages.inspector.attachedFiles}</h3>
-                  <span>{assets.length}</span>
-                </div>
-                <button class="drop-zone" type="button" onclick={attachAsset}
-                  ><span><Plus size={16} strokeWidth={1.8} aria-hidden="true" /></span><strong
-                    >{$messages.inspector.attachFile}</strong
-                  ><small>{$messages.inspector.copiedToProject}</small></button
-                >{#each assets as asset (asset.id)}<button
-                    type="button"
-                    class:asset-main={asset.role === "profile"}
-                    class="asset-row asset-row-button"
-                    onclick={() => openAssetDialog(asset)}
-                    disabled={assetBusyId === asset.id}
-                    aria-label={$ui("Edit {0}", asset.filename)}>
-                    <span class="asset-icon" aria-hidden="true">{asset.role === "profile" ? "◆" : "□"}</span>
-                    <div class="asset-details">
-                      <strong>{asset.filename}</strong><small
-                        >{$ui("{0} KB · {1} · {2}", Math.max(1, Math.round(asset.size / 1024)), asset.reference_scope === "project"
-                          ? $ui("Project references allowed")
-                          : $ui("Entity only"), asset.mime_type)}</small
-                      >{#if asset.role === "profile"}<span class="asset-role">{$messages.inspector.mainFile}</span>{/if}
-                    </div>
-                    <span class="asset-row-edit-hint" aria-hidden="true">{$ui("Edit →")}</span>
-                  </button>{/each}
-              </section>
-            </div>
-          {/snippet}
-          {#snippet fieldsBacklinks()}
-            <div class="fields-tab">
-              {#if backlinkRelationships().length === 0}<p class="inspector-group-empty">
-                  {$messages.inspector.noBacklinks}
-                </p>{:else}<div
-                  class="relationship-detail-list backlink-list"
-                  aria-label={$messages.inspector.backlinks}>
-                  {#each backlinkRelationships() as relationship (relationship.id)}<div class="relationship-detail-row">
-                      <button
-                        type="button"
-                        class="relationship-detail-copy related-item-trigger"
-                        data-entity-id={relationship.source_id}
-                        aria-label={$ui("Preview {0}", relationshipSourceName(relationship))}>
-                        <strong>{relationshipSourceName(relationship)}</strong><small
-                          >{entityTypeLabel(
-                            entities.find((entity) => entity.id === relationship.source_id)?.entity_type ?? null,
-                          )} · {$schemaLabels.relationship(relationship.relationship_type)}</small>
-                      </button>
-                    </div>{/each}
-                </div>{/if}
-            </div>
-          {/snippet}
-          {#snippet fieldsMaps()}
-            <div class="fields-tab">
-              <section
-                class="inspector-section inspector-section-plain map-contribution"
-                aria-label={$ui("Maps contribution")}>
-                <div class="section-title">
-                  <h3>{$messages.inspector.maps}</h3>
-                  <span>{mapLocations.length}</span>
-                </div>
-                {#if mapLocations.length === 0}<small>{$ui("No map links yet.")}</small
-                  >{:else}{#each mapLocations as location (location.id)}<div class="map-location-row">
-                      <div>
-                        <strong>{location.label || location.role}</strong><small
-                          >{location.role} · {location.mapEntityId.slice(
-                            0,
-                            8,
-                          )}{#if location.resolution === "unresolved"}
-                            · <span class="map-unresolved-badge">{$ui("Unresolved")}</span>{/if}</small>
-                      </div>
-                      <div>
-                        {#if location.resolution === "unresolved"}<span
-                            class="map-unresolved-note"
-                            title={$ui("The map feature this link pointed to was removed or renumbered.")}
-                            >{$ui("Feature missing")}</span
-                          >{:else}<button
-                            class="quiet-button"
-                            type="button"
-                            onclick={() => void openMapLocation(location)}>{$ui("Show on map")}</button
-                          >{/if}<button
-                          class="quiet-button"
-                          type="button"
-                          onclick={() => void editMapLocation(location)}>{$messages.workspace.edit}</button
-                        ><button class="quiet-button" type="button" onclick={() => void rebindMapLocation(location)}
-                          >{$ui("Rebind")}</button
-                        ><button class="quiet-button" type="button" onclick={() => void unlinkMapLocation(location)}
-                          >{$ui("Unlink")}</button>
-                      </div>
-                    </div>{/each}{/if}
-              </section>
-            </div>
-          {/snippet}
-          <InspectorPane
-            loading={selectedLoading}
-            error={selectedLoadError}
-            bind:element={inspectorPaneElement}
-            children={inspectorBody}
-            onRetry={() => void reloadSelectedFromDisk()} />
-          {#if fieldsDialogOpen}
-            <EntityFieldsDialog
-              title={inspectedEntity.name}
-              subtitle={entityTypeLabel(inspectedEntity.entity_type)}
-              tabs={entityFieldsTabs()}
-              bind:activeTab={fieldsDialogTab}
-              relationships={fieldsRelationships}
-              profile={fieldsProfile}
-              assets={fieldsAssets}
-              maps={fieldsMaps}
-              backlinks={fieldsBacklinks}
-              onClose={() => (fieldsDialogOpen = false)} />
-          {/if}
-        {:else if workbenchPaneVisibility.inspector && workbenchSupportsInspector()}
-          <InspectorPane bind:element={inspectorPaneElement} empty />
-        {/if}
-      </section>
-    {/if}
+    </div>
     {#if error && !writingWebviewShown}<div
         class="toast"
-        class:toast-left={embeddedPluginWebviewIds.length > 0}
+        class:toast-left={shownWebviews.length > 0}
         role="alert"
         aria-live="assertive">
         {$nativeErrorText(error)}<button aria-label={$ui("Dismiss")} onclick={() => (error = "")}
@@ -10781,7 +6871,11 @@ onMount(() => {
       </div>{/if}
     {#if lifecycleToast}<div
         class="toast lifecycle-toast"
-        class:toast-left={embeddedPluginWebviewIds.length > 0}
+        onpointerenter={() => (lifecycleToastHovered = true)}
+        onpointerleave={() => (lifecycleToastHovered = false)}
+        onfocusin={() => (lifecycleToastFocused = true)}
+        onfocusout={() => (lifecycleToastFocused = false)}
+        class:toast-left={shownWebviews.length > 0}
         role="status"
         aria-live="polite">
         <span>{lifecycleToast.message}</span>
@@ -10793,10 +6887,7 @@ onMount(() => {
           ><X size={16} strokeWidth={1.8} aria-hidden="true" /></button>
       </div>{/if}
   </div>
-  {#if ready}<EntityHoverCard
-      {entities}
-      isMac={isMac()}
-      onOpen={(entity, intent) => void openEntityWithIntent(entity, intent)} />
+  {#if ready}<EntityHoverCard {entities} isMac={isMac()} onOpen={openHoveredEntity} />
     <button
       class="mobile-create-button"
       aria-label={$messages.workspace.newNamed(createLabel())}
@@ -10804,8 +6895,8 @@ onMount(() => {
       onclick={openContextualCreate}><Plus size={18} strokeWidth={1.8} aria-hidden="true" /></button
     >{/if}
 </main>
-{#if metadataDialog}
-  {@const dialog = metadataDialog}
+{#if loc.metadataDialog}
+  {@const dialog = loc.metadataDialog}
   <RelationshipMetadataDialog
     relationship={dialog.relationship}
     definition={dialog.definition}
@@ -10813,23 +6904,23 @@ onMount(() => {
     {entities}
     {calendarDefinitions}
     onSave={(metadata) => saveRelationshipMetadata(dialog.relationship, metadata)}
-    onClose={() => (metadataDialog = null)} />
+    onClose={() => (loc.metadataDialog = null)} />
 {/if}
-{#if assetDialog}
+{#if loc.assetDialog}
   <AssetDialog
-    asset={assetDialog}
+    asset={loc.assetDialog}
     editable={canWriteAssets()}
-    onSave={handleAssetSave}
-    onDelete={handleAssetDelete}
-    onReplace={handleAssetReplace}
-    onClose={() => (assetDialog = null)} />
+    onSave={loc.handleAssetSave}
+    onDelete={loc.handleAssetDelete}
+    onReplace={loc.handleAssetReplace}
+    onClose={() => (loc.assetDialog = null)} />
 {/if}
 {#if showExternalImport}
   <ExternalImportDialog
     {modules}
     {entities}
     onCommitted={async () => {
-      clearSelection();
+      loc.clearSelection();
       await loadEntities();
       await ensureCalendarCache(true);
     }}
@@ -10849,17 +6940,17 @@ onMount(() => {
       return type ? "Other" : "Uncategorized";
     }}
     warning={editTypeWarning()}
-    busy={entityEditDialog.busy || entityMutation.busy}
+    busy={entityEditDialog.busy || loc.entityMutation.busy}
     allowUncategorized={entityEditDialog.entity.entity_type == null}
     onSave={() => void saveEntityEditDialog()}
     onClose={closeEntityEditDialog}>
     {#snippet mutation()}
-      {#if entityMutation.phase === "conflict" || entityMutation.phase === "failed" || entityMutation.phase === "saving"}
+      {#if loc.entityMutation.phase === "conflict" || loc.entityMutation.phase === "failed" || loc.entityMutation.phase === "saving"}
         <MutationStatus
-          snapshot={entityMutation.snapshot}
+          snapshot={loc.entityMutation.snapshot}
           onRetry={() => void saveEntityEditDialog()}
           onReload={() => void reloadEntityEditFromServer()}
-          onReviewDraft={() => entityMutation.reset()} />
+          onReviewDraft={() => loc.entityMutation.reset()} />
       {/if}
     {/snippet}
   </EntityIdentityDialog>
@@ -10867,31 +6958,36 @@ onMount(() => {
 {#if ready}
   <HostGuide
     guideId={LORE_GUIDE_ID}
-    active={section === "lore" && !showSettings && !projectHomeOpen}
-    resumeToken={selected?.id ?? ""}
-    hintNonce={loreGuideHint}
+    autoStart={!!loc.selected || (!loc.collectionLoading && loc.collectionPage.total > 0)}
+    active={loc.section === "lore" && !loc.showSettings && !loc.projectHomeOpen}
+    resumeToken={loc.selected?.id ?? ""}
+    hintNonce={loc.loreGuideHint}
     stepsFor={(mode) =>
       loreGuideSteps({
         hasCollection: !collectionIsEmpty(),
-        hasSelection: Boolean(selected),
-        view: currentWorkspaceLocationView(),
+        hasSelection: Boolean(loc.selected),
+        view: loc.currentWorkspaceLocationView(),
         mode,
       })}
     onPrimary={handleLoreGuidePrimary} />
   <HostGuide
     guideId={TIMELINE_GUIDE_ID}
-    active={section === "timeline" && !showSettings && !projectHomeOpen}
-    resumeToken={selected?.id ?? ""}
-    hintNonce={timelineGuideHint}
+    autoStart={!!loc.selected || (!loc.collectionLoading && loc.collectionPage.total > 0)}
+    active={loc.section === "timeline" && !loc.showSettings && !loc.projectHomeOpen}
+    resumeToken={loc.selected?.id ?? ""}
+    hintNonce={loc.timelineGuideHint}
     stepsFor={(mode) =>
       timelineGuideSteps({
         hasCollection: !collectionIsEmpty(),
-        view: currentWorkspaceLocationView(),
+        view: loc.currentWorkspaceLocationView(),
         mode,
       })}
     onPrimary={handleTimelineGuidePrimary} />
 {/if}
 <DialogHost />
+{#if checkpointPrompt}
+  <CheckpointReviewDialog review={checkpointPrompt.review} choose={checkpointPrompt.choose} />
+{/if}
 
 <style>
 :global(*) {
@@ -10947,6 +7043,8 @@ onMount(() => {
   font: inherit;
 }
 .studio-shell {
+  /* The outer shell includes the rail. Each location measures its own available width. */
+  container: workbench / inline-size;
   --shell-topbar-height: 44px;
   min-height: 100vh;
   display: flex;
@@ -10955,57 +7053,66 @@ onMount(() => {
   min-width: 0;
   flex: 1;
 }
+.strip-slot {
+  min-width: 0;
+  flex: 1;
+}
+.strip-slot.drop {
+  outline: 2px solid var(--accent);
+  border-radius: 7px;
+}
+.group-content,
+.group-pane {
+  display: contents;
+}
+.group-pane.folded {
+  display: none;
+}
+.app-main.split {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  overflow: hidden;
+}
+.group-content.split {
+  display: grid;
+  flex: 1;
+  min-height: 0;
+  grid-template-columns: var(--divider) minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  position: relative;
+}
+.split > .group-pane {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  overflow: auto;
+}
+.group-divider {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: calc(var(--divider) - 5px);
+  display: flex;
+  z-index: 3;
+  background: linear-gradient(to right, transparent 5px, var(--line-strong) 5px 6px, transparent 6px);
+}
+.group-content.drop::after {
+  content: "";
+  position: fixed;
+  inset: var(--shell-topbar-height) 0 0 auto;
+  width: calc(var(--content-width) / 2);
+  z-index: 5;
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  box-shadow: inset 0 0 0 2px var(--accent);
+  pointer-events: none;
+}
 .app-main.sandbox-active {
   display: flex;
   min-height: 0;
   flex-direction: column;
   overflow: hidden;
 }
-.projection-sandbox-shell {
-  display: flex;
-  min-width: 0;
-  min-height: 0;
-  height: 100%;
-  flex: 1 1 auto;
-  flex-direction: column;
-  overflow: hidden;
-}
-.disabled-state {
-  max-width: 1080px;
-  min-height: calc(100vh - var(--shell-topbar-height, 44px));
-  margin: auto;
-  padding: 10vh 7vw;
-  display: flex;
-  align-items: center;
-  gap: 8vw;
-}
-.welcome {
-  position: relative;
-  isolation: isolate;
-  min-height: 100vh;
-  overflow: hidden;
-  display: flex;
-  align-items: center;
-  padding: clamp(60px, 8vh, 100px) clamp(38px, 6vw, 96px);
-  background: var(--theme-warning-bg, #f6f2ea) url("/hero.png") center / cover no-repeat;
-}
-.welcome::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  z-index: -1;
-  pointer-events: none;
-  background: linear-gradient(90deg, rgba(250, 247, 240, 0.58) 0%, rgba(250, 247, 240, 0.18) 36%, transparent 58%);
-}
-:global(:root[data-theme="dark"]) .welcome::after {
-  background: linear-gradient(90deg, rgba(14, 23, 20, 0.9) 0%, rgba(14, 23, 20, 0.64) 38%, rgba(14, 23, 20, 0.12) 68%);
-}
-.welcome-copy {
-  position: relative;
-  z-index: 2;
-  width: min(44%, 500px);
-}
-.overline,
 .panel-kicker {
   display: block;
   color: var(--accent);
@@ -11013,98 +7120,8 @@ onMount(() => {
   font-weight: 800;
   letter-spacing: 0.18em;
 }
-.welcome h1 {
-  margin: 20px 0 18px;
-  color: var(--ink);
-  font: 500 clamp(48px, 6vw, 78px)/0.98 var(--font-display);
-  letter-spacing: -0.04em;
-}
-.welcome h1 em {
-  color: var(--accent);
-  font-style: italic;
-}
-.welcome p {
-  max-width: 380px;
-  margin: 0;
-  color: var(--ink-soft);
-  font-size: 16px;
-  line-height: 1.7;
-}
-.welcome-map {
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-}
-.map-marker {
-  position: absolute;
-  z-index: 1;
-  display: grid;
-  place-items: center;
-  width: 48px;
-  height: 48px;
-  border: 1px solid rgba(93, 83, 65, 0.14);
-  border-radius: 50%;
-  background: rgba(255, 253, 247, 0.96);
-  color: var(--accent);
-  box-shadow: 0 9px 24px rgba(52, 50, 40, 0.16);
-}
-.marker-atlas {
-  top: 10%;
-  left: 67%;
-  background: #294a39;
-  color: #f4efe5;
-}
-.marker-people {
-  top: 25%;
-  left: 56%;
-  background: #b87a3d;
-  color: #fff9ee;
-}
-.marker-sword {
-  top: 54%;
-  left: 49%;
-}
-.marker-tree {
-  top: 74%;
-  left: 56%;
-  background: var(--accent-dark);
-  color: #f4efe5;
-}
-.art-card {
-  position: absolute;
-  top: 41%;
-  right: 11%;
-  z-index: 2;
-  width: 260px;
-  padding: 25px 25px 22px;
-  border: 1px solid color-mix(in srgb, var(--line-strong) 72%, transparent);
-  border-radius: 13px;
-  background: color-mix(in srgb, var(--surface) 93%, transparent);
-  box-shadow: 0 18px 42px rgba(40, 48, 38, 0.18);
-  backdrop-filter: blur(4px);
-}
-.art-card span,
-.art-card small {
-  display: block;
-  color: var(--accent);
-  font-size: 9px;
-  font-weight: 800;
-  letter-spacing: 0.16em;
-}
-.art-card strong {
-  display: block;
-  margin: 16px 0 28px;
-  color: var(--ink);
-  font: 500 21px/1.2 var(--font-display);
-}
-.art-card small {
-  color: var(--ink-faint);
-  font-weight: 500;
-  letter-spacing: 0;
-}
 .primary-button,
-.quiet-button,
-.add-button {
+.quiet-button {
   border: 0;
   border-radius: 8px;
   cursor: pointer;
@@ -11194,69 +7211,6 @@ onMount(() => {
   flex-direction: column;
   overflow: hidden;
 }
-.workspace-grid.language-surface,
-.workspace-grid.writing-surface {
-  flex: 1 1 auto;
-  min-height: 0;
-  grid-template-rows: minmax(0, 1fr);
-  padding-bottom: 0;
-}
-.workspace-grid.language-surface :global(.collection-panel),
-.workspace-grid.writing-surface :global(.collection-panel),
-.workspace-grid.writing-surface :global(.inspector-panel) {
-  min-height: 0;
-  border-bottom: 0;
-  border-bottom-right-radius: 0;
-  border-bottom-left-radius: 0;
-}
-.language-mount,
-.writing-mount {
-  display: flex;
-  min-width: 0;
-  min-height: 0;
-  flex: 1;
-  flex-direction: column;
-}
-/* The Writing content column: the shell's notices sit in flow above the slot, so the slot shrinks to them. */
-.writing-content {
-  display: flex;
-  min-width: 0;
-  min-height: 0;
-  flex: 1;
-  flex-direction: column;
-}
-.writing-notices {
-  display: grid;
-  flex: 0 0 auto;
-  gap: 6px;
-  margin: 12px 16px 0;
-}
-.writing-notices .project-diagnostics {
-  margin: 0;
-}
-.writing-notice {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 10px 12px;
-  border: 1px solid var(--theme-warning-border, #e5d4ba);
-  border-radius: 9px;
-  background: var(--warning-bg);
-  color: var(--theme-warning-text, #765a39);
-  font-size: 12px;
-}
-.writing-notice span {
-  min-width: 0;
-  flex: 1;
-  overflow-wrap: anywhere;
-}
-.writing-notice button {
-  border: 0;
-  background: none;
-  color: inherit;
-  cursor: pointer;
-  font-size: 17px;
-}
 /* Full screen: the shell's chrome steps aside, and the content column is the only pane left. */
 .studio-shell.writing-fullscreen > :global(aside),
 .studio-shell.writing-fullscreen :global(.topbar),
@@ -11266,56 +7220,6 @@ onMount(() => {
 .studio-shell.writing-fullscreen :global(.pane-resize-handle) {
   display: none;
 }
-.projection-bar {
-  min-height: 42px;
-  margin: 0 40px 15px;
-  padding: 0 14px;
-  border: 1px solid var(--line);
-  border-radius: 9px;
-  background: rgba(255, 254, 250, 0.72);
-}
-.projection-bar:empty {
-  display: none;
-}
-.workbench-pane-toggles {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-}
-.workbench-pane-toggles button {
-  display: grid;
-  width: 28px;
-  height: 28px;
-  place-items: center;
-  padding: 0;
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  background: transparent;
-  color: var(--ink-faint);
-  cursor: pointer;
-}
-.workbench-pane-toggles button:hover,
-.workbench-pane-toggles button[aria-pressed="true"] {
-  border-color: var(--line-strong);
-  background: var(--surface);
-  color: var(--ink);
-}
-.workspace-view-fallback {
-  padding: 8px 40px;
-  border-bottom: 1px solid var(--line);
-}
-.workspace-grid {
-  display: grid;
-  grid-template-columns: var(--collection-pane-width, 245px) minmax(360px, 1fr) var(--inspector-pane-width, 270px);
-  gap: 4px;
-  padding: 0 40px 40px;
-}
-.workspace-grid-no-inspector {
-  grid-template-columns: var(--collection-pane-width, 245px) minmax(360px, 1fr);
-}
-.maps-workspace {
-  grid-template-columns: var(--collection-pane-width, 245px) minmax(0, 1fr);
-}
 .app-main.map-surface-open {
   display: flex;
   min-height: 0;
@@ -11323,507 +7227,8 @@ onMount(() => {
   flex-direction: column;
   overflow: hidden;
 }
-.workspace-grid.map-surface-expanded {
-  display: grid;
-  min-height: 0;
-  flex: 1 1 auto;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 0;
-  padding: 8px 10px 10px;
-  align-items: stretch;
-}
-.workspace-grid.map-surface-expanded .map-editor-shell,
-.workspace-grid.map-surface-expanded .map-surface {
-  min-height: 0;
-  height: 100%;
-}
-@media (max-width: 1180px) {
-  .workspace-grid.map-surface-expanded {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr);
-    padding: 8px 10px 10px;
-  }
-}
-@media (max-width: 760px) {
-  .workspace-grid.map-surface-expanded {
-    padding: 6px 8px 8px;
-  }
-}
-.date-empty {
-  padding: 8px 10px;
-  border: 1px dashed var(--theme-warning-border, #d3c0a9);
-  border-radius: 7px;
-  background: transparent;
-  color: var(--accent);
-  font-size: 10px;
-  cursor: pointer;
-}
-.date-empty:hover {
-  border-color: var(--accent-soft);
-  background: var(--surface-muted);
-}
-.project-diagnostics {
-  display: grid;
-  gap: 5px;
-  margin: 0 25px 14px;
-  padding: 12px 14px;
-  border: 1px solid var(--theme-warning-border, #e2b48c);
-  border-radius: 9px;
-  background: var(--theme-warning-bg, #fff5e9);
-  color: var(--theme-warning-text, #765a39);
-  font-size: 11px;
-}
-.editor-header {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  min-height: 58px;
-  gap: 16px;
-  padding-bottom: 10px;
-  border-bottom: 1px solid var(--line);
-}
-.editor-header h2 {
-  margin: 0;
-  font: 500 22px/1.1 var(--font-display);
-}
-.editor-title {
-  min-width: 0;
-  flex: 1;
-}
-.editor-title-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-height: 30px;
-  margin-top: 5px;
-}
-.editor-title-actions {
-  display: flex;
-  flex: none;
-  align-items: center;
-  gap: 4px;
-}
-.editor-title-icon {
-  flex: none;
-  display: inline-grid;
-  place-items: center;
-  width: 30px;
-  height: 30px;
-  margin: 0;
-  padding: 0;
-  line-height: 0;
-}
-.editor-header-controls {
-  display: flex;
-  flex: 0 0 auto;
-  align-items: flex-end;
-  flex-direction: column;
-  gap: 7px;
-}
-.document-mode-toggle {
-  display: flex;
-  gap: 2px;
-  padding: 2px;
-  border: 1px solid var(--line);
-  border-radius: 7px;
-  background: var(--canvas);
-}
-.document-mode-toggle button {
-  padding: 5px 9px;
-  border: 0;
-  border-radius: 5px;
-  background: transparent;
-  color: var(--ink-faint);
-  cursor: pointer;
-  font-size: 10px;
-  font-weight: 700;
-}
-.document-mode-toggle button.active {
-  background: var(--surface);
-  box-shadow: var(--shadow-sm);
-  color: var(--ink);
-}
-.document-mode-toggle button:disabled {
-  cursor: not-allowed;
-  opacity: 0.45;
-}
-.entity-edit-dialog {
-  width: min(460px, 92vw);
-  max-height: 90vh;
-  overflow: auto;
-}
-.entity-edit-warning {
-  margin: 12px 0 0;
-  padding: 10px 11px;
-  border-left: 3px solid var(--theme-warning-border, #d9a46a);
-  background: var(--theme-warning-bg, #fff8ee);
-  font-size: 12px;
-  line-height: 1.45;
-  color: var(--ink-soft);
-  border-radius: 0 8px 8px 0;
-}
-.entity-edit-select {
-  appearance: none;
-  -webkit-appearance: none;
-  background-color: var(--canvas);
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%2377766d' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
-  background-repeat: no-repeat;
-  background-position: right 11px center;
-  padding-right: 32px !important;
-  cursor: pointer;
-}
-.entity-edit-select:disabled {
-  opacity: 0.6;
-  cursor: not-allowed;
-}
 .dialog .new-form-heading + .dialog-body-copy {
   margin-top: 4px;
-}
-.conflict-workbench-actions {
-  width: min(560px, 100%);
-}
-.conflict-compare {
-  margin: 8px 0 10px;
-  padding: 8px 10px;
-  border: 1px solid var(--theme-warning-border, #ead7c2);
-  border-radius: 7px;
-  background: var(--theme-warning-bg, #fffaf3);
-}
-.conflict-compare summary {
-  cursor: pointer;
-  font-size: 11px;
-  font-weight: 700;
-}
-.conflict-compare pre {
-  max-height: 180px;
-  margin: 8px 0 0;
-  overflow: auto;
-  white-space: pre-wrap;
-  font:
-    11px/1.5 ui-monospace,
-    monospace;
-}
-.conflict-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-.map-editor-shell {
-  display: flex;
-  min-height: 0;
-  flex: 1 1 auto;
-  flex-direction: column;
-}
-.map-surface {
-  position: relative;
-  display: flex;
-  width: 100%;
-  min-height: 0;
-  flex: 1 1 auto;
-}
-.map-surface :global(.native-vector-editor),
-.map-surface :global(.generator) {
-  width: 100%;
-  height: 100%;
-  min-height: 0;
-}
-.map-editor-notices {
-  display: flex;
-  gap: 12px;
-  padding: 8px 18px;
-  border-bottom: 1px solid var(--line);
-  background: var(--surface);
-}
-.map-conflict-banner {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  padding: 12px 18px;
-  border-bottom: 1px solid var(--theme-warning-border, #e2b48c);
-  background: var(--theme-warning-bg, #fff5e9);
-  color: var(--theme-warning-text, #765a39);
-}
-.map-conflict-copy strong {
-  font-size: 12px;
-}
-.map-conflict-copy p {
-  margin: 4px 0 0;
-  font-size: 11px;
-  line-height: 1.5;
-}
-.map-conflict-copy code {
-  display: block;
-  margin-top: 6px;
-  font:
-    11px ui-monospace,
-    monospace;
-}
-.map-conflict-actions {
-  display: flex;
-  flex: 0 0 auto;
-  align-items: center;
-  gap: 6px;
-}
-.ai-rewrite-modal-backdrop {
-  position: fixed;
-  z-index: 80;
-  inset: 0;
-  display: grid;
-  place-items: center;
-  padding: 24px;
-  background: rgba(34, 31, 26, 0.42);
-  overscroll-behavior: contain;
-}
-.ai-rewrite-panel {
-  display: grid;
-  width: min(760px, 100%);
-  max-height: min(82vh, 760px);
-  gap: 12px;
-  overflow: auto;
-  padding: 14px;
-  border: 1px solid var(--theme-warning-border, #d8c3a5);
-  border-radius: 10px;
-  background: var(--warning-bg);
-  box-shadow: 0 24px 70px rgba(34, 31, 26, 0.24);
-  overscroll-behavior: contain;
-}
-.ai-rewrite-heading,
-.ai-rewrite-actions {
-  display: flex;
-  align-items: center;
-  justify-content: flex-start;
-  gap: 10px;
-}
-.ai-retry-button {
-  border-color: var(--theme-warning-border, #c9b486);
-  background: var(--theme-warning-bg, #fffaf1);
-  color: var(--theme-warning-text, #795a2e);
-}
-.ai-retry-button:hover {
-  border-color: var(--theme-warning-border, #ae8e57);
-  background: var(--theme-warning-bg, #fff4df);
-  color: var(--theme-warning-text, #63471f);
-}
-.ai-discard-button {
-  border-color: var(--theme-danger-border, #d8b2a8);
-  background: var(--theme-danger-bg, #fff8f6);
-  color: var(--danger);
-}
-.ai-discard-button:hover {
-  border-color: var(--theme-danger-border, #bd8276);
-  background: var(--theme-danger-bg, #fff0ec);
-  color: var(--theme-danger-text, #813d32);
-}
-.ai-rewrite-heading strong {
-  display: block;
-  margin-top: 4px;
-  color: var(--ink);
-  font-size: 14px;
-}
-.ai-instruction {
-  display: grid;
-  gap: 5px;
-  color: var(--ink-soft);
-  font-size: 11px;
-  font-weight: 700;
-}
-.ai-instruction textarea {
-  width: 100%;
-  resize: vertical;
-  padding: 9px;
-  border: 1px solid var(--line);
-  border-radius: 7px;
-  background: var(--surface);
-  color: var(--ink);
-  font: 12px/1.45 var(--font-body);
-}
-@media (max-width: 620px) {
-  .ai-rewrite-modal-backdrop {
-    align-items: end;
-    padding: 10px;
-  }
-  .ai-rewrite-panel {
-    max-height: 90vh;
-  }
-}
-@media (max-width: 760px) {
-  .map-conflict-banner {
-    align-items: flex-start;
-    flex-direction: column;
-  }
-}
-.editor-footer {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding-top: 14px;
-  color: var(--ink-faint);
-  font-size: 11px;
-}
-.editor-footer div {
-  display: flex;
-  gap: 4px;
-}
-.empty-mark,
-.disabled-icon {
-  display: grid;
-  place-items: center;
-  width: 52px;
-  height: 52px;
-  border-radius: 16px;
-  background: var(--accent-dark);
-  color: var(--on-accent);
-  font-size: 23px;
-}
-.inspector-ai-fill {
-  padding: 12px 16px;
-  border-bottom: 1px solid var(--line);
-  background: var(--warning-bg);
-}
-.inspector-ai-fill-heading {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-.inspector-ai-fill-heading strong {
-  color: var(--ink);
-  font-size: 11px;
-}
-.inspector-ai-fill p {
-  margin: 8px 0 0;
-  color: var(--ink-soft);
-  font-size: 10px;
-  line-height: 1.45;
-}
-.inspector-ai-suggestion {
-  display: grid;
-  gap: 8px;
-  margin-top: 10px;
-  padding-top: 10px;
-  border-top: 1px solid var(--theme-warning-border, #ead7c2);
-}
-.inspector-ai-suggestion strong,
-.inspector-ai-suggestion span {
-  display: block;
-}
-.inspector-ai-suggestion strong {
-  color: var(--ink-soft);
-  font-size: 10px;
-}
-.inspector-ai-suggestion-heading {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-.inspector-ai-suggestion-heading strong {
-  min-width: 0;
-}
-.inspector-ai-suggestion span {
-  margin-top: 0;
-  color: var(--ink);
-  font-size: 11px;
-  line-height: 1.45;
-}
-.inspector-ai-confidence {
-  all: unset;
-  box-sizing: border-box;
-  position: relative;
-  width: max-content;
-  min-width: 0;
-  max-width: 100%;
-  height: 20px;
-  min-height: 20px;
-  max-height: 20px;
-  margin-top: 4px;
-  display: inline-flex;
-  flex: 0 0 auto;
-  align-items: center;
-  padding: 3px 7px;
-  border: 1px solid currentColor;
-  border-radius: 999px;
-  font: 700 9px/1 var(--font-body);
-  font-size: 9px !important;
-  line-height: 1 !important;
-  white-space: nowrap;
-  cursor: help;
-}
-.confidence-high {
-  color: var(--theme-success-text, #46704d) !important;
-  background: var(--theme-success-bg, #f1f8f1);
-}
-.confidence-medium {
-  color: var(--theme-warning-text, #9a702f) !important;
-  background: var(--theme-warning-bg, #fff8e8);
-}
-.confidence-low,
-.confidence-unknown {
-  color: var(--danger) !important;
-  background: var(--theme-danger-bg, #fff3f0);
-}
-.inspector-ai-suggestion .inspector-ai-reasoning {
-  position: absolute;
-  z-index: 5;
-  bottom: calc(100% + 7px);
-  right: 0;
-  display: none;
-  width: min(280px, 70vw);
-  height: auto;
-  max-height: none;
-  margin-top: 0;
-  padding: 8px 9px;
-  border: 1px solid var(--line-strong);
-  border-radius: 7px;
-  background: var(--ink);
-  color: var(--surface) !important;
-  font-size: 10px !important;
-  font-weight: 400;
-  line-height: 1.45;
-  white-space: normal;
-  overflow-wrap: anywhere;
-  box-shadow: 0 6px 18px rgba(48, 44, 38, 0.18);
-}
-.inspector-ai-confidence:hover .inspector-ai-reasoning,
-.inspector-ai-confidence:focus-visible .inspector-ai-reasoning {
-  display: block;
-}
-.inspector-ai-suggestion > div:last-child {
-  display: flex;
-  gap: 6px;
-}
-.inspector-ai-fill-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 7px;
-  margin-top: 14px;
-  padding-top: 12px;
-  border-top: 1px solid var(--theme-warning-border, #ead7c2);
-}
-.inspector-ai-suggestion .quiet-button:last-child {
-  border-color: var(--theme-danger-border, #d8b2a8);
-  background: var(--theme-danger-bg, #fff8f6);
-  color: var(--danger);
-}
-.inspector-ai-suggestion .quiet-button:last-child:hover {
-  border-color: var(--theme-danger-border, #bd8276);
-  background: var(--theme-danger-bg, #fff0ec);
-  color: var(--theme-danger-text, #813d32);
-}
-
-.date-empty {
-  padding: 8px 10px;
-  border: 1px dashed var(--theme-warning-border, #d3c0a9);
-  border-radius: 7px;
-  background: transparent;
-  color: var(--accent);
-  font-size: 10px;
-  cursor: pointer;
-}
-.date-empty:hover {
-  border-color: var(--accent-soft);
-  background: var(--surface-muted);
 }
 .chronology-warning {
   margin: 0;
@@ -11831,403 +7236,8 @@ onMount(() => {
   font-size: 12px;
   line-height: 1.45;
 }
-.inspector-section {
-  padding: 18px 16px;
-  border-bottom: 1px solid var(--line);
-}
-.inspector-section.inspector-section-plain {
-  padding: 9px 0 0;
-  border-bottom: 0;
-}
-.fields-tab {
-  width: 100%;
-  max-width: 640px;
-  margin: 0 auto;
-  padding: 14px 0 8px;
-}
 /* Modal-only treatment: module groups stay flat with simple dividers so the
    dialog itself remains the single box. No nested cards. */
-.fields-tab :global(.inspector-group) {
-  margin: 0 0 4px;
-  border-bottom: 1px solid var(--line);
-}
-.fields-tab :global(.inspector-group:last-child) {
-  margin-bottom: 0;
-  border-bottom: 0;
-}
-.fields-tab .section-title h3 {
-  font-size: 11px;
-  letter-spacing: 0.06em;
-}
-.fields-tab .section-title span {
-  font-size: 11px;
-}
-.fields-tab .inspector-group-empty {
-  margin: 12px 0;
-  padding: 14px;
-  border: 1px dashed var(--line);
-  border-radius: 10px;
-  background: var(--canvas);
-  color: var(--ink-soft);
-  font-size: 12px;
-  line-height: 1.6;
-  text-align: center;
-}
-@media (max-width: 640px) {
-  .fields-tab {
-    max-width: none;
-  }
-}
-.inspector-section.inspector-section-plain + .inspector-section.inspector-section-plain {
-  margin-top: 15px;
-  padding-top: 15px;
-  border-top: 1px solid var(--line);
-}
-.inspector-group-empty {
-  margin: 8px 0 0;
-  color: var(--ink-faint);
-  font-size: 10px;
-  line-height: 1.5;
-}
-.inspector-section h3,
-.section-title h3 {
-  margin: 0;
-  color: var(--ink-soft);
-  font-size: 10px;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-}
-.property-field {
-  display: block;
-  margin-top: 14px;
-}
-.property-field span {
-  display: block;
-  margin-bottom: 5px;
-  color: var(--ink-soft);
-  font-size: 10px;
-}
-.property-field b {
-  margin-left: 3px;
-  color: var(--accent);
-}
-.property-field input:not([type="checkbox"]),
-.property-field select {
-  box-sizing: border-box;
-  width: 100%;
-  height: 32px;
-  min-height: 32px;
-  padding: 0 9px;
-  border: 1px solid var(--line);
-  border-radius: 7px;
-  outline: 0;
-  background: var(--canvas);
-  color: var(--ink);
-  font-size: 11px;
-  line-height: 1.4;
-}
-.property-field select:not([multiple]) {
-  appearance: none;
-  -webkit-appearance: none;
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%2377766d' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
-  background-repeat: no-repeat;
-  background-position: right 8px center;
-  padding-right: 26px;
-  cursor: pointer;
-}
-.property-field select[multiple] {
-  height: auto;
-  min-height: 64px;
-  padding: 6px 9px;
-}
-.property-field input:focus,
-.property-field select:focus {
-  border-color: var(--accent-soft);
-  box-shadow: 0 0 0 3px rgba(180, 119, 63, 0.1);
-}
-.section-title {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-}
-.section-title span {
-  color: var(--ink-faint);
-  font-size: 11px;
-}
-.relationship-detail-list {
-  display: grid;
-  gap: 8px;
-  margin-top: 12px;
-}
-.relationship-detail-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  min-width: 0;
-  padding: 10px 12px;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  background: var(--canvas);
-}
-.relationship-detail-row:hover {
-  border-color: var(--line-strong, var(--line));
-}
-.relationship-detail-copy {
-  min-width: 0;
-  flex: 1;
-  padding: 0;
-  border: 0;
-  background: transparent;
-  text-align: left;
-  cursor: pointer;
-}
-.relationship-detail-copy:hover strong,
-.relationship-detail-copy:focus-visible strong {
-  color: var(--accent-dark);
-  text-decoration: underline;
-}
-.relationship-detail-copy:focus-visible {
-  border-radius: 4px;
-  outline: 2px solid color-mix(in srgb, var(--accent-soft) 40%, transparent);
-  outline-offset: 3px;
-}
-.relationship-detail-copy strong,
-.relationship-detail-copy small {
-  display: block;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.relationship-detail-copy strong {
-  color: var(--ink);
-  font-size: 12px;
-}
-.relationship-detail-copy small {
-  margin-top: 3px;
-  color: var(--ink-faint);
-  font-size: 10px;
-}
-.relationship-detail-actions {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex: none;
-}
-.relationship-details-button {
-  flex: none;
-  width: 30px;
-  height: 30px;
-  display: grid;
-  place-items: center;
-  padding: 0;
-  border-radius: 8px;
-  line-height: 1;
-  color: var(--ink-faint);
-}
-.relationship-details-button:hover,
-.relationship-details-button:focus-visible {
-  background: var(--theme-warning-bg, #f0e6d8);
-  color: var(--ink);
-}
-.relationship-details-button :global(svg) {
-  width: 14px;
-  height: 14px;
-}
-.relationship-remove-button {
-  flex: none;
-  width: 30px;
-  height: 30px;
-  display: grid;
-  place-items: center;
-  padding: 0;
-  border-radius: 8px;
-  font-size: 14px;
-  line-height: 1;
-  color: var(--theme-danger-text, #a1482f);
-}
-.relationship-remove-button:hover,
-.relationship-remove-button:focus-visible {
-  background: var(--theme-danger-bg, #f8ece8);
-  color: var(--theme-danger-text, #8f3f28);
-}
-.asset-row strong,
-.asset-row small {
-  display: block;
-}
-.asset-row strong {
-  font-size: 12px;
-}
-.asset-row small {
-  margin-top: 3px;
-  color: var(--ink-faint);
-  font-size: 10px;
-}
-.drop-zone {
-  display: flex;
-  flex-direction: row;
-  align-items: center;
-  justify-content: center;
-  gap: 10px;
-  width: 100%;
-  margin-top: 12px;
-  padding: 14px 20px;
-  border: 1px dashed var(--theme-warning-border, #d3c0a9);
-  border-radius: 10px;
-  background: var(--theme-warning-bg, #fcf8f1);
-  color: var(--accent);
-  text-align: center;
-  cursor: pointer;
-}
-.drop-zone span {
-  font-size: 16px;
-  line-height: 1;
-}
-.drop-zone strong {
-  color: var(--ink-soft);
-  font-size: 11px;
-  white-space: nowrap;
-}
-.drop-zone small {
-  color: var(--ink-faint);
-  font-size: 9px;
-  white-space: nowrap;
-}
-.asset-row {
-  display: flex;
-  align-items: flex-start;
-  flex-wrap: wrap;
-  gap: 10px;
-  margin-top: 10px;
-  padding: 10px;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  background: var(--canvas);
-}
-.asset-row-button {
-  width: 100%;
-  background: transparent;
-  text-align: left;
-  cursor: pointer;
-  font: inherit;
-}
-.asset-row-button:hover {
-  border-color: var(--line);
-  background: var(--surface-muted);
-}
-.asset-row-button:disabled {
-  opacity: 0.6;
-  cursor: not-allowed;
-}
-.asset-row-button:focus-visible {
-  border-color: var(--accent-soft);
-  box-shadow: 0 0 0 3px rgba(180, 119, 63, 0.1);
-  outline: none;
-}
-.asset-row.asset-main {
-  border-color: var(--theme-warning-border, #d3c0a9);
-  background: var(--theme-warning-bg, #fcf8f1);
-}
-.asset-details {
-  min-width: 0;
-  flex: 1;
-}
-.asset-role {
-  display: inline-block;
-  margin-top: 5px;
-  padding: 2px 5px;
-  border-radius: 999px;
-  background: var(--theme-warning-bg, #ede2d2);
-  color: var(--accent);
-  font-size: 8px;
-  font-weight: 700;
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
-}
-.asset-row-edit-hint {
-  align-self: center;
-  color: var(--ink-faint);
-  font-size: 10px;
-  font-weight: 600;
-}
-.asset-icon {
-  display: grid;
-  place-items: center;
-  width: 25px;
-  height: 25px;
-  border-radius: 6px;
-  background: var(--theme-warning-bg, #ede9e0);
-  color: var(--accent);
-}
-.map-contribution > small {
-  display: block;
-  color: var(--ink-faint);
-  font-size: 10px;
-}
-.map-location-row {
-  display: grid;
-  gap: 10px;
-  margin-top: 12px;
-  padding: 12px;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  background: var(--canvas);
-}
-.map-location-row > div:first-child {
-  min-width: 0;
-}
-.map-location-row strong,
-.map-location-row small {
-  display: block;
-  overflow-wrap: anywhere;
-}
-.map-location-row strong {
-  color: var(--ink);
-  font-size: 12px;
-}
-.map-location-row small {
-  margin-top: 3px;
-  color: var(--ink-faint);
-  font-size: 10px;
-  line-height: 1.5;
-}
-.map-location-row > div:last-child {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  align-items: center;
-}
-.map-location-row .quiet-button {
-  padding: 7px 10px;
-  font-size: 10px;
-}
-.map-unresolved-badge {
-  color: var(--danger);
-  font-weight: 700;
-}
-.map-unresolved-note {
-  color: var(--danger);
-  font-size: 9px;
-}
-.empty-workspace-state {
-  display: grid;
-  min-height: calc(100vh - var(--shell-topbar-height, 44px));
-  place-content: center;
-  justify-items: center;
-  padding: 40px;
-  text-align: center;
-}
-.empty-workspace-state h1 {
-  margin: 12px 0 10px;
-  font: 500 42px var(--font-display);
-}
-.empty-workspace-state p {
-  max-width: 360px;
-  margin: 0 0 24px;
-  color: var(--ink-soft);
-  font-size: 13px;
-  line-height: 1.6;
-}
 .project-transition-backdrop {
   position: fixed;
   inset: 0;
@@ -12313,89 +7323,9 @@ onMount(() => {
   font-size: 11px;
   font-weight: 650;
 }
-@media (max-width: 1180px) {
-  .workspace-grid {
-    grid-template-columns: 220px minmax(320px, 1fr);
-  }
-}
 @media (max-width: 760px) {
   .studio-shell {
     display: block;
-  }
-  .welcome {
-    min-height: 720px;
-    align-items: flex-start;
-    padding: 55px 24px;
-    background-position: 61% center;
-  }
-  .welcome::after {
-    background: linear-gradient(180deg, rgba(250, 247, 240, 0.96) 0%, rgba(250, 247, 240, 0.78) 36%, transparent 68%);
-  }
-  .welcome-copy {
-    width: 100%;
-    max-width: 460px;
-  }
-  .welcome h1 {
-    font-size: 52px;
-  }
-  .map-marker {
-    transform: scale(0.84);
-  }
-  .marker-atlas {
-    top: 46%;
-    left: 72%;
-  }
-  .marker-people {
-    top: 57%;
-    left: 48%;
-  }
-  .marker-sword {
-    top: 72%;
-    left: 18%;
-  }
-  .marker-tree {
-    top: 84%;
-    left: 37%;
-  }
-  .art-card {
-    top: auto;
-    right: 24px;
-    bottom: 48px;
-    width: 235px;
-    padding: 21px;
-  }
-  .projection-bar {
-    margin: 0 17px 12px;
-  }
-  .workspace-grid {
-    display: flex;
-    flex-direction: column;
-    padding: 0 17px 25px;
-  }
-  .workspace-grid.language-surface,
-  .workspace-grid.writing-surface {
-    display: flex;
-    flex-direction: column;
-    padding-bottom: 0;
-  }
-  /* Stacked, the list sits above the webview, so only the webview reaches the bottom edge. */
-  .workspace-grid.language-surface :global(.collection-panel),
-  .workspace-grid.writing-surface :global(.collection-panel) {
-    flex: 0 0 auto;
-    max-height: 40vh;
-    border-bottom: 1px solid var(--line);
-    border-radius: 11px;
-  }
-  .workspace-grid.writing-surface :global(.inspector-panel) {
-    border-bottom: 1px solid var(--line);
-    border-radius: 11px;
-  }
-  .editor-header h2 {
-    font-size: 24px;
-  }
-  .editor-footer {
-    align-items: flex-end;
-    gap: 10px;
   }
   .toast {
     right: 12px;
@@ -12448,321 +7378,6 @@ onMount(() => {
     ui-sans-serif,
     system-ui,
     sans-serif;
-}
-.collection-search {
-  position: relative;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-height: 40px;
-  margin: 0 10px 8px;
-  padding: 0 10px;
-  border: 1px solid var(--theme-warning-border, #ebe7de);
-  border-radius: 9px;
-  background: var(--surface);
-  box-shadow: 0 1px 2px rgba(38, 42, 33, 0.03);
-  color: var(--ink-faint);
-}
-.collection-search span {
-  flex: 0 0 auto;
-  font-size: 17px;
-  line-height: 1;
-}
-.collection-search input {
-  min-width: 0;
-  flex: 1;
-  border: 0;
-  outline: 0;
-  background: transparent;
-  color: var(--ink);
-  font-size: 11px;
-}
-.filter-toggle {
-  appearance: none;
-  flex: 0 0 auto;
-  display: grid;
-  place-items: center;
-  width: 26px;
-  height: 26px;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--ink-faint);
-  font-size: 14px;
-  cursor: pointer;
-}
-.filter-toggle:hover,
-.filter-toggle.active {
-  background: var(--theme-warning-bg, #f0ece5);
-  color: var(--accent-dark);
-}
-.filter-popover {
-  position: absolute;
-  top: calc(100% + 4px);
-  left: 0;
-  right: 0;
-  z-index: 100;
-  display: grid;
-  gap: 10px;
-  padding: 12px;
-  border: 1px solid var(--theme-warning-border, #ebe7de);
-  border-radius: 9px;
-  background: var(--surface);
-  box-shadow: var(--shadow-md, 0 4px 12px rgba(38, 42, 33, 0.12));
-}
-.filter-section {
-  display: grid;
-  gap: 6px;
-  margin: 0;
-  padding: 0;
-  border: 0;
-}
-.filter-section legend {
-  color: var(--ink-faint);
-  font-size: 10px;
-  font-weight: 600;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-}
-.filter-row {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px 10px;
-  align-items: center;
-}
-.filter-row label,
-.filter-type-list label {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  color: var(--ink);
-  font-size: 11px;
-  cursor: pointer;
-}
-.filter-type-list {
-  display: grid;
-  gap: 4px;
-}
-.sort-dir-toggle {
-  appearance: none;
-  display: grid;
-  place-items: center;
-  width: 24px;
-  height: 24px;
-  border: 1px solid var(--theme-warning-border, #ebe7de);
-  border-radius: 6px;
-  background: var(--surface);
-  color: var(--ink);
-  font-size: 13px;
-  cursor: pointer;
-}
-.sort-dir-toggle:hover {
-  background: var(--theme-warning-bg, #f0ece5);
-}
-.collection-group-header {
-  appearance: none;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  width: 100%;
-  margin: 4px 0 0;
-  padding: 8px 6px;
-  border: 0;
-  background: transparent;
-  color: var(--ink);
-  font: inherit;
-  cursor: pointer;
-}
-.collection-group-header:hover {
-  background: var(--theme-warning-bg, #f8f5ef);
-  border-radius: 6px;
-}
-.collection-group-header :global(.entity-glyph) {
-  flex: 0 0 22px;
-}
-.collection-group-header strong {
-  font-size: 12px;
-  font-weight: 600;
-  letter-spacing: 0.02em;
-  text-transform: uppercase;
-}
-.collection-group-header small {
-  color: var(--ink-faint);
-  font-size: 10px;
-}
-.group-chevron {
-  flex: 0 0 auto;
-  width: 12px;
-  color: var(--ink-faint);
-  font-size: 13px;
-  line-height: 1;
-  text-align: center;
-}
-.collection-group {
-  display: grid;
-  align-content: start;
-  gap: 6px;
-}
-.collection-group + .collection-group {
-  margin-top: 6px;
-}
-.collection-group .collection-item {
-  margin-left: 6px;
-}
-.collection-item {
-  appearance: none;
-  border: 1px solid transparent;
-  box-shadow: 0 1px 2px rgba(38, 42, 33, 0.03);
-}
-.collection-item:hover {
-  border-color: var(--theme-warning-border, #e5d8c6);
-  box-shadow: var(--shadow-sm);
-}
-.collection-item.selected {
-  border-color: var(--theme-warning-border, #d8c3a5);
-  box-shadow:
-    inset 3px 0 var(--accent),
-    var(--shadow-sm);
-}
-.collection-loading,
-.collection-error {
-  margin: 10px 4px;
-  padding: 10px 12px;
-  color: var(--ink-faint);
-  font-size: 11px;
-}
-.collection-error {
-  border: 1px solid var(--theme-danger-border, #ecd7d0);
-  border-radius: 8px;
-  background: var(--theme-danger-bg, #fbefeb);
-  color: var(--theme-danger-text, #9d4938);
-}
-.collection-pagination {
-  display: grid;
-  grid-template-columns: auto 1fr auto;
-  align-items: center;
-  gap: 8px;
-  padding: 9px 10px 10px;
-  border-top: 1px solid var(--line);
-  color: var(--ink-faint);
-  font-size: 10px;
-  text-align: center;
-}
-.collection-pagination button {
-  padding: 6px 8px;
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  background: var(--surface);
-  color: var(--ink-soft);
-  font: inherit;
-  font-weight: 700;
-  cursor: pointer;
-}
-.collection-pagination button:hover:not(:disabled) {
-  border-color: var(--theme-warning-border, #d8c3a5);
-  color: var(--ink);
-}
-.collection-pagination button:disabled {
-  opacity: 0.45;
-  cursor: default;
-}
-.collection-item {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  width: 100%;
-  height: 58px;
-  min-height: 58px;
-  max-height: 58px;
-  margin: 0;
-  padding: 4px 6px 4px calc(4px + var(--outline-depth, 0) * 16px);
-  overflow: visible;
-  border: 1px solid var(--theme-warning-border, #ebe7de);
-  border-radius: 9px;
-  background: var(--surface);
-  color: var(--ink);
-  font: inherit;
-  line-height: 1.2;
-  text-align: left;
-  text-decoration: none;
-}
-.collection-item-main {
-  display: flex;
-  min-width: 0;
-  flex: 1;
-  align-items: center;
-  gap: 9px;
-  height: 100%;
-  padding: 5px 6px;
-  border: 0;
-  border-radius: 7px;
-  background: transparent;
-  color: inherit;
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-}
-.outline-toggle,
-.outline-toggle-spacer {
-  display: grid;
-  width: 22px;
-  height: 22px;
-  flex-shrink: 0;
-  place-items: center;
-}
-.outline-toggle {
-  padding: 0;
-  border: 0;
-  border-radius: 5px;
-  background: transparent;
-  color: var(--ink-faint);
-  cursor: pointer;
-}
-.outline-toggle:hover,
-.outline-toggle:focus-visible {
-  color: var(--accent);
-  background: var(--canvas);
-}
-.collection-item-main:focus-visible {
-  outline: 3px solid rgba(180, 119, 63, 0.25);
-  outline-offset: 0;
-}
-.collection-item:focus-visible {
-  outline: 3px solid rgba(180, 119, 63, 0.25);
-  outline-offset: 1px;
-}
-.collection-item :global(.entity-glyph) {
-  flex: 0 0 40px;
-}
-.collection-item .item-copy {
-  display: grid;
-  min-width: 0;
-  align-content: center;
-  gap: 4px;
-  overflow: hidden;
-}
-.collection-item .item-copy strong {
-  overflow: hidden;
-  color: var(--ink);
-  font-size: 13px;
-  font-weight: 700;
-  line-height: 1.15;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.collection-item .item-copy small {
-  width: max-content;
-  max-width: 220px;
-  margin: 0;
-  padding: 3px 6px;
-  border-radius: 4px;
-  background: var(--theme-warning-bg, #f4f0e8);
-  color: var(--ink-faint);
-  font-size: 10px;
-  line-height: 1;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-  white-space: nowrap;
 }
 .new-form-heading {
   display: flex;
@@ -12868,13 +7483,6 @@ onMount(() => {
 .dialog .new-form-actions {
   margin-top: 20px;
 }
-.plugins-list .search-state {
-  margin: 0;
-  padding: 28px 16px;
-  color: var(--ink-faint);
-  font-size: 11px;
-  text-align: center;
-}
 :global(html) {
   background: var(--canvas);
 }
@@ -12899,26 +7507,8 @@ onMount(() => {
 .primary-button:active {
   transform: translateY(1px);
 }
-.editor-header > div:first-child {
-  min-width: 0;
-}
-.editor-header h2 {
-  overflow-wrap: anywhere;
-}
-.collection-search,
-.property-field input,
-.property-field select {
-  transition:
-    border-color 0.16s ease,
-    box-shadow 0.16s ease;
-}
-.collection-search:focus-within {
-  border-color: var(--accent-soft);
-  box-shadow: 0 0 0 3px rgba(180, 119, 63, 0.1);
-}
 .primary-button,
 .quiet-button,
-.add-button,
 .new-form-close {
   transition:
     background 0.16s ease,
@@ -12930,51 +7520,10 @@ onMount(() => {
   max-height: min(680px, calc(100vh - 32px));
   overflow-y: auto;
 }
-@media (max-width: 1040px) {
-  .projection-bar {
-    margin-inline: 28px;
-  }
-  .workspace-grid {
-    grid-template-columns: 215px minmax(280px, 1fr);
-    padding-inline: 28px;
-  }
-}
 
 @media (max-width: 760px) {
   :global(body) {
     overflow-x: hidden;
-  }
-  .welcome {
-    min-height: 680px;
-    padding-top: 42px;
-  }
-  .welcome h1 {
-    font-size: clamp(43px, 13vw, 56px);
-  }
-  .welcome p {
-    font-size: 14px;
-  }
-  .projection-bar {
-    margin: 0 17px 12px;
-  }
-  .workspace-grid {
-    gap: 12px;
-    padding: 0 17px 25px;
-  }
-  .editor-header {
-    min-height: 62px;
-    gap: 10px;
-  }
-  .editor-header-controls {
-    align-items: flex-end;
-  }
-  .editor-footer {
-    align-items: flex-start;
-    flex-wrap: wrap;
-  }
-  .editor-footer > div {
-    width: 100%;
-    justify-content: flex-end;
   }
 
   .modal-backdrop {
@@ -12996,42 +7545,6 @@ onMount(() => {
     right: 12px;
     bottom: auto;
     left: 12px;
-  }
-}
-
-@media (max-width: 430px) {
-  .welcome {
-    min-height: 650px;
-    padding: 38px 18px;
-  }
-  .welcome h1 {
-    font-size: clamp(40px, 12vw, 50px);
-  }
-  .welcome p {
-    max-width: 34ch;
-  }
-  .marker-sword {
-    left: 8%;
-  }
-  .marker-tree {
-    left: 31%;
-  }
-  .art-card {
-    right: 18px;
-    bottom: 34px;
-    width: 218px;
-    padding: 18px;
-  }
-  .art-card strong {
-    margin: 13px 0 20px;
-    font-size: 18px;
-  }
-  .editor-footer > div {
-    flex-direction: column-reverse;
-  }
-  .editor-footer > div .quiet-button {
-    width: 100%;
-    text-align: center;
   }
 }
 
@@ -13235,13 +7748,6 @@ onMount(() => {
   border-color: var(--accent-soft);
   box-shadow: 0 0 0 3px rgba(180, 119, 63, 0.1);
 }
-.create-checkbox {
-  align-items: center;
-  gap: 8px;
-  min-height: 38px;
-  color: var(--ink-soft);
-  font-size: 12px;
-}
 .create-more-details-toggle {
   display: flex;
   width: 100%;
@@ -13333,58 +7839,6 @@ onMount(() => {
   gap: 7px;
   margin-top: 20px;
 }
-.capture-dialog {
-  width: min(420px, 100%);
-  padding: 22px;
-}
-.capture-preview {
-  display: grid;
-  gap: 4px;
-  margin: 14px 0 2px;
-  padding: 10px 12px;
-  border: 1px dashed var(--theme-warning-border, #d3c0a9);
-  border-radius: 8px;
-  background: var(--theme-warning-bg, #fcf8f1);
-}
-.capture-preview-label {
-  color: var(--ink-faint);
-  font-size: 9px;
-  font-weight: 700;
-  letter-spacing: 0.1em;
-  text-transform: uppercase;
-}
-.capture-mode {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 6px;
-  margin-top: 17px;
-  padding: 4px;
-  border: 1px solid var(--line-strong);
-  border-radius: 9px;
-  background: var(--canvas);
-}
-.map-reconcile-notice {
-  min-width: 0;
-  overflow: hidden;
-  color: var(--theme-warning-text, #8a6a3b);
-  font-size: 11px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.map-unresolved-badge {
-  display: inline-block;
-  padding: 1px 6px;
-  border-radius: 5px;
-  background: var(--theme-danger-bg, #f7e6dd);
-  color: var(--danger);
-  font-weight: 700;
-}
-.map-unresolved-note {
-  color: var(--danger);
-  font-size: 10px;
-  font-weight: 700;
-  white-space: nowrap;
-}
 .mobile-create-button {
   display: none;
 }
@@ -13434,11 +7888,6 @@ onMount(() => {
     min-height: 116px;
     padding: 12px;
   }
-  .create-template-icon {
-    width: 34px;
-    height: 34px;
-    border-radius: 8px;
-  }
   .create-form-panel {
     padding: 4px 18px 22px;
   }
@@ -13461,340 +7910,6 @@ onMount(() => {
     min-height: 106px;
   }
 }
-
-.host-view-back {
-  margin: 24px 40px 0;
-}
-.empty-create {
-  padding: 9px 11px;
-  border: 1px solid var(--theme-warning-border, #d8c3a5);
-  border-radius: 8px;
-  background: var(--accent-dark);
-  color: var(--on-accent);
-  font-size: 11px;
-  font-weight: 700;
-  cursor: pointer;
-}
-.empty-create-actions {
-  position: relative;
-  display: grid;
-  gap: 8px;
-  width: max-content;
-  max-width: 100%;
-}
-.empty-create-actions .empty-create {
-  width: 100%;
-}
-.map-provider-create {
-  position: relative;
-}
-.map-provider-menu {
-  position: absolute;
-  z-index: 20;
-  top: calc(100% + 6px);
-  right: 0;
-  display: grid;
-  width: max-content;
-  min-width: 220px;
-  max-width: min(320px, calc(100vw - 48px));
-  padding: 5px;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  background: var(--surface);
-  box-shadow: var(--shadow-lg);
-}
-.map-provider-menu button {
-  border: 0;
-  border-radius: 5px;
-  padding: 8px 9px;
-  background: transparent;
-  color: var(--ink);
-  text-align: left;
-  font: inherit;
-  white-space: nowrap;
-  cursor: pointer;
-}
-.map-provider-menu button:hover,
-.map-provider-menu button:focus-visible {
-  background: var(--surface-muted);
-}
-.map-provider-menu button:disabled {
-  opacity: 0.4;
-  cursor: not-allowed;
-}
-.map-provider-menu button:disabled:hover {
-  background: transparent;
-}
-.map-provider-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-.map-provider-row [role="menuitem"] {
-  flex: 1;
-  display: flex;
-  align-items: center;
-}
-.map-help {
-  flex: 0 0 24px;
-  width: 24px;
-  height: 24px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  border: 1px solid rgba(255, 255, 255, 0.18);
-  border-radius: 50%;
-  background: rgba(255, 255, 255, 0.08);
-  color: #f4f1ea;
-  font:
-    700 12px/1 Inter,
-    ui-sans-serif,
-    system-ui,
-    sans-serif;
-  line-height: 1;
-  text-align: center;
-  cursor: help;
-}
-.map-help:hover,
-.map-help:focus-visible {
-  border-color: rgba(255, 255, 255, 0.28);
-  background: rgba(255, 255, 255, 0.12);
-  color: #ffffff;
-}
-.map-help-wrapper {
-  position: relative;
-  display: flex;
-  align-items: center;
-}
-.map-help-tooltip {
-  position: absolute;
-  top: calc(100% + 8px);
-  right: 0;
-  width: 240px;
-  padding: 8px 10px;
-  border-radius: 6px;
-  background: var(--ink);
-  color: var(--surface);
-  font: 400 11px/1.4 var(--font-body, system-ui, sans-serif);
-  box-shadow: 0 8px 20px rgba(38, 42, 33, 0.18);
-  opacity: 0;
-  visibility: hidden;
-  transform: translateY(4px);
-  transition:
-    opacity 0.15s ease,
-    transform 0.15s ease,
-    visibility 0.15s;
-  z-index: 3;
-  pointer-events: none;
-}
-.map-help-tooltip::after {
-  content: "";
-  position: absolute;
-  top: -5px;
-  right: 6px;
-  width: 10px;
-  height: 10px;
-  background: var(--ink);
-  transform: rotate(45deg);
-}
-.map-help-wrapper:hover .map-help-tooltip,
-.map-help:focus-visible + .map-help-tooltip,
-.map-help:focus + .map-help-tooltip {
-  opacity: 1;
-  visibility: visible;
-  transform: translateY(0);
-  pointer-events: auto;
-}
-.empty-map-provider-menu {
-  z-index: 30;
-  top: auto;
-  bottom: calc(100% + 6px);
-  right: auto;
-  left: 0;
-}
-.empty-create:hover {
-  background: var(--warning-line);
-}
-
-.plugins-toolbar {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 0 0 12px;
-}
-.muted-note {
-  color: var(--ink-faint);
-  font-size: 10px;
-}
-.plugins-note {
-  margin: 0 0 10px;
-  padding: 9px 12px;
-  border: 1px solid var(--theme-success-border, #d9e6db);
-  border-radius: 8px;
-  background: var(--theme-success-bg, #f2f8f3);
-  color: var(--theme-success-text, #3f6b4c);
-  font-size: 11px;
-}
-.plugins-list {
-  min-height: 200px;
-  max-height: min(620px, calc(100vh - 260px));
-  overflow-y: auto;
-  padding: 4px 0 8px;
-}
-.panel-hero {
-  display: grid;
-  grid-template-columns: 40px 1fr;
-  gap: 14px;
-  padding: 16px 16px 14px;
-  border: 1px solid var(--line);
-  border-radius: 14px;
-  background: var(--surface);
-}
-.panel-hero .hero-icon {
-  width: 40px;
-  height: 40px;
-  display: grid;
-  place-items: center;
-  border-radius: 11px;
-  background: var(--accent-dark);
-  color: var(--on-accent);
-}
-.hero-copy .kicker {
-  color: var(--accent);
-  font:
-    700 10px/1 Inter,
-    ui-sans-serif,
-    system-ui,
-    sans-serif;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-}
-.hero-copy strong {
-  display: block;
-  margin-top: 3px;
-  color: var(--ink);
-  font: 600 16px/1.15 var(--font-display, Georgia, serif);
-}
-.hero-copy p {
-  margin: 6px 0 0;
-  max-width: 640px;
-  color: var(--ink-soft);
-  font:
-    400 12.5px/1.5 Inter,
-    ui-sans-serif,
-    system-ui,
-    sans-serif;
-}
-.hero-stats {
-  grid-column: 2;
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  margin-top: 2px;
-}
-.stat-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 5px 9px;
-  border-radius: 999px;
-  background: var(--surface-warm);
-  border: 1px solid var(--line-soft);
-  color: var(--ink-muted);
-  font:
-    600 11px Inter,
-    ui-sans-serif,
-    system-ui,
-    sans-serif;
-}
-.plugin-card {
-  padding: 18px;
-  border: 1px solid var(--line);
-  border-radius: 14px;
-  background: var(--surface);
-  box-shadow:
-    0 1px 0 rgba(48, 44, 38, 0.03),
-    0 8px 24px rgba(48, 44, 38, 0.04);
-  transition:
-    border-color 0.14s ease,
-    box-shadow 0.14s ease,
-    transform 0.14s ease;
-}
-.plugin-card:hover {
-  border-color: var(--theme-warning-border, #e0d6c4);
-  box-shadow: 0 8px 24px rgba(48, 44, 38, 0.08);
-  transform: translateY(-1px);
-}
-.plugin-card + .plugin-card {
-  margin-top: 14px;
-}
-.plugin-card-head {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 12px;
-}
-.plugin-card-title {
-  min-width: 0;
-}
-.plugin-card-title strong {
-  display: block;
-  font: 500 17px/1.2 var(--font-display);
-}
-.plugin-id {
-  display: block;
-  margin-top: 3px;
-  color: var(--ink-faint);
-  font-size: 10px;
-}
-.plugin-badges {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-  gap: 5px;
-}
-.plugin-badge {
-  padding: 3px 7px;
-  border-radius: 5px;
-  background: var(--theme-warning-bg, #f0ece5);
-  color: var(--ink-soft);
-  font-size: 9px;
-  font-weight: 800;
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
-}
-.plugin-badge.badge-off {
-  background: var(--theme-warning-bg, #efe9dd);
-  color: var(--ink-faint);
-}
-.plugin-badge.beta {
-  background: var(--theme-warning-bg, #f7ead3);
-  color: var(--theme-warning-text, #936525);
-}
-.plugin-badge.experimental {
-  background: var(--theme-danger-bg, #f5e0da);
-  color: var(--theme-danger-text, #a1482f);
-}
-.plugin-badge.danger {
-  background: var(--theme-danger-bg, #f5e0da);
-  color: var(--theme-danger-text, #a1482f);
-}
-.plugin-card-meta {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px 13px;
-  margin-top: 10px;
-  color: var(--ink-faint);
-  font-size: 10px;
-}
-.runtime-dot {
-  color: var(--theme-success-text, #6fa276);
-  font-size: 10px;
-}
-.runtime-dot.runtime-off {
-  color: var(--theme-warning-text, #c0b7a8);
-}
 .plugin-warning {
   margin: 10px 0 0;
   padding: 8px 10px;
@@ -13804,165 +7919,6 @@ onMount(() => {
   color: var(--warning);
   font-size: 11px;
   line-height: 1.45;
-}
-.plugin-error {
-  margin: 8px 0 0;
-  color: var(--theme-danger-text, #a1482f);
-  font-size: 11px;
-  line-height: 1.45;
-}
-.plugin-muted {
-  margin: 8px 0 0;
-  color: var(--ink-faint);
-  font-size: 10px;
-}
-.plugin-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 4px;
-  margin-top: 11px;
-}
-.plugin-actions .quiet-button {
-  padding: 7px 10px;
-  font-size: 11px;
-}
-.plugin-toggle {
-  padding: 8px 16px;
-  border: 1px solid var(--accent);
-  border-radius: 8px;
-  background: var(--accent);
-  color: var(--on-bright-accent);
-  font-size: 11px;
-  font-weight: 700;
-  cursor: pointer;
-  box-shadow: 0 4px 10px rgba(180, 119, 63, 0.18);
-  transition:
-    background 0.16s ease,
-    transform 0.16s ease;
-}
-.plugin-toggle:hover {
-  background: #a86b37;
-}
-.plugin-toggle.on {
-  background: var(--surface);
-  border-color: var(--theme-warning-border, #d8c3a5);
-  color: var(--ink-soft);
-  box-shadow: none;
-}
-.plugin-toggle.on:hover {
-  background: var(--surface-muted);
-  color: var(--ink);
-}
-.plugin-toggle:disabled {
-  opacity: 0.55;
-  cursor: wait;
-}
-.plugin-toggle:active {
-  transform: translateY(1px);
-}
-.version-list {
-  margin-top: 12px;
-  border: 1px solid var(--line);
-  border-radius: 9px;
-  overflow: hidden;
-}
-.version-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 9px 11px;
-  background: var(--surface);
-}
-.version-row + .version-row {
-  border-top: 1px solid var(--line);
-}
-.version-copy {
-  min-width: 0;
-}
-.version-name {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 5px;
-  color: var(--ink);
-  font-size: 12px;
-  font-weight: 700;
-}
-.version-detail {
-  display: block;
-  margin-top: 3px;
-  color: var(--ink-faint);
-  font-size: 10px;
-}
-.version-tag {
-  padding: 2px 6px;
-  border-radius: 4px;
-  background: var(--theme-warning-bg, #f0ece5);
-  color: var(--ink-soft);
-  font-size: 8px;
-  font-weight: 800;
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
-}
-.version-tag.latest {
-  background: var(--theme-success-bg, #e4efdf);
-  color: var(--theme-success-text, #3f6b4c);
-}
-.version-tag.selected {
-  background: var(--accent-dark);
-  color: var(--on-accent);
-}
-.version-tag.bundled {
-  background: var(--theme-info-bg, #e8e4ee);
-  color: var(--theme-info-text, #6a5b8a);
-}
-.version-tag.signed {
-  background: var(--theme-success-bg, #e4efdf);
-  color: var(--theme-success-text, #3f6b4c);
-}
-.version-tag.unsigned {
-  background: var(--theme-danger-bg, #f5e0da);
-  color: var(--theme-danger-text, #a1482f);
-}
-.version-actions {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-  gap: 3px;
-}
-.version-actions .quiet-button {
-  padding: 6px 8px;
-  font-size: 10px;
-}
-.plugin-details {
-  margin-top: 12px;
-}
-.plugin-details summary {
-  color: var(--ink-soft);
-  font-size: 11px;
-  font-weight: 700;
-  cursor: pointer;
-}
-.plugin-details-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
-  gap: 10px;
-  margin-top: 11px;
-}
-.plugin-detail-section {
-  padding: 11px 12px;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  background: var(--canvas);
-}
-.plugin-detail-section h4 {
-  margin: 0 0 7px;
-  color: var(--ink-soft);
-  font-size: 9px;
-  letter-spacing: 0.1em;
-  text-transform: uppercase;
 }
 .plugin-detail-list {
   display: grid;
@@ -13976,42 +7932,17 @@ onMount(() => {
   font-size: 11px;
   line-height: 1.35;
 }
-.plugin-detail-list li.capability-row {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
-  min-width: 0;
-}
-.capability-name {
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-.plugin-detail-list li.granted {
-  color: var(--ink);
-}
 .plugin-detail-list li.provides {
   color: var(--theme-success-text, #3f6b4c);
 }
 .plugin-detail-list li.consumes {
   color: var(--warning);
 }
-.plugin-detail-list li.muted-item {
-  color: var(--ink-faint);
-}
-.plugin-detail-list code,
 .dialog-body-copy code,
 .backup-path {
   color: var(--accent-dark);
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 0.95em;
-}
-.cap-mark {
-  flex: 0 0 auto;
-  margin-left: auto;
-  color: var(--ink-faint);
-}
-li.granted .cap-mark {
-  color: var(--theme-success-text, #6fa276);
 }
 .dialog-body-copy {
   margin: 0 0 12px;
@@ -14038,21 +7969,5 @@ li.granted .cap-mark {
 }
 .danger-button:hover {
   background: #8f3f28;
-}
-
-@media (max-width: 600px) {
-  .version-row {
-    align-items: flex-start;
-    flex-direction: column;
-  }
-  .version-actions {
-    justify-content: flex-start;
-  }
-  .plugin-card-head {
-    flex-direction: column;
-  }
-  .plugin-badges {
-    justify-content: flex-start;
-  }
 }
 </style>

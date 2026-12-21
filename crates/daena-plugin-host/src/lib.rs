@@ -1022,6 +1022,8 @@ impl Default for CancellationToken {
 }
 
 pub struct ServiceRequest {
+    /// Native routing metadata from the authorized session. Never read from or added to the service payload.
+    pub caller_origin: Option<String>,
     pub payload: serde_json::Value,
     pub cancellation: CancellationToken,
 }
@@ -1285,6 +1287,27 @@ impl ServiceRegistry {
         self.call_with_stack(&[consumer_id.to_string()], name, major, payload, deadline)
     }
 
+    /// Dispatch an already authorized RPC without losing its native return address on the worker thread.
+    pub fn call_from_session(
+        &self,
+        session: &Session,
+        name: &str,
+        major: u32,
+        payload: serde_json::Value,
+        deadline: Duration,
+    ) -> Result<serde_json::Value, HostError> {
+        self.dispatch(
+            std::slice::from_ref(&session.plugin_id),
+            name,
+            major,
+            payload,
+            deadline,
+            self.payload_limit,
+            None,
+            Some(session.origin.clone()),
+        )
+    }
+
     pub fn call_with_stack(
         &self,
         stack: &[String],
@@ -1300,6 +1323,7 @@ impl ServiceRegistry {
             payload,
             deadline,
             self.payload_limit,
+            None,
             None,
         )
     }
@@ -1321,6 +1345,7 @@ impl ServiceRegistry {
             deadline,
             payload_limit,
             Some(plugin_id),
+            None,
         )
     }
 
@@ -1334,6 +1359,7 @@ impl ServiceRegistry {
         deadline: Duration,
         payload_limit: usize,
         expected_plugin: Option<&str>,
+        caller_origin: Option<String>,
     ) -> Result<serde_json::Value, HostError> {
         let size = serde_json::to_vec(&payload)
             .map_err(|error| HostError(format!("service payload is not serializable: {error}")))?
@@ -1389,6 +1415,7 @@ impl ServiceRegistry {
         let (sender, receiver) = mpsc::channel();
         thread::spawn(move || {
             let result = handler(ServiceRequest {
+                caller_origin,
                 payload,
                 cancellation: worker_token,
             });
@@ -2637,13 +2664,9 @@ impl PluginHost {
         Ok(())
     }
     pub fn deactivate_bundled(&mut self, project_id: &str, plugin_id: &str) {
-        if let Ok(plan) = DependencyResolver::resolve(&self.catalog, plugin_id) {
-            for dependency in plan.order.into_iter().rev() {
-                self.revoke_plugin(project_id, &dependency);
-            }
-        } else {
-            self.revoke_plugin(project_id, plugin_id);
-        }
+        // The activation plan includes providers shared by other workspaces.
+        // Project shutdown and activation rollback already visit their own lists.
+        self.revoke_plugin(project_id, plugin_id);
     }
     pub fn deactivate_project(&mut self, project_id: &str) {
         let plugin_ids = self
@@ -3115,6 +3138,18 @@ impl PluginHost {
         method: &str,
         payload: serde_json::Value,
     ) -> Result<(), HostError> {
+        self.authorize_bundled_with_overlay(plugin_id, project_id, method, payload, None)
+    }
+
+    /// Only the trusted shell may supply the active project's validated overlay.
+    pub fn authorize_bundled_with_overlay(
+        &mut self,
+        plugin_id: &str,
+        project_id: &str,
+        method: &str,
+        payload: serde_json::Value,
+        overlay: Option<&daena_plugin_api::ModuleSchemaOverlay>,
+    ) -> Result<(), HostError> {
         let entry = self
             .runtime_entry(project_id, plugin_id)
             .ok_or_else(|| HostError("bundled plugin is not registered".into()))?;
@@ -3135,7 +3170,7 @@ impl PluginHost {
             method: method.into(),
             payload,
         };
-        self.authorize(&session.origin, &request)
+        self.authorize(&session.origin, &request, overlay)
             .map_err(|error| HostError(format!("{}: {}", error.code, error.message)))
     }
 
@@ -3270,10 +3305,15 @@ impl PluginHost {
     pub fn authorize_rpc(&self, origin: &str, request: &RpcRequest) -> Result<Session, RpcError> {
         runtime::validate_bridge_request(request)
             .map_err(|message| rpc_error("payload.invalid", message, false))?;
-        self.authorize(origin, request)?;
+        self.authorize(origin, request, None)?;
         self.sessions.valid(&request.session_id, origin).cloned()
     }
-    fn authorize(&self, origin: &str, request: &RpcRequest) -> Result<(), RpcError> {
+    fn authorize(
+        &self,
+        origin: &str,
+        request: &RpcRequest,
+        overlay: Option<&daena_plugin_api::ModuleSchemaOverlay>,
+    ) -> Result<(), RpcError> {
         if request.rpc_version != RPC_VERSION {
             return Err(rpc_error("rpc.version", "unsupported RPC version", false));
         }
@@ -3283,6 +3323,16 @@ impl PluginHost {
             .ok_or_else(|| rpc_error("plugin.missing", "plugin is not installed", false))?
             .manifest;
         validate_declared_resource(&manifest, &request.method, &request.payload)?;
+        let manifest = match overlay {
+            Some(overlay)
+                if request.method == "entity.create"
+                    && daena_plugin_api::supports_schema_overlay(&manifest) =>
+            {
+                daena_plugin_api::merge_module_manifest(&manifest, overlay)
+                    .map_err(|message| rpc_error("schema.invalid", &message, false))?
+            }
+            _ => manifest,
+        };
         validate_schema_resource(self, &manifest, &request.method, &request.payload, session)?;
         let capabilities =
             required_capabilities(&request.method, &request.payload, session, &self.namespaces)?;
@@ -3352,7 +3402,15 @@ fn entity_type_is_allowed(
     entity_type: &str,
 ) -> Result<(), RpcError> {
     let own_key = manifest_entity_type_key(&session.plugin_id, entity_type);
-    if host.namespaces.entity_type_owner(&own_key) == Some(session.plugin_id.as_str()) {
+    if own_key
+        .split_once(':')
+        .is_some_and(|(owner, _)| owner == session.plugin_id)
+        && manifest
+            .schemas
+            .iter()
+            .flat_map(|schema| &schema.entity_types)
+            .any(|ty| manifest_entity_type_key(&session.plugin_id, &ty.id) == own_key)
+    {
         return Ok(());
     }
     let Some((prefix, _)) = entity_type.split_once(':') else {
@@ -3441,7 +3499,13 @@ fn validate_schema_resource(
             .iter()
             .find(|schema| schema.namespace == namespace)
             .and_then(|schema| schema.fields.iter().find(|field| field.key == key))
-            .ok_or_else(|| rpc_error("schema.undeclared", "field is not declared", false))?;
+            .ok_or_else(|| {
+                rpc_error(
+                    "schema.undeclared",
+                    &format!("field is not declared: {namespace}.{key}"),
+                    false,
+                )
+            })?;
         if let Some(entity_type) = entity_type {
             let schema = manifest
                 .schemas
@@ -3465,7 +3529,7 @@ fn validate_schema_resource(
             }
         }
         if let Some(value) = value {
-            if !field_value_matches(field, value) {
+            if !daena_plugin_api::field_value_matches(field, value) {
                 return Err(rpc_error(
                     "schema.invalid",
                     "field value does not match its declared schema",
@@ -3533,6 +3597,25 @@ fn validate_schema_resource(
                         Some(_) => {}
                     }
                 }
+            }
+        }
+        "entry.save" => {
+            let entry: daena_plugin_api::EntrySavePayload = serde_json::from_value(payload.clone())
+                .map_err(|_| rpc_error("payload.invalid", "invalid entry.save payload", false))?;
+            if entry
+                .document
+                .as_ref()
+                .is_some_and(|doc| doc.entity_id != entry.id)
+                || entry.fields.iter().any(|field| field.entity_id != entry.id)
+            {
+                return Err(rpc_error(
+                    "payload.invalid",
+                    "entry members must share an id",
+                    false,
+                ));
+            }
+            for field in &entry.fields {
+                validate_field(&field.namespace, &field.key, Some(&field.value), None)?;
             }
         }
         "entity.update" => {
@@ -3658,62 +3741,6 @@ fn validate_schema_resource(
         _ => {}
     }
     Ok(())
-}
-
-fn field_value_matches(
-    field: &daena_plugin_api::FieldDefinition,
-    value: &serde_json::Value,
-) -> bool {
-    if value.is_null() {
-        return true;
-    }
-    match field.field_type.as_str() {
-        "text" | "date" => value.is_string() || (field.field_type == "date" && value.is_object()),
-        "number" => value.is_number(),
-        "boolean" => value.is_boolean(),
-        "enum" => value
-            .as_str()
-            .zip(field.options.as_ref())
-            .is_some_and(|(value, options)| options.iter().any(|option| option == value)),
-        "oneof" => {
-            if let Some(one_of) = &field.one_of {
-                let mut matches = 0;
-                for variant in one_of {
-                    let valid = match variant.field_type.as_str() {
-                        "text" => value.is_string(),
-                        "number" => value.is_number(),
-                        "boolean" => value.is_boolean(),
-                        "date" => value.is_string() || value.is_object(),
-                        "enum" | "oneof" => value.as_str().is_some_and(|v| {
-                            variant
-                                .options
-                                .as_ref()
-                                .is_some_and(|o| o.contains(&v.to_owned()))
-                        }),
-                        _ => false,
-                    };
-                    if valid {
-                        matches += 1;
-                    }
-                }
-                matches == 1
-            } else {
-                false
-            }
-        }
-        "relationship" => {
-            if field.cardinality.as_deref() == Some("one") {
-                if let Some(arr) = value.as_array() {
-                    arr.len() <= 1 && arr.iter().all(|v| v.is_string())
-                } else {
-                    value.is_string()
-                }
-            } else {
-                value.is_array()
-            }
-        }
-        _ => false,
-    }
 }
 
 fn validate_declared_resource(

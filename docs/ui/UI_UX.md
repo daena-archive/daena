@@ -1,6 +1,6 @@
 # Daena Archive UI/UX
 
-This document is the UI/UX record for entity lifecycle, Houses and Tree, and
+This document covers the shell, entity lifecycle, Houses and Tree, and
 Fields & Types. Product architecture and storage remain in
 [`ARCHITECTURE.md`](../ARCHITECTURE.md) and [`STORAGE.md`](../storage/STORAGE.md). Tree
 data contracts remain in
@@ -36,6 +36,7 @@ Every first-party workspace uses the same actions:
 | ------------------ | ------------------ | -------------------------------------------------------------------------- |
 | New                | New                | Workspace header, rail, mobile FAB                                         |
 | Open               | Open               | Collection row overflow                                                    |
+| Open to the side   | Open to the side   | Collection row overflow and right-click, rail right-click                  |
 | Open in new tab    | Open in new tab    | Collection row overflow and right-click, rail right-click                  |
 | Open in…           | Open in…           | Row and dock menus; moves to a specialized view without copying the entity |
 | Edit identity      | Edit identity      | Row overflow, docks, editor; rename, and type change only when safe        |
@@ -79,8 +80,19 @@ Optimistic-concurrency failures use the machine code `revision-conflict`.
 
 ### Contextual New
 
-The global New action (rail / ⌘N) remains the full template gallery. Workspace
-headers default as follows:
+Home puts **Recently updated** ahead of the project counts and workspace
+directory. It shows up to six active entries, newest first. Saving a document
+updates its entry's timestamp, including in the portable checkpoint.
+A new project with enabled workspaces offers **New entry** there.
+Without a workspace, open Extensions to enable one.
+
+The global New action (rail / ⌘N) opens the full template gallery. A collection
+with no entries offers one contextual action in the empty state. Once populated,
+the action moves to the header. Lore and Timeline also offer **All templates**.
+The guide button remains available on first use without a competing automatic
+tour in an empty collection.
+
+The contextual action names the type it creates.
 
 | Workspace      | Default New                                             |
 | -------------- | ------------------------------------------------------- |
@@ -93,20 +105,33 @@ headers default as follows:
 | Maps           | Provider-specific create menu (not a template mutation) |
 
 After creation, route to the owning workspace, select the new entity, and keep
-the previous location in shell history.
+the previous location in the active tab’s history.
 
 ### Collection rows
 
-Every interactive collection row overflow menu, in order:
+Collection row menus show the available actions in this order.
 
 1. Open
-2. Edit identity
-3. Archive
-4. Module-specific extras (Houses: Open tree)
+2. Open to the side
+3. Open in new tab
+4. Edit identity
+5. Archive
+6. Workspace actions such as Open tree and Open in…
 
 The overflow must not steal the row’s primary selection action. Its accessible
 name includes the entity name (for example `Actions for Aria`). Permanent delete
 is absent.
+
+After Archive, focus follows the refreshed list to the row at the same
+position, the preceding row at the end, or search when no rows remain.
+Closing the last document tab keeps its workspace collection and search.
+When another tab takes over, its own location takes precedence.
+
+Hovering over or focusing the **View Archive** notification pauses its timer.
+After dismissal, use Quick Open → **Open Archive** or Project → Archive.
+Restore returns the entry to search and moves focus to the next available
+Restore button or the Archive heading. Resolve or cancel a pending confirmation
+before closing or switching projects. Permanent deletion stays in Project Center.
 
 ## Inspector
 
@@ -128,7 +153,10 @@ the modal and keeps the current tab when that tab still applies.
 
 Relationship fields are grouped by the module that defines them (Lore, Houses,
 Maps, Timeline, Language), not by the current workspace. Groups with no links
-start collapsed. Field order stays put when a link is added so the picker does
+start collapsed and preview up to three field names, followed by a count of
+any additional fields. Edit actions identify the field and linked entry.
+Closing the fields dialog returns focus to the chip or button that opened it.
+Field order stays put when a link is added so the picker does
 not jump. Expanding a group keeps it open while editing. Era links stay in
 Details → Chronology.
 
@@ -231,37 +259,131 @@ the latter clearly helps screen readers.
 
 ## Shell chrome
 
-The chrome above the panes is kept to two rows so tabs can join the topbar
-later ([`tabs.md`](../plans/tabs.md)).
+The topbar contains Back and Forward, the [workspace tabs](TABS.md),
+Quick Open and project status. Hover over a tab to see its full location.
+The status icon expands to show a label when work is in progress or needs
+attention. It reports save problems in either pane.
 
-- **Topbar** (`GlobalToolbar`, `--shell-topbar-height`, 44px): Back and
-  Forward (within the active tab), the tab strip (`TabStrip`: each tab's
-  title and icon, the full location trail as its tooltip; a context menu to
-  pin, move, close, close others or to the right, and reopen; drag to
-  reorder; an All tabs list when tabs overflow, and a single tabs button
-  in narrow windows; `⌘T`, `⌘W`, `⇧⌘T`, `⌃Tab`, `⌘1`–`⌘9`, with Close Window
-  on `⇧⌘W`), a compact Quick Open (icon and shortcut; the name is in
-  its label and tooltip), and the project status. The status shows only its
-  icon while the project is current and keeps its short label when it is
-  working or needs attention.
-- **Workspace header** (`WorkspaceHeader`), one row: overline and title, the
-  view switcher (Library / Wiki / Graph and the like) as a segmented control,
-  then the pane toggles (Collection, Content, Inspector as icon buttons),
-  Guide and New. The workspace description is the title's tooltip and the
-  header's accessible description.
-- **Specialized surfaces** (Wiki, World graph, Chronology, Tree) carry the
-  same view switcher in their own bar, beside the title.
+Each workspace header groups its title, view switcher, pane controls, Guide
+and New. Controls wrap as space narrows. The title's tooltip and accessible
+description explain the workspace. Wiki, World graph, Chronology and Tree keep the view switcher
+beside the title in their own bars.
 
-Size full-height surfaces from `--shell-topbar-height`, not a fixed number.
+### Workspace layout
+
+Before a selection in Lore, Writing, Timeline or Houses collections, the list
+fills the group and Details waits for a selection. A search with no results
+offers **Clear search**, which keeps type filters and returns focus to search.
+Previous and Next appear only when results span multiple pages. A manuscript
+outline pages by roots and counts all manuscripts in the heading.
+
+Each tab group uses its own available width. Its header has compact icons
+for the list (**Manuscripts** or **Entries**), **Details** where supported,
+and **Layout**. Hover for the action or use Tab to reach each button.
+A filled button marks an open pane or menu.
+
+- **Above 1180 px**, the list and Details are resizable. Writing starts with
+  the list and draft. Lore also shows Details. Toggling either side column
+  saves that preference for the workspace. Existing preferences take priority.
+- **761–1180 px**, a visible list stays beside the document. Opening Details
+  temporarily replaces the list. Close Details to bring the list back.
+- **760 px or less**, the selected document fills the group. With no selection
+  the list appears first. Open the list or Details in place of the document.
+  Selecting a row reveals its document. Escape dismisses a temporary panel
+  and returns focus to its button. A search query clears first.
+
+**Layout** offers **Focus document**, **Browse list only** and **Restore layout**
+as applicable. These views, resizing the window and moving the split divider
+leave saved column preferences intact. Opening a temporary panel keeps the
+draft and its undo history available.
+
+In Lore and Writing, the actions button beside Article and Edit offers
+**Edit identity** and **Archive**. Archive asks for confirmation. The formatting
+row keeps bold, italic, underline, links, lore mentions and Find visible.
+Open **More** and press Tab to reach the other commands. Escape closes the
+extra controls and returns focus to More.
+
+**Link to lore entry** opens the picker even immediately after punctuation.
+When results include namesakes, a short document excerpt and an ID prefix
+help distinguish them. Generated labels follow renames. Custom link text
+stays as written. Archived targets retain their names and can be restored
+from Archive. Find counts matches in references and explains why Replace
+skips them.
+
+Edit preserves repeated spaces within prose on save and reopen. Pasting
+plain text such as `[Quay](Quay.md)` keeps the filename literal. Use an
+explicit web address to link to a website ending in `.md`.
+
+### Opening entries and searching collections
+
+At least one usable pane stays visible. The last visible pane's toggle is
+disabled. An older layout with every available pane hidden opens with content
+visible. Language has no inspector, so its last pane is either the collection
+or the editor.
+
+Opening or creating an entry reveals its editor, even if the same entry is
+already selected. If the other group owns the editor, Daena focuses that
+group and reveals the editor there. Opening a row again preserves pending
+edits. In a grouped collection, opening an entry expands its type and brings
+the row into view when it is on the current page.
+
+While searching, the collection shows matching rows directly. Typing leaves
+the current document open. Once the page finishes loading, use Up and Down
+to highlight a match and Enter to open it. The [tab modifiers](TABS.md#open-a-location)
+also work with Enter. Escape in the search field clears the query. Clearing
+the query brings back the collection's groups and, if the scope and sort
+are unchanged, the previous page and scroll position. **Clear filters**
+removes both the search and type exclusions.
+
+Opening an entry from Home or Quick Open selects the entry as its workspace
+opens. If the workspace is disabled, the shortcut points to **Project →
+Extensions**. A creation shortcut with no matching template explains what
+is missing and leaves the current entry open.
+
+### Side-by-side tabs
+
+For entries, map features and destinations, Quick Open offers **Open to the
+side** on the highlighted result. Use Option+Enter on macOS or Alt+Enter
+on Windows and Linux. Both routes follow the [same rules](TABS.md#open-a-location)
+for an entry already open in another group.
+
+Each group has its own strip, workspace header and panel. The divider lines
+up with the boundary between the strips. The outline around the active tab
+identifies the focused group for navigation and shortcuts. A narrow window
+can show compact tab buttons or fold the split to one visible pane while
+keeping both groups open.
+
+Each workspace adapts to its own group width. In a narrow group, Wiki puts
+the navigation above the article and the reference cards below it. Tree
+places details below the canvas and keeps the selected person in view as
+the canvas changes size. Project and Settings move navigation above their
+controls. Find and Replace stay within the editor when the divider moves.
+
+See [Work side by side](TABS.md#work-side-by-side) for layout and sizing,
+[Keyboard shortcuts](TABS.md#keyboard-shortcuts) for controls, and
+[Desktop behavior and limits](TABS_DESKTOP.md) for editor and platform details.
 
 ## Workspaces
 
 ### Lore
 
-New is visible from Library and defaults to a Lore template. Rows expose Open,
-Edit identity, and Archive. A Person opened from Tree returns through shell
-history. Identity edits refresh Library, Wiki, Graph, Timeline labels, and Tree
-labels without changing the entity ID.
+New is visible from Library and defaults to a Lore template. Rows use the
+[collection row actions](#collection-rows). After opening a Person from Tree,
+use Back once in the same tab to return to the same Tree root and person
+dock. Forward opens the person in Lore again. Identity edits refresh Library,
+Wiki, Graph, Timeline and Tree labels without changing the entity ID.
+
+Relationship pickers distinguish namesakes with short IDs. Selecting an
+entry closes the results. Use the linked row's Remove action to unlink it.
+An open Wiki article and World graph refresh after relationship changes in
+another pane. Graph counts show visible entities and links against project
+totals. When filters hide every type, **Show all** restores visibility.
+
+Wiki search uses the visible labels of inline references. An automatic label
+tracks a rename and a custom label keeps its wording. Markdown and standalone
+HTML exports preserve both kinds of labels and include relationship details
+in each direction. Archived targets retain their names. Restore a target in
+**Project → Archive** before opening its page.
 
 ### Timeline
 
@@ -271,9 +393,28 @@ Date, era, and participant relationships survive identity edits. The chronology
 view updates after create, archive, restore, or type change. Type chips and
 filters show schema names, not raw type IDs.
 
+An event can start and end on the same date. An earlier end blocks creation
+or saving a changed date range until corrected. If a chosen month or year
+makes the day invalid, the field shows the allowed range and keeps the
+previous saved date until the author corrects the draft. Year-only and
+month-only dates are valid. A month needs a year, a day needs a month and
+a time needs a full date. For a custom month, the stored Gregorian start
+day (`anchorDay`) preserves the conversion without adding day precision.
+Older month-only records without this information use the first day of the
+stored Gregorian month.
+
+The epoch must be a real Gregorian day. Each season boundary must fit its
+chosen month. New dates before the calendar's first year require **Allow
+years before the first year**. Changing that rule leaves existing stored
+dates intact. Restoring a calendar updates open date editors. Chronology
+uses the displayed calendar for the outline and selection details. The
+item count follows the year and search filters. Selecting a point keeps
+the current zoom. With just one point and no visible era, **Fit** centers
+a week on a date-only event or six hours on an explicitly timed event.
+
 ### Writing Studio
 
-New defaults to Manuscript or Reference according to the active tab. Rename and
+New defaults to Manuscript or Reference according to the active tab. Edit identity and
 Archive remain available while document autosave is visible. Leaving for an
 identity action flushes or explicitly resolves unsaved text. Returning from
 Archive restores the entry to its correct tab.
@@ -282,7 +423,7 @@ The editor for manuscripts and reference pages runs in an isolated Writing
 webview inside the content pane: header (title, Article and Edit), editor,
 conflict banner, AI rewrite and generate dialog, and footer. The shell keeps the
 sidebar, collection tabs, outline, create flow, quick open, history, and the
-inspector. Rename, Archive, Cmd/Ctrl+K, Cmd/Ctrl+N, Alt+Left and Alt+Right from
+inspector. Edit identity, Archive, Cmd/Ctrl+K, Cmd/Ctrl+N, Alt+Left and Alt+Right from
 the editor run the shell's own dialogs and navigation, full screen fills the
 window, and errors and diagnostics show in a strip above the editor. Every
 exit from the pane saves first and stays put if the save fails. Other
@@ -304,7 +445,7 @@ and show the parent path.
 
 New Language uses the shared template dialog. Collection row actions and the
 specialized Overview use the same labels, confirmation text, and mutation
-status. Identity edits refresh the shell collection and Language breadcrumb.
+status. Identity edits refresh the collection, tab title and location tooltip.
 Archive clears specialized state and focuses the remaining collection. Lexicon
 and Grammar record deletion is record management, not entity archive.
 
@@ -364,6 +505,17 @@ Removing a custom Type requires:
 Kind groups: Basic (Text, Number, Yes/No, Date, Choice), Linking (Relationship),
 Advanced (One of). The detail panel changes by Kind and validates inline.
 Built-in fields use one list row with status and an Enable toggle.
+Module totals count each enabled field key once. Creation and Details use
+the project's active field definitions and type restrictions.
+
+When editing a field, **Save** applies the form to the draft. Choose **Save**
+or **Cancel** before switching sections. **Save schema** publishes the draft.
+A change of kind is blocked if any populated value, including one on an
+archived entry, is incompatible. Review the affected count and move or clear
+those values before retrying. Narrowing **Applies to** requires review
+when values exist. If the new scope excludes populated entries, review
+shows the count and up to five names. Include their types or move or
+clear those values first. An unchecked Yes/No value counts as populated.
 
 ### Templates
 

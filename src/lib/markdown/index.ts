@@ -84,13 +84,34 @@ const fromHast = unified()
   .use(rehypeEntityReferenceGap)
   .use(rehypeRemark, { handlers: hastToMdastHandlers as never });
 
+// rehype-remark collapses HTML whitespace. Escape repeated spaces in prose
+// while it runs, including the escape character itself if the author used it.
+function preserveProseSpaces() {
+  return (tree: HastRoot) => {
+    visit(tree, "text", (node, _index, parent) => {
+      if (parent?.type !== "element" || ["code", "pre"].includes(parent.tagName)) return;
+      node.value = node.value.replaceAll("\uE000", "\uE000e").replace(/ {2,}/g, (run) => "\uE000s".repeat(run.length));
+    });
+  };
+}
+
+function restoreProseSpaces() {
+  return (tree: Root) => {
+    visit(tree, "text", (node) => {
+      node.value = node.value.replace(/\uE000[es]/g, (token) => (token.endsWith("s") ? " " : "\uE000"));
+    });
+  };
+}
+
 const markdownProcessor = unified()
   .use(rehypeParse, { fragment: true })
   .use(rehypeNormalizeCodeLanguage)
   .use(rehypeSanitize, daenaSanitizeSchema as never)
   .use(rehypeSafeInlineStyle)
   .use(rehypeEntityReferenceGap)
+  .use(preserveProseSpaces)
   .use(rehypeRemark, { handlers: hastToMdastHandlers as never })
+  .use(restoreProseSpaces)
   .use(remarkGfm)
   .use(remarkStringify, {
     bullet: "-",
@@ -114,9 +135,18 @@ function applyHeadingIds(tree: Root): void {
   });
 }
 
+/** Keep the closing YAML delimiter from turning metadata into a Setext heading. */
+export function yamlFrontmatter(markdown: string): string {
+  const block = markdown.match(/^---\r?\n[\s\S]*?\r?\n(?:---|\.\.\.)(?=\r?\n|$)/)?.[0];
+  return block && /^[^\s:]+:/m.test(block) ? block : "";
+}
+
 export function parseMarkdown(markdown: string): Root {
-  const hast = toHast.runSync(toHast.parse(markdown.replace(/\r\n?/g, "\n"))) as HastRoot;
+  const source = markdown.replace(/\r\n?/g, "\n");
+  const header = yamlFrontmatter(source);
+  const hast = toHast.runSync(toHast.parse(source.slice(header.length))) as HastRoot;
   const tree = fromHast.runSync(hast) as Root;
+  if (header) tree.children.unshift({ type: "code", lang: "yaml", value: header });
   applyHeadingIds(tree);
   return tree;
 }

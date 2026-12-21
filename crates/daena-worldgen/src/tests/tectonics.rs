@@ -1,11 +1,66 @@
-use crate::grid::{normalize, NONE};
+use crate::grid::normalize;
 use crate::noise::{derive_seed, random_unit, SeedDomain};
-use crate::tectonics::volcano_field;
+use crate::tectonics::{volcano_field, SubductSide};
 use crate::{generate, NoProgress, Preset, World, WorldSettings};
 
 const RADIUS_M: f64 = 6_371_000.0;
 const SPACING_M: f64 = 140_000.0;
 const SIGMA_M: f64 = 55_000.0;
+
+#[test]
+fn continental_margins_follow_plate_layout_and_physical_scale() {
+    let build = |radius_m, plate_count| {
+        let settings = WorldSettings {
+            seed: 7,
+            resolution: 64,
+            radius_m,
+            plate_count,
+            ..Preset::Archipelago.settings()
+        };
+        let grid = crate::CubeSphere::new(settings.resolution, radius_m).unwrap();
+        let t = crate::generate_tectonics(&settings, &mut NoProgress).unwrap();
+        let total = 4.0 * std::f64::consts::PI * radius_m.powi(2);
+        let area: f64 = t
+            .crust
+            .iter()
+            .enumerate()
+            .filter(|(_, v)| **v != 0)
+            .map(|(i, _)| grid.area_m2(i as u32))
+            .sum();
+        assert!((area / total - t.crust_fraction).abs() < 2.0 / grid.cell_count() as f64);
+        assert!(t.crust_fraction > settings.land_fraction);
+        for b in &t.boundaries {
+            assert!(grid.edge_neighbors(b.cell).contains(&b.neighbor));
+            assert_ne!(b.plate_a, b.plate_b);
+            assert_eq!(b.crust_a, t.crust[b.cell as usize]);
+            assert_eq!(b.crust_b, t.crust[b.neighbor as usize]);
+            let other = &t.boundaries[t.boundary_record[b.neighbor as usize] as usize];
+            if other.neighbor == b.cell {
+                assert_eq!(b.kind, other.kind);
+                assert_eq!(b.convergence_raw_m_yr, other.convergence_raw_m_yr);
+                assert_eq!(b.shear_raw_m_yr, other.shear_raw_m_yr);
+                assert_eq!(b.convergence_m_yr, other.convergence_m_yr);
+                assert_eq!(b.shear_m_yr, other.shear_m_yr);
+                let opposite = match b.subducts {
+                    SubductSide::None => SubductSide::None,
+                    SubductSide::This => SubductSide::Other,
+                    SubductSide::Other => SubductSide::This,
+                };
+                assert_eq!(opposite, other.subducts);
+            }
+        }
+        t
+    };
+    let small = build(2.0e6, 30);
+    let large = build(1.5e7, 30);
+    assert!(small.crust_fraction > large.crust_fraction);
+    // Changing only plate geometry must move cores, not merely add a
+    // different number of cells to the very same ranked outlines.
+    let fewer = build(1.5e7, 8);
+    let pairs = large.crust.iter().zip(&fewer.crust);
+    assert!(pairs.clone().any(|(a, b)| a > b));
+    assert!(pairs.clone().any(|(a, b)| a < b));
+}
 
 /// Sizes, in cells, of every connected land component.
 fn land_component_sizes(world: &World) -> Vec<usize> {
@@ -22,10 +77,7 @@ fn land_component_sizes(world: &World) -> Vec<usize> {
         let mut size = 0usize;
         while let Some(cell) = stack.pop() {
             size += 1;
-            for nb in world.grid.neighbors(cell) {
-                if nb == NONE {
-                    continue;
-                }
+            for nb in world.grid.edge_neighbors(cell) {
                 let nb = nb as usize;
                 if world.ocean[nb] == 0 && !seen[nb] {
                     seen[nb] = true;
@@ -39,8 +91,11 @@ fn land_component_sizes(world: &World) -> Vec<usize> {
 }
 
 /// Ocean-ocean arcs and oceanic hotspots must leave small islands above sea level.
-/// Measured at n=128 on the archipelago preset: 94 (seed 1) and 82 (seed 7) small
-/// islands before arc volcanoes; 132 and 133 after, with the thin-shell volcanoes.
+/// At n=128 on the archipelago preset `4d88ade` gave 132 (seed 1) and 133
+/// (seed 7) small components. Segmented rift sills and plateau uplift raise the
+/// land fraction, and the fixed land target lifts sea level over the lowest
+/// volcanoes. Material erosion leaves 130 and 98 small components. The
+/// floor guards that arc volcanism still leaves many small islands.
 #[test]
 fn arc_volcanoes_make_small_islands() {
     for seed in [1u64, 7] {
@@ -55,8 +110,8 @@ fn arc_volcanoes_make_small_islands() {
             .filter(|&&s| s < 40)
             .count();
         assert!(
-            small >= 115,
-            "seed {seed}: {small} land components under 40 cells, expected at least 115"
+            small >= 95,
+            "seed {seed}: {small} land components under 40 cells, expected at least 95"
         );
     }
 }

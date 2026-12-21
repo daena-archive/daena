@@ -557,3 +557,69 @@ pub(super) async fn module_disable(
     })
     .await
 }
+
+/// A plugin can request an export by language ID only. The shell reads the
+/// records and the author chooses the destination outside the webview.
+#[tauri::command]
+pub(super) async fn project_save_lexicon_json(
+    webview: tauri::Webview,
+    app: tauri::AppHandle,
+    json: String,
+) -> Result<bool, String> {
+    if webview.label() != "main" {
+        return Err("Only the shell can save a lexicon".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let value: serde_json::Value = serde_json::from_str(&json).map_err(|e| e.to_string())?;
+        if value["format"] != "daena.language.lexicon"
+            || value["version"] != 1
+            || !value["lexemes"].is_array()
+        {
+            return Err("Invalid lexicon export".to_string());
+        }
+        let name: String = value["language"]
+            .as_str()
+            .unwrap_or("language")
+            .chars()
+            .take(48)
+            .map(|ch| if ch.is_alphanumeric() { ch } else { '-' })
+            .collect();
+        let Some(file) = app
+            .dialog()
+            .file()
+            .add_filter("Lexicon JSON", &["json"])
+            .set_file_name(format!("{name}-lexicon.json"))
+            .blocking_save_file()
+        else {
+            return Ok(false);
+        };
+        let path = file.into_path().map_err(|e| e.to_string())?;
+        write_lexicon_export(&path, &json)?;
+        Ok(true)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+pub(super) fn write_lexicon_export(path: &std::path::Path, json: &str) -> Result<(), String> {
+    use std::io::Write;
+    if !path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
+        || path.is_symlink()
+    {
+        return Err("Choose a JSON file that is not a symbolic link.".into());
+    }
+    let stage = path.with_extension(format!("{}.partial", uuid::Uuid::new_v4()));
+    let mut output = std::fs::File::create_new(&stage).map_err(|e| e.to_string())?;
+    let result = output
+        .write_all(json.as_bytes())
+        .and_then(|_| output.sync_all());
+    drop(output);
+    result
+        .and_then(|_| std::fs::rename(&stage, path))
+        .map_err(|error| {
+            let _ = std::fs::remove_file(&stage);
+            format!("Could not export the lexicon. {error}")
+        })
+}

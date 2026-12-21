@@ -895,6 +895,36 @@ impl ProjectStore {
         link_mutations: Vec<MapLinkMutation>,
         request_id: Option<&str>,
     ) -> Result<MapEditApply, CoreError> {
+        self.apply_map_edit_with_images(
+            map_entity_id,
+            descriptor,
+            layers_value,
+            upload_bytes,
+            upload_content_hash,
+            expected_map_revision,
+            expected_layers_revision,
+            expected_source_revision,
+            link_mutations,
+            vec![],
+            request_id,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn apply_map_edit_with_images(
+        &self,
+        map_entity_id: String,
+        mut descriptor: serde_json::Value,
+        layers_value: serde_json::Value,
+        upload_bytes: Vec<u8>,
+        upload_content_hash: String,
+        expected_map_revision: &str,
+        expected_layers_revision: &str,
+        expected_source_revision: &str,
+        link_mutations: Vec<MapLinkMutation>,
+        images: Vec<crate::maps::canvas::Image>,
+        request_id: Option<&str>,
+    ) -> Result<MapEditApply, CoreError> {
         let input_fingerprint = digest_bytes(
             &serde_json::to_vec(&serde_json::json!({
                 "mapEntityId": map_entity_id,
@@ -908,6 +938,14 @@ impl ProjectStore {
             }))
             .map_err(|error| CoreError::Serialization(error.to_string()))?,
         );
+        let input_fingerprint = if images.is_empty() {
+            input_fingerprint
+        } else {
+            digest_bytes(
+                &serde_json::to_vec(&(input_fingerprint, &images))
+                    .map_err(|e| CoreError::Serialization(e.to_string()))?,
+            )
+        };
         if let Some(applied) = self.committed_mutation_with_fingerprint::<MapEditApply>(
             request_id,
             Some(&input_fingerprint),
@@ -932,6 +970,30 @@ impl ProjectStore {
             map_field.revision.clone(),
             "field",
         )?;
+        // An overlay edit round-trips the descriptor through JavaScript Number.
+        // Preserve the exact source integers from the revision we just checked.
+        if map_field
+            .value
+            .pointer("/provider/id")
+            .and_then(serde_json::Value::as_str)
+            == Some(crate::maps::PHYSICAL_PROVIDER)
+        {
+            for path in [
+                "/generation/seed",
+                "/generation/settings/referenceWaterInventoryM3",
+            ] {
+                if let (Some(original), Some(submitted)) =
+                    (map_field.value.pointer(path), descriptor.pointer_mut(path))
+                {
+                    if original.as_f64() != submitted.as_f64() {
+                        return Err(CoreError::Validation(format!(
+                            "maps: an authored edit cannot change physical source {path}"
+                        )));
+                    }
+                    *submitted = original.clone();
+                }
+            }
+        }
         let mut layers_field = self.layers_field(&map_entity_id)?;
         Self::ensure_expected_revision(
             Some(expected_layers_revision),
@@ -1060,8 +1122,14 @@ impl ProjectStore {
         }
         let content_hash = format!("sha256:{:x}", Sha256::digest(&canonical));
         let size = canonical.len() as i64;
+        let mut guard = RuntimeAssetInstallGuard::default();
         if let Some(root) = self.root.as_deref() {
+            let path = runtime_asset_path(root, &content_hash)?;
+            let exists = path.exists();
             store_runtime_asset(root, canonical.as_slice(), Some(&content_hash))?;
+            if !exists {
+                guard.track(path);
+            }
         }
         let request_id = self.request_id(request_id)?;
         let result = serde_json::to_value(&MapEditApply {
@@ -1092,12 +1160,16 @@ impl ProjectStore {
         for link in &prepared_links {
             affected.push(format!("entities/{}/", link.entity_id));
         }
+        let staged = self.stage_canvas_images(&images, &descriptor, &mut affected, &mut guard)?;
         let transaction = self.begin_mutation_with_fingerprint(
             &request_id,
             Some(&result),
             &affected,
             &input_fingerprint,
         )?;
+        for asset in staged {
+            asset.insert(&transaction, &map_entity_id, &chrono_like_now())?;
+        }
         crate::maps::validate_field(&transaction, &map_entity_id, "map", &descriptor)?;
         crate::maps::validate_field(&transaction, &map_entity_id, "layers", &layers_value)?;
         for link in &prepared_links {
@@ -1131,6 +1203,7 @@ impl ProjectStore {
             )?;
         }
         transaction.commit()?;
+        guard.commit();
         let mut projection_ids = vec![map_entity_id.clone()];
         projection_ids.extend(prepared_links.iter().map(|link| link.entity_id.clone()));
         self.refresh_maps_projection_for_entities(&projection_ids)?;

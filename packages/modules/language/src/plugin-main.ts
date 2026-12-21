@@ -1,5 +1,6 @@
 import { listenForPluginLanguage } from "../../plugin-i18n.ts";
 import "./plugin.css";
+import { historyShortcutForKey } from "../../history-shortcuts";
 import { flushSync, mount } from "svelte";
 import manifestJson from "../manifest.json";
 import {
@@ -11,6 +12,7 @@ import {
 import { applyPluginAppearance } from "../../../plugin-sdk/src/theme";
 import {
   createBrokerModuleContext,
+  type EntrySaveResult,
   type ModuleContext,
   type ModuleManifest,
   type UUID,
@@ -24,6 +26,7 @@ import {
   parseLanguageHostMessage,
   parseLanguageMountParams,
   pickLanguageManifest,
+  captureTabGroupShortcut,
   tabShortcutForKey,
   LANGUAGE_RPC_MAX_RESPONSE_BYTES,
   type LanguageWorkspaceBridge,
@@ -52,20 +55,19 @@ async function start(target: HTMLElement): Promise<void> {
   const publish = createLanguageStatePublisher(client, (cause) => {
     console.warn("Language state could not be published", cause);
   });
-  // Key events in this webview never reach the shell. Forward only the tab chords.
+  // Key events in this webview never reach the shell.
+  const mac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
+  window.addEventListener(
+    "keydown",
+    (event) => {
+      const shortcut = captureTabGroupShortcut(event, mac);
+      if (!shortcut) return;
+      void publish({ kind: "shortcut", shortcut });
+    },
+    true,
+  );
   window.addEventListener("keydown", (event) => {
-    const shortcut = tabShortcutForKey(
-      {
-        key: event.key,
-        code: event.code,
-        metaKey: event.metaKey,
-        ctrlKey: event.ctrlKey,
-        altKey: event.altKey,
-        shiftKey: event.shiftKey,
-        repeat: event.repeat,
-      },
-      typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform),
-    );
+    const shortcut = tabShortcutForKey(event, mac) ?? historyShortcutForKey(event);
     if (shortcut === null) return;
     event.preventDefault();
     void publish({ kind: "shortcut", shortcut });
@@ -100,8 +102,14 @@ async function start(target: HTMLElement): Promise<void> {
     onLeaveRequest: (handler) =>
       onHostMessage((message) => {
         const parsed = parseLanguageHostMessage(message);
-        if (parsed?.type === "language.can-leave") handler(parsed.requestId);
+        if (parsed?.type === "language.can-leave") handler(parsed.requestId, parsed.finalCheck === true);
       }),
+    onResume: (handler) =>
+      onHostMessage((message) => {
+        const parsed = parseLanguageHostMessage(message);
+        if (parsed?.type === "language.resume") handler(parsed.entityId, parsed.pane);
+      }),
+    exportLexicon: (entityId) => publish({ kind: "export-lexicon", entityId }),
     reportLeave: (message) => void publish(message),
   };
 
@@ -121,6 +129,11 @@ async function start(target: HTMLElement): Promise<void> {
     ...base,
     entities: {
       ...base.entities,
+      saveEntry: async (input, requestId) => {
+        const result = await client.call<EntrySaveResult>("entry.save", input, requestId);
+        void publish({ kind: "entity-changed", entityId: input.id, deleted: false });
+        return result;
+      },
       update: async (id, patch, options) => {
         const record = await base.entities.update(id, patch, options);
         void publish({ kind: "entity-changed", entityId: id, deleted: false });

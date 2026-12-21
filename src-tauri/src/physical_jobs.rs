@@ -16,6 +16,7 @@ pub(super) struct PhysicalJobStatus {
     pub(super) error: Option<String>,
     pub(super) error_code: Option<String>,
     pub(super) physical_identity: Option<String>,
+    pub(super) actual_land_fraction_ppm: Option<u32>,
 }
 
 #[derive(Debug, Clone)]
@@ -23,10 +24,39 @@ pub(super) struct PhysicalJobResult {
     pub(super) source: Vec<u8>,
     pub(super) generation: serde_json::Value,
     pub(super) physical_identity: String,
+    pub(super) actual_land_fraction_ppm: u32,
+    pub(super) preview: Option<PhysicalPreview>,
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct PhysicalPreview {
     pub(super) derived_geojson: String,
-    pub(super) climate: daena_physical::climate::ClimateField,
-    pub(super) evolution: daena_physical::evolution::EvolutionField,
-    pub(super) hydrology: daena_physical::hydrology::HydrologyField,
+    pub(super) climate: Arc<daena_physical::products::ClimateField>,
+    pub(super) hydrology: Arc<daena_physical::products::HydrologyField>,
+    pub(super) hazards: Arc<daena_physical::products::HazardField>,
+}
+
+impl PhysicalJobResult {
+    pub(super) fn from_products(
+        products: daena_physical::engine::Products,
+    ) -> Result<Self, CoreError> {
+        let (source, generation, derived) = products.into_parts();
+        let generation = generation
+            .ok_or_else(|| CoreError::Validation("missing world generation settings".into()))?;
+        let validated = daena_core::maps::physical::validate_source(&source, &generation)?;
+        Ok(Self {
+            source,
+            generation,
+            physical_identity: validated.identity,
+            actual_land_fraction_ppm: validated.report.actual_land_fraction_ppm,
+            preview: Some(PhysicalPreview {
+                derived_geojson: derived.derived_geojson,
+                climate: Arc::new(derived.climate),
+                hydrology: Arc::new(derived.hydrology),
+                hazards: Arc::new(derived.hazards),
+            }),
+        })
+    }
 }
 
 pub(super) struct PhysicalJob {
@@ -50,6 +80,71 @@ pub(super) struct PhysicalSession {
 }
 
 impl PhysicalJobManager {
+    fn active_job_mut(
+        &mut self,
+        project_id: &str,
+        job_id: &str,
+    ) -> Result<&mut PhysicalJob, String> {
+        self.reap_expired();
+        self.jobs
+            .get_mut(job_id)
+            .filter(|job| {
+                job.project_id == project_id
+                    && self.active_session.as_ref().is_some_and(|session| {
+                        session.project_id == project_id && session.id == job.session_id
+                    })
+            })
+            .ok_or_else(|| {
+                "physical job was not found, expired, or belongs to another session".into()
+            })
+    }
+
+    pub(super) fn finish_preview(&mut self, project_id: &str, job_id: &str) -> Result<u64, String> {
+        let job = self.active_job_mut(project_id, job_id)?;
+        // Acceptance needs only the canonical source, metadata and identity.
+        job.result
+            .as_mut()
+            .ok_or("physical preview is not ready")?
+            .preview = None;
+        Ok(job
+            .expires_at
+            .saturating_duration_since(Instant::now())
+            .as_millis() as u64)
+    }
+
+    pub(super) fn reviewed_result(
+        &mut self,
+        project_id: &str,
+        job_id: &str,
+    ) -> Result<&PhysicalJobResult, CoreError> {
+        let job = self
+            .active_job_mut(project_id, job_id)
+            .map_err(CoreError::Conflict)?;
+        job.result
+            .as_ref()
+            .filter(|result| job.status.state == "completed" && result.preview.is_none())
+            .ok_or_else(|| CoreError::Conflict("physical preview has not finished loading".into()))
+    }
+
+    pub(super) fn cancel_job(
+        &mut self,
+        project_id: &str,
+        job_id: &str,
+        discard: bool,
+    ) -> Result<PhysicalJobStatus, String> {
+        let job = self.active_job_mut(project_id, job_id)?;
+        if job.status.state == "running" {
+            job.cancel.store(true, Ordering::Relaxed);
+            job.status.state = "cancelling".into();
+        }
+        let status = job.status.clone();
+        // A discarded preview has no remaining poller, even if the worker is finishing.
+        if discard {
+            self.jobs.remove(job_id);
+        }
+        Ok(status)
+    }
+
     pub(super) fn reap_expired(&mut self) {
         let now = Instant::now();
         self.jobs.retain(|_, job| {
@@ -100,10 +195,10 @@ impl PhysicalJobManager {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct PhysicalGenerationSettingsInput {
-    pub(super) width: u32,
-    pub(super) height: u32,
+    pub(super) resolution: u32,
     pub(super) radius_metres: u64,
     pub(super) target_land_fraction_ppm: u32,
+    pub(super) preset: String,
     #[serde(default)]
     pub(super) planetary: daena_physical::planetary::PlanetaryConfiguration,
 }
@@ -111,12 +206,7 @@ pub(super) struct PhysicalGenerationSettingsInput {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct PhysicalGenerationInput {
-    pub(super) seed: u32,
-    pub(super) retry_index: u32,
-    #[serde(default)]
-    pub(super) evolution_preset: Option<String>,
-    #[serde(default)]
-    pub(super) tectonic_style: Option<String>,
+    pub(super) seed: u64,
     pub(super) settings: PhysicalGenerationSettingsInput,
 }
 
@@ -137,6 +227,7 @@ pub(super) struct PhysicalEventMaterializationResult {
     pub(super) hazard_derivation_version: u16,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) hydrology_derivation_version: Option<u16>,
+    pub(super) model_label: String,
     pub(super) prediction: bool,
     pub(super) events: Vec<MaterializedPhysicalEvent>,
 }

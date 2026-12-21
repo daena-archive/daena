@@ -21,6 +21,8 @@ const between = (source, start, end) => {
 };
 
 const page = await read("src/routes/+page.svelte");
+const store = await read("src/lib/location/location-store.svelte.ts");
+const groups = await read("src/lib/location/location-groups.ts");
 const handler = between(page, "onCloseRequested(async (event) => {", ".then((cleanup) => {");
 
 const preventIndex = handler.indexOf("event.preventDefault();");
@@ -42,21 +44,87 @@ assert.match(
 
 const branches = [
   ["no project open", /if \(!ready\) \{\s*await project\.appCloseConfirm\(\);\s*return;\s*\}/],
-  ["draft could not be saved", /could not be saved\."\);\s*await keepWindowOpen\(\);\s*return;/],
-  [
-    "language guard refuses",
-    /if \(!\(await canLeaveLanguageSection\(\)\)\) \{\s*await keepWindowOpen\(\);\s*return;\s*\}/,
-  ],
-  [
-    "plugin view guard refuses",
-    /if \(!\(await leavePluginView\(\{ closeWebviews: true \}\)\)\) \{\s*await keepWindowOpen\(\);\s*return;\s*\}/,
-  ],
+  ["save or leave guard refuses", /if \(!\(await prepareProjectClose\(\)\)\) \{\s*await keepWindowOpen\(\);\s*return;/],
   ["every check passed", /await project\.appCloseConfirm\(\);\s*\} catch \(cause\)/],
   ["exception", /\} catch \(cause\) \{[\s\S]*?await keepWindowOpen\(\);\s*\} finally/],
 ];
 for (const [name, pattern] of branches) {
   assert.match(handler, pattern, `the ${name} branch answers the shell`);
 }
+
+// Pooled Writing webviews outlive their view, so quit and project close must still destroy every one.
+const guard = between(groups, "async guard(", "\n  }\n");
+assert.match(guard, /stores = this\.all\(\)/);
+assert.match(guard, /for \(const store of stores\) \{/);
+for (const step of ["flushAutoSave", "canLeaveLanguageSection", "resolveDirtyMapSession"]) {
+  assert.ok(guard.includes(`if (!(await store.${step}())) return`), `a refused ${step} stops the leave`);
+}
+assert.doesNotMatch(guard, /releasePluginView|destroy\(|closeNativePluginWebviews/);
+assert.match(handler, /await prepareProjectClose\(\)[\s\S]*?await project\.appCloseConfirm\(\)/);
+assert.match(page, /if \(!locations\.hasPendingChanges\(\)\) return;\s*event\.preventDefault\(\);/);
+assert.match(groups, /!this\.draftsClean\(stores\) \|\| stores\.some\(\(store\) => store\.hasDirtyMap\(\)\)/);
+assert.match(groups, /stores\.every\(\(store\) => !store\.hasUnsavedChanges && !store\.hasPendingWritingDraft\)/);
+assert.doesNotMatch(store, /closeAllPluginWebviews|closeNativePluginWebviews/);
+assert.match(store, /this\.ctx\.closePluginWebview\(pluginId, instanceId\)/);
+assert.match(page, /project\.unmountPluginWebview\(pluginId, instanceId\)/);
+assert.match(
+  between(page, "async function closeNativePluginWebviews(includeDetached = true)", "\n}\n"),
+  /project\.closeAllPluginWebviews\(includeDetached\)/,
+  "the sweep is plugin_close_all_webviews, not one plugin",
+);
+const pluginWebview = await read("src-tauri/src/plugin_webview.rs");
+assert.match(
+  between(pluginWebview, "fn plugin_close_all_webviews", "\n}\n"),
+  /starts_with\("plugin:"\)/,
+  "the sweep closes every plugin: label, hidden pool members included",
+);
+// Project close, project switch, import and restore close the webviews, then clear the pool with the session.
+const prepare = between(page, "async function prepareProjectClose(", "\n}\n");
+assert.match(
+  prepare,
+  /if \(dialogState\.open \|\| .*\) return false;/,
+  "resolve pending confirmations before changing projects",
+);
+assert.match(
+  prepare,
+  /const refusal = await locations\.guard\(\);[\s\S]*?if \(refusal\) \{[\s\S]*?return false;[\s\S]*?persistShellTabs\(\);/,
+);
+assert.match(
+  prepare,
+  /closingWebviews = true;\s*await closeNativePluginWebviews\(\);[\s\S]*?approved = locations\.draftsClean\(\);[\s\S]*?return approved;/,
+  "flush debounced edits after the last asynchronous step before allowing a reset or exit",
+);
+assert.match(prepare, /if \(!approved\) closingWebviews = false;/);
+assert.match(page, /inert=\{finalizingClose \|\| closingWebviews \|\| entityEditDialog !== null\}/);
+assert.match(
+  prepare,
+  /await locations.guard\(\)[\s\S]*finalizingClose = true;[\s\S]*await locations.finishNativeEdits\(\)[\s\S]*closingWebviews = true;/,
+);
+assert.match(
+  between(page, "async function hideWebviews(", "\n}\n"),
+  /await tick\(\);[\s\S]*await project.setPluginWebviewVisible\(ref.pluginId, ref.instanceId, false\);/,
+);
+assert.match(prepare, /finally \{\s*finalizingClose = false;/);
+assert.match(page, /closingWebview=\{closingWebviews && !!shownWebviewFor\(store\)\}/);
+for (const name of [
+  "pickAndOpenProject",
+  "openRecentProject",
+  "closeProject",
+  "importPortableCheckpoint",
+  "restoreRecoveryBackup",
+]) {
+  const body = between(page, `async function ${name}(`, "\n}\n");
+  assert.match(
+    body,
+    /if \(!\(await prepareProjectClose\(\)\)\) return(?: false)?;[\s\S]*resetProjectSessionState\(\)/,
+    `${name} guards all editors before reset`,
+  );
+}
+assert.match(
+  between(page, "function resetProjectSessionState() {", "shellNavigationBusy = false"),
+  /webviewPool = emptyWebviewPool;/,
+  "resetProjectSessionState clears the webview pool",
+);
 
 const client = await read("src/lib/project/client.ts");
 assert.match(
@@ -77,7 +145,7 @@ const lib = await read("src-tauri/src/lib.rs");
 for (const command of ["app_close_ack", "app_close_confirm", "app_close_cancel"]) {
   assert.match(
     appClose,
-    new RegExp(`#\\[tauri::command\\]\\s*pub\\(crate\\) fn ${command}\\(`),
+    new RegExp(`#\\[tauri::command\\]\\s*pub\\(crate\\) (?:async )?fn ${command}\\(`),
     `${command} is a Tauri command`,
   );
   assert.match(lib, new RegExp(`app_close::${command},`), `${command} is registered with the invoke handler`);
@@ -106,6 +174,10 @@ assert.match(
 
 // Quit on macOS: tauri's default menu sends terminate: (no close, no exit request), so the menu is ours.
 const appMenu = await read("src-tauri/src/app_menu.rs");
+for (const source of [appClose, appMenu]) {
+  assert.doesNotMatch(source, /get_webview_window\("main"\)/, "pooled plugin views invalidate a single-view lookup");
+  assert.match(source, /app\.get_window\("main"\)/, "the native window remains addressable with child views");
+}
 assert.doesNotMatch(appMenu, /PredefinedMenuItem::quit/, "the predefined Quit item is no longer used");
 assert.doesNotMatch(lib, /Menu::default/, "the app does not fall back to tauri's default menu");
 assert.match(
@@ -138,13 +210,15 @@ assert.match(
   /#\[cfg\(target_os = "macos"\)\]\s*let builder = builder\s*\.menu\(app_menu::build_macos_menu\)\s*\.on_menu_event\(app_menu::on_menu_event\);/,
   "the custom menu is installed on macOS only",
 );
+assert.match(appMenu, /"edit-undo"[\s\S]*"CmdOrCtrl\+Z"/);
+assert.match(appMenu, /"edit-redo"[\s\S]*"CmdOrCtrl\+Shift\+Z"/);
+assert.match(appMenu, /document\.hasFocus\(\).*document\.activeElement/);
+assert.match(appMenu, /document\.execCommand/);
 for (const item of [
   "about",
   "services",
   "hide",
   "hide_others",
-  "undo",
-  "redo",
   "cut",
   "copy",
   "paste",

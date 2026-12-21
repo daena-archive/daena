@@ -1,6 +1,8 @@
 <script lang="ts">
 import { pluginText } from "../../plugin-i18n.ts";
 import { onDestroy, onMount, untrack } from "svelte";
+import AiEvidenceInspector from "../../../../src/lib/ai/AiEvidenceInspector.svelte";
+import type { EvidenceReader } from "../../../../src/lib/ai/evidence.ts";
 import AiProposalPreview from "../../../../src/lib/ai/AiProposalPreview.svelte";
 import { aiCanStart, buildAiStartRequest, isTerminalAiPhase, type WritingAiMode } from "./ai-flow.ts";
 import { startAiRun, type WritingAiRun, type WritingAiRunRpc, type WritingAiRunView } from "./ai-run.ts";
@@ -37,9 +39,16 @@ let {
   /** Sends any unsent draft to the shell and resolves to the document text the run starts against, or null to stop. */
   prepare: () => Promise<string | null>;
   /** Applies a proposal to the editor. Resolves to the message to show when it cannot, or null once it did. */
-  accept: (proposal: string) => Promise<string | null>;
+  accept: (proposal: string, unchanged: () => boolean) => Promise<string | null>;
   onClose: () => void;
 } = $props();
+
+const reader: EvidenceReader = {
+  getEntity: (id) => rpc.call("entity.get", { id }),
+  listDocuments: (entityId) => rpc.call("document.list", { entityId }),
+  listFields: (entityId) => rpc.call("field.list", { entityId, namespace: "writing" }),
+  listRelationships: (entityId) => rpc.call("relationship.list", { entityId }),
+};
 
 let instruction = $state(untrack(() => initialInstruction));
 let run = $state<WritingAiRunView | null>(null);
@@ -53,6 +62,7 @@ let abortStart = false;
 let panel: HTMLDivElement | null = null;
 
 const busy = $derived(starting || (run !== null && !isTerminalAiPhase(run.phase)));
+const reviewing = $derived(Boolean(run?.proposal));
 const cancelling = $derived(run?.cancelPending ?? false);
 const canStart = $derived(aiCanStart(mode, selectionMarkdown, instruction));
 const message = $derived(notice || run?.error || "");
@@ -63,7 +73,7 @@ const title = $derived(
       ? mode === "generate"
         ? $pluginText("Generating text…")
         : $pluginText("Rewriting selection…")
-      : proposal
+      : reviewing
         ? mode === "generate"
           ? $pluginText("Review generated text")
           : $pluginText("Review rewrite")
@@ -133,7 +143,8 @@ async function acceptProposal() {
   accepting = true;
   notice = "";
   try {
-    const failure = await accept(proposal);
+    const submitted = proposal;
+    const failure = await accept(submitted, () => proposal === submitted);
     // A null result means the workspace applied the proposal and closes the dialog.
     if (failure) notice = failure;
   } finally {
@@ -155,7 +166,10 @@ onMount(() => {
   return () => window.removeEventListener("keydown", onKey, true);
 });
 
-onDestroy(() => active?.dispose());
+onDestroy(() => {
+  abortStart = true;
+  active?.dispose();
+});
 </script>
 
 <div class="ai-rewrite-modal-backdrop">
@@ -186,17 +200,24 @@ onDestroy(() => active?.dispose());
       streamText={run?.streamText ?? ""}
       progressMessage={run?.progressMessage ?? $pluginText("Preparing model…")}
       {busy}
+      {reviewing}
       {cancelling}
       onCancel={cancel}
       onDiscard={close}
       onAccept={() => void acceptProposal()} />
+    {#if !busy && reviewing && run?.evidence}
+      <AiEvidenceInspector evidence={run.evidence} {reader} />
+    {/if}
     {#if message}<p class="ai-error" role="alert">{$pluginText(message)}</p>{/if}
     {#if run?.usage}<p class="muted-note">
         {$pluginText("Provider usage:")} {run.usage.inputTokens} {$pluginText("input +")} {run.usage.outputTokens} {$pluginText("output tokens.")}
       </p>{/if}
-    {#if !busy && proposal}<div class="ai-rewrite-actions">
-        <button class="primary-button" type="button" disabled={accepting} onclick={() => void acceptProposal()}
-          >{$pluginText("Accept proposal")}</button>
+    {#if !busy && reviewing}<div class="ai-rewrite-actions">
+        <button
+          class="primary-button"
+          type="button"
+          disabled={accepting || !proposal.trim()}
+          onclick={() => void acceptProposal()}>{$pluginText("Accept proposal")}</button>
         <button class="quiet-button ai-retry-button" type="button" disabled={accepting} onclick={() => void start()}
           >{$pluginText("Retry")}</button>
         <button class="quiet-button ai-discard-button" type="button" onclick={close}>{$pluginText("Discard")}</button>

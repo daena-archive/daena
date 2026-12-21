@@ -12,24 +12,38 @@ import {
   type AtlasRenderRequest,
 } from "$lib/project/client";
 import type { MapLayerDefinition } from "../native-vector/types";
+import EpochControl from "../native-vector/EpochControl.svelte";
 import MapLayerVisibilityList from "../MapLayerVisibilityList.svelte";
 import { ATLAS_DETAIL_ALGORITHM_VERSION, atlasStyleLabel, isAtlasLayerEnabledByDefault } from "./constants.ts";
+import {
+  type ExportSelection,
+  layerSelection,
+  presetSelection,
+  terrainLayers,
+  toggleLayer,
+  TERRAIN_SELECTION_VERSION,
+  type LayerRow,
+} from "./layer-selection.ts";
+import { fitMercatorSize, mercatorHeight } from "./export-size.ts";
+import { ORBITAL_MONTHS, TERRAIN_IMAGERY_STYLE_ID } from "./terrain-vectors.ts";
 
 let {
   mapId,
   epochOffsetYears = 0,
   seed = null,
   viewerLayers = [],
-  lastExportLayerIds = null,
+  lastExportSelection = null,
   onlayerschange,
+  onpresetssaved,
   onclose,
 }: {
   mapId: string;
   epochOffsetYears?: number;
   seed?: AtlasRenderRequest | null;
   viewerLayers?: Pick<MapLayerDefinition, "id" | "name" | "defaultVisible">[];
-  lastExportLayerIds?: string[] | null;
-  onlayerschange?: (activeLayerIds: string[]) => void;
+  lastExportSelection?: ExportSelection | null;
+  onpresetssaved?: (presets: AtlasRenderCapabilities["presets"]) => void;
+  onlayerschange?: (selection: ExportSelection) => void;
   onclose?: () => void;
 } = $props();
 
@@ -40,9 +54,6 @@ const PRESETS = $derived([
   { label: $ui("Print 4K"), width: 4096, height: 2048 },
   { label: $ui("Print 8K"), width: 8192, height: 4096 },
 ] as const);
-const EPOCH_MIN = -100_000;
-const EPOCH_MAX = 100_000;
-const EPOCH_STEP = 10;
 
 const VIEWER_ROLE_ALIASES: Record<string, string[]> = {
   ocean: ["ocean"],
@@ -83,13 +94,19 @@ let widthPx = $state(2048);
 let heightPx = $state(1024);
 let dpi = $state(300);
 let offsetYears = $state(0);
+let seasonMonth = $state(0);
 $effect(() => {
-  offsetYears = epochOffsetYears;
+  if (!seed) offsetYears = epochOffsetYears;
 });
 let timeKind = $state<"physical-offset-year" | "calendar-year">("physical-offset-year");
 let authoredYear = $state(1);
 let presetName = $state("Atlas preset");
-let layers = $state<Array<{ id: string; name: string; enabled: boolean }>>([]);
+let layers = $state<LayerRow[]>([]);
+let format = $state<AtlasRenderRequest["format"]>("png");
+let useTerrain = $state(false);
+const terrainStyle = $derived(capabilities?.terrainStyles.find((style) => style.styleId === styleId));
+const selection = $derived(layerSelection(layers, [], useTerrain));
+const streamsRequested = $derived(selection.activeLayerIds.includes("streams"));
 let previewJob = $state<AtlasJobStatus | null>(null);
 let exportJob = $state<AtlasJobStatus | null>(null);
 let previewUrl = $state("");
@@ -100,63 +117,114 @@ let previewTimer: ReturnType<typeof setTimeout> | undefined;
 let pollTimer: ReturnType<typeof setInterval> | undefined;
 let previewRequestId = "";
 let exportRequestId = crypto.randomUUID();
+let startingExport = $state(false);
+let renderedRequest = $state("");
+const exportChanged = $derived(
+  exportJob?.state === "ready-to-save" && renderedRequest !== JSON.stringify(request(widthPx, heightPx)),
+);
 let seedProjection = $state<"equirectangular" | "web-mercator">("equirectangular");
 let seedExtent = $state<AtlasRenderRequest["extent"] | null>(null);
 let seedUnlock = $state(false);
+const selectedMonth = $derived(terrainStyle?.fixedMonth ?? seasonMonth);
+const outputSizes = $derived.by(() => {
+  const extent = seedExtent;
+  const sizes = PRESETS.map(({ label, width, height }) => ({
+    label,
+    width,
+    height: extent ? mercatorHeight(extent, width, seedProjection) : seedProjection === "web-mercator" ? width : height,
+  }));
+  // A narrow split pane can be too tall even at the smallest preset width.
+  if (extent && capabilities && sizes[0].height > capabilities.maxHeightPx) {
+    return [
+      { label: "Fit", ...fitMercatorSize(extent, sizes[0].width, capabilities.maxHeightPx, seedProjection) },
+      ...sizes,
+    ];
+  }
+  return sizes;
+});
+function exceedsBudget(width: number, height: number) {
+  return Boolean(
+    capabilities &&
+    (width > capabilities.maxWidthPx ||
+      height > capabilities.maxHeightPx ||
+      width * height > capabilities.maxPixelCount),
+  );
+}
+const oversized = $derived(exceedsBudget(widthPx, heightPx));
 
+function isWorld(e: AtlasRenderRequest["extent"], projection: AtlasRenderRequest["projection"]) {
+  const limit = projection === "web-mercator" ? 85_051_129 : 90_000_000;
+  return (
+    e.westLonMicro === -180_000_000 &&
+    e.eastLonMicro === 180_000_000 &&
+    e.northLatMicro === limit &&
+    e.southLatMicro === -limit
+  );
+}
+let region = $state<AtlasRenderRequest["extent"] | null>(null);
+function changeView(value: string) {
+  seedProjection = value.endsWith("web-mercator") ? "web-mercator" : "equirectangular";
+  seedExtent = value.startsWith("region") ? region : null;
+  seedUnlock = !!seedExtent;
+  const size = outputSizes.find((s) => s.width === widthPx && !exceedsBudget(s.width, s.height)) ?? outputSizes[0];
+  widthPx = size.width;
+  heightPx = size.height;
+  schedulePreview();
+}
 function applySeed(next: AtlasRenderRequest | null) {
   if (!next) return;
   styleId = next.styleId;
   widthPx = next.widthPx;
   heightPx = next.heightPx;
   dpi = next.dpi;
+  format = next.format;
   offsetYears = next.offsetYears;
+  seasonMonth = next.seasonMonth ?? 0;
   timeKind = next.timeKind;
   if (typeof next.authoredYear === "number") authoredYear = next.authoredYear;
-  if (layers.length > 0 && next.activeLayerIds != null) {
-    const ids = new Set(next.activeLayerIds);
-    layers = layers.map((layer) => ({ ...layer, enabled: ids.has(layer.id) }));
-  }
+  configureLayers(next.schemaVersion === TERRAIN_SELECTION_VERSION, next.activeLayerIds);
   seedProjection = next.projection;
-  seedExtent = next.extent;
+  seedExtent = isWorld(next.extent, next.projection) ? null : next.extent;
+  region = seedExtent;
   seedUnlock = next.unlockAspect;
-}
-
-function notifyLayerSelection() {
-  onlayerschange?.(layers.filter((layer) => layer.enabled).map((layer) => layer.id));
-}
-
-function initialLayerEnabled(layerId: string, capabilityDefault: boolean): boolean {
-  if (seed?.activeLayerIds != null) {
-    return seed.activeLayerIds.includes(layerId);
+  if (oversized && outputSizes[0].width < PRESETS[0].width) {
+    widthPx = outputSizes[0].width;
+    heightPx = outputSizes[0].height;
   }
-  if (lastExportLayerIds != null) {
-    return lastExportLayerIds.includes(layerId);
+}
+
+function configureLayers(terrain: boolean, ids?: string[]) {
+  if (!capabilities) return;
+  useTerrain = Boolean(terrainStyle && (terrain || terrainStyle.terrainOnly));
+  const choices = capabilities.layers
+    .filter((layer) => !useTerrain || layer.role === "vector")
+    .map((layer) => ({
+      id: layer.id,
+      name: viewerLayerName(layer.id) ?? layer.name,
+      enabled: ids
+        ? ids.includes(layer.id)
+        : (viewerLayerEnabled(layer.id) ?? (layer.defaultVisible || isAtlasLayerEnabledByDefault(layer.id))),
+    }));
+  layers = useTerrain && terrainStyle ? [...terrainLayers(terrainStyle, ids), ...choices] : choices;
+}
+
+function changeStyle(id: string, terrain = true) {
+  const previous = selection.activeLayerIds;
+  styleId = id;
+  // Across renderer changes keep authored overlays, and start new roles at their defaults.
+  if (terrainStyle || useTerrain) {
+    configureLayers(terrain);
+    const authored = new Set(
+      capabilities?.layers.filter((choice) => choice.role === "vector").map((choice) => choice.id),
+    );
+    layers = layers.map((row) => (authored.has(row.id) ? { ...row, enabled: previous.includes(row.id) } : row));
   }
-  const fromViewer = viewerLayerEnabled(layerId);
-  if (fromViewer !== null) return fromViewer;
-  return capabilityDefault || isAtlasLayerEnabledByDefault(layerId);
-}
-
-function parseEpochYears(raw: string) {
-  const digits = raw.replace(/[^\d]/g, "");
-  const value = digits ? Number(digits) : 0;
-  return Math.min(EPOCH_MAX, value);
-}
-
-function clampEpoch(offset: number, step = 1) {
-  const snapped = step > 1 ? Math.round(offset / step) * step : Math.round(offset);
-  return Math.min(EPOCH_MAX, Math.max(EPOCH_MIN, snapped));
-}
-
-function setOffsetYears(next: number) {
-  offsetYears = clampEpoch(next);
+  notifyLayerSelection();
   schedulePreview();
 }
 
-function setOffsetYearsAbs(raw: string) {
-  const magnitude = parseEpochYears(raw);
-  setOffsetYears(offsetYears < 0 ? -magnitude : magnitude);
+function notifyLayerSelection() {
+  onlayerschange?.({ ...selection, styleId });
 }
 
 function exportBusy() {
@@ -169,16 +237,10 @@ function exportBusy() {
   );
 }
 
-function formatEpoch(offset: number) {
-  if (offset === 0) return $ui("at epoch");
-  if (offset < 0) return $ui("years before epoch");
-  return $ui("years after epoch");
-}
-
 function previewDimensions(): { width: number; height: number } {
   const maxWidth = PREVIEW_WIDTH;
   const maxHeight = PREVIEW_HEIGHT;
-  if (widthPx > 0 && heightPx > 0 && (seedUnlock || seedProjection === "web-mercator")) {
+  if (widthPx > 0 && heightPx > 0) {
     const aspect = widthPx / heightPx;
     let width = maxWidth;
     let height = Math.max(1, Math.round(width / aspect));
@@ -193,7 +255,8 @@ function previewDimensions(): { width: number; height: number } {
 
 function request(width: number, height: number): AtlasRenderRequest {
   return {
-    schemaVersion: 1,
+    ...selection,
+    ...(useTerrain && selectedMonth ? { seasonMonth: selectedMonth } : {}),
     offsetYears,
     algorithmVersion: ATLAS_DETAIL_ALGORITHM_VERSION,
     level: "detailed",
@@ -202,7 +265,7 @@ function request(width: number, height: number): AtlasRenderRequest {
     widthPx: width,
     heightPx: height,
     dpi,
-    format: "png",
+    format,
     projection: seedProjection,
     extent: seedExtent ?? {
       westLonMicro: -180_000_000,
@@ -211,7 +274,6 @@ function request(width: number, height: number): AtlasRenderRequest {
       northLatMicro: seedProjection === "web-mercator" ? 85_051_129 : 90_000_000,
     },
     unlockAspect: seedUnlock,
-    activeLayerIds: layers.filter((layer) => layer.enabled).map((layer) => layer.id),
     timeKind,
     authoredYear: timeKind === "calendar-year" ? authoredYear : null,
     bindingRevision: null,
@@ -221,7 +283,7 @@ function request(width: number, height: number): AtlasRenderRequest {
 function applyStatus(status: AtlasJobStatus) {
   if (status.mapEntityId !== mapId) return;
   if (status.kind === "preview") {
-    if (status.requestId !== previewRequestId && status.state !== "cancelled") return;
+    if (status.requestId !== previewRequestId) return;
     previewJob = status;
     busyPreview = status.state !== "ready-to-save" && status.state !== "failed" && status.state !== "cancelled";
     if (status.previewToken && status.state === "ready-to-save") {
@@ -229,7 +291,7 @@ function applyStatus(status: AtlasJobStatus) {
     }
     if (status.error && status.state === "failed") notice = status.error;
   } else {
-    if (status.requestId !== exportRequestId && status.state !== "cancelled") return;
+    if (status.requestId !== exportRequestId) return;
     exportJob = status;
     if (status.error && status.state === "failed") notice = status.error;
   }
@@ -253,18 +315,22 @@ async function loadCapabilities() {
   if (capabilities.calendarBinding) {
     authoredYear = capabilities.calendarBinding.calendarReferenceYear;
   }
-  layers = capabilities.layers.map((layer) => ({
-    id: layer.id,
-    name: viewerLayerName(layer.id) ?? layer.name,
-    enabled: initialLayerEnabled(layer.id, layer.defaultVisible),
-  }));
-  applySeed(seed);
+  if (seed) applySeed(seed);
+  else if (lastExportSelection && capabilities.styles.includes(lastExportSelection.styleId)) {
+    styleId = lastExportSelection.styleId;
+    configureLayers(
+      lastExportSelection.schemaVersion === TERRAIN_SELECTION_VERSION,
+      lastExportSelection.activeLayerIds,
+    );
+  } else configureLayers(Boolean(terrainStyle));
   notifyLayerSelection();
   schedulePreview();
 }
 
 function schedulePreview() {
   if (!capabilities?.supported) return;
+  previewRequestId = "";
+  previewUrl = "";
   if (previewTimer) clearTimeout(previewTimer);
   previewTimer = setTimeout(() => {
     previewTimer = undefined;
@@ -274,42 +340,44 @@ function schedulePreview() {
 
 async function runPreview() {
   if (!capabilities?.supported) return;
-  previewRequestId = crypto.randomUUID();
+  const id = crypto.randomUUID();
+  previewRequestId = id;
   busyPreview = true;
   notice = "";
   try {
     const { width, height } = previewDimensions();
-    const status = await project.atlasPreviewBegin(
-      mapId,
-      request(width, height),
-      previewRequestId as `${string}-${string}-${string}-${string}-${string}`,
-    );
+    const status = await project.atlasPreviewBegin(mapId, request(width, height), id);
     applyStatus(status);
   } catch (error) {
+    if (id !== previewRequestId) return;
     busyPreview = false;
     notice = error instanceof Error ? error.message : String(error);
   }
 }
 
 async function runExport() {
-  if (exportBusy()) return;
+  if (oversized || startingExport || exportBusy()) return;
+  const snapshot = request(widthPx, heightPx);
+  startingExport = true;
   notice = "";
   exportRequestId = crypto.randomUUID();
+  exportJob = null;
+  renderedRequest = JSON.stringify(snapshot);
   try {
-    const status = await project.atlasRenderBegin(mapId, request(widthPx, heightPx), exportRequestId);
-    applyStatus(status);
-    if (status.requestId !== exportRequestId) exportJob = null;
+    applyStatus(await project.atlasRenderBegin(mapId, snapshot, exportRequestId));
   } catch (error) {
     notice = error instanceof Error ? error.message : String(error);
+  } finally {
+    startingExport = false;
   }
 }
 
 async function saveExport() {
-  if (!exportJob) return;
+  if (exportJob?.state !== "ready-to-save" || exportChanged) return;
   try {
     const status = await project.atlasArtifactSave(exportJob.jobId);
     applyStatus(status);
-    if (status.state === "saved") notice = $ui("Saved atlas PNG.");
+    if (status.state === "saved") notice = $ui("Saved atlas {0}.", format.toUpperCase());
   } catch (error) {
     notice = error instanceof Error ? error.message : String(error);
   }
@@ -318,12 +386,7 @@ async function saveExport() {
 async function savePreset() {
   notice = "";
   try {
-    const fields = await project.listFields(mapId);
-    const current = fields.find((field) => field.namespace === "maps" && field.key === "atlasPresets");
-    const presets = Array.isArray((current?.value as { presets?: unknown[] } | undefined)?.presets)
-      ? ([...(current?.value as { presets: unknown[] }).presets] as Record<string, unknown>[])
-      : [];
-    presets.push({
+    const preset = {
       id: crypto.randomUUID(),
       name: presetName.trim() || "Atlas preset",
       time:
@@ -332,10 +395,19 @@ async function savePreset() {
           : { kind: "physical-offset-year", offsetYears },
       detail: { algorithmVersion: ATLAS_DETAIL_ALGORITHM_VERSION, level: "detailed", variant: 0 },
       style: { id: styleId, version: 1 },
-      activeLayerIds: layers.filter((layer) => layer.enabled).map((layer) => layer.id),
-      viewport: { kind: "world", projection: "equirectangular" },
-      output: { widthPx, heightPx, dpi, format: "png" },
-    });
+      ...presetSelection(selection),
+      ...(useTerrain && selectedMonth ? { seasonMonth: selectedMonth } : {}),
+      viewport: seedExtent
+        ? { kind: "region", projection: seedProjection, extent: seedExtent }
+        : { kind: "world", projection: seedProjection },
+      output: { widthPx, heightPx, dpi, format },
+    };
+    const fields = await project.listFields(mapId);
+    const current = fields.find((field) => field.namespace === "maps" && field.key === "atlasPresets");
+    const presets = Array.isArray((current?.value as { presets?: unknown[] } | undefined)?.presets)
+      ? ([...(current?.value as { presets: unknown[] }).presets] as Record<string, unknown>[])
+      : [];
+    presets.push(preset);
     await project.setField({
       entity_id: mapId,
       namespace: "maps",
@@ -344,6 +416,7 @@ async function savePreset() {
       revision: current?.revision ?? "",
     });
     capabilities = await project.atlasCapabilities(mapId);
+    onpresetssaved?.(capabilities.presets);
     notice = $ui("Saved atlas preset.");
   } catch (error) {
     notice = error instanceof Error ? error.message : String(error);
@@ -356,6 +429,7 @@ async function applyPreset(id: string) {
   const presets = (current?.value as { presets?: Array<Record<string, unknown>> } | undefined)?.presets ?? [];
   const preset = presets.find((item) => item.id === id);
   if (!preset) return;
+  seasonMonth = preset.layerSelectionVersion === TERRAIN_SELECTION_VERSION ? Number(preset.seasonMonth ?? 0) : 0;
   const time = preset.time as { kind?: string; offsetYears?: number; authoredYear?: number } | undefined;
   if (time?.kind === "calendar-year" && typeof time.authoredYear === "number") {
     timeKind = "calendar-year";
@@ -366,12 +440,39 @@ async function applyPreset(id: string) {
   }
   const style = preset.style as { id?: string } | undefined;
   if (style?.id) styleId = style.id;
-  const output = preset.output as { widthPx?: number; heightPx?: number; dpi?: number } | undefined;
+  const viewport = preset.viewport as
+    { kind?: string; projection?: string; extent?: AtlasRenderRequest["extent"] } | undefined;
+  if (
+    viewport?.kind === "region" &&
+    (viewport.projection === "web-mercator" || viewport.projection === "equirectangular") &&
+    viewport.extent
+  ) {
+    seedExtent = viewport.extent;
+    region = seedExtent;
+    seedProjection = viewport.projection;
+    seedUnlock = true;
+  } else {
+    // Earlier presets stored a world placeholder even when opened from a region.
+    const world = viewport?.kind === "world" && preset.layerSelectionVersion === TERRAIN_SELECTION_VERSION;
+    seedProjection = world
+      ? viewport.projection === "web-mercator"
+        ? "web-mercator"
+        : "equirectangular"
+      : (seed?.projection ?? "equirectangular");
+    seedExtent = world ? null : (seed?.extent ?? null);
+    seedUnlock = world ? false : (seed?.unlockAspect ?? false);
+  }
+  const output = preset.output as
+    { widthPx?: number; heightPx?: number; dpi?: number; format?: AtlasRenderRequest["format"] } | undefined;
+  format = output?.format ?? "png";
   if (typeof output?.widthPx === "number") widthPx = output.widthPx;
-  if (typeof output?.heightPx === "number") heightPx = output.heightPx;
+  if (seedExtent) heightPx = mercatorHeight(seedExtent, widthPx, seedProjection);
+  else if (typeof output?.heightPx === "number") heightPx = output.heightPx;
   if (typeof output?.dpi === "number") dpi = output.dpi;
-  const ids = new Set((preset.activeLayerIds as string[] | undefined) ?? []);
-  layers = layers.map((layer) => ({ ...layer, enabled: ids.has(layer.id) }));
+  configureLayers(
+    preset.layerSelectionVersion === TERRAIN_SELECTION_VERSION,
+    preset.activeLayerIds as string[] | undefined,
+  );
   notifyLayerSelection();
   schedulePreview();
 }
@@ -382,7 +483,6 @@ async function cancel(job: AtlasJobStatus | null) {
 }
 
 onMount(() => {
-  applySeed(seed);
   void loadCapabilities();
   const onKey = (event: KeyboardEvent) => {
     if (event.key === "Escape") onclose?.();
@@ -438,40 +538,79 @@ onDestroy(() => {
         </div>
       {/if}
     </div>
-    <p class="preview-note"> {$ui("Rivers include atlas-only minor tributaries. They are not canonical geography and are never promoted automatically.")} </p>
-    <div class="epoch-control" aria-label={$ui("World epoch")}>
-      <input
-        type="range"
-        min={EPOCH_MIN}
-        max={EPOCH_MAX}
-        step={EPOCH_STEP}
+    {#if terrainStyle}
+      <div class="preview-note">
+        {#if useTerrain}
+          {$ui("{0} {1} uses Studio terrain and saved overlays. Detail follows the output scale up to zoom 12. Streams appear from zoom 8.", seedExtent ? $ui("Regional") : $ui("World"), styleLabel(styleId))}
+          {#if format !== "png"}{$ui("Terrain is a raster with vector paths and label outlines.")}{/if}
+        {:else}
+          {$ui("Preview and export use the older terrain renderer.")}
+          {#if format !== "png"}{$ui("Legacy exports embed a flattened image.")}{/if}
+          {#if styleId === TERRAIN_IMAGERY_STYLE_ID}{$ui("Imagery prints in Elevation colours.")}{/if}
+          {#if streamsRequested}{$ui("Studio streams are saved in presets but omitted from the image.")}{/if}
+          {$ui("River paths, shorelines and detail can differ from Studio.")}
+        {/if}
+        {#if !terrainStyle.terrainOnly}<button type="button" onclick={() => changeStyle(styleId, !useTerrain)}>
+            {useTerrain ? $ui("Use legacy export layers") : $ui("Use Studio layer defaults")}
+          </button>{/if}
+      </div>
+    {/if}
+    {#if useTerrain}
+      <label
+        >{$ui("Season")}
+        <select
+          aria-label={$ui("Export season")}
+          disabled={Boolean(terrainStyle?.fixedMonth)}
+          value={String(selectedMonth)}
+          onchange={(event) => {
+            seasonMonth = Number(event.currentTarget.value);
+            schedulePreview();
+          }}>
+          <option value="0">{$ui("Annual overview")}</option>
+          {#each ORBITAL_MONTHS as label, i}
+            <option value={String(i + 1)}>{$ui(label)}</option>
+          {/each}
+        </select>
+      </label>
+    {/if}
+    {#if timeKind === "physical-offset-year"}
+      <EpochControl
         value={offsetYears}
-        aria-label={$ui("Epoch offset")}
-        oninput={(event) => setOffsetYears(clampEpoch(Number(event.currentTarget.value), EPOCH_STEP))} />
-      <input
-        class="epoch-year"
-        type="text"
-        inputmode="numeric"
-        autocomplete="off"
-        spellcheck="false"
-        value={Math.abs(offsetYears).toLocaleString($displayLanguage)}
-        aria-label={$ui("Years from epoch")}
-        onchange={(event) => setOffsetYearsAbs(event.currentTarget.value)} />
-      <span>{formatEpoch(offsetYears)}</span>
-    </div>
+        oncommit={(next) => {
+          offsetYears = next;
+          schedulePreview();
+        }} />
+    {/if}
     {#if capabilities?.timeModes.includes("calendar-year")}
-      <label> {$ui("Time mode")} <select bind:value={timeKind} onchange={() => schedulePreview()}>
+      <label>
+        {$ui("Time mode")}
+        <select
+          aria-label={$ui("Time mode")}
+          value={timeKind}
+          onchange={(event) => {
+            timeKind = event.currentTarget.value === "calendar-year" ? "calendar-year" : "physical-offset-year";
+            schedulePreview();
+          }}>
           <option value="physical-offset-year">{$ui("Physical offset")}</option>
           <option value="calendar-year">{$ui("Authored year")}</option>
         </select>
       </label>
       {#if timeKind === "calendar-year"}
-        <label> {$ui("Authored year")} <input type="number" bind:value={authoredYear} oninput={() => schedulePreview()} />
+        <label>
+          {$ui("Authored year")}
+          <input aria-label={$ui("Authored year")} type="number" bind:value={authoredYear} oninput={() => schedulePreview()} />
         </label>
       {/if}
     {/if}
     {#if (capabilities?.presets.length ?? 0) > 0}
-      <label> {$ui("Preset")} <select onchange={(event) => void applyPreset(event.currentTarget.value)}>
+      <label>
+        {$ui("Preset")}
+        <select
+          aria-label={$ui("Export preset")}
+          onchange={(event) => {
+            void applyPreset(event.currentTarget.value);
+            event.currentTarget.value = "";
+          }}>
           <option value="">{$ui("Apply a saved preset")}</option>
           {#each capabilities?.presets ?? [] as preset}
             <option value={preset.id}>{preset.name}</option>
@@ -480,14 +619,16 @@ onDestroy(() => {
       </label>
     {/if}
     <div class="style-row">
-      <label> {$ui("Style")} <select bind:value={styleId} onchange={() => schedulePreview()}>
+      <label>
+        {$ui("Style")}
+        <select value={styleId} onchange={(event) => changeStyle(event.currentTarget.value)}>
           {#each capabilities?.styles ?? [] as id}
             <option value={id}>{styleLabel(id)}</option>
           {/each}
         </select>
       </label>
       <input bind:value={presetName} aria-label={$ui("Preset name")} placeholder={$ui("Preset name")} />
-      <button type="button" onclick={() => void savePreset()}>{$ui("Save preset")}</button>
+      <button type="button" disabled={!capabilities?.supported} onclick={() => void savePreset()}>{$ui("Save preset")}</button>
     </div>
     <MapLayerVisibilityList
       variant="studio"
@@ -495,21 +636,54 @@ onDestroy(() => {
       label={$ui("Layers")}
       {layers}
       onToggle={(id) => {
-        layers = layers.map((layer) => (layer.id === id ? { ...layer, enabled: !layer.enabled } : layer));
+        layers = toggleLayer(layers, id);
         notifyLayerSelection();
         schedulePreview();
       }} />
     <div class="output-row">
       <label> {$ui("Export size")} <select
           onchange={(event) => {
-            const preset = PRESETS[Number(event.currentTarget.value)];
+            const preset = outputSizes[Number(event.currentTarget.value)];
             if (!preset) return;
             widthPx = preset.width;
             heightPx = preset.height;
+            schedulePreview();
           }}>
-          {#each PRESETS as preset, index}
-            <option value={index} selected={preset.width === widthPx}
-              >{$ui(preset.label)} ({preset.width}×{preset.height})</option>
+          {#each outputSizes as preset, index}
+            <option
+              value={index}
+              disabled={exceedsBudget(preset.width, preset.height)}
+              selected={preset.width === widthPx}>{$ui(preset.label)} ({preset.width}×{preset.height})</option>
+          {/each}
+        </select>
+      </label>
+      <label>
+        {$ui("Print view")}
+        <select
+          aria-label={$ui("Print view")}
+          value={(seedExtent ? "region-" : "world-") + seedProjection}
+          onchange={(event) => changeView(event.currentTarget.value)}>
+          <option value="world-equirectangular">{$ui("World · Equirectangular")}</option>
+          <option value="world-web-mercator">{$ui("World · Web Mercator")}</option>
+          {#if region}
+            <option
+              value="region-web-mercator"
+              disabled={region.northLatMicro > 85_051_129 || region.southLatMicro < -85_051_129}
+              >{$ui("Region · Web Mercator")}</option>
+            <option value="region-equirectangular">{$ui("Region · Equirectangular")}</option>
+          {/if}
+        </select>
+      </label>
+      <label>
+        {$ui("File format")}
+        <select
+          aria-label={$ui("Export format")}
+          value={format}
+          onchange={(event) => {
+            format = event.currentTarget.value as AtlasRenderRequest["format"];
+          }}>
+          {#each capabilities?.formats ?? ["png", "svg", "pdf"] as type}
+            <option value={type}>{type.toUpperCase()}</option>
           {/each}
         </select>
       </label>
@@ -518,14 +692,26 @@ onDestroy(() => {
       </label>
     </div>
     {#if exportJob}
-      <p class="status" role="status">{$ui("Export · {0} · {1}", $ui(exportJob.state), $ui(exportJob.stage))}</p>
+      <p class="status" role="status">{exportJob.stage ? $ui("Export · {0} · {1}", $ui(exportJob.state), $ui(exportJob.stage)) : $ui("Export · {0}", $ui(exportJob.state))}</p>
+    {/if}
+    {#if oversized}
+      <p class="notice" role="alert">{$ui("This size exceeds the export limit. Choose a smaller size or a wider view.")}</p>
+    {/if}
+    {#if exportChanged}
+      <p class="notice" role="status">{$ui("Export settings changed. Render again to save this view.")}</p>
     {/if}
     {#if notice}<p class="notice">{notice}</p>{/if}
     <div class="actions">
-      <button type="button" class="primary" disabled={exportBusy()} onclick={() => void runExport()}>{$ui("Render")}</button>
+      <button
+        type="button"
+        class="primary"
+        disabled={!capabilities?.supported || oversized || startingExport || exportBusy()}
+        onclick={() => void runExport()}>{$ui("Render")}</button>
       <button type="button" onclick={() => void cancel(exportJob ?? previewJob)}>{$ui("Cancel render")}</button>
-      <button type="button" disabled={exportJob?.state !== "ready-to-save"} onclick={() => void saveExport()}
-        >{$ui("Save")}</button>
+      <button
+        type="button"
+        disabled={exportJob?.state !== "ready-to-save" || exportChanged}
+        onclick={() => void saveExport()}>{$ui("Save")}</button>
     </div>
   </section>
 </div>
@@ -619,27 +805,6 @@ img,
 .map-busy span {
   color: #d9d0c3;
   font-size: 0.8rem;
-}
-.epoch-control {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px 8px;
-}
-.epoch-control input[type="range"] {
-  width: 140px;
-  accent-color: #d5ab6c;
-}
-.epoch-year {
-  width: 5.4em;
-  border: 1px solid var(--theme-neutral-border-strong, #405047);
-  border-radius: 6px;
-  padding: 4px 5px;
-  background: #0f1a16;
-  color: #edf2ec;
-  font: 12px system-ui;
-  font-variant-numeric: tabular-nums;
-  text-align: right;
 }
 .style-row {
   display: flex;

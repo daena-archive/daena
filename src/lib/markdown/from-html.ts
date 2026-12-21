@@ -151,7 +151,10 @@ const entityOrLink = (state: HastState, node: Element) => {
     state.patch(node, result as never);
     return result;
   }
-  return defaultHandlers.a(state, node) as Link;
+  const link = defaultHandlers.a(state, node) as Link;
+  const id = propertyString(node, "id");
+  if (id.startsWith("user-content-fnref-")) link.data = { hProperties: { id } };
+  return link;
 };
 
 const underline = (state: HastState, node: Element) => {
@@ -220,6 +223,12 @@ const imageNode = (state: HastState, node: Element) => {
 export const hastToMdastHandlers = {
   img: imageNode,
   a: entityOrLink,
+  li(state: HastState, node: Element) {
+    const item = defaultHandlers.li(state, node);
+    const id = propertyString(node, "id");
+    if (id.startsWith("user-content-fn-")) item.data = { hProperties: { id } };
+    return item;
+  },
   u: underline,
   span: spanNode,
   p: alignedBlock,

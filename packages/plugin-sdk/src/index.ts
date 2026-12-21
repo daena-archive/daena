@@ -726,6 +726,7 @@ export function validatePluginManifest(manifest: PluginManifest): string[] {
     "version",
     "publisher",
     "enabledByDefault",
+    "enabledForNewProjects",
     "stability",
     "hostApi",
     "kind",
@@ -749,6 +750,7 @@ export function validatePluginManifest(manifest: PluginManifest): string[] {
   for (const key of knownManifestKeys)
     if (
       key !== "enabledByDefault" &&
+      key !== "enabledForNewProjects" &&
       key !== "stability" &&
       key !== "records" &&
       key !== "themes" &&
@@ -762,8 +764,8 @@ export function validatePluginManifest(manifest: PluginManifest): string[] {
   if (typeof value.name !== "string" || !value.name.trim()) errors.push("name is required");
   if (typeof value.version !== "string" || !isSemanticVersion(value.version)) errors.push("version is invalid");
   if (typeof value.hostApi !== "string" || !isHostApiRange(value.hostApi)) errors.push("hostApi is invalid");
-  if (value.enabledByDefault !== undefined && typeof value.enabledByDefault !== "boolean")
-    errors.push("enabledByDefault must be a boolean");
+  for (const key of ["enabledByDefault", "enabledForNewProjects"])
+    if (value[key] !== undefined && typeof value[key] !== "boolean") errors.push(`${key} must be a boolean`);
   if (value.stability !== undefined && !["stable", "beta", "experimental"].includes(value.stability as string))
     errors.push("stability is invalid");
   if (value.kind !== "declarative" && value.kind !== "sandboxed") errors.push("kind is invalid");

@@ -27,8 +27,9 @@ export interface ShellTabGroup {
 }
 
 export interface ShellTabsState {
-  version: 1;
-  groups: ShellTabGroup[]; // exactly one group today; code must not assume groups.length === 1 except where noted
+  version: typeof TABS_STATE_VERSION;
+  groups: ShellTabGroup[]; // left to right
+  splitRatio: number;
   activeGroupId: string;
   closed: ShellTab[]; // most recently closed LAST, at most CLOSED_TAB_LIMIT
 }
@@ -42,7 +43,8 @@ export interface NewTab {
   pinned?: boolean; // default false
 }
 
-export const TABS_STATE_VERSION = 1;
+export const TABS_STATE_VERSION = 2;
+const DEFAULT_SPLIT_RATIO = 0.5;
 export const CLOSED_TAB_LIMIT = 10;
 export const TAB_GROUP_LIMIT = 100;
 
@@ -56,6 +58,7 @@ export function createTabsState(first: NewTab, groupId: string, now: number): Sh
     version: TABS_STATE_VERSION,
     groups: [{ id: groupId, tabs: [tab], activeTabId: tab.id }],
     activeGroupId: groupId,
+    splitRatio: DEFAULT_SPLIT_RATIO,
     closed: [],
   };
 }
@@ -67,7 +70,10 @@ export function activeGroup(state: ShellTabsState): ShellTabGroup {
 }
 
 export function activeTab(state: ShellTabsState): ShellTab {
-  const group = activeGroup(state);
+  return groupActiveTab(activeGroup(state));
+}
+
+export function groupActiveTab(group: ShellTabGroup): ShellTab {
   const tab = group.tabs.find((candidate) => candidate.id === group.activeTabId);
   if (!tab) throw new Error(`Active tab "${group.activeTabId}" is missing from group "${group.id}"`);
   return tab;
@@ -84,7 +90,13 @@ export function findTab(
   return null;
 }
 
-export function tabIdentity(location: ShellLocation): string {
+// New-tab requests can identify a destination before any editor is loaded.
+type TabDestination =
+  | { kind: "home" | "settings" | "project" }
+  | { kind: "plugin"; key: string; entityId: string | null }
+  | { kind: "workspace"; section: WorkspaceSection; view: string; entityId: string | null };
+
+export function tabIdentity(location: TabDestination): string {
   switch (location.kind) {
     case "home":
       return "home";
@@ -97,6 +109,25 @@ export function tabIdentity(location: ShellLocation): string {
     case "workspace":
       return `workspace:${location.section}:${location.view}:${location.entityId ?? ""}`;
   }
+}
+
+/** Entry ownership crosses workspace views and plugin keys. Inactive tabs never hold an entry. */
+export function liveEntryId(location: ShellLocation): string | null {
+  return location.kind === "workspace" || location.kind === "plugin" ? location.entityId : null;
+}
+
+export function sameLiveEntry(left: ShellLocation, right: ShellLocation): boolean {
+  const id = liveEntryId(left);
+  return id !== null && id === liveEntryId(right);
+}
+
+/** Preflight a navigation or history target before leaving the current editor. */
+export function conflictingEntryGroup(
+  state: ShellTabsState,
+  groupId: string,
+  target: ShellLocation,
+): ShellTabGroup | undefined {
+  return state.groups.find((group) => group.id !== groupId && sameLiveEntry(groupActiveTab(group).location, target));
 }
 
 export function findTabByIdentity(state: ShellTabsState, identity: string): ShellTab | null {
@@ -127,6 +158,52 @@ export function mostRecentTabForSection(state: ShellTabsState, section: Workspac
 // Mutations. Each returns a new state, or the same object when nothing changes.
 // ---------------------------------------------------------------------------
 
+export function focusGroup(state: ShellTabsState, groupId: string, now?: number): ShellTabsState {
+  const group = state.groups.find((candidate) => candidate.id === groupId);
+  if (!group || group.id === state.activeGroupId) return state;
+  // Snapshot updates and discards have no clock. Keep the existing timestamps in those paths.
+  if (now === undefined) return { ...state, activeGroupId: group.id };
+  return activateInGroup(state, group, group.activeTabId, now);
+}
+
+export function setSplitRatio(state: ShellTabsState, ratio: number): ShellTabsState {
+  if (!validSplitRatio(ratio) || ratio === state.splitRatio) return state;
+  return { ...state, splitRatio: ratio };
+}
+
+export function moveTabToGroup(
+  state: ShellTabsState,
+  tabId: string,
+  targetGroupId: string,
+  now: number,
+): ShellTabsState {
+  const found = findTab(state, tabId);
+  if (!found) return state;
+  const { group, tab } = found;
+  const source = withoutTab(group, found.index);
+  let target: ShellTabGroup;
+  if (targetGroupId === "new-right") {
+    if (state.groups.length !== 1 || !source) return state;
+    target = { id: group.id === "right" ? "left" : "right", activeTabId: tabId, tabs: [] };
+  } else {
+    const existing = state.groups.find((candidate) => candidate.id === targetGroupId);
+    if (!existing || existing.id === group.id || existing.tabs.length >= TAB_GROUP_LIMIT) return state;
+    target = existing;
+  }
+
+  // Check the final pair together. Removing first could transiently conflict with the
+  // destination's outgoing tab, or uncover a second view of the moving entry.
+  if (source && sameLiveEntry(groupActiveTab(source).location, tab.location)) {
+    return focusGroup(state, group.id, now);
+  }
+
+  const moved = { ...tab, lastActiveAt: now };
+  const destination = { ...target, activeTabId: tabId, tabs: partitionPinned([...target.tabs, moved]) };
+  const groups = source ? [source, destination] : [destination];
+  if (state.groups[0].id === destination.id) groups.reverse();
+  return { ...state, groups, activeGroupId: destination.id };
+}
+
 export function openTab(
   state: ShellTabsState,
   tab: NewTab,
@@ -137,6 +214,9 @@ export function openTab(
   const activate = options?.activate ?? true;
   const position = options?.position ?? "after-active";
   const group = activeGroup(state);
+  const owner = activate && conflictingEntryGroup(state, group.id, tab.location);
+  if (owner) return focusGroup(state, owner.id, now);
+  if (group.tabs.length >= TAB_GROUP_LIMIT) return state;
   const activeIndex = group.tabs.findIndex((candidate) => candidate.id === group.activeTabId);
   const pinnedCount = countPinned(group.tabs);
   const pinned = tab.pinned ?? false;
@@ -159,13 +239,55 @@ export function openTab(
   });
 }
 
+/** Create the destination directly so splitting never needs a spare slot in the source. */
+export function openTabToSide(state: ShellTabsState, tab: NewTab, now: number): ShellTabsState {
+  if (findTab(state, tab.id)) return state;
+  const peer = state.groups.find((group) => group.id !== state.activeGroupId);
+  if (peer) {
+    const focused = focusGroup(state, peer.id);
+    const next = openTab(focused, tab, now);
+    return next === focused ? state : next;
+  }
+  if (sameLiveEntry(activeTab(state).location, tab.location)) return state;
+  const id = state.activeGroupId === "right" ? "left" : "right";
+  const group = { id, activeTabId: tab.id, tabs: [buildTab(tab, now)] };
+  return { ...state, groups: [...state.groups, group], activeGroupId: id };
+}
+
+export function canDuplicateTab(location: ShellLocation, tabCount: number): boolean {
+  return tabCount < TAB_GROUP_LIMIT && location.kind !== "settings" && location.kind !== "project";
+}
+
+/** Duplicate the menu target, which need not be the group's active tab. */
+export function duplicateTab(state: ShellTabsState, sourceId: string, id: string, now: number): ShellTabsState {
+  const source = findTab(state, sourceId);
+  if (!source || !canDuplicateTab(source.tab.location, source.group.tabs.length) || findTab(state, id)) return state;
+  const { group, tab, index } = source;
+  const owner = conflictingEntryGroup(state, group.id, tab.location);
+  if (owner) return focusGroup(state, owner.id, now);
+
+  // Tabs are JSON snapshots. Detach nested module state and both history
+  // stacks too, including when the source is a Svelte state proxy.
+  const copy: ShellTab = JSON.parse(JSON.stringify(tab));
+  const tabs = [...group.tabs];
+  const insertAt = tab.pinned ? countPinned(tabs) : index + 1;
+  tabs.splice(insertAt, 0, { ...copy, id, pinned: false, lastActiveAt: now });
+  return { ...replaceGroup(state, { ...group, tabs, activeTabId: id }), activeGroupId: group.id };
+}
+
 export function activateTab(state: ShellTabsState, tabId: string, now: number): ShellTabsState {
   const found = findTab(state, tabId);
   if (!found) return state;
-  const tabs = found.group.tabs.map((tab) => (tab.id === tabId ? { ...tab, lastActiveAt: now } : tab));
+  const owner = conflictingEntryGroup(state, found.group.id, found.tab.location);
+  if (owner) return focusGroup(state, owner.id, now);
+  return activateInGroup(state, found.group, tabId, now);
+}
+
+function activateInGroup(state: ShellTabsState, group: ShellTabGroup, tabId: string, now: number): ShellTabsState {
+  const tabs = group.tabs.map((tab) => (tab.id === tabId ? { ...tab, lastActiveAt: now } : tab));
   return {
-    ...replaceGroup(state, { ...found.group, tabs, activeTabId: tabId }),
-    activeGroupId: found.group.id,
+    ...replaceGroup(state, { ...group, tabs, activeTabId: tabId }),
+    activeGroupId: group.id,
   };
 }
 
@@ -176,6 +298,10 @@ export function updateTab(
 ): ShellTabsState {
   const found = findTab(state, tabId);
   if (!found) return state;
+  if (patch.location && found.group.activeTabId === tabId) {
+    const owner = conflictingEntryGroup(state, found.group.id, patch.location);
+    if (owner) return focusGroup(state, owner.id);
+  }
   const next: ShellTab = { ...found.tab };
   if (patch.location !== undefined) next.location = patch.location;
   if (patch.history !== undefined) next.history = copyHistory(patch.history);
@@ -190,20 +316,7 @@ export function discardTab(state: ShellTabsState, tabId: string): ShellTabsState
   const found = findTab(state, tabId);
   if (!found || totalTabCount(state) === 1) return state;
 
-  const { group, index } = found;
-  if (group.tabs.length === 1) {
-    const groups = state.groups.filter((candidate) => candidate.id !== group.id);
-    if (state.activeGroupId !== group.id) return { ...state, groups };
-    return { ...state, groups, activeGroupId: groups[0].id };
-  }
-
-  const tabs = group.tabs.filter((tab) => tab.id !== tabId);
-  const activeTabId =
-    group.activeTabId === tabId ? (group.tabs[index + 1] ?? group.tabs[index - 1]).id : group.activeTabId;
-  return {
-    ...state,
-    groups: state.groups.map((candidate) => (candidate.id === group.id ? { ...group, tabs, activeTabId } : candidate)),
-  };
+  return removeTab(state, found.group, found.index);
 }
 
 /**
@@ -233,17 +346,11 @@ export function pruneTabs(
     });
     if (tabs.length === 0) continue;
 
-    let activeTabId = group.activeTabId;
-    let nextTabs = tabs;
-    if (!tabs.some((tab) => tab.id === group.activeTabId)) {
-      const neighbour = keptNeighbour(group.tabs, group.activeTabId, keep);
-      if (!neighbour) continue;
-      activeTabId = neighbour.id;
-      if (state.activeGroupId === group.id) {
-        nextTabs = tabs.map((tab) => (tab.id === neighbour.id ? { ...tab, lastActiveAt: now } : tab));
-      }
-    }
-    groups.push({ ...group, tabs: nextTabs, activeTabId });
+    const kept = new Set(tabs);
+    const activeTabId = tabs.some((tab) => tab.id === group.activeTabId)
+      ? group.activeTabId
+      : (keptNeighbour(group.tabs, group.activeTabId, (tab) => kept.has(tab)) ?? tabs[0]).id;
+    groups.push({ ...group, tabs, activeTabId });
   }
 
   if (!dropped) return state;
@@ -257,15 +364,7 @@ export function pruneTabs(
     };
   }
 
-  let activeGroupId = state.activeGroupId;
-  let nextGroups = groups;
-  if (!groups.some((group) => group.id === state.activeGroupId)) {
-    const next = groups[0];
-    activeGroupId = next.id;
-    const tabs = next.tabs.map((tab) => (tab.id === next.activeTabId ? { ...tab, lastActiveAt: now } : tab));
-    nextGroups = groups.map((group) => (group.id === next.id ? { ...next, tabs } : group));
-  }
-  return { ...state, groups: nextGroups, activeGroupId, closed };
+  return finishRemoval(state, groups, closed, now);
 }
 
 export function closeTab(state: ShellTabsState, tabId: string, now: number, replacement: NewTab): ShellTabsState {
@@ -283,42 +382,29 @@ export function closeTab(state: ShellTabsState, tabId: string, now: number, repl
     };
   }
 
-  const { group, index } = found;
-  if (group.tabs.length === 1) {
-    // Other groups exist (more than one tab overall), so the empty group goes.
-    const groups = state.groups.filter((candidate) => candidate.id !== group.id);
-    if (state.activeGroupId !== group.id) return { ...state, groups, closed };
-    const next = groups[0];
-    const tabs = next.tabs.map((tab) => (tab.id === next.activeTabId ? { ...tab, lastActiveAt: now } : tab));
-    return {
-      ...state,
-      groups: groups.map((candidate) => (candidate.id === next.id ? { ...next, tabs } : candidate)),
-      activeGroupId: next.id,
-      closed,
-    };
-  }
+  return removeTab({ ...state, closed }, found.group, found.index, now);
+}
 
-  const isActiveGroup = state.activeGroupId === group.id;
-  let tabs = group.tabs.filter((tab) => tab.id !== tabId);
-  let activeTabId = group.activeTabId;
-  if (group.activeTabId === tabId) {
-    const neighbour = group.tabs[index + 1] ?? group.tabs[index - 1];
-    activeTabId = neighbour.id;
-    if (isActiveGroup) {
-      tabs = tabs.map((tab) => (tab.id === neighbour.id ? { ...tab, lastActiveAt: now } : tab));
+/** Close inactive copies first so none can become the replacement editor. */
+export function closeTabsForEntity(state: ShellTabsState, entityId: string, now: number, replacement: NewTab) {
+  let next = state;
+  let activeId: string | undefined;
+  for (const group of state.groups) {
+    for (const tab of group.tabs) {
+      if (liveEntryId(tab.location) !== entityId) continue;
+      if (tab.id === group.activeTabId) activeId = tab.id;
+      else next = closeTab(next, tab.id, now, replacement);
     }
   }
-  return {
-    ...state,
-    groups: state.groups.map((candidate) => (candidate.id === group.id ? { ...group, tabs, activeTabId } : candidate)),
-    closed,
-  };
+  return activeId ? closeTab(next, activeId, now, replacement) : next;
 }
 
 export function closeOtherTabs(state: ShellTabsState, tabId: string, now: number): ShellTabsState {
   const found = findTab(state, tabId);
   if (!found) return state;
   const { group } = found;
+  const owner = conflictingEntryGroup(state, group.id, found.tab.location);
+  if (owner) return focusGroup(state, owner.id, now);
   const closing = group.tabs.filter((tab) => !tab.pinned && tab.id !== tabId);
   const tabs = group.tabs
     .filter((tab) => tab.pinned || tab.id === tabId)
@@ -337,15 +423,10 @@ export function closeTabsToRight(state: ShellTabsState, tabId: string, now: numb
   const closing = group.tabs.filter((tab, position) => position > index && !tab.pinned);
   if (closing.length === 0) return state;
 
-  const isActiveGroup = state.activeGroupId === group.id;
+  const tabs = group.tabs.filter((tab, position) => position <= index || tab.pinned);
   const closesActive = closing.some((tab) => tab.id === group.activeTabId);
-  const tabs = group.tabs
-    .filter((tab, position) => position <= index || tab.pinned)
-    .map((tab) => (isActiveGroup && closesActive && tab.id === tabId ? { ...tab, lastActiveAt: now } : tab));
-  return {
-    ...replaceGroup(state, { ...group, tabs, activeTabId: closesActive ? tabId : group.activeTabId }),
-    closed: pushClosed(state.closed, closing),
-  };
+  const next = replaceGroup(state, { ...group, tabs, activeTabId: closesActive ? tabId : group.activeTabId });
+  return finishRemoval(state, next.groups, pushClosed(state.closed, closing), now);
 }
 
 /**
@@ -364,12 +445,8 @@ export function closeAllTabs(state: ShellTabsState, tabId: string, now: number, 
   if (pinned.length > 0) {
     const activeKept = pinned.some((tab) => tab.id === group.activeTabId);
     const activeTabId = activeKept ? group.activeTabId : pinned[0].id;
-    const stamp = !activeKept && state.activeGroupId === group.id;
-    const tabs = stamp ? pinned.map((tab) => (tab.id === activeTabId ? { ...tab, lastActiveAt: now } : tab)) : pinned;
-    return {
-      ...replaceGroup(state, { ...group, tabs, activeTabId }),
-      closed,
-    };
+    const next = replaceGroup(state, { ...group, tabs: pinned, activeTabId });
+    return finishRemoval(state, next.groups, closed, now);
   }
 
   if (totalTabCount(state) === group.tabs.length) {
@@ -382,17 +459,22 @@ export function closeAllTabs(state: ShellTabsState, tabId: string, now: number, 
     };
   }
 
-  // Other groups exist, so the emptied group goes.
-  const groups = state.groups.filter((candidate) => candidate.id !== group.id);
-  if (state.activeGroupId !== group.id) return { ...state, groups, closed };
-  const next = groups[0];
-  const tabs = next.tabs.map((tab) => (tab.id === next.activeTabId ? { ...tab, lastActiveAt: now } : tab));
-  return {
-    ...state,
-    groups: groups.map((candidate) => (candidate.id === next.id ? { ...next, tabs } : candidate)),
-    activeGroupId: next.id,
+  return finishRemoval(
+    state,
+    state.groups.filter((candidate) => candidate.id !== group.id),
     closed,
-  };
+    now,
+  );
+}
+
+export function canReopenClosedTab(state: ShellTabsState, group: ShellTabGroup): boolean {
+  const entry = state.closed.at(-1);
+  return (
+    !!entry &&
+    (group.tabs.length < TAB_GROUP_LIMIT ||
+      !!conflictingEntryGroup(state, group.id, entry.location) ||
+      !!findTabByIdentity(state, tabIdentity(entry.location)))
+  );
 }
 
 export function reopenClosedTab(state: ShellTabsState, now: number): ShellTabsState {
@@ -400,9 +482,12 @@ export function reopenClosedTab(state: ShellTabsState, now: number): ShellTabsSt
   if (!entry) return state;
   const withoutEntry: ShellTabsState = { ...state, closed: state.closed.slice(0, -1) };
 
+  const owner = conflictingEntryGroup(state, state.activeGroupId, entry.location);
+  if (owner) return focusGroup(withoutEntry, owner.id, now);
   const existing = findTabByIdentity(state, tabIdentity(entry.location));
   if (existing) return activateTab(withoutEntry, existing.id, now);
   if (findTab(state, entry.id)) return withoutEntry;
+  if (activeGroup(state).tabs.length >= TAB_GROUP_LIMIT) return state;
 
   return openTab(
     withoutEntry,
@@ -488,6 +573,8 @@ export function assertTabsInvariants(state: ShellTabsState): void {
     throw new Error(`Tabs state version must be ${TABS_STATE_VERSION}, got ${String(state.version)}`);
   }
   if (state.groups.length === 0) throw new Error("Tabs state must have at least one group");
+  if (state.groups.length > 2) throw new Error("Tabs state cannot have more than two groups");
+  if (!validSplitRatio(state.splitRatio)) throw new Error("Split ratio must be between zero and one");
   if (state.closed.length > CLOSED_TAB_LIMIT) {
     throw new Error(`Closed tabs exceed the limit of ${CLOSED_TAB_LIMIT}`);
   }
@@ -498,6 +585,7 @@ export function assertTabsInvariants(state: ShellTabsState): void {
     if (groupIds.has(group.id)) throw new Error(`Duplicate tab group id "${group.id}"`);
     groupIds.add(group.id);
     if (group.tabs.length === 0) throw new Error(`Tab group "${group.id}" has no tabs`);
+    if (group.tabs.length > TAB_GROUP_LIMIT) throw new Error(`Tab group exceeds the limit of ${TAB_GROUP_LIMIT}`);
     if (!group.tabs.some((tab) => tab.id === group.activeTabId)) {
       throw new Error(`Tab group "${group.id}" active tab "${group.activeTabId}" is not in the group`);
     }
@@ -512,6 +600,12 @@ export function assertTabsInvariants(state: ShellTabsState): void {
       }
     }
   }
+  if (
+    state.groups.length === 2 &&
+    sameLiveEntry(groupActiveTab(state.groups[0]).location, groupActiveTab(state.groups[1]).location)
+  ) {
+    throw new Error("Two groups cannot show the same entry");
+  }
   if (!groupIds.has(state.activeGroupId)) {
     throw new Error(`Active tab group "${state.activeGroupId}" does not exist`);
   }
@@ -520,6 +614,95 @@ export function assertTabsInvariants(state: ShellTabsState): void {
 // ---------------------------------------------------------------------------
 // Internal
 // ---------------------------------------------------------------------------
+
+function validSplitRatio(value: unknown): value is number {
+  return isFiniteNumber(value) && value > 0 && value < 1;
+}
+
+function withoutTab(group: ShellTabGroup, index: number): ShellTabGroup | null {
+  if (group.tabs.length === 1) return null;
+  const tabs = group.tabs.filter((_, i) => i !== index);
+  const activeTabId =
+    group.activeTabId === group.tabs[index].id ? (tabs[index] ?? tabs[index - 1]).id : group.activeTabId;
+  return { ...group, tabs, activeTabId };
+}
+
+function removeTab(state: ShellTabsState, group: ShellTabGroup, index: number, now?: number): ShellTabsState {
+  const remaining = withoutTab(group, index);
+  const groups = remaining
+    ? replaceGroup(state, remaining).groups
+    : state.groups.filter((candidate) => candidate.id !== group.id);
+  return finishRemoval(state, groups, state.closed, now);
+}
+
+function finishRemoval(
+  state: ShellTabsState,
+  groups: ShellTabGroup[],
+  closed: ShellTab[],
+  now?: number,
+): ShellTabsState {
+  const activeGroupId = groups.some((group) => group.id === state.activeGroupId) ? state.activeGroupId : groups[0].id;
+  const next = resolveExposedEntry({ ...state, groups, activeGroupId, closed }, state);
+  if (now === undefined || activeTab(next).id === activeTab(state).id) return next;
+  return activateTab(next, activeTab(next).id, now);
+}
+
+/**
+ * A close or prune must remove its targets even if that exposes a duplicate.
+ * Keep the existing editor, or the focused one on startup or if both changed.
+ * Prefer another neighbour. If every remaining tab conflicts, keep them inactive
+ * behind Home so neither the tabs nor the split are lost.
+ */
+function resolveExposedEntry(state: ShellTabsState, previous?: ShellTabsState): ShellTabsState {
+  if (state.groups.length !== 2) return state;
+  const focused = activeGroup(state);
+  const other = conflictingEntryGroup(state, focused.id, groupActiveTab(focused).location);
+  if (!other) return state;
+  const otherKept = previous?.groups.some((group) => group.id === other.id && group.activeTabId === other.activeTabId);
+  const affected = otherKept ? focused : other;
+  const location = groupActiveTab(affected).location;
+  const alternative = keptNeighbour(
+    affected.tabs,
+    affected.activeTabId,
+    (tab) => !sameLiveEntry(location, tab.location),
+  );
+  if (alternative) return replaceGroup(state, { ...affected, activeTabId: alternative.id });
+
+  const id = fallbackHomeId(state);
+  const home = buildTab({ id, location: { kind: "home" }, title: "Home", icon: { kind: "home" } }, 0);
+  // Only a conflicting persisted split can already be full after removal.
+  const kept = affected.tabs.slice(0, TAB_GROUP_LIMIT - 1);
+  const closed = pushClosed(state.closed, affected.tabs.slice(kept.length));
+  return replaceGroup({ ...state, closed }, { ...affected, activeTabId: id, tabs: [...kept, home] });
+}
+
+// Tab ids double as native plugin instance ids. Keep the reducer deterministic
+// and use a hex-only namespace distinct from the shell's random UUIDs.
+function fallbackHomeId(state: ShellTabsState): string {
+  let n = 0;
+  let id: string;
+  do {
+    id = "daea-" + (n++).toString(16);
+  } while (findTab(state, id) || state.closed.some((tab) => tab.id === id));
+  return id;
+}
+
+function repairLegacyHomeIds(state: ShellTabsState) {
+  // The parser owns these fresh tab objects. Old Home tabs can already
+  // contain a plugin location or be waiting in the reopen stack.
+  for (const group of state.groups) {
+    for (const tab of group.tabs) {
+      if (!/^home(?:-\d+)?$/.test(tab.id)) continue;
+      const id = fallbackHomeId(state);
+      if (group.activeTabId === tab.id) group.activeTabId = id;
+      tab.id = id;
+    }
+  }
+  for (const tab of state.closed) {
+    if (/^home(?:-\d+)?$/.test(tab.id)) tab.id = fallbackHomeId(state);
+  }
+  return state;
+}
 
 function buildTab(tab: NewTab, lastActiveAt: number): ShellTab {
   return {
@@ -699,7 +882,6 @@ function parseGroupTabs(rawTabs: unknown, acceptedTabIds: Set<string>): ShellTab
   const tabs: ShellTab[] = [];
   if (!Array.isArray(rawTabs)) return tabs;
   for (const raw of rawTabs) {
-    if (tabs.length >= TAB_GROUP_LIMIT) break;
     const tab = parseTab(raw);
     if (!tab || acceptedTabIds.has(tab.id)) continue;
     acceptedTabIds.add(tab.id);
@@ -713,7 +895,11 @@ function partitionPinned(tabs: ShellTab[]): ShellTab[] {
 }
 
 function parseStateValue(value: unknown): ShellTabsState | null {
-  if (!isPlainObject(value) || value.version !== TABS_STATE_VERSION || !Array.isArray(value.groups)) {
+  if (
+    !isPlainObject(value) ||
+    (value.version !== 1 && value.version !== TABS_STATE_VERSION) ||
+    !Array.isArray(value.groups)
+  ) {
     return null;
   }
 
@@ -723,9 +909,10 @@ function parseStateValue(value: unknown): ShellTabsState | null {
   const groups: ShellTabGroup[] = [];
 
   for (const rawGroup of value.groups) {
+    if (groups.length === 2) break;
     if (!isPlainObject(rawGroup)) continue;
     const id = rawGroup.id;
-    if (typeof id !== "string" || groupIds.has(id)) continue;
+    if (!isNonEmptyString(id) || groupIds.has(id)) continue;
     const tabs = parseGroupTabs(rawGroup.tabs, openTabIds);
     if (tabs.length === 0) continue;
     groupIds.add(id);
@@ -743,7 +930,7 @@ function parseStateValue(value: unknown): ShellTabsState | null {
       ? rawActiveGroup
       : groups[0].id;
 
-  const closed: ShellTab[] = [];
+  let closed: ShellTab[] = [];
   if (Array.isArray(value.closed)) {
     for (const raw of value.closed) {
       const tab = parseTab(raw);
@@ -751,10 +938,34 @@ function parseStateValue(value: unknown): ShellTabsState | null {
     }
   }
 
-  return {
-    version: TABS_STATE_VERSION,
-    groups,
-    activeGroupId,
-    closed: closed.slice(-CLOSED_TAB_LIMIT),
-  };
+  // v1 only displayed a single strip. Preserve its focused tab even for a legacy
+  // payload with more than one group, and keep extra tabs in the same strip.
+  if (value.version === 1 && groups.length > 1) {
+    const focused = groups.find((group) => group.id === activeGroupId)!;
+    const extra = groups.filter((group) => group !== focused).flatMap((group) => group.tabs);
+    const tabs = partitionPinned([...focused.tabs, ...extra]);
+    groups.splice(0, groups.length, { ...focused, tabs });
+  }
+  // Older releases allowed oversized strips. Keep the active tab and
+  // recover displaced tabs through Reopen, including their pins and history.
+  for (const group of groups) {
+    if (group.tabs.length <= TAB_GROUP_LIMIT) continue;
+    const overflow = group.tabs.splice(TAB_GROUP_LIMIT);
+    const activeIndex = overflow.findIndex((tab) => tab.id === group.activeTabId);
+    if (activeIndex !== -1) {
+      const [active] = overflow.splice(activeIndex, 1);
+      overflow.push(group.tabs.pop()!);
+      group.tabs.push(active);
+    }
+    closed = pushClosed(closed, overflow);
+  }
+  return resolveExposedEntry(
+    repairLegacyHomeIds({
+      version: TABS_STATE_VERSION,
+      groups,
+      activeGroupId,
+      splitRatio: value.version === 2 && validSplitRatio(value.splitRatio) ? value.splitRatio : DEFAULT_SPLIT_RATIO,
+      closed: closed.slice(-CLOSED_TAB_LIMIT),
+    }),
+  );
 }

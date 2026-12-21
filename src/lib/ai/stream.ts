@@ -25,12 +25,10 @@ export function reduceTextGenerationEvent(
       progressMessage: localizeUi("Writing proposal…"),
     };
   }
-  if (
-    event.phase === "completed" ||
-    event.phase === "cancelled" ||
-    event.phase === "deadline_exceeded" ||
-    event.phase === "failed"
-  ) {
+  if (event.phase === "cancelled" || event.phase === "failed") {
+    return { streamText: "", proposal: "", progressMessage: "" };
+  }
+  if (event.phase === "completed" || event.phase === "deadline_exceeded") {
     const proposal = fullerOutput(state.streamText, event.output);
     return {
       streamText: state.streamText,

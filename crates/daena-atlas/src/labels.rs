@@ -11,8 +11,8 @@ const GLYPH_HEIGHT: i32 = 8;
 const MAX_LABELS: usize = 256;
 const FONT_ID: &str = "daena-atlas-bitmap-5x7";
 
-/// Apache-2.0 original 5×7 glyphs. Rows are 5-bit LSB-left.
-const GLYPHS: [(u8, [u8; 7]); 37] = [
+/// Apache-2.0 original 5×7 glyphs. The high bit of each five-bit row is the left pixel.
+const GLYPHS: [(u8, [u8; 7]); 69] = [
     (b' ', [0, 0, 0, 0, 0, 0, 0]),
     (b'-', [0, 0, 0, 0x1F, 0, 0, 0]),
     (b'0', [0x0E, 0x11, 0x13, 0x15, 0x19, 0x11, 0x0E]),
@@ -44,6 +44,38 @@ const GLYPHS: [(u8, [u8; 7]); 37] = [
     (b'T', [0x1F, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04]),
     (b'U', [0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E]),
     (b'Y', [0x11, 0x11, 0x0A, 0x04, 0x04, 0x04, 0x04]),
+    (b'J', [7, 2, 2, 2, 2, 18, 12]),
+    (b'K', [17, 18, 20, 24, 20, 18, 17]),
+    (b'Q', [14, 17, 17, 17, 21, 18, 13]),
+    (b'V', [17, 17, 17, 17, 17, 10, 4]),
+    (b'W', [17, 17, 17, 21, 21, 21, 10]),
+    (b'X', [17, 17, 10, 4, 10, 17, 17]),
+    (b'Z', [31, 1, 2, 4, 8, 16, 31]),
+    (b'?', [14, 17, 1, 2, 4, 0, 4]),
+    (b'.', [0, 0, 0, 0, 0, 0, 4]),
+    (b',', [0, 0, 0, 0, 0, 4, 8]),
+    (b'\'', [4, 4, 8, 0, 0, 0, 0]),
+    (b'/', [1, 1, 2, 4, 8, 16, 16]),
+    (b'b', [16, 16, 30, 17, 17, 17, 30]),
+    (b'c', [0, 0, 14, 16, 16, 16, 14]),
+    (b'd', [1, 1, 15, 17, 17, 17, 15]),
+    (b'f', [6, 8, 28, 8, 8, 8, 8]),
+    (b'g', [0, 0, 15, 17, 15, 1, 14]),
+    (b'h', [16, 16, 30, 17, 17, 17, 17]),
+    (b'j', [2, 0, 2, 2, 2, 18, 12]),
+    (b'k', [16, 16, 18, 20, 24, 20, 18]),
+    (b'l', [12, 4, 4, 4, 4, 4, 14]),
+    (b'm', [0, 0, 26, 21, 21, 17, 17]),
+    (b'p', [0, 0, 30, 17, 30, 16, 16]),
+    (b'q', [0, 0, 15, 17, 15, 1, 1]),
+    (b's', [0, 0, 15, 16, 14, 1, 30]),
+    (b't', [8, 8, 28, 8, 8, 8, 6]),
+    (b'u', [0, 0, 17, 17, 17, 19, 13]),
+    (b'v', [0, 0, 17, 17, 17, 10, 4]),
+    (b'w', [0, 0, 17, 17, 21, 21, 10]),
+    (b'x', [0, 0, 17, 10, 4, 10, 17]),
+    (b'y', [0, 0, 17, 17, 15, 1, 14]),
+    (b'z', [0, 0, 31, 2, 4, 8, 31]),
     (b'a', [0, 0, 0x0E, 0x01, 0x0F, 0x11, 0x0F]),
     (b'e', [0, 0, 0x0E, 0x11, 0x1F, 0x10, 0x0E]),
     (b'i', [0x04, 0, 0x0C, 0x04, 0x04, 0x04, 0x0E]),
@@ -217,7 +249,7 @@ fn blit_text(
         let x0 = origin_x + index as i32 * GLYPH_WIDTH;
         for (row, bits) in glyph.iter().enumerate() {
             for col in 0..5 {
-                if bits & (1 << col) != 0 {
+                if bits & (16 >> col) != 0 {
                     crate::overlay::put_pixel(
                         buffer,
                         width,
@@ -233,14 +265,8 @@ fn blit_text(
     }
 }
 
-fn glyph_for(ch: char) -> [u8; 7] {
-    let key = if ch.is_ascii_lowercase() && !matches!(ch, 'a' | 'e' | 'i' | 'n' | 'o' | 'r') {
-        ch.to_ascii_uppercase() as u8
-    } else if ch.is_ascii() {
-        ch as u8
-    } else {
-        b'?'
-    };
+pub(crate) fn glyph_for(ch: char) -> [u8; 7] {
+    let key = if ch.is_ascii() { ch as u8 } else { b'?' };
     GLYPHS
         .iter()
         .find(|(ch, _)| *ch == key)

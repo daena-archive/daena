@@ -1,9 +1,23 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import { stripTypeScriptTypes } from "node:module";
+import vm from "node:vm";
 
 // Source checks for the shell side of the isolated Writing webview (docs/plans/writing-isolation.md, slice 3b).
-// The guarded paths are not exported from the route, so these read src/routes/+page.svelte and check its order.
+// The guarded paths are not exported from the route, so these check the route, its location view and the store.
 const page = fs.readFileSync("src/routes/+page.svelte", "utf8");
+const locationView = fs.readFileSync("src/lib/location/LocationView.svelte", "utf8");
+// The per-location functions (selection, save, autosave) live in the location store; the page reaches them as `loc.<name>`.
+const store = fs.readFileSync("src/lib/location/location-store.svelte.ts", "utf8");
+
+/** The source of a store method (or arrow-function property): its declaration to the brace that closes it. */
+function storeMethodBody(name) {
+  const match = new RegExp(`\\n  (?:async )?${name}\\(|\\n  ${name} = (?:async )?\\(`).exec(store);
+  assert.ok(match, `${name} is declared in the location store`);
+  const end = store.slice(match.index + 1).search(/\n {2}\};?\n/);
+  assert.ok(end > 0, `${name} closes`);
+  return store.slice(match.index, match.index + 1 + end);
+}
 
 /** The source of a top-level function, from its declaration to the brace that closes it at column 0. */
 function functionBody(name) {
@@ -15,99 +29,226 @@ function functionBody(name) {
 }
 
 /** The source between two markers, for blocks that are not top-level functions. */
-function between(from, to) {
-  const start = page.indexOf(from);
+function betweenIn(source, from, to) {
+  const start = source.indexOf(from);
   assert.ok(start >= 0, `${from} exists`);
-  const end = page.indexOf(to, start + from.length);
+  const end = source.indexOf(to, start + from.length);
   assert.ok(end > start, `${to} follows ${from}`);
-  return page.slice(start, end);
+  return source.slice(start, end);
+}
+function between(from, to) {
+  return betweenIn(page, from, to);
 }
 
 // Every path that hides or unmounts the Writing webview, or changes its entry, saves through flushAutoSave first.
 // Each entry names the first statement that navigates, which must come after the flush.
+const groups = fs.readFileSync("src/lib/location/location-groups.ts", "utf8");
 const flushesBeforeNavigating = [
-  ["toggleWorkbenchPane", /workbenchPaneVisibility = \{/],
-  ["navigateShellHistory", /shellNavigationBusy = true/],
+  ["toggleWorkbenchPane", /this\.workbenchPaneVisibility = \{/, "store"],
+  ["navigateShellHistory", /locations\.release\(loc\)/],
   ["switchToTab", /activateTab\(/],
-  ["openInNewTab", /openTab\(/],
+  ["openInNewTab", /await navigate\(loc\)/],
   ["closeShellTab", /applyTabsChange\(/],
-  ["applyTabsChange", /change\(snapshotActiveTab\(\)\)/],
   ["createWithOption", /entities\.create\(/],
   ["openTreePerson", /leavePluginView\(\)/],
-  ["openPluginView", /leavePluginView\(\)|openHostView\(|dismissSettings\(\)/],
-  ["switchSection", /dismissSettings\(\)|section = next/],
-  ["switchWritingView", /writingView = resolved/],
-  ["switchTimelineView", /timelineView = resolved/],
-  ["switchHousesView", /housesView = resolved/],
-  ["switchLanguagePane", /requestLanguagePane\(next\)/],
-  ["openProjectHome", /projectHomeOpen = true/],
+  ["openPluginView", /leavePluginView\(\)|openHostView\(|dismissSettings\(\)/, "store"],
+  ["switchSection", /dismissSettings\(\)|section = next/, "store"],
+  ["switchWritingView", /writingView = resolved/, "store"],
+  ["switchTimelineView", /timelineView = resolved/, "store"],
+  ["switchHousesView", /housesView = resolved/, "store"],
+  ["switchLanguagePane", /requestLanguagePane\(next\)/, "store"],
+  ["openProjectHome", /projectHomeOpen = true/, "store"],
   ["openSettings", /showSettings = true/],
   ["openProjectCenter", /showSettings = true/],
-  ["selectSearchResult", /leavePluginView\(\)|section = nextSection/],
-  ["selectEntity", /selected = entity;/],
+  ["selectSearchResult", /leavePluginView\(\)|section = nextSection/, "store"],
+  ["selectEntity", /this\.selected = entity;/, "store"],
   // activateBreadcrumb is gone: the breadcrumb no longer navigates (tabs slice 3).
-  ["reconcileWorkspaceSection", /leavePluginView\(\)/],
+  ["reconcileWorkspaceSection", /leavePluginView\(\)/, "store"],
   ["openHouseTree", /leavePluginView\(\)/],
-  ["openLoreLibrary", /dismissSettings\(\)|leavePluginView\(\)/],
-  ["openLoreWiki", /leavePluginView\(\)/],
-  ["closeLoreWiki", /loreWikiOpen = false/],
-  ["closeProjectionView", /sandboxView = null/],
-  ["closePluginView", /leavePluginView\(\)/],
-  ["openProjection", /leavePluginView\(\)/],
-  ["createMap", /leavePluginView\(\)/],
-  ["ensureMapEditorOpen", /selected = map;/],
-  ["archiveEntity", /clearSelection\(\)|entities\.delete\(/],
+  ["openLoreLibrary", /dismissSettings\(\)|leavePluginView\(\)/, "store"],
+  ["openLoreWiki", /leavePluginView\(\)/, "store"],
+  ["closeLoreWiki", /loreWikiOpen = false/, "store"],
+  ["closeProjectionView", /sandboxView = null/, "store"],
+  ["closePluginView", /leavePluginView\(\)/, "store"],
+  ["openProjection", /leavePluginView\(\)/, "store"],
+  ["createMap", /leavePluginView\(\)/, "store"],
+  ["ensureMapEditorOpen", /this\.selected = map;/, "store"],
   ["openExternalImport", /showExternalImport = true/],
   ["seedExample", /clearSelection\(\)/],
   ["openEntityEditDialog", /selectEntity\(target\)|getEntity\(target\.id\)/],
-  ["openRecentProject", /leavePluginView\(\{ closeWebviews: true \}\)/],
-  ["closeProject", /leavePluginView\(\{ closeWebviews: true \}\)/],
-  ["pickAndOpenProject", /leavePluginView\(\{ closeWebviews: true \}\)/],
-  ["importPortableCheckpoint", /leavePluginView\(\{ closeWebviews: true \}\)/],
-  ["restoreRecoveryBackup", /leavePluginView\(\{ closeWebviews: true \}\)/],
 ];
-for (const [name, navigates] of flushesBeforeNavigating) {
-  const body = functionBody(name);
+for (const [name, navigates, owner] of flushesBeforeNavigating) {
+  const body = owner === "store" ? storeMethodBody(name) : functionBody(name);
   const step = body.search(navigates);
   assert.ok(step >= 0, `${name} still navigates where its check expects (${navigates})`);
+  if (name === "openInNewTab" || name === "navigateShellHistory") {
+    const isNew = name === "openInNewTab";
+    const guard = body.indexOf(
+      isNew ? "await locations.openNewTab(loc, id, options," : "await locations.navigate(loc, entityId,",
+    );
+    assert.ok(guard >= 0 && guard < step, name + " guards the initiating store first");
+    const navigation = betweenIn(groups, "async navigate<T>(", "\n  }\n");
+    assert.match(navigation, /await this\.guard\(\[store\]\)[\s\S]*?this\.withTargets\(targets, run\)/);
+    if (isNew) {
+      const open = betweenIn(groups, "async openNewTab(", "\n  }\n");
+      assert.match(
+        open,
+        /this\.navigate\(store, options\.entityId,[\s\S]*?openTab\([\s\S]*?await this\.commit\(initial, next, \[store\]\)/,
+      );
+      assert.match(
+        locationView,
+        /onOpenEntityInNewTab=[\s\S]*?navigation\.openInNewTab\([\s\S]*?store\.openLoreWiki\(id\);[\s\S]*?\{ entityId: id, destination: "wiki", group: intent === "side" \? "other" : "same" \},\s*loc/,
+      );
+      assert.match(
+        functionBody("openEntityWithIntent"),
+        /openInNewTab\([\s\S]*?\{ entityId: entity\.id \}, loc\)/,
+        "row actions pass the target through the post-save ownership check",
+      );
+      assert.match(
+        functionBody("selectQuickOpenItem"),
+        /openInNewTab\(\s*run,\s*\{ dedupe: !workspaceDestination, entityId, destination, group: intent === "side" \? "other" : "same" \},\s*loc,?\s*\)/,
+      );
+    }
+    continue;
+  }
   if (body.includes("flushAutoSave()")) {
     const flush = body.indexOf("flushAutoSave()");
     assert.ok(flush < step, `${name} saves before it navigates`);
     continue;
   }
-  // closeShellTab delegates to applyTabsChange, which saves before it changes the active tab.
   assert.match(body, /applyTabsChange\(/, `${name} saves through applyTabsChange`);
-  const delegated = functionBody("applyTabsChange");
-  const flush = delegated.indexOf("flushAutoSave()");
-  const delegatedStep = delegated.search(/change\(snapshotActiveTab\(\)\)/);
-  assert.ok(flush >= 0 && delegatedStep >= 0 && flush < delegatedStep, `${name} saves before it navigates`);
+  assert.match(functionBody("applyTabsChange"), /await locations\.apply\(change\)/);
+  assert.match(
+    groups,
+    /if \(!alreadyConfirmed && \(await this\.guard\(departing\)\)\) return false;[\s\S]*await this\.commit\(initial, next, departing\)/,
+  );
+  const commit = betweenIn(groups, "private async commit(", "\n  }\n");
+  assert.match(commit, /this\.withConfirmedWebviews\(\s*native,[\s\S]*this\.installAfterRelease\(/);
+  assert.match(
+    betweenIn(groups, "async withConfirmedWebviews(", "\n  }\n"),
+    /store\.webviewFrozen = true;[\s\S]*await this\.finishNativeEdits\(native\)[\s\S]*return await run\(\)[\s\S]*finally[\s\S]*store\.webviewFrozen = false;/,
+  );
+  assert.match(
+    betweenIn(groups, "private async installAfterRelease(", "\n  }\n"),
+    /await this\.release\(store\)[\s\S]*?!this\.draftsClean\(departing\)[\s\S]*?this\.installWithCurrentHistory\(initial, next\)/,
+  );
+  assert.match(betweenIn(groups, "private installWithCurrentHistory(", "\n  }\n"), /this\.install\(next\)/);
+  assert.match(groups, /if \(!\(await store\.flushAutoSave\(\)\)\) return "save"/);
 }
+
+assert.match(functionBody("archiveEntity"), /await locations\.withArchiveGuard\([\s\S]*commitArchive\(/);
+assert.match(locationView, /inert=\{loc\.archivingEntityId !== null\}/);
+assert.match(locationView, /editable=\{loc\.archivingEntityId === null/);
+assert.match(
+  functionBody("commitArchive"),
+  /locations\.draftsClean\(\[loc\]\)[\s\S]*entities\.delete\([\s\S]*refreshAfterEntityMutation\(/,
+);
+
+// Run the route callbacks with controlled IPC completion. A request that
+// started before Back must also recheck ownership when its read resolves.
+{
+  const entity = { id: "a", name: "Alpha", revision: "1", entity_type: "person" };
+  const read = Promise.withResolvers();
+  const started = Promise.withResolvers();
+  const save = Promise.withResolvers();
+  const loc = {
+    selected: entity,
+    flushAutoSave: async () => true,
+    entityMutation: { reset() {}, run: () => save.promise },
+    clearSavedMutationTimer() {},
+    loadSelectedState: () => assert.fail("a stale save cannot reload the new selection"),
+  };
+  let focusCount = 0;
+  class Trigger {
+    focus() {
+      focusCount++;
+    }
+  }
+  const context = {
+    HTMLElement: Trigger,
+    document: { activeElement: new Trigger() },
+    tick: async () => {},
+    projectDiagnostics: [],
+    shellNavigationBusy: true,
+    projectTransitionBusy: false,
+    entityEditDialog: null,
+    locations: { tab: () => ({ id: "tab" }), owner: () => ({}), redirectEntry: () => false },
+    project: {
+      getEntity: () => {
+        started.resolve();
+        return read.promise;
+      },
+    },
+    entities: [entity],
+    setTimeout() {},
+    upsertEntityInCache() {},
+    refreshAfterEntityMutation: async () => {},
+  };
+  const source = ["openEntityEditDialog", "saveEntityEditDialog", "closeEntityEditDialog"]
+    .map((name) => functionBody(name) + "\n}")
+    .join("\n");
+  vm.runInNewContext(stripTypeScriptTypes(source), context);
+  await context.openEntityEditDialog(entity, loc);
+  assert.equal(context.entityEditDialog, null, "Back already in progress");
+  context.shellNavigationBusy = false;
+  const opening = context.openEntityEditDialog(entity, loc);
+  await started.promise;
+  context.shellNavigationBusy = true;
+  read.resolve(entity);
+  await opening;
+  assert.equal(context.entityEditDialog, null, "Back started during the lookup");
+  context.shellNavigationBusy = false;
+  await context.openEntityEditDialog(entity, loc);
+  context.closeEntityEditDialog();
+  await context.tick();
+  assert.equal(focusCount, 1, "cancelling Edit identity restores the header trigger");
+  await context.openEntityEditDialog(entity, loc);
+  const original = context.entityEditDialog;
+  original.name = "Renamed";
+  const saving = context.saveEntityEditDialog();
+  assert.equal(original.busy, true);
+  loc.selected = { ...entity, id: "b" };
+  save.resolve({ ok: true, value: { ...entity, name: "Renamed" } });
+  await saving;
+  assert.equal(original.busy, false);
+  assert.equal(context.entityEditDialog, null);
+  assert.equal(loc.selected.id, "b");
+  assert.equal(focusCount, 1, "a stale dialog cannot take focus from the next entry");
+}
+assert.match(functionBody("toggleModule"), /await disableModule\(id\)/);
+assert.match(functionBody("togglePluginEnabled"), /await disableModule\(plugin\.id\)/);
+assert.match(
+  functionBody("disableModule"),
+  /await store\.flushAutoSave\(\)[\s\S]*locations\.withConfirmedWebviews\(\s*affected,[\s\S]*await project\.disableModule\(id\)/,
+);
 
 // These reach a navigation through a function that saves first, so they only need to call it.
 const navigatesThroughGuardedPath = [
   ["openEntityById", /selectSearchResult\(target\)[\s\S]*selectEntity\(target\)/],
   ["selectQuickOpenItem", /selectSearchResult\(matchedEntity\)[\s\S]*openProjectHome\(\)/],
-  ["archiveSelected", /archiveEntity\(selected/],
-  ["openSelectedMapEditor", /openPluginView\(mapsView\)/],
-  ["confirmWritingArchive", /archiveSelected\(\)/],
+  ["archiveSelected", /archiveEntity\(\s*loc\.selected/],
+  ["openSelectedMapEditor", /openPluginView\(mapsView\)/, "store"],
+  ["confirmWritingArchive", /archiveSelected\(loc\)/],
 ];
-for (const [name, through] of navigatesThroughGuardedPath) {
-  assert.match(functionBody(name), through, `${name} goes through a path that saves first`);
+for (const [name, through, owner] of navigatesThroughGuardedPath) {
+  const body = owner === "store" ? storeMethodBody(name) : functionBody(name);
+  assert.match(body, through, `${name} goes through a path that saves first`);
 }
 
 // The maps navigation listener and the window close handshake save before they leave.
 {
-  const mapsListener = between(
-    'listen<{ mapEntityId: string; linkId?: string }>("maps-navigation"',
-    "let unlistenMapsState",
-  );
-  assert.ok(
-    mapsListener.indexOf("flushAutoSave()") < mapsListener.indexOf("leavePluginView()"),
-    "maps navigation saves first",
-  );
+  const mapsNavigation = storeMethodBody("handleMapsNavigation");
+  assert.match(mapsNavigation, /await this\.ensureMapEditorOpen\(payload\.mapEntityId\)/);
+  const opening = storeMethodBody("ensureMapEditorOpen");
+  const flush = opening.indexOf("await this.flushAutoSave()");
+  assert.ok(flush >= 0 && flush < opening.indexOf("await this.releasePluginView()"), "save before teardown");
+  assert.ok(flush < opening.indexOf("this.selected = map"), "save before replacing the entry");
   const closeRequested = between(".onCloseRequested(async (event) => {", ".then((cleanup) => {");
+  assert.match(closeRequested, /await prepareProjectClose\(\)/);
+  const prepare = functionBody("prepareProjectClose");
   assert.ok(
-    closeRequested.indexOf("flushAutoSave()") < closeRequested.indexOf("leavePluginView({ closeWebviews: true })"),
+    prepare.includes("await locations.guard()") &&
+      prepare.indexOf("await locations.guard()") < prepare.indexOf("await closeNativePluginWebviews()"),
     "closing the window saves first",
   );
 }
@@ -115,8 +256,8 @@ for (const [name, through] of navigatesThroughGuardedPath) {
 // Hiding the content column, and every other place the webview leaves the screen, is covered above. Toggling the
 // content column is the one that needs a flush of its own: it used to ask only the Language webview.
 assert.match(
-  functionBody("toggleWorkbenchPane"),
-  /pane === "content" && workbenchPaneVisibility\.content\)\s*\{\s*if \(!\(await flushAutoSave\(\)\)\) return;/,
+  storeMethodBody("toggleWorkbenchPane"),
+  /pane === "content" && this\.workbenchPaneVisibility\.content\)\s*\{\s*if \(!\(await this\.flushAutoSave\(\)\)\) return;/,
 );
 
 // Writing's full screen is the webview's own. It must not be part of the overlay that hides every embedded webview.
@@ -124,8 +265,8 @@ assert.match(
   const modal = between("const modalOverlayOpen = $derived(", "\n);");
   assert.doesNotMatch(modal, /writingFullscreen/, "the webview's full screen does not hide the webviews");
   assert.match(modal, /editorFullscreen \|\|/, "the shell editor's full screen still does");
-  assert.match(page, /let writingFullscreen = \$state\(false\);/);
-  assert.match(page, /const writingFullscreenShown = \$derived\(writingWebviewShown && writingFullscreen\);/);
+  assert.match(store, /writingFullscreen = \$state\(false\);/);
+  assert.match(page, /const writingFullscreenShown = \$derived\(writingWebviewShown && loc\.writingFullscreen\);/);
   assert.match(page, /class:writing-fullscreen=\{writingFullscreenShown\}/);
   assert.match(workspaceStyle(), /writingFullscreenShown\) return "grid-template-columns: minmax\(0, 1fr\)"/);
 }
@@ -136,33 +277,38 @@ function workspaceStyle() {
 
 // The full screen ends with the selection, with navigation out of the pane, and with Escape in the shell.
 {
-  const reset = between("$effect(() => {\n  void selected?.id;", "/**\n * Runs a shell shortcut.");
-  assert.match(reset, /void writingWebviewShown;/, "leaving the Writing pane ends the full screen");
-  assert.match(reset, /untrack\(\(\) => exitWritingFullscreen\(\)\)/);
-  assert.match(functionBody("exitWritingFullscreen"), /writingFullscreenMessage\(false\)/, "the webview is told");
-  const escape = between("const handleWritingFullscreenKey", 'window.addEventListener("resize"');
-  assert.match(escape, /event\.key === "Escape"\)\s*exitWritingFullscreen\(\)/);
-  const mount = between("function trackWritingMount()", "async function postWritingMessage(");
-  assert.match(mount, /writingFullscreen = false;/, "unmounting resets the full screen");
-  const ready = between('    case "ready":\n      if (!writingWebview.mounted) return;', '    case "draft":');
+  const reset = betweenIn(store, "void this.selected?.id;", "untrack(() => this.exitWritingFullscreen())");
+  assert.match(reset, /void this\.ctx\.writingWebviewShown;/, "leaving the Writing pane ends the full screen");
+  assert.match(store, /untrack\(\(\) => this\.exitWritingFullscreen\(\)\)/);
+  assert.match(storeMethodBody("exitWritingFullscreen"), /endWritingFullscreen\(\)/, "the shell ends the full screen");
+  assert.match(
+    storeMethodBody("endWritingFullscreen"),
+    /writingFullscreenMessage\(false\), instance\)/,
+    "the instance that was fullscreen is told, not the tab that is shown by then",
+  );
+  const escape = between("const handleWritingFullscreenKey", 'window.addEventListener("beforeunload"');
+  assert.match(escape, /event\.key === "Escape"\)\s*loc\.exitWritingFullscreen\(\)/);
+  const mount = betweenIn(store, "trackWritingMount = () => {", "return () => {");
+  assert.match(mount, /endWritingFullscreen\(\);/, "unmounting and switching instances end the full screen");
+  const ready = betweenIn(store, 'case "ready":\n        if (!this.writingWebview.mounted) return;', 'case "draft":');
   assert.match(ready, /writingFullscreen = false;/, "a restarted webview starts out of full screen");
-  const stateEvent = functionBody("handleWritingStateEvent");
+  const stateEvent = storeMethodBody("handleWritingStateEvent");
   assert.match(
     stateEvent,
-    /case "fullscreen":[\s\S]*event\.entityId === selected\?\.id\)\s*writingFullscreen = event\.on;/,
+    /case "fullscreen":[\s\S]*event\.entityId === this\.selected\?\.id\) \{\s*this\.writingFullscreen = event\.on;\s*this\.writingFullscreenInstance = event\.on \? this\.ctx\.shownWebviewInstance : null;/,
   );
 }
 
 // Rename and archive from the webview: the shell checks the entry is the selection before it acts.
 {
-  const stateEvent = functionBody("handleWritingStateEvent");
+  const stateEvent = storeMethodBody("handleWritingStateEvent");
   assert.match(
     stateEvent,
-    /case "request-rename":\s*if \(writingWebview\.mounted && selected && event\.entityId === selected\.id\) void openEntityEditDialog\(selected\);/,
+    /case "request-rename":\s*if \(this\.writingWebview\.mounted && this\.selected && event\.entityId === this\.selected\.id\)\s*void this\.ctx\.openEntityEditDialog\(this\.selected\);/,
   );
   assert.match(
     stateEvent,
-    /case "request-archive":\s*if \(writingWebview\.mounted\) void confirmWritingArchive\(event\.entityId\);/,
+    /case "request-archive":\s*if \(this\.writingWebview\.mounted\) void this\.ctx\.confirmWritingArchive\(event\.entityId\);/,
   );
   const archive = functionBody("confirmWritingArchive");
   assert.match(archive, /target\.id !== entityId/, "archive needs the entry to be the selection");
@@ -173,24 +319,36 @@ function workspaceStyle() {
   );
   assert.match(
     archive,
-    /selected\?\.id !== entityId\) return;\s*await archiveSelected\(\)/,
+    /loc\.selected\?\.id !== entityId\) return;\s*await archiveSelected\(loc\)/,
     "checked again after the dialog",
   );
 }
 
 // Shortcuts from the webview run the shell's own handlers, and the window listeners share them.
 {
-  const stateEvent = functionBody("handleWritingStateEvent");
-  assert.match(stateEvent, /case "shortcut":\s*if \(writingWebview\.mounted\) runShellShortcut\(event\.shortcut\);/);
+  const stateEvent = storeMethodBody("handleWritingStateEvent");
+  assert.match(
+    stateEvent,
+    /case "shortcut":\s*if \(this\.writingWebview\.mounted\) this\.ctx\.runShellShortcut\(event\.shortcut\);/,
+  );
   const run = functionBody("runShellShortcut");
   // Create is the fall-through: every other shortcut is named, and anything else opens the gallery.
   for (const shortcut of ["history-back", "history-forward", "quick-open"]) {
     assert.match(run, new RegExp(`"${shortcut}"`), `${shortcut} is mapped`);
   }
   assert.match(run, /navigateShellHistory\("back"\)/);
+  assert.match(
+    functionBody("navigateShellHistory"),
+    /if \(modalOverlayOpen \|\| shellNavigationBusy\) return;[\s\S]*shellHistoryBack/,
+    "forwarded history cannot navigate underneath a modal",
+  );
   assert.match(run, /openCreationMenu\(\)/);
-  const onMount = between("const handleHistoryKey = (event: KeyboardEvent) => {", "const handleWorkbenchResize");
+  const onMount = between(
+    "const handleHistoryKey = (event: KeyboardEvent) => {",
+    'window.addEventListener("beforeunload"',
+  );
   assert.match(onMount, /runShellShortcut\(event\.key === "ArrowLeft" \? "history-back" : "history-forward"\)/);
+  assert.match(onMount, /if \(!ready \|\| modalOverlayOpen \|\| !event\.altKey/, "modal controls keep Alt+Arrow keys");
   assert.match(onMount, /runShellShortcut\("quick-open"\)/);
   assert.match(onMount, /runShellShortcut\("create"\)/);
 }
@@ -198,19 +356,20 @@ function workspaceStyle() {
 // The webview's notices sit above its slot in normal flow, and the shell's own copies are left out while it shows.
 {
   assert.match(
-    page,
+    locationView,
     /\{#if projectDiagnostics\.length && !writingWebviewShown\}/,
     "the top banner is left to the webview",
   );
   assert.match(page, /\{#if error && !writingWebviewShown\}/, "the toast is left to the webview");
-  const slot = between(
+  const slot = betweenIn(
+    locationView,
     "{:else if writingWebviewShown}",
-    "{:else if workbenchPaneVisibility.content && !writingEntrySelected}",
+    "{:else if loc.workbenchPaneVisibility.content && !loc.writingEntrySelected}",
   );
   assert.match(slot, /class="writing-content"/);
   assert.match(
     slot,
-    /\{#if !writingFullscreen && \(error \|\| projectDiagnostics\.length > 0\)\}/,
+    /\{#if !loc\.writingFullscreen && \(error \|\| projectDiagnostics\.length > 0\)\}/,
     "hidden in full screen",
   );
   assert.ok(slot.indexOf("writing-notices") < slot.indexOf("writing-mount"), "the notices are above the slot");
@@ -221,53 +380,59 @@ function workspaceStyle() {
 // overlay view open): a second editor would be a second writer next to the webview's drafts.
 {
   assert.match(
-    page,
-    /const writingEntrySelected = \$derived\(section === "writing" && writingWebviewHandles\(selected\?\.entity_type\)\);/,
+    store,
+    /readonly writingEntrySelected = \$derived\(\s*this\.section === "writing" && writingWebviewHandles\(this\.selected\?\.entity_type\),?\s*\);/,
     "one derived says a webview-handled Writing entry is selected",
   );
-  const shown = between("const writingWebviewShown = $derived(", "\n);");
-  assert.match(
-    shown,
-    /^const writingWebviewShown = \$derived\(\s*writingEntrySelected &&/,
-    "shown only for such an entry",
-  );
+  const shown = functionBody("writingShownFor");
+  assert.match(page, /const writingWebviewShown = \$derived\(writingShownFor\(loc\)\)/);
+  assert.match(shown, /return\s+\(?\s*loc\.writingEntrySelected &&/, "shown only for such an entry");
   for (const gate of [
     "ready",
     "workbenchPaneVisibility.content",
-    "!projectHomeOpen",
-    "!showSettings",
-    "!hostView",
-    "!sandboxView",
-    "!loreWikiOpen",
+    "!loc.projectHomeOpen",
+    "!loc.showSettings",
+    "!loc.hostView",
+    "!loc.sandboxView",
+    "!loc.loreWikiOpen",
   ]) {
     assert.ok(shown.includes(gate), `the webview needs ${gate}`);
   }
-  assert.doesNotMatch(page, /daena:writing-webview|writingWebviewEnabled/, "no flag chooses between two editors");
+  assert.doesNotMatch(
+    page + locationView,
+    /daena:writing-webview|writingWebviewEnabled/,
+    "no flag chooses between two editors",
+  );
 
   // The content column chooses between the Language slot, the Writing slot and the shell editor (the chain starts
   // at `{#if languagePaneShown}`; its `{:else if}` branches are checked here).
-  const chain = between("{#if languagePaneShown}", "{#snippet contentPaneBody()}");
-  const branches = [...chain.matchAll(/^ {8}\{(?:#|:else )if ([^}]+)\}/gm)].map((match) => match[1]);
+  const chain = betweenIn(locationView, "{#if languagePaneShown}", "{#snippet contentPaneBody()}");
+  const branches = [...chain.matchAll(/\{:else if ([^}]+)\}/g)].map((match) => match[1]);
   assert.deepEqual(
     branches,
-    ["writingWebviewShown", "workbenchPaneVisibility.content && !writingEntrySelected"],
+    ["writingWebviewShown", "loc.workbenchPaneVisibility.content && !loc.writingEntrySelected"],
     "the shell editor branch excludes webview-handled Writing entries",
   );
   // The shell editor (RichTextEditor and the content pane body) renders only inside that last branch.
-  assert.equal(page.match(/<RichTextEditor\b/g)?.length, 1, "one shell RichTextEditor");
+  assert.doesNotMatch(page, /<RichTextEditor\b/);
+  assert.equal(locationView.match(/<RichTextEditor\b/g)?.length, 1, "one shell RichTextEditor");
   assert.ok(
-    page.indexOf("<RichTextEditor") >
-      page.indexOf("{:else if workbenchPaneVisibility.content && !writingEntrySelected}"),
+    locationView.indexOf("<RichTextEditor") >
+      locationView.indexOf("{:else if loc.workbenchPaneVisibility.content && !loc.writingEntrySelected}"),
     "the shell RichTextEditor sits behind the guard",
   );
-  assert.equal(page.match(/\{#snippet contentPaneBody\(\)\}/g)?.length, 1);
-  assert.equal(page.match(/children=\{contentPaneBody\}/g)?.length, 1, "the content pane body is rendered once");
+  assert.equal(locationView.match(/\{#snippet contentPaneBody\(\)\}/g)?.length, 1);
+  assert.equal(
+    locationView.match(/children=\{contentPaneBody\}/g)?.length,
+    1,
+    "the content pane body is rendered once",
+  );
   // Lore, Maps and the Writing types the webview does not handle keep the shell editor.
   assert.match(
-    page,
-    /placeholder=\{section === "writing"\s*\? \$ui\("Write this \{0\}…", createLabel\(\)\)\s*: section === "maps"/,
+    locationView,
+    /placeholder=\{loc\.section === "writing"\s*\? \$ui\("Write this \{0\}…", workspace\.createLabel\(\)\)\s*: loc\.section === "maps"/,
   );
-  assert.match(page, /\$messages\.workspace\.writeEntry/);
+  assert.match(locationView, /\$messages\.workspace\.writeEntry/);
 }
 
 // Writing does not declare `document.write`. A module that does (Lore, Language) still creates the entry
@@ -300,11 +465,14 @@ function workspaceStyle() {
   assert.ok(selectAt < errorAt, "the note failure is reported after selectEntity clears error");
   assert.match(create, /was created, but its opening note was not saved: \{1\}", created\.name, friendlyError\(cause\)/);
   assert.match(
-    functionBody("flushAutoSave"),
+    storeMethodBody("flushAutoSave"),
     /flushWritingWebview\(\)/,
     "the shell is the writer, after the webview's flush",
   );
-  assert.match(page, /await project\.saveEntry\(\s*\{\s*document: \{ entity_id: entityId, body, format: "markdown" \}/);
+  assert.match(
+    store,
+    /await project\.saveEntry\(\s*\{\s*document: \{ entity_id: entityId, body, format: "markdown" \}/,
+  );
   const command = fs.readFileSync("src-tauri/src/project_commands.rs", "utf8");
   assert.match(
     command,
@@ -322,8 +490,8 @@ function workspaceStyle() {
 
 // A rename refreshes the header in place when the editor keeps its text.
 {
-  const load = between("async function postWritingLoad", "$effect(() => {");
-  assert.match(load, /writingTitleMessage\(entityId, selected\.name\)/, "the header follows the rename");
+  const load = storeMethodBody("postWritingLoad");
+  assert.match(load, /writingTitleMessage\(entityId, this\.selected\.name\)/, "the header follows the rename");
 }
 
 console.log("writing shell guard checks passed");

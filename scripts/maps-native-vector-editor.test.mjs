@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 
 import {
   initialVectorEditorState,
@@ -10,6 +11,11 @@ import {
   physicalWorldOverlayCoordinates,
 } from "../src/lib/maps/native-vector/coordinates.ts";
 import { lonLatToEquirectangular } from "../src/lib/maps/physical/equirectangular.ts";
+
+const menus = readFileSync(new URL("../src/lib/location/LocationView.svelte", import.meta.url), "utf8");
+assert.match(menus, /loc.createMap\("canvas"\)[\s\S]*?New canvas/);
+assert.match(menus, /import images or editable GeoJSON/);
+assert.doesNotMatch(menus, /Polygon and MultiPolygon features only/);
 
 assert.deepEqual(physicalWorldOverlayCoordinates(), [
   [-180, 90],

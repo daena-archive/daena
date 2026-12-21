@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 
-import { buildExternalImportMappingCatalog, importFolderFor } from "../src/lib/externalImport.ts";
+import { buildExternalImportMappingCatalog, importFolderFor, relationshipFits } from "../src/lib/externalImport.ts";
 import type { ProjectModuleManifest } from "../src/lib/project/client.ts";
 
 function manifest(id: string, enabled: boolean, entityType: string, fieldKey: string): ProjectModuleManifest {
@@ -75,7 +75,15 @@ enabled.schemas[0].fields.push({
   relationshipType: "references",
   targetEntityTypes: ["person"],
 });
+enabled.schemas[0].fields.push({
+  key: "referencedBy",
+  label: "Referenced by",
+  type: "relationship",
+  relationshipType: "references",
+  relationshipDirection: "incoming",
+});
 const relationships = buildExternalImportMappingCatalog([enabled]);
+assert.equal(relationships.relationships[0].label, "References", "incoming labels cannot reverse the import direction");
 assert.equal(
   relationships.fields.some((choice) => choice.key === "references"),
   false,
@@ -87,4 +95,13 @@ assert.deepEqual(
   "relationship mappings use the manifest relationship type",
 );
 
+const location = {
+  ...relationships.relationships[0].definition,
+  entityTypes: ["person"],
+  targetEntityTypes: ["place"],
+};
+assert.ok(relationshipFits(location, "person", ["place", undefined]));
+assert.ok(!relationshipFits(location, "person", ["place", "person"]), "every known target must match");
+assert.ok(!relationshipFits(location, "place", ["person"]), "outgoing mappings have a fixed direction");
+assert.ok(relationshipFits({ ...location, relationshipDirection: "undirected" }, "place", ["person"]));
 console.log("external import mapping checks passed");

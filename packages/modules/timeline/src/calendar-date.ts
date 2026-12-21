@@ -1,6 +1,8 @@
 export const GREGORIAN_CALENDAR_ID = "gregorian";
 
 export interface CalendarDate {
+  /** Gregorian day on which a custom month begins. The authored date still has month precision. */
+  anchorDay?: number;
   /** Gregorian default, or a world calendar entity id. Absolute values stay Gregorian. */
   calendar: string;
   year: number;
@@ -111,6 +113,7 @@ export function serializeCalendarDate(date: CalendarDate): string | CalendarDate
     era: date.era ?? "CE",
     precision: date.precision,
     ...(date.month !== undefined ? { month: date.month } : {}),
+    ...(date.precision === "month" && date.anchorDay !== undefined ? { anchorDay: date.anchorDay } : {}),
     ...(date.day !== undefined ? { day: date.day } : {}),
     ...(date.hour !== undefined ? { hour: date.hour } : {}),
     ...(date.minute !== undefined ? { minute: date.minute } : {}),

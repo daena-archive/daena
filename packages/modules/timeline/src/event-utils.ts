@@ -1,13 +1,13 @@
 import { translatePluginText as t } from "../../plugin-i18n.ts";
-import { parseCalendarDate, type CalendarDate } from "./calendar-date";
+import { parseCalendarDate, type CalendarDate } from "./calendar-date.ts";
 import {
   calendarDateToParts,
   formatCalendarParts,
   formatWithCalendar,
   normalizeCalendarDefinition,
   type CalendarDefinition,
-} from "./calendar";
-import { type TimelineContribution, type TimelineFieldRole, type TimelineLayer } from "./projection";
+} from "./calendar.ts";
+import { type TimelineContribution, type TimelineFieldRole, type TimelineLayer } from "./projection.ts";
 
 export type EventColors = { fill: string; border: string; text: string };
 
@@ -227,14 +227,28 @@ export function calendarFromJsDate(value: Date, precision: CalendarDate["precisi
   };
 }
 
+/** A point has zero duration. Give Fit a stable range independent of the current zoom. */
+export function singlePointWindow(events: readonly TimelineEvent[]) {
+  const point = events[0];
+  if (events.length !== 1 || !point || (point.end && point.end.getTime() !== point.start.getTime())) return null;
+  const precision = parseCalendarDate(point.startValue)?.precision;
+  const timed = precision === "hour" || precision === "minute" || precision === "second";
+  const spanHours = timed ? 6 : 7 * 24;
+  const halfSpan = (spanHours * 60 * 60 * 1000) / 2;
+  const center = point.start.getTime();
+  return { start: new Date(center - halfSpan), end: new Date(center + halfSpan) };
+}
+
 export function formatAxisDate(value: unknown, definition: CalendarDefinition | null, scale?: string) {
   const date = asJsDate(value);
   if (!date) return "";
   const precision = precisionForScale(scale);
-  if (!definition) return formatWithCalendar(calendarFromJsDate(date, precision), null);
+  const gregorian = formatWithCalendar(calendarFromJsDate(date, precision), null);
+  const fraction = scale === "millisecond" ? "." + String(date.getUTCMilliseconds()).padStart(3, "0") : "";
+  if (!definition) return gregorian + fraction;
   const parts = calendarDateToParts(calendarFromJsDate(date, "day"), definition);
   if (!parts) return "";
-  return formatCalendarParts(
+  const label = formatCalendarParts(
     {
       year: parts.year,
       ...(precision !== "year" ? { month: parts.month } : {}),
@@ -244,6 +258,9 @@ export function formatAxisDate(value: unknown, definition: CalendarDefinition | 
     },
     definition,
   );
+  // Custom formats describe calendar days. Keep the time for sub-day ticks.
+  const time = gregorian.split("T")[1];
+  return time ? `${label} ${time}${fraction}` : label;
 }
 
 export function definitionForValue(value: unknown, definitions: ReadonlyMap<string, CalendarDefinition>) {
@@ -255,9 +272,15 @@ export function formatStoredDate(value: unknown, definitions: ReadonlyMap<string
   return formatWithCalendar(value, definitionForValue(value, definitions));
 }
 
-export function rangeLabel(event: TimelineEvent, definitions: ReadonlyMap<string, CalendarDefinition>) {
-  const start = formatStoredDate(event.startValue, definitions);
-  const end = event.endValue ? formatStoredDate(event.endValue, definitions) : "";
+export function chronologyCount(visible: number, undated: number) {
+  return undated
+    ? t("{placed} placed · {unplaced} unplaced or relative", { placed: visible, unplaced: undated })
+    : t(visible === 1 ? "{count} item" : "{count} items", { count: visible });
+}
+
+export function rangeLabel(event: TimelineEvent, definition: CalendarDefinition | null) {
+  const start = formatWithCalendar(event.startValue, definition);
+  const end = event.endValue ? formatWithCalendar(event.endValue, definition) : "";
   if (!event.endValue || end === "Undated" || end === start)
     return event.startLabel ? `${event.startLabel}: ${start}` : start;
   const startText = event.startLabel ? `${event.startLabel}: ${start}` : start;

@@ -15,10 +15,12 @@
 //!   (`CmdOrCtrl+W`).
 //! - Window also has Show Next Tab and Show Previous Tab. Their accelerators are
 //!   `CmdOrCtrl+Shift+BracketRight` and `CmdOrCtrl+Shift+BracketLeft` (⇧⌘] and ⇧⌘[).
+//! - Window also moves the active tab to the other side and focuses either tab group.
 //!
-//! Those five tab items emit `shell-shortcut` to the main webview. The keydown listeners do not handle
-//! ⌘T, ⌘W or ⇧⌘T, so the menu is the only path for them. Other platforms keep the menu they had before,
-//! which is none.
+//! - Edit routes Undo and Redo to the focused editor or text field.
+//!
+//! Tab menu items emit `shell-shortcut` to the main webview. The keydown listeners leave their
+//! accelerators to the menu. Other platforms use keydown alone.
 #![cfg_attr(not(target_os = "macos"), allow(dead_code))]
 
 use tauri::menu::{
@@ -26,6 +28,55 @@ use tauri::menu::{
     WINDOW_SUBMENU_ID,
 };
 use tauri::{AppHandle, Emitter, Manager, Wry};
+
+#[cfg(target_os = "macos")]
+fn repeated_move(
+    repeat: bool,
+    modifiers: objc2_app_kit::NSEventModifierFlags,
+    is_backslash: impl FnOnce() -> bool,
+) -> bool {
+    use objc2_app_kit::NSEventModifierFlags as Flags;
+    let chord = Flags::Command | Flags::Option | Flags::Control | Flags::Shift;
+    repeat && modifiers & chord == Flags::Command && is_backslash()
+}
+
+/// AppKit resolves menu accelerators before the webviews see keydown.
+/// By the time the menu callback runs the repeat flag is no longer available.
+#[cfg(target_os = "macos")]
+pub(crate) fn install_move_repeat_filter() {
+    use objc2_app_kit::{NSEvent, NSEventMask};
+    use std::ptr::NonNull;
+
+    let handler = block2::RcBlock::new(|event: NonNull<NSEvent>| {
+        // SAFETY: AppKit supplies a live key-down event for this callback.
+        let key = unsafe { event.as_ref() };
+        if repeated_move(key.isARepeat(), key.modifierFlags(), || {
+            key.charactersIgnoringModifiers()
+                .is_some_and(|chars| chars.to_string() == "\\")
+        }) {
+            std::ptr::null_mut()
+        } else {
+            event.as_ptr()
+        }
+    });
+    // SAFETY: Return the original event or null. AppKit copies the handler
+    // and keeps this application-local monitor for the app's lifetime.
+    unsafe {
+        let _ =
+            NSEvent::addLocalMonitorForEventsMatchingMask_handler(NSEventMask::KeyDown, &handler);
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+#[test]
+fn move_filter_preserves_first_press_and_other_accelerators() {
+    use objc2_app_kit::NSEventModifierFlags as Flags;
+    assert!(!repeated_move(false, Flags::Command, || true));
+    assert!(repeated_move(true, Flags::Command, || true));
+    assert!(!repeated_move(true, Flags::Command | Flags::Shift, || true));
+    assert!(!repeated_move(true, Flags::Command, || false));
+    assert!(!repeated_move(true, Flags::Control, || true));
+}
 
 /// Id of the custom Quit item. `on_menu_event` recognises the click by this id.
 pub(crate) const QUIT_MENU_ID: &str = "app-quit";
@@ -48,6 +99,9 @@ pub(crate) const TAB_CLOSE_ACCELERATOR: &str = "CmdOrCtrl+W";
 pub(crate) const TAB_NEXT_ACCELERATOR: &str = "CmdOrCtrl+Shift+BracketRight";
 /// Same parser: `BracketLeft` and `[` are `Code::BracketLeft`.
 pub(crate) const TAB_PREVIOUS_ACCELERATOR: &str = "CmdOrCtrl+Shift+BracketLeft";
+pub(crate) const TAB_MOVE_ACCELERATOR: &str = "CmdOrCtrl+Backslash";
+pub(crate) const TAB_FOCUS_LEFT_ACCELERATOR: &str = "CmdOrCtrl+Alt+ArrowLeft";
+pub(crate) const TAB_FOCUS_RIGHT_ACCELERATOR: &str = "CmdOrCtrl+Alt+ArrowRight";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum QuitAction {
@@ -90,6 +144,9 @@ pub(crate) fn menu_shortcut(id: &str) -> Option<&'static str> {
         "tab-reopen" => Some("tab-reopen"),
         "tab-next" => Some("tab-next"),
         "tab-previous" => Some("tab-previous"),
+        "tab-move-to-side" => Some("tab-move-to-side"),
+        "tab-focus-left" => Some("tab-focus-left"),
+        "tab-focus-right" => Some("tab-focus-right"),
         _ => None,
     }
 }
@@ -166,6 +223,28 @@ fn localized_menu(app: &AppHandle, catalog: Option<&std::collections::HashMap<St
             &show_next_tab,
             &show_previous_tab,
             &PredefinedMenuItem::separator(app)?,
+            &MenuItem::with_id(
+                app,
+                "tab-move-to-side",
+                label("Move Tab to Other Side"),
+                true,
+                Some(TAB_MOVE_ACCELERATOR),
+            )?,
+            &MenuItem::with_id(
+                app,
+                "tab-focus-left",
+                label("Focus Left Group"),
+                true,
+                Some(TAB_FOCUS_LEFT_ACCELERATOR),
+            )?,
+            &MenuItem::with_id(
+                app,
+                "tab-focus-right",
+                label("Focus Right Group"),
+                true,
+                Some(TAB_FOCUS_RIGHT_ACCELERATOR),
+            )?,
+            &PredefinedMenuItem::separator(app)?,
             &window_close,
         ],
     )?;
@@ -223,8 +302,8 @@ fn localized_menu(app: &AppHandle, catalog: Option<&std::collections::HashMap<St
                 label("Edit"),
                 true,
                 &[
-                    &PredefinedMenuItem::undo(app, translated("Undo").as_deref())?,
-                    &PredefinedMenuItem::redo(app, translated("Redo").as_deref())?,
+                    &MenuItem::with_id(app, "edit-undo", label("Undo"), true, Some("CmdOrCtrl+Z"))?,
+                    &MenuItem::with_id(app, "edit-redo", label("Redo"), true, Some("CmdOrCtrl+Shift+Z"))?,
                     &PredefinedMenuItem::separator(app)?,
                     &PredefinedMenuItem::cut(app, translated("Cut").as_deref())?,
                     &PredefinedMenuItem::copy(app, translated("Copy").as_deref())?,
@@ -247,8 +326,28 @@ fn localized_menu(app: &AppHandle, catalog: Option<&std::collections::HashMap<St
 /// Runs a custom menu item. Quit and Close Window close the main window. Tab items emit the shortcut name
 /// to the main webview, which runs it through the same path as a keydown.
 pub(crate) fn on_menu_event(app: &AppHandle, event: MenuEvent) {
+    if event.id == "edit-undo" || event.id == "edit-redo" {
+        // AppKit consumes the accelerator before keydown. Only the focused
+        // document handles it. Ordinary text controls keep WebKit history.
+        let command = if event.id == "edit-undo" {
+            "undo"
+        } else {
+            "redo"
+        };
+        let script = format!(
+            r#"if (document.hasFocus() && document.activeElement?.dispatchEvent(
+            new CustomEvent("daena-history", {{ detail: "{command}", bubbles: true, cancelable: true }})
+        )) document.execCommand("{command}");"#
+        );
+        for webview in app.webviews().values() {
+            let _ = webview.eval(&script);
+        }
+        return;
+    }
+    // Pooled plugin webviews share the main window. A single-webview
+    // lookup misses that window and would make Quit skip the save guard.
     if event.id == QUIT_MENU_ID {
-        let main = app.get_webview_window("main");
+        let main = app.get_window("main");
         match quit_action(main.is_some()) {
             QuitAction::CloseMainWindow => {
                 if let Some(window) = main {
@@ -262,7 +361,7 @@ pub(crate) fn on_menu_event(app: &AppHandle, event: MenuEvent) {
         return;
     }
     if event.id == WINDOW_CLOSE_MENU_ID {
-        let main = app.get_webview_window("main");
+        let main = app.get_window("main");
         if let WindowCloseAction::CloseMainWindow = window_close_action(main.is_some()) {
             if let Some(window) = main {
                 if let Err(error) = window.close() {

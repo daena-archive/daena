@@ -90,6 +90,13 @@ windows). They talk to the host over same-origin HTTP `POST /__rpc` on the
 application-controlled `plugin://` origin. The SDK client in
 `packages/plugin-sdk` is the only supported caller.
 
+For embedded children, the host installs a focus listener before plugin code
+runs. Its same-origin `POST /__focus` carries a per-child token and a focus
+bit. The host checks the webview label, origin, token and visibility and
+derives the tab and plugin from the label. This endpoint accepts no commands
+and grants no Tauri permissions. Plugin event forwarding and native navigation
+services take the caller's identity from the authorized session.
+
 Authorization lives in `PluginHost::authorize_rpc`. Method dispatch lives in
 the Tauri adapter (`src-tauri/src/broker.rs`) and calls `daena-core` with a
 plugin authority context. The wire envelope is still:
@@ -222,7 +229,8 @@ Rules:
   are prefixed by the plugin ID.
 - Unknown manifest keys are rejected for manifest version 1. Optional
   defaulted fields already in v1 include `records`, `themes`,
-  `enabledByDefault`, and `stability`. Entity types may declare catalog
+  `enabledByDefault`, [`enabledForNewProjects`](#bundled-module-defaults),
+  and `stability`. Entity types may declare catalog
   `icon` and `iconColor`. Minor host API releases may add further optional
   defaulted fields; they do not require a new manifest version or a versioned
   extension block. Removing or renaming a field is major.
@@ -239,7 +247,16 @@ Rules:
   owns the surface placement, mount parameters (`entityId`, `state`), and the
   `daena.language/state@1` protocol (pane, leave guard, entity changes, link
   opening via `open-link`, entity opening via `open-entity`); Language owns
-  its guides, rich text, and dialogs. Writing declares
+  its guides, rich text, and dialogs. The shell talks to Language through
+  host messages: `language.pane` (show a pane), `language.can-leave` (ask
+  whether the webview may be hidden or closed; the active pane saves or asks)
+  and `language.resume` (`entityId`, `pane`). The shell posts `language.resume`
+  when it shows a Language webview that stayed alive while its tab was in the
+  background: the webview shows the pane the shell names (after its leave
+  guards) and reads the language and the active pane's data again, because
+  another tab may have edited them meanwhile. A webview that was just created
+  or is still loading gets no resume; it reads its data at load and reports
+  `ready`. Writing declares
   `host.surface:daena.writing/workspace@1` the same way; its `writing-workspace`
   view runs in the `daena.writing` plugin webview inside the content pane for
   manuscripts and reference pages, and the shell talks to it through host
@@ -247,7 +264,15 @@ Rules:
   `writing.editable`, `writing.ai-state`) and the `daena.writing/state@1`
   protocol (`ready`, `draft`, `flush-reply`, `open-link`, `open-entity`,
   `fullscreen`, `request-rename`, `request-archive`, `shortcut`); see
-  [`writing-isolation.md`](../plans/writing-isolation.md). The Writing webview
+  [`writing-isolation.md`](../plans/writing-isolation.md). A `writing.load`
+  that names the entity and revision the editor already shows (the revision of
+  the last applied load, updated by `writing.saved` when nothing is unsent)
+  keeps the editor, its undo history and its selection; it only adopts the new
+  load token and the shell's editable flag and placeholder. Any other load
+  replaces the editor. A load never discards text the shell has not received:
+  with unsent text the editor stays, and a load for another entity or revision
+  reports the failure through the save-error path instead of resetting. The
+  Writing webview
   is the only editor for those entries and the shell is the only writer: the
   webview hands its text to the shell, which saves it with the entry's field
   edits in one trusted `saveEntry` call, and the webview never writes a
@@ -312,7 +337,9 @@ required or optional. Required dependencies must resolve before activation.
 Optional dependencies expose feature availability through the SDK. Dependency
 cycles are rejected, including cycles containing only service dependencies.
 Activation follows a topological order and deactivation follows the reverse
-order.
+order. Disabling a bundled workspace revokes only its own session. Shared
+providers remain active for other enabled workspaces, including after
+the project reopens.
 
 #### Events
 
@@ -382,6 +409,19 @@ Three crashes or resource-limit terminations during one application session
 quarantine the plugin for that project until the user explicitly retries. The
 host records bounded diagnostic information without including document bodies
 or plugin-private data by default.
+
+#### Bundled module defaults
+
+Bundled modules use `enabledByDefault`, which defaults to `true` when
+omitted. Set `enabledForNewProjects` only when new projects should start
+with a different setting. The desktop app saves this override in the first
+checkpoint. Reopening a project or rebuilding its local database preserves
+its saved settings.
+
+Existing projects with no saved setting still use `enabledByDefault`.
+For example, the [Maps manifest](../../packages/modules/maps/manifest.json)
+sets `enabledForNewProjects` to `true` and keeps `enabledByDefault` at
+`false` so an older project without Maps stays that way.
 
 ### 9. Data ownership, schemas, and migrations
 
@@ -685,7 +725,7 @@ catalog. Its core entity and content methods include:
 
 ```
 entity.list  entity.query  entity.get  entity.create  entity.update  entity.delete
-document.list  document.save
+document.list  document.save  entry.save
 field.read  field.list  field.set
 relationship.list  relationship.create  relationship.delete
 asset.list  asset.register  asset.read.begin  asset.shared.read.begin  asset.shared.list
@@ -701,6 +741,17 @@ event.publish  event.subscribe  event.poll
 service.call
 appearance.get  schema.list
 ```
+
+The `entry.save` method updates one existing entry atomically. It requires
+`entity.write`, `field.write:self` and `document.write`. The name and
+aggregate entity revision are required. All submitted fields must be declared
+in namespaces owned by the caller. Each field and the optional document must
+name the same entity and supply its own expected revision. An empty member
+revision requires an absent row. Omitted members are unchanged. A failure in
+any member rejects the whole save. The reply includes the committed entity
+revision, field revisions in request order and the document revision
+(an empty string when omitted). See [editor saves](../storage/STORAGE.md#editor-saves)
+for the Language behavior.
 
 ### Resolved contract decisions
 
@@ -769,7 +820,7 @@ appearance.get  schema.list
 - **Shell-forwarded plugin events are bound to their publisher.** The host
   forwards `daena.maps/state@1`, `daena.maps/selection@1`,
   `daena.language/state@1`, `daena.writing/state@1`, `daena.lore/shortcut@1`,
-  and `daena.timeline/shortcut@1` to the shell only when the event name's namespace
+  `daena.lore/open-entity@1`, and `daena.timeline/shortcut@1` to the shell only when the event name's namespace
   equals the publishing plugin's ID. Declaring another plugin's event name in
   a manifest is not enough to reach the shell.
 - **`service.provide` is vestigial as a method.** Providers register at
@@ -794,8 +845,8 @@ rule:
 - TS gained Rust's template-preset typing, relationship
   `entityTypes`/`targetEntityTypes` duplicate/empty checks, and non-empty
   `views`/`commands` rule checks.
-- `schemas/fixtures/manifest/` holds an 18-fixture battery (one manifest per
-  rejection class) indexed in `index.json`. Both validators must agree with the
+- `schemas/fixtures/manifest/` holds the shared manifest fixtures indexed
+  in `index.json`. Both validators must agree with the
   indexed `expected` outcomes, enforced by
   `crates/daena-plugin-api/tests/fixture_battery.rs`, `npm run
 check:manifest-fixtures`, and the dual-validator conformance test
@@ -818,7 +869,7 @@ check:manifest-fixtures`, and the dual-validator conformance test
   not followed by a regen fails the check; a gen-gated cargo test
   (`committed_schemas_match_generation`) does the same in-process.
 - `schemas/fixtures/manifest/` is gitignored and regenerable:
-  `npm run gen:manifest-fixtures` re-derives the 18 fixtures plus `index.json`
+  `npm run gen:manifest-fixtures` re-derives the fixtures plus `index.json`
   from the Lore manifest (`packages/modules/lore/manifest.json`), so the
   directory contents can be deleted and rebuilt on demand (~50 ms). The
   dependent checks auto-generate first via npm `pre` hooks

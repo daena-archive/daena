@@ -1,7 +1,11 @@
 import { localizeUi } from "../../i18n/ui.ts";
 import Collection from "ol/Collection.js";
+import ImageWrapper from "ol/Image.js";
+import ImageState from "ol/ImageState.js";
+import { getHeight, getWidth, type Extent } from "ol/extent.js";
 import ImageLayer from "ol/layer/Image.js";
 import LayerGroup from "ol/layer/Group.js";
+import ImageSource from "ol/source/Image.js";
 import ImageStatic from "ol/source/ImageStatic.js";
 import type Projection from "ol/proj/Projection.js";
 import type { MapCoordinateSpace } from "../../../../packages/plugin-sdk/src/maps";
@@ -13,6 +17,7 @@ export type RuntimeBackground = {
   width?: number;
   height?: number;
   canvas?: HTMLCanvasElement;
+  onPreviewRendered?: (canvas: HTMLCanvasElement) => void;
   extent: readonly [number, number, number, number];
   visible: boolean;
   locked: boolean;
@@ -44,6 +49,23 @@ function sourceUrl(background: RuntimeBackground, onError?: (detail: string) => 
 
 const canvasDataUrls = new WeakMap<HTMLCanvasElement, string>();
 
+// The mapper already painted the whole world. Give OL the exact canvas to
+// render, avoiding an asynchronous PNG round trip and a stale previous frame.
+class PreviewSource extends ImageSource {
+  private readonly frame: ImageWrapper;
+
+  constructor(canvas: HTMLCanvasElement, extent: Extent, projection: Projection) {
+    super({ projection, interpolate: true });
+    const resolution = [getWidth(extent) / canvas.width, getHeight(extent) / canvas.height];
+    this.frame = new ImageWrapper(extent, resolution, 1, ImageState.LOADED);
+    this.frame.setImage(canvas);
+  }
+
+  protected override getImageInternal() {
+    return this.frame;
+  }
+}
+
 export function createBackgroundRegistry(onError?: (detail: string) => void): BackgroundRegistry {
   const group = new LayerGroup({ layers: [] });
   const layers = new Map<string, ImageLayer<any>>();
@@ -71,26 +93,24 @@ export function createBackgroundRegistry(onError?: (detail: string) => void): Ba
         }
       }
       const nextLayers = ordered.flatMap((background, index) => {
-        const url = sourceUrl(background, onError);
-        if (!url) return [];
+        const { canvas, onPreviewRendered } = background;
+        const imageExtent = authoredExtentToViewExtent(background.extent, space);
         let layer = layers.get(background.id);
-        if (!layer) {
-          layer = new ImageLayer({ visible: background.visible });
-          layers.set(background.id, layer);
-          group.getLayers().push(layer);
+        if (canvas && onPreviewRendered) {
+          // A fresh layer cannot reuse the last image while panning or zooming.
+          layer = new ImageLayer({ source: new PreviewSource(canvas, imageExtent, projection) });
+          layer.once("postrender", () => onPreviewRendered(canvas));
+        } else {
+          const url = sourceUrl(background, onError);
+          if (!url) return [];
+          layer ??= new ImageLayer({ visible: background.visible });
+          layer.setSource(new ImageStatic({ url, projection, imageExtent, interpolate: true }));
         }
+        layers.set(background.id, layer);
         layer.setVisible(background.visible);
         layer.setOpacity(Math.max(0, Math.min(1, background.opacity)));
         layer.setZIndex(index);
         layer.set("locked", background.locked);
-        layer.setSource(
-          new ImageStatic({
-            url,
-            projection,
-            imageExtent: authoredExtentToViewExtent(background.extent, space),
-            interpolate: true,
-          }),
-        );
         return [layer];
       });
       group.setLayers(new Collection(nextLayers));

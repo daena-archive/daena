@@ -513,7 +513,7 @@
   font: 400 12px/1.4 Inter, sans-serif;
 }
 
-@media (min-width: 900px) {
+@container schema (min-width: 900px) {
   .schema-workbench-pane.workbench-split {
     grid-template-columns: minmax(300px, 0.8fr) minmax(420px, 1.2fr);
     align-items: start;
@@ -529,7 +529,7 @@
   }
 }
 
-@media (max-width: 899px) {
+@container schema (width < 900px) {
   .module-schema-panel.detail-selected .schema-workbench-pane > .workbench-list > .block:not(:has(.selected-detail)) {
     display: none;
   }

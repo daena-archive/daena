@@ -12,6 +12,7 @@ export type AsyncEntityOption = {
   entityType?: string | null;
   deleted?: boolean;
   revision?: string;
+  context?: string;
 };
 
 export type AsyncEntitySearchQuery = {
@@ -146,4 +147,37 @@ export async function runAsyncEntitySearch(
     if (!gate.isCurrent(request)) return { request, stale: true };
     return { request, error };
   }
+}
+
+/** Only fetch notes for namesakes on the visible page. Keep a stable fallback for empty or identical notes. */
+export async function namesakeContext(
+  entries: readonly { id: string; name: string }[],
+  read: (id: string) => Promise<{ body: string }[]>,
+): Promise<Record<string, string>> {
+  const seen = new Set<string>();
+  const repeated = new Set<string>();
+  for (const { name } of entries) {
+    if (seen.has(name)) repeated.add(name);
+    seen.add(name);
+  }
+  const result: Record<string, string> = {};
+  await Promise.all(
+    entries
+      .filter((entry) => repeated.has(entry.name))
+      .map(async ({ id }) => {
+        const documents = await read(id).catch(() => []);
+        const preview = documents[0]?.body?.trim().replace(/\s+/g, " ").slice(0, 80);
+        result[id] = [preview, "#" + id.slice(0, 8)].filter(Boolean).join(" · ");
+      }),
+  );
+  return result;
+}
+
+export async function describeNamesakes(
+  page: AsyncEntitySearchPage,
+  read: (id: string) => Promise<{ body: string }[]>,
+) {
+  const context = await namesakeContext(page.items, read);
+  for (const item of page.items) if (context[item.id]) item.context = context[item.id];
+  return page;
 }

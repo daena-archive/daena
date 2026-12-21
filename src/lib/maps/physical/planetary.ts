@@ -1,4 +1,5 @@
 import { localizeUi } from "../../i18n/ui.ts";
+import mapperLimits from "./mapper-planet-limits.json" with { type: "json" };
 export type PlanetaryPreset = "earth-like" | "low-tilt" | "high-tilt" | "slow-rotating" | "close-orbit" | "custom";
 
 export interface PlanetaryConfiguration {
@@ -13,27 +14,24 @@ export interface PlanetaryConfiguration {
   retainedHeatCentiC: number;
   bondAlbedoPpm: number;
   meanDensityKgM3: number;
+  surfacePressurePa: number;
+  oceanSalinityMgKg: number;
   radiusMetres: number;
 }
 
-const AU_METRES = 149_597_870_700;
 const GRAVITATIONAL_CONSTANT = 6.6743e-11;
-const SOLAR_MASS_KG = 1.988416e30;
+// Match the Julian year used by worldgen's season and water budgets.
+const JULIAN_YEAR_SECONDS = 31_557_600;
 const EARTH_GRAVITY_MS2 = 9.80665;
 export const EARTH_RADIUS_METRES = 6_371_000;
 
-export const PLANETARY_LIMITS = {
-  starLuminosityPpm: [10_000, 100_000_000],
-  starMassPpm: [80_000, 8_000_000],
-  semiMajorAxisMilliAu: [50_000, 50_000_000],
-  eccentricityPpm: [0, 800_000],
-  axialTiltMilliDeg: [0, 90_000],
-  rotationPeriodSeconds: [3_600, 7_776_000],
-  retainedHeatCentiC: [-5_000, 5_000],
-  bondAlbedoPpm: [50_000, 800_000],
-  meanDensityKgM3: [1_000, 12_000],
-  radiusMetres: [1, Number.MAX_SAFE_INTEGER],
-} as const;
+// New worlds must satisfy both the stored planetary configuration and
+// worldgen::PlanetSettings. The two ranges are not identical.
+// Retained heat includes the 14 °C reference above worldgen’s offset.
+export const PLANETARY_LIMITS = mapperLimits satisfies Record<
+  Exclude<keyof PlanetaryConfiguration, "version" | "preset">,
+  number[]
+>;
 
 export function earthLikePlanetary(): PlanetaryConfiguration {
   return {
@@ -48,6 +46,8 @@ export function earthLikePlanetary(): PlanetaryConfiguration {
     retainedHeatCentiC: 1_400,
     bondAlbedoPpm: 306_000,
     meanDensityKgM3: 5_514,
+    surfacePressurePa: 101_325,
+    oceanSalinityMgKg: 35_000,
     radiusMetres: EARTH_RADIUS_METRES,
   };
 }
@@ -68,14 +68,13 @@ export function markPlanetaryCustom(configuration: PlanetaryConfiguration): Plan
 
 export function validatePlanetary(configuration: PlanetaryConfiguration): string | null {
   if (configuration.version !== 1) return localizeUi("Unsupported planetary configuration version.");
-  for (const [key, [min, max]] of Object.entries(PLANETARY_LIMITS) as [
-    keyof typeof PLANETARY_LIMITS,
-    readonly [number, number],
-  ][]) {
+  for (const key of Object.keys(PLANETARY_LIMITS) as (keyof typeof PLANETARY_LIMITS)[]) {
+    const [min, max] = PLANETARY_LIMITS[key];
     const value = configuration[key];
     if (!Number.isFinite(value) || value < min || value > max) {
       return localizeUi("Planetary configuration is outside the supported range.");
     }
+    if (!Number.isInteger(value)) return "Planetary settings must be whole numbers in their stored units.";
   }
   return null;
 }
@@ -86,9 +85,9 @@ function finiteOrNull(value: number): number | null {
 
 export function orbitalPeriodSeconds(configuration: PlanetaryConfiguration): number | null {
   if (validatePlanetary(configuration)) return null;
-  const massKg = (SOLAR_MASS_KG * configuration.starMassPpm) / 1_000_000;
-  const axisMetres = (AU_METRES * configuration.semiMajorAxisMilliAu) / 1_000_000;
-  return finiteOrNull(2 * Math.PI * Math.sqrt(axisMetres ** 3 / (GRAVITATIONAL_CONSTANT * massKg)));
+  const mass = configuration.starMassPpm / 1_000_000;
+  const au = configuration.semiMajorAxisMilliAu / 1_000_000;
+  return finiteOrNull((JULIAN_YEAR_SECONDS * au ** 1.5) / Math.sqrt(mass));
 }
 
 export function insolationPpm(configuration: PlanetaryConfiguration): number | null {
@@ -111,9 +110,8 @@ export function withOrbitalPeriodSeconds(
   seconds: number,
 ): PlanetaryConfiguration | null {
   if (!Number.isFinite(seconds) || seconds <= 0) return null;
-  const massKg = (SOLAR_MASS_KG * configuration.starMassPpm) / 1_000_000;
-  const axisMetres = ((seconds / (2 * Math.PI)) ** 2 * GRAVITATIONAL_CONSTANT * massKg) ** (1 / 3);
-  const semiMajorAxisMilliAu = Math.round((axisMetres / AU_METRES) * 1_000_000);
+  const mass = configuration.starMassPpm / 1_000_000;
+  const semiMajorAxisMilliAu = Math.round(Math.cbrt((seconds / JULIAN_YEAR_SECONDS) ** 2 * mass) * 1_000_000);
   const next = markPlanetaryCustom({ ...configuration, semiMajorAxisMilliAu });
   return validatePlanetary(next) ? null : next;
 }

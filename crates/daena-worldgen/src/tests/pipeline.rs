@@ -22,6 +22,10 @@ fn n64_is_deterministic_and_physical() {
     let again = build(1, 1);
     let threaded = build(1, 4);
     let other = build(2, 1);
+    assert_eq!(first.material, again.material);
+    assert_eq!(first.material, threaded.material);
+    assert_eq!(first.k_rock, threaded.k_rock);
+    assert_ne!(first.material, other.material);
     assert_eq!(first.elevation_hash(), again.elevation_hash());
     assert_eq!(first.elevation_hash(), threaded.elevation_hash());
     assert_eq!(first.climate_hash(), threaded.climate_hash());
@@ -93,10 +97,7 @@ fn plates_are_connected(world: &World) -> bool {
         queue.push_back(cell as u32);
         seen[cell] = 1;
         while let Some(current) = queue.pop_front() {
-            for nb in world.grid.neighbors(current) {
-                if nb == NONE {
-                    continue;
-                }
+            for nb in world.grid.edge_neighbors(current) {
                 let j = nb as usize;
                 if seen[j] == 0 && world.plate[j] == world.plate[cell] {
                     seen[j] = 1;

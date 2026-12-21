@@ -3,8 +3,7 @@ use serde::{Deserialize, Serialize};
 use crate::request::AtlasRenderRequest;
 use crate::{
     ATLAS_DERIVED_DRAINAGE_VERSION, ATLAS_DETAIL_ALGORITHM_VERSION,
-    ATLAS_PROVENANCE_SCHEMA_VERSION, ATLAS_RENDERER_VERSION, ATLAS_REQUEST_SCHEMA_VERSION,
-    ATLAS_SEED_POLICY_VERSION,
+    ATLAS_PROVENANCE_SCHEMA_VERSION, ATLAS_RENDERER_VERSION, ATLAS_SEED_POLICY_VERSION,
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -20,6 +19,8 @@ pub struct AtlasRenderProvenanceV1 {
     pub physical_identity: String,
     pub source_sha256: String,
     pub offset_years: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub season_month: Option<daena_physical::engine::OrbitalMonth>,
     pub detail_level: String,
     pub detail_variant: u32,
     pub projection: String,
@@ -36,6 +37,12 @@ pub struct AtlasRenderProvenanceV1 {
     pub active_layer_ids: Vec<String>,
     #[serde(default)]
     pub tributary_count: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_generation: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terrain_zoom: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overlay_sha256: Option<String>,
 }
 
 impl AtlasRenderProvenanceV1 {
@@ -49,7 +56,7 @@ impl AtlasRenderProvenanceV1 {
         Self {
             schema_version: ATLAS_PROVENANCE_SCHEMA_VERSION,
             renderer_version: ATLAS_RENDERER_VERSION,
-            request_schema_version: ATLAS_REQUEST_SCHEMA_VERSION,
+            request_schema_version: request.schema_version,
             detail_algorithm_version: ATLAS_DETAIL_ALGORITHM_VERSION,
             seed_policy_version: ATLAS_SEED_POLICY_VERSION,
             derived_drainage_version: ATLAS_DERIVED_DRAINAGE_VERSION,
@@ -57,6 +64,7 @@ impl AtlasRenderProvenanceV1 {
             physical_identity: String::from_utf8_lossy(physical_identity).into_owned(),
             source_sha256: source_sha256.to_string(),
             offset_years: request.offset_years,
+            season_month: request.season_month,
             detail_level: request.level.as_str().to_string(),
             detail_variant: request.variant,
             projection: request.projection.as_str().to_string(),
@@ -72,6 +80,9 @@ impl AtlasRenderProvenanceV1 {
             style_hash: style_hash.to_string(),
             active_layer_ids: request.active_layer_ids.clone(),
             tributary_count: 0,
+            content_generation: None,
+            terrain_zoom: None,
+            overlay_sha256: None,
         }
     }
 

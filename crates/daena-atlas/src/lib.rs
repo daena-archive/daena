@@ -15,6 +15,7 @@ pub mod encode;
 pub mod erosion;
 pub mod labels;
 pub mod overlay;
+mod print;
 pub mod projection;
 pub mod provenance;
 pub mod refine;
@@ -22,14 +23,17 @@ pub mod render;
 pub mod request;
 pub mod studio;
 pub mod style;
+pub mod terrain;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
 pub const ATLAS_REQUEST_SCHEMA_VERSION: u32 = 1;
-pub const ATLAS_DETAIL_ALGORITHM_VERSION: u32 = 2;
-pub const ATLAS_DERIVED_DRAINAGE_VERSION: u32 = 2;
+pub const ATLAS_VIEW_WIDTH: u32 = 384;
+pub const ATLAS_VIEW_HEIGHT: u32 = 192;
+pub const ATLAS_DETAIL_ALGORITHM_VERSION: u32 = 3;
+pub const ATLAS_DERIVED_DRAINAGE_VERSION: u32 = 3;
 pub const ATLAS_SEED_POLICY_VERSION: u32 = 1;
-pub const ATLAS_RENDERER_VERSION: u32 = 1;
+pub const ATLAS_RENDERER_VERSION: u32 = 3;
 pub const ATLAS_PROVENANCE_SCHEMA_VERSION: u32 = 1;
 pub const SPIKE_STYLE_ID: &str = "daena-atlas-relief-spike";
 
@@ -99,7 +103,7 @@ impl AtlasPhase {
     }
 }
 
-pub trait AtlasProgress {
+pub trait AtlasProgress: Send + Sync {
     fn report(&mut self, phase: AtlasPhase, completed: u32, total: u32) -> Result<(), AtlasError>;
 
     fn check_cancelled(&self) -> Result<(), AtlasError> {
@@ -155,6 +159,162 @@ impl AtlasProgress for FlagProgress<'_> {
         } else {
             Ok(())
         }
+    }
+}
+
+/// Adapts the Atlas progress surface to the physical engine sink so a cancel
+/// inside a derive stops it.
+struct PhysicalSink<'a> {
+    inner: std::sync::Arc<std::sync::Mutex<&'a mut dyn AtlasProgress>>,
+    phase: AtlasPhase,
+}
+
+fn physical_error(error: AtlasError) -> daena_physical::PhysicalError {
+    if error.code == CODE_RENDER_CANCELLED {
+        daena_physical::PhysicalError::Cancelled
+    } else {
+        daena_physical::PhysicalError::InvalidSource(error.message)
+    }
+}
+
+fn atlas_physical_error(error: daena_physical::PhysicalError) -> AtlasError {
+    if matches!(error, daena_physical::PhysicalError::Cancelled) {
+        AtlasError::cancelled()
+    } else {
+        AtlasError::new(CODE_RENDER_FAILED, error.to_string())
+    }
+}
+
+fn decode_atlas_source(
+    source_bytes: &[u8],
+    progress: &mut dyn AtlasProgress,
+) -> Result<daena_physical::engine::DecodedSource, AtlasError> {
+    let shared = std::sync::Arc::new(std::sync::Mutex::new(progress));
+    let result = {
+        let mut sink = PhysicalSink {
+            inner: std::sync::Arc::clone(&shared),
+            phase: AtlasPhase::Validating,
+        };
+        daena_physical::engine::decode_source_with_progress(source_bytes, &mut sink)
+    };
+    drop(shared);
+    result.map_err(|error| {
+        if matches!(error, daena_physical::PhysicalError::Cancelled) {
+            AtlasError::cancelled()
+        } else {
+            AtlasError::new(CODE_SOURCE_INVALID, error.to_string())
+        }
+    })
+}
+
+fn solve_atlas_epoch(
+    decoded: &daena_physical::engine::DecodedSource,
+    forcing: daena_physical::history::HistoricalForcingParameters,
+    offset_years: i64,
+    progress: &mut dyn AtlasProgress,
+) -> Result<daena_physical::history::EpochSolve, AtlasError> {
+    let shared = std::sync::Arc::new(std::sync::Mutex::new(progress));
+    let result = {
+        let sink = PhysicalSink {
+            inner: std::sync::Arc::clone(&shared),
+            phase: AtlasPhase::DerivingEpoch,
+        };
+        daena_physical::history::solve_epoch(decoded, forcing, offset_years, &sink)
+    };
+    drop(shared);
+    result.map_err(atlas_physical_error)
+}
+
+/// Derive the epoch and, when needed for the structure cache, the present
+/// world. Both draws use one progress sink so cancellation covers both.
+fn derive_atlas_inputs_for_request(
+    decoded: &daena_physical::engine::DecodedSource,
+    epoch: Option<&daena_physical::history::EpochSolve>,
+    planet: daena_physical::planetary::PlanetaryConfiguration,
+    present_needed: bool,
+    progress: &mut dyn AtlasProgress,
+) -> Result<
+    (
+        daena_physical::engine::AtlasInputs,
+        Option<daena_physical::engine::AtlasControlInputs>,
+    ),
+    AtlasError,
+> {
+    let shared = std::sync::Arc::new(std::sync::Mutex::new(progress));
+    if present_needed {
+        let epoch_shared = std::sync::Arc::clone(&shared);
+        let present_shared = std::sync::Arc::clone(&shared);
+        let derived = rayon::join(
+            move || {
+                let mut sink = PhysicalSink {
+                    inner: epoch_shared,
+                    phase: AtlasPhase::DerivingEpoch,
+                };
+                decoded.derive_atlas_inputs(
+                    epoch,
+                    ATLAS_VIEW_WIDTH,
+                    ATLAS_VIEW_HEIGHT,
+                    planet,
+                    &mut sink,
+                )
+            },
+            move || {
+                let mut sink = PhysicalSink {
+                    inner: present_shared,
+                    phase: AtlasPhase::DerivingEpoch,
+                };
+                decoded.derive_atlas_control_inputs(
+                    None,
+                    ATLAS_VIEW_WIDTH,
+                    ATLAS_VIEW_HEIGHT,
+                    planet,
+                    &mut sink,
+                )
+            },
+        );
+        drop(shared);
+        Ok((
+            derived.0.map_err(atlas_physical_error)?,
+            Some(derived.1.map_err(atlas_physical_error)?),
+        ))
+    } else {
+        let mut sink = PhysicalSink {
+            inner: std::sync::Arc::clone(&shared),
+            phase: AtlasPhase::DerivingEpoch,
+        };
+        let result = decoded.derive_atlas_inputs(
+            epoch,
+            ATLAS_VIEW_WIDTH,
+            ATLAS_VIEW_HEIGHT,
+            planet,
+            &mut sink,
+        );
+        drop(sink);
+        drop(shared);
+        Ok((result.map_err(atlas_physical_error)?, None))
+    }
+}
+
+impl daena_physical::ProgressSink for PhysicalSink<'_> {
+    fn report(
+        &mut self,
+        _phase: daena_physical::ProgressPhase,
+        _completed: u32,
+        _total: u32,
+    ) -> Result<(), daena_physical::PhysicalError> {
+        let mut progress = self
+            .inner
+            .lock()
+            .map_err(|_| daena_physical::PhysicalError::Cancelled)?;
+        progress.report(self.phase, 0, 0).map_err(physical_error)
+    }
+
+    fn check_cancelled(&self) -> Result<(), daena_physical::PhysicalError> {
+        let progress = self
+            .inner
+            .lock()
+            .map_err(|_| daena_physical::PhysicalError::Cancelled)?;
+        progress.check_cancelled().map_err(physical_error)
     }
 }
 
@@ -222,12 +382,13 @@ pub struct AtlasPreparedScene {
     pub style: style::AtlasStyle,
     pub style_hash: String,
     pub model: detail::AtlasDetailModel,
-    pub hydrology: daena_physical::hydrology::HydrologyField,
+    pub hydrology: daena_physical::products::HydrologyField,
+    pub hazards: daena_physical::products::HazardField,
+    pub surface: std::sync::Arc<daena_physical::engine::ToolSurface>,
     pub sdf: Vec<i32>,
     pub drainage: drainage::DerivedDrainage,
-    pub tectonics: daena_physical::tectonics::TectonicWorld,
+    pub tectonics: daena_physical::engine::TectonicView,
     pub visible_water: render::VisibleWater,
-    pub climate_class: Vec<i32>,
     pub temperature_centi_c: Vec<i32>,
     pub temperature_nh_summer_centi_c: Vec<i32>,
     pub temperature_nh_winter_centi_c: Vec<i32>,
@@ -237,16 +398,14 @@ pub struct AtlasPreparedScene {
     pub wind_north_nh_summer_milli: Vec<i32>,
     pub wind_east_nh_winter_milli: Vec<i32>,
     pub wind_north_nh_winter_milli: Vec<i32>,
-    pub wind_divergence_ppm: Vec<i32>,
-    pub wind_divergence_nh_summer_ppm: Vec<i32>,
-    pub wind_divergence_nh_winter_ppm: Vec<i32>,
+    /// Horizontal wind divergence in 1e-9 s⁻¹.
+    pub wind_divergence_nano_per_s: Vec<i32>,
+    pub wind_divergence_nh_summer_nano_per_s: Vec<i32>,
+    pub wind_divergence_nh_winter_nano_per_s: Vec<i32>,
     pub wind_band: Vec<i32>,
     pub wind_band_nh_summer: Vec<i32>,
     pub wind_band_nh_winter: Vec<i32>,
-    pub current_east_milli: Vec<i32>,
-    pub current_north_milli: Vec<i32>,
     pub precipitation_mm: Vec<i32>,
-    pub humidity_ppm: Vec<i32>,
     pub aridity_ppm: Vec<i32>,
     pub precipitation_nh_summer_mm: Vec<i32>,
     pub precipitation_nh_winter_mm: Vec<i32>,
@@ -267,21 +426,18 @@ impl AtlasPreparedScene {
     #[must_use]
     pub fn paint_fields(&self) -> render::PaintFields<'_> {
         render::PaintFields {
-            climate_class: &self.climate_class,
+            surface: &self.surface,
             temperature_centi_c: &self.temperature_centi_c,
             temperature_nh_summer_centi_c: &self.temperature_nh_summer_centi_c,
             temperature_nh_winter_centi_c: &self.temperature_nh_winter_centi_c,
             precipitation_mm: &self.precipitation_mm,
             precipitation_nh_summer_mm: &self.precipitation_nh_summer_mm,
             precipitation_nh_winter_mm: &self.precipitation_nh_winter_mm,
-            humidity_ppm: &self.humidity_ppm,
             aridity_ppm: &self.aridity_ppm,
             storm_suitability_ppm: &self.storm_suitability_ppm,
             storm_track_ppm: &self.storm_track_ppm,
             wind_east_milli: &self.wind_east_milli,
             wind_north_milli: &self.wind_north_milli,
-            current_east_milli: &self.current_east_milli,
-            current_north_milli: &self.current_north_milli,
         }
     }
 
@@ -345,17 +501,21 @@ impl AtlasPreparedScene {
             lon_micro,
             lat_micro,
         );
-        let wind_divergence_ppm =
-            detail::sample_cell_field_mm(grid, &self.wind_divergence_ppm, lon_micro, lat_micro);
-        let wind_divergence_nh_summer_ppm = detail::sample_cell_field_mm(
+        let wind_divergence_nano_per_s = detail::sample_cell_field_mm(
             grid,
-            &self.wind_divergence_nh_summer_ppm,
+            &self.wind_divergence_nano_per_s,
             lon_micro,
             lat_micro,
         );
-        let wind_divergence_nh_winter_ppm = detail::sample_cell_field_mm(
+        let wind_divergence_nh_summer_nano_per_s = detail::sample_cell_field_mm(
             grid,
-            &self.wind_divergence_nh_winter_ppm,
+            &self.wind_divergence_nh_summer_nano_per_s,
+            lon_micro,
+            lat_micro,
+        );
+        let wind_divergence_nh_winter_nano_per_s = detail::sample_cell_field_mm(
+            grid,
+            &self.wind_divergence_nh_winter_nano_per_s,
             lon_micro,
             lat_micro,
         );
@@ -364,14 +524,8 @@ impl AtlasPreparedScene {
             control::wind_band_name(self.wind_band_nh_summer.get(cell).copied().unwrap_or(0));
         let wind_band_nh_winter =
             control::wind_band_name(self.wind_band_nh_winter.get(cell).copied().unwrap_or(0));
-        let current_east_milli =
-            detail::sample_cell_field_mm(grid, &self.current_east_milli, lon_micro, lat_micro);
-        let current_north_milli =
-            detail::sample_cell_field_mm(grid, &self.current_north_milli, lon_micro, lat_micro);
         let precipitation_mm =
             detail::sample_cell_field_mm(grid, &self.precipitation_mm, lon_micro, lat_micro);
-        let humidity_ppm =
-            detail::sample_cell_field_mm(grid, &self.humidity_ppm, lon_micro, lat_micro);
         let aridity_ppm =
             detail::sample_cell_field_mm(grid, &self.aridity_ppm, lon_micro, lat_micro);
         let precipitation_nh_summer_mm = detail::sample_cell_field_mm(
@@ -386,22 +540,32 @@ impl AtlasPreparedScene {
             lon_micro,
             lat_micro,
         );
-        let climate_class = self.climate_class.get(cell).copied().unwrap_or(99);
-        let climate = control::climate_class_name(climate_class);
+        let surface_cell = self.surface.cell_at_microdegrees(lon_micro, lat_micro);
+        let biome_class = self
+            .surface
+            .biome_class
+            .get(surface_cell as usize)
+            .copied()
+            .map(i32::from)
+            .unwrap_or(0);
+        let group = control::biome_group(biome_class);
+        let climate = format!(
+            "{} ({})",
+            control::biome_name(biome_class),
+            control::biome_group_name(group)
+        );
         let ice = self.hydrology.ice_cells.get(cell).copied().unwrap_or(false);
-        let mut biome_reason = daena_physical::climate::explain_biome(
-            u32::try_from(climate_class).unwrap_or(0),
-            elevation_mm,
-            sea_level_mm,
-            temperature_nh_summer_centi_c,
-            temperature_nh_winter_centi_c,
-            precipitation_mm.max(0) as u32,
-            humidity_ppm.max(0) as u32,
-            aridity_ppm.max(0) as u32,
+        let mut biome_reason = format!(
+            "Summer {:.1} °C, winter {:.1} °C, {:.0} mm/year precipitation, {:.0}% aridity, elevation {:.0} m.",
+            f64::from(temperature_nh_summer_centi_c) / 100.0,
+            f64::from(temperature_nh_winter_centi_c) / 100.0,
+            f64::from(precipitation_mm.max(0)),
+            f64::from(aridity_ppm.max(0)) / 10_000.0,
+            f64::from(elevation_mm.saturating_sub(sea_level_mm)) / 1_000.0,
         );
         if ice {
             biome_reason.push_str(" Ice cover is present.");
-        } else if climate_class == control::CLIMATE_CLASS_ICE {
+        } else if group == control::CLIMATE_CLASS_ICE {
             biome_reason.push_str(" No ice cover on this cell.");
         }
         let storm_suitability_ppm =
@@ -418,15 +582,18 @@ impl AtlasPreparedScene {
         let sst = temperature_nh_summer_centi_c
             .max(temperature_nh_winter_centi_c)
             .max(temperature_centi_c);
-        let storm_reason = daena_physical::climate::explain_storm(
-            elevation_mm < sea_level_mm,
-            sst,
-            humidity_ppm.max(0) as u32,
-            lat_micro / 1_000,
-            shear_milli,
-            storm_suitability_ppm.max(0) as u32,
-            storm_track_ppm.max(0) as u32,
-            storm_intensity_ppm.max(0) as u32,
+        let storm_reason = format!(
+            "{} sea surface {:.1} °C, wind shear {:.1} m/s, genesis {}%, track {}%, intensity {}%.",
+            if elevation_mm < sea_level_mm {
+                "Ocean"
+            } else {
+                "Land"
+            },
+            f64::from(sst) / 100.0,
+            f64::from(shear_milli) / 1_000.0,
+            storm_suitability_ppm.max(0) / 10_000,
+            storm_track_ppm.max(0) / 10_000,
+            storm_intensity_ppm.max(0) / 10_000,
         );
         let inland = self
             .visible_water
@@ -434,14 +601,6 @@ impl AtlasPreparedScene {
             .get(cell)
             .copied()
             .unwrap_or(false);
-        let ice_thickness_mm = i32::try_from(
-            self.hydrology
-                .ice_thickness_mm
-                .get(cell)
-                .copied()
-                .unwrap_or(0),
-        )
-        .unwrap_or(i32::MAX);
         let water_surface_mm = if inland {
             self.hydrology
                 .lake_level_mm
@@ -452,6 +611,9 @@ impl AtlasPreparedScene {
             sea_level_mm
         };
         overlay::AtlasSurfaceSample {
+            terrain_climate: None,
+            geology: None,
+            river: None,
             lon_micro,
             lat_micro,
             elevation_mm,
@@ -467,16 +629,13 @@ impl AtlasPreparedScene {
             wind_north_nh_summer_milli,
             wind_east_nh_winter_milli,
             wind_north_nh_winter_milli,
-            wind_divergence_ppm,
-            wind_divergence_nh_summer_ppm,
-            wind_divergence_nh_winter_ppm,
+            wind_divergence_nano_per_s,
+            wind_divergence_nh_summer_nano_per_s,
+            wind_divergence_nh_winter_nano_per_s,
             wind_band: wind_band.to_string(),
             wind_band_nh_summer: wind_band_nh_summer.to_string(),
             wind_band_nh_winter: wind_band_nh_winter.to_string(),
-            current_east_milli,
-            current_north_milli,
             precipitation_mm,
-            humidity_ppm,
             aridity_ppm,
             precipitation_nh_summer_mm,
             precipitation_nh_winter_mm,
@@ -487,7 +646,6 @@ impl AtlasPreparedScene {
             storm_intensity_ppm,
             storm_reason,
             surface: control::surface_kind(ice, inland, elevation_mm, sea_level_mm).to_string(),
-            ice_thickness_mm,
         }
     }
 }
@@ -536,7 +694,7 @@ fn structure_worked_mm(model: &amplify::AmplificationModel) -> Vec<i32> {
 fn build_constrained_refine(
     amplification: &amplify::AmplificationModel,
     controls: &control::ControlFields,
-    hydrology: &daena_physical::hydrology::HydrologyField,
+    hydrology: &daena_physical::products::HydrologyField,
     sdf: &[i32],
     identity: &[u8],
     structure_sea_level_mm: i32,
@@ -582,40 +740,6 @@ fn refine_or_fallback(
             ))
         }
     }
-}
-
-#[cfg(test)]
-fn structure_controls(
-    field: &daena_physical::PhysicalField,
-    world: &daena_physical::tectonics::TectonicWorld,
-    historical: &daena_physical::history::HistoricalWorld,
-    forcing: daena_physical::history::HistoricalForcingParameters,
-    offset_years: i64,
-    reference_water_inventory_m3: u64,
-) -> Result<control::ControlFields, AtlasError> {
-    let canonical = daena_physical::history::HistoricalForcingParameters::default_for(
-        field.seed,
-        field.retry_index,
-    );
-    if offset_years == 0 && forcing == canonical {
-        return control::ControlFields::from_accepted(
-            field,
-            world,
-            &historical.climate,
-            &historical.hydrology,
-        );
-    }
-    let year0 = daena_physical::history::derive_historical_world_with_planet(
-        field,
-        reference_water_inventory_m3,
-        Some(&world.crust_by_cell),
-        canonical,
-        0,
-        daena_physical::planetary::PlanetaryConfiguration::earth_like(),
-        &mut daena_physical::NoopProgress,
-    )
-    .map_err(|error| AtlasError::new(CODE_RENDER_FAILED, error.to_string()))?;
-    control::ControlFields::from_accepted(field, world, &year0.climate, &year0.hydrology)
 }
 
 fn residual_cache_key(
@@ -820,6 +944,11 @@ pub fn prepare_from_source_with_structure(
     progress.report(AtlasPhase::Validating, 0, 1)?;
     progress.check_cancelled()?;
     let request = request.clone().normalize()?;
+    if request.requires_terrain_renderer() {
+        return Err(AtlasError::invalid(
+            "this selection requires the terrain renderer",
+        ));
+    }
     let (style, style_raw) = style::load_style(&request.style_id)?;
     let style_hash = style.content_hash(style_raw);
     let source_sha256 = {
@@ -827,30 +956,20 @@ pub fn prepare_from_source_with_structure(
         format!("sha256:{:x}", Sha256::digest(source_bytes))
     };
     let forcing_fingerprint = fingerprint_forcing(forcing.as_ref());
-    let world = daena_physical::decode_source(source_bytes)
-        .map_err(|error| AtlasError::new(CODE_SOURCE_INVALID, error))?;
-    let field = world.physical_field();
+    let decoded = decode_atlas_source(source_bytes, progress)?;
     let factor = request.level.lattice_factor() as usize;
-    let lattice_count = (field.grid.width as usize)
+    let lattice_count = (ATLAS_VIEW_WIDTH as usize)
         .saturating_mul(factor)
-        .saturating_mul(field.grid.height as usize)
+        .saturating_mul(ATLAS_VIEW_HEIGHT as usize)
         .saturating_mul(factor);
     if refine::refined_lattice_exceeds_budget(lattice_count) {
         return Err(AtlasError::limit(
             "refined lattice exceeded the in-process byte budget",
         ));
     }
-    let report = daena_physical::validate_field_report(&field)
-        .map_err(|error| AtlasError::new(CODE_SOURCE_INVALID, error.to_string()))?;
     progress.report(AtlasPhase::Validating, 1, 1)?;
-    let expected_width = field
-        .grid
-        .width
-        .saturating_mul(request.level.lattice_factor());
-    let expected_height = field
-        .grid
-        .height
-        .saturating_mul(request.level.lattice_factor());
+    let expected_width = ATLAS_VIEW_WIDTH.saturating_mul(request.level.lattice_factor());
+    let expected_height = ATLAS_VIEW_HEIGHT.saturating_mul(request.level.lattice_factor());
     let injected_ok = injected.is_some_and(|model| {
         model.detail.level == request.level
             && model.detail.variant == request.variant
@@ -861,52 +980,37 @@ pub fn prepare_from_source_with_structure(
     progress.report(AtlasPhase::DerivingEpoch, 0, 1)?;
     progress.check_cancelled()?;
     let resolved_forcing = forcing.unwrap_or_else(|| {
-        daena_physical::history::HistoricalForcingParameters::default_for(
-            field.seed,
-            field.retry_index,
-        )
+        daena_physical::history::HistoricalForcingParameters::default_for_seed(decoded.seed())
     });
-    let canonical = daena_physical::history::HistoricalForcingParameters::default_for(
-        field.seed,
-        field.retry_index,
-    );
-    let inventory = report.reference_water_inventory_m3;
-    let planet = daena_physical::planetary::PlanetaryConfiguration::earth_like();
-    let derive_at = |forcing, offset_years| {
-        daena_physical::history::derive_historical_world_with_planet(
-            &field,
-            inventory,
-            Some(&world.crust_by_cell),
-            forcing,
-            offset_years,
-            planet,
-            &mut daena_physical::NoopProgress,
-        )
-        .map_err(|error| AtlasError::new(CODE_RENDER_FAILED, error.to_string()))
-    };
-    let (historical, year0) = if request.offset_years != 0 && !injected_ok {
-        let (epoch, present) = rayon::join(
-            || derive_at(resolved_forcing, request.offset_years),
-            || derive_at(canonical, 0),
-        );
-        (epoch?, Some(present?))
+    let solved = if request.offset_years != 0 {
+        Some(solve_atlas_epoch(
+            &decoded,
+            resolved_forcing,
+            request.offset_years,
+            progress,
+        )?)
     } else {
-        (derive_at(resolved_forcing, request.offset_years)?, None)
+        None
     };
+    let epoch = solved.filter(|solve| solve.normalized_epoch != 0);
+    let planet = decoded.planetary_configuration();
+    let (inputs, year0_inputs) = derive_atlas_inputs_for_request(
+        &decoded,
+        epoch.as_ref(),
+        planet,
+        epoch.is_some() && !injected_ok,
+        progress,
+    )?;
     progress.check_cancelled()?;
     progress.report(AtlasPhase::DerivingEpoch, 1, 1)?;
     progress.report(AtlasPhase::RefiningDetail, 0, 1)?;
+    let field = &inputs.view;
     let sdf = detail::signed_coastal_distance_ppm(
         field.grid,
         &field.elevations_mm,
-        historical.metrics.sea_level_mm,
+        inputs.hydrology.sea_level_mm,
     );
-    let controls = control::ControlFields::from_accepted(
-        &field,
-        &world,
-        &historical.climate,
-        &historical.hydrology,
-    )?;
+    let controls = control::ControlFields::from_atlas_inputs(&inputs)?;
     let (mut amplification, residual_cache, structure_sea_level_mm) = match injected {
         Some(model) if injected_ok => (
             model.clone(),
@@ -914,13 +1018,8 @@ pub fn prepare_from_source_with_structure(
             model.structure_sea_level_mm,
         ),
         _ => {
-            let structure_owned = match year0.as_ref() {
-                Some(present) => Some(control::ControlFields::from_accepted(
-                    &field,
-                    &world,
-                    &present.climate,
-                    &present.hydrology,
-                )?),
+            let structure_owned = match year0_inputs.as_ref() {
+                Some(present) => Some(control::ControlFields::from_atlas_control_inputs(present)?),
                 None => None,
             };
             let structure = structure_owned.as_ref().unwrap_or(&controls);
@@ -936,6 +1035,7 @@ pub fn prepare_from_source_with_structure(
             (model, lookup, sea)
         }
     };
+    drop(year0_inputs);
     let unbaked = amplification.clone();
     let constraint_fp = constraint::fingerprint(&request.constraints);
     let drainage_key = cache::cache_key(&[
@@ -946,7 +1046,7 @@ pub fn prepare_from_source_with_structure(
         &request.variant.to_le_bytes(),
         request.level.as_str().as_bytes(),
         &request.offset_years.to_le_bytes(),
-        &historical.hydrology.derivation_version.to_le_bytes(),
+        &inputs.hydrology.derivation_version.to_le_bytes(),
         &forcing_fingerprint,
         &constraint_fp,
     ]);
@@ -969,7 +1069,7 @@ pub fn prepare_from_source_with_structure(
                             build_constrained_refine(
                                 &amplification,
                                 &controls,
-                                &historical.hydrology,
+                                &inputs.hydrology,
                                 &sdf,
                                 identity,
                                 structure_sea_level_mm,
@@ -987,7 +1087,7 @@ pub fn prepare_from_source_with_structure(
                     build_constrained_refine(
                         &amplification,
                         &controls,
-                        &historical.hydrology,
+                        &inputs.hydrology,
                         &sdf,
                         identity,
                         structure_sea_level_mm,
@@ -1003,7 +1103,7 @@ pub fn prepare_from_source_with_structure(
             build_constrained_refine(
                 &amplification,
                 &controls,
-                &historical.hydrology,
+                &inputs.hydrology,
                 &sdf,
                 identity,
                 structure_sea_level_mm,
@@ -1032,7 +1132,7 @@ pub fn prepare_from_source_with_structure(
     amplification.detail.bake_absolute_elevation(&worked_mm);
     let orometry = amplification.features;
     let model = amplification.detail;
-    let mut hydrology = historical.hydrology;
+    let mut hydrology = inputs.hydrology;
     constraint::apply_to_hydrology(&request.constraints, &mut hydrology);
     let visible_water = render::classify_visible_water(
         model.grid,
@@ -1049,11 +1149,12 @@ pub fn prepare_from_source_with_structure(
             style_hash,
             model,
             hydrology,
+            hazards: inputs.hazards,
+            surface: std::sync::Arc::new(inputs.surface),
             sdf,
             drainage,
-            tectonics: world,
+            tectonics: inputs.tectonics,
             visible_water,
-            climate_class: controls.climate_class,
             temperature_centi_c: controls.temperature_centi_c,
             temperature_nh_summer_centi_c: controls.temperature_nh_summer_centi_c,
             temperature_nh_winter_centi_c: controls.temperature_nh_winter_centi_c,
@@ -1063,16 +1164,13 @@ pub fn prepare_from_source_with_structure(
             wind_north_nh_summer_milli: controls.wind_north_nh_summer_milli,
             wind_east_nh_winter_milli: controls.wind_east_nh_winter_milli,
             wind_north_nh_winter_milli: controls.wind_north_nh_winter_milli,
-            wind_divergence_ppm: controls.wind_divergence_ppm,
-            wind_divergence_nh_summer_ppm: controls.wind_divergence_nh_summer_ppm,
-            wind_divergence_nh_winter_ppm: controls.wind_divergence_nh_winter_ppm,
+            wind_divergence_nano_per_s: controls.wind_divergence_nano_per_s,
+            wind_divergence_nh_summer_nano_per_s: controls.wind_divergence_nh_summer_nano_per_s,
+            wind_divergence_nh_winter_nano_per_s: controls.wind_divergence_nh_winter_nano_per_s,
             wind_band: controls.wind_band,
             wind_band_nh_summer: controls.wind_band_nh_summer,
             wind_band_nh_winter: controls.wind_band_nh_winter,
-            current_east_milli: controls.current_east_milli,
-            current_north_milli: controls.current_north_milli,
             precipitation_mm: controls.precipitation_mm,
-            humidity_ppm: controls.humidity_ppm,
             aridity_ppm: controls.aridity_ppm,
             precipitation_nh_summer_mm: controls.precipitation_nh_summer_mm,
             precipitation_nh_winter_mm: controls.precipitation_nh_winter_mm,
@@ -1103,20 +1201,73 @@ pub fn render_from_source_cached(
     cache: Option<&cache::AtlasDiskCache>,
     progress: &mut dyn AtlasProgress,
 ) -> Result<RenderedAtlas, AtlasError> {
+    render_captured(
+        source_bytes,
+        identity,
+        request,
+        tile_order,
+        forcing,
+        overlays,
+        cache,
+        None,
+        progress,
+    )
+}
+
+/// Project metadata and optional matching Studio resources for a regional render.
+pub struct RenderCapture<'a> {
+    pub content_generation: i64,
+    pub terrain: Option<(&'a terrain::AtlasTerrain, &'a terrain::TerrainVectors)>,
+}
+
+/// Render one immutable capture. The host can lend the matching Studio
+/// terrain for the captured physical identity and epoch. Overlays and
+/// visibility always come from the job snapshot, never from a live pane.
+#[allow(clippy::too_many_arguments)]
+pub fn render_captured(
+    source_bytes: &[u8],
+    identity: &[u8],
+    request: &request::AtlasRenderRequest,
+    tile_order: Option<&[u32]>,
+    forcing: Option<daena_physical::history::HistoricalForcingParameters>,
+    overlays: &[overlay::AuthoredFeature],
+    cache: Option<&cache::AtlasDiskCache>,
+    capture: Option<RenderCapture<'_>>,
+    progress: &mut dyn AtlasProgress,
+) -> Result<RenderedAtlas, AtlasError> {
     progress.report(AtlasPhase::Validating, 0, 1)?;
     progress.check_cancelled()?;
     let request = request.clone().normalize()?;
+    if request.requires_terrain_renderer() && !request.uses_terrain() {
+        return Err(AtlasError::invalid(
+            "this selection requires a terrain recipe",
+        ));
+    }
     let (style, style_raw) = style::load_style(&request.style_id)?;
-    let style_hash = style.content_hash(style_raw);
+    let style_hash = if request.uses_terrain() && terrain::Theme::for_id(&style.id).is_some() {
+        // Thematic provenance covers both the recipe and its ramps.
+        style.content_hash(&format!("{style_raw}\n{}", style::TERRAIN_RAMPS_JSON))
+    } else {
+        style.content_hash(style_raw)
+    };
     let source_sha256 = {
         use sha2::{Digest, Sha256};
         format!("sha256:{:x}", Sha256::digest(source_bytes))
     };
     let overlay_bytes = cache_json(overlays)?;
-    let request_bytes = cache_json(&request)?;
+    let request_bytes = if request.uses_terrain() {
+        // Each format embeds the captured generation, even when an edit leaves pixels unchanged.
+        cache_json(&(&request, capture.as_ref().map(|c| c.content_generation)))?
+    } else {
+        cache_json(&request)?
+    };
     let forcing_fingerprint = fingerprint_forcing(forcing.as_ref());
     let artifact_key = cache::cache_key(&[
-        b"atlas-cache-artifact-v2",
+        if request.uses_terrain() {
+            b"atlas-cache-terrain-print-v2"
+        } else {
+            b"atlas-cache-artifact-v2"
+        },
         identity,
         source_sha256.as_bytes(),
         &request_bytes,
@@ -1130,96 +1281,138 @@ pub fn render_from_source_cached(
     let mut artifact_cache = cache::CacheLookup::Off;
     if let Some(cache) = cache {
         progress.check_cancelled()?;
-        match cache.get(cache::KIND_ARTIFACT, &artifact_key) {
-            cache::CacheLookupResult::Hit(payload) => {
-                let usable = cache::decode_artifact(&payload).ok().and_then(
-                    |(png, artifact, provenance_json)| {
-                        let provenance =
-                            serde_json::from_str::<provenance::AtlasRenderProvenanceV1>(
-                                &provenance_json,
-                            )
-                            .ok()?;
-                        let decoded = encode::decode_png(&png).ok()?;
-                        if provenance.renderer_version != ATLAS_RENDERER_VERSION
-                            || decoded.width != request.width_px
-                            || decoded.height != request.height_px
-                        {
+        let usable =
+            cache
+                .get_artifact(&artifact_key)
+                .and_then(|(png, artifact, provenance_json)| {
+                    let provenance = serde_json::from_str::<provenance::AtlasRenderProvenanceV1>(
+                        &provenance_json,
+                    )
+                    .ok()?;
+                    let decoded = encode::decode_cached_png(
+                        &png,
+                        Some((request.width_px, request.height_px)),
+                    )
+                    .ok()?;
+                    if provenance.renderer_version != ATLAS_RENDERER_VERSION {
+                        return None;
+                    }
+                    // PNG prints share their preview bytes on disk.
+                    let artifact =
+                        if artifact.is_empty() && request.format == request::AtlasFormat::Png {
+                            png.clone()
+                        } else if artifact.is_empty() {
                             return None;
-                        }
-                        Some((png, artifact, provenance, decoded.rgba))
-                    },
-                );
-                if let Some((png, artifact, provenance, rgba)) = usable {
-                    artifact_cache = cache::CacheLookup::Hit;
-                    progress.report(AtlasPhase::Validating, 1, 1)?;
-                    progress.report(AtlasPhase::Encoding, 1, 1)?;
-                    return Ok(RenderedAtlas {
-                        png,
-                        artifact,
-                        rgba,
-                        provenance: provenance.clone(),
-                        request,
-                        residual_cache: cache::CacheLookup::Off,
-                        drainage_cache: cache::CacheLookup::Off,
-                        artifact_cache,
-                        tributary_count: provenance.tributary_count,
-                    });
-                }
-                artifact_cache = cache::CacheLookup::Miss;
-            }
-            cache::CacheLookupResult::Miss => artifact_cache = cache::CacheLookup::Miss,
+                        } else {
+                            artifact
+                        };
+                    Some((png, artifact, provenance, decoded.rgba))
+                });
+        if let Some((png, artifact, provenance, rgba)) = usable {
+            artifact_cache = cache::CacheLookup::Hit;
+            progress.report(AtlasPhase::Validating, 1, 1)?;
+            progress.report(AtlasPhase::Encoding, 1, 1)?;
+            return Ok(RenderedAtlas {
+                png,
+                artifact,
+                rgba,
+                provenance: provenance.clone(),
+                request,
+                residual_cache: cache::CacheLookup::Off,
+                drainage_cache: cache::CacheLookup::Off,
+                artifact_cache,
+                tributary_count: provenance.tributary_count,
+            });
         }
+        artifact_cache = cache::CacheLookup::Miss;
     }
-    let scene = prepare_from_source(source_bytes, identity, &request, forcing, cache, progress)?;
-    let tiles = request.tile_count();
-    let order = match tile_order {
-        Some(order) => order.to_vec(),
-        None => render::forward_tile_order(tiles),
-    };
-    let rgba = render::render_rgba(
-        &request,
-        &scene.model,
-        &scene.hydrology,
-        &scene.sdf,
-        &scene.style,
-        identity,
-        &order,
-        overlays,
-        &scene.drainage.tributaries,
-        &scene.tectonics,
-        &scene.visible_water,
-        scene.paint_fields(),
-        request
-            .debug_layers_enabled()
-            .then(|| overlay::OverlayDebug {
-                grid: scene.model.grid,
-                lattice_width: scene.model.lattice_width,
-                lattice_height: scene.model.lattice_height,
-                structure_residual_mm: &scene.structure_residual_mm,
-                worked_residual_mm: &scene.model.residual_mm,
-                sediment_mm: &scene.sediment_mm,
-                runoff_mm: &scene.runoff_mm,
-                orometry: &scene.orometry,
-            }),
-        progress,
-    )?;
     let mut provenance = provenance::AtlasRenderProvenanceV1::for_request(
         &request,
         identity,
         &source_sha256,
         &style_hash,
     );
-    provenance.derived_drainage_version = ATLAS_DERIVED_DRAINAGE_VERSION;
-    provenance.tributary_count = scene.drainage.tributaries.len() as u32;
+    let mut print = print::Print::default();
+    let (rgba, residual_cache, drainage_cache) = if request.uses_terrain() {
+        use sha2::{Digest, Sha256};
+        print = print::Print::for_format(request.format);
+        provenance.content_generation = capture.as_ref().map(|c| c.content_generation);
+        provenance.overlay_sha256 = Some(format!("sha256:{:x}", Sha256::digest(&overlay_bytes)));
+        provenance.derived_drainage_version = 0;
+        if print.vector() {
+            provenance.encoder = format!("{}-terrain-paths", request.format.as_str());
+        }
+        let rgba = terrain::export::render_print(
+            &request,
+            source_bytes,
+            identity,
+            forcing,
+            capture.as_ref().and_then(|c| c.terrain),
+            overlays,
+            progress,
+            &mut print,
+            &mut provenance,
+        )?;
+        (rgba, cache::CacheLookup::Off, cache::CacheLookup::Off)
+    } else {
+        let scene =
+            prepare_from_source(source_bytes, identity, &request, forcing, cache, progress)?;
+        let tiles = request.tile_count();
+        let order = match tile_order {
+            Some(order) => order.to_vec(),
+            None => render::forward_tile_order(tiles),
+        };
+        let rgba = render::render_rgba(
+            &request,
+            &scene.model,
+            &scene.hydrology,
+            &scene.hazards,
+            &scene.sdf,
+            &scene.style,
+            identity,
+            &order,
+            overlays,
+            &scene.drainage.tributaries,
+            &scene.tectonics,
+            &scene.visible_water,
+            scene.paint_fields(),
+            request
+                .debug_layers_enabled()
+                .then(|| overlay::OverlayDebug {
+                    grid: scene.model.grid,
+                    lattice_width: scene.model.lattice_width,
+                    lattice_height: scene.model.lattice_height,
+                    structure_residual_mm: &scene.structure_residual_mm,
+                    worked_residual_mm: &scene.model.residual_mm,
+                    sediment_mm: &scene.sediment_mm,
+                    runoff_mm: &scene.runoff_mm,
+                    orometry: &scene.orometry,
+                }),
+            progress,
+        )?;
+        provenance.derived_drainage_version = ATLAS_DERIVED_DRAINAGE_VERSION;
+        provenance.tributary_count = scene.drainage.tributaries.len() as u32;
+        (rgba, scene.residual_cache, scene.drainage_cache)
+    };
+    let tributary_count = provenance.tributary_count;
+    progress.check_cancelled()?;
     let png = encode::encode_png(&request, &rgba, &provenance, progress)?;
-    let artifact = encode::encode_artifact(&request, &rgba, &png, &provenance, progress)?;
+    let artifact = if print.vector() {
+        encode::encode_print(&request, &provenance, &print, progress)?
+    } else {
+        encode::encode_artifact(&request, &rgba, &png, &provenance, progress)?
+    };
+    drop(print);
+    progress.check_cancelled()?;
     if let Some(cache) = cache {
         if let Ok(json) = provenance.compact_json() {
-            let _ = cache.put(
-                cache::KIND_ARTIFACT,
-                &artifact_key,
-                &cache::encode_artifact(&png, &artifact, &json),
-            );
+            let document = if request.uses_terrain() && request.format == request::AtlasFormat::Png
+            {
+                &[][..]
+            } else {
+                artifact.as_slice()
+            };
+            let _ = cache.put_artifact(&artifact_key, &png, document, &json);
         }
         if artifact_cache == cache::CacheLookup::Off {
             artifact_cache = cache::CacheLookup::Miss;
@@ -1231,10 +1424,10 @@ pub fn render_from_source_cached(
         rgba,
         provenance,
         request,
-        residual_cache: scene.residual_cache,
-        drainage_cache: scene.drainage_cache,
+        residual_cache,
+        drainage_cache,
         artifact_cache,
-        tributary_count: scene.drainage.tributaries.len() as u32,
+        tributary_count,
     })
 }
 
@@ -1252,18 +1445,80 @@ pub struct RenderedAtlas {
 }
 
 #[cfg(test)]
-pub(crate) fn golden_world() -> &'static daena_physical::GeneratedWorld {
-    use daena_physical::{generate_world, GenerationSettings, NoopProgress, DEFAULT_RADIUS_METRES};
-    use std::sync::OnceLock;
-    static WORLD: OnceLock<daena_physical::GeneratedWorld> = OnceLock::new();
-    WORLD.get_or_init(|| {
-        let settings = GenerationSettings {
-            width: daena_physical::DEFAULT_WIDTH,
-            height: daena_physical::DEFAULT_HEIGHT,
-            radius_metres: DEFAULT_RADIUS_METRES,
-            target_land_fraction_ppm: 300_000,
+pub(crate) struct GoldenWorld {
+    pub source: Vec<u8>,
+    pub identity: Vec<u8>,
+    pub decoded: daena_physical::engine::DecodedSource,
+    pub inputs: daena_physical::engine::AtlasInputs,
+}
+
+#[cfg(test)]
+impl GoldenWorld {
+    /// Derive Atlas inputs at one epoch. Offset zero is the present world.
+    pub(crate) fn inputs_at(&self, offset_years: i64) -> daena_physical::engine::AtlasInputs {
+        let forcing = daena_physical::history::HistoricalForcingParameters::default_for_seed(
+            self.decoded.seed(),
+        );
+        let solved = if offset_years == 0 {
+            None
+        } else {
+            Some(
+                daena_physical::history::solve_epoch(
+                    &self.decoded,
+                    forcing,
+                    offset_years,
+                    &daena_physical::NoopProgress,
+                )
+                .expect("golden epoch"),
+            )
         };
-        generate_world(settings, 831_429, 0, &mut NoopProgress).expect("golden world")
+        let epoch = solved.as_ref().filter(|solve| solve.normalized_epoch != 0);
+        self.decoded
+            .derive_atlas_inputs(
+                epoch,
+                ATLAS_VIEW_WIDTH,
+                ATLAS_VIEW_HEIGHT,
+                self.decoded.planetary_configuration(),
+                &mut daena_physical::NoopProgress,
+            )
+            .expect("golden atlas inputs")
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn golden_world() -> &'static GoldenWorld {
+    use daena_physical::engine::{self, Settings, WorldPreset};
+    use daena_physical::{NoopProgress, DEFAULT_RADIUS_METRES};
+    use std::sync::OnceLock;
+    static WORLD: OnceLock<GoldenWorld> = OnceLock::new();
+    WORLD.get_or_init(|| {
+        let settings = Settings::from_parts(
+            831_429,
+            WorldPreset::Earthlike,
+            128,
+            DEFAULT_RADIUS_METRES,
+            300_000,
+            daena_physical::planetary::PlanetaryConfiguration::earth_like(),
+        );
+        let generated = engine::generate(settings, &mut NoopProgress).expect("golden world");
+        let source = generated.source().to_vec();
+        let decoded = engine::decode_source(&source).expect("golden source");
+        let inputs = decoded
+            .derive_atlas_inputs(
+                None,
+                ATLAS_VIEW_WIDTH,
+                ATLAS_VIEW_HEIGHT,
+                decoded.planetary_configuration(),
+                &mut NoopProgress,
+            )
+            .expect("golden atlas inputs");
+        let identity = spike_identity_from_source(&source);
+        GoldenWorld {
+            source,
+            identity,
+            decoded,
+            inputs,
+        }
     })
 }
 
@@ -1275,7 +1530,7 @@ mod tests {
     #[test]
     fn tiled_and_shuffled_renders_match_and_png_carries_provenance() {
         let world = golden_world();
-        let identity = spike_identity_from_source(&world.source);
+        let identity = world.identity.clone();
         let request = AtlasRenderRequest::spike_png(1024, 512).unwrap();
         let forward = render_from_source(
             &world.source,
@@ -1321,7 +1576,7 @@ mod tests {
     #[test]
     fn geographic_samples_match_across_output_sizes() {
         let world = golden_world();
-        let identity = spike_identity_from_source(&world.source);
+        let identity = world.identity.clone();
         let small = render_from_source(
             &world.source,
             &identity,
@@ -1356,7 +1611,7 @@ mod tests {
     #[test]
     fn cancellation_stops_before_ready_to_save() {
         let world = golden_world();
-        let identity = spike_identity_from_source(&world.source);
+        let identity = world.identity.clone();
         let flag = CancelFlag::default();
         flag.cancel();
         let error = render_from_source(
@@ -1373,9 +1628,41 @@ mod tests {
     }
 
     #[test]
+    fn terrain_selection_empty_keeps_the_base_and_records_the_request_version() {
+        let world = golden_world();
+        let mut request = AtlasRenderRequest::spike_png(128, 64).unwrap();
+        request.style_id = style::IMAGERY_STYLE_ID.into();
+        let render = |request: &AtlasRenderRequest| {
+            render_from_source(
+                &world.source,
+                &world.identity,
+                request,
+                None,
+                None,
+                &[],
+                &mut NoopProgress,
+            )
+            .unwrap()
+        };
+        request.active_layer_ids = vec!["ocean".into(), "relief".into(), "ice".into()];
+        let base = render(&request);
+        request.schema_version = request::TERRAIN_SELECTION_VERSION;
+        request.active_layer_ids.clear();
+        let empty = render(&request);
+        assert_ne!(empty.rgba, base.rgba);
+        assert!(empty.provenance.terrain_zoom.is_some());
+        assert!(empty.provenance.active_layer_ids.is_empty());
+        assert_eq!(empty.provenance.request_schema_version, 2);
+        request.active_layer_ids = vec!["graticule".into(), "streams".into()];
+        let lines = render(&request);
+        assert_ne!(empty.rgba, lines.rgba);
+        assert_eq!(lines.provenance.active_layer_ids, request.active_layer_ids);
+    }
+
+    #[test]
     fn style_and_layer_toggles_change_only_declared_stages() {
         let world = golden_world();
-        let identity = spike_identity_from_source(&world.source);
+        let identity = world.identity.clone();
         let mut relief = AtlasRenderRequest::spike_png(128, 64).unwrap();
         let with_layers = render_from_source(
             &world.source,
@@ -1438,30 +1725,35 @@ mod tests {
     #[test]
     fn epochs_change_sea_ice_and_hydrology_while_detail_stays_keyed() {
         let world = golden_world();
-        let identity = spike_identity_from_source(&world.source);
-        let report = &world.report;
-        let forcing = daena_physical::history::HistoricalForcingParameters::default_for(
-            world.field.seed,
-            world.field.retry_index,
+        let identity = world.identity.clone();
+        let cold = world.inputs_at(-8_000);
+        let warm = world.inputs_at(8_000);
+        assert_ne!(
+            cold.hydrology.sea_level_mm,
+            world.inputs.hydrology.sea_level_mm
         );
-        let derive = |offset| {
-            daena_physical::history::derive_historical_world_with_planet(
-                &world.field,
-                report.reference_water_inventory_m3,
-                Some(&world.tectonics.crust_by_cell),
-                forcing,
-                offset,
-                world.climate.planetary,
-                &mut daena_physical::NoopProgress,
-            )
-            .unwrap()
-        };
-        let present = derive(0);
-        let cold = derive(-8_000);
-        let warm = derive(8_000);
-        assert_ne!(cold.metrics.sea_level_mm, present.metrics.sea_level_mm);
-        assert_ne!(warm.metrics.sea_level_mm, present.metrics.sea_level_mm);
-        assert_ne!(cold.metrics.land_ice_m3, warm.metrics.land_ice_m3);
+        assert_ne!(
+            warm.hydrology.sea_level_mm,
+            world.inputs.hydrology.sea_level_mm
+        );
+        let forcing = daena_physical::history::HistoricalForcingParameters::default_for_seed(
+            world.decoded.seed(),
+        );
+        let cold_solve = daena_physical::history::solve_epoch(
+            &world.decoded,
+            forcing,
+            -8_000,
+            &daena_physical::NoopProgress,
+        )
+        .unwrap();
+        let warm_solve = daena_physical::history::solve_epoch(
+            &world.decoded,
+            forcing,
+            8_000,
+            &daena_physical::NoopProgress,
+        )
+        .unwrap();
+        assert_ne!(cold_solve.land_ice_m3, warm_solve.land_ice_m3);
         let mut past = AtlasRenderRequest::spike_png(128, 64).unwrap();
         past.offset_years = -8_000;
         let mut future = AtlasRenderRequest::spike_png(128, 64).unwrap();
@@ -1494,7 +1786,7 @@ mod tests {
     #[test]
     fn cancellation_is_honored_at_each_phase() {
         let world = golden_world();
-        let identity = spike_identity_from_source(&world.source);
+        let identity = world.identity.clone();
         let request = AtlasRenderRequest::spike_png(64, 32).unwrap();
         for phase in [
             AtlasPhase::Validating,
@@ -1521,7 +1813,7 @@ mod tests {
     #[test]
     fn regional_extent_samples_the_same_world_location() {
         let world = golden_world();
-        let identity = spike_identity_from_source(&world.source);
+        let identity = world.identity.clone();
         let mut globe = AtlasRenderRequest::spike_png(64, 32).unwrap();
         globe.active_layer_ids = vec![
             "ocean".into(),
@@ -1607,7 +1899,7 @@ mod tests {
     #[test]
     fn cache_hits_reproduce_pixels_and_ignore_corrupt_entries() {
         let world = golden_world();
-        let identity = spike_identity_from_source(&world.source);
+        let identity = world.identity.clone();
         let request = AtlasRenderRequest::spike_png(128, 64).unwrap();
         let root = std::env::temp_dir().join(format!(
             "daena-atlas-iter4-{}",
@@ -1668,7 +1960,7 @@ mod tests {
     #[test]
     fn artifact_cache_does_not_reuse_a_different_historical_forcing() {
         let world = golden_world();
-        let identity = spike_identity_from_source(&world.source);
+        let identity = world.identity.clone();
         let request = AtlasRenderRequest::spike_png(128, 64).unwrap();
         let root = std::env::temp_dir().join(format!(
             "daena-atlas-forcing-{}",
@@ -1678,9 +1970,8 @@ mod tests {
                 .as_nanos()
         ));
         let cache = cache::AtlasDiskCache::open(&root).unwrap();
-        let forcing_a = daena_physical::history::HistoricalForcingParameters::default_for(
-            world.field.seed,
-            world.field.retry_index,
+        let forcing_a = daena_physical::history::HistoricalForcingParameters::default_for_seed(
+            world.decoded.seed(),
         );
         let mut forcing_b = forcing_a;
         forcing_b.land_ice_amplitude_ppm = forcing_a.land_ice_amplitude_ppm.saturating_add(80_000);
@@ -1713,7 +2004,7 @@ mod tests {
     #[test]
     fn residual_cache_hits_when_epoch_or_forcing_changes() {
         let world = golden_world();
-        let identity = spike_identity_from_source(&world.source);
+        let identity = world.identity.clone();
         let request = AtlasRenderRequest::spike_png(128, 64).unwrap();
         let root = std::env::temp_dir().join(format!(
             "daena-atlas-residual-epoch-{}",
@@ -1723,9 +2014,8 @@ mod tests {
                 .as_nanos()
         ));
         let cache = cache::AtlasDiskCache::open(&root).unwrap();
-        let forcing_a = daena_physical::history::HistoricalForcingParameters::default_for(
-            world.field.seed,
-            world.field.retry_index,
+        let forcing_a = daena_physical::history::HistoricalForcingParameters::default_for_seed(
+            world.decoded.seed(),
         );
         let mut forcing_b = forcing_a;
         forcing_b.land_ice_amplitude_ppm = forcing_a.land_ice_amplitude_ppm.saturating_add(80_000);
@@ -1782,7 +2072,7 @@ mod tests {
     #[test]
     fn prepare_orometry_ids_stable_across_epochs_and_residual_cache() {
         let world = golden_world();
-        let identity = spike_identity_from_source(&world.source);
+        let identity = world.identity.clone();
         let request = AtlasRenderRequest::spike_png(128, 64).unwrap();
         let root = std::env::temp_dir().join(format!(
             "daena-atlas-orometry-epoch-{}",
@@ -1873,130 +2163,9 @@ mod tests {
     }
 
     #[test]
-    fn structure_residual_identical_at_cold_and_warm_epochs() {
-        let world = golden_world();
-        let identity = spike_identity_from_source(&world.source);
-        let forcing = daena_physical::history::HistoricalForcingParameters::default_for(
-            world.field.seed,
-            world.field.retry_index,
-        );
-        let inventory = world.report.reference_water_inventory_m3;
-        let present_h = daena_physical::history::derive_historical_world_with_planet(
-            &world.field,
-            inventory,
-            Some(&world.tectonics.crust_by_cell),
-            forcing,
-            0,
-            daena_physical::planetary::PlanetaryConfiguration::earth_like(),
-            &mut daena_physical::NoopProgress,
-        )
-        .unwrap();
-        let cold_h = daena_physical::history::derive_historical_world_with_planet(
-            &world.field,
-            inventory,
-            Some(&world.tectonics.crust_by_cell),
-            forcing,
-            -8_000,
-            daena_physical::planetary::PlanetaryConfiguration::earth_like(),
-            &mut daena_physical::NoopProgress,
-        )
-        .unwrap();
-        let warm_h = daena_physical::history::derive_historical_world_with_planet(
-            &world.field,
-            inventory,
-            Some(&world.tectonics.crust_by_cell),
-            forcing,
-            8_000,
-            daena_physical::planetary::PlanetaryConfiguration::earth_like(),
-            &mut daena_physical::NoopProgress,
-        )
-        .unwrap();
-        assert_ne!(cold_h.metrics.sea_level_mm, present_h.metrics.sea_level_mm);
-        assert_ne!(warm_h.metrics.sea_level_mm, present_h.metrics.sea_level_mm);
-        let present_c = structure_controls(
-            &world.field,
-            &world.tectonics,
-            &present_h,
-            forcing,
-            0,
-            inventory,
-        )
-        .unwrap();
-        let cold_c = structure_controls(
-            &world.field,
-            &world.tectonics,
-            &cold_h,
-            forcing,
-            -8_000,
-            inventory,
-        )
-        .unwrap();
-        let warm_c = structure_controls(
-            &world.field,
-            &world.tectonics,
-            &warm_h,
-            forcing,
-            8_000,
-            inventory,
-        )
-        .unwrap();
-        assert_eq!(present_c.sea_level_mm, cold_c.sea_level_mm);
-        assert_eq!(cold_c.sea_level_mm, warm_c.sea_level_mm);
-        assert_eq!(present_c.watershed_id, cold_c.watershed_id);
-        assert_eq!(present_c.lake_mask, cold_c.lake_mask);
-        let mut cancel = || Ok(());
-        let present_m = amplify::build_amplification_model(
-            &present_c,
-            &identity,
-            0,
-            request::DetailLevel::Standard,
-            &mut cancel,
-        )
-        .unwrap();
-        let cold_m = amplify::build_amplification_model(
-            &cold_c,
-            &identity,
-            0,
-            request::DetailLevel::Standard,
-            &mut cancel,
-        )
-        .unwrap();
-        let warm_m = amplify::build_amplification_model(
-            &warm_c,
-            &identity,
-            0,
-            request::DetailLevel::Standard,
-            &mut cancel,
-        )
-        .unwrap();
-        assert_eq!(present_m.detail.residual_mm, cold_m.detail.residual_mm);
-        assert_eq!(cold_m.detail.residual_mm, warm_m.detail.residual_mm);
-        let ids = |model: &amplify::AmplificationModel| {
-            model
-                .features
-                .iter()
-                .map(|feature| (feature.id.clone(), feature.kind))
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(ids(&present_m), ids(&cold_m));
-        assert_eq!(ids(&cold_m), ids(&warm_m));
-        let cached_present = amplify::AmplificationModel::from_cached_detail(
-            present_m.detail.clone(),
-            &present_c,
-            &identity,
-        );
-        let cached_cold = amplify::AmplificationModel::from_cached_detail(
-            present_m.detail.clone(),
-            &cold_c,
-            &identity,
-        );
-        assert_eq!(ids(&cached_present), ids(&cached_cold));
-    }
-
-    #[test]
     fn constraints_survive_residual_regen_without_mutating_source() {
         let world = golden_world();
-        let identity = spike_identity_from_source(&world.source);
+        let identity = world.identity.clone();
         let source_before = world.source.clone();
         let mut request = AtlasRenderRequest::spike_png(64, 32).unwrap();
         request.level = request::DetailLevel::Standard;
@@ -2081,7 +2250,7 @@ mod tests {
     #[test]
     fn debug_layers_off_keep_relief_pixels() {
         let world = golden_world();
-        let identity = spike_identity_from_source(&world.source);
+        let identity = world.identity.clone();
         let mut request = AtlasRenderRequest::spike_png(64, 32).unwrap();
         request.active_layer_ids = vec![
             "ocean".into(),
@@ -2128,7 +2297,7 @@ mod tests {
     #[test]
     fn refine_error_falls_back_to_structure_and_skips_cache() {
         let world = golden_world();
-        let identity = spike_identity_from_source(&world.source);
+        let identity = world.identity.clone();
         let request = AtlasRenderRequest::spike_png(64, 32).unwrap();
         let (scene, structure) = prepare_from_source_with_structure(
             &world.source,
@@ -2155,6 +2324,482 @@ mod tests {
             CODE_RENDER_CANCELLED
         );
         assert!(!scene.hydrology.rivers.is_empty());
+    }
+
+    #[test]
+    fn epoch_views_keep_reference_elevations_and_move_the_sea_level() {
+        let world = golden_world();
+        let cold = world.inputs_at(-8_000);
+        assert_ne!(
+            cold.hydrology.sea_level_mm,
+            world.inputs.hydrology.sea_level_mm
+        );
+        let count = world.inputs.view.elevations_mm.len();
+        assert_eq!(cold.view.elevations_mm.len(), count);
+        let max_diff = world
+            .inputs
+            .view
+            .elevations_mm
+            .iter()
+            .zip(&cold.view.elevations_mm)
+            .map(|(present, epoch)| present.abs_diff(*epoch))
+            .max()
+            .unwrap_or(0);
+        assert!(
+            max_diff <= 1,
+            "epoch view elevations moved by {max_diff} mm from the reference datum"
+        );
+        if max_diff == 1 {
+            println!("epoch view elevations differ by 1 mm from the f32 round trip");
+        }
+    }
+
+    #[test]
+    fn atlas_view_is_cell_centred_without_flipped_latitude() {
+        let world = golden_world();
+        let inputs = &world.inputs;
+        let view = &inputs.view;
+        let surface = &inputs.surface;
+        let sea = inputs.hydrology.sea_level_mm;
+        let north = crate::detail::nearest_cell(view.grid, 0, 89_000_000);
+        let south = crate::detail::nearest_cell(view.grid, 0, -89_000_000);
+        assert!(north / view.grid.width as usize > south / view.grid.width as usize);
+        let mut found = None;
+        for cell in 0..surface.cell_count() as u32 {
+            if surface.ocean(cell) {
+                continue;
+            }
+            if surface.elevation_mm[cell as usize] < 200_000 {
+                continue;
+            }
+            if surface.neighbors(cell).iter().any(|neighbor| {
+                *neighbor == daena_physical::engine::TOOL_SURFACE_NONE || surface.ocean(*neighbor)
+            }) {
+                continue;
+            }
+            found = Some(cell);
+            break;
+        }
+        let cell = found.expect("golden world has an interior land cell");
+        let (lat, lon) = surface.cell_lat_lon_degrees(cell);
+        let view_cell = crate::detail::nearest_cell(
+            view.grid,
+            (lon * 1_000_000.0).round() as i32,
+            (lat * 1_000_000.0).round() as i32,
+        );
+        assert!(
+            view.elevations_mm[view_cell] >= sea,
+            "engine land at {lat:.3},{lon:.3} became ocean in the Atlas view"
+        );
+        let (row, _) = view.grid.row_col(view_cell);
+        let expected_row = ((lat + 90.0) / 180.0 * f64::from(view.grid.height)) as u32;
+        assert!(
+            row.abs_diff(expected_row) <= 1,
+            "latitude row {row} does not match cell-centre row {expected_row}"
+        );
+    }
+
+    #[test]
+    fn basin_view_minimum_cells_are_lake_cells() {
+        let settings = daena_physical::engine::Settings::from_parts(
+            831_429,
+            daena_physical::engine::WorldPreset::Earthlike,
+            64,
+            daena_physical::DEFAULT_RADIUS_METRES,
+            300_000,
+            daena_physical::planetary::PlanetaryConfiguration::earth_like(),
+        );
+        let generated =
+            daena_physical::engine::generate(settings, &mut daena_physical::NoopProgress).unwrap();
+        let source = generated.source().to_vec();
+        let decoded = daena_physical::engine::decode_source(&source).unwrap();
+        let inputs = decoded
+            .derive_atlas_inputs(
+                None,
+                ATLAS_VIEW_WIDTH,
+                ATLAS_VIEW_HEIGHT,
+                decoded.planetary_configuration(),
+                &mut daena_physical::NoopProgress,
+            )
+            .unwrap();
+        let hydrology = &inputs.hydrology;
+        let surface = &inputs.surface;
+        let mut checked = 0;
+        for basin in &hydrology.basins {
+            if basin.water_volume_m3 == 0 || basin.cell_count == 0 {
+                continue;
+            }
+            let [lon, lat] = surface.center_microdegrees(basin.minimum_cell);
+            let view_cell = crate::detail::nearest_cell(hydrology.grid, lon, lat);
+            assert!(
+                hydrology.lake_cells[view_cell],
+                "basin {} minimum cell is not a view lake cell",
+                basin.id
+            );
+            checked += 1;
+        }
+        assert!(checked > 0, "fixture has no wet basin");
+    }
+
+    #[test]
+    fn cancellation_during_the_derive_leaves_no_cache_entry() {
+        let world = golden_world();
+        let identity = world.identity.clone();
+        let root = std::env::temp_dir().join(format!(
+            "daena-atlas-cancel-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let cache = cache::AtlasDiskCache::open(&root).unwrap();
+        let flag = CancelFlag::default();
+        flag.cancel();
+        let mut past = AtlasRenderRequest::spike_png(64, 32).unwrap();
+        past.offset_years = -8_000;
+        let error = prepare_from_source(
+            &world.source,
+            &identity,
+            &past.normalize().unwrap(),
+            None,
+            Some(&cache),
+            &mut FlagProgress { flag: &flag },
+        )
+        .unwrap_err();
+        assert_eq!(error.code, CODE_RENDER_CANCELLED);
+        let entries = std::fs::read_dir(&root)
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|entry| entry.path().is_file())
+            .count();
+        assert_eq!(entries, 0, "cancelled prepare wrote a cache entry");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn wrong_sources_are_asset_invalid_not_a_panic() {
+        let world = golden_world();
+        let identity = world.identity.clone();
+        let request = AtlasRenderRequest::spike_png(64, 32).unwrap();
+        for source in [
+            b"DAENAPW1".to_vec(),
+            b"garbage bytes".to_vec(),
+            world.source[..world.source.len() - 1].to_vec(),
+        ] {
+            let error =
+                prepare_from_source(&source, &identity, &request, None, None, &mut NoopProgress)
+                    .unwrap_err();
+            assert_eq!(error.code, CODE_SOURCE_INVALID);
+        }
+    }
+
+    #[test]
+    fn removed_humidity_style_and_currents_layer_are_request_invalid() {
+        let mut humidity = AtlasRenderRequest::spike_png(64, 32).unwrap();
+        humidity.style_id = "daena-atlas-humidity".into();
+        assert_eq!(humidity.normalize().unwrap_err().code, CODE_REQUEST_INVALID);
+        let mut currents = AtlasRenderRequest::spike_png(64, 32).unwrap();
+        currents.active_layer_ids = vec!["ocean".into(), "currents".into()];
+        let error = currents.normalize().unwrap_err();
+        assert_eq!(error.code, CODE_REQUEST_INVALID);
+        assert!(error.message.contains("currents"));
+    }
+
+    #[test]
+    fn odd_worlds_prepare_and_render_or_fail_with_a_coded_error() {
+        for preset in [
+            daena_physical::engine::WorldPreset::WaterWorld,
+            daena_physical::engine::WorldPreset::Pangea,
+        ] {
+            let settings = daena_physical::engine::Settings::from_parts(
+                7,
+                preset,
+                64,
+                daena_physical::DEFAULT_RADIUS_METRES,
+                0,
+                daena_physical::planetary::PlanetaryConfiguration::earth_like(),
+            );
+            let generated =
+                daena_physical::engine::generate(settings, &mut daena_physical::NoopProgress)
+                    .unwrap();
+            let source = generated.source().to_vec();
+            let identity = spike_identity_from_source(&source);
+            let request = AtlasRenderRequest::spike_png(64, 32).unwrap();
+            match prepare_from_source(&source, &identity, &request, None, None, &mut NoopProgress) {
+                Ok(scene) => {
+                    let rendered = render_from_source(
+                        &source,
+                        &identity,
+                        &request,
+                        None,
+                        None,
+                        &[],
+                        &mut NoopProgress,
+                    )
+                    .unwrap();
+                    assert_eq!(rendered.rgba.len(), 64 * 32 * 4);
+                    assert!(!scene.hydrology.basins.is_empty() || scene.surface.ocean_count() > 0);
+                }
+                Err(error) => {
+                    assert!(error.code.starts_with("atlas."), "{error:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "wall-clock: release-only Atlas derive cancellation sweep"]
+    fn atlas_derive_cancellation_stays_under_the_deadline_budget() {
+        struct DeadlineProgress {
+            deadline: std::time::Instant,
+            armed: bool,
+        }
+        impl AtlasProgress for DeadlineProgress {
+            fn report(
+                &mut self,
+                _phase: AtlasPhase,
+                _completed: u32,
+                _total: u32,
+            ) -> Result<(), AtlasError> {
+                if std::time::Instant::now() >= self.deadline {
+                    self.armed = true;
+                }
+                Ok(())
+            }
+
+            fn check_cancelled(&self) -> Result<(), AtlasError> {
+                if self.armed || std::time::Instant::now() >= self.deadline {
+                    Err(AtlasError::cancelled())
+                } else {
+                    Ok(())
+                }
+            }
+        }
+        let settings = daena_physical::engine::Settings::from_parts(
+            831_429,
+            daena_physical::engine::WorldPreset::Earthlike,
+            512,
+            daena_physical::DEFAULT_RADIUS_METRES,
+            290_000,
+            daena_physical::planetary::PlanetaryConfiguration::earth_like(),
+        );
+        let generated =
+            daena_physical::engine::generate(settings, &mut daena_physical::NoopProgress).unwrap();
+        let source = generated.source().to_vec();
+        let identity = spike_identity_from_source(&source);
+        let mut request = AtlasRenderRequest::spike_png(128, 64).unwrap();
+        request.offset_years = -8_000;
+        let request = request.normalize().unwrap();
+        let started = std::time::Instant::now();
+        prepare_from_source(&source, &identity, &request, None, None, &mut NoopProgress).unwrap();
+        let total = started.elapsed();
+        let mut worst = std::time::Duration::ZERO;
+        let mut deadline_ms = 25;
+        while std::time::Duration::from_millis(deadline_ms) < total {
+            let started = std::time::Instant::now();
+            let mut progress = DeadlineProgress {
+                deadline: started + std::time::Duration::from_millis(deadline_ms),
+                armed: false,
+            };
+            let result =
+                prepare_from_source(&source, &identity, &request, None, None, &mut progress);
+            if !matches!(result, Err(error) if error.code == CODE_RENDER_CANCELLED) {
+                deadline_ms += 100;
+                continue;
+            }
+            let late = started
+                .elapsed()
+                .saturating_sub(std::time::Duration::from_millis(deadline_ms));
+            worst = worst.max(late);
+            deadline_ms += 100;
+        }
+        println!("atlas prepare total {total:?}; worst late {worst:?}");
+        assert!(
+            worst.as_millis() < daena_physical::CANCELLATION_LATENCY_BUDGET_MS,
+            "atlas cancellation was {worst:?} late"
+        );
+    }
+
+    #[test]
+    #[ignore = "wall-clock: release-only E8 prepare peak"]
+    fn e8_prepare_peak() {
+        let source_path = std::env::var("DAENA_E8_SOURCE").expect("DAENA_E8_SOURCE");
+        let source = std::fs::read(source_path).unwrap();
+        let mut request = crate::request::AtlasRenderRequest::spike_png(1024, 512).unwrap();
+        request.offset_years = -8_000;
+        let request = request.normalize().unwrap();
+        let started = std::time::Instant::now();
+        let prepared = prepare_from_source(
+            &source,
+            b"e8-prepare-peak",
+            &request,
+            None,
+            None,
+            &mut NoopProgress,
+        )
+        .unwrap();
+        println!(
+            "E8 prepare {:?}, surface {} bytes, {} lakes, {} rivers",
+            started.elapsed(),
+            prepared.surface.heap_bytes(),
+            prepared.hydrology.basins.len(),
+            prepared.hydrology.rivers.len()
+        );
+    }
+
+    #[test]
+    #[ignore = "wall-clock: release-only E5b timings at n=512"]
+    fn e5b_release_timings_512() {
+        e5b_release_timings(512);
+    }
+
+    #[test]
+    #[ignore = "wall-clock: release-only E5b timings at n=1024"]
+    fn e5b_release_timings_1024() {
+        e5b_release_timings(1024);
+    }
+
+    fn e5b_release_timings(resolution: u32) {
+        use std::time::Instant;
+        let settings = daena_physical::engine::Settings::from_parts(
+            831_429,
+            daena_physical::engine::WorldPreset::Earthlike,
+            resolution,
+            daena_physical::DEFAULT_RADIUS_METRES,
+            290_000,
+            daena_physical::planetary::PlanetaryConfiguration::earth_like(),
+        );
+        let started = Instant::now();
+        let generated =
+            daena_physical::engine::generate(settings, &mut daena_physical::NoopProgress).unwrap();
+        let generation = started.elapsed();
+        let source = generated.source().to_vec();
+        let identity = spike_identity_from_source(&source);
+        drop(generated);
+        let request = AtlasRenderRequest::spike_png(1024, 512).unwrap();
+        let started = Instant::now();
+        let present =
+            prepare_from_source(&source, &identity, &request, None, None, &mut NoopProgress)
+                .unwrap();
+        let cold_present = started.elapsed();
+        let mut epoch_request = request.clone();
+        epoch_request.offset_years = -8_000;
+        let epoch_request = epoch_request.normalize().unwrap();
+        let started = Instant::now();
+        let _epoch = prepare_from_source(
+            &source,
+            &identity,
+            &epoch_request,
+            None,
+            None,
+            &mut NoopProgress,
+        )
+        .unwrap();
+        let cold_epoch = started.elapsed();
+        let root = std::env::temp_dir().join(format!("daena-e5b-timings-{resolution}"));
+        let cache = cache::AtlasDiskCache::open(&root).unwrap();
+        let started = Instant::now();
+        let cold_render = render_from_source_cached(
+            &source,
+            &identity,
+            &request,
+            None,
+            None,
+            &[],
+            Some(&cache),
+            &mut NoopProgress,
+        )
+        .unwrap();
+        let cold_standard = started.elapsed();
+        let started = Instant::now();
+        let warm_render = render_from_source_cached(
+            &source,
+            &identity,
+            &request,
+            None,
+            None,
+            &[],
+            Some(&cache),
+            &mut NoopProgress,
+        )
+        .unwrap();
+        let warm_standard = started.elapsed();
+        assert_eq!(cold_render.rgba, warm_render.rgba);
+        let mut detailed = request.clone();
+        detailed.level = crate::request::DetailLevel::Detailed;
+        let detailed = detailed.normalize().unwrap();
+        let started = Instant::now();
+        let _ = render_from_source_cached(
+            &source,
+            &identity,
+            &detailed,
+            None,
+            None,
+            &[],
+            None,
+            &mut NoopProgress,
+        )
+        .unwrap();
+        let detailed_time = started.elapsed();
+        let mut biome = request.clone();
+        biome.style_id = style::BIOME_STYLE_ID.into();
+        let biome = biome.normalize().unwrap();
+        let started = Instant::now();
+        let _ = render_from_source_cached(
+            &source,
+            &identity,
+            &biome,
+            None,
+            None,
+            &[],
+            None,
+            &mut NoopProgress,
+        )
+        .unwrap();
+        let biome_time = started.elapsed();
+        let pick_point = (0..present.surface.cell_count() as u32)
+            .find(|cell| {
+                present.surface.landmass_id(*cell) != daena_physical::engine::TOOL_SURFACE_NONE
+            })
+            .map(|cell| present.surface.center_microdegrees(cell))
+            .expect("landmass");
+        let started = Instant::now();
+        for _ in 0..100 {
+            let _ = present.sample_surface(pick_point[0], pick_point[1]);
+        }
+        let pick = started.elapsed() / 100;
+        let started = Instant::now();
+        let _ = daena_physical::region::propose_region_canonical(
+            &present.surface,
+            pick_point[0],
+            pick_point[1],
+            "landmass",
+            daena_physical::engine::PRODUCT_VIEW_WIDTH,
+            daena_physical::engine::PRODUCT_VIEW_HEIGHT,
+        )
+        .unwrap();
+        let region = started.elapsed();
+        let scene_bytes = std::mem::size_of_val(&present)
+            + present.hydrology.water_level_mm.capacity() * 4
+            + present.hydrology.lake_level_mm.capacity() * 4
+            + present.hydrology.slope_ppm.capacity() * 4
+            + present.hydrology.hillshade_ppm.capacity() * 4
+            + present.hydrology.bathymetry_mm.capacity() * 4
+            + present.hydrology.watershed_id.capacity() * 4
+            + present.hydrology.basin_by_cell.capacity() * 4
+            + present.hydrology.island_id.capacity() * 4
+            + present.temperature_centi_c.capacity() * 4
+            + present.precipitation_mm.capacity() * 4
+            + present.model.residual_mm.capacity() * 4
+            + present.structure_residual_mm.capacity() * 4
+            + present.sediment_mm.capacity() * 4
+            + present.sdf.capacity() * 4;
+        let _ = std::fs::remove_dir_all(root);
+        println!(
+            "E5b n={resolution}: generation {generation:?}; cold present {cold_present:?}; cold epoch {cold_epoch:?}; standard cold {cold_standard:?}; standard warm {warm_standard:?}; detailed {detailed_time:?}; biome {biome_time:?}; pick {pick:?}; region {region:?}; scene bytes {scene_bytes}; surface bytes {}; boundary segments {}",
+            present.surface.heap_bytes(),
+            present.tectonics.boundaries.len()
+        );
     }
 
     struct CancelOnPhase {

@@ -34,19 +34,19 @@ pub use migrations::{FieldDefinition, Migration, Operation};
 pub use project::{
     set_checkpoint_export_status_listener, AcceptedPhysicalMap, AcceptedVectorMap, Asset,
     AssetBytesInput, AssetFileInput, AssetFileReplaceInput, AssetInput, AssetMetadataUpdate,
-    AssetReplaceInput, AttachedMapRaster, CheckpointHandle, CreateEntity, CreateEntry,
-    CreateEntryDocument, CreateEntryField, CreateEntryRelationship, Document, Entity,
-    EntityListQuery, EntityPage, EntitySortDirection, EntitySortField, EntityTypeCount,
-    ExternalChangeReport, FieldValue, Generation, GitChange, GitLogEntry, GitPreflight, GitRemote,
-    GitResetResult, GitStatus, GitToolInfo, GitUpstream, ImportedImageMap, MapEditApply,
-    MapFeatureSearchResult, MapLinkMutation, MigrationHistoryEntry, ModuleField, ModuleNamespace,
-    ModuleRecordListParams, ModuleState, PluginBackup, ProjectInfo, ProjectSnapshot, ProjectStore,
-    RasterLayerChange, RasterLayerUpdate, Relationship, RelationshipInput, RelationshipPage,
-    RelationshipQuery, RelationshipQueryDirection, RelationshipUpdate, SaveDocument, SaveEntry,
-    SearchPassage, SyncSummary, VectorLayerDelete, VectorSourceReplace, WikiPageExportFormat,
-    ASSET_REFERENCE_SCOPE_PROJECT, DEFAULT_ENTITY_QUERY_LIMIT, DEFAULT_RELATIONSHIP_QUERY_LIMIT,
-    MAX_ENTITY_GET_MANY, MAX_ENTITY_QUERY_LIMIT, MAX_RELATIONSHIP_QUERY_ENTITIES,
-    MAX_RELATIONSHIP_QUERY_LIMIT,
+    AssetReplaceInput, AttachedMapRaster, CheckpointChoice, CheckpointHandle, CheckpointReview,
+    CheckpointWatch, CreateEntity, CreateEntry, CreateEntryDocument, CreateEntryField,
+    CreateEntryRelationship, Document, Entity, EntityListQuery, EntityPage, EntitySortDirection,
+    EntitySortField, EntityTypeCount, ExternalChangeReport, FieldValue, Generation, GitChange,
+    GitLogEntry, GitPreflight, GitRemote, GitResetResult, GitStatus, GitToolInfo, GitUpstream,
+    ImportedImageMap, MapEditApply, MapFeatureSearchResult, MapLinkMutation, MigrationHistoryEntry,
+    ModuleField, ModuleNamespace, ModuleRecordListParams, ModuleState, PluginBackup, ProjectInfo,
+    ProjectSnapshot, ProjectStore, RasterLayerChange, RasterLayerUpdate, Relationship,
+    RelationshipInput, RelationshipPage, RelationshipQuery, RelationshipQueryDirection,
+    RelationshipUpdate, SaveDocument, SaveEntry, SavedEntry, SearchPassage, SyncSummary,
+    VectorLayerDelete, VectorSourceReplace, WikiPageExportFormat, ASSET_REFERENCE_SCOPE_PROJECT,
+    DEFAULT_ENTITY_QUERY_LIMIT, DEFAULT_RELATIONSHIP_QUERY_LIMIT, MAX_ENTITY_GET_MANY,
+    MAX_ENTITY_QUERY_LIMIT, MAX_RELATIONSHIP_QUERY_ENTITIES, MAX_RELATIONSHIP_QUERY_LIMIT,
 };
 pub use storage::{
     build_checkpoint_manifest, canonical_json_bytes, canonical_markdown, canonical_markdown_bytes,
@@ -113,8 +113,19 @@ impl CoreService {
         path: impl AsRef<std::path::Path>,
         project_records: &[(String, String)],
     ) -> Result<ProjectInfo, CoreError> {
+        self.open_directory_without_flush_with_modules(context, path, project_records, &[])
+    }
+
+    pub fn open_directory_without_flush_with_modules(
+        &mut self,
+        context: AuthorityContext,
+        path: impl AsRef<std::path::Path>,
+        project_records: &[(String, String)],
+        new_project_modules: &[(&str, bool)],
+    ) -> Result<ProjectInfo, CoreError> {
         self.require_trusted_shell(context, "open project directory")?;
-        let project = ProjectStore::open_directory_with_project_records(path, project_records)?;
+        let project =
+            ProjectStore::open_directory_with_modules(path, project_records, new_project_modules)?;
         let info = project
             .info()
             .ok_or_else(|| CoreError::Validation("project has no directory root".into()))?;

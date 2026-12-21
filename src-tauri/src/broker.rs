@@ -87,6 +87,29 @@ pub(super) fn record_owner_constraint_from_declaration(
     }
 }
 
+pub(super) fn open_project_directory(
+    core: &mut CoreService,
+    host: &PluginHost,
+    path: impl AsRef<Path>,
+) -> Result<ProjectInfo, CoreError> {
+    // Leave modules without an override to normal project synchronization.
+    let overrides = host
+        .catalog
+        .list()
+        .filter(|entry| entry.package_root.as_os_str().is_empty())
+        .filter_map(|entry| {
+            let manifest = &entry.manifest;
+            Some((manifest.id.as_str(), manifest.enabled_for_new_projects?))
+        })
+        .collect::<Vec<_>>();
+    core.open_directory_without_flush_with_modules(
+        trusted_shell(),
+        path,
+        &project_record_collections(host),
+        &overrides,
+    )
+}
+
 pub(super) fn project_record_collections(host: &PluginHost) -> Vec<(String, String)> {
     host.catalog
         .list()
@@ -391,6 +414,43 @@ pub(super) fn dispatch_module_rpc(
             };
             serde_json::to_value(project.create_entry_with_request(input, request_id)?)
                 .map_err(|error| CoreError::Validation(error.to_string()))
+        }
+        "entry.save" => {
+            let entry: daena_plugin_api::EntrySavePayload = serde_json::from_value(payload)
+                .map_err(|error| {
+                    CoreError::Validation(format!("invalid entry.save payload: {error}"))
+                })?;
+            let fields = entry
+                .fields
+                .into_iter()
+                .map(|field| daena_core::FieldValue {
+                    entity_id: field.entity_id,
+                    namespace: field.namespace,
+                    key: field.key,
+                    value: field.value,
+                    revision: field.expected_revision,
+                })
+                .collect::<Vec<_>>();
+            let (document, expected) = match entry.document {
+                Some(doc) => (
+                    Some(daena_core::SaveDocument {
+                        entity_id: doc.entity_id,
+                        body: doc.body,
+                        format: doc.format,
+                    }),
+                    Some(doc.expected_revision),
+                ),
+                None => (None, None),
+            };
+            serde_json::to_value(project.save_entry_parts(
+                &entry.id,
+                Some((&entry.name, &entry.expected_revision)),
+                document.as_ref(),
+                expected.as_deref(),
+                &fields,
+                request_id,
+            )?)
+            .map_err(|error| CoreError::Validation(error.to_string()))
         }
         "entity.update" => {
             let id = payload_string(&payload, "id")?;
@@ -1037,6 +1097,46 @@ pub(super) async fn trusted_module_rpc(
         .map(|info| info.root)
         .ok_or_else(|| "project is not open".to_string())?;
     let event_method = method.clone();
+    if matches!(
+        method.as_str(),
+        "relationship.update" | "relationship.delete"
+    ) {
+        let shared = plugins.inner().clone();
+        let root = project_id.clone();
+        let result = with_core(state, move |core| {
+            mutate_bundled_relationship(
+                core,
+                &shared,
+                &root,
+                &plugin_id,
+                &method,
+                payload,
+                request_id.as_deref(),
+            )
+        })
+        .await?;
+        publish_core_mutation_event(plugins.inner(), &project_id, &event_method, &result)?;
+        return Ok(result);
+    }
+    if method == "entity.create" {
+        // Read the overlay under the same project lock as the write. A caller
+        // cannot supply a schema, bypass a grant, or race a field removal.
+        let shared = plugins.inner().clone();
+        let root = project_id.clone();
+        let result = with_core(state, move |core| {
+            create_bundled_entry(
+                core,
+                &shared,
+                &root,
+                &plugin_id,
+                payload,
+                request_id.as_deref(),
+            )
+        })
+        .await?;
+        publish_core_mutation_event(plugins.inner(), &project_id, &event_method, &result)?;
+        return Ok(result);
+    }
     let granted_capabilities = {
         let mut host = plugins
             .lock()
@@ -1114,6 +1214,83 @@ pub(super) async fn trusted_module_rpc(
     Ok(result)
 }
 
+pub(super) fn mutate_bundled_relationship(
+    core: &mut CoreService,
+    shared: &SharedPluginHost,
+    root: &str,
+    plugin_id: &str,
+    method: &str,
+    mut payload: serde_json::Value,
+    request_id: Option<&str>,
+) -> Result<serde_json::Value, CoreError> {
+    let project = core.project(AuthorityContext::plugin())?;
+    if project.info().is_none_or(|info| info.root != root) {
+        return Err(CoreError::Conflict(
+            "Project changed before relationship edit".into(),
+        ));
+    }
+    // Resolve ownership from the stored edge under the same lock as the mutation.
+    let stored = project.relationship(payload_string(&payload, "id")?)?;
+    payload["__stored_relationship_type"] = stored.relationship_type.into();
+    shared
+        .lock()
+        .map_err(|_| CoreError::Conflict("plugin host lock poisoned".into()))?
+        .authorize_bundled(plugin_id, root, method, payload.clone())
+        .map_err(|error| CoreError::Validation(error.to_string()))?;
+    if let Some(object) = payload.as_object_mut() {
+        object.remove("__stored_relationship_type");
+    }
+    dispatch_module_rpc(
+        core,
+        Some(plugin_id),
+        None,
+        None,
+        method,
+        payload,
+        request_id,
+    )
+}
+
+pub(super) fn create_bundled_entry(
+    core: &mut CoreService,
+    shared: &SharedPluginHost,
+    root: &str,
+    plugin_id: &str,
+    payload: serde_json::Value,
+    request_id: Option<&str>,
+) -> Result<serde_json::Value, CoreError> {
+    let project = core.project(AuthorityContext::plugin())?;
+    if project.info().is_none_or(|info| info.root != root) {
+        return Err(CoreError::Conflict(
+            "Project changed before creation".into(),
+        ));
+    }
+    let overlay = project
+        .module_schema_overlay(plugin_id)?
+        .map(|raw| parse_module_overlay(&raw).map_err(CoreError::Validation))
+        .transpose()?;
+    shared
+        .lock()
+        .map_err(|_| CoreError::Conflict("plugin host lock poisoned".into()))?
+        .authorize_bundled_with_overlay(
+            plugin_id,
+            root,
+            "entity.create",
+            payload.clone(),
+            overlay.as_ref(),
+        )
+        .map_err(|error| CoreError::Validation(error.to_string()))?;
+    dispatch_module_rpc(
+        core,
+        Some(plugin_id),
+        None,
+        None,
+        "entity.create",
+        payload,
+        request_id,
+    )
+}
+
 pub(super) fn publish_core_mutation_event(
     plugins: &SharedPluginHost,
     project_id: &str,
@@ -1123,6 +1300,7 @@ pub(super) fn publish_core_mutation_event(
     if !matches!(
         method,
         "entity.create"
+            | "entry.save"
             | "entity.update"
             | "entity.delete"
             | "document.save"
@@ -1179,16 +1357,14 @@ pub(super) async fn project_open(
         let host = plugins
             .lock()
             .map_err(|_| CoreError::Conflict("plugin host lock poisoned".into()))?;
-        let records = project_record_collections(&host);
-        core.open_directory_without_flush_with_project_records(trusted_shell(), path, &records)?;
+        open_project_directory(core, &host, path)?;
         Ok(())
     })
     .await;
     if result.is_ok() {
         begin_current_physical_session(jobs.inner(), &core)?;
         sync_project_usage_and_wait(core.clone(), sync_plugins).await?;
-        flush_project_checkpoint_for_shared_core(core.clone(), "project startup synchronization")
-            .await?;
+        startup_checkpoint(core.clone()).await?;
         schedule_ai_index_refresh(&core, &ai_runtime);
         start_project_watcher(&app, &core, watcher.inner())?;
     }
@@ -1225,20 +1401,13 @@ pub(super) async fn project_open_directory(
         let host = plugins
             .lock()
             .map_err(|_| CoreError::Conflict("plugin host lock poisoned".into()))?;
-        let records = project_record_collections(&host);
-        let info = core.open_directory_without_flush_with_project_records(
-            trusted_shell(),
-            path,
-            &records,
-        )?;
-        Ok(info)
+        open_project_directory(core, &host, path)
     })
     .await;
     if result.is_ok() {
         begin_current_physical_session(jobs.inner(), &core)?;
         sync_project_usage_and_wait(core.clone(), sync_plugins).await?;
-        flush_project_checkpoint_for_shared_core(core.clone(), "project startup synchronization")
-            .await?;
+        startup_checkpoint(core.clone()).await?;
         schedule_ai_index_refresh(&core, &ai_runtime);
         start_project_watcher(&app, &core, watcher.inner())?;
     }
@@ -1275,20 +1444,13 @@ pub(super) async fn project_new(
         let host = plugins
             .lock()
             .map_err(|_| CoreError::Conflict("plugin host lock poisoned".into()))?;
-        let records = project_record_collections(&host);
-        let info = core.open_directory_without_flush_with_project_records(
-            trusted_shell(),
-            path,
-            &records,
-        )?;
-        Ok(info)
+        open_project_directory(core, &host, path)
     })
     .await;
     if result.is_ok() {
         begin_current_physical_session(jobs.inner(), &core)?;
         sync_project_usage_and_wait(core.clone(), sync_plugins).await?;
-        flush_project_checkpoint_for_shared_core(core.clone(), "project startup synchronization")
-            .await?;
+        startup_checkpoint(core.clone()).await?;
         schedule_ai_index_refresh(&core, &ai_runtime);
         start_project_watcher(&app, &core, watcher.inner())?;
     }

@@ -74,7 +74,7 @@ function handleKeydown(event: KeyboardEvent, index: number) {
   color: var(--on-accent);
 }
 
-@media (max-width: 760px) {
+@container workbench (max-width: 760px) {
   .workspace-view-nav {
     overflow-x: auto;
   }

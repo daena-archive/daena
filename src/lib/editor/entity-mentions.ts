@@ -10,13 +10,13 @@ export type MentionLabel = {
 
 const PRECEDING_OK = /[\s([{]/;
 
-export function findMentionTrigger(textBeforeCursor: string): MentionTrigger | null {
+export function findMentionTrigger(textBeforeCursor: string, explicit = false): MentionTrigger | null {
   const trigger = textBeforeCursor.match(/@([^\s@]*)$/);
   if (!trigger) return null;
   const length = trigger[0].length;
   const fromOffset = textBeforeCursor.length - length;
   const preceding = fromOffset > 0 ? textBeforeCursor[fromOffset - 1] : "";
-  if (preceding && !PRECEDING_OK.test(preceding)) return null;
+  if (!explicit && preceding && !PRECEDING_OK.test(preceding)) return null;
   return { query: trigger[1] ?? "", length };
 }
 

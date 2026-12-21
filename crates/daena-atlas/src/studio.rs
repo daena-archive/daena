@@ -15,7 +15,7 @@ use crate::projection::{
 use crate::render::{pixel_rgba, pixel_rgba_with_options};
 use crate::render::{pixel_rgba_with_shade, studio_shade_ppm, RasterOptions};
 use crate::request::ATLAS_DEFAULT_VISIBLE_LAYER_IDS;
-use crate::request::{AtlasFormat, AtlasRenderRequest, DetailLevel};
+use crate::request::{AtlasFormat, AtlasRenderRequest, DetailLevel, TERRAIN_SELECTION_VERSION};
 use crate::{
     AtlasError, AtlasPhase, AtlasPreparedScene, AtlasProgress, ATLAS_DETAIL_ALGORITHM_VERSION,
     ATLAS_REQUEST_SCHEMA_VERSION,
@@ -41,8 +41,8 @@ pub const CODE_STUDIO_PROTOCOL_DENIED: &str = "atlas.studio.protocol.denied";
 
 pub const STUDIO_SPIKE_LAYER_IDS: [&str; 4] = ["ocean", "relief", "ice", "lakes"];
 pub const STUDIO_CURRENT_VIEW_EXPORT_WIDTH: u32 = 2048;
-pub const STUDIO_CURRENT_VIEW_EXPORT_MIN_HEIGHT: u32 = 256;
-pub const STUDIO_CURRENT_VIEW_EXPORT_MAX_HEIGHT: u32 = 2048;
+pub const STUDIO_CURRENT_VIEW_EXPORT_MIN_HEIGHT: u32 = 1;
+pub const STUDIO_CURRENT_VIEW_EXPORT_MAX_HEIGHT: u32 = crate::request::PREVIEW_MAX_HEIGHT * 4;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StudioDiagnostic {
@@ -146,6 +146,8 @@ pub fn lore_bindable_feature_kind(kind: &str) -> bool {
 pub struct AtlasStudioSceneRequestV1 {
     pub schema_version: u32,
     pub offset_years: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub season_month: Option<daena_physical::engine::OrbitalMonth>,
     pub algorithm_version: u32,
     pub level: DetailLevel,
     pub variant: u32,
@@ -155,11 +157,26 @@ pub struct AtlasStudioSceneRequestV1 {
 }
 
 impl AtlasStudioSceneRequestV1 {
+    /// Schema 1 thematic presets can contain legacy diagnostics, plate
+    /// layers and labels. Those layers must not disappear on reopen.
+    pub fn terrain_style(&self) -> Option<crate::terrain::TerrainStyle> {
+        let style = crate::terrain::terrain_style_for(&self.style_id)?;
+        if self.schema_version != TERRAIN_SELECTION_VERSION
+            && !matches!(
+                style,
+                crate::terrain::TerrainStyle::Imagery | crate::terrain::TerrainStyle::Relief
+            )
+        {
+            return None;
+        }
+        Some(style)
+    }
     #[must_use]
     pub fn spike() -> Self {
         Self {
             schema_version: ATLAS_STUDIO_SESSION_SCHEMA_VERSION,
             offset_years: 0,
+            season_month: None,
             algorithm_version: ATLAS_DETAIL_ALGORITHM_VERSION,
             level: DetailLevel::Standard,
             variant: 0,
@@ -172,7 +189,10 @@ impl AtlasStudioSceneRequestV1 {
     }
 
     pub fn normalize(self) -> Result<Self, AtlasError> {
-        if self.schema_version != ATLAS_STUDIO_SESSION_SCHEMA_VERSION {
+        if !matches!(
+            self.schema_version,
+            ATLAS_STUDIO_SESSION_SCHEMA_VERSION | TERRAIN_SELECTION_VERSION
+        ) {
             return Err(studio_invalid("unsupported atlas studio session schema"));
         }
         if self.algorithm_version != ATLAS_DETAIL_ALGORITHM_VERSION {
@@ -184,8 +204,9 @@ impl AtlasStudioSceneRequestV1 {
         let mut request = self.as_render_request(STUDIO_TILE_SIZE)?;
         request = request.normalize().map_err(map_studio_error)?;
         Ok(Self {
-            schema_version: ATLAS_STUDIO_SESSION_SCHEMA_VERSION,
+            schema_version: self.schema_version,
             offset_years: request.offset_years,
+            season_month: request.season_month,
             algorithm_version: request.algorithm_version,
             level: request.level,
             variant: request.variant,
@@ -196,18 +217,25 @@ impl AtlasStudioSceneRequestV1 {
 
     pub fn as_render_request(&self, output_px: u32) -> Result<AtlasRenderRequest, AtlasError> {
         let mut layers = self.active_layer_ids.clone();
-        if layers.is_empty() {
+        if self.schema_version == ATLAS_STUDIO_SESSION_SCHEMA_VERSION && layers.is_empty() {
             layers = ATLAS_DEFAULT_VISIBLE_LAYER_IDS
                 .iter()
                 .map(|id| (*id).to_string())
                 .collect();
         }
-        layers.retain(|id| id != "frame");
+        if self.schema_version == ATLAS_STUDIO_SESSION_SCHEMA_VERSION {
+            layers.retain(|id| id != "frame");
+        }
         layers.sort();
         layers.dedup();
         Ok(AtlasRenderRequest {
-            schema_version: ATLAS_REQUEST_SCHEMA_VERSION,
+            schema_version: if self.schema_version == TERRAIN_SELECTION_VERSION {
+                TERRAIN_SELECTION_VERSION
+            } else {
+                ATLAS_REQUEST_SCHEMA_VERSION
+            },
             offset_years: self.offset_years,
+            season_month: self.season_month,
             algorithm_version: self.algorithm_version,
             level: self.level,
             variant: self.variant,
@@ -338,39 +366,24 @@ pub fn tile_count(z: u32) -> Result<u32, AtlasError> {
 }
 
 pub fn xyz_extent(z: u32, x: u32, y: u32) -> Result<AtlasExtent, AtlasError> {
-    let n = tile_count(z)?;
+    // Extent math is also used for terrain exports at zooms 9–12. The
+    // legacy tile renderer enforces its own lower cap in tile_count.
+    if z > crate::terrain::TERRAIN_MAX_ZOOM {
+        return Err(studio_tile_invalid(
+            "atlas tile zoom exceeds terrain maximum",
+        ));
+    }
+    let n = 1u32 << z;
     if x >= n || y >= n {
         return Err(studio_tile_invalid(
             "atlas studio tile coordinate is out of range",
         ));
     }
-    let n_i = i64::from(n);
-    let west = -180_000_000i64
-        .checked_add(
-            i64::from(x)
-                .checked_mul(360_000_000)
-                .and_then(|span| span.checked_div(n_i))
-                .ok_or_else(|| {
-                    AtlasError::new(CODE_STUDIO_RESOURCE_LIMIT, "tile longitude overflowed")
-                })?,
-        )
-        .ok_or_else(|| AtlasError::new(CODE_STUDIO_RESOURCE_LIMIT, "tile longitude overflowed"))?;
-    let east_unwrapped = -180_000_000i64
-        .checked_add(
-            i64::from(x)
-                .checked_add(1)
-                .and_then(|next| next.checked_mul(360_000_000))
-                .and_then(|span| span.checked_div(n_i))
-                .ok_or_else(|| {
-                    AtlasError::new(CODE_STUDIO_RESOURCE_LIMIT, "tile longitude overflowed")
-                })?,
-        )
-        .ok_or_else(|| AtlasError::new(CODE_STUDIO_RESOURCE_LIMIT, "tile longitude overflowed"))?;
-    let east = if x + 1 == n {
-        180_000_000
-    } else {
-        wrap_lon_micro(east_unwrapped)
+    let longitude = |column: u32| {
+        (i64::from(column) * 360_000_000 + i64::from(n) / 2) / i64::from(n) - 180_000_000
     };
+    let west = longitude(x);
+    let east = longitude(x + 1) as i32;
     let north_y = std::f64::consts::PI * (1.0 - 2.0 * f64::from(y) / f64::from(n));
     let south_y = std::f64::consts::PI * (1.0 - 2.0 * f64::from(y + 1) / f64::from(n));
     let north = mercator_y_to_lat_micro(north_y)
@@ -391,15 +404,10 @@ pub fn xyz_extent(z: u32, x: u32, y: u32) -> Result<AtlasExtent, AtlasError> {
 
 #[must_use]
 pub fn current_view_export_height(extent: AtlasExtent, width_px: u32) -> u32 {
-    let lat_span = (i64::from(extent.north_lat_micro) - i64::from(extent.south_lat_micro)).max(1);
-    let mut lon_span = (i64::from(extent.east_lon_micro) - i64::from(extent.west_lon_micro)
-        + 360_000_000)
-        .rem_euclid(360_000_000);
-    if lon_span == 0 {
-        lon_span = 360_000_000;
-    }
-    let rounded = ((i128::from(width_px) * i128::from(lat_span) + i128::from(lon_span) / 2)
-        / i128::from(lon_span)) as u32;
+    let y = |lat| crate::projection::mercator_y(lat).unwrap_or_default();
+    let dy = y(extent.north_lat_micro) - y(extent.south_lat_micro);
+    let dx = (extent.lon_span_micro() as f64 / 1e6).to_radians();
+    let rounded = (f64::from(width_px) * dy / dx).round() as u32;
     rounded.clamp(
         STUDIO_CURRENT_VIEW_EXPORT_MIN_HEIGHT,
         STUDIO_CURRENT_VIEW_EXPORT_MAX_HEIGHT,
@@ -620,11 +628,12 @@ pub fn render_studio_tile_with_style_overlays(
             style,
             &scene.hydrology,
             &scene.tectonics,
+            &scene.hazards,
+            &scene.surface,
             &scene.identity,
             overlays,
             &scene.drainage.tributaries,
             Some((&scene.wind_east_milli, &scene.wind_north_milli)),
-            Some((&scene.current_east_milli, &scene.current_north_milli)),
             overlay_request
                 .debug_layers_enabled()
                 .then(|| crate::overlay::OverlayDebug {
@@ -645,6 +654,7 @@ pub fn render_studio_tile_with_style_overlays(
             for tributary in scene.drainage.tributaries.iter().take(32) {
                 if let Some(first) = tributary.path.first() {
                     label_source.push(AuthoredFeature {
+                        paint: None,
                         id: tributary.id.clone(),
                         layer_id: "labels".into(),
                         kind: "derived-tributary".into(),
@@ -1017,6 +1027,157 @@ mod tests {
         )
         .unwrap();
         (scene, scene_request)
+    }
+
+    /// Optional matched Studio PNG measurements for the thematic migration.
+    #[test]
+    #[ignore = "release thematic rendering measurements"]
+    fn thematic_render_profile() {
+        use crate::terrain::{
+            render_terrain_tile_png, terrain_style_for, AtlasTerrain, TerrainVectors,
+        };
+        use daena_physical::engine::{generate, Settings, WorldPreset};
+        use std::time::Instant;
+        let n = std::env::var("ATLAS_N").map_or(512, |v| v.parse().unwrap());
+        let preset = std::env::var("ATLAS_PRESET").unwrap_or_else(|_| "earthlike".into());
+        let planet = daena_physical::planetary::PlanetaryConfiguration::earth_like();
+        let settings = Settings::from_parts(
+            831429,
+            WorldPreset::parse(&preset).unwrap(),
+            n,
+            planet.radius_metres,
+            0,
+            planet,
+        );
+        let source = generate(settings, &mut daena_physical::NoopProgress)
+            .unwrap()
+            .source()
+            .to_vec();
+        let mut req = AtlasStudioSceneRequestV1::spike();
+        req.style_id = crate::style::BIOME_STYLE_ID.into();
+        req.offset_years = std::env::var("ATLAS_EPOCH").map_or(0, |s| s.parse().unwrap());
+        req.active_layer_ids = vec![
+            "ocean".into(),
+            "relief".into(),
+            "ice".into(),
+            "lakes".into(),
+        ];
+        let start = Instant::now();
+        let legacy = std::env::var_os("ATLAS_LEGACY").is_some();
+        let terrain = (!legacy).then(|| {
+            let t = AtlasTerrain::from_source(&source, Some(req.offset_years)).unwrap();
+            let v = TerrainVectors::new(&t);
+            (t, v)
+        });
+        let scene = terrain.is_none().then(|| {
+            prepare_from_source(
+                &source,
+                &spike_identity_from_source(&source),
+                &req.as_render_request(STUDIO_TILE_SIZE)
+                    .unwrap()
+                    .normalize()
+                    .unwrap(),
+                None,
+                None,
+                &mut NoopProgress,
+            )
+            .unwrap()
+        });
+        println!("prepare={:.2}", start.elapsed().as_secs_f64() * 1000.);
+        let s = if let Some((t, _)) = &terrain {
+            t.surface()
+        } else {
+            &scene.as_ref().unwrap().surface
+        };
+        let site = |coast: bool, z| {
+            let c = (0..s.cell_count() as u32)
+                .step_by(83)
+                .find(|&c| {
+                    !s.ocean(c)
+                        && !s.is_lake(c)
+                        && !s.ice(c)
+                        && s.runoff_um_day(c) > 0
+                        && s.cell_lat_lon_degrees(c).0.abs() < 60.
+                        && s.neighbors(c).iter().any(|&j| s.ocean(j)) == coast
+                })
+                .unwrap();
+            let (lat, lon) = s.cell_lat_lon_degrees(c);
+            let (x, y) = crate::terrain::lon_lat_to_tile(lon, lat, z);
+            println!("cell={c} z={z} x={x} y={y}");
+            (z, x, y)
+        };
+        let sites = [(2, 2, 1), site(true, 5), site(false, 8), site(false, 12)];
+        for id in crate::style::bundled_style_ids() {
+            if legacy && crate::terrain::Theme::for_id(id).is_some_and(|t| t.terrain_only()) {
+                continue;
+            }
+            if matches!(
+                id,
+                crate::style::POLITICAL_STYLE_ID
+                    | crate::style::ANTIQUE_STYLE_ID
+                    | crate::style::RELIEF_STYLE_ID
+                    | crate::style::IMAGERY_STYLE_ID
+            ) {
+                continue;
+            }
+            req.style_id = id.into();
+            let (style, raw) = crate::style::load_style(id).unwrap();
+            let hash = style.content_hash(raw);
+            for (z, x, y) in sites {
+                if legacy && z > STUDIO_MAX_ZOOM {
+                    continue;
+                }
+                for scale in [1, 2] {
+                    let mut tile = AtlasStudioTileRequestV1::new(z, x, y);
+                    tile.device_scale = scale;
+                    let start = Instant::now();
+                    let png = if let Some((t, _)) = &terrain {
+                        render_terrain_tile_png(t, terrain_style_for(id).unwrap(), z, x, y, scale)
+                            .unwrap()
+                    } else {
+                        render_studio_tile_with_style_overlays(
+                            scene.as_ref().unwrap(),
+                            &req,
+                            &style,
+                            &hash,
+                            &tile,
+                            &[],
+                            &mut NoopProgress,
+                        )
+                        .unwrap()
+                        .png
+                    };
+                    println!(
+                        "{id} z={z} scale={scale} ms={:.3} bytes={}",
+                        start.elapsed().as_secs_f64() * 1000.,
+                        png.len()
+                    );
+                    if let Ok(dir) = std::env::var("ATLAS_REVIEW_DIR") {
+                        std::fs::write(format!("{dir}/{id}-{z}-{scale}.png"), png).unwrap();
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn thematic_sessions_preserve_legacy_diagnostics() {
+        let mut req = AtlasStudioSceneRequestV1::spike();
+        req.style_id = crate::style::BIOME_STYLE_ID.into();
+        req.active_layer_ids = vec!["debug-drainage".into()];
+        let old = req.clone().normalize().unwrap();
+        assert_eq!(old.terrain_style(), None);
+        assert_eq!(old.active_layer_ids, req.active_layer_ids);
+        let mut unsupported = req.clone();
+        unsupported.style_id = crate::style::GEOLOGY_STYLE_ID.into();
+        assert!(unsupported.normalize().is_err());
+        req.schema_version = TERRAIN_SELECTION_VERSION;
+        assert!(req.clone().normalize().is_err());
+        req.active_layer_ids.clear();
+        assert_eq!(
+            req.normalize().unwrap().terrain_style().unwrap().theme(),
+            Some(crate::terrain::Theme::Biome)
+        );
     }
 
     #[test]
@@ -1598,6 +1759,7 @@ mod tests {
             .map(|id| (*id).to_string())
             .collect();
         let overlay = AuthoredFeature {
+            paint: None,
             id: "00000000-0000-4000-8000-0000000000ff".into(),
             layer_id: "labels".into(),
             kind: "point".into(),

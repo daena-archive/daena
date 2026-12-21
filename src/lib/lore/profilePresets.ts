@@ -6,10 +6,12 @@ import {
   defaultValueForKind,
   emptyProfile,
   emptyValue,
+  profileValidationErrors,
   PROFILE_COLLECTION,
   PROFILE_COMPONENT_KINDS,
   PROFILE_SCHEMA_VERSION,
   withDerivedDependencies,
+  type AncestrySnapshot,
   type ProfileComponent,
   type ProfileComponentKind,
   type ProfileDocument,
@@ -17,8 +19,10 @@ import {
 import {
   BUNDLED_PROFILE_PRESET_SEEDS,
   CUSTOM_PRESET_ID,
+  earlierBundledSeeds,
   canonicalPresetOrigin,
   isCustomPresetOrigin,
+  isDndPresetOrigin,
   type BundledProfilePresetSeed,
   type LegacyPresetOrigin,
 } from "./profilePresetSeed.ts";
@@ -134,14 +138,15 @@ export function profilePresetLabel(id: string | undefined, presets?: readonly Lo
 
 async function listPresetRecords(context: ModuleContext) {
   const records: ProjectModuleRecord<ProfilePresetDocument>[] = [];
+  const limit = 100; // ProjectStore caps each page at 100 records.
   let offset = 0;
   while (true) {
     const page = await context.projectRecords.list<ProfilePresetDocument>(PROFILE_PRESET_COLLECTION, {
-      limit: 200,
+      limit,
       offset,
     });
     records.push(...page);
-    if (page.length < 200) break;
+    if (page.length < limit) break;
     offset += page.length;
   }
   return records;
@@ -183,7 +188,7 @@ export async function migrateLegacyPresetOrigins(context: ModuleContext, entityI
   if (failures.length) throw new Error(failures[0]);
 }
 
-function stableJson(value: unknown): string {
+export function stableJson(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(stableJson).join(",")}]`;
   if (value && typeof value === "object") {
     return `{${Object.entries(value as Record<string, unknown>)
@@ -196,16 +201,11 @@ function stableJson(value: unknown): string {
 }
 
 export function presetDocumentMatchesSeed(stored: ProfilePresetDocument, seed: ProfilePresetDocument): boolean {
+  const { hidden, customized, ...definition } = stored;
   return (
-    stored.schemaVersion === seed.schemaVersion &&
-    stored.name === seed.name &&
-    stored.description === seed.description &&
-    stored.icon === seed.icon &&
-    stored.builtin === true &&
-    (stored.genre ?? null) === (seed.genre ?? null) &&
-    stableJson(stored.entityTypes ?? null) === stableJson(seed.entityTypes ?? null) &&
-    stableJson(stored.allocation ?? null) === stableJson(seed.allocation ?? null) &&
-    stableJson(stored.components) === stableJson(seed.components)
+    (hidden === undefined || typeof hidden === "boolean") &&
+    (customized === undefined || customized === false) &&
+    stableJson(definition) === stableJson(seed)
   );
 }
 
@@ -221,10 +221,9 @@ export async function ensureBundledProfilePresets(context: ModuleContext): Promi
         await context.projectRecords.create(PROFILE_PRESET_COLLECTION, document, { id: seed.id });
         continue;
       }
-      if (stored.value?.customized) continue;
-      if (stored.value && presetDocumentMatchesSeed(stored.value, document)) continue;
-      if (stored.value && !bundledPresetNeedsMigration(stored.value, seed)) continue;
-      const next = stored.value?.hidden ? { ...document, hidden: true } : document;
+      if (!stored.value || stored.value.customized) continue;
+      if (!bundledPresetNeedsMigration(stored.value, seed)) continue;
+      const next = stored.value.hidden ? { ...document, hidden: true } : document;
       await context.projectRecords.update(PROFILE_PRESET_COLLECTION, stored.id, next, {
         expectedRevision: stored.revision,
       });
@@ -235,15 +234,9 @@ export async function ensureBundledProfilePresets(context: ModuleContext): Promi
   if (failures.length) throw new Error(failures[0]);
 }
 
-const LEGACY_BUNDLED_NAMES: Partial<Record<LegacyPresetOrigin, string>> = {
-  dnd: "D&D",
-  fantasy: "Fantasy",
-  scifi: "Sci-Fi",
-};
-
 export function bundledPresetNeedsMigration(stored: ProfilePresetDocument, seed: BundledProfilePresetSeed): boolean {
-  const legacyName = seed.legacyKey ? LEGACY_BUNDLED_NAMES[seed.legacyKey] : undefined;
-  return Boolean(legacyName) && stored.name === legacyName && !stored.entityTypes?.length && !stored.genre;
+  if (stored.customized || presetDocumentMatchesSeed(stored, bundledPresetDocument(seed))) return false;
+  return earlierBundledSeeds(seed.id).some((prior) => presetDocumentMatchesSeed(stored, bundledPresetDocument(prior)));
 }
 
 export function normalizePresetFields(fields: ProfilePresetFields): ProfilePresetFields {
@@ -266,7 +259,10 @@ function withoutPresetValueProgress(
   component: ProfileComponent,
   origin: ProfileComponent | undefined,
 ): ProfileComponent {
-  const value = origin ? cloneProfileData(origin.value) : startingPresetValue(component);
+  const value = cloneProfileData(
+    component.presetDefault ??
+      (origin?.value.type === component.value.type ? origin.value : startingPresetValue(component)),
+  );
   if (value.type === "resource" && component.value.type === "resource") {
     value.unit = component.unit ?? component.value.unit ?? value.unit;
   }
@@ -276,6 +272,8 @@ function withoutPresetValueProgress(
     name: component.name,
     value,
   };
+  if (component.hidden) next.hidden = true;
+  if (component.bands) next.bands = { ...component.bands };
   if (component.scale) next.scale = [...component.scale];
   if (component.min !== undefined) next.min = component.min;
   if (component.max !== undefined) next.max = component.max;
@@ -306,7 +304,7 @@ function resolvedPresetIcon(current: string | undefined, fields: ProfilePresetFi
   return storedPresetIcon(fields.icon) ?? (current || undefined);
 }
 
-function presetComponentId(kind: string, name: string): string {
+export function presetComponentId(kind: string, name: string): string {
   const slug = name
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, "-")
@@ -321,17 +319,14 @@ function templateComponentValue(
   if (previous && previous.kind === draft.kind) {
     const value = cloneProfileData(previous.value);
     if (value.type === "resource" && draft.unit !== undefined) value.unit = draft.unit.trim() || null;
-    if (value.type === "number" && typeof value.value === "number") {
-      if (typeof draft.min === "number" && value.value < draft.min) value.value = draft.min;
-      if (typeof draft.max === "number" && value.value > draft.max) value.value = draft.max;
-    }
     return value;
   }
   const scale = draft.scale?.some((item) => item.trim()) ?? false;
   if (draft.kind === "proficiency" || (scale && draft.kind === "skill")) return { type: "rank", value: null };
   const value = defaultValueForKind(draft.kind);
   if (value.type === "number" && typeof draft.min === "number") return { type: "number", value: draft.min };
-  if (value.type === "resource") return { type: "resource", current: null, max: null, unit: draft.unit?.trim() || null };
+  if (value.type === "resource")
+    return { type: "resource", current: null, max: null, unit: draft.unit?.trim() || null };
   return value;
 }
 
@@ -341,7 +336,7 @@ function normalizePresetComponents(
 ): ProfileComponent[] {
   const byId = new Map(existing.map((component) => [component.id, component]));
   const ids = new Set<string>();
-  return drafts.map((draft) => {
+  const components = drafts.map((draft) => {
     const name = draft.name?.trim() ?? "";
     if (!name) throw new Error(localizeUi("Component name is required"));
     if (!PROFILE_COMPONENT_KINDS.includes(draft.kind)) throw new Error(localizeUi("Unknown component kind"));
@@ -354,6 +349,8 @@ function normalizePresetComponents(
       throw new Error(localizeUi("{0} min cannot exceed max", name));
     }
     const next: ProfileComponent = { id, kind: draft.kind, name, value: templateComponentValue(draft, previous) };
+    if (previous?.bands) next.bands = { ...previous.bands };
+    if (previous?.hidden) next.hidden = true;
     if (scale?.length) next.scale = scale;
     if (draft.min !== undefined) next.min = draft.min;
     if (draft.max !== undefined) next.max = draft.max;
@@ -365,6 +362,23 @@ function normalizePresetComponents(
     if (draft.kind === "derived" && formula) next.formula = formula;
     return withDerivedDependencies(next);
   });
+  const errors = profileValidationErrors({ schemaVersion: PROFILE_SCHEMA_VERSION, components });
+  if (errors.length) throw new Error(errors[0]);
+  return components;
+}
+
+// The author's starting scores may already differ from preset defaults.
+// Keep a copy independent of future edits or deletion of the source preset.
+export function capturePresetDefaults(draft: ProfileDocument, defaults: ProfileDocument): ProfileDocument {
+  if (!draft.presetOrigin) return draft;
+  const byId = new Map(defaults.components.map((c) => [c.id, c.value]));
+  return {
+    ...draft,
+    components: draft.components.map((c) => {
+      const initial = byId.get(c.id);
+      return initial && c.kind !== "derived" ? { ...c, presetDefault: cloneProfileData(initial) } : c;
+    }),
+  };
 }
 
 export function presetFromProfile(
@@ -545,10 +559,14 @@ export function groupManagerProfilePresets(presets: readonly LoadedProfilePreset
     grouped.set(genre, list);
   }
   for (const list of grouped.values()) {
-    list.sort((left, right) => left.document.name.localeCompare(right.document.name) || left.id.localeCompare(right.id));
+    list.sort(
+      (left, right) => left.document.name.localeCompare(right.document.name) || left.id.localeCompare(right.id),
+    );
   }
   return [...grouped.entries()]
-    .sort(([left], [right]) => managerGenreRank(left) - managerGenreRank(right) || (left ?? "").localeCompare(right ?? ""))
+    .sort(
+      ([left], [right]) => managerGenreRank(left) - managerGenreRank(right) || (left ?? "").localeCompare(right ?? ""),
+    )
     .map(([genre, items]) => ({ genre, presets: items }));
 }
 
@@ -561,14 +579,14 @@ function managerGenreRank(genre: string | null): number {
 export function defaultProfilePresetId(
   presets: readonly LoadedProfilePreset[],
   entityType: string | null | undefined,
-): string {
+  preferredId?: string,
+): string | undefined {
   const { suggested } = groupProfilePresets(presets, entityType);
-  return (
-    suggested.find((preset) => preset.id !== CUSTOM_PRESET_ID)?.id ??
-    suggested.find((preset) => preset.id === CUSTOM_PRESET_ID)?.id ??
-    presets[0]?.id ??
-    ""
-  );
+  if (preferredId && suggested.some((p) => p.id === preferredId)) return preferredId;
+  const exact = suggested.filter((p) => p.document.entityTypes?.length);
+  if (exact.length) return exact.length === 1 ? exact[0].id : undefined;
+  // Undefined waits for a choice. The empty string means Start blank.
+  return suggested.find((p) => p.id === CUSTOM_PRESET_ID)?.id ?? (suggested.length ? undefined : "");
 }
 
 export function legacyPresetOrigin(value: string | undefined): LegacyPresetOrigin | undefined {
@@ -670,6 +688,17 @@ export function dndAncestriesByLineage(): { lineage: string; ancestries: DndAnce
   return groups;
 }
 
+export function hasDndAncestryField(profile: ProfileDocument) {
+  return (
+    (isDndPresetOrigin(profile.presetOrigin) ||
+      (profile.components.some((c) => c.id === SPEED_ID && c.value.type === "number") &&
+        DND_ABILITY_KEYS.every((key) =>
+          profile.components.some((c) => c.id === `attribute-${key}` && c.value.type === "number"),
+        ))) &&
+    profile.components.some((c) => c.id === SPECIES_ID && !c.hidden && c.value.type === "text")
+  );
+}
+
 export function matchingDndAncestry(profile: ProfileDocument): DndAncestry | undefined {
   const species = profile.components.find((component) => component.id === SPECIES_ID);
   if (!species || species.value.type !== "text" || !species.value.value) return undefined;
@@ -686,27 +715,37 @@ function clampAbility(component: ProfileComponent, value: number): number {
 export function applyDndAncestry(profile: ProfileDocument, ancestryId: string): ProfileDocument {
   const next = ancestryId ? DND_ANCESTRIES.find((ancestry) => ancestry.id === ancestryId) : undefined;
   if (ancestryId && !next) return profile;
+  const species = profile.components.find((c) => c.id === SPECIES_ID)?.value;
+  if (species?.type !== "text") return profile;
   const previous = matchingDndAncestry(profile);
-  return {
-    ...profile,
-    components: profile.components.map((component) => {
-      if (component.id === SPECIES_ID && component.value.type === "text") {
-        return { ...component, value: { type: "text", value: next?.name ?? null } };
-      }
-      if (component.id === SPEED_ID && component.value.type === "number") {
-        if (next) return { ...component, value: { type: "number", value: next.speed } };
-        if (previous && component.value.value === previous.speed) {
-          return { ...component, value: { type: "number", value: null } };
-        }
-        return component;
-      }
-      if (component.kind !== "attribute" || component.value.type !== "number") return component;
-      const key = DND_ABILITY_KEYS.find((ability) => component.id === `attribute-${ability}`);
-      if (!key) return component;
-      const delta = (next?.abilities[key] ?? 0) - (previous?.abilities[key] ?? 0);
-      if (!delta) return component;
-      const current = component.value.value ?? 10;
-      return { ...component, value: { type: "number", value: clampAbility(component, current + delta) } };
-    }),
+  if (previous === next) return profile;
+  const saved = previous && species.ancestry;
+  // Older Profiles have no evidence of which scores were auto-filled.
+  // Treat those numbers as authored rather than guessing a bonus to subtract.
+  const ancestry: AncestrySnapshot = {
+    species: previous ? (saved?.species ?? null) : species.value,
+    fields: {},
   };
+  const components = profile.components.map((component): ProfileComponent => {
+    const { id, value } = component;
+    if (id === SPECIES_ID)
+      return {
+        ...component,
+        value: next ? { type: "text", value: next.name, ancestry } : { type: "text", value: ancestry.species },
+      };
+    if (component.kind !== "attribute" || value.type !== "number") return component;
+    const key = DND_ABILITY_KEYS.find((ability) => id === `attribute-${ability}`);
+    if (!key && id !== SPEED_ID) return component;
+    const prior = saved?.fields[id];
+    if (prior === null || (prior && prior.applied !== value.value)) {
+      ancestry.fields[id] = null;
+      return component;
+    }
+    const before = prior ? prior.before : value.value;
+    const bonus = key && next?.abilities[key];
+    const applied = id === SPEED_ID ? next?.speed : bonus ? clampAbility(component, (before ?? 10) + bonus) : undefined;
+    if (applied !== undefined) ancestry.fields[id] = { before, applied };
+    return { ...component, value: { type: "number", value: applied ?? before } };
+  });
+  return { ...profile, components };
 }

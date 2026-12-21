@@ -1011,6 +1011,49 @@ assert.equal(
 assert.equal(validateGrammarDraft(personal).length, 0);
 assert.equal(matchesSchema(serializeGrammarRecord(personal), GRAMMAR_VALUE_SCHEMA), true);
 
+{
+  let table = toggleAxisValue(
+    personal,
+    "number",
+    NUMBER_VALUES.find((option) => option.label === "Plural"),
+  ).draft;
+  const { addParadigmAxis, removeParadigmAxis, EXTRA_PRONOUN_AXES } =
+    await import("../packages/modules/language/src/grammar/paradigm.ts");
+  const original = table.config.cells.slice(0, 4);
+  for (const [i, cell] of original.entries())
+    table = updateParadigmCell(table, cell.id, { form: ["mi", "min", "tu", "tun"][i] });
+  const expanded = addParadigmAxis(
+    table,
+    EXTRA_PRONOUN_AXES.find((axis) => axis.id === "case"),
+  );
+  const saved = serializeGrammarRecord(expanded);
+  assert.deepEqual(
+    saved.config.cells.filter((c) => c.form).map((c) => c.form),
+    ["mi", "min", "tu", "tun"],
+  );
+  assert.deepEqual(
+    saved.config.cells.filter((c) => c.form).map((c) => c.id),
+    original.map((c) => c.id),
+  );
+  const competing = updateParadigmCell(expanded, expanded.config.cells[1].id, { form: "mi-acc" });
+  const collapse = removeParadigmAxis(competing, "case");
+  assert.equal(collapse.blocked.populated, 1);
+  assert.equal(collapse.draft.config.cells[1].form, "mi-acc");
+  const restored = removeParadigmAxis(expanded, "case");
+  assert.equal(restored.blocked, undefined);
+  assert.deepEqual(restored.draft.config.cells, table.config.cells);
+  const linked = updateParadigmCell(table, original[3].id, { state: "same-as", sameAsCellId: original[2].id });
+  assert.equal(validateGrammarDraft(linked).length, 0);
+  const cycle = updateParadigmCell(linked, original[2].id, { state: "same-as", sameAsCellId: original[3].id });
+  assert.match(validateGrammarDraft(cycle)[0].message, /source/);
+  const removal = toggleAxisValue(linked, "number", NUMBER_VALUES[0]);
+  assert.equal(removal.blocked.dependents.length, 1);
+  assert.equal(removal.retry, undefined);
+  assert.match(
+    validateGrammarDraft(updateParadigmCell(linked, original[3].id, { sameAsCellId: undefined }))[0].message,
+    /source/,
+  );
+}
 let demonstratives = toggleDistance(
   setSystemStatus(emptySystemRecord("pronouns.demonstratives"), "configured"),
   DISTANCE_VALUES[0],

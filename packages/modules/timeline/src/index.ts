@@ -21,11 +21,13 @@ import {
   eraEnd,
   eventYear,
   formatAxisDate,
+  singlePointWindow,
   groupForEvent,
   layerLabel,
   loadCalendarOptions,
   matchesTimelineQuery,
   physicalOffset,
+  chronologyCount,
   rangeLabel,
   relativeOffsetLabel,
 } from "./event-utils";
@@ -217,7 +219,7 @@ function renderSelection(
   details: HTMLElement,
   event: TimelineEvent,
   source: TimelineProjectionSource,
-  definitions: ReadonlyMap<string, CalendarDefinition>,
+  definition: CalendarDefinition | null,
   displayCalendarName: string,
   typeLabels: ReadonlyMap<string, string>,
 ) {
@@ -235,7 +237,7 @@ function renderSelection(
   const divider = document.createElement("hr");
   divider.className = "timeline-inspector-divider";
   const range = document.createElement("small");
-  range.textContent = rangeLabel(event, definitions);
+  range.textContent = rangeLabel(event, definition);
   const calendar = document.createElement("small");
   calendar.textContent = t("Displayed on the {calendar} calendar", { calendar: displayCalendarName });
   details.append(kicker, name, type, divider, range, calendar);
@@ -276,7 +278,6 @@ function renderOutline(
   outline: HTMLElement,
   events: TimelineEvent[],
   definition: CalendarDefinition | null,
-  definitions: ReadonlyMap<string, CalendarDefinition>,
   selectedId: string | null,
   onSelect: (event: TimelineEvent) => void,
   typeLabels: ReadonlyMap<string, string>,
@@ -302,7 +303,7 @@ function renderOutline(
     const name = document.createElement("strong");
     name.textContent = event.entity.name;
     const range = document.createElement("small");
-    range.textContent = rangeLabel(event, definitions);
+    range.textContent = rangeLabel(event, definition);
     const meta = document.createElement("span");
     meta.className = "timeline-card-meta";
     const kind = document.createElement("span");
@@ -317,7 +318,7 @@ function renderOutline(
   }
 }
 
-function toDataItem(event: TimelineEvent, definitions: ReadonlyMap<string, CalendarDefinition>): DataItem {
+function toDataItem(event: TimelineEvent, definition: CalendarDefinition | null): DataItem {
   const partial = [event.startValue, event.endValue]
     .filter((value) => value !== undefined)
     .some((value) => ["year", "month"].includes(parseCalendarDate(value)?.precision ?? "day"));
@@ -330,7 +331,7 @@ function toDataItem(event: TimelineEvent, definitions: ReadonlyMap<string, Calen
     content: itemLabel,
     group: groupForEvent(event),
     start: event.start,
-    title: `${event.entity.name}\n${rangeLabel(event, definitions)}`,
+    title: `${event.entity.name}\n${rangeLabel(event, definition)}`,
     className: [
       `timeline-${groupForEvent(event)}`,
       event.layer === "lifelines" ? "timeline-lifeline" : "",
@@ -643,10 +644,7 @@ export function mountTimeline(element: HTMLElement, source: TimelineProjectionSo
             shell.className = "timeline-shell";
             const calendarName = selectedCalendarOption?.id === "gregorian" || !selectedCalendarOption ? t("Gregorian") : selectedCalendarOption.name;
             source.reportSurfaceMeta?.({
-              subtitle:
-                scopedUndated.length > 0
-                  ? t("{placed} placed · {unplaced} unplaced or relative · {calendar}", { placed: plotted.length, unplaced: scopedUndated.length, calendar: calendarName })
-                  : t("{count} items · {calendar}", { count: plotted.length, calendar: calendarName }),
+              subtitle: `${chronologyCount(visible.length, scopedUndated.length)} · ${calendarName}`,
             });
             shell.append(style);
             let details: HTMLElement | null = null;
@@ -855,17 +853,17 @@ export function mountTimeline(element: HTMLElement, source: TimelineProjectionSo
                   chart?.setSelection([]);
                   chart?.moveTo(event.start, { animation: { duration: 220, easingFunction: "easeInOutQuad" } });
                 } else {
-                  chart?.setSelection([event.id], {
-                    focus: true,
-                    animation: {},
+                  chart?.setSelection([event.id]);
+                  chart?.focus(event.id, {
+                    zoom: false,
+                    animation: { duration: 220, easingFunction: "easeInOutQuad" },
                   });
-                  chart?.focus(event.id, { animation: { duration: 220, easingFunction: "easeInOutQuad" } });
                 }
                 renderSelection(
                   detailPanel,
                   event,
                   source,
-                  calendarDefinitions,
+                  selectedCalendar,
                   selectedCalendarOption?.id === "gregorian" || !selectedCalendarOption ? t("Gregorian") : selectedCalendarOption.name,
                   typeLabels,
                 );
@@ -892,7 +890,6 @@ export function mountTimeline(element: HTMLElement, source: TimelineProjectionSo
                     outline,
                     visible,
                     selectedCalendar,
-                    calendarDefinitions,
                     selectedEventId,
                     selectEvent,
                     typeLabels,
@@ -940,7 +937,7 @@ export function mountTimeline(element: HTMLElement, source: TimelineProjectionSo
                   detailPanel,
                   selectedEvent,
                   source,
-                  calendarDefinitions,
+                  selectedCalendar,
                   selectedCalendarOption?.id === "gregorian" || !selectedCalendarOption ? t("Gregorian") : selectedCalendarOption.name,
                   typeLabels,
                 );
@@ -985,17 +982,25 @@ export function mountTimeline(element: HTMLElement, source: TimelineProjectionSo
                     };
                     return item;
                   }),
-                  ...visible.map((event) => toDataItem(event, calendarDefinitions)),
+                  ...visible.map((event) => toDataItem(event, selectedCalendar)),
                 ],
                 groups,
                 options,
               );
-              chart.fit({ animation: false });
+              // vis-timeline only pans when fitting a lone point. Reset its
+              // range explicitly so Fit also recovers from a manual zoom.
+              const pointWindow = yearFilteredEras.length === 0 ? singlePointWindow(visible) : null;
+              const fit = (animate: boolean) => {
+                const animation = animate ? { duration: 320, easingFunction: "easeInOutQuad" as const } : false;
+                if (pointWindow) chart?.setWindow(pointWindow.start, pointWindow.end, { animation });
+                else chart?.fit({ animation });
+              };
+              fit(false);
               if (selectedEventId) chart.setSelection([selectedEventId]);
 
               zoomInButton.onclick = () => chart?.zoomIn(0.4);
               zoomOutButton.onclick = () => chart?.zoomOut(0.4);
-              fitButton.onclick = () => chart?.fit({ animation: { duration: 320, easingFunction: "easeInOutQuad" } });
+              fitButton.onclick = () => fit(true);
 
               chart.on("select", (properties) => {
                 const selectedId = properties.items[0];

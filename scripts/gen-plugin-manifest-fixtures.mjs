@@ -14,6 +14,14 @@ const fixtures = [
     mutate: (m) => m,
   },
   {
+    rule: "new-project-default-null",
+    expected: "rejected",
+    mutate: (m) => {
+      m.enabledForNewProjects = null;
+      return m;
+    },
+  },
+  {
     rule: "unknown-key",
     expected: "rejected",
     mutate: (m) => {

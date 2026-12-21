@@ -112,7 +112,7 @@ $: clampedTop = Math.max(8, top);
           onmouseenter={() => (activeIndex = index)}
           onclick={() => pick(entity)}>
           <strong>{entity.name}</strong>
-          <small>{$schemaLabels.type(entity.entityType)}</small>
+          <small>{entity.context ?? $schemaLabels.type(entity.entityType)}</small>
         </button>
       {:else}
         <p class="entity-mention-status">{$ui("No matching entities.")}</p>

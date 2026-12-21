@@ -5,6 +5,7 @@
   "version": "0.1.0",
   "publisher": "daena-archive",
   "enabledByDefault": false,
+  "enabledForNewProjects": true,
   "stability": "beta",
   "hostApi": ">=1.0.0 <2.0.0",
   "kind": "sandboxed",

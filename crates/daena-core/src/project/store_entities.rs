@@ -385,6 +385,18 @@ impl ProjectStore {
         Ok(entities)
     }
 
+    /// Lightweight scope for retrieval. Entity revisions include all documents,
+    /// fields, assets and relationships and are unnecessary for traversal.
+    pub fn live_entity_names(
+        &self,
+    ) -> Result<std::collections::BTreeMap<String, String>, CoreError> {
+        let mut statement = self
+            .connection
+            .prepare("SELECT id,name FROM entities WHERE deleted=0")?;
+        let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
     pub fn list_entities(&self) -> Result<Vec<Entity>, CoreError> {
         self.list_entities_where("WHERE deleted=0")
     }
@@ -412,6 +424,54 @@ impl ProjectStore {
             entity.revision = self.revision_for_entity(&entity.id)?;
         }
         Ok(entity)
+    }
+
+    pub(super) fn wiki_reference_names(&self) -> Result<BTreeMap<String, String>, CoreError> {
+        let mut statement = self
+            .connection
+            .prepare("SELECT id,name,deleted FROM entities")?;
+        let rows = statement.query_map([], |row| {
+            let mut name: String = row.get(1)?;
+            if row.get::<_, bool>(2)? {
+                name.push_str(" (archived)");
+            }
+            Ok((row.get(0)?, name))
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    // Passage search needs the original Markdown and offsets. Only Wiki substitutes
+    // live labels, and only documents containing references need a second look.
+    fn wiki_reference_matches(&self, query: &str, types: &[String]) -> Result<String, CoreError> {
+        let names = self.wiki_reference_names()?;
+        let terms = query.to_lowercase();
+        let words = terms
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>();
+        let types =
+            serde_json::to_string(types).map_err(|e| CoreError::Serialization(e.to_string()))?;
+        let mut statement = self.connection.prepare(
+            "SELECT d.entity_id,d.body FROM entities e JOIN documents d ON e.id=d.entity_id
+             WHERE e.deleted=0 AND (?1='[]' OR e.entity_type IN (SELECT value FROM json_each(?1)))
+             AND (instr(d.body,']](')>0 OR instr(d.body,'daena://entity/')>0)",
+        )?;
+        let mut matches = Vec::<String>::new();
+        let mut rows = statement.query([types])?;
+        while let Some(row) = rows.next()? {
+            let body: String = row.get(1)?;
+            let visible = rewrite_markdown_entity_links_as_labels(&body, &names).to_lowercase();
+            if !words.is_empty()
+                && words.iter().all(|term| {
+                    visible
+                        .split(|c: char| !c.is_alphanumeric())
+                        .any(|word| word.starts_with(term))
+                })
+            {
+                matches.push(row.get(0)?);
+            }
+        }
+        serde_json::to_string(&matches).map_err(|e| CoreError::Serialization(e.to_string()))
     }
 
     pub fn query_entities(&self, query: EntityListQuery) -> Result<EntityPage, CoreError> {
@@ -475,8 +535,20 @@ impl ProjectStore {
                 }
             }
         } else if !search_terms.is_empty() {
-            from.push_str(" JOIN (SELECT entity_id, MIN(rank) AS rank FROM world_search WHERE world_search MATCH ? GROUP BY entity_id) search ON search.entity_id=e.id");
             params.push(SqlValue::Text(search_terms.clone()));
+            if query.wiki {
+                from.push_str(" JOIN (SELECT entity_id, MIN(rank) AS rank FROM (
+                    SELECT entity_id, rank FROM world_search WHERE world_search MATCH ?
+                    AND NOT (source_key LIKE 'document:%' AND (instr(content,']](')>0 OR instr(content,'daena://entity/')>0))
+                    UNION ALL SELECT value,0 FROM json_each(?)
+                ) GROUP BY entity_id) search ON search.entity_id=e.id");
+                params.push(SqlValue::Text(self.wiki_reference_matches(
+                    query.query.as_deref().unwrap_or_default(),
+                    &query.entity_types,
+                )?));
+            } else {
+                from.push_str(" JOIN (SELECT entity_id, MIN(rank) AS rank FROM world_search WHERE world_search MATCH ? GROUP BY entity_id) search ON search.entity_id=e.id");
+            }
         }
 
         let entity_types = query
@@ -661,31 +733,128 @@ impl ProjectStore {
         importer_id: &str,
         objects: &[(String, String)],
     ) -> Result<BTreeMap<String, Vec<String>>, CoreError> {
-        let mut duplicates = BTreeMap::new();
-        for (object_id, source_id) in objects {
-            let key = external_import_source_key(importer_id, source_id);
-            let mut statement = self.connection.prepare(
-                "SELECT f.entity_id,f.value FROM entity_fields f JOIN entities e ON e.id=f.entity_id WHERE f.namespace=?1 AND f.key=?2 AND e.deleted=0 ORDER BY f.entity_id",
-            )?;
-            let rows = statement
-                .query_map(params![EXTERNAL_IMPORT_SOURCE_NAMESPACE, key], |row| {
-                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-                })?;
-            let mut entity_ids = Vec::new();
-            for row in rows {
-                let (entity_id, encoded) = row?;
-                let value = decode_field_value(encoded);
-                if value.get("importerId").and_then(serde_json::Value::as_str) == Some(importer_id)
-                    && value.get("sourceId").and_then(serde_json::Value::as_str) == Some(source_id)
-                {
-                    entity_ids.push(entity_id);
-                }
-            }
-            if !entity_ids.is_empty() {
-                duplicates.insert(object_id.clone(), entity_ids);
+        self.match_import_sources(
+            importer_id,
+            objects
+                .iter()
+                .map(|(id, source)| (source.as_str(), id.as_str()))
+                .collect(),
+            BTreeMap::new(),
+        )
+    }
+
+    pub fn external_import_duplicate_candidates(
+        &self,
+        importer_id: &str,
+        objects: &[crate::StagedObject],
+    ) -> Result<BTreeMap<String, Vec<String>>, CoreError> {
+        // Built-in source IDs include the selected root. Keep exact matching for
+        // edits, and recognize an unchanged relative file after a move as well.
+        let mut locations = BTreeMap::new();
+        if matches!(
+            importer_id,
+            crate::GENERIC_DOCUMENT_IMPORTER_ID
+                | crate::OBSIDIAN_IMPORTER_ID
+                | crate::MEDIAWIKI_IMPORTER_ID
+        ) {
+            for object in objects {
+                locations.insert(
+                    (object.source_path.as_str(), object.content_hash.as_str()),
+                    object.id.as_str(),
+                );
             }
         }
-        Ok(duplicates)
+        self.match_import_sources(
+            importer_id,
+            objects
+                .iter()
+                .map(|o| (o.source_id.as_str(), o.id.as_str()))
+                .collect(),
+            locations,
+        )
+    }
+
+    fn match_import_sources(
+        &self,
+        importer_id: &str,
+        by_id: BTreeMap<&str, &str>,
+        by_location: BTreeMap<(&str, &str), &str>,
+    ) -> Result<BTreeMap<String, Vec<String>>, CoreError> {
+        let mut matches = BTreeMap::<String, BTreeSet<String>>::new();
+        let mut statement = self.connection.prepare(
+            "SELECT f.entity_id,f.value FROM entity_fields f JOIN entities e ON e.id=f.entity_id
+             WHERE f.namespace=?1 AND f.key GLOB ?2 AND e.deleted=0",
+        )?;
+        let mut rows = statement.query(params![
+            EXTERNAL_IMPORT_SOURCE_NAMESPACE,
+            format!("{EXTERNAL_IMPORT_SOURCE_KEY_PREFIX}*")
+        ])?;
+        while let Some(row) = rows.next()? {
+            let value = decode_field_value(row.get(1)?);
+            if value["importerId"].as_str() != Some(importer_id) {
+                continue;
+            }
+            let exact = value["sourceId"].as_str().and_then(|id| by_id.get(id));
+            let moved = value["sourcePath"]
+                .as_str()
+                .zip(value["contentHash"].as_str())
+                .and_then(|key| by_location.get(&key));
+            for &object_id in exact.into_iter().chain(moved) {
+                matches
+                    .entry(object_id.to_owned())
+                    .or_default()
+                    .insert(row.get(0)?);
+            }
+        }
+        Ok(matches
+            .into_iter()
+            .map(|(id, targets)| (id, targets.into_iter().collect()))
+            .collect())
+    }
+
+    /// Validation and commit must agree about which files will be added.
+    /// A fresh entity always receives its own attachments. For a mapping,
+    /// include previous core-owned imports and earlier mappings in this batch.
+    pub fn reused_import_assets(
+        &self,
+        plan: &ValidatedImportPlan,
+    ) -> Result<BTreeSet<String>, CoreError> {
+        let mapped = plan
+            .objects
+            .iter()
+            .filter_map(|object| match &object.decision {
+                ImportObjectDecision::MapToExisting { entity_id, .. } => {
+                    Some((&object.staged_object_id, entity_id))
+                }
+                _ => None,
+            })
+            .collect::<BTreeMap<_, _>>();
+        let mut seen = BTreeSet::new();
+        let mut reused = BTreeSet::new();
+        let mut existing = self.connection.prepare_cached(
+            "SELECT EXISTS(SELECT 1 FROM assets WHERE entity_id=?1 AND filename=?2 AND content_hash=?3 AND namespace IN (?4,?5) AND role='attachment')"
+        )?;
+        for asset in &plan.assets {
+            let Some(&owner) = mapped.get(&asset.owner_staged_object_id) else {
+                continue;
+            };
+            let filename = validated_asset_filename(&asset.filename)?;
+            if !seen.insert((owner, filename.clone(), &asset.content_hash))
+                || existing.query_row(
+                    params![
+                        owner,
+                        filename,
+                        asset.content_hash,
+                        EXTERNAL_IMPORT_SOURCE_NAMESPACE,
+                        asset.namespace
+                    ],
+                    |row| row.get::<_, bool>(0),
+                )?
+            {
+                reused.insert(asset.staged_asset_id.clone());
+            }
+        }
+        Ok(reused)
     }
 
     pub fn commit_external_import(
@@ -733,6 +902,7 @@ impl ProjectStore {
             source_value: String,
         }
         struct PreparedAsset {
+            namespace: String,
             id: String,
             entity_id: String,
             filename: String,
@@ -866,6 +1036,8 @@ impl ProjectStore {
             .iter()
             .map(|object| (object.source_path.as_str(), object))
             .collect::<BTreeMap<_, _>>();
+        // The transaction rechecks the generation before writing this graph.
+        self.validate_external_import_relationships(plan, &self.relationship_constraints)?;
         let mut prepared_relationships = Vec::with_capacity(plan.relationships.len());
         let mut relationship_report = Vec::with_capacity(plan.relationships.len());
         for relationship in &plan.relationships {
@@ -885,6 +1057,11 @@ impl ProjectStore {
                     )
                 })?
                 .clone();
+            let (source_entity_id, target_entity_id) = self.canonicalize_relationship_endpoints(
+                &relationship.relationship_type,
+                &source_entity_id,
+                &target_entity_id,
+            )?;
             validate_relationship_metadata(
                 &relationship.relationship_type,
                 &serde_json::json!({}),
@@ -906,6 +1083,8 @@ impl ProjectStore {
                 relationship_type: relationship.relationship_type.clone(),
             });
         }
+        let reused_assets = self.reused_import_assets(plan)?;
+        let mut asset_destinations = BTreeMap::new();
         let mut prepared_assets = Vec::new();
         let mut asset_report = Vec::new();
         let mut asset_install_guard = RuntimeAssetInstallGuard::default();
@@ -993,9 +1172,23 @@ impl ProjectStore {
                 )));
             }
             let filename = validated_asset_filename(&asset.filename)?;
+            // Even a reused file must still match the validated source bytes.
+            if reused_assets.contains(&asset.staged_asset_id) {
+                continue;
+            }
             let category = imported_asset_category(&filename, &asset.mime_type);
             let id = Uuid::new_v4().to_string();
             let path = format!("assets/{category}/{id}-{filename}");
+            asset_destinations.insert(
+                (
+                    asset.owner_staged_object_id.as_str(),
+                    asset.source_path.as_str(),
+                ),
+                format!(
+                    "assets/{category}/{id}-{}",
+                    markdown_export_target(&filename)
+                ),
+            );
             affected_prefixes.push(format!("entities/{entity_id}/"));
             affected_prefixes.push(path.clone());
             asset_report.push(ImportedAssetReport {
@@ -1007,6 +1200,10 @@ impl ProjectStore {
                 content_hash: content_hash.clone(),
             });
             prepared_assets.push(PreparedAsset {
+                namespace: asset
+                    .namespace
+                    .clone()
+                    .unwrap_or_else(|| EXTERNAL_IMPORT_SOURCE_NAMESPACE.into()),
                 id,
                 entity_id,
                 filename,
@@ -1046,6 +1243,7 @@ impl ProjectStore {
             created: created_report,
             mapped: mapped_report,
             assets: asset_report,
+            reused_asset_count: reused_assets.len(),
             relationships: relationship_report,
             fields: field_report,
             decisions: decision_report,
@@ -1055,6 +1253,20 @@ impl ProjectStore {
             skipped_source_paths,
             warnings: plan.warnings.clone(),
         };
+        let bound_bodies = creates
+            .iter()
+            .map(|prepared| {
+                let object = &plan.objects[prepared.object_index];
+                object.document.as_ref().and_then(|document| {
+                    crate::external_import::bind_import_destinations(
+                        object,
+                        &document.body,
+                        &entity_by_staged_object,
+                        &asset_destinations,
+                    )
+                })
+            })
+            .collect::<Vec<_>>();
         let result = serde_json::to_value(&report)?;
         let request_id = self.request_id(Some(request_id))?;
         let transaction = self.begin_mutation_with_fingerprint(
@@ -1074,7 +1286,7 @@ impl ProjectStore {
             ));
         }
         let now = chrono_like_now();
-        for prepared in &creates {
+        for (prepared, body) in creates.iter().zip(bound_bodies) {
             let object = &plan.objects[prepared.object_index];
             transaction.execute(
                 "INSERT INTO entities(id,name,entity_type,created_at,updated_at) VALUES (?1,?2,?3,?4,?4)",
@@ -1083,7 +1295,7 @@ impl ProjectStore {
             if let Some(document) = &object.document {
                 transaction.execute(
                     "INSERT INTO documents(id,entity_id,format,body,updated_at) VALUES (?1,?2,?3,?4,?5)",
-                    params![Uuid::new_v4().to_string(), prepared.entity_id, document.format, document.body, now],
+                    params![Uuid::new_v4().to_string(), prepared.entity_id, document.format, body.as_deref().unwrap_or(&document.body), now],
                 )?;
             }
             for (namespace, key, encoded) in &prepared.fields {
@@ -1114,7 +1326,7 @@ impl ProjectStore {
                 params![
                     asset.id,
                     asset.entity_id,
-                    EXTERNAL_IMPORT_SOURCE_NAMESPACE,
+                    asset.namespace,
                     asset.filename,
                     asset.content_hash,
                     asset.size,
@@ -1187,6 +1399,16 @@ impl ProjectStore {
             )
             .optional()?
             .ok_or_else(|| CoreError::NotFound("entity not found".into()))?;
+        if entity_type.is_some() && entity_type != current.1 {
+            if current.1.as_deref() == Some(crate::maps::canvas::ENTITY) {
+                return Err(CoreError::Validation(
+                    "A map canvas must keep its entity type".into(),
+                ));
+            }
+            if current.1.as_deref() == Some(crate::maps::MAP_ENTITY_TYPE) {
+                crate::maps::canvas::ensure_unplaced(&self.connection, &id)?;
+            }
+        }
         let now = chrono_like_now();
         let request_id = self.request_id(request_id)?;
         let result = serde_json::to_value(&Entity {
@@ -1336,6 +1558,7 @@ impl ProjectStore {
             self.revision_for_entity(&id)?,
             "entity",
         )?;
+        crate::maps::canvas::ensure_unplaced(&self.connection, &id)?;
         let related_entities = self
             .connection
             .prepare(
@@ -1408,7 +1631,6 @@ impl ProjectStore {
         expected_revision: Option<&str>,
         request_id: Option<&str>,
     ) -> Result<(), CoreError> {
-        let expected_revision = expected_revision.filter(|revision| !revision.is_empty());
         self.save_entry_with_options(
             SaveEntry {
                 document: input,
@@ -1417,71 +1639,106 @@ impl ProjectStore {
             expected_revision,
             request_id,
         )
+        .map(|_| ())
     }
 
     pub fn save_entry(&self, input: SaveEntry) -> Result<(), CoreError> {
-        self.save_entry_with_options(input, None, None)
+        self.save_entry_with_options(input, None, None).map(|_| ())
     }
 
+    /// Resolve an ambiguous desktop reply without writing an obsolete draft.
+    pub fn entry_save_receipt(&self, request_id: &str) -> Result<Option<SavedEntry>, CoreError> {
+        self.committed_mutation(Some(request_id))
+    }
+
+    /// An empty revision expects an absent row. None is reserved for
+    /// unconditional internal document writes.
     pub fn save_entry_with_options(
         &self,
         input: SaveEntry,
         expected_revision: Option<&str>,
         request_id: Option<&str>,
-    ) -> Result<(), CoreError> {
-        validate_document_format(input.document.format.as_deref(), self.root.is_some())?;
-        if self
-            .committed_mutation::<serde_json::Value>(request_id)?
-            .is_some()
-        {
-            return Ok(());
+    ) -> Result<SavedEntry, CoreError> {
+        self.save_entry_parts(
+            &input.document.entity_id,
+            None,
+            Some(&input.document),
+            expected_revision,
+            &input.fields,
+            request_id,
+        )
+    }
+
+    /// Update a name and its associated content as one mutation. A name
+    /// always carries the aggregate revision the editor read. Omitted notes
+    /// stay untouched, including the absence of a document row.
+    pub fn save_entry_parts(
+        &self,
+        entity_id: &str,
+        rename: Option<(&str, &str)>,
+        document: Option<&SaveDocument>,
+        expected_revision: Option<&str>,
+        fields: &[FieldValue],
+        request_id: Option<&str>,
+    ) -> Result<SavedEntry, CoreError> {
+        if let Some(document) = document {
+            if document.entity_id != entity_id {
+                return Err(CoreError::Validation(
+                    "document belongs to another entry".into(),
+                ));
+            }
+            validate_document_format(document.format.as_deref(), self.root.is_some())?;
         }
-        let document = input.document;
-        let format = document.format.unwrap_or_else(|| "markdown".into());
-        validate_document_format(Some(&format), false)?;
-        let exists: Option<String> = self
-            .connection
-            .query_row(
-                "SELECT id FROM entities WHERE id=?1 AND deleted=0",
-                params![document.entity_id],
-                |row| row.get(0),
-            )
-            .optional()?;
-        if exists.is_none() {
+        let fingerprint = digest_bytes(&serde_json::to_vec(&(
+            "save_entry",
+            entity_id,
+            rename,
+            document,
+            expected_revision,
+            fields,
+        ))?);
+        if let Some(saved) =
+            self.committed_mutation_with_fingerprint(request_id, Some(&fingerprint))?
+        {
+            return Ok(saved);
+        }
+        let request_id = self.request_id(request_id)?;
+        // Check and return revisions on the same connection inside the write transaction.
+        let transaction =
+            self.begin_mutation_with_fingerprint(&request_id, None, &[], &fingerprint)?;
+        let exists: bool = transaction.query_row(
+            "SELECT EXISTS(SELECT 1 FROM entities WHERE id=?1 AND deleted=0)",
+            params![entity_id],
+            |row| row.get(0),
+        )?;
+        if !exists {
             return Err(CoreError::NotFound("entity not found".into()));
         }
-        let current_document_id: Option<String> = self
-            .connection
-            .query_row(
-                "SELECT id FROM documents WHERE entity_id=?1 ORDER BY updated_at DESC LIMIT 1",
-                params![document.entity_id],
-                |row| row.get(0),
-            )
-            .optional()?;
-        if let Some(expected_revision) = expected_revision {
-            let Some(document_id) = current_document_id.as_deref() else {
-                return Err(CoreError::Conflict(
-                    "document revision conflict: document does not exist".into(),
-                ));
-            };
+        if let Some((name, expected)) = rename {
+            if name.trim().is_empty() {
+                return Err(CoreError::Validation("entity name cannot be empty".into()));
+            }
             Self::ensure_expected_revision(
-                Some(expected_revision),
-                self.revision_for_document(document_id)?,
-                "document",
+                Some(expected),
+                self.revision_for_entity(entity_id)?,
+                "entity",
             )?;
         }
-        let encoded_fields = input
-            .fields
+        let mut keys = BTreeSet::new();
+        let encoded_fields = fields
             .iter()
             .map(|field| {
-                if field.entity_id != document.entity_id {
-                    return Err(CoreError::NotFound(
-                        "field entity does not match document entity".into(),
-                    ));
+                if field.entity_id != entity_id {
+                    return Err(CoreError::NotFound("field belongs to another entry".into()));
                 }
                 if field.namespace.trim().is_empty() || field.key.trim().is_empty() {
                     return Err(CoreError::NotFound(
                         "field namespace and key are required".into(),
+                    ));
+                }
+                if !keys.insert((&field.namespace, &field.key)) {
+                    return Err(CoreError::Validation(
+                        "duplicate field in entry save".into(),
                     ));
                 }
                 Ok((field, encode_field_value(&field.value)?))
@@ -1498,9 +1755,6 @@ impl ProjectStore {
             }
         }
         for (field, _) in &encoded_fields {
-            if field.revision.is_empty() {
-                continue;
-            }
             let current: Option<String> = self
                 .connection
                 .query_row(
@@ -1510,6 +1764,9 @@ impl ProjectStore {
                 )
                 .optional()?;
             let Some(current) = current else {
+                if field.revision.is_empty() {
+                    continue;
+                }
                 return Err(CoreError::Conflict(
                     "field revision conflict: field does not exist".into(),
                 ));
@@ -1528,37 +1785,74 @@ impl ProjectStore {
             )?;
         }
         let now = chrono_like_now();
-        let document_id: Option<String> = self
-            .connection
-            .query_row(
-                "SELECT id FROM documents WHERE entity_id=?1 ORDER BY updated_at DESC LIMIT 1",
-                params![document.entity_id],
-                |row| row.get(0),
-            )
-            .optional()?;
-        let request_id = self.request_id(request_id)?;
-        let transaction = self.begin_mutation(
-            &request_id,
-            Some(&serde_json::Value::Null),
-            &[format!("entities/{}/", document.entity_id)],
-        )?;
-        if let Some(document_id) = document_id {
+        if let Some((name, _)) = rename {
             transaction.execute(
-                "UPDATE documents SET format=?2, body=?3, updated_at=?4 WHERE id=?1",
-                params![document_id, format, document.body, now],
-            )?;
-        } else {
-            transaction.execute(
-                "INSERT INTO documents(id,entity_id,format,body,updated_at) VALUES (?1,?2,?3,?4,?5)",
-                params![Uuid::new_v4().to_string(), document.entity_id, format, document.body, now],
+                "UPDATE entities SET name=?2,updated_at=?3 WHERE id=?1 AND name<>?2",
+                params![entity_id, name.trim(), now],
             )?;
         }
+        let document_revision = if let Some(document) = document {
+            let format = document.format.as_deref().unwrap_or("markdown");
+            validate_document_format(Some(format), false)?;
+            let current_document_id: Option<String> = self
+                .connection
+                .query_row(
+                    "SELECT id FROM documents WHERE entity_id=?1 ORDER BY updated_at DESC LIMIT 1",
+                    params![document.entity_id],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            if let Some(expected_revision) = expected_revision {
+                let current = current_document_id
+                    .as_deref()
+                    .map(|id| self.revision_for_document(id))
+                    .transpose()?
+                    .unwrap_or_default();
+                Self::ensure_expected_revision(Some(expected_revision), current, "document")?;
+            }
+            let document_id = if let Some(document_id) = current_document_id {
+                transaction.execute(
+                    "UPDATE documents SET format=?2, body=?3, updated_at=?4 WHERE id=?1",
+                    params![document_id, format, document.body, now],
+                )?;
+                document_id
+            } else {
+                let document_id = Uuid::new_v4().to_string();
+                transaction.execute(
+                "INSERT INTO documents(id,entity_id,format,body,updated_at) VALUES (?1,?2,?3,?4,?5)",
+                params![document_id, document.entity_id, format, document.body, now],
+            )?;
+                document_id
+            };
+            // Home and a rebuild both read the entry timestamp from entity.json.
+            transaction.execute(
+                "UPDATE entities SET updated_at=?2 WHERE id=?1 AND updated_at<>?2",
+                params![entity_id, now],
+            )?;
+            self.revision_digest(&(&document_id, entity_id, format, &document.body))?
+        } else {
+            String::new()
+        };
+        let mut field_revisions = Vec::with_capacity(encoded_fields.len());
         for (field, value) in encoded_fields {
+            field_revisions.push(self.revision_for_field(field)?);
             transaction.execute("INSERT INTO entity_fields(entity_id,namespace,key,value) VALUES (?1,?2,?3,?4) ON CONFLICT(entity_id,namespace,key) DO UPDATE SET value=excluded.value", params![field.entity_id, field.namespace, field.key, value])?;
         }
+        let saved = SavedEntry {
+            entity_revision: rename
+                .map(|_| self.revision_for_entity(entity_id))
+                .transpose()?,
+            document_revision,
+            field_revisions,
+        };
+        self.write_mutation_result(
+            &request_id,
+            &serde_json::to_value(&saved)
+                .map_err(|error| CoreError::Serialization(error.to_string()))?,
+        )?;
         transaction.commit()?;
         self.notify_export_worker()?;
-        Ok(())
+        Ok(saved)
     }
 
     pub fn list_documents(&self, entity_id: String) -> Result<Vec<Document>, CoreError> {
@@ -1835,6 +2129,25 @@ impl ProjectStore {
         query: String,
         limit: usize,
     ) -> Result<Vec<SearchPassage>, CoreError> {
+        self.search_scoped_passages(query, limit, None)
+    }
+
+    /// Exclude other entities and non-document records before the FTS result limit.
+    pub fn search_document_passages(
+        &self,
+        query: String,
+        limit: usize,
+        entities: &BTreeSet<String>,
+    ) -> Result<Vec<SearchPassage>, CoreError> {
+        self.search_scoped_passages(query, limit, Some(serde_json::to_string(entities)?))
+    }
+
+    fn search_scoped_passages(
+        &self,
+        query: String,
+        limit: usize,
+        entities: Option<String>,
+    ) -> Result<Vec<SearchPassage>, CoreError> {
         if query.trim().is_empty() || limit == 0 {
             return Ok(Vec::new());
         }
@@ -1842,11 +2155,13 @@ impl ProjectStore {
             .split_whitespace()
             .map(|term| format!("\"{}\"*", term.replace('"', "")))
             .collect::<Vec<_>>()
-            .join(" AND ");
+            .join(if entities.is_some() { " OR " } else { " AND " });
         let mut statement = self.connection.prepare(
-            "SELECT entity_id,source_path,source_hash,content,rank FROM world_search WHERE world_search MATCH ?1 ORDER BY rank LIMIT ?2",
+            "SELECT entity_id,source_path,source_hash,content,rank FROM world_search WHERE world_search MATCH ?1
+             AND (?3 IS NULL OR (source_key LIKE 'document:%' AND entity_id IN (SELECT value FROM json_each(?3))))
+             ORDER BY rank,entity_id,source_path LIMIT ?2",
         )?;
-        let rows = statement.query_map(params![terms, limit as i64], |row| {
+        let rows = statement.query_map(params![terms, limit as i64, entities], |row| {
             Ok(SearchPassage {
                 entity_id: row.get(0)?,
                 source_path: row.get(1)?,

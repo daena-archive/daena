@@ -16,6 +16,7 @@ import "@xyflow/svelte/dist/style.css";
 import type { Snippet } from "svelte";
 import { TREE_KEYBOARD } from "$lib/entity-lifecycle/vocabulary.ts";
 import { resolveBuiltinTokens } from "$lib/theme.ts";
+import TreeViewport from "./TreeViewport.svelte";
 import FamilyPersonNode from "./FamilyPersonNode.svelte";
 import FamilyRelationshipEdge from "./FamilyRelationshipEdge.svelte";
 import FamilyUnionNode from "./FamilyUnionNode.svelte";
@@ -100,8 +101,9 @@ const miniMapMask = $derived(colorMode === "dark" ? "rgba(242,238,228,0.22)" : "
 const miniMapMaskStroke = $derived(colorMode === "dark" ? "rgba(242,238,228,0.42)" : "rgba(37,37,31,0.22)");
 const miniMapNode = $derived(miniMapTokens["ink-muted"]);
 const miniMapNodeStroke = $derived(colorMode === "dark" ? miniMapTokens.line : miniMapTokens["line-strong"]);
-let nodes = $state.raw<Node[]>([]);
-let edges = $state.raw<Edge[]>([]);
+// Fit and the minimap need the same graph on the first mounted frame.
+let nodes = $derived.by(flowNodes);
+let edges = $derived.by(flowEdges);
 let canvasEl = $state<HTMLElement | null>(null);
 const activePersonId = $derived(selectedPersonId ?? rootId);
 
@@ -252,21 +254,6 @@ function openRelationshipAround(personId: string) {
   return true;
 }
 
-$effect(() => {
-  const nextNodes = flowNodes();
-  const nextEdges = flowEdges();
-  if (typeof requestAnimationFrame === "undefined") {
-    nodes = nextNodes;
-    edges = nextEdges;
-    return;
-  }
-  const frame = requestAnimationFrame(() => {
-    nodes = nextNodes;
-    edges = nextEdges;
-  });
-  return () => cancelAnimationFrame(frame);
-});
-
 function nearestPerson(fromId: string, key: string) {
   const from = layout.nodes.find((node) => node.personId === fromId);
   if (!from) return null;
@@ -377,6 +364,7 @@ function onCanvasKeydown(event: KeyboardEvent) {
         onSelectPerson(null);
         onSelectRelationship(null);
       }}>
+      <TreeViewport {selectedPersonId} />
       <Controls showLock={false} position="top-right" />
       {#if showMinimap}
         <MiniMap
@@ -474,7 +462,7 @@ function onCanvasKeydown(event: KeyboardEvent) {
     transition: none !important;
   }
 }
-@media (max-width: 900px) {
+@container workbench (max-width: 900px) {
   .canvas :global(.svelte-flow__minimap) {
     width: 112px;
     height: 72px;

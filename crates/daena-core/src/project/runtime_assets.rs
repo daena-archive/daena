@@ -20,6 +20,10 @@ thread_local! {
 }
 
 pub(super) fn runtime_asset_path(root: &Path, content_hash: &str) -> Result<PathBuf, CoreError> {
+    Ok(root.join(".daena/assets").join(asset_digest(content_hash)?))
+}
+
+pub(super) fn asset_digest(content_hash: &str) -> Result<String, CoreError> {
     let digest = content_hash
         .strip_prefix("sha256:")
         .ok_or_else(|| CoreError::Validation("asset content hash must use sha256".into()))?;
@@ -28,7 +32,7 @@ pub(super) fn runtime_asset_path(root: &Path, content_hash: &str) -> Result<Path
             "asset content hash must contain a 64-character SHA-256 digest".into(),
         ));
     }
-    Ok(root.join(".daena/assets").join(digest.to_ascii_lowercase()))
+    Ok(digest.to_ascii_lowercase())
 }
 
 pub(super) fn store_runtime_asset<R: Read>(

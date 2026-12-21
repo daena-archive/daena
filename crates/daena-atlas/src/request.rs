@@ -12,14 +12,58 @@ pub const MAX_PIXEL_COUNT: u64 = 33_554_432;
 pub const TILE_SIZE: u32 = 512;
 pub const TILE_HALO: u32 = 0;
 
-pub const ATLAS_LAYER_ROLES: [&str; 24] = [
+/// V2 lists optional roles, base paint opt-outs and authored layer UUIDs.
+/// The base terrain is always present, even with an explicit empty list.
+pub const TERRAIN_SELECTION_VERSION: u32 = 2;
+pub const TERRAIN_LAYER_ROLES: [&str; 13] = [
+    "rivers",
+    "streams",
+    "coastlines",
+    "lakes",
+    "contours",
+    "graticule",
+    "ice-edge",
+    "wind",
+    "ocean-currents",
+    "sea-temperature",
+    "no-hillshade",
+    "no-ice",
+    "labels",
+];
+
+pub fn validate_terrain_layers(style_id: &str, ids: &[String]) -> Result<(), AtlasError> {
+    if crate::terrain::terrain_style_for(style_id).is_none() {
+        return Err(AtlasError::invalid(
+            "terrain selection requires a terrain style",
+        ));
+    }
+    for id in ids {
+        if matches!(id.as_str(), "no-hillshade" | "no-ice")
+            && crate::terrain::Theme::for_id(style_id).is_some()
+        {
+            return Err(AtlasError::invalid(
+                "this thematic map has no relief or ice tint",
+            ));
+        }
+        if id == "sea-temperature" && style_id != crate::style::IMAGERY_STYLE_ID {
+            return Err(AtlasError::invalid("sea temperature requires Imagery"));
+        }
+        if !TERRAIN_LAYER_ROLES.contains(&id.as_str()) && !looks_like_uuid(id) {
+            return Err(AtlasError::invalid(format!(
+                "unsupported terrain layer: {id}"
+            )));
+        }
+    }
+    Ok(())
+}
+
+pub const ATLAS_LAYER_ROLES: [&str; 23] = [
     "ocean",
     "relief",
     "ice",
     "lakes",
     "rivers",
     "winds",
-    "currents",
     "coastlines",
     "contours",
     "tectonic-plates",
@@ -142,6 +186,8 @@ fn default_extent() -> AtlasExtent {
 pub struct AtlasRenderRequest {
     pub schema_version: u32,
     pub offset_years: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub season_month: Option<daena_physical::engine::OrbitalMonth>,
     pub algorithm_version: u32,
     pub level: DetailLevel,
     pub variant: u32,
@@ -169,10 +215,30 @@ pub struct AtlasRenderRequest {
 }
 
 impl AtlasRenderRequest {
+    // Studio accepts these selections in a terrain session. The legacy
+    // renderer cannot honour them or claim them in export provenance.
+    pub(crate) fn requires_terrain_renderer(&self) -> bool {
+        crate::terrain::Theme::for_id(&self.style_id).is_some_and(|t| t.terrain_only())
+            || self.season_month.is_some()
+            || self.active_layer_ids.iter().any(|id| {
+                matches!(
+                    id.as_str(),
+                    "ocean-currents" | "sea-temperature" | "wind" | "ice-edge"
+                )
+            })
+    }
+
+    /// All explicit Studio selections share the same terrain across print formats.
+    #[must_use]
+    pub fn uses_terrain(&self) -> bool {
+        self.schema_version == TERRAIN_SELECTION_VERSION
+    }
+
     pub fn spike_png(width_px: u32, height_px: u32) -> Result<Self, AtlasError> {
         Self::normalize(Self {
             schema_version: ATLAS_REQUEST_SCHEMA_VERSION,
             offset_years: 0,
+            season_month: None,
             algorithm_version: ATLAS_DETAIL_ALGORITHM_VERSION,
             level: DetailLevel::Detailed,
             variant: 0,
@@ -194,7 +260,10 @@ impl AtlasRenderRequest {
 
     #[must_use]
     pub fn layer_enabled(&self, role: &str) -> bool {
-        self.active_layer_ids.iter().any(|id| id == role)
+        (self.schema_version == TERRAIN_SELECTION_VERSION
+            && (matches!(role, "ocean" | "relief")
+                || (role == "ice" && !self.active_layer_ids.iter().any(|id| id == "no-ice"))))
+            || self.active_layer_ids.iter().any(|id| id == role)
     }
 
     #[must_use]
@@ -209,35 +278,52 @@ impl AtlasRenderRequest {
     }
 
     pub fn normalize(mut self) -> Result<Self, AtlasError> {
-        if self.schema_version != ATLAS_REQUEST_SCHEMA_VERSION {
+        if !matches!(
+            self.schema_version,
+            ATLAS_REQUEST_SCHEMA_VERSION | TERRAIN_SELECTION_VERSION
+        ) {
             return Err(AtlasError::invalid("unsupported atlas request schema"));
         }
         if self.algorithm_version != ATLAS_DETAIL_ALGORITHM_VERSION {
             return Err(AtlasError::invalid("unsupported atlas detail algorithm"));
         }
+        if self.season_month.is_some() && self.schema_version != TERRAIN_SELECTION_VERSION {
+            return Err(AtlasError::invalid(
+                "season selection requires terrain layers",
+            ));
+        }
         let canonical = resolve_style_id(&self.style_id)?;
         self.style_id = canonical.to_string();
         let (style, _) = load_style(&self.style_id)?;
-        if self.active_layer_ids.is_empty() {
-            self.active_layer_ids = style.default_layer_ids.clone();
+        if self.schema_version == TERRAIN_SELECTION_VERSION {
+            validate_terrain_layers(&self.style_id, &self.active_layer_ids)?;
+            if let Some(month) =
+                crate::terrain::Theme::for_id(&self.style_id).and_then(|t| t.fixed_month())
+            {
+                self.season_month = Some(month);
+            }
+        } else {
+            if crate::terrain::Theme::for_id(canonical).is_some_and(|t| t.terrain_only()) {
+                return Err(AtlasError::invalid("this style requires terrain layers"));
+            }
+            if self.active_layer_ids.is_empty() {
+                self.active_layer_ids = style.default_layer_ids.clone();
+            }
+            for id in &mut self.active_layer_ids {
+                if !looks_like_uuid(id) {
+                    *id = physical_layer_role(id)
+                        .ok_or_else(|| {
+                            AtlasError::invalid(format!("unsupported atlas layer role: {id}"))
+                        })?
+                        .to_string();
+                }
+            }
         }
         self.active_layer_ids.sort();
         self.active_layer_ids.dedup();
-        let mut mapped = Vec::with_capacity(self.active_layer_ids.len());
-        for id in &self.active_layer_ids {
-            if looks_like_uuid(id) || ATLAS_LAYER_ROLES.contains(&id.as_str()) {
-                mapped.push(id.clone());
-            } else if let Some(role) = physical_layer_role(id) {
-                mapped.push(role.to_string());
-            } else {
-                return Err(AtlasError::invalid(format!(
-                    "unsupported atlas layer role: {id}"
-                )));
-            }
+        if self.uses_terrain() && !self.constraints.is_empty() {
+            return Err(AtlasError::invalid("Stored Atlas constraints require legacy layers. Choose a compatible legacy style to use them."));
         }
-        mapped.sort();
-        mapped.dedup();
-        self.active_layer_ids = mapped;
         if self.constraints.len() > crate::constraint::MAX_CONSTRAINTS {
             return Err(AtlasError::limit("atlas constraint count exceeded budget"));
         }
@@ -336,7 +422,6 @@ pub fn physical_layer_role(layer_id: &str) -> Option<&'static str> {
         "land" | "base" => Some("relief"),
         "ice" => Some("ice"),
         "winds" => Some("winds"),
-        "currents" => Some("currents"),
         "lakes" => Some("lakes"),
         "rivers" => Some("rivers"),
         "bathymetric-contours" => Some("contours"),
@@ -368,6 +453,50 @@ fn looks_like_uuid(value: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn terrain_constraints_require_an_explicit_legacy_selection() {
+        use crate::constraint::{AtlasConstraint, AtlasConstraintKind};
+        for kind in [
+            AtlasConstraintKind::ForceLake,
+            AtlasConstraintKind::FreezeErosion,
+            AtlasConstraintKind::LockPath,
+            AtlasConstraintKind::PinShoreline,
+        ] {
+            let mut request = AtlasRenderRequest::spike_png(256, 128).unwrap();
+            request.constraints.push(AtlasConstraint {
+                id: "saved".into(),
+                kind,
+                path: vec![[0, 0], [20, 10], [10, 20]],
+                closed: true,
+                revision: None,
+            });
+            request = request.normalize().unwrap();
+            assert_eq!(request.constraints[0].kind, kind);
+            request.schema_version = TERRAIN_SELECTION_VERSION;
+            request.active_layer_ids.clear();
+            assert!(request
+                .normalize()
+                .unwrap_err()
+                .message
+                .contains("legacy layers"));
+        }
+    }
+
+    #[test]
+    fn orbital_month_is_optional_and_validated_on_input() {
+        let mut value =
+            serde_json::to_value(AtlasRenderRequest::spike_png(64, 32).unwrap()).unwrap();
+        assert!(value.get("seasonMonth").is_none());
+        for n in [0, 13, 255] {
+            value["seasonMonth"] = serde_json::json!(n);
+            assert!(serde_json::from_value::<AtlasRenderRequest>(value.clone()).is_err());
+        }
+        value["seasonMonth"] = serde_json::json!(12);
+        let legacy = serde_json::from_value::<AtlasRenderRequest>(value).unwrap();
+        assert_eq!(legacy.season_month.unwrap().index(), 11);
+        assert!(legacy.normalize().is_err());
+    }
 
     #[test]
     fn rejects_non_two_to_one_and_over_budget_dimensions() {

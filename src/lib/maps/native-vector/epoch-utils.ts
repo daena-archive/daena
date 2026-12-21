@@ -12,8 +12,9 @@ export function clampEpoch(offset: number, step = 1) {
   return Math.min(EPOCH_MAX, Math.max(EPOCH_MIN, snapped));
 }
 
-export function parseEpochYears(raw: string) {
-  const digits = raw.replace(/[^\d]/g, "");
-  const value = digits ? Number(digits) : 0;
-  return Math.min(EPOCH_MAX, value);
+export function parseEpochYears(raw: string): number | null {
+  const text = raw.trim().replace(/^−/, "-");
+  if (!/^[+-]?(?:\d+|\d{1,3}(?:,\d{3})+)$/.test(text)) return null;
+  const value = Number(text.replaceAll(",", ""));
+  return value >= EPOCH_MIN && value <= EPOCH_MAX ? value : null;
 }

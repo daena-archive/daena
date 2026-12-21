@@ -3,6 +3,7 @@ import { nativeErrorText } from "$lib/i18n/native-errors.ts";
 import { displayLanguage } from "$lib/i18n";
 import { ui } from "$lib/i18n/ui";
 import { ChevronRight } from "@lucide/svelte";
+import { routeEndpoints } from "./route-suggest.ts";
 import type { RouteSuggestion, RouteSuggestResult } from "$lib/project/types";
 
 let {
@@ -12,6 +13,8 @@ let {
   error = "",
   arming = false,
   startPicked = false,
+  start = null,
+  end = null,
   result = null,
   selectedId = null,
   onarm,
@@ -25,6 +28,8 @@ let {
   error?: string;
   arming?: boolean;
   startPicked?: boolean;
+  start?: [number, number] | null;
+  end?: [number, number] | null;
   result?: RouteSuggestResult | null;
   selectedId?: number | null;
   onarm: () => void;
@@ -35,6 +40,11 @@ let {
 
 const selected = $derived(result?.suggestions.find((item) => item.id === selectedId) ?? null);
 
+const endpoints = $derived(selected ? routeEndpoints(selected) : null);
+function coordinates(point: [number, number] | null) {
+  return point ? point.map((v) => v.toFixed(3) + "°").join(", ") : "Choose on map";
+}
+
 function km(metres: number) {
   return metres >= 10_000 ? `${Math.round(metres / 1_000)} km` : `${metres.toLocaleString($displayLanguage)} m`;
 }
@@ -42,9 +52,11 @@ function km(metres: number) {
 function hint() {
   if (searching) return $ui("Finding land routes…");
   if (arming && startPicked) return $ui("Start set. Click the end on land.");
+  if (arming && variant === "studio") return $ui("Click on land or press Enter to use the centre of the map.");
   if (arming) return $ui("Click the start, then the end. Ocean is blocked.");
+  if (result && !result.suggestions.length) return $ui("Try two points on connected land.");
   if (result)
-    return $ui("{0} suggestion{1}. Accept writes a road.", result.suggestionCount, result.suggestionCount === 1 ? "" : $ui("s"));
+    return $ui("{0} suggestion{1}. Accept adds a road to the draft.", result.suggestionCount, result.suggestionCount === 1 ? "" : $ui("s"));
   return $ui("Two clicks on land. Suggestions stay disposable until you accept one.");
 }
 
@@ -80,13 +92,19 @@ const step = $derived(result ? 3 : arming && startPicked ? 2 : arming ? 1 : 0);
             <strong>{suggestion.label}</strong>
             <span>{$ui("{0} · {1} m climb", km(suggestion.lengthM), suggestion.climbM.toLocaleString($displayLanguage))}</span>
             <span>{suggestion.tradeoff}</span>
-            {#each suggestion.reasons.slice(1) as reason}
+            {#each variant === "studio" ? [] : suggestion.reasons.slice(1) as reason}
               <span>{reason}</span>
             {/each}
           </button>
           {#if selectedId === suggestion.id}
             <button type="button" class="primary" {disabled} onclick={() => onaccept(suggestion)}
               >{$ui("Accept as road")}</button>
+            {#if variant === "studio" && suggestion.reasons.length > 1}
+              <details>
+                <summary>{$ui("Route details")}</summary>
+                {#each suggestion.reasons.slice(1) as reason}<p>{reason}</p>{/each}
+              </details>
+            {/if}
           {/if}
         </li>
       {/each}
@@ -97,7 +115,12 @@ const step = $derived(result ? 3 : arming && startPicked ? 2 : arming ? 1 : 0);
 {#if variant === "studio"}
   <section class="route-suggest studio" aria-label={$ui("Suggested routes")}>
     <div class="block">
-      <span class="kicker">{$ui("Path")}</span>
+      {#if start}
+        <div class="endpoints">
+          <span>{$ui("Start")}</span><strong>{coordinates(endpoints?.start ?? start)}</strong>
+          <span>{$ui("End")}</span><strong>{coordinates(endpoints?.end ?? end)}</strong>
+        </div>
+      {/if}
       {@render pick()}
     </div>
     {#if result}
@@ -124,6 +147,18 @@ const step = $derived(result ? 3 : arming && startPicked ? 2 : arming ? 1 : 0);
 {/if}
 
 <style>
+.endpoints {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 4px 10px;
+  font-variant-numeric: tabular-nums;
+}
+.endpoints span {
+  color: #d5ab6c;
+}
+summary {
+  cursor: pointer;
+}
 .route-suggest.studio {
   display: grid;
   gap: 10px;

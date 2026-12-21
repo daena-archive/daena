@@ -10,6 +10,9 @@ export const TAB_SHORTCUTS = [
   "tab-reopen",
   "tab-next",
   "tab-previous",
+  "tab-move-to-side",
+  "tab-focus-left",
+  "tab-focus-right",
   "tab-1",
   "tab-2",
   "tab-3",
@@ -50,12 +53,33 @@ const DIGITS: Readonly<Record<string, TabShortcut>> = {
   "9": "tab-last",
 };
 
+/** Group chords run before editors, dividers and view switchers consume the same keys. */
+function tabGroupChord(press: TabKeyPress, isMac: boolean): TabShortcut | null {
+  if (!isMac && press.ctrlKey && !press.metaKey && !press.shiftKey) {
+    if (!press.altKey && press.key === "\\") return "tab-move-to-side";
+    if (press.altKey && press.key === "ArrowLeft") return "tab-focus-left";
+    if (press.altKey && press.key === "ArrowRight") return "tab-focus-right";
+  }
+  return null;
+}
+
+/** Consume held chords too, so repeats never reach a divider or an editor. */
+export function captureTabGroupShortcut(event: KeyboardEvent, isMac: boolean): TabShortcut | null {
+  const group = tabGroupChord(event, isMac);
+  if (!group) return null;
+  event.preventDefault();
+  event.stopPropagation();
+  return event.repeat ? null : group;
+}
+
 /**
  * The tab shortcut a keydown stands for on this platform, or null.
- * This is the keydown column only. On macOS, ⌘T, ⌘W and ⇧⌘T belong to the menu, so they are null here.
- * Next and previous allow key repeat. New, close, reopen and the digit jumps do not. Alt never matches.
+ * The macOS menu owns new, close, reopen, move and directional focus.
+ * Only next and previous allow key repeat.
  */
 export function tabShortcutForKey(press: TabKeyPress, isMac: boolean): TabShortcut | null {
+  const group = tabGroupChord(press, isMac);
+  if (group) return press.repeat ? null : group;
   if (press.altKey) return null;
 
   // Ctrl+Tab and Ctrl+Shift+Tab on both platforms. The other modifier must not be held.

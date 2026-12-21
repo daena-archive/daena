@@ -75,6 +75,28 @@ fn cell_at_roundtrip_and_children() {
 }
 
 #[test]
+fn reflected_distance_planes_match_direct_rounding() {
+    // The lookup uses face 0 for every interior. Check even the final
+    // f32 rounding in metres, including the ring next to the border.
+    for n in [8, 32, 64, 256] {
+        let grid = CubeSphere::new(n, RADIUS).unwrap();
+        for j in 1..n - 1 {
+            for i in 1..n - 1 {
+                let cell = grid.id(0, i, j);
+                let p = grid.position(cell);
+                for (k, q) in grid.neighbors(cell).into_iter().enumerate() {
+                    let radians = great_circle(p, grid.position(q), 1.0) as f32;
+                    assert_eq!(
+                        grid.neighbor_distance(cell, k),
+                        (f64::from(radians) * RADIUS) as f32
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn neighbour_distances_near_nominal() {
     let grid = CubeSphere::new(32, RADIUS).unwrap();
     let cell_size = grid.cell_size_m();
@@ -318,4 +340,215 @@ fn cross_face_samples_do_not_overshoot_sharp_steps() {
         }
     }
     assert!(checked > 1000);
+}
+
+#[test]
+fn neighbor_links_are_symmetric() {
+    for n in [8u32, 16, 32, 64, 128, 256, 512, 1024] {
+        let grid = crate::CubeSphere::new(n, 6_371_000.0).unwrap();
+        let mut asym = 0u32;
+        let mut first = None;
+        for cell in 0..grid.cell_count() as u32 {
+            for nb in grid.neighbors(cell) {
+                if nb == crate::NONE {
+                    continue;
+                }
+                if !grid.neighbors(nb).contains(&cell) {
+                    asym += 1;
+                    first.get_or_insert((cell, nb));
+                }
+            }
+        }
+        assert_eq!(asym, 0, "n={n} first asymmetric link {first:?}");
+    }
+}
+
+#[test]
+fn parallel_uncached_grid_builds_do_not_deadlock() {
+    // Regression for the table cache: `build_tables` runs rayon jobs, so a
+    // lock held across the build lets a stolen job block on the same lock.
+    crate::grid::clear_tables_cache();
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(4)
+        .build()
+        .unwrap();
+    pool.scope(|scope| {
+        for n in [256u32, 512, 1024, 2048] {
+            scope.spawn(move |_| {
+                let grid = crate::CubeSphere::new(n, RADIUS).unwrap();
+                assert_eq!(grid.n, n);
+            });
+        }
+    });
+    crate::grid::clear_tables_cache();
+}
+
+fn reconstruct(grid: &CubeSphere, field: &[f64], p: [f64; 3]) -> f64 {
+    let (cells, weights) = grid.bicubic_stencil(p);
+    cells
+        .iter()
+        .zip(weights)
+        .map(|(cell, weight)| field[*cell as usize] * weight)
+        .sum()
+}
+
+fn weight_sum(weights: &[f64]) -> f64 {
+    weights.iter().sum()
+}
+
+#[test]
+fn bicubic_is_exact_at_cell_centres_and_weights_sum_to_one() {
+    for n in [8u32, 16, 32] {
+        let grid = CubeSphere::new(n, RADIUS).unwrap();
+        let field: Vec<f64> = (0..grid.cell_count())
+            .map(|cell| (cell as f64 * 0.37).sin() * 8.0 + cell as f64 * 0.01)
+            .collect();
+        let mut worst = 0.0f64;
+        for cell in 0..grid.cell_count() as u32 {
+            let p = grid.position(cell);
+            let (_, weights) = grid.bicubic_stencil(p);
+            let (_, bilinear) = grid.bilinear_stencil(p);
+            let sum = weight_sum(&weights);
+            let bilinear_sum = weight_sum(&bilinear);
+            assert!(
+                (sum - 1.0).abs() < 1e-9,
+                "n={n} cell {cell} bicubic weight sum {sum}"
+            );
+            assert!(
+                (bilinear_sum - 1.0).abs() < 1e-9,
+                "n={n} cell {cell} bilinear weight sum {bilinear_sum}"
+            );
+            let value = reconstruct(&grid, &field, p);
+            worst = worst.max((value - field[cell as usize]).abs());
+        }
+        assert!(
+            worst < 1e-6,
+            "n={n} centre error {worst} exceeds exact interpolation"
+        );
+    }
+}
+
+#[test]
+fn stencils_do_not_panic_on_edges_or_cube_corners() {
+    let grid = CubeSphere::new(16, RADIUS).unwrap();
+    let n = grid.n as f64;
+    for face in 0..6u32 {
+        let mut along = 0.0;
+        while along <= n {
+            for (fx, fy) in [(0.0, along), (n, along), (along, 0.0), (along, n)] {
+                let p = point_on_face(face, grid.n, fx, fy);
+                let (_, weights) = grid.bicubic_stencil(p);
+                let (_, bilinear) = grid.bilinear_stencil(p);
+                assert!((weight_sum(&weights) - 1.0).abs() < 1e-8);
+                assert!((weight_sum(&bilinear) - 1.0).abs() < 1e-8);
+            }
+            along += 0.5;
+        }
+    }
+    for sx in [-1.0, 1.0] {
+        for sy in [-1.0, 1.0] {
+            for sz in [-1.0, 1.0] {
+                let p = [sx, sy, sz];
+                let (_, weights) = grid.bicubic_stencil(p);
+                let (_, bilinear) = grid.bilinear_stencil(p);
+                assert!((weight_sum(&weights) - 1.0).abs() < 1e-8);
+                assert!((weight_sum(&bilinear) - 1.0).abs() < 1e-8);
+            }
+        }
+    }
+    for i in 0..400u32 {
+        let y = 1.0 - 2.0 * f64::from(i) / 399.0;
+        let radius = (1.0 - y * y).max(0.0).sqrt();
+        let theta = f64::from(i) * 2.399963229728653;
+        let p = [radius * theta.cos(), y, radius * theta.sin()];
+        let (_, weights) = grid.bicubic_stencil(p);
+        let (_, bilinear) = grid.bilinear_stencil(p);
+        assert!((weight_sum(&weights) - 1.0).abs() < 1e-8, "i={i}");
+        assert!((weight_sum(&bilinear) - 1.0).abs() < 1e-8, "i={i}");
+    }
+}
+
+#[test]
+fn bicubic_is_continuous_across_every_face_edge() {
+    let grid = CubeSphere::new(16, RADIUS).unwrap();
+    let field: Vec<f64> = (0..grid.cell_count())
+        .map(|cell| {
+            let p = grid.position(cell as u32);
+            p[0] * 3.0 + p[1] * -2.0 + p[2] * 5.0
+        })
+        .collect();
+    let n = grid.n;
+    let nf = n as f64;
+    let step = 0.05;
+    let mut worst_ratio = 0.0f64;
+    let mut worst = String::new();
+    for face in 0..6u32 {
+        for edge in 0..4u32 {
+            let mut along = 0.25;
+            while along <= nf - 0.25 {
+                let (fx, fy, dfx, dfy) = match edge {
+                    0 => (0.0, along, step, 0.0),
+                    1 => (nf, along, -step, 0.0),
+                    2 => (along, 0.0, 0.0, step),
+                    _ => (along, nf, 0.0, -step),
+                };
+                let inside = point_on_face(face, n, fx + dfx, fy + dfy);
+                let outside = point_on_face(face, n, fx - dfx, fy - dfy);
+                let deeper = point_on_face(face, n, fx + 2.0 * dfx, fy + 2.0 * dfy);
+                let behind = point_on_face(face, n, fx - 2.0 * dfx, fy - 2.0 * dfy);
+                let fin = reconstruct(&grid, &field, inside);
+                let fout = reconstruct(&grid, &field, outside);
+                let delta = (fout - fin).abs();
+                let g_in = (reconstruct(&grid, &field, deeper) - fin).abs() / step;
+                let g_out = (reconstruct(&grid, &field, behind) - fout).abs() / step;
+                let along_a = along - step;
+                let along_b = along + step;
+                let (ax, ay, bx, by) = match edge {
+                    0 | 1 => (fx, along_a, fx, along_b),
+                    _ => (along_a, fy, along_b, fy),
+                };
+                let g_along = (reconstruct(&grid, &field, point_on_face(face, n, bx, by))
+                    - reconstruct(&grid, &field, point_on_face(face, n, ax, ay)))
+                .abs()
+                    / (2.0 * step);
+                let gradient = g_in.max(g_out).hypot(g_along);
+                let bound = gradient * (2.0 * step);
+                let ratio = if bound > 1e-12 { delta / bound } else { delta };
+                if ratio > worst_ratio {
+                    worst_ratio = ratio;
+                    worst = format!(
+                        "face {face} edge {edge} along {along}: delta {delta} bound {bound}"
+                    );
+                }
+                along += 0.5;
+            }
+        }
+    }
+    assert!(
+        worst_ratio <= 1.5,
+        "edge jump exceeds the local gradient: ratio {worst_ratio} at {worst}"
+    );
+}
+
+#[test]
+fn cached_wind_samples_match_chart_across_all_faces_as_vapour_changes() {
+    let grid = CubeSphere::new(32, 6_371_000.0).unwrap();
+    let halo = crate::grid::ChartHalo::new(&grid);
+    let n = f64::from(grid.n);
+    for sweep in 0..3 {
+        let field: Vec<_> = (0..grid.cell_count())
+            .map(|cell| ((cell * 17 + sweep * 23) % 101) as f64)
+            .collect();
+        for face in 0..6 {
+            for i in 0..=grid.n {
+                let t = f64::from(i);
+                for (x, y) in [(0.1, t), (n - 0.1, t), (t, 0.1), (t, n - 0.1)] {
+                    let expected = grid
+                        .sample_chart(face, x, y, &|id| Some(field[id as usize]))
+                        .unwrap();
+                    assert_eq!(halo.sample(&field, face, x, y), expected);
+                }
+            }
+        }
+    }
 }

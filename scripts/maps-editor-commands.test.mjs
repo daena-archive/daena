@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 
+import { editLocations, locationCommand, previewPins } from "../src/lib/maps/editor/location-commands.ts";
 import { CommandStack } from "../src/lib/maps/editor/command-stack.ts";
 import {
   captureReplaceCollection,
   createLayerCommand,
+  moveFeaturesToLayerCommand,
   renameLayerCommand,
   setLayerOpacityCommand,
   setLayerVisibilityCommand,
@@ -28,6 +30,120 @@ const document = createMapDocument({
   layers: [baseLayer],
   collection: { type: "FeatureCollection", features: [] },
 });
+{
+  const history = new CommandStack(document);
+  const anchor = {
+    kind: "provider-feature",
+    provider: "daena-openlayers",
+    featureKind: "geojson-feature",
+    featureId: "lighthouse",
+    fallbackPoint: [0.1, 0.2],
+  };
+  const location = {
+    id: "pin",
+    mapEntityId: "districts",
+    role: "story-location",
+    label: "Stonebridge",
+    anchor,
+    validity: { from: null, to: null },
+  };
+  const other = { ...location, id: "old", mapEntityId: "cobalt" };
+  const field = { revision: "first", value: { schemaVersion: 1, locations: [other] } };
+  const link = editLocations([], "place", field, location);
+  history.apply(locationCommand(link));
+  const pins = () => previewPins("districts", [], history.document.linkMutations ?? []);
+  assert.equal(pins().length, 1);
+  assert.throws(
+    () =>
+      editLocations(link, "place", undefined, {
+        ...location,
+        id: "second",
+        anchor: { ...anchor, fallbackPoint: [0, 0] },
+      }),
+    /already linked/,
+  );
+  history.undo();
+  assert.equal(history.isDirty(), false);
+  assert.equal(pins().length, 0);
+  history.redo();
+  assert.equal(pins().length, 1);
+  history.apply(locationCommand(editLocations(link, "place", undefined, "pin")));
+  assert.equal(pins().length, 0);
+  history.undo();
+  assert.equal(pins().length, 1);
+  assert.deepEqual(history.document.linkMutations[0].locations.locations, [other, location]);
+  assert.equal(history.document.linkMutations[0].expectedLocationsRevision, "first");
+
+  // A batch move changes only the layer, even for a linked region with a hole.
+  const target = { ...baseLayer, id: "target", name: "Districts", order: 1 };
+  const locked = { ...baseLayer, id: "locked", name: "Reference", order: 2, locked: true };
+  const features = Array.from({ length: 2000 }, (_, i) => ({
+    type: "Feature",
+    id: i === 0 ? anchor.featureId : `place-${i}`,
+    geometry:
+      i === 0
+        ? {
+            type: "Polygon",
+            coordinates: [
+              [
+                [0, 0],
+                [0, 20],
+                [20, 20],
+                [20, 0],
+                [0, 0],
+              ],
+              [
+                [5, 5],
+                [10, 5],
+                [10, 10],
+                [5, 5],
+              ],
+            ],
+          }
+        : { type: "Point", coordinates: [i, 5] },
+    properties: {
+      daena: {
+        layerId: i === 1 ? locked.id : baseLayer.id,
+        semanticType: i ? "marker" : "region",
+        name: null,
+        style: { fill: i % 2 ? "#112233" : "#456789" },
+        label: null,
+        custom: { index: i },
+      },
+    },
+  })).sort((a, b) => a.id.localeCompare(b.id));
+  const imported = new CommandStack(
+    createMapDocument({
+      descriptor: {},
+      layers: [baseLayer, target, locked],
+      collection: { type: "FeatureCollection", features },
+    }),
+  );
+  imported.apply(locationCommand(link));
+  const ids = features.map((f) => f.id);
+  const previous = Object.fromEntries(features.map((f) => [f.id, f.properties.daena.layerId]));
+  const moveTo = (id) => moveFeaturesToLayerCommand(ids, id, previous);
+  assert.equal(moveTo(locked.id).apply(imported.document), imported.document);
+  imported.apply(moveTo(target.id));
+  assert.equal(previewPins("districts", [], imported.document.linkMutations)[0].featureId, anchor.featureId);
+  const moved = imported.document.collection.features;
+  assert.deepEqual(
+    moved.map((f) => f.id),
+    ids,
+  );
+  for (const [index, feature] of moved.entries()) {
+    const original = features[index];
+    assert.deepEqual(feature.geometry, original.geometry);
+    assert.deepEqual(feature.properties.daena, {
+      ...original.properties.daena,
+      layerId: previous[feature.id] === locked.id ? locked.id : target.id,
+    });
+  }
+  assert.deepEqual(imported.undo().collection.features, features);
+  assert.deepEqual(imported.document.linkMutations, link);
+  history.redo();
+  assert.deepEqual(history.document.linkMutations[0].locations.locations, [other]);
+}
 const stack = new CommandStack(document);
 const snapshots = [];
 stack.onChange((snapshot) => snapshots.push(snapshot));

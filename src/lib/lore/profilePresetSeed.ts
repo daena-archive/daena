@@ -36,7 +36,7 @@ export const LEGACY_PRESET_IDS: Record<LegacyPresetOrigin, string> = {
   scifi: SCIFI_PRESET_ID,
 };
 
-const PRESET_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+export const PRESET_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export function canonicalPresetOrigin(value: string): string {
   if (value in LEGACY_PRESET_IDS) return LEGACY_PRESET_IDS[value as LegacyPresetOrigin];
@@ -268,12 +268,13 @@ const SCIFI_SKILLS = [
   "Field Medicine",
 ];
 
-export const BUNDLED_PROFILE_PRESET_SEEDS: BundledProfilePresetSeed[] = [
+// Shipped definitions used for exact upgrade comparisons. Keep these immutable.
+export const ORIGINAL_PROFILE_PRESET_SEEDS: BundledProfilePresetSeed[] = [
   {
     id: CUSTOM_PRESET_ID,
     legacyKey: "custom",
     name: "Custom",
-    description: "Blank sheet. Field schema comes later.",
+    description: "Choose your first attribute or define a reusable preset.",
     icon: "custom",
     components: [],
   },
@@ -587,3 +588,70 @@ export const BUNDLED_PROFILE_PRESET_SEEDS: BundledProfilePresetSeed[] = [
     ],
   },
 ];
+
+export const NARRATIVE_PRESET_ID = "cb6365dc-8e1a-42e5-9998-cc3e0053caaf";
+
+const descriptions: Record<string, string> = {
+  [CUSTOM_PRESET_ID]: "Edit this universal template to reuse your own fields. Start blank always begins empty.",
+  [DND_PRESET_ID]: "Six abilities start at 10. Choose an ancestry or enter your own scores and speed.",
+  [FANTASY_PRESET_ID]: "Redistribute 40 points across eight attributes, starting at 5 each.",
+  [SCIFI_PRESET_ID]: "Eight scores start at 5 with no point pool. Track technical skills and supplies.",
+  [DND_FACTION_PRESET_ID]: "Rate Wealth on a 0–20 scale and track Gold as a quantity.",
+  [DND_LOCATION_PRESET_ID]: "Rate danger, access and magic separately from population and treasure in gold.",
+  [FANTASY_FACTION_PRESET_ID]: "Overall Power averages military, political and economic ratings.",
+  [FANTASY_KINGDOM_PRESET_ID]: "Estimate Regional Influence and Economic Output for a realm or its government.",
+  [FANTASY_PLACE_PRESET_ID]:
+    "Rate strategic value, defense, prosperity and magic. Count population and garrison separately.",
+  [FANTASY_ARTIFACT_PRESET_ID]: "Power and Resonance determine Magical Potency. Track remaining charges separately.",
+  [SCIFI_FACTION_PRESET_ID]: "Power Index averages military, technology and economic ratings.",
+  [STARSHIP_PRESET_ID]:
+    "Firepower, hull and maneuverability determine Combat Rating. Track crew, supplies and cargo in tons.",
+  [COLONY_PRESET_ID]: "Infrastructure, life support and defenses determine Readiness.",
+  [CULTURE_PRESET_ID]: "Rate traditions and expansion on a 0–100 scale. Leave unknown ratings unset.",
+  [CONCEPT_PRESET_ID]: "Rate influence, spread and orthodoxy separately from counts of people, institutions and texts.",
+};
+
+export const BUNDLED_PROFILE_PRESET_SEEDS: BundledProfilePresetSeed[] = [
+  ...ORIGINAL_PROFILE_PRESET_SEEDS.map((seed) => ({
+    ...seed,
+    description: descriptions[seed.id],
+    components: seed.components.map((field): ProfileComponent =>
+      !seed.entityTypes?.includes(PERSON) && field.min !== undefined && field.max !== undefined
+        ? { ...field, value: { type: "number", value: null } }
+        : field,
+    ),
+  })),
+  {
+    id: NARRATIVE_PRESET_ID,
+    name: "Narrative Character",
+    description: "Describe a strength, a vulnerability and a learned ability in your own words.",
+    icon: "custom",
+    entityTypes: [PERSON],
+    components: ["Strength", "Vulnerability", "Learned ability"].map((name) => textField("trait", name)),
+  },
+];
+
+export function earlierBundledSeeds(id: string): BundledProfilePresetSeed[] {
+  const original = ORIGINAL_PROFILE_PRESET_SEEDS.find((seed) => seed.id === id);
+  if (!original) return [];
+  if (!original.legacyKey) return [original];
+  const legacy = { ...original };
+  delete legacy.genre;
+  delete legacy.entityTypes;
+  switch (original.legacyKey) {
+    case "custom":
+      legacy.description = "Blank sheet. Field schema comes later.";
+      break;
+    case "dnd":
+      legacy.name = "D&D";
+      break;
+    case "fantasy":
+      legacy.name = "Fantasy";
+      break;
+    case "scifi":
+      legacy.name = "Sci-Fi";
+      legacy.components = [...original.components, resource("Population"), resource("Fleet Strength")];
+      break;
+  }
+  return [original, legacy];
+}

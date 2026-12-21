@@ -1,4 +1,8 @@
 import Map from "ol/Map.js";
+import Feature from "ol/Feature.js";
+import { fromExtent } from "ol/geom/Polygon.js";
+import Point from "ol/geom/Point.js";
+import CircleStyle from "ol/style/Circle.js";
 import View from "ol/View.js";
 import VectorLayer from "ol/layer/Vector.js";
 import VectorSource from "ol/source/Vector.js";
@@ -20,7 +24,12 @@ import {
 import { createBackgroundRegistry, type RuntimeBackground } from "./background-registry";
 import { collectionSignature, createFeatureCodec } from "./feature-codec";
 import { anchorForFeature, featureAtPixel } from "./hit-testing";
-import { createInteractionManager, type MeasureReadout, type SnapOptions } from "./interaction-manager";
+import {
+  createInteractionManager,
+  type DrawingControls,
+  type MeasureReadout,
+  type SnapOptions,
+} from "./interaction-manager";
 import { createLayerRegistry, type RasterLayerSource } from "./layer-registry";
 import { HOVER_PREVIEW_ID } from "../physical/landmass-selection";
 import { bindMapLifecycle } from "./lifecycle";
@@ -65,10 +74,20 @@ export type MapAdapter = {
   setBackgroundVisible: (visible: boolean) => void;
   applyView: (center: [number, number], zoom: number, rotation?: number) => void;
   setZoom: (zoom: number) => void;
+  currentView: () => MapAdapterView;
+  hasSketch: () => boolean;
+  finishSketch: () => void;
+  undoPoint: () => void;
+  removeVertex: () => void;
+  cancelVertexDrag: () => boolean;
+  pauseSketchSnap: (paused: boolean) => void;
+  cancelSketch: () => void;
+  markPoint: (point: [number, number] | null) => void;
   panBy: (dx: number, dy: number) => void;
   panCardinal: (x: number, y: number) => void;
   resetView: () => void;
   fitExtent: () => void;
+  fitMapBounds: () => void;
   fitSelection: (ids?: readonly string[]) => void;
   actualPixels: () => void;
   focusFeature: (featureId: string) => boolean;
@@ -99,6 +118,7 @@ export function createMapAdapter(
     onSelect?: (feature: VectorFeature | null) => void;
     onSelectionChange?: (ids: string[]) => void;
     onDoubleClick?: (featureId: string) => void;
+    drawingControls?: DrawingControls;
     pickArmed?: boolean;
     onMapPick?: (anchor: MapAnchor) => void;
     onCoordinateClick?: (authored: [number, number], modifiers: { shiftKey: boolean; altKey: boolean }) => boolean;
@@ -106,6 +126,7 @@ export function createMapAdapter(
     backgrounds?: readonly RuntimeBackground[];
     background?: RuntimeBackground | null;
     rasters?: ReadonlyMap<string, RasterLayerSource>;
+    showMapBounds?: boolean;
     initialView?: MapAdapterView | null;
     onViewChange?: (view: MapAdapterView) => void;
     readOnly?: boolean;
@@ -127,6 +148,7 @@ export function createMapAdapter(
   const maxZoom = maxZoomForCoordinateSpace(space);
 
   const registry = createLayerRegistry(session.draft, session.layers, codec, space, projection, {
+    showAuthorColors: Boolean(session.drawingControls),
     labelsVisible: session.labelsVisible,
   });
   const previewSource = new VectorSource({ wrapX: false });
@@ -161,11 +183,23 @@ export function createMapAdapter(
     constrainOnlyCenter: true,
   });
 
+  // A blank frame has no image or base geometry to show its editable area.
+  const bounds = session.showMapBounds
+    ? [
+        new VectorLayer({
+          source: new VectorSource({ features: [new Feature(fromExtent(extent))], wrapX: false }),
+          style: new Style({
+            stroke: new Stroke({ color: "#597f79", width: 1.5, lineDash: [6, 4] }),
+            fill: new Fill({ color: "rgba(94,148,134,0.08)" }),
+          }),
+        }),
+      ]
+    : [];
   let map: Map;
   try {
     map = new Map({
       target: container,
-      layers: [backgrounds.group, registry.group, previewLayer],
+      layers: [...bounds, backgrounds.group, registry.group, previewLayer],
       view,
       controls: [],
       interactions: defaultInteractions({ altShiftDragRotate: false, pinchRotate: false }),
@@ -211,6 +245,7 @@ export function createMapAdapter(
     getPickArmed: () => Boolean(session.pickArmed),
     readOnly,
     onSourceCommitted: () => commitSource("Edit geometry"),
+    drawingControls: session.drawingControls,
     onSelectionChange: emitSelection,
     onDiagnostic: session.onDiagnostic,
     onMeasureReadout: session.onMeasureReadout,
@@ -286,7 +321,10 @@ export function createMapAdapter(
     session.onCoordinateHover?.(viewToAuthored(event.coordinate as [number, number], space));
   });
   const viewport = map.getViewport();
-  const onPointerLeave = () => session.onCoordinateHover?.(null);
+  const onPointerLeave = () => {
+    interactions.clearSnap();
+    session.onCoordinateHover?.(null);
+  };
   viewport.addEventListener("pointerleave", onPointerLeave);
   map.on("singleclick", (event) => {
     if (session.pickArmed) {
@@ -308,26 +346,29 @@ export function createMapAdapter(
     });
   });
   map.on("dblclick", (event) => {
-    if (session.pickArmed || interactions.currentMode() !== "static") return;
+    if (session.pickArmed) return;
+    if (interactions.currentMode() === "select" && session.drawingControls) {
+      const id = featureAtPixel(map, registry, event.pixel)?.getId();
+      if (id !== undefined && registry.selectedIds.has(String(id))) {
+        event.preventDefault();
+        session.drawingControls.onEditPoints(String(id));
+        return false;
+      }
+    }
+    if (interactions.currentMode() !== "static") return;
     const feature = featureAtPixel(map, registry, event.pixel);
     if (feature?.getId() !== undefined) session.onDoubleClick?.(String(feature.getId()));
   });
+  const currentView = (): MapAdapterView => ({
+    center: viewToAuthored(view.getCenter() ?? authoredToView(initialCenter, space), space),
+    zoom: view.getZoom() ?? 0,
+    rotation: view.getRotation() ?? 0,
+  });
   map.on("moveend", () => {
-    if (applyingView || ignoreNextMoveEnd) return;
-    const center = view.getCenter();
-    if (!center) return;
-    const authored = viewToAuthored(center, space);
-    session.onViewChange?.({
-      center: authored,
-      zoom: view.getZoom() ?? 0,
-      rotation: view.getRotation() ?? 0,
-    });
-    session.onCommand?.({
-      type: "set-view",
-      center: authored,
-      zoom: view.getZoom() ?? 0,
-      rotation: view.getRotation() ?? 0,
-    });
+    if (applyingView || ignoreNextMoveEnd || !view.getCenter()) return;
+    const next = currentView();
+    session.onViewChange?.(next);
+    session.onCommand?.({ type: "set-view", ...next });
   });
 
   backgrounds.sync(currentBackgrounds(), space, projection);
@@ -406,6 +447,24 @@ export function createMapAdapter(
       releaseViewGuard();
     },
     setZoom: (zoom) => view.setZoom(zoom),
+    currentView,
+    hasSketch: interactions.hasSketch,
+    finishSketch: interactions.finishSketch,
+    undoPoint: interactions.undoPoint,
+    removeVertex: interactions.removeVertex,
+    cancelVertexDrag: interactions.cancelVertexDrag,
+    pauseSketchSnap: interactions.pauseSketchSnap,
+    cancelSketch: interactions.cancelSketch,
+    markPoint(point) {
+      previewSource.clear(true);
+      if (!point) return;
+      const marker = new Feature(new Point(authoredToView(point, space)));
+      marker.setStyle([
+        new Style({ image: new CircleStyle({ radius: 7, stroke: new Stroke({ color: "#142333", width: 5 }) }) }),
+        new Style({ image: new CircleStyle({ radius: 7, stroke: new Stroke({ color: "#fff7df", width: 2 }) }) }),
+      ]);
+      previewSource.addFeature(marker);
+    },
     panBy(dx, dy) {
       const center =
         view.getCenter() ?? authoredToView([(extent[0] + extent[2]) / 2, (extent[1] + extent[3]) / 2], space);
@@ -418,6 +477,12 @@ export function createMapAdapter(
     },
     resetView: fitContent,
     fitExtent: fitContent,
+    fitMapBounds() {
+      const size = map.getSize();
+      if (!size || size.some((n) => n <= 0)) return;
+      const inset = Math.min(12, Math.min(...size) / 8);
+      view.fit(extent, { size, padding: [inset, inset, inset, inset], maxZoom });
+    },
     fitSelection,
     actualPixels() {
       applyingView = true;

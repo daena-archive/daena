@@ -2,9 +2,10 @@
 import { ui } from "$lib/i18n/ui";
 import type { Snippet } from "svelte";
 import { onDestroy, tick } from "svelte";
-import { ChevronDown, Plus, X } from "@lucide/svelte";
-import type { TabIcon } from "$lib/navigation/tabs";
-import { tabDropIndex } from "$lib/shell/tab-drag";
+import { Check, ChevronDown, Pin, Plus, X } from "@lucide/svelte";
+import { TAB_GROUP_LIMIT, type TabIcon } from "$lib/navigation/tabs";
+import { tabDropIndex, tabDropTarget, type TabDropTarget } from "$lib/shell/tab-drag";
+import { focusTabControl } from "$lib/shell/tab-strip-focus.svelte";
 
 type TabModel = {
   id: string;
@@ -21,6 +22,7 @@ type DragState = {
   id: string;
   fromIndex: number;
   startX: number;
+  startY: number;
   pointerId: number;
   dragging: boolean;
   dropIndex: number;
@@ -34,11 +36,20 @@ let {
   onActivate,
   onClose,
   onNew,
+  onDuplicate,
+  canDuplicate,
   busy = false,
   icon,
   canReopen,
   onPin,
   onMove,
+  onMoveToSide,
+  onCloseSide,
+  canCloseSide,
+  peerTabCount,
+  focused,
+  onFocusGroup,
+  onDragTarget,
   onCloseOthers,
   onCloseToRight,
   onCloseAll,
@@ -50,10 +61,19 @@ let {
   onActivate: (id: string) => void;
   onClose: (id: string) => void;
   onNew: () => void;
+  onDuplicate: (id: string) => void;
+  canDuplicate: (id: string) => boolean;
   busy?: boolean;
   icon: Snippet<[TabIcon]>;
   canReopen: boolean;
   onPin: (id: string, pinned: boolean) => void;
+  onMoveToSide: (id: string) => Promise<boolean>;
+  onCloseSide: () => void;
+  canCloseSide: boolean;
+  peerTabCount: number;
+  focused: boolean;
+  onFocusGroup: () => void;
+  onDragTarget: (target: TabDropTarget) => void;
   onMove: (id: string, toIndex: number) => void;
   onCloseOthers: (id: string) => void;
   onCloseToRight: (id: string) => void;
@@ -62,6 +82,7 @@ let {
   popoverOpen?: boolean;
 } = $props();
 
+let strip: HTMLDivElement;
 let tabListEl = $state<HTMLDivElement | null>(null);
 let allTabsButton = $state<HTMLButtonElement | null>(null);
 let narrowButton = $state<HTMLButtonElement | null>(null);
@@ -84,8 +105,11 @@ let lastPointerX = 0;
 
 const activeTabId = $derived(tabs.find((tab) => tab.active)?.id ?? "");
 const activeTabModel = $derived(tabs.find((tab) => tab.active) ?? tabs[0] ?? null);
-const menuTab = $derived(tabs.find((tab) => tab.id === menuTabId) ?? null);
-const menuIndex = $derived(tabs.findIndex((tab) => tab.id === menuTabId));
+const actionTabId = $derived(narrow && popoverKind === "list" ? activeTabId : menuTabId);
+const menuIndex = $derived(tabs.findIndex((tab) => tab.id === actionTabId));
+const menuTab = $derived(tabs[menuIndex] ?? null);
+const hasSide = $derived(peerTabCount > 0);
+const moveSideDisabled = $derived(hasSide ? peerTabCount >= TAB_GROUP_LIMIT : tabs.length === 1);
 
 function tabButtons(list: HTMLElement) {
   return [...list.querySelectorAll<HTMLButtonElement>('[role="tab"]')];
@@ -180,6 +204,18 @@ function runItem(event: MouseEvent, disabled: boolean, action: () => void) {
   closePopover(true);
 }
 
+async function moveFromMenu(id: string) {
+  const source = returnFocus;
+  if (!(await onMoveToSide(id))) return;
+  await tick();
+  // A save or leave prompt can move focus elsewhere while the move is pending.
+  if (
+    source &&
+    (document.activeElement === source || (!source.isConnected && document.activeElement === document.body))
+  )
+    focusTabControl(id);
+}
+
 function checkOverflow() {
   const list = tabListEl;
   if (!list) return;
@@ -256,10 +292,12 @@ function autoScroll(clientX: number) {
 
 function silenceDrag() {
   if (!dragListening) return;
+  onDragTarget(null);
   dragListening = false;
   window.removeEventListener("pointermove", onWindowPointerMove);
   window.removeEventListener("pointerup", onWindowPointerUp);
   window.removeEventListener("pointercancel", onWindowPointerCancel);
+  window.removeEventListener("blur", cancelDrag);
   window.removeEventListener("keydown", onDragKeydown, true);
   stopAutoScroll();
 }
@@ -291,18 +329,42 @@ function finishDrag(event: PointerEvent) {
   window.setTimeout(() => {
     suppressClick = false;
   }, 0);
-  if (!busy && current.dropIndex !== current.fromIndex) onMove(current.id, current.dropIndex);
+  if (busy) return;
+  const target = dropTarget(event);
+  if (target === "other" || target === "new-right") onMoveToSide(current.id);
+  else if (target === "strip" && current.dropIndex !== current.fromIndex) onMove(current.id, current.dropIndex);
+}
+
+function dropTarget(event: PointerEvent) {
+  const peer =
+    !moveSideDisabled &&
+    Array.from(document.querySelectorAll<HTMLElement>(".tab-strip")).find((el) => el !== strip && el.offsetWidth > 0);
+  const content = !hasSide && tabs.length > 1 ? document.querySelector(".location-view") : null;
+  return tabDropTarget(
+    event.clientX,
+    event.clientY,
+    strip.getBoundingClientRect(),
+    peer ? peer.getBoundingClientRect() : null,
+    content?.getBoundingClientRect() ?? null,
+  );
 }
 
 function onWindowPointerMove(event: PointerEvent) {
   if (!drag || event.pointerId !== drag.pointerId || busy) return;
-  if (!drag.dragging && Math.abs(event.clientX - drag.startX) <= 4) return;
+  if (!drag.dragging && Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY) <= 4) return;
   if (!drag.dragging) {
     try {
       drag.captureEl?.setPointerCapture(event.pointerId);
     } catch {
       // Capture can fail once the pointer is gone.
     }
+  }
+  const target = dropTarget(event);
+  onDragTarget(target);
+  if (target !== "strip") {
+    stopAutoScroll();
+    drag = { ...drag, dragging: true, barStyle: "display:none" };
+    return;
   }
   drag = dragAt(drag, event.clientX);
   autoScroll(event.clientX);
@@ -338,6 +400,7 @@ function onPointerDown(event: PointerEvent, tab: TabModel, index: number) {
     id: tab.id,
     fromIndex: index,
     startX: event.clientX,
+    startY: event.clientY,
     pointerId: event.pointerId,
     dragging: false,
     dropIndex: index,
@@ -349,6 +412,7 @@ function onPointerDown(event: PointerEvent, tab: TabModel, index: number) {
   window.addEventListener("pointermove", onWindowPointerMove);
   window.addEventListener("pointerup", onWindowPointerUp);
   window.addEventListener("pointercancel", onWindowPointerCancel);
+  window.addEventListener("blur", cancelDrag);
   window.addEventListener("keydown", onDragKeydown, true);
 }
 
@@ -372,9 +436,17 @@ function moveTabFocus(event: KeyboardEvent) {
   buttons[next]?.focus();
 }
 
+function contextMenuKey(event: KeyboardEvent) {
+  return (
+    (event.key === "ContextMenu" || (event.key === "F10" && event.shiftKey)) &&
+    !event.altKey &&
+    !event.metaKey &&
+    !event.ctrlKey
+  );
+}
+
 function openFocusedTabMenu(event: KeyboardEvent): boolean {
-  const contextKey = event.key === "ContextMenu" || (event.key === "F10" && event.shiftKey);
-  if (!contextKey || event.altKey || event.metaKey || event.ctrlKey) return false;
+  if (!contextMenuKey(event)) return false;
   const list = event.currentTarget;
   if (!(list instanceof HTMLElement)) return false;
   const buttons = tabButtons(list);
@@ -438,12 +510,24 @@ function toggleTabList(element: HTMLElement | null) {
     closePopover(true);
     return;
   }
-  openPopover("list", element, "right", null);
+  onFocusGroup();
+  openPopover("list", element, narrow ? "left" : "right", null);
+}
+
+function openNarrowActions(event: MouseEvent | KeyboardEvent, id: string) {
+  if (!narrow || !narrowButton || busy) return;
+  if (event instanceof KeyboardEvent && !contextMenuKey(event)) return;
+  event.preventDefault();
+  event.stopPropagation();
+  onFocusGroup();
+  // A row disappears when the actions replace the list. Keep the button as the focus return target.
+  openPopover("menu", narrowButton, "left", id);
 }
 
 function onContextMenu(event: MouseEvent, tab: TabModel) {
   event.preventDefault();
   if (busy) return;
+  onFocusGroup();
   const host = event.currentTarget;
   const button = host instanceof HTMLElement ? host.querySelector<HTMLElement>('[role="tab"]') : null;
   openPopover("menu", button ?? (host instanceof HTMLElement ? host : document.body), "left", tab.id);
@@ -520,7 +604,11 @@ $effect(() => {
 $effect(() => {
   if (!focusOnOpen || !menuEl || !popoverKind) return;
   focusOnOpen = false;
-  enabledMenuItems(menuEl)[0]?.focus();
+  const checked = narrow && popoverKind === "list" ? menuEl.querySelector<HTMLElement>('[aria-checked="true"]') : null;
+  // At capacity New tab is disabled. Focusing row one would scroll the active row back out of view.
+  const target = checked && tabs.length >= TAB_GROUP_LIMIT ? checked : enabledMenuItems(menuEl)[0];
+  target?.focus();
+  checked?.scrollIntoView({ block: "nearest" });
 });
 
 $effect(() => {
@@ -548,11 +636,17 @@ $effect(() => {
 $effect(() => {
   const list = tabListEl;
   if (!list) return;
-  const measure = () => checkOverflow();
-  const observer = new ResizeObserver(measure);
+  let frame = 0;
+  const observer = new ResizeObserver(() => {
+    cancelAnimationFrame(frame);
+    frame = requestAnimationFrame(checkOverflow);
+  });
   observer.observe(list);
-  measure();
-  return () => observer.disconnect();
+  checkOverflow();
+  return () => {
+    observer.disconnect();
+    cancelAnimationFrame(frame);
+  };
 });
 
 $effect(() => {
@@ -583,16 +677,26 @@ $effect(() => {
 });
 
 $effect(() => {
-  const query = window.matchMedia("(max-width: 760px)");
+  // The desktop window can shrink to 1100px. Match the workbench's compact breakpoint.
+  const query = window.matchMedia("(max-width: 1180px)");
   const update = () => {
+    if (narrow === query.matches) return;
+    const restore = strip.contains(document.activeElement) || menuEl?.contains(document.activeElement);
+    if (popoverKind) closePopover(false);
+    cancelDrag();
     narrow = query.matches;
+    if (restore)
+      void tick().then(() => {
+        const target = narrow ? narrowButton : tabListEl?.querySelector<HTMLElement>('[aria-selected="true"]');
+        target?.focus({ preventScroll: true });
+      });
   };
-  update();
+  narrow = query.matches;
   query.addEventListener("change", update);
   return () => query.removeEventListener("change", update);
 });
 
-onDestroy(() => silenceDrag());
+onDestroy(() => cancelDrag());
 </script>
 
 {#snippet actionItem(label: string, disabled: boolean, action: () => void)}
@@ -604,7 +708,14 @@ onDestroy(() => silenceDrag());
     onclick={(event) => runItem(event, disabled, action)}>{label}</button>
 {/snippet}
 
-<div class="tab-strip">
+<div
+  bind:this={strip}
+  class="tab-strip"
+  class:narrow
+  role="presentation"
+  onpointerdowncapture={onFocusGroup}
+  onfocusin={onFocusGroup}
+  class:focused={hasSide && focused}>
   <div
     role="tablist"
     aria-label={$ui("Open tabs")}
@@ -650,7 +761,13 @@ onDestroy(() => silenceDrag());
       </div>
     {/each}
   </div>
-  <button type="button" class="tab-new" aria-label={$ui("New tab")} title={$ui("New tab")} onclick={newTab}>
+  <button
+    type="button"
+    class="tab-new"
+    aria-label={$ui("New tab")}
+    title={$ui("New tab")}
+    disabled={tabs.length >= TAB_GROUP_LIMIT}
+    onclick={newTab}>
     <Plus size={14} strokeWidth={1.8} aria-hidden="true" />
   </button>
   {#if overflows}<button
@@ -669,64 +786,75 @@ onDestroy(() => silenceDrag());
       type="button"
       class="tab-narrow"
       aria-label={$ui("Tabs: {0}", activeTabModel.title)}
+      title={activeTabModel.tooltip}
       aria-haspopup="menu"
-      aria-expanded={popoverKind === "list"}
+      aria-expanded={narrow && popoverKind !== null}
+      oncontextmenu={(event) => openNarrowActions(event, activeTabId)}
+      onkeydown={(event) => openNarrowActions(event, activeTabId)}
       onclick={() => toggleTabList(narrowButton)}>
       <span class="tab-icon" aria-hidden="true">{@render icon(activeTabModel.icon)}</span>
       <span class="tab-narrow-title">{activeTabModel.title}</span>
+      {#if activeTabModel.pinned}<Pin size={12} aria-hidden="true" />{/if}
       <ChevronDown size={14} strokeWidth={1.8} aria-hidden="true" />
     </button>{/if}
 </div>
 
-{#if popoverKind === "menu" && menuTab}
+{#if popoverKind === "list" || (popoverKind === "menu" && menuTab)}
   <div
     bind:this={menuEl}
     use:portal
     class="tab-popover"
+    class:tab-popover-list={popoverKind === "list"}
+    class:compact={narrow}
     role="menu"
     tabindex="-1"
-    aria-label={$ui("Tab actions")}
-    data-shell-popover="tab-menu"
+    aria-label={popoverKind === "list" ? $ui("All tabs") : $ui("Tab actions")}
+    data-shell-popover={popoverKind === "list" ? "tab-list" : "tab-menu"}
     style={menuStyle}
     oncontextmenu={(event) => event.preventDefault()}>
-    {@render actionItem(menuTab.pinned ? $ui("Unpin tab") : $ui("Pin tab"), false, () => onPin(menuTab.id, !menuTab.pinned))}
-    {@render actionItem($ui("Move left"), moveDisabled(-1), () => onMove(menuTab.id, menuIndex - 1))}
-    {@render actionItem($ui("Move right"), moveDisabled(1), () => onMove(menuTab.id, menuIndex + 1))}
-    <div role="separator"></div>
-    {@render actionItem($ui("Close tab"), false, () => onClose(menuTab.id))}
-    {@render actionItem($ui("Close other tabs"), closeOthersDisabled(), () => onCloseOthers(menuTab.id))}
-    {@render actionItem($ui("Close tabs to the right"), closeRightDisabled(), () => onCloseToRight(menuTab.id))}
-    {@render actionItem($ui("Close all tabs"), closeAllDisabled(), () => onCloseAll(menuTab.id))}
-    <div role="separator"></div>
-    {@render actionItem($ui("Reopen closed tab"), !canReopen, () => onReopen())}
-  </div>
-{:else if popoverKind === "list"}
-  <div
-    bind:this={menuEl}
-    use:portal
-    class="tab-popover tab-popover-list"
-    role="menu"
-    tabindex="-1"
-    aria-label={$ui("All tabs")}
-    data-shell-popover="tab-list"
-    style={menuStyle}
-    oncontextmenu={(event) => event.preventDefault()}>
-    {#if narrow}
-      {@render actionItem($ui("New tab"), false, onNew)}
+    {#if popoverKind === "list"}
+      {#if narrow}
+        {@render actionItem($ui("New tab"), tabs.length >= TAB_GROUP_LIMIT, onNew)}
+        <div role="separator"></div>
+      {/if}
+      <div class="tab-choices" role="group" aria-label={$ui("Open tabs")}>
+        {#each tabs as tab (tab.id)}
+          <button
+            type="button"
+            role="menuitemradio"
+            tabindex="-1"
+            aria-checked={tab.active}
+            aria-label={tab.pinned ? $ui("{0}, pinned", tab.tooltip) : tab.tooltip}
+            title={tab.tooltip}
+            oncontextmenu={(event) => openNarrowActions(event, tab.id)}
+            onkeydown={(event) => openNarrowActions(event, tab.id)}
+            onclick={(event) => runItem(event, false, () => onActivate(tab.id))}>
+            <span class="tab-icon" aria-hidden="true">{@render icon(tab.icon)}</span>
+            <span class="tab-popover-title">{tab.title}</span>
+            {#if tab.pinned}<Pin size={12} aria-hidden="true" />{/if}
+            {#if tab.active}<Check size={14} aria-hidden="true" />{/if}
+          </button>
+        {/each}
+      </div>
       <div role="separator"></div>
     {/if}
-    {#each tabs as tab (tab.id)}
-      <button
-        type="button"
-        role="menuitemradio"
-        tabindex="-1"
-        aria-checked={tab.active}
-        onclick={(event) => runItem(event, false, () => onActivate(tab.id))}>
-        <span class="tab-icon" aria-hidden="true">{@render icon(tab.icon)}</span>
-        <span class="tab-popover-title">{tab.title}</span>
-      </button>
-    {/each}
-    <div role="separator"></div>
+    {#if menuTab}
+      {#if narrow}
+        <div class="action-heading" title={menuTab.tooltip}>{$ui("Actions for {0}", menuTab.title)}</div>
+      {/if}
+      {@render actionItem(menuTab.pinned ? $ui("Unpin tab") : $ui("Pin tab"), false, () => onPin(menuTab.id, !menuTab.pinned))}
+      {@render actionItem($ui("Duplicate tab"), !canDuplicate(menuTab.id), () => onDuplicate(menuTab.id))}
+      {@render actionItem($ui("Move left"), moveDisabled(-1), () => onMove(menuTab.id, menuIndex - 1))}
+      {@render actionItem($ui("Move right"), moveDisabled(1), () => onMove(menuTab.id, menuIndex + 1))}
+      {@render actionItem($ui("Move to other side"), moveSideDisabled, () => void moveFromMenu(menuTab.id))}
+      {#if hasSide}{@render actionItem($ui("Close other side"), !canCloseSide, onCloseSide)}{/if}
+      <div role="separator"></div>
+      {@render actionItem($ui("Close tab"), false, () => onClose(menuTab.id))}
+      {@render actionItem($ui("Close other tabs"), closeOthersDisabled(), () => onCloseOthers(menuTab.id))}
+      {@render actionItem($ui("Close tabs to the right"), closeRightDisabled(), () => onCloseToRight(menuTab.id))}
+      {@render actionItem($ui("Close all tabs"), closeAllDisabled(), () => onCloseAll(menuTab.id))}
+      <div role="separator"></div>
+    {/if}
     {@render actionItem($ui("Reopen closed tab"), !canReopen, () => onReopen())}
   </div>
 {/if}
@@ -763,6 +891,11 @@ onDestroy(() => silenceDrag());
   background: transparent;
   color: var(--ink-soft);
   user-select: none;
+}
+.focused .tab-item.active,
+.focused .tab-narrow {
+  border-color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent);
 }
 .tab-item.pinned {
   flex: none;
@@ -876,6 +1009,7 @@ onDestroy(() => silenceDrag());
   display: none;
   align-items: center;
   gap: 6px;
+  min-width: 0;
   max-width: min(240px, 70vw);
   height: 28px;
   padding: 0 8px;
@@ -895,7 +1029,11 @@ onDestroy(() => silenceDrag());
 .tab-popover {
   position: fixed;
   z-index: 400;
+  box-sizing: border-box;
   min-width: 188px;
+  max-width: min(360px, calc(100vw - 16px));
+  max-height: calc(100vh - 16px);
+  overflow-y: auto;
   padding: 4px;
   border: 1px solid var(--line-strong);
   border-radius: 13px;
@@ -904,7 +1042,26 @@ onDestroy(() => silenceDrag());
 }
 .tab-popover-list {
   max-height: 60vh;
+}
+.tab-popover.compact {
+  width: min(268px, calc(100vw - 16px));
+  max-height: calc(100vh - var(--shell-topbar-height, 44px) - 16px);
+}
+.compact .tab-choices {
+  max-height: min(196px, 30vh);
   overflow-y: auto;
+}
+.tab-popover-title {
+  flex: 1;
+}
+.action-heading {
+  color: var(--ink-soft);
+  font-size: 11px;
+  font-weight: 600;
+  padding: 4px 10px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 .tab-popover button {
   display: flex;
@@ -945,13 +1102,11 @@ onDestroy(() => silenceDrag());
   pointer-events: none;
 }
 
-@media (max-width: 760px) {
-  .tab-list,
-  .tab-new {
-    display: none;
-  }
-  .tab-narrow {
-    display: inline-flex;
-  }
+.narrow .tab-list,
+.narrow .tab-new {
+  display: none;
+}
+.narrow .tab-narrow {
+  display: inline-flex;
 }
 </style>

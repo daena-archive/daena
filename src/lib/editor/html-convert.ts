@@ -3,6 +3,7 @@ import { DOMSerializer } from "@tiptap/pm/model";
 import { denormalizeAssetHtml } from "$lib/assets/resolve";
 import { htmlToMarkdown } from "$lib/markdown";
 import { sanitizeInlineStyle } from "$lib/markdown/color.ts";
+import { sourceAwareMarkdown } from "./importSource";
 import { taskListsForMarkdown } from "./markdownRoundTrip";
 
 export function sanitizeHtml(value: string): string {
@@ -42,7 +43,7 @@ export function editorHtml(editor: Editor): string {
 }
 
 export function markdownFromEditorHtml(html: string) {
-  return htmlToMarkdown(taskListsForMarkdown(denormalizeAssetHtml(html)));
+  return sourceAwareMarkdown(html, (body) => htmlToMarkdown(taskListsForMarkdown(denormalizeAssetHtml(body))));
 }
 
 export function editorPlainText(currentEditor: Editor) {

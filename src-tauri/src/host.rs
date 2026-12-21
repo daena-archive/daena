@@ -297,10 +297,16 @@ pub(super) fn dispatch_host_rpc(
             .unwrap_or(5_000)
             .clamp(1, 30_000);
         let services = host.services.clone();
+        let session = host
+            .sessions
+            .get(&context.session_id)
+            .filter(|session| session.plugin_id == plugin_id && session.project_id == project_id)
+            .cloned()
+            .ok_or_else(|| "service caller session unavailable".to_string())?;
         drop(host);
         return services
-            .call(
-                plugin_id,
+            .call_from_session(
+                &session,
                 &name,
                 major,
                 payload
@@ -313,6 +319,8 @@ pub(super) fn dispatch_host_rpc(
     }
 
     if method.starts_with("ai.request.") {
+        let namespaces = (method == "ai.request.start" && payload.get("retrievalPolicy").is_some())
+            .then(|| host.namespaces.clone());
         drop(host);
         let request_id_value = payload.get("requestId").and_then(serde_json::Value::as_str);
         if method == "ai.request.start" {
@@ -350,110 +358,35 @@ pub(super) fn dispatch_host_rpc(
                 .map(serde_json::from_value::<daena_plugin_api::AiRetrievalPolicyPayload>)
                 .transpose()
                 .map_err(|error| format!("invalid retrieval policy: {error}"))?;
-            let policy_for_semantic = retrieval_policy.clone();
-            let (retrieved_context, citations) = if let Some(policy) = retrieval_policy {
-                let core = context
-                    .core
-                    .as_ref()
-                    .ok_or_else(|| "AI retrieval requires an open project".to_string())?;
-                let session = current_session(core)?;
-                let core = session
-                    .core
-                    .lock()
-                    .map_err(|_| "core lock poisoned".to_string())?;
-                let project = core
-                    .project(trusted_shell())
-                    .map_err(|error| error.to_string())?;
-                ai::build_retrieval_context(project, &context.caller, &policy)?
-            } else {
-                (String::new(), Vec::new())
-            };
-            let plain_selection = selection.clone();
-            let selection = if retrieved_context.is_empty() {
-                selection
-            } else {
-                format!(
-                    "{selection}\n\n[RETRIEVED_CONTEXT]\n{retrieved_context}\n[/RETRIEVED_CONTEXT]"
-                )
-            };
-            let settings = context
-                .settings
-                .map(|settings| {
-                    settings
-                        .lock()
-                        .map_err(|_| "settings lock poisoned".to_string())
-                        .and_then(|store| store.load())
-                })
-                .transpose()?
-                .unwrap_or_default();
-            let provider =
-                ai::resolve_ai_provider(&settings, Some(&context.caller.project_id), true)?;
-            let started = match operation {
-                "generate_text" => {
-                    // The retrieval above is lexical only. The semantic passages the shell's own requests get
-                    // need an embedding call, which must not run here: this broker call is served from the
-                    // plugin protocol handler, on the main thread. The request's worker adds them instead.
-                    let prepare = policy_for_semantic
-                        .filter(|policy| {
-                            matches!(
-                                policy.mode,
-                                daena_plugin_api::AiRetrievalMode::Related
-                                    | daena_plugin_api::AiRetrievalMode::Project
-                            )
-                        })
-                        .zip(context.core.clone())
-                        .and_then(|(policy, core)| {
-                            ai::hybrid_context_preparation(
-                                core,
-                                context.ai_runtime.clone(),
-                                context.caller.clone(),
-                                policy,
-                                provider.clone(),
-                                plain_selection,
-                            )
-                        });
-                    ai::start_ai_request_prepared(
-                        context.app.clone(),
-                        context.ai_runtime.clone(),
-                        context.caller.clone(),
-                        provider.endpoint.clone(),
-                        provider.model.clone(),
-                        instruction.to_string(),
-                        selection,
-                        None,
-                        std::time::Duration::from_millis(deadline_ms),
-                        citations.clone(),
-                        provider.remote,
-                        provider.api_key.clone(),
-                        prepare,
-                    )?
-                }
-                "generate_structured" => {
-                    let contract = payload.get("outputContract").cloned().ok_or_else(|| {
+            let settings = context.settings.as_ref().ok_or("AI settings unavailable")?;
+            let provider = ai::resolve_active_provider(
+                &context.ai_runtime,
+                settings,
+                &context.caller.project_id,
+            )?;
+            let (selection, contract) = match operation {
+                "generate_text" => (selection, None),
+                "generate_structured" => (
+                    immediate_context.to_string(),
+                    Some(payload.get("outputContract").cloned().ok_or_else(|| {
                         "structured AI requests require outputContract".to_string()
-                    })?;
-                    ai::validate_structured_schema(&contract)?;
-                    ai::start_ai_request_mode(
-                        context.app.clone(),
-                        context.ai_runtime.clone(),
-                        context.caller.clone(),
-                        provider.endpoint,
-                        provider.model,
-                        instruction.to_string(),
-                        if retrieved_context.is_empty() {
-                            immediate_context.to_string()
-                        } else {
-                            selection.clone()
-                        },
-                        Some(contract),
-                        std::time::Duration::from_millis(deadline_ms),
-                        citations,
-                        provider.remote,
-                        provider.api_key,
-                    )?
-                }
+                    })?),
+                ),
                 _ => return Err("unsupported AI operation".into()),
             };
+            let started = ai::start_project_request(
+                context.app,
+                context.core,
+                context.ai_runtime,
+                context.caller,
+                provider,
+                instruction.to_string(),
+                selection,
+                contract,
+                std::time::Duration::from_millis(deadline_ms),
+                retrieval_policy,
+                namespaces,
+            )?;
             let mut host = plugins
                 .lock()
                 .map_err(|_| "plugin host lock poisoned".to_string())?;

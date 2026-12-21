@@ -5,15 +5,32 @@ import { ChevronRight } from "@lucide/svelte";
 import type { FindPlaceCandidate, FindPlaceQuery, FindPlaceResult } from "$lib/project/types";
 
 const FALLBACK_BIOMES = [
-  { id: 1, get name() { return $ui("permanent ice"); } },
-  { id: 2, get name() { return $ui("tundra"); } },
-  { id: 3, get name() { return $ui("alpine"); } },
-  { id: 4, get name() { return $ui("cold grassland"); } },
-  { id: 5, get name() { return $ui("temperate grassland"); } },
-  { id: 6, get name() { return $ui("desert"); } },
-  { id: 7, get name() { return $ui("shrubland"); } },
-  { id: 8, get name() { return $ui("temperate forest"); } },
-  { id: 9, get name() { return $ui("tropical forest"); } },
+  { id: 0, get name() { return $ui("deep ocean"); } },
+  { id: 1, get name() { return $ui("shelf"); } },
+  { id: 2, get name() { return $ui("trench"); } },
+  { id: 3, get name() { return $ui("reef"); } },
+  { id: 4, get name() { return $ui("seasonal sea ice"); } },
+  { id: 5, get name() { return $ui("perennial sea ice"); } },
+  { id: 6, get name() { return $ui("fresh lake"); } },
+  { id: 7, get name() { return $ui("salt lake"); } },
+  { id: 8, get name() { return $ui("salt flat"); } },
+  { id: 9, get name() { return $ui("ice sheet"); } },
+  { id: 10, get name() { return $ui("glacier"); } },
+  { id: 11, get name() { return $ui("tundra"); } },
+  { id: 12, get name() { return $ui("alpine"); } },
+  { id: 13, get name() { return $ui("boreal forest"); } },
+  { id: 14, get name() { return $ui("cold steppe"); } },
+  { id: 15, get name() { return $ui("cold desert"); } },
+  { id: 16, get name() { return $ui("temperate rainforest"); } },
+  { id: 17, get name() { return $ui("temperate forest"); } },
+  { id: 18, get name() { return $ui("mediterranean"); } },
+  { id: 19, get name() { return $ui("grassland"); } },
+  { id: 20, get name() { return $ui("hot desert"); } },
+  { id: 21, get name() { return $ui("savanna"); } },
+  { id: 22, get name() { return $ui("tropical seasonal forest"); } },
+  { id: 23, get name() { return $ui("tropical rainforest"); } },
+  { id: 24, get name() { return $ui("wetland"); } },
+  { id: 25, get name() { return $ui("mangrove"); } },
 ];
 
 type Preset = {
@@ -73,7 +90,7 @@ const PRESETS = $derived<Preset[]>([
     id: "storm-coast",
     label: $ui("Tropical storm coast"),
     landOnly: true,
-    values: { coastMax: "40", tempMin: "20", stormMin: "20", biomeClass: "9" },
+    values: { coastMax: "40", tempMin: "20", stormMin: "20", biomeClass: "23" },
     soft: ["biome"],
   },
 ]);
@@ -126,8 +143,6 @@ let tempMin = $state("");
 let tempMax = $state("");
 let rainMin = $state("");
 let rainMax = $state("");
-let humidityMin = $state("");
-let humidityMax = $state("");
 let aridityMin = $state("");
 let aridityMax = $state("");
 let coastMin = $state("");
@@ -150,7 +165,6 @@ let latitudeSoft = $state(false);
 let slopeSoft = $state(false);
 let tempSoft = $state(false);
 let rainSoft = $state(false);
-let humiditySoft = $state(false);
 let ariditySoft = $state(false);
 let coastSoft = $state(false);
 let freshSoft = $state(false);
@@ -169,7 +183,7 @@ const climateOff = $derived(disabled || !climateAvailable);
 const hazardsOff = $derived(disabled || !hazardsAvailable);
 
 function parseOptional(value: string, label: string): number | undefined {
-  const trimmed = value.trim();
+  const trimmed = String(value ?? "").trim();
   if (!trimmed) return undefined;
   const parsed = Number(trimmed);
   if (!Number.isFinite(parsed)) throw new Error($ui("{0} must be a number", label));
@@ -199,7 +213,6 @@ function collectSoft() {
       ["slope", slopeSoft],
       ["temperature", tempSoft],
       ["precipitation", rainSoft],
-      ["humidity", humiditySoft],
       ["aridity", ariditySoft],
       ["coast", coastSoft],
       ["freshwater", freshSoft],
@@ -293,39 +306,45 @@ function applyHazard(value: string) {
   } else if (value === "stormy") stormMin = "20";
 }
 
-function matchChoice(min: string, max: string, buckets: Record<string, [string, string]>) {
-  for (const [id, [lo, hi]] of Object.entries(buckets)) {
-    if (min === lo && max === hi) return id;
+function matchChoice(values: string[], buckets: Record<string, string[]>) {
+  const bounds = values.map((value) => String(value ?? ""));
+  for (const [id, limits] of Object.entries(buckets)) {
+    if (bounds.every((bound, i) => bound === limits[i])) return id;
   }
-  return min || max ? "custom" : "";
+  return bounds.some(Boolean) ? "custom" : "";
 }
 
 function syncSimpleFromNumbers() {
-  simpleElevation = matchChoice(altitudeMin, altitudeMax, {
+  simpleElevation = matchChoice([altitudeMin, altitudeMax], {
     lowland: ["0", "400"],
     upland: ["400", "1500"],
     highland: ["1500", ""],
   });
-  simpleTemperature = matchChoice(tempMin, tempMax, {
+  simpleTemperature = matchChoice([tempMin, tempMax], {
     hot: ["18", ""],
     mild: ["8", "20"],
     cold: ["", "8"],
   });
-  simpleRain = matchChoice(rainMin, rainMax, {
+  simpleRain = matchChoice([rainMin, rainMax], {
     wet: ["800", ""],
     moderate: ["400", "800"],
     dry: ["", "400"],
   });
-  if (coastMax === "50" && !coastMin && !freshMax) simpleWater = "coastal";
-  else if (coastMin === "200" && !coastMax && !freshMax) simpleWater = "inland";
-  else if (freshMax === "40" && !coastMin && !coastMax) simpleWater = "freshwater";
-  else simpleWater = coastMin || coastMax || freshMin || freshMax ? "custom" : "";
-  if (quakeMax === "20" && volcanoMax === "20" && !stormMin) simpleHazard = "low";
-  else if (stormMin === "20" && !quakeMax && !volcanoMax) simpleHazard = "stormy";
-  else simpleHazard = quakeMin || quakeMax || volcanoMin || volcanoMax || stormMin || stormMax ? "custom" : "";
+  // Number fields bind as numbers (including zero), while presets supply
+  // strings. Only highlight a chip when every bound for that group matches.
+  simpleWater = matchChoice([coastMin, coastMax, freshMin, freshMax], {
+    coastal: ["", "50", "", ""],
+    inland: ["200", "", "", ""],
+    freshwater: ["", "", "", "40"],
+  });
+  simpleHazard = matchChoice([quakeMin, quakeMax, volcanoMin, volcanoMax, stormMin, stormMax], {
+    low: ["", "20", "", "20", "", ""],
+    stormy: ["", "", "", "", "20", ""],
+  });
 }
 
 function resetFilters() {
+  if (variant === "studio") clearResults();
   simpleElevation = "";
   simpleTemperature = "";
   simpleRain = "";
@@ -342,8 +361,6 @@ function resetFilters() {
   tempMax = "";
   rainMin = "";
   rainMax = "";
-  humidityMin = "";
-  humidityMax = "";
   aridityMin = "";
   aridityMax = "";
   coastMin = "";
@@ -366,7 +383,6 @@ function resetFilters() {
   slopeSoft = false;
   tempSoft = false;
   rainSoft = false;
-  humiditySoft = false;
   ariditySoft = false;
   coastSoft = false;
   freshSoft = false;
@@ -407,7 +423,6 @@ function applyPreset(preset: Preset) {
   slopeSoft = preset.soft.includes("slope");
   tempSoft = preset.soft.includes("temperature");
   rainSoft = preset.soft.includes("precipitation");
-  humiditySoft = preset.soft.includes("humidity");
   ariditySoft = preset.soft.includes("aridity");
   coastSoft = preset.soft.includes("coast");
   freshSoft = preset.soft.includes("freshwater");
@@ -419,6 +434,42 @@ function applyPreset(preset: Preset) {
   stormSoft = preset.soft.includes("storm");
   syncSimpleFromNumbers();
 }
+
+let submitted = $state("");
+let filters = $state<HTMLDetailsElement>();
+function range(label: string, min: string, max: string, unit: string, soft: boolean) {
+  const low = String(min ?? ""),
+    high = String(max ?? "");
+  if (!low && !high) return "";
+  const bounds = low && high ? low + "–" + high : low ? "≥" + low : "≤" + high;
+  return (soft ? "prefer " : "") + label + " " + bounds + unit;
+}
+const criteria = $derived(
+  [
+    range("altitude", altitudeMin, altitudeMax, " m", altitudeSoft),
+    range("latitude", latitudeMin, latitudeMax, "°", latitudeSoft),
+    range("slope", slopeMin, slopeMax, "%", slopeSoft),
+    climateAvailable && range("temperature", tempMin, tempMax, " °C", tempSoft),
+    climateAvailable && range("rain", rainMin, rainMax, " mm", rainSoft),
+    climateAvailable && range("aridity", aridityMin, aridityMax, "%", ariditySoft),
+    range("coast", coastMin, coastMax, " km", coastSoft),
+    range("fresh water", freshMin, freshMax, " km", freshSoft),
+    hazardsAvailable && range("quake", quakeMin, quakeMax, "%", quakeSoft),
+    hazardsAvailable && range("volcano", volcanoMin, volcanoMax, "%", volcanoSoft),
+    climateAvailable && range("storm", stormMin, stormMax, "%", stormSoft),
+    biomeClass && climateAvailable && (biomeSoft ? "prefer " : "") + biomeName(Number(biomeClass)),
+    islandId && (islandSoft ? "prefer " : "") + "landmass " + islandId,
+    ice && (iceSoft ? "prefer " : "") + (ice === "yes" ? "ice" : "no ice"),
+  ].filter(Boolean),
+);
+const summary = $derived(
+  [
+    landOnly ? "Land only" : "Land and water",
+    ...criteria,
+    ...(String(minCells ?? "") && Number(minCells) !== 4 ? ["min " + minCells + " cells"] : []),
+    ...(String(maxCandidates ?? "") && Number(maxCandidates) !== 12 ? ["up to " + maxCandidates + " regions"] : []),
+  ].join(" · "),
+);
 
 function submit() {
   formError = "";
@@ -435,8 +486,6 @@ function submit() {
       temperatureCentiCMax: climateAvailable ? optionalCenti(tempMax, "Temp max") : undefined,
       precipitationMmMin: climateAvailable ? parseOptional(rainMin, "Rain min") : undefined,
       precipitationMmMax: climateAvailable ? parseOptional(rainMax, "Rain max") : undefined,
-      humidityPpmMin: climateAvailable ? optionalPercentPpm(humidityMin, "Humidity min") : undefined,
-      humidityPpmMax: climateAvailable ? optionalPercentPpm(humidityMax, "Humidity max") : undefined,
       aridityPpmMin: climateAvailable ? optionalPercentPpm(aridityMin, "Aridity min") : undefined,
       aridityPpmMax: climateAvailable ? optionalPercentPpm(aridityMax, "Aridity max") : undefined,
       biomeClass: !climateAvailable || biomeClass === "" ? undefined : Number(biomeClass),
@@ -456,6 +505,26 @@ function submit() {
       minCells: parseOptional(minCells, "Min cells") ?? 4,
       soft: collectSoft(),
     };
+    for (const [name, min, max] of [
+      ["Altitude", query.altitudeMMin, query.altitudeMMax],
+      ["Latitude", query.latitudeMilliDegMin, query.latitudeMilliDegMax],
+      ["Slope", query.slopePpmMin, query.slopePpmMax],
+      ["Temperature", query.temperatureCentiCMin, query.temperatureCentiCMax],
+      ["Precipitation", query.precipitationMmMin, query.precipitationMmMax],
+      ["Aridity", query.aridityPpmMin, query.aridityPpmMax],
+      ["Coast distance", query.coastDistanceKmMin, query.coastDistanceKmMax],
+      ["Fresh water distance", query.freshwaterDistanceKmMin, query.freshwaterDistanceKmMax],
+      ["Earthquake hazard", query.earthquakeHazardPpmMin, query.earthquakeHazardPpmMax],
+      ["Volcanic hazard", query.volcanicHazardPpmMin, query.volcanicHazardPpmMax],
+      ["Storm exposure", query.stormSuitabilityPpmMin, query.stormSuitabilityPpmMax],
+    ] as const) {
+      if (min != null && max != null && min > max) throw new Error(`${name} minimum cannot exceed maximum.`);
+    }
+    if (variant === "studio" && !criteria.length) throw new Error("Choose a filter or starting search first.");
+    submitted = summary;
+    compareId = null;
+    expandedId = null;
+    if (filters) filters.open = false;
     onsearch(query);
   } catch (cause) {
     formError = cause instanceof Error ? cause.message : String(cause);
@@ -477,6 +546,7 @@ function toggleExpanded(id: number) {
 function clearResults() {
   compareId = null;
   expandedId = null;
+  formError = "";
   onclear();
 }
 
@@ -553,6 +623,8 @@ const HAZARD_CHIPS = $derived([
       <button type="button" class="chip" {disabled} onclick={() => applyPreset(preset)}>{preset.label}</button>
     {/each}
   </div>
+{/snippet}
+{#snippet options()}
   <label class="find-check"><input type="checkbox" bind:checked={landOnly} {disabled} /> {$ui("Land only")}</label>
   {#if !climateAvailable}
     <p class="section-note">{$ui("Climate filters are unavailable until climate has been derived.")}</p>
@@ -563,7 +635,8 @@ const HAZARD_CHIPS = $derived([
   {@render chips($ui("Elevation"), simpleElevation, ELEVATION_CHIPS, applyElevation, disabled)}
   {@render chips($ui("Temperature"), simpleTemperature, TEMP_CHIPS, applyTemperature, climateOff)}
   {@render chips($ui("Rainfall"), simpleRain, RAIN_CHIPS, applyRain, climateOff)}
-  {@render chips($ui("Water"), simpleWater, WATER_CHIPS, applyWater, disabled)}
+  {#if variant !== "studio" || result || searching}
+    {@render chips($ui("Water"), simpleWater, WATER_CHIPS, applyWater, disabled)}{/if}
   {@render chips(
     $ui("Hazard"),
     simpleHazard,
@@ -615,20 +688,6 @@ const HAZARD_CHIPS = $derived([
       <label><span>{$ui("Latitude max °")}</span><input type="number" bind:value={latitudeMax} {disabled} /></label>
       <label><span>{$ui("Slope min %")}</span><input type="number" min="0" step="0.1" bind:value={slopeMin} {disabled} /></label>
       <label><span>{$ui("Slope max %")}</span><input type="number" min="0" step="0.1" bind:value={slopeMax} {disabled} /></label>
-      <label
-        ><span>{$ui("Humidity min %")}</span><input
-          type="number"
-          min="0"
-          max="100"
-          bind:value={humidityMin}
-          disabled={climateOff} /></label>
-      <label
-        ><span>{$ui("Humidity max %")}</span><input
-          type="number"
-          min="0"
-          max="100"
-          bind:value={humidityMax}
-          disabled={climateOff} /></label>
       <label
         ><span>{$ui("Aridity min %")}</span><input
           type="number"
@@ -710,7 +769,6 @@ const HAZARD_CHIPS = $derived([
       <label><input type="checkbox" bind:checked={freshSoft} {disabled} /> {$ui("Fresh water")}</label>
       <label><input type="checkbox" bind:checked={latitudeSoft} {disabled} /> {$ui("Latitude")}</label>
       <label><input type="checkbox" bind:checked={slopeSoft} {disabled} /> {$ui("Slope")}</label>
-      <label><input type="checkbox" bind:checked={humiditySoft} disabled={climateOff} /> {$ui("Humidity")}</label>
       <label><input type="checkbox" bind:checked={ariditySoft} disabled={climateOff} /> {$ui("Aridity")}</label>
       {#if islandOptions.length > 0}
         <label><input type="checkbox" bind:checked={islandSoft} {disabled} /> {$ui("Landmass")}</label>
@@ -720,14 +778,18 @@ const HAZARD_CHIPS = $derived([
       <label><input type="checkbox" bind:checked={stormSoft} disabled={climateOff} /> {$ui("Storm")}</label>
     </div>
   </details>
+{/snippet}
+{#snippet actions()}
   <div class="actions">
     <button type="button" class="primary" disabled={disabled || searching} onclick={submit}>
       {searching ? $ui("Searching…") : $ui("Search")}
     </button>
     <button type="button" {disabled} onclick={resetFilters}>{$ui("Reset")}</button>
-    <button type="button" disabled={disabled || (!result && !error && !formError)} onclick={clearResults}> {$ui("Clear")} </button>
+    <button type="button" disabled={disabled || (!searching && !result && !error && !formError)} onclick={clearResults}>
+      {$ui("Clear")}
+    </button>
   </div>
-  {#if formError || error}
+  {#if (formError && !filters?.open) || error}
     <p class="section-note find-error">{formError || error}</p>
   {/if}
 {/snippet}
@@ -787,15 +849,31 @@ const HAZARD_CHIPS = $derived([
 {#if variant === "studio"}
   <section class="find-place studio" aria-label={$ui("Find place")}>
     <div class="block">
-      <span class="kicker">{$ui("Query")}</span>
-      {@render query()}
+      <span class="kicker">{$ui("Find a place")}</span>
+      <p class="criteria">{summary}</p>
+      {#if !result && !searching}
+        {@render query()}
+        {@render chips($ui("Water"), simpleWater, WATER_CHIPS, applyWater, disabled)}
+      {/if}
+      {@render actions()}
     </div>
     {#if result}
       <div class="block">
         <span class="kicker">{$ui("Matches")}</span>
+        {#if submitted && summary !== submitted}<p class="criteria">{$ui("Previous search · {0}", submitted)}</p>{/if}
         {@render matches()}
       </div>
     {/if}
+    <details class="block" bind:this={filters}>
+      <summary>{$ui("More filters and exact numbers")}</summary>
+      <div class="section-body">
+        {#if result || searching}{@render query()}{/if}
+        {@render options()}
+        {#if formError}<p class="section-note find-error" role="alert">{formError}</p>{/if}
+        <button type="button" class="chip" disabled={disabled || searching} onclick={submit}
+          >{$ui("Search with filters")}</button>
+      </div>
+    </details>
   </section>
 {:else}
   <details class="find-place map-section-group">
@@ -808,12 +886,27 @@ const HAZARD_CHIPS = $derived([
     </summary>
     <div class="section-body">
       {@render query()}
+      {@render options()}
+      {@render actions()}
       {@render matches()}
     </div>
   </details>
 {/if}
 
 <style>
+.criteria {
+  margin: 0;
+  color: #edf2ec;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.block summary {
+  cursor: pointer;
+  color: #d5ab6c;
+}
+details.block[open] summary {
+  margin-bottom: 8px;
+}
 .find-place.studio {
   display: grid;
   gap: 10px;
@@ -932,10 +1025,6 @@ const HAZARD_CHIPS = $derived([
 }
 .advanced summary {
   cursor: pointer;
-  list-style: none;
-}
-.advanced summary::-webkit-details-marker {
-  display: none;
 }
 .detail-grid {
   display: grid;

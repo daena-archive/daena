@@ -68,6 +68,7 @@ let requestId = $state(crypto.randomUUID());
 let lastFingerprint = $state("");
 let busy = $state(false);
 let error = $state("");
+const missingSelection = "Choose a person to add.";
 let conflict = $state(false);
 let currentValues = $state<Record<string, unknown> | null>(null);
 let currentRevision = $state("");
@@ -80,7 +81,7 @@ const title = $derived(
 
 $effect(() => {
   if (!editing) return;
-  draft = defaultMembershipDraft({
+  const initial = defaultMembershipDraft({
     role: editing.role,
     customLabel: editing.customLabel,
     notes: editing.notes,
@@ -89,7 +90,8 @@ $effect(() => {
   selectedPersonId = editing.personId;
   selectedPersonName = editing.personName;
   requestId = crypto.randomUUID();
-  lastFingerprint = metadataFingerprint(draft);
+  draft = initial;
+  lastFingerprint = metadataFingerprint(initial);
   error = "";
   conflict = false;
   currentValues = null;
@@ -176,7 +178,7 @@ async function save() {
       revision = created.revision;
     }
     if (!personId) {
-      error = $ui("Choose a person to add.");
+      error = missingSelection;
       busy = false;
       return;
     }
@@ -294,6 +296,7 @@ $effect(() => {
           emptyMessage={$ui("No matching people.")}
           onSelect={(option) => {
             selectedPersonId = option.id;
+            if (error === missingSelection) error = "";
             selectedPersonName = option.name;
             selectedRevision = typeof option.revision === "string" ? option.revision : "";
           }} />
@@ -340,7 +343,7 @@ $effect(() => {
       {/each}
     </div>
 
-    {#if error}<p class="error" role="alert">{$nativeErrorText(error)}</p>{/if}
+    {#if error}<p class="error" role="alert">{error === missingSelection ? $ui(missingSelection) : $nativeErrorText(error)}</p>{/if}
     {#if conflict}
       <div class="actions">
         <p class="hint">{MUTATION_STATUS_MESSAGES.conflictTitle}</p>

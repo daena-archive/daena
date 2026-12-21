@@ -269,8 +269,12 @@ pub(super) fn maps_navigation_service_handler(
         let app = APP_HANDLE
             .get()
             .ok_or_else(|| HostError("map editor is not open".into()))?;
-        let request: MapsNavigationRequest = serde_json::from_value(request.payload.clone())
-            .map_err(|error| {
+        let source = request
+            .caller_origin
+            .as_deref()
+            .and_then(parse_plugin_instance_label);
+        let request: MapsNavigationRequest =
+            serde_json::from_value(request.payload).map_err(|error| {
                 HostError(format!("invalid daena.maps/navigation@1 payload: {error}"))
             })?;
         let session = current_session(&core).map_err(HostError)?;
@@ -283,6 +287,8 @@ pub(super) fn maps_navigation_service_handler(
             let _ = app.emit(
                 "maps-navigation",
                 serde_json::json!({
+                    "pluginId": source.as_ref().map(|pair| &pair.0),
+                    "instanceId": source.as_ref().map(|pair| &pair.1),
                     "mapEntityId": map_id,
                     "linkId": link.as_ref().and_then(|value| value.as_str()),
                 }),

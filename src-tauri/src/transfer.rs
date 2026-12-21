@@ -3,7 +3,10 @@ use super::APP_HANDLE;
 use super::*;
 use daena_core::{AssetBytesInput, ASSET_REFERENCE_SCOPE_PROJECT};
 
-const MAX_ASSET_TRANSFER_BYTES: usize = daena_core::maps::PHYSICAL_MAX_SOURCE_BYTES;
+/// Every project asset import and export is bounded by this. It is
+/// deliberately independent of `PHYSICAL_MAX_SOURCE_BYTES`: lowering the
+/// physical-source limit must not cap unrelated assets. Kept at 128 MiB.
+const MAX_ASSET_TRANSFER_BYTES: usize = 128 * 1024 * 1024;
 /// Largest text a plugin may hand to the shell through `text.transfer.*`.
 pub(super) const MAX_TEXT_TRANSFER_BYTES: usize = 32 * 1024 * 1024;
 /// Text transfers a plugin session may hold open at once. A draft that never
@@ -1266,6 +1269,10 @@ pub(super) fn plugin_protocol_response(
             &plugin_origin,
         );
     }
+    if request.uri().path() == "/__focus" && request.method() == tauri::http::Method::POST {
+        embedded_focus_changed(webview_label, request.body());
+        return json_response_with_origin(serde_json::Value::Null, 200, &plugin_origin);
+    }
     if request.uri().path() != "/__rpc" {
         if let Some(response) = binary_asset_response(plugin_id, request, transfers) {
             return response;
@@ -1618,6 +1625,8 @@ pub(super) fn shell_event_for_plugin_event(
         Some("language-state")
     } else if event_type.starts_with("daena.writing/state@") {
         Some("writing-state")
+    } else if event_type == "daena.lore/open-entity@1" {
+        Some("lore-open-entity")
     } else if event_type.starts_with("daena.lore/shortcut@")
         || event_type.starts_with("daena.timeline/shortcut@")
     {
@@ -1629,13 +1638,16 @@ pub(super) fn shell_event_for_plugin_event(
 
 /// Tab shortcut ids. Same list as `TAB_SHORTCUTS` in
 /// `src/lib/navigation/tab-shortcuts.ts`. `app_menu::menu_shortcut` only names
-/// the five menu items, so the digit jumps live here.
+/// the menu items, so the digit jumps live here.
 const TAB_SHORTCUT_IDS: &[&str] = &[
     "tab-new",
     "tab-close",
     "tab-reopen",
     "tab-next",
     "tab-previous",
+    "tab-move-to-side",
+    "tab-focus-left",
+    "tab-focus-right",
     "tab-1",
     "tab-2",
     "tab-3",
@@ -1647,11 +1659,14 @@ const TAB_SHORTCUT_IDS: &[&str] = &[
     "tab-last",
 ];
 
-/// Shortcut id to emit on `shell-shortcut`, or `None` when `payload.shortcut`
-/// is missing, not a string, or not a known tab shortcut id.
+/// Only tab and history shortcuts may be forwarded by projection webviews.
 pub(super) fn shell_shortcut_id(payload: &serde_json::Value) -> Option<&'static str> {
     let shortcut = payload.get("shortcut")?.as_str()?;
-    TAB_SHORTCUT_IDS.iter().copied().find(|id| *id == shortcut)
+    TAB_SHORTCUT_IDS
+        .iter()
+        .copied()
+        .chain(["history-back", "history-forward"])
+        .find(|id| *id == shortcut)
 }
 
 /// `instanceId` stamped on a forwarded shell event. Taken from the session
@@ -1671,7 +1686,7 @@ fn state_with_instance_id(mut state: serde_json::Value, origin_label: &str) -> s
 }
 
 /// Shell event name and body for one plugin publish. `None` when the event
-/// is not forwarded. `shell-shortcut` stays a string and carries no instance.
+/// is not forwarded. Shortcut publishers are identified by their authorized session.
 /// Every other forwarded body gets `instanceId` from `origin_label`, replacing
 /// one the plugin put in its payload.
 pub(super) fn forwarded_shell_event(
@@ -1695,9 +1710,28 @@ pub(super) fn forwarded_shell_event(
             "instanceId": instance_id_from_origin(origin_label),
         }),
         "language-state" | "writing-state" => state_with_instance_id(state, origin_label),
+        "lore-open-entity" => {
+            let id = state.get("entityId")?.as_str()?;
+            if id.is_empty()
+                || id.trim() != id
+                || id.len() > 128
+                || !state.get("newTab")?.as_bool()?
+            {
+                return None;
+            }
+            serde_json::json!({
+                "entityId": id,
+                "pluginId": publisher_plugin_id,
+                "instanceId": instance_id_from_origin(origin_label),
+            })
+        }
         "shell-shortcut" => {
             let shortcut = shell_shortcut_id(&state)?;
-            return Some((shell_event, serde_json::Value::String(shortcut.to_string())));
+            serde_json::json!({
+                "shortcut": shortcut,
+                "pluginId": publisher_plugin_id,
+                "instanceId": instance_id_from_origin(origin_label),
+            })
         }
         _ => return None,
     };
@@ -1725,10 +1759,8 @@ pub(super) fn forward_plugin_state_event(
     let Some(app) = APP_HANDLE.get() else {
         return;
     };
-    if shell_event == "shell-shortcut" {
-        if let Some(shortcut) = body.as_str() {
-            let _ = app.emit_to("main", shell_event, shortcut);
-        }
+    if matches!(shell_event, "shell-shortcut" | "lore-open-entity") {
+        let _ = app.emit_to("main", shell_event, body);
         return;
     }
     let _ = app.emit(shell_event, body);

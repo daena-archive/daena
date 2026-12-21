@@ -2,6 +2,9 @@ import assert from "node:assert/strict";
 import { Window } from "happy-dom";
 import { Editor } from "@tiptap/core";
 import Document from "@tiptap/extension-document";
+import { ImportSource, sourceAwareHtml, sourceAwareMarkdown } from "../src/lib/editor/importSource.ts";
+import Heading from "@tiptap/extension-heading";
+import Image from "@tiptap/extension-image";
 import HardBreak from "@tiptap/extension-hard-break";
 import { BulletList, ListItem, OrderedList } from "@tiptap/extension-list";
 import Paragraph from "@tiptap/extension-paragraph";
@@ -35,6 +38,9 @@ function createEditor(content = "<p></p>") {
       Paragraph,
       Text,
       HardBreak,
+      Heading,
+      Image.configure({ inline: true }),
+      ImportSource,
       LanguageCodeBlock,
       BulletList,
       OrderedList,
@@ -48,6 +54,47 @@ function createEditor(content = "<p></p>") {
     ],
     content,
   });
+}
+
+assert.equal(
+  htmlToMarkdown("<p>Alpha  Bravo   Charlie</p><p>Delta    Echo</p>"),
+  "Alpha  Bravo   Charlie\n\nDelta    Echo\n",
+);
+assert.equal(htmlToMarkdown("<p>literal \uE000s  text</p>"), "literal \uE000s  text\n");
+const article = parseMarkdown("---\nname: Harbor\n---\n# Heading");
+assert.deepEqual(
+  article.children.map((node) => node.type),
+  ["code", "heading"],
+);
+assert.equal(article.children[0].value, "---\nname: Harbor\n---");
+for (const original of [
+  "---\nname: Harbor\n---\n\n# Heading",
+  "---\naliases: [Captain, Ellie]\ntags: [crew, ferry]\nrank: skipper\ntype: person\n---\n# Élodie\n\nSails to [[Places/North Harbor|the harbour]] from [[Lost Dock]].\n![[Media/harbor.png]]",
+  "{{Infobox building\n| height = 36 metres\n| location = Ferry Island\n}}\nThe '''Beacon''' guides ships to [[Ferry Island]] & [[Missing Reef]].\n[[Category:Lighthouses]]",
+  "# Tide\n\n<!-- reveal the key in chapter seven -->\n\nLast paragraph.",
+  "# City\n\nIt sank.[^1]\n\n[^1]: See the old map.",
+  "# City\n\nIt sank.[^fog]\n\n[^fog]: See the old map.",
+  "![Map](map.png)",
+  "![Harbor](assets/images/abc-harbor.png)",
+  "[[Lost Dock]] <img src=x onerror=oops()>",
+]) {
+  const imported = createEditor(sourceAwareHtml(original, markdownToHtml));
+  if (original.includes("onerror")) assert.doesNotMatch(imported.getHTML(), /<img/);
+  imported.commands.insertContentAt(imported.state.doc.content.size, {
+    type: "paragraph",
+    content: [{ type: "text", text: "After import." }],
+  });
+  const saved = sourceAwareMarkdown(imported.getHTML(), htmlToMarkdown);
+  assert.equal(saved, original + "\n\nAfter import.\n");
+  imported.destroy();
+}
+for (const native of [
+  "[[Departure]](abc)",
+  "[[]](abc)",
+  "\x60[[Example]]\x60",
+  "\x60\x60\x60md\n[[Example]]\n\x60\x60\x60",
+]) {
+  assert.equal(sourceAwareHtml(native, markdownToHtml), markdownToHtml(native));
 }
 
 const source = [

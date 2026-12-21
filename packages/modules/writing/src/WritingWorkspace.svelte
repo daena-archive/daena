@@ -1,6 +1,8 @@
 <script lang="ts">
 import { pluginText } from "../../plugin-i18n.ts";
 import { onMount } from "svelte";
+import EntryActions from "../../../../src/lib/editor/EntryActions.svelte";
+import { ENTITY_ACTIONS } from "../../../../src/lib/entity-lifecycle/vocabulary.ts";
 import RichTextEditor from "../../../../src/lib/editor/RichTextEditor.svelte";
 import MarkdownArticle from "../../../../src/lib/markdown/MarkdownArticle.svelte";
 import { aiActionRequest, instructionFor } from "../../../../src/lib/ai/promptTemplates.ts";
@@ -16,6 +18,7 @@ import {
   type WritingAiMode,
 } from "./ai-flow.ts";
 import { createDraftSync } from "./draft-sync.ts";
+import { decideWritingLoad, revisionAfterSaved, WRITING_HELD_TEXT_MESSAGE } from "./load-rule.ts";
 import {
   entityIdsInMarkdown,
   loadWritingDocument,
@@ -24,6 +27,7 @@ import {
 } from "./document-source.ts";
 import {
   isEditableKeyTarget,
+  captureTabGroupShortcut,
   tabShortcutForKey,
   writingShortcutForKey,
   type WritingAiTemplate,
@@ -46,13 +50,23 @@ let {
 }: { rpc: WritingDocumentRpc; bridge: WritingWorkspaceBridge; initialEntityId?: string | null } = $props();
 
 type MentionedEntity = { id: string; name: string; deleted: boolean };
-/** One load of one entry. A reload gets a new view (and so a fresh editor), as does every other entry. */
-type View = WritingDocument & { token: string; placeholder: string };
+/**
+ * One load of one entry. A load that names another entity or revision gets a new view (and so a fresh editor).
+ * A load that names this entity and the revision in `shownRevision` keeps the view (see `startLoad`).
+ */
+type View = WritingDocument & { token: string; placeholder: string; shownRevision: string };
 
 let loading = $state(false);
 let loadError = $state("");
 let view = $state<View | null>(null);
 let mentioned = $state<MentionedEntity[]>([]);
+let referenceToken = "";
+let referenceUpdates = $state.raw(new Map<string, MentionedEntity>());
+const displayedReferences = $derived.by(() => {
+  const names = new Map(mentioned.map((entry) => [entry.id, entry]));
+  if (view?.token === referenceToken) for (const [id, entry] of referenceUpdates) names.set(id, entry);
+  return [...names.values()];
+});
 /** True once an entity was requested; before that the pane shows the "select an entry" state. */
 let requested = $state(false);
 /** The shell's say on editing; also false while an entry loads or a conflict is shown. */
@@ -66,11 +80,19 @@ let modeChosen = false;
 let fullscreen = $state(false);
 let conflict = $state<{ message: string; canOverwrite: boolean } | null>(null);
 let saveError = $state("");
+/**
+ * True after a load named another entity or revision while the editor held text the shell never received. The
+ * editor stays, still under its old token, and every later load keeps it too until one names the entity and
+ * revision it shows. Counted as unsent text, so nothing replaces the editor while it is set.
+ */
+let heldText = false;
 /** Text waiting to be published, then published and waiting for the shell's `writing.saved`. */
 let pending = $state(false);
 let awaitingSave = $state(false);
 let savedNote = $state(false);
+let focusRequested = $state(false);
 let editorRef = $state<{
+  focusEditor: () => void;
   flushPendingChanges: () => void;
   insertAiTextAtRequest: (value: string) => string | null;
   replaceAiTextWithMarkdown: (value: string) => string | null;
@@ -115,12 +137,45 @@ const sync = createDraftSync({
 const editable = $derived(shellEditable && !loading && !conflict && view !== null && aiDialog === null);
 const statusLabel = $derived(pending ? $pluginText("Unsaved changes") : awaitingSave ? $pluginText("Saving…") : savedNote ? $pluginText("Saved") : "");
 
+/** True while the editor holds text the shell has not received, or held back after an earlier load. */
+function textWouldBeLost(): boolean {
+  editorRef?.flushPendingChanges();
+  return sync.hasUnsent() || heldText;
+}
+
+// Native focus activates the webview. A newly mounted document still has
+// its body selected, and the editor may be waiting for the broker.
+function focusRequestedEditor() {
+  if (!focusRequested || loading || !document.hasFocus()) return;
+  if (editable && mode === "edit" && !editorRef) return;
+  focusRequested = false;
+  if (editable && mode === "edit" && document.activeElement === document.body) editorRef?.focusEditor();
+}
+
+$effect(focusRequestedEditor);
+
 function startLoad(message: Extract<WritingHostMessage, { type: "writing.load" }>) {
+  focusRequested = false;
+  // Changes the editor has not reported yet count as unsent text, so they are collected before deciding.
+  const decision = decideWritingLoad({
+    current: view ? { entityId: view.entityId, shownRevision: view.shownRevision } : null,
+    unsent: textWouldBeLost(),
+    incoming: { entityId: message.entityId, revision: message.revision },
+  });
+  if (decision.action === "keep" && view) {
+    keepEditor(view, message, decision.republish);
+    return;
+  }
+  if (decision.action === "hold" && view) {
+    holdEditor();
+    return;
+  }
   const seq = ++loadSeq;
   // A new load replaces the entry or its text, so a proposal made for the old one no longer fits.
   closeAiDialog();
-  // Whatever the shell had not received is the shell's to discard or have flushed first.
+  // Nothing is unsent here (see decideWritingLoad), so there is nothing to discard.
   sync.reset();
+  heldText = false;
   awaitingSave = false;
   savedNote = false;
   conflict = null;
@@ -133,6 +188,66 @@ function startLoad(message: Extract<WritingHostMessage, { type: "writing.load" }
   void show(seq, message);
 }
 
+/**
+ * The load names the entity and revision the editor shows: the text is the same, so the editor, its undo history
+ * and its selection stay. The new load token is adopted (drafts carry it) and the shell's editable flag and
+ * placeholder are applied. The reading mode is the user's choice inside this webview and is not reset. An open AI
+ * dialog stays: a run the hide cancelled shows its cancellation, and an accepted proposal still fits this text.
+ */
+function keepEditor(source: View, message: Extract<WritingHostMessage, { type: "writing.load" }>, republish: boolean) {
+  // Invalidates a load still in flight for another entry, so it cannot replace the editor that was just kept.
+  const seq = ++loadSeq;
+  loading = false;
+  loadError = "";
+  requested = true;
+  source.token = message.token;
+  source.placeholder = message.placeholder;
+  if (aiDialog) aiDialog.token = message.token;
+  if (aiSnapshot) aiSnapshot.token = message.token;
+  awaitingSave = false;
+  savedNote = false;
+  conflict = null;
+  saveError = "";
+  shellEditable = message.editable;
+  if (!modeChosen) {
+    mode = message.mode;
+    modeChosen = true;
+  }
+  if (republish) {
+    // Whatever was unsent (or held back by an earlier load) belongs to this entity and revision again, so it is
+    // sent under the new token. `source.markdown` is the editor's latest text.
+    heldText = false;
+    sync.change(source.entityId, source.token, source.markdown);
+    void sync.publishNow();
+  }
+  void resolveMentions(seq, source.markdown);
+  void refreshTitle(seq, source);
+}
+
+/**
+ * The load names another entity or revision while text is unsent. The editor and its text stay and the failure is
+ * reported; the text is not published, because the shell would drop a draft under a token that is no longer the
+ * editor's, and a draft under the new one would overwrite a revision this editor never saw.
+ */
+function holdEditor() {
+  ++loadSeq;
+  loading = false;
+  loadError = "";
+  heldText = true;
+  saveError = WRITING_HELD_TEXT_MESSAGE;
+}
+
+/** A rename made while this editor was hidden is not announced to it, so a kept editor reads the name again. */
+async function refreshTitle(seq: number, source: View) {
+  try {
+    const entity = await rpc.call<{ name?: string; deleted?: boolean } | null>("entity.get", { id: source.entityId });
+    if (seq !== loadSeq || source !== view || !entity || entity.deleted === true) return;
+    if (typeof entity.name === "string" && entity.name !== "") source.title = entity.name;
+  } catch {
+    // The header keeps the name it had.
+  }
+}
+
 async function show(seq: number, message: Extract<WritingHostMessage, { type: "writing.load" }>) {
   requested = true;
   loading = true;
@@ -140,12 +255,17 @@ async function show(seq: number, message: Extract<WritingHostMessage, { type: "w
   try {
     const document = await loadWritingDocument(rpc, message.entityId, normalizeDocument);
     if (seq !== loadSeq) return;
-    view = document ? { ...document, token: message.token, placeholder: message.placeholder } : null;
+    // Text typed while the entry loaded must not go with the editor it was typed into.
+    if (view && textWouldBeLost()) return holdEditor();
+    view = document
+      ? { ...document, token: message.token, placeholder: message.placeholder, shownRevision: message.revision }
+      : null;
     if (!document) loadError = $pluginText("This entry is no longer available.");
     mentioned = [];
     if (document) void resolveMentions(seq, document.markdown);
   } catch (cause) {
     if (seq !== loadSeq) return;
+    if (view && textWouldBeLost()) return holdEditor();
     view = null;
     mentioned = [];
     loadError = cause instanceof Error ? cause.message : String(cause);
@@ -231,18 +351,44 @@ async function prepareAiRun(): Promise<string | null> {
  * Applies an accepted proposal to the editor, then hands the new text to the shell at once. Resolves to the
  * message to show when it cannot be applied, else null; the dialog closes.
  */
-async function acceptAiProposal(proposal: string): Promise<string | null> {
+async function acceptAiProposal(proposal: string, unchanged: () => boolean): Promise<string | null> {
   const dialog = aiDialog;
   const snapshot = aiSnapshot;
   if (!dialog || !snapshot || !view) return WRITING_AI_STALE_MESSAGE;
+  const token = view.token;
+  const current = () =>
+    view &&
+    view.token === token &&
+    aiDialog === dialog &&
+    aiSnapshot === snapshot &&
+    aiState.enabled &&
+    shellEditable &&
+    !loading &&
+    !conflict &&
+    !heldText &&
+    !saveError &&
+    !aiAcceptGuard({
+      source: snapshot,
+      current: { entityId: view.entityId, token: view.token, markdown: view.markdown },
+    });
   editorRef?.flushPendingChanges();
-  const stale = aiAcceptGuard({
-    source: snapshot,
-    current: { entityId: view.entityId, token: view.token, markdown: view.markdown },
-  });
-  if (stale) return stale;
+  if (!current()) return WRITING_AI_STALE_MESSAGE;
   const invalid = validateAiProposal(proposal);
   if (invalid) return invalid;
+
+  // Another pane may have committed without a reload reaching this webview.
+  // Check before consuming the captured selection. The shell still compares
+  // revisions atomically when it saves the accepted text.
+  let revision: string;
+  try {
+    const documents = await rpc.call<{ revision: string }[]>("document.list", { entityId: snapshot.entityId });
+    revision = documents[0]?.revision ?? "";
+  } catch {
+    return $pluginText("Could not check the latest document. Try accepting again.");
+  }
+  editorRef?.flushPendingChanges();
+  if (!current() || revision !== view.shownRevision) return WRITING_AI_STALE_MESSAGE;
+  if (!unchanged()) return $pluginText("The proposal changed. Review it and accept again.");
   const next =
     dialog.mode === "generate"
       ? editorRef?.insertAiTextAtRequest(proposal)
@@ -291,7 +437,18 @@ function handleArticleClick(event: MouseEvent) {
 function handleHostMessage(message: WritingHostMessage) {
   switch (message.type) {
     case "writing.load":
+      referenceToken = message.token;
+      referenceUpdates = new Map();
       startLoad(message);
+      return;
+    case "writing.reference": {
+      if (message.token !== referenceToken) return;
+      const { id, name, deleted } = message;
+      referenceUpdates = new Map(referenceUpdates).set(id, { id, name, deleted });
+      return;
+    }
+    case "writing.focus":
+      focusRequested = true;
       return;
     case "writing.flush":
       // Pending editor changes become a draft first; the reply carries it, or null when nothing is unsent.
@@ -304,10 +461,18 @@ function handleHostMessage(message: WritingHostMessage) {
       if (message.editable) conflict = null;
       return;
     case "writing.saved":
-      if (message.entityId !== view?.entityId) return;
+      if (!view || message.entityId !== view.entityId) return;
       conflict = null;
-      saveError = "";
-      if (!sync.hasUnsent()) {
+      // A held editor keeps its error: its text is not what the shell saved.
+      if (!heldText) saveError = "";
+      // The saved revision is the one the next load will name, so the editor is kept on return (see load-rule.ts).
+      const revision = revisionAfterSaved(
+        { entityId: view.entityId, shownRevision: view.shownRevision },
+        message,
+        sync.hasUnsent() || heldText,
+      );
+      if (revision !== null) view.shownRevision = revision;
+      if (!sync.hasUnsent() && !heldText) {
         awaitingSave = false;
         savedNote = true;
       }
@@ -321,6 +486,7 @@ function handleHostMessage(message: WritingHostMessage) {
       saveError = message.message;
       return;
     case "writing.ai-state":
+      if (!message.enabled) closeAiDialog();
       aiState = { enabled: message.enabled, providerName: message.providerName, templates: message.templates };
       return;
     case "writing.fullscreen":
@@ -342,6 +508,12 @@ onMount(() => {
   }
   const off = bridge.onHostMessage(handleHostMessage);
   // Key events in this webview never reach the shell, so the shortcuts the shell owns are forwarded instead.
+  const mac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
+  const handleGroupKey = (event: KeyboardEvent) => {
+    const shortcut = captureTabGroupShortcut(event, mac);
+    if (!shortcut) return;
+    void bridge.publish({ kind: "shortcut", shortcut });
+  };
   const handleShortcutKey = (event: KeyboardEvent) => {
     const press = {
       key: event.key,
@@ -354,7 +526,7 @@ onMount(() => {
       editable: isEditableKeyTarget(event.target),
     };
     const shortcut =
-      tabShortcutForKey(press, typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform)) ??
+      tabShortcutForKey(press, mac) ??
       writingShortcutForKey({
         key: event.key,
         metaKey: event.metaKey,
@@ -368,9 +540,20 @@ onMount(() => {
     event.preventDefault();
     void bridge.publish({ kind: "shortcut", shortcut });
   };
+  const cancelFocus = () => {
+    focusRequested = false;
+  };
+  window.addEventListener("focus", focusRequestedEditor);
+  window.addEventListener("blur", cancelFocus);
+  window.addEventListener("pointerdown", cancelFocus, true);
+  window.addEventListener("keydown", handleGroupKey, true);
   window.addEventListener("keydown", handleShortcutKey);
   return () => {
     off();
+    window.removeEventListener("focus", focusRequestedEditor);
+    window.removeEventListener("blur", cancelFocus);
+    window.removeEventListener("pointerdown", cancelFocus, true);
+    window.removeEventListener("keydown", handleGroupKey, true);
     window.removeEventListener("keydown", handleShortcutKey);
     sync.dispose();
   };
@@ -382,12 +565,8 @@ onMount(() => {
     {#if view}
       {@const source = view}
       <header class="writing-header">
-        <h2 title={$pluginText("Double-click to edit")} ondblclick={requestRename}>{source.title}</h2>
+        <h2 title={source.title} ondblclick={requestRename}>{source.title}</h2>
         <div class="writing-controls">
-          <div class="writing-entity-actions">
-            <button type="button" aria-label={$pluginText("Rename {name}", { name: source.title })} onclick={requestRename}>{$pluginText("Rename")}</button>
-            <button type="button" aria-label={$pluginText("Archive {name}", { name: source.title })} onclick={requestArchive}>{$pluginText("Archive")}</button>
-          </div>
           <div class="writing-mode-toggle" aria-label={$pluginText("Document mode")}>
             <button
               type="button"
@@ -400,6 +579,9 @@ onMount(() => {
               aria-pressed={mode === "edit"}
               onclick={() => setMode("edit")}>{$pluginText("Edit")}</button>
           </div>
+          <EntryActions name={source.title} onEdit={requestRename}>
+            <button type="button" onclick={requestArchive}>{ENTITY_ACTIONS.archive}</button>
+          </EntryActions>
           <span class="writing-status" role="status" aria-live="polite">{statusLabel}</span>
         </div>
       </header>
@@ -424,21 +606,24 @@ onMount(() => {
       {#if mode === "read"}
         <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
         <div class="writing-scroll" onclick={handleArticleClick}>
-          <MarkdownArticle
-            markdown={source.markdown}
-            entities={mentioned}
-            onOpenEntity={(entityId, intent) =>
-              void bridge.publish(
-                intent === "new-tab"
-                  ? { kind: "open-entity", entityId, newTab: true }
-                  : { kind: "open-entity", entityId },
-              )} />
+          {#key source}
+            <MarkdownArticle
+              markdown={source.markdown}
+              entities={displayedReferences}
+              onOpenEntity={(entityId, intent) =>
+                void bridge.publish(
+                  intent === "new-tab"
+                    ? { kind: "open-entity", entityId, newTab: true }
+                    : { kind: "open-entity", entityId },
+                )} />
+          {/key}
         </div>
       {:else}
         <div class="writing-editor">
           {#key source}
             <RichTextEditor
               bind:this={editorRef}
+              referenceLabels={displayedReferences}
               value={source.markdown}
               entityId={source.entityId}
               defaultNamespace="writing"
@@ -520,32 +705,23 @@ onMount(() => {
   font-family: var(--font-display, Georgia, serif);
   font-size: 28px;
   line-height: 1.2;
+  display: -webkit-box;
+  line-clamp: 2;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
   overflow-wrap: anywhere;
 }
 .writing-controls {
-  display: flex;
-  flex: 0 0 auto;
-  align-items: flex-end;
-  flex-direction: column;
-  gap: 7px;
+  display: grid;
+  grid-template-columns: auto auto;
+  flex: none;
+  align-items: center;
+  gap: 4px;
 }
-.writing-entity-actions {
-  display: flex;
-  gap: 6px;
-}
-.writing-entity-actions button {
-  padding: 5px 9px;
-  border: 1px solid var(--line);
-  border-radius: 7px;
-  background: var(--surface);
-  color: var(--ink-soft);
-  cursor: pointer;
-  font-size: 11px;
-  font-weight: 650;
-}
-.writing-entity-actions button:hover {
-  background: var(--surface-muted);
-  color: var(--ink);
+.writing-status {
+  grid-column: 1 / -1;
+  text-align: end;
 }
 .writing-mode-toggle {
   display: flex;
@@ -633,7 +809,12 @@ onMount(() => {
   flex: 1 1 auto;
   flex-direction: column;
 }
+.writing-editor :global(.editor-content) {
+  min-height: 0;
+  overflow: auto;
+}
 .writing-editor :global(.editor-shell) {
+  grid-template-rows: auto auto minmax(0, 1fr) auto;
   min-height: 0;
   flex: 1 1 auto;
 }
@@ -677,8 +858,15 @@ onMount(() => {
   color: var(--danger);
 }
 @media (max-width: 760px) {
+  .writing-header h2 {
+    font-size: 22px;
+  }
+  .writing-header {
+    gap: 8px;
+    padding-bottom: 8px;
+  }
   .writing-panel {
-    padding: 18px 14px 0;
+    padding: 12px 14px 0;
   }
 }
 </style>

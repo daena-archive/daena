@@ -4,6 +4,7 @@ import { onMount, tick } from "svelte";
 import { Clock3, Command, Compass, FileText, Plus, Search, X } from "@lucide/svelte";
 import { openIntent, type OpenIntent } from "$lib/navigation/open-intent";
 import { groupQuickOpenItems, moveQuickOpenIndex, type QuickOpenItem } from "$lib/quick-open/model";
+import { ENTITY_ACTIONS } from "$lib/entity-lifecycle/vocabulary.ts";
 import EntityGlyph from "$lib/entity-colors/EntityGlyph.svelte";
 import { DEFAULT_TYPE_COLOR } from "$lib/entity-colors/presets";
 import { trapModalTab } from "./modalFocus";
@@ -39,6 +40,11 @@ onMount(() => {
   };
 });
 
+function supportsSide(item?: QuickOpenItem) {
+  const kind = item?.action.kind;
+  return kind === "entity" || kind === "map-feature" || kind === "destination";
+}
+
 function itemIcon(item: QuickOpenItem) {
   if (item.action.kind === "entity") return item.category === "Recent" ? Clock3 : FileText;
   if (item.action.kind === "destination") return Compass;
@@ -69,7 +75,11 @@ function handleKeydown(event: KeyboardEvent) {
     activeIndex = orderedItems.length - 1;
     return;
   }
-  if (event.key === "Enter" && activeIndex >= 0 && orderedItems[activeIndex]) {
+  if (
+    event.key === "Enter" &&
+    (event.target === searchInput || (event.target instanceof Element && event.target.matches(".quick-open-item"))) &&
+    orderedItems[activeIndex]
+  ) {
     event.preventDefault();
     onSelect(orderedItems[activeIndex], openIntent(event, isMac));
     return;
@@ -116,32 +126,44 @@ function handleKeydown(event: KeyboardEvent) {
           {#each group.items as item (item.id)}
             {@const index = orderedItems.indexOf(item)}
             {@const Icon = itemIcon(item)}
-            <button
-              id={`quick-open-item-${index}`}
-              type="button"
-              role="option"
-              aria-selected={index === activeIndex}
-              class:active={index === activeIndex}
-              class="quick-open-item"
-              onmousemove={() => (activeIndex = index)}
-              onmousedown={(event) => {
-                if (event.button === 1) event.preventDefault();
-              }}
-              onauxclick={(event) => {
-                if (event.button === 1) onSelect(item, "new-tab");
-              }}
-              onclick={(event) => onSelect(item, openIntent(event, isMac))}>
-              <span class="quick-open-icon">
-                {#if item.icon}<EntityGlyph
-                    icon={item.icon}
-                    iconColor={item.iconColor ?? DEFAULT_TYPE_COLOR}
-                    pluginId={item.pluginId}
-                    size={16}
-                    box={28} />{:else}<Icon size={16} strokeWidth={1.8} aria-hidden="true" />{/if}
-              </span>
-              <span><strong>{item.label}</strong><small>{item.description}</small></span>
-              {#if index === activeIndex}<kbd>↵</kbd>{/if}
-            </button>
+            {@const showSide = index === activeIndex && supportsSide(item)}
+            <div class="quick-open-row">
+              <button
+                class:with-side={showSide}
+                id={`quick-open-item-${index}`}
+                type="button"
+                role="option"
+                aria-selected={index === activeIndex}
+                class:active={index === activeIndex}
+                class="quick-open-item"
+                onfocus={() => (activeIndex = index)}
+                onmousemove={() => (activeIndex = index)}
+                onmousedown={(event) => {
+                  if (event.button === 1) event.preventDefault();
+                }}
+                onauxclick={(event) => {
+                  if (event.button === 1) onSelect(item, "new-tab");
+                }}
+                onclick={(event) => onSelect(item, openIntent(event, isMac))}>
+                <span class="quick-open-icon">
+                  {#if item.icon}<EntityGlyph
+                      icon={item.icon}
+                      iconColor={item.iconColor ?? DEFAULT_TYPE_COLOR}
+                      pluginId={item.pluginId}
+                      size={16}
+                      box={28} />{:else}<Icon size={16} strokeWidth={1.8} aria-hidden="true" />{/if}
+                </span>
+                <span><strong>{item.label}</strong><small>{item.description}</small></span>
+                {#if index === activeIndex && !showSide}<kbd>↵</kbd>{/if}
+              </button>
+              {#if showSide}
+                <button
+                  class="open-side"
+                  type="button"
+                  aria-label={`${ENTITY_ACTIONS.openToSide} · ${item.label}`}
+                  onclick={() => onSelect(item, "side")}>{ENTITY_ACTIONS.openToSide}</button>
+              {/if}
+            </div>
           {/each}
         </section>
       {/each}
@@ -151,8 +173,11 @@ function handleKeydown(event: KeyboardEvent) {
     </div>
     <footer>
       <span><kbd>↑</kbd><kbd>↓</kbd> {$ui("Navigate")}</span><span><kbd>↵</kbd> {$ui("Open")}</span><span
-        >{isMac ? $ui("⌘↵ new tab") : $ui("Ctrl+↵ new tab")}</span
-      ><span><kbd>{$ui("Esc")}</kbd> {$ui("Close")}</span>
+        >{isMac ? $ui("⌘↵ new tab") : $ui("Ctrl+↵ new tab")}</span>
+      {#if supportsSide(orderedItems[activeIndex])}
+        <span><kbd>{isMac ? $ui("Option+Enter") : $ui("Alt+Enter")}</kbd> {ENTITY_ACTIONS.openToSide}</span>
+      {/if}
+      <span><kbd>{$ui("Esc")}</kbd> {$ui("Close")}</span>
     </footer>
   </div>
 </div>
@@ -241,6 +266,29 @@ kbd {
   letter-spacing: 0.14em;
   text-transform: uppercase;
 }
+.quick-open-row {
+  position: relative;
+}
+.quick-open-item.with-side {
+  padding-right: 134px;
+}
+.open-side {
+  position: absolute;
+  top: 50%;
+  right: 9px;
+  transform: translateY(-50%);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 7px 10px;
+  background: var(--surface);
+  color: var(--accent-dark);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.open-side:hover {
+  border-color: var(--accent);
+}
 .quick-open-item {
   display: grid;
   width: 100%;
@@ -303,6 +351,7 @@ kbd {
 }
 footer {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 16px;
   min-height: 38px;

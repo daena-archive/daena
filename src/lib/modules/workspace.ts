@@ -26,7 +26,7 @@ export function workspaceSectionDescription(section: WorkspaceSection): string {
 export function workspaceModuleId(section: WorkspaceSection): string {
   return WORKSPACE_MODULE_IDS[section];
 }
-export type SettingsSection = "general";
+export type SettingsSection = "general" | "providers";
 export type ProjectSection =
   "overview" | "data" | "extensions" | "fields" | "ai" | "snapshots" | "archive" | "advanced";
 export type SortField = "name" | "created_at" | "updated_at";
@@ -180,6 +180,17 @@ function groupByType(
   return [...map.entries()]
     .map(([type, list]) => ({ type, label: labelFn(type), entities: list, count: counts.get(type) ?? list.length }))
     .sort((a, b) => a.label.localeCompare(b.label));
+}
+
+export function collectionCountLabel(count: number, plural: string) {
+  const singular = plural === "entries" ? "entry" : plural.replace(/s$/, "");
+  return `${count} ${count === 1 ? singular : plural}`;
+}
+
+/** Both flat rows and paginated outline roots use the same range. */
+export function collectionPageRange(page: { total: number; offset: number; items: readonly unknown[] }, size: number) {
+  if (page.total <= size) return null;
+  return `${page.offset + 1}–${Math.min(page.offset + page.items.length, page.total)} of ${page.total}`;
 }
 
 /** Convert an already-filtered backend page into presentation groups. */

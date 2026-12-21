@@ -26,6 +26,8 @@ in [`plans/`](./plans/).
   reviewable external-source migration pipeline and importer boundary.
 - [`UI_UX.md`](./ui/UI_UX.md) defines entity lifecycle, Houses/Tree, and Fields &
   Types author experience.
+- [Workspace tabs](./ui/TABS.md) covers navigation, split groups, keyboard
+  shortcuts, and saving across panes.
 - [`HOUSES.md`](./houses/HOUSES.md) defines the Houses module and Tree view contracts.
 - [`LANGUAGE_MODULE.md`](./language/LANGUAGE_MODULE.md) defines the Language workspace and Grammar contracts.
 - [`LORE_PROFILES.md`](./lore/LORE_PROFILES.md) is product intent for optional Lore
@@ -156,7 +158,9 @@ installed packages, runtime sessions, and capability state are machine-local
 as well. Portable plugin interpretation state, including module records,
 belongs in `plugins/<plugin-id>.json`. Entity-owned record owners are entity
 UUIDs. Project-scoped records omit `ownerEntityId` and are not deleted with an
-entity. Lore `profile-preset` is the shipped project-scoped collection.
+entity. Lore uses project-scoped `profile-preset` records for templates
+and an optional `profile-defaults` record for
+[per-type preferences](./lore/LORE_PROFILES.md#project-defaults).
 
 ## Storage and consistency
 
@@ -302,6 +306,19 @@ database after `.daena/` is removed. Plugin data migrations remain required
 when a plugin package changes its own schema or stored data version.
 
 ## Git and external integrations
+
+Settings → General → About checks the 100 most recent GitHub releases on
+request. Stable excludes previews identified by either the version tag or
+GitHub. Beta also includes beta and release candidate tags. Alpha includes
+all previews. Auto follows the installed build’s channel. When no stable
+release exists, untagged debug builds using a stable package version can
+preview Beta or, if unavailable, Alpha on Auto.
+
+Published builds offer only higher semantic versions. For example,
+`0.1.0-beta.2` can upgrade to `0.1.0`, and changing channels on `0.1.0`
+cannot offer that earlier beta. Build metadata alone never triggers an
+update. Changing channels clears the previous result. **View release**
+opens the matching release page for manual download.
 
 Git is an optional, user-controlled snapshot tool around portable files. The
 Rust core flushes committed runtime changes, validates the resulting portable

@@ -93,6 +93,7 @@ const optionItems = $derived.by(() => {
     }
   }
   for (const entity of page.items) {
+    if (excluded.has(entity.id)) continue;
     items.push({ key: `result:${entity.id}`, entity });
   }
   return items;
@@ -312,9 +313,8 @@ $effect(() => {
               choose(item.entity);
             }}>
             <span
-              ><strong>{item.entity.name}</strong>{#if showTypeLabel}<small
-                  >{optionTypeLabel(item.entity.entityType)}</small
-                >{/if}</span>
+              ><strong>{item.entity.name}</strong>{#if item.entity.context}<small>{item.entity.context}</small
+                >{/if}{#if showTypeLabel}<small>{optionTypeLabel(item.entity.entityType)}</small>{/if}</span>
             {#if isSelected(item.entity.id)}<b aria-hidden="true">✓</b>{/if}
           </button>
         {/each}

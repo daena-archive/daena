@@ -68,6 +68,11 @@ pub struct AppearanceSettings {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AiSettings {
     #[serde(default)]
+    pub connections: Vec<AiConnection>,
+    // Only inactive preferences live here. The active binding remains authoritative.
+    #[serde(default)]
+    pub saved_bindings: BTreeMap<String, Vec<AiProviderSettings>>,
+    #[serde(default)]
     pub project_bindings: BTreeMap<String, AiProviderSettings>,
     #[serde(default)]
     pub image_provider: ImageProviderSettings,
@@ -75,7 +80,76 @@ pub struct AiSettings {
     pub consents: Vec<RemoteConsent>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AiConnection {
+    pub id: String,
+    pub name: String,
+    pub adapter: String,
+    pub endpoint: String,
+}
+
+impl AiConnection {
+    pub fn profile(&self) -> AiProviderSettings {
+        AiProviderSettings {
+            id: self.id.clone(),
+            name: self.name.clone(),
+            adapter: self.adapter.clone(),
+            endpoint: self.endpoint.clone(),
+            ..Default::default()
+        }
+    }
+
+    pub fn matches(&self, p: &AiProviderSettings) -> bool {
+        self.id == p.id && self.adapter == p.adapter && self.endpoint == p.endpoint
+    }
+}
+
 impl AiSettings {
+    pub fn remember(&mut self, connection: AiConnection) -> Result<(), String> {
+        if self
+            .connections
+            .iter()
+            .any(|c| c.id == connection.id && c.adapter != connection.adapter)
+        {
+            return Err("This provider ID already uses a different protocol".into());
+        }
+        if !self
+            .connections
+            .iter()
+            .any(|c| c.id == connection.id && c.endpoint == connection.endpoint)
+        {
+            self.connections.push(connection);
+        }
+        Ok(())
+    }
+
+    pub fn select(&mut self, project: &str, connection: &AiConnection) -> Result<bool, String> {
+        if !self.connections.contains(connection) {
+            return Err("Provider changed. Reload the saved providers.".into());
+        }
+        let current = self.binding(project);
+        if connection.matches(&current) {
+            return Ok(false);
+        }
+        let saved = self.saved_bindings.entry(project.to_owned()).or_default();
+        let mut next = saved
+            .iter()
+            .position(|p| connection.matches(p))
+            .map(|index| saved.remove(index))
+            .unwrap_or_else(|| connection.profile());
+        next.name = connection.name.clone();
+        next.automatic_index = false;
+        if self.connections.iter().any(|c| c.matches(&current)) {
+            saved.push(AiProviderSettings {
+                automatic_index: false,
+                ..current
+            });
+        }
+        self.project_bindings.insert(project.to_owned(), next);
+        Ok(true)
+    }
+
     pub fn binding(&self, project_id: &str) -> AiProviderSettings {
         self.project_bindings
             .get(project_id)
@@ -146,6 +220,10 @@ pub struct AiProviderSettings {
     #[serde(default)]
     pub embedding_model: String,
     #[serde(default)]
+    pub automatic_index: bool,
+    #[serde(default)]
+    pub context_window: u32,
+    #[serde(default)]
     pub capabilities: Vec<String>,
 }
 
@@ -162,6 +240,8 @@ impl Default for AiProviderSettings {
             endpoint: String::new(),
             model: String::new(),
             embedding_model: String::new(),
+            automatic_index: false,
+            context_window: 0,
             capabilities: Vec::new(),
         }
     }
@@ -241,12 +321,15 @@ pub struct ImageProviderSettingsUpdate {
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AiProviderSettingsUpdate {
+    pub expected: Option<AiConnection>,
     pub id: Option<String>,
     pub name: Option<String>,
     pub adapter: Option<String>,
     pub endpoint: Option<String>,
     pub model: Option<String>,
     pub embedding_model: Option<String>,
+    pub automatic_index: Option<bool>,
+    pub context_window: Option<u32>,
     pub capabilities: Option<Vec<String>>,
 }
 
@@ -338,6 +421,31 @@ impl SettingsStore {
                     .ok_or_else(|| "projectId is required to update an AI provider".to_string())?
                     .to_string();
                 let entry = settings.ai.project_bindings.entry(project_id).or_default();
+                if provider
+                    .expected
+                    .as_ref()
+                    .is_some_and(|expected| !expected.matches(entry))
+                {
+                    return Err("Provider changed. Review the selected connection.".into());
+                }
+                if provider.id.as_ref().is_some_and(|id| id.trim() != entry.id)
+                    || provider.endpoint.as_ref().is_some_and(|endpoint| {
+                        endpoint.trim().trim_end_matches('/') != entry.endpoint
+                    })
+                {
+                    entry.automatic_index = false;
+                }
+                if let Some(enabled) = provider.automatic_index {
+                    entry.automatic_index = enabled;
+                }
+                if let Some(window) = provider.context_window {
+                    entry.context_window = window;
+                } else if provider.model.is_some()
+                    || provider.id.is_some()
+                    || provider.endpoint.is_some()
+                {
+                    entry.context_window = 0;
+                }
                 if let Some(id) = provider.id {
                     entry.id = id;
                 }
@@ -351,6 +459,11 @@ impl SettingsStore {
                     entry.endpoint = endpoint;
                 }
                 if let Some(model) = provider.model {
+                    if entry.adapter == "anthropic-compatible" && entry.model != model.trim() {
+                        entry
+                            .capabilities
+                            .retain(|c| c != "text.generate.structured");
+                    }
                     entry.model = model;
                 }
                 if let Some(model) = provider.embedding_model {
@@ -394,10 +507,13 @@ impl SettingsStore {
         allowed: bool,
     ) -> Result<AppSettings, String> {
         let mut settings = self.load()?;
-        settings
-            .ai
-            .consents
-            .retain(|consent| !(consent.project_id == project_id && consent.provider == provider));
+        // A new approval replaces the prior address for this provider. A
+        // revocation applies only to the address the author reviewed.
+        settings.ai.consents.retain(|consent| {
+            consent.project_id != project_id
+                || consent.provider != provider
+                || (!allowed && consent.endpoint != endpoint)
+        });
         if allowed {
             settings.ai.consents.push(RemoteConsent {
                 project_id: project_id.to_string(),
@@ -443,6 +559,24 @@ fn normalize(mut settings: AppSettings) -> AppSettings {
         .filter(|(project_id, _)| !project_id.trim().is_empty())
         .map(|(project_id, provider)| (project_id, normalize_provider(provider)))
         .collect();
+    // Older v1 settings contain only active bindings. Materialize their targets
+    // without reading the credential store or copying project model choices.
+    for (root, provider) in &mut settings.ai.project_bindings {
+        if let Ok(connection) = AiConnection::from_profile(provider) {
+            for grant in &mut settings.ai.consents {
+                if &grant.project_id == root
+                    && grant.provider == provider.id
+                    && grant.endpoint == provider.endpoint
+                {
+                    grant.endpoint = connection.endpoint.clone();
+                }
+            }
+            provider.endpoint = connection.endpoint.clone();
+            if !settings.ai.connections.iter().any(|c| c.matches(provider)) {
+                settings.ai.connections.push(connection);
+            }
+        }
+    }
     settings
 }
 
@@ -463,6 +597,11 @@ fn normalize_provider(mut provider: AiProviderSettings) -> AiProviderSettings {
         .map(|capability| capability.trim().to_string())
         .filter(|capability| !capability.is_empty())
         .collect();
+    if provider.adapter == "anthropic-compatible" {
+        provider.automatic_index = false;
+        provider.embedding_model.clear();
+        provider.capabilities.retain(|c| c != "text.embed");
+    }
     provider
 }
 
@@ -696,6 +835,7 @@ mod tests {
                     project_id: Some("/project".into()),
                     provider: Some(AiProviderSettingsUpdate {
                         name: Some("Remote Writer".into()),
+                        context_window: Some(8192),
                         endpoint: Some("https://api.example.com/v1".into()),
                         capabilities: Some(vec!["text.generate".into(), "text.embed".into()]),
                         ..AiProviderSettingsUpdate::default()
@@ -711,7 +851,71 @@ mod tests {
         assert_eq!(provider.capabilities.len(), 2);
         assert!(provider.model.is_empty());
         assert!(loaded.ai.binding("/other").endpoint.is_empty());
+        assert_eq!(provider.context_window, 8192);
+        store
+            .update(AppSettingsUpdate {
+                general: None,
+                ai: Some(AiSettingsUpdate {
+                    project_id: Some("/project".into()),
+                    provider: Some(AiProviderSettingsUpdate {
+                        model: Some("new-model".into()),
+                        ..Default::default()
+                    }),
+                    image_provider: None,
+                }),
+            })
+            .unwrap();
+        assert_eq!(
+            store.load().unwrap().ai.binding("/project").context_window,
+            0
+        );
         let _ = fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn automatic_index_requires_opt_in_again_after_endpoint_or_provider_change() {
+        let directory = std::env::temp_dir().join(format!("ai-auto-{}", uuid::Uuid::new_v4()));
+        let store = SettingsStore::new(&directory);
+        let apply = |provider| {
+            store
+                .update(AppSettingsUpdate {
+                    ai: Some(AiSettingsUpdate {
+                        project_id: Some("/project".into()),
+                        provider: Some(provider),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                })
+                .unwrap()
+                .ai
+                .binding("/project")
+                .automatic_index
+        };
+        assert!(!apply(AiProviderSettingsUpdate {
+            endpoint: Some("https://example.org".into()),
+            ..Default::default()
+        }));
+        assert!(apply(AiProviderSettingsUpdate {
+            automatic_index: Some(true),
+            ..Default::default()
+        }));
+        assert!(apply(AiProviderSettingsUpdate {
+            embedding_model: Some("other".into()),
+            ..Default::default()
+        }));
+        assert!(!apply(AiProviderSettingsUpdate {
+            endpoint: Some("https://other.example.org".into()),
+            ..Default::default()
+        }));
+        assert!(apply(AiProviderSettingsUpdate {
+            automatic_index: Some(true),
+            ..Default::default()
+        }));
+        assert!(!apply(AiProviderSettingsUpdate {
+            id: Some("other".into()),
+            ..Default::default()
+        }));
+        fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]
@@ -854,6 +1058,11 @@ mod tests {
         store
             .set_remote_consent("project", "provider", "https://one.example/v1", true)
             .unwrap();
+        let unchanged = store
+            .set_remote_consent("project", "provider", "https://two.example/v1", false)
+            .unwrap();
+        assert_eq!(unchanged.ai.consents.len(), 1);
+        assert_eq!(unchanged.ai.consents[0].endpoint, "https://one.example/v1");
         store
             .set_remote_consent("project", "provider", "https://two.example/v1", true)
             .unwrap();

@@ -27,6 +27,15 @@ export function clampWorkbenchPaneWidth(value: number, min: number, max: number,
 }
 
 export function loadWorkbenchLayout(sec: WorkspaceSection): WorkbenchLayoutPrefs {
+  const layout = readWorkbenchLayout(sec);
+  const panes = layout.visibility;
+  if (!panes.collection && !panes.content && (sec === "language" || !panes.inspector)) {
+    panes.content = true;
+  }
+  return layout;
+}
+
+function readWorkbenchLayout(sec: WorkspaceSection): WorkbenchLayoutPrefs {
   try {
     const raw = localStorage.getItem(workbenchLayoutStorageKey(sec));
     if (raw) {
@@ -37,7 +46,7 @@ export function loadWorkbenchLayout(sec: WorkspaceSection): WorkbenchLayoutPrefs
         visibility: {
           collection: parsed.visibility?.collection !== false,
           content: parsed.visibility?.content !== false,
-          inspector: parsed.visibility?.inspector !== false,
+          inspector: parsed.visibility?.inspector ?? sec !== "writing",
         },
         collectionWidth: clampWorkbenchPaneWidth(
           Number(parsed.collectionWidth),
@@ -60,7 +69,7 @@ export function loadWorkbenchLayout(sec: WorkspaceSection): WorkbenchLayoutPrefs
     visibility: {
       collection: localStorage.getItem("daena:workbench-pane:collection") !== "false",
       content: localStorage.getItem("daena:workbench-pane:content") !== "false",
-      inspector: localStorage.getItem("daena:workbench-pane:inspector") !== "false",
+      inspector: (localStorage.getItem("daena:workbench-pane:inspector") ?? String(sec !== "writing")) !== "false",
     },
     collectionWidth: clampWorkbenchPaneWidth(
       Number(localStorage.getItem("daena:workbench-pane-width:collection")),
@@ -102,6 +111,7 @@ export function loadCollectionQuery(sec: WorkspaceSection): CollectionQuery {
   return {
     ...DEFAULT_COLLECTION_QUERY,
     section: sec,
+    excludedTypes: [],
     viewMode: sec === "language" ? "flat" : DEFAULT_COLLECTION_QUERY.viewMode,
   };
 }

@@ -3,473 +3,192 @@ import { nativeErrorText } from "$lib/i18n/native-errors.ts";
 import { displayLanguage } from "$lib/i18n";
 import { ui } from "$lib/i18n/ui";
 import { onMount, tick } from "svelte";
-import { Mountain } from "@lucide/svelte";
+import { Dices, Mountain, ArrowRight, Copy, Globe2, Orbit, CircleAlert } from "@lucide/svelte";
 import WorkspaceTopbar from "$lib/layout/WorkspaceTopbar.svelte";
-import {
-  project,
-  type Entity,
-  type PhysicalGenerationInput,
-  type PhysicalClimateProducts,
-  type PhysicalHydrologyProducts,
-  type PhysicalJobStatus,
-} from "$lib/project/client";
-import { paintPhysicalSurface, type ClimateOverlayMode, type PhysicalRasterPaintOptions } from "./raster";
-import {
-  EARTH_RADIUS_METRES,
-  earthLikePlanetary,
-  insolationPpm,
-  markPlanetaryCustom,
-  orbitalPeriodSeconds,
-  planetaryFromPreset,
-  surfaceGravityMilliG,
-  validatePlanetary,
-  withOrbitalPeriodSeconds,
-  type PlanetaryConfiguration,
-  type PlanetaryPreset,
-} from "./planetary";
-import type { MapAnchor } from "../../../../packages/plugin-sdk/src/maps";
+import { project, type Entity, type AcceptedPhysicalMap, type PhysicalJobStatus } from "$lib/project/client";
+import { surfaceWater, paintPhysicalSurface } from "./raster";
+import { initialDisplay, paintOptions, type Display, type Products } from "./mapper-preview";
+import { earthLikePlanetary } from "./planetary";
+import { planetErrors, planetFields, type PlanetDraft } from "./mapper-planet";
+import MapperPlanet from "./MapperPlanet.svelte";
+import { changedSettings, presetLabel, reviewDetails, type WorldInput, type WorldPreview } from "./mapper";
 import PhysicalWorldView from "./PhysicalWorldView.svelte";
+import type { NativeVectorSession } from "../native-vector/session";
 import NativeVectorMapEditor from "../native-vector/NativeVectorMapEditor.svelte";
-import { parseVectorCollection } from "../native-vector/source";
-import {
-  BASE_LAYER_ID,
-  DEFAULT_VECTOR_LAYER_STYLE,
-  type VectorFeatureCollection,
-  type VectorLayerDefinition,
-} from "../native-vector/types";
 
 let {
+  session,
+  focused = true,
+  registerDraft,
   mapId,
   oncreated,
   oncancel,
   onstate,
 }: {
+  session: NativeVectorSession;
+  focused?: boolean;
+  registerDraft?: (read: () => { preview: string | null; creating: boolean }) => () => void;
   mapId?: string;
   oncreated?: (map: Entity) => void;
   oncancel?: () => void;
   onstate?: (status: string, detail: unknown) => void;
 } = $props();
 
-function nextPhysicalSeed(fallback = 0) {
+function nextPhysicalSeed(previous?: number) {
   const values = new Uint32Array(1);
   crypto.getRandomValues(values);
-  return values[0] ?? fallback;
+  const seed = values[0] ?? 0;
+  return seed === previous ? (seed + 1) >>> 0 : seed;
 }
 
-function tectonicStyleHint(style: "any" | "mega" | "giant-scraps" | "dual" | "scattered") {
-  switch (style) {
-    case "mega":
-      return $ui("One dominant landmass with a large interior.");
-    case "giant-scraps":
-      return $ui("One huge continent plus smaller scraps.");
-    case "dual":
-      return $ui("Two major continents.");
-    case "scattered":
-      return $ui("Many smaller lands and islands.");
+function worldPresetHint(preset: string) {
+  switch (preset) {
+    case "earthlike":
+      return $ui("Temperate oceans and continents, close to Earth.");
+    case "frozen":
+      return $ui("A cold world with wide ice sheets and tundra.");
+    case "hothouse":
+      return $ui("A hot, humid world with warm poles.");
+    case "desert":
+      return $ui("Dry continents with little rainfall.");
+    case "archipelago":
+      return $ui("Scattered islands and shallow seas.");
+    case "water-world":
+      return $ui("Mostly ocean with small island groups.");
+    case "pangea":
+      return $ui("One broad supercontinent.");
+    case "shattered":
+      return $ui("Many fragments separated by narrow seaways.");
     default:
-      return $ui("Each seed picks a different continent arrangement.");
+      return $ui("Start with a land target. Terrain and sea level determine the final coverage.");
   }
 }
 
-let name = $state("");
+const WORLD_PRESETS = [
+  "earthlike",
+  "frozen",
+  "hothouse",
+  "desert",
+  "archipelago",
+  "water-world",
+  "pangea",
+  "shattered",
+  "custom",
+] as const;
+
+let name = $state("Physical World");
 let seed = $state(nextPhysicalSeed());
-let evolutionPreset = $state<"young" | "mature" | "old">("mature");
-let tectonicStyle = $state<"any" | "mega" | "giant-scraps" | "dual" | "scattered">("any");
-let planetary = $state<PlanetaryConfiguration>(earthLikePlanetary());
-let advancedPlanet = $state(false);
-let yearLengthError = $state<string | null>(null);
+let worldPreset = $state<string>("earthlike");
+let resolution = $state<"512" | "1024">("512");
+let landFractionPercent = $state(30);
+let planet = $state<PlanetDraft>({ values: earthLikePlanetary() });
+const planetary = $derived(planet.values);
+const panels = [
+  { title: "World", icon: Globe2 },
+  { title: "Planet", icon: Orbit },
+] as const;
+let panel = $state<(typeof panels)[number]["title"]>("World");
+let planetPanel = $state<MapperPlanet>();
+let worldPanel = $state<HTMLElement>();
+let seedInput = $state<HTMLInputElement>();
+let copied = $state<{ seed: number; message: string } | null>(null);
+const uid = $props.id();
 let status = $state<PhysicalJobStatus | null>(null);
-let hydrology = $state<PhysicalHydrologyProducts | null>(null);
-let climate = $state<PhysicalClimateProducts | null>(null);
-let climateOverlay = $state<ClimateOverlayMode>("annual");
-let climateSample = $state<string>("");
+let products = $state.raw<Products | null>(null);
+let display = $state.raw<Display>(initialDisplay);
+let expanded = $state(false);
+let point = $state.raw<[number, number] | null>(null);
+let rendererError = $state("");
 let raster = $state<HTMLCanvasElement | null>(null);
 let notice = $state("");
-let busy = $state(false);
-let activeJobId: string | null = null;
-let preview = $state<VectorFeatureCollection>({ type: "FeatureCollection", features: [] });
+let candidate = $state.raw<WorldPreview | null>(null);
+let running = $state.raw<AbortController | null>(null);
+let reviewing = $state(false);
+let creating = $state(false);
+let unresolved = $state<string | null>(null);
+let expired = $state(false);
+let rendered = $state<HTMLCanvasElement | null>(null);
+let disposed = false;
+let reviewButton = $state<HTMLButtonElement>();
+let nameField = $state<HTMLInputElement>();
+const busy = $derived(!!running || creating);
+const draft = $derived<WorldInput>({
+  seed,
+  settings: {
+    resolution: resolution === "1024" ? 1024 : 512,
+    radiusMetres: planetary.radiusMetres,
+    targetLandFractionPpm: worldPreset === "custom" ? Math.round(landFractionPercent * 10_000) : 0,
+    preset: worldPreset,
+    planetary: { ...planetary },
+  },
+});
+const changes = $derived(candidate ? changedSettings(candidate.input, draft) : []);
+const seedError = $derived(
+  !Number.isInteger(seed) || seed < 0 || seed > 4294967295 ? "Enter a whole seed from 0 to 4294967295." : "",
+);
+const landError = $derived(
+  worldPreset === "custom" &&
+    (!Number.isFinite(landFractionPercent) ||
+      landFractionPercent < 5 ||
+      landFractionPercent > 95 ||
+      Math.abs(landFractionPercent * 10000 - Math.round(landFractionPercent * 10000)) > 1e-7)
+    ? "Enter 5 to 95% with up to four decimal places."
+    : "",
+);
+const worldError = $derived(landError ? "Land fraction" : seedError ? "Seed" : "");
+const planetError = $derived.by(() => {
+  if (planet.replacement) return "Confirm planet preset";
+  const errors = planetErrors(planet);
+  for (const field of planetFields) {
+    if (field.group !== "day" && errors.year) return "Year length";
+    if (errors[field.key]) return field.label;
+  }
+  return "";
+});
+const invalid = $derived(worldError || planetError);
+const canReview = $derived(
+  candidate && !expired && !rendererError && raster && rendered === raster && !busy && !invalid && !changes.length,
+);
 let helpOpen = $state(false);
 let helpSeen = $state(false);
-let layers = $state<VectorLayerDefinition[]>([
-  {
-    id: BASE_LAYER_ID,
-    kind: "vector",
-    name: "Physical base",
-    order: 0,
-    defaultVisible: false,
-    locked: true,
-    opacity: 1,
-    blendMode: "normal",
-    selector: {},
-    style: DEFAULT_VECTOR_LAYER_STYLE,
-  },
-  {
-    id: "ice",
-    kind: "vector",
-    name: "Ice",
-    order: 13,
-    defaultVisible: false,
-    locked: true,
-    opacity: 1,
-    blendMode: "normal",
-    selector: {},
-    style: { fill: "#e8f2f8", fillOpacity: 0.82, stroke: "#c5d8e6", strokeWidth: 0.4, pointRadius: 2 },
-  },
-  {
-    id: "winds",
-    kind: "vector",
-    name: "Winds",
-    order: 14,
-    defaultVisible: false,
-    locked: true,
-    opacity: 1,
-    blendMode: "normal",
-    selector: {},
-    style: { fill: "#d69434", fillOpacity: 0.18, stroke: "#f2d9a8", strokeWidth: 0.7, pointRadius: 2 },
-  },
-  {
-    id: "currents",
-    kind: "vector",
-    name: "Currents",
-    order: 15,
-    defaultVisible: false,
-    locked: true,
-    opacity: 1,
-    blendMode: "normal",
-    selector: {},
-    style: { fill: "#3ab8c4", fillOpacity: 0.18, stroke: "#9ee7ee", strokeWidth: 0.7, pointRadius: 2 },
-  },
-  {
-    id: "ocean",
-    kind: "vector",
-    name: "Ocean",
-    order: 1,
-    defaultVisible: false,
-    locked: true,
-    opacity: 1,
-    blendMode: "normal",
-    selector: {},
-    style: { fill: "#245c80", fillOpacity: 0.58, stroke: "#397da5", strokeWidth: 0.3, pointRadius: 2 },
-  },
-  {
-    id: "tectonic-boundaries",
-    kind: "vector",
-    name: "Plate boundaries",
-    order: 6,
-    defaultVisible: false,
-    locked: true,
-    opacity: 1,
-    blendMode: "normal",
-    selector: {},
-    style: { fill: "#d46a5e", fillOpacity: 0, stroke: "#d46a5e", strokeWidth: 2, pointRadius: 2 },
-  },
-  {
-    id: "lakes",
-    kind: "vector",
-    name: "Lakes",
-    order: 9,
-    defaultVisible: false,
-    locked: true,
-    opacity: 1,
-    blendMode: "normal",
-    selector: {},
-    style: { fill: "#4d9ac2", fillOpacity: 0.72, stroke: "#b8e4f5", strokeWidth: 1, pointRadius: 2 },
-  },
-  {
-    id: "rivers",
-    kind: "vector",
-    name: "Rivers",
-    order: 10,
-    defaultVisible: false,
-    locked: true,
-    opacity: 1,
-    blendMode: "normal",
-    selector: {},
-    style: { fill: "#71c7e8", fillOpacity: 0, stroke: "#71c7e8", strokeWidth: 1.5, pointRadius: 2 },
-  },
-  {
-    id: "islands",
-    kind: "vector",
-    name: "Islands",
-    order: 12,
-    defaultVisible: false,
-    locked: true,
-    opacity: 1,
-    blendMode: "normal",
-    selector: {},
-    style: { fill: "#e0bb78", fillOpacity: 0.18, stroke: "#f0d39b", strokeWidth: 0.7, pointRadius: 2 },
-  },
-]);
-
 function publish(nextStatus: string, detail: unknown = null) {
   onstate?.(nextStatus, detail);
 }
 
-function physicalRasterPaintOptions(): PhysicalRasterPaintOptions {
-  return {
-    iceVisible: layers.find((layer) => layer.id === "ice")?.defaultVisible ?? false,
-    lakesVisible: layers.find((layer) => layer.id === "lakes")?.defaultVisible ?? false,
-    windsVisible: Boolean(climate) && (layers.find((layer) => layer.id === "winds")?.defaultVisible ?? false),
-    currentsVisible: Boolean(climate) && (layers.find((layer) => layer.id === "currents")?.defaultVisible ?? false),
-    climateOverlay: climate ? climateOverlay : "off",
-    climateAnnualCentiC: climate?.temperatureCentiC,
-    climateNhSummerCentiC: climate?.temperatureNhSummerCentiC,
-    climateNhWinterCentiC: climate?.temperatureNhWinterCentiC,
-    climateWindEastMilli: climate?.windEastMilli,
-    climateWindNorthMilli: climate?.windNorthMilli,
-    climateWindEastNhSummerMilli: climate?.windEastNhSummerMilli,
-    climateWindNorthNhSummerMilli: climate?.windNorthNhSummerMilli,
-    climateWindEastNhWinterMilli: climate?.windEastNhWinterMilli,
-    climateWindNorthNhWinterMilli: climate?.windNorthNhWinterMilli,
-    climateCurrentEastMilli: climate?.currentEastMilli,
-    climateCurrentNorthMilli: climate?.currentNorthMilli,
-    climatePrecipitationMm: climate?.precipitationMmPerYear,
-    climatePrecipitationNhSummerMm: climate?.precipitationNhSummerMm,
-    climatePrecipitationNhWinterMm: climate?.precipitationNhWinterMm,
-    climateHumidityPpm: climate?.humidityPpm,
-    climateAridityPpm: climate?.aridityPpm,
-    climateBiomeClass: climate?.biomeClass,
-    climateBiomeFill: climateBiomeFills(),
-    climateStormSuitabilityPpm: climate?.stormSuitabilityPpm,
-    climateStormTrackPpm: climate?.stormTrackPpm,
-  };
+async function showErrorField() {
+  expanded = false;
+  panel = worldError ? "World" : "Planet";
+  await tick();
+  if (worldError) worldPanel?.querySelector<HTMLInputElement>('input[aria-invalid="true"]')?.focus();
+  else planetPanel?.focusError();
 }
 
-function formatCentiC(value: number) {
-  return `${(value / 100).toFixed(1)} °C`;
-}
-
-function climateSummary() {
-  if (!climate) return "";
-  const metrics = climate.metrics;
-  const freeze =
-    metrics.permanentlyFrozenLandPpm > 50_000
-      ? $ui("Permanent freeze is plausible on a large share of land.")
-      : metrics.seasonallyFrozenLandPpm > 50_000
-        ? $ui("Seasonal freeze is plausible; summers thaw most of that land.")
-        : $ui("Little or no land stays below freezing across the year.");
-  const itcz = `${(metrics.itczLatitudeMilliDeg / 1000).toFixed(1)}°`;
-  const easterlies = Math.round(metrics.easterlyCellPpm / 10_000);
-  const strength =
-    metrics.meanWindSpeedMilli < 400 ? $ui("light") : metrics.meanWindSpeedMilli < 1_200 ? $ui("moderate") : $ui("strong");
-  const rain = $ui("{0} mm/year typical rainfall", metrics.meanPrecipitationMmPerYear.toLocaleString($displayLanguage));
-  const humidity = $ui("{0}% of saturation", Math.round(metrics.meanHumidityPpm / 10_000));
-  const dryness =
-    metrics.meanLandAridityPpm < 200_000
-      ? $ui("humid land")
-      : metrics.meanLandAridityPpm < 500_000
-        ? $ui("sub-humid land")
-        : metrics.meanLandAridityPpm < 800_000
-          ? $ui("semi-arid land")
-          : $ui("arid land");
-  const seasonRain =
-    metrics.meanSeasonalPrecipitationRangeMm > 0
-      ? $ui(" Solstice rainfall typically differs by {0} mm.", metrics.meanSeasonalPrecipitationRangeMm.toLocaleString($displayLanguage))
-      : "";
-  const biome = $ui(biomeLegendEntry(metrics.dominantLandBiome).name);
-  const stormsPerYear = (metrics.expectedStormsPerYearMilli ?? 0) / 1_000;
-  const storms =
-    metrics.stormProneOceanPpm > 50_000
-      ? $ui(" Tropical-cyclone-like genesis covers about {0}% of ocean, about {1} storms per year.", Math.round(metrics.stormProneOceanPpm / 10_000), stormsPerYear.toFixed(1))
-      : $ui(" Tropical-cyclone genesis is limited.");
-  return $ui("Warmest {0}, coldest {1}, typical annual range {2}. High land stays colder than its latitude. Northern-summer solstice is the warmer-orbit season. Prevailing {3} winds (not local weather): ITCZ near {4}, easterlies over {5}% of the globe. {6}; humidity {7}; {8}.{9} Typical land biome is {10}.{11} Rainfall follows winds, mountains, and warmer seas. Humidity is remaining moisture versus local saturation. Aridity is evaporative demand unmet by rain. Biomes are a derived reading of those conditions, not painted decoration. Storm fields are climatology, not a weather forecast. {12}", formatCentiC(metrics.maximumSeasonalTemperatureCentiC), formatCentiC(metrics.minimumSeasonalTemperatureCentiC), formatCentiC(metrics.meanSeasonalRangeCentiC), strength, itcz, easterlies, rain, humidity, dryness, seasonRain, biome, storms, freeze);
-}
-
-function formatAridityLabel(ppm: number) {
-  if (ppm < 200_000) return $ui("humid");
-  if (ppm < 500_000) return $ui("sub-humid");
-  if (ppm < 800_000) return $ui("semi-arid");
-  return $ui("arid");
-}
-
-function climateStats(): Array<{ label: string; value: string }> {
-  if (!climate) return [];
-  const metrics = climate.metrics;
-  const strength =
-    metrics.meanWindSpeedMilli < 400 ? $ui("light") : metrics.meanWindSpeedMilli < 1_200 ? $ui("moderate") : $ui("strong");
-  const stormsPerYear = (metrics.expectedStormsPerYearMilli ?? 0) / 1_000;
-  return [
-    { label: $ui("Warmest"), value: formatCentiC(metrics.maximumSeasonalTemperatureCentiC) },
-    { label: $ui("Coldest"), value: formatCentiC(metrics.minimumSeasonalTemperatureCentiC) },
-    { label: $ui("Range"), value: formatCentiC(metrics.meanSeasonalRangeCentiC) },
-    { label: $ui("Rainfall"), value: $ui("{0} mm/yr", metrics.meanPrecipitationMmPerYear.toLocaleString($displayLanguage)) },
-    { label: $ui("Humidity"), value: $ui("{0}% saturation", Math.round(metrics.meanHumidityPpm / 10_000)) },
-    { label: $ui("Land"), value: formatAridityLabel(metrics.meanLandAridityPpm) },
-    { label: $ui("Winds"), value: strength },
-    { label: $ui("Biome"), value: $ui(biomeLegendEntry(metrics.dominantLandBiome).name) },
-    { label: $ui("Storms"), value: $ui("{0}/yr", stormsPerYear.toFixed(1)) },
-    {
-      label: $ui("Growing"),
-      value: $ui("{0} mo", (((metrics.meanLandGrowingSeasonPpm ?? 0) / 1_000_000) * 12).toFixed(1)),
-    },
-    {
-      label: $ui("Dry / wet"),
-      value: $ui("{0} / {1} mo", (((metrics.meanLandDrySeasonPpm ?? 0) / 1_000_000) * 12).toFixed(1), (((metrics.meanLandWetSeasonPpm ?? 0) / 1_000_000) * 12).toFixed(1)),
-    },
-  ];
-}
-
-function climateOverlayHint(): string | null {
-  const hints: string[] = [];
-  const windsOn =
-    layers.find((layer) => layer.id === "winds")?.defaultVisible ||
-    climateOverlay === "wind" ||
-    climateOverlay === "wind-nh-summer" ||
-    climateOverlay === "wind-nh-winter";
-  const currentsOn = layers.find((layer) => layer.id === "currents")?.defaultVisible ?? false;
-  if (windsOn) {
-    hints.push(
-      $ui("Blue is easterly, amber is westerly. Arrows are prevailing direction on this coarse grid, not a weather forecast."),
-    );
+async function copySeed() {
+  const value = seed;
+  try {
+    await navigator.clipboard.writeText(String(value));
+    copied = { seed: value, message: $ui("Seed copied") };
+  } catch {
+    seedInput?.focus();
+    seedInput?.select();
+    copied = { seed: value, message: $ui("Seed selected. Use Copy to copy it manually.") };
   }
-  if (currentsOn) {
-    hints.push(
-      $ui("Ocean arrows are surface currents. Amber is northward, teal is southward. Major gyres only, not a shipping chart."),
-    );
+}
+
+function changeDisplay(next: Display) {
+  if (!products || busy) return false;
+  try {
+    const surface = paintPhysicalSurface(products.hydrology, paintOptions(products, next));
+    if (!surface.getContext("2d")) throw new Error($ui("The preview could not be drawn."));
+    display = next;
+    rendered = null;
+    raster = surface;
+    rendererError = "";
+    return true;
+  } catch (cause) {
+    rendererError = cause instanceof Error ? cause.message : String(cause);
+    return false;
   }
-  if (
-    climateOverlay === "precipitation" ||
-    climateOverlay === "precipitation-nh-summer" ||
-    climateOverlay === "precipitation-nh-winter"
-  ) {
-    hints.push($ui("Tan is dry, teal is wet. Rainfall follows winds, mountains, and warmer seas, not a weather forecast."));
-  } else if (climateOverlay === "humidity") {
-    hints.push($ui("Humidity is remaining atmospheric moisture versus local saturation. Teal is moister air."));
-  } else if (climateOverlay === "aridity") {
-    hints.push($ui("Aridity is evaporative demand unmet by rainfall. Green is humid, tan is dry."));
-  } else if (climateOverlay === "biome") {
-    hints.push(
-      $ui("Biomes are classified from temperature, rainfall, humidity, aridity, seasonality, and elevation. Permanent ice is climate freeze, not ice-sheet cover. Click a cell to see why."),
-    );
-  } else if (climateOverlay === "storm") {
-    hints.push(
-      $ui("Formation zones only: warm, moist tropical ocean with enough rotation, fetch from land, and surface currents. Seasonal wind-vector shear can suppress genesis. Amber is potential. Climatology, not a forecast."),
-    );
-  } else if (climateOverlay === "storm-track") {
-    hints.push(
-      $ui("Track corridors only: winds plus surface currents with a poleward drift, then decay inland. Not a specific storm."),
-    );
-  }
-  return hints.length ? hints.join(" ") : null;
-}
-
-function biomeLegendEntry(biomeClass: number) {
-  return (
-    climate?.biomeLegend?.find((entry) => entry.id === biomeClass) ?? {
-      id: biomeClass,
-      name: "unclassified",
-      reason: "biome class is outside the versioned legend",
-      fill: [120, 120, 124] as [number, number, number],
-    }
-  );
-}
-
-function climateBiomeFills() {
-  const fills: [number, number, number][] = [];
-  for (const entry of climate?.biomeLegend ?? []) {
-    fills[entry.id] = entry.fill;
-  }
-  return fills;
-}
-
-function inspectClimate(anchor: MapAnchor) {
-  if (!climate) {
-    climateSample = "";
-    return;
-  }
-  const point =
-    anchor.kind === "point" ? anchor.point : anchor.kind === "provider-feature" ? anchor.fallbackPoint : null;
-  if (!point) return;
-  const width = climate.width;
-  const height = climate.height;
-  const col = Math.min(width - 1, Math.max(0, Math.floor(((point[0] + 180) / 360) * width)));
-  const row = Math.min(height - 1, Math.max(0, Math.floor(((90 - point[1]) / 180) * height)));
-  const index = row * width + col;
-  const rain = climate.precipitationMmPerYear[index] ?? 0;
-  const summer = climate.precipitationNhSummerMm[index] ?? rain;
-  const winter = climate.precipitationNhWinterMm[index] ?? rain;
-  const humidity = Math.round((climate.humidityPpm[index] ?? 0) / 10_000);
-  const aridity = formatAridityLabel(climate.aridityPpm[index] ?? 0);
-  const biomeClass = climate.biomeClass[index] ?? 99;
-  const entry = biomeLegendEntry(biomeClass);
-  const summerT = climate.temperatureNhSummerCentiC[index] ?? climate.temperatureCentiC[index] ?? 0;
-  const winterT = climate.temperatureNhWinterCentiC[index] ?? climate.temperatureCentiC[index] ?? 0;
-  const heightM = Math.round(
-    ((hydrology?.waterLevelMm[index] ?? hydrology?.seaLevelMm ?? 0) - (hydrology?.seaLevelMm ?? 0)) / 1_000,
-  );
-  const iceCover = hydrology?.iceCells?.[index] ?? false;
-  const iceNote = iceCover ? $ui(" Ice cover is present.") : biomeClass === 1 ? $ui(" No ice cover on this cell.") : "";
-  const storm = Math.round((climate.stormSuitabilityPpm[index] ?? 0) / 10_000);
-  const track = Math.round((climate.stormTrackPpm[index] ?? 0) / 10_000);
-  const intensity = Math.round((climate.stormIntensityPpm[index] ?? 0) / 10_000);
-  climateSample = $ui("{0} because {1}. Warmer solstice {2}, colder {3}, {4} m above sea, {5} mm/year, humidity {6}% of saturation, {7}. Storm genesis {8}%, track {9}%, intensity {10}%.{11}", $ui(entry.name), $nativeErrorText(entry.reason), formatCentiC(Math.max(summerT, winterT)), formatCentiC(Math.min(summerT, winterT)), heightM, rain.toLocaleString($displayLanguage), humidity, aridity, storm, track, intensity, iceNote);
-}
-
-function headline() {
-  if (status?.state === "completed") return $ui("Preview ready — accept this world");
-  return $ui("Generate a globe, then accept it");
-}
-
-function randomSeed() {
-  seed = nextPhysicalSeed(seed);
-}
-
-function applyPlanetPreset(preset: PlanetaryPreset) {
-  yearLengthError = null;
-  planetary = planetaryFromPreset(preset);
-}
-
-function setPlanetary(patch: Partial<PlanetaryConfiguration>) {
-  yearLengthError = null;
-  planetary = markPlanetaryCustom({ ...planetary, ...patch });
-}
-
-function numberFromEvent(event: Event) {
-  if (!(event.currentTarget instanceof HTMLInputElement)) return null;
-  const value = Number(event.currentTarget.value);
-  return Number.isFinite(value) ? value : null;
-}
-
-function onPlanetPresetChange(event: Event) {
-  const value = event.currentTarget instanceof HTMLSelectElement ? event.currentTarget.value : "earth-like";
-  applyPlanetPreset(value as PlanetaryPreset);
-}
-
-const planetError = $derived(validatePlanetary(planetary));
-const yearSeconds = $derived(orbitalPeriodSeconds(planetary));
-const yearDays = $derived(yearSeconds == null ? null : yearSeconds / 86_400);
-const sunlight = $derived(insolationPpm(planetary));
-const gravityG = $derived(surfaceGravityMilliG(planetary));
-const localDaysInYear = $derived(
-  yearSeconds == null || planetary.rotationPeriodSeconds <= 0 ? null : yearSeconds / planetary.rotationPeriodSeconds,
-);
-
-function setYearLengthDays(days: number | null) {
-  if (days == null || days <= 0) {
-    yearLengthError = $ui("Year length must be a positive number of Earth days.");
-    return;
-  }
-  const next = withOrbitalPeriodSeconds(planetary, days * 86_400);
-  if (next) {
-    yearLengthError = null;
-    planetary = next;
-    return;
-  }
-  yearLengthError = $ui("That year length is outside the supported orbital range for this star mass.");
-}
-
-function patchPlanetaryNumber(event: Event, map: (value: number) => Partial<PlanetaryConfiguration>) {
-  const value = numberFromEvent(event);
-  if (value == null) return;
-  setPlanetary(map(value));
-}
-
-function destroyPreview() {
-  raster = null;
-}
-
-function rebuildRaster(products: PhysicalHydrologyProducts | null) {
-  raster = products ? paintPhysicalSurface(products, physicalRasterPaintOptions()) : null;
 }
 
 function toggleHelp() {
@@ -482,459 +201,423 @@ function closeHelp() {
 }
 
 $effect(() => {
-  if (!helpOpen) return;
+  if (!focused || (!helpOpen && !reviewing)) return;
   const onKey = (event: KeyboardEvent) => {
-    if (event.key === "Escape") closeHelp();
+    if (event.key !== "Escape" || event.defaultPrevented) return;
+    if (helpOpen) closeHelp();
+    else void backToPreview();
   };
   window.addEventListener("keydown", onKey);
   return () => window.removeEventListener("keydown", onKey);
 });
 
-async function mountPreview() {
-  await tick();
-  rebuildRaster(hydrology);
-  publish("ready", { preview: true });
+function restore() {
+  if (!candidate || busy || reviewing) return;
+  const { input } = candidate;
+  seed = input.seed;
+  resolution = input.settings.resolution === 1024 ? "1024" : "512";
+  worldPreset = input.settings.preset;
+  if (worldPreset === "custom") landFractionPercent = input.settings.targetLandFractionPpm / 10000;
+  planet = { values: { ...input.settings.planetary } };
+  notice = "";
 }
 
-function parseDerivedVectorCollection(text: string): VectorFeatureCollection {
-  let skipped = 0;
-  const collection = parseVectorCollection(new TextEncoder().encode(text), {
-    lenient: true,
-    onSkipped: () => {
-      skipped += 1;
-    },
-  });
-  if (skipped > 0) {
-    notice = $ui("{0} preview feature{1} skipped because of degenerate geometry.", skipped, skipped === 1 ? "" : $ui("s"));
-  }
-  return collection;
+function discard(jobId: string) {
+  // Expiry and project changes also remove jobs.
+  void project.cancelPhysicalMap(jobId, true).catch(() => {});
 }
 
-async function loadSavedMap() {
-  if (!mapId) return;
-  busy = true;
-  try {
-    preview = parseDerivedVectorCollection(await project.physicalMapDerivedGeoJson(mapId));
-    hydrology = await project.physicalMapDerivedHydrology(mapId);
-    climate = await project.physicalMapDerivedClimate(mapId);
-    await mountPreview();
-  } catch (cause) {
-    notice = cause instanceof Error ? cause.message : String(cause);
-    publish("error", { detail: notice });
-  } finally {
-    busy = false;
-  }
+function cancelGeneration() {
+  running?.abort();
+  running = null;
+  status = null;
 }
 
-async function cancelActiveJob(jobId: string) {
-  activeJobId = null;
-  try {
-    await project.cancelPhysicalMap(jobId);
-  } catch (cause) {
-    notice = $ui("Could not cancel the background generation: {0}", cause instanceof Error ? cause.message : String(cause));
-    publish("error", { detail: notice });
-  }
-}
-
-async function poll(jobId: string) {
-  try {
-    for (;;) {
-      status = await project.physicalMapStatus(jobId);
-      if (status.state !== "running" && status.state !== "cancelling") break;
-      await new Promise((resolve) => setTimeout(resolve, 100));
-    }
-    if (status.state === "completed") {
-      preview = parseDerivedVectorCollection(await project.physicalMapPreview(jobId));
-      hydrology = await project.physicalMapHydrology(jobId);
-      climate = await project.physicalMapClimate(jobId);
-      await mountPreview();
-      publish("preview-ready", { jobId });
-    } else if (status.state !== "cancelled") {
-      notice = status.error ?? $ui("Physical generation failed");
-      publish("error", { detail: notice });
-    }
-  } catch (cause) {
-    notice = cause instanceof Error ? cause.message : String(cause);
-    publish("error", { detail: notice });
-    if (activeJobId === jobId) {
-      await cancelActiveJob(jobId);
-    }
-  }
+function showError(cause: unknown) {
+  notice = cause instanceof Error ? cause.message : String(cause);
+  publish("error", { detail: notice });
 }
 
 async function generate() {
-  if (busy) return;
-  const error = validatePlanetary(planetary);
-  if (error) {
-    notice = error;
-    publish("error", { detail: notice });
-    return;
-  }
-  busy = true;
+  if (busy || reviewing || invalid) return;
+  const run = new AbortController();
+  running = run;
   notice = "";
-  hydrology = null;
-  climate = null;
-  preview = { type: "FeatureCollection", features: [] };
-  destroyPreview();
+  status = null;
+  const reroll = candidate && !changes.length && !expired;
+  const input = { ...draft, seed: reroll ? nextPhysicalSeed(seed) : seed };
+  let jobId: string | undefined;
   try {
-    const input: PhysicalGenerationInput = {
-      seed,
-      retryIndex: 0,
-      evolutionPreset,
-      tectonicStyle,
-      settings: {
-        width: 384,
-        height: 192,
-        radiusMetres: planetary.radiusMetres,
-        targetLandFractionPpm: 300_000,
-        planetary,
-      },
+    let current = await project.generatePhysicalMap(input);
+    jobId = current.jobId;
+    if (run.signal.aborted) return discard(jobId);
+    status = current;
+    const id = jobId;
+    run.signal.addEventListener("abort", () => discard(id), { once: true });
+    while (current.state === "running" || current.state === "cancelling") {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      run.signal.throwIfAborted();
+      current = await project.physicalMapStatus(jobId);
+      run.signal.throwIfAborted();
+      status = current;
+    }
+    if (current.state !== "completed" || !current.physicalIdentity)
+      throw new Error(current.error ?? "World generation did not complete.");
+    // Stage all products together. A failed or cancelled read leaves the displayed world intact.
+    const water = await project.physicalMapHydrology(jobId);
+    run.signal.throwIfAborted();
+    const weather = await project.physicalMapClimate(jobId);
+    run.signal.throwIfAborted();
+    const risks = await project.physicalMapHazards(jobId);
+    run.signal.throwIfAborted();
+    const cells = water.width * water.height;
+    if (
+      water.width !== weather.width ||
+      water.height !== weather.height ||
+      !cells ||
+      water.islandId.length !== cells ||
+      weather.biomeClass.length !== cells ||
+      risks.earthquakeHazardPpm.length !== cells ||
+      risks.volcanicHazardPpm.length !== cells
+    ) {
+      throw new Error("Preview grids do not match. Generate a new preview.");
+    }
+    const next = {
+      hydrology: water,
+      climate: weather,
+      hazards: risks,
+      water: surfaceWater(water, weather.biomeClass),
     };
-    status = await project.generatePhysicalMap(input);
-    activeJobId = status.jobId;
-    await poll(status.jobId);
+    const surface = paintPhysicalSurface(water, paintOptions(next, display));
+    if (!surface.getContext("2d")) throw new Error("The terrain preview could not be drawn.");
+    const loadedAt = Date.now();
+    const remaining = await project.physicalMapPreviewLoaded(jobId);
+    run.signal.throwIfAborted();
+    const expiresAt = loadedAt + remaining;
+    if (expiresAt <= Date.now()) throw new Error("This preview expired. Generate it again.");
+    const previous = candidate;
+    rendererError = "";
+    products = next;
+    rendered = null;
+    raster = surface;
+    seed = input.seed;
+    expired = false;
+    candidate = {
+      jobId,
+      input,
+      identity: current.physicalIdentity,
+      expiresAt,
+      actualLandFractionPpm: current.actualLandFractionPpm,
+    };
+    copied = null;
+    if (previous) discard(previous.jobId);
   } catch (cause) {
-    notice = cause instanceof Error ? cause.message : String(cause);
-    publish("error", { detail: notice });
+    if (run.signal.aborted) return;
+    if (jobId && jobId !== candidate?.jobId) discard(jobId);
+    showError(cause);
   } finally {
-    busy = false;
+    if (running === run) {
+      running = null;
+      status = null;
+    }
   }
 }
 
-async function cancel() {
-  const jobId = activeJobId ?? status?.jobId ?? null;
-  if (!jobId || !busy) {
-    oncancel?.();
-    return;
+function previewRendered(canvas: HTMLCanvasElement) {
+  if (disposed || !candidate || canvas !== raster) return;
+  rendered = canvas;
+  publish("preview-ready", { jobId: candidate.jobId });
+}
+
+// A lost IPC response can leave a promise pending indefinitely. Timing out
+// only starts receipt recovery. It never resubmits the creation request.
+async function waitForCreationReply<T>(reply: Promise<T>): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      reply,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error("No creation reply was received.")), 30_000);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
   }
-  await cancelActiveJob(jobId);
+}
+
+function expire() {
+  if (creating || unresolved || !candidate) return;
+  expired = true;
+  reviewing = false;
+  discard(candidate.jobId);
+}
+
+$effect(() => {
+  if (!candidate || expired || creating || unresolved) return;
+  const timer = setTimeout(expire, Math.max(0, candidate.expiresAt - Date.now()));
+  return () => clearTimeout(timer);
+});
+
+async function review() {
+  if (!canReview || reviewing || !candidate) return;
+  if (candidate.expiresAt <= Date.now()) return expire();
+  closeHelp();
+  reviewing = true;
+  await tick();
+  nameField?.focus();
+  nameField?.select();
+}
+
+async function backToPreview() {
+  if (creating || unresolved) return;
+  reviewing = false;
+  await tick();
+  reviewButton?.focus();
+}
+
+function openAccepted(accepted: AcceptedPhysicalMap) {
+  if (disposed) return;
+  if (accepted.physicalIdentity !== candidate?.identity) throw new Error("The saved map does not match this preview.");
+  unresolved = null;
+  candidate = null;
+  session.previewLocation = point ? { mapId: accepted.entity.id, point } : null;
+  oncreated?.(accepted.entity);
+}
+
+async function checkReceipt(reason: unknown) {
+  if (!unresolved) return;
+  try {
+    const saved = await waitForCreationReply(project.physicalMapReceipt(unresolved));
+    if (saved) return openAccepted(saved);
+    unresolved = null;
+    showError(reason);
+  } catch {
+    notice = "Could not confirm whether the map was created. Check the result before trying again.";
+  } finally {
+    creating = false;
+  }
 }
 
 async function accept() {
-  if (!status || status.state !== "completed" || busy) return;
-  busy = true;
-  activeJobId = null;
+  if (!reviewing || !candidate || busy) return;
+  if (unresolved) {
+    creating = true;
+    return checkReceipt("No map was created. You can try again.");
+  }
+  if (!canReview || !name.trim()) return;
+  if (candidate.expiresAt <= Date.now()) return expire();
+  creating = true;
+  notice = "";
+  unresolved = crypto.randomUUID();
   try {
-    const accepted = await project.acceptPhysicalMap(status.jobId, name.trim() || $ui("Physical World"));
-    oncreated?.(accepted.entity);
+    const saved = await waitForCreationReply(
+      project.acceptPhysicalMap(candidate.jobId, name.trim(), { requestId: unresolved }),
+    );
+    openAccepted(saved);
   } catch (cause) {
-    busy = false;
-    notice = cause instanceof Error ? cause.message : String(cause);
-    publish("error", { detail: notice });
+    await checkReceipt(cause);
   }
 }
 
 onMount(() => {
   if (mapId) return;
-  void loadSavedMap();
+  const unregister = registerDraft?.(() => ({
+    preview: candidate?.jobId ?? null,
+    creating: creating || !!unresolved,
+  }));
   return () => {
-    if (activeJobId) {
-      void cancelActiveJob(activeJobId);
-    }
-    destroyPreview();
+    disposed = true;
+    unregister?.();
+    running?.abort();
+    if (candidate && !creating) discard(candidate.jobId);
   };
 });
 </script>
 
 {#if mapId}
-  <NativeVectorMapEditor {mapId} {oncancel} {onstate} />
+  <NativeVectorMapEditor {session} {mapId} {oncancel} {onstate} />
 {:else}
   <section class="native-vector-editor physical-map-editor" aria-label={$ui("Generate physical map")}>
     <WorkspaceTopbar
-      title={$ui("Physical world")}
-      subtitle={headline()}
+      title={$ui("New physical world")}
+      subtitle={reviewing ? $ui("Review map") : $ui("Unsaved preview")}
       icon={Mountain}
-      backLabel={$ui("Back to map details")}
-      onBack={() => void cancel()} />
-    <div class="physical-layout">
-      <aside class="physical-sidebar" aria-label={$ui("World setup")}>
-        <section class="physical-section" aria-labelledby="physical-world-heading">
-          <h2 id="physical-world-heading">{$ui("World")}</h2>
-          <label class="physical-field"
-            >{$ui("Map name")}<input bind:value={name} disabled={busy} maxlength="120" placeholder={$ui("Physical World")} /></label>
-          <div class="physical-seed-row">
-            <label class="physical-field physical-seed-field"
-              >{$ui("Seed")}<input type="number" bind:value={seed} disabled={busy} min="0" max="4294967295" /></label>
-            <button
-              class="quiet-button physical-seed-reroll"
-              type="button"
-              onclick={randomSeed}
-              disabled={busy}
-              title={$ui("Pick a new random seed")}>{$ui("Reroll seed")}</button>
-          </div>
-          <label class="physical-field"
-            >{$ui("Terrain age")}<select bind:value={evolutionPreset} disabled={busy}>
-              <option value="young">{$ui("Young")}</option>
-              <option value="mature">{$ui("Mature")}</option>
-              <option value="old">{$ui("Old")}</option>
-            </select></label>
-          <label class="physical-field"
-            >{$ui("Continent layout")}<select bind:value={tectonicStyle} disabled={busy}>
-              <option value="any">{$ui("Surprise me")}</option>
-              <option value="mega">{$ui("One continent")}</option>
-              <option value="giant-scraps">{$ui("Continent and islands")}</option>
-              <option value="dual">{$ui("Two continents")}</option>
-              <option value="scattered">{$ui("Island world")}</option>
-            </select></label>
-          <p class="physical-hint">{tectonicStyleHint(tectonicStyle)}</p>
-          <p class="physical-hint"> {$ui("Preview is low resolution. Accepting locks coasts, elevation, climate, ice, and rivers.")} </p>
-        </section>
-        <section class="physical-section" aria-labelledby="physical-planet-heading">
-          <h2 id="physical-planet-heading">{$ui("Planet")}</h2>
-          <label class="physical-field"
-            >{$ui("Planet")}<select value={planetary.preset} disabled={busy} onchange={onPlanetPresetChange}>
-              <option value="earth-like">{$ui("Earth-like")}</option>
-              <option value="low-tilt">{$ui("Mild seasons")}</option>
-              <option value="high-tilt">{$ui("Strong seasons")}</option>
-              <option value="slow-rotating">{$ui("Long days")}</option>
-              <option value="close-orbit">{$ui("Close orbit")}</option>
-              <option value="custom">{$ui("Custom")}</option>
-            </select></label>
-          <p class="physical-hint">{$ui("Presets cover most worlds. Use Planet details for custom tilt, days, and orbit.")}</p>
-        </section>
-        <section class="physical-section" aria-labelledby="physical-climate-heading">
-          <h2 id="physical-climate-heading">{$ui("Climate view")}</h2>
-          {#if climate}
+      backLabel={reviewing ? $ui("Back to preview") : $ui("Back to Maps")}
+      onBack={() => (reviewing ? void backToPreview() : oncancel?.())}>
+      <button
+        type="button"
+        class="review-button"
+        bind:this={reviewButton}
+        disabled={!canReview || reviewing}
+        onclick={review}>{$ui("Review map…")} <ArrowRight size={15} aria-hidden="true" /></button>
+    </WorkspaceTopbar>
+    <div class="physical-layout" class:expanded={expanded && !reviewing}>
+      {#if reviewing && candidate}
+        <aside class="physical-sidebar reviewing" aria-label={$ui("Review map")}>
+          <section class="physical-section">
+            <h2>{$ui("Review map")}</h2>
             <label class="physical-field"
-              >{$ui("Climate view")}<select bind:value={climateOverlay} onchange={() => rebuildRaster(hydrology)}>
-                <option value="off">{$ui("Terrain only")}</option>
-                <option value="annual">{$ui("Annual temperature")}</option>
-                <option value="nh-summer">{$ui("Northern-summer solstice")}</option>
-                <option value="nh-winter">{$ui("Northern-winter solstice")}</option>
-                <option value="freeze">{$ui("Freeze")}</option>
-                <option value="wind">{$ui("Prevailing wind")}</option>
-                <option value="wind-nh-summer">{$ui("Northern-summer wind")}</option>
-                <option value="wind-nh-winter">{$ui("Northern-winter wind")}</option>
-                <option value="precipitation">{$ui("Annual rainfall")}</option>
-                <option value="precipitation-nh-summer">{$ui("Northern-summer rainfall")}</option>
-                <option value="precipitation-nh-winter">{$ui("Northern-winter rainfall")}</option>
-                <option value="humidity">{$ui("Humidity")}</option>
-                <option value="aridity">{$ui("Aridity")}</option>
-                <option value="biome">{$ui("Biome")}</option>
-                <option value="storm">{$ui("Storm genesis")}</option>
-                <option value="storm-track">{$ui("Storm tracks")}</option>
+              >{$ui("Map name")}<input
+                bind:this={nameField}
+                bind:value={name}
+                disabled={creating || !!unresolved}
+                maxlength="120"
+                required /></label>
+            <p class="physical-hint">
+              {$ui("This world’s physical base will be fixed. You can edit places, borders and other layers later.")}
+            </p>
+          </section>
+          <dl class="review-details">
+            {#each Object.entries(reviewDetails(candidate.input)) as [label, value]}
+              <dt>{$ui(label)}</dt>
+              <dd>{value}</dd>
+            {/each}
+          </dl>
+        </aside>
+      {/if}
+      <aside class="setup" hidden={reviewing || expanded} aria-label={$ui("World setup")}>
+        <div class="switcher" role="group" aria-label={$ui("World settings")}>
+          {#each panels as item}
+            {@const Icon = item.icon}
+            {@const issue = item.title === "World" ? worldError : planetError}
+            <button type="button" aria-pressed={panel === item.title} onclick={() => (panel = item.title)}>
+              {#if issue}<CircleAlert size={15} aria-label={$ui("Needs attention")} />{:else}<Icon
+                  size={15}
+                  aria-hidden="true" />{/if}
+              {$ui(item.title)}
+            </button>
+          {/each}
+        </div>
+        <section class="setup-panel world" hidden={panel !== "World"} bind:this={worldPanel} aria-label={$ui("World")}>
+          <div class="world-field">
+            <label class="physical-field"
+              >{$ui("World preset")}<select bind:value={worldPreset} disabled={busy}>
+                {#each WORLD_PRESETS as preset}
+                  <option value={preset}>{$ui(presetLabel(preset))}</option>
+                {/each}
               </select></label>
-            <div class="physical-check-row">
-              <label class="physical-check"
-                ><input
-                  type="checkbox"
-                  checked={layers.find((layer) => layer.id === "winds")?.defaultVisible ?? false}
-                  disabled={busy}
-                  onchange={(event) => {
-                    const next = event.currentTarget.checked;
-                    layers = layers.map((layer) => (layer.id === "winds" ? { ...layer, defaultVisible: next } : layer));
-                    rebuildRaster(hydrology);
-                  }} /> {$ui("Winds")}</label>
-              <label class="physical-check"
-                ><input
-                  type="checkbox"
-                  checked={layers.find((layer) => layer.id === "currents")?.defaultVisible ?? false}
-                  disabled={busy}
-                  onchange={(event) => {
-                    const next = event.currentTarget.checked;
-                    layers = layers.map((layer) =>
-                      layer.id === "currents" ? { ...layer, defaultVisible: next } : layer,
-                    );
-                    rebuildRaster(hydrology);
-                  }} /> {$ui("Currents")}</label>
-            </div>
-            {#if climateStats().length > 0}
-              <dl class="physical-stat-grid">
-                {#each climateStats() as stat}
-                  <div class="physical-stat">
-                    <dt>{stat.label}</dt>
-                    <dd>{stat.value}</dd>
-                  </div>
-                {/each}
-              </dl>
-            {/if}
-            {#if climateOverlayHint()}
-              <p class="physical-hint">{climateOverlayHint()}</p>
-            {/if}
-            {#if climateOverlay === "biome" && climate.biomeLegend}
-              <p class="physical-planet-readout physical-biome-legend">
-                {#each climate.biomeLegend.filter((entry) => entry.id !== 0) as entry}
-                  <span
-                    ><span
-                      class="physical-biome-swatch"
-                      style={`background: rgb(${entry.fill[0]}, ${entry.fill[1]}, ${entry.fill[2]})`}></span
-                    >{$ui(entry.name)}</span>
-                {/each}
-              </p>
-            {/if}
-            <details class="physical-details">
-              <summary>{$ui("Full climate summary")}</summary>
-              <p class="physical-planet-readout">{climateSummary()}</p>
-            </details>
-          {:else}
-            <p class="physical-hint">{$ui("Generate a world to unlock temperature, rainfall, biome, and storm views.")}</p>
+            <p class="physical-hint">{worldPresetHint(worldPreset)}</p>
+          </div>
+          {#if worldPreset === "custom"}
+            <label class="physical-field"
+              >{$ui("Land fraction target (%)")}
+              <input
+                type="number"
+                bind:value={landFractionPercent}
+                disabled={busy}
+                min="5"
+                max="95"
+                step="0.0001"
+                required
+                aria-invalid={!!landError}
+                aria-describedby={uid + "land"} />
+              <span id={uid + "land"} class:field-error={!!landError} class="physical-hint"
+                >{landError ? $ui(landError) : $ui("Choose a target from 5% to 95%.")}</span>
+            </label>
           {/if}
-        </section>
-        <section class="physical-section" aria-labelledby="physical-planet-details-heading">
-          <h2 id="physical-planet-details-heading">{$ui("Planet details")}</h2>
-          <button
-            class="quiet-button physical-details-toggle"
-            type="button"
-            onclick={() => (advancedPlanet = !advancedPlanet)}
-            disabled={busy}
-            aria-expanded={advancedPlanet}>{advancedPlanet ? $ui("Hide planet details") : $ui("Planet details")}</button>
-          {#if advancedPlanet}
-            <div class="physical-planet-panel">
-              <p class="physical-planet-readout"> {$ui("Stored with the world. These settings now drive temperature, seasons, prevailing winds, and surface currents. Figures are generated world physics, not a precise scientific prediction.")} </p>
-              <label
-                >{$ui("Seasons (tilt)")} <input
-                  type="range"
+          <label class="physical-field"
+            >{$ui("Resolution")}<select bind:value={resolution} disabled={busy}>
+              <option value="512">{$ui("Standard · 512")}</option>
+              <option value="1024">{$ui("Detailed · 1024")}</option>
+            </select></label>
+          <div class="world-field">
+            <div class="seed-row">
+              <label class="physical-field"
+                >{$ui("Seed")}<input
+                  type="number"
+                  bind:this={seedInput}
+                  bind:value={seed}
+                  disabled={busy}
                   min="0"
-                  max="90"
-                  step="1"
-                  disabled={busy}
-                  value={Math.round(planetary.axialTiltMilliDeg / 1000)}
-                  oninput={(event) => patchPlanetaryNumber(event, (value) => ({ axialTiltMilliDeg: value * 1000 }))} />
-                <span>{Math.round(planetary.axialTiltMilliDeg / 1000)}°</span>
-              </label>
-              <label
-                >{$ui("Hours in a day")} <input
-                  type="number"
-                  min="1"
-                  max="2160"
-                  step="1"
-                  disabled={busy}
-                  value={Math.round(planetary.rotationPeriodSeconds / 3600)}
-                  oninput={(event) =>
-                    patchPlanetaryNumber(event, (value) => ({ rotationPeriodSeconds: Math.max(1, value) * 3600 }))} />
-              </label>
-              <label
-                >{$ui("Year length (Earth days)")} <input
-                  type="number"
-                  min="4"
-                  max="200000"
-                  step="1"
-                  disabled={busy}
-                  value={yearDays == null ? "" : Math.round(yearDays)}
-                  oninput={(event) => setYearLengthDays(numberFromEvent(event))} />
-              </label>
-              <p class="physical-planet-readout">
-                {#if yearLengthError}
-                  {$nativeErrorText(yearLengthError)}
-                {:else if planetError}
-                  {$nativeErrorText(planetError)}
-                {:else if yearDays != null && localDaysInYear != null && sunlight != null && gravityG != null} {$ui("About {0} Earth days / {1} local days · about {2}x sunlight · about {3} g. Year length sets orbital distance from the star's mass.", Math.round(yearDays), Math.round(localDaysInYear), (
-                    sunlight / 1_000_000
-                  ).toFixed(1), (gravityG / 1000).toFixed(1))} {:else} {$ui("Enter supported planetary values to see approximate year, sunlight, and gravity.")} {/if}
-              </p>
-              <details class="physical-planet-advanced">
-                <summary>{$ui("Advanced")}</summary>
-                <div class="physical-planet-advanced-grid">
-                  <label
-                    >{$ui("Star brightness")} <input
-                      type="number"
-                      min="0.01"
-                      max="100"
-                      step="0.01"
-                      disabled={busy}
-                      value={planetary.starLuminosityPpm / 1_000_000}
-                      oninput={(event) =>
-                        patchPlanetaryNumber(event, (value) => ({
-                          starLuminosityPpm: Math.round(value * 1_000_000),
-                        }))} />
-                  </label>
-                  <label
-                    >{$ui("Distance (AU)")} <input
-                      type="number"
-                      min="0.05"
-                      max="50"
-                      step="0.01"
-                      disabled={busy}
-                      value={planetary.semiMajorAxisMilliAu / 1_000_000}
-                      oninput={(event) =>
-                        patchPlanetaryNumber(event, (value) => ({
-                          semiMajorAxisMilliAu: Math.round(value * 1_000_000),
-                        }))} />
-                  </label>
-                  <label
-                    >{$ui("Star mass")} <input
-                      type="number"
-                      min="0.08"
-                      max="8"
-                      step="0.01"
-                      disabled={busy}
-                      value={planetary.starMassPpm / 1_000_000}
-                      oninput={(event) =>
-                        patchPlanetaryNumber(event, (value) => ({ starMassPpm: Math.round(value * 1_000_000) }))} />
-                  </label>
-                  <label
-                    >{$ui("Orbit stretch")} <input
-                      type="number"
-                      min="0"
-                      max="0.8"
-                      step="0.01"
-                      disabled={busy}
-                      value={planetary.eccentricityPpm / 1_000_000}
-                      oninput={(event) =>
-                        patchPlanetaryNumber(event, (value) => ({ eccentricityPpm: Math.round(value * 1_000_000) }))} />
-                  </label>
-                  <label
-                    >{$ui("Retained heat (°C)")} <input
-                      type="number"
-                      min="-50"
-                      max="50"
-                      step="1"
-                      disabled={busy}
-                      value={planetary.retainedHeatCentiC / 100}
-                      oninput={(event) =>
-                        patchPlanetaryNumber(event, (value) => ({ retainedHeatCentiC: Math.round(value * 100) }))} />
-                  </label>
-                  <label
-                    >{$ui("Reflectivity")} <input
-                      type="number"
-                      min="0.05"
-                      max="0.8"
-                      step="0.01"
-                      disabled={busy}
-                      value={planetary.bondAlbedoPpm / 1_000_000}
-                      oninput={(event) =>
-                        patchPlanetaryNumber(event, (value) => ({ bondAlbedoPpm: Math.round(value * 1_000_000) }))} />
-                  </label>
-                  <label
-                    >{$ui("Planet size (Earth radii)")} <input
-                      type="number"
-                      min="0.05"
-                      max="10"
-                      step="0.05"
-                      disabled={busy}
-                      value={planetary.radiusMetres / EARTH_RADIUS_METRES}
-                      oninput={(event) =>
-                        patchPlanetaryNumber(event, (value) => ({
-                          radiusMetres: Math.max(1, Math.round(value * EARTH_RADIUS_METRES)),
-                        }))} />
-                  </label>
-                  <label
-                    >{$ui("Density (kg/m³)")} <input
-                      type="number"
-                      min="1000"
-                      max="12000"
-                      step="10"
-                      disabled={busy}
-                      value={planetary.meanDensityKgM3}
-                      oninput={(event) => patchPlanetaryNumber(event, (value) => ({ meanDensityKgM3: value }))} />
-                  </label>
-                </div>
-              </details>
+                  max="4294967295"
+                  required
+                  aria-invalid={!!seedError}
+                  aria-describedby={uid + "seed"}
+                  oninput={() => (copied = null)} /></label>
+              <button
+                class="quiet-button"
+                type="button"
+                aria-label={$ui("Copy seed")}
+                title={$ui("Copy seed")}
+                disabled={busy || !!seedError}
+                onclick={copySeed}><Copy size={16} /></button>
             </div>
-          {/if}
+            <p class="physical-hint" id={uid + "seed"} class:field-error={!!seedError} aria-live="polite">
+              {seedError ||
+                (copied && copied.seed === seed
+                  ? copied.message
+                  : "Use the same seed and settings to reproduce a world.")}
+            </p>
+          </div>
+        </section>
+        <section class="setup-panel" hidden={panel !== "Planet"} aria-label={$ui("Planet")}>
+          <MapperPlanet
+            bind:this={planetPanel}
+            bind:draft={planet}
+            original={candidate?.input.settings.planetary}
+            {busy} />
         </section>
       </aside>
+      {#if !reviewing}
+        <div class="physical-map-actions">
+          {#if running}
+            <button class="quiet-button" type="button" onclick={cancelGeneration}>{$ui("Cancel generation")}</button>
+          {:else}
+            {#if invalid}<button class="issue" type="button" onclick={showErrorField}
+                ><CircleAlert size={15} />{!worldError && planet.replacement
+                  ? planetError
+                  : $ui("Check {0}", invalid.toLowerCase())}
+                <ArrowRight size={14} /></button
+              >{/if}
+            {#if candidate && (changes.length || invalid)}
+              <button type="button" class="quiet-button" onclick={restore}>{$ui("Restore settings")}</button>
+            {/if}
+            <button class="primary-button" type="button" onclick={generate} disabled={!!invalid || busy}>
+              {#if !candidate}{$ui("Generate preview")}{:else if changes.length || invalid}{$ui("Update preview")}{:else if expired}{$ui("Regenerate preview")}{:else}<Dices size={17} aria-hidden="true" /> {$ui("Reroll")}{/if}
+            </button>
+            <span class="physical-hint"
+              >{candidate && !changes.length && !expired && !invalid
+                ? $ui("New seed, same settings")
+                : $ui("Nothing is saved until you create a map")}</span>
+          {/if}
+        </div>
+      {/if}
       <div class="physical-main">
         <div class="physical-statusbar" role="status">
-          {#if busy}
+          {#if candidate}
             <span class="physical-status-progress"
-              >{$ui(status?.stage ?? "Starting")}…{#if status && status.total > 0}
-                {status.completed} / {status.total}{/if}</span>
-          {:else if status?.state === "completed"}
-            <span class="physical-status-progress"
-              >{$ui("Seed {0} · {1} terrain · {2} features", seed, evolutionPreset, preview.features.length)}</span>
-          {:else}
-            <span class="physical-status-progress">{$ui("Choose a seed and planet, then generate.")}</span>
+              >{$ui("Seed {0} · {1} · {2}", candidate.input.seed, $ui(presetLabel(candidate.input.settings.preset)), candidate.input.settings
+                .resolution)}</span>
+            {#if candidate.actualLandFractionPpm != null}
+              <span class="coverage"
+                >{$ui("Land {0}%", Number(
+                  (candidate.actualLandFractionPpm / 10000).toFixed(2),
+                ))}{#if candidate.input.settings.preset === "custom"}
+                  {$ui(" · Target {0}%", candidate.input.settings.targetLandFractionPpm / 10000)}{/if}</span>
+            {/if}
+            {#if expired}<strong>{$ui("Preview expired. Regenerate to review.")}</strong>{/if}
+            {#if changes.length}<strong>{$ui("Previous preview · Changed {0}", changes.join(", "))}</strong>
+            {:else if invalid}<strong>{$ui("Previous preview · {0}", $ui(invalid))}</strong>{/if}
+          {:else if !running}
+            <span class="physical-status-progress">{$ui("Choose your settings and generate a preview.")}</span>
+          {/if}
+          {#if running}
+            <div class="physical-map-stage">
+              <strong>{$ui(status?.state === "completed" ? "Preparing preview" : (status?.stage ?? "Starting"))}…</strong>
+              {#if status && status.state !== "completed" && status.total > 0}<span
+                  >{status.completed} / {status.total}</span
+                >{/if}
+            </div>
+          {/if}
+          {#if notice}<p class="map-reconcile-notice" role="alert">{notice}</p>{/if}
+          {#if rendererError}
+            <p class="map-reconcile-notice" role="alert">{rendererError}</p>
+            {#if products}<button
+                type="button"
+                class="quiet-button"
+                disabled={busy}
+                onclick={() => changeDisplay(display)}>{$ui("Redraw preview")}</button
+              >{/if}
           {/if}
           <div class="physical-map-help-anchor">
             {#if helpOpen}
@@ -947,7 +630,7 @@ onMount(() => {
               class:unread={!helpSeen}
               aria-expanded={helpOpen}
               aria-controls="physical-map-help-panel"
-              aria-label={$ui("About this preview")}
+              aria-label={$ui("About this world")}
               onclick={toggleHelp}>?</button>
             {#if helpOpen}
               <div
@@ -956,66 +639,46 @@ onMount(() => {
                 role="dialog"
                 aria-labelledby="physical-map-help-title"
                 aria-modal="false">
-                <strong id="physical-map-help-title">{$ui("About this preview")}</strong>
-                <p> {$ui("This low-resolution view locks the world’s physical shape—coasts, elevation, climate, ice, and rivers. Pan and zoom to explore before you accept.")} </p>
-                <p class="physical-map-help-note"> {$ui("The accepted map is a separate high-resolution render with much more detail. You can’t edit the base world directly; copy any region into an editable layer to change it. Planet settings drive temperature and seasons; results are generated world physics, not precise scientific prediction.")} </p>
+                <strong id="physical-map-help-title">{$ui("About this world")}</strong>
+                <p>
+                  {$ui("This view is the generated world at the chosen resolution. Creating a map saves these coasts, elevation, climate, ice, rivers, and hazards as the map’s physical shape. Pan and zoom to explore before creating a map.")}
+                </p>
+                <p class="physical-map-help-note">
+                  {$ui("You can’t edit the base world directly; copy any region into an editable layer to change it. Planet settings drive temperature and seasons; results are generated world physics, not precise scientific prediction.")}
+                </p>
                 <button type="button" class="physical-map-help-dismiss" onclick={closeHelp}>{$ui("Got it")}</button>
               </div>
             {/if}
           </div>
         </div>
-        {#if notice}<p class="map-reconcile-notice" role="alert">{notice}</p>{/if}
-        {#if climate}
-          <p class="physical-inspector">
-            {climateSample || $ui("Click the map to inspect rainfall, humidity, aridity, biome, and storms at a cell.")}
-          </p>
+        <PhysicalWorldView
+          {raster}
+          {products}
+          {display}
+          {busy}
+          focused={focused && !helpOpen}
+          {reviewing}
+          seed={candidate?.input.seed}
+          bind:expanded
+          bind:point
+          ondisplay={changeDisplay}
+          onPreviewRendered={previewRendered}
+          onerror={(error) => (rendererError = error)} />
+        {#if reviewing}
+          <div class="review-actions">
+            <button type="button" class="quiet-button" onclick={backToPreview} disabled={creating || !!unresolved}
+              >{$ui("Back to preview")}</button>
+            <button
+              type="button"
+              class="primary-button"
+              onclick={accept}
+              disabled={busy || (!unresolved && (!canReview || !name.trim()))}>
+              {creating ? $ui("Creating map…") : unresolved ? $ui("Check creation") : $ui("Create map")}
+            </button>
+          </div>
         {/if}
-        <div class="native-vector-map">
-          <PhysicalWorldView
-            collection={preview}
-            {layers}
-            {raster}
-            showRaster
-            pickArmed={Boolean(climate)}
-            onMapPick={inspectClimate} />
-          {#if busy}
-            <div class="physical-map-stage" role="status">
-              <strong>{$ui(status?.stage ?? "Starting")}…</strong>
-              {#if status && status.total > 0}<span>{status.completed} / {status.total}</span>{/if}
-              <span class="physical-stage-hint">{$ui("You can cancel; nothing is saved until you accept.")}</span>
-            </div>
-          {:else if preview.features.length === 0 && !raster}
-            <div class="physical-map-empty-hint">
-              <p> {$ui("No preview yet. Choose a seed and planet, then generate the world.")} </p>
-            </div>
-          {/if}
-        </div>
       </div>
     </div>
-    <footer class="physical-map-actions">
-      <span class="physical-actions-status" role="status">
-        {#if status?.state === "completed"}{$ui("Preview ready — review, reroll, or accept.")}{:else if busy}{$ui("Generating…")}{:else}{$ui("Not generated yet.")}{/if}
-      </span>
-      {#if status?.state === "completed"}
-        <button
-          class="primary-button"
-          type="button"
-          onclick={() => void accept()}
-          disabled={busy}
-          title={$ui("Save this world as a new map")}>{$ui("Accept world")}</button>
-        <button
-          class="quiet-button"
-          type="button"
-          onclick={() => void generate()}
-          disabled={busy}
-          title={$ui("Generate another world with the current settings")}>{$ui("Reroll")}</button>
-      {:else if busy}
-        <button class="quiet-button" type="button" onclick={() => void cancel()}>{$ui("Cancel generation")}</button>
-      {:else}
-        <button class="primary-button" type="button" onclick={() => void generate()}>{$ui("Generate world")}</button>
-        <button class="quiet-button" type="button" onclick={() => oncancel?.()}>{$ui("Back")}</button>
-      {/if}
-    </footer>
   </section>
 {/if}
 
@@ -1029,16 +692,173 @@ onMount(() => {
   color: #f7f0e5;
 }
 
-.physical-map-actions {
+.setup {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  background: #ffffff03;
+  color-scheme: dark;
+}
+.switcher {
+  display: flex;
+  flex: none;
+  box-shadow: inset 0 -1px #ffffff24;
+}
+.switcher button,
+.issue {
   display: flex;
   align-items: center;
-  gap: 0.75rem;
-  padding: 0.9rem 1rem;
+  justify-content: center;
+  gap: 0.35rem;
+  padding: 0.9rem 0.15rem;
+  cursor: pointer;
+  background: none;
+  color: #c2ccd5;
+  border: none;
+  font: inherit;
+  font-size: 0.8rem;
+  font-weight: 550;
 }
-
+.switcher button {
+  flex: 1;
+}
+.switcher button[aria-pressed="true"] {
+  color: #f0ce91;
+  box-shadow: inset 0 -2px #d5b372;
+  background: #d5b3720a;
+}
+.switcher button:hover,
+.issue:hover {
+  background: #ffffff0a;
+}
+.switcher button:focus-visible,
+.issue:focus-visible,
+.setup :is(select, input):focus-visible {
+  outline: 2px solid #e2c187;
+  outline-offset: -2px;
+}
+.setup-panel {
+  overflow: auto;
+  padding: 1rem;
+  min-height: 0;
+}
+.setup-panel.world {
+  display: flex;
+  flex-direction: column;
+  gap: 1.1rem;
+}
+.world-field {
+  display: grid;
+  gap: 0.4rem;
+}
+.world .physical-field {
+  font-size: 0.84rem;
+  font-weight: 500;
+  gap: 0.45rem;
+}
+.world .physical-field :is(input, select) {
+  box-sizing: border-box;
+  font-weight: 400;
+  padding: 0.55rem;
+}
+.seed-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  gap: 0.4rem;
+}
+.physical-map-editor .seed-row button {
+  display: grid;
+  place-items: center;
+  padding: 0.55rem 0.65rem;
+  min-height: 2.25rem;
+}
+.seed-row input {
+  font-variant-numeric: tabular-nums;
+}
+.setup .field-error,
+.issue,
+.switcher :global(svg[aria-label]) {
+  color: #ffb4a5;
+}
+.setup input[aria-invalid="true"] {
+  border-color: #ffb4a5;
+}
+.issue {
+  padding: 0.3rem;
+}
+.coverage {
+  font-variant-numeric: tabular-nums;
+}
+.setup[hidden],
+.setup-panel[hidden] {
+  display: none;
+}
+.physical-sidebar.reviewing {
+  grid-row: 1 / -1;
+}
+.physical-map-actions,
+.review-actions {
+  padding: 0.9rem 1rem;
+  border-top: 1px solid rgb(255 255 255 / 12%);
+  display: grid;
+  gap: 0.5rem;
+}
+.physical-map-actions {
+  text-align: center;
+  grid-row: 2;
+  grid-column: 1;
+}
+.review-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+}
+.review-button,
+.physical-map-actions .primary-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+}
+.review-button {
+  padding: 0.55rem 0.9rem;
+  background: var(--theme-surface-bg, #fff);
+  border: 1px solid var(--theme-neutral-border-strong, #b9c4ba);
+  color: var(--theme-neutral-text, #252b26);
+  border-radius: 0.45rem;
+  font: inherit;
+  font-weight: 600;
+  font-size: 0.8rem;
+  cursor: pointer;
+}
+.review-button:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+.review-button:enabled:hover {
+  background: var(--theme-success-bg, #e4ece4);
+}
+.review-details {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 0.7rem 0.5rem;
+  margin: 0;
+  font-size: 0.78rem;
+}
+.review-details dt {
+  color: #d9d0c3;
+}
+.review-details dd {
+  margin: 0;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
 .physical-layout {
   display: grid;
-  grid-template-columns: 21rem minmax(0, 1fr);
+  grid-template-columns: min(21rem, 43%) minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr) auto;
   min-height: 0;
   flex: 1;
 }
@@ -1050,7 +870,6 @@ onMount(() => {
   min-height: 0;
   overflow-y: auto;
   padding: 0.9rem 1rem 1.1rem;
-  border-right: 1px solid rgb(255 255 255 / 12%);
   background: rgb(255 255 255 / 2%);
 }
 
@@ -1090,42 +909,20 @@ onMount(() => {
   width: 100%;
 }
 
-.physical-seed-row {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  gap: 0.5rem;
-  align-items: end;
-}
-
-.physical-seed-field {
-  min-width: 0;
-}
-
-.physical-seed-reroll {
-  white-space: nowrap;
-}
-
-.physical-details-toggle {
-  justify-self: start;
-}
-
-.physical-check-row {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.5rem 1rem;
-}
-
-.physical-check {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.4rem;
-  font-size: 0.78rem;
-}
-
-.physical-check input {
-  width: 1rem;
-  height: 1rem;
-  accent-color: #c9a96e;
+/* WebKit's native menu sizing otherwise ignores padding and minimum height. */
+.setup .setup-panel :global(select) {
+  appearance: none;
+  min-height: 2.25rem;
+  padding-right: 2rem;
+  cursor: pointer;
+  background-image:
+    linear-gradient(45deg, transparent 50%, currentColor 50%),
+    linear-gradient(135deg, currentColor 50%, transparent 50%);
+  background-position:
+    right 1rem center,
+    right 0.7rem center;
+  background-size: 0.3rem 0.3rem;
+  background-repeat: no-repeat;
 }
 
 .physical-hint {
@@ -1135,56 +932,10 @@ onMount(() => {
   line-height: 1.5;
 }
 
-.physical-stat-grid {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 0.45rem;
-  margin: 0;
-  padding: 0;
-}
-
-.physical-stat {
-  display: grid;
-  gap: 0.15rem;
-  padding: 0.45rem 0.5rem;
-  border: 1px solid rgb(255 255 255 / 10%);
-  border-radius: 0.45rem;
-  background: rgb(0 0 0 / 18%);
-}
-
-.physical-stat dt {
-  color: #c4b8a8;
-  font-size: 0.66rem;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-}
-
-.physical-stat dd {
-  margin: 0;
-  color: #f7f0e5;
-  font-size: 0.76rem;
-  font-weight: 600;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.physical-details {
-  border-top: 1px solid rgb(255 255 255 / 10%);
-  padding-top: 0.5rem;
-}
-
-.physical-details summary {
-  cursor: pointer;
-  font-size: 0.78rem;
-  color: #d9d0c3;
-}
-
-.physical-details p {
-  margin: 0.5rem 0 0;
-}
-
 .physical-main {
+  grid-row: 1 / -1;
+  grid-column: 2;
+  border-left: 1px solid rgb(255 255 255 / 12%);
   display: flex;
   flex-direction: column;
   min-width: 0;
@@ -1204,90 +955,6 @@ onMount(() => {
 
 .physical-status-progress {
   color: #d9d0c3;
-}
-
-.physical-inspector {
-  margin: 0;
-  padding: 0.55rem 1rem;
-  border-bottom: 1px solid rgb(255 255 255 / 8%);
-  color: #d9d0c3;
-  font-size: 0.76rem;
-  line-height: 1.5;
-}
-
-.physical-planet-panel {
-  display: grid;
-  gap: 0.65rem;
-  padding-top: 0.25rem;
-}
-
-.physical-planet-panel label {
-  display: grid;
-  grid-template-columns: minmax(7rem, 10rem) minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 0.6rem;
-  font-size: 0.78rem;
-}
-
-.physical-planet-panel input[type="range"] {
-  width: 100%;
-}
-
-.physical-planet-panel input[type="number"] {
-  border: 1px solid rgb(255 255 255 / 18%);
-  border-radius: 0.35rem;
-  background: rgb(255 255 255 / 7%);
-  color: inherit;
-  padding: 0.4rem 0.5rem;
-  width: 100%;
-  min-width: 0;
-}
-
-.physical-planet-readout {
-  margin: 0;
-  color: #d9d0c3;
-  font-size: 0.76rem;
-  line-height: 1.5;
-}
-
-.physical-biome-legend {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.45rem 0.75rem;
-  margin: 0;
-}
-
-.physical-biome-swatch {
-  display: inline-block;
-  width: 0.7rem;
-  height: 0.7rem;
-  margin-right: 0.3rem;
-  vertical-align: -0.1rem;
-  border: 1px solid rgb(255 255 255 / 20%);
-}
-
-.physical-planet-advanced {
-  border-top: 1px solid rgb(255 255 255 / 10%);
-  padding-top: 0.55rem;
-}
-
-.physical-planet-advanced summary {
-  cursor: pointer;
-  font-size: 0.78rem;
-  color: #d9d0c3;
-}
-
-.physical-planet-advanced-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr));
-  gap: 0.6rem;
-  margin-top: 0.6rem;
-}
-
-.physical-planet-advanced-grid label {
-  display: grid;
-  grid-template-columns: 1fr;
-  gap: 0.3rem;
 }
 
 .physical-map-editor .quiet-button,
@@ -1320,7 +987,7 @@ onMount(() => {
   border: 1px solid var(--theme-warning-border, #d4b57a);
   border-radius: 0.45rem;
   background: #c9a96e;
-  color: var(--brass-ink);
+  color: var(--brass-ink, #2f2619);
   font-weight: 700;
 }
 
@@ -1336,15 +1003,10 @@ onMount(() => {
 
 .physical-map-editor .map-reconcile-notice {
   margin: 0;
-  padding: 0.55rem 1rem;
-}
-
-.native-vector-map {
-  position: relative;
-  display: flex;
-  min-height: 360px;
-  min-width: 0;
-  flex: 1;
+  color: #ffb7a6;
+  overflow-wrap: anywhere;
+  overflow: auto;
+  max-height: 4.5rem;
 }
 
 .physical-map-help-anchor {
@@ -1471,82 +1133,26 @@ onMount(() => {
 }
 
 .physical-map-stage {
-  position: absolute;
-  z-index: 2;
-  inset: 0;
-  display: grid;
-  place-content: center;
-  justify-items: center;
-  gap: 0.35rem;
-  pointer-events: none;
-  background: rgb(13 27 42 / 42%);
-  color: #f7f0e5;
-  text-align: center;
+  display: flex;
+  gap: 0.5rem;
+  color: #edc58d;
 }
-
-.physical-map-stage strong {
-  font: 600 1.05rem/1.3 inherit;
+.physical-layout.expanded {
+  grid-template-columns: minmax(0, 1fr);
 }
-
-.physical-map-stage span {
-  color: #d9d0c3;
-  font-size: 0.8rem;
+.expanded .physical-main {
+  grid-column: 1;
+  grid-row: 1;
 }
-
-.physical-stage-hint {
-  font-size: 0.74rem !important;
-  color: #c4b8a8 !important;
-}
-
-.physical-map-empty-hint {
-  position: absolute;
-  inset: 0;
-  display: grid;
-  place-content: center;
-  pointer-events: none;
-  text-align: center;
-}
-
-.physical-map-empty-hint p {
-  margin: 0;
-  padding: 0.55rem 1rem;
-  border-radius: 0.45rem;
-  background: rgb(13 27 42 / 55%);
-  color: var(--theme-warning-text, #c9a96e);
-  font-size: 0.82rem;
-  line-height: 1.5;
-}
-
-.physical-map-actions {
-  justify-content: flex-end;
-  border-top: 1px solid rgb(255 255 255 / 12%);
+.expanded .physical-map-actions {
+  display: flex;
   flex-wrap: wrap;
+  align-items: center;
+  padding: 0.35rem 1rem;
 }
-
-.physical-actions-status {
-  margin-right: auto;
-  color: #d9d0c3;
-  font-size: 0.76rem;
-}
-
 @media (max-width: 960px) {
   .physical-layout {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  .physical-sidebar {
-    border-right: 0;
-    border-bottom: 1px solid rgb(255 255 255 / 12%);
-    max-height: none;
-    overflow: visible;
-  }
-
-  .physical-stat-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-
-  .native-vector-map {
-    min-height: 320px;
+    grid-template-columns: min(18rem, 43%) minmax(0, 1fr);
   }
 }
 </style>

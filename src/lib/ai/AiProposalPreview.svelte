@@ -6,6 +6,7 @@ let {
   streamText = "",
   progressMessage = "Generating proposal…",
   busy = false,
+  reviewing,
   cancelling = false,
   onCancel,
   onDiscard,
@@ -16,6 +17,7 @@ let {
   streamText?: string;
   progressMessage?: string;
   busy?: boolean;
+  reviewing: boolean;
   cancelling?: boolean;
   onCancel: () => void;
   onDiscard: () => void;
@@ -23,7 +25,7 @@ let {
 } = $props();
 </script>
 
-{#if busy || proposal}
+{#if busy || reviewing}
   <div class="ai-diff-grid" aria-label={$ui("AI proposal comparison")}>
     <section class="ai-diff-card ai-diff-original">
       <header class="ai-diff-card-header">

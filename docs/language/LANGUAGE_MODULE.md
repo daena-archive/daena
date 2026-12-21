@@ -328,6 +328,17 @@ A lexeme with only `meanings`, a top-level `example`, and a single `pronunciatio
 
 An author can document multiple senses and examples for a word, record alternate forms and pronunciations, tag and filter the lexicon, inspect homonyms, and round-trip a language's vocabulary through JSON without leaving the module.
 
+Sample and Morphology pickers show the first gloss and a short record ID
+to distinguish homonyms. Desktop JSON export opens a native Save dialog
+for the selected language and includes all pages regardless of list filters.
+
+Import checks every trimmed lemma before creating records. Empty spellings
+and spellings longer than 500 UTF-16 code units block the batch. The error
+shows the count and the first ten affected rows, numbered from one. If a
+paradigm or slot is unavailable locally, authors can cancel or import
+without the missing links. A detached pinned form keeps its authored text
+and can be linked to a local paradigm later.
+
 #### Required capabilities
 
 1. Structured senses with optional gloss, definition, usage notes, and multiple examples.
@@ -345,6 +356,9 @@ An author can document multiple senses and examples for a word, record alternate
 This family does not add separate sense, form, or example collections, parent-record IDs, spreadsheet editing, or specialist interchange formats.
 
 ### Phonology and orthography
+
+Saving or deleting a sound preserves pending phonology notes. The notes
+have their own Save action and discard prompt, even when collapsed.
 
 Language-owned record families beside `lexemes`:
 
@@ -1094,6 +1108,9 @@ Locative       Location
 
 ##### Add Case workflow
 
+A case preset is reusable immediately after removal. A configured inventory
+needs at least one case and each case needs a name and primary function.
+
 Start with common templates:
 
 - nominative;
@@ -1290,6 +1307,14 @@ A cell may optionally contain:
 - example.
 
 ##### Missing forms
+
+When adding a distinction to a populated table, confirm whether to carry
+the existing forms into its first value, such as Nominative for Case.
+Other new cells start blank. Cancel keeps the previous table. Removing
+a distinction retains a populated form where possible and asks before
+discarding competing values. Change dependent cells before removing
+their shared source. Shared forms need a source in the table and cannot
+refer back to themselves, even through another cell.
 
 Allow cells to be explicitly marked:
 

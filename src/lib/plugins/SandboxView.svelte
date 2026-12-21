@@ -3,6 +3,15 @@ import { nativeErrorText } from "$lib/i18n/native-errors.ts";
 import { ui } from "$lib/i18n/ui";
 import { onMount, tick } from "svelte";
 import { project } from "$lib/project/client";
+import {
+  createWebviewVisibility,
+  mountWithPlan,
+  runWebviewOperation,
+  teardownWebview,
+  webviewMountKey,
+  type WebviewMountPlan,
+  type WebviewInstanceRef,
+} from "$lib/plugins/webview-pool";
 
 let {
   pluginId,
@@ -14,6 +23,10 @@ let {
   entityId,
   moduleState,
   holdMount = false,
+  visible = true,
+  pooled = false,
+  prepareMount,
+  onmounted,
 }: {
   pluginId: string;
   instanceId: string;
@@ -29,6 +42,23 @@ let {
    * not create a webview for the wrong tab.
    */
   holdMount?: boolean;
+  visible?: boolean;
+  /**
+   * The shell keeps this instance alive in its webview pool. The mount then adopts a live webview with the same
+   * mount params instead of recreating it, and teardown suspends (hides) the instance instead of closing it. The
+   * shell unmounts it when its tab goes away. Unpooled views create fresh and close on teardown.
+   */
+  pooled?: boolean;
+  /**
+   * Called right before the host mount, with this instance and its mount key. `retain` names the instances that
+   * survive the mount; the host closes every other embedded webview. `reuse` (pooled views only) asks the host to
+   * adopt a live webview with these params; the shell sets it only for an instance its pool already knew with the
+   * same key, so a stale label left by a closed tab is never adopted. Without it, a pooled view retains itself
+   * alone and asks for no reuse, and an unpooled view retains nothing.
+   */
+  prepareMount?: (self: WebviewInstanceRef, mountKey: string) => WebviewMountPlan;
+  /** Pooled only. Called once the host mounted this instance, and says whether it adopted a live webview. */
+  onmounted?: (outcome: "reused" | "created", self: WebviewInstanceRef, mountKey: string) => void;
 } = $props();
 
 let releaseWaiters: Array<() => void> = [];
@@ -47,6 +77,15 @@ function mountReleased(): Promise<void> {
 
 let container = $state<HTMLElement | null>(null);
 let hostMounted = $state(false);
+// Native mounts start hidden. Only this attachment can reveal its child once its own bounds are installed.
+const visibility = createWebviewVisibility(
+  syncBounds,
+  (reveal) => project.setPluginWebviewVisible(pluginId, instanceId, reveal),
+  (message) => (error = message),
+);
+$effect(() => {
+  if (hostMounted) visibility.update(visible);
+});
 let resizeFrame: number | null = null;
 // Rounded bounds last sent to the host, so a re-sync that finds nothing moved skips the IPC call.
 let lastBoundsKey: string | null = null;
@@ -75,16 +114,19 @@ function scheduleResize() {
   if (!hostMounted || resizeFrame !== null) return;
   resizeFrame = window.requestAnimationFrame(() => {
     resizeFrame = null;
-    const bounds = currentBounds();
-    if (!bounds) return;
-    const key = boundsKey(bounds);
-    if (key === lastBoundsKey) return;
-    lastBoundsKey = key;
-    void project.resizePluginWebview(pluginId, instanceId, bounds).catch((cause) => {
-      lastBoundsKey = null;
-      error = cause instanceof Error ? cause.message : String(cause);
-    });
+    visibility.resize();
   });
+}
+
+async function syncBounds() {
+  const bounds = currentBounds();
+  if (!bounds) throw new Error("sandbox view container is unavailable");
+  const key = boundsKey(bounds);
+  if (key === lastBoundsKey) return;
+  // A partial native failure may already have moved the child.
+  lastBoundsKey = null;
+  await project.resizePluginWebview(pluginId, instanceId, bounds);
+  lastBoundsKey = key;
 }
 
 /**
@@ -104,7 +146,9 @@ onMount(() => {
   // cleanup runs. Closing every webview of this plugin would close that newer instance.
   const mountedPluginId = pluginId;
   const mountedInstanceId = instanceId;
+  const isPooled = pooled;
   let alive = true;
+  let submitted = false;
   const observer = new ResizeObserver(scheduleResize);
   observePositionSources(observer);
   window.addEventListener("resize", scheduleResize);
@@ -117,33 +161,52 @@ onMount(() => {
   });
 
   const mount = async () => {
+    // WebKit can pause frames while the window is hidden. Measure after the DOM
+    // flush and navigation release. The visibility controller rechecks before reveal.
     await tick();
-    await new Promise<void>((resolve) => window.requestAnimationFrame(() => resolve()));
-    await mountReleased();
-    if (!alive) return;
-    lastBoundsKey = null;
-    // Drop this instance's previous child so the mount query params
-    // (mapEntityId, linkId, entityId, state) load in a fresh document.
-    // The host mount closes every other embedded plugin webview.
-    await project.unmountPluginWebview(mountedPluginId, mountedInstanceId).catch(() => undefined);
-    if (!alive) return;
-    const bounds = currentBounds();
-    if (!bounds) throw new Error($ui("sandbox view container is unavailable"));
-    const serialisedState = moduleState ? JSON.stringify(moduleState) : undefined;
-    await project.mountPluginWebview(
-      mountedPluginId,
-      mountedInstanceId,
-      viewId,
-      bounds,
-      mapEntityId,
-      linkId,
-      entityId,
-      serialisedState,
-    );
-    if (alive) {
-      hostMounted = true;
-      lastBoundsKey = boundsKey(bounds);
-      scheduleResize();
+    while (alive && !submitted) {
+      await mountReleased();
+      await runWebviewOperation(async () => {
+        if (!alive || holdMount) return;
+        lastBoundsKey = null;
+        // With reuse=false the native mount itself replaces the previous document.
+        const bounds = currentBounds();
+        if (!bounds) throw new Error($ui("sandbox view container is unavailable"));
+        const serialisedState = moduleState ? JSON.stringify(moduleState) : undefined;
+        const self = { pluginId: mountedPluginId, instanceId: mountedInstanceId };
+        const mountKey = webviewMountKey(mountedPluginId, {
+          viewId,
+          mapEntityId,
+          linkId,
+          entityId,
+          moduleState: serialisedState,
+        });
+        // A pooled view keeps its own webview when the host still has one with these params. The host closes every
+        // embedded webview that is not in `retain`.
+        const plan = prepareMount?.(self, mountKey);
+        const reuse = isPooled && (plan?.reuse ?? false);
+        const keep = plan?.retain ?? (isPooled ? [self] : []);
+        submitted = true;
+        const outcome = await mountWithPlan(plan, () =>
+          project.mountPluginWebview(
+            mountedPluginId,
+            mountedInstanceId,
+            viewId,
+            bounds,
+            mapEntityId,
+            linkId,
+            entityId,
+            serialisedState,
+            reuse,
+            keep,
+          ),
+        );
+        if (!alive) return;
+        hostMounted = true;
+        lastBoundsKey = boundsKey(bounds);
+        scheduleResize();
+        if (isPooled) onmounted?.(outcome, self, mountKey);
+      });
     }
   };
   void mount().catch((cause) => {
@@ -152,20 +215,39 @@ onMount(() => {
 
   return () => {
     alive = false;
+    for (const release of releaseWaiters.splice(0)) release();
     hostMounted = false;
+    visibility.dispose();
     observer.disconnect();
     window.removeEventListener("resize", scheduleResize);
     window.visualViewport?.removeEventListener("resize", scheduleResize);
     window.removeEventListener("scroll", scheduleResize, { capture: true });
     if (resizeFrame !== null) window.cancelAnimationFrame(resizeFrame);
-    void project.unmountPluginWebview(mountedPluginId, mountedInstanceId);
+    // A pooled instance stays alive, hidden. The shell unmounts it when its tab closes; this view only suspends,
+    // so it cannot bring a closed tab's instance back.
+    if (submitted)
+      void runWebviewOperation(() =>
+        teardownWebview(
+          () =>
+            isPooled
+              ? project.suspendPluginWebview(mountedPluginId, mountedInstanceId)
+              : project.unmountPluginWebview(mountedPluginId, mountedInstanceId),
+          () => project.setPluginWebviewVisible(mountedPluginId, mountedInstanceId, false),
+          () => project.unmountPluginWebview(mountedPluginId, mountedInstanceId),
+        ),
+      ).catch((cause) => console.error("Could not detach plugin webview", cause));
   };
 });
 </script>
 
 <section class="sandbox-view-shell" aria-label={title}>
-  <div bind:this={container} class="sandbox-view-container" aria-busy={!hostMounted}>
-    {#if error}<p class="sandbox-view-error">{$nativeErrorText(error)}</p>{:else if !hostMounted}<p class="sandbox-view-loading"> {$ui("Loading plugin view…")} </p>{/if}
+  <div
+    bind:this={container}
+    class="sandbox-view-container"
+    data-plugin-id={pluginId}
+    data-instance-id={instanceId}
+    aria-busy={!hostMounted}>
+    {#if error}<p class="sandbox-view-error">{$nativeErrorText(error)}</p>{:else if !hostMounted}<p class="sandbox-view-loading">{$ui("Loading plugin view…")}</p>{/if}
   </div>
 </section>
 

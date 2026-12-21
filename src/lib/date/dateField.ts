@@ -1,6 +1,7 @@
 import { GREGORIAN_CALENDAR_ID, parseCalendarDate, serializeCalendarDate, type CalendarDate } from "../date.ts";
 import {
   calendarDateToParts,
+  daysInCalendarMonth,
   partsToCalendarDate,
   type CalendarDefinition,
 } from "../../../packages/modules/timeline/src/calendar.ts";
@@ -25,6 +26,13 @@ export function patchCalendarDate(
   if (!currentParts && patch.year === undefined) return null;
 
   const nextParts: Record<string, unknown> = { ...currentParts, ...patch };
+  if (calendar && !calendar.allowNegativeYears && Number(nextParts.year) < (calendar.startingYear ?? 1)) return null;
+  if (nextParts.day !== undefined && nextParts.month === undefined && patch.precision !== "year") return null;
+  if (
+    ["hour", "minute", "second"].includes(patch.precision ?? "") &&
+    (nextParts.day === undefined || nextParts.month === undefined)
+  )
+    return null;
   if (patch.precision === undefined) {
     const hasMonth = nextParts.month !== undefined;
     const hasDay = nextParts.day !== undefined;
@@ -60,9 +68,18 @@ export function patchCalendarDate(
   }
   if (nextParts.year === undefined || !Number.isFinite(Number(nextParts.year))) return null;
 
+  if (nextParts.day !== undefined && nextParts.month !== undefined) {
+    const day = Number(nextParts.day);
+    if (
+      !Number.isInteger(day) ||
+      day < 1 ||
+      day > daysInCalendarMonth(calendar, Number(nextParts.year), Number(nextParts.month))
+    )
+      return null;
+  }
   const stored = partsToCalendarDate(nextParts as Parameters<typeof partsToCalendarDate>[0], calendar);
   stored.calendar = calId;
-  if (prev) {
+  if (prev && stored.precision !== "month" && stored.precision !== "year") {
     stored.hour = patch.hour ?? prev.hour;
     stored.minute = patch.minute ?? prev.minute;
     stored.second = patch.second ?? prev.second;
@@ -84,5 +101,5 @@ export function patchCalendarDate(
     else if (stored.minute !== undefined) stored.precision = "minute";
     else if (stored.hour !== undefined) stored.precision = "hour";
   }
-  return serializeCalendarDate(stored);
+  return serializeCalendarDate(stored) || null;
 }

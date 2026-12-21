@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import { stripTypeScriptTypes } from "node:module";
+import vm from "node:vm";
+import { historyShortcutForKey } from "../packages/modules/history-shortcuts.ts";
 import {
   DEFAULT_LANGUAGE_PANE,
   LANGUAGE_STATE_EVENT_TYPE,
@@ -11,6 +14,12 @@ import {
 } from "../packages/modules/language/src/plugin-protocol.ts";
 import { createBrokerEditorHost, SHARED_ASSET_READ_METHOD } from "../src/lib/editor/broker-host.ts";
 import fs from "node:fs";
+
+// Sticky grid headers must stay below the surrounding sticky action bar.
+assert.match(
+  fs.readFileSync("packages/modules/language/src/editor/parts/ParadigmGrid.svelte", "utf8"),
+  /\.grammar-paradigm\s*\{[^}]*isolation: isolate/,
+);
 
 // The webview raises the SDK's 256 KiB response limit, so large lexicons and long documents load.
 assert.match(
@@ -48,7 +57,38 @@ for (const pane of ["overview", "lexicon", "sounds", "writing", "grammar", "form
 assert.equal(isLanguagePane("guides"), false);
 assert.equal(isLanguagePane(undefined), false);
 
-// Host messages: only the two documented shapes are accepted.
+// The pane tab's key handler runs before the webview's bubbling history listener.
+{
+  const workspace = fs.readFileSync("packages/modules/language/src/LanguageWorkspace.svelte", "utf8");
+  const handler = workspace.match(/function roveTabs\([\s\S]*?\n\}/)[0];
+  const clicks = [];
+  const buttons = [0, 1, 2].map((i) => ({ focus() {}, click: () => clicks.push(i) }));
+  const context = { paneListEl: { querySelectorAll: () => buttons } };
+  vm.runInNewContext(stripTypeScriptTypes(handler), context);
+  const press = (key, altKey) => {
+    const event = {
+      key,
+      altKey,
+      defaultPrevented: false,
+      preventDefault() {
+        this.defaultPrevented = true;
+      },
+    };
+    context.roveTabs(event, 0);
+    return historyShortcutForKey(event);
+  };
+  assert.equal(press("ArrowLeft", true), "history-back");
+  assert.equal(press("ArrowRight", true), "history-forward");
+  assert.deepEqual(clicks, []);
+  for (const key of ["ArrowLeft", "ArrowRight", "Home", "End"]) assert.equal(press(key, false), null);
+  assert.deepEqual(clicks, [2, 1, 0, 2]);
+}
+
+// Final checks are silent only for an explicit flag.
+const finalCheck = { type: "language.can-leave", requestId: "r-final", finalCheck: true };
+assert.deepEqual(parseLanguageHostMessage(finalCheck), finalCheck);
+assert.equal(parseLanguageHostMessage({ ...finalCheck, finalCheck: "yes" }).finalCheck, undefined);
+
 assert.deepEqual(parseLanguageHostMessage({ type: "language.pane", pane: "sounds" }), {
   type: "language.pane",
   pane: "sounds",
@@ -63,6 +103,55 @@ assert.equal(parseLanguageHostMessage({ type: "language.can-leave" }), null);
 assert.equal(parseLanguageHostMessage({ type: "other.message", pane: "overview" }), null);
 assert.equal(parseLanguageHostMessage("language.pane"), null);
 assert.equal(parseLanguageHostMessage(null), null);
+
+// language.resume carries the language and the pane, and nothing else is accepted in their place.
+assert.deepEqual(parseLanguageHostMessage({ type: "language.resume", entityId: "e-1", pane: "lexicon" }), {
+  type: "language.resume",
+  entityId: "e-1",
+  pane: "lexicon",
+});
+assert.equal(parseLanguageHostMessage({ type: "language.resume", entityId: "", pane: "lexicon" }), null);
+assert.equal(parseLanguageHostMessage({ type: "language.resume", entityId: "e-1", pane: "bogus" }), null);
+assert.equal(parseLanguageHostMessage({ type: "language.resume", entityId: "e-1" }), null);
+assert.equal(parseLanguageHostMessage({ type: "language.resume", entityId: 7, pane: "overview" }), null);
+assert.equal(parseLanguageHostMessage({ type: "language.resume", entityId: "x".repeat(129), pane: "overview" }), null);
+
+// The webview handles it: the bridge subscribes, the workspace shows the pane, then reads the language again,
+// which makes the active pane load; Overview skips a reload for an unchanged language, so it has a refresh token.
+{
+  const main = fs.readFileSync("packages/modules/language/src/plugin-main.ts", "utf8");
+  assert.match(
+    main,
+    /onResume: \(handler\) =>[\s\S]*?parsed\?\.type === "language\.resume"\) handler\(parsed\.entityId, parsed\.pane\)/,
+  );
+  const workspace = fs.readFileSync("packages/modules/language/src/LanguageWorkspace.svelte", "utf8");
+  assert.match(workspace, /bridge\?\.onResume\(\(entityId, next\) => void resumeFromHost\(entityId, next\)\)/);
+  assert.match(workspace, /unsubscribeResume\?\.\(\)/, "the subscription is released with the workspace");
+  const resume = workspace.slice(
+    workspace.indexOf("async function resumeFromHost("),
+    workspace.indexOf("async function answerLeaveRequest("),
+  );
+  assert.match(resume, /resumeCount \+= 1;/);
+  assert.match(
+    resume,
+    /await showHostPane\(next\);\s*await loadLanguage\(entityId\);/,
+    "the pane, then the language is read again",
+  );
+  assert.match(workspace, /refreshToken=\{resumeCount\}/, "Overview is told to read again");
+  const overview = fs.readFileSync("packages/modules/language/src/panes/Overview.svelte", "utf8");
+  assert.match(overview, /refreshToken = 0/);
+  assert.match(overview, /overviewDirty \|\| overviewSaving/, "Overview keeps edits made before the resume");
+  assert.match(overview, /loadOverview\(\{ quiet: true \}\)/);
+  // Every other pane reloads when the language object is replaced, which loadLanguage does.
+  for (const pane of ["Lexicon", "Sounds", "Writing", "Grammar", "Forms", "Samples"]) {
+    const source = fs.readFileSync(`packages/modules/language/src/panes/${pane}.svelte`, "utf8");
+    assert.match(
+      source,
+      /if \(languageId === lastLoadedLanguage\) \{\s*untrack\(\(\) => void load\w+\(\)\);\s*return;/,
+      `${pane} reloads for an unchanged language id`,
+    );
+  }
+}
 
 // Pane reports derive from the workspace's module state.
 assert.deepEqual(paneStatePayload({ pane: "lexicon" }), { kind: "pane", pane: "lexicon" });

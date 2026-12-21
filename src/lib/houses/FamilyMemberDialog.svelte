@@ -142,7 +142,8 @@ async function performLink(candidate: EntitySummary, requestId: string) {
   }
   pendingRequestId = requestId;
   const sourceId = sourceIdFor(candidate);
-  const latest = (await context.entities.get(sourceId as UUID)) ?? candidate;
+  const [latest] = await context.entities.getMany([sourceId as UUID]);
+  if (!latest) throw new Error("The selected person is no longer available.");
   const relationship = await createFamilyRelationship(context, {
     role,
     currentId,
@@ -155,7 +156,7 @@ async function performLink(candidate: EntitySummary, requestId: string) {
     for (const coParentId of coParentIds) {
       if (!coParentId || coParentId === candidate.id) continue;
       try {
-        const coParent = await context.entities.get(coParentId as UUID);
+        const coParent = (await context.entities.getMany([coParentId as UUID]))[0];
         await createFamilyRelationship(context, {
           role: "child",
           currentId: coParentId,
@@ -261,7 +262,9 @@ $effect(() => {
         <button type="button" class="quiet-button" onclick={onClose}>{$ui("Done")}</button>
       </div>
     {:else if created && error}
-      <p class="error" role="alert"> {$ui("{0} was created, but the relationship was not saved.", created.name)} </p>
+      <p class="error" role="alert">
+        {$ui("{0} was created. The relationship could not be saved. {1}", created.name, $nativeErrorText(error))}
+      </p>
       <div class="actions">
         <button type="button" class="primary-button" disabled={saving} onclick={() => void retryLink()}
           >{$ui("Retry relationship")}</button>

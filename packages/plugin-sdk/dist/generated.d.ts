@@ -335,6 +335,7 @@ export interface PluginManifest {
     commands: Command[];
     dependencies: Record<string, Dependency>;
     enabledByDefault?: boolean;
+    enabledForNewProjects?: boolean;
     entrypoints: Entrypoints;
     events: Events;
     hostApi: string;
@@ -618,6 +619,13 @@ export interface EntityUpdatePayload {
     name?: string | null;
     type?: string | null;
 }
+export interface EntrySavePayload {
+    document?: DocumentSavePayload | null;
+    expectedRevision: string;
+    fields: FieldSetPayload[];
+    id: string;
+    name: string;
+}
 export interface EventTypePayload {
     type: string;
 }
@@ -840,6 +848,7 @@ export interface BrokerMethodPayloads {
     "entity.list": EntityListPayload;
     "entity.query": EntityQueryPayload;
     "entity.update": EntityUpdatePayload;
+    "entry.save": EntrySavePayload;
     "event.poll": EventTypePayload;
     "event.publish": EventPublishPayload;
     "event.subscribe": EventTypePayload;

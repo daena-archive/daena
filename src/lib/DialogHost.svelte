@@ -6,6 +6,8 @@ import { dialogState, resolveDialog } from "./dialogs.svelte";
 
 let promptInput = $state<HTMLInputElement | null>(null);
 let confirmButton = $state<HTMLButtonElement | null>(null);
+let cancelButton = $state<HTMLButtonElement | null>(null);
+let card = $state<HTMLDivElement | null>(null);
 let lastFocused: Element | null = null;
 
 $effect(() => {
@@ -15,6 +17,7 @@ $effect(() => {
   lastFocused = document.activeElement;
   const frame = window.requestAnimationFrame(() => {
     if (current.kind === "prompt") promptInput?.focus();
+    else if (current.kind === "save" || current.danger) cancelButton?.focus();
     else confirmButton?.focus();
   });
   return () => window.cancelAnimationFrame(frame);
@@ -25,7 +28,16 @@ $effect(() => {
   const onKey = (event: KeyboardEvent) => {
     if (event.key === "Escape") {
       event.preventDefault();
-      resolveDialog(null);
+      event.stopPropagation();
+      settle(null);
+    } else if (event.key === "Tab" && card) {
+      const items = card.querySelectorAll<HTMLElement>("button, input");
+      const first = items[0];
+      const last = items[items.length - 1];
+      if (document.activeElement === (event.shiftKey ? first : last)) {
+        event.preventDefault();
+        (event.shiftKey ? last : first).focus();
+      }
     }
   };
   window.addEventListener("keydown", onKey, true);
@@ -38,7 +50,9 @@ function settle(value: boolean | string | null) {
   const focused = lastFocused;
   lastFocused = null;
   window.requestAnimationFrame(() => {
-    if (focused instanceof HTMLElement && focused.isConnected) focused.focus();
+    // A completed action may already have focused the replacement row or heading.
+    if (document.activeElement === document.body && focused instanceof HTMLElement && focused.isConnected)
+      focused.focus();
   });
 }
 
@@ -52,6 +66,7 @@ function submitPrompt() {
   <!-- svelte-ignore a11y_click_events_have_key_events -->
   <div class="dialog-backdrop" role="presentation" onclick={() => settle(null)}>
     <div
+      bind:this={card}
       class="dialog-card"
       role="alertdialog"
       aria-modal="true"
@@ -87,7 +102,12 @@ function submitPrompt() {
           }} />
       {/if}
       <div class="dialog-actions">
-        <button type="button" class="dialog-cancel" onclick={() => settle(null)}>{$messages.dialog.cancel}</button>
+        {#if dialogState.current.kind === "save"}
+          <button type="button" class="dialog-cancel discard" onclick={() => settle("discard")}>{$ui("Discard")}</button>
+        {/if}
+        <button type="button" class="dialog-cancel" bind:this={cancelButton} onclick={() => settle(null)}>
+          {dialogState.current.kind === "confirm" ? $ui(dialogState.current.cancelLabel) : $messages.dialog.cancel}
+        </button>
         <button
           type="button"
           class:dialog-danger={dialogState.current.kind === "confirm" && dialogState.current.danger}
@@ -95,7 +115,7 @@ function submitPrompt() {
           bind:this={confirmButton}
           onclick={() => {
             if (dialogState.current?.kind === "prompt") submitPrompt();
-            else settle(true);
+            else settle(dialogState.current?.kind === "save" ? "save" : true);
           }}>
           {dialogState.current.confirmLabel}
         </button>
@@ -121,6 +141,7 @@ function submitPrompt() {
   border: 1px solid var(--theme-warning-border, #e3d9ca);
   border-radius: 14px;
   background: var(--surface);
+  color: var(--ink);
   box-shadow: 0 22px 70px rgba(37, 37, 31, 0.2);
   outline: none;
 }
@@ -176,6 +197,7 @@ function submitPrompt() {
 .dialog-actions {
   display: flex;
   justify-content: flex-end;
+  flex-wrap: wrap;
   gap: 7px;
   margin-top: 20px;
 }
@@ -190,7 +212,12 @@ function submitPrompt() {
 }
 .dialog-cancel {
   background: transparent;
-  color: var(--accent-dark);
+  color: var(--ink);
+}
+.dialog-cancel.discard {
+  margin-right: auto;
+  color: var(--danger);
+  border-color: var(--danger-line);
 }
 .dialog-cancel:hover {
   background: var(--surface-muted);

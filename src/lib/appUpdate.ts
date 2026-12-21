@@ -1,10 +1,11 @@
 import { invoke } from "@tauri-apps/api/core";
 import { en } from "./i18n/en.ts";
+import type { UpdateChannelPreference } from "./project/types";
+
+export type { UpdateChannelPreference };
 
 export const DOWNLOAD_PAGE = "https://github.com/daena-archive/daena/releases";
 export const UPDATE_CHANNEL_STORAGE_KEY = "daena-update-channel";
-
-export type UpdateChannelPreference = "auto" | "stable" | "beta" | "alpha";
 
 export type AppUpdateCheck = {
   current: string;
@@ -20,9 +21,9 @@ export function normalizeUpdateChannelPreference(value: unknown): UpdateChannelP
   return value === "stable" || value === "beta" || value === "alpha" || value === "auto" ? value : "auto";
 }
 
-export function readUpdateChannelPreference(storage: Pick<Storage, "getItem"> = localStorage): UpdateChannelPreference {
+export function readUpdateChannelPreference(storage?: Pick<Storage, "getItem">): UpdateChannelPreference {
   try {
-    return normalizeUpdateChannelPreference(storage.getItem(UPDATE_CHANNEL_STORAGE_KEY));
+    return normalizeUpdateChannelPreference((storage ?? localStorage).getItem(UPDATE_CHANNEL_STORAGE_KEY));
   } catch {
     return "auto";
   }
@@ -30,10 +31,10 @@ export function readUpdateChannelPreference(storage: Pick<Storage, "getItem"> = 
 
 export function cacheUpdateChannelPreference(
   preference: UpdateChannelPreference,
-  storage: Pick<Storage, "setItem"> = localStorage,
+  storage?: Pick<Storage, "setItem">,
 ): void {
   try {
-    storage.setItem(UPDATE_CHANNEL_STORAGE_KEY, preference);
+    (storage ?? localStorage).setItem(UPDATE_CHANNEL_STORAGE_KEY, preference);
   } catch {
     // Preference still applies for this session when storage is unavailable.
   }
@@ -41,18 +42,17 @@ export function cacheUpdateChannelPreference(
 
 export function formatUpdateMessage(
   result: AppUpdateCheck,
-  copy: Pick<typeof en.settings, "updateAvailable" | "upToDate" | "beta" | "alpha" | "stable"> = en.settings,
+  copy: Pick<typeof en.settings, "updateAvailable" | "upToDate" | "beta" | "alpha" | "stable" | "preview"> = en.settings,
 ): string {
-  const preferenceLabel =
-    result.updateChannelPreference === "auto" ? result.releaseChannel : result.updateChannelPreference;
   if (result.newer) {
-    return copy.updateAvailable(result.latest, result.latestPrerelease ? copy[result.releaseChannel] : null);
+    const preview = result.latestPrerelease && !result.latest.split("+")[0].includes("-");
+    return copy.updateAvailable(result.latest, preview ? copy.preview : null);
   }
-  return copy.upToDate(result.current, preferenceLabel === "stable" ? null : copy[preferenceLabel]);
+  return copy.upToDate(result.current, result.releaseChannel === "stable" ? null : copy[result.releaseChannel]);
 }
 
-export async function openDownloadPage(): Promise<void> {
-  await invoke("open_external_url", { url: DOWNLOAD_PAGE });
+export async function openDownloadPage(url = DOWNLOAD_PAGE): Promise<void> {
+  await invoke("open_external_url", { url });
 }
 
 export async function checkAppUpdate(

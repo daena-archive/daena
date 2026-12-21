@@ -115,4 +115,40 @@ assert.deepEqual(
   ["YYYY", "YY", "MMMM", "MMM", "MM", "M", "DD", "D", "WWWW", "WWW", "SSSS"],
 );
 
+const { rangeLabel, chronologyCount } = await import("../packages/modules/timeline/src/event-utils.ts");
+const lunar = {
+  ...empty,
+  epoch: { year: 2010, month: 1, day: 1 },
+  months: Array.from({ length: 10 }, (_, i) => ({ name: i ? "Month " + (i + 1) : "Frost", days: 36 })),
+};
+assert.equal(rangeLabel({ startValue: "2010-1-1" }, lunar), "1 Frost 1");
+assert.equal(rangeLabel({ startValue: { calendar: "lunar", year: 2010, month: 1, day: 1 } }, null), "2010-1-1");
+assert.equal(chronologyCount(1, 0), "1 item");
+assert.equal(chronologyCount(2, 0), "2 items");
+const calendarErrors = (definition) =>
+  validateCalendarDefinition(definition).filter((issue) => issue.level === "error");
+for (const [year, day, valid] of [
+  [2000, 28, true],
+  [2000, 29, true],
+  [2000, 31, false],
+  [2001, 28, true],
+  [2001, 29, false],
+  [2001, 31, false],
+]) {
+  assert.equal(calendarErrors({ ...empty, epoch: { year, month: 2, day } }).length === 0, valid);
+}
+const winter = {
+  ...empty,
+  months: [
+    { name: "Frost", days: 36 },
+    { name: "Thaw", days: 20 },
+  ],
+  seasons: [{ name: "Winter", startMonth: 1, startDay: 36, endMonth: 2, endDay: 20 }],
+};
+assert.equal(calendarErrors(winter).length, 0);
+winter.seasons[0].startDay = 37;
+assert.match(calendarErrors(winter)[0].message, /Winter/);
+winter.seasons[0].startDay = 36;
+winter.months[1].days = 19;
+assert.match(calendarErrors(winter)[0].message, /Winter/);
 console.log("timeline calendar fixtures passed");

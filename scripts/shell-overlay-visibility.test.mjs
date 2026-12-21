@@ -4,11 +4,11 @@ import { resolve } from "node:path";
 
 import { compile } from "svelte/compiler";
 
-import { anyRectOverlaps, rectsOverlap } from "../src/lib/plugins/popover-overlap.ts";
+import { anyRectOverlaps, menuInset, rectsOverlap } from "../src/lib/plugins/popover-overlap.ts";
 
 // Plugin webviews are native children drawn above the main webview.
 // - A modal overlay hides every embedded plugin webview.
-// - An anchored popover (project switcher, status center) hides them only when its rectangle overlaps a placeholder.
+// - Top menus reserve space. Other anchored popovers hide only overlapping children.
 
 const rect = (left, top, width, height) => ({ left, top, right: left + width, bottom: top + height });
 
@@ -46,6 +46,16 @@ assert.equal(
   "one overlapping popover among several is enough",
 );
 
+const left = rect(220, 140, 610, 650);
+const right = rect(830, 140, 610, 650);
+const layout = rect(630, 110, 158, 84);
+const tabs = rect(400, 44, 260, 330);
+assert.equal(menuInset([layout], left), 54, "Layout leaves the editor visible below it");
+assert.equal(menuInset([layout, tabs], left), 234, "clear the lower menu edge");
+assert.equal(menuInset([layout, tabs], right), 0, "the other group keeps its bounds");
+assert.equal(menuInset([], left), 0, "closing restores the full document");
+assert.equal(menuInset([rect(500, 44, 350, 800)], left), null, "no space for a native child");
+
 const read = (path) => readFile(resolve(import.meta.dirname, "..", path), "utf8");
 const between = (source, start, end) => {
   const from = source.indexOf(start);
@@ -56,6 +66,7 @@ const between = (source, start, end) => {
 };
 
 const shell = await read("src/routes/+page.svelte");
+const locationView = await read("src/lib/location/LocationView.svelte");
 compile(shell, { filename: resolve(import.meta.dirname, "../src/routes/+page.svelte"), css: "injected" });
 
 const projectSwitcher = await read("src/lib/shell/ProjectSwitcher.svelte");
@@ -69,18 +80,19 @@ const modal = between(shell, "const modalOverlayOpen = $derived(", "\n);");
 assert.doesNotMatch(modal, /showProjectMenu|statusCenterOpen/, "the modal set leaves out the anchored popovers");
 assert.match(modal, /dialogState\.open/, "dialogs remain in the modal set");
 assert.match(modal, /showDiscardPrompt/, "the modal set keeps the discard prompt");
-assert.match(
-  shell,
-  /const anchoredPopoverOpen = \$derived\(showProjectMenu \|\| statusCenterOpen \|\| tabStripPopoverOpen \|\| railMenuOpen\);/,
-  "the anchored popovers are the project switcher, the status center, the tab strip, and the rail menu",
-);
+const anchored = between(shell, "const anchoredPopoverOpen = $derived(", "\n);");
+for (const flag of ["showProjectMenu", "statusCenterOpen", "tabStripPopoverOpen", "railMenuOpen", "layoutMenuOpen"]) {
+  assert.ok(anchored.includes(flag), flag);
+}
+assert.match(locationView, /data-shell-popover="workspace-layout"/);
 
 const measuring = between(shell, "async function measureAnchoredPopovers()", "\n}\n");
 assert.match(measuring, /await tick\(\)/, "measurement waits for the DOM to render the popover");
 assert.match(measuring, /\[data-shell-popover\]/, "popovers are found by their stable hook");
 assert.match(measuring, /\.sandbox-view-container/, "placeholders are the sandbox view containers");
 assert.match(measuring, /anyRectOverlaps\(/, "the overlap decision is the tested helper");
-assert.match(measuring, /anchoredPopoverOpen && /, "a closed popover never hides a webview");
+assert.match(measuring, /reserveMenuSpace\(/);
+assert.match(measuring, /"workspace-layout".*"tab-list".*"tab-menu"/);
 assert.match(
   shell,
   /if \(!anchoredPopoverOpen\) return;\s*const onResize = \(\) => void measureAnchoredPopovers\(\);\s*window\.addEventListener\("resize", onResize\);/,
@@ -88,7 +100,7 @@ assert.match(
 );
 assert.match(
   shell,
-  /const visible = !modalOverlayOpen && !popoverOverlapsWebview;/,
+  /!modalOverlayOpen &&\s*!splitDrop &&\s*\(!folded \|\| store === foldedStore\) &&\s*!coveredWebviews\.some/,
   "a webview is hidden by a modal, or by a popover that overlaps it",
 );
 
@@ -96,10 +108,16 @@ assert.match(sandboxView, /class="sandbox-view-container"/, "the placeholder sel
 assert.match(projectSwitcher, /class="project-menu" role="menu" data-shell-popover="project-menu"/);
 assert.match(statusCenter, /class="status-popover"\s+data-shell-popover="status-center"/);
 
-// The overlap check treats every .sandbox-view-container as covering every embedded webview. That is only sound
-// while the Language pane, the Writing pane and the sandbox views are exclusive branches; a new mount must re-check
-// this assumption. The Writing pane requires `!sandboxView` and sits in the same `{#if}` chain as the Language pane.
-const sandboxMounts = shell.match(/<SandboxView[\s>]/g) ?? [];
+assert.match(sandboxView, /data-plugin-id=\{pluginId\}/);
+assert.match(sandboxView, /data-instance-id=\{instanceId\}/);
+assert.match(measuring, /covered.push\(\{ pluginId, instanceId \}\)/);
+assert.match(shell, /sameWebviewInstance\(covered, ref\)/);
+assert.equal(locationView.match(/visible=\{webviewVisible\}/g)?.length, 4);
+assert.match(
+  sandboxView,
+  /createWebviewVisibility\([\s\S]*project.setPluginWebviewVisible\(pluginId, instanceId, reveal\)[\s\S]*if \(hostMounted\) visibility.update\(visible\)/,
+);
+const sandboxMounts = locationView.match(/<SandboxView[\s>]/g) ?? [];
 assert.equal(sandboxMounts.length, 4, "four SandboxView mounts; re-check measureAnchoredPopovers if this changes");
 
 console.log("shell overlay visibility: ok");

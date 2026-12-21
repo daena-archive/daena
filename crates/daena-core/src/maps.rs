@@ -14,7 +14,7 @@ pub const PHYSICAL_LAKE_FEATURE_KIND: &str = daena_physical::hydro_claim::KIND_L
 pub const PHYSICAL_RIVER_FEATURE_KIND: &str = daena_physical::hydro_claim::KIND_RIVER;
 pub const PHYSICAL_LANDMASS_FEATURE_KIND: &str = daena_physical::landmass_claim::KIND_LANDMASS;
 pub const ATLAS_OROMETRY_FEATURE_KIND: &str = daena_atlas::amplify::KIND_OROMETRY;
-pub const PHYSICAL_SOURCE_FORMAT: &str = "physical-world-v1";
+pub const PHYSICAL_SOURCE_FORMAT: &str = "physical-world-v2";
 pub const PHYSICAL_ADAPTER_VERSION: u32 = 1;
 pub const VECTOR_ADAPTER_VERSION: u32 = 1;
 pub const MAP_DESCRIPTOR_SCHEMA_VERSION: u32 = 1;
@@ -22,7 +22,7 @@ pub const MAP_LAYERS_SCHEMA_VERSION: u32 = 1;
 pub const PHYSICAL_MIME: &str = "application/vnd.daena.physical-world";
 pub const PHYSICAL_FILENAME: &str = "world.pworld";
 pub const PHYSICAL_GENERATOR_ID: &str = "daena-physical-world";
-pub const PHYSICAL_GENERATOR_VERSION: u32 = 1;
+pub const PHYSICAL_GENERATOR_VERSION: u32 = 2;
 pub const PHYSICAL_MAX_SOURCE_BYTES: usize = daena_physical::MAX_SOURCE_BYTES;
 pub const DETAIL_MAP_RELATIONSHIP: &str = "detail-map";
 pub const OVERVIEW_MAP_RELATIONSHIP: &str = "overview-map";
@@ -36,6 +36,7 @@ pub const PHYSICAL_EVENT_ON_MAP_RELATIONSHIP: &str = "physical-event-on-map";
 
 pub mod atlas;
 pub mod calendar;
+pub mod canvas;
 pub mod image;
 pub mod physical;
 pub mod vector;
@@ -305,26 +306,18 @@ pub struct HistoricalForcingSettings {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct PhysicalMapGenerationSettings {
-    pub width: u32,
-    pub height: u32,
+    pub resolution: u32,
     #[serde(rename = "radiusMetres")]
     pub radius_metres: u64,
     #[serde(rename = "targetLandFractionPpm")]
     pub target_land_fraction_ppm: u32,
     #[serde(rename = "referenceWaterInventoryM3")]
     pub reference_water_inventory_m3: u64,
-    #[serde(rename = "plateCount")]
-    pub plate_count: u16,
-    #[serde(rename = "continentalPlateCount")]
-    pub continental_plate_count: u16,
-    #[serde(rename = "tectonicActivityPpm")]
-    pub tectonic_activity_ppm: u32,
-    #[serde(rename = "islandActivityPpm")]
-    pub island_activity_ppm: u32,
-    #[serde(rename = "evolutionPreset")]
-    pub evolution_preset: String,
-    #[serde(rename = "tectonicStyle", default = "default_tectonic_style")]
-    pub tectonic_style: String,
+    pub preset: String,
+    #[serde(rename = "engineVersion")]
+    pub engine_version: u32,
+    #[serde(rename = "sourceVersion")]
+    pub source_version: u16,
     #[serde(rename = "historicalForcing")]
     pub historical_forcing: HistoricalForcingSettings,
     #[serde(
@@ -335,12 +328,6 @@ pub struct PhysicalMapGenerationSettings {
     pub hazard_derivation_version: Option<u16>,
     #[serde(default)]
     pub planetary: daena_physical::planetary::PlanetaryConfiguration,
-}
-
-fn default_tectonic_style() -> String {
-    daena_physical::tectonics::TectonicStyle::Any
-        .as_str()
-        .to_string()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -355,14 +342,8 @@ pub enum MapGenerationSettings {
 pub struct MapGeneration {
     pub id: String,
     pub version: u32,
-    pub seed: u32,
+    pub seed: u64,
     pub settings: MapGenerationSettings,
-    #[serde(
-        rename = "retryIndex",
-        default,
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub retry_index: Option<u32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -1003,14 +984,31 @@ pub fn validate_field(
     key: &str,
     value: &Value,
 ) -> Result<(), CoreError> {
+    validate_map_field(connection, entity_id, key, value, false)
+}
+
+// Checkpoint recovery must also validate archived data, which can be restored.
+// Normal field writes still require a live entity.
+fn validate_map_field(
+    connection: &Connection,
+    entity_id: &str,
+    key: &str,
+    value: &Value,
+    include_archived: bool,
+) -> Result<(), CoreError> {
     let entity_type: Option<String> = connection
         .query_row(
-            "SELECT entity_type FROM entities WHERE id=?1 AND deleted=0",
-            [entity_id],
+            "SELECT entity_type FROM entities WHERE id=?1 AND (deleted=0 OR ?2)",
+            rusqlite::params![entity_id, include_archived],
             |row| row.get(0),
         )
         .map_err(CoreError::from)?;
-    if key == "map" {
+    if key == canvas::FIELD {
+        if entity_type.as_deref() != Some(canvas::ENTITY) {
+            return Err(invalid("canvas layout belongs only on a map canvas"));
+        }
+        canvas::validate(connection, value)
+    } else if key == "map" {
         if entity_type.as_deref() != Some(MAP_ENTITY_TYPE) {
             return Err(invalid("map descriptor belongs only on a map entity"));
         }
@@ -1419,6 +1417,20 @@ pub fn validate_image_map_content(
     connection: &Connection,
     mut load_asset: impl FnMut(&str) -> Result<Vec<u8>, CoreError>,
 ) -> Result<(), CoreError> {
+    let mut boards = connection
+        .prepare("SELECT entity_id,value FROM entity_fields WHERE namespace=?1 AND key=?2")?;
+    for row in boards.query_map([MAP_NAMESPACE, canvas::FIELD], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+    })? {
+        let (id, raw) = row?;
+        validate_map_field(
+            connection,
+            &id,
+            canvas::FIELD,
+            &serde_json::from_str(&raw).map_err(|error| invalid(error.to_string()))?,
+            true,
+        )?;
+    }
     let mut source_dimensions = std::collections::BTreeMap::new();
     let mut maps = connection
         .prepare("SELECT entity_id, value FROM entity_fields WHERE namespace=?1 AND key='map'")?;
@@ -1429,7 +1441,7 @@ pub fn validate_image_map_content(
         let (entity_id, raw) = row?;
         let value: Value =
             serde_json::from_str(&raw).map_err(|error| invalid(error.to_string()))?;
-        validate_field(connection, &entity_id, "map", &value)?;
+        validate_map_field(connection, &entity_id, "map", &value, true)?;
         let descriptor: MapDescriptor = serde_json::from_value(value)
             .map_err(|error| invalid(format!("invalid map descriptor: {error}")))?;
         let provider = provider_spec(&descriptor.provider)?;
@@ -1509,6 +1521,17 @@ pub fn validate_image_map_content(
                         &known,
                     )?;
                 }
+                for bg in &descriptor.backgrounds {
+                    if Some(&bg.asset_id) != descriptor.preview_asset_id.as_ref() {
+                        let (_, mime) = owned_map_asset(
+                            connection,
+                            &entity_id,
+                            &bg.asset_id,
+                            "background.assetId",
+                        )?;
+                        validate_image_source(&load_asset(&bg.asset_id)?, &mime)?;
+                    }
+                }
                 if let Some(preview_id) = descriptor.preview_asset_id.as_deref() {
                     let preview_bytes = load_asset(preview_id)?;
                     let (_, mime) =
@@ -1529,7 +1552,7 @@ pub fn validate_image_map_content(
         let (entity_id, raw) = row?;
         let value: Value =
             serde_json::from_str(&raw).map_err(|error| invalid(error.to_string()))?;
-        validate_field(connection, &entity_id, "layers", &value)?;
+        validate_map_field(connection, &entity_id, "layers", &value, true)?;
         let Some((width, height)) = source_dimensions.get(&entity_id) else {
             continue;
         };

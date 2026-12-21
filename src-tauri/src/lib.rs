@@ -2,7 +2,6 @@
 
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex, OnceLock};
@@ -10,14 +9,13 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use daena_core::{
-    read_json, set_checkpoint_export_status_listener, validate_checkpoint, Asset, AssetFileInput,
-    AssetFileReplaceInput, AssetInput, AssetMetadataUpdate, AssetReplaceInput, AuthorityContext,
-    CheckpointHandle, CheckpointManifest, CoreError, CoreService, CreateEntity, CreateEntry,
-    CreateEntryField, CreateEntryRelationship, Entity, EntityListQuery, EntityPage,
-    EntitySortDirection, EntitySortField, ExternalChangeReport, FieldValue, GitLogEntry,
-    GitPreflight, GitRemote, GitResetResult, GitStatus, GitToolInfo, Migration, Operation,
-    ProjectInfo, ProjectStore, Relationship, RelationshipInput, SaveDocument, SaveEntry,
-    WikiPageExportFormat,
+    set_checkpoint_export_status_listener, Asset, AssetFileInput, AssetFileReplaceInput,
+    AssetInput, AssetMetadataUpdate, AssetReplaceInput, AuthorityContext, CheckpointHandle,
+    CoreError, CoreService, CreateEntity, CreateEntry, CreateEntryField, CreateEntryRelationship,
+    Entity, EntityListQuery, EntityPage, EntitySortDirection, EntitySortField,
+    ExternalChangeReport, FieldValue, GitLogEntry, GitPreflight, GitRemote, GitResetResult,
+    GitStatus, GitToolInfo, Migration, Operation, ProjectInfo, ProjectStore, Relationship,
+    RelationshipInput, SaveDocument, SaveEntry, WikiPageExportFormat,
 };
 use daena_plugin_api::{
     expand_profile_change_targets, merge_module_manifest, parse_module_overlay,
@@ -42,6 +40,7 @@ mod app_close;
 mod app_menu;
 mod app_update;
 mod atlas_jobs;
+mod canvas_export;
 mod atlas_studio;
 mod broker;
 mod external_import_jobs;
@@ -190,6 +189,9 @@ fn cancel_ai_requests_for(
     let mut host = plugins
         .lock()
         .map_err(|_| "plugin host lock poisoned".to_string())?;
+    if plugin_id.is_none() {
+        ai::cancel_project_work(runtime);
+    }
     for request_id in host.ai_request_ids_for(project_id, plugin_id) {
         let _ = ai::cancel_ai_request(runtime, &request_id);
         let _ = ai::remove_ai_citations(runtime, &request_id);
@@ -505,6 +507,20 @@ async fn flush_project_checkpoint(
     flush_project_checkpoint_for_shared_core(state.inner().clone(), reason).await
 }
 
+async fn startup_checkpoint(core: SharedCore) -> Result<(), String> {
+    if let Err(error) =
+        flush_project_checkpoint_for_shared_core(core.clone(), "project startup synchronization")
+            .await
+    {
+        // A recorded export failure belongs in the open project's review UI.
+        // A failed session or unavailable worker still fails the open command.
+        if !current_info(&core)?.is_some_and(|info| info.sync.export_error.is_some()) {
+            return Err(error);
+        }
+    }
+    Ok(())
+}
+
 async fn flush_project_checkpoint_for_shared_core(
     core: SharedCore,
     reason: &'static str,
@@ -548,8 +564,15 @@ where
     T: Send + 'static,
     F: FnOnce(&ProjectStore) -> Result<T, CoreError> + Send + 'static,
 {
+    with_shared_read_project(state.inner().clone(), operation).await
+}
+
+async fn with_shared_read_project<T, F>(lifecycle: SharedCore, operation: F) -> Result<T, String>
+where
+    T: Send + 'static,
+    F: FnOnce(&ProjectStore) -> Result<T, CoreError> + Send + 'static,
+{
     let guard = begin_project_command()?;
-    let lifecycle = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         let _guard = guard;
         let session = lifecycle
@@ -603,8 +626,19 @@ fn app_version() -> String {
     crate::version::current().to_string()
 }
 
+fn require_settings_shell(webview: &tauri::Webview) -> Result<(), String> {
+    if webview.label() != "main" {
+        return Err("Only the application shell can manage settings".into());
+    }
+    Ok(())
+}
+
 #[tauri::command]
-fn settings_get(settings: tauri::State<'_, SharedSettings>) -> Result<AppSettings, String> {
+fn settings_get(
+    webview: tauri::Webview,
+    settings: tauri::State<'_, SharedSettings>,
+) -> Result<AppSettings, String> {
+    require_settings_shell(&webview)?;
     settings
         .lock()
         .map_err(|_| "settings lock poisoned".to_string())?
@@ -613,9 +647,21 @@ fn settings_get(settings: tauri::State<'_, SharedSettings>) -> Result<AppSetting
 
 #[tauri::command]
 fn settings_update(
+    webview: tauri::Webview,
     settings: tauri::State<'_, SharedSettings>,
     update: AppSettingsUpdate,
 ) -> Result<AppSettings, String> {
+    require_settings_shell(&webview)?;
+    if let Some(patch) = update.ai.as_ref().and_then(|ai| ai.provider.as_ref()) {
+        if patch.expected.is_none()
+            || patch.id.is_some()
+            || patch.name.is_some()
+            || patch.adapter.is_some()
+            || patch.endpoint.is_some()
+        {
+            return Err("Select a saved AI provider before editing its preferences".into());
+        }
+    }
     settings
         .lock()
         .map_err(|_| "settings lock poisoned".to_string())?
@@ -673,6 +719,8 @@ pub fn run() {
     let startup_plugins = plugins.clone();
     let watcher = Arc::new(Mutex::new(ProjectWatcher::default()));
     let ai_runtime = protocol_ai_runtime.clone();
+    let index_core = core.clone();
+    let index_runtime = ai_runtime.clone();
     let builder = tauri::Builder::default();
     // macOS replaces tauri's default menu so that Quit runs the close handshake (see app_menu.rs).
     // Other platforms have no menu, as before.
@@ -682,6 +730,8 @@ pub fn run() {
         .on_menu_event(app_menu::on_menu_event);
     builder
         .setup(move |app| {
+            #[cfg(target_os = "macos")]
+            app_menu::install_move_repeat_filter();
             let _ = APP_HANDLE.set(app.handle().clone());
             set_checkpoint_export_status_listener(Some(Arc::new(|| {
                 if let Some(app) = APP_HANDLE.get() {
@@ -700,7 +750,9 @@ pub fn run() {
                     }
                 }
             }
-            app.manage(Arc::new(Mutex::new(settings_store)) as SharedSettings);
+            let settings: SharedSettings = Arc::new(Mutex::new(settings_store));
+            ai::start_index_scheduler(index_core, index_runtime, settings.clone());
+            app.manage(settings);
             let install_root = app_data.join("plugins");
             let state_path = app_data.join("plugin-state.json");
             let rejected = startup_plugins
@@ -785,10 +837,10 @@ pub fn run() {
             ai::ai_provider_status,
             ai::ai_provider_models,
             ai::ai_provider_connect,
-            ai::ai_provider_credential_status,
-            ai::ai_provider_import_credential,
-            ai::ai_provider_set_credential,
-            ai::ai_provider_clear_credential,
+            ai::connections::ai_save_connection,
+            ai::connections::ai_select_connection,
+            ai::connections::ai_test_connection,
+            ai::connections::ai_connection_key,
             project_set_ai_enabled,
             project_set_theme_pack,
             project_ai_prompts_get,
@@ -819,7 +871,9 @@ pub fn run() {
             plugin_mount_webview,
             plugin_webview_post,
             plugin_take_text_transfer,
+            focus_tab_group,
             plugin_set_webview_visible,
+            plugin_suspend_webview,
             plugin_resize_webview,
             plugin_unmount_webview,
             plugin_host_view_data,
@@ -848,6 +902,7 @@ pub fn run() {
             plugin_admin_view,
             plugin_retry,
             trusted_module_rpc,
+            project_save_lexicon_json,
             project_open,
             project_open_directory,
             project_new,
@@ -857,6 +912,9 @@ pub fn run() {
             app_close::app_close_cancel,
             project_info,
             project_import_checkpoint,
+            project_review_checkpoint,
+            project_resolve_checkpoint,
+            project_recover_portable_copy,
             external_import_jobs::project_external_importers,
             external_import_jobs::project_external_import_select_source,
             external_import_jobs::project_external_import_analyze_begin,
@@ -902,6 +960,7 @@ pub fn run() {
             project_purge_entity,
             project_save_document,
             project_save_entry,
+            project_entry_save_receipt,
             project_list_documents,
             project_set_field,
             project_list_fields,
@@ -922,15 +981,22 @@ pub fn run() {
             project_attach_map_raster_asset,
             project_duplicate_map_raster_asset,
             project_import_vector_map_file,
+            project_save_map_canvas,
+            canvas_export::project_export_map_canvas,
+            project_canvas_maps,
+            project_preview_canvas_file,
+            project_validate_canvas_vectors,
             project_accept_vector_map,
             project_physical_generate,
             project_physical_status,
             project_physical_cancel,
             project_physical_preview,
+            project_physical_preview_loaded,
             project_physical_climate,
-            project_physical_evolution,
             project_physical_hydrology,
+            project_physical_hazards,
             project_physical_accept,
+            project_physical_receipt,
             project_replace_vector_source,
             project_apply_map_edit,
             project_create_vector_layer,
@@ -938,8 +1004,8 @@ pub fn run() {
             maps_recovery_export,
             project_physical_derived_geojson,
             project_physical_derived_climate,
-            project_physical_derived_evolution,
             project_physical_derived_hydrology,
+            project_physical_derived_hazards,
             project_physical_derived_epoch,
             project_physical_find_place,
             project_physical_suggest_routes,
@@ -978,6 +1044,7 @@ pub fn run() {
             project_export_wiki_page,
             project_recovery_backup,
             project_restore_recovery_backup,
+            project_restore_recovery_copy,
             project_restore,
             project_restore_payload,
             project_rebuild_search,

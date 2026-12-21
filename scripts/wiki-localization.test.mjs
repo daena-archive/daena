@@ -61,6 +61,12 @@ try {
   }
   const target = document.createElement("div");
   document.body.append(target);
+  window.__TAURI_INTERNALS__ = {
+    invoke: async (cmd, args) => {
+      if (cmd === "trusted_module_rpc" && args?.method === "record.list") return [];
+      return [];
+    },
+  };
   setDisplayLanguage("ja");
   const app = mount(Wiki, { target, props: {
     manifest: { id: "daena.lore", name: "Lore", schemas: [{ fields: [], entityTypes: [{ id: "person", name: "Person" }] }], namespaces: ["lore"] },

@@ -6,11 +6,14 @@ import IpaInput from "../IpaInput.svelte";
 import type { LexemeValue } from "../lexeme";
 import { confirm } from "../confirm.svelte";
 import {
+  LEMMA_LIMIT,
   emptyLexeme,
   firstGloss,
   lexiconExport,
   normalizeLexeme,
   parseLexiconImport,
+  resolveImportedForms,
+  lexemeOption,
   PART_OF_SPEECH_SUGGESTIONS,
   serializeLexeme,
   STATUS_SUGGESTIONS,
@@ -20,6 +23,7 @@ import { clearOverride, normalizeParadigm, overrideTarget, pinOverride, previewP
 
 let {
   context,
+  requestExport,
   selectedLanguage,
   active,
   pendingLexemeId,
@@ -28,6 +32,7 @@ let {
   setMutationActive,
 }: {
   context: ModuleContext;
+  requestExport?: (entityId: string) => Promise<void>;
   selectedLanguage: EntitySummary | null;
   active: boolean;
   pendingLexemeId: string | null;
@@ -54,12 +59,16 @@ let hasNextPage = $state(false);
 let homonymCount = $state(0);
 let request = $state(0);
 let homonymRequest = $state(0);
-let searchTimer = $state<number | null>(null);
+let searchTimer: number | null = null;
 let lexiconLoading = $state(false);
 let lexiconSaving = $state(false);
 let lexiconImporting = $state(false);
 let lexiconExporting = $state(false);
 let error = $state("");
+const missingLemma = "Lemma is required.";
+$effect(() => {
+  if (error === missingLemma && draft.lemma.trim()) error = "";
+});
 let notice = $state("");
 
 let tagsText = $state("");
@@ -167,6 +176,19 @@ const attached = $derived(paradigms.find((record) => record.id === draft.paradig
 const firstResult = $derived(page * 50 + 1);
 const lastResult = $derived(page * 50 + records.length);
 
+async function listParadigms(owner: EntitySummary["id"]) {
+  const result: ModuleRecord<Paradigm>[] = [];
+  for (;;) {
+    const batch = await context.records.list<Paradigm>("paradigms", owner, {
+      limit: 100,
+      offset: result.length,
+      sort: "name",
+    });
+    result.push(...batch.map((record) => ({ ...record, value: normalizeParadigm(record.value) })));
+    if (batch.length < 100) return result;
+  }
+}
+
 async function loadRecords() {
   if (!selectedLanguage) {
     records = [];
@@ -190,7 +212,7 @@ async function loadRecords() {
         limit: 51,
         offset: page * 50,
       }),
-      context.records.list<Paradigm>("paradigms", selectedLanguage.id, { limit: 100, sort: "name" }),
+      listParadigms(selectedLanguage.id),
     ]);
     if (!cancelled && token === request) {
       lexiconLoading = false;
@@ -200,7 +222,7 @@ async function loadRecords() {
         ...record,
         value: normalizeLexeme(record.value),
       }));
-      paradigms = paradigmList.map((record) => ({ ...record, value: normalizeParadigm(record.value) }));
+      paradigms = paradigmList;
       if (editing) {
         const current = records.find((record) => record.id === editing?.id);
         if (current) editing = current;
@@ -336,9 +358,13 @@ function closeLexiconEditor() {
 async function saveLexeme(): Promise<"ok" | "lemma" | "error" | "none"> {
   if (!selectedLanguage || lexiconSaving) return "none";
   const ownerLanguageId = selectedLanguage.id;
+  if (draft.lemma.trim().length > LEMMA_LIMIT) {
+    error = `Lemma exceeds the ${LEMMA_LIMIT}-character limit.`;
+    return "error";
+  }
   const value = normalizeLexeme(draft);
   if (!value.lemma) {
-    error = $pluginText("Lemma is required.");
+    error = missingLemma;
     return "lemma";
   }
   error = "";
@@ -407,6 +433,10 @@ function nextPage() {
 async function exportLexicon() {
   if (!selectedLanguage || lexiconExporting) return;
   const ownerLanguageId = selectedLanguage.id;
+  if (requestExport) {
+    await requestExport(ownerLanguageId);
+    return;
+  }
   const languageName = selectedLanguage.name;
   lexiconExporting = true;
   error = "";
@@ -444,7 +474,17 @@ async function importLexicon(file: File) {
   let imported = 0;
   let mutationStarted = false;
   try {
-    const lexemes = parseLexiconImport(await file.text());
+    const input = parseLexiconImport(await file.text());
+    if (ownerLanguageId !== selectedLanguage?.id || cancelled) return;
+    const local = input.some((word) => word.paradigmId) ? await listParadigms(ownerLanguageId) : [];
+    if (ownerLanguageId !== selectedLanguage?.id || cancelled) return;
+    const available = new Map(local.map((record) => [record.id, new Set(record.value.slots.map((slot) => slot.id))]));
+    const rows = input.map((word) => resolveImportedForms(word, available));
+    const lexemes = rows.map((row) => row.word);
+    const unresolved = rows.flatMap(({ detached }, index) => (detached ? [index + 1] : []));
+    const warning = unresolved.length
+      ? ` ${unresolved.length} ${unresolved.length === 1 ? "word refers" : "words refer"} to unavailable paradigms or slots (rows ${unresolved.slice(0, 10).join(", ")}). Unavailable links will be removed. Pinned forms will remain as authored forms. You can assign a local paradigm in Edit.`
+      : "";
     if (lexemes.length === 0) {
       error = $pluginText("This file does not contain any lexicon entries.");
       return;
@@ -452,11 +492,12 @@ async function importLexicon(file: File) {
     if (
       !(await confirm(
         "Import lexicon",
-        `Add ${lexemes.length} ${lexemes.length === 1 ? "word" : "words"} to ${selectedLanguage.name}? Existing entries will not be changed.`,
+        `Add ${lexemes.length} ${lexemes.length === 1 ? "word" : "words"} to ${selectedLanguage.name}? Existing entries will not be changed.${warning}`,
       ))
     ) {
       return;
     }
+    if (ownerLanguageId !== selectedLanguage?.id || cancelled) return;
     lexiconImporting = true;
     error = "";
     notice = "";
@@ -602,6 +643,9 @@ async function handleSubmit(event: SubmitEvent) {
     <label class="language-field">
       <span>{$pluginText("Paradigm (optional)")}</span>
       <select name="paradigmId" aria-label={$pluginText("Paradigm")} bind:value={draft.paradigmId}>
+        {#if draft.paradigmId && !attached}
+          <option value={draft.paradigmId}>{$pluginText("Unavailable paradigm · {id}", { id: draft.paradigmId })}</option>
+        {/if}
         <option value={""}>{$pluginText("None")}</option>
         {#each paradigms as record (record.id)}
           <option value={record.id}>{record.value.name || $pluginText("Untitled paradigm")}</option>
@@ -781,7 +825,7 @@ async function handleSubmit(event: SubmitEvent) {
       </section>
     {/if}
     {#if error}
-      <p class="language-status error" role="alert">{error}</p>
+      <p class="language-status error" role="alert">{error === missingLemma ? $pluginText("Lemma is required.") : error}</p>
     {/if}
     {#if lexiconSaving}
       <p class="language-empty" role="status">{$pluginText("Saving word…")}</p>
@@ -931,7 +975,7 @@ async function handleSubmit(event: SubmitEvent) {
           <button
             type="button"
             class="language-item lexeme-row"
-            aria-label={$pluginText("Edit {0}", { 0: String(record.value.lemma || "word") })}
+            aria-label={$pluginText("Edit {0}", { 0: lexemeOption(record) })}
             onclick={() => openLexiconEditor(record)}>
             <strong>{record.value.lemma}</strong>
             <small class="lexeme-part">{record.value.partOfSpeech || "—"}</small>

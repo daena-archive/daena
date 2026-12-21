@@ -12,11 +12,14 @@ use daena_atlas::overlay::{
     hit_test_features, polygon_from_micro_rings, AtlasInspectResult, AuthoredFeature, OverlayHit,
 };
 use daena_atlas::studio::{
-    render_studio_tile_with_style_overlays, tile_count, AtlasStudioSceneRequestV1,
-    AtlasStudioTileRequestV1, CODE_STUDIO_CANCELLED, CODE_STUDIO_EXPIRED,
-    CODE_STUDIO_PROTOCOL_DENIED, CODE_STUDIO_RESOURCE_LIMIT, CODE_STUDIO_STALE,
-    CODE_STUDIO_TILE_FAILED, CODE_STUDIO_TILE_INVALID, STUDIO_MAX_DEVICE_SCALE, STUDIO_MAX_ZOOM,
-    STUDIO_TILE_SIZE,
+    render_studio_tile_with_style_overlays, AtlasStudioSceneRequestV1, AtlasStudioTileRequestV1,
+    CODE_STUDIO_CANCELLED, CODE_STUDIO_EXPIRED, CODE_STUDIO_PROTOCOL_DENIED,
+    CODE_STUDIO_RESOURCE_LIMIT, CODE_STUDIO_STALE, CODE_STUDIO_TILE_FAILED,
+    CODE_STUDIO_TILE_INVALID, STUDIO_MAX_DEVICE_SCALE, STUDIO_MAX_ZOOM, STUDIO_TILE_SIZE,
+};
+use daena_atlas::terrain::{
+    render_terrain_tile_png, render_terrain_vector_tile, AtlasTerrain, TerrainStyle,
+    TerrainVectorLayer, TerrainVectors, TERRAIN_MAX_ZOOM,
 };
 use daena_atlas::{
     prepare_from_source_with_structure, AtlasError, AtlasPhase, AtlasPreparedScene, AtlasProgress,
@@ -35,13 +38,20 @@ use super::{current_info, with_read_project, SharedCore, ATLAS_STUDIO_PROGRESS_E
 const SESSION_IDLE: Duration = Duration::from_mins(15);
 const MAX_SESSIONS: usize = 4;
 const MAX_PREPARED_SCENES: usize = 4;
+const MAX_TERRAINS: usize = 2;
 const MAX_WAITING_TILES: u32 = 24;
 const MAX_PREFETCH_WAITING: u32 = 8;
 const MAX_CONCURRENT_TILE_RENDERS: u32 = 2;
+/// Vector tiles take a few milliseconds and have their own queue, so up to
+/// four layers per tile position never crowd out the raster tiles.
+const MAX_WAITING_VECTOR_TILES: u32 = 128;
+const MAX_PREFETCH_WAITING_VECTOR: u32 = 16;
+const MAX_CONCURRENT_VECTOR_RENDERS: u32 = 4;
 const MAX_TILE_PNG_BYTES: usize = 2 * 1024 * 1024;
 const MAX_TILE_CACHE_ENTRIES: usize = 64;
 const MAX_TILE_CACHE_BYTES: usize = 32 * 1024 * 1024;
 static WAITING_TILES: AtomicU32 = AtomicU32::new(0);
+static WAITING_VECTOR_TILES: AtomicU32 = AtomicU32::new(0);
 
 #[derive(Default)]
 struct TileGate {
@@ -54,7 +64,11 @@ struct TilePermit {
 }
 
 impl TileGate {
-    fn acquire(self: &Arc<Self>, prefetch: bool) -> Result<TilePermit, AtlasError> {
+    fn acquire(
+        self: &Arc<Self>,
+        prefetch: bool,
+        max_active: u32,
+    ) -> Result<TilePermit, AtlasError> {
         let mut active = self.active.lock().map_err(|_| {
             AtlasError::new(CODE_STUDIO_TILE_FAILED, "atlas studio tile gate poisoned")
         })?;
@@ -66,7 +80,7 @@ impl TileGate {
                 ));
             }
         } else {
-            while *active >= MAX_CONCURRENT_TILE_RENDERS {
+            while *active >= max_active {
                 active = self.changed.wait(active).map_err(|_| {
                     AtlasError::new(CODE_STUDIO_TILE_FAILED, "atlas studio tile gate poisoned")
                 })?;
@@ -92,13 +106,26 @@ pub struct AtlasStudioSessionStatus {
     pub session_token: String,
     pub map_entity_id: String,
     pub tile_url_template: String,
+    /// `None` on legacy sessions. Terrain sessions end in `{z}/{x}/{y}.{layer}.json`.
+    pub vector_url_template: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub labels: Vec<daena_atlas::terrain::MapLabel>,
+    /// Epoch-wide absence is distinct from an empty tile or a zoom threshold.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub empty_terrain_layers: Vec<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub first_river_zoom: Option<u32>,
+    pub has_legacy_constraints: bool,
     pub max_zoom: u32,
+    /// `"terrain"` or `"legacy"`.
+    pub kind: String,
     pub tile_size: u32,
     pub device_scale: u32,
     pub captured_content_generation: i64,
     pub current_content_generation: Option<i64>,
     pub style_id: String,
     pub offset_years: i64,
+    pub season_month: Option<daena_physical::engine::OrbitalMonth>,
     pub time_kind: String,
     pub authored_year: Option<i64>,
     pub active_layer_ids: Vec<String>,
@@ -163,14 +190,61 @@ struct CachedStructure {
     last_used: Instant,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct TerrainKey {
+    project_id: String,
+    map_entity_id: String,
+    physical_identity: String,
+    normalized_epoch: i64,
+}
+
+impl TerrainKey {
+    // The validated identity includes the source, planet and historical
+    // forcing. Layers, presets and month belong to the view. Saving a
+    // preset advances the project generation without changing terrain.
+    fn from_snapshot(
+        project: &str,
+        snapshot: &daena_core::maps::atlas::AtlasRenderSnapshot,
+    ) -> Result<Self, String> {
+        Ok(Self {
+            project_id: project.into(),
+            map_entity_id: snapshot.map_entity_id.clone(),
+            physical_identity: snapshot.identity.clone(),
+            normalized_epoch: daena_physical::history::normalize_epoch_offset(
+                snapshot.request.offset_years,
+            )
+            .map_err(|error| error.to_string())?,
+        })
+    }
+}
+
+struct CachedTerrain {
+    terrain: Arc<AtlasTerrain>,
+    vectors: Arc<TerrainVectors>,
+    last_used: Instant,
+}
+
+enum SessionBody {
+    Legacy {
+        prepared: Arc<AtlasPreparedScene>,
+        style: daena_atlas::style::AtlasStyle,
+        style_hash: String,
+    },
+    Terrain {
+        terrain: Arc<AtlasTerrain>,
+        vectors: Arc<TerrainVectors>,
+        style: TerrainStyle,
+    },
+}
+
+type StudioTileCache = BTreeMap<(u32, u32, u32, u8), (Instant, Vec<u8>)>;
+
 struct StudioSession {
     token: String,
     project_id: String,
     map_entity_id: String,
     scene: AtlasStudioSceneRequestV1,
-    style: daena_atlas::style::AtlasStyle,
-    style_hash: String,
-    prepared: Arc<AtlasPreparedScene>,
+    body: SessionBody,
     physical_identity: String,
     captured_content_generation: i64,
     device_scale: u32,
@@ -181,8 +255,54 @@ struct StudioSession {
     time_kind: String,
     authored_year: Option<i64>,
     overlays: Arc<Vec<AuthoredFeature>>,
-    tile_cache: BTreeMap<(u32, u32, u32), (Instant, Vec<u8>)>,
+    tile_cache: StudioTileCache,
     tile_cache_bytes: usize,
+}
+
+/// What inspect and region proposal read for one session.
+enum InspectScene {
+    Legacy(Arc<AtlasPreparedScene>),
+    Terrain(Arc<AtlasTerrain>, TerrainStyle),
+}
+
+impl InspectScene {
+    fn tool_surface(&self) -> &daena_physical::engine::ToolSurface {
+        match self {
+            Self::Legacy(prepared) => &prepared.surface,
+            Self::Terrain(terrain, _) => terrain.surface(),
+        }
+    }
+}
+
+impl SessionBody {
+    fn inspect_scene(&self) -> InspectScene {
+        match self {
+            Self::Legacy { prepared, .. } => InspectScene::Legacy(prepared.clone()),
+            Self::Terrain { terrain, style, .. } => InspectScene::Terrain(terrain.clone(), *style),
+        }
+    }
+}
+
+impl StudioSession {
+    fn max_zoom(&self) -> u32 {
+        session_max_zoom(self.kind_name())
+    }
+
+    fn kind_name(&self) -> &'static str {
+        match self.body {
+            SessionBody::Legacy { .. } => "legacy",
+            SessionBody::Terrain { .. } => "terrain",
+        }
+    }
+}
+
+/// Session zoom cap: 12 for terrain, [`STUDIO_MAX_ZOOM`] for legacy.
+fn session_max_zoom(kind: &str) -> u32 {
+    if kind == "terrain" {
+        TERRAIN_MAX_ZOOM
+    } else {
+        STUDIO_MAX_ZOOM
+    }
 }
 
 #[derive(Default)]
@@ -190,7 +310,9 @@ pub struct AtlasStudioManager {
     sessions: BTreeMap<String, StudioSession>,
     prepared_scenes: BTreeMap<PreparedSceneKey, CachedPreparedScene>,
     structures: BTreeMap<StructureKey, CachedStructure>,
+    terrains: BTreeMap<TerrainKey, CachedTerrain>,
     tile_gate: Arc<TileGate>,
+    vector_gate: Arc<TileGate>,
 }
 
 impl AtlasStudioManager {
@@ -208,6 +330,8 @@ impl AtlasStudioManager {
             .retain(|_, cached| cached.last_used + SESSION_IDLE > now);
         self.structures
             .retain(|_, cached| cached.last_used + SESSION_IDLE > now);
+        self.terrains
+            .retain(|_, cached| cached.last_used + SESSION_IDLE > now);
     }
 
     pub fn cancel_all(&mut self) {
@@ -217,6 +341,7 @@ impl AtlasStudioManager {
         self.sessions.clear();
         self.prepared_scenes.clear();
         self.structures.clear();
+        self.terrains.clear();
     }
 
     fn clear_visible_tiles(&mut self) -> u32 {
@@ -224,6 +349,7 @@ impl AtlasStudioManager {
         for session in self.sessions.values_mut() {
             deleted = deleted.saturating_add(session.tile_cache.len() as u32);
             session.tile_cache.clear();
+            session.tile_cache_bytes = 0;
         }
         deleted
     }
@@ -234,6 +360,7 @@ impl AtlasStudioManager {
         }
         self.sessions.clear();
         self.prepared_scenes.clear();
+        self.terrains.clear();
         if drop_structures {
             self.structures.clear();
         }
@@ -323,6 +450,54 @@ impl AtlasStudioManager {
         );
     }
 
+    /// Only the source identity and epoch determine terrain. An edit can
+    /// advance the content generation while the same terrain is still live.
+    pub(super) fn export_terrain(
+        &mut self,
+        project: &str,
+        snapshot: &daena_core::maps::atlas::AtlasRenderSnapshot,
+    ) -> Option<(Arc<AtlasTerrain>, Arc<TerrainVectors>)> {
+        let key = TerrainKey::from_snapshot(project, snapshot).ok()?;
+        self.terrain(&key)
+    }
+
+    fn terrain(&mut self, key: &TerrainKey) -> Option<(Arc<AtlasTerrain>, Arc<TerrainVectors>)> {
+        let cached = self.terrains.get_mut(key)?;
+        cached.last_used = Instant::now();
+        Some((cached.terrain.clone(), cached.vectors.clone()))
+    }
+
+    fn remember_terrain(
+        &mut self,
+        key: TerrainKey,
+        terrain: Arc<AtlasTerrain>,
+        vectors: Arc<TerrainVectors>,
+    ) {
+        if let Some(cached) = self.terrains.get_mut(&key) {
+            cached.last_used = Instant::now();
+            return;
+        }
+        while self.terrains.len() >= MAX_TERRAINS {
+            let oldest = self
+                .terrains
+                .iter()
+                .min_by_key(|(_, cached)| cached.last_used)
+                .map(|(key, _)| key.clone());
+            let Some(oldest) = oldest else {
+                break;
+            };
+            self.terrains.remove(&oldest);
+        }
+        self.terrains.insert(
+            key,
+            CachedTerrain {
+                terrain,
+                vectors,
+                last_used: Instant::now(),
+            },
+        );
+    }
+
     fn structure(&mut self, key: &StructureKey) -> Option<Arc<AmplificationModel>> {
         let cached = self.structures.get_mut(key)?;
         cached.last_used = Instant::now();
@@ -364,22 +539,29 @@ impl AtlasStudioManager {
         Ok(status_from(session, None))
     }
 
-    fn tile_from_cache(&mut self, token: &str, z: u32, x: u32, y: u32) -> Option<Vec<u8>> {
+    fn tile_from_cache(
+        &mut self,
+        token: &str,
+        z: u32,
+        x: u32,
+        y: u32,
+        kind: u8,
+    ) -> Option<Vec<u8>> {
         let session = self.sessions.get_mut(token)?;
-        let entry = session.tile_cache.get_mut(&(z, x, y))?;
+        let entry = session.tile_cache.get_mut(&(z, x, y, kind))?;
         entry.0 = Instant::now();
         session.last_used = Instant::now();
         Some(entry.1.clone())
     }
 
-    fn remember_tile(&mut self, token: &str, z: u32, x: u32, y: u32, png: Vec<u8>) {
+    fn remember_tile(&mut self, token: &str, z: u32, x: u32, y: u32, kind: u8, png: Vec<u8>) {
         let Some(session) = self.sessions.get_mut(token) else {
             return;
         };
         if png.len() > MAX_TILE_PNG_BYTES {
             return;
         }
-        if let Some((_, old)) = session.tile_cache.remove(&(z, x, y)) {
+        if let Some((_, old)) = session.tile_cache.remove(&(z, x, y, kind)) {
             session.tile_cache_bytes = session.tile_cache_bytes.saturating_sub(old.len());
         }
         while session.tile_cache.len() >= MAX_TILE_CACHE_ENTRIES
@@ -398,7 +580,9 @@ impl AtlasStudioManager {
             }
         }
         session.tile_cache_bytes = session.tile_cache_bytes.saturating_add(png.len());
-        session.tile_cache.insert((z, x, y), (Instant::now(), png));
+        session
+            .tile_cache
+            .insert((z, x, y, kind), (Instant::now(), png));
         session.last_used = Instant::now();
     }
 
@@ -417,10 +601,26 @@ impl AtlasStudioManager {
         if session.physical_identity != identity || session.offset_years != offset_years {
             return Ok(false);
         }
+        if content_generation < session.captured_content_generation {
+            return Ok(true);
+        }
         session.overlays = Arc::new(overlays);
         session.captured_content_generation = content_generation;
         session.last_used = Instant::now();
         Ok(true)
+    }
+}
+
+fn include_labels(session: &StudioSession, status: &mut AtlasStudioSessionStatus) {
+    if let SessionBody::Terrain { terrain, .. } = &session.body {
+        if session
+            .scene
+            .active_layer_ids
+            .iter()
+            .any(|role| role == "labels")
+        {
+            status.labels = terrain.map_labels(&session.overlays);
+        }
     }
 }
 
@@ -432,7 +632,14 @@ fn status_from(
         session_token: session.token.clone(),
         map_entity_id: session.map_entity_id.clone(),
         tile_url_template: tile_url_template(&session.token, session.device_scale),
-        max_zoom: STUDIO_MAX_ZOOM,
+        labels: Vec::new(),
+        empty_terrain_layers: Vec::new(),
+        first_river_zoom: None,
+        has_legacy_constraints: false,
+        vector_url_template: (session.kind_name() == "terrain")
+            .then(|| vector_url_template(&session.token)),
+        max_zoom: session.max_zoom(),
+        kind: session.kind_name().to_string(),
         tile_size: STUDIO_TILE_SIZE,
         device_scale: session.device_scale,
         captured_content_generation: session.captured_content_generation,
@@ -442,6 +649,7 @@ fn status_from(
         time_kind: session.time_kind.clone(),
         authored_year: session.authored_year,
         active_layer_ids: session.scene.active_layer_ids.clone(),
+        season_month: session.scene.season_month,
         projection: daena_atlas::studio::STUDIO_PROJECTION_ID.to_string(),
         stage: "ready".into(),
         error: None,
@@ -460,6 +668,17 @@ pub fn tile_url_template(token: &str, device_scale: u32) -> String {
     }
 }
 
+pub fn vector_url_template(token: &str) -> String {
+    #[cfg(windows)]
+    {
+        format!("http://atlas-studio.localhost/{token}/{{z}}/{{x}}/{{y}}.{{layer}}.json")
+    }
+    #[cfg(not(windows))]
+    {
+        format!("atlas-studio://localhost/{token}/{{z}}/{{x}}/{{y}}.{{layer}}.json")
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParsedStudioTile {
     pub token: String,
@@ -468,6 +687,8 @@ pub struct ParsedStudioTile {
     pub y: u32,
     pub device_scale: u32,
     pub prefetch: bool,
+    /// `None` is a PNG tile. `Some` is `y.<layer>.json`.
+    pub layer: Option<TerrainVectorLayer>,
 }
 
 pub fn parse_studio_tile_request(
@@ -503,12 +724,7 @@ pub fn parse_studio_tile_request(
             "atlas studio protocol refused extra path segments",
         ));
     }
-    let y = y_png
-        .strip_suffix(".png")
-        .ok_or_else(|| protocol_denied("atlas studio protocol serves PNG tiles only"))?;
-    let y = y
-        .parse::<u32>()
-        .map_err(|_| studio_tile_invalid("atlas studio tile y is invalid"))?;
+    let (y, layer) = parse_y_and_layer(y_png)?;
     let mut device_scale = 1;
     let mut prefetch = false;
     if let Some(query) = request.uri().query() {
@@ -532,7 +748,7 @@ pub fn parse_studio_tile_request(
             "atlas studio device scale must be 1 or 2",
         ));
     }
-    if z > STUDIO_MAX_ZOOM {
+    if z > TERRAIN_MAX_ZOOM {
         return Err(studio_tile_invalid(
             "atlas studio zoom exceeds the locked maximum",
         ));
@@ -544,7 +760,53 @@ pub fn parse_studio_tile_request(
         y,
         device_scale,
         prefetch,
+        layer,
     })
+}
+
+fn parse_y_and_layer(part: &str) -> Result<(u32, Option<TerrainVectorLayer>), AtlasError> {
+    if let Some(y) = part.strip_suffix(".png") {
+        let y = y
+            .parse::<u32>()
+            .map_err(|_| studio_tile_invalid("atlas studio tile y is invalid"))?;
+        return Ok((y, None));
+    }
+    if let Some(stem) = part.strip_suffix(".json") {
+        let (y, layer_id) = stem
+            .rsplit_once('.')
+            .ok_or_else(|| studio_tile_invalid("atlas studio vector tile name is invalid"))?;
+        let y = y
+            .parse::<u32>()
+            .map_err(|_| studio_tile_invalid("atlas studio tile y is invalid"))?;
+        let layer = TerrainVectorLayer::from_id(layer_id)
+            .ok_or_else(|| studio_tile_invalid("atlas studio vector layer is invalid"))?;
+        return Ok((y, Some(layer)));
+    }
+    Err(protocol_denied(
+        "atlas studio protocol serves PNG tiles only",
+    ))
+}
+
+fn tile_cache_kind(layer: Option<TerrainVectorLayer>) -> u8 {
+    match layer {
+        None => 0,
+        Some(TerrainVectorLayer::Coastline) => 1,
+        Some(TerrainVectorLayer::Lakes) => 2,
+        Some(TerrainVectorLayer::Rivers) => 3,
+        Some(TerrainVectorLayer::Contours) => 4,
+        Some(TerrainVectorLayer::Streams) => 5,
+        Some(TerrainVectorLayer::IceEdge) => 6,
+        Some(TerrainVectorLayer::Wind) => 7,
+        Some(TerrainVectorLayer::Currents) => 8,
+    }
+}
+
+fn tile_content_type(layer: Option<TerrainVectorLayer>) -> &'static str {
+    if layer.is_some() {
+        "application/geo+json"
+    } else {
+        "image/png"
+    }
 }
 
 fn parse_tile_part(part: Option<&str>, label: &str) -> Result<u32, AtlasError> {
@@ -592,13 +854,13 @@ pub fn protocol_response(
             .unwrap_or_else(|_| error_response(CODE_STUDIO_TILE_FAILED, 500));
     }
     match serve_studio_tile(studio, core, request) {
-        Ok(png) => apply_cors(tauri::http::Response::builder())
+        Ok(tile) => apply_cors(tauri::http::Response::builder())
             .status(200)
-            .header("Content-Type", "image/png")
-            .header("Content-Length", png.len().to_string())
+            .header("Content-Type", tile.content_type)
+            .header("Content-Length", tile.bytes.len().to_string())
             .header("X-Content-Type-Options", "nosniff")
             .header("Cache-Control", "no-store")
-            .body(png)
+            .body(tile.bytes)
             .unwrap_or_else(|_| error_response(CODE_STUDIO_TILE_FAILED, 500)),
         Err(error) => {
             let status = match error.code {
@@ -612,6 +874,25 @@ pub fn protocol_response(
             error_response_message(error.code, &error.message, status)
         }
     }
+}
+
+fn emit_terrain_progress(
+    app: &AppHandle,
+    token: &str,
+    map_entity_id: &str,
+    completed: u32,
+    total: u32,
+) {
+    let _ = app.emit(
+        ATLAS_STUDIO_PROGRESS_EVENT,
+        serde_json::json!({
+            "sessionToken": token,
+            "mapEntityId": map_entity_id,
+            "stage": "terrain",
+            "completed": completed,
+            "total": total,
+        }),
+    );
 }
 
 fn error_response(code: &str, status: u16) -> tauri::http::Response<Vec<u8>> {
@@ -634,37 +915,161 @@ fn error_response_message(
         .unwrap_or_else(|_| tauri::http::Response::new(format!("{code}: {message}\n").into_bytes()))
 }
 
+struct ServedTile {
+    bytes: Vec<u8>,
+    content_type: &'static str,
+}
+
+enum TileWork {
+    Legacy {
+        prepared: Arc<AtlasPreparedScene>,
+        scene: AtlasStudioSceneRequestV1,
+        style: Box<daena_atlas::style::AtlasStyle>,
+        style_hash: String,
+        overlays: Arc<Vec<AuthoredFeature>>,
+        cancel: Arc<CancelFlag>,
+        device_scale: u32,
+    },
+    Terrain {
+        terrain: Arc<AtlasTerrain>,
+        vectors: Arc<TerrainVectors>,
+        style: TerrainStyle,
+        cancel: Arc<CancelFlag>,
+        device_scale: u32,
+        layer: Option<TerrainVectorLayer>,
+    },
+}
+
+impl TileWork {
+    fn cancel(&self) -> &CancelFlag {
+        match self {
+            Self::Legacy { cancel, .. } | Self::Terrain { cancel, .. } => cancel,
+        }
+    }
+}
+
+fn reject_session_tile(
+    session: &StudioSession,
+    parsed: &ParsedStudioTile,
+) -> Result<(), AtlasError> {
+    reject_studio_tile_for_kind(session.kind_name(), parsed)
+}
+
+/// Shared by the session gate and the protocol tests.
+pub(crate) fn reject_studio_tile_for_kind(
+    kind: &str,
+    parsed: &ParsedStudioTile,
+) -> Result<(), AtlasError> {
+    if parsed.layer.is_some() && kind != "terrain" {
+        return Err(studio_tile_invalid(
+            "atlas studio vector tiles require a terrain session",
+        ));
+    }
+    if parsed.z > session_max_zoom(kind) {
+        return Err(studio_tile_invalid(
+            "atlas studio zoom exceeds the locked maximum",
+        ));
+    }
+    if !tile_index_in_range(parsed.z, parsed.x, parsed.y) {
+        return Err(studio_tile_invalid("atlas studio tile is outside the zoom"));
+    }
+    Ok(())
+}
+
+fn tile_index_in_range(z: u32, x: u32, y: u32) -> bool {
+    let Some(n) = 1u32.checked_shl(z) else {
+        return false;
+    };
+    x < n && y < n
+}
+
+fn validate_tile_session(
+    manager: &AtlasStudioManager,
+    parsed: &ParsedStudioTile,
+    project: &str,
+) -> Result<(), AtlasError> {
+    let session = manager
+        .sessions
+        .get(&parsed.token)
+        .filter(|s| !s.cancel.is_cancelled())
+        .ok_or_else(|| AtlasError::new(CODE_STUDIO_EXPIRED, "atlas studio session expired"))?;
+    if session.project_id != project {
+        return Err(protocol_denied(
+            "atlas studio token does not match the open project",
+        ));
+    }
+    if parsed.layer.is_none() && parsed.device_scale != session.device_scale {
+        return Err(studio_tile_invalid(
+            "atlas studio device scale does not match the session",
+        ));
+    }
+    reject_session_tile(session, parsed)
+}
+
 fn serve_studio_tile(
     studio: &Arc<Mutex<AtlasStudioManager>>,
     core: &SharedCore,
     request: &tauri::http::Request<Vec<u8>>,
-) -> Result<Vec<u8>, AtlasError> {
+) -> Result<ServedTile, AtlasError> {
     let parsed = parse_studio_tile_request(request)?;
+    let current_project = current_info(core)
+        .ok()
+        .flatten()
+        .map(|info| info.root)
+        .unwrap_or_default();
     {
         let mut manager = studio
             .lock()
             .map_err(|_| AtlasError::new(CODE_STUDIO_TILE_FAILED, "atlas studio lock poisoned"))?;
         manager.reap();
-        if let Some(png) = manager.tile_from_cache(&parsed.token, parsed.z, parsed.x, parsed.y) {
-            return Ok(png);
+        // Apply the same session rules before both cache lookups. A closed
+        // session should not consume a queue slot or trigger a 503 retry.
+        validate_tile_session(&manager, &parsed, &current_project)?;
+        if let Some(bytes) = manager.tile_from_cache(
+            &parsed.token,
+            parsed.z,
+            parsed.x,
+            parsed.y,
+            tile_cache_kind(parsed.layer),
+        ) {
+            return Ok(ServedTile {
+                bytes,
+                content_type: tile_content_type(parsed.layer),
+            });
         }
     }
-    if parsed.prefetch && WAITING_TILES.load(Ordering::SeqCst) >= MAX_PREFETCH_WAITING {
+    let vector = parsed.layer.is_some();
+    let (counter, max_waiting, max_prefetch_waiting, max_active) = if vector {
+        (
+            &WAITING_VECTOR_TILES,
+            MAX_WAITING_VECTOR_TILES,
+            MAX_PREFETCH_WAITING_VECTOR,
+            MAX_CONCURRENT_VECTOR_RENDERS,
+        )
+    } else {
+        (
+            &WAITING_TILES,
+            MAX_WAITING_TILES,
+            MAX_PREFETCH_WAITING,
+            MAX_CONCURRENT_TILE_RENDERS,
+        )
+    };
+    if parsed.prefetch && counter.load(Ordering::SeqCst) >= max_prefetch_waiting {
         return Err(AtlasError::new(
             CODE_STUDIO_RESOURCE_LIMIT,
             "atlas studio prefetch deferred",
         ));
     }
-    struct WaitingTileGuard;
+    struct WaitingTileGuard(&'static AtomicU32);
     impl Drop for WaitingTileGuard {
         fn drop(&mut self) {
-            WAITING_TILES.fetch_sub(1, Ordering::SeqCst);
+            self.0.fetch_sub(1, Ordering::SeqCst);
         }
     }
 
-    let waiting = WAITING_TILES.fetch_add(1, Ordering::SeqCst) + 1;
-    let waiting_guard = WaitingTileGuard;
-    if waiting > MAX_WAITING_TILES || (parsed.prefetch && waiting > MAX_PREFETCH_WAITING) {
+    let waiting = counter.fetch_add(1, Ordering::SeqCst) + 1;
+    let waiting_guard = WaitingTileGuard(counter);
+    if waiting > max_waiting || (parsed.prefetch && waiting > max_prefetch_waiting) {
         return Err(AtlasError::new(
             CODE_STUDIO_RESOURCE_LIMIT,
             "atlas studio tile queue is full",
@@ -674,103 +1079,174 @@ fn serve_studio_tile(
         let manager = studio
             .lock()
             .map_err(|_| AtlasError::new(CODE_STUDIO_TILE_FAILED, "atlas studio lock poisoned"))?;
-        manager.tile_gate.clone()
+        if vector {
+            manager.vector_gate.clone()
+        } else {
+            manager.tile_gate.clone()
+        }
     };
-    let permit = tile_gate.acquire(parsed.prefetch);
+    let permit = tile_gate.acquire(parsed.prefetch, max_active);
     drop(waiting_guard);
     let _permit = permit?;
-    let current_project = current_info(core)
-        .ok()
-        .flatten()
-        .map(|info| info.root)
-        .unwrap_or_default();
-    let (prepared, scene, style, style_hash, overlays, cancel, device_scale) = {
+    let job = {
         let mut manager = studio
             .lock()
             .map_err(|_| AtlasError::new(CODE_STUDIO_TILE_FAILED, "atlas studio lock poisoned"))?;
         manager.reap();
-        if let Some(png) = manager.tile_from_cache(&parsed.token, parsed.z, parsed.x, parsed.y) {
-            return Ok(png);
+        validate_tile_session(&manager, &parsed, &current_project)?;
+        if let Some(bytes) = manager.tile_from_cache(
+            &parsed.token,
+            parsed.z,
+            parsed.x,
+            parsed.y,
+            tile_cache_kind(parsed.layer),
+        ) {
+            return Ok(ServedTile {
+                bytes,
+                content_type: tile_content_type(parsed.layer),
+            });
         }
         let session = manager
             .sessions
             .get_mut(&parsed.token)
             .ok_or_else(|| AtlasError::new(CODE_STUDIO_EXPIRED, "atlas studio session expired"))?;
-        if current_project != session.project_id {
-            return Err(protocol_denied(
-                "atlas studio token does not match the open project",
-            ));
-        }
-        if session.cancel.is_cancelled() {
-            return Err(AtlasError::new(
-                CODE_STUDIO_EXPIRED,
-                "atlas studio session expired",
-            ));
-        }
-        if parsed.device_scale != session.device_scale {
-            return Err(studio_tile_invalid(
-                "atlas studio device scale does not match the session",
-            ));
-        }
         session.last_used = Instant::now();
-        (
-            session.prepared.clone(),
-            session.scene.clone(),
-            session.style.clone(),
-            session.style_hash.clone(),
-            session.overlays.clone(),
-            session.cancel.clone(),
-            session.device_scale,
-        )
+        match &session.body {
+            SessionBody::Legacy {
+                prepared,
+                style,
+                style_hash,
+            } => TileWork::Legacy {
+                prepared: prepared.clone(),
+                scene: session.scene.clone(),
+                style: Box::new(style.clone()),
+                style_hash: style_hash.clone(),
+                overlays: session.overlays.clone(),
+                cancel: session.cancel.clone(),
+                device_scale: session.device_scale,
+            },
+            SessionBody::Terrain {
+                terrain,
+                vectors,
+                style,
+            } => TileWork::Terrain {
+                terrain: terrain.clone(),
+                vectors: vectors.clone(),
+                style: *style,
+                cancel: session.cancel.clone(),
+                device_scale: session.device_scale,
+                layer: parsed.layer,
+            },
+        }
     };
-    if cancel.is_cancelled() {
+    if job.cancel().is_cancelled() {
         return Err(AtlasError::new(
             CODE_STUDIO_CANCELLED,
             "atlas studio cancelled",
         ));
     }
-    let tile = AtlasStudioTileRequestV1 {
-        schema_version: daena_atlas::studio::ATLAS_STUDIO_TILE_SCHEMA_VERSION,
-        z: parsed.z,
-        x: parsed.x,
-        y: parsed.y,
-        tile_size: STUDIO_TILE_SIZE,
-        device_scale,
-        request_id: String::new(),
-    };
-    let mut progress = FlagProgress {
-        flag: cancel.as_ref(),
-    };
-    let rendered = render_studio_tile_with_style_overlays(
-        &prepared,
-        &scene,
-        &style,
-        &style_hash,
-        &tile,
-        overlays.as_slice(),
-        &mut progress,
-    )
-    .map_err(|error| {
-        if error.code == CODE_STUDIO_CANCELLED || error.code == daena_atlas::CODE_RENDER_CANCELLED {
-            AtlasError::new(CODE_STUDIO_CANCELLED, error.message)
-        } else if error.code == CODE_STUDIO_TILE_INVALID || error.code == CODE_STUDIO_RESOURCE_LIMIT
-        {
-            error
-        } else {
-            AtlasError::new(CODE_STUDIO_TILE_FAILED, error.message)
+    let rendered_png = match job {
+        TileWork::Legacy {
+            prepared,
+            scene,
+            style,
+            style_hash,
+            overlays,
+            cancel,
+            device_scale,
+        } => {
+            let tile = AtlasStudioTileRequestV1 {
+                schema_version: daena_atlas::studio::ATLAS_STUDIO_TILE_SCHEMA_VERSION,
+                z: parsed.z,
+                x: parsed.x,
+                y: parsed.y,
+                tile_size: STUDIO_TILE_SIZE,
+                device_scale,
+                request_id: String::new(),
+            };
+            let mut progress = FlagProgress {
+                flag: cancel.as_ref(),
+            };
+            let rendered = render_studio_tile_with_style_overlays(
+                &prepared,
+                &scene,
+                &style,
+                &style_hash,
+                &tile,
+                overlays.as_slice(),
+                &mut progress,
+            )
+            .map_err(|error| {
+                if error.code == CODE_STUDIO_CANCELLED
+                    || error.code == daena_atlas::CODE_RENDER_CANCELLED
+                {
+                    AtlasError::new(CODE_STUDIO_CANCELLED, error.message)
+                } else if error.code == CODE_STUDIO_TILE_INVALID {
+                    error
+                } else {
+                    AtlasError::new(CODE_STUDIO_TILE_FAILED, error.message)
+                }
+            })?;
+            if cancel.is_cancelled() {
+                return Err(AtlasError::new(
+                    CODE_STUDIO_CANCELLED,
+                    "atlas studio cancelled",
+                ));
+            }
+            rendered.png
         }
-    })?;
-    if rendered.png.len() > MAX_TILE_PNG_BYTES {
+        TileWork::Terrain {
+            terrain,
+            vectors,
+            style,
+            cancel,
+            device_scale,
+            layer,
+        } => {
+            let bytes = if let Some(layer) = layer {
+                render_terrain_vector_tile(&terrain, &vectors, layer, parsed.z, parsed.x, parsed.y)
+            } else {
+                render_terrain_tile_png(&terrain, style, parsed.z, parsed.x, parsed.y, device_scale)
+            }
+            .map_err(|error| {
+                if error.code == daena_atlas::CODE_REQUEST_INVALID {
+                    studio_tile_invalid(error.message)
+                } else {
+                    AtlasError::new(CODE_STUDIO_TILE_FAILED, error.message)
+                }
+            })?;
+            if cancel.is_cancelled() {
+                return Err(AtlasError::new(
+                    CODE_STUDIO_CANCELLED,
+                    "atlas studio cancelled",
+                ));
+            }
+            bytes
+        }
+    };
+    // Only admission failures are transient (503). A deterministic renderer
+    // or size failure will not improve if the same visible tile retries.
+    if rendered_png.len() > MAX_TILE_PNG_BYTES {
         return Err(AtlasError::new(
-            CODE_STUDIO_RESOURCE_LIMIT,
+            CODE_STUDIO_TILE_FAILED,
             "atlas studio tile exceeded the encoded-byte budget",
         ));
     }
-    let png = rendered.png;
+    let bytes = rendered_png;
     if let Ok(mut manager) = studio.lock() {
-        manager.remember_tile(&parsed.token, parsed.z, parsed.x, parsed.y, png.clone());
+        manager.remember_tile(
+            &parsed.token,
+            parsed.z,
+            parsed.x,
+            parsed.y,
+            tile_cache_kind(parsed.layer),
+            bytes.clone(),
+        );
     }
-    Ok(png)
+    Ok(ServedTile {
+        bytes,
+        content_type: tile_content_type(parsed.layer),
+    })
 }
 
 struct SessionProgress {
@@ -812,8 +1288,17 @@ pub async fn project_atlas_studio_open(
             daena_atlas::studio::CODE_STUDIO_REQUEST_INVALID
         ));
     }
-    let capture = with_read_project(state, move |project| {
-        capture_studio_session(project, input.request)
+    let (mut capture, generation) = with_read_project(state, move |project| {
+        let capture = capture_studio_session(project, input.request)?;
+        let generation = if capture.scene.terrain_style().is_some() {
+            Some(super::physical_generation_for_map(
+                project,
+                &capture.session.map_entity_id,
+            )?)
+        } else {
+            None
+        };
+        Ok((capture, generation))
     })
     .await?;
     let token = Uuid::new_v4().to_string();
@@ -833,7 +1318,6 @@ pub async fn project_atlas_studio_open(
     let style_hash = style.content_hash(style_raw);
     let cache_dir = atlas_cache_dir(Path::new(&project_id));
     let identity = capture.snapshot.identity.clone();
-    let source = capture.snapshot.source_bytes.clone();
     let forcing = capture.snapshot.forcing;
     let mut render = capture
         .scene
@@ -852,52 +1336,116 @@ pub async fn project_atlas_studio_open(
         .lock()
         .map_err(|_| "atlas studio state is unavailable".to_string())?
         .prepared_scene(&prepared_key);
-    let prepared = if let Some(prepared) = prepared {
-        prepared
-    } else {
-        let injected = studio
+    let body = if let Some(terrain_style) = capture.scene.terrain_style() {
+        let generation = generation.ok_or_else(|| {
+            format!("{CODE_STUDIO_TILE_FAILED}: atlas studio terrain generation is missing")
+        })?;
+        let terrain_key = TerrainKey::from_snapshot(&project_id, &capture.snapshot)?;
+        let cached = studio
             .lock()
             .map_err(|_| "atlas studio state is unavailable".to_string())?
-            .structure(&structure_key);
-        let injected_for_job = injected.clone();
-        let mut progress = SessionProgress {
-            app,
-            token: token.clone(),
-            map_entity_id: capture.session.map_entity_id.clone(),
+            .terrain(&terrain_key);
+        let (terrain, vectors) = if let Some(cached) = cached {
+            emit_terrain_progress(&app, &token, &capture.session.map_entity_id, 1, 1);
+            cached
+        } else {
+            emit_terrain_progress(&app, &token, &capture.session.map_entity_id, 0, 1);
+            let source_bytes = std::mem::take(&mut capture.snapshot.source_bytes);
+            let expected_identity = capture.snapshot.identity.clone();
+            let offset_years = capture.session.offset_years;
+            let built = tauri::async_runtime::spawn_blocking(move || {
+                let validated =
+                    daena_core::maps::physical::validate_source(&source_bytes, &generation)
+                        .map_err(|error| error.to_string())?;
+                if validated.identity != expected_identity {
+                    return Err("physical identity changed while opening atlas studio".to_string());
+                }
+                let surface = super::tool_surface_for_source(
+                    &validated.identity,
+                    &validated.source,
+                    &generation,
+                    offset_years,
+                )?;
+                let terrain = Arc::new(AtlasTerrain::new(surface, validated.identity.as_bytes()));
+                let vectors = Arc::new(TerrainVectors::new(&terrain));
+                Ok((terrain, vectors))
+            })
+            .await
+            .map_err(|error| format!("{CODE_STUDIO_TILE_FAILED}: {error}"))??;
+            emit_terrain_progress(&app, &token, &capture.session.map_entity_id, 1, 1);
+            let mut studio = studio
+                .lock()
+                .map_err(|_| "atlas studio state is unavailable".to_string())?;
+            studio.remember_terrain(terrain_key, built.0.clone(), built.1.clone());
+            built
         };
-        let prepared = tauri::async_runtime::spawn_blocking(move || {
-            let cache = AtlasDiskCache::open(&cache_dir).ok();
-            prepare_from_source_with_structure(
-                &source,
-                identity.as_bytes(),
-                &render,
-                Some(forcing),
-                cache.as_ref(),
-                injected_for_job.as_deref(),
-                &mut progress,
-            )
-        })
-        .await
-        .map_err(|error| format!("{CODE_STUDIO_TILE_FAILED}: {error}"))?
-        .map_err(|error| format!("{}: {}", error.code, error.message))?;
-        let (prepared, unbaked) = prepared;
-        let prepared = Arc::new(prepared);
-        let structure = injected.unwrap_or_else(|| Arc::new(unbaked));
-        let mut studio = studio
-            .lock()
-            .map_err(|_| "atlas studio state is unavailable".to_string())?;
-        studio.remember_prepared_scene(prepared_key, prepared.clone());
-        studio.remember_structure(structure_key, structure);
-        prepared
+        // Keep the cached epoch independent of the immutable session month.
+        SessionBody::Terrain {
+            terrain: Arc::new(
+                terrain
+                    .for_month(
+                        terrain_style
+                            .theme()
+                            .and_then(|t| t.fixed_month())
+                            .or(capture.scene.season_month),
+                    )
+                    .with_layers(&capture.scene.active_layer_ids),
+            ),
+            vectors,
+            style: terrain_style,
+        }
+    } else {
+        let prepared = if let Some(prepared) = prepared {
+            prepared
+        } else {
+            let source = capture.snapshot.source_bytes.clone();
+            let injected = studio
+                .lock()
+                .map_err(|_| "atlas studio state is unavailable".to_string())?
+                .structure(&structure_key);
+            let injected_for_job = injected.clone();
+            let mut progress = SessionProgress {
+                app,
+                token: token.clone(),
+                map_entity_id: capture.session.map_entity_id.clone(),
+            };
+            let prepared = tauri::async_runtime::spawn_blocking(move || {
+                let cache = AtlasDiskCache::open(&cache_dir).ok();
+                prepare_from_source_with_structure(
+                    &source,
+                    identity.as_bytes(),
+                    &render,
+                    Some(forcing),
+                    cache.as_ref(),
+                    injected_for_job.as_deref(),
+                    &mut progress,
+                )
+            })
+            .await
+            .map_err(|error| format!("{CODE_STUDIO_TILE_FAILED}: {error}"))?
+            .map_err(|error| format!("{}: {}", error.code, error.message))?;
+            let (prepared, unbaked) = prepared;
+            let prepared = Arc::new(prepared);
+            let structure = injected.unwrap_or_else(|| Arc::new(unbaked));
+            let mut studio = studio
+                .lock()
+                .map_err(|_| "atlas studio state is unavailable".to_string())?;
+            studio.remember_prepared_scene(prepared_key, prepared.clone());
+            studio.remember_structure(structure_key, structure);
+            prepared
+        };
+        SessionBody::Legacy {
+            prepared,
+            style,
+            style_hash,
+        }
     };
     let session = StudioSession {
         token: token.clone(),
         project_id,
         map_entity_id: capture.session.map_entity_id.clone(),
         scene: capture.scene,
-        style,
-        style_hash,
-        prepared,
+        body,
         physical_identity: capture.snapshot.identity.clone(),
         captured_content_generation: capture.snapshot.content_generation,
         device_scale,
@@ -911,7 +1459,14 @@ pub async fn project_atlas_studio_open(
         tile_cache: BTreeMap::new(),
         tile_cache_bytes: 0,
     };
-    let status = status_from(&session, Some(capture.snapshot.content_generation));
+    let mut status = status_from(&session, Some(capture.snapshot.content_generation));
+    // The physical surface stays fixed through overlay refreshes and polling.
+    if let SessionBody::Terrain { vectors, .. } = &session.body {
+        status.empty_terrain_layers = vectors.empty_terrain_layers();
+        status.first_river_zoom = vectors.first_river_zoom();
+    }
+    include_labels(&session, &mut status);
+    status.has_legacy_constraints = !capture.snapshot.constraints.is_empty();
     studio
         .lock()
         .map_err(|_| "atlas studio state is unavailable".to_string())?
@@ -963,7 +1518,11 @@ pub async fn project_atlas_studio_status(
             session
                 .scene
                 .as_render_request(STUDIO_TILE_SIZE)
-                .and_then(daena_atlas::request::AtlasRenderRequest::normalize)
+                .and_then(|mut request| {
+                    request.time_kind = session.time_kind.clone();
+                    request.authored_year = session.authored_year;
+                    request.normalize()
+                })
                 .map_err(|error| format!("{}: {}", error.code, error.message))?,
         )
     };
@@ -985,7 +1544,10 @@ pub async fn project_atlas_studio_status(
             .sessions
             .get(&session_token)
             .ok_or_else(|| format!("{CODE_STUDIO_EXPIRED}: atlas studio session expired"))?;
-        return Ok(status_from(session, Some(snapshot.content_generation)));
+        let mut refreshed = status_from(session, Some(snapshot.content_generation));
+        refreshed.has_legacy_constraints = !snapshot.constraints.is_empty();
+        include_labels(session, &mut refreshed);
+        return Ok(refreshed);
     }
     status.error_code = Some(CODE_STUDIO_STALE.into());
     status.error = Some("The project changed after this Atlas session.".into());
@@ -1044,12 +1606,21 @@ pub struct AtlasStudioInspectInput {
     pub zoom: u32,
 }
 
+// The session already supplies the correct zoom cap. The legacy tile
+// validator rejects terrain zooms above 8, where local streams appear.
+fn inspect_scale(requested: u32, max_zoom: u32) -> (u32, i32) {
+    let zoom = requested.min(max_zoom);
+    let world_px = i64::from(STUDIO_TILE_SIZE) << zoom;
+    let radius = (360_000_000i64 * 8 / world_px).min(2_000_000) as i32;
+    (zoom, radius)
+}
+
 #[tauri::command]
 pub async fn project_atlas_studio_inspect(
     studio: tauri::State<'_, Arc<Mutex<AtlasStudioManager>>>,
     input: AtlasStudioInspectInput,
 ) -> Result<AtlasInspectResult, String> {
-    let (prepared, scene, overlays) = {
+    let (inspect, scene, overlays, max_zoom) = {
         let mut manager = studio
             .lock()
             .map_err(|_| "atlas studio state is unavailable".to_string())?;
@@ -1059,23 +1630,27 @@ pub async fn project_atlas_studio_inspect(
             .get(&input.session_token)
             .ok_or_else(|| format!("{CODE_STUDIO_EXPIRED}: atlas studio session expired"))?;
         (
-            session.prepared.clone(),
+            session.body.inspect_scene(),
             session.scene.clone(),
             session.overlays.clone(),
+            session.max_zoom(),
         )
     };
-    let zoom = input.zoom.min(STUDIO_MAX_ZOOM);
-    let n = tile_count(zoom).map_err(|error| format!("{}: {}", error.code, error.message))?;
-    let radius = (360_000_000i64 * 8 / (i64::from(STUDIO_TILE_SIZE) * i64::from(n.max(1))))
-        .clamp(25_000, 2_000_000) as i32;
+    let (zoom, radius) = inspect_scale(input.zoom, max_zoom);
     let include_tributaries = scene.active_layer_ids.iter().any(|id| id == "labels")
         || scene.active_layer_ids.iter().any(|id| id == "rivers");
-    let surface = prepared.sample_surface(input.lon_micro, input.lat_micro);
-    let mut features = overlays.as_ref().clone();
-    if include_tributaries {
+    let surface = match &inspect {
+        InspectScene::Legacy(prepared) => prepared.sample_surface(input.lon_micro, input.lat_micro),
+        InspectScene::Terrain(terrain, style) => {
+            terrain.inspect_theme(input.lon_micro, input.lat_micro, zoom, style.theme())
+        }
+    };
+    let mut features = overlays;
+    if let (true, InspectScene::Legacy(prepared)) = (include_tributaries, &inspect) {
         for tributary in prepared.drainage.tributaries.iter().take(32) {
             if let Some(first) = tributary.path.first() {
-                features.push(AuthoredFeature {
+                Arc::make_mut(&mut features).push(AuthoredFeature {
+                    paint: None,
                     id: tributary.id.clone(),
                     layer_id: "labels".into(),
                     kind: "derived-tributary".into(),
@@ -1088,16 +1663,28 @@ pub async fn project_atlas_studio_inspect(
         }
     }
     let mut hits = hit_test_features(&features, input.lon_micro, input.lat_micro, radius, 32);
-    let claim = daena_physical::hydro_claim::claim_at(
-        &prepared.hydrology,
-        input.lon_micro,
-        input.lat_micro,
-        radius,
-    )
+    let tool_surface = inspect.tool_surface();
+    // The displayed meander can be far from a canonical cell centre.
+    // Prefer its stable source id when picking or naming a channel.
+    use daena_physical::hydro_claim;
+    let claim = match &inspect {
+        InspectScene::Terrain(..) => surface
+            .river
+            .as_ref()
+            .and_then(|river| {
+                hydro_claim::resolve_canonical(tool_surface, hydro_claim::KIND_RIVER, &river.id)
+            })
+            .or_else(|| {
+                hydro_claim::lake_at_canonical(tool_surface, input.lon_micro, input.lat_micro)
+            }),
+        InspectScene::Legacy(_) => {
+            hydro_claim::claim_at_canonical(tool_surface, input.lon_micro, input.lat_micro, radius)
+        }
+    }
     .map(|claim| (claim.id, claim.layer_id, claim.kind, claim.label))
     .or_else(|| {
-        daena_physical::landmass_claim::claim_at(
-            &prepared.hydrology,
+        daena_physical::landmass_claim::claim_at_canonical(
+            tool_surface,
             input.lon_micro,
             input.lat_micro,
         )
@@ -1122,8 +1709,8 @@ pub async fn project_atlas_studio_inspect(
         }
     }
     let mut flood_hit = false;
-    if let Some(flood) = daena_physical::hydro_claim::overflowing_at(
-        &prepared.hydrology,
+    if let Some(flood) = daena_physical::hydro_claim::overflowing_at_canonical(
+        tool_surface,
         input.lon_micro,
         input.lat_micro,
     ) {
@@ -1149,18 +1736,23 @@ pub async fn project_atlas_studio_inspect(
         flood_hit = true;
     }
     let orometry_at = usize::from(has_claim) + usize::from(flood_hit);
-    let orometry_hits =
-        inspect_orometry(&prepared.orometry, input.lon_micro, input.lat_micro, radius)
-            .into_iter()
-            .filter(|hit| !hits.iter().any(|existing| existing.id == hit.id))
-            .map(|hit| OverlayHit {
-                id: hit.id,
-                layer_id: OROMETRY_LAYER.into(),
-                kind: KIND_OROMETRY.into(),
-                label: Some(hit.label),
-                derived: true,
-            })
-            .collect::<Vec<_>>();
+    let orometry = match &inspect {
+        InspectScene::Legacy(prepared) => {
+            inspect_orometry(&prepared.orometry, input.lon_micro, input.lat_micro, radius)
+        }
+        InspectScene::Terrain(..) => Vec::new(),
+    };
+    let orometry_hits = orometry
+        .into_iter()
+        .filter(|hit| !hits.iter().any(|existing| existing.id == hit.id))
+        .map(|hit| OverlayHit {
+            id: hit.id,
+            layer_id: OROMETRY_LAYER.into(),
+            kind: KIND_OROMETRY.into(),
+            label: Some(hit.label),
+            derived: true,
+        })
+        .collect::<Vec<_>>();
     hits.splice(orometry_at..orometry_at, orometry_hits);
     hits.truncate(32);
     Ok(AtlasInspectResult { hits, surface })
@@ -1191,7 +1783,7 @@ pub async fn project_atlas_studio_propose_region(
     studio: tauri::State<'_, Arc<Mutex<AtlasStudioManager>>>,
     input: AtlasStudioProposeInput,
 ) -> Result<AtlasRegionProposal, String> {
-    let prepared = {
+    let inspect = {
         let mut manager = studio
             .lock()
             .map_err(|_| "atlas studio state is unavailable".to_string())?;
@@ -1200,13 +1792,15 @@ pub async fn project_atlas_studio_propose_region(
             .sessions
             .get(&input.session_token)
             .ok_or_else(|| format!("{CODE_STUDIO_EXPIRED}: atlas studio session expired"))?;
-        session.prepared.clone()
+        session.body.inspect_scene()
     };
-    let proposal = daena_physical::region::propose_region(
-        &prepared.hydrology,
+    let proposal = daena_physical::region::propose_region_canonical(
+        inspect.tool_surface(),
         input.lon_micro,
         input.lat_micro,
         &input.detector,
+        daena_physical::engine::PRODUCT_VIEW_WIDTH,
+        daena_physical::engine::PRODUCT_VIEW_HEIGHT,
     )
     .map_err(|error| error.to_string())?;
     region_proposal_geometry(proposal)
@@ -1231,6 +1825,24 @@ pub(crate) fn region_proposal_geometry(
     })
 }
 
+/// `"terrain"` when the style uses the new renderer, otherwise `"legacy"`.
+#[cfg(test)]
+#[must_use]
+pub(crate) fn studio_render_kind(style_id: &str) -> &'static str {
+    if daena_atlas::terrain::terrain_style_for(style_id).is_some() {
+        "terrain"
+    } else {
+        "legacy"
+    }
+}
+
+/// Session zoom cap. Legacy stops at [`STUDIO_MAX_ZOOM`]. Terrain stops at 12.
+#[cfg(test)]
+#[must_use]
+pub(crate) fn studio_zoom_allowed(kind: &str, z: u32) -> bool {
+    z <= session_max_zoom(kind)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1241,6 +1853,20 @@ mod tests {
             .uri(uri)
             .body(Vec::new())
             .unwrap()
+    }
+
+    #[test]
+    fn inspect_scale_tracks_the_session_through_local_stream_zooms() {
+        for z in 9..=12 {
+            let (zoom, radius) = inspect_scale(z, session_max_zoom("terrain"));
+            assert_eq!(zoom, z);
+            assert_eq!(radius, 43945 >> (z - 8));
+        }
+        assert_eq!(
+            inspect_scale(u32::MAX, session_max_zoom("terrain")),
+            (12, 2746)
+        );
+        assert_eq!(inspect_scale(12, session_max_zoom("legacy")), (8, 43945));
     }
 
     #[test]
@@ -1260,6 +1886,19 @@ mod tests {
         )))
         .unwrap();
         assert!(prefetched.prefetch);
+        for layer in [
+            TerrainVectorLayer::Wind,
+            TerrainVectorLayer::IceEdge,
+            TerrainVectorLayer::Currents,
+        ] {
+            let tile = parse_studio_tile_request(&get(&format!(
+                "atlas-studio://localhost/{token}/3/2/1.{}.json",
+                layer.id()
+            )))
+            .unwrap();
+            assert_eq!(tile.layer, Some(layer));
+            assert_ne!(tile_cache_kind(tile.layer), tile_cache_kind(None));
+        }
 
         let post = tauri::http::Request::builder()
             .method("POST")
@@ -1295,18 +1934,24 @@ mod tests {
     #[test]
     fn tile_gate_parallelizes_visible_tiles_and_defers_prefetch() {
         let gate = Arc::new(TileGate::default());
-        let first = gate.acquire(false).unwrap();
-        let second = gate.acquire(false).unwrap();
+        let first = gate.acquire(false, MAX_CONCURRENT_TILE_RENDERS).unwrap();
+        let second = gate.acquire(false, MAX_CONCURRENT_TILE_RENDERS).unwrap();
         assert_eq!(*gate.active.lock().unwrap(), 2);
         assert_eq!(
-            gate.acquire(true).err().unwrap().code,
+            gate.acquire(true, MAX_CONCURRENT_TILE_RENDERS)
+                .err()
+                .unwrap()
+                .code,
             CODE_STUDIO_RESOURCE_LIMIT
         );
         drop(first);
         drop(second);
-        let prefetch = gate.acquire(true).unwrap();
+        let prefetch = gate.acquire(true, MAX_CONCURRENT_TILE_RENDERS).unwrap();
         assert_eq!(
-            gate.acquire(true).err().unwrap().code,
+            gate.acquire(true, MAX_CONCURRENT_TILE_RENDERS)
+                .err()
+                .unwrap()
+                .code,
             CODE_STUDIO_RESOURCE_LIMIT
         );
         drop(prefetch);
@@ -1314,23 +1959,88 @@ mod tests {
     }
 
     #[test]
+    fn seasonal_views_reuse_terrain_after_a_project_edit_but_isolate_other_epochs() {
+        use daena_physical::{
+            engine::{generate, Settings, WorldPreset},
+            NoopProgress,
+        };
+        let settings = Settings::from_parts(
+            831_429,
+            WorldPreset::Earthlike,
+            32,
+            daena_physical::DEFAULT_RADIUS_METRES,
+            290_000,
+            daena_physical::planetary::PlanetaryConfiguration::earth_like(),
+        );
+        let world = generate(settings, &mut NoopProgress).unwrap();
+        let root = std::env::temp_dir().join(format!("daena-season-cache-{}", Uuid::new_v4()));
+        let project = root.to_str().unwrap();
+        let store = daena_core::ProjectStore::open_directory(&root).unwrap();
+        let accepted = store
+            .accept_physical_map(
+                "Seasonal view".into(),
+                world.source().to_vec(),
+                world.generation().unwrap().clone(),
+                None,
+            )
+            .unwrap();
+        let map = accepted.entity.id;
+        let mut request = AtlasStudioSessionRequestV1::iteration_1(&map);
+        request.schema_version = daena_atlas::request::TERRAIN_SELECTION_VERSION;
+        request.active_layer_ids = vec!["wind".into()];
+        let annual = capture_studio_session(&store, request.clone())
+            .unwrap()
+            .snapshot;
+        let key = TerrainKey::from_snapshot(project, &annual).unwrap();
+        let terrain = Arc::new(AtlasTerrain::from_source(&annual.source_bytes, None).unwrap());
+        let vectors = Arc::new(TerrainVectors::new(&terrain));
+        let empty = vectors.empty_terrain_layers();
+        assert!(!empty.contains(&"coastlines"));
+        assert_eq!(empty.contains(&"rivers"), terrain.river_count() == 0);
+        assert_eq!(
+            empty.contains(&"lakes"),
+            !terrain.surface().lakes.iter().any(|lake| lake.has_water)
+        );
+        let mut manager = AtlasStudioManager::default();
+        manager.remember_terrain(key, terrain.clone(), vectors.clone());
+        store
+            .update_entity(map, Some("Renamed".into()), None)
+            .unwrap();
+        request.season_month = Some(10.try_into().unwrap());
+        let mut seasonal = capture_studio_session(&store, request).unwrap().snapshot;
+        assert!(seasonal.content_generation > annual.content_generation);
+        let (cached, lines) = manager.export_terrain(project, &seasonal).unwrap();
+        assert!(Arc::ptr_eq(&cached, &terrain));
+        assert!(Arc::ptr_eq(&lines, &vectors));
+        seasonal.request.offset_years = -21_000;
+        assert!(manager.export_terrain(project, &seasonal).is_none());
+        seasonal.request.offset_years = 0;
+        seasonal.identity.push_str("-changed");
+        assert!(manager.export_terrain(project, &seasonal).is_none());
+        drop(store);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn session_registry_caps_and_replaces_per_map() {
         let mut manager = AtlasStudioManager::default();
-        let settings = daena_physical::GenerationSettings {
-            width: 16,
-            height: 8,
-            radius_metres: daena_physical::DEFAULT_RADIUS_METRES,
-            target_land_fraction_ppm: 300_000,
-        };
+        let settings = daena_physical::engine::Settings::from_parts(
+            831_429,
+            daena_physical::engine::WorldPreset::Earthlike,
+            128,
+            daena_physical::DEFAULT_RADIUS_METRES,
+            300_000,
+            daena_physical::planetary::PlanetaryConfiguration::earth_like(),
+        );
         let world =
-            daena_physical::generate_world(settings, 831_429, 0, &mut daena_physical::NoopProgress)
-                .unwrap();
-        let identity = daena_atlas::spike_identity_from_source(&world.source);
+            daena_physical::engine::generate(settings, &mut daena_physical::NoopProgress).unwrap();
+        let source = world.source().to_vec();
+        let identity = daena_atlas::spike_identity_from_source(&source);
         let scene = AtlasStudioSceneRequestV1::spike().normalize().unwrap();
         let request = scene.as_render_request(STUDIO_TILE_SIZE).unwrap();
         let prepared = Arc::new(
             daena_atlas::prepare_from_source(
-                &world.source,
+                &source,
                 &identity,
                 &request,
                 None,
@@ -1361,9 +2071,11 @@ mod tests {
                     project_id: format!("/tmp/p{index}"),
                     map_entity_id: format!("00000000-0000-4000-8000-00000000000{index}"),
                     scene: scene.clone(),
-                    style: prepared.style.clone(),
-                    style_hash: prepared.style_hash.clone(),
-                    prepared: prepared.clone(),
+                    body: SessionBody::Legacy {
+                        prepared: prepared.clone(),
+                        style: prepared.style.clone(),
+                        style_hash: prepared.style_hash.clone(),
+                    },
                     physical_identity: String::from_utf8_lossy(&identity).into_owned(),
                     captured_content_generation: 1,
                     device_scale: 1,
@@ -1387,9 +2099,11 @@ mod tests {
                 project_id: "/tmp/p0".into(),
                 map_entity_id: "00000000-0000-4000-8000-000000000000".into(),
                 scene: scene.clone(),
-                style: prepared.style.clone(),
-                style_hash: prepared.style_hash.clone(),
-                prepared: prepared.clone(),
+                body: SessionBody::Legacy {
+                    prepared: prepared.clone(),
+                    style: prepared.style.clone(),
+                    style_hash: prepared.style_hash.clone(),
+                },
                 physical_identity: String::from_utf8_lossy(&identity).into_owned(),
                 captured_content_generation: 1,
                 device_scale: 1,
@@ -1421,19 +2135,87 @@ mod tests {
         assert!(!manager
             .adopt_overlay_snapshot(&overlay_token, "other-world", 0, Vec::new(), 3)
             .unwrap());
-        manager.remember_tile(&overlay_token, 3, 1, 2, vec![9, 8, 7]);
+        manager.remember_tile(&overlay_token, 3, 1, 2, 0, vec![9, 8, 7]);
         assert_eq!(
-            manager.tile_from_cache(&overlay_token, 3, 1, 2).as_deref(),
+            manager
+                .tile_from_cache(&overlay_token, 3, 1, 2, 0)
+                .as_deref(),
             Some([9_u8, 8, 7].as_slice())
         );
         assert_eq!(
-            manager.tile_from_cache(&overlay_token, 3, 1, 2).as_deref(),
+            manager
+                .tile_from_cache(&overlay_token, 3, 1, 2, 0)
+                .as_deref(),
             Some([9_u8, 8, 7].as_slice())
+        );
+        let project = manager.sessions[&overlay_token].project_id.clone();
+        let mut tile = ParsedStudioTile {
+            token: overlay_token.clone(),
+            z: 3,
+            x: 1,
+            y: 2,
+            device_scale: 1,
+            prefetch: false,
+            layer: None,
+        };
+        validate_tile_session(&manager, &tile, &project).unwrap();
+        assert_eq!(
+            validate_tile_session(&manager, &tile, "another project")
+                .unwrap_err()
+                .code,
+            CODE_STUDIO_PROTOCOL_DENIED
+        );
+        tile.device_scale = 2;
+        assert_eq!(
+            validate_tile_session(&manager, &tile, &project)
+                .unwrap_err()
+                .code,
+            CODE_STUDIO_TILE_INVALID
+        );
+        assert_eq!(manager.clear_visible_tiles(), 1);
+        assert_eq!(manager.sessions[&overlay_token].tile_cache_bytes, 0);
+        let legacy = manager.sessions.values().next().unwrap();
+        assert_eq!(legacy.kind_name(), "legacy");
+        assert_eq!(legacy.max_zoom(), STUDIO_MAX_ZOOM);
+        assert_eq!(
+            reject_session_tile(
+                legacy,
+                &ParsedStudioTile {
+                    token: legacy.token.clone(),
+                    z: 9,
+                    x: 0,
+                    y: 0,
+                    device_scale: 1,
+                    prefetch: false,
+                    layer: None,
+                },
+            )
+            .unwrap_err()
+            .code,
+            CODE_STUDIO_TILE_INVALID
+        );
+        assert_eq!(
+            reject_session_tile(
+                legacy,
+                &ParsedStudioTile {
+                    token: legacy.token.clone(),
+                    z: 2,
+                    x: 0,
+                    y: 1,
+                    device_scale: 1,
+                    prefetch: false,
+                    layer: Some(TerrainVectorLayer::Rivers),
+                },
+            )
+            .unwrap_err()
+            .code,
+            CODE_STUDIO_TILE_INVALID
         );
         manager.cancel_all();
         assert!(manager.sessions.is_empty());
         assert!(manager.prepared_scenes.is_empty());
         assert!(manager.structures.is_empty());
+        assert!(manager.terrains.is_empty());
     }
 
     #[test]

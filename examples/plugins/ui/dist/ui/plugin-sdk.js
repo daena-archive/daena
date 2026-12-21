@@ -2,6 +2,7 @@ import { CATALOG_ICON_IDS, TYPE_COLOR_PRESET_IDS } from "./generated.js";
 import { applyPluginAppearance, validateThemePack } from "./theme.js";
 export * from "./generated.js";
 export * from "./maps.js";
+export * from "./i18n.js";
 export { applyPluginAppearance, hostHasFeature, mergeThemeTokens, parseThemeColor, resolveThemeTokens, validateThemeContrast, validateThemePack, } from "./theme.js";
 export const APPEARANCE_FEATURE = "appearance@1";
 export class PluginRpcException extends Error {
@@ -66,6 +67,22 @@ function bindAppearancePush() {
             return;
         applyPluginAppearance(detail, document.documentElement);
     });
+}
+/**
+ * Subscribe to messages the shell posts into this plugin webview. The shell
+ * dispatches each message as a `daena:host-message` CustomEvent on `window`.
+ * Returns an unsubscribe function.
+ */
+export function onHostMessage(handler) {
+    if (typeof window === "undefined")
+        return () => undefined;
+    // `Event` here is the plugin wire type from ./generated.js, so the listener
+    // parameter is left to inference (the DOM event) rather than annotated.
+    const listener = (event) => {
+        handler(event.detail);
+    };
+    window.addEventListener("daena:host-message", listener);
+    return () => window.removeEventListener("daena:host-message", listener);
 }
 function responseError(value, fallback) {
     if (isRecord(value) && isRpcError(value.error))
@@ -139,9 +156,7 @@ export function createBrowserPluginRpcTransport(options = {}) {
             throw rpcFailure("transport.protocol", "plugin bootstrap response is invalid");
         }
         sessionId = value.sessionId;
-        if (typeof document !== "undefined" &&
-            isRecord(value.appearance) &&
-            isRecord(value.appearance.tokens)) {
+        if (typeof document !== "undefined" && isRecord(value.appearance) && isRecord(value.appearance.tokens)) {
             applyPluginAppearance(value.appearance, document.documentElement);
         }
         return value;
@@ -154,14 +169,14 @@ export function createBrowserPluginRpcTransport(options = {}) {
         });
         await handshake;
     }
-    async function call(method, payload, suppliedRequestId) {
-        if (method === "plugin.bootstrap")
-            return bootstrap();
-        await ensureSession();
-        const requestId = suppliedRequestId ?? globalThis.crypto?.randomUUID?.() ?? `${pluginId}-${++sequence}`;
+    function renewableSessionError(error) {
+        return (isRpcError(error) &&
+            (error.code === "session.expired" || error.code === "session.revoked" || error.code === "session.stale"));
+    }
+    async function sendRpc(method, payload, requestId, activeSessionId) {
         const value = await post({
             op: "rpc",
-            request: { rpcVersion: 1, sessionId, requestId, method, payload },
+            request: { rpcVersion: 1, sessionId: activeSessionId, requestId, method, payload },
         });
         if (!isRecord(value) || value.rpcVersion !== 1 || value.requestId !== requestId || typeof value.ok !== "boolean") {
             throw rpcFailure("transport.protocol", "plugin RPC response does not match the request");
@@ -174,6 +189,31 @@ export function createBrowserPluginRpcTransport(options = {}) {
         if (!("result" in value))
             throw rpcFailure("transport.protocol", "plugin RPC success has no result");
         return value.result;
+    }
+    async function call(method, payload, suppliedRequestId) {
+        if (method === "plugin.bootstrap")
+            return bootstrap();
+        await ensureSession();
+        const requestId = suppliedRequestId ?? globalThis.crypto?.randomUUID?.() ?? `${pluginId}-${++sequence}`;
+        const usedSessionId = sessionId;
+        if (!usedSessionId)
+            throw rpcFailure("transport.protocol", "plugin session is missing");
+        try {
+            return await sendRpc(method, payload, requestId, usedSessionId);
+        }
+        catch (error) {
+            if (!renewableSessionError(error))
+                throw error;
+            // A concurrent call may already have replaced this dead session.
+            // Clear it only when it is still the id this call presented.
+            if (sessionId === usedSessionId)
+                sessionId = undefined;
+            await ensureSession();
+            const renewedSessionId = sessionId;
+            if (!renewedSessionId)
+                throw rpcFailure("transport.protocol", "plugin session is missing");
+            return await sendRpc(method, payload, requestId, renewedSessionId);
+        }
     }
     bindAppearancePush();
     return { call };
@@ -318,11 +358,17 @@ export function createPluginRpcClient(transport) {
         getAppVersion: () => callTransport(transport, "app.version", {}),
         getAppearance: () => callTransport(transport, "appearance.get", {}),
         beginAssetRead: (assetId, namespace) => callTransport(transport, "asset.read.begin", { assetId, namespace }),
+        beginSharedAssetRead: (path) => callTransport(transport, "asset.shared.read.begin", { path }),
         updateAssetMetadata: (input, options) => callTransport(transport, "asset.update", input, options?.requestId),
         deleteAsset: (input, options) => callTransport(transport, "asset.delete", input, options?.requestId),
         beginAssetReplace: (input, options) => callTransport(transport, "asset.replace.begin", input, options?.requestId),
         commitAssetReplace: (handle, contentHash, options) => callTransport(transport, "asset.replace.commit", { handle, contentHash }, options?.requestId),
         cancelAssetTransfer: (handle) => callTransport(transport, "asset.transfer.cancel", { handle }),
+        beginAssetUpload: (input, options) => callTransport(transport, "asset.upload.begin", input, options?.requestId),
+        commitAssetUpload: (handle, contentHash, options) => callTransport(transport, "asset.upload.commit", { handle, contentHash }, options?.requestId),
+        listSharedAssets: () => callTransport(transport, "asset.shared.list", {}),
+        beginTextTransfer: (size) => callTransport(transport, "text.transfer.begin", { size }),
+        commitTextTransfer: (transferId) => callTransport(transport, "text.transfer.commit", { transferId }),
         startAiRequest: (request) => callTransport(transport, "ai.request.start", request),
         pollAiRequest: (requestId) => callTransport(transport, "ai.request.poll", { requestId }),
         cancelAiRequest: (requestId) => callTransport(transport, "ai.request.cancel", { requestId }),
@@ -344,6 +390,31 @@ export async function uploadAssetChunks(transfer, bytes, fetcher = globalThis.fe
             break;
     }
 }
+/** Largest text `transferText` sends; the host enforces the same cap. */
+export const MAX_TEXT_TRANSFER_BYTES = 32 * 1024 * 1024;
+/**
+ * Hands UTF-8 text that is too large for one event to the host: begin, PUT the chunks, commit. Resolves to
+ * the transfer id to name in an event; the shell claims the text once. A failed transfer is cancelled before
+ * the error is rethrown. Needs the `text.transfer` capability.
+ */
+export async function transferText(client, text, fetcher = globalThis.fetch) {
+    const bytes = new TextEncoder().encode(text);
+    if (bytes.length === 0)
+        throw new Error("text transfer needs text");
+    if (bytes.length > MAX_TEXT_TRANSFER_BYTES)
+        throw new Error("text exceeds SDK transfer limit");
+    const transfer = await client.beginTextTransfer(bytes.length);
+    try {
+        await uploadAssetChunks(transfer, bytes, fetcher);
+        await client.commitTextTransfer(transfer.transferId);
+    }
+    catch (cause) {
+        // Best effort: the host drops an abandoned transfer when it expires.
+        await client.cancelAssetTransfer(transfer.transferId).catch(() => undefined);
+        throw cause;
+    }
+    return transfer.transferId;
+}
 const knownCapabilities = new Set([
     "ai.text.generate",
     "ai.text.generate-structured",
@@ -363,6 +434,7 @@ const knownCapabilities = new Set([
     "asset.read:shared",
     "asset.write:self",
     "asset.register",
+    "text.transfer",
     "search.query",
     "schema.overlay",
     "event.publish:<type>",
@@ -440,6 +512,7 @@ export function validatePluginManifest(manifest) {
         "version",
         "publisher",
         "enabledByDefault",
+        "enabledForNewProjects",
         "stability",
         "hostApi",
         "kind",
@@ -451,6 +524,7 @@ export function validatePluginManifest(manifest) {
         "templates",
         "records",
         "themes",
+        "importers",
         "views",
         "commands",
         "services",
@@ -462,7 +536,13 @@ export function validatePluginManifest(manifest) {
         if (!knownManifestKeys.has(key))
             errors.push(`unknown manifest key: ${key}`);
     for (const key of knownManifestKeys)
-        if (key !== "enabledByDefault" && key !== "stability" && key !== "records" && key !== "themes" && !(key in value))
+        if (key !== "enabledByDefault" &&
+            key !== "enabledForNewProjects" &&
+            key !== "stability" &&
+            key !== "records" &&
+            key !== "themes" &&
+            key !== "importers" &&
+            !(key in value))
             errors.push(`missing manifest key: ${key}`);
     if (value.manifestVersion !== 1)
         errors.push("manifestVersion must be 1");
@@ -476,8 +556,9 @@ export function validatePluginManifest(manifest) {
         errors.push("version is invalid");
     if (typeof value.hostApi !== "string" || !isHostApiRange(value.hostApi))
         errors.push("hostApi is invalid");
-    if (value.enabledByDefault !== undefined && typeof value.enabledByDefault !== "boolean")
-        errors.push("enabledByDefault must be a boolean");
+    for (const key of ["enabledByDefault", "enabledForNewProjects"])
+        if (value[key] !== undefined && typeof value[key] !== "boolean")
+            errors.push(`${key} must be a boolean`);
     if (value.stability !== undefined && !["stable", "beta", "experimental"].includes(value.stability))
         errors.push("stability is invalid");
     if (value.kind !== "declarative" && value.kind !== "sandboxed")
@@ -524,6 +605,8 @@ export function validatePluginManifest(manifest) {
         errors.push("records must be an array");
     if (themes !== undefined && !Array.isArray(themes))
         errors.push("themes must be an array");
+    if (value.importers !== undefined && !Array.isArray(value.importers))
+        errors.push("importers must be an array");
     if (!Array.isArray(views))
         errors.push("views must be an array");
     if (!Array.isArray(commands))
@@ -858,12 +941,12 @@ export function validatePluginManifest(manifest) {
             else
                 recordIds.add(record.id);
             const ownerScope = record.ownerScope ?? "package";
-            if (ownerScope !== "package" && ownerScope !== "effective-schema")
+            if (ownerScope !== "package" && ownerScope !== "effective-schema" && ownerScope !== "project")
                 errors.push(`record collection ${String(record.id)} has invalid ownerScope`);
-            else if (ownerScope === "effective-schema") {
+            else if (ownerScope === "effective-schema" || ownerScope === "project") {
                 if (record.ownerEntityTypes !== undefined &&
                     (!Array.isArray(record.ownerEntityTypes) || record.ownerEntityTypes.length !== 0))
-                    errors.push(`record collection ${String(record.id)} with ownerScope effective-schema must omit owner entity types`);
+                    errors.push(`record collection ${String(record.id)} with ownerScope ${ownerScope} must omit owner entity types`);
             }
             else if (!Array.isArray(record.ownerEntityTypes) ||
                 record.ownerEntityTypes.length === 0 ||
@@ -904,6 +987,62 @@ export function validatePluginManifest(manifest) {
                 name: typeof pack.name === "string" ? pack.name : "",
                 tokens: { light: pack.tokens.light, dark: pack.tokens.dark },
             }));
+        }
+    }
+    if (Array.isArray(value.importers)) {
+        if (value.importers.length > 8)
+            errors.push("too many importer contributions");
+        const importerIds = new Set();
+        const services = isRecord(value.services) ? value.services : {};
+        const provides = Array.isArray(services.provides) ? services.provides : [];
+        const capabilities = Array.isArray(value.capabilities) ? value.capabilities : [];
+        const reserved = new Set(["daena.generic-documents", "daena.obsidian-vault", "daena.mediawiki-xml"]);
+        for (const importer of value.importers) {
+            if (!isRecord(importer)) {
+                errors.push("importers must contain objects");
+                continue;
+            }
+            const id = typeof importer.id === "string" ? importer.id : "";
+            if (reserved.has(id))
+                errors.push(`importer ${id} uses a reserved id`);
+            if (!isPluginIdentifier(id) || importerIds.has(id))
+                errors.push(`invalid or duplicate importer: ${id}`);
+            else
+                importerIds.add(id);
+            if (typeof importer.version !== "string" || !isSemanticVersion(importer.version))
+                errors.push(`importer ${id} version is invalid`);
+            if (typeof importer.name !== "string" || importer.name.trim().length === 0 || importer.name.length > 128)
+                errors.push(`importer ${id} name is invalid`);
+            if (typeof importer.description !== "string" ||
+                importer.description.trim().length === 0 ||
+                importer.description.length > 512)
+                errors.push(`importer ${id} description is invalid`);
+            if (!Array.isArray(importer.sourceKinds) ||
+                importer.sourceKinds.length !== 1 ||
+                importer.sourceKinds[0] !== "file")
+                errors.push(`importer ${id} must declare file sources only`);
+            if (!Array.isArray(importer.extensions) ||
+                importer.extensions.length === 0 ||
+                importer.extensions.some((extension) => typeof extension !== "string" ||
+                    extension.length === 0 ||
+                    extension.length > 16 ||
+                    extension.startsWith(".") ||
+                    !/^[a-z0-9]+$/.test(extension)))
+                errors.push(`importer ${id} extensions are invalid`);
+            if (importer.mimeTypes !== undefined &&
+                (!Array.isArray(importer.mimeTypes) ||
+                    importer.mimeTypes.some((mime) => {
+                        if (typeof mime !== "string" || mime.includes(" "))
+                            return true;
+                        const slash = mime.indexOf("/");
+                        return slash <= 0 || slash === mime.length - 1;
+                    })))
+                errors.push(`importer ${id} MIME types are invalid`);
+            const capability = `service.provide:${id}@1`;
+            if (!capabilities.includes(capability))
+                errors.push(`importer ${id} requires capability ${capability}`);
+            if (!provides.some((service) => isRecord(service) && service.name === id && service.major === 1))
+                errors.push(`importer ${id} requires service ${id}@1`);
         }
     }
     const fields = new Map();

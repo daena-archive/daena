@@ -89,6 +89,8 @@ pub struct EntityListQuery {
     pub offset: Option<u64>,
     pub limit: Option<u32>,
     pub archived: Option<bool>,
+    #[serde(default)]
+    pub wiki: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -118,6 +120,15 @@ pub struct SaveDocument {
 pub struct SaveEntry {
     pub document: SaveDocument,
     pub fields: Vec<FieldValue>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SavedEntry {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entity_revision: Option<String>,
+    pub document_revision: String,
+    /// Matches the submitted fields in order. Unedited fields keep their old baselines.
+    pub field_revisions: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

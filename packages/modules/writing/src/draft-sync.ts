@@ -4,11 +4,7 @@
  * Free of DOM and Tauri dependencies so scripts/writing-plugin-source.test.mjs can drive it with fake timers.
  */
 
-import {
-  WRITING_DRAFT_INLINE_LIMIT_BYTES,
-  type WritingDraft,
-  type WritingStatePayload,
-} from "./plugin-protocol.ts";
+import { WRITING_DRAFT_INLINE_LIMIT_BYTES, type WritingDraft, type WritingStatePayload } from "./plugin-protocol.ts";
 
 /** Idle time before a change becomes a draft. The shell autosaves about 900 ms after its last change. */
 export const WRITING_DRAFT_IDLE_MS = 500;
@@ -39,6 +35,7 @@ export interface DraftSyncOptions {
   /** Called with `true` while text is waiting to be published and `false` once none is. */
   onPending?(pending: boolean): void;
   idleMs?: number;
+  now?(): number;
   retryMs?: number;
   setTimer?(callback: () => void, ms: number): unknown;
   clearTimer?(handle: unknown): void;
@@ -66,6 +63,8 @@ interface Unsent {
 }
 
 export function createDraftSync(options: DraftSyncOptions): DraftSync {
+  const now = options.now ?? (() => performance.now());
+  let deadline: number | null = null;
   const idleMs = options.idleMs ?? WRITING_DRAFT_IDLE_MS;
   const retryMs = options.retryMs ?? WRITING_DRAFT_RETRY_MS;
   const setTimer = options.setTimer ?? ((callback, ms) => setTimeout(callback, ms));
@@ -117,6 +116,7 @@ export function createDraftSync(options: DraftSyncOptions): DraftSync {
     if (taken === null) return true;
     const takenEpoch = epoch;
     unsent = null;
+    deadline = null;
     cancelTimer();
     report();
     let delivered = false;
@@ -136,6 +136,7 @@ export function createDraftSync(options: DraftSyncOptions): DraftSync {
   function reset() {
     cancelTimer();
     unsent = null;
+    deadline = null;
     epoch += 1;
     report();
   }
@@ -151,7 +152,9 @@ export function createDraftSync(options: DraftSyncOptions): DraftSync {
     change(entityId, token, text) {
       unsent = { entityId, token, text };
       report();
-      arm(idleMs);
+      const time = now();
+      deadline ??= time + 1000;
+      arm(Math.min(idleMs, Math.max(0, deadline - time)));
     },
     publishNow,
     flush(requestId) {

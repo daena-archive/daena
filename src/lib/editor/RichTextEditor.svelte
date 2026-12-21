@@ -82,6 +82,7 @@ import { looksLikeWebUrl, normalizeHref } from "$lib/editor/link-href";
 import { AssetImage } from "$lib/editor/AssetImageExtension";
 import { directionsForEditor, taskListsForEditor, taskListsForMarkdown } from "$lib/editor/markdownRoundTrip";
 import { AlignedTableCell, AlignedTableHeader } from "$lib/editor/editorTable";
+import { ImportSource, sourceAwareHtml } from "./importSource";
 import { LanguageCodeBlock } from "$lib/editor/editorCodeBlock";
 import { DEFAULT_TEXT_COLOR, TextColor } from "$lib/editor/textColor";
 import { normalizeHexColor } from "$lib/markdown/color.ts";
@@ -170,6 +171,7 @@ export let aiEnabled = false;
 export let onFullscreenChange: (value: boolean) => void = () => {};
 export let onSaveRequest: () => void = () => {};
 export let entities: Entity[] = [];
+export let referenceLabels: Pick<Entity, "id" | "name" | "deleted">[] = [];
 export let searchEntities: AsyncEntitySearchFn | null = null;
 export let entityId: string | null = null;
 export let defaultNamespace: string | null = null;
@@ -190,6 +192,7 @@ let selectionText = "";
 let selectionMarkdown = "";
 let aiMenuOpen = false;
 let entityReferenceMenuOpen = false;
+let explicitMentionStart: number | null = null;
 let entityReferenceQuery = "";
 let entityReferenceRange: { from: number; to: number } | null = null;
 let entityReferenceKeepLabel = false;
@@ -257,10 +260,13 @@ let searchCaseSensitive = false;
 let searchWholeWord = false;
 let searchUseRegex = false;
 let searchMatchCount = 0;
+let protectedMatchCount = 0;
+let activeMatchProtected = false;
 let searchActiveIndex = -1;
 let searchInputEl: HTMLInputElement | null = null;
 let replaceInputEl: HTMLInputElement | null = null;
 let pendingChangeTimer: number | null = null;
+let changeDeadline: number | null = null;
 $: wordCountValue = editorText.trim() ? editorText.trim().split(/\s+/).length : 0;
 $: characterCountValue = editorText.length;
 $: if (fullscreen !== isFullscreen) isFullscreen = fullscreen;
@@ -271,7 +277,9 @@ $: if (typeof window !== "undefined") {
 }
 
 function editorHtmlFromMarkdown(markdown: string) {
-  return hydrateEntityReferences(directionsForEditor(taskListsForEditor(sanitizeHtml(markdownToHtml(markdown)))));
+  return sourceAwareHtml(markdown, (body) =>
+    hydrateEntityReferences(directionsForEditor(taskListsForEditor(sanitizeHtml(markdownToHtml(body))))),
+  );
 }
 
 function emitChange() {
@@ -282,17 +290,22 @@ function emitChange() {
 }
 
 function cancelPendingChange() {
+  changeDeadline = null;
   if (pendingChangeTimer === null) return;
   window.clearTimeout(pendingChangeTimer);
   pendingChangeTimer = null;
 }
 
 function scheduleChange() {
-  cancelPendingChange();
-  pendingChangeTimer = window.setTimeout(() => {
-    pendingChangeTimer = null;
-    emitChange();
-  }, 120);
+  if (pendingChangeTimer !== null) window.clearTimeout(pendingChangeTimer);
+  const now = performance.now();
+  changeDeadline ??= now + 500;
+  pendingChangeTimer = window.setTimeout(flushPendingChanges, Math.min(120, Math.max(0, changeDeadline - now)));
+}
+
+/** Restore the current ProseMirror selection without moving the caret. */
+export function focusEditor() {
+  if (editor?.isEditable) editor.view.focus();
 }
 
 export function flushPendingChanges() {
@@ -357,9 +370,12 @@ function toggleFullscreen() {
   setFullscreen(!isFullscreen);
 }
 
+let moreOpen = false;
+let moreButton: HTMLButtonElement;
+
 function handleFullscreenKeydown(event: KeyboardEvent) {
   const activeElement = document.activeElement as HTMLElement | null;
-  if (!activeElement?.closest(".editor-shell")) return;
+  if (!moreButton?.closest(".editor-shell")?.contains(activeElement)) return;
   const blockingDialogOpen = entityReferenceDialogOpen || linkDialogOpen || insertAssetOpen || tableInsertOpen;
   if (blockingDialogOpen && event.key !== "Escape") return;
   const isMod = event.metaKey || event.ctrlKey;
@@ -425,6 +441,12 @@ function handleFullscreenKeydown(event: KeyboardEvent) {
   if (event.key === "Escape" && tableInsertOpen) {
     event.preventDefault();
     cancelInsertTable();
+    return;
+  }
+  if (event.key === "Escape" && moreOpen) {
+    event.preventDefault();
+    moreOpen = false;
+    moreButton.focus();
     return;
   }
   if (event.key === "Escape" && isFullscreen) {
@@ -1186,13 +1208,14 @@ const askedEntityIds = new Set<string>();
 /** Names by entity id: the host's names, with the `entities` prop winning for each live entity it lists. */
 function entityNameMap(): Map<string, string> {
   const names = new Map(hostEntityNames);
+  for (const entity of referenceLabels) names.set(entity.id, entity.name);
   for (const entity of entities) if (!entity.deleted) names.set(entity.id, entity.name);
   return names;
 }
 
 /**
  * Sets each reference's label from the name map. A non-custom reference with no known name keeps its own
- * text, or shows its id until the name arrives, so the reference is not emptied and dropped from the document.
+ * text or a readable placeholder until its name arrives. An empty label would drop the mark.
  */
 function hydrateEntityReferences(html: string): string {
   if (typeof document === "undefined") return html;
@@ -1207,7 +1230,7 @@ function hydrateEntityReferences(html: string): string {
     const text = (a.textContent ?? "").trim();
     const isCustom = isCustomAttr != null ? isCustomAttr === "true" : !!text;
     if (!isCustom) {
-      const label = name ?? (text || id);
+      const label = name ?? (text && text !== id ? text : "Missing entity");
       if (text !== label) a.textContent = label;
       a.setAttribute("data-is-custom", "false");
     } else {
@@ -1225,7 +1248,7 @@ function hydrateEntityReferences(html: string): string {
 function resolveMissingEntityNames() {
   const host = effectiveHost;
   if (!editor || !host?.resolveEntityNames) return;
-  const listed = new Set(entities.map((entity) => entity.id));
+  const listed = new Set([...entities, ...referenceLabels].map((entity) => entity.id));
   const missing = new Set<string>();
   editor.state.doc.descendants((node) => {
     for (const mark of node.marks) {
@@ -1273,7 +1296,10 @@ function updateAutoEntityReferences() {
     const mark = markType.create({ entityId: r.mark.attrs.entityId, isCustom: false });
     tr = tr.replaceWith(r.from, r.to, editor.state.schema.text(r.text, [mark]));
   }
-  if (tr.docChanged) editor.view.dispatch(tr);
+  if (tr.docChanged) {
+    editor.view.dispatch(tr.setMeta("addToHistory", false).setMeta("preventUpdate", true));
+    editorText = editorPlainText(editor);
+  }
 }
 
 function openEntityMentionForRange(range: { from: number; to: number }, query: string, keepLabel: boolean) {
@@ -1501,7 +1527,10 @@ function updateEntityReferenceTrigger(nextEditor: Editor) {
   }
   entityReferenceKeepLabel = false;
   const beforeCursor = nextEditor.state.doc.textBetween(Math.max(0, from - 80), from, "\n");
-  const trigger = findMentionTrigger(beforeCursor);
+  const at = beforeCursor.lastIndexOf("@");
+  const explicit = at >= 0 && explicitMentionStart === from - (beforeCursor.length - at);
+  const trigger = findMentionTrigger(beforeCursor, explicit);
+  if (!trigger || from - trigger.length !== explicitMentionStart) explicitMentionStart = null;
   if (!trigger) {
     if (entityReferenceMenuOpen && entityReferenceRange) entityReferenceSuppressedRange = { ...entityReferenceRange };
     entityReferenceMenuOpen = false;
@@ -1568,11 +1597,13 @@ function syncSearchState(nextEditor: Editor) {
   const state = searchPluginKey.getState(nextEditor.state);
   if (!state) return;
   searchMatchCount = state.matches.length;
+  protectedMatchCount = state.matches.filter((match) => match.protected).length;
+  activeMatchProtected = !!state.matches[state.activeIndex]?.protected;
   searchActiveIndex = state.activeIndex;
   if (state.matches.length > 0 && state.activeIndex >= 0) {
     tick().then(() => {
       try {
-        const matchEl = document.querySelector(".search-match-active") as HTMLElement | null;
+        const matchEl = editorElement.querySelector(".search-match-active") as HTMLElement | null;
         matchEl?.scrollIntoView({ block: "nearest", behavior: "smooth" });
       } catch {}
     });
@@ -1618,6 +1649,7 @@ function replaceOne() {
   if (!editor || !searchQuery) return;
   const state = searchPluginKey.getState(editor.state);
   if (!state || state.matches.length === 0 || state.activeIndex < 0) return;
+  if (state.matches[state.activeIndex].protected) return;
   const { from, to } = state.matches[state.activeIndex];
   let replacement = replaceQuery;
   if (searchUseRegex) {
@@ -1639,7 +1671,8 @@ function replaceAll() {
   if (!editor || !searchQuery) return;
   const state = searchPluginKey.getState(editor.state);
   if (!state || state.matches.length === 0) return;
-  const matches = [...state.matches].sort((a, b) => b.from - a.from);
+  const matches = state.matches.filter((match) => !match.protected).sort((a, b) => b.from - a.from);
+  if (!matches.length) return;
   let tr = editor.state.tr;
   for (const m of matches) {
     let replacement = replaceQuery;
@@ -1955,6 +1988,7 @@ onMount(() => {
       Code,
       Heading,
       Blockquote,
+      ImportSource,
       LanguageCodeBlock,
       HorizontalRule,
       HardBreak,
@@ -1970,7 +2004,13 @@ onMount(() => {
       Spoiler,
       TextColor,
       SearchAndReplace,
-      ExternalLink.configure({ openOnClick: false, autolink: true, linkOnPaste: true }),
+      ExternalLink.configure({
+        openOnClick: false,
+        autolink: true,
+        linkOnPaste: true,
+        // Linkify recognizes .md as a top-level domain, including in pasted file paths.
+        shouldAutoLink: (url) => !/^[^:/@]+\.md(?:[?#].*)?$/i.test(url) && Link.options.shouldAutoLink(url),
+      }),
       EntityReference,
       AssetImage.configure({ inline: true, allowBase64: false, HTMLAttributes: { class: "daena-content-image" } }),
       TextAlign.configure({ types: ["heading", "paragraph"], alignments: ["left", "center", "right"] }),
@@ -1978,6 +2018,7 @@ onMount(() => {
       UndoRedo,
     ],
     content: editorHtmlFromMarkdown(value),
+    parseOptions: { preserveWhitespace: true },
     editable,
     editorProps: {
       attributes: {
@@ -2169,6 +2210,15 @@ onMount(() => {
     const anchor = getExternalLinkAnchor(event.target);
     if (anchor && editorElement.contains(anchor as Node)) event.preventDefault();
   };
+  const nativeHistory = (event: Event) => {
+    if (!editor?.isEditable || !editor.view.dom.contains(event.target as Node) || editor.view.dom.closest("[inert]"))
+      return;
+    const command: unknown = (event as CustomEvent).detail;
+    if (command !== "undo" && command !== "redo") return;
+    event.preventDefault();
+    editor.commands[command]();
+  };
+  editorElement.addEventListener("daena-history", nativeHistory);
   editorElement.addEventListener("click", preventLinkNavigationCapture, true);
   editorElement.addEventListener("auxclick", preventLinkNavigationCapture, true);
   window.addEventListener("click", preventWindowLinkClickCapture, true);
@@ -2190,6 +2240,7 @@ onMount(() => {
     window.removeEventListener("resize", handleImageResize);
     window.removeEventListener("click", preventWindowLinkClickCapture, true);
     window.removeEventListener("auxclick", preventWindowLinkClickCapture, true);
+    editorElement.removeEventListener("daena-history", nativeHistory);
     editorElement.removeEventListener("click", preventLinkNavigationCapture, true);
     editorElement.removeEventListener("auxclick", preventLinkNavigationCapture, true);
     cancelAnimationFrame(initialTextFrame);
@@ -2205,29 +2256,24 @@ onMount(() => {
 $: if (editor && !editor.isFocused && !aiRequestRange && value !== currentMarkdown) {
   cancelPendingChange();
   const nextHtml = editorHtmlFromMarkdown(value);
-  if (nextHtml !== editorHtml(editor)) editor.commands.setContent(nextHtml, { emitUpdate: false });
+  if (nextHtml !== editorHtml(editor))
+    editor.commands.setContent(nextHtml, { emitUpdate: false, parseOptions: { preserveWhitespace: true } });
   currentMarkdown = markdownFromEditorHtml(editorHtml(editor));
   editorText = editorPlainText(editor);
 }
-$: if (editor && entities) {
+$: if (editor && entities && referenceLabels) {
   // live update auto references when entity names change
   tick().then(() => {
-    if (!editor || aiRequestRange) return;
-    if (editor.isFocused) updateAutoEntityReferences();
-    else {
-      const hydrated = editorHtmlFromMarkdown(value);
-      if (hydrated !== editorHtml(editor)) {
-        editor.commands.setContent(hydrated, { emitUpdate: false });
-        currentMarkdown = markdownFromEditorHtml(editorHtml(editor));
-        editorText = editorPlainText(editor);
-      } else updateAutoEntityReferences();
-    }
+    // Patch labels in the current document so a pending edit and its undo history survive.
+    if (editor && !aiRequestRange) updateAutoEntityReferences();
   });
 }
 $: if (editor) editor.view.dom.setAttribute("aria-label", $ui("Document editor"));
 
 $: if (editor && editor.isEditable !== editable) {
-  editor.setEditable(editable);
+  // Tiptap otherwise emits an update when a reload makes the editor read-only.
+  // Writing would mistake the previous revision for an unsent edit.
+  editor.setEditable(editable, false);
   if (editable) clearAiRequest();
 }
 $: inTable = editorState?.isActive("table") ?? false;
@@ -2236,42 +2282,6 @@ $: inTable = editorState?.isActive("table") ?? false;
 <div class="editor-shell">
   <div class="editor-toolbar" role="toolbar" aria-label={$messages.editor.formattingTools}>
     <div class="editor-toolbar-tools">
-      <div class="toolbar-group toolbar-history" aria-label={$messages.editor.history}>
-        <button
-          class="history-button"
-          type="button"
-          title={$ui("{0} (⌘/Ctrl + Z)", $messages.editor.undo)}
-          aria-label={$messages.editor.undo}
-          disabled={!editorState?.can().undo()}
-          onclick={() => run((currentEditor) => currentEditor.chain().focus().undo().run())}
-          ><Undo2 size={14} strokeWidth={1.8} /></button>
-        <button
-          class="history-button"
-          type="button"
-          title={$ui("{0} (⌘/Ctrl + Shift + Z)", $messages.editor.redo)}
-          aria-label={$messages.editor.redo}
-          disabled={!editorState?.can().redo()}
-          onclick={() => run((currentEditor) => currentEditor.chain().focus().redo().run())}
-          ><Redo2 size={14} strokeWidth={1.8} /></button>
-      </div>
-
-      <div class="toolbar-group">
-        <label class="sr-only" for="block-style">{$messages.editor.textStyle}</label>
-        <select
-          id="block-style"
-          class="style-select"
-          aria-label={$messages.editor.textStyle}
-          value={blockStyle()}
-          onchange={changeBlockStyle}>
-          <option value="paragraph">{$messages.editor.normalText}</option>
-          <option value="heading-1">{$messages.editor.heading1}</option>
-          <option value="heading-2">{$messages.editor.heading2}</option>
-          <option value="heading-3">{$messages.editor.heading3}</option>
-          <option value="blockquote">{$messages.editor.quote}</option>
-          <option value="codeBlock">{$messages.editor.codeBlock}</option>
-        </select>
-      </div>
-
       <div class="toolbar-group" aria-label={$messages.editor.textFormatting}>
         <button
           type="button"
@@ -2297,39 +2307,6 @@ $: inTable = editorState?.isActive("table") ?? false;
           class:active={editorState?.isActive("underline")}
           onclick={() => run((currentEditor) => currentEditor.chain().focus().toggleUnderline().run())}
           ><UnderlineIcon size={14} strokeWidth={1.8} /></button>
-        <button
-          type="button"
-          title={$messages.editor.strikethrough}
-          aria-label={$messages.editor.strikethrough}
-          aria-pressed={editorState?.isActive("strike") ?? false}
-          class:active={editorState?.isActive("strike")}
-          onclick={() => run((currentEditor) => currentEditor.chain().focus().toggleStrike().run())}
-          ><StrikethroughIcon size={14} strokeWidth={1.8} /></button>
-        <button
-          type="button"
-          title={$messages.editor.spoilerHint}
-          aria-label={$messages.editor.spoiler}
-          aria-pressed={editorState?.isActive("spoiler") ?? false}
-          class:active={editorState?.isActive("spoiler")}
-          onclick={() => run((currentEditor) => (currentEditor.chain().focus() as any).toggleSpoiler().run())}
-          ><EyeOff size={14} strokeWidth={1.8} /></button>
-        <label
-          class="color-control"
-          class:active={editorState?.isActive("textColor")}
-          title={$messages.editor.textColorHint}>
-          <Palette size={14} strokeWidth={1.8} />
-          <span class="color-swatch" style={`background: ${currentTextColor()}`}></span>
-          <input
-            type="color"
-            aria-label={$messages.editor.textColor}
-            value={currentTextColor()}
-            disabled={!editable}
-            oninput={(event) => applyTextColor(event.currentTarget.value)}
-            oncontextmenu={(event) => {
-              event.preventDefault();
-              clearTextColor();
-            }} />
-        </label>
       </div>
       <div class="toolbar-group" aria-label={$messages.editor.linksAndMedia}>
         <button
@@ -2353,155 +2330,11 @@ $: inTable = editorState?.isActive("table") ?? false;
                 return;
               }
             }
+            explicitMentionStart = from;
+            entityReferenceSuppressedRange = null;
             editorState.chain().focus().insertContent("@").run();
           }}><AtSign size={14} strokeWidth={1.8} /></button>
-        {#if effectiveAssets}
-          <button
-            type="button"
-            title={$messages.editor.insertImage}
-            aria-label={$messages.editor.insertImage}
-            disabled={!editable}
-            onclick={openInsertAsset}><ImageIcon size={14} strokeWidth={1.8} /></button>
-        {/if}
       </div>
-      <div class="toolbar-group" aria-label={$messages.editor.textDirection}>
-        <button
-          type="button"
-          title={$messages.editor.leftToRightHint}
-          aria-label={$messages.editor.leftToRight}
-          aria-pressed={isDirection("ltr")}
-          class:active={isDirection("ltr")}
-          onclick={() =>
-            run((currentEditor) =>
-              isDirection("ltr")
-                ? (currentEditor.chain().focus() as any).unsetTextDirection().run()
-                : (currentEditor.chain().focus() as any).setTextDirection("ltr").run(),
-            )}><ArrowRightToLine size={14} strokeWidth={1.8} /></button>
-        <button
-          type="button"
-          title={$messages.editor.rightToLeftHint}
-          aria-label={$messages.editor.rightToLeft}
-          aria-pressed={isDirection("rtl")}
-          class:active={isDirection("rtl")}
-          onclick={() =>
-            run((currentEditor) =>
-              isDirection("rtl")
-                ? (currentEditor.chain().focus() as any).unsetTextDirection().run()
-                : (currentEditor.chain().focus() as any).setTextDirection("rtl").run(),
-            )}><ArrowLeftToLine size={14} strokeWidth={1.8} /></button>
-      </div>
-      <div class="toolbar-group" aria-label={$messages.editor.textAlignment}>
-        <button
-          type="button"
-          title={$messages.editor.alignLeft}
-          aria-label={$messages.editor.alignLeft}
-          aria-pressed={isAligned("left")}
-          class:active={isAligned("left")}
-          onclick={() => run((currentEditor) => currentEditor.chain().focus().setTextAlign("left").run())}
-          ><TextAlignStart size={14} strokeWidth={1.8} /></button>
-        <button
-          type="button"
-          title={$messages.editor.alignCenter}
-          aria-label={$messages.editor.alignCenter}
-          aria-pressed={isAligned("center")}
-          class:active={isAligned("center")}
-          onclick={() => run((currentEditor) => currentEditor.chain().focus().setTextAlign("center").run())}
-          ><TextAlignCenter size={14} strokeWidth={1.8} /></button>
-        <button
-          type="button"
-          title={$messages.editor.alignRight}
-          aria-label={$messages.editor.alignRight}
-          aria-pressed={isAligned("right")}
-          class:active={isAligned("right")}
-          onclick={() => run((currentEditor) => currentEditor.chain().focus().setTextAlign("right").run())}
-          ><TextAlignEnd size={14} strokeWidth={1.8} /></button>
-      </div>
-
-      <div class="toolbar-group" aria-label={$messages.editor.listsAndBlocks}>
-        <button
-          type="button"
-          title={$messages.editor.bulletedList}
-          aria-label={$messages.editor.bulletedList}
-          aria-pressed={editorState?.isActive("bulletList") ?? false}
-          class:active={editorState?.isActive("bulletList")}
-          onclick={() => run((currentEditor) => currentEditor.chain().focus().toggleBulletList().run())}
-          ><List size={14} strokeWidth={1.8} /></button>
-        <button
-          type="button"
-          title={$messages.editor.numberedList}
-          aria-label={$messages.editor.numberedList}
-          aria-pressed={editorState?.isActive("orderedList") ?? false}
-          class:active={editorState?.isActive("orderedList")}
-          onclick={() => run((currentEditor) => currentEditor.chain().focus().toggleOrderedList().run())}
-          ><ListOrdered size={14} strokeWidth={1.8} /></button>
-        <button
-          type="button"
-          title={$messages.editor.quote}
-          aria-label={$messages.editor.quote}
-          aria-pressed={editorState?.isActive("blockquote") ?? false}
-          class:active={editorState?.isActive("blockquote")}
-          onclick={() => run((currentEditor) => currentEditor.chain().focus().toggleBlockquote().run())}
-          ><QuoteIcon size={14} strokeWidth={1.8} /></button>
-        <button
-          type="button"
-          title={$messages.editor.horizontalRule}
-          aria-label={$messages.editor.horizontalRule}
-          onclick={() => run((currentEditor) => currentEditor.chain().focus().setHorizontalRule().run())}
-          ><SeparatorHorizontal size={14} strokeWidth={1.8} /></button>
-        <button
-          type="button"
-          title={$messages.editor.insertTable}
-          aria-label={$messages.editor.insertTable}
-          aria-pressed={inTable}
-          class:active={inTable}
-          disabled={!editable}
-          onclick={openInsertTable}><TableIcon size={14} strokeWidth={1.8} /></button>
-        <button
-          type="button"
-          title={$messages.editor.clearFormatting}
-          aria-label={$messages.editor.clearFormatting}
-          onclick={() => run((currentEditor) => currentEditor.chain().focus().clearNodes().unsetAllMarks().run())}
-          ><Eraser size={14} strokeWidth={1.8} /></button>
-      </div>
-      {#if inTable}
-        <div class="toolbar-group" aria-label={$messages.editor.table}>
-          <button
-            type="button"
-            title={$messages.editor.addRow}
-            aria-label={$messages.editor.addRow}
-            disabled={!editable || !editorState?.can().addRowAfter()}
-            onclick={() => runTableCommand((currentEditor) => currentEditor.chain().focus().addRowAfter().run())}
-            ><BetweenHorizontalEnd size={14} strokeWidth={1.8} /></button>
-          <button
-            type="button"
-            title={$messages.editor.deleteRow}
-            aria-label={$messages.editor.deleteRow}
-            disabled={!editable || !editorState?.can().deleteRow()}
-            onclick={() => runTableCommand((currentEditor) => currentEditor.chain().focus().deleteRow().run())}
-            ><BetweenHorizontalStart size={14} strokeWidth={1.8} /></button>
-          <button
-            type="button"
-            title={$messages.editor.addColumn}
-            aria-label={$messages.editor.addColumn}
-            disabled={!editable || !editorState?.can().addColumnAfter()}
-            onclick={() => runTableCommand((currentEditor) => currentEditor.chain().focus().addColumnAfter().run())}
-            ><BetweenVerticalEnd size={14} strokeWidth={1.8} /></button>
-          <button
-            type="button"
-            title={$messages.editor.deleteColumn}
-            aria-label={$messages.editor.deleteColumn}
-            disabled={!editable || !editorState?.can().deleteColumn()}
-            onclick={() => runTableCommand((currentEditor) => currentEditor.chain().focus().deleteColumn().run())}
-            ><BetweenVerticalStart size={14} strokeWidth={1.8} /></button>
-          <button
-            type="button"
-            title={$messages.editor.deleteTable}
-            aria-label={$messages.editor.deleteTable}
-            disabled={!editable || !editorState?.can().deleteTable()}
-            onclick={() => runTableCommand((currentEditor) => currentEditor.chain().focus().deleteTable().run())}
-            ><Trash2 size={14} strokeWidth={1.8} /></button>
-        </div>
-      {/if}
     </div>
     <div class="editor-toolbar-actions">
       {#if aiEnabled}
@@ -2550,7 +2383,237 @@ $: inTable = editorState?.isActive("table") ?? false;
         >{#if isFullscreen}<Minimize2 size={14} strokeWidth={1.8} />{:else}<Maximize2
             size={14}
             strokeWidth={1.8} />{/if}</button>
+      <button
+        type="button"
+        bind:this={moreButton}
+        aria-expanded={moreOpen}
+        class:active={moreOpen}
+        onclick={() => {
+          moreButton.focus();
+          moreOpen = !moreOpen;
+        }}> {$ui("More")}</button>
     </div>
+    {#if moreOpen}
+      <div class="more-tools">
+        <div class="toolbar-group" aria-label={$messages.editor.history}>
+          <button
+            class="history-button"
+            type="button"
+            title={$ui("{0} (⌘/Ctrl + Z)", $messages.editor.undo)}
+            aria-label={$messages.editor.undo}
+            disabled={!editorState?.can().undo()}
+            onclick={() => run((currentEditor) => currentEditor.chain().focus().undo().run())}
+            ><Undo2 size={14} strokeWidth={1.8} /></button>
+          <button
+            class="history-button"
+            type="button"
+            title={$ui("{0} (⌘/Ctrl + Shift + Z)", $messages.editor.redo)}
+            aria-label={$messages.editor.redo}
+            disabled={!editorState?.can().redo()}
+            onclick={() => run((currentEditor) => currentEditor.chain().focus().redo().run())}
+            ><Redo2 size={14} strokeWidth={1.8} /></button>
+        </div>
+
+        <div class="toolbar-group">
+          <label class="sr-only" for="block-style">{$messages.editor.textStyle}</label>
+          <select
+            id="block-style"
+            class="style-select"
+            aria-label={$messages.editor.textStyle}
+            value={blockStyle()}
+            onchange={changeBlockStyle}>
+            <option value="paragraph">{$messages.editor.normalText}</option>
+            <option value="heading-1">{$messages.editor.heading1}</option>
+            <option value="heading-2">{$messages.editor.heading2}</option>
+            <option value="heading-3">{$messages.editor.heading3}</option>
+            <option value="blockquote">{$messages.editor.quote}</option>
+            <option value="codeBlock">{$messages.editor.codeBlock}</option>
+          </select>
+        </div>
+
+        <div class="toolbar-group" aria-label={$ui("Additional formatting")}>
+          <button
+            type="button"
+            title={$messages.editor.strikethrough}
+            aria-label={$messages.editor.strikethrough}
+            aria-pressed={editorState?.isActive("strike") ?? false}
+            class:active={editorState?.isActive("strike")}
+            onclick={() => run((currentEditor) => currentEditor.chain().focus().toggleStrike().run())}
+            ><StrikethroughIcon size={14} strokeWidth={1.8} /></button>
+          <button
+            type="button"
+            title={$messages.editor.spoilerHint}
+            aria-label={$messages.editor.spoiler}
+            aria-pressed={editorState?.isActive("spoiler") ?? false}
+            class:active={editorState?.isActive("spoiler")}
+            onclick={() => run((currentEditor) => (currentEditor.chain().focus() as any).toggleSpoiler().run())}
+            ><EyeOff size={14} strokeWidth={1.8} /></button>
+          <label
+            class="color-control"
+            class:active={editorState?.isActive("textColor")}
+            title={$messages.editor.textColorHint}>
+            <Palette size={14} strokeWidth={1.8} />
+            <span class="color-swatch" style={`background: ${currentTextColor()}`}></span>
+            <input
+              type="color"
+              aria-label={$messages.editor.textColor}
+              value={currentTextColor()}
+              disabled={!editable}
+              oninput={(event) => applyTextColor(event.currentTarget.value)}
+              oncontextmenu={(event) => {
+                event.preventDefault();
+                clearTextColor();
+              }} />
+          </label>
+        </div>
+        {#if effectiveAssets}
+          <button
+            type="button"
+            title={$messages.editor.insertImage}
+            aria-label={$messages.editor.insertImage}
+            disabled={!editable}
+            onclick={openInsertAsset}><ImageIcon size={14} strokeWidth={1.8} /></button>
+        {/if}
+        <div class="toolbar-group" aria-label={$messages.editor.textDirection}>
+          <button
+            type="button"
+            title={$messages.editor.leftToRightHint}
+            aria-label={$messages.editor.leftToRight}
+            aria-pressed={isDirection("ltr")}
+            class:active={isDirection("ltr")}
+            onclick={() =>
+              run((currentEditor) =>
+                isDirection("ltr")
+                  ? (currentEditor.chain().focus() as any).unsetTextDirection().run()
+                  : (currentEditor.chain().focus() as any).setTextDirection("ltr").run(),
+              )}><ArrowRightToLine size={14} strokeWidth={1.8} /></button>
+          <button
+            type="button"
+            title={$messages.editor.rightToLeftHint}
+            aria-label={$messages.editor.rightToLeft}
+            aria-pressed={isDirection("rtl")}
+            class:active={isDirection("rtl")}
+            onclick={() =>
+              run((currentEditor) =>
+                isDirection("rtl")
+                  ? (currentEditor.chain().focus() as any).unsetTextDirection().run()
+                  : (currentEditor.chain().focus() as any).setTextDirection("rtl").run(),
+              )}><ArrowLeftToLine size={14} strokeWidth={1.8} /></button>
+        </div>
+        <div class="toolbar-group" aria-label={$messages.editor.textAlignment}>
+          <button
+            type="button"
+            title={$messages.editor.alignLeft}
+            aria-label={$messages.editor.alignLeft}
+            aria-pressed={isAligned("left")}
+            class:active={isAligned("left")}
+            onclick={() => run((currentEditor) => currentEditor.chain().focus().setTextAlign("left").run())}
+            ><TextAlignStart size={14} strokeWidth={1.8} /></button>
+          <button
+            type="button"
+            title={$messages.editor.alignCenter}
+            aria-label={$messages.editor.alignCenter}
+            aria-pressed={isAligned("center")}
+            class:active={isAligned("center")}
+            onclick={() => run((currentEditor) => currentEditor.chain().focus().setTextAlign("center").run())}
+            ><TextAlignCenter size={14} strokeWidth={1.8} /></button>
+          <button
+            type="button"
+            title={$messages.editor.alignRight}
+            aria-label={$messages.editor.alignRight}
+            aria-pressed={isAligned("right")}
+            class:active={isAligned("right")}
+            onclick={() => run((currentEditor) => currentEditor.chain().focus().setTextAlign("right").run())}
+            ><TextAlignEnd size={14} strokeWidth={1.8} /></button>
+        </div>
+
+        <div class="toolbar-group" aria-label={$messages.editor.listsAndBlocks}>
+          <button
+            type="button"
+            title={$messages.editor.bulletedList}
+            aria-label={$messages.editor.bulletedList}
+            aria-pressed={editorState?.isActive("bulletList") ?? false}
+            class:active={editorState?.isActive("bulletList")}
+            onclick={() => run((currentEditor) => currentEditor.chain().focus().toggleBulletList().run())}
+            ><List size={14} strokeWidth={1.8} /></button>
+          <button
+            type="button"
+            title={$messages.editor.numberedList}
+            aria-label={$messages.editor.numberedList}
+            aria-pressed={editorState?.isActive("orderedList") ?? false}
+            class:active={editorState?.isActive("orderedList")}
+            onclick={() => run((currentEditor) => currentEditor.chain().focus().toggleOrderedList().run())}
+            ><ListOrdered size={14} strokeWidth={1.8} /></button>
+          <button
+            type="button"
+            title={$messages.editor.quote}
+            aria-label={$messages.editor.quote}
+            aria-pressed={editorState?.isActive("blockquote") ?? false}
+            class:active={editorState?.isActive("blockquote")}
+            onclick={() => run((currentEditor) => currentEditor.chain().focus().toggleBlockquote().run())}
+            ><QuoteIcon size={14} strokeWidth={1.8} /></button>
+          <button
+            type="button"
+            title={$messages.editor.horizontalRule}
+            aria-label={$messages.editor.horizontalRule}
+            onclick={() => run((currentEditor) => currentEditor.chain().focus().setHorizontalRule().run())}
+            ><SeparatorHorizontal size={14} strokeWidth={1.8} /></button>
+          <button
+            type="button"
+            title={$messages.editor.insertTable}
+            aria-label={$messages.editor.insertTable}
+            aria-pressed={inTable}
+            class:active={inTable}
+            disabled={!editable}
+            onclick={openInsertTable}><TableIcon size={14} strokeWidth={1.8} /></button>
+          <button
+            type="button"
+            title={$messages.editor.clearFormatting}
+            aria-label={$messages.editor.clearFormatting}
+            onclick={() => run((currentEditor) => currentEditor.chain().focus().clearNodes().unsetAllMarks().run())}
+            ><Eraser size={14} strokeWidth={1.8} /></button>
+        </div>
+        {#if inTable}
+          <div class="toolbar-group" aria-label={$messages.editor.table}>
+            <button
+              type="button"
+              title={$messages.editor.addRow}
+              aria-label={$messages.editor.addRow}
+              disabled={!editable || !editorState?.can().addRowAfter()}
+              onclick={() => runTableCommand((currentEditor) => currentEditor.chain().focus().addRowAfter().run())}
+              ><BetweenHorizontalEnd size={14} strokeWidth={1.8} /></button>
+            <button
+              type="button"
+              title={$messages.editor.deleteRow}
+              aria-label={$messages.editor.deleteRow}
+              disabled={!editable || !editorState?.can().deleteRow()}
+              onclick={() => runTableCommand((currentEditor) => currentEditor.chain().focus().deleteRow().run())}
+              ><BetweenHorizontalStart size={14} strokeWidth={1.8} /></button>
+            <button
+              type="button"
+              title={$messages.editor.addColumn}
+              aria-label={$messages.editor.addColumn}
+              disabled={!editable || !editorState?.can().addColumnAfter()}
+              onclick={() => runTableCommand((currentEditor) => currentEditor.chain().focus().addColumnAfter().run())}
+              ><BetweenVerticalEnd size={14} strokeWidth={1.8} /></button>
+            <button
+              type="button"
+              title={$messages.editor.deleteColumn}
+              aria-label={$messages.editor.deleteColumn}
+              disabled={!editable || !editorState?.can().deleteColumn()}
+              onclick={() => runTableCommand((currentEditor) => currentEditor.chain().focus().deleteColumn().run())}
+              ><BetweenVerticalStart size={14} strokeWidth={1.8} /></button>
+            <button
+              type="button"
+              title={$messages.editor.deleteTable}
+              aria-label={$messages.editor.deleteTable}
+              disabled={!editable || !editorState?.can().deleteTable()}
+              onclick={() => runTableCommand((currentEditor) => currentEditor.chain().focus().deleteTable().run())}
+              ><Trash2 size={14} strokeWidth={1.8} /></button>
+          </div>
+        {/if}
+      </div>
+    {/if}
   </div>
   {#if searchOpen}
     <div class="search-bar" role="search" aria-label={$messages.editor.findReplace}>
@@ -2657,10 +2720,22 @@ $: inTable = editorState?.isActive("table") ?? false;
                 }
               }} />
           </div>
-          <button type="button" class="search-action" disabled={!searchMatchCount} onclick={replaceOne}
-            >{$messages.editor.replace}</button>
-          <button type="button" class="search-action" disabled={!searchMatchCount} onclick={replaceAll}
-            >{$messages.editor.all}</button>
+          <button
+            type="button"
+            class="search-action"
+            disabled={!searchMatchCount || activeMatchProtected}
+            onclick={replaceOne}>{$messages.editor.replace}</button>
+          <button
+            type="button"
+            class="search-action"
+            disabled={searchMatchCount === protectedMatchCount}
+            onclick={replaceAll}>{$messages.editor.all}</button>
+          {#if protectedMatchCount}
+            <small role="status"
+              >{protectedMatchCount === 1
+                ? $ui("{0} linked match skipped", protectedMatchCount)
+                : $ui("{0} linked matches skipped", protectedMatchCount)}</small>
+          {/if}
         </div>
       {/if}
     </div>
@@ -2869,6 +2944,7 @@ $: inTable = editorState?.isActive("table") ?? false;
 .editor-shell {
   position: relative;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   grid-template-rows: auto auto minmax(390px, 1fr) auto;
   overflow: hidden;
   border: 1px solid var(--line);
@@ -2877,6 +2953,7 @@ $: inTable = editorState?.isActive("table") ?? false;
   box-shadow: var(--shadow-sm, 0 2px 8px rgba(38, 42, 33, 0.05));
 }
 .editor-toolbar {
+  container: formatting / inline-size;
   grid-row: 1;
   position: relative;
   display: grid;
@@ -2889,7 +2966,13 @@ $: inTable = editorState?.isActive("table") ?? false;
   background: var(--surface-muted);
   overflow: visible;
 }
-.editor-toolbar-tools {
+.more-tools {
+  grid-column: 1 / -1;
+  max-height: 24vh;
+  overflow: auto;
+}
+.editor-toolbar-tools,
+.more-tools {
   display: flex;
   align-items: center;
   align-content: flex-start;
@@ -3555,6 +3638,7 @@ $: inTable = editorState?.isActive("table") ?? false;
 .search-bar {
   grid-row: 2;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 4px;
   padding: 8px 12px;
   background: var(--surface-muted);
@@ -3774,6 +3858,16 @@ $: inTable = editorState?.isActive("table") ?? false;
   }
   .style-select {
     min-width: 88px;
+  }
+}
+@container formatting (max-width: 375px) {
+  .editor-toolbar button:not(.ai-toolbar-menu button) {
+    min-width: 25px;
+    flex-basis: auto;
+    padding-inline: 4px;
+  }
+  .editor-toolbar-tools {
+    gap: 2px;
   }
 }
 </style>

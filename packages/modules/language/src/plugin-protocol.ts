@@ -4,6 +4,8 @@
  * here is node-testable and free of DOM or Tauri dependencies.
  */
 
+import type { HistoryShortcut } from "../../history-shortcuts";
+
 export const LANGUAGE_PLUGIN_ID = "daena.language";
 export const LANGUAGE_STATE_EVENT_TYPE = "daena.language/state@1";
 /**
@@ -63,7 +65,15 @@ export function parseLanguageMountParams(search: string): LanguageMountParams {
 
 /** Messages the shell posts into the webview (`plugin_webview_post`). */
 export type LanguageHostMessage =
-  { type: "language.pane"; pane: LanguagePane } | { type: "language.can-leave"; requestId: string };
+  | { type: "language.pane"; pane: LanguagePane }
+  | { type: "language.can-leave"; requestId: string; finalCheck?: boolean }
+  /**
+   * The shell shows a kept webview again. The webview reads the language and the pane's data again, because
+   * another tab may have edited them while it was hidden. `entityId` is the language the tab shows.
+   */
+  | { type: "language.resume"; entityId: string; pane: LanguagePane };
+
+const MAX_RESUME_ID_LENGTH = 128;
 
 export function parseLanguageHostMessage(value: unknown): LanguageHostMessage | null {
   if (!isRecord(value)) return null;
@@ -71,7 +81,20 @@ export function parseLanguageHostMessage(value: unknown): LanguageHostMessage | 
     return { type: "language.pane", pane: value.pane };
   }
   if (value.type === "language.can-leave" && typeof value.requestId === "string" && value.requestId.length > 0) {
-    return { type: "language.can-leave", requestId: value.requestId };
+    return {
+      type: "language.can-leave",
+      requestId: value.requestId,
+      ...(value.finalCheck === true ? { finalCheck: true } : {}),
+    };
+  }
+  if (
+    value.type === "language.resume" &&
+    typeof value.entityId === "string" &&
+    value.entityId.length > 0 &&
+    value.entityId.length <= MAX_RESUME_ID_LENGTH &&
+    isLanguagePane(value.pane)
+  ) {
+    return { type: "language.resume", entityId: value.entityId, pane: value.pane };
   }
   return null;
 }
@@ -79,7 +102,6 @@ export function parseLanguageHostMessage(value: unknown): LanguageHostMessage | 
 /**
  * Copy of `src/lib/navigation/tab-shortcuts.ts`. Plugin packages cannot import the shell.
  * `scripts/tab-shortcuts.test.mjs` checks this copy against the shell.
- * Language forwards only these tab shortcuts.
  */
 export const TAB_SHORTCUTS = [
   "tab-new",
@@ -87,6 +109,9 @@ export const TAB_SHORTCUTS = [
   "tab-reopen",
   "tab-next",
   "tab-previous",
+  "tab-move-to-side",
+  "tab-focus-left",
+  "tab-focus-right",
   "tab-1",
   "tab-2",
   "tab-3",
@@ -127,12 +152,33 @@ const TAB_DIGITS: Readonly<Record<string, TabShortcut>> = {
   "9": "tab-last",
 };
 
+/** Group chords run before editors, dividers and view switchers consume the same keys. */
+function tabGroupChord(press: TabKeyPress, isMac: boolean): TabShortcut | null {
+  if (!isMac && press.ctrlKey && !press.metaKey && !press.shiftKey) {
+    if (!press.altKey && press.key === "\\") return "tab-move-to-side";
+    if (press.altKey && press.key === "ArrowLeft") return "tab-focus-left";
+    if (press.altKey && press.key === "ArrowRight") return "tab-focus-right";
+  }
+  return null;
+}
+
+/** Consume held chords too, so repeats never reach a divider or an editor. */
+export function captureTabGroupShortcut(event: KeyboardEvent, isMac: boolean): TabShortcut | null {
+  const group = tabGroupChord(event, isMac);
+  if (!group) return null;
+  event.preventDefault();
+  event.stopPropagation();
+  return event.repeat ? null : group;
+}
+
 /**
  * The tab shortcut a keydown stands for on this platform, or null.
- * This is the keydown column only. On macOS, ⌘T, ⌘W and ⇧⌘T belong to the menu, so they are null here.
- * Next and previous allow key repeat. New, close, reopen and the digit jumps do not. Alt never matches.
+ * The macOS menu owns new, close, reopen, move and directional focus.
+ * Only next and previous allow key repeat.
  */
 export function tabShortcutForKey(press: TabKeyPress, isMac: boolean): TabShortcut | null {
+  const group = tabGroupChord(press, isMac);
+  if (group) return press.repeat ? null : group;
   if (press.altKey) return null;
 
   // Ctrl+Tab and Ctrl+Shift+Tab on both platforms. The other modifier must not be held.
@@ -175,9 +221,10 @@ export type LanguageStatePayload =
   | { kind: "leave-pending"; requestId: string }
   | { kind: "leave-reply"; requestId: string; allowed: boolean }
   | { kind: "entity-changed"; entityId: string; deleted: boolean }
+  | { kind: "export-lexicon"; entityId: string }
   | { kind: "open-link"; href: string }
   | { kind: "open-entity"; entityId: string; newTab?: boolean }
-  | { kind: "shortcut"; shortcut: TabShortcut };
+  | { kind: "shortcut"; shortcut: TabShortcut | HistoryShortcut };
 
 export type LeaveStatePayload = Extract<LanguageStatePayload, { kind: "leave-pending" | "leave-reply" }>;
 
@@ -191,9 +238,12 @@ export interface LanguageWorkspaceBridge {
   /** Subscribes to `language.pane` requests. Returns an unsubscribe function. */
   onPaneRequest(handler: (pane: LanguagePane) => void): () => void;
   /** Subscribes to `language.can-leave` requests. Returns an unsubscribe function. */
-  onLeaveRequest(handler: (requestId: string) => void): () => void;
+  onLeaveRequest(handler: (requestId: string, finalCheck: boolean) => void): () => void;
+  /** Subscribes to `language.resume`, sent when a kept webview is shown again. Returns an unsubscribe function. */
+  onResume(handler: (entityId: string, pane: LanguagePane) => void): () => void;
   /** Publishes leave progress to the shell. */
   reportLeave(message: LeaveStatePayload): void;
+  exportLexicon(entityId: string): Promise<void>;
 }
 
 /** Maps the workspace's opaque module state to a `pane` payload, or null when it names no pane. */

@@ -73,6 +73,7 @@ let {
   context,
   projectId,
   initialRootId = null,
+  initialHouseName = "",
   initialSession = null,
   restoreNonce = 0,
   kinshipRefreshEpoch = 0,
@@ -82,6 +83,7 @@ let {
   onOpenHouseEntry,
   onArchiveHouse,
   onRenameHouse,
+  redirectEntry,
   onRootChange,
   onSessionChange,
   onNewPerson,
@@ -95,6 +97,7 @@ let {
   context: ModuleContext;
   projectId: string;
   initialRootId?: string | null;
+  initialHouseName?: string;
   initialSession?: TreeSession | null;
   restoreNonce?: number;
   /** Bumped when kinship data changes outside the tree (for example Lore relationship fields). */
@@ -105,6 +108,7 @@ let {
   onOpenHouseEntry?: (houseId: string) => void;
   onArchiveHouse?: (houseId: string) => void | Promise<void>;
   onRenameHouse?: (houseId: string, name: string) => void | Promise<void>;
+  redirectEntry?: (id: string) => boolean;
   onRootChange?: (rootId: string | null) => void;
   onSessionChange?: (session: TreeSession | null) => void;
   onNewPerson?: () => void;
@@ -116,6 +120,7 @@ let {
   onKinshipChanged?: () => void;
 } = $props();
 
+let surface: HTMLElement;
 let rootId = $state<string | null>(null);
 let selectedPersonId = $state<string | null>(null);
 let selectedRelationshipId = $state<string | null>(null);
@@ -391,7 +396,7 @@ function restorePendingFocus() {
   if (!personId) return;
   queueMicrotask(() => {
     requestAnimationFrame(() => {
-      const card = document.querySelector(`[data-person-id="${CSS.escape(personId)}"]`);
+      const card = surface?.querySelector(`[data-person-id="${CSS.escape(personId)}"]`);
       if (card instanceof HTMLElement) {
         card.focus({ preventScroll: true });
         pendingFocusPersonId = null;
@@ -405,14 +410,14 @@ function focusCanvasOrigin(options?: { relationshipId?: string | null; personId?
   const personId = options?.personId ?? null;
   queueMicrotask(() => {
     if (relationshipId) {
-      const edge = document.querySelector(`[data-relationship-id="${CSS.escape(relationshipId)}"]`);
+      const edge = surface?.querySelector(`[data-relationship-id="${CSS.escape(relationshipId)}"]`);
       if (edge instanceof HTMLElement) {
         edge.focus({ preventScroll: true });
         return;
       }
     }
     if (personId) {
-      const card = document.querySelector(`[data-person-id="${CSS.escape(personId)}"]`);
+      const card = surface?.querySelector(`[data-person-id="${CSS.escape(personId)}"]`);
       if (card instanceof HTMLElement) card.focus({ preventScroll: true });
     }
   });
@@ -479,7 +484,14 @@ async function refreshRecent() {
   }
 }
 
+// Refreshing an existing root keeps its ownership. For a new root, check
+// both before fetching and before committing the asynchronously loaded tree.
+function redirectRoot(id: string) {
+  return untrack(() => id !== initialRootId && redirectEntry?.(id));
+}
+
 async function loadRoot(id: string, fit = true, restored: string[] | null = null) {
+  if (redirectRoot(id)) return;
   cancelLoad();
   abort = new AbortController();
   const signal = abort.signal;
@@ -488,7 +500,7 @@ async function loadRoot(id: string, fit = true, restored: string[] | null = null
   layoutFailed = false;
   try {
     const loaded = await loadGenealogyNeighborhood(context, id, secondaryField, signal, limits);
-    if (signal.aborted) return;
+    if (signal.aborted || redirectRoot(id)) return;
     collected = new Map(loaded.relationships.map((relationship) => [relationship.id, relationship]));
     rawPeople = loaded.people;
     rawRelationships = loaded.relationships;
@@ -551,6 +563,7 @@ async function loadRoot(id: string, fit = true, restored: string[] | null = null
 }
 
 async function loadHouse(id: string, fit = true, restored = false, name = "") {
+  if (redirectRoot(id)) return;
   cancelLoad();
   abort = new AbortController();
   const signal = abort.signal;
@@ -558,10 +571,11 @@ async function loadHouse(id: string, fit = true, restored = false, name = "") {
   error = "";
   layoutFailed = false;
   try {
-    let resolvedName = name || houses.find((house) => house.id === id)?.name || "";
+    let resolvedName =
+      name || (initialRootId === id && initialHouseName) || houses.find((house) => house.id === id)?.name || "";
     if (!resolvedName) {
       try {
-        const entity = await context.entities.get(id as UUID);
+        const [entity] = await context.entities.getMany([id as UUID]);
         if (entity && !entity.deleted) resolvedName = entity.name;
       } catch {
         resolvedName = "";
@@ -571,7 +585,7 @@ async function loadHouse(id: string, fit = true, restored = false, name = "") {
       scope: houseScope,
       visiblePersonLimit: limits.visiblePersonLimit,
     });
-    if (signal.aborted) return;
+    if (signal.aborted || redirectRoot(id)) return;
     collected = new Map(loaded.relationships.map((relationship) => [relationship.id, relationship]));
     rawPeople = loaded.people;
     rawRelationships = loaded.relationships;
@@ -1065,7 +1079,13 @@ function applyRelationshipDelete(id: string) {
 </script>
 
 <!-- svelte-ignore a11y_no_static_element_interactions, a11y_no_noninteractive_element_interactions, a11y_no_noninteractive_element_to_interactive_role, a11y_no_redundant_roles -->
-<section class="surface" role="region" aria-label={$ui("Family tree workspace")} tabindex="-1" onkeydown={onSurfaceKeydown}>
+<section
+  class="surface"
+  bind:this={surface}
+  role="region"
+  aria-label={$ui("Family tree workspace")}
+  tabindex="-1"
+  onkeydown={onSurfaceKeydown}>
   <!-- Topbar — mirrors WorkspaceTopbar language -->
   <div class="family-topbar" role="banner">
     <div class="family-topbar-main">
@@ -1414,10 +1434,11 @@ function applyRelationshipDelete(id: string) {
                 onEditIdentity={onEditPersonIdentity}
                 onArchive={onArchivePerson
                   ? async (id) => {
+                      // Archiving the root closes this tab. Let the shell choose its successor.
+                      if (rootId === id) return onArchivePerson(id);
                       await onArchivePerson(id);
                       selectedPersonId = null;
                       if (houseId) void reloadActiveHouse(true);
-                      else if (rootId === id) goToLanding();
                       else if (rootId) void loadRoot(rootId, true);
                     }
                   : undefined}
@@ -1499,7 +1520,7 @@ function applyRelationshipDelete(id: string) {
         member = null;
         if (!id) return;
         queueMicrotask(() => {
-          const card = document.querySelector(`[data-person-id="${CSS.escape(id)}"]`);
+          const card = surface?.querySelector(`[data-person-id="${CSS.escape(id)}"]`);
           if (card instanceof HTMLElement) card.focus();
         });
       }} />
@@ -1574,7 +1595,7 @@ function applyRelationshipDelete(id: string) {
   gap: 2px;
 }
 .family-topbar-nav {
-  flex: 0 1 auto;
+  flex: 0 0 auto;
   min-width: 0;
   overflow-x: auto;
 }
@@ -1961,7 +1982,7 @@ function applyRelationshipDelete(id: string) {
 .legend-sep {
   opacity: 0.45;
 }
-@media (max-width: 900px) {
+@container workbench (max-width: 900px) {
   .family-topbar {
     grid-template-columns: 1fr;
     gap: 8px;
@@ -1980,10 +2001,8 @@ function applyRelationshipDelete(id: string) {
     padding: 10px 12px;
   }
   .workspace.has-dock {
-    grid-template-columns: 1fr;
-  }
-  .dock {
-    max-height: min(45vh, 520px);
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr) minmax(0, 45%);
   }
 }
 @media (prefers-reduced-motion: reduce) {

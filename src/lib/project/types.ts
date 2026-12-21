@@ -148,6 +148,7 @@ export interface EntityListQuery {
   offset?: number;
   limit?: number;
   archived?: boolean;
+  wiki?: boolean;
 }
 export interface EntityTypeCount {
   entity_type: string | null;
@@ -185,6 +186,7 @@ export interface Relationship {
   revision: string;
 }
 export interface MapLocation {
+  mapName?: string;
   id: string;
   mapEntityId: string;
   role: string;
@@ -238,6 +240,7 @@ export interface PhysicalJobStatus {
   error: string | null;
   errorCode: string | null;
   physicalIdentity: string | null;
+  actualLandFractionPpm: number | null;
 }
 export interface AcceptedPhysicalMap {
   entity: Entity;
@@ -256,8 +259,6 @@ export interface FindPlaceQuery {
   temperatureCentiCMax?: number | null;
   precipitationMmMin?: number | null;
   precipitationMmMax?: number | null;
-  humidityPpmMin?: number | null;
-  humidityPpmMax?: number | null;
   aridityPpmMin?: number | null;
   aridityPpmMax?: number | null;
   biomeClass?: number | null;
@@ -296,7 +297,6 @@ export interface FindPlaceCandidate {
     altitudeM: number;
     temperatureCentiC: number;
     precipitationMm: number;
-    humidityPpm: number;
     aridityPpm: number;
     slopePpm: number;
     latitudeMilliDeg: number;
@@ -350,7 +350,6 @@ export interface PhysicalClimateProducts {
   temperatureCentiC: number[];
   temperatureNhSummerCentiC: number[];
   temperatureNhWinterCentiC: number[];
-  moistureMmPerYear: number[];
   precipitationMmPerYear: number[];
   runoffMmPerYear: number[];
   runoffVolumeM3PerYear: number[];
@@ -361,20 +360,17 @@ export interface PhysicalClimateProducts {
   windNorthNhSummerMilli: number[];
   windEastNhWinterMilli: number[];
   windNorthNhWinterMilli: number[];
-  windDivergencePpm: number[];
-  windDivergenceNhSummerPpm: number[];
-  windDivergenceNhWinterPpm: number[];
+  windDivergenceNanoPerS: number[];
+  windDivergenceNhSummerNanoPerS: number[];
+  windDivergenceNhWinterNanoPerS: number[];
   windBand: number[];
   windBandNhSummer: number[];
   windBandNhWinter: number[];
-  currentEastMilli: number[];
-  currentNorthMilli: number[];
-  humidityPpm: number[];
   aridityPpm: number[];
   precipitationNhSummerMm: number[];
   precipitationNhWinterMm: number[];
   biomeClass: number[];
-  biomeLegend: { id: number; name: string; reason: string; fill: [number, number, number] }[];
+  biomeLegend: { id: number; name: string; fill: string }[];
   stormSuitabilityPpm: number[];
   stormTrackPpm: number[];
   stormIntensityPpm: number[];
@@ -388,7 +384,7 @@ export interface PhysicalClimateProducts {
     meanRunoffMmPerYear: number;
     wettestCellPrecipitationMmPerYear: number;
     driestLandCellPrecipitationMmPerYear: number;
-    transportIterations: number;
+    climateSpinupYears: number;
     meanSeasonalRangeCentiC: number;
     minimumSeasonalTemperatureCentiC: number;
     maximumSeasonalTemperatureCentiC: number;
@@ -398,8 +394,6 @@ export interface PhysicalClimateProducts {
     itczLatitudeMilliDeg: number;
     easterlyCellPpm: number;
     convergingCellPpm: number;
-    meanCurrentSpeedMilli: number;
-    meanHumidityPpm: number;
     meanLandAridityPpm: number;
     meanSeasonalPrecipitationRangeMm: number;
     dominantLandBiome: number;
@@ -416,48 +410,6 @@ export interface PhysicalClimateProducts {
     meanLandWetSeasonPpm: number;
   };
 }
-export interface PhysicalEvolutionProducts {
-  derivationVersion: number;
-  preset: "young" | "mature" | "old";
-  width: number;
-  height: number;
-  beforeElevationsMm: number[];
-  elevationsMm: number[];
-  routingElevationMm: number[];
-  fillDepthMm: number[];
-  slopePpm: number[];
-  accumulationM3PerYear: number[];
-  outletCells: number[];
-  edges: Array<{
-    sourceCell: number;
-    destinationCell: number;
-    weightPpm: number;
-    distanceMetres: number;
-  }>;
-  drainageMetrics: {
-    directRunoffM3PerYear: number;
-    routedRunoffM3PerYear: number;
-    routedEdgeCount: number;
-    drainageDensityPpm: number;
-    gridAnisotropyPpm: number;
-    convergencePpm: number;
-    outletCount: number;
-    routingSurfaceRaiseMaxMm: number;
-  };
-  evolutionMetrics: {
-    initialReliefSpanMm: number;
-    finalReliefSpanMm: number;
-    reliefChangeMm: number;
-    meanAbsoluteElevationChangeMm: number;
-    erosionWorkM3: number;
-    upliftWorkM3: number;
-    maxStepReliefLossMm: number;
-    drainageDensityPpm: number;
-    gridAnisotropyPpm: number;
-    convergencePpm: number;
-    tectonicRangeOrientationPpm: number;
-  };
-}
 export interface PhysicalHydrologyProducts {
   derivationVersion: number;
   width: number;
@@ -472,7 +424,6 @@ export interface PhysicalHydrologyProducts {
   basinByCell: number[];
   lakeCells: boolean[];
   iceCells: boolean[];
-  iceThicknessMm: number[];
   shelfCells: boolean[];
   islandId: number[];
   basins: Array<{
@@ -480,38 +431,25 @@ export interface PhysicalHydrologyProducts {
     minimumCell: number;
     minimumElevationMm: number;
     cellCount: number;
-    spillCell: number | null;
+    spillCell: number;
     spillElevationMm: number | null;
-    volumeToSpillM3: number;
-    parentBasin: number | null;
-    children: number[];
-    destination: "ocean" | "basin" | "endorheic" | "junction";
     waterLevelMm: number;
     waterVolumeM3: number;
     inflowM3PerYear: number;
-    directPrecipitationM3PerYear: number;
     evaporationM3PerYear: number;
     outflowM3PerYear: number;
-    status: "dry" | "endorheic" | "active" | "overflowing" | "merged";
+    status: "dry" | "endorheic" | "active" | "overflowing";
   }>;
   rivers: Array<{
     id: number;
     sourceCell: number;
     mouthCell: number;
     strahlerOrder: number;
-    destination: "ocean" | "basin" | "endorheic" | "junction";
+    destination: "ocean" | "basin" | "junction";
     spillOutlet: boolean;
     coordinateCount: number;
   }>;
   metrics: {
-    totalWaterM3: number;
-    oceanWaterM3: number;
-    inlandWaterM3: number;
-    landIceM3: number;
-    balanceErrorM3: number;
-    toleranceM3: number;
-    fixedPointIterations: number;
-    converged: boolean;
     lakeCount: number;
     riverCount: number;
     watershedCount: number;
@@ -521,6 +459,66 @@ export interface PhysicalHydrologyProducts {
     shelfCellCount: number;
     bathymetryContourCount: number;
     islandCount: number;
+  };
+}
+export interface PhysicalHazardProducts {
+  derivationVersion: number;
+  volcanicSourceDerivationVersion: number;
+  earthquakeHazardPpm: number[];
+  volcanicHazardPpm: number[];
+  earthquakeAnnualRateNano: number[];
+  volcanicAnnualRateNano: number[];
+  earthquakeRatePerMillionYearsPpm: number[];
+  eruptionRatePerMillionYearsPpm: number[];
+  volcanicSources: Array<{
+    stableId: string;
+    cell: number;
+    longitudeMicro: number;
+    latitudeMicro: number;
+    origin: "hotspot" | "subduction-arc" | "rift";
+    activityClass: "dormant" | "moderate" | "vigorous";
+    eruptionsPerModelYearNano: number;
+  }>;
+  metrics: {
+    volcanicSourceCount: number;
+    nonDormantSourceCount: number;
+    earthquakeMeanPpm: number;
+    earthquakeMaxPpm: number;
+    volcanicMeanPpm: number;
+    volcanicMaxPpm: number;
+    earthquakeRateMassNano: number;
+    volcanicRateMassNano: number;
+  };
+}
+export interface PhysicalHistoricalForcing {
+  version: number;
+  components: Array<{
+    amplitudeCentiC: number;
+    periodYears: number;
+    phaseOffsetYears: number;
+  }>;
+  sensitivityPpm: number;
+  landIceAmplitudePpm: number;
+  iceResponseYears: number;
+  iceMidpointCentiC: number;
+  iceTransitionWidthCentiC: number;
+  thermalExpansionPpmPerDegreeC: number;
+}
+export interface PhysicalGeneration {
+  id: string;
+  version: number;
+  seed: number;
+  settings: {
+    resolution: number;
+    radiusMetres: number;
+    targetLandFractionPpm: number;
+    referenceWaterInventoryM3: number;
+    preset: string;
+    engineVersion: number;
+    sourceVersion: number;
+    planetary: PlanetaryConfiguration;
+    historicalForcing: PhysicalHistoricalForcing;
+    hazardDerivationVersion: number;
   };
 }
 export interface PhysicalHistoricalProducts {
@@ -533,12 +531,7 @@ export interface PhysicalHistoricalProducts {
   geojson: string;
   climate: PhysicalClimateProducts;
   hydrology: PhysicalHydrologyProducts;
-  hazards: {
-    derivationVersion: number;
-    model: "relative-generated-v1";
-    volcanicSourceDerivationVersion: number;
-    prediction: false;
-  };
+  hazards: PhysicalHazardProducts;
   derivedHashes: {
     canonicalSource: string;
     finalElevation: string;
@@ -547,20 +540,7 @@ export interface PhysicalHistoricalProducts {
     climate: string;
     hydrology: string;
   };
-  forcing: {
-    version: number;
-    components: Array<{
-      amplitudeCentiC: number;
-      periodYears: number;
-      phaseOffsetYears: number;
-    }>;
-    sensitivityPpm: number;
-    landIceAmplitudePpm: number;
-    iceResponseYears: number;
-    iceMidpointCentiC: number;
-    iceTransitionWidthCentiC: number;
-    thermalExpansionPpmPerDegreeC: number;
-  };
+  forcing: PhysicalHistoricalForcing;
   history: {
     derivationVersion: number;
     epochOffsetYears: number;
@@ -599,12 +579,28 @@ export interface AtlasLayerChoice {
   role: string;
   defaultVisible: boolean;
 }
+export interface AtlasThemeLegend {
+  title: string;
+  unit: string;
+  stops: [string, number[]][];
+  classes: [string, number[]][];
+}
+export interface AtlasTerrainStyle {
+  legend?: AtlasThemeLegend | null;
+  monthlyLegend?: AtlasThemeLegend | null;
+  fixedMonth?: number | null;
+  terrainOnly?: boolean;
+  styleId: string;
+  maxZoom: number;
+  layers: AtlasLayerChoice[];
+}
 export interface AtlasRenderCapabilities {
   supported: boolean;
   timeModes: string[];
   projections: string[];
   formats: string[];
   styles: string[];
+  terrainStyles: AtlasTerrainStyle[];
   layers: AtlasLayerChoice[];
   maxWidthPx: number;
   maxHeightPx: number;
@@ -624,6 +620,7 @@ export interface AtlasRenderCapabilities {
   presets: Array<{ id: string; name: string }>;
 }
 export interface AtlasRenderRequest {
+  seasonMonth?: number | null;
   schemaVersion: number;
   offsetYears: number;
   algorithmVersion: number;
@@ -675,6 +672,7 @@ export interface AtlasJobStatus {
   } | null;
 }
 export interface AtlasStudioSessionRequest {
+  seasonMonth?: number | null;
   schemaVersion: number;
   mapEntityId: string;
   offsetYears: number;
@@ -688,10 +686,17 @@ export interface AtlasStudioSessionRequest {
   authoredYear: number | null;
 }
 export interface AtlasStudioSessionStatus {
+  emptyTerrainLayers?: string[];
+  firstRiverZoom?: number;
+  labels?: Array<{ id: string; text: string; point: [number, number] }>;
+  hasLegacyConstraints?: boolean;
+  seasonMonth?: number | null;
   sessionToken: string;
   mapEntityId: string;
   tileUrlTemplate: string;
+  vectorUrlTemplate: string | null;
   maxZoom: number;
+  kind: "terrain" | "legacy";
   tileSize: number;
   deviceScale: number;
   capturedContentGeneration: number;
@@ -721,6 +726,46 @@ export interface AtlasStudioInspectHit {
   derived: boolean;
 }
 export interface AtlasStudioSurfaceSample {
+  terrainClimate?: {
+    thematic?: { title: string; value: string; color: number[] };
+    hazardPpm?: [number, number];
+    landform?: { slopePpm: number; reliefM: number; localHigh: boolean };
+    drainage?: {
+      basinSurface: "overflowing-lake" | "closed-lake" | "salt-flat" | null;
+      closedBasin: boolean;
+      runoffUmDay: number | null;
+      glacierMelt: boolean;
+    };
+    marine?: {
+      depthMm: number;
+      setting: string;
+      temperatureCentiC: number | null;
+      currentUmS: [number, number] | null;
+    };
+    season?: {
+      month: number;
+      durationMilliDays: number;
+      temperatureCentiC: number;
+      landSnowPpm: number | null;
+      landPrecipitationMm: number | null;
+      seaIcePpm: number | null;
+      seaIceThicknessMm: number | null;
+    };
+    warmestMonthCentiC: number;
+    coldestMonthCentiC: number;
+    elevationAdjustmentCentiC: number;
+    petMm: number;
+  };
+  geology?: { material: string; setting: string };
+  river?: {
+    id: string;
+    widthMm: number;
+    meanDepthMm: number;
+    speedMmS: number;
+    dischargeLS: number;
+    source?: "lake-outlet" | "glacier-melt";
+    bearingDeg: number;
+  };
   lonMicro: number;
   latMicro: number;
   elevationMm: number;
@@ -736,16 +781,13 @@ export interface AtlasStudioSurfaceSample {
   windNorthNhSummerMilli: number;
   windEastNhWinterMilli: number;
   windNorthNhWinterMilli: number;
-  windDivergencePpm: number;
-  windDivergenceNhSummerPpm: number;
-  windDivergenceNhWinterPpm: number;
+  windDivergenceNanoPerS: number;
+  windDivergenceNhSummerNanoPerS: number;
+  windDivergenceNhWinterNanoPerS: number;
   windBand: string;
   windBandNhSummer: string;
   windBandNhWinter: string;
-  currentEastMilli: number;
-  currentNorthMilli: number;
   precipitationMm: number;
-  humidityPpm: number;
   aridityPpm: number;
   precipitationNhSummerMm: number;
   precipitationNhWinterMm: number;
@@ -756,7 +798,6 @@ export interface AtlasStudioSurfaceSample {
   stormIntensityPpm: number;
   stormReason: string;
   surface: string;
-  iceThicknessMm: number;
 }
 export interface AtlasStudioInspectResult {
   hits: AtlasStudioInspectHit[];
@@ -773,14 +814,11 @@ export interface AtlasRegionProposal {
 export type { PlanetaryConfiguration, PlanetaryPreset };
 export interface PhysicalGenerationInput {
   seed: number;
-  retryIndex: number;
-  evolutionPreset?: "young" | "mature" | "old";
-  tectonicStyle?: "any" | "mega" | "giant-scraps" | "dual" | "scattered";
   settings: {
-    width: number;
-    height: number;
+    resolution: 512 | 1024;
     radiusMetres: number;
     targetLandFractionPpm: number;
+    preset: string;
     planetary?: PlanetaryConfiguration;
   };
 }
@@ -804,7 +842,7 @@ export interface PhysicalMaterializedEvent {
   hazardPpm: number;
   annualRateNano: number;
   ratePerMillionYearsPpm: number;
-  sampledCenterId: number | null;
+  sampledCenterId: string | null;
   volcanicSourceDerivationVersion: number;
   hydrologyDerivationVersion?: number;
   trackCells: number[];
@@ -815,6 +853,7 @@ export interface PhysicalEventMaterializationResult {
   materializationVersion: number;
   hazardDerivationVersion: number;
   hydrologyDerivationVersion?: number;
+  modelLabel: string;
   prediction: false;
   events: PhysicalMaterializedEvent[];
 }
@@ -1027,6 +1066,8 @@ export interface AppSettings {
   ai: AiSettings;
 }
 export interface AiSettings {
+  connections: AiConnection[];
+  savedBindings: Record<string, AiProviderSettings[]>;
   projectBindings: Record<string, AiProviderSettings>;
   imageProvider: ImageProviderSettings;
   consents: Array<{ projectId: string; provider: string; endpoint: string }>;
@@ -1046,11 +1087,16 @@ export interface AiProviderSettings {
   endpoint: string;
   model: string;
   embeddingModel: string;
+  automaticIndex?: boolean;
+  contextWindow?: number;
   capabilities: string[];
 }
-export interface RemoteCredentialStatus {
-  provider: string;
-  configured: boolean;
+export type AiConnection = Pick<AiProviderSettings, "id" | "name" | "adapter" | "endpoint">;
+export type KeyAction = "status" | "add" | "replace" | "remove" | "import";
+export interface ConnectionActions {
+  saveConnection: (connection: AiConnection) => Promise<void>;
+  selectConnection: (connection: AiConnection) => Promise<void>;
+  keyChanged: (connection: AiConnection) => void;
 }
 export interface AppSettingsUpdate {
   general?: {
@@ -1059,7 +1105,7 @@ export interface AppSettingsUpdate {
   };
   ai?: {
     projectId?: string;
-    provider?: Partial<AiProviderSettings>;
+    provider?: Partial<AiProviderSettings> & { expected: AiConnection };
     imageProvider?: Partial<ImageProviderSettings>;
   };
 }
@@ -1153,6 +1199,7 @@ export interface AiProviderStatus {
   error: string | null;
 }
 export interface AiProviderConnectResult {
+  structuredModels: string[];
   status: AiProviderStatus;
   models: string[];
 }
@@ -1175,7 +1222,30 @@ export interface AiHybridMatch {
   sourceKind: string;
   score: number;
 }
+export interface AiSource {
+  sourceKind: "document" | "relationship" | "field";
+  entityId: string | null;
+  documentId: string | null;
+  canonicalPath: string | null;
+  summary?: string;
+  revision: string;
+  contentHash: string;
+  excerptHash: string;
+  byteStart: number | null;
+  byteEnd: number | null;
+}
+
+export interface AiEvidence {
+  sources: AiSource[];
+  excerpts: string[];
+  omitted: number;
+  omittedSources: number;
+  hybrid: boolean;
+  lexicalFallback: boolean;
+}
+
 export interface AiStreamEvent {
+  evidence?: AiEvidence;
   sequence: number;
   requestId: string;
   phase: "started" | "reasoning" | "delta" | "usage" | "completed" | "cancelled" | "deadline_exceeded" | "failed";
@@ -1367,7 +1437,16 @@ export interface ImportCandidatePlanObject {
   };
   issues: ImportCandidateIssue[];
 }
+export interface ImportReviewIndex {
+  duplicates: Record<string, string[]>;
+  tags: Record<string, string[]>;
+  unresolved: string[];
+  diagnosticOffsets: number[];
+  assets: string[];
+  unsupported: string[];
+}
 export interface ImportCandidatePlan {
+  review?: ImportReviewIndex;
   schemaVersion: number;
   planId: string;
   sessionId: string;
@@ -1399,6 +1478,7 @@ export interface ExternalImportValidationSummary {
   skipCount: number;
   mapCount: number;
   assetCount: number;
+  reusedAssetCount: number;
   relationshipCount: number;
   warningCount: number;
   errorCount: number;
@@ -1452,6 +1532,7 @@ export interface ExternalImportCommitReport {
   created: ImportedObjectReport[];
   mapped: ImportedObjectReport[];
   assets: ImportedAssetReport[];
+  reusedAssetCount: number;
   relationships: ImportedRelationshipReport[];
   fields: ImportedFieldReport[];
   decisions: ImportDecisionReport[];

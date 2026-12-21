@@ -2,7 +2,8 @@
 import { nativeErrorText } from "$lib/i18n/native-errors.ts";
 import { displayLanguage } from "$lib/i18n";
 import { ui } from "$lib/i18n/ui";
-import { onMount, tick, untrack, type Component } from "svelte";
+import { confirmDialog, dialogState } from "$lib/dialogs.svelte";
+import { onMount, tick, untrack, type Component, type Snippet } from "svelte";
 import { listen } from "@tauri-apps/api/event";
 import {
   ChevronDown,
@@ -10,6 +11,7 @@ import {
   ChevronRight,
   CircleHelp,
   Copy,
+  CopyPlus,
   Download,
   Ellipsis,
   Eye,
@@ -30,6 +32,10 @@ import {
   RefreshCw,
   RotateCcw,
   Save,
+  Scan,
+  Minus,
+  Plus,
+  PanelsTopLeft,
   Scissors,
   Search,
   Settings2,
@@ -46,6 +52,7 @@ import {
   type FieldValue,
   type PhysicalHistoricalProgress,
   type PhysicalClimateProducts,
+  type PhysicalHazardProducts,
   type PhysicalHistoricalProducts,
   type PhysicalHydrologyProducts,
   type PhysicalNaturalEventKind,
@@ -53,6 +60,7 @@ import {
 } from "$lib/project/client";
 import {
   IMAGE_MAX_RASTER_LAYERS,
+  VECTOR_MAX_FEATURES,
   VECTOR_MAX_LAYERS,
   type MapAnchor,
   type MapBackgroundRef,
@@ -60,16 +68,34 @@ import {
   type MapLabelV2,
   type MapStyleV2,
 } from "../../../../packages/plugin-sdk/src/maps";
+import { imageBytes, referencedImages, type ImportPlan, type CanvasImage } from "../canvas/imports";
 import NativeVectorImporter from "./NativeVectorImporter.svelte";
+import LayerShapes from "./LayerShapes.svelte";
+import type { VertexState } from "../openlayers/point-editor";
+import type { SketchProgress } from "../openlayers/interaction-manager";
 import MapEditorTools from "./MapEditorTools.svelte";
 import MapGeometryOps from "./MapGeometryOps.svelte";
+import {
+  previewPins,
+  editLocations,
+  locationCommand,
+  type LocationEdit,
+  type ChangeLocation,
+} from "../editor/location-commands";
 import MapLocationLinkPanel from "./MapLocationLinkPanel.svelte";
 import { createMapAdapter, liveMapAdapterCount, RENDERER_UNAVAILABLE, type MapAdapter } from "../openlayers/MapAdapter";
 import type { RuntimeBackground } from "../openlayers/background-registry";
 import type { RasterLayerSource } from "../openlayers/layer-registry";
 import { maxZoomForCoordinateSpace } from "../openlayers/projection";
-import { registerNativeVectorSession } from "./session";
-import { collectionBytes, featureCountForLayer, parseVectorCollection, parseVectorLayers, sha256Hex } from "./source";
+import type { NativeVectorSession } from "./session";
+import {
+  collectionBytes,
+  dropRetiredPhysicalLayers,
+  featureCountForLayer,
+  parseVectorCollection,
+  parseVectorLayers,
+  sha256Hex,
+} from "./source";
 import {
   initialVectorEditorState,
   parseVectorDiagnostic,
@@ -78,6 +104,7 @@ import {
 } from "./editor-state";
 import {
   VECTOR_PROVIDER,
+  BASE_LAYER_ID,
   DEFAULT_VECTOR_LAYER_STYLE,
   featureLayerId,
   layerAcceptsEdits,
@@ -98,10 +125,13 @@ import {
   offsetGeometry,
   selectedMetadataSnapshot,
 } from "./feature-utils";
-import { EPOCH_MAX, EPOCH_MIN, EPOCH_STEP, clampEpoch, formatEpoch, parseEpochYears } from "./epoch-utils";
-import { wrapGeographicGeometry } from "../editor/coordinate-space";
+import { formatEpoch } from "./epoch-utils";
+import EpochControl from "./EpochControl.svelte";
+import { wrapGeographicGeometry, wrapLongitude } from "../editor/coordinate-space";
 import { paintPhysicalSurface, type PhysicalRasterPaintOptions } from "../physical/raster";
+import type { ExportSelection } from "../atlas/layer-selection.ts";
 import AtlasRenderPanel from "../atlas/AtlasRenderPanel.svelte";
+import type { StudioApi, StudioView, MapPoint } from "../atlas/studio-navigation";
 import AtlasStudioView from "../atlas/AtlasStudioView.svelte";
 import {
   isOverlayLayer,
@@ -164,8 +194,10 @@ import {
   defaultViewFromDescriptor,
   deleteLayerCommand,
   duplicateFeaturesCommand,
+  duplicateLayerCommand,
   duplicateOffset,
   encodeLayersField,
+  extentOfGeometry,
   extentOf,
   listedBackgrounds,
   measurementSummary,
@@ -210,7 +242,12 @@ import {
 } from "../editor";
 
 let {
+  focused = true,
+  frame,
+  suspended = false,
+  session,
   mapId,
+  mapName,
   picking = false,
   start = "geojson",
   focusLinkId,
@@ -218,16 +255,42 @@ let {
   oncreated,
   oncancel,
   onpick,
+  oncancelpick,
+  onrepair,
   onopen,
   onstate,
 }: {
+  focused?: boolean;
+  frame?: {
+    canvasName: string;
+    navigation: Snippet<[boolean]>;
+    frameList: Snippet;
+    frameDetails: Snippet;
+    editStage: Snippet<[Snippet, Snippet, boolean]>;
+    focusMode: boolean;
+    toggleFocus: () => void;
+    images: () => CanvasImage[];
+    committed: () => void;
+    importFile: () => void;
+    copyToFrame: (ids: string[]) => void;
+    takeCopiedIds: () => string[] | undefined;
+    positionImage: (file: import("../canvas/imports").BackgroundPlacement) => void;
+    draft?: CommandStack;
+    preview: (document: import("../editor").MapDocument) => void;
+    save: () => Promise<boolean>;
+  };
+  suspended?: boolean;
+  session: NativeVectorSession;
   mapId?: string;
+  mapName?: string;
   picking?: boolean;
   start?: "import" | "geojson";
   focusLinkId?: string;
   focusFeatureId?: string;
   oncreated?: (map: Entity) => void;
   oncancel?: () => void;
+  oncancelpick?: () => void;
+  onrepair?: (linkId: string) => void;
   onpick?: (anchor: MapAnchor) => void;
   onopen?: (entityId: string) => void;
   onstate?: (status: string, detail: unknown) => void;
@@ -241,6 +304,7 @@ let canRedo = $state(false);
 let derivedPhysical = $state<VectorFeatureCollection>({ type: "FeatureCollection", features: [] });
 let physicalHydrology = $state<PhysicalHydrologyProducts | null>(null);
 let physicalClimate = $state<PhysicalClimateProducts | null>(null);
+let physicalHazards = $state<PhysicalHazardProducts | null>(null);
 let draft = $state<VectorFeatureCollection>({ type: "FeatureCollection", features: [] });
 let loaded = $state<VectorFeatureCollection>({ type: "FeatureCollection", features: [] });
 let layers = $state<MapLayerDefinition[]>([]);
@@ -249,6 +313,28 @@ let mapField = $state<FieldValue | null>(null);
 let sourceAsset = $state<Asset | null>(null);
 let activeLayerId = $state<string | null>(null);
 let tool = $state<VectorDrawMode>("static");
+let sketch = $state<SketchProgress | null>(null);
+let vertex = $state<VertexState | null>(null);
+let overlaps = $state<string[]>([]);
+let shapeDropTarget = $state<string | null>(null);
+let draggingShapes = $state(0);
+let lastDrawTool = $state<VectorDrawMode | null>(null);
+const toolNames: Record<VectorDrawMode, string> = {
+  static: "Hand",
+  select: "Select",
+  "edit-points": "Edit points",
+  point: "Point",
+  linestring: "Line",
+  polygon: "Region",
+  rectangle: "Rectangle",
+  freehand: "Freehand",
+  trace: "Trace edge",
+  landmass: "Landmass",
+  "measure-distance": "Distance",
+  "measure-length": "Length",
+  "measure-area": "Area",
+};
+const drawingTools = new Set<VectorDrawMode>(["point", "polygon", "linestring", "rectangle", "freehand", "trace"]);
 let spacePanning = $state(false);
 let featureClipboard = $state<VectorFeature[]>([]);
 let editorState = $state<VectorEditorState>(initialVectorEditorState());
@@ -270,7 +356,7 @@ let defaultView = $state({ center: [0, 0] as [number, number], zoom: 1, rotation
 let coordinateSpace = $state<MapCoordinateSpace>(PHYSICAL_COORDINATE_SPACE);
 let rasterAssets = $state(new Map<string, { url: string; width: number; height: number; canvas: HTMLCanvasElement }>());
 let rastersCollapsed = $state(false);
-let calibrateMetres = $state("");
+let calibrateMetres = $state<number | undefined>();
 let mountedSpaceKey = $state("");
 let fullscreen = $state(false);
 let physicalMap = $state(false);
@@ -278,7 +364,8 @@ let immutablePhysicalLayerIds = $state<Set<string>>(new Set());
 let epochOffsetYears = $state(0);
 let appliedEpochOffsetYears = $state(0);
 let epochBusy = $state(false);
-let epochNotice = $state("");
+let epochError = $state("");
+const epochPending = $derived(epochOffsetYears !== appliedEpochOffsetYears);
 let epochPhase = $state("");
 let epochProgress = $state<{ completed: number; total: number } | null>(null);
 let activeEpochRequestId = "";
@@ -298,14 +385,18 @@ let atlasSupported = $state(false);
 let studioOpen = $state(false);
 let studioSupported = $state(false);
 let studioExport = $state<AtlasRenderRequest | null>(null);
-let lastExportLayerIds = $state<string[] | null>(null);
+let lastExportSelection = $state<ExportSelection | null>(null);
 let studioStage = $state("");
-let studioApi = $state<{
-  refresh: () => void;
-  requestRegenerate: () => void;
-  toggleHelp: () => void;
-  exportView: () => AtlasRenderRequest | null;
-} | null>(null);
+let studioApi = $state.raw<StudioApi | null>(null);
+let studioView = $state.raw<StudioView | undefined>();
+let studioLoading = $state(false);
+let loadFailed = $state(false);
+let pinsFailed = $state(false);
+let capabilitiesFailed = $state(false);
+let navigationNotice = $state("");
+let repairLink = $state<string | null>(null);
+let unresolvedLinks = new Set<string>();
+let physicalSpot: MapPoint | undefined;
 let geometryPreview = $state<GeometryPreview | null>(null);
 let geometryJob = $state<AbortController | null>(null);
 let geometryJobGeneration = 0;
@@ -320,6 +411,7 @@ let bufferDistance = $state("10");
 let simplifyTolerance = $state("0.5");
 let operationNotice = $state("");
 let layersCollapsed = $state(false);
+let creatingOverlay = $state(false);
 let overlayCreateName = $state("");
 let landmassSelection = $state<LandmassSelection | null>(null);
 let includeOccupied = $state(false);
@@ -343,9 +435,11 @@ const landmassWorldKey = $derived(
   ),
 );
 let historyCollapsed = $state(true);
-let epochEra = $state<"past" | "future">("past");
-let epochYearsAbs = $state(0);
 let sidebarWidth = $state(300);
+let editorWidth = $state(0);
+let showPanel = $state<boolean | undefined>();
+const panelOpen = $derived(physicalMap || (showPanel ?? (editorWidth === 0 || editorWidth > 760)));
+const wideFrame = $derived(!!frame && !frame.focusMode && !suspended && panelOpen && editorWidth >= 1130);
 let detachLayerId = $state<string | null>(null);
 let detachError = $state("");
 
@@ -356,6 +450,7 @@ let featureLinks = $state(new Map<string, { entityId: string; locationId: string
 let linkAnchors = $state(new Map<string, MapAnchor>());
 let layersFieldRevision = "";
 let linkPanelOpen = $state(false);
+let linkCompleted = $state(false);
 let linkArming = $state(false);
 let linkAnchor = $state<MapAnchor | null>(null);
 let pinsReady = $state(false);
@@ -367,6 +462,23 @@ const overlayBook = $derived(layerBookGroups(layers));
 const overlayLayers = $derived(overlayBook.overlays);
 const physicalBookLayers = $derived(overlayBook.base);
 const listedLayers = $derived([...overlayLayers, ...physicalBookLayers]);
+const drawingLayers = $derived(listedLayers.filter(layerAcceptsEdits));
+const shapesByLayer = $derived.by(() => {
+  const groups = new Map<string, VectorFeature[]>();
+  for (const feature of draft.features) {
+    const id = featureLayerId(feature);
+    if (!groups.has(id)) groups.set(id, []);
+    groups.get(id)!.push(feature);
+  }
+  return groups;
+});
+const selectedIds = $derived(new Set(selectedFeatureIds));
+const baseShapes = $derived(shapesByLayer.get(BASE_LAYER_ID) ?? []);
+const implicitBase = $derived(
+  !physicalMap && baseShapes.length > 0 && !layers.some((layer) => layer.id === BASE_LAYER_ID),
+);
+const layerCount = $derived(listedLayers.length + Number(implicitBase));
+const shapeCount = $derived(uiFeatureCollection().features.length);
 const overlayFeatures = $derived(
   draft.features.filter((feature) => overlayLayers.some((layer) => layer.id === feature.properties.daena.layerId)),
 );
@@ -402,23 +514,68 @@ const overlayAuthoring = $derived.by((): AtlasOverlayAuthoring | null => {
     save,
   };
 });
-const listedRasters = $derived(
-  commandStack ? listedBackgrounds(commandStack.document) : backgroundsFromDescriptor(mapField?.value),
-);
+const listedRasters = $derived.by(() => {
+  // A command mutates the stack in place. Each sync publishes a fresh layer snapshot.
+  void layers;
+  return commandStack ? listedBackgrounds(commandStack.document) : backgroundsFromDescriptor(mapField?.value);
+});
 const unitsLabel = $derived(measurementSummary(coordinateSpace, $ui));
-const snapEnabled = $derived(commandStack ? snapEnabledFromDescriptor(commandStack.document.descriptor) : true);
-const selectedOpFeatures = $derived(
-  selectedFeatureIds
-    .map((id) => commandStack?.document.collection.features.find((feature) => feature.id === id))
-    .filter((feature): feature is VectorFeature => Boolean(feature)),
-);
+let snapEnabled = $state(true);
+let sketchSnapPaused = $state(false);
+const selectedOpFeatures = $derived.by(() => {
+  if (!commandStack || !selectedFeatureIds.length) return [];
+  const byId = new Map(commandStack.document.collection.features.map((feature) => [feature.id, feature]));
+  return selectedFeatureIds.map((id) => byId.get(id)).filter((feature): feature is VectorFeature => Boolean(feature));
+});
 const linkedEntityNames = $derived(
   new Map([...featureLinks].map(([featureId, link]) => [featureId, link.label || link.entityId])),
 );
 const mapSearchIndex = $derived(buildMapSearchIndex(uiFeatureCollection(), layers, linkedEntityNames));
 const mapSearchResults = $derived(searchMapFeatures(mapSearchIndex, featureSearch));
-const selectedFeatures = $derived(
-  commandStack?.document.collection.features.filter((feature) => selectedFeatureIds.includes(feature.id)) ?? [],
+const selectedFeatures = $derived(uiFeatureCollection().features.filter((feature) => selectedIds.has(feature.id)));
+const overlapChoices = $derived.by(() => {
+  if (overlaps.length < 2 || !selectedFeatureIds.some((id) => overlaps.includes(id))) return [];
+  const byId = new Map(draft.features.map((shape, index) => [shape.id, { shape, index }]));
+  return overlaps.flatMap((id) => {
+    const match = byId.get(id);
+    if (!match) return [];
+    const { shape, index } = match;
+    const layer = layers.find((item) => item.id === featureLayerId(shape));
+    if (layer?.defaultVisible === false || (tool === "select" && !layerAcceptsEdits(layer))) return [];
+    return [
+      {
+        id,
+        label: `${featureName(shape) || shape.geometry.type + " " + (index + 1)} · ${layer?.name ?? "Imported geography"}`,
+      },
+    ];
+  });
+});
+function effectiveStyle(feature: VectorFeature) {
+  const layer = layers.find((item) => item.id === featureLayerId(feature));
+  return {
+    ...DEFAULT_VECTOR_LAYER_STYLE,
+    ...(layer && isVectorLayer(layer) ? layer.style : {}),
+    ...feature.properties.daena.style,
+  };
+}
+const selectionStyles = $derived(selectedFeatures.map(effectiveStyle));
+const mixedStyle = $derived.by(() => {
+  const mixed = new Set<keyof MapStyleV2>();
+  for (const key of ["fill", "stroke", "fillOpacity", "strokeOpacity", "strokeWidth", "pointRadius", "icon"] as const) {
+    if (selectionStyles.some((style) => style[key] !== selectionStyles[0][key])) mixed.add(key);
+  }
+  return mixed;
+});
+const styleSource = $derived.by(() => {
+  const count = selectedFeatures.filter((f) => f.properties.daena.style || f.properties.daena.label).length;
+  return count === 0 ? "Layer style" : count === selectedFeatures.length ? "Shape override" : "Mixed overrides";
+});
+const mixedLayers = $derived(selectedFeatures.some((f) => featureLayerId(f) !== featureLayerId(selectedFeatures[0])));
+const mixedTypes = $derived(
+  selectedFeatures.some((f) => featureSemanticType(f) !== featureSemanticType(selectedFeatures[0])),
+);
+const selectionReadOnly = $derived(
+  selectedFeatures.some((feature) => !layerAcceptsEdits(layers.find((layer) => layer.id === featureLayerId(feature)))),
 );
 const detachLayer = $derived(
   detachLayerId ? (layers.find((layer) => layer.id === detachLayerId && isVectorLayer(layer)) ?? null) : null,
@@ -429,7 +586,7 @@ const iconProps = { size: 15, strokeWidth: 1.8, "aria-hidden": true } as const;
 
 const activeLayer = $derived(layers.find((layer) => layer.id === activeLayerId) ?? null);
 const canDraw = $derived(
-  Boolean(activeLayer && isVectorLayer(activeLayer) && !activeLayer.locked && activeLayer.defaultVisible) &&
+  layerAcceptsEdits(activeLayer ?? undefined) &&
     !picking &&
     !linkArming &&
     !immutablePhysicalLayerIds.has(activeLayer?.id ?? ""),
@@ -559,11 +716,12 @@ function clearRasterAssets() {
   rasterAssets = new Map();
   physicalHydrology = null;
   physicalClimate = null;
+  physicalHazards = null;
 }
 
 function ensurePhysicalLockedClimateLayers(parsed: MapLayerDefinition[]): MapLayerDefinition[] {
   if (!physicalMap) return parsed;
-  let next = parsed;
+  let next = dropRetiredPhysicalLayers(parsed);
   if (!next.some((layer) => layer.id === "winds")) {
     next = [
       ...next,
@@ -581,20 +739,54 @@ function ensurePhysicalLockedClimateLayers(parsed: MapLayerDefinition[]): MapLay
       },
     ];
   }
-  if (!next.some((layer) => layer.id === "currents")) {
+  if (!next.some((layer) => layer.id === "earthquake-hazard")) {
     next = [
       ...next,
       {
-        id: "currents",
+        id: "earthquake-hazard",
         kind: "vector",
-        name: "Currents",
-        order: 15,
+        name: "Earthquake hazard",
+        order: 16,
         defaultVisible: false,
         locked: true,
         opacity: 1,
         blendMode: "normal",
         selector: {},
-        style: { fill: "#3ab8c4", fillOpacity: 0.18, stroke: "#9ee7ee", strokeWidth: 0.7, pointRadius: 2 },
+        style: { fill: "#d86a5c", fillOpacity: 0.2, stroke: "#f0b0a6", strokeWidth: 0.6, pointRadius: 2 },
+      },
+    ];
+  }
+  if (!next.some((layer) => layer.id === "volcanic-hazard")) {
+    next = [
+      ...next,
+      {
+        id: "volcanic-hazard",
+        kind: "vector",
+        name: "Volcanic hazard",
+        order: 17,
+        defaultVisible: false,
+        locked: true,
+        opacity: 1,
+        blendMode: "normal",
+        selector: {},
+        style: { fill: "#e09a4a", fillOpacity: 0.2, stroke: "#f3cf9a", strokeWidth: 0.6, pointRadius: 2 },
+      },
+    ];
+  }
+  if (!next.some((layer) => layer.id === "volcanic-centers")) {
+    next = [
+      ...next,
+      {
+        id: "volcanic-centers",
+        kind: "vector",
+        name: "Volcanoes",
+        order: 18,
+        defaultVisible: false,
+        locked: true,
+        opacity: 1,
+        blendMode: "normal",
+        selector: {},
+        style: { fill: "#f0a050", fillOpacity: 0.8, stroke: "#3a2418", strokeWidth: 0.7, pointRadius: 2.4 },
       },
     ];
   }
@@ -603,19 +795,27 @@ function ensurePhysicalLockedClimateLayers(parsed: MapLayerDefinition[]): MapLay
 
 function physicalRasterPaintOptions(): PhysicalRasterPaintOptions {
   const climate = physicalClimate;
+  const hazards = physicalHazards;
   return {
     iceVisible: layers.find((layer) => layer.id === "ice")?.defaultVisible ?? true,
     lakesVisible: layers.find((layer) => layer.id === "lakes")?.defaultVisible ?? true,
     windsVisible: Boolean(climate) && (layers.find((layer) => layer.id === "winds")?.defaultVisible ?? false),
-    currentsVisible: Boolean(climate) && (layers.find((layer) => layer.id === "currents")?.defaultVisible ?? false),
+    earthquakeHazardVisible:
+      Boolean(hazards) && (layers.find((layer) => layer.id === "earthquake-hazard")?.defaultVisible ?? false),
+    volcanicHazardVisible:
+      Boolean(hazards) && (layers.find((layer) => layer.id === "volcanic-hazard")?.defaultVisible ?? false),
+    volcanicSourcesVisible:
+      Boolean(hazards) && (layers.find((layer) => layer.id === "volcanic-centers")?.defaultVisible ?? false),
+    climateBiomeClass: climate?.biomeClass,
     climateWindEastMilli: climate?.windEastMilli,
     climateWindNorthMilli: climate?.windNorthMilli,
     climateWindEastNhSummerMilli: climate?.windEastNhSummerMilli,
     climateWindNorthNhSummerMilli: climate?.windNorthNhSummerMilli,
     climateWindEastNhWinterMilli: climate?.windEastNhWinterMilli,
     climateWindNorthNhWinterMilli: climate?.windNorthNhWinterMilli,
-    climateCurrentEastMilli: climate?.currentEastMilli,
-    climateCurrentNorthMilli: climate?.currentNorthMilli,
+    earthquakeHazardPpm: hazards?.earthquakeHazardPpm,
+    volcanicHazardPpm: hazards?.volcanicHazardPpm,
+    volcanicSources: hazards?.volcanicSources,
   };
 }
 
@@ -633,12 +833,14 @@ const physicalRasterLayerVisibility = $derived.by(() => ({
   ice: layers.find((layer) => layer.id === "ice")?.defaultVisible ?? true,
   lakes: layers.find((layer) => layer.id === "lakes")?.defaultVisible ?? true,
   winds: layers.find((layer) => layer.id === "winds")?.defaultVisible ?? false,
-  currents: layers.find((layer) => layer.id === "currents")?.defaultVisible ?? false,
+  earthquakes: layers.find((layer) => layer.id === "earthquake-hazard")?.defaultVisible ?? false,
+  volcanoes: layers.find((layer) => layer.id === "volcanic-hazard")?.defaultVisible ?? false,
+  sources: layers.find((layer) => layer.id === "volcanic-centers")?.defaultVisible ?? false,
 }));
 
 function iceLakesVisibilityKey(): string {
-  const { ice, lakes, winds, currents } = physicalRasterLayerVisibility;
-  return `${ice}:${lakes}:${winds}:${currents}`;
+  const { ice, lakes, winds, earthquakes, volcanoes, sources } = physicalRasterLayerVisibility;
+  return `${ice}:${lakes}:${winds}:${earthquakes}:${volcanoes}:${sources}`;
 }
 
 let lastIceLakesVisibilityKey = "";
@@ -665,7 +867,7 @@ function featureFallbackPoint(feature: VectorFeature | null): [number, number] {
 function pickAnchorFor(feature: VectorFeature): MapAnchor {
   return {
     kind: "provider-feature",
-    provider: VECTOR_PROVIDER,
+    provider: physicalMap ? "daena-physical" : VECTOR_PROVIDER,
     featureKind: "geojson-feature",
     featureId: feature.id,
     fallbackPoint: featureFallbackPoint(feature),
@@ -680,6 +882,7 @@ function closeLinkPanel() {
 }
 
 function openLinkPanel(anchor: MapAnchor) {
+  linkCompleted = false;
   linkAnchor = anchor;
   linkArming = false;
   linkPanelOpen = true;
@@ -709,10 +912,30 @@ function requestLinkFromToolbar() {
   editor?.setMode("static");
 }
 
+let linkEdits = $state.raw<LocationEdit[]>([]);
+const changeLocation: ChangeLocation = async (entityId, change) => {
+  const stack = commandStack;
+  if (!stack || busy) throw new Error("Wait for the current map operation to finish.");
+  const before = stack.document;
+  const fields = before.linkMutations?.some((e) => e.entityId === entityId) ? [] : await project.listFields(entityId);
+  if (stack !== commandStack || before !== stack.document || busy) throw new Error("The map changed. Try again.");
+  const field = fields.find((f) => f.namespace === "maps" && f.key === "locations");
+  dispatchCommand(locationCommand(editLocations(before.linkMutations ?? [], entityId, field, change)));
+};
+
+let pinRequest = 0;
 async function refreshFeatureLinks() {
   if (!mapId) return;
-  const pins = await project.listMapPins(mapId).catch(() => []);
-  applyFeatureLinks(pins);
+  const request = ++pinRequest;
+  try {
+    const pins = await project.listMapPins(mapId);
+    if (request !== pinRequest) return;
+    pinsFailed = false;
+    applyFeatureLinks(previewPins(mapId, pins, linkEdits));
+  } catch {
+    // A read error says nothing about whether the saved feature still exists.
+    if (request === pinRequest) pinsFailed = true;
+  }
 }
 
 function applyFeatureLinks(
@@ -720,6 +943,7 @@ function applyFeatureLinks(
     id: string;
     entityId: string;
     anchor?: unknown;
+    resolution?: string;
     anchorKind?: string;
     provider?: string | null;
     featureKind?: string | null;
@@ -730,6 +954,7 @@ function applyFeatureLinks(
 ) {
   const nextFeatureLinks = new Map<string, { entityId: string; locationId: string; label: string | null }>();
   const nextAnchors = new Map<string, MapAnchor>();
+  unresolvedLinks = new Set(pins.filter((pin) => pin.resolution === "unresolved").map((pin) => pin.id));
   for (const pin of pins) {
     let anchor: MapAnchor | null = null;
     const raw = pin.anchor;
@@ -752,7 +977,7 @@ function applyFeatureLinks(
       const fallbackPoint: [number, number] =
         typeof minX === "number" && typeof minY === "number" && typeof maxX === "number" && typeof maxY === "number"
           ? [(minX + maxX) / 2, (minY + maxY) / 2]
-          : [0.5, 0.5];
+          : [NaN, NaN];
       anchor = {
         kind: "provider-feature",
         provider: pin.provider || VECTOR_PROVIDER,
@@ -787,26 +1012,89 @@ function applyFeatureLinks(
   pinsReady = true;
 }
 
-function focusLinkedLocation(linkId: string | null | undefined) {
-  if (!linkId || picking || linkArming || !pinsReady) return false;
-  const target = editor;
-  if (!target) return false;
-  const anchor = linkAnchors.get(linkId);
-  if (!anchor) return false;
-  if (anchor.kind === "provider-feature") return target.focusFeature(anchor.featureId);
-  if (anchor.kind === "point") {
-    target.focusPoint(normalizedToAuthored(anchor.point[0], anchor.point[1], coordinateSpace));
-    return true;
+function firstPosition(feature: VectorFeature): MapPoint | undefined {
+  let position: unknown = feature.geometry.coordinates;
+  while (Array.isArray(position) && Array.isArray(position[0])) position = position[0];
+  if (Array.isArray(position) && Number.isFinite(position[0]) && Number.isFinite(position[1])) {
+    return [position[0], position[1]];
   }
-  return false;
+}
+
+function navigateToTarget(linkId?: string, requestedId?: string) {
+  const anchor = linkId ? linkAnchors.get(linkId) : undefined;
+  const featureId = anchor?.kind === "provider-feature" ? anchor.featureId : requestedId;
+  const missing = () => {
+    navigationNotice = linkId
+      ? "This location could not be resolved. Its saved link is unchanged."
+      : "This feature is no longer available on the map.";
+    repairLink = linkId ?? null;
+  };
+  repairLink = null;
+  navigationNotice = "";
+  if (linkId && (!anchor || unresolvedLinks.has(linkId))) return missing();
+  const feature = featureId ? draft.features.find((item) => item.id === featureId) : undefined;
+  if (
+    featureId &&
+    !feature &&
+    (requestedId || anchor?.kind !== "provider-feature" || anchor.featureKind === "geojson-feature")
+  )
+    return missing();
+  const normalized =
+    anchor?.kind === "point" ? anchor.point : anchor?.kind === "provider-feature" ? anchor.fallbackPoint : null;
+  let point = feature && firstPosition(feature);
+  if (!point && normalized?.length === 2 && normalized.every((n) => Number.isFinite(n) && n >= 0 && n <= 1)) {
+    point = normalizedToAuthored(normalized[0], normalized[1], coordinateSpace);
+  }
+  if (!point) return missing();
+  if (physicalMap) point = [wrapLongitude(point[0]), point[1]];
+  if (studioOpen) {
+    if (feature && overlayLayers.some((layer) => layer.id === featureLayerId(feature))) {
+      setOverlayActiveLayer(featureLayerId(feature));
+    }
+    studioApi?.focus(point, featureId);
+  } else if (editor) {
+    if (feature) switchLayer(featureLayerId(feature));
+    else editor.clearSelection();
+    const selected = featureId && editor.focusFeature(featureId);
+    const showPoint =
+      !selected || layers.find((layer) => layer.id === feature?.properties.daena.layerId)?.defaultVisible === false;
+    if (showPoint) editor.applyView(point, 4);
+    if (physicalMap) physicalSpot = point;
+    defaultView = editor.currentView();
+    editor.markPoint(showPoint ? point : null);
+  }
+  if (featureId && !feature)
+    navigationNotice = "Showing the saved location. Feature geometry may differ at this epoch.";
+  else if (
+    feature &&
+    !studioOpen &&
+    layers.find((layer) => layer.id === featureLayerId(feature))?.defaultVisible === false
+  )
+    navigationNotice = "This feature belongs to a hidden layer. Show its layer to see it.";
 }
 
 function publish(status: string, detail: unknown = null) {
   onstate?.(status, detail);
 }
 
+export async function leaveFrame() {
+  if (frame) {
+    if (busy) return false;
+    const task = physicalTask();
+    if (task) {
+      notice = `Finish or cancel the ${task} before switching frames.`;
+      return false;
+    }
+    editor?.flush();
+    editor?.clearSelection();
+    if (commandStack) frame.preview(commandStack.document);
+    if (fullscreen) await setFullscreen(false);
+  }
+  return true;
+}
+
 async function requestBack() {
-  publish("back");
+  if (await leaveFrame()) publish("back");
 }
 
 async function setFullscreen(enabled: boolean) {
@@ -845,9 +1133,23 @@ function parseDerivedCollection(text: string): VectorFeatureCollection {
 
 function syncUiFromStack(restoreView = false, skipEditorSync = false) {
   if (!commandStack) return;
+  const nextLinks = commandStack.document.linkMutations ?? [];
+  if (nextLinks.length || linkEdits.length) {
+    linkEdits = nextLinks;
+    void refreshFeatureLinks();
+  }
   const snap = commandStack.snapshot();
+  const nextSnapEnabled = snapEnabledFromDescriptor(snap.document.descriptor);
+  const snapChanged = nextSnapEnabled !== snapEnabled;
+  snapEnabled = nextSnapEnabled;
   draft = renderedCollection(snap.document.collection);
   layers = snap.document.layers;
+  if (!physicalMap && !activeLayer) {
+    const replacement = drawingLayers[0];
+    if (replacement) editor?.switchLayer(replacement.id);
+    activeLayerId = replacement?.id ?? null;
+    if (drawingTools.has(tool)) tool = "static";
+  }
   if (mapField) {
     mapField = { ...mapField, value: snap.document.descriptor as FieldValue["value"] };
   }
@@ -864,6 +1166,7 @@ function syncUiFromStack(restoreView = false, skipEditorSync = false) {
   } else if (restoreView) {
     editor?.applyView(defaultView.center, defaultView.zoom, defaultView.rotation);
   }
+  if (snapChanged) syncSnapToEditor();
   rebuildPhysicalRasterIfIceLakesChanged();
   if (snap.dirty) applyEditorEvent({ type: "document-changed" });
   else applyEditorEvent({ type: "loaded" });
@@ -881,7 +1184,9 @@ function resetCommandStack(documentInput: {
   collection: VectorFeatureCollection;
 }) {
   const document = createMapDocument(documentInput);
+  linkEdits = [];
   commandStack = new CommandStack(document);
+  snapEnabled = snapEnabledFromDescriptor(document.descriptor);
   draft = renderedCollection(document.collection);
   layers = document.layers;
   loaded = cloneCollection(document.collection);
@@ -893,17 +1198,17 @@ function resetCommandStack(documentInput: {
 function undoEdit() {
   if (!commandStack?.canUndo()) return;
   commandStack.undo();
-  syncUiFromStack(true);
+  syncUiFromStack(!physicalMap && !frame);
 }
 
 function redoEdit() {
   if (!commandStack?.canRedo()) return;
   commandStack.redo();
-  syncUiFromStack(true);
+  syncUiFromStack(!physicalMap && !frame);
 }
 
 function deleteSelectedFeatures() {
-  if (!commandStack) return;
+  if (!commandStack || selectionReadOnly || sketch) return;
   const ids = editor?.selectedFeatureIds() ?? (selectedFeature ? [selectedFeature.id] : []);
   const command = captureDeleteFeatures(commandStack.document, ids);
   if (!command) return;
@@ -914,7 +1219,7 @@ function deleteSelectedFeatures() {
 }
 
 function duplicateSelectedFeatures() {
-  if (!commandStack || !editor) return;
+  if (!commandStack || !editor || selectionReadOnly || sketch) return;
   const ids = editor.selectedFeatureIds();
   const selected = commandStack.document.collection.features.filter((feature) => ids.includes(feature.id));
   if (selected.length === 0) return;
@@ -926,6 +1231,7 @@ function duplicateSelectedFeatures() {
     return clone;
   });
   dispatchCommand(duplicateFeaturesCommand(copies));
+  if (!physicalMap) editor.selectFeatureIds(copies.map((feature) => feature.id));
 }
 
 function copySelectedFeatures() {
@@ -961,7 +1267,7 @@ function selectAllFeatures() {
 }
 
 function renameSelectedFeature(name: string | null) {
-  if (!commandStack || !selectedFeature) return;
+  if (selectionReadOnly || !commandStack || !selectedFeature) return;
   const previous = featureName(selectedFeature);
   if (previous === name) return;
   dispatchCommand(setFeatureMetadataCommand(selectedFeature.id, name, previous));
@@ -976,14 +1282,15 @@ function updateSelectedMetadata(
   label: string,
   coalesceKey?: string,
 ) {
-  if (!commandStack || selectedFeatures.length === 0) return;
+  if (selectionReadOnly || !commandStack || selectedFeatures.length === 0) return;
   const next: Record<string, ReturnType<typeof selectedMetadataSnapshot>> = {};
   const previous: Record<string, ReturnType<typeof selectedMetadataSnapshot>> = {};
   for (const feature of selectedFeatures) {
     previous[feature.id] = selectedMetadataSnapshot(feature);
     next[feature.id] = { ...previous[feature.id], ...build(feature) };
   }
-  dispatchCommand(setFeaturesMetadataByIdCommand(next, previous, label, coalesceKey));
+  const selectionKey = coalesceKey && JSON.stringify([coalesceKey, selectedFeatureIds]);
+  dispatchCommand(setFeaturesMetadataByIdCommand(next, previous, label, selectionKey));
 }
 
 function setSelectedSemanticType(semanticType: VectorFeature["properties"]["daena"]["semanticType"]) {
@@ -1000,7 +1307,12 @@ function updateSelectedStyle(patch: Partial<MapStyleV2>) {
 
 function updateSelectedLabel(patch: Partial<MapLabelV2>) {
   updateSelectedMetadata(
-    (feature) => ({ label: { ...(feature.properties.daena.label ?? defaultFeatureLabel(feature)), ...patch } }),
+    (feature) => ({
+      label: {
+        ...(feature.properties.daena.label ?? effectiveStyle(feature).label ?? defaultFeatureLabel(feature)),
+        ...patch,
+      },
+    }),
     "Edit feature label",
     `feature-label:${Object.keys(patch).join(",")}`,
   );
@@ -1036,37 +1348,102 @@ function removeCustomProperty(key: string) {
   }, "Remove custom property");
 }
 
+function selectShape(layer: VectorLayerDefinition | undefined, id: string, extend: boolean) {
+  if (!editor || layer?.defaultVisible === false || sketch) return;
+  overlaps = [];
+  const ids = new Set(extend ? selectedFeatureIds : []);
+  if (ids.has(id)) ids.delete(id);
+  else ids.add(id);
+  const editable = layerAcceptsEdits(layer) && (!extend || !selectionReadOnly);
+  setTool(editable ? "select" : "static");
+  editor.selectFeatureIds([...ids]);
+}
+
+function copyBaseShape() {
+  const [source] = selectedFeatures;
+  if (
+    physicalMap ||
+    !editor ||
+    !commandStack ||
+    !source ||
+    featureLayerId(source) !== BASE_LAYER_ID ||
+    selectedFeatures.length !== 1 ||
+    draft.features.length >= VECTOR_MAX_FEATURES ||
+    layers.filter(isVectorLayer).length >= VECTOR_MAX_LAYERS
+  )
+    return;
+  const { layer } = buildCreateLayer(commandStack.document, `Land copy ${drawingLayers.length + 1}`);
+  const [copy] = copyFeaturesForPaste([source], 0, 0, layer.id);
+  dispatchCommand(duplicateLayerCommand(BASE_LAYER_ID, layer, [copy]));
+  switchLayer(layer.id);
+  setTool("select");
+  editor.selectFeatureIds([copy.id]);
+  notice = "Editable copy selected. The original geography and its links are unchanged.";
+}
+
 function focusSearchResult(featureId: string, layerId: string) {
   if (!commandStack || !editor) return;
   const layer = layers.find((item) => item.id === layerId);
   if (layer && !layer.defaultVisible) {
+    if (!physicalMap) return;
     dispatchCommand(setLayerVisibilityCommand(layer.id, true, false));
   }
-  activeLayerId = layerId;
-  editor.switchLayer(layerId);
+  if (physicalMap) switchLayer(layerId);
+  else setTool(layerAcceptsEdits(layers.find((item) => item.id === layerId)) ? "select" : "static");
   editor.focusFeature(featureId);
   searchOpen = false;
 }
 
-function focusFeatureFromNavigation(featureId: string | null | undefined) {
-  if (!featureId || !commandStack || !editor) return false;
-  const feature = commandStack.document.collection.features.find((item) => item.id === featureId);
-  if (!feature) return false;
-  focusSearchResult(feature.id, featureLayerId(feature));
-  return true;
+function renameShape(id: string, name: string | null) {
+  const shape = commandStack?.document.collection.features.find((f) => f.id === id);
+  if (!shape || sketch || !drawingLayers.some((layer) => layer.id === featureLayerId(shape))) return;
+  const previous = featureName(shape);
+  if (previous !== name) dispatchCommand(setFeatureMetadataCommand(id, name, previous));
 }
 
 function moveSelectedToLayer(layerId: string) {
-  if (!commandStack || !editor) return;
+  if (!commandStack || !editor || selectionReadOnly || sketch || !drawingLayers.some((layer) => layer.id === layerId))
+    return;
   const ids = editor.selectedFeatureIds();
-  if (ids.length === 0) return;
-  const previousLayerIds: Record<string, string> = {};
-  for (const feature of commandStack.document.collection.features) {
-    if (ids.includes(feature.id)) previousLayerIds[feature.id] = featureLayerId(feature);
-  }
+  if (!ids.length || selectedFeatures.every((shape) => featureLayerId(shape) === layerId)) return;
+  const previousLayerIds = Object.fromEntries(selectedFeatures.map((shape) => [shape.id, featureLayerId(shape)]));
   dispatchCommand(moveFeaturesToLayerCommand(ids, layerId, previousLayerIds));
-  activeLayerId = layerId;
-  editor.switchLayer(layerId);
+}
+
+// Pointer capture keeps internal moves separate from native file drops and layer reordering.
+function startShapeDrag(event: PointerEvent, layer: VectorLayerDefinition, id: string) {
+  if (event.button !== 0 || sketch || busy || !layerAcceptsEdits(layer)) return;
+  event.preventDefault();
+  if (!selectedIds.has(id)) selectShape(layer, id, false);
+  if (selectionReadOnly || !selectedIds.has(id)) return;
+  const handle = event.currentTarget as HTMLElement;
+  const panel = handle.closest(".map-layers-panel");
+  const pointer = event.pointerId;
+  handle.setPointerCapture(pointer);
+  draggingShapes = selectedFeatureIds.length;
+  function hit(event: PointerEvent) {
+    const card = document.elementFromPoint(event.clientX, event.clientY)?.closest<HTMLElement>("[data-drawing-layer]");
+    const target = card?.dataset.drawingLayer;
+    return card && panel?.contains(card) && target && selectedFeatures.some((f) => featureLayerId(f) !== target)
+      ? target
+      : null;
+  }
+  function move(event: PointerEvent) {
+    if (event.pointerId === pointer) shapeDropTarget = hit(event);
+  }
+  function end(event: PointerEvent) {
+    if (event.pointerId !== pointer) return;
+    handle.removeEventListener("pointermove", move);
+    handle.removeEventListener("pointerup", end);
+    handle.removeEventListener("lostpointercapture", end);
+    shapeDropTarget = null;
+    draggingShapes = 0;
+    const target = event.type === "pointerup" ? hit(event) : null;
+    if (target) moveSelectedToLayer(target);
+  }
+  handle.addEventListener("pointermove", move);
+  handle.addEventListener("pointerup", end);
+  handle.addEventListener("lostpointercapture", end);
 }
 
 function applyLayersField(field: FieldValue) {
@@ -1095,7 +1472,7 @@ let mountingEditor = false;
 let mountingPhysicalEditor = $state(false);
 
 const mapViewLoading = $derived(
-  busy || epochBusy || mountingPhysicalEditor || (studioOpen && studioSupported && studioStage !== "Ready"),
+  busy || epochBusy || epochPending || mountingPhysicalEditor || (studioOpen && studioLoading),
 );
 
 async function ensurePhysicalEditorMounted() {
@@ -1117,40 +1494,92 @@ async function ensurePhysicalEditorMounted() {
   }
 }
 
-function setStudioOpen(next: boolean) {
-  if (next === studioOpen) return;
-  if (next && dirty) return;
-  if (!next && physicalMap) mountingPhysicalEditor = true;
-  studioOpen = next;
-  if (next) {
-    studioStage = "Opening Atlas Studio…";
-    destroyEditor();
-    mountingPhysicalEditor = false;
-    return;
-  }
-  void ensurePhysicalEditorMounted();
+function physicalTask() {
+  if (editor?.hasSketch()) return "unfinished shape";
+  if (linkArming || (linkPanelOpen && !linkCompleted)) return "location link";
+  if (landmassSelection || landmassBusy) return "landmass selection";
+  if (geometryPreview || geometryJob) return "geometry preview";
+  return null;
 }
 
-function syncEpochFields(offset: number) {
-  epochOffsetYears = offset;
-  epochYearsAbs = Math.abs(offset);
-  if (offset < 0) epochEra = "past";
-  else if (offset > 0) epochEra = "future";
+async function finishPhysicalTool() {
+  const task = physicalTask();
+  if (task) {
+    const generation = loadGeneration;
+    const discard = await confirmDialog({
+      title: "Discard the " + task + "?",
+      message: "Completed map edits will be kept.",
+      cancelLabel: "Continue editing",
+      confirmLabel: "Discard",
+      danger: true,
+    });
+    if (!discard || generation !== loadGeneration) return false;
+    if (linkPanelOpen || linkArming) closeLinkPanel();
+    if (landmassSelection || landmassBusy) clearLandmassSelection();
+  }
+  if (tool !== "static" || geometryPreview || geometryJob) setTool("static");
+  return true;
+}
+
+async function setStudioOpen(next: boolean) {
+  if (next === studioOpen) return true;
+  if (busy || epochBusy || epochPending || loadFailed || (next && picking)) return false;
+  if (next && !(await finishPhysicalTool())) return false;
+  if (!next && studioApi && !(await studioApi.finishTool())) return false;
+  if (next) {
+    const camera = editor?.currentView() ?? defaultView;
+    studioView = { settings: studioView?.settings, camera, inspection: physicalSpot };
+    studioStage = "Opening Atlas Studio…";
+    studioLoading = true;
+    destroyEditor();
+    mountingPhysicalEditor = false;
+  } else {
+    studioView = studioApi?.capture() ?? studioView;
+    studioApi = null;
+    const camera = studioView?.camera;
+    physicalSpot = studioView?.inspection ?? (mapId ? (session.takePreviewLocation(mapId) ?? undefined) : undefined);
+    // Mercator cannot centre on the last few degrees of latitude. Restore
+    // the exact target in the geographic view unless the author panned away.
+    const atPolarLimit =
+      camera &&
+      physicalSpot &&
+      Math.abs(physicalSpot[1]) > 85 &&
+      Math.abs(wrapLongitude(camera.center[0] - physicalSpot[0])) < 1e-5 &&
+      Math.abs(camera.center[1] - Math.sign(physicalSpot[1]) * 85) < 1e-5;
+    if (physicalSpot && (!camera || atPolarLimit)) {
+      defaultView = { center: physicalSpot, zoom: camera?.zoom ?? Math.max(4, defaultView.zoom), rotation: 0 };
+    } else if (camera) {
+      defaultView = {
+        center: [wrapLongitude(camera.center[0]), camera.center[1]],
+        zoom: Math.max(0, camera.zoom),
+        rotation: 0,
+      };
+    }
+    mountingPhysicalEditor = true;
+  }
+  studioOpen = next;
+  if (!next) await ensurePhysicalEditorMounted();
+  return true;
+}
+
+async function retryAtlas() {
+  if (!mapId || busy) return;
+  const generation = loadGeneration;
+  try {
+    const capabilities = await project.atlasCapabilities(mapId);
+    if (generation !== loadGeneration) return;
+    capabilitiesFailed = false;
+    atlasSupported = capabilities.supported;
+    studioSupported = capabilities.supportsStudio;
+    if (studioSupported && !picking) await setStudioOpen(true);
+  } catch {
+    if (generation === loadGeneration) capabilitiesFailed = true;
+  }
 }
 
 function commitEpoch(offset: number) {
   if (busy || epochBusy || dirty) return;
-  const next = clampEpoch(offset);
-  syncEpochFields(next);
-  scheduleEpoch(next);
-}
-
-function commitEpochFromExact(absYears: number, era: "past" | "future") {
-  if (busy || epochBusy || dirty) return;
-  const magnitude = Math.max(0, Math.round(Number.isFinite(absYears) ? absYears : 0));
-  epochYearsAbs = magnitude;
-  epochEra = era;
-  commitEpoch(era === "past" ? -magnitude : magnitude);
+  scheduleEpoch(offset);
 }
 
 function startSidebarResize(event: PointerEvent) {
@@ -1225,38 +1654,40 @@ function applyHistoricalProducts(products: PhysicalHistoricalProducts) {
   derivedPhysical = physical;
   physicalHydrology = products.hydrology;
   physicalClimate = products.climate;
+  physicalHazards = products.hazards;
   rebuildPhysicalRaster();
   epochOffsetYears = products.epochOffsetYears;
   appliedEpochOffsetYears = products.epochOffsetYears;
-  syncEpochFields(products.epochOffsetYears);
   draft = renderedCollection(commandStack.document.collection);
   editor?.syncDocument(draft, layers, runtimeLayerRasters());
   editor?.syncBackgrounds(runtimeBackgrounds());
 }
 
 async function loadPhysicalEpoch(offset: number) {
-  if (!mapId || !physicalMap || commandStack?.isDirty()) return;
+  if (!mapId || !physicalMap || studioOpen || busy || commandStack?.isDirty()) {
+    epochOffsetYears = appliedEpochOffsetYears;
+    return;
+  }
   const request = ++epochRequest;
   const requestId = crypto.randomUUID();
   activeEpochRequestId = requestId;
   epochBusy = true;
   epochPhase = $ui("Starting historical derivation");
   epochProgress = { completed: 0, total: 1 };
-  epochNotice = $ui("Deriving climate, water, and geography…");
+  epochError = "";
   try {
     const products = await project.physicalMapDerivedEpoch(mapId, offset, requestId);
     if (request !== epochRequest) return;
-    applyHistoricalProducts(products);
-    epochNotice = $ui("Showing {0} · deterministic derived playback", formatEpoch(products.epochOffsetYears));
+    if (commandStack && !commandStack.isDirty()) applyHistoricalProducts(products);
+    else epochOffsetYears = appliedEpochOffsetYears;
     epochPhase = "";
     epochProgress = null;
   } catch (cause) {
     if (request !== epochRequest) return;
     epochOffsetYears = appliedEpochOffsetYears;
-    syncEpochFields(appliedEpochOffsetYears);
     epochPhase = "";
     epochProgress = null;
-    epochNotice = cause instanceof Error ? cause.message : String(cause);
+    epochError = cause instanceof Error ? cause.message : String(cause);
   } finally {
     if (request === epochRequest) epochBusy = false;
   }
@@ -1291,7 +1722,16 @@ async function materializePhysicalEvents() {
       { requestId },
     );
     eventNotice = result.events.length
-      ? $ui("Committed {0} {1} event{2} as durable history.", result.events.length, eventKind, result.events.length === 1 ? "" : $ui("s"))
+      ? $ui(
+          "Committed {0} {1} event{2} · model {3} · {4}.",
+          result.events.length,
+          eventKind,
+          result.events.length === 1 ? "" : $ui("s"),
+          result.modelLabel,
+          eventKind === "flood"
+            ? formatEpoch(floodEpochYears)
+            : $ui("{0} to {1}", formatEpoch(eventStartYears), formatEpoch(eventEndYears)),
+        )
       : eventKind === "flood"
         ? $ui("No overflowing basins at this epoch.")
         : $ui("No events sampled for this bounded interval and hazard seed.");
@@ -1306,15 +1746,27 @@ async function materializePhysicalEvents() {
 
 function scheduleEpoch(offset: number) {
   epochOffsetYears = offset;
+  epochError = "";
   if (epochTimer) clearTimeout(epochTimer);
+  if (offset === appliedEpochOffsetYears) {
+    epochTimer = undefined;
+    return;
+  }
   epochTimer = setTimeout(() => {
     epochTimer = undefined;
     void loadPhysicalEpoch(offset);
   }, 180);
 }
 
+// Keep each visited frame's history and revisions, but only one live renderer.
+$effect(() => {
+  if (!frame) return;
+  if (suspended) untrack(destroyEditor);
+  else if (!busy && !loadFailed && commandStack && host && !editor) untrack(mountEditor);
+});
+
 function mountEditor() {
-  if (!host) return;
+  if (!host || suspended) return;
   destroyEditor();
   mountedSpaceKey = coordinateSpaceKey(coordinateSpace);
   const created = createMapAdapter(host, {
@@ -1331,22 +1783,57 @@ function mountEditor() {
       return activeLayerId;
     },
     coordinateSpace,
+    showMapBounds: !!frame,
+    drawingControls: physicalMap
+      ? undefined
+      : {
+          isPanning: () => spacePanning,
+          onSketch(next) {
+            sketch = next;
+            if (!next) sketchSnapPaused = false;
+          },
+          onVertex: (next) => (vertex = next),
+          onOverlaps: (ids) => (overlaps = ids),
+          onDrawn(id) {
+            lastDrawTool = tool;
+            setTool("select");
+            editor?.selectFeatureIds([id]);
+          },
+          onEditPoints(id) {
+            if (selectedFeatureIds.length === 1 && selectedFeatureIds[0] === id && !selectionReadOnly)
+              setTool("edit-points");
+          },
+        },
     setActiveLayerId(id) {
       activeLayerId = id;
     },
     onCommand(payload) {
       if (!commandStack) return;
       if (payload.type === "replace-collection") {
-        const command = captureReplaceCollection(
-          commandStack.document,
-          payload.collection,
-          payload.label,
-          payload.coalesceKey,
-        );
+        // The physical renderer also holds generated vectors. Only authored
+        // features belong in the shared draft, its history and its save.
+        let collection = payload.collection;
+        if (physicalMap && derivedPhysical.features.length && physicalDerivedLayersVisible()) {
+          const generated = new Set(derivedPhysical.features.map((feature) => feature.id));
+          collection = { ...collection, features: collection.features.filter((feature) => !generated.has(feature.id)) };
+        }
+        if (frame) {
+          const [left, bottom, right, top] = coordinateSpace.extent;
+          const outside = collection.features.some((feature) => {
+            const bounds = extentOfGeometry(feature.geometry);
+            return bounds && (bounds[0] < left || bounds[1] < bottom || bounds[2] > right || bounds[3] > top);
+          });
+          if (outside) {
+            notice = "Keep shapes inside the map boundary. The last edit was reverted.";
+            editor?.syncDocument(openLayersCollection(), layers, runtimeLayerRasters());
+            return;
+          }
+        }
+        const command = captureReplaceCollection(commandStack.document, collection, payload.label, payload.coalesceKey);
         if (command) dispatchCommand(command);
         return;
       }
-      if (payload.type === "set-view") {
+      if (payload.type === "set-view" && !physicalMap && !frame) {
         const previous = defaultViewFromDescriptor(commandStack.document.descriptor, coordinateSpace);
         if (
           previous.center[0] === payload.center[0] &&
@@ -1369,6 +1856,7 @@ function mountEditor() {
     },
     onSelectionChange(ids) {
       selectedFeatureIds = ids;
+      if (tool === "edit-points" && ids.length !== 1) setTool("select");
       if (ids.length === 0) selectedFeature = null;
       if (tool === "measure-length" || tool === "measure-area") updateMeasureFromSelection();
     },
@@ -1393,6 +1881,7 @@ function mountEditor() {
       scheduleLandmassHover(authored[0], authored[1]);
     },
     onMapPick(anchor) {
+      if (physicalMap && anchor.kind === "provider-feature") anchor = { ...anchor, provider: "daena-physical" };
       if (picking && onpick) {
         onpick(anchor);
         return;
@@ -1420,23 +1909,71 @@ function mountEditor() {
   editor = created;
   syncSnapToEditor();
   applyCanvasMode();
+  const copies = frame?.takeCopiedIds();
+  if (copies?.length) {
+    setTool("select");
+    editor.selectFeatureIds(copies);
+    editor.fitSelection(copies);
+  }
   paintLandmassPreview();
+  if (physicalMap && physicalSpot) editor.markPoint(physicalSpot);
   requestAnimationFrame(() => editor?.resize());
   publish("ready", { liveEditors: liveMapAdapterCount(), renderer: "openlayers" });
+}
+
+export function importTarget() {
+  return frame && !busy && !loadFailed && commandStack ? commandStack.document : null;
+}
+
+async function decodeStaged(image: CanvasImage) {
+  const decoded = await decodeRasterBytes(imageBytes(image), image.mimeType, loadGeneration);
+  if (!decoded) throw Error("The destination map changed while decoding.");
+  rasterAssets = new Map(rasterAssets).set(image.id, decoded);
+}
+
+export async function applyImport(plan: ImportPlan) {
+  if (physicalTask()) throw Error("Finish the current task before importing.");
+  if (!commandStack || plan.base !== importTarget()) throw Error("The destination changed. Reopen the import preview.");
+  if (plan.image) await decodeStaged(plan.image);
+  if (plan.base !== importTarget()) throw Error("The destination changed while loading the image.");
+  editor?.clearSelection();
+  dispatchCommand(plan.command);
+  if (plan.layerId) {
+    switchLayer(plan.layerId);
+    setTool("select");
+  }
 }
 
 async function load() {
   if (!mapId) return;
   const generation = ++loadGeneration;
+  pinRequest += 1;
   epochRequest += 1;
+  if (epochTimer) clearTimeout(epochTimer);
+  epochTimer = undefined;
+  epochOffsetYears = appliedEpochOffsetYears;
+  epochError = "";
   epochBusy = false;
   epochPhase = "";
   epochProgress = null;
   busy = true;
+  loadFailed = false;
+  pinsFailed = false;
+  capabilitiesFailed = false;
   pinsReady = false;
   linkAnchors = new Map();
   featureLinks = new Map();
   try {
+    if (frame?.draft) {
+      for (const image of frame.images()) await decodeStaged(image);
+      if (generation !== loadGeneration) return;
+      commandStack = frame.draft;
+      activeLayerId = commandStack.document.layers.find(layerAcceptsEdits)?.id ?? null;
+      loaded = cloneCollection(commandStack.document.collection);
+      syncUiFromStack(true);
+      tool = activeLayerId && !draft.features.length ? "polygon" : "select";
+      return;
+    }
     const fields = await project.listFields(mapId);
     if (generation !== loadGeneration) return;
     const descriptorField = fields.find((field) => field.namespace === "maps" && field.key === "map");
@@ -1450,17 +1987,18 @@ async function load() {
     physicalMap = descriptor?.provider?.id === "daena-physical";
     atlasSupported = false;
     atlasOpen = false;
+    lastExportSelection = null;
     studioSupported = false;
     try {
       const capabilities = await project.atlasCapabilities(mapId);
       atlasSupported = capabilities.supported;
       studioSupported = capabilities.supportsStudio;
     } catch {
+      capabilitiesFailed = physicalMap;
       atlasSupported = false;
       studioSupported = false;
     }
     if (generation !== loadGeneration) return;
-    studioOpen = studioSupported;
     applyCoordinateSpaceFromDescriptor(descriptorField?.value);
     const nextLayersField = fields.find((item) => item.namespace === "maps" && item.key === "layers") ?? null;
     if (!nextLayersField) throw new Error($ui("maps:layers is missing"));
@@ -1496,9 +2034,11 @@ async function load() {
         "islands",
         "ice",
         "winds",
-        "currents",
+        "earthquake-hazard",
+        "volcanic-hazard",
+        "volcanic-centers",
       ]);
-      syncEpochFields(0);
+
       const requestId = crypto.randomUUID();
       activeEpochRequestId = requestId;
       epochBusy = true;
@@ -1513,9 +2053,9 @@ async function load() {
         layers,
         collection,
       });
-      epochNotice = $ui("Showing {0} · deterministic derived playback", formatEpoch(historical.epochOffsetYears));
       physicalHydrology = historical.hydrology;
       physicalClimate = historical.climate;
+      physicalHazards = historical.hazards;
       rebuildPhysicalRaster();
       epochBusy = false;
       epochPhase = "";
@@ -1523,7 +2063,6 @@ async function load() {
     } else {
       immutablePhysicalLayerIds = new Set();
       derivedPhysical = { type: "FeatureCollection", features: [] };
-      epochNotice = "";
       resetCommandStack({
         descriptor: mapField?.value ?? {},
         layers,
@@ -1553,26 +2092,29 @@ async function load() {
       if (decoded) nextRasters.set(asset.id, decoded);
     }
     rasterAssets = nextRasters;
-    {
-      const pins = await project.listMapPins(mapId).catch(() => []);
-      if (generation !== loadGeneration) return;
-      applyFeatureLinks(pins);
-    }
+    await refreshFeatureLinks();
+    if (generation !== loadGeneration) return;
     const ordered = [...layers].sort((left, right) => right.order - left.order || left.id.localeCompare(right.id));
-    activeLayerId = ordered.some((layer) => layer.id === activeLayerId) ? activeLayerId : (ordered[0]?.id ?? null);
+    activeLayerId = ordered.some((layer) => layer.id === activeLayerId)
+      ? activeLayerId
+      : (!physicalMap && ordered.find(layerAcceptsEdits)?.id) || ordered[0]?.id || null;
     tool = "static";
     selectedFeature = null;
     applyEditorEvent({ type: "loaded" });
     recoveryPath = "";
     notice = "";
+    studioOpen = studioSupported && !picking;
     await tick();
     if (generation !== loadGeneration) return;
+    const location = physicalMap && !studioOpen ? session.takePreviewLocation(mapId) : null;
+    if (location && !focusLinkId && !focusFeatureId) {
+      physicalSpot = location;
+      defaultView = { center: location, zoom: Math.max(4, defaultView.zoom), rotation: 0 };
+    }
     if (!studioOpen) mountEditor();
-    await tick();
-    if (generation !== loadGeneration) return;
-    focusLinkedLocation(focusLinkId);
   } catch (cause) {
     if (generation !== loadGeneration) return;
+    loadFailed = true;
     applyEditorEvent({
       type: "save-failed",
       message: cause instanceof Error ? cause.message : String(cause),
@@ -1588,11 +2130,64 @@ async function load() {
   }
 }
 
-async function save() {
-  if (!mapId || !sourceAsset || !mapField || !layersField || !commandStack || busy) return;
+async function reloadSavedMap() {
+  const generation = loadGeneration;
+  const confirmed = await confirmDialog({
+    title: "Replace this draft with the saved map?",
+    message: "Reloading discards your local edits and unfinished work. Export the draft first to keep a recovery copy.",
+    confirmLabel: "Discard and reload",
+    danger: true,
+  });
+  if (confirmed && generation === loadGeneration && conflict && !busy) {
+    // A failed reload must never pair the old draft with the new revisions.
+    studioView = studioApi?.capture() ?? studioView;
+    studioApi = null;
+    studioOpen = false;
+    destroyEditor();
+    closeLinkPanel();
+    clearLandmassSelection();
+    cancelGeometryPreview();
+    commandStack = null;
+    frame?.committed();
+    canUndo = canRedo = false;
+    applyEditorEvent({ type: "reload" });
+    await load();
+  }
+}
+
+async function toggleExport() {
+  if (atlasOpen) {
+    atlasOpen = false;
+    return;
+  }
+  if (busy || epochBusy || epochPending || loadFailed || picking) return;
+  const generation = loadGeneration;
+  if (studioOpen && studioApi?.pendingTask()) return;
+  if (!studioOpen && physicalTask() && !(await finishPhysicalTool())) return;
+  if (dirty) {
+    const confirmed = await confirmDialog({
+      title: "Save this map before exporting?",
+      message: "Atlas prints saved map content. Save your edits to include them in the export preview.",
+      confirmLabel: "Save and preview",
+    });
+    if (!confirmed || generation !== loadGeneration || !(await save())) return;
+  }
+  if (generation !== loadGeneration || dirty) return;
+  studioExport = studioOpen ? (studioApi?.exportView() ?? null) : null;
+  atlasOpen = true;
+}
+
+async function save(): Promise<boolean> {
+  if (frame?.draft) {
+    if (busy || sketch || physicalTask()) return false;
+    editor?.flush();
+    frame.preview(frame.draft.document);
+    return frame.save();
+  }
+  if (!mapId || !sourceAsset || !mapField || !layersField || !commandStack || busy || loadFailed) return false;
   if (!dirty) {
     applyEditorEvent({ type: "save-succeeded" });
-    return;
+    return true;
   }
   const generation = ++saveGeneration;
   busy = true;
@@ -1617,9 +2212,11 @@ async function save() {
       expectedMapRevision: mapField.revision,
       expectedLayersRevision: layersField.revision,
       expectedSourceRevision: sourceAsset.revision,
-      linkMutations: [],
+      linkMutations: document.linkMutations ?? [],
+      images: frame ? referencedImages(document, frame.images()) : undefined,
     });
-    if (generation !== saveGeneration) return;
+    if (generation !== saveGeneration) return false;
+    frame?.committed();
     mapField = applied.map;
     layersField = applied.layers;
     layersFieldRevision = applied.layers.revision;
@@ -1627,19 +2224,22 @@ async function save() {
     commandStack.setBaseline(
       createMapDocument({
         descriptor: applied.map.value,
-        layers: parseVectorLayers(applied.layers.value),
+        layers: ensurePhysicalLockedClimateLayers(parseVectorLayers(applied.layers.value)),
         collection: snapshot,
       }),
     );
+    linkEdits = [];
+    void refreshFeatureLinks();
     draft = renderedCollection(snapshot);
     loaded = cloneCollection(snapshot);
-    layers = parseVectorLayers(applied.layers.value);
+    layers = ensurePhysicalLockedClimateLayers(parseVectorLayers(applied.layers.value));
     canUndo = false;
     canRedo = false;
     recoveryPath = "";
     applyEditorEvent({ type: "save-succeeded" });
+    return true;
   } catch (cause) {
-    if (generation !== saveGeneration) return;
+    if (generation !== saveGeneration) return false;
     const text = cause instanceof Error ? cause.message : String(cause);
     const parsed = parseVectorDiagnostic(text);
     if (parsed.code === "asset.revision-conflict" || text.toLowerCase().includes("revision conflict")) {
@@ -1647,6 +2247,7 @@ async function save() {
     } else {
       applyEditorEvent({ type: "save-failed", message: text });
     }
+    return false;
   } finally {
     if (generation === saveGeneration) busy = false;
   }
@@ -1668,19 +2269,23 @@ function isDirty() {
 }
 
 function syncSnapToEditor() {
+  editor?.setSnapTargetLayerIds(snapTargetLayerIds);
   editor?.setSnapOptions({
     enabled: snapEnabled,
     vertex: snapVertex,
     edge: snapEdge,
     intersection: snapIntersection,
   });
-  editor?.setSnapTargetLayerIds(snapTargetLayerIds);
 }
 
 function toggleSnapEnabled() {
   if (!commandStack) return;
   dispatchCommand(setSnapSettingsCommand(!snapEnabled, snapEnabled));
-  syncSnapToEditor();
+}
+
+function toggleSketchSnap() {
+  sketchSnapPaused = !sketchSnapPaused;
+  editor?.pauseSketchSnap(sketchSnapPaused);
 }
 
 function toggleSnapTargetLayer(layerId: string) {
@@ -1777,17 +2382,20 @@ function updateMeasureFromSelection() {
 }
 
 function applyCanvasMode(next = tool) {
-  editor?.setMode(
-    picking || linkArming || linkPanelOpen || spacePanning
-      ? "static"
-      : canDraw || next === "select" || next === "static" || next === "landmass" || next.startsWith("measure-")
-        ? next
-        : "static",
-  );
+  // Replacing the OpenLayers Draw interaction would discard the current sketch.
+  if (sketch && next === tool) return;
+  const paused = picking || linkArming || linkPanelOpen || spacePanning || (!canDraw && drawingTools.has(next));
+  editor?.setMode(paused ? "static" : next);
 }
 
 function setTool(next: VectorDrawMode) {
-  if (!canDraw && next !== "static" && next !== "select" && next !== "landmass" && !next.startsWith("measure-")) return;
+  if (!canDraw && drawingTools.has(next)) return;
+  if (sketch) return;
+  overlaps = [];
+  if (!physicalMap && drawingTools.has(next)) {
+    editor?.clearSelection();
+    lastDrawTool = null;
+  }
   cancelGeometryPreview();
   if (next !== "landmass") clearLandmassHover();
   tool = next;
@@ -1815,7 +2423,7 @@ function switchLayer(layerId: string) {
   editor?.switchLayer(layerId);
   activeLayerId = layerId;
   const layer = layers.find((item) => item.id === layerId);
-  if (!layer || !isVectorLayer(layer) || layer.locked) setTool("static");
+  if (!layerAcceptsEdits(layer) || tool === "edit-points") setTool("static");
   else applyCanvasMode();
 }
 
@@ -1832,6 +2440,7 @@ function createOverlayLayer(name?: string): string | null {
   dispatchCommand(built.command);
   switchLayer(built.layer.id);
   overlayCreateName = "";
+  creatingOverlay = false;
   return built.layer.id;
 }
 
@@ -2136,7 +2745,7 @@ function addLayer() {
   const built = buildCreateLayer(commandStack.document, $ui("Layer {0}", layers.filter(isVectorLayer).length + 1));
   dispatchCommand(built.command);
   switchLayer(built.layer.id);
-  setTool("select");
+  setTool(physicalMap ? "select" : "polygon");
 }
 
 async function addRasterLayer() {
@@ -2204,6 +2813,7 @@ function toggleVisible(layer: MapLayerDefinition) {
   const nextVisible = !layer.defaultVisible;
   if (!commandStack) return;
   dispatchCommand(setLayerVisibilityCommand(layer.id, nextVisible, layer.defaultVisible));
+  if (!physicalMap && !nextVisible && layer.id === activeLayerId) setTool("static");
 }
 
 function openDetachDialog(layer: MapLayerDefinition) {
@@ -2249,6 +2859,7 @@ function toggleLock(layer: MapLayerDefinition) {
   if (physicalMap && immutablePhysicalLayerIds.has(layer.id)) return;
   if (!commandStack) return;
   const nextLocked = !layer.locked;
+  if (!nextLocked && snapTargetLayerIds.has(layer.id)) toggleSnapTargetLayer(layer.id);
   dispatchCommand(setLayerLockedCommand(layer.id, nextLocked, layer.locked));
   if (layer.id === activeLayerId) {
     if (nextLocked || !isVectorLayer(layer)) setTool("static");
@@ -2326,6 +2937,10 @@ function removeLayer(layer: MapLayerDefinition) {
     (feature) => featureLayerId(feature) === layer.id,
   );
   dispatchCommand(deleteLayerCommand(layer.id, layer, removedFeatures));
+  if (!physicalMap) {
+    applyCanvasMode();
+    return;
+  }
   const remaining = [...layers].sort((left, right) => right.order - left.order || left.id.localeCompare(right.id));
   activeLayerId = remaining[0]?.id ?? null;
   if (activeLayerId) editor?.switchLayer(activeLayerId);
@@ -2421,9 +3036,8 @@ function moveRaster(current: MapBackgroundRef, direction: -1 | 1) {
 
 function applyCalibration() {
   if (!commandStack) return;
-  const raw = calibrateMetres.trim();
-  const metres = raw === "" ? null : Number(raw);
-  if (raw !== "" && (!Number.isFinite(metres) || (metres ?? 0) <= 0)) {
+  const metres = calibrateMetres ?? null;
+  if (metres !== null && (!Number.isFinite(metres) || metres <= 0)) {
     notice = $ui("Calibration requires a positive metres-per-unit value, or leave it empty for arbitrary units.");
     return;
   }
@@ -2435,28 +3049,44 @@ function applyCalibration() {
     notice = $ui("Geographic maps are not calibrated this way.");
     return;
   }
+  notice = "";
   dispatchCommand(command);
 }
 
+// Each navigation is consumed once. Refreshing pins, editing or changing views must
+// not return the camera to an old request.
+let lastTarget = "";
 $effect(() => {
-  focusLinkId;
-  editor;
-  pinsReady;
-  linkAnchors;
+  const link = focusLinkId;
+  const feature = focusFeatureId;
+  const key = link ? "link:" + link : feature ? "feature:" + feature : "";
+  if (!key) {
+    lastTarget = "";
+    return;
+  }
+  if (
+    key === lastTarget ||
+    picking ||
+    busy ||
+    loadFailed ||
+    (link && (!pinsReady || pinsFailed)) ||
+    !(studioOpen ? studioApi : editor)
+  )
+    return;
+  lastTarget = key;
+  untrack(() => {
+    const api = studioOpen ? studioApi : null;
+    const generation = loadGeneration;
+    void (api ? api.finishTool() : finishPhysicalTool()).then((ready) => {
+      if (ready && api === studioApi && lastTarget === key && generation === loadGeneration)
+        navigateToTarget(link, feature);
+    });
+  });
+});
+
+$effect(() => {
   picking;
-  linkArming;
-  focusLinkedLocation(focusLinkId);
-});
-
-$effect(() => {
-  focusFeatureId;
-  editor;
-  commandStack;
-  focusFeatureFromNavigation(focusFeatureId);
-});
-
-$effect(() => {
-  if ((picking || linkArming) && editor) applyCanvasMode();
+  if (editor) untrack(() => applyCanvasMode());
 });
 
 $effect(() => {
@@ -2487,6 +3117,44 @@ $effect(() => {
 });
 
 function onKey(event: KeyboardEvent) {
+  if (!focused || event.defaultPrevented || dialogState.open || atlasOpen || busy) return;
+  const target = event.target instanceof HTMLElement ? event.target : null;
+  if (event.isComposing || target?.closest("input, textarea, select, [contenteditable=true]")) return;
+  if (sketch) {
+    const shortcut = event.metaKey || event.ctrlKey;
+    if (event.code === "Space" && !target?.closest("button")) beginSpacePan(event);
+    else if (event.key === "Escape") editor?.cancelSketch();
+    else if (event.key === "\\" && snapEnabled && !event.repeat) toggleSketchSnap();
+    else if (event.key === "Backspace" || (shortcut && !event.shiftKey && event.key.toLowerCase() === "z"))
+      editor?.undoPoint();
+    else if (event.key === "Enter" && !target?.closest("button")) editor?.finishSketch();
+    else if (!(shortcut && event.key.toLowerCase() === "s")) return;
+    event.preventDefault();
+    return;
+  }
+  if (tool === "edit-points") {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      if (!editor?.cancelVertexDrag()) setTool("select");
+      return;
+    }
+    // A vertex edit must never turn into deletion of the entire shape.
+    if (event.key === "Delete" || event.key === "Backspace") {
+      event.preventDefault();
+      if (vertex?.removable && !event.repeat) editor?.removeVertex();
+      return;
+    }
+  }
+  if (picking && event.key === "Escape") {
+    event.preventDefault();
+    oncancelpick?.();
+    return;
+  }
+  if (studioOpen) {
+    // Studio handles its own map and sidebar shortcuts.
+    if (event.key === "Escape" && fullscreen && !event.isComposing) void setFullscreen(false);
+    return;
+  }
   if (event.key === "Escape" && (landmassSelection || tool === "landmass")) {
     event.preventDefault();
     if (landmassSelection) clearLandmassSelection();
@@ -2527,7 +3195,9 @@ function onKey(event: KeyboardEvent) {
     selectedFeatureIds = [];
     return;
   }
-  if (event.target instanceof HTMLElement && event.target.closest("input, textarea, select, [contenteditable=true]")) {
+  if (event.key === "Escape" && frame) {
+    event.preventDefault();
+    void requestBack();
     return;
   }
   const meta = event.metaKey || event.ctrlKey;
@@ -2592,7 +3262,21 @@ onMount(() => {
     }
   };
   window.addEventListener("click", handleLayerMenuOutside);
-  registerNativeVectorSession({ save, isDirty, teardown: () => editor?.dispose() });
+  const unregister = session.registerNativeVectorSession({
+    save: async () => {
+      await save();
+    },
+    isDirty,
+    saving: () => busy,
+    refreshPins: async () => {
+      repairLink = null;
+      navigationNotice = "";
+      await refreshFeatureLinks();
+    },
+    preparePick: () => (studioOpen ? setStudioOpen(false) : finishPhysicalTool()),
+    pendingTask: () => (studioOpen ? (studioApi?.pendingTask() ?? null) : physicalTask()),
+    teardown: () => editor?.dispose(),
+  });
   window.addEventListener("keydown", onKey);
   const onKeyUp = (event: KeyboardEvent) => {
     if (event.code === "Space") endSpacePan();
@@ -2619,6 +3303,8 @@ onMount(() => {
     window.removeEventListener("keyup", onKeyUp);
     window.removeEventListener("blur", endSpacePan);
     loadGeneration += 1;
+    pinRequest += 1;
+    saveGeneration += 1;
     unlistenHistoricalProgress?.();
     destroyEditor();
     epochRequest += 1;
@@ -2627,7 +3313,7 @@ onMount(() => {
     objectUrls.length = 0;
     rasterAssets = new Map();
     window.removeEventListener("click", handleLayerMenuOutside);
-    registerNativeVectorSession(null);
+    unregister();
   };
 });
 </script>
@@ -2640,36 +3326,79 @@ onMount(() => {
     onfullscreen={(enabled) => void setFullscreen(enabled)}
     {fullscreen} />
 {:else}
-  <section class="native-vector-editor" class:view-loading={mapViewLoading} aria-label={$ui("Native vector map editor")}>
+  <section
+    class="native-vector-editor"
+    bind:clientWidth={editorWidth}
+    class:view-loading={mapViewLoading}
+    aria-label={$ui("Native vector map editor")}>
     <WorkspaceTopbar
-      title={studioOpen ? $ui("Atlas Studio") : physicalMap ? $ui("Physical world") : $ui("Vector map")}
-      subtitle={studioOpen && studioStage
-        ? studioStage
-        : physicalMap
+      backLabel={frame ? $ui("Back to canvas") : $ui("Back to workspace")}
+      title={frame
+        ? `${frame.canvasName} / ${mapName ?? $ui("Map")}`
+        : studioOpen
+          ? $ui("Atlas Studio")
+          : physicalMap
+            ? $ui("Physical world")
+            : $ui("Vector map")}
+      subtitle={frame?.draft
+        ? $ui("New map · Save with canvas")
+        : frame
           ? dirty
-            ? $ui("Unsaved authored changes · {0}", unitsLabel)
-            : $ui("Generated world map")
-          : dirty
-            ? $ui("Unsaved changes · {0}", unitsLabel)
-            : unitsLabel}
+            ? $ui("Linked map · Unsaved changes")
+            : $ui("Linked map · Edits update the original")
+          : studioOpen && studioStage
+            ? studioStage
+            : physicalMap
+              ? dirty
+                ? $ui("Unsaved authored changes · {0}", unitsLabel)
+                : $ui("Generated world map")
+              : dirty
+                ? $ui("Unsaved changes · {0}", unitsLabel)
+                : unitsLabel}
       icon={brandIcon}
       onBack={() => void requestBack()}
       actionsLabel={physicalMap ? $ui("Physical map actions") : $ui("Vector drawing tools")}>
       <div class="header-actions" data-workspace-topbar-actions>
+        {#if frame}
+          {@render frame.navigation(busy || !!sketch)}
+          <button
+            type="button"
+            class="quiet-button small focus-frame"
+            aria-pressed={frame.focusMode}
+            title={frame.focusMode ? $ui("Return to in-place editing") : $ui("Expand the active map to fill the editing area")}
+            onclick={frame.toggleFocus}>
+            {#if frame.focusMode}<PanelsTopLeft size={14} />{$ui("In place")}{:else}<Scan size={14} />{$ui("Focus")}{/if}
+          </button>
+          <button
+            type="button"
+            class="quiet-button small"
+            disabled={busy || !!sketch || loadFailed}
+            onclick={frame.importFile}>{$ui("Import file")}</button>
+        {/if}
+        {#if !physicalMap}
+          <button
+            type="button"
+            class="icon-button"
+            class:active={panelOpen}
+            aria-label={$ui("Layers and properties")}
+            aria-expanded={panelOpen}
+            title={$ui("Layers and properties")}
+            onclick={() => (showPanel = !panelOpen)}><Layers {...iconProps} /></button>
+        {/if}
         {#if physicalMap && studioSupported}
           <div class="map-mode-switch" role="group" aria-label={$ui("Map view")}>
             <button
               type="button"
               class:active={!studioOpen}
               aria-pressed={!studioOpen}
-              disabled={mapViewLoading}
-              onclick={() => setStudioOpen(false)}>{$ui("Physical map")}</button>
+              disabled={busy || epochBusy || mountingPhysicalEditor}
+              onclick={() => void setStudioOpen(false)}>{$ui("Physical map")}</button>
             <button
               type="button"
               class:active={studioOpen}
               aria-pressed={studioOpen}
-              disabled={dirty || mapViewLoading}
-              title={dirty ? $ui("Save authored changes before opening Atlas") : $ui("Atlas Studio")}
+              disabled={picking || mapViewLoading || loadFailed}
+              title={picking ? $ui("Finish or cancel the location pick first") : $ui("Atlas Studio")}
               onclick={() => setStudioOpen(true)}>{$ui("Atlas Studio")}</button>
           </div>
         {/if}
@@ -2680,8 +3409,12 @@ onMount(() => {
             class:active={linkArming || linkPanelOpen}
             aria-pressed={linkArming || linkPanelOpen}
             aria-label={linkArming ? $ui("Click map to choose a location") : $ui("Link location")}
-            title={linkArming ? $ui("Click map to choose a location") : $ui("Link location")}
-            disabled={!mapId || picking}
+            title={frame?.draft
+              ? $ui("Save the canvas before linking")
+              : linkArming
+                ? $ui("Click map to choose a location")
+                : $ui("Link location")}
+            disabled={!!frame?.draft || !mapId || picking || !!sketch}
             onclick={() => requestLinkFromToolbar()}><Link2 {...iconProps} /></button>
         {/if}
         {#if !studioOpen}
@@ -2690,14 +3423,14 @@ onMount(() => {
             class="icon-button"
             aria-label={$ui("Add layer")}
             title={$ui("Add layer")}
-            disabled={busy || layers.length >= VECTOR_MAX_LAYERS}
+            disabled={busy || !!sketch || layers.length >= VECTOR_MAX_LAYERS}
             onclick={() => addLayer()}><SquarePlus {...iconProps} /></button>
           <button
             type="button"
             class="icon-button save"
-            aria-label={busy ? $ui("Saving…") : dirty ? $ui("Save") : $ui("Saved")}
-            title={busy ? $ui("Saving…") : dirty ? $ui("Save") : $ui("Saved")}
-            disabled={busy || !dirty}
+            aria-label={busy ? $ui("Saving…") : frame?.draft ? $ui("Save canvas and new maps") : dirty ? $ui("Save") : $ui("Saved")}
+            title={busy ? $ui("Saving…") : frame?.draft ? $ui("Save canvas and new maps") : dirty ? $ui("Save") : $ui("Saved")}
+            disabled={busy || !!sketch || (!frame?.draft && !dirty)}
             onclick={() => void save()}><Save {...iconProps} /></button>
         {/if}
         {#if studioOpen}
@@ -2727,18 +3460,19 @@ onMount(() => {
             class:active={atlasOpen}
             aria-pressed={atlasOpen}
             aria-label={$ui("Export atlas")}
-            title={$ui("Export atlas")}
-            disabled={dirty}
-            onclick={() => {
-              if (dirty) return;
-              if (studioOpen) {
-                const request = studioApi?.exportView();
-                studioExport = request ?? null;
-              } else {
-                studioExport = null;
-              }
-              atlasOpen = !atlasOpen;
-            }}><Download {...iconProps} /></button>
+            title={picking || (studioOpen && studioApi?.pendingTask())
+              ? $ui("Finish or cancel the current task before exporting")
+              : dirty
+                ? $ui("Save changes and preview export")
+                : $ui("Export atlas")}
+            disabled={busy ||
+              !!sketch ||
+              epochBusy ||
+              epochPending ||
+              loadFailed ||
+              picking ||
+              (studioOpen && !!studioApi?.pendingTask())}
+            onclick={() => void toggleExport()}><Download {...iconProps} /></button>
         {/if}
         <button
           type="button"
@@ -2752,13 +3486,47 @@ onMount(() => {
       </div>
     </WorkspaceTopbar>
     {#if conflict}
-      <p class="error" role="alert"> {$ui("This map changed elsewhere. Reload the canonical source, export this draft, or keep editing without saving over it.")} <button type="button" onclick={() => void load()}>{$ui("Reload canonical source")}</button>
+      <p class="error" role="alert">
+        {$ui("This map changed elsewhere. Export a recovery copy of your draft, keep editing or reload the saved map.")}
+        <button type="button" disabled={busy} onclick={() => void reloadSavedMap()}>{$ui("Reload saved map")}</button>
         <button type="button" onclick={() => void exportDraft()}>{$ui("Export draft")}</button>
         <button type="button" onclick={() => applyEditorEvent({ type: "keep-editing" })}>{$ui("Keep editing")}</button>
       </p>
     {/if}
-    {#if diagnostic && !conflict}
-      <p class="error" role="alert" data-code={diagnosticCode}>{$nativeErrorText(diagnostic)}</p>
+    {#if diagnostic && (!conflict || editorState.status === "error")}
+      <p class="error" role="alert" data-code={diagnosticCode}>
+        {$nativeErrorText(diagnostic)}
+        {#if loadFailed}<button type="button" onclick={() => void load()}>{$ui("Retry opening map")}</button>{/if}
+      </p>
+    {/if}
+    {#if pinsFailed && !loadFailed}
+      <p class="navigation-notice" role="alert">
+        {$ui("Could not read location links.")}
+        <button type="button" onclick={() => void refreshFeatureLinks()}>{$ui("Retry links")}</button>
+      </p>
+    {/if}
+    {#if capabilitiesFailed && !loadFailed}
+      <p class="navigation-notice" role="alert">
+        {$ui("Could not check Atlas availability.")}
+        <button type="button" onclick={() => void retryAtlas()}>{$ui("Retry Atlas")}</button>
+      </p>
+    {/if}
+    {#if physicalMap && picking}
+      <p class="navigation-notice">{$ui("Physical map is open for point and feature picking.")}</p>
+    {/if}
+    {#if navigationNotice && !picking}
+      <div role="status" class="navigation-notice">
+        <span>{navigationNotice}</span>
+        {#if repairLink}<button type="button" onclick={() => repairLink && onrepair?.(repairLink)}
+            >{$ui("Rebind location")}</button
+          >{/if}
+        <button type="button" onclick={() => (navigationNotice = "")}>{$ui("Dismiss")}</button>
+      </div>
+    {/if}
+    {#if !studioOpen && studioView?.settings && studioView.settings.offsetYears !== appliedEpochOffsetYears}
+      <p class="navigation-notice">
+        {$ui("Physical map shows {0}. Studio keeps {1}. Geography can differ between epochs.", formatEpoch(appliedEpochOffsetYears), formatEpoch(studioView.settings.offsetYears))}
+      </p>
     {/if}
     {#if notice}
       <p class="hint" role="status">{notice}</p>
@@ -2783,23 +3551,28 @@ onMount(() => {
     {#if atlasOpen && mapId}
       <AtlasRenderPanel
         {mapId}
-        {epochOffsetYears}
+        epochOffsetYears={appliedEpochOffsetYears}
         viewerLayers={layers}
         seed={studioExport}
-        {lastExportLayerIds}
-        onlayerschange={(ids) => {
-          lastExportLayerIds = ids;
+        {lastExportSelection}
+        onpresetssaved={(presets) => studioApi?.updatePresets(presets)}
+        onlayerschange={(selection) => {
+          lastExportSelection = selection;
         }}
         onclose={() => (atlasOpen = false)} />
     {/if}
     <div
       class="editor-body"
+      class:hide-panel={!panelOpen}
+      class:wide-frame={wideFrame}
       class:studio={studioOpen}
+      inert={atlasOpen || busy || loadFailed}
       aria-busy={mapViewLoading}
       style={`--sidebar-width: ${sidebarWidth}px`}>
       {#if !studioOpen}
         <MapEditorTools
           {tool}
+          sketching={!!sketch}
           {canDraw}
           {physicalMap}
           {mapId}
@@ -2813,13 +3586,18 @@ onMount(() => {
           ontogglesnapconfig={() => (snapConfigOpen = !snapConfigOpen)}
           onundo={undoEdit}
           onredo={redoEdit} />
-        <aside class="map-layers-panel" aria-label={$ui("Map layers")}>
+        <aside class="map-layers-panel" aria-label={$ui("Map layers")} inert={!!sketch}>
+          {#if frame && !frame.focusMode && !suspended}
+            {@render frame.frameList()}
+          {/if}
           <div class="map-panel-head">
             <div class="map-panel-head-copy">
               <span class="panel-kicker">{$ui("Map layers")}</span>
-              <strong>{$ui("{0} layers · {1} features", listedLayers.length, uiFeatureCollection().features.length)}</strong>
+              <strong>{$ui(layerCount === 1 ? "{0} layer" : "{0} layers", layerCount)} · {$ui(shapeCount === 1 ? "{0} shape" : "{0} shapes", shapeCount)}</strong>
               <small class="map-panel-subtitle"
-                >{unitsLabel}{listedRasters.length ? $ui(listedRasters.length === 1 ? " · {0} raster" : " · {0} rasters", listedRasters.length) : ""}</small>
+                >{unitsLabel}{listedRasters.length
+                  ? $ui(listedRasters.length === 1 ? " · {0} raster" : " · {0} rasters", listedRasters.length)
+                  : ""}</small>
             </div>
             <button
               type="button"
@@ -2857,16 +3635,19 @@ onMount(() => {
                     <p class="search-empty">{$ui("No matching features.")}</p>
                   {:else}
                     {#each mapSearchResults as result (result.featureId)}
+                      {@const hidden =
+                        !physicalMap && layers.find((layer) => layer.id === result.layerId)?.defaultVisible === false}
                       <button
+                        disabled={hidden}
                         type="button"
                         role="option"
                         aria-selected={selectedFeatureIds.includes(result.featureId)}
                         onclick={() => focusSearchResult(result.featureId, result.layerId)}>
                         <span class="result-name">{result.name}</span>
                         <span class="result-meta"
-                          >{result.semanticType} · {result.layerName}{result.linkedEntityName
-                            ? ` · ${result.linkedEntityName}`
-                            : ""}</span>
+                          >{result.semanticType} · {result.layerName}{hidden
+                            ? " · Show layer to select"
+                            : ""}{result.linkedEntityName ? ` · ${result.linkedEntityName}` : ""}</span>
                       </button>
                     {/each}
                   {/if}
@@ -2885,7 +3666,7 @@ onMount(() => {
                 }}>
                 <ChevronRight size={14} strokeWidth={1.8} aria-hidden="true" />
                 <strong>{$ui("Layers")}</strong>
-                <span class="section-count">{listedLayers.length}</span>
+                <span class="section-count">{layerCount}</span>
               </summary>
               <div class="section-body">
                 {#if physicalMap}
@@ -2896,12 +3677,24 @@ onMount(() => {
                     type="button"
                     class="quiet-button small"
                     disabled={busy || layers.filter(isVectorLayer).length >= VECTOR_MAX_LAYERS}
-                    onclick={() => addLayer()}> {$ui("Add vector")} </button>
-                  <button
-                    type="button"
-                    class="quiet-button small"
-                    disabled={physicalMap || busy || rasterLayerCount >= IMAGE_MAX_RASTER_LAYERS}
-                    onclick={() => void addRasterLayer()}> {$ui("Add raster layer")} </button>
+                    onclick={() => addLayer()}>
+                    {physicalMap ? $ui("Add vector") : $ui("Drawing layer")}
+                  </button>
+                  {#if !physicalMap}
+                    <button
+                      type="button"
+                      class="quiet-button small"
+                      aria-expanded={creatingOverlay}
+                      onclick={() => (creatingOverlay = !creatingOverlay)}>{$ui("Overlay")}</button>
+                  {/if}
+                  {#if !frame}
+                    <button
+                      type="button"
+                      class="quiet-button small"
+                      disabled={physicalMap || busy || rasterLayerCount >= IMAGE_MAX_RASTER_LAYERS}
+                      onclick={() => void addRasterLayer()}>
+                      {physicalMap ? $ui("Add raster layer") : $ui("PNG layer")}
+                    </button>{/if}
                   <button
                     type="button"
                     class="ghost-btn small"
@@ -2918,19 +3711,32 @@ onMount(() => {
                     <label><input type="checkbox" bind:checked={snapEdge} onchange={syncSnapToEditor} /> {$ui("Edge")}</label>
                     <label
                       ><input type="checkbox" bind:checked={snapIntersection} onchange={syncSnapToEditor} /> {$ui("Intersection")}</label>
-                    <small>{$ui("Locked layers can opt into snap targets from the layer row.")}</small>
+                    {#if !physicalMap}
+                      <small>{$ui("Use visible locked layers as snap targets without unlocking them.")}</small>
+                      {#each listedLayers.filter((layer) => isVectorLayer(layer) && layer.id !== BASE_LAYER_ID && layer.locked && layer.defaultVisible) as reference (reference.id)}
+                        <label
+                          ><input
+                            type="checkbox"
+                            aria-label={$ui("Snap to {0}", reference.name)}
+                            checked={snapTargetLayerIds.has(reference.id)}
+                            onchange={() => toggleSnapTargetLayer(reference.id)} />{reference.name}</label>
+                      {/each}
+                    {/if}
                   </div>
                 {/if}
 
                 {#snippet layerBookCard(layer: MapLayerDefinition)}
+                  {@const shapes = shapesByLayer.get(layer.id) ?? []}
                   <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
                   <div
                     class="layer-card"
+                    data-drawing-layer={!physicalMap && layerAcceptsEdits(layer) ? layer.id : undefined}
+                    class:shape-target={shapeDropTarget === layer.id}
                     class:active={layer.id === activeLayerId}
                     class:locked={layer.locked}
                     class:immutable={immutablePhysicalLayerIds.has(layer.id)}
                     role="listitem"
-                    draggable={!immutablePhysicalLayerIds.has(layer.id)}
+                    draggable={!draggingShapes && !immutablePhysicalLayerIds.has(layer.id)}
                     ondragstart={() => (draggingLayerId = layer.id)}
                     ondragover={(event) => event.preventDefault()}
                     ondrop={(event) => {
@@ -2970,13 +3776,20 @@ onMount(() => {
                               if (event.key === "Escape") renamingId = null;
                             }} />
                         {:else}
-                          <span class="layer-name-text">{layer.name}</span>
+                          <span class="layer-name-text">
+                            {#if !physicalMap && isVectorLayer(layer)}
+                              <span
+                                class="layer-swatch"
+                                style:background={layer.style.fill}
+                                style:border-color={layer.style.stroke}></span>
+                            {/if}{layer.name}
+                          </span>
                           <span class="layer-meta"
                             >{layer.kind === "vector" && layer.overlayFamily
                               ? overlayFamilyLabel(layer.overlayFamily)
                               : $ui(layer.kind)} · {isRasterLayer(layer)
                               ? $ui("raster")
-                              : $ui("{0} feats", featureCountForLayer(draft, layer.id))}{layer.locked
+                              : $ui(shapes.length === 1 ? "{0} shape" : "{0} shapes", shapes.length)}{layer.locked
                               ? $ui(" · locked")
                               : ""}{!layer.defaultVisible ? $ui(" · hidden") : ""}</span>
                         {/if}
@@ -3063,6 +3876,18 @@ onMount(() => {
                               ? rasterLayerCount >= IMAGE_MAX_RASTER_LAYERS
                               : layers.filter(isVectorLayer).length >= VECTOR_MAX_LAYERS)}
                           onclick={() => void duplicateLayer(layer)}><Copy size={12} strokeWidth={1.8} /></button>
+                        {#if frame && isVectorLayer(layer) && layer.id !== BASE_LAYER_ID}
+                          <button
+                            type="button"
+                            class="toolbar-btn"
+                            aria-label={`Copy ${layer.name} to frame`}
+                            title={layer.defaultVisible && shapes.length
+                              ? "Copy layer to another frame"
+                              : "Show a layer with shapes to copy it"}
+                            disabled={busy || !layer.defaultVisible || !shapes.length || !!sketch}
+                            onclick={() => frame?.copyToFrame(shapes.map((shape) => shape.id))}
+                            ><CopyPlus size={12} /></button>
+                        {/if}
                         <button
                           type="button"
                           class="toolbar-btn danger"
@@ -3072,6 +3897,18 @@ onMount(() => {
                       </div>
                     {/if}
 
+                    {#if !physicalMap && isVectorLayer(layer)}
+                      <LayerShapes
+                        visible={layer.defaultVisible}
+                        {shapes}
+                        selected={selectedIds}
+                        onrename={layerAcceptsEdits(layer) ? renameShape : undefined}
+                        ondragshape={layerAcceptsEdits(layer) && !selectionReadOnly && drawingLayers.length > 1
+                          ? (event, id) => startShapeDrag(event, layer, id)
+                          : undefined}
+                        onselect={(id, extend) => selectShape(layer, id, extend)}
+                        onfit={(id) => editor?.fitSelection([id])} />
+                    {/if}
                     {#if openCustomizeLayerId === layer.id}
                       <div class="layer-customize">
                         <div class="opacity-group">
@@ -3223,71 +4060,81 @@ onMount(() => {
                 {/snippet}
 
                 <div class="layer-book">
-                  <section class="layer-book-group" aria-label={$ui("Overlays")}>
-                    <div class="layer-book-head">
-                      <strong>{$ui("Overlays")}</strong>
-                      <span class="section-count">{overlayLayers.length}</span>
-                    </div>
-                    <div class="layer-book-create">
-                      <input
-                        list="overlay-name-suggestions"
-                        bind:value={overlayCreateName}
-                        aria-label={$ui("Overlay name")}
-                        placeholder={$ui("Political, kingdoms, trade…")}
-                        autocomplete="off"
-                        disabled={busy || layers.filter(isVectorLayer).length >= VECTOR_MAX_LAYERS} />
-                      <datalist id="overlay-name-suggestions">
-                        {#each overlayNameSuggestions() as item (item.family)}
-                          <option value={item.label}></option>
-                        {/each}
-                      </datalist>
-                      <button
-                        type="button"
-                        class="quiet-button small"
-                        disabled={busy || layers.filter(isVectorLayer).length >= VECTOR_MAX_LAYERS}
-                        onclick={() => createOverlayLayer(overlayCreateName)}> {$ui("New overlay")} </button>
-                    </div>
-                    {#if physicalMap}
-                      <LandmassSelectionBar
-                        selection={landmassSelection}
-                        canCreate={!busy}
-                        canAdd={Boolean(
-                          overlayLayers.find((layer) => layer.id === overlayAuthoring?.activeLayerId) &&
-                          !overlayLayers.find((layer) => layer.id === overlayAuthoring?.activeLayerId)?.locked &&
-                          overlayLayers.find((layer) => layer.id === overlayAuthoring?.activeLayerId)?.defaultVisible,
-                        ) && !(landmassSelection && !includeOccupied && !displayLandmass(landmassSelection))}
-                        busy={busy || landmassBusy}
-                        hint={landmassHint ||
-                          (tool === "landmass" ? $ui("Click land to select the connected landmass at this epoch.") : "")}
-                        bind:includeOccupied
-                        showIncludeOccupied={activeOccupiedGeometries().length > 0}
-                        covered={Boolean(landmassSelection && !includeOccupied && !displayLandmass(landmassSelection))}
-                        oncreate={createFromLandmassSelection}
-                        onadd={addFromLandmassSelection}
-                        oninvert={() => void invertLandmassSelection()}
-                        onclear={() => clearLandmassSelection()} />
-                    {/if}
-                    {#if overlayLayers.length === 0}
-                      <p class="empty-note">
-                        {physicalMap
-                          ? $ui("Select a landmass, then create an overlay, or create an overlay and draw.")
-                          : $ui("Create an overlay to draw political, cultural, or other regions.")}
-                      </p>
-                    {:else}
-                      <div class="layer-list" role="list">
-                        {#each overlayLayers as layer (layer.id)}
-                          {@render layerBookCard(layer)}
-                        {/each}
+                  {#if physicalMap || creatingOverlay || overlayLayers.length}
+                    <section class="layer-book-group" aria-label={$ui("Overlays")}>
+                      <div class="layer-book-head">
+                        <strong>{$ui("Overlays")}</strong>
+                        <span class="section-count">{overlayLayers.length}</span>
+                      </div>
+                      {#if physicalMap || creatingOverlay}
+                        <div class="layer-book-create">
+                          <input
+                            list="overlay-name-suggestions"
+                            bind:value={overlayCreateName}
+                            aria-label={$ui("Overlay name")}
+                            placeholder={$ui("Political, kingdoms, trade…")}
+                            autocomplete="off"
+                            disabled={busy || layers.filter(isVectorLayer).length >= VECTOR_MAX_LAYERS} />
+                          <datalist id="overlay-name-suggestions">
+                            {#each overlayNameSuggestions() as item (item.family)}
+                              <option value={item.label}></option>
+                            {/each}
+                          </datalist>
+                          <button
+                            type="button"
+                            class="quiet-button small"
+                            disabled={busy || layers.filter(isVectorLayer).length >= VECTOR_MAX_LAYERS}
+                            onclick={() => createOverlayLayer(overlayCreateName)}>
+                            {$ui("New overlay")}
+                          </button>
+                        </div>
+                      {/if}
+                      {#if physicalMap}
+                        <LandmassSelectionBar
+                          selection={landmassSelection}
+                          canCreate={!busy}
+                          canAdd={Boolean(
+                            overlayLayers.find((layer) => layer.id === overlayAuthoring?.activeLayerId) &&
+                            !overlayLayers.find((layer) => layer.id === overlayAuthoring?.activeLayerId)?.locked &&
+                            overlayLayers.find((layer) => layer.id === overlayAuthoring?.activeLayerId)?.defaultVisible,
+                          ) && !(landmassSelection && !includeOccupied && !displayLandmass(landmassSelection))}
+                          busy={busy || landmassBusy}
+                          hint={landmassHint ||
+                            (tool === "landmass" ? $ui("Click land to select the connected landmass at this epoch.") : "")}
+                          bind:includeOccupied
+                          showIncludeOccupied={activeOccupiedGeometries().length > 0}
+                          covered={Boolean(
+                            landmassSelection && !includeOccupied && !displayLandmass(landmassSelection),
+                          )}
+                          oncreate={createFromLandmassSelection}
+                          onadd={addFromLandmassSelection}
+                          oninvert={() => void invertLandmassSelection()}
+                          onclear={() => clearLandmassSelection()} />
+                      {/if}
+                      {#if overlayLayers.length === 0}
+                        <p class="empty-note">
+                          {physicalMap
+                            ? $ui("Select a landmass, then create an overlay, or create an overlay and draw.")
+                            : $ui("Create an overlay to draw political, cultural, or other regions.")}
+                        </p>
+                      {:else}
+                        <div class="layer-list" role="list">
+                          {#each overlayLayers as layer (layer.id)}
+                            {@render layerBookCard(layer)}
+                          {/each}
+                        </div>
+                      {/if}
+                    </section>
+                  {/if}
+                  <section class="layer-book-group" aria-label={physicalMap ? $ui("Physical") : $ui("Drawing layers")}>
+                    {#if physicalMap || overlayLayers.length}
+                      <div class="layer-book-head">
+                        <strong>{physicalMap ? $ui("Physical") : $ui("Drawing layers")}</strong>
+                        <span class="section-count">{physicalBookLayers.length}</span>
                       </div>
                     {/if}
-                  </section>
-                  <section class="layer-book-group" aria-label={physicalMap ? $ui("Physical") : $ui("Base")}>
-                    <div class="layer-book-head">
-                      <strong>{physicalMap ? $ui("Physical") : $ui("Base")}</strong>
-                      <span class="section-count">{physicalBookLayers.length}</span>
-                    </div>
                     {#if physicalBookLayers.length === 0}
-                      <p class="empty-note"> {$ui("Add a vector layer to draw points, lines, and regions. Base geography stays read-only.")} </p>
+                      <p class="empty-note">{$ui("Add a drawing layer to sketch regions, lines and points over the map.")}</p>
                     {:else}
                       <div class="layer-list" role="list">
                         {#each physicalBookLayers as layer (layer.id)}
@@ -3296,6 +4143,17 @@ onMount(() => {
                       </div>
                     {/if}
                   </section>
+                  {#if implicitBase}
+                    <section class="layer-book-group" aria-label={$ui("Imported geography")}>
+                      <div class="layer-book-head"><strong>{$ui("Imported geography · Read-only")}</strong></div>
+                      <LayerShapes
+                        visible
+                        shapes={baseShapes}
+                        selected={selectedIds}
+                        onselect={(id, extend) => selectShape(undefined, id, extend)}
+                        onfit={(id) => editor?.fitSelection([id])} />
+                    </section>
+                  {/if}
                 </div>
               </div>
             </details>
@@ -3308,7 +4166,7 @@ onMount(() => {
                     rastersCollapsed = !rastersCollapsed;
                   }}>
                   <ChevronRight size={14} strokeWidth={1.8} aria-hidden="true" />
-                  <strong>{$ui("Rasters")}</strong>
+                  <strong>{$ui("Image backgrounds")}</strong>
                   <span class="section-count">{listedRasters.length}</span>
                 </summary>
                 <div class="section-body">
@@ -3317,8 +4175,9 @@ onMount(() => {
                     <button
                       type="button"
                       class="quiet-button small"
-                      disabled={busy || listedRasters.length >= IMAGE_MAX_RASTER_LAYERS}
-                      onclick={() => void addRaster()}>{$ui("Add raster")}</button>
+                      disabled={busy || !!sketch || listedRasters.length >= IMAGE_MAX_RASTER_LAYERS}
+                      onclick={() => (frame ? frame.importFile() : void addRaster())}
+                      >{frame ? $ui("Import file") : $ui("Add image")}</button>
                     <button type="button" class="quiet-button small" onclick={() => editor?.fitExtent()}>{$ui("Fit")}</button>
                     <button type="button" class="quiet-button small" onclick={() => editor?.actualPixels()}
                       >{$ui("Actual pixels")}</button>
@@ -3360,15 +4219,30 @@ onMount(() => {
                               >{#if raster.visible}<Eye size={14} strokeWidth={1.8} />{:else}<EyeOff
                                   size={14}
                                   strokeWidth={1.8} />{/if}</button>
-                            <button
-                              type="button"
-                              class="mini-icon"
-                              aria-label={$ui("Replace {0}", rasterLabel)}
-                              onclick={() => void replaceRaster(raster)}
-                              ><ImageIcon size={14} strokeWidth={1.8} /></button>
+                            {#if frame}
+                              <button
+                                type="button"
+                                class="mini-icon"
+                                aria-label={raster.locked ? $ui("Unlock {0}", rasterLabel) : $ui("Lock {0}", rasterLabel)}
+                                title={$ui("Lock position and prevent removal")}
+                                onclick={() =>
+                                  dispatchCommand(
+                                    replaceBackgroundCommand(raster.id, { ...raster, locked: !raster.locked }, raster),
+                                  )}>
+                                {#if raster.locked}<Lock size={14} />{:else}<LockOpen size={14} />{/if}
+                              </button>
+                            {:else}
+                              <button
+                                type="button"
+                                class="mini-icon"
+                                aria-label={$ui("Replace {0}", rasterLabel)}
+                                onclick={() => void replaceRaster(raster)}
+                                ><ImageIcon size={14} strokeWidth={1.8} /></button>
+                            {/if}
                             <button
                               type="button"
                               class="mini-icon danger"
+                              disabled={!!frame && raster.locked}
                               aria-label={$ui("Remove {0}", rasterLabel)}
                               onclick={() => removeRaster(raster)}><Trash2 size={14} strokeWidth={1.8} /></button>
                             <button
@@ -3407,6 +4281,24 @@ onMount(() => {
                             <span class="layer-menu-meta"
                               >{raster.visible ? $ui("Visible") : $ui("Hidden")} · {Math.round(raster.opacity * 100)}%</span>
                           </div>
+                        {/if}
+                        {#if frame && !raster.locked}
+                          {@const asset = rasterAssets.get(raster.assetId)}
+                          {#if asset}
+                            <button
+                              class="quiet-button small"
+                              type="button"
+                              disabled={busy || !!sketch}
+                              onclick={() =>
+                                frame?.positionImage({
+                                  kind: "position",
+                                  ref: raster,
+                                  name: raster.name,
+                                  width: asset.width,
+                                  height: asset.height,
+                                  url: asset.url,
+                                })}>{$ui("Adjust placement")}</button>
+                          {/if}
                         {/if}
                         <label class="detail-range small">
                           <span>{$ui("Opacity")}</span>
@@ -3542,10 +4434,11 @@ onMount(() => {
 
             {#if selectedFeatures.length > 0}
               {@const primary = selectedFeatures[0]}
-              {@const primaryLabel = primary.properties.daena.label ?? defaultFeatureLabel(primary)}
-              {@const primaryStyle = primary.properties.daena.style ?? {}}
+              {@const primaryLabel =
+                primary.properties.daena.label ?? selectionStyles[0].label ?? defaultFeatureLabel(primary)}
+              {@const primaryStyle = selectionStyles[0]}
               {@const linkedEntity = selectedFeatures.length === 1 ? featureLinks.get(primary.id) : null}
-              <details class="map-section-group" open>
+              <details class="map-section-group" class:feature-inspector={wideFrame} open>
                 <summary>
                   <ChevronRight size={14} strokeWidth={1.8} aria-hidden="true" />
                   <strong
@@ -3564,226 +4457,236 @@ onMount(() => {
                     </p>
                   </div>
 
-                  {#if selectedFeatures.length === 1}
+                  {#if selectionReadOnly}<p class="section-note">{$ui("This selection includes a read-only layer.")}</p>{/if}
+                  <fieldset class="feature-fields" disabled={selectionReadOnly}>
+                    {#if selectedFeatures.length === 1}
+                      <label class="field"
+                        ><span>{$ui("Name")}</span><input
+                          value={featureName(primary) ?? ""}
+                          maxlength="256"
+                          aria-label={$ui("Feature name")}
+                          disabled={selectionReadOnly}
+                          onchange={(event) =>
+                            renameSelectedFeature(event.currentTarget.value.trim() || null)} /></label>
+                    {/if}
                     <label class="field"
-                      ><span>{$ui("Name")}</span><input
-                        value={featureName(primary) ?? ""}
-                        maxlength="256"
-                        aria-label={$ui("Feature name")}
-                        disabled={featureLayerId(primary) === "base"}
-                        onchange={(event) => renameSelectedFeature(event.currentTarget.value.trim() || null)} /></label>
-                  {/if}
-                  <label class="field"
-                    ><span>{$ui("Semantic type")}</span>
-                    <select
-                      value={featureSemanticType(primary)}
-                      aria-label={$ui("Feature semantic type")}
-                      onchange={(event) =>
-                        setSelectedSemanticType(
-                          event.currentTarget.value as VectorFeature["properties"]["daena"]["semanticType"],
-                        )}>
-                      <option value="land">{$ui("Land")}</option><option value="lake">{$ui("Lake")}</option><option value="region"
-                        >{$ui("Region")}</option
-                      ><option value="route">{$ui("Route")}</option><option value="marker">{$ui("Marker")}</option><option value="custom"
-                        >{$ui("Custom")}</option>
-                    </select>
-                  </label>
-                  <label class="field"
-                    ><span>{$ui("Layer")}</span>
-                    <select
-                      value={featureLayerId(primary)}
-                      aria-label={$ui("Feature layer")}
-                      onchange={(event) => moveSelectedToLayer(event.currentTarget.value)}>
-                      {#each listedLayers.filter((l) => isVectorLayer(l) && l.id !== "base" && l.defaultVisible && !l.locked) as layer}
-                        <option value={layer.id}>{layer.name}</option>
-                      {/each}
-                    </select>
-                  </label>
+                      ><span>{$ui("Semantic type")}</span>
+                      <select
+                        value={mixedTypes ? "" : featureSemanticType(primary)}
+                        aria-label={$ui("Feature semantic type")}
+                        onchange={(event) =>
+                          setSelectedSemanticType(
+                            event.currentTarget.value as VectorFeature["properties"]["daena"]["semanticType"],
+                          )}>
+                        {#if mixedTypes}<option value="" disabled>{$ui("Mixed types")}</option>{/if}
+                        <option value="land">{$ui("Land")}</option><option value="lake">{$ui("Lake")}</option><option value="region"
+                          >{$ui("Region")}</option
+                        ><option value="route">{$ui("Route")}</option><option value="marker">{$ui("Marker")}</option><option
+                          value="custom">{$ui("Custom")}</option>
+                      </select>
+                    </label>
+                    <label class="field"
+                      ><span>{$ui("Layer")}</span>
+                      <select
+                        value={mixedLayers ? "" : featureLayerId(primary)}
+                        aria-label={$ui("Feature layer")}
+                        onchange={(event) => moveSelectedToLayer(event.currentTarget.value)}>
+                        {#if mixedLayers}<option value="" disabled>{$ui("Mixed layers")}</option>{/if}
+                        {#each listedLayers.filter((l) => isVectorLayer(l) && l.id !== "base" && l.defaultVisible && !l.locked) as layer}
+                          <option value={layer.id}>{layer.name}</option>
+                        {/each}
+                      </select>
+                    </label>
 
-                  <details class="sub-section">
-                    <summary>{$ui("Style override")}</summary>
-                    <div class="detail-grid compact">
-                      <label
-                        ><span>{$ui("Fill")}</span><input
-                          type="color"
-                          value={primaryStyle.fill ?? "#8f6fd1"}
-                          onchange={(event) => updateSelectedStyle({ fill: event.currentTarget.value })} /></label>
-                      <label
-                        ><span>{$ui("Fill opacity")}</span>
-                        <div class="range-with-value">
-                          <input
-                            type="range"
-                            min="0"
-                            max="1"
-                            step="0.05"
-                            value={primaryStyle.fillOpacity ?? 0.35}
-                            oninput={(event) =>
-                              updateSelectedStyle({ fillOpacity: Number(event.currentTarget.value) })} /><small
-                            >{Math.round((primaryStyle.fillOpacity ?? 0.35) * 100)}%</small>
-                        </div>
-                      </label>
-                      <label
-                        ><span>{$ui("Stroke")}</span><input
-                          type="color"
-                          value={primaryStyle.stroke ?? "#5e4893"}
-                          onchange={(event) => updateSelectedStyle({ stroke: event.currentTarget.value })} /></label>
-                      <label
-                        ><span>{$ui("Stroke opacity")}</span>
-                        <div class="range-with-value">
-                          <input
-                            type="range"
-                            min="0"
-                            max="1"
-                            step="0.05"
-                            value={primaryStyle.strokeOpacity ?? 1}
-                            oninput={(event) =>
-                              updateSelectedStyle({ strokeOpacity: Number(event.currentTarget.value) })} /><small
-                            >{Math.round((primaryStyle.strokeOpacity ?? 1) * 100)}%</small>
-                        </div>
-                      </label>
-                      <label
-                        ><span>{$ui("Width")}</span><input
-                          type="number"
-                          min="0"
-                          max="32"
-                          step="0.25"
-                          value={primaryStyle.strokeWidth ?? 1.5}
-                          onchange={(event) =>
-                            updateSelectedStyle({ strokeWidth: Number(event.currentTarget.value) })} /></label>
-                      <label
-                        ><span>{$ui("Point radius")}</span><input
-                          type="number"
-                          min="1"
-                          max="64"
-                          step="1"
-                          value={primaryStyle.pointRadius ?? 5}
-                          onchange={(event) =>
-                            updateSelectedStyle({ pointRadius: Number(event.currentTarget.value) })} /></label>
-                      <label
-                        ><span>{$ui("Marker")}</span>
-                        <select
-                          value={primaryStyle.icon ?? "circle"}
-                          onchange={(event) =>
-                            updateSelectedStyle({
-                              icon: event.currentTarget.value === "circle" ? null : event.currentTarget.value,
-                            })}>
-                          <option value="circle">{$ui("Circle")}</option><option value="square">{$ui("Square")}</option><option
-                            value="diamond">{$ui("Diamond")}</option
-                          ><option value="triangle">{$ui("Triangle")}</option><option value="star">{$ui("Star")}</option>
-                        </select>
-                      </label>
-                    </div>
-                    <button type="button" class="quiet-button small" onclick={clearSelectedOverrides}
-                      >{$ui("Use layer style")}</button>
-                  </details>
-
-                  <details class="sub-section">
-                    <summary>{$ui("Label")}</summary>
-                    <div class="detail-grid compact">
-                      <label
-                        ><span>{$ui("Source")}</span><select
-                          value={primaryLabel.source}
-                          onchange={(event) =>
-                            updateSelectedLabel({ source: event.currentTarget.value as "name" | "explicit" })}
-                          ><option value="name">{$ui("Feature name")}</option><option value="explicit">{$ui("Custom text")}</option
-                          ></select
-                        ></label>
-                      {#if primaryLabel.source === "explicit"}
-                        <label
-                          ><span>{$ui("Text")}</span><input
-                            type="text"
-                            maxlength="512"
-                            value={primaryLabel.text ?? ""}
-                            onchange={(event) => updateSelectedLabel({ text: event.currentTarget.value })} /></label>
-                      {/if}
-                      <label
-                        ><span>{$ui("Size")}</span><input
-                          type="number"
-                          min="6"
-                          max="96"
-                          value={primaryLabel.size}
-                          onchange={(event) =>
-                            updateSelectedLabel({ size: Number(event.currentTarget.value) })} /></label>
-                      <label
-                        ><span>{$ui("Color")}</span><input
-                          type="color"
-                          value={primaryLabel.color}
-                          onchange={(event) => updateSelectedLabel({ color: event.currentTarget.value })} /></label>
-                      <label
-                        ><span>{$ui("Halo")}</span><input
-                          type="color"
-                          value={primaryLabel.haloColor}
-                          onchange={(event) => updateSelectedLabel({ haloColor: event.currentTarget.value })} /></label>
-                      <label
-                        ><span>{$ui("Halo width")}</span><input
-                          type="number"
-                          min="0"
-                          max="16"
-                          step="0.5"
-                          value={primaryLabel.haloWidth}
-                          onchange={(event) =>
-                            updateSelectedLabel({ haloWidth: Number(event.currentTarget.value) })} /></label>
-                      <label
-                        ><span>{$ui("Placement")}</span><select
-                          value={primaryLabel.placement}
-                          onchange={(event) =>
-                            updateSelectedLabel({ placement: event.currentTarget.value as MapLabelV2["placement"] })}
-                          ><option value="point">{$ui("Point")}</option><option value="line">{$ui("Line")}</option><option
-                            value="interior">{$ui("Interior")}</option
-                          ></select
-                        ></label>
-                      <label
-                        ><span>{$ui("Rotation")}</span><input
-                          type="number"
-                          min="-360"
-                          max="360"
-                          value={primaryLabel.rotation}
-                          onchange={(event) =>
-                            updateSelectedLabel({ rotation: Number(event.currentTarget.value) })} /></label>
-                      <label
-                        ><span>{$ui("Min zoom")}</span><input
-                          type="number"
-                          min="0"
-                          max="24"
-                          placeholder={$ui("none")}
-                          value={primaryLabel.minZoom ?? ""}
-                          onchange={(event) =>
-                            updateSelectedLabel({
-                              minZoom: event.currentTarget.value === "" ? null : Number(event.currentTarget.value),
-                            })} /></label>
-                      <label
-                        ><span>{$ui("Max zoom")}</span><input
-                          type="number"
-                          min="0"
-                          max="24"
-                          placeholder={$ui("none")}
-                          value={primaryLabel.maxZoom ?? ""}
-                          onchange={(event) =>
-                            updateSelectedLabel({
-                              maxZoom: event.currentTarget.value === "" ? null : Number(event.currentTarget.value),
-                            })} /></label>
-                    </div>
-                  </details>
-
-                  {#if selectedFeatures.length === 1}
                     <details class="sub-section">
-                      <summary>{$ui("Custom properties")}</summary>
-                      {#each Object.entries(primary.properties.daena.custom) as [key, value] (key)}
-                        <div class="property-row">
-                          <span><strong>{key}</strong> {String(value ?? "null")}</span>
-                          <button
-                            type="button"
-                            class="mini-icon danger"
-                            aria-label={$ui("Remove {0}", key)}
-                            onclick={() => removeCustomProperty(key)}><Trash2 size={12} strokeWidth={1.8} /></button>
-                        </div>
-                      {/each}
-                      <div class="property-editor">
-                        <input placeholder={$ui("Key")} aria-label={$ui("Custom property key")} bind:value={customKey} />
-                        <input placeholder={$ui("Value")} aria-label={$ui("Custom property value")} bind:value={customValue} />
-                        <button type="button" class="quiet-button small" onclick={addCustomProperty}>{$ui("Add")}</button>
+                      <summary>{$ui(styleSource)}{mixedStyle.size ? $ui(" · Mixed values") : ""}</summary>
+                      <div class="detail-grid compact">
+                        <label
+                          ><span>{$ui("Fill")}{mixedStyle.has("fill") ? $ui(" · Mixed") : ""}</span><input
+                            type="color"
+                            value={primaryStyle.fill ?? "#8f6fd1"}
+                            onchange={(event) => updateSelectedStyle({ fill: event.currentTarget.value })} /></label>
+                        <label
+                          ><span>{$ui("Fill opacity")}{mixedStyle.has("fillOpacity") ? $ui(" · Mixed") : ""}</span>
+                          <div class="range-with-value">
+                            <input
+                              type="range"
+                              min="0"
+                              max="1"
+                              step="0.05"
+                              value={primaryStyle.fillOpacity ?? 0.35}
+                              oninput={(event) =>
+                                updateSelectedStyle({ fillOpacity: Number(event.currentTarget.value) })} /><small
+                              >{Math.round((primaryStyle.fillOpacity ?? 0.35) * 100)}%</small>
+                          </div>
+                        </label>
+                        <label
+                          ><span>{$ui("Stroke")}{mixedStyle.has("stroke") ? $ui(" · Mixed") : ""}</span><input
+                            type="color"
+                            value={primaryStyle.stroke ?? "#5e4893"}
+                            onchange={(event) => updateSelectedStyle({ stroke: event.currentTarget.value })} /></label>
+                        <label
+                          ><span>{$ui("Stroke opacity")}{mixedStyle.has("strokeOpacity") ? $ui(" · Mixed") : ""}</span>
+                          <div class="range-with-value">
+                            <input
+                              type="range"
+                              min="0"
+                              max="1"
+                              step="0.05"
+                              value={primaryStyle.strokeOpacity ?? 1}
+                              oninput={(event) =>
+                                updateSelectedStyle({ strokeOpacity: Number(event.currentTarget.value) })} /><small
+                              >{Math.round((primaryStyle.strokeOpacity ?? 1) * 100)}%</small>
+                          </div>
+                        </label>
+                        <label
+                          ><span>{$ui("Width")}{mixedStyle.has("strokeWidth") ? $ui(" · Mixed") : ""}</span><input
+                            type="number"
+                            min="0"
+                            max="32"
+                            step="0.25"
+                            value={primaryStyle.strokeWidth ?? 1.5}
+                            onchange={(event) =>
+                              updateSelectedStyle({ strokeWidth: Number(event.currentTarget.value) })} /></label>
+                        <label
+                          ><span>{$ui("Point radius")}{mixedStyle.has("pointRadius") ? $ui(" · Mixed") : ""}</span><input
+                            type="number"
+                            min="1"
+                            max="64"
+                            step="1"
+                            value={primaryStyle.pointRadius ?? 5}
+                            onchange={(event) =>
+                              updateSelectedStyle({ pointRadius: Number(event.currentTarget.value) })} /></label>
+                        <label
+                          ><span>{$ui("Marker")}{mixedStyle.has("icon") ? $ui(" · Mixed") : ""}</span>
+                          <select
+                            value={primaryStyle.icon ?? "circle"}
+                            onchange={(event) =>
+                              updateSelectedStyle({
+                                icon: event.currentTarget.value === "circle" ? null : event.currentTarget.value,
+                              })}>
+                            <option value="circle">{$ui("Circle")}</option><option value="square">{$ui("Square")}</option><option
+                              value="diamond">{$ui("Diamond")}</option
+                            ><option value="triangle">{$ui("Triangle")}</option><option
+                              value="star">{$ui("Star")}</option>
+                          </select>
+                        </label>
+                      </div>
+                      <button type="button" class="quiet-button small" onclick={clearSelectedOverrides}
+                        >{$ui("Use layer style")}</button>
+                    </details>
+
+                    <details class="sub-section">
+                      <summary>{$ui("Label")}</summary>
+                      <div class="detail-grid compact">
+                        <label
+                          ><span>{$ui("Source")}</span><select
+                            value={primaryLabel.source}
+                            onchange={(event) =>
+                              updateSelectedLabel({ source: event.currentTarget.value as "name" | "explicit" })}
+                            ><option value="name">{$ui("Feature name")}</option><option value="explicit">{$ui("Custom text")}</option
+                            ></select
+                          ></label>
+                        {#if primaryLabel.source === "explicit"}
+                          <label
+                            ><span>{$ui("Text")}</span><input
+                              type="text"
+                              maxlength="512"
+                              value={primaryLabel.text ?? ""}
+                              onchange={(event) => updateSelectedLabel({ text: event.currentTarget.value })} /></label>
+                        {/if}
+                        <label
+                          ><span>{$ui("Size")}</span><input
+                            type="number"
+                            min="6"
+                            max="96"
+                            value={primaryLabel.size}
+                            onchange={(event) =>
+                              updateSelectedLabel({ size: Number(event.currentTarget.value) })} /></label>
+                        <label
+                          ><span>{$ui("Color")}</span><input
+                            type="color"
+                            value={primaryLabel.color}
+                            onchange={(event) => updateSelectedLabel({ color: event.currentTarget.value })} /></label>
+                        <label
+                          ><span>{$ui("Halo")}</span><input
+                            type="color"
+                            value={primaryLabel.haloColor}
+                            onchange={(event) =>
+                              updateSelectedLabel({ haloColor: event.currentTarget.value })} /></label>
+                        <label
+                          ><span>{$ui("Halo width")}</span><input
+                            type="number"
+                            min="0"
+                            max="16"
+                            step="0.5"
+                            value={primaryLabel.haloWidth}
+                            onchange={(event) =>
+                              updateSelectedLabel({ haloWidth: Number(event.currentTarget.value) })} /></label>
+                        <label
+                          ><span>{$ui("Placement")}</span><select
+                            value={primaryLabel.placement}
+                            onchange={(event) =>
+                              updateSelectedLabel({ placement: event.currentTarget.value as MapLabelV2["placement"] })}
+                            ><option value="point">{$ui("Point")}</option><option value="line">{$ui("Line")}</option><option
+                              value="interior">{$ui("Interior")}</option
+                            ></select
+                          ></label>
+                        <label
+                          ><span>{$ui("Rotation")}</span><input
+                            type="number"
+                            min="-360"
+                            max="360"
+                            value={primaryLabel.rotation}
+                            onchange={(event) =>
+                              updateSelectedLabel({ rotation: Number(event.currentTarget.value) })} /></label>
+                        <label
+                          ><span>{$ui("Min zoom")}</span><input
+                            type="number"
+                            min="0"
+                            max="24"
+                            placeholder={$ui("none")}
+                            value={primaryLabel.minZoom ?? ""}
+                            onchange={(event) =>
+                              updateSelectedLabel({
+                                minZoom: event.currentTarget.value === "" ? null : Number(event.currentTarget.value),
+                              })} /></label>
+                        <label
+                          ><span>{$ui("Max zoom")}</span><input
+                            type="number"
+                            min="0"
+                            max="24"
+                            placeholder={$ui("none")}
+                            value={primaryLabel.maxZoom ?? ""}
+                            onchange={(event) =>
+                              updateSelectedLabel({
+                                maxZoom: event.currentTarget.value === "" ? null : Number(event.currentTarget.value),
+                              })} /></label>
                       </div>
                     </details>
+
+                    {#if selectedFeatures.length === 1}
+                      <details class="sub-section">
+                        <summary>{$ui("Custom properties")}</summary>
+                        {#each Object.entries(primary.properties.daena.custom) as [key, value] (key)}
+                          <div class="property-row">
+                            <span><strong>{key}</strong> {String(value ?? "null")}</span>
+                            <button
+                              type="button"
+                              class="mini-icon danger"
+                              aria-label={$ui("Remove {0}", key)}
+                              onclick={() => removeCustomProperty(key)}><Trash2 size={12} strokeWidth={1.8} /></button>
+                          </div>
+                        {/each}
+                        <div class="property-editor">
+                          <input placeholder={$ui("Key")} aria-label={$ui("Custom property key")} bind:value={customKey} />
+                          <input placeholder={$ui("Value")} aria-label={$ui("Custom property value")} bind:value={customValue} />
+                          <button type="button" class="quiet-button small" onclick={addCustomProperty}>{$ui("Add")}</button>
+                        </div>
+                      </details>
+                    {/if}
+                  </fieldset>
+                  {#if selectedFeatures.length === 1}
                     <div class="linked-entity-card">
                       <strong>{$ui("Linked entity")}</strong>
                       {#if linkedEntity}
@@ -3804,30 +4707,53 @@ onMount(() => {
                         <button
                           type="button"
                           class="quiet-button small"
+                          disabled={!!frame?.draft}
                           onclick={() => openLinkPanel(pickAnchorFor(primary))}>{$ui("Link entity")}</button>
                       {/if}
                     </div>
                   {/if}
 
                   <div class="quick-add-row">
-                    <button type="button" class="quiet-button small" onclick={() => duplicateSelectedFeatures()}
-                      >{$ui("Duplicate")}</button>
+                    <button
+                      type="button"
+                      class="quiet-button small"
+                      disabled={selectionReadOnly}
+                      onclick={() => duplicateSelectedFeatures()}>{$ui("Duplicate")}</button>
                     <button
                       type="button"
                       class="quiet-button small"
                       onclick={() => editor?.fitSelection(selectedFeatureIds)}>{$ui("Fit")}</button>
-                    <button type="button" class="quiet-button small danger" onclick={() => deleteSelectedFeatures()}
-                      >{$ui("Delete")}</button>
+                    <button
+                      type="button"
+                      class="quiet-button small danger"
+                      disabled={selectionReadOnly}
+                      onclick={() => deleteSelectedFeatures()}>{$ui("Delete")}</button>
                   </div>
-                  <p class="field-hint">{$ui("Shift-click adds to selection. Alt-click a vertex to delete it.")}</p>
+                  <p class="field-hint">
+                    {physicalMap
+                      ? $ui("Shift-click adds to selection. Alt-click a vertex to delete it.")
+                      : $ui("Shift-click adds to selection. Choose Edit points to reshape. Alt-click a vertex to delete it.")}
+                  </p>
                 </div>
               </details>
             {/if}
 
             {#if !physicalMap}
-              <p class="section-note foot-note"> {$ui("Base geography is read-only. Point, line, polygon, rectangle, and freehand edits save through the canonical GeoJSON source. Delete removes the selected feature.")} </p>
+              <p class="section-note foot-note">
+                {$ui("Draw on a visible, unlocked drawing layer. Base geography stays read-only.")}
+              </p>
             {/if}
           </div>
+          {#if wideFrame && frame && !selectedFeatures.length}
+            <aside class="feature-inspector" aria-label={$ui("Map properties")}>
+              {@render frame.frameDetails()}
+              <div class="target-summary">
+                <span class="panel-kicker">{$ui("Drawing on")}</span>
+                <strong>{canDraw ? activeLayer?.name : $ui("Choose a visible, unlocked layer")}</strong>
+                <span class="section-note">{$ui("{0} shape(s)", shapeCount)} · {unitsLabel}</span>
+              </div>
+            </aside>
+          {/if}
         </aside>
 
         <button
@@ -3857,33 +4783,16 @@ onMount(() => {
                 onpan={(x, y) => editor?.panCardinal(x > 0 ? 1 : x < 0 ? -1 : 0, y > 0 ? 1 : y < 0 ? -1 : 0)} />
             {/if}
             <div class="epoch-panel">
-              <div class="epoch-control" aria-label={$ui("World epoch")}>
-                <input
-                  id="physical-epoch"
-                  type="range"
-                  min={EPOCH_MIN}
-                  max={EPOCH_MAX}
-                  step={EPOCH_STEP}
-                  value={epochOffsetYears}
-                  aria-label={$ui("Epoch offset")}
-                  disabled={busy || epochBusy || dirty || mountingPhysicalEditor}
-                  oninput={(event) => commitEpoch(clampEpoch(Number(event.currentTarget.value), EPOCH_STEP))} />
-                <input
-                  class="epoch-year"
-                  type="text"
-                  inputmode="numeric"
-                  autocomplete="off"
-                  spellcheck="false"
-                  value={epochYearsAbs.toLocaleString($displayLanguage)}
-                  aria-label={$ui("Years from epoch")}
-                  disabled={busy || epochBusy || dirty || mountingPhysicalEditor}
-                  onchange={(event) => commitEpochFromExact(parseEpochYears(event.currentTarget.value), epochEra)} />
-                <span>
-                  {#if epochOffsetYears === 0} {$ui("at epoch")} {:else if epochOffsetYears < 0} {$ui("years before epoch")} {:else} {$ui("years after epoch")} {/if}
-                </span>
-              </div>
-              {#if dirty}
-                <p class="epoch-dirty-hint" role="status"> {$ui("Save or undo authored changes before changing the physical epoch.")} </p>
+              <EpochControl
+                value={epochOffsetYears}
+                disabled={busy || epochBusy || dirty || mountingPhysicalEditor}
+                oncommit={commitEpoch} />
+              {#if epochError && !dirty}
+                <p class="epoch-dirty-hint" role="alert">{$nativeErrorText(epochError)}</p>
+              {:else if dirty}
+                <p class="epoch-dirty-hint" role="status">
+                  {$ui("Save or undo authored changes before changing the physical epoch.")}
+                </p>
               {/if}
             </div>
             {#if mountingPhysicalEditor}
@@ -3908,53 +4817,256 @@ onMount(() => {
               onresnap={() => {
                 linkArming = true;
               }}
-              onlinked={() => {
-                void refreshFeatureLinks();
-              }}
+              {linkEdits}
+              {changeLocation}
+              onlinked={() => (linkCompleted = true)}
               {onopen} />
           {/if}
         </div>
       {:else if studioOpen && mapId}
-        <div class="canvas" role="img" aria-label={$ui("Atlas Studio")}>
+        <div class="canvas" role="group" aria-label={$ui("Atlas Studio")}>
           <AtlasStudioView
             {mapId}
+            {mapName}
+            {focused}
+            takePreviewLocation={(id) => session.takePreviewLocation(id)}
             viewerLayers={layers}
             {overlayAuthoring}
+            {linkEdits}
+            {changeLocation}
+            resume={studioView}
+            bind:loading={studioLoading}
             bind:stage={studioStage}
-            onready={(api) => (studioApi = api)}
-            onexport={(request) => {
-              studioExport = request;
-              atlasOpen = true;
-            }} />
+            onready={(api) => (studioApi = api)} />
         </div>
       {:else}
-        <div class="stage">
-          <!-- svelte-ignore a11y_no_noninteractive_tabindex a11y_no_noninteractive_element_interactions -->
-          <div
-            class="canvas"
-            class:picking={picking || linkArming}
-            class:panning={spacePanning || tool === "static"}
-            tabindex="0"
-            role="application"
-            aria-label={$ui("Native vector map canvas")}>
-            <div class="map-host" bind:this={host}></div>
+        <div class="stage authored-stage">
+          {#if editor && !pickArmed && !linkPanelOpen}
+            <div class="drawing-bar" role="group" aria-label={$ui("Drawing controls")}>
+              <strong>{$ui(toolNames[tool])}</strong>
+              {#if overlapChoices.length > 1 && (tool === "select" || tool === "static")}
+                <select
+                  aria-label={$ui("Select underneath")}
+                  value=""
+                  onchange={(event) => {
+                    editor?.selectFeatureIds([event.currentTarget.value]);
+                    event.currentTarget.value = "";
+                  }}>
+                  <option value="" disabled>{$ui("Select underneath ({0})", overlapChoices.length)}</option>
+                  {#each overlapChoices as choice (choice.id)}
+                    <option value={choice.id}>{selectedIds.has(choice.id) ? "✓ " : ""}{choice.label}</option>
+                  {/each}
+                </select>
+              {/if}
+              {#if sketch}
+                <span role="status"
+                  >{$ui(sketch.points === 1 ? "{0} point" : "{0} points", sketch.points)} · {activeLayer?.name}</span>
+                {#if sketch.issue}
+                  <span class="outline-error" role="alert">{$ui("{0} Undo the last point to correct it.", sketch.issue)}</span>
+                {/if}
+                {#if tool === "rectangle"}
+                  <span>{$ui("Click the opposite corner")}</span>
+                {:else}
+                  <button
+                    type="button"
+                    class="primary-button small"
+                    disabled={!sketch.canFinish}
+                    title={$ui("Finish (Enter)")}
+                    onclick={() => editor?.finishSketch()}>{$ui("Finish")}</button>
+                  <button
+                    type="button"
+                    class="quiet-button small"
+                    title={$ui("Undo point (Backspace)")}
+                    onclick={() => editor?.undoPoint()}>{$ui("Undo point")}</button>
+                {/if}
+                <button
+                  type="button"
+                  class="quiet-button small"
+                  title={$ui("Cancel (Escape)")}
+                  onclick={() => editor?.cancelSketch()}>{$ui("Cancel")}</button>
+                {#if snapEnabled}
+                  <button
+                    type="button"
+                    class="quiet-button small"
+                    aria-pressed={sketchSnapPaused}
+                    title={$ui("Temporarily toggle snapping for this sketch (\\)")}
+                    onclick={toggleSketchSnap}>
+                    {sketchSnapPaused ? $ui("Resume snap") : $ui("Pause snap")}
+                  </button>
+                {/if}
+              {:else if tool === "edit-points"}
+                <span role="status"
+                  >{vertex?.message || $ui("Drag a point, click an edge to insert, or select a point to remove.")}</span>
+                <button
+                  type="button"
+                  class="quiet-button small"
+                  disabled={!vertex?.removable}
+                  title={vertex?.chosen
+                    ? $ui("Remove selected point (Delete)")
+                    : $ui("Click a point first, or Alt-click to remove it")}
+                  onclick={() => editor?.removeVertex()}>{$ui("Remove point")}</button>
+                <button type="button" class="quiet-button small" onclick={() => setTool("select")}>{$ui("Done")}</button>
+              {:else if selectedFeatures.length === 1 && featureLayerId(selectedFeatures[0]) === BASE_LAYER_ID}
+                <span>{$ui("Read-only geography")}</span>
+                <button
+                  type="button"
+                  class="quiet-button small"
+                  onclick={copyBaseShape}
+                  disabled={draft.features.length >= VECTOR_MAX_FEATURES ||
+                    layers.filter(isVectorLayer).length >= VECTOR_MAX_LAYERS}>
+                  {$ui("Copy to drawing layer")}
+                </button>
+              {:else if selectedFeatures.length && !selectionReadOnly && (tool === "select" || tool === "static")}
+                {#if selectedFeatures.length === 1}
+                  <input
+                    aria-label={$ui("Shape name")}
+                    maxlength="256"
+                    placeholder={$ui("Name this shape")}
+                    value={featureName(selectedFeatures[0]) ?? ""}
+                    onchange={(event) => renameSelectedFeature(event.currentTarget.value.trim() || null)} />
+                  {#if selectedFeatures[0].geometry.type !== "Point"}
+                    <button type="button" class="quiet-button small" onclick={() => setTool("edit-points")}
+                      >{$ui("Edit points")}</button>
+                  {/if}
+                {:else}
+                  <span>{$ui("{0} selected", selectedFeatures.length)}</span>
+                {/if}
+                {#each ["fill", "stroke"] as key}
+                  {@const field = key === "fill" ? "fill" : "stroke"}
+                  {@const title = field === "fill" ? $ui("Fill") : $ui("Stroke")}
+                  {#if field === "stroke" || selectedFeatures.some((f) => !f.geometry.type.includes("Line"))}
+                    <label
+                      class="quick-color"
+                      class:mixed={mixedStyle.has(field)}
+                      title={mixedStyle.has(field) ? $ui(field === "fill" ? "Mixed fill colors" : "Mixed stroke colors") : $ui(styleSource)}>
+                      {title}{mixedStyle.has(field) ? $ui(" · Mixed") : ""}
+                      <input
+                        type="color"
+                        aria-label={$ui(field === "fill" ? "Shape fill" : "Shape stroke")}
+                        value={selectionStyles[0][field]}
+                        onchange={(event) => updateSelectedStyle({ [field]: event.currentTarget.value })} />
+                    </label>
+                  {/if}
+                {/each}
+                <button type="button" class="quiet-button small" onclick={duplicateSelectedFeatures}>{$ui("Duplicate")}</button>
+                {#if frame}
+                  <button
+                    type="button"
+                    class="quiet-button small"
+                    disabled={busy}
+                    onclick={() => frame?.copyToFrame(selectedFeatureIds)}>{$ui("Copy to frame…")}</button>
+                {/if}
+                {#if drawingLayers.length > 1}
+                  <select
+                    aria-label={$ui("Move shapes to layer")}
+                    value=""
+                    onchange={(event) => {
+                      moveSelectedToLayer(event.currentTarget.value);
+                      event.currentTarget.value = "";
+                    }}>
+                    <option disabled value="">{$ui("Move to layer…")}</option>
+                    {#each drawingLayers as layer (layer.id)}
+                      <option
+                        value={layer.id}
+                        disabled={selectedFeatures.every((shape) => featureLayerId(shape) === layer.id)}
+                        >{layer.name}</option>
+                    {/each}
+                  </select>
+                {/if}
+                {#if lastDrawTool && canDraw}
+                  <button type="button" class="quiet-button small" onclick={() => lastDrawTool && setTool(lastDrawTool)}
+                    >{$ui("Draw another")}</button>
+                {/if}
+              {:else}
+                {#if !canDraw}
+                  <span
+                    >{activeLayer?.locked
+                      ? $ui("Layer locked")
+                      : activeLayer && !activeLayer.defaultVisible
+                        ? $ui("Layer hidden")
+                        : $ui("Choose a drawing layer")}</span>
+                {/if}
+                {#if drawingLayers.length}
+                  <label
+                    >{$ui("Draw on")}
+                    <select
+                      value={canDraw ? activeLayerId : ""}
+                      onchange={(event) => switchLayer(event.currentTarget.value)}>
+                      {#if !canDraw}<option value="" disabled>{$ui("Choose layer")}</option>{/if}
+                      {#each drawingLayers as layer (layer.id)}<option value={layer.id}>{layer.name}</option>{/each}
+                    </select>
+                  </label>
+                {/if}
+                {#if !canDraw}
+                  <button
+                    class="primary-button small"
+                    type="button"
+                    disabled={layers.filter(isVectorLayer).length >= VECTOR_MAX_LAYERS}
+                    onclick={addLayer}>{$ui("New drawing layer")}</button>
+                {:else if tool === "static" || tool === "select"}
+                  <button class="quiet-button small" type="button" onclick={() => setTool("polygon")}
+                    >{$ui("Draw region")}</button>
+                {:else if tool === "polygon" || tool === "linestring"}
+                  <span>{$ui("Click to place the first point")}</span>
+                {/if}
+              {/if}
+            </div>
+          {/if}
+          {#snippet mapNavigation()}
             {#if editor}
-              <MapViewControls
-                zoom={defaultView.zoom}
-                min={0}
-                max={viewMaxZoom}
-                onzoom={(zoom) => {
-                  editor?.setZoom(zoom);
-                }}
-                onpan={(x, y) => editor?.panCardinal(x > 0 ? 1 : x < 0 ? -1 : 0, y > 0 ? 1 : y < 0 ? -1 : 0)} />
+              <div class="inline-zoom" role="group" aria-label={$ui("Map view")}>
+                <button
+                  type="button"
+                  aria-label={$ui("Zoom map out")}
+                  title={$ui("Zoom map out")}
+                  onclick={() => editor?.setZoom(Math.max(0, editor.currentView().zoom - 1))}
+                  ><Minus size={14} /></button>
+                <button
+                  type="button"
+                  title={$ui("Fit the map boundary inside this frame")}
+                  onclick={() => editor?.fitMapBounds()}>{$ui("Fit map")}</button>
+                <button
+                  type="button"
+                  aria-label={$ui("Zoom map in")}
+                  title={$ui("Zoom map in")}
+                  onclick={() => editor?.setZoom(Math.min(viewMaxZoom, editor.currentView().zoom + 1))}
+                  ><Plus size={14} /></button>
+              </div>
             {/if}
-            {#if measureReadout}
-              <div class="measure-readout" role="status">{measureReadout}</div>
-            {/if}
-            {#if busy}
-              <div class="map-busy" role="status"><strong>{$ui("Loading…")}</strong></div>
-            {/if}
-          </div>
+          {/snippet}
+          {#snippet mapSurface()}
+            <!-- svelte-ignore a11y_no_noninteractive_tabindex a11y_no_noninteractive_element_interactions -->
+            <div
+              class="canvas"
+              class:picking={picking || linkArming}
+              class:panning={spacePanning || tool === "static"}
+              tabindex="0"
+              role="application"
+              aria-label={$ui("Native vector map canvas")}>
+              <div class="map-host" bind:this={host}></div>
+              {#if editor && (!frame || frame.focusMode)}
+                <MapViewControls
+                  zoom={defaultView.zoom}
+                  min={0}
+                  max={viewMaxZoom}
+                  onzoom={(zoom) => {
+                    editor?.setZoom(zoom);
+                  }}
+                  onpan={(x, y) => editor?.panCardinal(x > 0 ? 1 : x < 0 ? -1 : 0, y > 0 ? 1 : y < 0 ? -1 : 0)} />
+              {/if}
+              {#if measureReadout}
+                <div class="measure-readout" role="status">{measureReadout}</div>
+              {/if}
+              {#if busy}
+                <div class="map-busy" role="status"><strong>{$ui("Loading…")}</strong></div>
+              {/if}
+            </div>
+          {/snippet}
+          {#if frame}
+            {@render frame.editStage(mapSurface, mapNavigation, suspended)}
+          {:else}
+            {@render mapSurface()}
+          {/if}
           {#if linkPanelOpen && mapId}
             <MapLocationLinkPanel
               {mapId}
@@ -3965,9 +5077,9 @@ onMount(() => {
                 linkArming = true;
                 editor?.setMode("static");
               }}
-              onlinked={() => {
-                void refreshFeatureLinks();
-              }}
+              {linkEdits}
+              {changeLocation}
+              onlinked={() => (linkCompleted = true)}
               {onopen} />
           {/if}
         </div>
@@ -3977,7 +5089,17 @@ onMount(() => {
 {/if}
 
 <style>
+.feature-fields {
+  display: grid;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+  border: 0;
+}
+
 .native-vector-editor {
+  container: map-editor / inline-size;
   display: flex;
   width: 100%;
   min-height: 0;
@@ -4040,8 +5162,64 @@ onMount(() => {
   grid-template-rows: minmax(0, 1fr);
   background: var(--canvas, #f7f6f2);
 }
+.inline-zoom {
+  display: flex;
+  border-left: 1px solid var(--line, #ccd4d0);
+  padding-left: 6px;
+}
+.inline-zoom button {
+  display: flex;
+  align-items: center;
+  white-space: nowrap;
+  font: inherit;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  padding: 6px;
+  border: 0;
+  border-radius: 5px;
+}
+.inline-zoom button:hover {
+  background: color-mix(in srgb, currentColor 9%, transparent);
+}
+.focus-frame {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.editor-body.wide-frame {
+  position: relative;
+  --inspector-width: clamp(230px, 19cqw, 294px);
+  padding-right: var(--inspector-width);
+}
+.feature-inspector {
+  position: absolute;
+  right: 0;
+  top: 0;
+  bottom: 0;
+  width: var(--inspector-width);
+  border-left: 1px solid var(--line, #e4e1d8);
+  background: var(--surface);
+  overflow: auto;
+  box-sizing: border-box;
+}
+.target-summary {
+  display: grid;
+  gap: 7px;
+  border-top: 1px solid var(--line, #e4e1d8);
+  padding: 16px 14px;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
 .editor-body.studio {
   grid-template-columns: minmax(0, 1fr);
+}
+.editor-body.hide-panel {
+  grid-template-columns: 44px minmax(0, 1fr);
+}
+.hide-panel .map-layers-panel,
+.hide-panel .sidebar-resizer {
+  display: none;
 }
 .sidebar-resizer {
   width: 6px;
@@ -4359,6 +5537,8 @@ onMount(() => {
   align-items: center;
 }
 .quick-add-row .quiet-button.small,
+.drawing-bar button.small,
+.layer-book-create button.small,
 .quick-add-row .ghost-btn.small {
   padding: 6px 9px;
   border-radius: 7px;
@@ -5123,6 +6303,10 @@ onMount(() => {
   min-height: 0;
   background: #0d1b2a;
 }
+:global(.live-frame) .canvas {
+  overflow: hidden;
+  background: var(--surface, #fffefa);
+}
 .map-host {
   position: absolute;
   inset: 0;
@@ -5141,6 +6325,67 @@ onMount(() => {
   min-width: 0;
   min-height: 0;
   background: #0d1b2a;
+}
+.authored-stage {
+  flex-direction: column;
+}
+.drawing-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  padding: 8px 12px;
+  flex-shrink: 0;
+  min-height: 46px;
+  background: var(--surface, #fffefa);
+  border-bottom: 1px solid var(--line);
+  color: var(--ink);
+  font-size: 12px;
+}
+.drawing-bar span {
+  overflow-wrap: anywhere;
+  color: var(--ink-soft);
+}
+.drawing-bar label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.drawing-bar input,
+.drawing-bar select {
+  width: 150px;
+  padding: 5px 7px;
+  font: inherit;
+  color: var(--ink);
+  background: var(--surface);
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+}
+.drawing-bar .outline-error {
+  color: var(--danger, #b63832);
+  font-weight: 600;
+}
+.drawing-bar .quick-color input {
+  cursor: pointer;
+  width: 28px;
+  height: 26px;
+  padding: 1px;
+}
+.quick-color.mixed input {
+  border-style: dashed;
+}
+.layer-swatch {
+  display: inline-block;
+  width: 11px;
+  height: 11px;
+  margin-right: 5px;
+  border: 2px solid;
+  border-radius: 3px;
+  vertical-align: -1px;
+}
+.layer-card.shape-target {
+  outline: 2px solid var(--theme-success-text, #175e65);
+  background: var(--theme-success-bg, #deeee5);
 }
 .canvas.picking {
   outline: 2px solid var(--accent-soft, #c99965);
@@ -5195,25 +6440,14 @@ onMount(() => {
   z-index: 2;
   top: 10px;
   left: 10px;
-  max-width: min(28rem, calc(100% - 20px));
-}
-.epoch-control {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px 8px;
-  padding: 6px 8px;
-  border: 1px solid var(--theme-neutral-border-strong, #405047);
-  border-radius: 8px;
-  background: rgb(27 40 34 / 92%);
-  color: #d8e3d9;
-  font-size: 12px;
+  width: min(20rem, calc(100% - 20px));
 }
 .epoch-dirty-hint {
   position: absolute;
   top: calc(100% + 6px);
   left: 0;
-  width: max(100%, 16rem);
+  width: 100%;
+  box-sizing: border-box;
   margin: 0;
   padding: 6px 8px;
   border: 1px solid rgb(201 169 110 / 55%);
@@ -5223,11 +6457,6 @@ onMount(() => {
   font-size: 12px;
   line-height: 1.35;
   pointer-events: none;
-}
-.epoch-control input[type="range"] {
-  width: 140px;
-  min-width: 0;
-  accent-color: #d5ab6c;
 }
 .measure-readout {
   position: absolute;
@@ -5244,20 +6473,33 @@ onMount(() => {
   font-weight: 700;
   pointer-events: none;
 }
-.epoch-year {
-  width: 5.4em;
-  border: 1px solid var(--theme-neutral-border-strong, #405047);
-  border-radius: 6px;
-  padding: 4px 5px;
-  background: #0f1a16;
-  color: #edf2ec;
-  font: 12px system-ui;
-  font-variant-numeric: tabular-nums;
-  text-align: right;
+.navigation-notice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  padding: 8px 14px;
+  color: var(--ink);
+  background: var(--surface-muted);
+  border-bottom: 1px solid var(--line);
+  font: 500 12px/1.45 system-ui;
 }
-.epoch-control span {
-  color: #d8e3d9;
-  font-size: 12px;
+.navigation-notice span {
+  flex: 1 1 190px;
+}
+.navigation-notice button {
+  font: inherit;
+  font-weight: 650;
+  color: var(--ink);
+  background: var(--surface);
+  border: 1px solid var(--line-strong);
+  border-radius: 7px;
+  padding: 6px 10px;
+  cursor: pointer;
+}
+.navigation-notice button:hover {
+  border-color: var(--accent);
 }
 .hint,
 .error {
@@ -5276,10 +6518,13 @@ button:focus-visible {
   outline: 2px solid var(--accent-soft, #c99965);
   outline-offset: 2px;
 }
-@media (max-width: 900px) {
-  .editor-body {
-    grid-template-columns: 1fr;
-    grid-template-rows: auto auto minmax(320px, 1fr);
+@container map-editor (max-width: 900px) {
+  .editor-body:not(.studio) {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto auto minmax(0, 1fr);
+  }
+  .editor-body.hide-panel {
+    grid-template-rows: auto minmax(0, 1fr);
   }
   .map-layers-panel {
     max-height: 42vh;

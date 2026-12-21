@@ -39,6 +39,13 @@ assert.doesNotMatch(
 );
 
 const mounting = sandbox.slice(sandbox.indexOf("onMount("), sandbox.indexOf("</script>"));
+const startup = between(mounting, "const mount = async () => {", "await mountWithPlan(");
+assert.doesNotMatch(startup, /requestAnimationFrame/, "a hidden window can restore Writing without a paint");
+assert.match(
+  startup,
+  /await tick\(\);[\s\S]*await mountReleased\(\);[\s\S]*currentBounds\(\)/,
+  "the DOM and tab identity settle before measuring the mount",
+);
 assert.match(mounting, /observePositionSources\(observer\)/, "onMount observes position sources");
 assert.match(
   mounting,
@@ -59,24 +66,38 @@ assert.ok(
   scheduling.indexOf("key === lastBoundsKey") < scheduling.indexOf("resizePluginWebview"),
   "the unchanged check runs before resizePluginWebview",
 );
+assert.match(
+  sandbox,
+  /createWebviewVisibility\(\s*syncBounds,[\s\S]*project\.setPluginWebviewVisible/,
+  "folded children get their restored bounds before showing",
+);
+assert.match(scheduling, /visibility\.resize\(\)/, "hidden children keep their last bounds");
+assert.match(
+  scheduling,
+  /await project\.resizePluginWebview\(pluginId, instanceId, bounds\);\s*lastBoundsKey = key;/,
+  "bounds are recorded only after IPC succeeds",
+);
+assert.match(mounting, /visibility.dispose\(\)/);
 assert.match(mounting, /lastBoundsKey = boundsKey\(bounds\);/, "the bounds sent on mount are recorded");
 assert.match(mounting, /lastBoundsKey = null;/, "a mount starts with no bounds recorded");
 
 const shell = await read("src/routes/+page.svelte");
+const locationView = await read("src/lib/location/LocationView.svelte");
+const store = await read("src/lib/location/location-store.svelte.ts");
+const projections = await read("src/lib/location/projection-sandboxes.ts");
 for (const pluginId of ["daena.lore", "daena.timeline"]) {
-  assert.match(shell, new RegExp(`pluginId: "${pluginId.replace(".", "\\.")}"`), `${pluginId} is a projection sandbox`);
+  assert.match(
+    projections,
+    new RegExp(`pluginId: "${pluginId.replace(".", "\\.")}"`),
+    `${pluginId} is a projection sandbox`,
+  );
 }
-const projectionKey = between(shell, "function projectionSandboxKey()", "/** True while");
+const projectionKey = between(store, "projectionSandboxKey(): ProjectionSandboxKey", "/** True while");
 assert.match(projectionKey, /sandboxView\.renderer !== "webview"/, "projection sandboxes are sandboxView webviews");
-const opener = between(shell, "async function openProjection()", "\n}\n");
+const opener = between(store, "async openProjection()", "\n  }\n");
 assert.match(opener, /renderer: "webview"/, "openProjection opens the projection as a webview sandbox view");
-const embedded = between(shell, "const embeddedPluginWebviewIds", "async function setPluginWebviewVisibleQuietly");
-assert.match(
-  embedded,
-  /sandboxView\?\.renderer === "webview"\) ids\.add\(sandboxView\.plugin\.id\)/,
-  "the open sandbox view's plugin, which is a projection while one is open, is in the hidden set",
-);
-
+const embedded = between(shell, "function shownWebviewFor", "function webviewVisibleFor");
+assert.match(embedded, /sandboxView\?\.renderer === "webview"[\s\S]*pluginId: store\.sandboxView\.plugin\.id/);
 assert.match(sandbox, /instanceId: string/, "SandboxView requires instanceId");
 assert.match(sandbox, /resizePluginWebview\(pluginId, instanceId, bounds\)/);
 assert.match(sandbox, /unmountPluginWebview\(mountedPluginId, mountedInstanceId\)/);
@@ -104,37 +125,22 @@ const mapsState = listener(
   "listen<{ mapEntityId: string; status: string; detail: unknown; instanceId?: unknown }>(",
   "let unlistenMapsSelection",
 );
-assert.ok(
-  mapsState.indexOf("foreignWebviewInstance(event.payload)") <
-    mapsState.indexOf("const { mapEntityId, status, detail }"),
-  "maps-state reads instanceId before it uses the payload",
-);
+assert.match(mapsState, /forWebview\(shownWebviews, "daena.maps", event.payload\)\?\.handleMapsState/);
 const mapsSelection = listener(
   shell,
   'listen<{ mapEntityId: string; anchor: unknown; instanceId?: unknown }>("maps-selection"',
   "let unlistenLanguageState",
 );
-assert.ok(
-  mapsSelection.indexOf("foreignWebviewInstance(event.payload)") < mapsSelection.indexOf("event.payload.mapEntityId"),
-  "maps-selection reads instanceId before it uses the payload",
-);
-const languageState = listener(shell, 'listen<unknown>("language-state"', "let unlistenShellShortcut");
-assert.ok(
-  languageState.indexOf("foreignWebviewInstance(event.payload)") < languageState.indexOf("parseLanguageStateEvent"),
-  "language-state reads instanceId before the parser",
-);
-const writingState = listener(shell, 'listen<unknown>("writing-state"', "return () => {");
-assert.ok(
-  writingState.indexOf("foreignWebviewInstance(event.payload)") < writingState.indexOf("parseWritingStateEvent"),
-  "writing-state reads instanceId before the parser",
-);
-assert.match(
-  shell,
-  /function foreignWebviewInstance[\s\S]*instanceId !== shownWebviewInstance/,
-  "a string instanceId for another tab is dropped; null is not",
-);
+assert.match(mapsSelection, /forWebview\(shownWebviews, "daena.maps", event.payload\)\?\.handleMapsSelection/);
+for (const name of ["language", "writing"]) {
+  const state = listener(shell, 'listen<WebviewStatePayload>("' + name + '-state"', ".then((cleanup)");
+  const route = state.indexOf(
+    "locations.forWebview(shownWebviews, " + name.toUpperCase() + "_PLUGIN_ID, event.payload)",
+  );
+  assert.ok(route >= 0 && route < state.indexOf("const message = parse"), name + " routes before parsing");
+}
 assert.equal(
-  (shell.match(/\{#key shownWebviewInstance\}/g) ?? []).length,
+  (locationView.match(/\{#key shownWebviewInstance\}/g) ?? []).length,
   4,
   "each embedded view remounts on the tab id",
 );
@@ -143,11 +149,11 @@ assert.equal(
 // restore to finish, so a view that is about to be replaced never creates a webview for the wrong tab.
 assert.match(sandbox, /holdMount\?: boolean/, "SandboxView takes holdMount");
 assert.ok(
-  sandbox.indexOf("await mountReleased();") < sandbox.indexOf("await project.unmountPluginWebview(mountedPluginId"),
+  sandbox.indexOf("await mountReleased();") < sandbox.indexOf("await mountWithPlan("),
   "the mount waits for holdMount before it touches the webview",
 );
 assert.equal(
-  shell.match(/holdMount=\{shellNavigationBusy\}/g)?.length,
+  locationView.match(/holdMount=\{shellNavigationBusy\}/g)?.length,
   4,
   "each embedded view holds its mount while a tab switch restores",
 );

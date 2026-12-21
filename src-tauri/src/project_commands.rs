@@ -42,11 +42,88 @@ pub(super) async fn project_set_theme_pack(
 pub(super) async fn project_set_ai_enabled(
     state: tauri::State<'_, SharedCore>,
     enabled: bool,
+    ai_runtime: tauri::State<'_, ai::SharedAiRuntime>,
 ) -> Result<ProjectInfo, String> {
+    let runtime = ai_runtime.inner().clone();
     with_core(state, move |core| {
-        core.project(trusted_shell())?.set_ai_enabled(enabled)
+        let info = core.project(trusted_shell())?.set_ai_enabled(enabled)?;
+        if !enabled {
+            ai::cancel_project_work(&runtime);
+        }
+        Ok(info)
     })
     .await
+}
+
+#[tauri::command]
+pub(super) async fn project_review_checkpoint(
+    state: tauri::State<'_, SharedCore>,
+) -> Result<daena_core::CheckpointReview, String> {
+    with_core(state, |core| {
+        core.project(trusted_shell())?.review_checkpoint()
+    })
+    .await
+}
+
+#[tauri::command]
+pub(super) async fn project_resolve_checkpoint(
+    state: tauri::State<'_, SharedCore>,
+    plugins: tauri::State<'_, SharedPluginHost>,
+    jobs: tauri::State<'_, SharedPhysicalJobs>,
+    ai_runtime: tauri::State<'_, ai::SharedAiRuntime>,
+    token: String,
+    choice: daena_core::CheckpointChoice,
+) -> Result<(String, Option<String>), String> {
+    let shared = state.inner().clone();
+    let external = matches!(choice, daena_core::CheckpointChoice::External);
+    if external {
+        cancel_physical_jobs(jobs.inner())?;
+        cancel_external_import_jobs()?;
+    }
+    let session = current_session(&shared)?;
+    let path = with_core(state, move |core| {
+        session
+            .read_pool
+            .lock()
+            .map_err(|_| CoreError::Conflict("read connection pool poisoned".into()))?
+            .clear();
+        core.project_mut(trusted_shell())?
+            .resolve_checkpoint(&token, choice)
+    })
+    .await?;
+    // A failed module refresh after a successful swap must not leave
+    // the shell editing the previous epoch.
+    let mut warning = None;
+    if external {
+        warning = begin_current_physical_session(jobs.inner(), &shared).err();
+        if let Err(error) =
+            sync_project_usage_and_wait(shared.clone(), plugins.inner().clone()).await
+        {
+            warning = Some(error);
+        }
+        schedule_ai_index_refresh(&shared, ai_runtime.inner());
+    }
+    Ok((path, warning))
+}
+
+#[tauri::command]
+pub(super) async fn project_recover_portable_copy(
+    plugins: tauri::State<'_, SharedPluginHost>,
+    path: String,
+) -> Result<String, String> {
+    let records = {
+        let host = plugins
+            .lock()
+            .map_err(|_| "plugin host lock poisoned".to_owned())?;
+        super::broker::project_record_collections(&host)
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        ProjectStore::recover_portable_copy(std::path::Path::new(&path), &records)
+            .map(|copy| copy.to_string_lossy().into_owned())
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -308,7 +385,9 @@ pub(super) async fn project_open_memory(
     flush_project_checkpoint(state.clone(), "project lifecycle transition").await?;
     let core = state.inner().clone();
     let plugins = plugins.inner().clone();
+    let requests = ai_runtime.inner().clone();
     let result = with_core(state, move |core| {
+        ai::cancel_project_work(&requests);
         core.open_memory_without_flush(trusted_shell())?;
         let project = core.project_mut(trusted_shell())?;
         let host = plugins
@@ -344,7 +423,9 @@ pub(super) async fn project_open_default(
     let ai_runtime = ai_runtime.inner().clone();
     let sync_plugins = plugins.clone();
     flush_project_checkpoint(state.clone(), "project lifecycle transition").await?;
+    let requests = ai_runtime.clone();
     let result = with_core(state, move |core| {
+        ai::cancel_project_work(&requests);
         std::fs::create_dir_all(&directory).map_err(|error| CoreError::Io {
             operation: "create app data directory",
             source: error,
@@ -359,20 +440,14 @@ pub(super) async fn project_open_default(
         let host = plugins
             .lock()
             .map_err(|_| CoreError::Conflict("plugin host lock poisoned".into()))?;
-        let records = super::broker::project_record_collections(&host);
-        core.open_directory_without_flush_with_project_records(
-            trusted_shell(),
-            project_directory,
-            &records,
-        )?;
+        open_project_directory(core, &host, project_directory)?;
         Ok(())
     })
     .await;
     if result.is_ok() {
         begin_current_physical_session(jobs.inner(), &core)?;
         sync_project_usage_and_wait(core.clone(), sync_plugins).await?;
-        flush_project_checkpoint_for_shared_core(core.clone(), "project startup synchronization")
-            .await?;
+        startup_checkpoint(core.clone()).await?;
         schedule_ai_index_refresh(&core, &ai_runtime);
         start_project_watcher(&app, &core, watcher.inner())?;
     }
@@ -532,7 +607,7 @@ pub(super) async fn project_save_document(
     with_core(state, move |core| {
         core.project(trusted_shell())?.save_document_with_options(
             input,
-            expected_revision.as_deref(),
+            Some(expected_revision.as_deref().unwrap_or_default()),
             request_id.as_deref(),
         )
     })
@@ -545,13 +620,25 @@ pub(super) async fn project_save_entry(
     input: SaveEntry,
     expected_revision: Option<String>,
     request_id: Option<String>,
-) -> Result<(), String> {
+) -> Result<daena_core::SavedEntry, String> {
     with_core(state, move |core| {
         core.project(trusted_shell())?.save_entry_with_options(
             input,
-            expected_revision.as_deref(),
+            Some(expected_revision.as_deref().unwrap_or_default()),
             request_id.as_deref(),
         )
+    })
+    .await
+}
+
+#[tauri::command]
+pub(super) async fn project_entry_save_receipt(
+    state: tauri::State<'_, SharedCore>,
+    request_id: String,
+) -> Result<Option<daena_core::SavedEntry>, String> {
+    with_core(state, move |core| {
+        core.project(trusted_shell())?
+            .entry_save_receipt(&request_id)
     })
     .await
 }
@@ -633,8 +720,11 @@ pub(super) async fn project_list_relationships(
 pub(super) async fn project_list_map_locations(
     state: tauri::State<'_, SharedCore>,
     entity_id: String,
-) -> Result<Vec<daena_core::maps::LocationReference>, String> {
-    with_read_project(state, move |project| project.map_locations(entity_id)).await
+) -> Result<Vec<serde_json::Value>, String> {
+    with_read_project(state, move |project| {
+        project.map_location_details(entity_id)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -837,6 +927,50 @@ pub(super) async fn project_duplicate_map_raster_asset(
 }
 
 #[tauri::command]
+pub(super) async fn project_canvas_maps(
+    state: tauri::State<'_, SharedCore>,
+) -> Result<Vec<daena_core::maps::canvas::MapSummary>, String> {
+    with_read_project(state, |project| project.canvas_maps()).await
+}
+
+#[tauri::command]
+pub(super) async fn project_preview_canvas_file(
+    state: tauri::State<'_, SharedCore>,
+    source_path: String,
+) -> Result<serde_json::Value, String> {
+    with_read_project(state, move |_| {
+        daena_core::maps::canvas::preview_file(std::path::Path::new(&source_path))
+    })
+    .await
+}
+
+#[tauri::command]
+pub(super) async fn project_validate_canvas_vectors(
+    state: tauri::State<'_, SharedCore>,
+    descriptor: serde_json::Value,
+    layers: serde_json::Value,
+    collection: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    with_read_project(state, move |_| {
+        daena_core::maps::canvas::validate_vectors(descriptor, layers, collection)
+    })
+    .await
+}
+
+#[tauri::command]
+pub(super) async fn project_save_map_canvas(
+    state: tauri::State<'_, SharedCore>,
+    input: daena_core::maps::canvas::Save,
+    request_id: String,
+) -> Result<FieldValue, String> {
+    with_core(state, move |core| {
+        core.project(trusted_shell())?
+            .save_map_canvas(input, Some(&request_id))
+    })
+    .await
+}
+
+#[tauri::command]
 pub(super) async fn project_import_vector_map_file(
     state: tauri::State<'_, SharedCore>,
     source_path: String,
@@ -918,10 +1052,11 @@ pub(super) async fn project_apply_map_edit(
     expected_layers_revision: String,
     expected_source_revision: String,
     link_mutations: Option<Vec<daena_core::MapLinkMutation>>,
+    images: Option<Vec<daena_core::maps::canvas::Image>>,
     request_id: Option<String>,
 ) -> Result<daena_core::MapEditApply, String> {
     with_core(state, move |core| {
-        core.project(trusted_shell())?.apply_map_edit(
+        core.project(trusted_shell())?.apply_map_edit_with_images(
             map_entity_id,
             descriptor,
             layers,
@@ -931,6 +1066,7 @@ pub(super) async fn project_apply_map_edit(
             &expected_layers_revision,
             &expected_source_revision,
             link_mutations.unwrap_or_default(),
+            images.unwrap_or_default(),
             request_id.as_deref(),
         )
     })
@@ -1256,19 +1392,18 @@ pub(super) async fn project_query_map_locations(
     .await
 }
 
-pub(super) fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), String> {
-    fs::create_dir_all(dst).map_err(|error| error.to_string())?;
-    for entry in fs::read_dir(src).map_err(|error| error.to_string())? {
-        let entry = entry.map_err(|error| error.to_string())?;
-        let src_path = entry.path();
-        let dst_path = dst.join(entry.file_name());
-        if src_path.is_dir() {
-            copy_dir_recursive(&src_path, &dst_path)?;
-        } else {
-            fs::copy(&src_path, &dst_path).map_err(|error| error.to_string())?;
-        }
+async fn backup_directory(app: tauri::AppHandle) -> Result<PathBuf, String> {
+    let fallback = app
+        .path()
+        .app_data_dir()
+        .map_err(|error| error.to_string())?;
+    let folder = tokio::task::spawn_blocking(move || app.dialog().file().blocking_pick_folder())
+        .await
+        .map_err(|error| error.to_string())?;
+    match folder {
+        Some(folder) => folder.into_path().map_err(|error| error.to_string()),
+        None => Ok(fallback),
     }
-    Ok(())
 }
 
 #[tauri::command]
@@ -1276,30 +1411,11 @@ pub(super) async fn project_backup(
     app: tauri::AppHandle,
     state: tauri::State<'_, SharedCore>,
 ) -> Result<String, String> {
-    let directory = app
-        .path()
-        .app_data_dir()
-        .map_err(|error| error.to_string())?;
-    flush_project_checkpoint(state.clone(), "portable backup").await?;
-    let backup_path = with_read_project(state, move |project| {
-        project.portable_backup_after_checkpoint(directory)
+    let directory = backup_directory(app).await?;
+    with_core(state, move |core| {
+        core.project(trusted_shell())?.portable_backup_to(directory)
     })
-    .await?;
-    let backup_path_buf = PathBuf::from(&backup_path);
-    let app_handle = app.clone();
-    let folder =
-        tokio::task::spawn_blocking(move || app_handle.dialog().file().blocking_pick_folder())
-            .await
-            .map_err(|error| error.to_string())?;
-    if let Some(folder) = folder {
-        let folder_path = folder.into_path().map_err(|error| error.to_string())?;
-        if let Some(file_name) = backup_path_buf.file_name() {
-            let dest = folder_path.join(file_name);
-            copy_dir_recursive(&backup_path_buf, &dest)?;
-            return Ok(dest.to_string_lossy().into_owned());
-        }
-    }
-    Ok(backup_path)
+    .await
 }
 
 #[tauri::command]
@@ -1343,42 +1459,53 @@ pub(super) async fn project_recovery_backup(
     app: tauri::AppHandle,
     state: tauri::State<'_, SharedCore>,
 ) -> Result<String, String> {
-    let directory = app
-        .path()
-        .app_data_dir()
-        .map_err(|error| error.to_string())?;
-    let backup_path = with_core(state, move |core| {
+    let directory = backup_directory(app).await?;
+    with_core(state, move |core| {
         core.project_mut(trusted_shell())?
             .recovery_backup_to(directory)
     })
-    .await?;
-    let backup_path_buf = PathBuf::from(&backup_path);
-    let app_handle = app.clone();
-    let folder =
-        tokio::task::spawn_blocking(move || app_handle.dialog().file().blocking_pick_folder())
-            .await
-            .map_err(|error| error.to_string())?;
-    if let Some(folder) = folder {
-        let folder_path = folder.into_path().map_err(|error| error.to_string())?;
-        if let Some(file_name) = backup_path_buf.file_name() {
-            let dest = folder_path.join(file_name);
-            copy_dir_recursive(&backup_path_buf, &dest)?;
-            return Ok(dest.to_string_lossy().into_owned());
-        }
-    }
-    Ok(backup_path)
+    .await
+}
+
+#[tauri::command]
+pub(super) async fn project_restore_recovery_copy(
+    state: tauri::State<'_, SharedCore>,
+    path: String,
+) -> Result<String, String> {
+    with_core(state, move |core| {
+        core.project(trusted_shell())?.restore_recovery_copy(path)
+    })
+    .await
 }
 
 #[tauri::command]
 pub(super) async fn project_restore_recovery_backup(
     state: tauri::State<'_, SharedCore>,
+    plugins: tauri::State<'_, SharedPluginHost>,
+    jobs: tauri::State<'_, SharedPhysicalJobs>,
+    ai_runtime: tauri::State<'_, ai::SharedAiRuntime>,
     path: String,
-) -> Result<(), String> {
+) -> Result<Option<String>, String> {
+    let shared = state.inner().clone();
+    cancel_physical_jobs(jobs.inner())?;
+    cancel_external_import_jobs()?;
+    let session = current_session(&shared)?;
     with_core(state, move |core| {
+        session
+            .read_pool
+            .lock()
+            .map_err(|_| CoreError::Conflict("read connection pool poisoned".into()))?
+            .clear();
         core.project_mut(trusted_shell())?
             .restore_recovery_backup(path)
     })
-    .await
+    .await?;
+    let mut warning = begin_current_physical_session(jobs.inner(), &shared).err();
+    if let Err(error) = sync_project_usage_and_wait(shared.clone(), plugins.inner().clone()).await {
+        warning = Some(error);
+    }
+    schedule_ai_index_refresh(&shared, ai_runtime.inner());
+    Ok(warning)
 }
 
 #[tauri::command]
@@ -1474,8 +1601,6 @@ pub(super) fn close_project_for_app(
     cancel_physical_jobs(jobs)?;
     cancel_external_import_jobs()?;
     cancel_image_generation_jobs(image_jobs)?;
-    stop_project_watcher(watcher)?;
-    flush_checkpoint_for_shared_core(core, "project lifecycle transition")?;
     let session = current_session(core)?;
     let mut service = session
         .core
@@ -1484,14 +1609,22 @@ pub(super) fn close_project_for_app(
     let Some(project_id) = service.info().map(|info| info.root) else {
         return Ok(());
     };
+    // Hold the writer through teardown. No edit can commit between the
+    // final barrier and releasing the project.
     service
-        .close_without_flush(trusted_shell())
+        .project(trusted_shell())
+        .and_then(|project| project.flush_checkpoint("project lifecycle transition"))
         .map_err(|error| error.to_string())?;
-    ai::detach_project_index(ai_runtime);
     let plugin_ids = {
         let mut host = plugins
             .lock()
             .map_err(|_| "plugin host lock poisoned".to_string())?;
+        stop_project_watcher(watcher)?;
+        service
+            .close_without_flush(trusted_shell())
+            .map_err(|error| error.to_string())?;
+        ai::cancel_project_work(ai_runtime);
+        ai::detach_project_index(ai_runtime);
         for request_id in host.ai_request_ids_for(&project_id, None) {
             let _ = ai::cancel_ai_request(ai_runtime, &request_id);
             let _ = ai::remove_ai_citations(ai_runtime, &request_id);

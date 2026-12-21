@@ -1,0 +1,14 @@
+{
+  "starLuminosityPpm": [50000, 20000000],
+  "starMassPpm": [100000, 5000000],
+  "semiMajorAxisMilliAu": [100000, 20000000],
+  "eccentricityPpm": [0, 600000],
+  "axialTiltMilliDeg": [0, 90000],
+  "rotationPeriodSeconds": [7200, 7776000],
+  "retainedHeatCentiC": [-2600, 5000],
+  "bondAlbedoPpm": [50000, 800000],
+  "meanDensityKgM3": [1000, 12000],
+  "surfacePressurePa": [20000, 300000],
+  "oceanSalinityMgKg": [0, 42000],
+  "radiusMetres": [1000000, 20000000]
+}

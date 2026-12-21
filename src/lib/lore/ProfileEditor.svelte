@@ -2,88 +2,64 @@
 import { nativeErrorText } from "$lib/i18n/native-errors.ts";
 import { profileKindCopy, profileComponentCopy, presetCopy } from "../i18n/profile-copy.ts";
 import { ui } from "$lib/i18n/ui";
-import type { Component } from "svelte";
-import type { ModuleManifest } from "../../../packages/module-api/src/index";
-import { Check, Dices, Minus, Plus, Rocket, Sparkles, UserRound, X } from "@lucide/svelte";
 import { tick, untrack } from "svelte";
-import { confirmDialog } from "$lib/dialogs.svelte";
+import { X } from "@lucide/svelte";
+import { confirmDialog, saveDiscardDialog } from "$lib/dialogs.svelte";
 import { buildModuleContext } from "$lib/modules/context";
 import { trapModalTab } from "$lib/shell/modalFocus";
-import loreManifestJson from "../../../packages/modules/lore/manifest.json";
-import timelineManifestJson from "../../../packages/modules/timeline/manifest.json";
+import { formatCalendarDate, GREGORIAN_CALENDAR_ID, parseCalendarDate, type CalendarDate } from "$lib/date";
+import * as calendarCache from "$lib/chronology/calendarCache";
+import DateEditor from "$lib/date/DateEditor.svelte";
+import AsyncEntityPicker from "$lib/entity-lifecycle/AsyncEntityPicker.svelte";
+import type { AsyncEntitySearchFn } from "$lib/entity-lifecycle/asyncEntityQuery.ts";
+import type { ModuleManifest } from "../../../packages/module-api/src/index";
+import loreManifest from "../../../packages/modules/lore/manifest.json";
+import timelineManifest from "../../../packages/modules/timeline/manifest.json";
+import { loadProfileDefaults, saveProfileDefault, type ProfileDefaults } from "./profileDefaults.ts";
+import ProfileSetup from "./ProfileSetup.svelte";
+import ProfileCard from "./ProfileCard.svelte";
+import ProfileChangeForm from "./ProfileChangeForm.svelte";
+import ProfileValueEditor from "./ProfileValueEditor.svelte";
+import ProfileDefinitionEditor from "./ProfileDefinitionEditor.svelte";
+import ProfileAncestry from "./ProfileAncestry.svelte";
+import ProfilePresetManager, { type ProfileEntityTypeOption } from "./ProfilePresetManager.svelte";
+import { allocationRemaining, profileValidationErrors, type ProfileDocument } from "./profile.ts";
+import { definitionErrors } from "./profileDefinitions.ts";
 import {
-  allocationRemaining,
-  allocationSpent,
-  cloneProfileData,
-  emptyProfile,
-  evaluateProfile,
-  formatProfileValue,
-  profileValidationErrors,
-  withDerivedDependencies,
-  type ProfileComponent,
-  type ProfileDocument,
-} from "./profile.ts";
-import {
-  applyDndAncestry,
-  dndAncestriesByLineage,
-  matchingDndAncestry,
-  defaultProfilePresetId,
   ensureBundledProfilePresets,
-  groupProfilePresets,
   loadProfilePresets,
-  profileForPresetSelection,
-  profilePresetComponentPreview,
+  hasDndAncestryField,
+  matchingDndAncestry,
   profilePresetLabel,
   type LoadedProfilePreset,
 } from "./profilePresets.ts";
-import { CUSTOM_PRESET_ID, isDndPresetOrigin, type LegacyPresetOrigin } from "./profilePresetSeed.ts";
-import ProfilePresetManager, { type ProfileEntityTypeOption } from "./ProfilePresetManager.svelte";
-import { compareCalendarDates, formatCalendarDate, GREGORIAN_CALENDAR_ID, parseCalendarDate } from "$lib/date";
-import * as calendarCache from "$lib/chronology/calendarCache";
-import DateEditor from "$lib/date/DateEditor.svelte";
 import {
+  beginProfileEdit,
+  editDirty,
+  editPatches,
+  profileAt,
+  profileSequence,
+  transitions,
+  unlinkedChangeAt,
+  valuePatches,
+  type ProfileEdit,
+  type StoredProfileChange,
+} from "./profileHistory.ts";
+import {
+  assertProfileCurrent,
+  commitProfileEdit,
   createProfile,
   deleteProfile,
-  deleteProfileChange,
-  loadProfile,
-  loadProfileChanges,
+  loadProfileTimeline,
   PROFILE_CHANGED_EVENT,
   PROFILE_TIMELINE_EVENT,
+  removeProfileEntry,
   resolveEventDates,
-  unlinkEventProfileChange,
   saveProfile,
-  saveProfileValues,
+  unlinkEventProfileChange,
+  updateProfileChange,
   type StoredProfile,
 } from "./profileStore";
-import { effectiveChangeDate, foldProfile, type StoredProfileChange } from "./profileHistory";
-
-const PRESET_ICONS: Record<LegacyPresetOrigin, Component> = {
-  custom: UserRound,
-  dnd: Dices,
-  fantasy: Sparkles,
-  scifi: Rocket,
-};
-
-const SHORT_NAMES: Record<string, string> = {
-  Strength: "STR",
-  Dexterity: "DEX",
-  Constitution: "CON",
-  Intelligence: "INT",
-  Wisdom: "WIS",
-  Charisma: "CHA",
-  Agility: "AGI",
-  Endurance: "END",
-  Willpower: "WIL",
-  Perception: "PER",
-  Presence: "PRE",
-  Magic: "MAG",
-  Awareness: "AWA",
-  "Technical Aptitude": "TEC",
-};
-
-type SheetLayout = "identity" | "abilities" | "stats" | "vitals" | "chips" | "skills" | "ranks" | "fields";
-type SheetSection = { id: string; title: string; layout: SheetLayout; items: ProfileComponent[] };
-type SheetTab = { id: string; label: string; sections: SheetSection[] };
 
 let {
   projectId,
@@ -92,6 +68,7 @@ let {
   entityType = null,
   entityTypeOptions = [],
   open = $bindable(false),
+  search,
 }: {
   projectId: string;
   entityId: string;
@@ -99,1038 +76,678 @@ let {
   entityType?: string | null;
   entityTypeOptions?: ProfileEntityTypeOption[];
   open?: boolean;
+  search?: AsyncEntitySearchFn;
 } = $props();
-
-const context = $derived(buildModuleContext(loreManifestJson as unknown as ModuleManifest, projectId));
-const timeline = $derived(buildModuleContext(timelineManifestJson as unknown as ModuleManifest, projectId));
-
-let stored = $state<StoredProfile | null>(null);
-let changes = $state<StoredProfileChange[]>([]);
-let eventDates = $state<Map<string, unknown>>(new Map());
-let draft = $state<ProfileDocument>(emptyProfile());
-let historyDate = $state<unknown>(null);
-let historyDateOpen = $state(false);
-let historyReason = $state("");
-let historyCalendarId = $state(GREGORIAN_CALENDAR_ID);
-let loading = $state(true);
-let creating = $state(false);
-let removing = $state(false);
+const context = $derived(buildModuleContext(loreManifest as unknown as ModuleManifest, projectId));
+const timeline = $derived(buildModuleContext(timelineManifest as unknown as ModuleManifest, projectId));
+let stored = $state.raw<StoredProfile | null>(null);
+let changes = $state.raw<StoredProfileChange[]>([]);
+let dates = $state.raw(new Map<string, unknown>());
+let names = $state.raw(new Map<string, string>());
+let presets = $state.raw<LoadedProfilePreset[]>([]);
+let preferences = $state.raw<ProfileDefaults | null>(null);
+let setup = $state<ProfileSetup>();
+let manager = $state<"save" | "manage" | null>(null);
+let dialog = $state<HTMLElement>();
+let body = $state<HTMLElement>();
 let error = $state("");
-let presets = $state<LoadedProfilePreset[]>([]);
-let presetManager = $state<"manage" | "save" | null>(null);
-let selectedPreset = $state(CUSTOM_PRESET_ID);
-let presetChosen = false;
-const presetGroups = $derived(groupProfilePresets(presets, entityType));
-const selectedPresetPreview = $derived.by(() => {
-  const document = presets.find((preset) => preset.id === selectedPreset)?.document;
-  return document ? profilePresetComponentPreview(document) : [];
-});
-let activeTab = $state("scores");
-let writeChain = Promise.resolve();
-let persistGeneration = 0;
-let dialogEl = $state<HTMLElement | null>(null);
-let sheetEl = $state<HTMLElement | null>(null);
-const historyRows = $derived(
-  [...changes]
-    .map((change) => ({
-      change,
-      date: effectiveChangeDate(change.value, eventDates),
-    }))
-    .sort((left, right) => {
-      if (!left.date && !right.date) return left.change.createdAt.localeCompare(right.change.createdAt);
-      if (!left.date) return 1;
-      if (!right.date) return -1;
-      return (
-        compareCalendarDates(left.date, right.date) ||
-        left.change.createdAt.localeCompare(right.change.createdAt) ||
-        left.change.id.localeCompare(right.change.id)
-      );
-    }),
+let busy = $state(false),
+  loading = $state(true),
+  external = $state(false);
+let view = $state<"Latest" | "Starting values" | "As of">("Latest");
+let tab = $state<"Overview" | "Values" | "History">("Overview");
+let date = $state<CalendarDate | null>(null);
+let priorView: { date: CalendarDate | null; calendar: string } | null = null;
+let calendar = $state(GREGORIAN_CALENDAR_ID);
+let invalid = $state(false);
+let mode = $state<"read" | "choose" | "starting" | "change" | "remove" | "customize">("read");
+let edit = $state.raw<ProfileEdit | null>(null);
+let draft = $state.raw<ProfileDocument | null>(null);
+let generation = 0,
+  request = 0;
+const snapshot = $derived(stored?.value);
+const sequence = $derived(snapshot ? profileSequence(snapshot, changes, dates) : []);
+const skipped = $derived(changes.filter((c) => !sequence.some((row) => row.change.id === c.id)));
+let initialField = $state<string>();
+function customize(field?: string) {
+  if (!snapshot || busy) return;
+  initialField = field;
+  draft = snapshot;
+  mode = "customize";
+  if (body) body.scrollTop = 0;
+}
+const cutoff = $derived(view === "Latest" ? undefined : view === "Starting values" ? null : date);
+const current = $derived(
+  !snapshot || (view === "As of" && (!date || invalid)) ? null : profileAt(snapshot, sequence, cutoff),
 );
-const remaining = $derived(allocationRemaining(draft));
-const evaluated = $derived(evaluateProfile(draft));
-const spent = $derived(allocationSpent(draft));
-const pool = $derived(draft.allocation?.pool);
-const spentRatio = $derived(pool && pool > 0 ? Math.min(1, spent / pool) : 0);
-const overBudget = $derived(remaining !== null && remaining < 0);
-const modifierFor = $derived.by(() => {
-  const map = new Map<string, ProfileComponent>();
-  for (const component of draft.components) {
-    if (component.kind !== "derived") continue;
-    const deps = component.dependencies ?? [];
-    if (deps.length !== 1) continue;
-    const source = draft.components.find((candidate) => candidate.id === deps[0] && candidate.kind === "attribute");
-    if (source) map.set(source.id, component);
-  }
-  return map;
-});
-const pairedIds = $derived(new Set([...modifierFor.values()].map((component) => component.id)));
-const tabs = $derived.by(() => {
-  const unused = draft.components.filter((component) => !pairedIds.has(component.id));
-  const of = (kind: ProfileComponent["kind"]) => unused.filter((component) => component.kind === kind);
-  const attributes = of("attribute");
-  const abilities = attributes.filter(
-    (component) => modifierFor.has(component.id) || (component.min !== undefined && component.max !== undefined),
-  );
-  const stats = attributes.filter((component) => !abilities.includes(component));
-  const resources = of("resource");
-  const vitals = resources.length <= 2 ? resources : [];
-  const restResources = resources.length > 2 ? resources : [];
-  const built: SheetTab[] = [];
-  const scores: SheetSection[] = (
-    [
-      { id: "identity", title: $ui("Identity"), layout: "identity", items: of("tag") },
-      { id: "abilities", title: $ui("Abilities"), layout: "abilities", items: abilities },
-      { id: "stats", title: $ui("Combat"), layout: "stats", items: stats },
-      { id: "vitals", title: $ui("Vitals"), layout: "vitals", items: vitals },
-      { id: "conditions", title: $ui("Flags"), layout: "chips", items: of("condition") },
-    ] satisfies SheetSection[]
-  ).filter((section) => section.items.length > 0);
-  if (scores.length) built.push({ id: "scores", label: $ui("Scores"), sections: scores });
-  const extra: [string, string, SheetLayout, ProfileComponent[]][] = [
-    ["skills", "Skills", "skills", of("skill")],
-    ["proficiencies", "Proficiencies", "ranks", of("proficiency")],
-    ["resources", "Resources", "vitals", restResources],
-    ["traits", "Traits", "fields", of("trait")],
-    ["derived", "Derived", "fields", of("derived")],
-  ];
-  for (const [id, label, layout, items] of extra) {
-    if (!items.length) continue;
-    const title = $ui(label);
-    built.push({ id, label: title, sections: [{ id, title, layout, items }] });
-  }
-  return built;
-});
-const currentTab = $derived(tabs.find((tab) => tab.id === activeTab) ?? tabs[0]);
-const preview = $derived(
-  draft.components
-    .filter(
-      (component) =>
-        modifierFor.has(component.id) && component.value.type === "number" && component.value.value != null,
-    )
-    .slice(0, 4)
-    .map(
-      (component) => `${shortName(profileComponentCopy(draft.presetOrigin, component.id, component.name))} ${component.value.type === "number" ? component.value.value : ""}`,
-    )
-    .join(" · "),
+const dirty = $derived(
+  edit ? editDirty(edit) : draft && snapshot ? JSON.stringify(draft) !== JSON.stringify(snapshot) : false,
+);
+const count = $derived(edit ? valuePatches(edit.original, edit.draft).length : 0);
+const problems = $derived(
+  edit && mode === "change"
+    ? profileValidationErrors(edit.draft)
+    : draft
+      ? mode === "customize"
+        ? definitionErrors(draft, snapshot, changes)
+        : profileValidationErrors(draft)
+      : [],
+);
+const editing = $derived(edit !== null || draft !== null);
+const locked = $derived(changes.length > 0);
+const saveLabel = $derived(
+  mode === "customize"
+    ? $ui("Save this Profile")
+    : mode === "starting"
+      ? $ui("Save starting values")
+      : mode === "remove" || (edit?.target && count && !editPatches(edit).length)
+        ? $ui("Confirm removal")
+        : edit?.target && !count
+          ? $ui("Save reason")
+          : count === 1
+            ? $ui("Save {0} change", count)
+            : $ui("Save {0} changes", count),
 );
 
+function label(d: CalendarDate) {
+  return formatCalendarDate(d) + " · " + d.calendar;
+}
+function message(e: unknown) {
+  return e instanceof Error ? e.message : String(e);
+}
+function reset() {
+  priorView = null;
+  edit = null;
+  draft = null;
+  mode = "read";
+  error = "";
+  invalid = false;
+  if (body) body.scrollTop = 0;
+}
+function showDate(next: CalendarDate | null) {
+  date = next;
+  invalid = false;
+  if (next) calendar = next.calendar;
+}
+function startAt(next: CalendarDate | null) {
+  view = "As of";
+  showDate(next);
+}
+
+async function refresh(initial = false) {
+  const owner = entityId,
+    ctx = context,
+    ticket = ++request;
+  try {
+    if (initial) await ensureBundledProfilePresets(ctx);
+    const [{ profile, changes: rows, names: titles, dates: live }, library] = await Promise.all([
+      loadProfileTimeline(ctx, owner),
+      loadProfilePresets(ctx),
+    ]);
+    if (ticket !== request) return;
+    if (editing) {
+      external = true;
+      return;
+    }
+    stored = profile;
+    presets = library;
+    changes = rows;
+    dates = live;
+    names = titles;
+    external = false;
+    error = profile?.error ?? "";
+  } catch (e) {
+    if (ticket === request) error = message(e);
+  } finally {
+    if (ticket === request) loading = false;
+  }
+}
 $effect(() => {
   const id = entityId;
-  const project = projectId;
-  presetChosen = false;
+  projectId;
+  untrack(() => {
+    if (generation) open = false;
+    generation++;
+    stored = null;
+    changes = [];
+    presets = [];
+    manager = null;
+    busy = false;
+    loading = true;
+    external = false;
+    reset();
+    view = "Latest";
+    tab = "Overview";
+    date = null;
+    calendar = GREGORIAN_CALENDAR_ID;
+    void refresh(true);
+  });
+  const updated = (e: Event) => {
+    const detail = (e as CustomEvent).detail;
+    if (busy || loading) return;
+    if (
+      e.type === PROFILE_CHANGED_EVENT
+        ? detail.entityId !== id
+        : !dates.has(detail.eventId) && !changes.some((c) => c.value.eventId === detail.eventId)
+    )
+      return;
+    if (editing) external = true;
+    else void refresh();
+  };
+  window.addEventListener(PROFILE_CHANGED_EVENT, updated);
+  window.addEventListener(PROFILE_TIMELINE_EVENT, updated);
+  return () => {
+    request++;
+    window.removeEventListener(PROFILE_CHANGED_EVENT, updated);
+    window.removeEventListener(PROFILE_TIMELINE_EVENT, updated);
+  };
+});
+// Read preferences for each new dialog. Never reinitialize an open setup.
+$effect(() => {
+  const ctx = context;
+  if (!open) {
+    preferences = null;
+    return;
+  }
   let cancelled = false;
-  persistGeneration += 1;
-  writeChain = Promise.resolve();
-  loading = true;
-  creating = false;
-  removing = false;
-  error = "";
-  activeTab = "scores";
-  const moduleContext = untrack(() => buildModuleContext(loreManifestJson as unknown as ModuleManifest, project));
-  void loadEditorState(moduleContext, id)
-    .then((next) => {
-      if (cancelled) return;
-      stored = next.profile;
-      changes = next.changes;
-      eventDates = next.eventDates;
-      draft = next.draft;
-      error = next.profile?.error ?? "";
-    })
-    .catch((cause) => {
-      if (cancelled) return;
-      stored = null;
-      draft = emptyProfile();
-      error = cause instanceof Error ? cause.message : String(cause);
-    })
-    .finally(() => {
-      if (!cancelled) loading = false;
-    });
+  const initial = untrack(() => loading);
+  void Promise.all([
+    loadProfileDefaults(ctx).catch((e) => ({ defaults: {}, error: message(e) })),
+    initial
+      ? null
+      : loadProfilePresets(ctx).catch((e) => {
+          if (!cancelled) error = message(e);
+          return null;
+        }),
+  ]).then(([settings, library]) => {
+    if (cancelled) return;
+    if (library) presets = library;
+    preferences = settings;
+  });
   return () => {
     cancelled = true;
   };
 });
 
-$effect(() => {
-  if (!open) return;
-  dialogEl?.focus();
-});
-
-$effect(() => {
-  const id = entityId;
-  const dialogOpen = open;
-  const applyLoaded = (
-    next: Awaited<ReturnType<typeof loadEditorState>>,
-    asOf: ReturnType<typeof parseCalendarDate> | undefined = parseCalendarDate(untrack(() => historyDate)) ?? undefined,
-  ) => {
-    stored = next.profile;
-    changes = next.changes;
-    eventDates = next.eventDates;
-    if (next.profile && !next.profile.invalid) {
-      draft = foldProfile(next.profile.value, next.changes, asOf, next.eventDates);
-    } else {
-      draft = next.draft;
-    }
-    error = next.profile?.error ?? error;
-  };
-  const onChanged = (event: Event) => {
-    const changedId = (event as CustomEvent<{ entityId?: string }>).detail?.entityId;
-    if (changedId !== id) return;
-    const moduleContext = untrack(() => buildModuleContext(loreManifestJson as unknown as ModuleManifest, projectId));
-    void loadEditorState(moduleContext, id).then((next) => applyLoaded(next));
-  };
-  const onTimeline = (event: Event) => {
-    const changedId = (event as CustomEvent<{ eventId?: string }>).detail?.eventId;
-    if (!changedId) return;
-    const current = untrack(() => changes);
-    if (!current.some((change) => change.value.eventId === changedId) && !dialogOpen) return;
-    void resolveEventDates(current.map((change) => change.value.eventId ?? "")).then((dates) => {
-      eventDates = dates;
-      const currentStored = untrack(() => stored);
-      if (currentStored && !currentStored.invalid) {
-        draft = foldProfile(
-          currentStored.value,
-          current,
-          parseCalendarDate(untrack(() => historyDate)) ?? undefined,
-          dates,
-        );
-      }
-    });
-  };
-  window.addEventListener(PROFILE_CHANGED_EVENT, onChanged);
-  window.addEventListener(PROFILE_TIMELINE_EVENT, onTimeline);
-  return () => {
-    window.removeEventListener(PROFILE_CHANGED_EVENT, onChanged);
-    window.removeEventListener(PROFILE_TIMELINE_EVENT, onTimeline);
-  };
-});
-
-async function loadEditorState(moduleContext: ReturnType<typeof buildModuleContext>, id: string) {
-  await ensureBundledProfilePresets(moduleContext);
-  presets = await loadProfilePresets(moduleContext);
-  if (!presetChosen || !presets.some((preset) => preset.id === selectedPreset)) {
-    selectedPreset = defaultProfilePresetId(presets, entityType);
-  }
-  const profile = await loadProfile(moduleContext, id);
-  if (!profile || profile.invalid) {
-    return {
-      profile,
-      changes: [] as StoredProfileChange[],
-      eventDates: new Map<string, unknown>(),
-      draft: emptyProfile(),
-    };
-  }
-  const nextChanges = await loadProfileChanges(moduleContext, id);
-  const dates = await resolveEventDates(nextChanges.map((change) => change.value.eventId ?? ""));
-  return {
-    profile,
-    changes: nextChanges,
-    eventDates: dates,
-    draft: foldProfile(profile.value, nextChanges, undefined, dates),
-  };
-}
-
-let lastEntityId = $state<string | null>(null);
-$effect(() => {
-  if (lastEntityId === null) {
-    lastEntityId = entityId;
-    return;
-  }
-  if (entityId === lastEntityId) return;
-  lastEntityId = entityId;
-  open = false;
-});
-
-$effect(() => {
-  if (!tabs.some((tab) => tab.id === activeTab) && tabs[0]) activeTab = tabs[0].id;
-});
-
-async function persist(next: ProfileDocument) {
-  const ownerId = entityId;
-  const generation = persistGeneration;
-  writeChain = writeChain.then(async () => {
-    const current = stored;
-    if (!current || generation !== persistGeneration) return;
-    try {
-      const saved = await saveProfile(context, ownerId, current, next);
-      if (generation !== persistGeneration) return;
-      stored = saved;
-      draft = cloneProfileData(saved.value);
-      error = "";
-    } catch (cause) {
-      if (generation !== persistGeneration) return;
-      const message = cause instanceof Error ? cause.message : String(cause);
-      if (/revision/i.test(message)) {
-        try {
-          const reloaded = await loadProfile(context, ownerId);
-          if (generation !== persistGeneration) return;
-          stored = reloaded;
-          draft = reloaded ? cloneProfileData(reloaded.value) : emptyProfile();
-          error = reloaded?.error ?? $ui("Profile changed elsewhere. Reloaded.");
-          return;
-        } catch (reloadCause) {
-          error = reloadCause instanceof Error ? reloadCause.message : String(reloadCause);
-          return;
-        }
-      }
-      error = message;
-    }
-  });
-  await writeChain;
-}
-
-async function persistDraft(next: ProfileDocument) {
-  next = { ...next, components: next.components.map(withDerivedDependencies) };
-  draft = next;
-  const errors = profileValidationErrors(next);
-  if (errors.length) {
-    error = errors[0];
-    return;
-  }
-  const at = parseCalendarDate(historyDate);
-  if (!at && !changes.some((change) => !change.invalid)) {
-    await persist(next);
-    return;
-  }
-  const ownerId = entityId;
-  const generation = persistGeneration;
-  writeChain = writeChain.then(async () => {
-    const current = stored;
-    if (!current || generation !== persistGeneration) return;
-    try {
-      const saved = await saveProfileValues(
-        context,
-        ownerId,
-        current,
-        next,
-        changes,
-        eventDates,
-        at ? { date: at, reason: historyReason } : undefined,
-      );
-      if (generation !== persistGeneration) return;
-      stored = saved.profile;
-      changes = saved.changes;
-      eventDates = await resolveEventDates(saved.changes.map((change) => change.value.eventId ?? ""));
-      draft = foldProfile(saved.profile.value, saved.changes, at ?? undefined, eventDates);
-      error = "";
-    } catch (cause) {
-      if (generation !== persistGeneration) return;
-      error = cause instanceof Error ? cause.message : String(cause);
-    }
-  });
-  await writeChain;
-}
-
-function parseOptionalNumber(raw: string): number | null {
-  const trimmed = raw.trim();
-  if (!trimmed) return null;
-  const value = Number(trimmed);
-  if (!Number.isFinite(value)) {
-    error = $ui("Enter a number");
-    return Number.NaN;
-  }
-  return value;
-}
-
-async function addProfile() {
-  error = "";
-  creating = true;
+async function changeDefault(type: string, id: string, library: LoadedProfilePreset[]) {
+  if (!preferences) return;
+  const ctx = context;
+  const current = preferences;
   try {
-    const created = await createProfile(context, entityId, profileForPresetSelection(presets, selectedPreset));
+    const saved = await saveProfileDefault(ctx, current, type, id, library);
+    if (current === preferences) preferences = saved;
+  } catch (e) {
+    const latest = await loadProfileDefaults(ctx).catch((cause) => ({ defaults: {}, error: message(cause) }));
+    if (current === preferences) preferences = latest;
+    throw new Error("Couldn’t save the default. " + message(e) + " Review the current choice and retry.");
+  }
+}
+$effect(() => {
+  if (open && !manager) dialog?.focus();
+});
+
+async function create(sheet: ProfileDocument) {
+  if (busy || stored) return;
+  const token = generation;
+  busy = true;
+  request++;
+  error = "";
+  try {
+    const created = await createProfile(context, entityId, sheet);
+    if (token !== generation) return;
     stored = created;
     changes = [];
-    eventDates = new Map();
-    draft = cloneProfileData(created.value);
-    activeTab = "scores";
+    tab = "Overview";
+    view = "Latest";
     await tick();
-    const first = sheetEl?.querySelector<HTMLElement>("input, select, button.nudge");
-    first?.focus();
-  } catch (cause) {
-    error = cause instanceof Error ? cause.message : String(cause);
+    dialog?.focus();
+  } catch (e) {
+    if (token === generation) error = message(e);
   } finally {
-    creating = false;
+    if (token === generation) busy = false;
   }
 }
 
-async function removeProfile() {
-  if (!stored) return;
+function begin(next: CalendarDate, eventId?: string, targetId?: string, remove = false) {
+  if (!snapshot || busy) return;
+  try {
+    edit = beginProfileEdit(snapshot, changes, dates, next, eventId, targetId);
+    mode = remove ? "remove" : "change";
+    error = "";
+    if (body) body.scrollTop = 0;
+  } catch (e) {
+    error = message(e);
+  }
+}
+async function chooseEvent(id: string) {
+  const token = generation;
+  busy = true;
+  try {
+    const titles = new Map(names);
+    const resolved = await resolveEventDates([id], titles);
+    if (token !== generation) return;
+    const d = parseCalendarDate(resolved.get(id));
+    if (!d) throw Error("Choose an event with a start date.");
+    dates = new Map([...dates, ...resolved]);
+    names = titles;
+    busy = false;
+    begin(d, id);
+  } catch (e) {
+    if (token === generation) error = message(e);
+  } finally {
+    if (token === generation) busy = false;
+  }
+}
+
+async function save() {
+  if (busy || !stored || problems.length) return false;
+  if (edit && !edit.target && !count) {
+    error = "Change a value before saving.";
+    return false;
+  }
+  const token = generation;
+  busy = true;
+  error = "";
+  try {
+    if (edit) {
+      const removing = mode === "remove" || !editPatches(edit).length;
+      if (removing) {
+        if (!edit.target) throw Error("Change at least one value.");
+        if (
+          !(await confirmDialog({
+            title: "Remove this entry?",
+            message: "The saved change and its event link will be removed. Other participants stay intact.",
+            confirmLabel: "Remove",
+            danger: true,
+          }))
+        )
+          return false;
+        await assertProfileCurrent(context, entityId, stored, changes, edit);
+        await removeProfileEntry(context, timeline, entityId, edit.target, changes);
+      } else await commitProfileEdit(context, timeline, entityId, stored, edit);
+      if (token !== generation) return false;
+      startAt(edit.date);
+      tab = "History";
+    } else if (draft) {
+      if (mode === "starting" && locked) throw Error("Starting values are locked after history begins.");
+      await assertProfileCurrent(context, entityId, stored, changes);
+      await saveProfile(context, entityId, stored, draft);
+      if (token !== generation) return false;
+      tab = "Overview";
+    } else return false;
+    reset();
+    await refresh();
+    return true;
+  } catch (e) {
+    if (token === generation) {
+      error = message(e);
+      external = true;
+    }
+    return false;
+  } finally {
+    if (token === generation) busy = false;
+  }
+}
+
+async function leave() {
+  if (busy) return false;
+  if (dirty) {
+    const choice = await saveDiscardDialog("Save Profile changes?", "You have unsaved edits for " + entityName + ".");
+    if (choice === "save") return save();
+    if (choice !== "discard") return false;
+  }
+  if (priorView) {
+    calendar = priorView.calendar;
+    showDate(priorView.date);
+  }
+  reset();
+  if (external) await refresh();
+  return true;
+}
+async function close() {
+  if (busy || manager) return;
+  if (setup && !(await setup.mayDiscard())) return;
+  if (!(await leave())) return;
+  open = false;
+}
+function onkey(e: KeyboardEvent) {
+  if (e.key === "Escape" && !e.isComposing && !e.defaultPrevented) {
+    e.stopPropagation();
+    e.preventDefault();
+    void close();
+    return;
+  }
+  trapModalTab(e, dialog ?? null);
+}
+
+async function unlink(row: (typeof sequence)[number]) {
+  const { change, date: when } = row;
+  const event = change.value.eventId;
+  if (!stored || !event || busy) return;
+  if (unlinkedChangeAt(changes, when)) {
+    error = "A manual entry already exists here. Resolve it before unlinking.";
+    return;
+  }
   if (
     !(await confirmDialog({
+      title: $ui("Keep as a manual change?"),
+      message: $ui(
+        "Keep the same values and order on {0}. Later values stay unchanged. Moving the event will no longer move this entry.",
+        label(when),
+      ),
+      confirmLabel: $ui("Unlink"),
+    }))
+  )
+    return;
+  busy = true;
+  try {
+    await assertProfileCurrent(
+      context,
+      entityId,
+      stored,
+      changes,
+      beginProfileEdit(stored.value, changes, dates, when, event, change.id),
+    );
+    const { eventId, ...rest } = change.value;
+    await updateProfileChange(context, entityId, change, { ...rest, date: when });
+    if (!changes.some((c) => c.id !== change.id && c.value.eventId === event))
+      await unlinkEventProfileChange(timeline, entityId, eventId!);
+    await refresh();
+  } catch (e) {
+    error = message(e);
+  } finally {
+    busy = false;
+  }
+}
+async function removeProfile() {
+  if (
+    !stored ||
+    busy ||
+    !(await confirmDialog({
       title: $ui("Remove Profile?"),
-      message: $ui("Remove the Profile from {0}? This does not archive the entity.", entityName),
+      message: $ui("Remove {0}’s Profile, history and event links? Events and other participants remain.", entityName),
       confirmLabel: $ui("Remove Profile"),
       danger: true,
     }))
   )
     return;
-  error = "";
-  removing = true;
+  busy = true;
   try {
-    await deleteProfile(context, entityId, stored);
-    stored = null;
-    changes = [];
-    eventDates = new Map();
-    draft = emptyProfile();
-    close();
-  } catch (cause) {
-    error = cause instanceof Error ? cause.message : String(cause);
+    await deleteProfile(context, entityId, stored, timeline);
+    await refresh();
+    open = false;
+  } catch (e) {
+    error = message(e);
   } finally {
-    removing = false;
-  }
-}
-
-async function patchComponent(id: string, patch: Partial<ProfileComponent>) {
-  await persistDraft({
-    ...draft,
-    components: draft.components.map((component) => {
-      if (component.id !== id) return component;
-      const next = { ...component, ...patch };
-      if ("min" in patch && patch.min === undefined) delete next.min;
-      if ("max" in patch && patch.max === undefined) delete next.max;
-      if ("override" in patch && patch.override === undefined) delete next.override;
-      if ("decimals" in patch && patch.decimals === undefined) delete next.decimals;
-      if ("unit" in patch && patch.unit === undefined) delete next.unit;
-      delete next.dependencies;
-      return withDerivedDependencies(next);
-    }),
-  });
-}
-
-function close() {
-  open = false;
-  historyDateOpen = false;
-}
-
-function isBackdropTarget(event: Event): boolean {
-  return event.target === event.currentTarget;
-}
-
-function onDialogKeydown(event: KeyboardEvent) {
-  if (event.key === "Escape") {
-    event.preventDefault();
-    close();
-    return;
-  }
-  trapModalTab(event, dialogEl);
-}
-
-function shortName(name: string): string {
-  return SHORT_NAMES[name] ?? name.slice(0, 3).toUpperCase();
-}
-
-function modifierText(component: ProfileComponent): string {
-  const paired = modifierFor.get(component.id);
-  if (!paired) return "";
-  const text = formatProfileValue(paired, evaluated.get(paired.id) ?? null);
-  if (!text) return "—";
-  const value = Number(text);
-  if (!Number.isFinite(value)) return text;
-  return value > 0 ? `+${value}` : value === 0 ? "+0" : String(value);
-}
-
-function resourceRatio(component: ProfileComponent): number | null {
-  if (component.value.type !== "resource") return null;
-  const { current, max } = component.value;
-  if (current === null || max === null || max <= 0) return null;
-  return Math.max(0, Math.min(1, current / max));
-}
-
-function displayNumber(value: number | null): string {
-  return value === null ? "" : String(value);
-}
-
-async function setNumber(component: ProfileComponent, raw: string) {
-  const next = parseOptionalNumber(raw);
-  if (Number.isNaN(next)) return;
-  await patchComponent(component.id, { value: { type: "number", value: next } });
-}
-
-async function nudge(component: ProfileComponent, delta: number) {
-  if (component.value.type !== "number") return;
-  const fallback = delta > 0 ? (component.min ?? 0) : (component.max ?? 0);
-  let next = (component.value.value ?? fallback) + delta;
-  if (component.min !== undefined) next = Math.max(component.min, next);
-  if (component.max !== undefined) next = Math.min(component.max, next);
-  await patchComponent(component.id, { value: { type: "number", value: next } });
-}
-
-async function toggleFlag(component: ProfileComponent) {
-  if (component.value.type !== "boolean") return;
-  await patchComponent(component.id, {
-    value: { type: "boolean", value: component.value.value === true ? null : true },
-  });
-}
-
-function setHistoryDate(next: unknown) {
-  historyDate = next;
-  const parsed = parseCalendarDate(next);
-  historyCalendarId = parsed?.calendar ?? GREGORIAN_CALENDAR_ID;
-  const current = stored;
-  if (!current || current.invalid) return;
-  const usable = changes.filter((change) => !change.invalid);
-  draft = foldProfile(current.value, usable, parsed ?? undefined, eventDates);
-  const existing = parsed
-    ? usable.find((change) => !change.value.eventId && compareCalendarDates(change.value.date, parsed) === 0)
-    : undefined;
-  historyReason = existing?.value.reason ?? "";
-}
-
-async function removeHistoryRow(change: StoredProfileChange) {
-  if (
-    !(await confirmDialog({
-      title: $ui("Remove this change?"),
-      message: change.invalid
-        ? $ui("Remove this invalid Profile change?")
-        : $ui("Remove this dated Profile change? Later values stay as they are."),
-      confirmLabel: $ui("Remove change"),
-      danger: true,
-    }))
-  )
-    return;
-  try {
-    await deleteProfileChange(context, entityId, change);
-    const eventId = change.value.eventId;
-    if (eventId) await unlinkEventProfileChange(timeline, entityId, eventId);
-    changes = changes.filter((candidate) => candidate.id !== change.id);
-    const current = stored;
-    if (current && !current.invalid) {
-      draft = foldProfile(
-        current.value,
-        changes.filter((candidate) => !candidate.invalid),
-        parseCalendarDate(historyDate) ?? undefined,
-        eventDates,
-      );
-    }
-    error = "";
-  } catch (cause) {
-    error = cause instanceof Error ? cause.message : String(cause);
+    busy = false;
   }
 }
 </script>
 
-{#snippet numberInput(component: ProfileComponent, size: "ability" | "stat" | "skill")}
-  <input
-    class="num {size}"
-    type="text"
-    inputmode="numeric"
-    aria-label={profileComponentCopy(draft.presetOrigin, component.id, component.name)}
-    value={component.value.type === "number" ? displayNumber(component.value.value) : ""}
-    onchange={(event) => void setNumber(component, event.currentTarget.value)} />
-{/snippet}
+{#if loading}<p>{$ui("Loading Profile…")}</p>
+{:else}
+  {#if stored}<p>
+      {$ui(
+        "{0} · {1} fields",
+        profilePresetLabel(stored.value.presetOrigin, presets) || $ui("Profile"),
+        stored.value.components.length,
+      )}
+    </p>{/if}
+  {#if error && !open}<p role="alert">{$nativeErrorText(error)}</p>{/if}
+  <button class="primary-button inspector" type="button" onclick={() => (open = true)}
+    >{stored ? $ui("Edit Profile") : $ui("Add Profile")}</button>
+{/if}
 
-{#snippet textInput(component: ProfileComponent)}
-  <input
-    type="text"
-    aria-label={profileComponentCopy(draft.presetOrigin, component.id, component.name)}
-    value={component.value.type === "text" ? (component.value.value ?? "") : ""}
-    onchange={(event) => {
-      void patchComponent(component.id, { value: { type: "text", value: event.currentTarget.value || null } });
+{#snippet dateControl(title: string)}
+  <DateEditor
+    label={title}
+    value={date}
+    calendars={calendarCache.snapshot().entities}
+    calendar={calendarCache.getDefinition(calendar)}
+    selectedCalendarId={calendar}
+    onInvalidChange={(bad) => (invalid = bad)}
+    onChange={(next) => showDate(parseCalendarDate(next))}
+    onClear={() => showDate(null)}
+    onSelectCalendar={(id) => {
+      calendar = id;
+      if (date) showDate({ ...date, calendar: id });
     }} />
 {/snippet}
 
-{#snippet rankInput(component: ProfileComponent)}
-  <select
-    aria-label={profileComponentCopy(draft.presetOrigin, component.id, component.name)}
-    value={component.value.type === "rank" || component.value.type === "enum" ? (component.value.value ?? "") : ""}
-    onchange={(event) => {
-      if (component.value.type !== "rank" && component.value.type !== "enum") return;
-      void patchComponent(component.id, {
-        value: { type: component.value.type, value: event.currentTarget.value || null },
-      });
-    }}>
-    <option value=""></option>
-    {#each component.scale ?? [] as option}
-      <option value={option}>{profileComponentCopy(draft.presetOrigin, component.id, option)}</option>
-    {/each}
-  </select>
-{/snippet}
-
-{#snippet vital(component: ProfileComponent)}
-  {@const ratio = resourceRatio(component)}
-  <div class="vital">
-    <div class="vital-head">
-      <span>{profileComponentCopy(draft.presetOrigin, component.id, component.name)}</span>
-      <div class="vital-inputs">
-        <input
-          class="num stat"
-          type="text"
-          inputmode="numeric"
-          aria-label={$ui("{0} current", profileComponentCopy(draft.presetOrigin, component.id, component.name))}
-          value={component.value.type === "resource" ? displayNumber(component.value.current) : ""}
-          onchange={(event) => {
-            const next = parseOptionalNumber(event.currentTarget.value);
-            if (Number.isNaN(next) || component.value.type !== "resource") return;
-            void patchComponent(component.id, { value: { ...component.value, current: next } });
-          }} />
-        <span aria-hidden="true">/</span>
-        <input
-          class="num stat"
-          type="text"
-          inputmode="numeric"
-          aria-label={$ui("{0} max", profileComponentCopy(draft.presetOrigin, component.id, component.name))}
-          value={component.value.type === "resource" ? displayNumber(component.value.max) : ""}
-          onchange={(event) => {
-            const next = parseOptionalNumber(event.currentTarget.value);
-            if (Number.isNaN(next) || component.value.type !== "resource") return;
-            void patchComponent(component.id, { value: { ...component.value, max: next } });
-          }} />
-      </div>
-    </div>
-    <div
-      class="vital-track"
-      class:empty={ratio === null}
-      role="progressbar"
-      aria-label={$ui("{0} remaining", profileComponentCopy(draft.presetOrigin, component.id, component.name))}
-      aria-valuemin={0}
-      aria-valuemax={component.value.type === "resource" ? (component.value.max ?? 0) : 0}
-      aria-valuenow={component.value.type === "resource" ? (component.value.current ?? 0) : 0}>
-      <i style="width: {(ratio ?? 0) * 100}%"></i>
-    </div>
-  </div>
-{/snippet}
-
-{#if loading}
-  <p class="inspector-copy">{$ui("Loading Profile…")}</p>
-{:else if stored}
-  <p class="inspector-copy">
-    {profilePresetLabel(draft.presetOrigin, presets)}
-    {#if remaining !== null}
-      · {overBudget ? $ui("Over budget") : $ui("{0} pts left", remaining)}
-    {/if}
-  </p>
-  {#if preview}<p class="inspector-preview">{preview}</p>{/if}
-  <button class="primary-button inspector-open" type="button" onclick={() => (open = true)}>{$ui("Edit Profile")}</button>
-{:else}
-  {#if error}<p class="inspector-copy" role="alert">{$nativeErrorText(error)}</p>{/if}
-  <p class="inspector-copy">{$ui("Optional attributes, skills, and traits.")}</p>
-  <button class="primary-button inspector-open" type="button" onclick={() => (open = true)}>{$ui("Add Profile")}</button>
-{/if}
-
 {#if open}
-  <div class="overlay" role="presentation">
-    <button
-      type="button"
-      class="backdrop"
-      tabindex="-1"
-      aria-label={$ui("Close Profile")}
-      onclick={(event) => {
-        if (isBackdropTarget(event)) close();
-      }}></button>
+  <div class="overlay" role="presentation" inert={!!manager}>
+    <button class="backdrop" type="button" tabindex="-1" aria-label={$ui("Close Profile")} onclick={close}></button>
     <div
       class="dialog"
-      class:create={!stored}
       role="dialog"
       aria-modal="true"
       aria-labelledby="profile-editor-title"
-      aria-describedby={error ? "profile-editor-error" : undefined}
       tabindex="-1"
-      bind:this={dialogEl}
-      onkeydown={onDialogKeydown}>
-      <header class="dialog-heading">
+      bind:this={dialog}
+      onkeydown={onkey}>
+      <header>
         <div>
-          <span class="panel-kicker">{$ui("PROFILE")}</span>
+          <small>{$ui("PROFILE")}</small>
           <h2 id="profile-editor-title">{entityName}</h2>
         </div>
-        <button type="button" class="dialog-close" aria-label={$ui("Close Profile")} onclick={close}
-          ><X size={16} strokeWidth={1.8} aria-hidden="true" /></button>
+        <button type="button" aria-label={$ui("Close Profile")} disabled={busy} onclick={close}><X size={16} /></button>
       </header>
-      {#if error}
-        <p id="profile-editor-error" class="banner" role="alert">{$nativeErrorText(error)}</p>
-      {/if}
-      {#if !stored}
-        <div class="dialog-body" bind:this={sheetEl}>
-          <p class="lead">
-            {#if presets.length} {$ui("Choose a starting sheet. Values can be edited after you create it.")} {:else} {$ui("No presets are stored. Creating a Profile starts empty.")} {/if}
-          </p>
-          <div class="preset-groups">
-            {#if presetGroups.suggested.length}
-              <section class="preset-group">
-                <h3>{$ui("Suggested")}</h3>
-                <div class="preset-grid" role="group" aria-label={$ui("Suggested presets")}>
-                  {#each presetGroups.suggested as preset (preset.id)}
-                    {@render presetCard(preset)}
-                  {/each}
-                </div>
-              </section>
-            {/if}
-            {#if presetGroups.others.length}
-              <section class="preset-group">
-                <h3>{$ui("All Presets")}</h3>
-                {#each presetGroups.others as group (group.genre ?? "")}
-                  {@const genre = group.genre && presetCopy(group.presets[0]?.id, "genre", group.genre)}
-                  <div class="preset-genre">
-                    {#if genre}<h4>{genre}</h4>{/if}
-                    <div
-                      class="preset-grid"
-                      role="group"
-                      aria-label={genre ? $ui("{0} presets", genre) : $ui("Presets")}>
-                      {#each group.presets as preset (preset.id)}
-                        {@render presetCard(preset)}
-                      {/each}
-                    </div>
-                  </div>
-                {/each}
-              </section>
-            {/if}
-          </div>
-          {#snippet presetCard(preset: LoadedProfilePreset)}
-            {@const iconKey =
-              preset.document.icon === "dnd" ||
-              preset.document.icon === "fantasy" ||
-              preset.document.icon === "scifi" ||
-              preset.document.icon === "custom"
-                ? preset.document.icon
-                : "custom"}
-            {@const Icon = PRESET_ICONS[iconKey]}
-            <button
-              type="button"
-              class="preset-card"
-              class:selected={selectedPreset === preset.id}
-              aria-pressed={selectedPreset === preset.id}
-              disabled={creating}
-              onclick={() => {
-                presetChosen = true;
-                selectedPreset = preset.id;
-              }}>
-              <span class="preset-icon" aria-hidden="true"><Icon size={18} strokeWidth={1.8} /></span>
-              <strong>{presetCopy(preset.id, "name", preset.document.name)}</strong>
-              <span>{presetCopy(preset.id, "description", preset.document.description ?? "")}</span>
-              {#if selectedPreset === preset.id}
-                <span class="preset-check" aria-hidden="true"><Check size={14} strokeWidth={2.2} /></span>
-              {/if}
-            </button>
-          {/snippet}
-          <section class="preset-preview" aria-label={$ui("Preset preview")}>
-            <h3>{$ui("Preview")}</h3>
-            {#if selectedPresetPreview.length}
-              <ul>
-                {#each selectedPresetPreview as component (component.id)}
-                  <li>
-                    <strong>{profileComponentCopy(selectedPreset, component.id, component.name)}</strong>
-                    <span>{profileKindCopy(component.kind)}</span>
-                  </li>
-                {/each}
-              </ul>
-            {:else}
-              <p>{$ui("No components. Create Profile starts an empty sheet.")}</p>
-            {/if}
-          </section>
-        </div>
-        <footer class="dialog-footer">
-          <button class="quiet-button" type="button" disabled={creating} onclick={() => (presetManager = "manage")}
-            >{$ui("Presets")}</button>
-          <button class="quiet-button" type="button" disabled={creating} onclick={close}>{$ui("Cancel")}</button>
-          <button class="primary-button" type="button" disabled={creating} onclick={() => void addProfile()}>
-            {creating ? $ui("Creating…") : $ui("Create Profile")}
-          </button>
-        </footer>
+      {#if error}<p class="banner" role="alert">{$nativeErrorText(error)}</p>{/if}
+      {#if loading || !preferences}<p>{$ui("Loading Profile…")}</p>
+      {:else if !stored}
+        <ProfileSetup
+          bind:this={setup}
+          {preferences}
+          ondefault={changeDefault}
+          {presets}
+          {entityName}
+          {entityType}
+          {entityTypeOptions}
+          {busy}
+          oncreate={create}
+          oncancel={close}
+          onmanage={() => (manager = "manage")}
+          onedit={() => (error = "")} />
       {:else}
-        <div class="meta">
-          <span class="chip">{profilePresetLabel(draft.presetOrigin, presets)}</span>
-          {#if remaining !== null && pool !== undefined}
-            <div class="pool" class:over={overBudget}>
-              <div
-                class="pool-track"
-                role="progressbar"
-                aria-label={$ui("Point pool")}
-                aria-valuemin={0}
-                aria-valuemax={pool}
-                aria-valuenow={spent}
-                aria-valuetext="{spent} of {pool} points spent, {remaining} remaining">
-                <i style="width: {spentRatio * 100}%"></i>
-              </div>
-              <span>{spent} / {pool} · {overBudget ? $ui("{0} over", Math.abs(remaining)) : $ui("{0} left", remaining)}</span>
+        <div class="body" bind:this={body} inert={busy}>
+          {#if external}<p role="alert">
+              {$ui("Saved data changed. Your draft is preserved. Return to the Profile to reload saved values.")}
+            </p>{/if}
+          {#if stored.invalid}<p>{$ui("This Profile cannot be edited.")}</p>
+          {:else if mode === "choose"}
+            <h3>{$ui("Record change")}</h3>
+            {@render dateControl($ui("Change date"))}
+            <div class="line">
+              <button type="button" disabled={!date || invalid} onclick={() => date && begin(date)}
+                >{date && unlinkedChangeAt(changes, date) ? $ui("Edit manual entry") : $ui("Set values")}</button>
             </div>
-          {/if}
-        </div>
-        {#if tabs.length > 1}
-          <div class="tabs" role="tablist" aria-label={$ui("Profile sections")}>
-            {#each tabs as tab (tab.id)}
+            {#if search}<h3>{$ui("Or choose a dated Timeline event")}</h3>
+              <AsyncEntityPicker
+                {search}
+                entityTypes={["daena.timeline:event", "daena.timeline:encounter"]}
+                placeholder={$ui("Find event…")}
+                ariaLabel={$ui("Find Timeline event")}
+                resultsSectionLabel={$ui("Events")}
+                dropdown={false}
+                onSelect={(e) => chooseEvent(e.id)} />
+            {/if}
+          {:else if edit}
+            <h3>
+              {mode === "remove" ? $ui("Review removal") : edit.target ? $ui("Edit entry") : $ui("Record change")} · {label(edit.date)}
+            </h3>
+            <ProfileChangeForm {edit} {names} remove={mode === "remove"} onchange={(next) => (edit = next)} />
+          {:else if draft && mode === "customize"}
+            <h3>{$ui("Customize this Profile · {0}", entityName)}</h3>
+            <p>{$ui("Changes apply only to this Profile. Starting values and existing history are preserved.")}</p>
+            <ProfileDefinitionEditor
+              document={draft}
+              original={stored.value}
+              {initialField}
+              {changes}
+              onchange={(next) => (draft = next)} />
+          {:else if draft}
+            <h3>{$ui("Edit starting values")}</h3>
+            {#if draft.allocation}<p>{$ui("{0} points remaining · suggested budget", allocationRemaining(draft))}</p>{/if}
+            {#if hasDndAncestryField(draft)}<ProfileAncestry profile={draft} onchange={(next) => (draft = next)} />{/if}
+            <ProfileValueEditor
+              profile={draft}
+              defaults={stored.value}
+              onchange={(next) => (draft = next)}
+              omitField={hasDndAncestryField(draft) && matchingDndAncestry(draft) ? "tag-species" : undefined} />
+          {:else}
+            <div class="line">
+              {#each ["Starting values", "As of", "Latest"] as choice}
+                <button
+                  type="button"
+                  aria-pressed={view === choice}
+                  onclick={() => {
+                    view = choice as typeof view;
+                    invalid = false;
+                    error = "";
+                  }}>{choice === "Starting values" ? $ui("Starting values") : choice === "As of" ? $ui("As of") : $ui("Latest")}</button>
+              {/each}
+              <span class="spacer"></span>
+              {#if !locked && view !== "As of"}<button
+                  type="button"
+                  onclick={() => {
+                    mode = "starting";
+                    draft = stored!.value;
+                  }}>{$ui("Edit starting values")}</button
+                >{/if}
               <button
                 type="button"
-                role="tab"
-                id="profile-tab-{tab.id}"
-                aria-selected={currentTab?.id === tab.id}
-                aria-controls="profile-panel-{tab.id}"
-                tabindex={currentTab?.id === tab.id ? 0 : -1}
-                onclick={() => (activeTab = tab.id)}>{tab.label}</button>
-            {/each}
-          </div>
-        {/if}
-        <div
-          class="dialog-body sheet"
-          bind:this={sheetEl}
-          role="tabpanel"
-          id="profile-panel-{currentTab?.id}"
-          aria-labelledby="profile-tab-{currentTab?.id}">
-          {#if !currentTab}
-            <p class="lead">{$ui("This profile has no fields yet.")}</p>
-          {:else}
-            {#each currentTab.sections as section (section.id)}
-              <section class="group">
-                {#if currentTab.sections.length > 1}
-                  <h3>{section.title}</h3>
-                {/if}
-                {#if section.layout === "identity"}
-                  <div class="identity-grid">
-                    {#if isDndPresetOrigin(draft.presetOrigin)}
-                      <label class="stat">
-                        <span>{$ui("Ancestry")}</span>
-                        <select
-                          aria-label={$ui("Ancestry")}
-                          value={matchingDndAncestry(draft)?.id ?? ""}
-                          onchange={(event) => void persistDraft(applyDndAncestry(draft, event.currentTarget.value))}>
-                          <option value="">{$ui("Custom")}</option>
-                          {#each dndAncestriesByLineage() as group}
-                            <optgroup label={group.lineage}>
-                              {#each group.ancestries as ancestry}
-                                <option value={ancestry.id}>{ancestry.name}</option>
-                              {/each}
-                            </optgroup>
-                          {/each}
-                        </select>
-                      </label>
-                    {/if}
-                    {#each section.items as component (component.id)}
-                      {#if !(isDndPresetOrigin(draft.presetOrigin) && component.id === "tag-species" && matchingDndAncestry(draft))}
-                        <label class="stat">
-                          <span>{profileComponentCopy(draft.presetOrigin, component.id, component.name)}</span>
-                          {@render textInput(component)}
-                        </label>
-                      {/if}
-                    {/each}
-                  </div>
-                {:else if section.layout === "abilities"}
-                  <div class="ability-grid" class:six={section.items.length === 6}>
-                    {#each section.items as component (component.id)}
-                      {@const paired = modifierFor.get(component.id)}
-                      <div class="ability">
-                        <span class="ability-abbr" title={profileComponentCopy(draft.presetOrigin, component.id, component.name)}>{shortName(profileComponentCopy(draft.presetOrigin, component.id, component.name))}</span>
-                        <span class="ability-name">{profileComponentCopy(draft.presetOrigin, component.id, component.name)}</span>
-                        <div class="ability-value">
-                          {#if component.value.type === "number"}
-                            <button
-                              type="button"
-                              class="nudge"
-                              aria-label={$ui("Decrease {0}", profileComponentCopy(draft.presetOrigin, component.id, component.name))}
-                              onclick={() => void nudge(component, -1)}
-                              ><Minus size={12} strokeWidth={2} aria-hidden="true" /></button>
-                            {@render numberInput(component, "ability")}
-                            <button
-                              type="button"
-                              class="nudge"
-                              aria-label={$ui("Increase {0}", profileComponentCopy(draft.presetOrigin, component.id, component.name))}
-                              onclick={() => void nudge(component, 1)}
-                              ><Plus size={12} strokeWidth={2} aria-hidden="true" /></button>
-                          {:else}
-                            {@render textInput(component)}
-                          {/if}
-                        </div>
-                        {#if paired}
-                          <span class="ability-mod" title={profileComponentCopy(draft.presetOrigin, paired.id, paired.name)}>{modifierText(component)}</span>
-                        {/if}
-                      </div>
-                    {/each}
-                  </div>
-                {:else if section.layout === "stats"}
-                  <div class="stat-grid">
-                    {#each section.items as component (component.id)}
-                      <label class="stat">
-                        <span>{profileComponentCopy(draft.presetOrigin, component.id, component.name)}</span>
-                        {#if component.value.type === "number"}
-                          {@render numberInput(component, "stat")}
-                        {:else}
-                          {@render textInput(component)}
-                        {/if}
-                      </label>
-                    {/each}
-                  </div>
-                {:else if section.layout === "vitals"}
-                  <div class="vital-list">
-                    {#each section.items as component (component.id)}
-                      {@render vital(component)}
-                    {/each}
-                  </div>
-                {:else if section.layout === "chips"}
-                  <div class="flags">
-                    {#each section.items as component (component.id)}
-                      {#if component.value.type === "boolean"}
-                        <button
-                          type="button"
-                          class="flag"
-                          aria-pressed={component.value.value === true}
-                          onclick={() => void toggleFlag(component)}>{profileComponentCopy(draft.presetOrigin, component.id, component.name)}</button>
-                      {:else}
-                        <label class="stat">
-                          <span>{profileComponentCopy(draft.presetOrigin, component.id, component.name)}</span>
-                          {@render textInput(component)}
-                        </label>
-                      {/if}
-                    {/each}
-                  </div>
-                {:else if section.layout === "skills"}
-                  <div class="skill-grid">
-                    {#each section.items as component (component.id)}
-                      <label class="skill">
-                        <span>{profileComponentCopy(draft.presetOrigin, component.id, component.name)}</span>
-                        {#if component.value.type === "number"}
-                          {@render numberInput(component, "skill")}
-                        {:else if component.value.type === "rank" || component.value.type === "enum"}
-                          {@render rankInput(component)}
-                        {:else}
-                          {@render textInput(component)}
-                        {/if}
-                      </label>
-                    {/each}
-                  </div>
-                {:else if section.layout === "ranks"}
-                  <div class="rank-grid">
-                    {#each section.items as component (component.id)}
-                      <label class="stat">
-                        <span>{profileComponentCopy(draft.presetOrigin, component.id, component.name)}</span>
-                        {@render rankInput(component)}
-                      </label>
-                    {/each}
-                  </div>
-                {:else}
-                  <div class="field-list">
-                    {#each section.items as component (component.id)}
-                      <label class="skill">
-                        <span>{profileComponentCopy(draft.presetOrigin, component.id, component.name)}</span>
-                        {#if component.kind === "derived"}
-                          <span class="computed"
-                            >{formatProfileValue(component, evaluated.get(component.id) ?? null) || "—"}</span>
-                        {:else if component.value.type === "number"}
-                          {@render numberInput(component, "stat")}
-                        {:else}
-                          {@render textInput(component)}
-                        {/if}
-                      </label>
-                    {/each}
-                  </div>
-                {/if}
-              </section>
-            {/each}
-          {/if}
-          <section class="history">
-            <h3>{$ui("History")}</h3>
-            <p class="lead">
-              {parseCalendarDate(historyDate)
-                ? $ui("Edits apply at this date. Clear the date to edit the current sheet.")
-                : $ui("Pick a date to edit historical values, or add changes from a Timeline event.")}
-            </p>
-            {#if changes.length}
-              <ol>
-                {#each historyRows as row (row.change.id)}
-                  <li>
-                    <span
-                      >{row.change.invalid
-                        ? row.change.error
-                        : row.date
-                          ? formatCalendarDate(row.date)
-                          : $ui("Missing event")}</span>
-                    {#if row.change.value.eventId}<span>{$ui("Event")}</span>{/if}
-                    {#if row.change.value.reason}<span>{row.change.value.reason}</span>{/if}
-                    {#if !row.change.invalid}
-                      <span
-                        >{$ui("{0} value{1}", row.change.value.patches.length, row.change.value.patches.length === 1
-                          ? ""
-                          : $ui("s"))}</span>
-                    {/if}
-                    <button class="quiet" type="button" onclick={() => void removeHistoryRow(row.change)}
-                      >{$ui("Remove")}</button>
-                  </li>
-                {/each}
-              </ol>
-            {/if}
-            <div class="history-add">
-              {#if parseCalendarDate(historyDate) || historyDateOpen}
-                <DateEditor
-                  label={$ui("Edit at date")}
-                  value={historyDate}
-                  calendars={calendarCache.snapshot().entities}
-                  calendar={calendarCache.getDefinition(historyCalendarId)}
-                  selectedCalendarId={historyCalendarId}
-                  onChange={setHistoryDate}
-                  onClear={() => {
-                    setHistoryDate(null);
-                    historyDateOpen = false;
-                  }}
-                  onSelectCalendar={(id) => {
-                    historyCalendarId = id;
-                    const parsed = parseCalendarDate(historyDate);
-                    if (parsed) setHistoryDate({ ...parsed, calendar: id });
-                  }} />
-              {:else}
-                <button class="date-empty" type="button" onclick={() => (historyDateOpen = true)}>{$ui("Edit at date")}</button>
-              {/if}
-              {#if parseCalendarDate(historyDate)}
-                <label class="stat">
-                  <span>{$ui("Reason")}</span>
-                  <input
-                    type="text"
-                    placeholder={$ui("Optional")}
-                    value={historyReason}
-                    onchange={(event) => {
-                      historyReason = event.currentTarget.value;
-                      void persistDraft(draft);
-                    }} />
-                </label>
-              {/if}
+                class="primary-button"
+                onclick={() => {
+                  priorView = { date, calendar };
+                  if (view !== "As of" || invalid) showDate(null);
+                  mode = "choose";
+                  error = "";
+                }}>{$ui("Record change")}</button>
             </div>
-          </section>
+            {#if view === "As of"}{@render dateControl("As of")}{/if}
+            <div class="line tabs" role="tablist" aria-label={$ui("Profile sections")}>
+              {#each ["Overview", "Values", "History"] as section}
+                <button
+                  type="button"
+                  aria-selected={tab === section}
+                  role="tab"
+                  onclick={() => (tab = section as typeof tab)}>{$ui(section)}</button>
+              {/each}
+            </div>
+            {#if tab === "History"}
+              <p>{$ui("All dates · Entries on the same date apply from top to bottom.")}</p>
+              {#each sequence as row (row.change.id)}
+                {@const eventId = row.change.value.eventId}
+                <article>
+                  <div class="line">
+                    <button
+                      type="button"
+                      onclick={() => {
+                        startAt(row.date);
+                        tab = "Overview";
+                      }}>{label(row.date)}</button>
+                    {#if eventId}<button type="button" onclick={() => begin(row.date, eventId, row.change.id)}
+                        >{names.get(eventId) ?? $ui("Timeline event")}</button
+                      >{:else}<strong>{$ui("Manual")}</strong>{/if}
+                    <span class="spacer"></span>
+                    <button type="button" onclick={() => begin(row.date, eventId, row.change.id)}>{$ui("Edit entry")}</button>
+                    {#if eventId}<button type="button" onclick={() => unlink(row)}>{$ui("Unlink")}</button>{/if}
+                    <button type="button" onclick={() => begin(row.date, eventId, row.change.id, true)}
+                      >{$ui("Remove entry")}</button>
+                  </div>
+                  {#each transitions(row.before, row.after) as d}<p>
+                      {d.name} · {d.from} → {d.to}{d.derived ? $ui(" (calculated)") : ""}
+                    </p>{:else}<p>
+                      {$ui("Existing value retained")} · {row.change.value.patches
+                        .map((p) => row.after.components.find((c) => c.id === p.componentId)?.name ?? p.componentId)
+                        .join(", ")}
+                    </p>{/each}
+                  {#if row.change.value.reason}<p>{row.change.value.reason}</p>{/if}
+                </article>
+              {:else}<p>{$ui("No dated changes yet.")}</p>{/each}
+              {#each skipped as row}<p role="alert">
+                  {row.error ?? $ui("Missing or undated event")} · {row.value.reason || row.value.eventId || row.id} · {$ui("Excluded")}
+                </p>{/each}
+            {:else if !current}<p>{$ui("Choose a valid date to view these values.")}</p>
+            {:else if tab === "Overview"}
+              <ProfileCard
+                profile={current}
+                baseline={stored.value}
+                {sequence}
+                {names}
+                {cutoff}
+                detailed
+                oncustomize={customize}
+                onentry={(row) => begin(row.date, row.change.value.eventId, row.change.id)}
+                {presets}
+                asOfLabel={view === "As of" && date ? label(date) : view} />
+            {:else}
+              <ProfileValueEditor profile={current} readonly onchange={() => {}} />
+            {/if}
+          {/if}
         </div>
+        {#if problems.length}<p class="banner" role="alert">{problems[0]}</p>{/if}
         <footer class="dialog-footer">
-          <button class="danger-button" type="button" disabled={removing} onclick={() => void removeProfile()}
-            >{removing ? $ui("Removing…") : $ui("Remove")}</button>
-          <button class="quiet-button" type="button" onclick={() => (presetManager = "manage")}>{$ui("Presets")}</button>
-          <button class="quiet-button" type="button" onclick={() => (presetManager = "save")}>{$ui("Save as Preset")}</button>
-          <button class="primary-button" type="button" onclick={close}>{$ui("Done")}</button>
+          {#if mode === "read"}
+            <button type="button" class="danger" disabled={busy} onclick={removeProfile}>{$ui("Remove Profile")}</button>
+            <span class="spacer"></span>
+            {#if !stored.invalid}
+              <button type="button" disabled={busy} onclick={() => customize()}>{$ui("Customize this Profile")}</button>
+              <button type="button" disabled={busy} onclick={() => (manager = "save")}>{$ui("Save as Preset")}</button>
+            {/if}
+            <button type="button" disabled={busy} onclick={() => (manager = "manage")}>{$ui("Manage presets")}</button>
+            <button class="primary-button" type="button" disabled={busy} onclick={close}>{$ui("Done")}</button>
+          {:else}
+            <button type="button" disabled={busy} onclick={leave}>{$ui("Back to Profile")}</button>
+            {#if editing}
+              <span class="spacer"></span>
+              <button
+                type="button"
+                class="primary-button"
+                disabled={busy ||
+                  !!problems.length ||
+                  (mode !== "remove" && !dirty) ||
+                  !!(edit && !edit.target && !count)}
+                onclick={save}>{busy ? $ui("Saving…") : saveLabel}</button>
+            {/if}
+          {/if}
         </footer>
       {/if}
     </div>
   </div>
 {/if}
 
-{#if presetManager}
+{#if manager && preferences}
   <ProfilePresetManager
+    {preferences}
+    ondefault={changeDefault}
     {projectId}
-    mode={presetManager}
+    mode={manager}
     {entityType}
     {entityTypeOptions}
     profile={stored?.value ?? null}
     originId={stored?.value.presetOrigin}
-    onClose={() => (presetManager = null)}
-    onChanged={() => {
-      void loadProfilePresets(context).then((loaded) => {
-        presets = loaded;
-        if (!presetChosen || !loaded.some((preset) => preset.id === selectedPreset)) {
-          selectedPreset = defaultProfilePresetId(loaded, entityType);
+    onClose={() => (manager = null)}
+    onUse={setup
+      ? async (list, id) => {
+          if (!(await setup?.usePreset(list, id))) return false;
+          manager = null;
+          return true;
         }
-      });
+      : undefined}
+    onChanged={(list) => {
+      presets = list.filter((p) => !p.document.hidden);
+      setup?.refresh(presets);
     }} />
 {/if}
 
 <style>
-.inspector-copy,
-.inspector-preview {
-  margin: 0 0 8px;
-  color: var(--ink-soft);
-  font-size: 11px;
-  line-height: 1.45;
-}
-.inspector-preview {
-  color: var(--ink);
-  font-variant-numeric: tabular-nums;
-}
-.inspector-open {
-  width: 100%;
-}
 .overlay {
   position: fixed;
   inset: 0;
   z-index: 300;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   place-items: center;
   padding: 20px;
 }
@@ -1144,581 +761,134 @@ async function removeHistoryRow(change: StoredProfileChange) {
 }
 .dialog {
   position: relative;
-  z-index: 1;
   display: flex;
   flex-direction: column;
-  width: min(860px, 100%);
-  max-height: min(88vh, 880px);
+  width: min(900px, 100%);
+  max-height: min(90vh, 880px);
+  min-width: 0;
   overflow: hidden;
   border: 1px solid var(--line-strong);
   border-radius: 16px;
   background: var(--surface);
-  box-shadow: var(--shadow-lg, 0 22px 70px rgba(0, 0, 0, 0.35));
+  color: var(--ink);
+  box-shadow: var(--shadow-lg);
   outline: none;
 }
-.dialog.create {
-  width: min(680px, 100%);
-}
-.dialog-heading,
-.dialog-footer,
-.meta,
-.tabs {
-  flex-shrink: 0;
-}
-.dialog-heading,
-.dialog-footer {
+header,
+footer,
+.line {
   display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 18px 22px 12px;
-}
-.dialog-footer {
   align-items: center;
-  justify-content: flex-end;
-  padding: 12px 22px 16px;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+header,
+footer {
+  padding: 14px 20px;
+  justify-content: space-between;
+}
+footer {
   border-top: 1px solid var(--line);
 }
-.dialog-footer .danger-button {
-  margin-right: auto;
+.spacer {
+  flex: 1;
 }
-.panel-kicker {
-  display: block;
-  color: var(--accent);
-  font-size: 9px;
-  font-weight: 800;
+small {
+  font-size: 10px;
+  font-weight: 700;
   letter-spacing: 0.14em;
+  color: var(--accent);
 }
-.dialog-heading h2 {
-  margin: 4px 0 0;
-  color: var(--ink);
-  font: 500 26px/1.15 var(--font-display);
+h2 {
+  font: 500 25px/1.2 var(--font-display);
+  margin: 3px 0 0;
+  overflow-wrap: anywhere;
 }
-.dialog-close {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 32px;
-  height: 32px;
-  flex: none;
-  border: 0;
-  border-radius: 8px;
-  background: var(--surface-muted);
-  color: var(--ink-soft);
-  cursor: pointer;
+h3 {
+  font-size: 15px;
+  margin: 0;
 }
-.dialog-close:hover {
-  color: var(--ink);
-  background: var(--line-soft);
-}
-.dialog-body {
+.body {
   display: grid;
-  gap: 18px;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  gap: 14px;
   min-height: 0;
   overflow: auto;
-  padding: 6px 22px 20px;
+  padding: 4px 20px 18px;
+  overflow-wrap: anywhere;
 }
-.lead {
-  margin: 0;
-  color: var(--ink-muted);
-  font-size: 13px;
+p {
+  margin: 4px 0;
+  color: var(--ink-soft);
+  font-size: 12px;
   line-height: 1.5;
 }
-.banner {
-  margin: 0 22px 8px;
-  padding: 8px 10px;
-  border: 1px solid var(--danger-line);
-  border-radius: 8px;
-  background: var(--danger-bg);
-  color: var(--theme-danger-text, var(--danger));
-  font-size: 12px;
-}
-.preset-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px;
-}
-.preset-preview {
-  display: grid;
-  gap: 6px;
-  margin-top: 12px;
-}
-.preset-preview h3,
-.preset-preview p {
-  margin: 0;
-}
-.preset-preview ul {
-  display: grid;
-  gap: 4px;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-.preset-preview li {
-  display: flex;
-  justify-content: space-between;
-  gap: 12px;
-  color: var(--ink-soft);
-  font-size: 12px;
-}
-.preset-card {
-  position: relative;
-  display: grid;
-  gap: 6px;
-  min-height: 108px;
-  padding: 14px 16px 14px 44px;
-  border: 1px solid var(--line-strong);
-  border-radius: 12px;
-  background: var(--canvas);
-  color: var(--ink);
-  text-align: left;
-  cursor: pointer;
-}
-.preset-card:hover {
-  border-color: var(--accent);
-}
-.preset-icon {
-  position: absolute;
-  top: 14px;
-  left: 14px;
-  color: var(--ink-soft);
-}
-.preset-card strong {
-  font-size: 14px;
-}
-.preset-card > span {
-  color: var(--ink-muted);
-  font-size: 12px;
-  line-height: 1.4;
-}
-.preset-card.selected,
-.preset-card[aria-pressed="true"] {
-  border-color: var(--accent);
-  background: color-mix(in srgb, var(--accent) 12%, var(--surface));
-}
-.preset-check {
-  position: absolute;
-  top: 12px;
-  right: 12px;
-  display: grid;
-  width: 22px;
-  height: 22px;
-  place-items: center;
-  border-radius: 99px;
-  background: var(--accent-dark);
-  color: var(--on-accent);
-}
-.meta {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 10px 16px;
-  align-items: center;
-  padding: 0 22px 8px;
-}
-.chip {
-  padding: 3px 8px;
-  border-radius: 999px;
-  background: var(--surface-muted);
-  color: var(--ink-soft);
-  font-size: 10px;
-  font-weight: 700;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-}
-.pool {
-  display: grid;
-  flex: 1;
-  gap: 4px;
-  min-width: 160px;
-  color: var(--ink-muted);
-  font-size: 11px;
-}
-.pool.over {
-  color: var(--danger);
-}
-.pool-track,
-.vital-track {
-  overflow: hidden;
-  height: 6px;
-  border-radius: 99px;
-  background: var(--surface-muted);
-}
-.pool-track i,
-.vital-track i {
-  display: block;
-  height: 100%;
-  background: var(--accent);
-}
-.pool.over .pool-track i {
-  background: var(--danger);
-}
-.vital-track.empty i {
-  width: 0;
-}
-.tabs {
-  display: flex;
-  gap: 6px;
-  padding: 0 22px 10px;
-}
-.tabs button {
-  min-height: 30px;
-  padding: 0 12px;
-  border: 0;
-  border-radius: 999px;
-  background: transparent;
-  color: var(--ink-soft);
-  font-size: 12px;
-  font-weight: 650;
-  cursor: pointer;
-}
-.tabs button[aria-selected="true"] {
-  background: var(--surface-muted);
-  color: var(--ink);
-  box-shadow: inset 0 0 0 1px var(--line-strong);
-}
-.tabs button:hover {
-  color: var(--ink);
-}
-.group h3 {
-  margin: 0 0 10px;
-  color: var(--ink-faint);
-  font-size: 10px;
-  font-weight: 700;
-  letter-spacing: 0.1em;
-  text-transform: uppercase;
-}
-.ability-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(112px, 1fr));
-  gap: 10px;
-}
-.ability-grid.six {
-  grid-template-columns: repeat(6, minmax(0, 1fr));
-}
-.ability {
-  display: grid;
-  justify-items: center;
-  gap: 4px;
-  padding: 12px 8px 10px;
-  border: 1px solid var(--line);
-  border-radius: 14px;
-  background: var(--canvas);
-}
-.ability-abbr {
-  color: var(--accent);
-  font-size: 11px;
-  font-weight: 800;
-  letter-spacing: 0.12em;
-}
-.ability-name {
-  overflow: hidden;
-  max-width: 100%;
-  color: var(--ink-faint);
-  font-size: 9px;
-  letter-spacing: 0.04em;
-  text-overflow: ellipsis;
-  text-transform: uppercase;
-  white-space: nowrap;
-}
-.ability-value {
-  display: flex;
-  align-items: center;
-  gap: 2px;
-}
-.nudge {
-  display: grid;
-  width: 22px;
-  height: 28px;
-  place-items: center;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--ink-faint);
-  cursor: pointer;
-}
-.nudge:hover {
-  color: var(--ink);
-  background: var(--surface-muted);
-}
-.ability-mod {
-  min-width: 28px;
-  padding: 1px 7px;
-  border-radius: 999px;
-  background: var(--surface-muted);
-  color: var(--ink);
-  font-size: 12px;
-  font-weight: 700;
-  font-variant-numeric: tabular-nums;
-  text-align: center;
-}
-.identity-grid,
-.stat-grid,
-.rank-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(128px, 1fr));
-  gap: 10px;
-}
-.identity-grid {
-  grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
-}
-.stat,
-.skill {
-  display: grid;
-  gap: 5px;
-}
-.stat > span,
-.skill > span {
-  color: var(--ink-muted);
-  font-size: 10px;
-  font-weight: 700;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-}
-.skill-grid {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 2px 18px;
-}
-.skill {
-  grid-template-columns: minmax(0, 1fr) 56px;
-  align-items: center;
-  gap: 8px;
-  min-height: 34px;
-  padding: 4px 0;
-  border-bottom: 1px solid var(--line-soft);
-}
-.skill > span {
-  text-transform: none;
-  letter-spacing: 0;
-  font-size: 13px;
-  font-weight: 500;
-  color: var(--ink);
-}
-.vital-list {
-  display: grid;
-  gap: 10px;
-}
-.vital {
-  display: grid;
-  gap: 8px;
-  padding: 12px 14px;
-  border: 1px solid var(--line);
-  border-radius: 12px;
-  background: var(--canvas);
-}
-.vital-head {
-  display: flex;
-  gap: 12px;
-  align-items: center;
-  justify-content: space-between;
-}
-.vital-head > span {
-  color: var(--ink);
-  font-size: 12px;
-  font-weight: 700;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-}
-.vital-inputs {
-  display: flex;
-  gap: 6px;
-  align-items: center;
-}
-.vital-inputs span {
-  color: var(--ink-faint);
-}
-.flags {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-.flag {
-  min-height: 32px;
-  padding: 0 12px;
-  border: 1px solid var(--line-strong);
-  border-radius: 999px;
-  background: var(--surface);
-  color: var(--ink-soft);
-  font-size: 12px;
-  font-weight: 650;
-  cursor: pointer;
-}
-.flag[aria-pressed="true"] {
-  border-color: var(--accent);
-  background: color-mix(in srgb, var(--accent) 16%, var(--surface));
-  color: var(--ink);
-}
-.field-list {
-  display: grid;
-  gap: 8px;
-}
-:global(.num),
-.stat :global(input),
-.stat :global(select),
-.skill :global(input),
-.skill :global(select),
-.computed {
-  box-sizing: border-box;
-  width: 100%;
-  height: 34px;
-  padding: 0 8px;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  background: var(--surface-muted);
-  color: var(--ink);
-  font-size: 13px;
-}
-:global(.num) {
-  appearance: textfield;
-  font-variant-numeric: tabular-nums;
-  text-align: center;
-}
-:global(.num.ability) {
-  width: 54px;
-  height: 40px;
-  border: 0;
-  background: transparent;
-  font: 600 26px/1 var(--font-display);
-}
-:global(.num.skill) {
-  width: 56px;
-  height: 28px;
-  padding: 0;
-  font-size: 13px;
-}
-.computed {
-  display: grid;
-  place-items: center end;
-  border: 0;
-  background: transparent;
-  color: var(--ink-soft);
-}
-.quiet-button,
-.primary-button,
-.danger-button {
-  min-height: 34px;
-  padding: 0 14px;
+button {
   display: inline-flex;
-  align-items: center;
   justify-content: center;
+  align-items: center;
+  padding: 7px 11px;
+  min-height: 32px;
+  background: var(--surface);
+  color: var(--ink);
   border: 1px solid var(--line-strong);
   border-radius: 8px;
   font-size: 12px;
   font-weight: 600;
   cursor: pointer;
 }
-.quiet-button {
-  background: var(--surface);
-  color: var(--ink-soft);
+button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+button:hover,
+button[aria-pressed="true"],
+button[aria-selected="true"] {
+  background: var(--surface-muted);
+  border-color: var(--accent);
 }
 .primary-button {
-  border-color: transparent;
-  background: var(--accent-dark);
   color: var(--on-accent);
+  background: var(--accent-dark);
 }
-.danger-button {
-  border-color: var(--danger-line);
-  background: transparent;
+.primary-button:hover {
+  background: var(--accent);
+}
+.inspector {
+  width: 100%;
+}
+.banner {
+  padding: 8px 20px;
+}
+.danger,
+[role="alert"] {
   color: var(--danger);
 }
-.dialog-close:focus-visible,
-.quiet-button:focus-visible,
-.primary-button:focus-visible,
-.danger-button:focus-visible,
-.preset-card:focus-visible,
-.tabs button:focus-visible,
-.nudge:focus-visible,
-.flag:focus-visible,
-:global(.num:focus-visible),
-.stat :global(input:focus-visible),
-.stat :global(select:focus-visible),
-.skill :global(input:focus-visible),
-.skill :global(select:focus-visible) {
-  outline: 2px solid var(--accent);
-  outline-offset: 1px;
+article {
+  padding: 12px;
+  background: var(--canvas);
+  border-radius: 10px;
 }
-.quiet-button:disabled,
-.primary-button:disabled,
-.danger-button:disabled,
-.preset-card:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
+.tabs {
+  border-bottom: 1px solid var(--line);
+  padding-bottom: 8px;
 }
-.history {
-  display: grid;
-  gap: 10px;
-  padding-top: 8px;
-  border-top: 1px solid var(--line);
+.tabs button {
+  border-color: transparent;
 }
-.history h3 {
-  margin: 0;
-  color: var(--ink-muted);
-  font-size: 11px;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
+.tabs button[aria-selected="true"] {
+  background: var(--surface-muted);
+  color: var(--ink);
 }
-.history ol {
-  display: grid;
-  gap: 6px;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-.history li {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  align-items: center;
-  color: var(--ink-soft);
-  font-size: 12px;
-}
-.history .quiet {
-  margin-left: auto;
-  border: 0;
-  background: transparent;
-  color: var(--ink-soft);
-  cursor: pointer;
-  font: 700 10px var(--font-body);
-}
-.history-add {
-  display: grid;
-  gap: 8px;
-}
-.history-add .date-empty {
-  width: fit-content;
-  padding: 8px 10px;
-  border: 1px dashed var(--theme-warning-border, #d3c0a9);
-  border-radius: 7px;
-  background: transparent;
-  color: var(--accent);
-  font-size: 10px;
-  cursor: pointer;
-}
-@media (max-width: 760px) {
-  .ability-grid.six,
-  .skill-grid,
-  .preset-groups,
-  .preset-group,
-  .preset-genre {
-    display: grid;
-    gap: 10px;
+@media (max-width: 600px) {
+  .overlay {
+    padding: 8px;
   }
-  .preset-group h3,
-  .preset-genre h4 {
-    margin: 0;
-    color: var(--ink-muted);
-    font-size: 11px;
-    font-weight: 700;
-    letter-spacing: 0.08em;
-    text-transform: uppercase;
-  }
-  .preset-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  .dialog-body {
-    scroll-behavior: auto;
+  header,
+  footer,
+  .body {
+    padding-inline: 12px;
   }
 }
 </style>

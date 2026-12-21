@@ -21,6 +21,7 @@ import {
   type NounClassesConfig,
   type NumberConfig,
   type PositionConfig,
+  type ParadigmCell,
   type PossessionConfig,
   type RelativeClausesConfig,
   type TamConfig,
@@ -120,11 +121,11 @@ export function choiceMinimumIssue(value: GrammarSystemRecord): GrammarIssue | u
   if (value.systemId === "nouns.number" && !(config as NumberConfig).categories?.some((item) => item.label?.trim())) {
     return issue("configured-minimum", "Add at least one number category.", "categories");
   }
-  if (
-    value.systemId === "nouns.case" &&
-    !(config as CaseConfig).cases?.some((item) => item.name?.trim() && item.primaryFunction?.trim())
-  ) {
-    return issue("configured-minimum", "Each saved case needs a name and primary function.", "cases");
+  if (value.systemId === "nouns.case") {
+    const cases = (config as CaseConfig).cases;
+    if (!cases?.length) return issue("configured-minimum", "Add a case or leave Case unconfigured.", "cases");
+    if (cases.some((item) => !item.name?.trim() || !item.primaryFunction?.trim()))
+      return issue("configured-minimum", "Each saved case needs a name and primary function.", "cases");
   }
   if (
     value.systemId === "nouns.classes" &&
@@ -203,6 +204,19 @@ export function choiceMinimumIssue(value: GrammarSystemRecord): GrammarIssue | u
 export function validateGrammarDraft(value: GrammarRecord): GrammarIssue[] {
   if (value.recordKind === "system") {
     if (value.status !== "configured") return [];
+    const cells = (value.config as { cells?: ParadigmCell[] }).cells ?? [];
+    const byId = new Map(cells.map((cell) => [cell.id, cell]));
+    for (const cell of cells) {
+      let source = cell;
+      const visited = new Set<string>();
+      while (source.state === "same-as") {
+        const next = source.sameAsCellId && byId.get(source.sameAsCellId);
+        if (!next || visited.has(next.id))
+          return [issue("malformed", "Choose a valid source for each shared form or change its state.", "cells")];
+        visited.add(source.id);
+        source = next;
+      }
+    }
     const missing = choiceMinimumIssue(value);
     if (missing) return [missing];
     if (!configuredMinimum(value.systemId, value.config)) {

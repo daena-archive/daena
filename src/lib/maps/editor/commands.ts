@@ -1,6 +1,7 @@
 import { cloneDocument, type MapDocument } from "./model.ts";
 
 export type MapCommandKind =
+  | "EditLocations"
   | "CreateFeature"
   | "DeleteFeatures"
   | "ReplaceGeometry"
@@ -8,6 +9,7 @@ export type MapCommandKind =
   | "MoveFeaturesToLayer"
   | "SetFeatureMetadata"
   | "CreateLayer"
+  | "ImportLayer"
   | "DuplicateLayer"
   | "DeleteLayer"
   | "RenameLayer"

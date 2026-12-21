@@ -97,8 +97,9 @@ export function shellLocationKey(location: ShellLocation): string {
     section: location.section,
     view: location.view,
     entityId: location.entityId,
-    writingView: location.writingView,
-    timelineView: location.timelineView,
+    // A restore only applies the collection choice for the destination workspace.
+    writingView: location.section === "writing" ? location.writingView : undefined,
+    timelineView: location.section === "timeline" ? location.timelineView : undefined,
     surfaceScrollTop: Math.round(location.surfaceScrollTop),
     collection: {
       ...location.collection,

@@ -12,56 +12,6 @@ pub(crate) fn chrono_like_now() -> String {
         .to_string()
 }
 
-pub(super) fn copy_directory(source: &Path, destination: &Path) -> Result<(), CoreError> {
-    std::fs::create_dir_all(destination).map_err(|source| CoreError::Io {
-        operation: "create recovery backup payload directory",
-        source,
-    })?;
-    for entry in std::fs::read_dir(source).map_err(|source| CoreError::Io {
-        operation: "read recovery backup payload directory",
-        source,
-    })? {
-        let entry = entry.map_err(|source| CoreError::Io {
-            operation: "read recovery backup payload entry",
-            source,
-        })?;
-        let source_path = entry.path();
-        let destination_path = destination.join(entry.file_name());
-        if source_path.is_dir() {
-            copy_directory(&source_path, &destination_path)?;
-        } else {
-            std::fs::copy(&source_path, &destination_path).map_err(|source| CoreError::Io {
-                operation: "copy recovery backup payload",
-                source,
-            })?;
-        }
-    }
-    Ok(())
-}
-
-pub(super) fn copy_portable_project(source: &Path, destination: &Path) -> Result<(), CoreError> {
-    std::fs::create_dir_all(destination).map_err(|source| CoreError::Io {
-        operation: "create portable backup artifact",
-        source,
-    })?;
-    for entry in ["project.json", "entities", "plugins", "assets"] {
-        let source_path = source.join(entry);
-        if !source_path.exists() {
-            continue;
-        }
-        let destination_path = destination.join(entry);
-        if source_path.is_dir() {
-            copy_directory(&source_path, &destination_path)?;
-        } else {
-            std::fs::copy(&source_path, &destination_path).map_err(|source| CoreError::Io {
-                operation: "copy portable backup file",
-                source,
-            })?;
-        }
-    }
-    Ok(())
-}
-
 /// Parses a recovery copy file name of the form
 /// `<epochMillis>-<entityId>-<uuid>.map`, returning the epoch milliseconds when
 /// the name matches the entity. Both the trailing UUID and the embedded entity

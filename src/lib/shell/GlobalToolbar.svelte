@@ -2,11 +2,15 @@
 import { ui } from "$lib/i18n/ui";
 import { messages } from "$lib/i18n";
 import type { Snippet } from "svelte";
-import { ArrowLeft, ArrowRight, Search } from "@lucide/svelte";
+import { ArrowLeft, ArrowRight, Search, Columns2 } from "@lucide/svelte";
 
 let {
   ready,
   tabs,
+  otherTabs,
+  splitAt = null,
+  foldedCount = 0,
+  onSwitchGroup,
   quickOpenShortcut,
   navigationBusy,
   canGoBack,
@@ -18,6 +22,10 @@ let {
 }: {
   ready: boolean;
   tabs?: Snippet;
+  otherTabs?: Snippet;
+  splitAt?: number | null;
+  foldedCount?: number;
+  onSwitchGroup?: () => void;
   quickOpenShortcut: string;
   navigationBusy: boolean;
   canGoBack: boolean;
@@ -30,7 +38,10 @@ let {
 </script>
 
 <header class:startup-topbar={!ready} class="topbar">
-  <div class="topbar-leading">
+  <div
+    class="topbar-leading"
+    class:split={splitAt !== null}
+    style:--split-at={splitAt !== null ? splitAt + "px" : undefined}>
     {#if ready}
       <div class="history-actions" aria-label={$messages.workspace.navigationHistory} aria-busy={navigationBusy}>
         <button
@@ -47,8 +58,17 @@ let {
           onclick={onForward}><ArrowRight size={15} strokeWidth={1.8} aria-hidden="true" /></button>
       </div>
       {#if tabs}{@render tabs()}{/if}
+      {#if foldedCount}
+        <button
+          class="switch-group"
+          type="button"
+          aria-label={$ui(foldedCount === 1 ? "Switch to other side ({0} tab)" : "Switch to other side ({0} tabs)", foldedCount)}
+          title={$ui("Switch to other side")}
+          onclick={onSwitchGroup}><Columns2 size={15} aria-hidden="true" />{foldedCount}</button>
+      {/if}
     {/if}
   </div>
+  {#if ready && splitAt !== null && otherTabs}<div class="other-tabs">{@render otherTabs()}</div>{/if}
   <div class="top-actions">
     {#if ready}
       <button
@@ -77,7 +97,8 @@ let {
   align-items: center;
   justify-content: space-between;
   min-height: var(--shell-topbar-height, 44px);
-  padding: 0 20px;
+  --toolbar-padding: 20px;
+  padding: 0 var(--toolbar-padding);
   border-bottom: 1px solid var(--line);
   background: color-mix(in srgb, var(--surface) 78%, transparent);
   backdrop-filter: blur(14px);
@@ -91,6 +112,33 @@ let {
 .topbar-leading {
   flex: 1;
   gap: 12px;
+}
+.topbar-leading.split {
+  flex: 0 0 calc(var(--split-at) - var(--toolbar-padding));
+  box-sizing: border-box;
+  padding-right: 8px;
+}
+.other-tabs {
+  min-width: 0;
+  flex: 1;
+  padding: 0 8px;
+  border-left: 1px solid var(--line-strong);
+}
+.switch-group {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 8px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  color: var(--ink-soft);
+  font-size: 12px;
+  cursor: pointer;
+}
+.switch-group:hover {
+  color: var(--ink);
+  background: var(--surface-muted);
 }
 .history-actions {
   flex: 0 0 auto;

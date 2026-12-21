@@ -1,4 +1,5 @@
 import { localizeUi } from "../i18n/ui.ts";
+import type { RemoteTarget } from "../ai/remote";
 import { invoke } from "@tauri-apps/api/core";
 import type {
   AcceptedPhysicalMap,
@@ -67,8 +68,8 @@ import type {
   PhysicalClimateProducts,
   PhysicalEventMaterializationRequest,
   PhysicalEventMaterializationResult,
-  PhysicalEvolutionProducts,
   PhysicalGenerationInput,
+  PhysicalHazardProducts,
   PhysicalHistoricalProducts,
   PhysicalHydrologyProducts,
   PhysicalJobStatus,
@@ -79,7 +80,9 @@ import type {
   ProjectModuleManifest,
   RasterLayerChange,
   Relationship,
-  RemoteCredentialStatus,
+  AiConnection,
+  AiSettings,
+  KeyAction,
   SchemaOverlayPreviewResult,
   VectorLayerDelete,
   VectorSourceReplace,
@@ -94,6 +97,16 @@ export {
   EXTERNAL_IMPORT_PROGRESS_EVENT,
 } from "./types";
 
+export interface CheckpointReview {
+  token: string;
+  differences: { path: string; local: string | null; external: string | null }[];
+  localError: string | null;
+  externalError: string | null;
+}
+export type CheckpointChoice = "local" | "external";
+
+export type SavedEntry = { document_revision: string; field_revisions: string[] };
+
 const requestId = (options?: MutationOptions) => options?.requestId ?? crypto.randomUUID();
 
 export const project = {
@@ -106,6 +119,23 @@ export const project = {
       options: { directory: true, multiple: false, ...(title ? { title } : {}) },
     }),
   pickFile: () => invoke<DialogSelection>("plugin:dialog|open", { options: { directory: false, multiple: false } }),
+  canvasMaps: () => invoke<import("../maps/canvas/model").CanvasMap[]>("project_canvas_maps"),
+  pickCanvasFile: () =>
+    invoke<DialogSelection>("plugin:dialog|open", {
+      options: {
+        directory: false,
+        multiple: false,
+        filters: [{ name: localizeUi("Map images and GeoJSON"), extensions: ["png", "jpg", "jpeg", "svg", "geojson", "json"] }],
+      },
+    }),
+  previewCanvasFile: (sourcePath: string) =>
+    invoke<import("../maps/canvas/imports").ImportFile>("project_preview_canvas_file", { sourcePath }),
+  validateCanvasVectors: (descriptor: unknown, layers: unknown, collection: unknown) =>
+    invoke<import("../maps/native-vector/types").VectorFeatureCollection>("project_validate_canvas_vectors", {
+      descriptor,
+      layers,
+      collection,
+    }),
   pickImageMapFile: () =>
     invoke<DialogSelection>("plugin:dialog|open", {
       options: {
@@ -135,6 +165,10 @@ export const project = {
   aiPromptsSet: (overlay: { templates?: Array<Record<string, unknown>> }) =>
     invoke<{ templates?: Array<Record<string, unknown>> }>("project_ai_prompts_set", { overlay }),
   importCheckpoint: () => invoke<ExternalChangeReport>("project_import_checkpoint"),
+  reviewCheckpoint: () => invoke<CheckpointReview>("project_review_checkpoint"),
+  resolveCheckpoint: (token: string, choice: CheckpointChoice) =>
+    invoke<[string, string | null]>("project_resolve_checkpoint", { token, choice }),
+  recoverPortableCopy: (path: string) => invoke<string>("project_recover_portable_copy", { path }),
   externalImporters: () => invoke<ExternalImporterDescriptor[]>("project_external_importers"),
   externalImportSelectSource: (sourceKind: "file" | "folder", extensions?: string[]) =>
     invoke<ExternalImportSourceHandle | null>("project_external_import_select_source", {
@@ -156,9 +190,14 @@ export const project = {
     invoke<ExternalImportAnalysisStatus>("project_external_import_analysis_cancel", { sessionId }),
   externalImportAnalysisPage: (sessionId: string, offset: number, limit: number) =>
     invoke<ExternalImportPage>("project_external_import_analysis_page", { sessionId, offset, limit }),
-  externalImportCandidatePlan: (sessionId: string, manifestFingerprint: string, mappings: ImportMappingOverrides) =>
+  externalImportCandidatePlan: (
+    sessionId: string,
+    manifestFingerprint: string,
+    mappings: ImportMappingOverrides,
+    includeReview = false,
+  ) =>
     invoke<ImportCandidatePlan>("project_external_import_candidate_plan", {
-      input: { sessionId, manifestFingerprint, mappings },
+      input: { sessionId, manifestFingerprint, mappings, includeReview },
     }),
   externalImportValidate: (
     sessionId: string,
@@ -216,6 +255,7 @@ export const project = {
       field,
       replacements,
     }),
+  saveLexiconJson: (json: string) => invoke<boolean>("project_save_lexicon_json", { json }),
   getEntity: (id: string) => invoke<Entity | null>("project_get_entity", { id }),
   queryEntities: (query: EntityListQuery = {}) =>
     invoke<EntityPage>("project_query_entities", {
@@ -228,6 +268,7 @@ export const project = {
         offset: query.offset ?? null,
         limit: query.limit ?? null,
         archived: query.archived ?? null,
+        wiki: query.wiki ?? false,
       },
     }),
   search: (query: string) => invoke<Entity[]>("project_search", { query }),
@@ -273,9 +314,10 @@ export const project = {
   ) =>
     invoke<void>("project_save_document", {
       input: { entity_id: entityId, body, format },
-      expected_revision: options?.expectedRevision ?? null,
-      request_id: requestId(options),
+      expectedRevision: options?.expectedRevision ?? "",
+      requestId: requestId(options),
     }),
+  entrySaveReceipt: (requestId: string) => invoke<SavedEntry | null>("project_entry_save_receipt", { requestId }),
   saveEntry: (
     input: {
       document: { entity_id: string; body: string; format?: "markdown" | "plain-text" | "rich-text" };
@@ -283,10 +325,10 @@ export const project = {
     },
     options?: MutationOptions,
   ) =>
-    invoke<void>("project_save_entry", {
+    invoke<SavedEntry>("project_save_entry", {
       input,
-      expected_revision: options?.expectedRevision ?? null,
-      request_id: requestId(options),
+      expectedRevision: options?.expectedRevision ?? "",
+      requestId: requestId(options),
     }),
   listFields: (entityId: string) => invoke<FieldValue[]>("project_list_fields", { entityId }),
   setField: (field: FieldValue, options?: MutationOptions) =>
@@ -321,9 +363,20 @@ export const project = {
   listRelationships: (entityId: string) => invoke<Relationship[]>("project_list_relationships", { entityId }),
   listMapLocations: (entityId: string) => invoke<MapLocation[]>("project_list_map_locations", { entityId }),
   upsertMapLocation: (entityId: string, location: MapLocation, options?: MutationOptions) =>
-    invoke<void>("project_upsert_map_location", { entityId, location, request_id: requestId(options) }),
+    invoke<void>("project_upsert_map_location", {
+      entityId,
+      location: {
+        id: location.id,
+        mapEntityId: location.mapEntityId,
+        role: location.role,
+        label: location.label,
+        anchor: location.anchor,
+        validity: location.validity,
+      },
+      requestId: requestId(options),
+    }),
   unlinkMapLocation: (entityId: string, locationId: string, options?: MutationOptions) =>
-    invoke<void>("project_unlink_map_location", { entityId, locationId, request_id: requestId(options) }),
+    invoke<void>("project_unlink_map_location", { entityId, locationId, requestId: requestId(options) }),
   mapsNavigation: (
     operation: string,
     input: { mapEntityId?: string; entityId?: string; linkId?: string; date?: unknown; entityIds?: string[] } = {},
@@ -367,6 +420,15 @@ export const project = {
     }),
   listAssets: (entityId: string) => invoke<Asset[]>("project_list_assets", { entityId }),
   listSharedAssets: () => invoke<Asset[]>("project_list_shared_assets"),
+  exportMapCanvas: (image: ImageData, format: "png" | "pdf") =>
+    invoke<boolean>("project_export_map_canvas", new Uint8Array(image.data.buffer), {
+      headers: {
+        "x-canvas-format": format,
+        "x-canvas-orientation": image.width > image.height ? "landscape" : "portrait",
+      },
+    }),
+  saveMapCanvas: (input: import("../maps/canvas/model").CanvasSave, requestId: string) =>
+    invoke<FieldValue>("project_save_map_canvas", { input, requestId }),
   importImageMapFile: (sourcePath: string) =>
     invoke<{ entity: Entity; source: Asset; preview: Asset }>("project_import_image_map_file", { sourcePath }),
   attachMapRasterAsset: (mapEntityId: string, sourcePath: string) =>
@@ -385,10 +447,14 @@ export const project = {
     invoke<PhysicalJobStatus>("project_physical_generate", { input, requestId }),
   physicalMapStatus: (jobId: string) => invoke<PhysicalJobStatus>("project_physical_status", { jobId }),
   physicalMapPreview: (jobId: string) => invoke<string>("project_physical_preview", { jobId }),
+  physicalMapPreviewLoaded: (jobId: string) => invoke<number>("project_physical_preview_loaded", { jobId }),
   physicalMapClimate: (jobId: string) => invoke<PhysicalClimateProducts>("project_physical_climate", { jobId }),
-  physicalMapEvolution: (jobId: string) => invoke<PhysicalEvolutionProducts>("project_physical_evolution", { jobId }),
   physicalMapHydrology: (jobId: string) => invoke<PhysicalHydrologyProducts>("project_physical_hydrology", { jobId }),
-  cancelPhysicalMap: (jobId: string) => invoke<PhysicalJobStatus>("project_physical_cancel", { jobId }),
+  physicalMapHazards: (jobId: string) => invoke<PhysicalHazardProducts>("project_physical_hazards", { jobId }),
+  cancelPhysicalMap: (jobId: string, discard = false) =>
+    invoke<PhysicalJobStatus>("project_physical_cancel", { jobId, discard }),
+  physicalMapReceipt: (requestId: string) =>
+    invoke<AcceptedPhysicalMap | null>("project_physical_receipt", { requestId }),
   acceptPhysicalMap: (jobId: string, name: string, options?: MutationOptions) =>
     invoke<AcceptedPhysicalMap>("project_physical_accept", {
       jobId,
@@ -419,6 +485,7 @@ export const project = {
     expectedLayersRevision: string;
     expectedSourceRevision: string;
     linkMutations?: MapLinkMutation[];
+    images?: import("../maps/canvas/imports").CanvasImage[];
     requestId?: string;
   }) =>
     invoke<MapEditApply>("project_apply_map_edit", {
@@ -462,10 +529,10 @@ export const project = {
     invoke<string>("project_physical_derived_geojson", { mapEntityId }),
   physicalMapDerivedClimate: (mapEntityId: string) =>
     invoke<PhysicalClimateProducts>("project_physical_derived_climate", { mapEntityId }),
-  physicalMapDerivedEvolution: (mapEntityId: string) =>
-    invoke<PhysicalEvolutionProducts>("project_physical_derived_evolution", { mapEntityId }),
   physicalMapDerivedHydrology: (mapEntityId: string) =>
     invoke<PhysicalHydrologyProducts>("project_physical_derived_hydrology", { mapEntityId }),
+  physicalMapDerivedHazards: (mapEntityId: string) =>
+    invoke<PhysicalHazardProducts>("project_physical_derived_hazards", { mapEntityId }),
   physicalMapDerivedEpoch: (mapEntityId: string, epochOffsetYears: number, requestId = crypto.randomUUID()) =>
     invoke<PhysicalHistoricalProducts>("project_physical_derived_epoch", {
       mapEntityId,
@@ -673,7 +740,8 @@ export const project = {
   exportWikiPage: (entityId: string, destination: string, format: WikiPageExportFormat, manifestId: string) =>
     invoke<string>("project_export_wiki_page", { entityId, destination, format, manifestId }),
   recoveryBackup: () => invoke<string>("project_recovery_backup"),
-  restoreRecoveryBackup: (path: string) => invoke<void>("project_restore_recovery_backup", { path }),
+  restoreRecoveryCopy: (path: string) => invoke<string>("project_restore_recovery_copy", { path }),
+  restoreRecoveryBackup: (path: string) => invoke<string | null>("project_restore_recovery_backup", { path }),
   restore: (path: string) => invoke<void>("project_restore", { path }),
   restorePayload: (payload: string, options?: MutationOptions) =>
     invoke<void>("project_restore_payload", { payload, request_id: requestId(options) }),
@@ -689,9 +757,9 @@ export const project = {
     invoke<ModuleSchemaOverlayMutationResult>("module_schema_overlay_set", {
       moduleId,
       overlay,
-      expected_revision: options?.expectedRevision ?? null,
-      request_id: requestId(options),
-      acknowledge_impact: options?.acknowledgeImpact ?? null,
+      expectedRevision: options?.expectedRevision ?? null,
+      requestId: requestId(options),
+      acknowledgeImpact: options?.acknowledgeImpact ?? null,
     }),
   enableModule: (id: string, grantedCapabilities?: string[]) =>
     invoke<void>("module_enable", { id, grantedCapabilities }),
@@ -707,8 +775,12 @@ export const project = {
     linkId?: string,
     entityId?: string,
     moduleState?: string,
+    /** Adopt the live webview when it was loaded with the same mount params; otherwise it is recreated. */
+    reuse = false,
+    /** Embedded webviews that survive this mount. Every other one closes. */
+    retain: Array<{ pluginId: string; instanceId: string }> = [],
   ) =>
-    invoke<void>("plugin_mount_webview", {
+    invoke<"reused" | "created">("plugin_mount_webview", {
       pluginId,
       instanceId,
       viewId,
@@ -717,6 +789,8 @@ export const project = {
       entityId,
       moduleState,
       bounds,
+      reuse,
+      retain,
     }),
   /** Delivers one shell message to the mounted plugin webview as a `daena:host-message` event. */
   postPluginWebviewMessage: (pluginId: string, instanceId: string, message: unknown) =>
@@ -724,9 +798,15 @@ export const project = {
   /** Claims text a plugin committed with `text.transfer.commit`. Works once per transfer, for the plugin that made it. */
   takePluginTextTransfer: (pluginId: string, transferId: string) =>
     invoke<string>("plugin_take_text_transfer", { pluginId, transferId }),
+  /** Returns true if a visible child took focus, false when the shell received it. */
+  focusTabGroup: (target: { pluginId: string; instanceId: string } | undefined, requestedAt: number) =>
+    invoke<boolean>("focus_tab_group", { target: target ?? null, requestedAt }),
   /** Hides or shows the mounted plugin webview, e.g. under a shell overlay. */
   setPluginWebviewVisible: (pluginId: string, instanceId: string, visible: boolean) =>
     invoke<void>("plugin_set_webview_visible", { pluginId, instanceId, visible }),
+  /** Hides the instance, cancels its AI requests and keeps it alive. The shell does this when a pooled view leaves the screen. */
+  suspendPluginWebview: (pluginId: string, instanceId: string) =>
+    invoke<void>("plugin_suspend_webview", { pluginId, instanceId }),
   resizePluginWebview: (
     pluginId: string,
     instanceId: string,
@@ -791,14 +871,13 @@ export const project = {
   aiProviderModels: (projectId: string) => invoke<string[]>("ai_provider_models", { projectId }),
   aiProviderConnect: (projectId: string) =>
     invoke<import("./types").AiProviderConnectResult>("ai_provider_connect", { projectId }),
-  aiProviderCredentialStatus: (projectId: string) =>
-    invoke<RemoteCredentialStatus>("ai_provider_credential_status", { projectId }),
-  aiProviderImportCredential: (projectId: string) =>
-    invoke<RemoteCredentialStatus>("ai_provider_import_credential", { projectId }),
-  aiProviderSetCredential: (projectId: string, apiKey: string) =>
-    invoke<RemoteCredentialStatus>("ai_provider_set_credential", { projectId, apiKey }),
-  aiProviderClearCredential: (projectId: string) =>
-    invoke<RemoteCredentialStatus>("ai_provider_clear_credential", { projectId }),
+  aiSaveConnection: (connection: AiConnection) => invoke<AiSettings>("ai_save_connection", { connection }),
+  aiSelectConnection: (projectId: string, connection: AiConnection, expected: RemoteTarget) =>
+    invoke<AiSettings>("ai_select_connection", { projectId, connection, expected }),
+  aiTestConnection: (connection: AiConnection) =>
+    invoke<import("./types").AiProviderConnectResult>("ai_test_connection", { connection }),
+  aiConnectionKey: (connection: AiConnection, action: KeyAction) =>
+    invoke<boolean | null>("ai_connection_key", { connection, action }),
   imageProviderStatus: () => invoke<ImageProviderStatus>("image_provider_status"),
   imageProviderDiscover: () => invoke<ImageProviderDiscovery>("image_provider_discover"),
   imageGenerateStart: (request: ImageGenerationRequest) =>
@@ -831,12 +910,13 @@ export const project = {
     invoke<ImageGenerationStatus>("image_candidate_discard", { jobId, candidateId, projectId }),
   imageGenerationDiscard: (jobId: string, projectId: string) =>
     invoke<void>("image_generation_discard", { jobId, projectId }),
-  aiRemoteSetConsent: (projectId: string, allowed: boolean) =>
-    invoke<void>("ai_remote_set_consent", { projectId, allowed }),
-  aiIndexStatus: () => invoke<AiIndexStatus>("ai_index_status"),
-  aiIndexRebuild: () => invoke<AiIndexRebuildResult>("ai_index_rebuild"),
-  aiIndexCancel: () => invoke<void>("ai_index_cancel"),
-  aiIndexSearch: (query: string, limit = 8) => invoke<AiHybridMatch[]>("ai_index_search", { query, limit }),
+  aiRemoteSetConsent: (projectId: string, allowed: boolean, expected: RemoteTarget) =>
+    invoke<AiSettings["consents"]>("ai_remote_set_consent", { projectId, expected, allowed }),
+  aiIndexStatus: (projectId: string) => invoke<AiIndexStatus>("ai_index_status", { projectId }),
+  aiIndexRebuild: (projectId: string) => invoke<AiIndexRebuildResult>("ai_index_rebuild", { projectId }),
+  aiIndexCancel: (projectId: string) => invoke<void>("ai_index_cancel", { projectId }),
+  aiIndexSearch: (projectId: string, query: string, limit = 8) =>
+    invoke<AiHybridMatch[]>("ai_index_search", { projectId, query, limit }),
   aiGenerateText: (
     projectId: string,
     instruction: string,

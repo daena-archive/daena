@@ -1,7 +1,7 @@
 <script lang="ts">
 import { nativeErrorText } from "$lib/i18n/native-errors.ts";
 import { ui } from "$lib/i18n/ui";
-import { X, Settings2, FolderOpen, ChevronDown, ChevronLeft, Languages, Sun, Moon, Monitor, Download } from "@lucide/svelte";
+import { Bot, X, Settings2, FolderOpen, ChevronDown, ChevronLeft, Languages, Sun, Moon, Monitor, Download } from "@lucide/svelte";
 import { checkAppUpdate, formatUpdateMessage, openDownloadPage, type AppUpdateCheck, type UpdateChannelPreference } from "$lib/appUpdate";
 import { displayLanguage, languageOptions, messages, setDisplayLanguage } from "$lib/i18n";
 import type { ThemePreference } from "$lib/theme";
@@ -18,10 +18,14 @@ type ThemePackChoice = {
   canvas: string;
 };
 
-type SettingsSection = "general";
+import type { SettingsSection } from "$lib/modules/workspace";
+import type { AiSettings, ConnectionActions } from "$lib/project/types";
+import ProviderConnections from "$lib/ai/ProviderConnections.svelte";
 type RecentProject = { name: string; root: string };
 
 let {
+  aiSettings,
+  actions,
   section = $bindable("general" as SettingsSection),
   version,
   recentProjects,
@@ -37,6 +41,8 @@ let {
   onClose,
   onBeforeNavigate,
 }: {
+  aiSettings: AiSettings;
+  actions: ConnectionActions;
   section?: SettingsSection;
   version: string;
   recentProjects: RecentProject[];
@@ -53,10 +59,14 @@ let {
   onBeforeNavigate?: (next: SettingsSection | null) => boolean | Promise<boolean>;
 } = $props();
 
-let updateBusy = $state(false);
-let updateResult = $state<AppUpdateCheck | null>(null);
-let updateError = $state("");
-let updateMessage = $derived(updateResult ? formatUpdateMessage(updateResult, $messages.settings) : $nativeErrorText(updateError));
+function createUpdateStatus(channel: UpdateChannelPreference) {
+  const status = $state({ channel, pending: "", result: null as AppUpdateCheck | null, error: "", releaseUrl: "" });
+  return status;
+}
+
+// Each channel selection owns its pending request, even when switching back.
+const update = $derived(createUpdateStatus(updateChannelPreference));
+let updateMessage = $derived(update.error ? $nativeErrorText(update.error) : update.result ? formatUpdateMessage(update.result, $messages.settings) : "");
 
 function packIsSelected(pluginId: string, themeId: string) {
   return themePack?.pluginId === pluginId && themePack?.themeId === themeId;
@@ -67,26 +77,34 @@ function selectedPackExists() {
 }
 
 async function checkForUpdate() {
-  if (updateBusy) return;
-  updateBusy = true;
-  updateResult = null;
-  updateError = "";
+  const status = update;
+  if (status.pending) return;
+  status.pending = "check";
+  status.result = null;
+  status.error = "";
+  status.releaseUrl = "";
   try {
-    updateResult = await checkAppUpdate(updateChannelPreference);
+    const result = await checkAppUpdate(status.channel);
+    status.result = result;
+    if (result.newer) status.releaseUrl = result.htmlUrl;
   } catch (cause) {
-    updateResult = null;
-    updateError = cause instanceof Error ? cause.message : String(cause);
+    status.error = cause instanceof Error ? cause.message : String(cause);
   } finally {
-    updateBusy = false;
+    status.pending = "";
   }
 }
 
 async function openUpdatesPage() {
+  const status = update;
+  if (status.pending) return;
+  status.pending = "open";
+  status.error = "";
   try {
-    await openDownloadPage();
+    await openDownloadPage(status.releaseUrl || undefined);
   } catch (cause) {
-    updateResult = null;
-    updateError = cause instanceof Error ? cause.message : String(cause);
+    status.error = cause instanceof Error ? cause.message : String(cause);
+  } finally {
+    status.pending = "";
   }
 }
 
@@ -111,7 +129,7 @@ async function handleClose() {
       <div>
         <span class="panel-kicker">{$messages.settings.application}</span>
         <h1>{$messages.common.settings}</h1>
-        <p>{$messages.settings.description}</p>
+        <p>{$ui("Appearance, recent projects and AI providers on this computer.")}</p>
       </div>
     </div>
     <button type="button" class="quiet-button header-back" onclick={() => void handleClose()}
@@ -126,10 +144,21 @@ async function handleClose() {
         class="settings-nav-button"
         onclick={() => void goToSection("general")}
         ><FolderOpen size={14} strokeWidth={1.8} aria-hidden="true" /> {$messages.settings.general}</button>
+      <button
+        type="button"
+        class:active={section === "providers"}
+        class="settings-nav-button"
+        onclick={() => void goToSection("providers")}>
+        <Bot size={14} aria-hidden="true" /> {$ui("AI providers")}
+      </button>
     </nav>
 
     <div class="settings-panel">
-      {#if section === "general"}
+      {#if section === "providers"}
+        <div class="block elevated">
+          <ProviderConnections {aiSettings} {actions} />
+        </div>
+      {:else}
         <div class="panel-hero">
           <div class="hero-icon">
             <FolderOpen size={18} strokeWidth={1.8} aria-hidden="true" />
@@ -276,10 +305,20 @@ async function handleClose() {
             </button>
           </div>
           <div class="update-actions">
-            <button type="button" class="primary" onclick={() => void checkForUpdate()} disabled={updateBusy}
-              >{updateBusy ? $messages.settings.checking : $messages.settings.checkForUpdate}</button>
-            <button type="button" class="quiet" onclick={() => void openUpdatesPage()}>{$messages.settings.downloadPage}</button>
-            {#if updateMessage}<span class="update-status">{updateMessage}</span>{/if}
+            <button
+              type="button"
+              class="primary"
+              onclick={() => void checkForUpdate()}
+              disabled={Boolean(update.pending)}
+              >{update.pending === "check" ? $messages.settings.checking : $messages.settings.checkForUpdate}</button>
+            <button
+              type="button"
+              class="quiet"
+              onclick={() => void openUpdatesPage()}
+              disabled={Boolean(update.pending)}>
+              {update.releaseUrl ? $ui("View release") : $messages.settings.downloadPage}
+            </button>
+            <span class="update-status" class:error={update.error} role="status">{updateMessage}</span>
           </div>
         </div>
 
@@ -923,16 +962,19 @@ async function handleClose() {
   border-color: var(--theme-warning-border, #b7a88f);
 }
 .update-status {
-  color: var(--theme-danger-text, #9d5b42);
-  font-size: 11px;
+  color: var(--ink-soft);
+  font-size: 12px;
   line-height: 1.4;
 }
-@media (max-width: 760px) {
+.update-status.error {
+  color: var(--theme-danger-text, #9d5b42);
+}
+@container workbench (max-width: 900px) {
   .settings-view {
     padding: 18px 16px 28px;
   }
   .settings-layout {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
   .settings-nav {
     flex-direction: row;

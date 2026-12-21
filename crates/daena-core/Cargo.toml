@@ -5,6 +5,7 @@ license = "Apache-2.0"
 edition = "2021"
 
 [dependencies]
+base64 = "0.22.1"
 daena-plugin-api = { path = "../daena-plugin-api" }
 daena-physical = { path = "../daena-physical" }
 daena-atlas = { path = "../daena-atlas" }
@@ -21,3 +22,10 @@ pulldown-cmark = { version = "0.12", default-features = false }
 quick-xml = "0.41.0"
 zip = { version = "2.4.2", default-features = false, features = ["deflate"] }
 dom_query = "0.27"
+
+# sha2 0.10 otherwise uses the software backend on Apple Silicon.
+[target.'cfg(all(target_os = "macos", target_arch = "aarch64"))'.dependencies]
+sha2 = { version = "0.10", features = ["asm"] }
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["fs"] }

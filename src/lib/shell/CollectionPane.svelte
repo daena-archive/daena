@@ -1,7 +1,7 @@
 <script lang="ts">
-import { messages } from "$lib/i18n";
+import { displayLanguage, messages } from "$lib/i18n";
 import type { Snippet } from "svelte";
-import type { CollectionViewMode } from "$lib/modules/workspace";
+import { collectionCountLabel, type CollectionViewMode } from "$lib/modules/workspace";
 
 interface Props {
   kicker: string;
@@ -45,7 +45,9 @@ let {
   class="collection-panel panel-surface"
   aria-label={$messages.workspace.collection(label)}>
   <div class="panel-heading">
-    <div><span class="panel-kicker">{kicker}</span><strong>{$messages.workspace.count(count, label)}</strong></div>
+    <div>
+      <span class="panel-kicker">{kicker}</span><strong>{$displayLanguage === "en" ? collectionCountLabel(count, label) : $messages.workspace.count(count, label)}</strong>
+    </div>
     <div class="view-mode-toggle">
       <button
         type="button"
@@ -140,14 +142,13 @@ let {
 .collection-list:has(:global(.entity-empty)) {
   overflow: visible;
 }
-@media (max-width: 760px) {
+@container workbench (max-width: 760px) {
   .collection-panel {
     width: 100%;
     min-height: auto;
     border-radius: 11px;
   }
   .collection-list {
-    max-height: 320px;
     -webkit-overflow-scrolling: touch;
   }
   .panel-heading strong {

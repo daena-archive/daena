@@ -55,6 +55,7 @@ let {
   onPortableBackup,
   onRecoveryBackup,
   onRestoreRecoveryBackup,
+  onRestoreRecoveryCopy,
   onImportCheckpoint,
   onRebuildIndex,
   onSeedExample,
@@ -83,7 +84,8 @@ let {
   onExportMarkdown: () => Promise<void>;
   onPortableBackup: () => Promise<string>;
   onRecoveryBackup: () => Promise<string>;
-  onRestoreRecoveryBackup: (path: string) => Promise<void>;
+  onRestoreRecoveryBackup: (path: string) => Promise<boolean>;
+  onRestoreRecoveryCopy: (path: string) => Promise<string>;
   onImportCheckpoint: () => Promise<void>;
   onRebuildIndex: () => Promise<void>;
   onSeedExample: () => Promise<void>;
@@ -130,7 +132,7 @@ onMount(() => {
   return () => setSchemaEditorDiscardPrompt(null);
 });
 
-const checkpointCurrent = $derived(summary.sync.state === "clean" && !summary.sync.export_error);
+const checkpointCurrent = $derived(!diagnostics.length && summary.sync.state === "clean" && !summary.sync.export_error);
 
 async function goToSection(next: ProjectSection) {
   if (next === section) return;
@@ -182,16 +184,28 @@ async function pickRestorePath() {
   }
 }
 
+async function restoreRecoveryCopy() {
+  const source = recoveryPath.trim();
+  if (!source) return;
+  await runAction(async () => {
+    const path = await onRestoreRecoveryCopy(source);
+    actionMessage = `Open the recovered project at ${path}. Your current project is unchanged.`;
+  }, "");
+}
+
 async function restoreRecoveryBackup() {
-  if (!recoveryPath.trim()) return;
+  const source = recoveryPath.trim();
+  if (!source) return;
   const confirmed = await confirmDialog({
     title: $ui("Restore recovery backup?"),
-    message: $ui("This replaces the current runtime state with the selected recovery backup."),
+    message: $ui("Daena will archive your current project in .daena/backups, then replace the runtime and portable files with the selected recovery copy."),
     confirmLabel: $ui("Restore"),
     danger: true,
   });
   if (!confirmed) return;
-  await runAction(async () => onRestoreRecoveryBackup(recoveryPath.trim()), $ui("Recovery backup restored."));
+  await runAction(async () => {
+    if (await onRestoreRecoveryBackup(source)) actionMessage = $ui("Recovery backup restored.");
+  }, "");
 }
 
 async function seedExampleProject() {
@@ -259,6 +273,7 @@ async function seedExampleProject() {
             <span
               ><strong>{checkpointCurrent ? $ui("Checkpoint current") : $ui("Checkpoint needs attention")}</strong><small>
                 {summary.sync.export_error ??
+                  diagnostics[0] ??
                   (summary.sync.dirty_count > 0
                     ? $ui("{0} portable change{1} pending", summary.sync.dirty_count, summary.sync.dirty_count === 1 ? "" : $ui("s"))
                     : $ui("Portable project files are up to date"))}
@@ -367,7 +382,9 @@ async function seedExampleProject() {
         <section class="operation-card">
           <div>
             <strong>{$ui("Restore a recovery backup")}</strong>
-            <p> {$ui("Choose the recovery folder to replace the current runtime state. Daena asks for confirmation before restoring.")} </p>
+            <p>
+              {$ui("Choose a verified recovery folder for this project containing recovery.json, index.sqlite and any referenced assets. Restore as a separate project to keep the current one intact, even if its attachments are damaged. To replace this project, resolve portable file conflicts first.")}
+            </p>
           </div>
           <label class="path-field"
             ><span>{$ui("Recovery folder")}</span>
@@ -377,11 +394,18 @@ async function seedExampleProject() {
                 class="quiet-button"
                 onclick={() => void pickRestorePath()}><FolderOpen size={14} /> {$ui("Browse")}</button>
             </div></label>
-          <button
-            type="button"
-            class="danger-button"
-            disabled={actionBusy || !recoveryPath.trim()}
-            onclick={() => void restoreRecoveryBackup()}>{$ui("Restore recovery backup")}</button>
+          <div class="action-row">
+            <button
+              type="button"
+              class="quiet-button"
+              disabled={actionBusy || !recoveryPath.trim()}
+              onclick={() => void restoreRecoveryCopy()}>{$ui("Restore as separate project")}</button>
+            <button
+              type="button"
+              class="danger-button"
+              disabled={actionBusy || !recoveryPath.trim()}
+              onclick={() => void restoreRecoveryBackup()}>{$ui("Restore recovery backup")}</button>
+          </div>
         </section>
       {:else if section === "extensions"}
         {@render extensions()}
@@ -409,7 +433,9 @@ async function seedExampleProject() {
           </div>
           {#if diagnostics.length > 0}<ul class="diagnostic-list">
               {#each diagnostics as diagnostic}<li>{$nativeErrorText(diagnostic)}</li>{/each}
-            </ul>{:else}<p class="healthy-copy"><CircleCheck size={14} /> {$ui("No unresolved project diagnostics.")}</p>{/if}
+            </ul>{:else if !summary.sync.export_error}<p class="healthy-copy">
+              <CircleCheck size={14} /> {$ui("No unresolved project diagnostics.")}
+            </p>{/if}
           {#if summary.sync.export_error}<p class="error-copy">{summary.sync.export_error}</p>{/if}
           <div class="action-row">
             <button
@@ -417,7 +443,7 @@ async function seedExampleProject() {
               class="quiet-button"
               disabled={actionBusy}
               onclick={() => void runAction(onImportCheckpoint, "")}
-              ><RefreshCw size={14} /> {$ui("Import portable checkpoint")}</button>
+              ><RefreshCw size={14} /> {$ui("Review portable files")}</button>
             <button
               type="button"
               class="quiet-button"
@@ -855,12 +881,12 @@ summary:focus-visible {
 .action-feedback.success {
   color: var(--success);
 }
-@media (max-width: 760px) {
+@container workbench (max-width: 900px) {
   .project-center {
     padding: 18px 16px 28px;
   }
   .project-layout {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
   .project-nav {
     position: static;

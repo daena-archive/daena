@@ -567,13 +567,18 @@ export function summarizePackageCounts(manifest: PackageManifestSlice, overlay: 
   const disabledTypes = new Set(overlay.disabledEntityTypes ?? []);
   const disabledFields = new Set(overlay.disabledFields ?? []);
   const disabledTemplates = new Set(overlay.disabledTemplates ?? []);
-  const activeTypes =
-    flat.entityTypes.filter((t) => !disabledTypes.has(t.id)).length + (overlay.customEntityTypes?.length ?? 0);
-  const activeFields =
-    flat.fields.filter((f) => !disabledFields.has(f.key)).length + (overlay.customFields?.length ?? 0);
-  const packageTemplates = manifest.templates ?? [];
-  const activeTemplates =
-    packageTemplates.filter((t) => !disabledTemplates.has(t.id)).length + (overlay.customTemplates?.length ?? 0);
+  // Project manifests may already include the overlay. Count each stable key once.
+  const activeTypes = new Set(
+    [...flat.entityTypes, ...(overlay.customEntityTypes ?? [])].map((t) => t.id).filter((id) => !disabledTypes.has(id)),
+  ).size;
+  const activeFields = new Set(
+    [...flat.fields, ...(overlay.customFields ?? [])].map((f) => f.key).filter((key) => !disabledFields.has(key)),
+  ).size;
+  const activeTemplates = new Set(
+    [...(manifest.templates ?? []), ...(overlay.customTemplates ?? [])]
+      .map((t) => t.id)
+      .filter((id) => !disabledTemplates.has(id)),
+  ).size;
   return {
     types: activeTypes,
     fields: activeFields,

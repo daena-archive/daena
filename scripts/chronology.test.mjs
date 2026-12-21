@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import {
   belongsToEraScope,
+  chronologyRangeError,
   chronologyWarnings,
   dateOutsideEraBounds,
   firstEraCalendarId,
@@ -9,6 +10,9 @@ import {
 } from "../src/lib/modules/chronology.ts";
 import { normalizeCalendarDefinition, partsToCalendarDate } from "../packages/modules/timeline/src/calendar.ts";
 
+assert.match(chronologyRangeError({ startsAt: "2025-1-1", endsAt: "2024-1-1" }), /End date/);
+for (const endsAt of ["2025-1-1", "2026-1-1", ""])
+  assert.equal(chronologyRangeError({ startsAt: "2025-1-1", endsAt }), "");
 const customCalendar = normalizeCalendarDefinition({
   months: Array.from({ length: 12 }, (_, index) => ({ name: `Month ${index + 1}`, days: 30 })),
   startingYear: 1,

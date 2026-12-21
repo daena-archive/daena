@@ -26,6 +26,9 @@ for (const path of componentPaths) {
 }
 
 const shell = await read("src/routes/+page.svelte");
+const locationView = await read("src/lib/location/LocationView.svelte");
+// The mutation controller (rename, archive) moved into the location store; the page reads it as `loc.entityMutation`.
+const locationStore = await read("src/lib/location/location-store.svelte.ts");
 const overview = await read("packages/modules/language/src/panes/Overview.svelte");
 const archivePanel = await read("src/lib/ArchivedDocumentsPanel.svelte");
 const sidebar = await read("src/lib/shell/AppSidebar.svelte");
@@ -83,16 +86,17 @@ for (const needle of [
   "openCreationMenu",
   "archiveEntity",
   "reloadEntityEditFromServer",
-  "createMutationController",
   "lifecycleToast",
 ]) {
-  assert.match(shell, new RegExp(needle), `shell wires ${needle}`);
+  assert.match(shell + locationView, new RegExp(needle), `shell wires ${needle}`);
 }
 
+assert.match(locationStore, /createMutationController/, "the location store wires createMutationController");
+assert.match(shell, /loc\.entityMutation\./, "the shell reads the store's mutation controller");
 assert.match(shell, /openCreationMenu\(\)/);
-assert.match(shell, /onclick=\{openContextualCreate\}/);
-assert.match(shell, /entityMutation\.phase !== "idle"/);
-assert.match(shell, /ENTITY_ACTIONS\.newHouse/);
+assert.match(locationView, /onclick=\{navigation\.openContextualCreate\}/);
+assert.match(locationView, /entityMutation\.phase !== "idle"/);
+assert.match(locationView, /ENTITY_ACTIONS\.newHouse/);
 
 assert.match(identity, /ENTITY_ACTIONS\.editIdentity/);
 assert.match(rowActions, /ENTITY_ACTIONS\.open/);
@@ -100,16 +104,41 @@ assert.match(rowActions, /ENTITY_ACTIONS\.editIdentity/);
 assert.match(rowActions, /ENTITY_ACTIONS\.archive/);
 assert.match(rowActions, /ENTITY_ACTIONS\.openTree/);
 assert.match(rowActions, /archiveConfirmOptions/);
+assert.match(
+  shell,
+  /if \(options\?\.removed && options\.entityId\) \{\s*removeEntityFromCache\(options\.entityId\);\s*await locations\.entryRemoved\(options\.entityId, options\.replacement \?\? homeNewTab\(\)\);/,
+);
+assert.match(
+  shell,
+  /loc\.showEntryWorkspace\(section\);\s*loc\.applyCollectionTabForEntityType\(option\.template\.entityType\)/,
+);
+for (const [component] of locationView.matchAll(/<EntityRowActions\b[\s\S]*?\/>/g)) {
+  assert.match(component, /\{focused\}/, "each row receives its own panel's focus state");
+}
+const runAction = rowActions.slice(
+  rowActions.indexOf("async function run("),
+  rowActions.indexOf("async function runArchive"),
+);
+assert.match(runAction, /close\(\{ restoreFocus: false \}\);\s*await action\(\);/);
+assert.match(
+  runAction,
+  /await tick\(\);\s*if \(focused && action !== onOpenToSide\) triggerEl\?\.focus\(\)/,
+  "a duplicate redirect must settle before the menu decides whether to return focus",
+);
 assert.match(rowActions, /position:\s*fixed/);
 assert.match(rowActions, /touch-target-min/);
-assert.match(rowActions, /document\.contains\(triggerEl\)/);
+assert.match(
+  rowActions,
+  /!archived && focused && triggerEl && document\.contains\(triggerEl\)/,
+  "successful archive leaves focus to the refreshed collection",
+);
 assert.match(archiveAction, /archiveConfirmOptions/);
 assert.match(archiveAction, /entityName/);
 assert.match(mutationStatus, /conflictReload/);
 assert.match(sidebar, />\{\$messages\.workspace\.newEntry\}</);
 assert.doesNotMatch(sidebar, />New entry</);
 assert.match(shell, /scheduleClearSavedMutation/);
-assert.match(shell, /entityMutation\.reset\(\)/);
+assert.match(locationView, /entityMutation\.reset\(\)/);
 
 assert.match(landing, /ENTITY_ACTIONS\.newPerson/);
 assert.match(landing, /ENTITY_ACTIONS\.newHouse/);
@@ -126,7 +155,11 @@ assert.doesNotMatch(overview, /Archive language/);
 
 assert.match(archivePanel, /Delete permanently/);
 assert.match(archivePanel, /Restore/);
-assert.doesNotMatch(shell, /Delete permanently/);
+assert.match(shell, /location: \{ \.\.\.current, entityId: null \}/, "archive keeps the last tab's collection");
+assert.match(shell, /command: "archive"/);
+assert.match(shell, /lifecycleToastHovered \|\| lifecycleToastFocused/);
+assert.doesNotMatch(locationView, /Edit details for \$\{relationship\.relationship_type\}/);
+assert.doesNotMatch(shell + locationView, /Delete permanently/);
 
 const openIdx = rowActions.indexOf("ENTITY_ACTIONS.open}");
 const editIdx = rowActions.indexOf("ENTITY_ACTIONS.editIdentity}");

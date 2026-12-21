@@ -1,14 +1,16 @@
 //! Atlas capability reporting and immutable snapshot capture.
 
 use daena_atlas::request::{
-    atlas_layer_default_visible, physical_layer_role, AtlasRenderRequest, DetailLevel,
-    ResourceEstimate, ATLAS_DEFAULT_VISIBLE_LAYER_IDS, ATLAS_LAYER_ROLES,
+    atlas_layer_default_visible, physical_layer_role, validate_terrain_layers, AtlasRenderRequest,
+    DetailLevel, ResourceEstimate, ATLAS_DEFAULT_VISIBLE_LAYER_IDS, ATLAS_LAYER_ROLES,
+    TERRAIN_LAYER_ROLES, TERRAIN_SELECTION_VERSION,
 };
 use daena_atlas::studio::{
     AtlasStudioSceneRequestV1, ATLAS_STUDIO_SESSION_SCHEMA_VERSION, CODE_STUDIO_REQUEST_INVALID,
     CODE_STUDIO_UNSUPPORTED, STUDIO_MAX_ZOOM, STUDIO_PROJECTION_ID, STUDIO_TILE_SIZE,
 };
 use daena_atlas::style::{bundled_style_ids, RELIEF_STYLE_ID};
+use daena_atlas::AtlasError;
 use daena_physical::history::{
     ForcingComponent, HistoricalForcingParameters, FORCING_COMPONENT_COUNT,
 };
@@ -27,7 +29,7 @@ use super::{
 use crate::error::CoreError;
 use crate::project::ProjectStore;
 use daena_atlas::constraint::{AtlasConstraint, AtlasConstraintKind, MAX_CONSTRAINTS};
-use daena_atlas::overlay::AuthoredFeature;
+use daena_atlas::overlay::{AuthoredFeature, AuthoredPaint};
 use std::fs;
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
@@ -53,6 +55,7 @@ pub struct AtlasRenderCapabilities {
     pub projections: Vec<String>,
     pub formats: Vec<String>,
     pub styles: Vec<String>,
+    pub terrain_styles: Vec<TerrainStyleCapability>,
     pub layers: Vec<AtlasLayerChoice>,
     pub max_width_px: u32,
     pub max_height_px: u32,
@@ -72,6 +75,8 @@ pub struct AtlasStudioSessionRequestV1 {
     pub schema_version: u32,
     pub map_entity_id: String,
     pub offset_years: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub season_month: Option<daena_physical::engine::OrbitalMonth>,
     pub algorithm_version: u32,
     pub level: DetailLevel,
     pub variant: u32,
@@ -88,6 +93,7 @@ impl AtlasStudioSessionRequestV1 {
             schema_version: ATLAS_STUDIO_SESSION_SCHEMA_VERSION,
             map_entity_id: map_entity_id.into(),
             offset_years: 0,
+            season_month: None,
             algorithm_version: daena_atlas::ATLAS_DETAIL_ALGORITHM_VERSION,
             level: DetailLevel::Standard,
             variant: 0,
@@ -103,7 +109,10 @@ impl AtlasStudioSessionRequestV1 {
     }
 
     pub fn normalize(self) -> Result<Self, CoreError> {
-        if self.schema_version != ATLAS_STUDIO_SESSION_SCHEMA_VERSION {
+        if !matches!(
+            self.schema_version,
+            ATLAS_STUDIO_SESSION_SCHEMA_VERSION | TERRAIN_SELECTION_VERSION
+        ) {
             return Err(studio_invalid("unsupported atlas studio session schema"));
         }
         if self.algorithm_version != daena_atlas::ATLAS_DETAIL_ALGORITHM_VERSION {
@@ -151,8 +160,18 @@ impl AtlasStudioSessionRequestV1 {
             }
             _ => return Err(studio_invalid("unsupported atlas studio time kind")),
         }
+        if self.season_month.is_some() && self.schema_version != TERRAIN_SELECTION_VERSION {
+            return Err(studio_invalid("season selection requires terrain layers"));
+        }
         let mut layers = self.active_layer_ids.clone();
-        if layers.is_empty() {
+        if self.schema_version == TERRAIN_SELECTION_VERSION {
+            validate_terrain_layers(&self.style_id, &layers)
+                .map_err(|err| studio_invalid(err.message))?;
+        } else if daena_atlas::terrain::Theme::for_id(&self.style_id)
+            .is_some_and(|t| t.terrain_only())
+        {
+            return Err(studio_invalid("this style requires terrain layers"));
+        } else if layers.is_empty() {
             layers = ATLAS_DEFAULT_VISIBLE_LAYER_IDS
                 .iter()
                 .map(|id| (*id).to_string())
@@ -161,9 +180,16 @@ impl AtlasStudioSessionRequestV1 {
         layers.sort();
         layers.dedup();
         Ok(Self {
-            schema_version: ATLAS_STUDIO_SESSION_SCHEMA_VERSION,
+            schema_version: self.schema_version,
             map_entity_id: self.map_entity_id,
             offset_years: self.offset_years,
+            season_month: if self.schema_version == TERRAIN_SELECTION_VERSION {
+                daena_atlas::terrain::Theme::for_id(&self.style_id)
+                    .and_then(|t| t.fixed_month())
+                    .or(self.season_month)
+            } else {
+                None
+            },
             algorithm_version: daena_atlas::ATLAS_DETAIL_ALGORITHM_VERSION,
             level: self.level,
             variant: 0,
@@ -190,8 +216,9 @@ impl AtlasStudioSessionRequestV1 {
     #[must_use]
     pub fn scene_request(&self) -> AtlasStudioSceneRequestV1 {
         AtlasStudioSceneRequestV1 {
-            schema_version: ATLAS_STUDIO_SESSION_SCHEMA_VERSION,
+            schema_version: self.schema_version,
             offset_years: self.offset_years,
+            season_month: self.season_month,
             algorithm_version: self.algorithm_version,
             level: self.level,
             variant: self.variant,
@@ -255,9 +282,104 @@ pub struct AtlasRenderSnapshot {
     pub database_epoch: String,
     pub map_entity_id: String,
     pub overlays: Vec<AuthoredFeature>,
+    overlay_error: Option<AtlasError>,
     pub constraints: Vec<AtlasConstraint>,
     pub diagnostics: Vec<String>,
     pub binding_revision: Option<String>,
+}
+
+impl AtlasRenderSnapshot {
+    pub fn render(
+        &self,
+        cache: Option<&daena_atlas::cache::AtlasDiskCache>,
+        terrain: Option<(
+            &daena_atlas::terrain::AtlasTerrain,
+            &daena_atlas::terrain::TerrainVectors,
+        )>,
+        progress: &mut dyn daena_atlas::AtlasProgress,
+    ) -> Result<daena_atlas::RenderedAtlas, AtlasError> {
+        // Studio can still open and diagnose incomplete overlays. Never save a partial print.
+        if self.request.uses_terrain() {
+            if let Some(error) = &self.overlay_error {
+                return Err(error.clone());
+            }
+        }
+        daena_atlas::render_captured(
+            &self.source_bytes,
+            self.identity.as_bytes(),
+            &self.request,
+            None,
+            Some(self.forcing),
+            &self.overlays,
+            cache,
+            Some(daena_atlas::RenderCapture {
+                content_generation: self.content_generation,
+                terrain,
+            }),
+            progress,
+        )
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TerrainStyleCapability {
+    pub style_id: String,
+    pub max_zoom: u32,
+    pub layers: Vec<AtlasLayerChoice>,
+    pub legend: Option<daena_atlas::terrain::ThemeLegend>,
+    pub monthly_legend: Option<daena_atlas::terrain::ThemeLegend>,
+    pub fixed_month: Option<daena_physical::engine::OrbitalMonth>,
+    pub terrain_only: bool,
+}
+
+fn terrain_capability(style_id: &str) -> Option<TerrainStyleCapability> {
+    use daena_atlas::terrain::{terrain_style_for, TerrainStyle, TERRAIN_MAX_ZOOM};
+    let style = terrain_style_for(style_id)?;
+    let layers = TERRAIN_LAYER_ROLES
+        .into_iter()
+        .filter(|role| !matches!(*role, "no-ice" | "no-hillshade") || style.theme().is_none())
+        .filter(|role| *role != "sea-temperature" || style == TerrainStyle::Imagery)
+        .map(|role| AtlasLayerChoice {
+            id: role.into(),
+            role: role.into(),
+            name: match role {
+                "no-hillshade" => "Hillshade".into(),
+                "no-ice" => "Ice tint".into(),
+                "ice-edge" => "Ice edge".into(),
+                "wind" => "Wind".into(),
+                "ocean-currents" => "Ocean currents".into(),
+                "sea-temperature" => "Sea temperature".into(),
+                "streams" => "Streams".into(),
+                "coastlines" => "Coastline".into(),
+                "contours" => "Contours".into(),
+                _ => role_name(role),
+            },
+            default_visible: match style.theme() {
+                Some(daena_atlas::terrain::Theme::Hydrology) => {
+                    matches!(role, "coastlines" | "lakes" | "rivers" | "streams")
+                }
+                Some(_) => role == "coastlines",
+                None => {
+                    matches!(role, "rivers" | "streams")
+                        || (style == TerrainStyle::Relief
+                            && matches!(role, "coastlines" | "lakes" | "contours"))
+                }
+            },
+        })
+        .collect();
+    Some(TerrainStyleCapability {
+        style_id: style_id.into(),
+        max_zoom: TERRAIN_MAX_ZOOM,
+        legend: style.theme().map(|t| t.legend(false)),
+        monthly_legend: style.theme().and_then(|t| {
+            let monthly = t.legend(true);
+            (monthly != t.legend(false)).then_some(monthly)
+        }),
+        fixed_month: style.theme().and_then(|t| t.fixed_month()),
+        terrain_only: style.theme().is_some_and(|t| t.terrain_only()),
+        layers,
+    })
 }
 
 pub fn capabilities_for_descriptor(descriptor: &Value, layers: &Value) -> AtlasRenderCapabilities {
@@ -326,6 +448,14 @@ pub fn capabilities_for_descriptor(descriptor: &Value, layers: &Value) -> AtlasR
         } else {
             Vec::new()
         },
+        terrain_styles: if supported {
+            bundled_style_ids()
+                .iter()
+                .filter_map(|id| terrain_capability(id))
+                .collect()
+        } else {
+            Vec::new()
+        },
         layers: if supported { choices } else { Vec::new() },
         max_width_px: daena_atlas::request::PREVIEW_MAX_WIDTH * 4,
         max_height_px: daena_atlas::request::PREVIEW_MAX_HEIGHT * 4,
@@ -346,7 +476,6 @@ fn role_name(role: &str) -> String {
         "relief" => "Relief".into(),
         "ice" => "Ice".into(),
         "winds" => "Winds".into(),
-        "currents" => "Currents".into(),
         "lakes" => "Lakes".into(),
         "rivers" => "Rivers".into(),
         "coastlines" => "Islands".into(),
@@ -454,6 +583,54 @@ pub fn validate_presets(value: &Value) -> Result<(), CoreError> {
                 ));
             }
         }
+        if let Some(month) = object.get("seasonMonth") {
+            if !object.contains_key("layerSelectionVersion")
+                || !matches!(month.as_u64(), Some(1..=12))
+            {
+                return Err(CoreError::Validation(
+                    "terrain presets require an orbital month from 1 to 12".into(),
+                ));
+            }
+        }
+        let style = preset
+            .pointer("/style/id")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        if let Some(version) = object.get("layerSelectionVersion") {
+            if version.as_u64() != Some(u64::from(TERRAIN_SELECTION_VERSION)) {
+                return Err(CoreError::Validation(
+                    "unsupported atlas layer selection version".into(),
+                ));
+            }
+            let roles: Vec<String> = serde_json::from_value(preset["activeLayerIds"].clone())
+                .map_err(|_| {
+                    CoreError::Validation("terrain presets require activeLayerIds".into())
+                })?;
+            validate_terrain_layers(style, &roles)
+                .map_err(|err| CoreError::Validation(err.message))?;
+        } else if daena_atlas::terrain::Theme::for_id(style).is_some_and(|t| t.terrain_only()) {
+            return Err(CoreError::Validation(
+                "this style requires terrain layers".into(),
+            ));
+        }
+        if preset.pointer("/viewport/kind").and_then(Value::as_str) == Some("region") {
+            use daena_atlas::projection::AtlasProjection;
+            let projection = match preset
+                .pointer("/viewport/projection")
+                .and_then(Value::as_str)
+            {
+                Some("web-mercator") => AtlasProjection::WebMercator,
+                Some("equirectangular") => AtlasProjection::Equirectangular,
+                _ => return Err(CoreError::Validation("unknown regional projection".into())),
+            };
+            let extent: daena_atlas::projection::AtlasExtent =
+                serde_json::from_value(preset["viewport"]["extent"].clone()).map_err(|_| {
+                    CoreError::Validation("regional atlas preset requires an extent".into())
+                })?;
+            extent
+                .validate(projection)
+                .map_err(|error| CoreError::Validation(error.message))?;
+        }
         let output = object
             .get("output")
             .and_then(Value::as_object)
@@ -513,7 +690,7 @@ pub fn capabilities_for_map(
             let Some(id) = layer.get("id").and_then(Value::as_str) else {
                 continue;
             };
-            if physical_layer_role(id).is_some() {
+            if super::physical::is_reserved_layer_id(id) || physical_layer_role(id).is_some() {
                 continue;
             }
             let kind = layer
@@ -591,6 +768,11 @@ pub fn capture_snapshot(
         .map(|layer| layer.id)
         .collect::<std::collections::BTreeSet<_>>();
     for id in &request.active_layer_ids {
+        if request.schema_version == TERRAIN_SELECTION_VERSION
+            && TERRAIN_LAYER_ROLES.contains(&id.as_str())
+        {
+            continue;
+        }
         if !known_ids.contains(id) {
             diagnostics.push(format!("missing layer {id}"));
         }
@@ -611,14 +793,27 @@ pub fn capture_snapshot(
         use sha2::{Digest, Sha256};
         format!("sha256:{:x}", Sha256::digest(&source_bytes))
     };
-    let overlays = collect_overlays(
+    let (mut overlays, overlay_error) = collect_overlays(
         project,
         &descriptor,
         &layers_value,
         &fields,
         &request,
         &mut diagnostics,
-    )?;
+    );
+    if request.uses_terrain() && request.layer_enabled("labels") {
+        // Capture names with the same generation as authored geometry.
+        for pin in project.map_location_projection(map_entity_id.to_owned())? {
+            if let Some(label) = map_label(&pin, &request) {
+                if overlays.len() >= MAX_OVERLAY_FEATURES {
+                    return Err(CoreError::Validation(
+                        "Atlas label and overlay limit exceeded".into(),
+                    ));
+                }
+                overlays.push(label);
+            }
+        }
+    }
     let constraints = collect_constraints(project, &descriptor, &mut diagnostics)?;
     request.constraints = constraints.clone();
     Ok(AtlasRenderSnapshot {
@@ -632,6 +827,7 @@ pub fn capture_snapshot(
         database_epoch: project.database_epoch().to_string(),
         map_entity_id: map_entity_id.to_string(),
         overlays,
+        overlay_error,
         constraints,
         diagnostics,
         binding_revision,
@@ -905,13 +1101,26 @@ fn collect_overlays(
     fields: &[crate::FieldValue],
     request: &AtlasRenderRequest,
     diagnostics: &mut Vec<String>,
-) -> Result<Vec<AuthoredFeature>, CoreError> {
+) -> (Vec<AuthoredFeature>, Option<AtlasError>) {
     let mut overlays = Vec::new();
+    let mut error = None;
     if let Some(authored_id) = descriptor.authored_source_asset_id.as_deref() {
-        if let Ok(bytes) = project.asset_bytes(authored_id.to_string()) {
-            parse_geojson_overlays(&bytes, layers_value, request, &mut overlays, diagnostics);
-        } else {
-            diagnostics.push("authored source asset is missing".into());
+        let result = match project.asset_bytes(authored_id.to_string()) {
+            Ok(bytes) => parse_geojson_overlays(&bytes, layers_value, request, &mut overlays),
+            Err(_) => Err(AtlasError::new(
+                daena_atlas::CODE_SOURCE_INVALID,
+                "authored source asset is missing",
+            )),
+        };
+        if let Err(issue) = result {
+            diagnostics.push(issue.message.clone());
+            if request
+                .active_layer_ids
+                .iter()
+                .any(|id| !TERRAIN_LAYER_ROLES.contains(&id.as_str()))
+            {
+                error = Some(issue);
+            }
         }
     }
     if let Some(locations) = field_value(fields, "locations") {
@@ -925,9 +1134,13 @@ fn collect_overlays(
     }
     if overlays.len() > MAX_OVERLAY_FEATURES {
         overlays.truncate(MAX_OVERLAY_FEATURES);
-        diagnostics.push("authored overlay feature count exceeded the snapshot budget".into());
+        let issue = AtlasError::limit(format!(
+            "Selected overlays exceed the snapshot limit of {MAX_OVERLAY_FEATURES} parts"
+        ));
+        diagnostics.push(issue.message.clone());
+        error = Some(issue);
     }
-    Ok(overlays)
+    (overlays, error)
 }
 
 fn parse_geojson_overlays(
@@ -935,16 +1148,25 @@ fn parse_geojson_overlays(
     layers_value: &Value,
     request: &AtlasRenderRequest,
     overlays: &mut Vec<AuthoredFeature>,
-    diagnostics: &mut Vec<String>,
-) {
-    let Ok(collection) = serde_json::from_slice::<Value>(bytes) else {
-        diagnostics.push("authored source is not valid JSON".into());
-        return;
-    };
-    let Some(features) = collection.get("features").and_then(Value::as_array) else {
-        return;
-    };
-    for feature in features {
+) -> Result<(), AtlasError> {
+    let collection = serde_json::from_slice::<Value>(bytes).map_err(|_| {
+        AtlasError::new(
+            daena_atlas::CODE_SOURCE_INVALID,
+            "authored source is not valid JSON",
+        )
+    })?;
+    let features = collection
+        .get("features")
+        .and_then(Value::as_array)
+        .ok_or_else(|| {
+            AtlasError::new(
+                daena_atlas::CODE_SOURCE_INVALID,
+                "authored source has no feature collection",
+            )
+        })?;
+    // Keep one extra part so the caller can distinguish an exact fit from overflow.
+    let limit = MAX_OVERLAY_FEATURES + 1;
+    'features: for feature in features {
         let layer_id = feature
             .pointer("/properties/daena/layerId")
             .or_else(|| feature.pointer("/properties/daenaLayerId"))
@@ -976,28 +1198,167 @@ fn parse_geojson_overlays(
             .or_else(|| feature.pointer("/properties/name"))
             .and_then(Value::as_str)
             .map(ToOwned::to_owned);
-        let mut path = Vec::new();
-        collect_coordinates(feature.get("geometry"), &mut path);
-        if path.is_empty() {
-            continue;
-        }
-        let geometry_type = feature
-            .pointer("/geometry/type")
-            .and_then(Value::as_str)
-            .unwrap_or("");
-        overlays.push(AuthoredFeature {
-            id,
-            layer_id: layer_id.clone(),
-            kind: "vector".into(),
-            label,
-            path,
-            fill: overlay_fill(layers_value, &layer_id, feature),
-            closed: matches!(geometry_type, "Polygon" | "MultiPolygon"),
-        });
-        if overlays.len() >= MAX_OVERLAY_FEATURES {
-            break;
+        let geometry = &feature["geometry"];
+        let kind = geometry["type"].as_str().unwrap_or_default();
+        let closed = matches!(kind, "Polygon" | "MultiPolygon");
+        let mut add = |path: Vec<[i32; 2]>, paint| {
+            if !path.is_empty() {
+                overlays.push(AuthoredFeature {
+                    id: id.clone(),
+                    layer_id: layer_id.clone(),
+                    kind: "vector".into(),
+                    label: label.clone(),
+                    path,
+                    fill: overlay_fill(layers_value, &layer_id, feature),
+                    closed,
+                    paint,
+                });
+            }
+            overlays.len() >= limit
+        };
+        if request.uses_terrain() {
+            let paint = authored_paint(layers_value, &layer_id, feature);
+            let coords = &geometry["coordinates"];
+            let parts = if matches!(kind, "MultiPolygon" | "MultiLineString" | "MultiPoint") {
+                coords.as_array().map(Vec::as_slice).unwrap_or_default()
+            } else {
+                std::slice::from_ref(coords)
+            };
+            for part in parts {
+                let mut paint = paint.clone();
+                let path = if closed {
+                    let Some(rings) = part.as_array() else {
+                        continue;
+                    };
+                    let Some(outer) = rings.first() else { continue };
+                    paint.holes = rings.iter().skip(1).map(positions).collect();
+                    positions(outer)
+                } else if matches!(kind, "Point" | "MultiPoint") {
+                    let mut path = Vec::new();
+                    push_position(Some(part), &mut path);
+                    path
+                } else {
+                    positions(part)
+                };
+                if add(path, Some(paint)) {
+                    break 'features;
+                }
+            }
+        } else {
+            let mut path = Vec::new();
+            collect_coordinates(Some(geometry), &mut path);
+            if add(path, None) {
+                break;
+            }
         }
     }
+    if request.uses_terrain() {
+        // Paint the top of Studio's layer book last. Keep source order within a layer.
+        let layers = layers_value["layers"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        overlays.sort_by_cached_key(|f| {
+            let order = layers
+                .iter()
+                .find(|layer| layer["id"] == f.layer_id)
+                .and_then(|layer| layer["order"].as_i64())
+                .unwrap_or_default();
+            (order, std::cmp::Reverse(f.layer_id.clone()))
+        });
+    }
+    Ok(())
+}
+
+fn positions(value: &Value) -> Vec<[i32; 2]> {
+    let mut path = Vec::new();
+    if let Some(coords) = value.as_array() {
+        for position in coords {
+            push_position(Some(position), &mut path);
+        }
+    }
+    path
+}
+
+fn authored_paint(layers: &Value, id: &str, feature: &Value) -> AuthoredPaint {
+    let layer = layers["layers"]
+        .as_array()
+        .and_then(|items| items.iter().find(|layer| layer["id"] == id))
+        .unwrap_or(&Value::Null);
+    let property = |key: &str| {
+        feature["properties"]["daena"]["style"]
+            .get(key)
+            .unwrap_or(&layer["style"][key])
+    };
+    let alpha = |opacity: f64| (opacity.clamp(0., 1.) * 255.).round() as u8;
+    AuthoredPaint {
+        stroke: property("stroke")
+            .as_str()
+            .and_then(parse_hex_rgb)
+            .unwrap_or([94, 72, 147]),
+        stroke_width_milli: (property("strokeWidth").as_f64().unwrap_or(1.5) * 1000.).round()
+            as u32,
+        stroke_alpha: alpha(property("strokeOpacity").as_f64().unwrap_or(1.)),
+        fill_alpha: alpha(
+            layer["opacity"].as_f64().unwrap_or(1.)
+                * property("fillOpacity").as_f64().unwrap_or(0.35),
+        ),
+        holes: Vec::new(),
+    }
+}
+
+fn map_label(pin: &Value, request: &AtlasRenderRequest) -> Option<AuthoredFeature> {
+    if !daena_atlas::studio::lore_bindable_feature_kind(pin["featureKind"].as_str()?) {
+        return None;
+    }
+    if let Some(year) = request
+        .authored_year
+        .filter(|_| request.time_kind == "calendar-year")
+    {
+        // map_location_projection stores each calendar date as JSON text.
+        // Decode only the two dates for this pin, preserving structured inputs.
+        let date = |path: &str| -> Option<Value> {
+            let v = pin.pointer(path)?;
+            match v.as_str() {
+                Some(s) => serde_json::from_str(s).ok(),
+                None => Some(v.clone()),
+            }
+        };
+        if !year_in_interval(
+            year,
+            date("/validity/from").as_ref(),
+            date("/validity/to").as_ref(),
+            true,
+        ) {
+            return None;
+        }
+    }
+    let anchor = pin
+        .pointer("/anchor/fallbackPoint")
+        .filter(|v| v.is_array())
+        .unwrap_or(&pin["bounds"]);
+    let x = anchor[0].as_f64()?;
+    let y = anchor[1].as_f64()?;
+    if !(0.0..=1.).contains(&x) || !(0.0..=1.).contains(&y) {
+        return None;
+    }
+    let text = pin["label"]
+        .as_str()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| pin["role"].as_str())?;
+    Some(AuthoredFeature {
+        id: pin["featureId"].as_str()?.to_owned(),
+        kind: "map-label".into(),
+        layer_id: "labels".into(),
+        label: Some(text.to_owned()),
+        path: vec![[
+            ((x - 0.5) * 360e6).round() as i32,
+            ((0.5 - y) * 180e6).round() as i32,
+        ]],
+        closed: false,
+        fill: None,
+        paint: None,
+    })
 }
 
 fn collect_semantic_overlays(
@@ -1057,6 +1418,7 @@ fn collect_semantic_overlays(
         let lon = ((x * 360.0) - 180.0) * 1_000_000.0;
         let lat = (90.0 - (y * 180.0)) * 1_000_000.0;
         overlays.push(AuthoredFeature {
+            paint: None,
             id: id.to_string(),
             layer_id: layer_id.to_string(),
             kind: "semantic".into(),
@@ -1230,6 +1592,79 @@ mod tests {
     use super::*;
 
     #[test]
+    fn regional_imagery_uses_layer_order_and_per_feature_paint() {
+        use serde_json::json;
+        let mut request = AtlasRenderRequest::spike_png(256, 128).unwrap();
+        request.schema_version = TERRAIN_SELECTION_VERSION;
+        request.projection = daena_atlas::projection::AtlasProjection::WebMercator;
+        request.style_id = daena_atlas::style::IMAGERY_STYLE_ID.into();
+        request.active_layer_ids = vec!["bottom".into(), "top".into()];
+        let layers = json!({"layers":[
+            {"id":"top","order":15,"opacity":0.5,"style":{"fill":"#112233","stroke":"#123456"}},
+            {"id":"bottom","order":1,"style":{"fill":"#abcdef"}}
+        ]});
+        let polygon = |id: &str, layer: &str| {
+            json!({
+                "id":id, "properties":{"daena":{"layerId":layer,"style":{"fillOpacity":0.5}}},
+                "geometry":{"type":"Polygon","coordinates":[
+                    [[0,0],[5,0],[5,5],[0,5],[0,0]], [[1,1],[1,2],[2,2],[2,1],[1,1]]
+                ]}
+            })
+        };
+        let mut first = polygon("a", "top");
+        first["properties"]["daena"]["style"]["fill"] = json!("#ff0080");
+        let bytes = serde_json::to_vec(
+            &json!({"features":[first, polygon("b","bottom"), polygon("c","top")]}),
+        )
+        .unwrap();
+        let mut overlays = vec![];
+        parse_geojson_overlays(&bytes, &layers, &request, &mut overlays).unwrap();
+        assert_eq!(
+            overlays.iter().map(|f| f.id.as_str()).collect::<Vec<_>>(),
+            ["b", "a", "c"]
+        );
+        assert_eq!(overlays[1].fill, Some([255, 0, 128]));
+        assert_eq!(overlays[2].fill, Some([17, 34, 51]));
+        let paint = overlays[1].paint.as_ref().unwrap();
+        assert_eq!(paint.stroke, [18, 52, 86]);
+        assert_eq!(paint.fill_alpha, 64);
+        assert_eq!(paint.holes.len(), 1);
+    }
+
+    #[test]
+    fn cartography_pins_and_multipart_overlays_keep_identity_on_world_prints() {
+        use serde_json::json;
+        let mut r = AtlasRenderRequest::spike_png(512, 256).unwrap();
+        r.schema_version = TERRAIN_SELECTION_VERSION;
+        r.active_layer_ids = vec!["places".into(), "labels".into()];
+        let pin = json!({"featureId":"river:c7","featureKind":"physical-river","anchor":{"fallbackPoint":[0.25,0.25]},"label":"North Fork"});
+        let label = map_label(&pin, &r).unwrap();
+        assert_eq!(label.path, vec![[-90_000_000, 45_000_000]]);
+        assert_eq!(label.id, "river:c7");
+        let mut pin = pin;
+        pin["validity"] = json!({"from":json!({"era":"BCE","year":12}).to_string(),"to":json!({"year":7}).to_string()});
+        r.time_kind = "calendar-year".into();
+        for (year, visible) in [(-13, false), (-12, true), (7, true), (8, false)] {
+            r.authored_year = Some(year);
+            assert_eq!(map_label(&pin, &r).is_some(), visible);
+        }
+        let bytes=serde_json::to_vec(&json!({"features":[
+          {"id":"a","properties":{"daena":{"layerId":"places","name":"Sites"}},"geometry":{"type":"MultiPoint","coordinates":[[0,1],[2,3]]}},
+          {"id":"b","properties":{"daena":{"layerId":"places"}},"geometry":{"type":"MultiLineString","coordinates":[[[1,2],[3,4]],[[5,6],[7,8]]]}}
+        ]})).unwrap();
+        let mut overlays = vec![];
+        parse_geojson_overlays(&bytes, &json!({"layers":[]}), &r, &mut overlays).unwrap();
+        assert_eq!(
+            overlays
+                .iter()
+                .map(|f| (f.id.as_str(), f.path.len()))
+                .collect::<Vec<_>>(),
+            [("a", 1), ("a", 1), ("b", 2), ("b", 2)]
+        );
+        assert!(overlays.iter().all(|f| !f.closed && f.paint.is_some()));
+    }
+
+    #[test]
     fn atlas_cache_lives_under_disposable_daena_cache() {
         let root = std::path::Path::new("/tmp/example-project");
         assert_eq!(
@@ -1344,7 +1779,7 @@ mod tests {
         assert!(supported
             .styles
             .contains(&"daena-atlas-precipitation-nh-winter".into()));
-        assert!(supported.styles.contains(&"daena-atlas-humidity".into()));
+        assert!(!supported.styles.contains(&"daena-atlas-humidity".into()));
         assert!(supported.styles.contains(&"daena-atlas-aridity".into()));
         assert!(supported.styles.contains(&"daena-atlas-storms".into()));
         assert!(supported
@@ -1354,6 +1789,31 @@ mod tests {
         assert!(supported.styles.contains(&"daena-atlas-hydrology".into()));
         assert!(supported.supports_studio);
         assert_eq!(supported.studio_max_zoom, 8);
+        assert_eq!(supported.terrain_styles.len(), 20);
+        for style in &supported.terrain_styles {
+            assert_eq!(style.max_zoom, 12);
+            let defaults = style
+                .layers
+                .iter()
+                .filter(|l| l.default_visible)
+                .map(|l| l.id.as_str())
+                .collect::<Vec<_>>();
+            if let Some(legend) = &style.legend {
+                assert!(!legend.classes.is_empty() || !legend.stops.is_empty());
+                if style.style_id == daena_atlas::style::HYDROLOGY_STYLE_ID {
+                    assert_eq!(defaults, ["rivers", "streams", "coastlines", "lakes"]);
+                } else {
+                    assert_eq!(defaults, ["coastlines"]);
+                }
+            } else if style.style_id == RELIEF_STYLE_ID {
+                assert_eq!(
+                    defaults,
+                    ["rivers", "streams", "coastlines", "lakes", "contours"]
+                );
+            } else {
+                assert_eq!(defaults, ["rivers", "streams"]);
+            }
+        }
         assert_eq!(supported.studio_tile_size, 256);
         assert!(!capabilities.supports_studio);
     }
@@ -1385,54 +1845,25 @@ mod tests {
 
     #[test]
     fn snapshot_captures_identity_forcing_and_generation_without_mutating() {
-        let settings = daena_physical::GenerationSettings {
-            width: 16,
-            height: 8,
-            radius_metres: daena_physical::DEFAULT_RADIUS_METRES,
-            target_land_fraction_ppm: 300_000,
-        };
-        let world =
-            daena_physical::generate_world(settings, 831_429, 0, &mut daena_physical::NoopProgress)
+        let engine_settings = daena_physical::engine::Settings::from_parts(
+            831_429,
+            daena_physical::engine::WorldPreset::Earthlike,
+            32,
+            daena_physical::DEFAULT_RADIUS_METRES,
+            290_000,
+            daena_physical::planetary::PlanetaryConfiguration::earth_like(),
+        );
+        let products =
+            daena_physical::engine::generate(engine_settings, &mut daena_physical::NoopProgress)
                 .unwrap();
-        let generation = serde_json::json!({
-            "id": crate::maps::PHYSICAL_GENERATOR_ID,
-            "version": crate::maps::PHYSICAL_GENERATOR_VERSION,
-            "seed": 831429,
-            "retryIndex": 0,
-            "settings": {
-                "width": settings.width,
-                "height": settings.height,
-                "radiusMetres": settings.radius_metres,
-                "targetLandFractionPpm": settings.target_land_fraction_ppm,
-                "referenceWaterInventoryM3": world.report.reference_water_inventory_m3,
-                "plateCount": world.tectonics.settings.plate_count,
-                "continentalPlateCount": world.tectonics.settings.continental_plate_count,
-                "tectonicActivityPpm": world.tectonics.settings.tectonic_activity_ppm,
-                "islandActivityPpm": world.tectonics.settings.island_activity_ppm,
-                "evolutionPreset": "mature",
-                "hazardDerivationVersion": daena_physical::hazards::HAZARD_DERIVATION_VERSION,
-                "historicalForcing": {
-                    "version": daena_physical::history::HISTORICAL_DERIVATION_VERSION,
-                    "components": [
-                        { "amplitudeCentiC": 180, "periodYears": 12000, "phaseOffsetYears": 0 },
-                        { "amplitudeCentiC": 90, "periodYears": 4100, "phaseOffsetYears": 200 },
-                        { "amplitudeCentiC": 40, "periodYears": 2300, "phaseOffsetYears": 800 }
-                    ],
-                    "sensitivityPpm": 1000000,
-                    "landIceAmplitudePpm": 24000,
-                    "iceResponseYears": 800,
-                    "iceMidpointCentiC": 0,
-                    "iceTransitionWidthCentiC": 400,
-                    "thermalExpansionPpmPerDegreeC": 210
-                }
-            }
-        });
+        let source = products.source().to_vec();
+        let generation = products.generation().unwrap().clone();
         let root = std::env::temp_dir().join(format!("daena-atlas-snap-{}", uuid::Uuid::new_v4()));
         let store = ProjectStore::open_directory(&root).unwrap();
         let accepted = store
             .accept_physical_map(
                 "Atlas snapshot".into(),
-                world.source.clone(),
+                source,
                 generation,
                 Some("00000000-0000-4000-8000-0000000000aa"),
             )
@@ -1451,7 +1882,11 @@ mod tests {
             snapshot.forcing.version,
             daena_physical::history::HISTORICAL_DERIVATION_VERSION
         );
-        assert_eq!(snapshot.forcing.land_ice_amplitude_ppm, 24_000);
+        assert_eq!(
+            snapshot.forcing.land_ice_amplitude_ppm,
+            daena_physical::history::HistoricalForcingParameters::default_for(831_429, 0)
+                .land_ice_amplitude_ppm
+        );
         store
             .update_entity(accepted.entity.id.clone(), Some("Renamed".into()), None)
             .unwrap();
@@ -1464,6 +1899,18 @@ mod tests {
         .unwrap();
         assert_eq!(studio.session.offset_years, 0);
         assert_eq!(studio.scene.style_id, "daena-atlas-relief");
+        let mut seasonal = studio.session;
+        seasonal.schema_version = TERRAIN_SELECTION_VERSION;
+        seasonal.active_layer_ids = vec!["ice-edge".into(), "wind".into()];
+        seasonal.season_month = Some(10.try_into().unwrap());
+        seasonal.offset_years = -21_000;
+        let historical = capture_studio_session(&store, seasonal.clone()).unwrap();
+        assert_eq!(historical.scene.season_month, seasonal.season_month);
+        assert_eq!(
+            historical.snapshot.request.season_month,
+            seasonal.season_month
+        );
+        assert_eq!(historical.scene.offset_years, seasonal.offset_years);
         assert_eq!(store.content_generation().unwrap(), after);
         let mut foreign = AtlasStudioSessionRequestV1::iteration_1(&accepted.entity.id);
         foreign.style_id = "daena-atlas-antique".into();
@@ -1485,6 +1932,191 @@ mod tests {
         assert!(!cache.join("index.json").exists());
         assert!(cache.join("keep-me.txt").exists());
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn terrain_selection_presets_survive_checkpoint_rebuild() {
+        let settings = daena_physical::engine::Settings::from_parts(
+            831_429,
+            daena_physical::engine::WorldPreset::Earthlike,
+            32,
+            daena_physical::DEFAULT_RADIUS_METRES,
+            290_000,
+            daena_physical::planetary::PlanetaryConfiguration::earth_like(),
+        );
+        let products =
+            daena_physical::engine::generate(settings, &mut daena_physical::NoopProgress).unwrap();
+        let root = std::env::temp_dir().join(format!("daena-terrain-presets-{}", Uuid::new_v4()));
+        let store = ProjectStore::open_directory(&root).unwrap();
+        let accepted = store
+            .accept_physical_map(
+                "Terrain presets".into(),
+                products.source().to_vec(),
+                products.generation().unwrap().clone(),
+                None,
+            )
+            .unwrap();
+        let map_id = accepted.entity.id;
+        let capabilities = capabilities_for_map(&store, &map_id).unwrap();
+        assert!(!capabilities
+            .layers
+            .iter()
+            .any(|choice| choice.id == "currents"));
+        let preset = |layers: Vec<&str>| {
+            serde_json::json!({
+                "id": Uuid::new_v4().to_string(), "name": "Terrain",
+                "style": {"id": "daena-atlas-imagery", "version": 1},
+                "time": {"kind": "physical-offset-year", "offsetYears": 0},
+                "layerSelectionVersion": 2, "activeLayerIds": layers,
+                "viewport": {"kind":"region", "projection":"web-mercator", "extent": daena_atlas::studio::xyz_extent(10, 126, 609).unwrap()},
+                "output": {"format": "png"}
+            })
+        };
+        let mut value = serde_json::json!({"schemaVersion": 1, "presets": [
+            preset(vec![]), preset(vec!["contours","ice-edge","wind","ocean-currents","sea-temperature", "rivers", "00000000-0000-4000-8000-000000000002"]),
+        ]});
+        value["presets"][0]["style"]["id"] = serde_json::json!("daena-atlas-geology");
+        let mut legacy = value.clone();
+        legacy["presets"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("layerSelectionVersion");
+        assert!(validate_presets(&legacy).is_err());
+        value["presets"][1]["seasonMonth"] = serde_json::json!(10);
+        for bad in [
+            serde_json::json!(0),
+            serde_json::json!(13),
+            serde_json::json!(1.5),
+        ] {
+            let mut invalid = value.clone();
+            invalid["presets"][1]["seasonMonth"] = bad;
+            assert!(validate_presets(&invalid).is_err());
+        }
+        let mut invalid = value.clone();
+        invalid["presets"][0]["viewport"]["extent"]["northLatMicro"] =
+            serde_json::json!(90_000_000);
+        assert!(validate_presets(&invalid).is_err());
+        invalid = value.clone();
+        for id in ["coastline", "winds", "../overlay"] {
+            invalid["presets"][0]["activeLayerIds"] = serde_json::json!([id]);
+            assert!(validate_presets(&invalid).is_err());
+        }
+        invalid["presets"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("activeLayerIds");
+        assert!(validate_presets(&invalid).is_err());
+        store
+            .set_field(crate::FieldValue {
+                entity_id: map_id.clone(),
+                namespace: "maps".into(),
+                key: ATLAS_PRESETS_KEY.into(),
+                value: value.clone(),
+                revision: String::new(),
+            })
+            .unwrap();
+        store
+            .flush_checkpoint("Atlas terrain layer selections")
+            .unwrap();
+        drop(store);
+        std::fs::remove_dir_all(root.join(".daena")).unwrap();
+        let rebuilt = ProjectStore::open_directory(&root).unwrap();
+        assert_eq!(
+            capabilities_for_map(&rebuilt, &map_id)
+                .unwrap()
+                .presets
+                .len(),
+            2
+        );
+        assert_eq!(
+            field_value(&rebuilt.list_fields(map_id).unwrap(), ATLAS_PRESETS_KEY),
+            Some(value)
+        );
+        drop(rebuilt);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn terrain_selection_round_trips_through_studio_and_render() {
+        let overlay = "00000000-0000-4000-8000-000000000002";
+        let mut session =
+            AtlasStudioSessionRequestV1::iteration_1("00000000-0000-4000-8000-000000000001");
+        session.style_id = "daena-atlas-imagery".into();
+        session.active_layer_ids.clear();
+        assert!(!session
+            .clone()
+            .normalize()
+            .unwrap()
+            .active_layer_ids
+            .is_empty());
+        let mut geology = session.clone();
+        geology.style_id = daena_atlas::style::GEOLOGY_STYLE_ID.into();
+        assert!(geology.clone().normalize().is_err());
+        geology.schema_version = TERRAIN_SELECTION_VERSION;
+        assert!(geology.normalize().is_ok());
+        session.season_month = Some(4.try_into().unwrap());
+        assert!(session.clone().normalize().is_err());
+        session.schema_version = 2;
+        for roles in [
+            vec!["contours", "rivers", overlay],
+            vec![],
+            vec![
+                "streams",
+                "coastlines",
+                "graticule",
+                "ice-edge",
+                "wind",
+                "ocean-currents",
+                "sea-temperature",
+            ],
+        ] {
+            session.active_layer_ids = roles.iter().map(|id| id.to_string()).collect();
+            let normalized = session.clone().normalize().unwrap();
+            let render = normalized.as_render_request().unwrap();
+            assert_eq!(render.season_month, session.season_month);
+            assert_eq!(render.active_layer_ids, normalized.active_layer_ids);
+            assert_eq!(render.active_layer_ids.len(), roles.len());
+            assert!(render.layer_enabled("relief"));
+            for role in [
+                "lakes",
+                "streams",
+                "contours",
+                "rivers",
+                "coastlines",
+                "graticule",
+                "ice-edge",
+                "wind",
+                "sea-temperature",
+                "ocean-currents",
+                overlay,
+            ] {
+                assert_eq!(render.layer_enabled(role), roles.contains(&role));
+            }
+            assert_eq!(render.clone().normalize().unwrap(), render);
+        }
+        session.style_id = "daena-atlas-relief".into();
+        session.active_layer_ids = vec!["ocean-currents".into()];
+        assert!(session.clone().normalize().is_ok());
+        session.active_layer_ids.push("sea-temperature".into());
+        assert!(session.clone().normalize().is_err());
+        session.active_layer_ids = vec!["winds".into()];
+        assert!(session.clone().normalize().is_err());
+        session.style_id = "daena-atlas-biome".into();
+        session.active_layer_ids.clear();
+        assert!(session.clone().normalize().is_ok());
+        session.style_id = daena_atlas::style::TEMPERATURE_NH_WINTER_STYLE_ID.into();
+        assert_eq!(
+            session
+                .clone()
+                .normalize()
+                .unwrap()
+                .season_month
+                .unwrap()
+                .index(),
+            9
+        );
+        session.style_id = "daena-atlas-antique".into();
+        assert!(session.normalize().is_ok());
     }
 
     #[test]

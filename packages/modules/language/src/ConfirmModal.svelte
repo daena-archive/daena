@@ -17,7 +17,8 @@ $effect(() => {
   const onKey = (event: KeyboardEvent) => {
     if (event.key === "Escape") {
       event.preventDefault();
-      resolveConfirm(false);
+      event.stopImmediatePropagation();
+      settle(false);
     }
   };
   window.addEventListener("keydown", onKey, true);
@@ -27,10 +28,11 @@ $effect(() => {
 function settle(value: boolean) {
   if (!confirmState.open) return;
   resolveConfirm(value);
+  if (confirmState.open) return;
   const focused = lastFocused;
   lastFocused = null;
   window.requestAnimationFrame(() => {
-    if (focused instanceof HTMLElement && focused.isConnected) focused.focus();
+    if (!confirmState.open && focused instanceof HTMLElement && focused.isConnected) focused.focus();
   });
 }
 </script>

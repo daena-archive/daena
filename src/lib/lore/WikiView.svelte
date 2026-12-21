@@ -3,6 +3,8 @@ import { nativeErrorText } from "$lib/i18n/native-errors.ts";
 import { manifestText, schemaLabels } from "$lib/i18n/manifest-copy";
 import { displayLanguage } from "$lib/i18n";
 import { ui } from "$lib/i18n/ui";
+import { archivedLabels, referenceLabel } from "$lib/entity-lifecycle/referenceLabels";
+import { entityIdsInMarkdown } from "../../../packages/modules/writing/src/document-source.ts";
 import { onMount, type Snippet } from "svelte";
 import {
   ArrowLeft,
@@ -36,10 +38,10 @@ import { buildModuleContext } from "$lib/modules/context";
 import type { ModuleManifest as PluginModuleManifest } from "../../../packages/module-api/src/index";
 import loreManifestJson from "../../../packages/modules/lore/manifest.json";
 import ProfileCard from "./ProfileCard.svelte";
-import { loadFoldedProfile, PROFILE_CHANGED_EVENT, PROFILE_TIMELINE_EVENT } from "./profileStore";
+import { loadProfileTimeline, PROFILE_CHANGED_EVENT, PROFILE_TIMELINE_EVENT } from "./profileStore";
 import { loadAllProfilePresets, type LoadedProfilePreset } from "./profilePresets";
 import * as calendarCache from "$lib/chronology/calendarCache";
-import type { ProfileDocument } from "./profile";
+import { profileAt, profileSequence } from "./profileHistory";
 import WorkspaceTopbar from "$lib/layout/WorkspaceTopbar.svelte";
 import WikiExportMenu from "./WikiExportMenu.svelte";
 import WikiSidebar from "./WikiSidebar.svelte";
@@ -58,35 +60,42 @@ import {
 let {
   manifest,
   enabledManifests = [],
+  refreshEpoch = 0,
   initialEntityId = null as string | null,
   projectId,
   aiEnabled,
   imageProvider,
   textProvider,
   promptTemplates,
+  onHome,
   onClose = () => {},
   onSelectEntity = (_id: string) => {},
   onOpenEntityInNewTab,
+  redirectEntry,
   isMac = false,
   nav,
 }: {
   manifest: ModuleManifest;
   enabledManifests?: ManifestLike[];
+  refreshEpoch?: number;
   initialEntityId?: string | null;
   projectId: string;
   aiEnabled: boolean;
   imageProvider: ImageProviderSettings;
   textProvider: AiProviderSettings;
   promptTemplates?: PromptTemplate[];
+  onHome: () => Promise<boolean>;
   onClose?: () => void;
   onSelectEntity?: (id: string) => void;
+  redirectEntry?: (id: string) => boolean;
   /** Opens this wiki entry in another tab. A new-tab link does nothing when this is omitted. */
-  onOpenEntityInNewTab?: (id: string) => void;
+  onOpenEntityInNewTab?: (id: string, intent: "new-tab" | "side") => void;
   /** Whether the new-tab modifier is Command (macOS) rather than Ctrl. */
   isMac?: boolean;
   nav?: Snippet;
 } = $props();
 
+let content: HTMLElement;
 // svelte-ignore state_referenced_locally
 let currentId = $state<string | null>(initialEntityId ?? null);
 // svelte-ignore state_referenced_locally
@@ -102,15 +111,21 @@ let fields = $state<Record<string, unknown>>({});
 let relationships = $state<any[]>([]);
 let assets = $state<Asset[]>([]);
 let profileMediaUrl = $state("");
-let profile = $state<ProfileDocument | null>(null);
+let profileAsOf = $state<unknown>(null);
+let timeline = $state.raw<Awaited<ReturnType<typeof loadProfileTimeline>> | null>(null);
+let profileRequest = 0;
+const baseline = $derived(timeline?.profile && !timeline.profile.invalid ? timeline.profile.value : null);
+const sequence = $derived(baseline && timeline ? profileSequence(baseline, timeline.changes, timeline.dates) : []);
+const cutoff = $derived(parseCalendarDate(profileAsOf) ?? undefined);
+const profile = $derived(baseline ? profileAt(baseline, sequence, cutoff) : null);
 let profilePresets = $state<LoadedProfilePreset[]>([]);
 let profileError = $state("");
-let profileAsOf = $state<unknown>(null);
 let profileAsOfOpen = $state(false);
 let mapLocations = $state<any[]>([]);
 let loading = $state(true);
 let tocSearch = $state("");
 let searching = $state(false);
+let archivedNotice = $state("");
 let searchError = $state("");
 let searchRequest = 0;
 let wikiPage = $state(0);
@@ -160,12 +175,10 @@ function fieldsForType(entityType: string | null) {
 }
 
 function entityName(id: string) {
-  return (
-    (entity?.id === id
-      ? entity.name
-      : [...entities, ...recentEntities, ...referenceEntities].find((candidate) => candidate.id === id)?.name) ??
-    id.slice(0, 8)
-  );
+  return referenceLabel(referenceEntities, id);
+}
+function archived(id: string) {
+  return referenceEntities.some((row) => row.id === id && row.deleted);
 }
 
 function entityTypeOf(id: string) {
@@ -194,7 +207,7 @@ const grouped = $derived(
         count: counts.get(type) ?? list.length,
         list: list.map((candidate) => ({
           id: candidate.id,
-          name: candidate.name,
+          name: referenceLabel(entities, candidate.id),
           typeLabel: labelForType(candidate.entity_type),
         })),
       }))
@@ -424,6 +437,7 @@ $effect(() => {
 
 $effect(() => {
   const query = tocSearch.trim();
+  refreshEpoch;
   const entityTypes = [...allEntityTypes];
   const page = wikiPage;
   const request = ++searchRequest;
@@ -432,6 +446,7 @@ $effect(() => {
   const timer = window.setTimeout(() => {
     void project
       .queryEntities({
+        wiki: true,
         query: query || undefined,
         entityTypes,
         sortField: "name",
@@ -468,12 +483,20 @@ $effect(() => {
 });
 
 $effect(() => {
+  refreshEpoch;
   const id = currentId;
   if (id) void loadEntity(id);
 });
 
+let recentRequest = 0;
+let publishedTotal = $state(0);
+const publishedLabel = $derived(`${publishedTotal} published ${publishedTotal === 1 ? "page" : "pages"}`);
+$effect(() => {
+  refreshEpoch;
+  void loadAll();
+});
 async function loadAll() {
-  loading = true;
+  const request = ++recentRequest;
   try {
     const recent = await project.queryEntities({
       entityTypes: [...allEntityTypes],
@@ -481,20 +504,24 @@ async function loadAll() {
       sortDirection: "desc",
       limit: 6,
     });
+    if (request !== recentRequest) return;
     recentEntities = recent.items;
+    publishedTotal = recent.total;
+  } catch (cause) {
+    if (request === recentRequest) searchError = cause instanceof Error ? cause.message : String(cause);
   } finally {
-    loading = false;
+    if (request === recentRequest && !currentId) loading = false;
   }
 }
 
 async function loadEntity(id: string) {
+  archivedNotice = "";
   const request = ++entityLoadRequest;
   loading = true;
   try {
-    const knownEntity = entities.find((candidate) => candidate.id === id) ?? null;
     const [loadedEntity, documents, storedFields, storedRelationships, storedAssets, storedMapLocations] =
       await Promise.all([
-        knownEntity ? Promise.resolve(knownEntity) : project.getEntity(id),
+        project.getEntity(id),
         project.listDocuments(id),
         project.listFields(id).catch(() => []),
         project.listRelationships(id).catch(() => []),
@@ -503,44 +530,50 @@ async function loadEntity(id: string) {
       ]);
     if (request !== entityLoadRequest || currentId !== id) return;
     const relatedIds = [
-      ...new Set(
-        (storedRelationships as any[])
+      ...new Set([
+        ...entityIdsInMarkdown(documents[0]?.body ?? ""),
+        ...(storedRelationships as any[])
           .flatMap((relationship) => [relationship.source_id, relationship.target_id])
           .filter((candidate) => typeof candidate === "string" && candidate !== id),
-      ),
+      ]),
     ] as string[];
-    referenceEntities = (
+    const references = (
       await Promise.all(relatedIds.map((relatedId) => project.getEntity(relatedId).catch(() => null)))
     ).filter((candidate): candidate is Entity => candidate !== null);
     if (request !== entityLoadRequest || currentId !== id) return;
+    const missing = new Set(relatedIds);
+    for (const item of references) missing.delete(item.id);
+    const deleted = await archivedLabels(project, missing, () => request !== entityLoadRequest).catch(() => []);
+    if (request !== entityLoadRequest || currentId !== id) return;
+    referenceEntities = [...references, ...deleted];
     entity = loadedEntity;
     documentBody = documents[0]?.body ?? "";
     fields = Object.fromEntries((storedFields as any[]).map((field) => [field.key, field.value]));
     relationships = storedRelationships as any[];
     assets = storedAssets;
     mapLocations = storedMapLocations;
-    profile = null;
+    timeline = null;
     profileError = "";
-    await reloadFoldedProfile(id, request);
+    await reloadProfile(id, request);
   } finally {
     if (request === entityLoadRequest) loading = false;
   }
 }
 
-async function reloadFoldedProfile(id: string, request = entityLoadRequest) {
+async function reloadProfile(id: string, request = entityLoadRequest) {
+  const ticket = ++profileRequest;
   try {
-    const loaded = await loadFoldedProfile(
+    const loaded = await loadProfileTimeline(
       buildModuleContext(loreManifestJson as unknown as PluginModuleManifest, projectId),
       id,
-      parseCalendarDate(profileAsOf) ? profileAsOf : undefined,
     );
-    if (request !== entityLoadRequest || currentId !== id) return;
+    if (request !== entityLoadRequest || ticket !== profileRequest || currentId !== id) return;
     profileError = loaded.profile?.error ?? "";
-    profile = loaded.folded;
+    timeline = loaded;
   } catch {
-    if (request === entityLoadRequest && currentId === id) {
-      profile = null;
-      profileError = "";
+    if (request === entityLoadRequest && ticket === profileRequest && currentId === id) {
+      timeline = null;
+      profileError = "Could not load this Profile.";
     }
   }
 }
@@ -553,11 +586,11 @@ onMount(() => {
     .catch(() => {
       profilePresets = [];
     });
-  void loadAll();
+
   const onProfileChanged = (event: Event) => {
     const entityId = (event as CustomEvent<{ entityId?: string }>).detail?.entityId;
     if (entityId && entityId === currentId) {
-      void reloadFoldedProfile(entityId);
+      void reloadProfile(entityId);
       void loadAllProfilePresets(buildModuleContext(loreManifestJson as unknown as PluginModuleManifest, projectId))
         .then((loaded) => {
           profilePresets = loaded;
@@ -566,7 +599,7 @@ onMount(() => {
     }
   };
   const onTimeline = () => {
-    if (currentId) void reloadFoldedProfile(currentId);
+    if (currentId) void reloadProfile(currentId);
   };
   window.addEventListener(PROFILE_CHANGED_EVENT, onProfileChanged);
   window.addEventListener(PROFILE_TIMELINE_EVENT, onTimeline);
@@ -589,16 +622,20 @@ function resetProfileAsOf() {
 }
 
 function openEntity(id: string, intent?: OpenIntent) {
-  if (intent === "new-tab") {
-    onOpenEntityInNewTab?.(id);
+  if (archived(id)) {
+    archivedNotice = entityName(id) + " can be restored in Project → Archive.";
     return;
   }
-  if (id === currentId) return;
+  if (intent === "new-tab" || intent === "side") {
+    onOpenEntityInNewTab?.(id, intent);
+    return;
+  }
+  if (id === currentId || redirectEntry?.(id)) return;
   resetProfileAsOf();
   pushHistory(id);
   currentId = id;
   onSelectEntity(id);
-  document.querySelector(".kb-content")?.scrollTo(0, 0);
+  content?.scrollTo(0, 0);
 }
 
 /** Middle-click (auxclick button 1) opens the entry in a new tab. Other auxclick buttons do nothing. */
@@ -609,7 +646,7 @@ function openEntityOnMiddleClick(event: MouseEvent, id: string) {
 }
 
 function goBack() {
-  if (historyIndex <= 0) return;
+  if (historyIndex <= 0 || redirectEntry?.(history[historyIndex - 1])) return;
   historyIndex -= 1;
   resetProfileAsOf();
   currentId = history[historyIndex];
@@ -617,14 +654,15 @@ function goBack() {
 }
 
 function goForward() {
-  if (historyIndex < 0 || historyIndex >= history.length - 1) return;
+  if (historyIndex < 0 || historyIndex >= history.length - 1 || redirectEntry?.(history[historyIndex + 1])) return;
   historyIndex += 1;
   resetProfileAsOf();
   currentId = history[historyIndex];
   onSelectEntity(currentId);
 }
 
-function goToMain() {
+async function goToMain() {
+  if (!currentId || !(await onHome())) return;
   entityLoadRequest += 1;
   loading = false;
   currentId = null;
@@ -634,7 +672,7 @@ function goToMain() {
   relationships = [];
   assets = [];
   mapLocations = [];
-  profile = null;
+  timeline = null;
   profileError = "";
 }
 
@@ -685,7 +723,11 @@ function handleEdit() {
 <section class="kb-shell" aria-label={$ui("Lore knowledge base")}>
   <WorkspaceTopbar
     title={$ui("{0} knowledge base", $manifestText(manifest.id, "module", manifest.id, manifest.name))}
-    subtitle={$ui("{0} published pages", wikiTotal)}
+    subtitle={tocSearch.trim()
+      ? `${wikiTotal === 1 ? $ui("{0} match", wikiTotal) : $ui("{0} matches", wikiTotal)} · ${$displayLanguage === "en" ? publishedLabel : $ui("{0} published pages", publishedTotal)}`
+      : $displayLanguage === "en"
+        ? publishedLabel
+        : $ui("{0} published pages", publishedTotal)}
     icon={BookOpen}
     onBack={onClose}
     {nav}
@@ -709,7 +751,8 @@ function handleEdit() {
       onOpen={openEntity}
       {isMac} />
 
-    <main class="kb-content">
+    <main class="kb-content" bind:this={content}>
+      {#if archivedNotice}<p class="kb-alert" role="status">{archivedNotice}</p>{/if}
       {#if searchError}<p class="kb-alert" role="alert">{$ui("Search is unavailable: {0}", $nativeErrorText(searchError))}</p>{/if}
       {#if loading && !entity && entities.length === 0}
         <div class="kb-loading" aria-live="polite">{$ui("Loading knowledge base…")}</div>
@@ -720,7 +763,7 @@ function handleEdit() {
             <h1>{$ui("A living reference for everything in your world.")}</h1>
             <p>{$ui("Search across names, article text, and structured details—or browse the collection by category.")}</p>
             <div class="home-stats">
-              <span><strong>{wikiTotal}</strong> {$ui("pages")}</span>
+              <span><strong>{publishedTotal}</strong> {$ui("pages")}</span>
               <span><strong>{grouped.length}</strong> {$ui("categories")}</span>
               <span><strong>{recent.length}</strong> {$ui("recently updated")}</span>
             </div>
@@ -760,11 +803,13 @@ function handleEdit() {
                 <h2>{$ui("Browse by category")}</h2>
               </div>
             </div>
-            {#if grouped.length === 0}
+            {#if !publishedTotal && !searching && !searchError && !tocSearch.trim()}
               <div class="empty-state">
                 <BookOpen size={25} strokeWidth={1.5} /><strong>{$ui("No wiki pages yet")}</strong>
                 <p>{$ui("Create a Lore entry to begin building this knowledge base.")}</p>
               </div>
+            {:else if !grouped.length}
+              <p>{searching ? "Searching…" : "No matching pages."}</p>
             {:else}
               <div class="category-grid">
                 {#each grouped as group}
@@ -809,7 +854,11 @@ function handleEdit() {
             {#if documentBody}
               <div class="article-body">
                 {#key currentId}
-                  <MarkdownArticle markdown={documentBody} {entities} onOpenEntity={openEntity} showOutline={false} />
+                  <MarkdownArticle
+                    markdown={documentBody}
+                    entities={referenceEntities}
+                    onOpenEntity={openEntity}
+                    showOutline={false} />
                 {/key}
               </div>
             {:else}
@@ -840,7 +889,9 @@ function handleEdit() {
                   {#each mapLocations as location}<li>
                       <MapPinned size={13} strokeWidth={1.8} /><span
                         ><strong>{location.label || $ui("Location")}</strong><small
-                          >{location.role} · {location.mapEntityId.slice(0, 8)}</small
+                          >{location.role} · {location.mapName ||
+                            $ui("Unavailable map")}{#if location.resolution === "unresolved"}
+                            · {$ui("Unresolved")}{/if}</small
                         ></span>
                     </li>{/each}
                 </ul>
@@ -880,6 +931,7 @@ function handleEdit() {
                             <div class="wiki-rel-target">
                               <button
                                 type="button"
+                                disabled={archived(target.id)}
                                 onclick={(event) => openEntity(target.id, openIntent(event, isMac))}
                                 onauxclick={(event) => openEntityOnMiddleClick(event, target.id)}>{target.name}</button>
                               {@render wikiAttrChips(target.attributes)}
@@ -905,18 +957,15 @@ function handleEdit() {
                     selectedCalendarId={parseCalendarDate(profileAsOf)?.calendar ?? GREGORIAN_CALENDAR_ID}
                     onChange={(next: unknown) => {
                       profileAsOf = next;
-                      if (currentId) void reloadFoldedProfile(currentId);
                     }}
                     onClear={() => {
                       profileAsOf = null;
                       profileAsOfOpen = false;
-                      if (currentId) void reloadFoldedProfile(currentId);
                     }}
                     onSelectCalendar={(id) => {
                       const parsed = parseCalendarDate(profileAsOf);
                       if (!parsed) return;
                       profileAsOf = { ...parsed, calendar: id };
-                      if (currentId) void reloadFoldedProfile(currentId);
                     }}
                     onOpen={() => {
                       profileAsOfOpen = true;
@@ -924,8 +973,14 @@ function handleEdit() {
                 </div>
                 <ProfileCard
                   {profile}
+                  baseline={baseline ?? profile}
+                  {sequence}
+                  names={timeline?.names}
+                  {cutoff}
                   presets={profilePresets}
-                  asOfLabel={parseCalendarDate(profileAsOf) ? formatCalendarDate(profileAsOf) : ""} />
+                  asOfLabel={cutoff
+                    ? "Profile · " + formatCalendarDate(cutoff) + " · " + cutoff.calendar
+                    : "Profile · Latest"} />
               {/if}
               {#if visibleFields.length === 0 && groupedWikiRelationships.length === 0 && !profile && !profileError}<p
                   class="card-empty"> {$ui("No structured details yet.")} </p>{/if}
@@ -945,7 +1000,7 @@ function handleEdit() {
             <section class="rail-card connections-card">
               <h2><Link2 size={13} strokeWidth={1.8} /> {$ui("Connections")}</h2>
               {#if outbound.length === 0 && inbound.length === 0}
-                <p class="card-empty">{$ui("No linked pages yet.")}</p>
+                <p class="card-empty">{$ui("No other pages link here yet.")}</p>
               {:else}
                 {#if groupedOutbound.length > 0}<h3>{$ui("From this page")}</h3>
                   {#each groupedOutbound as group (group.moduleId)}
@@ -954,6 +1009,7 @@ function handleEdit() {
                       {#each group.relationships as relationship}<li>
                           <span>{$schemaLabels.relationship(relationship.relationship_type)}</span><button
                             type="button"
+                            disabled={archived(relationship.target_id)}
                             onclick={(event) => openEntity(relationship.target_id, openIntent(event, isMac))}
                             onauxclick={(event) => openEntityOnMiddleClick(event, relationship.target_id)}
                             >{entityName(relationship.target_id)}</button>
@@ -968,6 +1024,7 @@ function handleEdit() {
                       {#each group.relationships as relationship}<li>
                           <span>{$schemaLabels.relationship(relationship.relationship_type)}</span><button
                             type="button"
+                            disabled={archived(relationship.source_id)}
                             onclick={(event) => openEntity(relationship.source_id, openIntent(event, isMac))}
                             onauxclick={(event) => openEntityOnMiddleClick(event, relationship.source_id)}
                             >{entityName(relationship.source_id)}<small
@@ -1607,28 +1664,29 @@ function handleEdit() {
   border-radius: 12px;
   background: var(--theme-success-bg, #fafbf9);
 }
-@media (max-width: 1100px) {
+@container workbench (max-width: 1100px) {
   .article-grid {
     grid-template-columns: minmax(0, 1fr) 270px;
     gap: 18px;
     padding-inline: 24px;
   }
 }
-@media (max-width: 900px) {
+@container workbench (max-width: 900px) {
   .kb-workspace {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
   }
   .kb-content {
     min-height: 0;
   }
   .article-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
   .kb-rail {
     position: static;
   }
 }
-@media (max-width: 650px) {
+@container workbench (max-width: 650px) {
   .kb-home {
     padding: 24px 15px 45px;
   }

@@ -10,6 +10,7 @@ fn manifest(id: &str, namespace: &str) -> PluginManifest {
         version: "1.0.0".into(),
         publisher: "example".into(),
         enabled_by_default: None,
+        enabled_for_new_projects: None,
         stability: None,
         host_api: ">=1.0.0 <2.0.0".into(),
         kind: PluginKind::Sandboxed,
@@ -1517,6 +1518,52 @@ fn event_bus_is_at_most_once_and_bounded_for_slow_subscribers() {
 }
 
 #[test]
+fn service_return_address_comes_from_the_calling_session() {
+    let mut host = host();
+    let entry = host.catalog.get("com.example.one").unwrap().clone();
+    let mut services = ServiceRegistry::new(1024);
+    services
+        .register(
+            "provider",
+            "com.example.provider/nav",
+            1,
+            Arc::new(|request| Ok(serde_json::json!(request.caller_origin))),
+        )
+        .unwrap();
+    let payload = serde_json::json!({"callerOrigin":"forged", "instanceId":"other"});
+    for instance in [WRITING_INSTANCE_A, WRITING_INSTANCE_B] {
+        let label = plugin_instance_label("com.example.one", instance).unwrap();
+        let session = host.sessions.issue(
+            &entry,
+            "project",
+            &label,
+            BTreeSet::new(),
+            Duration::from_secs(60),
+        );
+        let result = services
+            .call_from_session(
+                &session,
+                "com.example.provider/nav",
+                1,
+                payload.clone(),
+                Duration::from_secs(1),
+            )
+            .unwrap();
+        assert_eq!(result, label);
+    }
+    assert!(services
+        .call(
+            "consumer",
+            "com.example.provider/nav",
+            1,
+            payload,
+            Duration::from_secs(1)
+        )
+        .unwrap()
+        .is_null());
+}
+
+#[test]
 fn services_enforce_provider_loss_deadlines_and_reentrancy() {
     let mut services = ServiceRegistry::new(1024);
     services
@@ -2073,6 +2120,11 @@ fn capability_mappings_are_stable_for_static_methods() {
         ("entity.query", &empty, &["entity.read"]),
         ("entity.get", &empty, &["entity.read"]),
         ("entity.getMany", &empty, &["entity.read"]),
+        (
+            "entry.save",
+            &empty,
+            &["entity.write", "field.write:self", "document.write"],
+        ),
         ("entity.update", &empty, &["entity.write"]),
         ("entity.delete", &empty, &["entity.delete"]),
         ("document.list", &empty, &["document.read"]),
@@ -2687,6 +2739,60 @@ fn houses_activation_requires_active_lore() {
             || error.0.contains("required"),
         "{}",
         error.0
+    );
+}
+
+#[test]
+fn bundled_create_checks_project_overlay_scope_and_value() {
+    let mut host = PluginHost::new();
+    for raw in [
+        include_str!("../../../packages/modules/language/manifest.json"),
+        include_str!("../../../packages/modules/lore/manifest.json"),
+    ] {
+        host.register_bundled_json(raw).unwrap();
+    }
+    for id in ["daena.language", "daena.lore"] {
+        grant_bundled(&mut host, id);
+    }
+    host.activate_bundled("project", "daena.lore").unwrap();
+    let raw = serde_json::json!({"version":1,"customFields":[{"key":"retired","label":"Retired","type":"boolean","entityTypes":["daena.lore:person"]},{"key":"harbormaster","type":"text","label":"Harbormaster"}]});
+    let overlay = daena_plugin_api::parse_module_overlay(&raw).unwrap();
+    let mut create = |kind: &str, key: &str, value: serde_json::Value| {
+        host.authorize_bundled_with_overlay("daena.lore","project","entity.create",serde_json::json!({"type":kind,"name":"Fenn","fields":[{"namespace":"lore","key":key,"value":value}]}),Some(&overlay))
+    };
+    for flag in [true, false] {
+        create("daena.lore:person", "retired", flag.into()).unwrap();
+    }
+    create("daena.lore:place", "harbormaster", "Dawn".into()).unwrap();
+    assert!(create("daena.lore:place", "retired", true.into()).is_err());
+    assert!(create("daena.lore:person", "retired", "yes".into()).is_err());
+    assert!(create("daena.lore:person", "unknown", true.into()).is_err());
+}
+
+#[test]
+fn disabling_writing_keeps_its_enabled_dependencies_active() {
+    let mut host = PluginHost::new();
+    for raw in [
+        include_str!("../../../packages/modules/language/manifest.json"),
+        include_str!("../../../packages/modules/lore/manifest.json"),
+        include_str!("../../../packages/modules/writing/manifest.json"),
+    ] {
+        host.register_bundled_json(raw).unwrap();
+    }
+    for id in ["daena.language", "daena.lore", "daena.writing"] {
+        grant_bundled(&mut host, id);
+        host.activate_bundled("project", id).unwrap();
+    }
+    host.deactivate_bundled("project", "daena.writing");
+    for id in ["daena.language", "daena.lore"] {
+        assert_eq!(
+            host.lifecycle.state("project", id).state,
+            LifecycleState::Active
+        );
+    }
+    assert_ne!(
+        host.lifecycle.state("project", "daena.writing").state,
+        LifecycleState::Active
     );
 }
 

@@ -12,3 +12,12 @@ export function relationTypeLabel(type: string) {
   if (type === "family_member_of") return "House member";
   return type.split("_").join(" ");
 }
+
+export function connectionLabel(type: string, selected: string, other: string, incoming: boolean) {
+  const relation = relationTypeLabel(type);
+  return incoming ? `${other} · ${relation} · ${selected}` : `${relation} · ${other}`;
+}
+
+export function graphCounts(nodes: number, totalNodes: number, edges: number, totalEdges: number) {
+  return `${nodes} of ${totalNodes} entities · ${edges} of ${totalEdges} links visible`;
+}

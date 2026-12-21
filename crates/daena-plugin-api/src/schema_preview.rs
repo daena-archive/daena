@@ -8,6 +8,60 @@ use crate::PluginManifest;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
+/// Shared by the broker and the project schema compatibility check.
+pub fn field_value_matches(field: &crate::FieldDefinition, value: &serde_json::Value) -> bool {
+    if value.is_null() {
+        return true;
+    }
+    match field.field_type.as_str() {
+        "text" | "date" => value.is_string() || (field.field_type == "date" && value.is_object()),
+        "number" => value.is_number(),
+        "boolean" => value.is_boolean(),
+        "enum" => value
+            .as_str()
+            .zip(field.options.as_ref())
+            .is_some_and(|(value, options)| options.iter().any(|option| option == value)),
+        "oneof" => {
+            if let Some(one_of) = &field.one_of {
+                let mut matches = 0;
+                for variant in one_of {
+                    let valid = match variant.field_type.as_str() {
+                        "text" => value.is_string(),
+                        "number" => value.is_number(),
+                        "boolean" => value.is_boolean(),
+                        "date" => value.is_string() || value.is_object(),
+                        "enum" | "oneof" => value.as_str().is_some_and(|v| {
+                            variant
+                                .options
+                                .as_ref()
+                                .is_some_and(|o| o.contains(&v.to_owned()))
+                        }),
+                        _ => false,
+                    };
+                    if valid {
+                        matches += 1;
+                    }
+                }
+                matches == 1
+            } else {
+                false
+            }
+        }
+        "relationship" => {
+            if field.cardinality.as_deref() == Some("one") {
+                if let Some(arr) = value.as_array() {
+                    arr.len() <= 1 && arr.iter().all(|v| v.is_string())
+                } else {
+                    value.is_string()
+                }
+            } else {
+                value.is_array()
+            }
+        }
+        _ => false,
+    }
+}
+
 /// Author-facing change classification for a candidate overlay.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
@@ -81,6 +135,7 @@ pub struct SchemaOverlayDiff {
     pub disabled_fields: Vec<String>,
     pub removed_custom_fields: Vec<String>,
     pub added_custom_fields: Vec<String>,
+    pub kind_changed_fields: Vec<String>,
     pub scope_changed_fields: Vec<String>,
     pub metadata_changed_fields: Vec<String>,
     pub timeline_changed_fields: Vec<String>,
@@ -99,6 +154,7 @@ impl SchemaOverlayDiff {
             && self.disabled_fields.is_empty()
             && self.removed_custom_fields.is_empty()
             && self.added_custom_fields.is_empty()
+            && self.kind_changed_fields.is_empty()
             && self.scope_changed_fields.is_empty()
             && self.metadata_changed_fields.is_empty()
             && self.timeline_changed_fields.is_empty()
@@ -113,6 +169,7 @@ impl SchemaOverlayDiff {
             || !self.removed_custom_fields.is_empty()
             || !self.disabled_types.is_empty()
             || !self.disabled_fields.is_empty()
+            || !self.kind_changed_fields.is_empty()
             || !self.scope_changed_fields.is_empty()
         {
             return SchemaOverlayChangeKind::RequiresReassignment;
@@ -138,6 +195,7 @@ impl SchemaOverlayDiff {
         let mut keys = BTreeSet::new();
         keys.extend(self.disabled_fields.iter().cloned());
         keys.extend(self.removed_custom_fields.iter().cloned());
+        keys.extend(self.kind_changed_fields.iter().cloned());
         keys.extend(self.scope_changed_fields.iter().cloned());
         keys.extend(self.metadata_changed_fields.iter().cloned());
         keys.extend(self.timeline_changed_fields.iter().cloned());
@@ -316,6 +374,7 @@ pub fn diff_module_schema_overlays(
         }
     }
 
+    let mut kind_changed_fields = Vec::new();
     let mut removed_custom_fields = Vec::new();
     let mut added_custom_fields = Vec::new();
     for key in current_custom_fields.keys() {
@@ -330,6 +389,9 @@ pub fn diff_module_schema_overlays(
             // Treat in-place custom field edits as scope-sensitive when entityTypes change.
             let before = current_custom_fields[key];
             let after = next_custom_fields[key];
+            if before.field_type != after.field_type {
+                kind_changed_fields.push((*key).to_string());
+            }
             if before.entity_types != after.entity_types {
                 scope_changed.insert((*key).to_string());
             }
@@ -346,6 +408,7 @@ pub fn diff_module_schema_overlays(
         disabled_fields: sorted_added(&current_disabled_fields, &next_disabled_fields),
         removed_custom_fields,
         added_custom_fields,
+        kind_changed_fields,
         scope_changed_fields: scope_changed.into_iter().collect(),
         metadata_changed_fields: metadata_changed.into_iter().collect(),
         timeline_changed_fields: timeline_changed.into_iter().collect(),
@@ -546,6 +609,13 @@ pub fn assemble_schema_overlay_preview_with_bounds(
             field_key: key.clone(),
             change: "added".into(),
             value_count: 0,
+        });
+    }
+    for key in &diff.kind_changed_fields {
+        affected_fields.push(SchemaOverlayFieldImpact {
+            field_key: key.clone(),
+            change: "kind-changed".into(),
+            value_count: *field_counts.get(key).unwrap_or(&0),
         });
     }
     for key in &diff.scope_changed_fields {

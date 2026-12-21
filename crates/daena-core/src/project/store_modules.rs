@@ -41,7 +41,7 @@ impl ProjectStore {
             .root
             .as_ref()
             .ok_or_else(|| CoreError::NotFound("no project is open".to_string()))?;
-        let path = root.join("project.json");
+        let path = crate::storage::normalized_project_path(root, "project.json")?;
         let mut manifest = crate::storage::read_json::<crate::storage::ProjectManifest>(&path)?;
         if let Some(enabled) = self.runtime_ai_enabled()? {
             manifest.ai_enabled = enabled;
@@ -1562,14 +1562,86 @@ impl ProjectStore {
         let diff = daena_plugin_api::diff_module_schema_overlays(&current, &normalized);
         let (type_counts, types_truncated) =
             self.count_live_entities_by_types(&diff.type_ids_needing_counts())?;
-        let (field_counts, fields_truncated) =
+        let (mut field_counts, fields_truncated) =
             self.count_live_field_values_by_keys(&diff.field_keys_needing_counts())?;
+        let mut issues = Vec::new();
+        if (!diff.kind_changed_fields.is_empty() || !diff.scope_changed_fields.is_empty())
+            && !fields_truncated
+        {
+            let namespace = daena_plugin_api::schema_overlay::primary_schema_namespace(package)
+                .map_err(CoreError::Validation)?;
+            // Include archived entries, which can return to the Library unchanged.
+            let mut statement = self.connection.prepare(
+                "SELECT f.value, e.name, e.entity_type
+                          FROM entity_fields f JOIN entities e ON e.id=f.entity_id
+                          WHERE f.namespace=?1 AND f.key=?2 ORDER BY e.name, e.id",
+            )?;
+            for field in &normalized.custom_fields {
+                let check_kind = diff.kind_changed_fields.contains(&field.key);
+                let check_scope = diff.scope_changed_fields.contains(&field.key);
+                if !check_kind && !check_scope {
+                    continue;
+                }
+                let mut count = 0;
+                let mut incompatible = 0;
+                let mut excluded = 0;
+                let mut examples = Vec::new();
+                let mut rows = statement.query(params![namespace, field.key])?;
+                while let Some(row) = rows.next()? {
+                    let value = super::fields::decode_field_value(row.get(0)?);
+                    if value.is_null() || value.as_str() == Some("") {
+                        continue;
+                    }
+                    count += 1;
+                    let entity_type: Option<String> = row.get(2)?;
+                    if check_scope
+                        && field.entity_types.as_ref().is_some_and(|types| {
+                            !types.is_empty()
+                                && !types.iter().any(|ty| Some(ty) == entity_type.as_ref())
+                        })
+                    {
+                        excluded += 1;
+                        if examples.len() < 5 {
+                            examples.push(row.get::<_, String>(1)?);
+                        }
+                    }
+                    if check_kind && !daena_plugin_api::field_value_matches(field, &value) {
+                        incompatible += 1;
+                    }
+                }
+                field_counts.insert(field.key.clone(), count);
+                if excluded > 0 {
+                    issues.push(daena_plugin_api::SchemaOverlayItemIssue {
+                        kind: "field".into(),
+                        id: field.key.clone(),
+                        property: Some("entityTypes".into()),
+                        message: format!(
+                            "{} would exclude {excluded} {} with saved values ({}). Include the affected types or move or clear these values before saving.",
+                            field.label,
+                            if excluded == 1 { "entry" } else { "entries" },
+                            examples.join(", ")
+                        ),
+                    });
+                }
+                if incompatible > 0 {
+                    issues.push(daena_plugin_api::SchemaOverlayItemIssue {
+                        kind: "field".into(),
+                        id: field.key.clone(),
+                        property: Some("type".into()),
+                        message: format!(
+                            "{} has {incompatible} incompatible stored {}. Keep the existing kind or move the values to another field before changing it.",
+                            field.label, if incompatible == 1 { "value" } else { "values" }
+                        ),
+                    });
+                }
+            }
+        }
         Ok(
             daena_plugin_api::assemble_schema_overlay_preview_with_bounds(
                 &diff,
                 &type_counts,
                 &field_counts,
-                Vec::new(),
+                issues,
                 types_truncated,
                 fields_truncated,
             ),
@@ -1751,7 +1823,7 @@ impl ProjectStore {
             return Ok(backup);
         }
         let backup = self
-            .backup()
+            .runtime_snapshot_to(std::env::temp_dir())
             .map_err(|error| CoreError::Validation(error.to_string()))?;
         let request_id = self.request_id(request_id)?;
         let result = serde_json::to_value(&backup)

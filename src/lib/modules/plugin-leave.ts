@@ -18,6 +18,7 @@ const browserTimers: PluginLeaveTimers = {
 };
 
 interface LeaveEntry {
+  finalCheck: boolean;
   phase: "awaiting-pending" | "pending";
   resolve: (allowed: boolean) => void;
   timer: unknown;
@@ -26,11 +27,9 @@ interface LeaveEntry {
 /**
  * Tracks can-leave requests sent to a plugin webview.
  *
- * - `begin` starts a request. If no `leave-pending` arrives within the timeout the
- *   webview is treated as gone and the request resolves true.
- * - After `leave-pending`, the request waits for `leave-reply` with no timeout.
- * - `releaseAll` (the webview re-sent `ready`, or unmounted) resolves every open
- *   request true.
+ * Only an affirmative reply approves teardown. A timeout, replacement or
+ * detach refuses it. Interactive prompts may take as long as the author
+ * needs after leave-pending. Hidden final checks always keep their timeout.
  */
 export class PluginLeaveTracker {
   readonly #timers: PluginLeaveTimers;
@@ -46,17 +45,17 @@ export class PluginLeaveTracker {
     return this.#entries.size;
   }
 
-  begin(requestId: string): Promise<boolean> {
-    this.#settle(requestId, true);
+  begin(requestId: string, finalCheck = false): Promise<boolean> {
+    this.#settle(requestId, false);
     return new Promise<boolean>((resolve) => {
-      const timer = this.#timers.set(() => this.#settle(requestId, true), this.#timeoutMs);
-      this.#entries.set(requestId, { phase: "awaiting-pending", resolve, timer });
+      const timer = this.#timers.set(() => this.#settle(requestId, false), this.#timeoutMs);
+      this.#entries.set(requestId, { finalCheck, phase: "awaiting-pending", resolve, timer });
     });
   }
 
   pending(requestId: string): void {
     const entry = this.#entries.get(requestId);
-    if (!entry || entry.phase === "pending") return;
+    if (!entry || entry.finalCheck || entry.phase === "pending") return;
     this.#timers.clear(entry.timer);
     entry.timer = null;
     entry.phase = "pending";
@@ -67,7 +66,7 @@ export class PluginLeaveTracker {
   }
 
   releaseAll(): void {
-    for (const requestId of [...this.#entries.keys()]) this.#settle(requestId, true);
+    for (const requestId of this.#entries.keys()) this.#settle(requestId, false);
   }
 
   #settle(requestId: string, allowed: boolean): void {

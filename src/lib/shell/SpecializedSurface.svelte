@@ -39,7 +39,7 @@ $effect(() => {
   flex-direction: column;
   overflow: auto;
 }
-@media (max-width: 760px) {
+@container workbench (max-width: 760px) {
   .specialized-surface {
     height: auto;
     min-height: calc(100vh - var(--shell-topbar-height, 44px));

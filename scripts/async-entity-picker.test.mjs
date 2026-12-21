@@ -7,6 +7,7 @@ const root = resolve(import.meta.dirname, "..");
 const read = (path) => readFile(resolve(root, path), "utf8");
 
 const {
+  namesakeContext,
   createRequestGate,
   filterExcludedOptions,
   toAsyncEntityPage,
@@ -16,6 +17,17 @@ const {
   emptyAsyncEntityPage,
 } = await import("../src/lib/entity-lifecycle/asyncEntityQuery.ts");
 
+const notes = await namesakeContext(
+  [
+    { id: "1", name: "Mira" },
+    { id: "2", name: "Mira" },
+    { id: "3", name: "Unique" },
+  ],
+  async (id) => [{ body: id === "1" ? "Keeper of the light" : "Captain of the fleet" }],
+);
+assert.match(notes["1"], /Keeper/);
+assert.match(notes["2"], /Captain/);
+assert.equal(notes["3"], undefined);
 const componentPaths = [
   "src/lib/entity-lifecycle/AsyncEntityPicker.svelte",
   "src/lib/RelationshipPicker.svelte",
@@ -130,6 +142,9 @@ assert.equal(calls, 2);
 assert.deepEqual(emptyAsyncEntityPage(25).limit, 25);
 
 const shell = await read("src/routes/+page.svelte");
+const locationView = await read("src/lib/location/LocationView.svelte");
+// Relationship writes (updateRelationshipField) moved into the location store.
+const locationStore = await read("src/lib/location/location-store.svelte.ts");
 const relationship = await read("src/lib/RelationshipPicker.svelte");
 const rootPicker = await read("src/lib/houses/FamilyRootPicker.svelte");
 const memberDialog = await read("src/lib/houses/FamilyMemberDialog.svelte");
@@ -157,16 +172,21 @@ assert.doesNotMatch(referenceDialog, /entities\.filter/);
 assert.match(richText, /searchEntities/);
 assert.match(shell, /manuscriptStructureMode/);
 assert.match(shell, /openNewManuscriptInSelected/);
-assert.match(shell, /newInManuscript/);
+assert.match(locationView, /newInManuscript/);
 assert.match(shell, /toShellSortField/);
 assert.match(shell, /resolveSelectedEntities/);
 assert.match(shell, /Promise\.all/);
-assert.match(shell, /collectionRefreshEpoch/);
+assert.match(locationStore, /collectionRefreshEpoch/);
 assert.match(shell, /refreshAfterEntityMutation/);
 assert.match(
-  shell,
+  locationStore,
   /const source = await project.getEntity\(endpoints.sourceId\)/,
   "relationship creates must read the live source revision, not a cached selected.revision",
+);
+assert.doesNotMatch(
+  locationStore,
+  /selected.id === endpoints.sourceId && selected.revision/,
+  "stale selected.revision must not be reused for relationship OCC",
 );
 assert.doesNotMatch(
   shell,
@@ -174,9 +194,9 @@ assert.doesNotMatch(
   "stale selected.revision must not be reused for relationship OCC",
 );
 assert.match(shell, /bumpCollectionRefresh/);
-assert.match(shell, /queueCollectionScroll/);
-assert.match(shell, /searchEntities=\{searchEntitiesPaged\(\)\}/);
-assert.doesNotMatch(shell, /RelationshipPicker[\s\S]{0,120}\{entities\}/);
+assert.match(locationStore, /queueCollectionScroll/);
+assert.match(locationView, /searchEntities=\{inspector\.searchEntitiesPaged\(\)\}/);
+assert.doesNotMatch(locationView, /RelationshipPicker[\s\S]{0,120}\{entities\}/);
 
 const mutationFn = shell.slice(
   shell.indexOf("async function refreshAfterEntityMutation"),
@@ -209,7 +229,10 @@ assert.doesNotMatch(shell, /status === "linked"[\s\S]{0,200}listEntities\(\)/);
 assert.doesNotMatch(shell, /maps-navigation[\s\S]{0,250}loadEntities\(\)/);
 assert.doesNotMatch(shell, /section !== "language"[\s\S]{0,200}listEntities\(\)/);
 assert.doesNotMatch(shell, /onEntityDeleted:\s*loadEntities/);
-assert.match(shell, /function handleLanguageStateEvent[\s\S]*refreshAfterEntityMutation/);
+assert.match(
+  await read("src/lib/location/location-store.svelte.ts"),
+  /handleLanguageStateEvent[\s\S]*refreshAfterEntityMutation/,
+);
 
 // searchEntitiesPaged forwards sort + excluded types into queryEntities.
 const searchFn = shell.slice(

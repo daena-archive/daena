@@ -23,12 +23,18 @@ export const PROFILE_VALUE_TYPES = ["number", "rank", "boolean", "enum", "text",
 
 export type ProfileValueType = (typeof PROFILE_VALUE_TYPES)[number];
 
+export type AncestrySnapshot = {
+  species: string | null;
+  // A null entry protects a manual override across further switches.
+  fields: Record<string, { before: number | null; applied: number } | null>;
+};
+
 export type ProfileValue =
   | { type: "number"; value: number | null }
   | { type: "rank"; value: string | null }
   | { type: "boolean"; value: boolean | null }
   | { type: "enum"; value: string | null }
-  | { type: "text"; value: string | null }
+  | { type: "text"; value: string | null; ancestry?: AncestrySnapshot }
   | { type: "resource"; current: number | null; max: number | null; unit: string | null };
 
 export type ProfileComponent = {
@@ -43,6 +49,10 @@ export type ProfileComponent = {
   dependencies?: string[];
   override?: number;
   decimals?: number;
+  hidden?: boolean;
+  presetDefault?: ProfileValue;
+  pin?: { kind: "strength" | "weakness"; note?: string };
+  bands?: { direction: "higher" | "lower"; low: number; high: number };
   value: ProfileValue;
 };
 
@@ -140,6 +150,29 @@ export function parseProfileValue(raw: unknown, componentLabel = "Value"): Profi
   return errors.length || !value ? null : value;
 }
 
+function parseAncestry(raw: unknown): AncestrySnapshot | null {
+  if (!raw || typeof raw !== "object" || !("species" in raw) || !("fields" in raw)) return null;
+  const { species, fields } = raw;
+  if (species !== null && typeof species !== "string") return null;
+  if (!fields || typeof fields !== "object" || Array.isArray(fields)) return null;
+  const snapshot: AncestrySnapshot = { species, fields: {} };
+  for (const [id, pair] of Object.entries(fields)) {
+    if (!/^attribute-(strength|dexterity|constitution|intelligence|wisdom|charisma|speed)$/.test(id)) return null;
+    if (pair === null) snapshot.fields[id] = null;
+    else {
+      if (
+        !pair ||
+        typeof pair !== "object" ||
+        !isFiniteNumber(pair.applied) ||
+        (pair.before !== null && !isFiniteNumber(pair.before))
+      )
+        return null;
+      snapshot.fields[id] = { before: pair.before, applied: pair.applied };
+    }
+  }
+  return snapshot;
+}
+
 function parseValue(raw: unknown, componentLabel: string, errors: string[]): ProfileValue | null {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
     errors.push(`${componentLabel} is missing a value`);
@@ -184,6 +217,11 @@ function parseValue(raw: unknown, componentLabel: string, errors: string[]): Pro
     const text = typeof value.value === "string" ? value.value : null;
     if (type === "rank") return { type: "rank", value: text };
     if (type === "enum") return { type: "enum", value: text };
+    if (value.ancestry !== undefined) {
+      const ancestry = parseAncestry(value.ancestry);
+      if (ancestry) return { type: "text", value: text, ancestry };
+      errors.push(`${componentLabel} has invalid ancestry values`);
+    }
     return { type: "text", value: text };
   }
   return null;
@@ -217,7 +255,8 @@ export function profileValidationErrors(input: unknown): string[] {
   const ids = new Set<string>();
   const formulaNodes: { id: string; dependencies: string[] }[] = [];
   document.components.forEach((raw, index) => {
-    const label = `Component ${index + 1}`;
+    const name = (raw as { name?: unknown } | null)?.name;
+    const label = typeof name === "string" && name.trim() ? name.trim() : `Component ${index + 1}`;
     if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
       errors.push(`${label} is invalid`);
       return;
@@ -248,6 +287,41 @@ export function profileValidationErrors(input: unknown): string[] {
       }
     }
     const value = parseValue(component.value, label, errors);
+    if (component.presetDefault !== undefined) {
+      const initial = parseValue(component.presetDefault, label + " preset default", errors);
+      if (initial && initial.type !== value?.type) errors.push(label + " preset default type does not match");
+    }
+    if (component.hidden !== undefined && typeof component.hidden !== "boolean")
+      errors.push(label + " visibility is invalid");
+    if (component.pin !== undefined) {
+      const pin = component.pin as ProfileComponent["pin"];
+      if (
+        !pin ||
+        !["strength", "weakness"].includes(pin.kind) ||
+        (pin.note !== undefined && typeof pin.note !== "string")
+      )
+        errors.push(label + " needs a valid author pin");
+    }
+    if (component.bands !== undefined) {
+      const bands = component.bands as ProfileComponent["bands"];
+      const ranked = value?.type === "rank";
+      const lower = ranked ? 1 : min;
+      const upper = ranked ? scale?.length : max;
+      if (
+        !bands ||
+        !["higher", "lower"].includes(bands.direction) ||
+        (!ranked && value?.type !== "number") ||
+        lower === undefined ||
+        upper === undefined ||
+        !isFiniteNumber(bands.low) ||
+        !isFiniteNumber(bands.high) ||
+        bands.low < lower ||
+        bands.high > upper ||
+        bands.low >= bands.high ||
+        (ranked && (!Number.isInteger(bands.low) || !Number.isInteger(bands.high)))
+      )
+        errors.push(label + " needs non-overlapping highlight bands within its scale");
+    }
     if (value?.type === "number" && value.value !== null) {
       if (min !== undefined && value.value < min) errors.push(`${label} is below min`);
       if (max !== undefined && value.value > max) errors.push(`${label} is above max`);
@@ -260,7 +334,7 @@ export function profileValidationErrors(input: unknown): string[] {
         errors.push(`${label} is above max`);
       }
       if (value.max !== null && value.current !== null && value.current > value.max) {
-        errors.push(`${label} current cannot exceed max`);
+        errors.push(`${component.name || label} current cannot exceed max`);
       }
     }
     if ((value?.type === "rank" || value?.type === "enum") && value.value) {
@@ -350,19 +424,24 @@ function parseAllocation(raw: unknown, errors: string[]): ProfileAllocation | un
   return { pool };
 }
 
+export function allocatedAttributes(profile: ProfileDocument) {
+  return profile.components.filter(
+    (
+      component,
+    ): component is ProfileComponent & {
+      min: number;
+      max: number;
+      value: Extract<ProfileValue, { type: "number" }>;
+    } =>
+      component.kind === "attribute" &&
+      component.min !== undefined &&
+      component.max !== undefined &&
+      component.value.type === "number",
+  );
+}
+
 export function allocationSpent(profile: ProfileDocument): number {
-  return profile.components.reduce((sum, component) => {
-    if (
-      component.kind !== "attribute" ||
-      component.min === undefined ||
-      component.max === undefined ||
-      component.value.type !== "number" ||
-      component.value.value === null
-    ) {
-      return sum;
-    }
-    return sum + component.value.value;
-  }, 0);
+  return allocatedAttributes(profile).reduce((sum, component) => sum + (component.value.value ?? 0), 0);
 }
 
 export function allocationRemaining(profile: ProfileDocument): number | null {
@@ -371,6 +450,7 @@ export function allocationRemaining(profile: ProfileDocument): number | null {
 }
 
 export function parseProfile(input: unknown): ProfileDocument {
+  if (new TextEncoder().encode(JSON.stringify(input)).length > 65536) throw Error("Profile exceeds 64 KiB.");
   const errors = profileValidationErrors(input);
   if (errors.length) throw new Error(errors[0]);
   return readProfile(input);
@@ -397,6 +477,7 @@ function readProfile(input: unknown): ProfileDocument {
       const formula =
         kind === "derived" && typeof component.formula === "string" ? component.formula.trim() : undefined;
       const dependencies = formulaDependencies(formula);
+      const pin = component.pin as ProfileComponent["pin"];
       const override = kind === "derived" && isFiniteNumber(component.override) ? component.override : undefined;
       const decimals = Number.isInteger(component.decimals) ? (component.decimals as number) : undefined;
       return {
@@ -407,6 +488,12 @@ function readProfile(input: unknown): ProfileDocument {
         min: typeof component.min === "number" ? component.min : undefined,
         max: typeof component.max === "number" ? component.max : undefined,
         unit: typeof component.unit === "string" ? component.unit : undefined,
+        ...(component.presetDefault
+          ? { presetDefault: parseValue(component.presetDefault, "Preset default", [])! }
+          : {}),
+        ...(component.hidden ? { hidden: true } : {}),
+        ...(pin ? { pin: { kind: pin.kind, ...(pin.note?.trim() ? { note: pin.note.trim() } : {}) } } : {}),
+        ...(component.bands ? { bands: { ...(component.bands as NonNullable<ProfileComponent["bands"]>) } } : {}),
         ...(decimals !== undefined ? { decimals } : {}),
         ...(formula ? { formula, ...(dependencies ? { dependencies } : {}) } : {}),
         ...(override !== undefined ? { override } : {}),
@@ -481,7 +568,7 @@ export function componentHasValue(component: ProfileComponent): boolean {
 }
 
 export function profileCardShows(component: ProfileComponent, evaluated: number | null = null): boolean {
-  if (!component.name.trim()) return false;
+  if (component.hidden || !component.name.trim()) return false;
   if (component.kind === "trait") return true;
   if (component.kind === "derived") return Boolean(component.formula?.trim()) || component.override !== undefined;
   return componentHasValue(component);
@@ -580,4 +667,43 @@ export function newComponent(kind: ProfileComponentKind, name = ""): ProfileComp
   };
   if (kind === "derived") component.formula = "";
   return component;
+}
+
+export function profileScale(field: ProfileComponent) {
+  if (field.kind === "resource") return null;
+  if (field.value.type === "rank" && field.scale && field.scale.length > 1)
+    return { min: 1, max: field.scale.length, ranks: field.scale };
+  if (field.value.type === "number" && isFiniteNumber(field.min) && isFiniteNumber(field.max) && field.max > field.min)
+    return { min: field.min, max: field.max, ranks: undefined };
+  return null;
+}
+
+export function profileScore(field: ProfileComponent, computed?: number | null) {
+  if (field.kind === "derived") return computed ?? null;
+  const v = field.value;
+  if (v.type === "number") return v.value;
+  if (v.type === "rank" && v.value && field.scale?.includes(v.value)) return field.scale.indexOf(v.value) + 1;
+  return null;
+}
+
+export function profileHighlight(field: ProfileComponent) {
+  const { bands } = field;
+  if (!bands || field.hidden || field.kind === "derived" || field.kind === "resource") return null;
+  const scale = profileScale(field);
+  const value = profileScore(field);
+  if (
+    !scale ||
+    !isFiniteNumber(value) ||
+    value < scale.min ||
+    value > scale.max ||
+    !isFiniteNumber(bands.low) ||
+    !isFiniteNumber(bands.high) ||
+    bands.low < scale.min ||
+    bands.high > scale.max ||
+    bands.low >= bands.high ||
+    (value > bands.low && value < bands.high)
+  )
+    return null;
+  const highScore = value >= bands.high;
+  return highScore === (bands.direction === "higher") ? "Strength" : "Weakness";
 }

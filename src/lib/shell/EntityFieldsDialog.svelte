@@ -17,6 +17,7 @@ let {
   assets,
   maps,
   backlinks,
+  beforeLeaveProfile,
   onClose,
 }: {
   title: string;
@@ -29,6 +30,7 @@ let {
   assets?: Snippet;
   maps?: Snippet;
   backlinks?: Snippet;
+  beforeLeaveProfile?: () => Promise<boolean>;
   onClose: () => void;
 } = $props();
 
@@ -67,10 +69,25 @@ const tabIcons = {
   backlinks: History,
 } as const;
 
+let leaving = false;
+async function leave(next?: EntityFieldsTabId) {
+  if (leaving || (next && next === currentTab?.id)) return;
+  if (currentTab?.id === "profile" && beforeLeaveProfile) {
+    leaving = true;
+    try {
+      if (!(await beforeLeaveProfile())) return;
+    } finally {
+      leaving = false;
+    }
+  }
+  if (next) activeTab = next;
+  else onClose();
+}
+
 function onKeydown(event: KeyboardEvent) {
-  if (event.key === "Escape") {
+  if (event.key === "Escape" && !event.defaultPrevented && !event.isComposing) {
     event.preventDefault();
-    onClose();
+    void leave();
     return;
   }
   trapModalTab(event, dialogEl);
@@ -80,8 +97,9 @@ function focusTab(index: number) {
   const buttons = tabListEl?.querySelectorAll<HTMLButtonElement>("[role='tab']") ?? [];
   const tab = tabs[index];
   if (!tab) return;
-  activeTab = tab.id;
-  buttons[index]?.focus();
+  void leave(tab.id).then(() => {
+    if (activeTab === tab.id) buttons[index]?.focus();
+  });
 }
 
 function onTabKeydown(event: KeyboardEvent) {
@@ -104,7 +122,7 @@ function onTabKeydown(event: KeyboardEvent) {
 }
 </script>
 
-<div class="modal-backdrop" role="presentation" onclick={onClose} tabindex="-1">
+<div class="modal-backdrop" role="presentation" onclick={() => void leave()} tabindex="-1">
   <div
     class="dialog"
     role="dialog"
@@ -123,7 +141,7 @@ function onTabKeydown(event: KeyboardEvent) {
           <p id="entity-fields-subtitle" class="subtitle">{subtitle}</p>
         {/if}
       </div>
-      <button type="button" class="close" aria-label={$messages.inspector.closeFields} onclick={onClose}
+      <button type="button" class="close" aria-label={$messages.inspector.closeFields} onclick={() => void leave()}
         ><X size={16} strokeWidth={1.8} aria-hidden="true" /></button>
     </div>
     {#if tabs.length > 0}
@@ -146,7 +164,7 @@ function onTabKeydown(event: KeyboardEvent) {
             tabindex={selected ? 0 : -1}
             class="tab"
             class:selected
-            onclick={() => (activeTab = tab.id)}>
+            onclick={() => void leave(tab.id)}>
             <Icon size={13} strokeWidth={1.8} aria-hidden="true" />
             <span>{tab.label}</span>
           </button>
@@ -168,11 +186,15 @@ function onTabKeydown(event: KeyboardEvent) {
     </div>
     <div class="footer">
       <p class="save-hint">
-        <span class="save-dot" aria-hidden="true"></span> {$ui("Changes save automatically")}{#if totalCount > 0} {$ui("· {0} linked", totalCount)}{/if}
+        <span class="save-dot" aria-hidden="true"></span>
+        {currentTab?.id === "profile" && beforeLeaveProfile
+          ? $ui("Save changes for each person or save when leaving.")
+          : $ui("Changes save automatically")}{#if totalCount > 0}
+          {$ui("· {0} linked", totalCount)}{/if}
       </p>
       <div class="footer-actions">
         <span class="esc-hint" aria-hidden="true"><kbd>{$ui("Esc")}</kbd> {$messages.inspector.escToClose}</span>
-        <button type="button" class="done" onclick={onClose}>{$messages.inspector.done}</button>
+        <button type="button" class="done" onclick={() => void leave()}>{$messages.inspector.done}</button>
       </div>
     </div>
   </div>

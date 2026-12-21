@@ -135,6 +135,7 @@ function railMenuItems(open: (intent: OpenIntent) => void): RailMenu["items"] {
   return [
     { label: ENTITY_ACTIONS.open, action: () => open("current") },
     { label: ENTITY_ACTIONS.openInNewTab, action: () => open("new-tab") },
+    { label: ENTITY_ACTIONS.openToSide, action: () => open("side") },
   ];
 }
 

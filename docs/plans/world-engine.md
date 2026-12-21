@@ -1,551 +1,138 @@
-# World engine: emergent physical worlds at real-world scale
-
-Status: phases A–C are built (terrain; climate, water and ice; presets). What
-is left of them is under "Remaining work". Phase D adds hazards and phase E
-integrates the engine. The engine is a new crate, `crates/daena-worldgen`; the
-current `crates/daena-physical` pipeline keeps working until phase E.
-
-Decisions (2026-11-08):
-
-- New crate, integrated in phase E.
-- Default resolution `n = 512` (~20 km cells); `n = 1024` (~10 km) is the
-  high setting.
-- Integration (phase E) is a hard cut: Maps is in beta, so worlds saved in
-  the current source format are not kept readable.
-- Hazards (tsunamis, tornadoes, cyclones and the rest) were deferred until
-  terrain, climate and water were proven. They are back on the agenda as
-  phase D (2026-11-09), before integration: the shipped product already
-  derives earthquake, volcanic, storm and flood hazards, and integration must
-  keep them.
-- Atlas keeps solving the coarse-to-detail transform for now; it is revisited
-  once the canonical cells are ~10–20 km instead of ~100 km.
-
-## Why a new engine
-
-The current generator runs every process on one equirectangular grid at one
-resolution, and Atlas paints detail on top of it afterwards (ridge and valley
-synthesis, amplified coastlines). Measured on an M4 Pro (12 cores), release
-build, seed 831429:
-
-| Grid | Cell at equator | Cells | Time | Peak RSS |
-| --- | --- | --- | --- | --- |
-| 384×192 (production) | 104 km | 74k | 1.7 s | – |
-| 512×256 | 78 km | 131k | 3.9 s | – |
-| 1024×512 | 39 km | 524k | 19.8 s | 950 MB |
-
-Cost grows faster than the cell count (7× cells, 11× time), polar rows are
-point-adjacent to a whole row of cells, and the climate model iterates at the
-full terrain resolution. Tuning that design buys percent, not orders of
-magnitude. At 104 km per cell a strait, an island, a rift lake or a valley
-glacier cannot exist in the canonical world at all; Atlas can only fake them.
-
-The new engine changes three things at once:
-
-1. **Each process runs at the scale its physics needs.** Plates are hundreds
-   of kilometres wide, the atmosphere organizes over ~150 km, rivers and
-   coastlines need the finest grid we can afford. Climate never runs on the
-   terrain grid.
-2. **Terrain emerges instead of being painted.** Tectonics provides rock
-   uplift; rivers whose strength comes from climate carve it (stream-power
-   law). Ridges, dendritic valleys, plateaus, concave river profiles and rift
-   basins come out of the uplift–erosion balance. Coastlines are a contour of
-   that eroded landscape after sea level rises over it, so rias, islands and
-   straits are drowned hills and saddles, not noise thresholds.
-3. **Every pass is linear or near-linear in the cell count**, on a grid with
-   uniform cells and no poles, solved coarse-to-fine so the finest level only
-   adds the detail coarser levels could not resolve.
-
-Diverse worlds (frozen, hothouse, desert, archipelago, water world, pangea)
-are then a matter of physical parameters — water inventory, insolation,
-greenhouse, rotation, tectonic activity — not separate painters.
-
-## Targets
-
-| Level `n` (cells per cube edge) | Cell (Earth radius) | Cells | Target time | Target RSS |
-| --- | --- | --- | --- | --- |
-| 256 | 39 km | 393k | < 0.5 s | < 64 MB |
-| 512 | 19.5 km | 1.57M | < 1.5 s | < 200 MB |
-| 1024 | 9.8 km | 6.29M | < 6 s | < 700 MB |
-| 2048 (stretch) | 4.9 km | 25.2M | < 30 s | < 2.5 GB |
-
-`n = 1024` is 85× the cells of today's production grid. These are engine
-targets; the product budgets in ADR 0004 change only in phase E, with the
-measurements from this engine as the evidence.
-
-## Phase A results (2026-11-08)
-
-`crates/daena-worldgen`: cube-sphere grid, tectonics, coarse-to-fine
-uplift–erosion with depression routing, sea level, previews and the
-`worldgen` CLI. Same machine and seed 7 as the baseline, engine only (no
-rendering):
-
-| Level `n` | Cell | Time | Peak memory |
-| --- | --- | --- | --- |
-| 512 (default) | 19.5 km | 0.86 s | 204 MB |
-| 1024 (high) | 9.8 km | 2.16 s | 787 MB |
-
-Results are bit-identical for 1 and 12 threads. At `n = 512` the highest peak
-is 7.1 km and median land is 350 m. Known gaps: `n = 1024` memory is above
-the 700 MB target (per-root basin records and buffer growth), shelves and
-coasts are tuned by one continental-crust margin constant, and rifts follow
-plate boundaries that are still smoother than Earth's.
-
-## Phase B results (2026-11-09)
-
-Recorded when phase B landed. Phase C changed the climate; current numbers
-are under phase C and "Remaining work".
-
-Climate, water, ice and biomes, coupled back into erosion:
-
-- **Climate** (`climate.rs`, `planet.rs`): seasonal energy balance on a 64-cell
-  climate grid with lagged snow and sea-ice cover, meridional transport on
-  32 equal-area bands, zonal mixing within bands, and maritime heat capacity
-  from geography. No wind or upwind-temperature feedback in the temperature
-  step: those loops were unstable. Winds are diagnosed after spin-up and drive
-  moisture only (steering wind 1.6× the surface wind, poleward eddy transport
-  in the westerlies, land recycling). Every pass spins up from the same warm
-  start (15 °C, no ice), so a bistable cold planet does not inherit its branch
-  from the coarse history.
-- **Coupling**: climate passes at levels 64 and 256 set runoff-weighted
-  erosion, close basins whose evaporation beats their inflow, and give
-  glaciers stronger erosion, fjord base levels and overdeepened rock basins.
-- **Water and ice** (`hydrology.rs`): priority-flood lakes settled by water
-  balance (fresh, saline, salt flat), river discharge and traced river
-  segments, glaciers and ice sheets routed along drainage.
-- **Biomes** (`biome.rs`): 26 classes from temperature, aridity and
-  seasonality.
-- **Cross-face sampling** uses a slope limiter, so sharp contrasts next to a
-  cube-face edge cannot overshoot (this was the seam in cold worlds).
-
-Seed 7, default Earth-like settings: global mean 14.7 °C, equator 28 °C,
-global precipitation about 1000 mm, 23 % of ice-free land is desert, peaks
-7.8 km. Engine only: `n = 512` 2.5 s / 536 MB, `n = 1024` 5.4 s / 1.58 GB.
-Identical output for 1 and 12 threads.
-
-Known gaps: with this model a −15 °C offset already tips seed 7 into a
-snowball (the published state is a two-year mean of a 12 K cycle), so a
-"frozen" preset should use a milder offset; memory at `n = 1024` is well above
-the phase A target; the dry-belt edges over the ocean are still sharper than
-Earth's.
-
-## Phase C results (2026-11-09)
-
-Presets (`preset.rs`, CLI `--preset` and `--list-presets`; flags override a
-preset in any order; the JSON report records the preset and the planet
-settings). Calibrating them exposed four climate faults, fixed here:
-
-- **Runaway ocean cells.** Meridional transport added one temperature step to
-  every cell of a band, so each cell took energy in proportion to its heat
-  capacity. In a polar band that is mostly land, the few ocean cells took the
-  band's whole convergence and ran past 200 °C (rain then reached 6–196 m a
-  year). Transport is now a flux per unit area, solved implicitly with each
-  cell's local balance: one tridiagonal solve on the bands per month.
-- **Hot polar land.** With honest transport, land under the polar summer sun
-  reached 20 °C next to perennial sea ice. Zonal mixing went from 1 to
-  3 W/m²/K (land and sea in one band now exchange heat about as strongly as
-  they radiate).
-- **Striped sea-ice edges.** The albedo jump is worth about 15 K to one cell,
-  so with cover following each cell's own temperature every cell was bistable
-  and ice edges came out as alternating frozen and open rows. Cover now follows
-  the 3×3 neighbourhood temperature. Fronts then move until latitude pins them,
-  so a 40-year spin-up can leave 1–2 K (Earth-like) to 5 K (Frozen) at edge
-  cells; the published state is the usual two-year mean, and the tests check
-  the area-weighted drift (< 0.1 K) instead of the single worst cell.
-- **A rain floor.** Each month the moisture column restarted at half
-  saturation and ran 48 six-hour sweeps; in the dry belt that start-up vapour
-  was still raining out at the end, about 200 mm a year that no evaporation
-  setting could remove (a rain supply of 0.15 still gave 370 mm on land).
-  Vapour and soil water now carry from month to month after one discarded
-  warm-up year, and each month publishes the mean of its sweeps. Without the
-  floor, land above 60° was nearly rainless, because the storm-track eddy flux
-  stopped at the Ferrel edge; it now rises to the middle of the Ferrel band
-  and fades to zero at the pole.
-
-### Phase C, second pass: transport, sea ice, land ice and island arcs
-
-- **Moist transport.** Warm air carries more latent heat, so the atmosphere's
-  diffusivity is scaled by `(1 + χ(T)) / (1 + χ(T_Earth))`, with
-  `χ = (L/c_p)·RH·dq_s/dT` at each band interface and `T_Earth` the
-  calibration climate's zonal profile. Earth is unchanged; warm planets
-  flatten their pole-to-equator contrast and cold planets sharpen it.
-  Hothouse went from a 36 K to a 27 K contrast (equator 40 → 37 °C, poles
-  4 → 10 °C).
-- **Ocean heat transport.** A second band exchange on ocean-mean
-  temperature, scaled by the sea two bands share, deposits heat on ocean
-  only, and is solved with the atmosphere by alternating implicit solves.
-  The ocean takes about a fifth of the transport (diffusivity 0.12 against
-  0.375 for the atmosphere, which together keep Earth's total).
-- **Insulating sea ice.** Ice hides 70 % of the ocean's extra heat capacity
-  from the air, so winters over the pack are cold and the ice melts back in
-  summer. Earthlike's sea ice went from 53 M km² perennial and 2 M km²
-  seasonal to 12 M km² and 20 M km² (Earth: a few and about 25–30).
-  Spin-up now converges.
-- **Land-ice albedo.** Land whose warmest month stays below about −2 °C at
-  its height (regional, over the last twelve months) becomes ice sheet with
-  albedo 0.5. A stronger version (0.62, from +2 °C) never settled: ice
-  sheets kept advancing for decades.
-- **Island arcs and hotspot islands.** Ocean–ocean arcs carry a lower
-  platform plus discrete volcanoes on a jittered lattice (about 140 km apart,
-  55 km radius, a third of sites empty); sites are kept only in a thin shell
-  around the sphere, which avoids seams at lattice planes. Oceanic hotspots
-  rise 6.8 km. Archipelago at `n = 128` has 132–133 small islands against
-  82–94 before; most arcs show as chains of shallow banks with a few islands.
-
-Seed 7, `n = 512` (global, equator and polar °C; rain mm; desert share of
-ice-free land; ice in million km²):
-
-| Preset | T | T eq | T pole | P | P land | Desert | Ice sheet | Perennial / seasonal sea ice |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Earthlike | 15.0 | 28.5 | −10.7 | 1058 | 615 | 29% | 1.1 | 12 / 20 |
-| Frozen | 3.3 | 22.4 | −30.8 | 571 | 327 | 35% | 12.4 | 98 / 2 |
-| Hothouse | 27.1 | 37.2 | 9.8 | 2023 | 1284 | 14% | 0 | 0 / 0 |
-| Desert | 13.1 | 26.0 | −13.3 | 487 | 269 | 61% | 0 | 0 / 3 |
-| Archipelago | 22.9 | 33.0 | 2.2 | 1593 | 1260 | 17% | 0 | 0 / 1 |
-| Water world | 23.7 | 33.2 | 5.3 | 1619 | 2017 | 17% | 0 | 0 / 0 |
-| Pangea | 15.1 | 28.2 | −10.0 | 1040 | 510 | 42% | 0 | 5 / 10 |
-| Shattered | 14.9 | 28.8 | −15.6 | 1113 | 660 | 26% | 0.7 | 0 / 3 |
-
-Eight other Earthlike seeds at `n = 256`: 14.9–16.6 °C global (about 1 K
-warmer than Earth), poles −9 to −12.5 °C, 6–17 % desert, 670–990 mm of land
-rain, 0–27 M km² perennial and 6–23 M km² seasonal sea ice. Every run is
-3.2–4.1 s on the development build; output is identical for 1 and 12 threads.
-
-Open gaps are listed under "Remaining work".
-
-## Remaining work (2026-11-09)
-
-Phases A–C are built. These items of theirs are open, in priority order;
-phase D (hazards) and phase E (integration) follow.
-
-1. **Speed and memory targets** (phases A and B). Release build, seed 7,
-   engine only, same machine as the baseline:
-
-   | Level | Time | Target | Peak memory | Target |
-   | --- | --- | --- | --- | --- |
-   | `n = 512` | 3.0 s | 1.5 s | 490 MB | 200 MB |
-   | `n = 1024` | 5.9 s | 6 s | 1.71 GB | 700 MB |
-
-   Phase A alone met the `n = 512` time (0.86 s). At `n = 512` the climate is
-   now about 1.7 s of the 3.0 s: three passes on the 64-cell climate grid
-   (0.28 s at level 64, 0.66 s at level 256, 0.63 s on the final surface)
-   plus 0.13 s of downscaling, mostly the 40-year temperature spin-up, the
-   discarded moisture year and the alternating transport solves. Erosion
-   levels take about 0.8 s and tectonics 0.2 s. Memory was over target at
-   `n = 1024` in phase A (per-root basin records, buffer growth), and phase B
-   more than doubled it (full-resolution climate and hydrology fields).
-2. **Sea level from a water inventory** (planned for phase C). Sea level is
-   still solved from a target land fraction, so presets set land share
-   directly instead of it following from how much water the planet has.
-3. **Open physics gaps**:
-   - rifts follow plate boundaries that are smoother than Earth's and show as
-     long thin troughs (phase A);
-   - continental shelves are tuned by one crust-margin constant (phase A);
-   - continental crust is placed independently of plates, so on one seed
-     Archipelago and Water world share their continents, and island arcs
-     stay modest at low land fractions (phase A);
-   - dry-belt edges over the ocean are sharper than Earth's (phase B);
-   - sea ice has no thickness or latent heat, so near the pole it melts back
-     as readily as at its edge (phase C);
-   - cold worlds keep up to about 4 K of drift at ice fronts after the
-     40-year spin-up (Frozen, and two of nine Earthlike seeds); the
-     published state is the two-year mean (phase C);
-   - Earthlike runs about 1 K warmer than Earth (14.9–16.6 °C), and the
-     Hothouse equator averages about 37 °C (phase C).
-
-## Grid: equiangular cube sphere
-
-- Six faces, `n × n` cells each. Cell id = `face * n * n + j * n + i`.
-- A cell centre is `normalize(normal + tan(a)·u + tan(b)·v)` with
-  `a = ((i + 0.5) / n − 0.5) · π/2` (same for `b` with `j`). Faces are
-  `+X, −X, +Y, −Y, +Z, −Z`, each with a fixed right-handed `(u, v)` basis.
-- Cell sizes vary by at most ~1.3× across a face. No poles, no singular rows.
-- Eight neighbours in a fixed order in the cell's own face frame:
-  `E(+i), NE, N(+j), NW, W(−i), SW, S(−j), SE`. Interior neighbours are index
-  arithmetic. Border cells use a precomputed table built by extrapolating the
-  face coordinates past the edge and projecting onto the face the point falls
-  on. At the eight cube corners one diagonal does not exist and is `NONE`.
-- All faces are congruent under rotation, so per-face tables (cell area,
-  distance to each of the 8 neighbours for interior cells, local position)
-  are computed once for one face and reused for all six.
-- Exact cell area from the spherical-rectangle formula
-  `Ω(x, y) = atan(x·y / sqrt(1 + x² + y²))` with `x = tan a`, `y = tan b`;
-  areas sum to `4πR²`.
-- Levels nest exactly: child `(i, j)` of level `2n` lies inside parent
-  `(i/2, j/2)` of level `n` on the same face. Upsampling is bilinear in face
-  coordinates (weights 0.75/0.25), downsampling is an area-weighted mean of
-  the four children.
-- Point sampling (`lat, lon → value`) picks the face by the largest
-  component, then interpolates bilinearly in face coordinates.
-
-## Pipeline
-
-```text
-settings + seed
-  -> tectonics (plates, crust, boundaries, hotspots) on a tectonic level (n ≤ 256)
-  -> climate pass 1 on the climate level (n = 64) from the tectonic base surface
-  -> landscape evolution, coarse to fine: n = 32, 64, ..., N
-       each level: upsample + add detail at this scale, then K iterations of
-       flow routing -> depression routing -> drainage -> implicit stream power
-       -> threshold hillslopes -> smoothing
-       climate pass 2 at n = 256 (or the final level if smaller)
-  -> sea level: from the target land fraction (a water inventory is still to
-       come), shift so sea level = 0
-  -> climate pass 3 on the final surface, downscaled to N
-  -> hydrology: oceans, lakes by water balance, rivers, glaciers, sea ice
-  -> biomes
-  -> hazards (phase D): long-term rate and potential fields
-  -> outputs: cube-sphere fields, lat/lon sampling, previews
-```
-
-Phases A–D below build the engine; phase E integrates it.
-
-### Tectonics (phase A)
-
-Evaluated on a tectonic level `n_t = min(N, 256)` and sampled to finer levels,
-which add detail noise above `n_t`'s resolution.
-
-- **Plates.** `P` sites on the sphere with a weighted, domain-warped Voronoi
-  partition (weights give a few large plates and many small ones; the warp
-  gives irregular boundaries). Each plate has an Euler pole and angular speed,
-  so velocity at a point is `ω × p`.
-- **Continental crust is independent of plates**, as on Earth: a field made
-  of continent blobs (count and sizes from the layout: pangea, few, many) with
-  warped fBm, thresholded so its area matches the continental fraction implied
-  by the target land fraction.
-- **Boundaries.** Cells with a 4-neighbour on another plate. Relative velocity
-  against the boundary normal gives convergence and shear; classification is
-  convergent, divergent or transform, then by the crust on each side.
-- **Distance fields** by multi-source Dijkstra on the tectonic level: to the
-  nearest boundary (with that boundary's type, rates and the side the cell is
-  on), to the nearest divergent oceanic boundary (sea-floor age), and to the
-  continent edge (margins).
-- **Base surface** (what the world looks like before erosion):
-  - oceanic crust deepens with age, `−2600 m` at ridges to about `−5500 m`
-    on old floor (`∝ sqrt(distance / spreading rate)`);
-  - continental margins slope from the continent edge down to abyssal depth
-    over 100–200 km, and the continental surface rises from ~0 m at its edge
-    to a few hundred metres inland;
-  - trenches (−7 to −10 km) on the subducting side of ocean–continent and
-    ocean–ocean convergence; island arcs ~150 km behind ocean–ocean trenches;
-  - hotspots with trails opposite to plate motion: seamount and island chains
-    that sink with age on oceanic crust, broad domes on continents.
-- **Rock uplift `U`** (m/yr) drives erosion:
-  - collision orogens (continent–continent): wide, strong, with a plateau
-    component;
-  - Andean arcs (ocean under continent): a belt 150–250 km inland of the
-    trench;
-  - continental rifts: subsidence along the axis, uplifted shoulders, which
-    makes rift basins and later rift lakes;
-  - background epeirogenic uplift over continental crust with low-frequency
-    noise, so interiors keep freeboard instead of eroding to sea level;
-  - old orogen belts as low ridged-noise uplift, for worn ranges inside
-    continents.
-- **Rock erodibility** `K_rock` from lithology noise: resistant shields,
-  soft basins.
-
-### Landscape evolution (phase A)
-
-Per level, on the cells of the erosion domain (base surface above the
-erosion base level of 0 m). Everything else is a fixed base-level boundary
-whose bathymetry comes from tectonics.
-
-1. **Upsample** the parent elevation. Add roughness at this level's scale
-   (amplitude proportional to cell size and local uplift) so new channels can
-   form. New domain cells start just above base level.
-2. **Receivers**: steepest descent among the 8 neighbours (slope by true
-   distance). Ties break by the fixed direction order.
-3. **Donors and stack**: CSR donor lists and a topological order from roots
-   (boundary cells and pits) outward, built once per iteration. Each cell is
-   labelled with its basin (its root).
-4. **Depression routing** (Cordonnier, Bovy & Braun 2019): pit basins are
-   joined to the ocean by a minimum spanning tree over basin-to-basin passes
-   (pass height = `max(h_a, h_b)` over adjacent cells). Each open pit basin is
-   re-routed by reversing the receiver path from its pass cell back to its pit
-   ("carving"). Cells below the pass height are lake cells for this
-   iteration; the lake surface is their receivers' base level. Only cells in
-   pit basins are scanned, so the cost is proportional to the depression
-   area. From phase B, a basin whose inflow cannot balance evaporation over
-   its potential lake stays closed (its pit is a root), which keeps endorheic
-   basins in arid worlds.
-5. **Drainage**: effective area accumulated in reverse stack order,
-   `A_eff = Σ cell_area × runoff_weight` (runoff weight is 1 in phase A and
-   comes from climate in phase B).
-6. **Implicit stream power** (Braun & Willett 2013, `n = 1`) in stack order:
-   `h_i ← (h_i + U_i·dt + F·h_r) / (1 + F)`, `F = K_i·dt·A_eff^m / d_ir`.
-   Unconditionally stable, so `dt` can be large and each level approaches
-   steady state in tens of iterations. Lake cells only uplift.
-7. **Threshold hillslopes**: in stack order, `h_i ≤ h_r + S_c·d_ir`.
-8. **Smoothing**: a small explicit diffusion step for regularization.
-
-Default schedule (tunable): 30 iterations at `n ≤ 64`, 20 at 128, 12 at 256,
-6 at 512, 4 at 1024, 3 at 2048, with `dt` shrinking at finer levels.
-Physical units throughout (metres, years, m²), so the same constants mean the
-same thing at every level.
-
-Sea level is solved after the last level from the target land fraction (a
-water inventory is planned; see "Remaining work"), then all elevations shift
-so sea level is 0 m. Sea rising over the eroded margins drowns valleys and lowlands: shelves,
-rias, islands and straits come from the landscape itself. Ocean is water at or
-below sea level connected to the open ocean; enclosed depressions below sea
-level stay land until hydrology decides whether they hold a lake.
-
-### Climate (phase B)
-
-On a climate level `n_c = 64` (~150 km, 24.6k cells), from the elevation
-downsampled to it, then downscaled to the terrain grid with a lapse rate and
-windward/leeward corrections.
-
-- **Insolation** by latitude and month from luminosity, orbital distance and
-  axial tilt (daily-mean insolation formula with solar declination).
-- **Temperature**: a seasonal energy-balance model (Budyko–Sellers outgoing
-  radiation `A + B·T`, diffusive meridional transport on equal-area bands,
-  zonal mixing within a band), stepped over 12 months until periodic.
-  Transport reaches each cell as the same flux per unit area, solved
-  implicitly with the local balance. The atmosphere's diffusivity scales with
-  moisture (Clausius–Clapeyron); a second, ocean channel moves heat between
-  bands only as far as their shared sea reaches and deposits it on ocean.
-  Sea ice insulates the ocean below it. Ocean has a mixed-layer heat
-  capacity, land a small one, so continents get strong seasons. Albedo by
-  surface (ocean, land, snow and ice below a threshold temperature; cover
-  follows the 3×3 neighbourhood temperature, and land whose warmest month
-  stays below freezing becomes ice sheet), which gives ice–albedo feedback:
-  cold presets can run away toward a snowball.
-  Greenhouse strength shifts `A`. Lapse rate −6.5 K/km on downscaling.
-- **Circulation**: Hadley cell edge from rotation rate (Held–Hou scaling,
-  ~30° for Earth, wider for slow rotators), giving trade winds, westerlies and
-  polar easterlies; the ITCZ follows the monthly thermal equator, which pulls
-  monsoons over large continents.
-- **Moisture**: semi-Lagrangian advection of vapour along monthly winds,
-  evaporation from the ocean by Clausius–Clapeyron, recycling over land,
-  condensation where vapour exceeds saturation (including orographic cooling
-  on windward slopes; descending lee air dries, giving rain shadows),
-  convection in the ITCZ and suppression under the subtropical highs.
-  Vapour and soil water carry from month to month, and storm-track eddies
-  carry vapour poleward from the Hadley edge to the pole.
-- **Water balance**: potential evaporation from temperature, actual
-  evaporation by the Budyko curve (Fu's equation), runoff = P − AET.
-- **Ice**: monthly snow accumulation against positive-degree-day melt gives a
-  surface mass balance; ice is routed downhill along the drainage tree like
-  water, so glaciers extend below the equilibrium line and ice sheets cover
-  areas of positive balance. Sea ice from monthly ocean temperature.
-- **Coupling back to erosion**: runoff sets the drainage weight (arid land
-  erodes slowly and keeps high rough plateaus); glaciated cells erode faster
-  and may cut below sea level at the coast (fjords) and overdeepen basins
-  (lake districts on shields).
-
-### Hydrology, cryosphere and biomes (phase B)
-
-- **Lakes by water balance**: a priority flood from the ocean finds every
-  depression and its spill level. Runoff is accumulated over the filled
-  surface; at each depression's outlet the inflow is compared with net
-  evaporation over the lake. A full lake spills and its outflow continues; a
-  partial lake settles at the level where inflow equals evaporation over its
-  area (from the depression's hypsometry), with no outflow (saline). Tiny
-  inflow gives a playa or salt flat. Rift and glacial basins become lakes in
-  wet climates and salt pans in dry ones.
-- **Rivers**: discharge per cell; river cells above a discharge threshold,
-  traced from heads to mouths with identities by mouth.
-- **Biomes**: from annual temperature, precipitation, aridity (P/PET) and
-  seasonality: ice sheet, glacier, tundra, alpine, boreal forest, temperate
-  forest, temperate rainforest, grassland, cold and hot desert, savanna,
-  tropical seasonal and rain forest, wetland, mangrove, salt flat. Ocean
-  classes: sea ice, reef, shelf, deep ocean, trench.
-
-### Presets (phase C)
-
-Presets set physical parameters only (`Preset::settings`, CLI `--preset`):
-
-| Preset | Land | Greenhouse | Rain supply | Plates | Layout | Activity |
-| --- | --- | --- | --- | --- | --- | --- |
-| Earthlike | 29% | 0 | 1.0 | 14 | mixed | 1.0 |
-| Frozen | 32% | −8 W/m² | 1.0 | 14 | mixed | 1.0 |
-| Hothouse | 25% | +20 W/m² | 1.0 | 14 | mixed | 1.0 |
-| Desert | 60% | +6 W/m² | 0.25 | 14 | few | 1.0 |
-| Archipelago | 10% | +8 W/m² | 1.0 | 30 | many | 1.5 |
-| Water world | 2% | +8 W/m² | 1.0 | 20 | many | 1.2 |
-| Pangea | 30% | 0 | 1.0 | 8 | pangea | 1.0 |
-| Shattered | 35% | 0 | 1.0 | 40 | many | 1.8 |
-
-Climate presets use the greenhouse term, not the artistic temperature offset,
-so that offset stays free for the user. Every preset is a starting point; each
-parameter stays editable, and CLI flags override the preset in any order.
-
-### Hazards (phase D)
-
-Hazards are long-term rate or potential fields (ADR 0004) derived from the
-engine's causes, not simulated events. Users materialize individual events
-from them, as today.
-
-Parity with the shipped product comes first, because integration replaces the
-pipeline that derives these now:
-
-- earthquakes: hazard and annual rate from boundary distance, kind and
-  relative speed;
-- volcanism: hazard, eruption rate and stable volcanic sources (origin and
-  activity class) at arcs, rifts, ridges and hotspots, using the arc
-  volcanoes and hotspot points the tectonics already places;
-- storms: genesis, track density and intensity potential from the seasonal
-  climate (warm-month sea surface above 26.5 °C between ~5° and the Hadley
-  edge, carried by the trade winds, recurving into the westerlies, decaying
-  over land);
-- drought, heat-wave and extreme-rain potentials from the seasonal climate;
-- floods: high discharge on low slopes, from basin-outlet thresholds.
-
-Then the hazards of the original brief that the product does not have yet:
-
-- tsunami exposure: ocean-path distance from subduction trenches to low
-  coasts;
-- tornadoes and severe convection: warm, moist, low-relief continental
-  interiors in mid-latitudes with a strong meridional temperature contrast,
-  stronger in the lee of ranges (dryline);
-- landslides (slope, rain, shaking) and avalanches (slope and snow).
-
-Each field is per cell on the cube sphere, bounded, versioned and
-deterministic like the rest of the engine, and costs a few percent of the
-generation time at most. Tests check the physical ordering each field must
-keep (nearer a fast convergent boundary is more seismic; a warmer sea spawns
-more storms), as the current hazard tests do.
-
-### Integration (phase E, after review)
-
-- A new physical source version that stores the cube-sphere elevation and
-  causes natively (≈ 25 MB of `i32` elevation at `n = 1024`, within the
-  128 MB source bound), with the old version rejected per ADR 0004.
-- Event sampling (earthquake, eruption, storm, flood) reads the phase D
-  fields; events already materialized stay authored history.
-- `daena-physical` generation calls the engine; climate, hydrology, hazards,
-  Find Place, routing and landmass selection read engine fields through
-  lat/lon sampling instead of the equirectangular grid.
-- Later, once the canonical cells are fine enough: Atlas may run the same
-  landscape-evolution solver on regional patches, with the global solution as
-  boundary condition, instead of synthesizing ridges and valleys.
-- ADR 0004 and `MAPS.md` budgets are updated with the measured envelopes.
-
-## Determinism
-
-- All randomness comes from `splitmix64`-derived hashes of the seed and a
-  per-domain tag. No `HashMap` iteration order reaches any output; edges and
-  sets that feed results are sorted.
-- Parallel passes are per-cell maps. Floating-point reductions run in a fixed
-  order (sequential, or fixed chunks combined in order), never through
-  rayon's dynamic splitting. The same seed and settings produce bit-identical
-  fields for any thread count.
-
-## References
-
-- J. Braun, S. Willett (2013), *A very efficient O(n), implicit and parallel
-  method to solve the stream power equation governing fluvial incision and
-  landscape evolution*, Geomorphology.
-- G. Cordonnier, B. Bovy, J. Braun (2019), *A versatile, linear complexity
-  algorithm for flow routing in topographies with depressions*, Earth Surface
-  Dynamics.
-- G. Cordonnier et al. (2016), *Large scale terrain generation from tectonic
-  uplift and fluvial erosion*, Computer Graphics Forum.
-- R. Barnes, C. Lehman, D. Mulla (2014), *Priority-flood: an optimal
-  depression-filling and watershed-labeling algorithm*.
-- R. Barnes, K. Callaghan, A. Wickert (2020), *Computing water flow through
-  complex landscapes, part 3: fill–spill–merge*.
-- G. North (1975), *Theory of energy-balance climate models*.
-- I. Held, A. Hou (1980), *Nonlinear axially symmetric circulations in a
-  nearly inviscid atmosphere*.
-- B. Fu (1981), the Budyko-curve form for actual evaporation.
+# World engine
+
+## Priorities
+
+Keep [Atlas compatibility and desktop verification](atlas-redesign.md#atlas-and-studio-priorities)
+ahead of new hazards. In particular, an author must be able to reopen an
+older world and recover its named features, layers and constraints before
+we remove the compatible view. Move the physical editor last.
+
+The next physics questions can be investigated independently.
+
+- **Climate.** [Resolve freeze and thaw timing](world-engine-realism.md#improving-freeze-and-thaw-integration)
+  before interpreting regional ice expansion on Shattered worlds.
+- **Planetary diversity.** Start with [weathering and soil](world-engine-realism.md#c1-weathering-and-soil).
+  Establish how much water and mobile material a slope can hold before
+  using it to predict runoff or deposits.
+
+See [remaining work](#remaining-work) for epoch behavior, resource limits
+and hazards. The [physical-world roadmap](PHYSICAL_WORLD_ROADMAP.md) covers
+the author’s decisions about events, consequences and roads.
+
+## Decisions
+
+### World identity and ownership
+
+- [ADR 0004](../adr/0004-physical-world-authority-and-determinism.md) governs
+  authority and determinism. Accept a complete, validated world atomically.
+  Cancellation or failure leaves no new map.
+- One immutable `DAENAPW2` source owns the resolved causes, tectonic record,
+  reference water inventory, canonical elevations and generation hashes.
+  Reject unsupported or inconsistent sources. Do not reinterpret
+  `DAENAPW1` or migrate old feature identifiers by proximity.
+- The same settings, seed and contract versions must reproduce the same
+  world across worker counts, reloads and cache states. Rebuilding from
+  accepted elevation must reproduce the original physical fields without
+  a second erosion history.
+- During the pre-release V2 realism pass, keep versions unchanged. There
+  are no existing V2 worlds to migrate. Revisit compatibility before
+  distributing worlds that authors need to retain.
+- The [portable checkpoint](../storage/STORAGE.md) must suffice to recover
+  a clean project. Derived views, Atlas detail and caches are disposable.
+  Authored overlays, detached geometry, links and materialized events
+  survive a rebuild. Detaching geometry makes an independent authored copy.
+
+### Geography and product boundaries
+
+- The equiangular cube sphere defines physical geography. Use actual
+  surface areas and ground distances across seams, at the poles and on
+  planets of different sizes. Product resolutions are 512 cells per face
+  edge by default and 1024 for high detail.
+- The world engine owns physical causes and outcomes. Maps and Atlas
+  may present estimates, but must distinguish them from modelled values.
+  Keep physical inputs separate from artistic offsets and display choices.
+- Find Place, routes, claims, regions and event locations use canonical
+  cells. Raster resolution and zoom cannot change feature identity. A
+  missing feature stays unresolved at an epoch where it no longer exists.
+  A selection saved as authored geometry keeps its original extent.
+- Point queries report the containing cell's routed discharge. Only the
+  display raster interpolates it. A river cell must have an outgoing
+  channel. Neither a receiving ocean cell nor a lake counts as a river.
+- Hazard fields describe rates or potential. Event sampling and the
+  product's selection of notable storms are separate from the physical
+  census. Only explicit acceptance creates history. Never regenerate an
+  accepted event to match a newer model or alter a road because of a hazard.
+
+### Epochs
+
+Physical time is a signed offset from the reference world. Epoch zero
+must reproduce the accepted present exactly. A direct seek and playback
+from either direction must agree at the same offset.
+
+Keep bedrock, tectonics and reference elevations fixed. Temperature
+forcing, lagged land ice and thermal expansion can change sea level,
+coastlines, climate, rivers, lakes, biomes and climate-dependent hazards.
+Floating ice and stored land ice have different effects on sea level.
+An imposed temperature offset is distinct from the resulting global
+temperature change.
+
+### Release checks
+
+Keep the [Maps budgets](../maps/MAPS.md#source-and-budgets) at both
+production resolutions. Generation has an 8 s limit, working memory
+1.5 GiB and accepted sources 32 MiB. Keep cancellation within 100 ms.
+The target for a 512-resolution epoch is 1.5 s. Higher resolutions or
+larger durable fields require an explicit budget decision.
+
+For physical changes, compare matched worlds and confirm reconstruction,
+worker-count identity, cold and warm caches, cancellation and epoch path
+independence. For durable changes, verify checkpoint recovery after deleting
+`.daena/` in a disposable project, including authored content, external
+edits and malformed input.
+
+## Remaining work
+
+### Epoch response and resource limits
+
+- [ ] Compare a short seek with a longer playback that stops at the same
+  year. Check for overshoot near zero and loss of ice history at the
+  playback limits. Include both directions, zero and −21,000 years.
+  For each seed, compare imposed forcing with realized temperature,
+  freeze-out, lag in land ice storage and sea level. Confirm the accepted source
+  remains unchanged.
+- [ ] Verify [peak and retained memory](atlas-redesign.md#performance-and-memory)
+  during generation, epoch changes, rendering and two live panes on
+  Windows and macOS. Keep the 1.5 GiB limit. Investigate repeated route
+  searches at high resolution and cancellation while switching climate
+  views if these delay interaction.
+- [ ] Before offering higher resolutions, check whether an accepted world
+  still fits the source and recovery budgets. Revisit compatibility before
+  distributing worlds that authors need to retain.
+- [ ] Treat spatial ice sheets, crustal loading, mountain building, changing
+  ocean gateways and long-term greenhouse forcing as research questions.
+  Moving plates during playback requires a separate time model and
+  reconsideration of ADR 0004.
+
+### Product work after the realism pass
+
+#### D2. Additional hazard fields
+
+- [ ] Start with tsunami exposure. Compare low coasts connected by ocean to
+  a subduction source with elevated, sheltered and disconnected sites.
+  Keep the exposure field separate from any recorded tsunami or damage.
+- [ ] Assess severe convection and tornado potential on moist and dry
+  interiors, landslides on wet and dry slopes, and avalanche potential
+  on snowy and bare slopes. Vary each cause separately. Check the
+  [release limits](#release-checks) and reproducibility for each field.
+- [ ] Investigate whether wind shear changes storm formation and whether
+  sharp wind transitions concentrate tracks artificially. Recheck drought,
+  extreme rain and floods after the [rainfall review](world-engine-realism.md#rainfall-and-seasonal-circulation).
+  Assess how volcanic activity should depend on local geological causes.
+
+#### Authored history
+
+Use the [physical-world roadmap](PHYSICAL_WORLD_ROADMAP.md#1-remaining-milestones)
+for the acceptance criteria for D7, L5 and L3. A recorded earthquake can
+support shaking proposals and event navigation before new hazard fields
+exist. Road validity can proceed independently. An exposure field alone
+cannot establish that an event happened or that a road closed.

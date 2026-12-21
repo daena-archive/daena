@@ -9,9 +9,39 @@ material into an open project. It is subordinate to
 [`PLUGIN_PLATFORM.md`](../plugins/PLUGIN_PLATFORM.md) where their ownership,
 storage, security, or plugin boundaries apply.
 
-Import is an explicit, user-reviewed migration operation. It is not live file
-mirroring, synchronization, checkpoint recovery, or a compatibility reader for
-older Daena project formats.
+Authors start a one-time migration from **Project → Data & recovery → Import
+material**. The source stays independent of the project. To bring in later
+changes, select it again and review the matches. Checkpoint recovery and
+opening older Daena project formats are separate operations.
+
+See [ADR 0008](../adr/0008-reviewed-external-imports.md) for the decisions
+behind this boundary and the [import plan](../plans/external-import.md)
+for remaining work.
+
+## Progress and desktop verification
+
+| Phase | What authors can rely on |
+| --- | --- |
+| 1 · Validation and recovery | Plain text survives a checkpoint rebuild. Validation catches duplicate field targets, item and attachment errors, invalid relationship cycles and stale decisions. Moving an unchanged source folder still prompts duplicate review. |
+| 2 · Review and mapping | Search the full staged result, inspect one source at a time, apply mappings across pages and open the affected item from a validation issue. The searchable report separates created, mapped and skipped items. |
+| 3 · Editing and repeat imports | Follow resolved links, edit without losing supported images or source syntax, find attachments in both workspaces and see which files a repeat import will reuse. |
+
+The macOS desktop checks used constructed sources and repository documents.
+They covered the three built-in importers, cancellation, malformed inputs,
+review beyond the first page and a clean rebuild from portable files.
+The checks below covered the original project and a copy rebuilt without
+its `.daena/` directory. A second smoke test with World Engine V2 integrated
+confirmed ZIP import, article navigation, autosave and attachment reuse.
+
+| Scenario | Verified result |
+| --- | --- |
+| Import linked Markdown notes and a PNG from a ZIP, plus an HTML page with an image and a link. Append text and let Writing Studio autosave. | Article displays both images. Each link opens the target's title and body. The saved documents retain the image paths and target IDs. |
+| Append text in Lore to an Obsidian note and a MediaWiki page. | YAML, wikilinks, the embed, the multiline infobox and the category survive the edit. |
+| Compare **Assets → Attached files** with **Insert image or file → This entry**. | Each imported PNG appears once in both places. |
+| Map the ZIP note to its edited entry and skip the other note. | Validation and the report show zero added attachments and one reused. The local edit survives. |
+
+This coverage is limited to the exercised macOS cases. Third-party importers,
+other operating systems and arbitrary production exports need separate checks.
 
 ## Product requirements
 
@@ -70,9 +100,17 @@ manifests and current project contracts; they must not be hardcoded by importer
 or frontend source-name checks. Importer suggestions are defaults only and the
 user can override ambiguous mappings.
 
-Only currently available importers are shown. The project-level `Import`
+Only currently available importers are shown. The project-level **Import material**
 action owns source choice, analysis progress, preview, mapping, validation,
 warning acknowledgement, commit confirmation, and the result report.
+
+The first candidate plan can include a review index with duplicate matches,
+source tags, unresolved links, diagnostic locations and paths for attachments
+and unsupported items. The list uses stable offsets in the staged result to
+search and filter across pages. Opening a row or a validation issue fetches
+one complete item. Bulk actions apply only to the selected documents, even
+when the selection spans pages. Changing the search or filter clears the
+selection. Editing a decision invalidates validation and warning acceptance.
 
 ### Validation and conflicts
 
@@ -90,10 +128,16 @@ Before commit, core produces an immutable import plan and validates at least:
   importers.
 
 Blocking errors prevent commit. Warnings require explicit acknowledgement.
-Supported conflict decisions are `create`, `skip`, `replace`, `merge`, and
-`map to existing`; only decisions implemented with lossless, validated
-semantics are enabled. Automatic merging is forbidden unless identity is
-unambiguous and the decision remains visible in preview.
+Diagnostics on individual items and attachments count even when their page
+has never been opened. Two source values cannot populate the same target
+field on an entry. Relationship constraints apply to the combined project and
+proposed changes, including cycles introduced by several new links together.
+
+Every duplicate candidate needs an explicit choice. **Create** makes a
+separate entry. **Skip** omits the item and its attachments. **Map to
+existing** selects a target for provenance, attachments and mapped links
+while preserving its current title, document and field values. Automatic
+merge and replacement are unavailable.
 
 ### Commit and report
 
@@ -120,9 +164,47 @@ the source kind, hierarchy, aliases, tags/categories, adapter metadata,
 unmapped source fields, and discovered-link resolutions. This makes accepted
 imports inspectable and rebuildable without exposing importer-controlled
 namespaces or silently dropping sparse frontmatter/infobox data. Document-sized
-raw content is not duplicated into provenance. The record supports duplicate
-detection and a future explicit re-import workflow; it never enables background
-watching or implicit synchronization.
+raw content is not duplicated into provenance.
+
+An exact source identity can match even if the content changed. Built-in
+importers also flag an unchanged relative path and content hash under the
+same importer when the selected root moves. For example, moving a vault
+keeps an unchanged `People/Elodie.md` recognizable. Renaming the note or
+editing it during the move can prevent that fallback match.
+
+### Attachments on mapped entries
+
+The plan and final report distinguish newly added files from reused files.
+Mapping to an existing entry reuses an eligible attachment with the same
+owner, filename and content hash, including one already planned for that
+entry. A changed file with the same name gets a separate attachment. A new
+entry gets its own attachment even when another entry holds identical bytes.
+Reusing a record still requires checking the source bytes at commit. If they
+have changed since validation, restart analysis before importing again.
+
+New attachments use the owning schema namespace when available. The trusted
+inspector also includes legacy `daena.core` attachments for the selected
+entry when the module has asset read access. This leaves plugin namespace
+permissions unchanged. Repeat import does not clean up pre-existing duplicates.
+
+### Editing imported documents
+
+For new generic Markdown and converted HTML documents, commit binds resolved
+local links to included entries and attachment references to portable
+`assets/…` paths. For example, `[Departure](Departure.md)` can point to the
+created or mapped Departure entry. Both `daena://entity/…` and the editor's
+`[[Departure]](id)` form open that entry. This navigation does not create a
+semantic relationship. Missing or skipped targets, external URLs and targets
+with queries or fragments receive no inferred destination.
+
+The editor keeps recognized YAML frontmatter and blocks containing wiki
+links, embeds, templates, HTML comments, footnote references or footnote
+definitions editable as source text. For example, editing a heading leaves
+`[^fog]` and its definition available for Article to link in both directions.
+This preserves syntax that rich text cannot represent. The editor also preserves older relative
+image references as source when it cannot display them. Mapping an existing
+entry leaves its document intact, so it cannot restore references already
+lost to an earlier save.
 
 ### Explicit relationship mapping
 
@@ -347,9 +429,6 @@ Asset bytes are preflighted into bounded machine-local staging. Commit installs
 content-addressed runtime assets with rollback-safe bookkeeping. No plugin code,
 source parsing, network request, or user prompt occurs while the SQLite
 transaction is open.
-
-`create`, `skip`, and `map to existing` are enabled. `replace` and `merge` are
-not.
 
 Plugin importers are discovered from enabled packages. `ImporterContribution`
 is on the Rust manifest and the generated schema and SDK. The host discovers

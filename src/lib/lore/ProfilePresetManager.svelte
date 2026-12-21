@@ -2,31 +2,35 @@
 import { nativeErrorText } from "$lib/i18n/native-errors.ts";
 import { presetCopy } from "../i18n/profile-copy.ts";
 import { ui } from "$lib/i18n/ui";
+import ProfileDefaultPicker from "./ProfileDefaultPicker.svelte";
+import type { DefaultControls } from "./profileDefaults.ts";
 import type { ModuleManifest } from "../../../packages/module-api/src/index";
 import { X } from "@lucide/svelte";
 import { buildModuleContext } from "$lib/modules/context";
 import { trapModalTab } from "$lib/shell/modalFocus";
 import loreManifestJson from "../../../packages/modules/lore/manifest.json";
-import type { ProfileComponent, ProfileComponentKind, ProfileDocument } from "./profile.ts";
-import { PROFILE_COMPONENT_KINDS } from "./profile.ts";
+import ProfileDefinitionEditor from "./ProfileDefinitionEditor.svelte";
+import { definitionErrors, presetDifference } from "./profileDefinitions.ts";
+import { emptyProfile, parseProfile, type ProfileDocument } from "./profile.ts";
+import { BUNDLED_PROFILE_PRESET_SEEDS } from "./profilePresetSeed.ts";
+import { saveDiscardDialog } from "$lib/dialogs.svelte";
 import {
+  bundledPresetDocument,
   applyPresetFields,
   blankProfilePreset,
   createProfilePreset,
   deleteProfilePreset,
-  duplicateProfilePreset,
+  duplicatedProfilePreset,
   groupManagerProfilePresets,
   loadAllProfilePresets,
   presetFromProfile,
   PROFILE_PRESET_ICON_KEYS,
-  profilePresetComponentPreview,
   profilePresetIconKey,
   qualifiedProfileEntityType,
   resetBundledProfilePreset,
   setProfilePresetHidden,
   updateProfilePreset,
   type LoadedProfilePreset,
-  type ProfilePresetComponentDraft,
   type ProfilePresetDocument,
   type ProfilePresetIconKey,
 } from "./profilePresets.ts";
@@ -34,6 +38,8 @@ import {
 export type ProfileEntityTypeOption = { id: string; label: string };
 
 let {
+  preferences,
+  ondefault,
   projectId,
   mode = "manage",
   entityType = null,
@@ -42,7 +48,8 @@ let {
   originId = undefined,
   onClose,
   onChanged,
-}: {
+  onUse,
+}: DefaultControls & {
   projectId: string;
   mode?: "manage" | "save";
   entityType?: string | null;
@@ -50,7 +57,8 @@ let {
   profile?: ProfileDocument | null;
   originId?: string;
   onClose: () => void;
-  onChanged: () => void;
+  onChanged: (presets: LoadedProfilePreset[]) => void;
+  onUse?: (list: LoadedProfilePreset[], id: string) => Promise<boolean>;
 } = $props();
 
 const context = $derived(buildModuleContext(loreManifestJson as unknown as ModuleManifest, projectId));
@@ -66,9 +74,17 @@ let description = $state("");
 let genre = $state("");
 let icon = $state<ProfilePresetIconKey>("custom");
 let selectedTypes = $state<string[]>([]);
-let componentDrafts = $state<ComponentDraft[]>([]);
+let definition = $state.raw<ProfileDocument>(emptyProfile());
+let initial = $state("");
+let filter = $state("");
+let savedId = $state("");
+const problems = $derived(definitionErrors(definition));
+function snapshot() {
+  return JSON.stringify([name, description, genre, icon, selectedTypes, definition]);
+}
+
 let dialogEl = $state<HTMLElement | null>(null);
-let seededSave = false;
+
 let pending = $state<{ title: string; message: string; confirmLabel: string; run: () => Promise<void> } | null>(null);
 
 const genres = $derived(
@@ -86,13 +102,15 @@ const typeOptions = $derived.by(() => {
   return options;
 });
 const formOpen = $derived(saving || creating || editing !== null);
-const managerGroups = $derived(groupManagerProfilePresets(presets));
-const previewItems = $derived(
-  saving
-    ? profilePresetComponentPreview({ components: profile?.components ?? [] })
-    : componentDrafts
-        .filter((component) => component.name.trim())
-        .map((component) => ({ id: component.key, name: component.name.trim(), kind: component.kind })),
+const managerGroups = $derived(
+  groupManagerProfilePresets(
+    presets.filter((p) =>
+      [p.document.name, p.document.genre, p.document.description, entityBadge(p)]
+        .join(" ")
+        .toLowerCase()
+        .includes(filter.toLowerCase()),
+    ),
+  ),
 );
 const iconLabels: Record<ProfilePresetIconKey, string> = {
   custom: "Custom",
@@ -101,27 +119,23 @@ const iconLabels: Record<ProfilePresetIconKey, string> = {
   scifi: "Sci-Fi",
 };
 
-type ComponentDraft = {
-  key: string;
-  id: string;
-  kind: ProfileComponentKind;
-  name: string;
-  scale: string;
-  min: string;
-  max: string;
-  unit: string;
-  formula: string;
-};
-
-let componentKey = 0;
-
 $effect(() => {
   const moduleContext = context;
   let cancelled = false;
   loading = true;
   void loadAllProfilePresets(moduleContext)
     .then((next) => {
-      if (!cancelled) presets = next;
+      if (cancelled) return;
+      presets = next;
+      if (saving && profile) {
+        const origin = next.find((p) => p.id === originId)?.document;
+        const draft = presetFromProfile(
+          profile,
+          { name: "New preset", entityTypes: entityType ? [entityType] : [] },
+          origin,
+        );
+        openDraft({ ...draft, name: "" });
+      }
     })
     .catch((cause) => {
       if (!cancelled) error = cause instanceof Error ? cause.message : String(cause);
@@ -135,176 +149,88 @@ $effect(() => {
 });
 
 $effect(() => {
-  if (mode !== "save" || seededSave) return;
-  seededSave = true;
-  const current = qualifiedProfileEntityType(entityType);
-  name = "";
-  description = "";
-  genre = "";
-  icon = "custom";
-  selectedTypes = current ? [current] : [];
-  componentDrafts = [];
-});
-
-$effect(() => {
   dialogEl?.focus();
 });
-
 function fields() {
-  return {
-    name,
-    description,
-    entityTypes: selectedTypes,
-    genre,
-    icon,
-    ...(saving ? {} : { components: componentFields() }),
-  };
+  return { name, description, entityTypes: selectedTypes, genre, icon };
 }
-
-function draftFromComponent(component: ProfileComponent): ComponentDraft {
-  componentKey += 1;
-  const unit = component.unit ?? (component.value.type === "resource" ? (component.value.unit ?? "") : "");
-  return {
-    key: component.id || `draft-${componentKey}`,
-    id: component.id,
-    kind: component.kind,
-    name: component.name,
-    scale: component.scale?.join(", ") ?? "",
-    min: component.min === undefined ? "" : String(component.min),
-    max: component.max === undefined ? "" : String(component.max),
-    unit,
-    formula: component.formula ?? "",
-  };
-}
-
-function numericField(value: string, label: string): number | undefined {
-  const trimmed = value.trim();
-  if (!trimmed) return undefined;
-  const number = Number(trimmed);
-  if (!Number.isFinite(number)) throw new Error($ui("Component {0} must be a number", label));
-  return number;
-}
-
-function componentFields(): ProfilePresetComponentDraft[] {
-  return componentDrafts.map((draft) => {
-    const min = numericField(draft.min, "min");
-    const max = numericField(draft.max, "max");
-    const unit = draft.unit.trim();
-    const formula = draft.formula.trim();
-    return {
-      ...(draft.id ? { id: draft.id } : {}),
-      kind: draft.kind,
-      name: draft.name,
-      scale: draft.scale
-        .split(",")
-        .map((item) => item.trim())
-        .filter(Boolean),
-      ...(min !== undefined ? { min } : {}),
-      ...(max !== undefined ? { max } : {}),
-      unit,
-      ...(formula ? { formula } : {}),
-    };
-  });
-}
-
 function entityBadge(preset: LoadedProfilePreset): string {
   const types = preset.document.entityTypes ?? [];
   if (!types.length) return "Universal";
   return types.map((id) => entityTypeOptions.find((option) => option.id === id)?.label ?? id).join(", ");
 }
 
-function openCreate() {
-  editing = null;
-  creating = true;
-  name = "";
-  description = "";
-  genre = "";
-  icon = "custom";
-  selectedTypes = qualifiedProfileEntityType(entityType) ? [qualifiedProfileEntityType(entityType)] : [];
-  componentDrafts = [];
-  error = "";
-}
-
-function openEdit(preset: LoadedProfilePreset) {
-  creating = false;
+function openDraft(doc: ProfilePresetDocument, preset: LoadedProfilePreset | null = null) {
   editing = preset;
-  name = preset.document.name;
-  description = preset.document.description ?? "";
-  genre = preset.document.genre ?? "";
-  icon = profilePresetIconKey(preset.document.icon);
-  selectedTypes = [...(preset.document.entityTypes ?? [])];
-  componentDrafts = preset.document.components.map(draftFromComponent);
+  creating = !preset;
+  name = doc.name;
+  description = doc.description ?? "";
+  genre = doc.genre ?? "";
+  icon = profilePresetIconKey(doc.icon);
+  selectedTypes = [...(doc.entityTypes ?? [])];
+  definition = { schemaVersion: 1, components: doc.components, allocation: doc.allocation };
+  initial = snapshot();
   error = "";
 }
-
-function addComponent() {
-  componentKey += 1;
-  componentDrafts = [
-    ...componentDrafts,
-    { key: `new-${componentKey}`, id: "", kind: "attribute", name: "", scale: "", min: "", max: "", unit: "", formula: "" },
-  ];
+function openCreate() {
+  openDraft({
+    schemaVersion: 1,
+    name: "",
+    components: [],
+    entityTypes: entityType ? [qualifiedProfileEntityType(entityType)] : [],
+  });
 }
-
-function removeComponent(key: string) {
-  componentDrafts = componentDrafts.filter((component) => component.key !== key);
-}
-
 function closeForm() {
-  if (mode === "save" && saving) {
+  if (saving) {
     onClose();
     return;
   }
   creating = false;
   editing = null;
+  error = "";
+}
+async function leave() {
+  if (busy) return;
+  if (pending) {
+    pending = null;
+    return;
+  }
+  if (!formOpen || loading) {
+    onClose();
+    return;
+  }
+  if (snapshot() !== initial) {
+    const choice = await saveDiscardDialog("Save preset?", "Your project preset has unsaved changes.");
+    if (choice === "save") {
+      await saveForm();
+      return;
+    }
+    if (choice !== "discard") return;
+  }
+  closeForm();
 }
 
 function toggleType(id: string) {
   selectedTypes = selectedTypes.includes(id) ? selectedTypes.filter((item) => item !== id) : [...selectedTypes, id];
 }
 
-async function persist(next: ProfilePresetDocument, preset?: LoadedProfilePreset | null) {
-  busy = true;
-  error = "";
-  try {
-    if (preset) await updateProfilePreset(context, preset, next);
-    else await createProfilePreset(context, next);
-    presets = await loadAllProfilePresets(context);
-    onChanged();
-    if (mode === "save") onClose();
-    else closeForm();
-  } catch (cause) {
-    error = cause instanceof Error ? cause.message : String(cause);
-  } finally {
-    busy = false;
-  }
-}
-
 async function saveForm() {
-  try {
-    if (saving) {
-      if (!profile) throw new Error($ui("Create a Profile before saving a preset"));
-      if (loading) return;
-      const origin = presets.find((preset) => preset.id === originId)?.document ?? null;
-      await persist(presetFromProfile(profile, fields(), origin));
-      return;
-    }
-    if (editing) {
-      await persist(applyPresetFields(editing.document, fields()), editing);
-      return;
-    }
-    await persist(blankProfilePreset(fields()));
-  } catch (cause) {
-    error = cause instanceof Error ? cause.message : String(cause);
-  }
-}
-
-async function duplicate(preset: LoadedProfilePreset) {
+  if (busy || loading) return;
   busy = true;
-  error = "";
   try {
-    await duplicateProfilePreset(context, preset);
-    presets = await loadAllProfilePresets(context);
-    onChanged();
+    if (problems.length) throw Error(problems[0]);
+    const doc = editing ? applyPresetFields(editing.document, fields()) : blankProfilePreset(fields());
+    const validated = parseProfile(definition);
+    doc.components = validated.components;
+    if (validated.allocation) doc.allocation = validated.allocation;
+    else delete doc.allocation;
+    if (new TextEncoder().encode(JSON.stringify(doc)).length > 65536) throw Error("The preset exceeds 64 KiB.");
+    const saved = editing ? await updateProfilePreset(context, editing, doc) : await createProfilePreset(context, doc);
+    presets = [saved, ...presets.filter((p) => p.id !== saved.id)];
+    savedId = saved.id;
+    filter = "";
+    onChanged(presets);
+    closeForm();
   } catch (cause) {
     error = cause instanceof Error ? cause.message : String(cause);
   } finally {
@@ -312,13 +238,23 @@ async function duplicate(preset: LoadedProfilePreset) {
   }
 }
 
+async function usePreset(id: string) {
+  if (
+    onUse &&
+    (await onUse(
+      presets.filter((p) => !p.document.hidden),
+      id,
+    ))
+  )
+    onClose();
+}
 async function toggleHidden(preset: LoadedProfilePreset) {
   busy = true;
   error = "";
   try {
     await setProfilePresetHidden(context, preset, preset.document.hidden !== true);
     presets = await loadAllProfilePresets(context);
-    onChanged();
+    onChanged(presets);
   } catch (cause) {
     error = cause instanceof Error ? cause.message : String(cause);
   } finally {
@@ -339,7 +275,7 @@ async function runPending() {
   try {
     await action.run();
     presets = await loadAllProfilePresets(context);
-    onChanged();
+    onChanged(presets);
   } catch (cause) {
     error = cause instanceof Error ? cause.message : String(cause);
   } finally {
@@ -348,9 +284,15 @@ async function runPending() {
 }
 
 function resetPreset(preset: LoadedProfilePreset) {
+  const seed = BUNDLED_PROFILE_PRESET_SEEDS.find((s) => s.id === preset.id);
+  if (!seed) return;
   askConfirm(
     $ui("Reset preset?"),
-    $ui("Restore {0} to the shipped definition? Your edits to this preset are discarded. Existing Profiles are not changed.", preset.document.name),
+    $ui(
+      "Restore {0} to the shipped definition? {1} Existing Profiles are not changed.",
+      preset.document.name,
+      presetDifference(preset.document, bundledPresetDocument(seed)),
+    ),
     $ui("Reset"),
     () => resetBundledProfilePreset(context, preset).then(() => undefined),
   );
@@ -367,7 +309,7 @@ function removePreset(preset: LoadedProfilePreset) {
 
 function formTitle() {
   if (saving) return $ui("Save as Preset");
-  if (editing) return $ui("Edit preset");
+  if (editing) return $ui("Edit project preset");
   if (creating) return $ui("New preset");
   return $ui("Presets");
 }
@@ -380,8 +322,7 @@ function onKeydown(event: KeyboardEvent) {
       pending = null;
       return;
     }
-    if (formOpen && mode !== "save") closeForm();
-    else onClose();
+    void leave();
     return;
   }
   trapModalTab(event, dialogEl);
@@ -389,7 +330,7 @@ function onKeydown(event: KeyboardEvent) {
 </script>
 
 <div class="overlay" role="presentation">
-  <button type="button" class="backdrop" tabindex="-1" aria-label={$ui("Close presets")} onclick={onClose}></button>
+  <button type="button" class="backdrop" tabindex="-1" aria-label={$ui("Close presets")} onclick={leave}></button>
   <div
     class="dialog"
     role="dialog"
@@ -403,137 +344,144 @@ function onKeydown(event: KeyboardEvent) {
         <span class="kicker">{$ui("PRESETS")}</span>
         <h2 id="preset-manager-title">{formTitle()}</h2>
       </div>
-      <button type="button" class="close" aria-label={$ui("Close presets")} onclick={onClose}
+      <button type="button" class="close" aria-label={$ui("Close presets")} onclick={leave}
         ><X size={16} strokeWidth={1.8} /></button>
     </header>
     {#if error}<p class="banner" role="alert">{$nativeErrorText(error)}</p>{/if}
-    {#if formOpen}
-      <form
-        class="body"
-        onsubmit={(event) => {
-          event.preventDefault();
-          void saveForm();
-        }}>
-        <label> {$ui("Name")} <input bind:value={name} required maxlength="80" />
-        </label>
-        <label> {$ui("Description")} <input bind:value={description} maxlength="200" />
-        </label>
-        <label> {$ui("Genre")} <input bind:value={genre} list="preset-genres" placeholder={$ui("Optional")} />
-        </label>
-        <label> {$ui("Icon")} <select bind:value={icon}>
-            {#each PROFILE_PRESET_ICON_KEYS as key (key)}
-              <option value={key}>{iconLabels[key]}</option>
-            {/each}
-          </select>
-        </label>
-        <datalist id="preset-genres">
-          {#each genres as item (item)}<option value={item}></option>{/each}
-        </datalist>
-        <fieldset>
-          <legend>{$ui("Entity types")}</legend>
-          <p>{$ui("Leave empty for a universal preset. Suggestions use these qualified types.")}</p>
-          {#each typeOptions as option (option.id)}
-            <label class="check">
-              <input
-                type="checkbox"
-                checked={selectedTypes.includes(option.id)}
-                onchange={() => toggleType(option.id)} />
-              {option.label}
-            </label>
-          {/each}
-        </fieldset>
-        {#if !saving}
-          <fieldset>
-            <legend>{$ui("Components")}</legend>
-            {#each componentDrafts as draft (draft.key)}
-              <div class="component">
-                <label> {$ui("Name")} <input bind:value={draft.name} maxlength="80" />
-                </label>
-                <label> {$ui("Kind")} <select bind:value={draft.kind}>
-                    {#each PROFILE_COMPONENT_KINDS as kind (kind)}
-                      <option value={kind}>{kind}</option>
-                    {/each}
-                  </select>
-                </label>
-                <label> {$ui("Scale")} <input bind:value={draft.scale} placeholder={$ui("Comma-separated")} />
-                </label>
-                <label> {$ui("Min")} <input bind:value={draft.min} inputmode="decimal" />
-                </label>
-                <label> {$ui("Max")} <input bind:value={draft.max} inputmode="decimal" />
-                </label>
-                <label> {$ui("Unit")} <input bind:value={draft.unit} maxlength="40" />
-                </label>
-                <label class="formula"> {$ui("Formula")} <input bind:value={draft.formula} />
-                </label>
-                <button class="quiet-button" type="button" onclick={() => removeComponent(draft.key)}>{$ui("Remove")}</button>
-              </div>
-            {/each}
-            <button class="quiet-button" type="button" onclick={addComponent}>{$ui("Add component")}</button>
-          </fieldset>
-        {/if}
-        <section class="preview" aria-label={$ui("Preset preview")}>
-          <h3>{$ui("Preview")}</h3>
-          {#if previewItems.length}
-            <ul>
-              {#each previewItems as item (item.id)}
-                <li>
-                  <strong>{item.name}</strong>
-                  <span>{item.kind}</span>
-                </li>
-              {/each}
-            </ul>
-          {:else}
-            <p>{$ui("No components.")}</p>
-          {/if}
-        </section>
-        <footer>
-          <button class="quiet-button" type="button" disabled={busy} onclick={closeForm}>{$ui("Cancel")}</button>
-          <button class="primary-button" type="submit" disabled={busy || (saving && loading)}
-            >{busy ? $ui("Saving…") : $ui("Save")}</button>
-        </footer>
-      </form>
-    {:else if loading}
+    {#if loading}
       <p class="body">{$ui("Loading presets…")}</p>
+    {:else if formOpen}
+      <div class="body" inert={busy}>
+        <p>{$ui("Project preset · Changes apply to future Profiles only.")}</p>
+        {#if saving}<p>
+            {$ui("Review defaults before saving. Copied defaults are kept even if the original preset changed. Older Profiles use the current preset or fall back to field minimums and unset values. History and personal scores are excluded.")}
+          </p>{/if}
+        <div class="metadata">
+          <label>
+            {$ui("Name")}
+            <input aria-label={$ui("Preset name")} bind:value={name} required maxlength="80" />
+          </label>
+          <label>
+            {$ui("Description")}
+            <input bind:value={description} maxlength="200" />
+          </label>
+          <label>
+            {$ui("Genre")}
+            <input bind:value={genre} list="preset-genres" placeholder={$ui("Optional")} />
+          </label>
+          <label>
+            {$ui("Icon")}
+            <select bind:value={icon}>
+              {#each PROFILE_PRESET_ICON_KEYS as key (key)}
+                <option value={key}>{iconLabels[key]}</option>
+              {/each}
+            </select>
+          </label>
+          <datalist id="preset-genres">
+            {#each genres as item (item)}<option value={item}></option>{/each}
+          </datalist>
+        </div>
+        <details>
+          <summary>{$ui("Suggested types · {0}", selectedTypes.length || $ui("Universal"))}</summary>
+          <fieldset>
+            <legend>{$ui("Entity types")}</legend>
+            <p>{$ui("Leave empty for a universal preset. Suggestions use these qualified types.")}</p>
+            {#each typeOptions as option (option.id)}
+              <label class="check">
+                <input
+                  type="checkbox"
+                  checked={selectedTypes.includes(option.id)}
+                  onchange={() => toggleType(option.id)} />
+                {option.label}
+              </label>
+            {/each}
+          </fieldset>
+        </details>
+        <ProfileDefinitionEditor document={definition} onchange={(next) => (definition = next)} />
+      </div>
+      <footer>
+        <button class="quiet-button" type="button" disabled={busy} onclick={leave}>{$ui("Cancel")}</button>
+        {#if editing}
+          <button
+            class="quiet-button"
+            type="button"
+            disabled={busy}
+            onclick={() => {
+              editing = null;
+              creating = true;
+              name += " copy";
+            }}>{$ui("Save as copy")}</button>
+        {/if}
+        <button
+          class="primary-button"
+          type="button"
+          disabled={busy || !!problems.length || !name.trim()}
+          onclick={() => saveForm()}>{busy ? $ui("Saving…") : $ui("Save preset")}</button>
+      </footer>
     {:else}
-      <div class="body">
+      <div class="body" inert={!!pending || busy}>
+        <ProfileDefaultPicker {preferences} {ondefault} {presets} {entityType} {entityTypeOptions} manage />
+        <input
+          type="search"
+          aria-label={$ui("Search project presets")}
+          placeholder={$ui("Search project presets")}
+          bind:value={filter} />
+        {#if savedId && onUse && presets.some((p) => p.id === savedId && !p.document.hidden)}
+          <button class="primary-button" type="button" onclick={() => usePreset(savedId)}>{$ui("Use this preset")}</button>
+        {/if}
         {#each managerGroups as group (group.genre ?? "")}
           <section class="genre" aria-label={group.genre ? $ui("{0} presets", group.genre) : $ui("Presets")}>
             {#if group.genre}<h3>{group.genre}</h3>{/if}
             <ul>
-          {#each group.presets as preset (preset.id)}
-            <li>
-              <div>
-                <strong>{presetCopy(preset.id, "name", preset.document.name)}</strong>
-                <span>
-                  {preset.document.builtin ? $ui("Bundled") : $ui("Yours")}
-                  {#if preset.document.hidden}{$ui("· Hidden")}{/if}
-                  <span class="badge">{entityBadge(preset)}</span>
-                </span>
-              </div>
-              <div class="actions">
-                <button type="button" class="quiet-button" disabled={busy} onclick={() => openEdit(preset)}
-                  >{$ui("Edit")}</button>
-                <button type="button" class="quiet-button" disabled={busy} onclick={() => void duplicate(preset)}
-                  >{$ui("Duplicate")}</button>
-                <button type="button" class="quiet-button" disabled={busy} onclick={() => void toggleHidden(preset)}>
-                  {preset.document.hidden ? $ui("Show") : $ui("Hide")}
-                </button>
-                {#if preset.document.builtin}
-                  <button type="button" class="quiet-button" disabled={busy} onclick={() => resetPreset(preset)}
-                    >{$ui("Reset")}</button>
-                {:else}
-                  <button type="button" class="danger-button" disabled={busy} onclick={() => removePreset(preset)}
-                    >{$ui("Delete")}</button>
-                {/if}
-              </div>
-            </li>
-          {/each}
+              {#each group.presets as preset (preset.id)}
+                <li>
+                  <div>
+                    <strong>{presetCopy(preset.id, "name", preset.document.name)}</strong>
+                    <span>
+                      {preset.document.builtin ? $ui("Bundled") : $ui("Yours")}
+                      {#if preset.document.hidden}{$ui("· Hidden")}{/if}
+                      <span class="badge">{entityBadge(preset)}</span>
+                    </span>
+                  </div>
+                  <div class="actions">
+                    {#if onUse && !preset.document.hidden}<button
+                        type="button"
+                        class="quiet-button"
+                        onclick={() => usePreset(preset.id)}>{$ui("Use")}</button
+                      >{/if}
+                    <button
+                      type="button"
+                      class="quiet-button"
+                      disabled={busy}
+                      onclick={() => openDraft(preset.document, preset)}>{$ui("Edit")}</button>
+                    <button
+                      type="button"
+                      class="quiet-button"
+                      disabled={busy}
+                      onclick={() => openDraft(duplicatedProfilePreset(preset.document))}>{$ui("Duplicate")}</button>
+                    <button
+                      type="button"
+                      class="quiet-button"
+                      disabled={busy}
+                      onclick={() => void toggleHidden(preset)}>
+                      {preset.document.hidden ? $ui("Show") : $ui("Hide")}
+                    </button>
+                    {#if preset.document.builtin}
+                      <button type="button" class="quiet-button" disabled={busy} onclick={() => resetPreset(preset)}
+                        >{$ui("Reset")}</button>
+                    {:else}
+                      <button type="button" class="danger-button" disabled={busy} onclick={() => removePreset(preset)}
+                        >{$ui("Delete")}</button>
+                    {/if}
+                  </div>
+                </li>
+              {/each}
             </ul>
           </section>
         {/each}
       </div>
-      <footer>
-        <button class="quiet-button" type="button" onclick={onClose}>{$ui("Done")}</button>
+      <footer inert={!!pending || busy}>
+        <button class="quiet-button" type="button" onclick={leave}>{$ui("Done")}</button>
         <button class="primary-button" type="button" disabled={busy} onclick={openCreate}>{$ui("New preset")}</button>
       </footer>
     {/if}
@@ -558,6 +506,7 @@ function onKeydown(event: KeyboardEvent) {
   z-index: 360;
   display: grid;
   place-items: center;
+  grid-template-columns: minmax(0, 1fr);
   padding: 20px;
 }
 .backdrop {
@@ -571,7 +520,8 @@ function onKeydown(event: KeyboardEvent) {
   z-index: 1;
   display: flex;
   flex-direction: column;
-  width: min(720px, 100%);
+  min-width: 0;
+  width: min(880px, 100%);
   max-height: min(84vh, 760px);
   overflow: hidden;
   border: 1px solid var(--line-strong);
@@ -643,24 +593,37 @@ h3 {
   border-radius: 999px;
   padding: 1px 6px;
 }
-.component {
+.metadata {
   display: grid;
-  grid-template-columns: 1.4fr 0.8fr 1fr 0.5fr 0.5fr 0.6fr;
   gap: 8px;
-  align-items: end;
-  padding-bottom: 8px;
-  border-bottom: 1px solid var(--line);
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 160px), 1fr));
 }
-.component .formula {
-  grid-column: 1 / -2;
+.body {
+  grid-template-columns: minmax(0, 1fr);
+  overflow-wrap: anywhere;
 }
-.preview h3 {
-  margin-top: 0;
-}
-.preview p {
-  margin: 0;
-  color: var(--ink-muted);
+.body p,
+summary {
   font-size: 12px;
+  color: var(--ink-soft);
+  margin: 0;
+}
+summary {
+  cursor: pointer;
+}
+input,
+select,
+fieldset,
+label {
+  min-width: 0;
+}
+footer,
+li {
+  flex-wrap: wrap;
+}
+.confirm {
+  overflow: auto;
+  max-height: 50vh;
 }
 fieldset {
   border: 1px solid var(--line);

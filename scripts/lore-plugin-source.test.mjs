@@ -38,6 +38,7 @@ function fakeClient({ manifests = [mapsManifest, loreManifest], focus, openMap }
     async call(method, payload) {
       calls.push({ method, payload });
       if (method === "schema.list") return manifests;
+      if (method === "event.publish") return null;
       if (method === "entity.query") {
         if (payload.offset === 0) {
           return {
@@ -147,6 +148,17 @@ function fakeClient({ manifests = [mapsManifest, loreManifest], focus, openMap }
     ).mapsNavigationEnabled(),
     false,
   );
+}
+
+// The graph requests only an entry. The host identifies the sending webview.
+{
+  const client = fakeClient();
+  const source = await createLoreGraphSource(client, bundledLore);
+  await source.openEntityInNewTab("person-1");
+  assert.deepEqual(client.calls.at(-1), {
+    method: "event.publish",
+    payload: { type: "daena.lore/open-entity@1", payload: { entityId: "person-1", newTab: true } },
+  });
 }
 
 // Map actions go through service.call with the navigation payloads.

@@ -72,6 +72,14 @@ impl ProjectStore {
         path: impl AsRef<Path>,
         project_records: &[(String, String)],
     ) -> Result<Self, CoreError> {
+        Self::open_directory_with_modules(path, project_records, &[])
+    }
+
+    pub(crate) fn open_directory_with_modules(
+        path: impl AsRef<Path>,
+        project_records: &[(String, String)],
+        new_project_modules: &[(&str, bool)],
+    ) -> Result<Self, CoreError> {
         let root = path.as_ref();
         std::fs::create_dir_all(root).map_err(|error| CoreError::NotFound(error.to_string()))?;
         if root.join("daena.sqlite").exists() {
@@ -79,13 +87,37 @@ impl ProjectStore {
                 "legacy daena.sqlite projects are not supported by format version 2".into(),
             ));
         }
-        std::fs::create_dir_all(root.join(".daena"))
+        std::fs::create_dir_all(crate::storage::normalized_project_path(root, ".daena")?)
             .map_err(|error| CoreError::NotFound(error.to_string()))?;
         let session_lock = crate::sync::ProjectSessionLock::acquire(root)?;
-        let repository = crate::storage::FilesystemRepository::open(root)?;
+        // An interrupted replacement may have temporarily moved project.json.
+        // Recover before reading any portable metadata or starting the worker.
+        let index_path = crate::storage::normalized_project_path(root, ".daena/index.sqlite")?;
+        {
+            let lock = crate::sync::SyncLock::export(root)?;
+            let layout_unchanged = if index_path.is_file() {
+                let db =
+                    Connection::open_with_flags(&index_path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+                db.pragma_update(None, "synchronous", "FULL")?;
+                crate::sync::recover(root, &db)?;
+                super::checkpoint_index::VerifiedIndex::load(root, &db).layout_unchanged(root)
+            } else {
+                false
+            };
+            lock.prune_unpublished(root)?;
+            // The startup barrier still checks every inventory file. Avoid
+            // a separate recursive layout walk when all directories match.
+            if !layout_unchanged {
+                crate::storage::validate_canonical_layout(root)?;
+            }
+        }
         for directory in [
             "entities",
             "plugins",
+            "assets/images",
+            "assets/videos",
+            "assets/maps",
+            "assets/files",
             ".daena",
             ".daena/checkpoints",
             ".daena/assets",
@@ -93,19 +125,21 @@ impl ProjectStore {
             ".daena/conflicts",
             ".daena/local",
         ] {
-            std::fs::create_dir_all(root.join(directory))
+            std::fs::create_dir_all(crate::storage::normalized_project_path(root, directory)?)
                 .map_err(|error| CoreError::NotFound(error.to_string()))?;
         }
-        std::fs::create_dir_all(root.join("assets/images"))
-            .map_err(|error| CoreError::NotFound(error.to_string()))?;
-        std::fs::create_dir_all(root.join("assets/videos"))
-            .map_err(|error| CoreError::NotFound(error.to_string()))?;
-        std::fs::create_dir_all(root.join("assets/maps"))
-            .map_err(|error| CoreError::NotFound(error.to_string()))?;
-        std::fs::create_dir_all(root.join("assets/files"))
-            .map_err(|error| CoreError::NotFound(error.to_string()))?;
-        let metadata_path = root.join("project.json");
-        if metadata_path.exists() {
+        let metadata_path = crate::storage::normalized_project_path(root, "project.json")?;
+        let inventory = crate::storage::normalized_project_path(
+            root,
+            crate::storage::CHECKPOINT_MANIFEST_FILE,
+        )?;
+        let has_metadata = metadata_path.try_exists()?;
+        if !has_metadata && (index_path.try_exists()? || inventory.try_exists()?) {
+            return Err(CoreError::Conflict(
+                "project.json is missing from an existing project".into(),
+            ));
+        }
+        if has_metadata {
             let metadata =
                 crate::storage::read_json::<crate::storage::ProjectManifest>(&metadata_path)?;
             metadata.validate(&metadata_path)?;
@@ -116,9 +150,14 @@ impl ProjectStore {
                 .unwrap_or("Daena Archive project");
             let metadata = crate::storage::ProjectManifest::new(name);
             metadata.validate(&metadata_path)?;
+            // Seed the initial checkpoint under the session lock. Rebuilding an
+            // existing project without its runtime must never reapply defaults.
+            for &(id, enabled) in new_project_modules {
+                crate::storage::initialize_plugin_state(root, id, enabled)?;
+            }
             crate::storage::write_json(&metadata_path, &metadata)?;
         }
-        let gitignore = root.join(".gitignore");
+        let gitignore = crate::storage::normalized_project_path(root, ".gitignore")?;
         let required_gitignore = [".daena/", "checkpoint.json"];
         let existing_gitignore = if gitignore.exists() {
             std::fs::read_to_string(&gitignore)
@@ -143,7 +182,6 @@ impl ProjectStore {
             std::fs::write(&gitignore, gitignore_content)
                 .map_err(|error| CoreError::NotFound(error.to_string()))?;
         }
-        let index_path = project_database_path(root);
         let project_records = project_records.iter().cloned().collect();
         if index_path.is_file() {
             let mut store = Self::open_database(
@@ -156,16 +194,41 @@ impl ProjectStore {
             store.project_record_collections = project_records;
             return Ok(store);
         }
-        let canonical = repository.scan_with_project_records(&project_records)?;
-        let mut store = Self::rebuild_directory_index(root, &canonical, session_lock)?;
+        // Git checkouts omit the generated inventory. If one exists it must
+        // describe this entire tree before a rebuild may replace either copy.
+        let inventory_hash =
+            crate::sync::hash_path(root, crate::storage::CHECKPOINT_MANIFEST_FILE)?;
+        let checkpoint = if inventory_hash.is_some() {
+            crate::storage::read_json(&inventory)
+                .and_then(|checkpoint| {
+                    crate::storage::validate_checkpoint(root, &checkpoint)?;
+                    Ok(checkpoint)
+                })
+                .map_err(|error| {
+                    CoreError::Conflict(format!("Portable recovery available. {error}"))
+                })?
+        } else {
+            crate::storage::build_checkpoint_manifest(root, 0)?
+        };
+        let canonical =
+            crate::storage::read_canonical_project_with_project_records(root, &project_records)?;
+        let mut store = Self::rebuild_directory_index(
+            root,
+            &canonical,
+            session_lock,
+            checkpoint,
+            inventory_hash,
+        )?;
         store.project_record_collections = project_records;
         Ok(store)
     }
 
-    pub(crate) fn rebuild_directory_index(
+    fn rebuild_directory_index(
         root: &Path,
         canonical: &crate::storage::CanonicalProject,
         session_lock: crate::sync::ProjectSessionLock,
+        mut checkpoint: crate::storage::CheckpointManifest,
+        inventory_hash: Option<String>,
     ) -> Result<Self, CoreError> {
         let index_path = project_database_path(root);
         let next_path = root.join(".daena/index.sqlite.next");
@@ -202,7 +265,16 @@ impl ProjectStore {
             "UPDATE runtime_meta SET content_generation=0, exported_generation=0, checkpoint_digest=NULL, export_error=NULL WHERE key='runtime'",
             [],
         )?;
-        store.install_checkpoint_manifest(root, 0)?;
+        // Reject changes made while the candidate database was being built.
+        crate::storage::validate_checkpoint(root, &checkpoint)?;
+        if crate::sync::hash_path(root, crate::storage::CHECKPOINT_MANIFEST_FILE)? != inventory_hash
+        {
+            return Err(CoreError::Conflict(
+                "checkpoint.json changed during rebuild".into(),
+            ));
+        }
+        checkpoint.content_generation = 0;
+        store.install_checkpoint_manifest_value(root, 0, &checkpoint)?;
         store.connection.execute_batch(
             "PRAGMA wal_checkpoint(TRUNCATE);
              PRAGMA journal_mode=DELETE;",
@@ -248,7 +320,7 @@ impl ProjectStore {
             Self::validate_runtime_metadata(&connection, root.as_deref())?;
         }
         connection.pragma_update(None, "journal_mode", "WAL")?;
-        connection.pragma_update(None, "synchronous", "NORMAL")?;
+        connection.pragma_update(None, "synchronous", "FULL")?;
         let session_lock = match session_lock {
             Some(lock) => Some(lock),
             None if acquire_session_lock => root
@@ -296,36 +368,22 @@ impl ProjectStore {
         Ok(store)
     }
 
-    /// Export one complete checkpoint for the latest committed SQLite state.
-    ///
-    /// The exporter deliberately renders the whole portable tree. SQLite
-    /// generations coalesce bursts of mutations; no durable per-record work
-    /// queue is needed to recover or retry an export.
+    /// Capture the export inputs together, then release the read transaction
+    /// before filesystem verification and installation.
     pub(crate) fn export_latest_generation(&self) -> Result<(), CoreError> {
         let Some(root) = self.root.as_deref() else {
             return Ok(());
         };
-        self.connection.execute_batch("BEGIN")?;
-        let export_result = (|| {
-            let target_generation: Generation = self.connection.query_row(
-                "SELECT content_generation FROM runtime_meta WHERE key='runtime'",
-                [],
-                |row| row.get(0),
-            )?;
-            let manifest = self.runtime_project_manifest()?;
-            let snapshot = self.export_snapshot()?;
-            Ok::<_, CoreError>((target_generation, manifest, snapshot))
-        })();
-        match export_result {
-            Ok((target_generation, manifest, snapshot)) => {
-                self.connection.execute_batch("COMMIT")?;
-                self.export_complete_snapshot(root, &manifest, &snapshot, target_generation)?;
-            }
-            Err(error) => {
-                let _ = self.connection.execute_batch("ROLLBACK");
-                return Err(error);
-            }
+        let read = self.connection.unchecked_transaction()?;
+        let generation = self.content_generation()?;
+        if let Some(delta) = self.checkpoint_delta()? {
+            read.commit()?;
+            return self.export_delta(root, generation, delta);
         }
+        let manifest = self.runtime_project_manifest()?;
+        let snapshot = self.export_snapshot()?;
+        read.commit()?;
+        self.export_complete_snapshot(root, &manifest, &snapshot, generation)?;
         Ok(())
     }
 
@@ -352,15 +410,7 @@ impl ProjectStore {
         )?;
         let result = (|| {
             self.flush_export(reason)?;
-            if let Some(root) = self.root.as_deref() {
-                let exported: Generation = self.connection.query_row(
-                    "SELECT exported_generation FROM runtime_meta WHERE key='runtime'",
-                    [],
-                    |row| row.get(0),
-                )?;
-                if exported < target {
-                    self.install_checkpoint_manifest(root, target)?;
-                }
+            if self.root.is_some() {
                 let exported: Generation = self.connection.query_row(
                     "SELECT exported_generation FROM runtime_meta WHERE key='runtime'",
                     [],
@@ -375,6 +425,10 @@ impl ProjectStore {
             Ok(target)
         })();
         match result {
+            // Directory exports clear prior errors in record_checkpoint.
+            // A verified clean barrier needs no SQLite writer lock and must
+            // not clear a later worker failure after receiving its reply.
+            Ok(generation) if self.root.is_some() => Ok(generation),
             Ok(generation) => {
                 self.connection.execute(
                     "UPDATE runtime_meta SET export_error=NULL WHERE key='runtime'",
@@ -483,8 +537,11 @@ impl ProjectStore {
     }
 
     pub(crate) fn verify_index(&self) -> Result<(), CoreError> {
-        let foreign_key_error: Option<String> = self
-            .connection
+        Self::verify_database(&self.connection)
+    }
+
+    pub(super) fn verify_database(connection: &Connection) -> Result<(), CoreError> {
+        let foreign_key_error: Option<String> = connection
             .query_row("PRAGMA foreign_key_check", [], |row| row.get(0))
             .optional()?;
         if let Some(error) = foreign_key_error {
@@ -492,9 +549,8 @@ impl ProjectStore {
                 "index foreign-key check failed: {error}"
             )));
         }
-        let integrity: String = self
-            .connection
-            .query_row("PRAGMA integrity_check", [], |row| row.get(0))?;
+        let integrity: String =
+            connection.query_row("PRAGMA integrity_check", [], |row| row.get(0))?;
         if integrity != "ok" {
             return Err(CoreError::Validation(format!(
                 "index integrity check failed: {integrity}"
@@ -503,31 +559,66 @@ impl ProjectStore {
         Ok(())
     }
 
-    pub(crate) fn checkpoint_sources(
+    /// A portable inventory is editable. Only the generation and digest
+    /// acknowledged in SQLite may authorize replacements or deletions.
+    pub(super) fn trusted_checkpoint(
+        &self,
         root: &Path,
-    ) -> Result<Vec<crate::storage::CanonicalSource>, CoreError> {
-        let path = root.join(crate::storage::CHECKPOINT_MANIFEST_FILE);
-        if !path.is_file() {
-            return Ok(Vec::new());
+    ) -> Result<(crate::storage::CheckpointManifest, String), CoreError> {
+        let (tree, marker) = self.read_checkpoint_inventory(root, None)?;
+        crate::storage::validate_checkpoint(root, &tree)?;
+        Ok((tree, marker))
+    }
+
+    pub(super) fn read_checkpoint_inventory(
+        &self,
+        root: &Path,
+        expected: Option<(Generation, &str)>,
+    ) -> Result<(crate::storage::CheckpointManifest, String), CoreError> {
+        let path = crate::storage::normalized_project_path(
+            root,
+            crate::storage::CHECKPOINT_MANIFEST_FILE,
+        )?;
+        let (project, generation, digest): (String, Generation, Option<String>) =
+            self.connection.query_row(
+                "SELECT project_id, exported_generation, checkpoint_digest FROM runtime_meta WHERE key='runtime'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )?;
+        let bytes = std::fs::read(&path).map_err(|source| CoreError::Io {
+            operation: "read last checkpoint inventory",
+            source,
+        })?;
+        let checkpoint: crate::storage::CheckpointManifest =
+            crate::storage::parse_json(&path, &bytes)?;
+        let raw = digest_bytes(&bytes);
+        // Normal inventories already contain canonical bytes. Remain
+        // compatible with harmless formatting in existing checkouts.
+        if expected
+            .is_some_and(|(base, hash)| generation != base || digest.as_deref() != Some(hash))
+            || (digest.as_ref() != Some(&raw)
+                && digest
+                    != Some(digest_bytes(&crate::storage::canonical_json_bytes(
+                        &checkpoint,
+                    )?)))
+            || checkpoint.project_id != project
+            || checkpoint.content_generation != generation
+        {
+            return Err(CoreError::Conflict("checkpoint.json differs from the last exported checkpoint. Preserve both copies before retrying.".into()));
         }
-        let checkpoint: crate::storage::CheckpointManifest = crate::storage::read_json(&path)?;
         checkpoint.validate(&path)?;
-        Ok(checkpoint
-            .files
-            .into_iter()
-            .map(|file| crate::storage::CanonicalSource {
-                path: file.path,
-                content_hash: file.sha256,
-                format_version: crate::storage::PROJECT_FORMAT_VERSION,
-            })
-            .collect())
+        Ok((checkpoint, format!("sha256:{raw}")))
     }
 
     pub fn import_checkpoint(&mut self) -> Result<ExternalChangeReport, CoreError> {
         let root = self.project_root()?.to_path_buf();
-        let checkpoint_path = root.join(crate::storage::CHECKPOINT_MANIFEST_FILE);
+        let checkpoint_path = crate::storage::normalized_project_path(
+            &root,
+            crate::storage::CHECKPOINT_MANIFEST_FILE,
+        )?;
+        let marker_bytes = std::fs::read(&checkpoint_path)?;
         let checkpoint: crate::storage::CheckpointManifest =
-            crate::storage::read_json(&checkpoint_path)?;
+            crate::storage::parse_json(&checkpoint_path, &marker_bytes)?;
         crate::storage::validate_checkpoint(&root, &checkpoint)?;
         let (content_generation, exported_generation): (Generation, Generation) = self
             .connection
@@ -542,7 +633,47 @@ impl ProjectStore {
                     .into(),
             ));
         }
-        let archive = self.recovery_backup_to(root.join(".daena/backups"))?;
+        self.install_import(
+            checkpoint,
+            Some(format!("sha256:{}", digest_bytes(&marker_bytes))),
+        )
+    }
+
+    pub(super) fn install_import(
+        &mut self,
+        checkpoint: crate::storage::CheckpointManifest,
+        marker_hash: Option<String>,
+    ) -> Result<ExternalChangeReport, CoreError> {
+        if let Some(worker) = self.export_worker.take() {
+            worker.stop_without_drain()?;
+        }
+        let result = self
+            .archive_current_runtime()
+            .and_then(|archive| self.install_import_quiesced(checkpoint, marker_hash, archive));
+        self.restart_export_worker()?;
+        result
+    }
+
+    pub(super) fn install_import_quiesced(
+        &mut self,
+        checkpoint: crate::storage::CheckpointManifest,
+        marker_hash: Option<String>,
+        archive: String,
+    ) -> Result<ExternalChangeReport, CoreError> {
+        let root = self.project_root()?.to_owned();
+        let marker = crate::storage::CHECKPOINT_MANIFEST_FILE;
+        let mut batch = crate::sync::SyncExporter::begin(&root, &Uuid::new_v4().to_string())?;
+        crate::storage::validate_checkpoint(&root, &checkpoint)?;
+        let project_id: String = self.connection.query_row(
+            "SELECT project_id FROM runtime_meta WHERE key='runtime'",
+            [],
+            |row| row.get(0),
+        )?;
+        if project_id != checkpoint.project_id {
+            return Err(CoreError::Conflict(
+                "The portable files belong to a different project".into(),
+            ));
+        }
         let canonical = crate::storage::FilesystemRepository::open(&root)?
             .scan_with_project_records(&self.project_record_collections)?;
         let payload = serde_json::to_string(&canonical.snapshot)
@@ -582,19 +713,50 @@ impl ProjectStore {
             .connection
             .execute_batch("PRAGMA wal_checkpoint(TRUNCATE); PRAGMA journal_mode=DELETE;")?;
         drop(candidate);
-        if let Some(worker) = self.export_worker.take() {
-            worker.stop_without_drain()?;
+        let expected = format!("sha256:{digest}");
+        if marker_hash.as_ref() != Some(&expected) {
+            batch.stage_bytes_with_expected(
+                marker,
+                &crate::storage::canonical_json_bytes(&checkpoint)?,
+                marker_hash,
+            )?;
         }
-        let old_connection = std::mem::replace(&mut self.connection, Connection::open_in_memory()?);
-        drop(old_connection);
         let index_path = project_database_path(&root);
-        if let Err(error) = crate::sync::replace_staged_file(&next_path, &index_path) {
-            self.restore_database_connection(&index_path);
-            return Err(CoreError::Io {
-                operation: "install checkpoint candidate database",
-                source: error,
-            });
-        }
+        batch.commit_logged(
+            &index_path,
+            || {
+                crate::storage::validate_checkpoint(&root, &checkpoint)?;
+                if crate::sync::hash_path(&root, marker)?.as_ref() != Some(&expected) {
+                    return Err(CoreError::Conflict(
+                        "Checkpoint changed during import".into(),
+                    ));
+                }
+                Ok(())
+            },
+            || {
+                // Empty the old WAL before swapping epochs, including the
+                // install journal. A crash must not replay it on the candidate.
+                let busy: i64 =
+                    self.connection
+                        .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| row.get(0))?;
+                if busy != 0 {
+                    return Err(CoreError::Conflict(
+                        "A reader is still using the previous project. Retry import.".into(),
+                    ));
+                }
+                let old_connection =
+                    std::mem::replace(&mut self.connection, Connection::open_in_memory()?);
+                drop(old_connection);
+                if let Err(error) = crate::sync::replace_staged_file(&next_path, &index_path) {
+                    self.restore_database_connection(&index_path);
+                    return Err(CoreError::Io {
+                        operation: "install checkpoint candidate database",
+                        source: error,
+                    });
+                }
+                Ok(())
+            },
+        )?;
         for suffix in ["-wal", "-shm", "-journal"] {
             let path = PathBuf::from(format!("{}{}", index_path.display(), suffix));
             let _ = std::fs::remove_file(path);
@@ -604,6 +766,7 @@ impl ProjectStore {
         let worker_result = self.restart_export_worker();
         sync_result?;
         worker_result?;
+        self.rotate_archives(&archive, None);
         Ok(ExternalChangeReport {
             changed: true,
             paths: checkpoint
@@ -637,8 +800,7 @@ impl ProjectStore {
         self.connection.busy_timeout(Duration::from_secs(2))?;
         self.connection.pragma_update(None, "foreign_keys", true)?;
         self.connection.pragma_update(None, "journal_mode", "WAL")?;
-        self.connection
-            .pragma_update(None, "synchronous", "NORMAL")?;
+        self.connection.pragma_update(None, "synchronous", "FULL")?;
         self.database_epoch = self.connection.query_row(
             "SELECT database_epoch FROM runtime_meta WHERE key='runtime'",
             [],
@@ -656,7 +818,7 @@ impl ProjectStore {
             let _ = self.connection.busy_timeout(Duration::from_secs(2));
             let _ = self.connection.pragma_update(None, "foreign_keys", true);
             let _ = self.connection.pragma_update(None, "journal_mode", "WAL");
-            let _ = self.connection.pragma_update(None, "synchronous", "NORMAL");
+            let _ = self.connection.pragma_update(None, "synchronous", "FULL");
             if let Ok(epoch) = self.connection.query_row(
                 "SELECT database_epoch FROM runtime_meta WHERE key='runtime'",
                 [],
@@ -953,16 +1115,6 @@ impl ProjectStore {
             dirty_count: content.saturating_sub(exported),
             export_error,
         })
-    }
-
-    pub(crate) fn runtime_requires_recovery_archive(&self) -> Result<bool, CoreError> {
-        let (exported, content, export_error): (i64, i64, Option<String>) =
-            self.connection.query_row(
-                "SELECT exported_generation,content_generation,export_error FROM runtime_meta WHERE key='runtime'",
-                [],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-            )?;
-        Ok(export_error.is_some() || exported < content)
     }
 
     pub(crate) fn project_root(&self) -> Result<&Path, CoreError> {

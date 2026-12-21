@@ -7,6 +7,7 @@ export const ENTITY_ACTIONS = {
   get new() { return localizeUi("New"); },
   get open() { return localizeUi("Open"); },
   get openInNewTab() { return localizeUi("Open in new tab"); },
+  get openToSide() { return localizeUi("Open to the side"); },
   get openIn() { return localizeUi("Open in…"); },
   get editIdentity() { return localizeUi("Edit identity"); },
   get archive() { return localizeUi("Archive"); },

@@ -1,18 +1,20 @@
 <script lang="ts">
 import { ui } from "$lib/i18n/ui";
-import { ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Minus, Plus } from "@lucide/svelte";
+import { ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Maximize, Minus, Plus } from "@lucide/svelte";
 
 let {
   zoom,
   min = 0,
   max = 8,
   onzoom,
+  onfit,
   onpan,
 }: {
   zoom: number;
   min?: number;
   max?: number;
   onzoom: (zoom: number) => void;
+  onfit?: () => void;
   onpan?: (longitudeDegrees: number, latitudeDegrees: number) => void;
 } = $props();
 
@@ -46,6 +48,10 @@ function zoomOut() {
       ><Plus {...iconProps} /></button>
     <button type="button" aria-label={$ui("Zoom out")} title={$ui("Zoom out")} disabled={zoom <= min} onclick={zoomOut}
       ><Minus {...iconProps} /></button>
+    {#if onfit}
+      <button type="button" aria-label={$ui("Fit world")} title={$ui("Fit world (Home)")} onclick={onfit}
+        ><Maximize {...iconProps} /></button>
+    {/if}
   </div>
 </div>
 

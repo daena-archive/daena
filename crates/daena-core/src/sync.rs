@@ -1,5 +1,7 @@
+mod install;
 use crate::error::CoreError;
 use crate::storage::normalized_project_path;
+pub(crate) use install::{has_journal_table, recover};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -13,9 +15,12 @@ const CHECKPOINT_ROOT: &str = ".daena/checkpoints";
 const LOCK_PATH: &str = ".daena/project.lock";
 const EXPORT_LOCK_PATH: &str = ".daena/export.lock";
 
-struct SyncLock {
+pub(crate) struct SyncLock {
     path: PathBuf,
     token: String,
+    // Serialize stale-owner checks with creation and deletion. The OS releases
+    // this guard on process exit, including on systems without POSIX signals.
+    guard: File,
 }
 
 pub(crate) struct ProjectSessionLock {
@@ -24,58 +29,111 @@ pub(crate) struct ProjectSessionLock {
 
 impl ProjectSessionLock {
     pub(crate) fn acquire(root: &Path) -> Result<Self, CoreError> {
-        let path = root.join(LOCK_PATH);
-        let token = Uuid::new_v4().to_string();
-        let file = match OpenOptions::new().write(true).create_new(true).open(&path) {
-            Ok(file) => file,
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists && lock_is_stale(&path) => {
-                fs::remove_file(&path).map_err(|source| CoreError::Io {
-                    operation: "reclaim stale project session lock",
-                    source,
-                })?;
-                OpenOptions::new()
-                    .write(true)
-                    .create_new(true)
-                    .open(&path)
-                    .map_err(|source| CoreError::Io {
-                        operation: "acquire project session lock",
-                        source,
-                    })?
-            }
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-                return Err(CoreError::Conflict(
-                    "project is already open for writing".into(),
-                ));
-            }
-            Err(source) => {
-                return Err(CoreError::Io {
-                    operation: "acquire project session lock",
-                    source,
-                })
-            }
-        };
-        let mut file = file;
-        file.write_all(format!("{}\n{}\n", std::process::id(), token).as_bytes())
-            .and_then(|()| file.sync_all())
-            .map_err(|source| CoreError::Io {
-                operation: "write project session lock",
-                source,
-            })?;
         Ok(Self {
-            _lock: SyncLock { path, token },
+            _lock: SyncLock::acquire(root, LOCK_PATH, "project is already open for writing")?,
         })
+    }
+}
+
+impl SyncLock {
+    pub(crate) fn export(root: &Path) -> Result<Self, CoreError> {
+        Self::acquire(root, EXPORT_LOCK_PATH, "project sync lock is already held")
+    }
+
+    // Called on open under both the project and export locks, after journal
+    // recovery. A directory that ever held originals needs separate review.
+    pub(crate) fn prune_unpublished(&self, root: &Path) -> Result<(), CoreError> {
+        let stages = normalized_project_path(root, CHECKPOINT_ROOT)?;
+        if !stages.is_dir() {
+            return Ok(());
+        }
+        for entry in fs::read_dir(stages)?.flatten() {
+            let Some(id) = entry.file_name().to_str().map(str::to_owned) else {
+                continue;
+            };
+            if Uuid::parse_str(&id).is_err() || !entry.file_type().is_ok_and(|t| t.is_dir()) {
+                continue;
+            }
+            let dir = entry.path();
+            let absent = |file: &str| {
+                matches!(
+                    fs::symlink_metadata(dir.join(file)),
+                    Err(error) if error.kind()==std::io::ErrorKind::NotFound
+                )
+            };
+            if !absent("backup") || !absent("changes.json") {
+                continue;
+            }
+            let Ok(marker) = normalized_project_path(&dir, "staging-id") else {
+                continue;
+            };
+            if fs::symlink_metadata(&marker).is_ok_and(|m| m.is_file() && m.len() == 36)
+                && fs::read_to_string(marker).ok().as_ref() == Some(&id)
+            {
+                let _ = fs::remove_dir_all(dir);
+            }
+        }
+        Ok(())
+    }
+
+    fn acquire(root: &Path, relative: &str, conflict: &str) -> Result<Self, CoreError> {
+        let guard_path = normalized_project_path(root, &format!("{relative}.guard"))?;
+        let guard = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(guard_path)?;
+        match guard.try_lock() {
+            Ok(()) => {}
+            Err(fs::TryLockError::WouldBlock) => return Err(CoreError::Conflict(conflict.into())),
+            Err(fs::TryLockError::Error(error)) => return Err(error.into()),
+        }
+        let path = normalized_project_path(root, relative)?;
+        if path.try_exists()? {
+            // Older Daena versions own only the PID file.
+            let guarded = fs::read_to_string(&path)?.lines().nth(2) == Some("guarded");
+            if !guarded && !lock_is_stale(&path) {
+                return Err(CoreError::Conflict(conflict.into()));
+            }
+            fs::remove_file(&path)?;
+        }
+        let token = Uuid::new_v4().to_string();
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)?;
+        writeln!(file, "{}\n{token}\nguarded", std::process::id())?;
+        file.sync_all()?;
+        Ok(Self { path, token, guard })
     }
 }
 
 impl Drop for SyncLock {
     fn drop(&mut self) {
-        let Ok(contents) = fs::read_to_string(&self.path) else {
-            return;
-        };
-        if contents.lines().nth(1) == Some(self.token.as_str()) {
+        if fs::read_to_string(&self.path)
+            .is_ok_and(|contents| contents.lines().nth(1) == Some(self.token.as_str()))
+        {
             let _ = fs::remove_file(&self.path);
         }
+        // A concurrent fork may briefly hold another descriptor for the same
+        // open file. Release ownership now rather than waiting for its exec.
+        let _ = self.guard.unlock();
     }
+}
+
+#[cfg(all(unix, test))]
+#[test]
+fn session_lock_release_does_not_wait_for_a_duplicate_descriptor() {
+    let root = std::env::temp_dir().join(format!("daena-session-{}", Uuid::new_v4()));
+    fs::create_dir_all(root.join(".daena")).unwrap();
+    let lock = ProjectSessionLock::acquire(&root).unwrap();
+    let duplicate = lock._lock.guard.try_clone().unwrap();
+    assert!(ProjectSessionLock::acquire(&root).is_err());
+    drop(lock);
+    drop(ProjectSessionLock::acquire(&root).unwrap());
+    drop(duplicate);
+    fs::remove_dir_all(root).unwrap();
 }
 
 struct Replacement {
@@ -86,78 +144,46 @@ struct Replacement {
 }
 
 pub(crate) struct SyncExporter {
+    id: Uuid,
     root: PathBuf,
     directory: PathBuf,
     replacements: BTreeMap<String, Replacement>,
-    lock: Option<SyncLock>,
+    _lock: SyncLock,
+    keep_backups: bool,
+}
+
+impl Drop for SyncExporter {
+    fn drop(&mut self) {
+        if !self.keep_backups {
+            let _ = fs::remove_dir_all(&self.directory);
+        }
+    }
 }
 
 impl SyncExporter {
     pub(crate) fn begin(root: &Path, request_id: &str) -> Result<Self, CoreError> {
-        Uuid::parse_str(request_id)
+        let id = Uuid::parse_str(request_id)
             .map_err(|_| CoreError::Validation("transaction request ID must be a UUID".into()))?;
-        let sync_root = root.join(CHECKPOINT_ROOT);
+        let sync_root = normalized_project_path(root, CHECKPOINT_ROOT)?;
         fs::create_dir_all(&sync_root).map_err(|source| CoreError::Io {
             operation: "create sync root",
             source,
         })?;
-        let lock_path = root.join(EXPORT_LOCK_PATH);
-        let token = Uuid::new_v4().to_string();
-        let owner = format!("{}\n{}\n", std::process::id(), token);
-        let mut lock_file = match OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&lock_path)
-        {
-            Ok(file) => file,
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-                if lock_is_stale(&lock_path) {
-                    fs::remove_file(&lock_path).map_err(|source| CoreError::Io {
-                        operation: "reclaim stale project sync lock",
-                        source,
-                    })?;
-                    OpenOptions::new()
-                        .write(true)
-                        .create_new(true)
-                        .open(&lock_path)
-                        .map_err(|source| CoreError::Io {
-                            operation: "acquire project sync lock",
-                            source,
-                        })?
-                } else {
-                    return Err(CoreError::Conflict(
-                        "project sync lock is already held".into(),
-                    ));
-                }
-            }
-            Err(source) => {
-                return Err(CoreError::Io {
-                    operation: "acquire project sync lock",
-                    source,
-                })
-            }
-        };
-        lock_file
-            .write_all(owner.as_bytes())
-            .and_then(|()| lock_file.sync_all())
-            .map_err(|source| CoreError::Io {
-                operation: "write project sync lock",
-                source,
-            })?;
+        let lock = SyncLock::export(root)?;
         let directory = sync_root.join(request_id);
-        fs::create_dir_all(directory.join("new")).map_err(|source| CoreError::Io {
-            operation: "create sync staging directory",
-            source,
-        })?;
-        Ok(Self {
+        fs::create_dir(&directory)?;
+        let exporter = Self {
             root: root.to_path_buf(),
             directory,
             replacements: BTreeMap::new(),
-            lock: Some(SyncLock {
-                path: lock_path,
-                token,
-            }),
-        })
+            id,
+            _lock: lock,
+            keep_backups: false,
+        };
+        File::create_new(exporter.directory.join("staging-id"))?
+            .write_all(request_id.as_bytes())?;
+        fs::create_dir(exporter.directory.join("new"))?;
+        Ok(exporter)
     }
 
     pub(crate) fn staging_root(&self) -> PathBuf {
@@ -175,7 +201,7 @@ impl SyncExporter {
         bytes: &[u8],
         expected_old_hash: Option<String>,
     ) -> Result<(), CoreError> {
-        let staged = self.directory.join("new").join(target);
+        let staged = normalized_project_path(&self.directory.join("new"), target)?;
         if let Some(parent) = staged.parent() {
             fs::create_dir_all(parent).map_err(|source| CoreError::Io {
                 operation: "create sync staging parent",
@@ -212,7 +238,7 @@ impl SyncExporter {
         source: &Path,
         expected_old_hash: Option<String>,
     ) -> Result<(), CoreError> {
-        let staged = self.directory.join("new").join(target);
+        let staged = normalized_project_path(&self.directory.join("new"), target)?;
         if let Some(parent) = staged.parent() {
             fs::create_dir_all(parent).map_err(|source| CoreError::Io {
                 operation: "create sync staging parent",
@@ -263,141 +289,55 @@ impl SyncExporter {
         Ok(())
     }
 
-    pub(crate) fn stage_remove(&mut self, target: &str) -> Result<(), CoreError> {
+    pub(crate) fn pending_path(&self, target: &str) -> Result<PathBuf, CoreError> {
+        match self.replacements.get(target) {
+            Some(replacement) => replacement.staged.clone().ok_or_else(|| {
+                CoreError::Validation(format!("removed checkpoint source {target}"))
+            }),
+            None => normalized_project_path(&self.root, target),
+        }
+    }
+
+    pub(crate) fn stage_remove(&mut self, target: &str, expected_hash: String) {
         self.replacements.insert(
             target.into(),
             Replacement {
                 target: target.into(),
                 staged: None,
-                expected_old_hash: hash_path(&self.root, target)?,
+                expected_old_hash: Some(expected_hash),
                 new_hash: None,
             },
         );
-        Ok(())
     }
 
     pub(crate) fn commit<T: Serialize>(
-        mut self,
+        self,
         _result: Option<&T>,
     ) -> Result<Vec<String>, CoreError> {
-        // 1. Pre-flight validation: check all baselines and staged hashes before touching disk
-        for replacement in self.replacements.values() {
-            let target = normalized_project_path(&self.root, &replacement.target)?;
-            if hash_file(&target)? != replacement.expected_old_hash {
-                return Err(CoreError::Conflict(format!(
-                    "portable baseline changed for {}",
-                    replacement.target
-                )));
-            }
-            if let (Some(staged), Some(expected_hash)) =
-                (&replacement.staged, replacement.new_hash.as_ref())
-            {
-                if hash_file(staged)?.as_deref() != Some(expected_hash) {
-                    return Err(CoreError::Conflict(format!(
-                        "staged sync bytes changed for {}",
-                        replacement.target
-                    )));
-                }
-            }
-        }
+        self.commit_checked(|| Ok(()))
+    }
 
-        let backup_dir = self.directory.join("backup");
-        fs::create_dir_all(&backup_dir).map_err(|source| CoreError::Io {
-            operation: "create sync rollback backup directory",
-            source,
-        })?;
-
-        struct JournalEntry {
-            target: PathBuf,
-            backup_file: Option<PathBuf>,
-        }
-
-        let mut journal: Vec<JournalEntry> = Vec::new();
-
-        let mut apply_batch = || -> Result<Vec<String>, CoreError> {
-            let mut applied = Vec::with_capacity(self.replacements.len());
-            for (idx, replacement) in self.replacements.values().enumerate() {
-                let target = normalized_project_path(&self.root, &replacement.target)?;
-
-                let backup_file = if target.exists() {
-                    let b = backup_dir.join(format!("backup_{idx}"));
-                    fs::copy(&target, &b).map_err(|source| CoreError::Io {
-                        operation: "backup portable target before replacement",
-                        source,
-                    })?;
-                    Some(b)
-                } else {
-                    None
-                };
-
-                journal.push(JournalEntry {
-                    target: target.clone(),
-                    backup_file,
-                });
-
-                match (&replacement.staged, replacement.new_hash.as_ref()) {
-                    (Some(staged), Some(_)) => {
-                        if let Some(parent) = target.parent() {
-                            fs::create_dir_all(parent).map_err(|source| CoreError::Io {
-                                operation: "create portable target parent",
-                                source,
-                            })?;
-                        }
-                        replace_staged_file(staged, &target).map_err(|source| CoreError::Io {
-                            operation: "replace portable target",
-                            source,
-                        })?;
-                    }
-                    (None, None) => {
-                        if target.exists() {
-                            fs::remove_file(&target).map_err(|source| CoreError::Io {
-                                operation: "remove portable target",
-                                source,
-                            })?;
-                        }
-                    }
-                    _ => unreachable!("sync replacement hash/staging mismatch"),
-                }
-                if let Some(parent) = target.parent() {
-                    sync_directory(parent)?;
-                }
-                if hash_file(&target)? != replacement.new_hash {
-                    return Err(CoreError::Conflict(format!(
-                        "portable target verification failed for {}",
-                        replacement.target
-                    )));
-                }
-                applied.push(replacement.target.clone());
-            }
-            Ok(applied)
-        };
-
-        match apply_batch() {
-            Ok(applied) => {
-                fs::remove_dir_all(&self.directory).map_err(|source| CoreError::Io {
-                    operation: "clean sync staging directory",
-                    source,
-                })?;
-                self.lock.take();
-                Ok(applied)
-            }
-            Err(apply_err) => {
-                for entry in journal.into_iter().rev() {
-                    if let Some(backup) = entry.backup_file {
-                        let _ = replace_staged_file(&backup, &entry.target);
-                    } else if entry.target.exists() {
-                        let _ = fs::remove_file(&entry.target);
-                    }
-                }
-                Err(apply_err)
-            }
-        }
+    // Hold the export lock and rollback copies until the caller has checked
+    // the entire installed tree and recorded its generation.
+    pub(crate) fn commit_checked(
+        self,
+        finish: impl FnOnce() -> Result<(), CoreError>,
+    ) -> Result<Vec<String>, CoreError> {
+        self.install(None, || Ok(()), finish)
     }
 }
 
 fn hash_file(path: &Path) -> Result<Option<String>, CoreError> {
-    if !path.is_file() {
-        return Ok(None);
+    match fs::symlink_metadata(path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.into()),
+        Ok(metadata) if !metadata.is_file() => {
+            return Err(CoreError::Conflict(format!(
+                "expected a regular file at {}",
+                path.display()
+            )))
+        }
+        Ok(_) => {}
     }
     let mut file = File::open(path).map_err(|source| CoreError::Io {
         operation: "read sync hash target",

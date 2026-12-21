@@ -28,6 +28,14 @@ const partial = reduceTextGenerationEvent(reasoning, event("delta", { delta: "Pa
 assert.equal(partial.progressMessage, "Writing proposal…");
 assert.equal(partial.streamText, "Partial proposal");
 
+for (const phase of ["failed", "cancelled"]) {
+  assert.deepEqual(reduceTextGenerationEvent(partial, event(phase, { output: "unsafe partial" })), {
+    streamText: "",
+    proposal: "",
+    progressMessage: "",
+  });
+}
+
 const timedOut = reduceTextGenerationEvent(partial, event("deadline_exceeded", { error: "DeadlineExceeded" }));
 assert.equal(timedOut.proposal, "Partial proposal");
 assert.equal(timedOut.progressMessage, "");

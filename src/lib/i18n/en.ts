@@ -62,6 +62,7 @@ export const en = {
     betaHint: "Beta and stable",
     alpha: "Alpha",
     alphaHint: "Earliest previews",
+    preview: "preview",
     checking: "Checking…",
     checkForUpdate: "Check for update",
     downloadPage: "Open download page",

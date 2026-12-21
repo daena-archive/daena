@@ -601,6 +601,8 @@ impl GenericDocumentAnalyzer<'_> {
                 })?;
             }
         }
+        // Store text verbatim in the project's Markdown document format, but
+        // don't interpret Markdown syntax in a plain-text source as links.
         let links = if body_format == "markdown" {
             let link_body = if self.profile == ImportProfile::Obsidian {
                 markdown_body_after_frontmatter(&body)
@@ -615,6 +617,9 @@ impl GenericDocumentAnalyzer<'_> {
         } else {
             Vec::new()
         };
+        if source_format == "plain_text" {
+            body_format = "markdown";
+        }
         if frontmatter.is_some() {
             metadata.insert(
                 "frontmatter_format".into(),

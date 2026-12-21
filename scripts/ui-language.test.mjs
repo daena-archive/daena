@@ -87,7 +87,22 @@ assert.equal(
     },
     get(messages).settings,
   ),
-  "アップデートがあります（0.2.0-beta.1、ベータ版）",
+  "アップデートがあります（0.2.0-beta.1）",
+);
+assert.equal(
+  formatUpdateMessage(
+    {
+      current: "0.1.0",
+      latest: "0.2.0",
+      newer: true,
+      htmlUrl: "",
+      releaseChannel: "beta",
+      latestPrerelease: true,
+      updateChannelPreference: "auto",
+    },
+    get(messages).settings,
+  ),
+  "アップデートがあります（0.2.0、プレビュー版）",
 );
 
 const { formatNativeError, nativeErrorText } = await import("../src/lib/i18n/native-errors.ts");

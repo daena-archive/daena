@@ -195,6 +195,8 @@ export type MapDescriptor =
             retainedHeatCentiC: number;
             bondAlbedoPpm: number;
             meanDensityKgM3: number;
+            surfacePressurePa: number;
+            oceanSalinityMgKg: number;
             radiusMetres: number;
           };
         };

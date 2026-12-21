@@ -35,15 +35,22 @@ struct ModuleSchemaOverlayReceipt {
 
 mod assets;
 mod checkpoint;
+mod checkpoint_delta;
+mod checkpoint_index;
+pub use checkpoint_index::CheckpointWatch;
+mod conflicts;
+pub use conflicts::{CheckpointChoice, CheckpointReview};
 mod fields;
 mod fs_util;
 mod markdown;
 mod model;
 mod module_records;
 mod projection;
+mod recovery;
 mod runtime_assets;
 mod store_assets;
 mod store_backup;
+mod store_canvas;
 mod store_entities;
 mod store_git;
 mod store_map_layers;
@@ -74,11 +81,11 @@ pub use self::model::{
     ModuleNamespace, ModuleRecord, ModuleRecordListParams, ModuleState, PluginBackup, ProjectInfo,
     ProjectSnapshot, RasterLayerChange, RasterLayerUpdate, Relationship, RelationshipInput,
     RelationshipPage, RelationshipQuery, RelationshipQueryDirection, RelationshipUpdate,
-    SaveDocument, SaveEntry, SearchPassage, SyncSummary, VectorLayerDelete, VectorSourceReplace,
-    WikiPageExportFormat, ASSET_REFERENCE_SCOPE_ENTITY, ASSET_REFERENCE_SCOPE_PROJECT,
-    ASSET_ROLE_ATTACHMENT, ASSET_ROLE_PROFILE, DEFAULT_ENTITY_QUERY_LIMIT,
-    DEFAULT_RELATIONSHIP_QUERY_LIMIT, MAX_ENTITY_GET_MANY, MAX_ENTITY_QUERY_LIMIT,
-    MAX_RELATIONSHIP_QUERY_ENTITIES, MAX_RELATIONSHIP_QUERY_LIMIT,
+    SaveDocument, SaveEntry, SavedEntry, SearchPassage, SyncSummary, VectorLayerDelete,
+    VectorSourceReplace, WikiPageExportFormat, ASSET_REFERENCE_SCOPE_ENTITY,
+    ASSET_REFERENCE_SCOPE_PROJECT, ASSET_ROLE_ATTACHMENT, ASSET_ROLE_PROFILE,
+    DEFAULT_ENTITY_QUERY_LIMIT, DEFAULT_RELATIONSHIP_QUERY_LIMIT, MAX_ENTITY_GET_MANY,
+    MAX_ENTITY_QUERY_LIMIT, MAX_RELATIONSHIP_QUERY_ENTITIES, MAX_RELATIONSHIP_QUERY_LIMIT,
 };
 use self::module_records::*;
 use self::projection::*;

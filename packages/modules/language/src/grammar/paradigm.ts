@@ -171,7 +171,7 @@ export const CELL_STATE_OPTIONS: { value: ParadigmCellState; label: string }[] =
 
 export type ParadigmMutation = {
   draft: GrammarSystemRecord;
-  blocked?: { label: string; populated: number; references: number };
+  blocked?: { label: string; populated: number; references: number; dependents: string[] };
   retry?: () => GrammarSystemRecord;
 };
 
@@ -206,7 +206,6 @@ export function removalBlock(
   nextAxes: ParadigmAxis[],
   options?: { force?: boolean; referenced?: Set<string> },
 ) {
-  if (options?.force) return undefined;
   const kept = new Set(syncParadigm(nextAxes, cells).map((cell) => cell.id));
   const dropped = cells.filter((cell) => !kept.has(cell.id));
   const populated = dropped.filter(isPopulatedCell).length;
@@ -217,13 +216,30 @@ export function removalBlock(
   const references =
     dropped.filter((cell) => options?.referenced?.has(cell.id)).length +
     removedValues.filter((id) => options?.referenced?.has(id)).length;
-  if (populated === 0 && references === 0) return undefined;
-  return { label, populated, references };
+  const dependents = cells
+    .filter(
+      (cell) => kept.has(cell.id) && cell.state === "same-as" && cell.sameAsCellId && !kept.has(cell.sameAsCellId),
+    )
+    .map((cell) =>
+      previousAxes.map((axis) => axis.values.find((v) => v.id === cell.coordinates[axis.id])?.label).join(" / "),
+    );
+  if (!dependents.length && (options?.force || (populated === 0 && references === 0))) return undefined;
+  return { label, populated, references, dependents };
 }
 
 export function syncParadigm(axes: ParadigmAxis[], cells: ParadigmCell[]): ParadigmCell[] {
   const combos = cartesianCoordinates(axes).slice(0, MAX_CELLS);
-  const previous = new Map(cells.map((cell) => [coordKey(cell.coordinates), cell]));
+  // Carry a cell into the first value of a new dimension. On collapse,
+  // prefer a filled cell and let removalBlock review any competing forms.
+  const previous = new Map<string, ParadigmCell>();
+  for (const cell of cells) {
+    const projected = Object.fromEntries(
+      axes.map((axis) => [axis.id, cell.coordinates[axis.id] ?? axis.values[0]?.id]),
+    );
+    const key = coordKey(projected);
+    const earlier = previous.get(key);
+    if (!earlier || (!isPopulatedCell(earlier) && isPopulatedCell(cell))) previous.set(key, cell);
+  }
   const next = combos.map((coordinates) => {
     const prior = previous.get(coordKey(coordinates));
     return prior ? { ...prior, coordinates } : { id: newId(), coordinates, state: "form" as const };
@@ -272,7 +288,9 @@ export function removeAxisValue(
     return {
       draft,
       blocked,
-      retry: () => removeAxisValue(draft, axisId, valueId, { ...options, force: true }).draft,
+      retry: blocked.dependents.length
+        ? undefined
+        : () => removeAxisValue(draft, axisId, valueId, { ...options, force: true }).draft,
     };
   }
   return { draft: setParadigm(draft, nextAxes, cells) };
@@ -336,7 +354,9 @@ export function removeParadigmAxis(
     return {
       draft,
       blocked,
-      retry: () => removeParadigmAxis(draft, axisId, { ...options, force: true }).draft,
+      retry: blocked.dependents.length
+        ? undefined
+        : () => removeParadigmAxis(draft, axisId, { ...options, force: true }).draft,
     };
   }
   return { draft: setParadigm(draft, nextAxes, paradigmCells(draft)) };

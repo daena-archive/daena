@@ -102,7 +102,15 @@ pub fn validate_import_candidate_plan(
         .into_iter()
         .map(|object| (object.id.clone(), object))
         .collect::<BTreeMap<_, _>>();
-    let source_diagnostics = candidate.diagnostics.clone();
+    // Page storage keeps item diagnostics nested. Include them in both the
+    // blocking/acknowledgement checks and the authoritative commit report.
+    let mut source_diagnostics = candidate.diagnostics;
+    for object in staged.values() {
+        source_diagnostics.extend(object.diagnostics.iter().cloned());
+    }
+    for asset in &staged_assets {
+        source_diagnostics.extend(asset.diagnostics.iter().cloned());
+    }
     let mut issues = Vec::new();
     if candidate.captured_content_generation != candidate.current_content_generation {
         issues.push(validation_issue(
@@ -124,7 +132,7 @@ pub fn validate_import_candidate_plan(
             None,
         ));
     }
-    for diagnostic in &candidate.diagnostics {
+    for diagnostic in &source_diagnostics {
         let severity = match diagnostic.severity {
             ImportDiagnosticSeverity::Warning => ImportValidationSeverity::Warning,
             ImportDiagnosticSeverity::Fatal | ImportDiagnosticSeverity::Error => {
@@ -241,6 +249,20 @@ pub fn validate_import_candidate_plan(
                     )),
                 }
                 let mut mapped_target_ids = BTreeSet::new();
+                if object
+                    .body
+                    .as_ref()
+                    .is_some_and(|body| body.format != "markdown")
+                {
+                    issues.push(validation_issue(
+                        ImportValidationSeverity::Error,
+                        "document_format_unsupported",
+                        "Project documents must be staged as Markdown.",
+                        Some(object.source_path.clone()),
+                        Some(object.id.clone()),
+                        None,
+                    ));
+                }
                 for (source_key, target_id) in &candidate_object.mapping.field_mappings {
                     let Some(value) = object.fields.get(source_key) else {
                         // Folder/global mappings mean "map this key when present". Wiki
@@ -286,7 +308,20 @@ pub fn validate_import_candidate_plan(
                         ));
                         continue;
                     }
-                    mapped_target_ids.insert(target_id.clone());
+                    if !mapped_target_ids.insert(target_id.clone()) {
+                        issues.push(validation_issue(
+                            ImportValidationSeverity::Error,
+                            "duplicate_target_field",
+                            &format!(
+                                "Multiple source fields map to {target_id} in {}.",
+                                object.source_path
+                            ),
+                            Some(object.source_path.clone()),
+                            Some(object.id.clone()),
+                            None,
+                        ));
+                        continue;
+                    }
                     fields.push(ValidatedImportField {
                         source_key: source_key.clone(),
                         namespace: target.namespace.clone(),
@@ -500,6 +535,13 @@ pub fn validate_import_candidate_plan(
     if has_errors {
         return Ok(ImportValidationOutcome { plan: None, issues });
     }
+    let asset_namespaces = validated
+        .iter()
+        .filter_map(|object| {
+            let namespace = catalog.asset_namespaces.get(object.entity_type.as_ref()?)?;
+            Some((object.staged_object_id.as_str(), namespace))
+        })
+        .collect::<BTreeMap<_, _>>();
     let mut validated_assets = Vec::new();
     for asset in staged_assets {
         let Some(owner_id) = asset.owner_object_id.as_deref() else {
@@ -553,6 +595,7 @@ pub fn validate_import_candidate_plan(
             continue;
         };
         validated_assets.push(ValidatedImportAsset {
+            namespace: asset_namespaces.get(owner_id).copied().cloned(),
             staged_asset_id: asset.id,
             owner_staged_object_id: owner_id.into(),
             source_path: asset.source_path,

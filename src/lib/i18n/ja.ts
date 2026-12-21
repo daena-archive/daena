@@ -64,6 +64,7 @@ export const ja: typeof en = {
     betaHint: "ベータ版と安定版",
     alpha: "アルファ",
     alphaHint: "開発初期のプレビュー",
+    preview: "プレビュー",
     checking: "確認中…",
     checkForUpdate: "アップデートを確認",
     downloadPage: "ダウンロードページを開く",

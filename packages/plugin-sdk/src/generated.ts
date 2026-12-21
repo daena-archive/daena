@@ -47,7 +47,7 @@ export interface Events { publishes: Event[]; subscribes: Event[] }
 export interface ImporterContribution { description: string; extensions: string[]; id: string; mimeTypes?: string[]; name: string; sourceKinds: string[]; version: string }
 export interface ThemePackTokens { dark: Record<string, string>; light: Record<string, string> }
 export interface ThemePack { id: string; name: string; tokens: ThemePackTokens }
-export interface PluginManifest { capabilities: string[]; commands: Command[]; dependencies: Record<string, Dependency>; enabledByDefault?: boolean; entrypoints: Entrypoints; events: Events; hostApi: string; id: string; importers?: ImporterContribution[]; kind: PluginKind; manifestVersion: 1; migrations: Migration[]; name: string; namespaces: string[]; publisher: string; schemas: SchemaContribution[]; services: Services; stability?: PluginStability; templates: EntityTemplate[]; themes?: ThemePack[]; version: string; views: View[] }
+export interface PluginManifest { capabilities: string[]; commands: Command[]; dependencies: Record<string, Dependency>; enabledByDefault?: boolean; enabledForNewProjects?: boolean; entrypoints: Entrypoints; events: Events; hostApi: string; id: string; importers?: ImporterContribution[]; kind: PluginKind; manifestVersion: 1; migrations: Migration[]; name: string; namespaces: string[]; publisher: string; schemas: SchemaContribution[]; services: Services; stability?: PluginStability; templates: EntityTemplate[]; themes?: ThemePack[]; version: string; views: View[] }
 
 export interface RpcRequest { rpcVersion: 1; sessionId: string; requestId: string; method: string; payload: unknown }
 export interface RpcError { code: string; details?: unknown; message: string; retryable: boolean }
@@ -102,6 +102,7 @@ export interface EntityGetManyPayload { ids: string[] }
 export interface EntityListPayload { entityType?: string | null }
 export interface EntityQueryPayload { entityTypes?: string[]; excludedEntityTypes?: string[]; limit?: number | null; offset?: number | null; query?: string | null; sortDirection?: "asc" | "desc" | null; sortField?: "name" | "createdAt" | "updatedAt" | "relevance" | null }
 export interface EntityUpdatePayload { expectedRevision: string; id: string; name?: string | null; type?: string | null }
+export interface EntrySavePayload { document?: DocumentSavePayload | null; expectedRevision: string; fields: FieldSetPayload[]; id: string; name: string }
 export interface EventTypePayload { type: string }
 export interface EventPublishPayload { payload: unknown; type: string }
 export interface FieldListPayload { entityId: string; namespace: string; sharedOnly?: boolean | null }
@@ -170,6 +171,7 @@ export interface BrokerMethodPayloads {
   "entity.list": EntityListPayload;
   "entity.query": EntityQueryPayload;
   "entity.update": EntityUpdatePayload;
+  "entry.save": EntrySavePayload;
   "event.poll": EventTypePayload;
   "event.publish": EventPublishPayload;
   "event.subscribe": EventTypePayload;

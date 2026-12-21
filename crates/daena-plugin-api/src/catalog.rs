@@ -236,6 +236,12 @@ pub const RPC_METHOD_CATALOG: &[RpcMethodDef] = &[
         capability: RpcCapability::EntityCreate,
     },
     RpcMethodDef {
+        name: "entry.save",
+        payload_schema: "EntrySavePayload",
+        requires_revision: true,
+        capability: RpcCapability::Static(&["entity.write", "field.write:self", "document.write"]),
+    },
+    RpcMethodDef {
         name: "entity.update",
         payload_schema: "EntityUpdatePayload",
         requires_revision: true,
@@ -664,6 +670,7 @@ pub fn validate_rpc_payload(method: &str, payload: &Value) -> Result<(), Contrac
         "entity.get" => (&["id"], &[]),
         "entity.getMany" => (&["ids"], &[]),
         "entity.create" => (&["name"], &["type", "fields", "relationships", "document"]),
+        "entry.save" => (&["id", "name", "fields", "expectedRevision"], &["document"]),
         "entity.update" => (&["id", "expectedRevision"], &["name", "type"]),
         "entity.delete" => (&["id", "expectedRevision"], &[]),
         "document.list" => (&["entityId"], &[]),
@@ -849,7 +856,7 @@ mod tests {
             assert!(!entry.payload_schema.is_empty());
             assert!(!entry.name.is_empty());
         }
-        assert_eq!(RPC_METHOD_CATALOG.len(), 68);
+        assert_eq!(RPC_METHOD_CATALOG.len(), 69);
         let revision_methods = RPC_METHOD_CATALOG
             .iter()
             .filter(|entry| entry.requires_revision)
@@ -858,6 +865,7 @@ mod tests {
         assert_eq!(
             revision_methods,
             vec![
+                "entry.save",
                 "entity.update",
                 "entity.delete",
                 "document.save",

@@ -15,6 +15,7 @@ use std::path::Path;
 
 pub const CHUNKER_VERSION: &str = "markdown.blocks.v1";
 pub const EMBEDDING_SERIALIZER_VERSION: &str = "embedding.normalized.v1";
+pub const EMBEDDING_BATCH_SIZE: usize = 8;
 const INDEX_SCHEMA_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -79,24 +80,16 @@ pub fn chunk_markdown(source: ChunkSource, markdown: &str, max_bytes: usize) -> 
 
     let mut chunks = Vec::new();
     for (start, block, heading_ancestry) in blocks {
-        let mut content = block;
+        let mut content = block.as_str();
         let mut local_offset = 0usize;
         while !content.is_empty() {
-            let end = utf8_boundary_at_most(&content, max_bytes);
+            let end = utf8_boundary_at_most(content, max_bytes);
             let text = content[..end].to_owned();
             let byte_start = (start + local_offset) as u64;
             let byte_end = byte_start + text.len() as u64;
             let text_hash = hash_text(&text);
             let ordinal = chunks.len() as u32;
-            let id = hash_text(&format!(
-                "{}/{}/{}/{}/{}/{}",
-                source.source_id,
-                source.source_hash,
-                CHUNKER_VERSION,
-                byte_start,
-                byte_end,
-                text_hash
-            ));
+            let id = chunk_id(&source, byte_start, byte_end, &text_hash);
             chunks.push(TextChunk {
                 id,
                 source: source.clone(),
@@ -107,11 +100,18 @@ pub fn chunk_markdown(source: ChunkSource, markdown: &str, max_bytes: usize) -> 
                 byte_end,
                 text_hash,
             });
-            content = content[end..].to_owned();
+            content = &content[end..];
             local_offset += end;
         }
     }
     chunks
+}
+
+pub fn chunk_id(source: &ChunkSource, start: u64, end: u64, text_hash: &str) -> String {
+    hash_text(&format!(
+        "{}/{}/{}/{}/{}/{}",
+        source.source_id, source.source_hash, CHUNKER_VERSION, start, end, text_hash
+    ))
 }
 
 /// Serialize a structured derived record canonically, then apply the same
@@ -126,7 +126,7 @@ pub fn chunk_structured(
     chunk_markdown(source, &canonical, max_bytes)
 }
 
-fn canonical_json(value: &serde_json::Value) -> String {
+pub fn canonical_json(value: &serde_json::Value) -> String {
     match value {
         serde_json::Value::Object(object) => {
             let entries = object
@@ -351,6 +351,29 @@ pub struct IndexingReport {
     pub reused_count: usize,
 }
 
+/// Complete desired source set. Only changed sources need to be chunked.
+/// Missing IDs are pruned at publication, including an empty final corpus.
+#[derive(Default)]
+pub struct IndexDelta {
+    pub changed: BTreeMap<String, Vec<TextChunk>>,
+    pub retained: BTreeMap<String, ChunkSource>,
+}
+
+/// All source replacements, removals and profile changes remain private to
+/// the writer until the host confirms that the input revision is still live.
+/// Dropping this value rolls back the entire generation.
+pub struct StagedGeneration<'a> {
+    transaction: rusqlite::Transaction<'a>,
+    report: IndexingReport,
+}
+
+impl StagedGeneration<'_> {
+    pub fn publish(self) -> Result<IndexingReport, IndexError> {
+        self.transaction.commit()?;
+        Ok(self.report)
+    }
+}
+
 /// Disposable, project-local AI index. It stores only derived chunks and
 /// vectors; callers remain responsible for obtaining canonical source text.
 pub struct AiIndex {
@@ -364,11 +387,52 @@ impl AiIndex {
                 IndexError::Serialization(format!("create AI index directory: {error}"))
             })?;
         }
-        Self::from_connection(Connection::open(path)?)
+        let connection = Connection::open(path)?;
+        // A pinned retrieval snapshot must not block publication.
+        connection.pragma_update(None, "journal_mode", "WAL")?;
+        Self::from_connection(connection)
+    }
+
+    /// Use a dedicated writer so searches continue to see the last commit.
+    pub fn generation_writer(&self) -> Result<Self, IndexError> {
+        let path = self
+            .connection
+            .path()
+            .filter(|path| !path.is_empty())
+            .ok_or_else(|| {
+                IndexError::Serialization("Rebuild requires an attached disk index".into())
+            })?;
+        let connection =
+            Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        Ok(Self { connection })
+    }
+
+    pub fn generation_stamp(&self) -> Result<Option<String>, IndexError> {
+        self.metadata_value("generation_stamp")
     }
 
     pub fn in_memory() -> Result<Self, IndexError> {
         Self::from_connection(Connection::open_in_memory()?)
+    }
+
+    /// Pin metadata and hits to one read transaction. In-memory indexes have
+    /// no second connection, so their caller must keep the original borrow.
+    pub fn read_snapshot(&self) -> Result<Option<Self>, IndexError> {
+        let Some(path) = self.connection.path().filter(|path| !path.is_empty()) else {
+            return Ok(None);
+        };
+        let connection =
+            Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        connection.execute_batch("BEGIN")?;
+        let reader = Self { connection };
+        if reader.state()? != IndexState::Ready
+            || reader.embedding_metadata()? != self.embedding_metadata()?
+        {
+            return Err(IndexError::Serialization(
+                "AI index changed during search".into(),
+            ));
+        }
+        Ok(Some(reader))
     }
 
     fn from_connection(connection: Connection) -> Result<Self, IndexError> {
@@ -396,7 +460,11 @@ impl AiIndex {
               CREATE INDEX IF NOT EXISTS ai_chunks_text_hash ON ai_chunks(text_hash);",
         )?;
         ensure_vector_blobs(&connection)?;
-        connection.pragma_update(None, "user_version", INDEX_SCHEMA_VERSION)?;
+        if connection.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))?
+            != INDEX_SCHEMA_VERSION
+        {
+            connection.pragma_update(None, "user_version", INDEX_SCHEMA_VERSION)?;
+        }
         let index = Self { connection };
         if index.metadata_value("state")?.is_none() {
             index.set_state(IndexState::Absent)?;
@@ -498,30 +566,193 @@ impl AiIndex {
     }
 
     pub fn search(&self, query: &[f32], limit: usize) -> Result<Vec<VectorMatch>, IndexError> {
+        self.search_filtered(query, limit, |_, _| true)
+    }
+
+    /// Restrict scoring to live, authorized chunks before computing the top K.
+    pub fn search_filtered(
+        &self,
+        query: &[f32],
+        limit: usize,
+        eligible: impl Fn(&str, &ChunkSource) -> bool,
+    ) -> Result<Vec<VectorMatch>, IndexError> {
+        self.search_ranges(query, limit, |id, source, _, _, _| eligible(id, source))
+    }
+
+    /// Check live scope and excerpt identity before scoring. Keep just the best
+    /// matches, including the deterministic chunk-id tiebreaker.
+    pub fn search_ranges(
+        &self,
+        query: &[f32],
+        limit: usize,
+        mut eligible: impl FnMut(&str, &ChunkSource, u64, u64, &str) -> bool,
+    ) -> Result<Vec<VectorMatch>, IndexError> {
         if limit == 0 {
             return Ok(Vec::new());
         }
-        let mut statement = self
-            .connection
-            .prepare("SELECT chunk_id, vector FROM ai_chunks WHERE length(vector) > 0")?;
+        let mut statement = self.connection.prepare(
+            "SELECT chunk_id, vector, source_id, source_kind, revision, source_hash, byte_start, byte_end, text_hash FROM ai_chunks WHERE length(vector) > 0")?;
         let mut matches = Vec::new();
         let mut rows = statement.query([])?;
         while let Some(row) = rows.next()? {
             let chunk_id: String = row.get(0)?;
+            let source = ChunkSource {
+                source_id: row.get(2)?,
+                source_kind: row.get(3)?,
+                revision: row.get(4)?,
+                source_hash: row.get(5)?,
+            };
+            if !eligible(
+                &chunk_id,
+                &source,
+                row.get(6)?,
+                row.get(7)?,
+                &row.get::<_, String>(8)?,
+            ) {
+                continue;
+            }
             let bytes: Vec<u8> = row.get(1)?;
             let vector = decode_vector(&bytes)?;
             if let Some(cosine) = cosine_similarity(&vector, query) {
-                matches.push(VectorMatch { chunk_id, cosine });
+                let rank = matches.partition_point(|other: &VectorMatch| {
+                    other
+                        .cosine
+                        .total_cmp(&cosine)
+                        .then_with(|| chunk_id.cmp(&other.chunk_id))
+                        .is_gt()
+                });
+                if rank < limit {
+                    matches.insert(rank, VectorMatch { chunk_id, cosine });
+                    if matches.len() > limit {
+                        matches.pop();
+                    }
+                }
             }
         }
-        matches.sort_by(|left, right| {
-            right
-                .cosine
-                .total_cmp(&left.cosine)
-                .then_with(|| left.chunk_id.cmp(&right.chunk_id))
-        });
-        matches.truncate(limit);
         Ok(matches)
+    }
+
+    /// Read source identities without loading document bodies or vectors.
+    /// Incomplete rows cannot qualify for incremental reuse.
+    pub fn source_inventory(
+        &self,
+        dimension: usize,
+    ) -> Result<BTreeMap<String, (ChunkSource, usize)>, IndexError> {
+        let mut statement = self.connection.prepare(
+            "SELECT source_id, source_kind, revision, source_hash, count(*)
+             FROM ai_chunks GROUP BY source_id
+             HAVING min(length(vector)) = ?1 AND max(length(vector)) = ?1
+             AND min(revision) = max(revision) AND min(source_hash) = max(source_hash)
+             AND min(ordinal) = 0 AND max(ordinal) = count(*) - 1",
+        )?;
+        let rows = statement.query_map([dimension.saturating_mul(4)], |row| {
+            let source = ChunkSource {
+                source_id: row.get(0)?,
+                source_kind: row.get(1)?,
+                revision: row.get(2)?,
+                source_hash: row.get(3)?,
+            };
+            Ok((source.source_id.clone(), (source, row.get(4)?)))
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Stage a complete project scan. The stamp identifies the runtime
+    /// snapshot used by the caller, independently of portable checkpoints.
+    pub fn stage_generation(
+        &mut self,
+        sources: &BTreeMap<String, Vec<TextChunk>>,
+        metadata: &EmbeddingMetadata,
+        provider: &impl EmbeddingProvider,
+        stamp: &str,
+        is_cancelled: impl FnMut() -> bool,
+    ) -> Result<StagedGeneration<'_>, IndexError> {
+        self.stage_updates(
+            sources,
+            &BTreeMap::new(),
+            metadata,
+            provider,
+            stamp,
+            is_cancelled,
+        )
+    }
+
+    pub fn stage_delta(
+        &mut self,
+        delta: &IndexDelta,
+        metadata: &EmbeddingMetadata,
+        provider: &impl EmbeddingProvider,
+        stamp: &str,
+        is_cancelled: impl FnMut() -> bool,
+    ) -> Result<StagedGeneration<'_>, IndexError> {
+        self.stage_updates(
+            &delta.changed,
+            &delta.retained,
+            metadata,
+            provider,
+            stamp,
+            is_cancelled,
+        )
+    }
+
+    fn stage_updates(
+        &mut self,
+        sources: &BTreeMap<String, Vec<TextChunk>>,
+        retained: &BTreeMap<String, ChunkSource>,
+        metadata: &EmbeddingMetadata,
+        provider: &impl EmbeddingProvider,
+        stamp: &str,
+        mut is_cancelled: impl FnMut() -> bool,
+    ) -> Result<StagedGeneration<'_>, IndexError> {
+        if metadata.dimension == 0 {
+            return Err(IndexError::InvalidEmbedding("empty dimension probe".into()));
+        }
+        let transaction = self.connection.unchecked_transaction()?;
+        let compatible = self.prepare_embedding_metadata(metadata)?;
+        let mut reused = 0;
+        if !retained.is_empty() {
+            let inventory = self.source_inventory(metadata.dimension)?;
+            for (id, source) in retained {
+                let Some((_, count)) = inventory.get(id).filter(|(stored, _)| {
+                    compatible && stored == source && !sources.contains_key(id)
+                }) else {
+                    return Err(IndexError::Serialization(
+                        "retained source changed during indexing".into(),
+                    ));
+                };
+                reused += count;
+            }
+        }
+        let mut report = IndexingReport {
+            chunk_count: reused,
+            embedded_count: 0,
+            reused_count: reused,
+        };
+        for (id, chunks) in sources {
+            if chunks.is_empty() || chunks.iter().any(|chunk| &chunk.source.source_id != id) {
+                return Err(IndexError::Serialization("invalid source grouping".into()));
+            }
+            let counts = self.index_source_inner(chunks, metadata, provider, &mut is_cancelled)?;
+            report.chunk_count += counts.chunk_count;
+            report.embedded_count += counts.embedded_count;
+            report.reused_count += counts.reused_count;
+        }
+        self.prune_except(
+            sources
+                .keys()
+                .chain(retained.keys())
+                .map(String::as_str)
+                .collect(),
+        )?;
+        if is_cancelled() {
+            return Err(IndexError::Cancelled);
+        }
+        self.set_metadata("generation_stamp", stamp)?;
+        self.set_state(IndexState::Ready)?;
+        Ok(StagedGeneration {
+            transaction,
+            report,
+        })
     }
 
     /// Index one source atomically. Cancellation or an embedding failure
@@ -538,16 +769,22 @@ impl AiIndex {
         F: FnMut() -> bool,
     {
         let was_compatible = self.embedding_metadata().ok().flatten().as_ref() == Some(metadata);
-        let result = self.index_source_inner(chunks, metadata, provider, is_cancelled);
+        let result = (|| {
+            let transaction = self.connection.unchecked_transaction()?;
+            self.prepare_embedding_metadata(metadata)?;
+            let report = self.index_source_inner(chunks, metadata, provider, is_cancelled)?;
+            self.set_state(IndexState::Ready)?;
+            transaction.commit()?;
+            Ok(report)
+        })();
         if let Err(error) = &result {
-            if matches!(error, IndexError::Cancelled) {
-                // The inner pipeline records this as partially stale so
-                // lexical retrieval can continue while a rebuild is retried.
+            let _ = self.set_state(if matches!(error, IndexError::Cancelled) {
+                IndexState::PartiallyStale
             } else if !was_compatible {
-                let _ = self.set_state(IndexState::Incompatible);
+                IndexState::Incompatible
             } else {
-                let _ = self.set_state(IndexState::Failed);
-            }
+                IndexState::Failed
+            });
         }
         result
     }
@@ -563,15 +800,11 @@ impl AiIndex {
         P: EmbeddingProvider,
         F: FnMut() -> bool,
     {
-        self.prepare_embedding_metadata(metadata)?;
-        self.set_state(IndexState::Indexing)?;
         let mut vectors = Vec::with_capacity(chunks.len());
         let mut embedded_count = 0;
         let mut reused_count = 0;
-        let batch_size = 8;
-        for batch in chunks.chunks(batch_size) {
+        for batch in chunks.chunks(EMBEDDING_BATCH_SIZE) {
             if is_cancelled() {
-                self.set_state(IndexState::PartiallyStale)?;
                 return Err(IndexError::Cancelled);
             }
             let mut missing = Vec::new();
@@ -621,15 +854,14 @@ impl AiIndex {
             );
         }
 
-        let transaction = self.connection.unchecked_transaction()?;
         if let Some(source_id) = chunks.first().map(|chunk| chunk.source.source_id.as_str()) {
-            transaction.execute(
+            self.connection.execute(
                 "DELETE FROM ai_chunks WHERE source_id=?1",
                 params![source_id],
             )?;
         }
         for (chunk, vector) in chunks.iter().zip(vectors) {
-            transaction.execute(
+            self.connection.execute(
                 "INSERT INTO ai_chunks
                  (chunk_id,source_id,source_kind,revision,source_hash,ordinal,
                   heading_ancestry,text,byte_start,byte_end,text_hash,vector)
@@ -651,8 +883,6 @@ impl AiIndex {
                 ],
             )?;
         }
-        transaction.commit()?;
-        self.set_state(IndexState::Ready)?;
         Ok(IndexingReport {
             chunk_count: chunks.len(),
             embedded_count,
@@ -672,8 +902,16 @@ impl AiIndex {
         &mut self,
         live_source_ids: &[String],
     ) -> Result<usize, IndexError> {
-        let live_set: std::collections::BTreeSet<&str> =
-            live_source_ids.iter().map(|s| s.as_str()).collect();
+        let transaction = self.connection.unchecked_transaction()?;
+        let count = self.prune_except(live_source_ids.iter().map(String::as_str).collect())?;
+        transaction.commit()?;
+        Ok(count)
+    }
+
+    fn prune_except(
+        &self,
+        live_set: std::collections::BTreeSet<&str>,
+    ) -> Result<usize, IndexError> {
         let mut statement = self
             .connection
             .prepare("SELECT DISTINCT source_id FROM ai_chunks")?;
@@ -689,15 +927,13 @@ impl AiIndex {
         if to_delete.is_empty() {
             return Ok(0);
         }
-        let transaction = self.connection.unchecked_transaction()?;
         let mut total_deleted = 0;
         for source_id in to_delete {
-            total_deleted += transaction.execute(
+            total_deleted += self.connection.execute(
                 "DELETE FROM ai_chunks WHERE source_id=?1",
                 params![source_id],
             )?;
         }
-        transaction.commit()?;
         Ok(total_deleted)
     }
 
@@ -1139,6 +1375,223 @@ mod tests {
         fn embed(&self, _inputs: &[String]) -> Result<Vec<Vec<f32>>, IndexError> {
             Err(IndexError::Serialization("provider unavailable".into()))
         }
+    }
+
+    #[test]
+    fn failed_or_interrupted_profile_switch_preserves_published_generation() {
+        let root = std::env::temp_dir().join(format!(
+            "daena-ai-switch-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let path = root.join("index.sqlite");
+        let provider = FakeEmbeddingProvider {
+            calls: std::cell::Cell::new(0),
+        };
+        let old = embedding_metadata();
+        let new = EmbeddingMetadata {
+            model_id: "embed-v2".into(),
+            ..old.clone()
+        };
+        let mut sources = BTreeMap::from([(
+            source().source_id,
+            chunk_markdown(source(), "moonstone", 100),
+        )]);
+        {
+            let reader = AiIndex::open(&path).unwrap();
+            let mut writer = reader.generation_writer().unwrap();
+            writer
+                .stage_generation(&sources, &old, &provider, "one", || false)
+                .unwrap()
+                .publish()
+                .unwrap();
+            let second = ChunkSource {
+                source_id: "doc-2".into(),
+                ..source()
+            };
+            sources.insert(
+                second.source_id.clone(),
+                chunk_markdown(second, "other", 100),
+            );
+
+            // The first source has already been replaced when cancellation arrives.
+            let calls = provider.calls.get();
+            assert!(matches!(
+                writer.stage_generation(&sources, &new, &provider, "two", || provider.calls.get()
+                    > calls),
+                Err(IndexError::Cancelled)
+            ));
+            assert_eq!(provider.calls.get(), calls + 1);
+            assert!(writer
+                .stage_generation(&sources, &new, &FailingEmbeddingProvider, "two", || false)
+                .is_err());
+            let abandoned = writer
+                .stage_generation(&sources, &new, &provider, "two", || false)
+                .unwrap();
+            assert_eq!(reader.embedding_metadata().unwrap(), Some(old.clone()));
+            assert_eq!(reader.records().unwrap().len(), 1);
+            drop(abandoned);
+        }
+        {
+            let reader = AiIndex::open(&path).unwrap();
+            assert_eq!(reader.state().unwrap(), IndexState::Ready);
+            assert_eq!(reader.generation_stamp().unwrap().as_deref(), Some("one"));
+            assert_eq!(reader.embedding_metadata().unwrap(), Some(old));
+            let pinned = reader.read_snapshot().unwrap().unwrap();
+            let mut writer = reader.generation_writer().unwrap();
+            let staged = writer
+                .stage_generation(&sources, &new, &provider, "two", || false)
+                .unwrap();
+            assert_eq!(staged.publish().unwrap().embedded_count, 2);
+            assert_eq!(pinned.records().unwrap().len(), 1);
+            assert_eq!(reader.records().unwrap().len(), 2);
+            assert_eq!(reader.embedding_metadata().unwrap(), Some(new));
+            assert_eq!(reader.generation_stamp().unwrap().as_deref(), Some("two"));
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn generation_reuses_compatible_vectors_and_prunes_even_the_last_source() {
+        let mut writer = AiIndex::in_memory().unwrap();
+        let provider = FakeEmbeddingProvider {
+            calls: std::cell::Cell::new(0),
+        };
+        let metadata = embedding_metadata();
+        let mut sources = BTreeMap::from([(
+            source().source_id,
+            chunk_markdown(source(), "moonstone\n", 100),
+        )]);
+        writer
+            .stage_generation(&sources, &metadata, &provider, "one", || false)
+            .unwrap()
+            .publish()
+            .unwrap();
+        sources.insert(
+            source().source_id,
+            chunk_markdown(source(), "moonstone\n\nnew paragraph", 100),
+        );
+        let counts = writer
+            .stage_generation(&sources, &metadata, &provider, "two", || false)
+            .unwrap()
+            .publish()
+            .unwrap();
+        assert_eq!((counts.embedded_count, counts.reused_count), (1, 1));
+        sources.clear();
+        writer
+            .stage_generation(&sources, &metadata, &provider, "three", || false)
+            .unwrap()
+            .publish()
+            .unwrap();
+        assert_eq!(writer.state().unwrap(), IndexState::Ready);
+        assert!(writer.records().unwrap().is_empty());
+        assert_eq!(writer.generation_stamp().unwrap().as_deref(), Some("three"));
+    }
+
+    #[test]
+    fn interrupted_process_reopens_the_last_complete_index() {
+        const CHILD: &str = "DAENA_TEST_INTERRUPT_INDEX";
+        let provider = FakeEmbeddingProvider {
+            calls: std::cell::Cell::new(0),
+        };
+        let mut profile = embedding_metadata();
+        let corpus = |text: &str| {
+            BTreeMap::from([(source().source_id, chunk_markdown(source(), text, 128))])
+        };
+        if let Some(path) = std::env::var_os(CHILD) {
+            let mut writer = AiIndex::open(path).unwrap();
+            profile.model_id = "replacement".into();
+            let _unpublished = writer
+                .stage_generation(
+                    &corpus(&"changed\n\n".repeat(2501)),
+                    &profile,
+                    &provider,
+                    "next",
+                    || false,
+                )
+                .unwrap();
+            // Exit without running the transaction or connection destructors.
+            std::process::exit(17);
+        }
+        let root = std::env::temp_dir().join(format!("daena-interrupt-{}", std::process::id()));
+        let path = root.join("index.sqlite");
+        {
+            let mut writer = AiIndex::open(&path).unwrap();
+            writer
+                .stage_generation(
+                    &corpus("moonstone"),
+                    &profile,
+                    &provider,
+                    "previous",
+                    || false,
+                )
+                .unwrap()
+                .publish()
+                .unwrap();
+        }
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "index::tests::interrupted_process_reopens_the_last_complete_index",
+            ])
+            .env(CHILD, &path)
+            .status()
+            .unwrap();
+        assert_eq!(status.code(), Some(17));
+        let index = AiIndex::open(path).unwrap();
+        assert_eq!(
+            index.generation_stamp().unwrap().as_deref(),
+            Some("previous")
+        );
+        assert_eq!(index.embedding_metadata().unwrap(), Some(profile));
+        assert_eq!(index.records().unwrap().len(), 1);
+        assert_eq!(index.search(&[1.0, 0.0], 1).unwrap().len(), 1);
+        drop(index);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn incremental_update_never_rewrites_or_embeds_unchanged_rows() {
+        let mut writer = AiIndex::in_memory().unwrap();
+        let provider = FakeEmbeddingProvider {
+            calls: std::cell::Cell::new(0),
+        };
+        let mut metadata = embedding_metadata();
+        let sources = BTreeMap::from([(
+            source().source_id,
+            chunk_markdown(source(), "moonstone", 100),
+        )]);
+        writer
+            .stage_generation(&sources, &metadata, &provider, "one", || false)
+            .unwrap()
+            .publish()
+            .unwrap();
+        writer
+            .connection
+            .execute_batch(
+                "CREATE TRIGGER untouched BEFORE DELETE ON ai_chunks
+            WHEN OLD.source_id='doc-1' BEGIN SELECT RAISE(ABORT,'rewritten'); END;",
+            )
+            .unwrap();
+        let mut delta = IndexDelta::default();
+        delta.retained.insert(source().source_id, source());
+        let report = writer
+            .stage_delta(&delta, &metadata, &FailingEmbeddingProvider, "two", || {
+                false
+            })
+            .unwrap()
+            .publish()
+            .unwrap();
+        assert_eq!((report.reused_count, report.embedded_count), (1, 0));
+        metadata.model_id = "other".into();
+        assert!(writer
+            .stage_delta(&delta, &metadata, &provider, "three", || false)
+            .is_err());
+        assert_eq!(writer.generation_stamp().unwrap().as_deref(), Some("two"));
+        assert_eq!(writer.records().unwrap().len(), 1);
     }
 
     #[test]

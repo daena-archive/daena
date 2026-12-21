@@ -655,7 +655,12 @@ function removeLink(index: number) {
         <div class="grammar-status-actions">
           <div class="grammar-status-current">
             <span>{$pluginText("Section status")}</span>
-            <strong>{$pluginText(grammarStatusLabel(systemDraft.status))}</strong>
+            <strong
+              >{systemDraft.status === "configured" &&
+              systemDraft.systemId === "nouns.case" &&
+              !configuredMinimum(systemDraft.systemId, systemDraft.config)
+                ? $pluginText("Needs a case")
+                : $pluginText(grammarStatusLabel(systemDraft.status))}</strong>
           </div>
           <div class="language-inline">
             <button

@@ -6,6 +6,7 @@
  */
 
 import { isTabShortcut, type TabShortcut } from "../navigation/tab-shortcuts.ts";
+import { isHistoryShortcut, type HistoryShortcut } from "../../../packages/modules/history-shortcuts.ts";
 import { PLUGIN_LEAVE_PENDING_TIMEOUT_MS, PluginLeaveTracker, type PluginLeaveTimers } from "./plugin-leave.ts";
 
 export const LANGUAGE_PLUGIN_ID = "daena.language";
@@ -30,9 +31,10 @@ export type LanguageStateEvent =
   | { kind: "leave-pending"; requestId: string }
   | { kind: "leave-reply"; requestId: string; allowed: boolean }
   | { kind: "entity-changed"; entityId: string; deleted: boolean }
+  | { kind: "export-lexicon"; entityId: string }
   | { kind: "open-link"; href: string }
   | { kind: "open-entity"; entityId: string; newTab?: boolean }
-  | { kind: "shortcut"; shortcut: TabShortcut };
+  | { kind: "shortcut"; shortcut: TabShortcut | HistoryShortcut };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -74,6 +76,10 @@ export function parseLanguageStateEvent(payload: unknown): LanguageStateEvent | 
       if (entityId === null || typeof payload.deleted !== "boolean") return null;
       return { kind: "entity-changed", entityId, deleted: payload.deleted };
     }
+    case "export-lexicon": {
+      const entityId = idOf(payload.entityId);
+      return entityId ? { kind: "export-lexicon", entityId } : null;
+    }
     case "open-link":
       return typeof payload.href === "string" ? { kind: "open-link", href: payload.href } : null;
     case "open-entity": {
@@ -85,10 +91,20 @@ export function parseLanguageStateEvent(payload: unknown): LanguageStateEvent | 
         : { kind: "open-entity", entityId };
     }
     case "shortcut":
-      return isTabShortcut(payload.shortcut) ? { kind: "shortcut", shortcut: payload.shortcut } : null;
+      return isTabShortcut(payload.shortcut) || isHistoryShortcut(payload.shortcut)
+        ? { kind: "shortcut", shortcut: payload.shortcut }
+        : null;
     default:
       return null;
   }
+}
+
+/**
+ * The `language.resume` the shell posts when it shows a kept Language webview again: the language the tab shows and
+ * the pane the shell has for it. The webview reads both again, because another tab may have edited them.
+ */
+export function languageResumeMessage(entityId: string, pane: LanguageBridgePane) {
+  return { type: "language.resume", entityId, pane } as const;
 }
 
 export type LanguageLeaveTimers = PluginLeaveTimers;

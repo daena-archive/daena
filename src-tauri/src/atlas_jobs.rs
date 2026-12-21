@@ -1,6 +1,7 @@
 //! Bounded atlas preview/export jobs, temp artifacts, and host save.
 
 use std::fs;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -8,9 +9,7 @@ use std::time::{Duration, Instant};
 use daena_atlas::cache::AtlasDiskCache;
 use daena_atlas::projection::{AtlasExtent, AtlasProjection};
 use daena_atlas::request::{AtlasFormat, AtlasRenderRequest};
-use daena_atlas::{
-    render_from_source_cached, AtlasPhase, AtlasProgress, CancelFlag, CODE_RENDER_CANCELLED,
-};
+use daena_atlas::{AtlasPhase, AtlasProgress, CancelFlag, CODE_RENDER_CANCELLED};
 use daena_core::maps::atlas::{
     atlas_cache_dir, capabilities_for_map, capture_snapshot, AtlasRenderSnapshot,
 };
@@ -104,26 +103,41 @@ pub struct AtlasBeginInput {
     pub request_id: Option<String>,
 }
 
-fn install_artifact_bytes(dest: &Path, bytes: &[u8], ext: &str) -> Result<(), String> {
+pub(crate) fn install_artifact(dest: &Path, mut source: impl Read, ext: &str) -> Result<String, String> {
     if dest
         .symlink_metadata()
         .is_ok_and(|meta| meta.file_type().is_symlink())
     {
         return Err("atlas.save.failed: refused to follow a symlink".into());
     }
-    let partial = dest.with_extension(format!("{ext}.partial"));
-    if partial
-        .symlink_metadata()
-        .is_ok_and(|meta| meta.file_type().is_symlink())
-    {
-        return Err("atlas.save.failed: refused to follow a symlink".into());
-    }
-    fs::write(&partial, bytes).map_err(|error| format!("atlas.save.failed: {error}"))?;
-    fs::rename(&partial, dest).map_err(|error| {
-        let _ = fs::remove_file(&partial);
-        format!("atlas.save.failed: {error}")
-    })?;
-    Ok(())
+    // A cancelled picker never opens the artifact. Stream the selected
+    // document into a private sibling file so large prints stay off the heap.
+    let partial = dest.with_extension(format!("{ext}.{}.partial", Uuid::new_v4()));
+    let mut output =
+        fs::File::create_new(&partial).map_err(|error| format!("atlas.save.failed: {error}"))?;
+    let result = (move || -> std::io::Result<String> {
+        let mut hash = Sha256::new();
+        let mut buffer = [0; 32768];
+        loop {
+            let count = source.read(&mut buffer)?;
+            if count == 0 {
+                break;
+            }
+            output.write_all(&buffer[..count])?;
+            hash.update(&buffer[..count]);
+        }
+        output.flush()?;
+        Ok(format!("sha256:{:x}", hash.finalize()))
+    })();
+    result
+        .and_then(|digest| {
+            fs::rename(&partial, dest)?;
+            Ok(digest)
+        })
+        .map_err(|error| {
+            let _ = fs::remove_file(&partial);
+            format!("atlas.save.failed: {error}")
+        })
 }
 
 fn atlas_dir(app: &AppHandle) -> Result<PathBuf, String> {
@@ -235,14 +249,19 @@ fn spawn_render(
                 sequence: 0,
             };
             let cache = AtlasDiskCache::open(atlas_cache_dir(Path::new(&project_root))).ok();
-            let rendered = render_from_source_cached(
-                &snapshot.source_bytes,
-                snapshot.identity.as_bytes(),
-                &snapshot.request,
-                None,
-                Some(snapshot.forcing),
-                &snapshot.overlays,
+            let terrain = if snapshot.request.uses_terrain() {
+                app.state::<super::SharedAtlasStudio>()
+                    .lock()
+                    .ok()
+                    .and_then(|mut studio| studio.export_terrain(&project_root, &snapshot))
+            } else {
+                None
+            };
+            let rendered = snapshot.render(
                 cache.as_ref(),
+                terrain
+                    .as_ref()
+                    .map(|(terrain, vectors)| (terrain.as_ref(), vectors.as_ref())),
                 &mut progress,
             );
             let dir = match atlas_dir(&app) {
@@ -329,6 +348,11 @@ fn spawn_render(
                 let _ = remove_atlas_path(&path);
                 return;
             };
+            // Cancellation can win the lock between writing and publishing.
+            if cancel.is_cancelled() {
+                let _ = remove_atlas_path(&path);
+                return;
+            }
             job.artifact = Some(path.clone());
             job.status.state = "ready-to-save".into();
             job.status.stage = "ready-to-save".into();
@@ -573,7 +597,6 @@ pub async fn project_atlas_artifact_save(
             job.status.clone(),
         )
     };
-    let bytes = fs::read(&artifact).map_err(|error| format!("atlas.save.failed: {error}"))?;
     let ext = artifact
         .extension()
         .and_then(|value| value.to_str())
@@ -593,8 +616,9 @@ pub async fn project_atlas_artifact_save(
         return Ok(status);
     };
     let dest = file.into_path().map_err(|error| error.to_string())?;
-    install_artifact_bytes(&dest, &bytes, ext)?;
-    let digest = format!("sha256:{:x}", Sha256::digest(&bytes));
+    let source =
+        fs::File::open(&artifact).map_err(|error| format!("atlas.save.failed: {error}"))?;
+    let digest = install_artifact(&dest, source, ext)?;
     status.state = "saved".into();
     status.stage = "saved".into();
     status.error = Some(format!("saved {digest}"));
@@ -637,8 +661,16 @@ pub fn cancel_atlas_jobs(jobs: &SharedAtlasJobs) -> Result<(), String> {
 mod tests {
     use super::*;
 
+    fn assert_no_partial_files(dir: &Path) {
+        assert!(fs::read_dir(dir).unwrap().all(|entry| !entry
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .ends_with(".partial")));
+    }
+
     fn install_png_bytes(dest: &Path, bytes: &[u8]) -> Result<(), String> {
-        install_artifact_bytes(dest, bytes, "png")
+        install_artifact(dest, bytes, "png").map(|_| ())
     }
 
     #[test]
@@ -650,15 +682,25 @@ mod tests {
     }
 
     #[test]
-    fn atomic_png_save_overwrites_and_refuses_symlinks() {
+    fn atomic_atlas_save_overwrites_and_refuses_symlinks() {
         let dir = std::env::temp_dir().join(format!("daena-atlas-save-{}", Uuid::new_v4()));
         fs::create_dir_all(&dir).unwrap();
         let dest = dir.join("atlas-map.png");
         fs::write(&dest, b"old").unwrap();
         install_png_bytes(&dest, b"new-png").unwrap();
         assert_eq!(fs::read(&dest).unwrap(), b"new-png");
-        assert!(!dest.with_extension("png.partial").exists());
+        assert_no_partial_files(&dir);
 
+        for (ext, bytes) in [
+            ("svg", b"<svg/>".as_slice()),
+            ("pdf", b"%PDF-1.4".as_slice()),
+        ] {
+            let out = dest.with_extension(ext);
+            let digest = install_artifact(&out, bytes, ext).unwrap();
+            assert_eq!(digest, format!("sha256:{:x}", Sha256::digest(bytes)));
+            assert_eq!(fs::read(&out).unwrap(), bytes);
+            assert_no_partial_files(&dir);
+        }
         let linked = dir.join("linked.png");
         std::os::unix::fs::symlink(&dest, &linked).unwrap();
         let error = install_png_bytes(&linked, b"other").unwrap_err();
@@ -676,7 +718,7 @@ mod tests {
         let error = install_png_bytes(&dest, b"new-png").unwrap_err();
         assert!(error.contains("atlas.save.failed"));
         assert!(dest.is_dir());
-        assert!(!dest.with_extension("png.partial").exists());
+        assert_no_partial_files(&dir);
         fs::remove_dir(&dest).unwrap();
         install_png_bytes(&dest, b"new-png").unwrap();
         assert_eq!(fs::read(&dest).unwrap(), b"new-png");

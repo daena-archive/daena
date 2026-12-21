@@ -14,14 +14,6 @@ impl Drop for RequestCleanup {
     }
 }
 
-struct ProviderFinished(Arc<std::sync::atomic::AtomicBool>);
-
-impl Drop for ProviderFinished {
-    fn drop(&mut self) {
-        self.0.store(true, std::sync::atomic::Ordering::Relaxed);
-    }
-}
-
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AiProviderStatus {
@@ -36,6 +28,18 @@ pub struct AiProviderStatus {
 
 pub(super) fn record_event(runtime: &SharedAiRuntime, event: &mut AiStreamEvent) -> bool {
     if let Ok(mut runtime) = runtime.lock() {
+        // A response can become readable between the transport cancellation
+        // check and this lock. Never let that race publish a proposal.
+        if runtime
+            .cancellations
+            .get(&event.request_id)
+            .is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Acquire))
+        {
+            *event = remote_terminal_event(&event.request_id, false);
+        }
+        if matches!(event.phase.as_str(), "completed" | "deadline_exceeded") {
+            event.evidence = runtime.citations.get(&event.request_id).cloned();
+        }
         let queue = runtime.events.entry(event.request_id.clone()).or_default();
         if queue
             .iter()
@@ -63,7 +67,7 @@ pub(super) fn emit_ai_event(
         return;
     }
     if let Some(app) = app {
-        let _ = app.emit(event_name, event);
+        let _ = app.emit_to("main", event_name, event);
     }
 }
 
@@ -77,10 +81,16 @@ pub(super) fn register_request(
         return Err(AiError::QueueFull);
     }
     if runtime.events.len() >= MAX_BUFFERED_REQUESTS {
-        if let Some(oldest) = runtime.request_order.pop_front() {
-            runtime.events.remove(&oldest);
-            runtime.citations.remove(&oldest);
-        }
+        // A slow request may still be streaming while the other worker
+        // finishes many short runs. Keep its sequence and evidence intact.
+        let expired = runtime
+            .request_order
+            .iter()
+            .position(|id| !runtime.cancellations.contains_key(id))
+            .and_then(|i| runtime.request_order.remove(i))
+            .ok_or(AiError::QueueFull)?;
+        runtime.events.remove(&expired);
+        runtime.citations.remove(&expired);
     }
     runtime.request_order.push_back(request_id.to_string());
     runtime
@@ -92,66 +102,117 @@ pub(super) fn register_request(
     Ok(())
 }
 
-pub(super) async fn provider_status(provider: ResolvedAiProvider) -> AiProviderStatus {
-    let endpoint = provider.endpoint.clone();
-    let model = provider.model.clone();
+#[derive(Deserialize)]
+pub(super) struct ModelPage {
+    pub(super) data: Vec<ModelInfo>,
+    #[serde(default)]
+    has_more: bool,
+    last_id: Option<String>,
+    error: Option<serde_json::Value>,
+}
+
+#[derive(Deserialize)]
+pub(super) struct ModelInfo {
+    id: String,
+    #[serde(default)]
+    capabilities: serde_json::Value,
+}
+
+pub(super) fn parse_models(bytes: &[u8]) -> Result<ModelPage, String> {
+    let page: ModelPage =
+        serde_json::from_slice(bytes).map_err(|_| AiError::InvalidProviderResponse.to_string())?;
+    if page.error.is_some() || page.data.iter().any(|m| m.id.trim().is_empty()) {
+        return Err(AiError::InvalidProviderResponse.to_string());
+    }
+    Ok(page)
+}
+
+async fn model_catalog(provider: &ResolvedAiProvider) -> Result<Vec<ModelInfo>, String> {
+    let mut cursor = None;
+    let mut seen = HashSet::new();
+    let mut models = Vec::new();
+    let mut remaining = 8 * 1024 * 1024usize;
+    for _ in 0..10 {
+        let (code, body) = provider_json_request(
+            &provider.endpoint,
+            provider.remote,
+            provider.api_key.as_deref(),
+            JsonRequest::Models(provider.protocol, cursor.as_deref()),
+        )
+        .await?;
+        if matches!(code, 404 | 405 | 501) && provider.protocol == Protocol::AnthropicCompatible {
+            return Err("Model listing unavailable. Enter a chat model ID manually.".into());
+        }
+        if let Some(error) = remote_status_error(code) {
+            return Err(error.to_string());
+        }
+        remaining = remaining
+            .checked_sub(body.len())
+            .ok_or_else(|| AiError::InvalidProviderResponse.to_string())?;
+        let page = parse_models(&body)?;
+        models.extend(page.data);
+        if provider.protocol == Protocol::OpenAi || !page.has_more {
+            return Ok(models);
+        }
+        let last = page
+            .last_id
+            .filter(|id| !id.is_empty() && id.len() <= 1024 && seen.insert(id.clone()))
+            .ok_or_else(|| AiError::InvalidProviderResponse.to_string())?;
+        cursor = Some(last);
+    }
+    Err(AiError::InvalidProviderResponse.to_string())
+}
+
+pub(super) async fn discover(provider: ResolvedAiProvider) -> AiProviderConnectResult {
+    // All pages share one deadline and destination. Only the cursor may change.
+    let result = tokio::time::timeout(DEFAULT_LIMITS.default_deadline, model_catalog(&provider))
+        .await
+        .unwrap_or_else(|_| Err(AiError::DeadlineExceeded.to_string()));
+    discovery_result(provider, result)
+}
+
+pub(super) fn discovery_result(
+    provider: ResolvedAiProvider,
+    result: Result<Vec<ModelInfo>, String>,
+) -> AiProviderConnectResult {
+    let mut models = Vec::new();
+    let mut structured_models = Vec::new();
     let mut status = AiProviderStatus {
-        endpoint: endpoint.clone(),
-        model: model.clone(),
-        available: false,
+        endpoint: provider.endpoint,
+        model: provider.model,
+        available: result.is_ok(),
         model_available: false,
         embedding_available: provider.embedding_available,
         credential_available: !provider.remote || provider.api_key.is_some(),
         error: None,
     };
-    let result = tauri::async_runtime::spawn_blocking(move || {
-        if provider.remote {
-            remote_http_request(
-                &endpoint,
-                provider.api_key.as_deref().unwrap_or_default(),
-                "GET",
-                "models",
-                None,
-                DEFAULT_LIMITS.default_deadline,
-            )
-        } else {
-            let stream = connect_request(
-                &endpoint,
-                "GET",
-                "models",
-                None,
-                DEFAULT_LIMITS.default_deadline,
-            )?;
-            read_response(stream)
+    match result {
+        Ok(list) => {
+            for model in list {
+                if provider.protocol != Protocol::OpenAi
+                    && model.capabilities["structured_outputs"]["supported"] == true
+                {
+                    structured_models.push(model.id.clone());
+                }
+                models.push(model.id);
+            }
+            models.sort();
+            models.dedup();
+            status.model_available = models.contains(&status.model);
         }
-    })
-    .await;
-    let response = match result {
-        Ok(Ok(response)) => response,
-        Ok(Err(_error)) => {
-            status.error = Some(AiError::ProviderUnavailable.to_string());
-            return status;
+        Err(error) => {
+            if error == AiError::AuthenticationFailed.to_string() {
+                status.available = true;
+                status.credential_available = false;
+            }
+            status.error = Some(error);
         }
-        Err(_error) => {
-            status.error = Some(AiError::ProviderUnavailable.to_string());
-            return status;
-        }
-    };
-    if response.0 / 100 != 2 {
-        if provider.remote && matches!(response.0, 401 | 403) {
-            status.available = true;
-            status.credential_available = false;
-        }
-        status.error = Some(normalized_http_error(response.0).to_string());
-        return status;
     }
-    status.available = true;
-    status.credential_available = true;
-    match serde_json::from_slice::<OpenAiModels>(&response.1) {
-        Ok(models) => status.model_available = models.data.iter().any(|item| item.id == model),
-        Err(_error) => status.error = Some(AiError::InvalidProviderResponse.to_string()),
+    AiProviderConnectResult {
+        status,
+        models,
+        structured_models,
     }
-    status
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -159,81 +220,47 @@ pub(super) async fn provider_status(provider: ResolvedAiProvider) -> AiProviderS
 pub struct AiProviderConnectResult {
     pub status: AiProviderStatus,
     pub models: Vec<String>,
+    pub structured_models: Vec<String>,
 }
 
 #[tauri::command]
 pub async fn ai_provider_status(
+    webview: tauri::Webview,
     settings: State<'_, Arc<Mutex<SettingsStore>>>,
     project_id: String,
 ) -> Result<AiProviderStatus, String> {
-    let configured = settings
-        .lock()
-        .map_err(|_| "settings lock poisoned".to_string())?
-        .load()?;
-    let provider =
-        resolve_ai_provider_with_credential(&configured, Some(&project_id), false, false)?;
-    Ok(provider_status(provider).await)
+    Ok(ai_provider_connect(webview, settings, project_id)
+        .await?
+        .status)
 }
 
 #[tauri::command]
 pub async fn ai_provider_models(
+    webview: tauri::Webview,
     settings: State<'_, Arc<Mutex<SettingsStore>>>,
     project_id: String,
 ) -> Result<Vec<String>, String> {
+    let result = ai_provider_connect(webview, settings, project_id).await?;
+    if let Some(error) = result.status.error {
+        return Err(error);
+    }
+    Ok(result.models)
+}
+
+#[tauri::command]
+pub async fn ai_provider_connect(
+    webview: tauri::Webview,
+    settings: State<'_, Arc<Mutex<SettingsStore>>>,
+    project_id: String,
+) -> Result<AiProviderConnectResult, String> {
+    crate::require_settings_shell(&webview)?;
     let configured = settings
         .lock()
         .map_err(|_| "settings lock poisoned".to_string())?
         .load()?;
     let provider =
         resolve_ai_provider_with_credential(&configured, Some(&project_id), false, false)?;
-    let result = tauri::async_runtime::spawn_blocking(move || {
-        if provider.remote {
-            remote_http_request(
-                &provider.endpoint,
-                provider.api_key.as_deref().unwrap_or_default(),
-                "GET",
-                "models",
-                None,
-                DEFAULT_LIMITS.default_deadline,
-            )
-        } else {
-            let stream = connect_request(
-                &provider.endpoint,
-                "GET",
-                "models",
-                None,
-                DEFAULT_LIMITS.default_deadline,
-            )?;
-            read_response(stream)
-        }
-    })
-    .await
-    .map_err(|error| error.to_string())??;
-    if result.0 / 100 != 2 {
-        return Err(normalized_http_error(result.0).to_string());
-    }
-    let mut models = serde_json::from_slice::<OpenAiModels>(&result.1)
-        .map_err(|_| AiError::InvalidProviderResponse.to_string())?
-        .data
-        .into_iter()
-        .map(|model| model.id)
-        .collect::<Vec<_>>();
-    models.sort();
-    models.dedup();
-    Ok(models)
-}
-
-#[tauri::command]
-pub async fn ai_provider_connect(
-    settings: State<'_, Arc<Mutex<SettingsStore>>>,
-    project_id: String,
-) -> Result<AiProviderConnectResult, String> {
-    let models = ai_provider_models(settings.clone(), project_id.clone()).await;
-    let status = ai_provider_status(settings, project_id).await?;
-    Ok(AiProviderConnectResult {
-        status,
-        models: models.unwrap_or_default(),
-    })
+    Ok(discover(provider).await)
 }
 
 #[tauri::command]
@@ -252,38 +279,26 @@ pub async fn ai_generate_text(
     include_retrieval: bool,
 ) -> Result<String, String> {
     ensure_active_project(core.inner(), &project_id)?;
-    let configured = settings
-        .lock()
-        .map_err(|_| "settings lock poisoned".to_string())?
-        .load()?;
     crate::ensure_project_ai_enabled(&project_id)?;
-    let provider = resolve_ai_provider(&configured, Some(&project_id), include_retrieval)?;
-    let (retrieved_context, citations) = if include_retrieval {
-        direct_retrieval_context(
-            core,
-            runtime.inner().clone(),
-            provider.clone(),
-            entity_id,
-            retrieval_query,
-            retrieval_depth,
-        )
-        .await?
+    // Even with retrieval off, the immediate context is project data.
+    let provider = resolve_active_provider(&runtime, &settings, &project_id)?;
+    let policy = if include_retrieval {
+        direct_policy(entity_id, retrieval_query, retrieval_depth)
     } else {
-        (String::new(), Vec::new())
+        None
     };
-    start_ai_request_mode(
+    start_project_request(
         Some(app),
+        Some(core.inner().clone()),
         runtime.inner().clone(),
-        daena_ai::AiCaller::trusted_shell("trusted-shell", "pending"),
-        provider.endpoint,
-        provider.model,
+        AiCaller::trusted_shell(project_id, "pending"),
+        provider,
         instruction,
-        append_retrieved_context(selection, retrieved_context),
+        selection,
         None,
         DEFAULT_GENERATION_DEADLINE,
-        citations,
-        provider.remote,
-        provider.api_key,
+        policy,
+        None,
     )
 }
 
@@ -304,42 +319,99 @@ pub async fn ai_generate_structured(
     include_retrieval: bool,
 ) -> Result<String, String> {
     ensure_active_project(core.inner(), &project_id)?;
-    let configured = settings
-        .lock()
-        .map_err(|_| "settings lock poisoned".to_string())?
-        .load()?;
     crate::ensure_project_ai_enabled(&project_id)?;
-    let provider = resolve_ai_provider(&configured, Some(&project_id), include_retrieval)?;
-    let (retrieved_context, citations) = if include_retrieval {
-        direct_retrieval_context(
-            core,
-            runtime.inner().clone(),
-            provider.clone(),
-            entity_id,
-            retrieval_query,
-            retrieval_depth,
-        )
-        .await?
+    // Even with retrieval off, the immediate context is project data.
+    let provider = resolve_active_provider(&runtime, &settings, &project_id)?;
+    let policy = if include_retrieval {
+        direct_policy(entity_id, retrieval_query, retrieval_depth)
     } else {
-        (String::new(), Vec::new())
+        None
     };
-    validate_structured_schema(&output_contract)?;
-    start_ai_request_mode(
+    start_project_request(
         Some(app),
+        Some(core.inner().clone()),
         runtime.inner().clone(),
-        daena_ai::AiCaller::trusted_shell("trusted-shell", "pending"),
-        provider.endpoint,
-        provider.model,
+        AiCaller::trusted_shell(project_id, "pending"),
+        provider,
         instruction,
-        append_retrieved_context(context, retrieved_context),
+        context,
         Some(output_contract),
         DEFAULT_GENERATION_DEADLINE,
-        citations,
-        provider.remote,
-        provider.api_key,
+        policy,
+        None,
     )
 }
 
+/// Reserve 25% for output and 10% for provider framing/safety. The
+/// byte estimate is deliberately conservative for unfamiliar tokenizers.
+pub(super) fn retrieval_budget(
+    profile: &ResolvedAiProvider,
+    instruction: &str,
+    selection: &str,
+    schema: Option<&serde_json::Value>,
+) -> Result<usize, String> {
+    let (system, user) = build_generation_prompt(instruction, selection, schema);
+    let cap = if profile.context_window == 0 {
+        DEFAULT_LIMITS.max_input_bytes
+    } else {
+        DEFAULT_LIMITS
+            .max_input_bytes
+            .min(profile.context_window as usize * 65 / 100)
+    };
+    let extra = profile
+        .native_schema(schema)
+        .map_or(0, |s| s.to_string().len());
+    cap.checked_sub(system.len() + user.len() + extra)
+        .ok_or_else(|| AiError::ContextTooLarge.to_string())
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn start_project_request(
+    app: Option<AppHandle>,
+    core: Option<crate::SharedCore>,
+    runtime: SharedAiRuntime,
+    caller: AiCaller,
+    provider: ResolvedAiProvider,
+    instruction: String,
+    selection: String,
+    contract: Option<serde_json::Value>,
+    deadline: Duration,
+    policy: Option<AiRetrievalPolicyPayload>,
+    namespaces: Option<daena_plugin_host::NamespaceOwnership>,
+) -> Result<String, String> {
+    if let Some(schema) = &contract {
+        validate_structured_schema(schema)?;
+    }
+    let budget = retrieval_budget(&provider, &instruction, &selection, contract.as_ref())?;
+    let prepare = match core {
+        Some(core) => Some(context_preparation(
+            core,
+            runtime.clone(),
+            caller.clone(),
+            policy,
+            provider.clone(),
+            selection.clone(),
+            namespaces,
+            budget,
+        )?),
+        None if policy.is_some() => return Err("AI retrieval requires an open project".into()),
+        None => None,
+    };
+    start_ai_request_prepared(
+        app,
+        runtime,
+        caller,
+        provider,
+        instruction,
+        selection,
+        contract,
+        deadline,
+        Vec::new(),
+        prepare,
+    )
+}
+
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub fn start_ai_request_mode(
     app: Option<AppHandle>,
@@ -359,27 +431,35 @@ pub fn start_ai_request_mode(
         app,
         runtime,
         caller,
-        endpoint,
-        model,
+        ResolvedAiProvider {
+            protocol: Protocol::OpenAi,
+            cancelled: Default::default(),
+            endpoint,
+            model,
+            remote,
+            api_key,
+            provider_id: "test".into(),
+            context_window: 0,
+            embedding_model: String::new(),
+            embedding_available: false,
+            structured_available: false,
+            capability_identity: String::new(),
+        },
         instruction,
         selection,
         output_contract,
         deadline,
         citations,
-        remote,
-        api_key,
         None,
     )
 }
 
-/// Replaces the context a request started with by the result of its `ContextPreparation`, when there is one that
-/// fits. The citations move with the context, so they always describe what the provider was given.
 fn apply_context_preparation(
     runtime: &SharedAiRuntime,
     request_id: &str,
     instruction: &str,
     selection: String,
-    prepared: Option<(String, Vec<SourceRef>)>,
+    prepared: Option<(String, Evidence)>,
 ) -> String {
     let Some((prepared_selection, citations)) = prepared else {
         return selection;
@@ -390,29 +470,27 @@ fn apply_context_preparation(
     }
     match runtime.lock() {
         Ok(mut runtime) => {
-            runtime.citations.insert(request_id.to_string(), citations);
+            let Some(active) = runtime.citations.get_mut(request_id) else {
+                return selection;
+            };
+            *active = citations;
             prepared_selection
         }
         Err(_) => selection,
     }
 }
 
-/// `start_ai_request_mode` with an optional step the request's worker runs first (see `ContextPreparation`), for
-/// callers that cannot build their final context where they are, such as the plugin broker on the main thread.
 #[allow(clippy::too_many_arguments)]
 pub fn start_ai_request_prepared(
     app: Option<AppHandle>,
     runtime: SharedAiRuntime,
     mut caller: daena_ai::AiCaller,
-    endpoint: String,
-    model: String,
+    profile: ResolvedAiProvider,
     instruction: String,
     selection: String,
     output_contract: Option<serde_json::Value>,
     deadline: Duration,
     citations: Vec<SourceRef>,
-    remote: bool,
-    api_key: Option<String>,
     prepare: Option<ContextPreparation>,
 ) -> Result<String, String> {
     if instruction.trim().is_empty() {
@@ -422,8 +500,8 @@ pub fn start_ai_request_prepared(
         .lock()
         .ok()
         .and_then(|runtime| runtime.provider.clone());
-    if model.trim().is_empty() {
-        if remote {
+    if profile.model.trim().is_empty() {
+        if profile.remote {
             return Err("A remote AI model ID is required".to_string());
         }
         if provider.is_none() {
@@ -433,12 +511,12 @@ pub fn start_ai_request_prepared(
     if instruction.len() + selection.len() > DEFAULT_LIMITS.max_input_bytes {
         return Err(AiError::ContextTooLarge.to_string());
     }
-    if provider.is_none() && !remote {
-        parse_loopback_endpoint(&endpoint)?;
+    if provider.is_none() && !profile.remote {
+        parse_loopback_endpoint(&profile.endpoint)?;
     }
-    if remote {
-        validate_remote_endpoint(&endpoint)?;
-        if api_key.as_deref().is_none_or(str::is_empty) {
+    if profile.remote {
+        validate_remote_endpoint(&profile.endpoint)?;
+        if profile.api_key.as_deref().is_none_or(str::is_empty) {
             return Err(AiError::AuthenticationFailed.to_string());
         }
     }
@@ -447,392 +525,133 @@ pub fn start_ai_request_prepared(
     let cancelled = Arc::new(std::sync::atomic::AtomicBool::new(false));
     register_request(&runtime, &request_id, cancelled.clone())
         .map_err(|error| error.to_string())?;
-    runtime
-        .lock()
-        .map_err(|_| "AI runtime lock poisoned".to_string())?
-        .citations
-        .insert(request_id.clone(), citations);
-    let event_name = format!("ai-stream:{request_id}");
-    let request_id_for_task = request_id.clone();
-    if remote {
-        let runtime_for_task = runtime.clone();
-        let cancelled_for_task = cancelled.clone();
-        let api_key = api_key.unwrap_or_default();
-        tauri::async_runtime::spawn(async move {
-            let _cleanup = RequestCleanup {
-                runtime: runtime_for_task,
-                request_id: request_id_for_task.clone(),
-            };
-            emit_ai_event(
-                app.as_ref(),
-                &event_name,
-                &_cleanup.runtime,
-                ai_event(&request_id_for_task, "started", None),
-            );
-            let selection = match prepare {
-                Some(prepare) => {
-                    let prepared = tauri::async_runtime::spawn_blocking(prepare)
-                        .await
-                        .ok()
-                        .flatten();
-                    apply_context_preparation(
-                        &_cleanup.runtime,
-                        &request_id_for_task,
-                        &instruction,
-                        selection,
-                        prepared,
-                    )
-                }
-                None => selection,
-            };
-            generate_remote_stream(
-                app.as_ref(),
-                &_cleanup.runtime,
-                &event_name,
-                endpoint,
-                api_key,
-                model,
-                instruction,
-                selection,
-                output_contract,
-                &request_id_for_task,
-                &cancelled_for_task,
-                deadline,
-            )
-            .await;
-        });
-        return Ok(request_id);
+    // A switch during key lookup precedes registration, so the ordinary
+    // cancellation sweep could not have seen this request.
+    if profile.cancelled.load(std::sync::atomic::Ordering::Acquire) {
+        cancelled.store(true, std::sync::atomic::Ordering::Release);
     }
-    tauri::async_runtime::spawn_blocking(move || {
+    {
+        let mut state = runtime
+            .lock()
+            .map_err(|_| "AI runtime lock poisoned".to_string())?;
+        if !cancelled.load(std::sync::atomic::Ordering::Acquire) {
+            state.citations.insert(request_id.clone(), citations.into());
+        }
+    }
+    let event_name = format!("ai-stream:{request_id}");
+    let id = request_id.clone();
+    let expires = tokio::time::Instant::now() + deadline;
+    tauri::async_runtime::spawn(async move {
         let _cleanup = RequestCleanup {
-            runtime,
-            request_id: request_id_for_task.clone(),
+            runtime: runtime.clone(),
+            request_id: id.clone(),
         };
-        let event_runtime = _cleanup.runtime.clone();
-        let emit =
-            |event: AiStreamEvent| emit_ai_event(app.as_ref(), &event_name, &event_runtime, event);
-        emit(AiStreamEvent {
-            sequence: 0,
-            request_id: request_id_for_task.clone(),
-            phase: "started".into(),
-            delta: None,
-            output: None,
-            error: None,
-        });
-        // This closure already runs on a blocking worker, which is where a context preparation belongs.
-        let selection = match prepare {
-            Some(prepare) => apply_context_preparation(
-                &event_runtime,
-                &request_id_for_task,
-                &instruction,
-                selection,
-                prepare(),
-            ),
-            None => selection,
+        let emit = |event: AiStreamEvent| emit_ai_event(app.as_ref(), &event_name, &runtime, event);
+        emit(ai_event(&id, "started", None));
+        let selection = if let Some(prepare) = prepare {
+            let prepared = tokio::select! {
+                biased;
+                _ = cancellation_requested(&cancelled) => {
+                    emit(remote_terminal_event(&id, false));
+                    return;
+                }
+                _ = tokio::time::sleep_until(expires) => {
+                    emit(remote_terminal_event(&id, true));
+                    return;
+                }
+                result = prepare => match result {
+                    Ok(value) => value,
+                    Err(AiError::Cancelled) => {
+                        emit(remote_terminal_event(&id, false));
+                        return;
+                    }
+                    Err(error) => {
+                        emit(ai_event(&id, "failed", Some(error)));
+                        return;
+                    }
+                }
+            };
+            apply_context_preparation(&runtime, &id, &instruction, selection, Some(prepared))
+        } else {
+            selection
         };
-        let request_started = Instant::now();
-        let deadline_exceeded = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let provider_finished = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let _provider_finished = ProviderFinished(provider_finished.clone());
-        let deadline_flag = deadline_exceeded.clone();
-        let finished_flag = provider_finished.clone();
-        let deadline_cancel = cancelled.clone();
-        std::thread::spawn(move || {
-            std::thread::sleep(deadline);
-            if !finished_flag.load(std::sync::atomic::Ordering::Relaxed) {
-                deadline_flag.store(true, std::sync::atomic::Ordering::Relaxed);
-                deadline_cancel.store(true, std::sync::atomic::Ordering::Relaxed);
-            }
-        });
-        if let Some(provider) = provider {
-            let events = provider.generate(
-                ProviderRequest {
-                    request_id: request_id_for_task.clone(),
-                    caller,
-                    model,
-                    instruction,
-                    context: selection,
-                    output_contract,
-                    deadline,
-                },
-                cancelled.clone(),
-            );
-            provider_finished.store(true, std::sync::atomic::Ordering::Relaxed);
-            if deadline_exceeded.load(std::sync::atomic::Ordering::Relaxed)
-                || request_started.elapsed() >= deadline
-            {
-                emit(remote_terminal_event(&request_id_for_task, true));
-                return;
-            }
-            if cancelled.load(std::sync::atomic::Ordering::Relaxed) {
-                emit(remote_terminal_event(&request_id_for_task, false));
-                return;
-            }
-            let mut streamed_bytes = 0usize;
-            let mut terminal_seen = false;
+        let remaining = expires.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() || cancelled.load(std::sync::atomic::Ordering::Relaxed) {
+            emit(remote_terminal_event(&id, remaining.is_zero()));
+            return;
+        }
+        if let Some(provider) = provider.filter(|_| !profile.remote) {
+            let request = ProviderRequest {
+                request_id: id.clone(),
+                caller,
+                model: profile.model,
+                instruction,
+                context: selection,
+                output_contract: output_contract.clone(),
+                deadline: remaining,
+            };
+            let flag = cancelled.clone();
+            let events = tokio::select! {
+                biased;
+                _ = cancellation_requested(&cancelled) => {
+                    emit(remote_terminal_event(&id, false));
+                    return;
+                }
+                _ = tokio::time::sleep_until(expires) => {
+                    emit(remote_terminal_event(&id, true));
+                    cancelled.store(true, std::sync::atomic::Ordering::Release);
+                    return;
+                }
+                result = tauri::async_runtime::spawn_blocking(move || provider.generate(request,flag)) => result.unwrap_or_default(),
+            };
+            let mut streamed = 0usize;
             for event in events {
+                if cancelled.load(std::sync::atomic::Ordering::Relaxed) {
+                    emit(remote_terminal_event(&id, false));
+                    return;
+                }
                 if event.phase == "started" {
                     continue;
                 }
-                if let Some(delta) = event.delta.as_deref() {
-                    streamed_bytes = streamed_bytes.saturating_add(delta.len());
-                }
-                if let Some(output) = event.output.as_deref() {
-                    streamed_bytes = streamed_bytes.max(output.len());
-                }
-                if streamed_bytes > DEFAULT_LIMITS.max_output_bytes {
+                streamed = streamed.saturating_add(event.delta.as_ref().map_or(0, String::len));
+                if streamed.max(event.output.as_ref().map_or(0, String::len))
+                    > DEFAULT_LIMITS.max_output_bytes
+                {
                     emit(ai_event(
-                        &request_id_for_task,
+                        &id,
                         "failed",
                         Some(AiError::OutputValidationFailed),
                     ));
                     return;
                 }
-                terminal_seen = is_terminal_phase(&event.phase);
-                emit(event);
-                if terminal_seen {
-                    break;
+                let terminal = is_terminal_phase(&event.phase);
+                if let Some(event) = validated_event(event, output_contract.as_ref()) {
+                    emit(event);
                 }
-            }
-            if !terminal_seen {
-                emit(ai_event(
-                    &request_id_for_task,
-                    "failed",
-                    Some(AiError::InvalidProviderResponse),
-                ));
-            }
-            return;
-        }
-        let (system_prompt, user_prompt) =
-            build_generation_prompt(&instruction, &selection, output_contract.as_ref());
-        let body = serde_json::json!({
-            "model": model,
-            "messages": [
-                { "role": "system", "content": system_prompt },
-                { "role": "user", "content": user_prompt }
-            ],
-            "stream": true
-        })
-        .to_string();
-        let mut stream =
-            match connect_request(&endpoint, "POST", "chat/completions", Some(&body), deadline) {
-                Ok(stream) => stream,
-                Err(error) => {
-                    emit(AiStreamEvent {
-                        sequence: 0,
-                        request_id: request_id_for_task.clone(),
-                        phase: "failed".into(),
-                        delta: None,
-                        output: None,
-                        error: Some(if error.contains("invalid") {
-                            AiError::InvalidProviderResponse.to_string()
-                        } else {
-                            AiError::ProviderUnavailable.to_string()
-                        }),
-                    });
+                if terminal {
                     return;
                 }
-            };
-        if stream
-            .set_read_timeout(Some(AI_CANCEL_POLL_INTERVAL.min(deadline)))
-            .is_err()
-        {
+            }
             emit(ai_event(
-                &request_id_for_task,
+                &id,
                 "failed",
-                Some(AiError::ProviderUnavailable),
+                Some(AiError::InvalidProviderResponse),
             ));
             return;
         }
-        let (status, mut bytes) = match read_http_headers(
-            &mut stream,
+        generate_stream(
+            app.as_ref(),
+            &runtime,
+            &event_name,
+            profile,
+            instruction,
+            selection,
+            output_contract,
+            &id,
             &cancelled,
-            &deadline_exceeded,
-            request_started,
-            deadline,
-        ) {
-            Ok(response) => response,
-            Err(AiError::DeadlineExceeded) => {
-                emit(remote_terminal_event(&request_id_for_task, true));
-                return;
-            }
-            Err(AiError::Cancelled) => {
-                emit(remote_terminal_event(&request_id_for_task, false));
-                return;
-            }
-            Err(error) => {
-                emit(ai_event(&request_id_for_task, "failed", Some(error)));
-                return;
-            }
-        };
-        if status / 100 != 2 {
-            let error = normalized_http_error(status);
-            if error == AiError::DeadlineExceeded {
-                emit(remote_terminal_event(&request_id_for_task, true));
-            } else {
-                emit(ai_event(&request_id_for_task, "failed", Some(error)));
-            }
-            return;
-        }
-        let mut output = String::new();
-        let mut terminal_emitted = false;
-        let mut finish_reason_seen = false;
-        let mut reasoning_seen = false;
-        loop {
-            let deadline_hit = deadline_exceeded.load(std::sync::atomic::Ordering::Relaxed)
-                || request_started.elapsed() >= deadline;
-            if deadline_hit || cancelled.load(std::sync::atomic::Ordering::Relaxed) {
-                emit(terminal_event_with_partial_output(
-                    &request_id_for_task,
-                    deadline_hit,
-                    &output,
-                ));
-                terminal_emitted = true;
-                break;
-            }
-            let mut chunk = [0; 8192];
-            let read = match stream.read(&mut chunk) {
-                Ok(0) => {
-                    if !bytes.is_empty() {
-                        bytes.push(b'\n');
-                        match drain_remote_sse_lines(
-                            &mut bytes,
-                            &request_id_for_task,
-                            &mut output,
-                            &mut finish_reason_seen,
-                            &mut reasoning_seen,
-                        ) {
-                            Ok((events, done)) => {
-                                for event in events {
-                                    emit(event);
-                                }
-                                if done {
-                                    emit(completed_event(&request_id_for_task, output));
-                                    return;
-                                }
-                            }
-                            Err(error) => {
-                                emit(ai_event(&request_id_for_task, "failed", Some(error)));
-                                return;
-                            }
-                        }
-                    }
-                    break;
-                }
-                Ok(read) => read,
-                Err(error)
-                    if matches!(
-                        error.kind(),
-                        std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
-                    ) =>
-                {
-                    continue;
-                }
-                Err(_) => {
-                    emit(AiStreamEvent {
-                        sequence: 0,
-                        request_id: request_id_for_task.clone(),
-                        phase: "failed".into(),
-                        delta: None,
-                        output: None,
-                        error: Some(AiError::ProviderUnavailable.to_string()),
-                    });
-                    terminal_emitted = true;
-                    break;
-                }
-            };
-            bytes.extend_from_slice(&chunk[..read]);
-            if bytes.len() > MAX_PROVIDER_FRAME_BYTES {
-                emit(ai_event(
-                    &request_id_for_task,
-                    "failed",
-                    Some(AiError::InvalidProviderResponse),
-                ));
-                return;
-            }
-            while let Some(newline) = bytes.iter().position(|byte| *byte == b'\n') {
-                let line = bytes.drain(..=newline).collect::<Vec<_>>();
-                let line = String::from_utf8_lossy(&line);
-                let line = line.trim();
-                if line.is_empty() || line.starts_with("HTTP/") {
-                    continue;
-                }
-                let Some(line) = line.strip_prefix("data:").map(str::trim) else {
-                    continue;
-                };
-                if line.is_empty() {
-                    continue;
-                }
-                if line == "[DONE]" {
-                    emit(AiStreamEvent {
-                        sequence: 0,
-                        request_id: request_id_for_task.clone(),
-                        phase: "completed".into(),
-                        delta: None,
-                        output: Some(output.clone()),
-                        error: None,
-                    });
-                    return;
-                }
-                let parsed = match serde_json::from_str::<OpenAiStreamChunk>(line) {
-                    Ok(parsed) => parsed,
-                    Err(error) => {
-                        let _ = error;
-                        emit(AiStreamEvent {
-                            sequence: 0,
-                            request_id: request_id_for_task.clone(),
-                            phase: "failed".into(),
-                            delta: None,
-                            output: None,
-                            error: Some(AiError::InvalidProviderResponse.to_string()),
-                        });
-                        return;
-                    }
-                };
-                if parsed.error.is_some() {
-                    emit(AiStreamEvent {
-                        sequence: 0,
-                        request_id: request_id_for_task.clone(),
-                        phase: "failed".into(),
-                        delta: None,
-                        output: None,
-                        error: Some(AiError::InvalidProviderResponse.to_string()),
-                    });
-                    return;
-                }
-                if let Some(usage) = parsed.usage {
-                    emit(usage_event(&request_id_for_task, usage));
-                }
-                for choice in parsed.choices {
-                    let mut events = Vec::new();
-                    if let Err(error) = append_openai_choice_events(
-                        choice,
-                        &request_id_for_task,
-                        &mut output,
-                        &mut finish_reason_seen,
-                        &mut reasoning_seen,
-                        &mut events,
-                    ) {
-                        emit(ai_event(&request_id_for_task, "failed", Some(error)));
-                        return;
-                    }
-                    for event in events {
-                        emit(event);
-                    }
-                }
-            }
-        }
-        if !terminal_emitted {
-            if finish_reason_seen {
-                emit(completed_event(&request_id_for_task, output));
-            } else {
-                emit(ai_event(
-                    &request_id_for_task,
-                    "failed",
-                    Some(AiError::InvalidProviderResponse),
-                ));
-            }
-        }
+            remaining,
+        )
+        .await;
     });
     Ok(request_id)
 }
@@ -866,12 +685,13 @@ pub fn poll_ai_events(
     let runtime = runtime
         .lock()
         .map_err(|_| "AI runtime lock poisoned".to_string())?;
-    Ok(runtime
+    // An empty buffer means "registered, no events yet". Treating an
+    // expired request the same way would keep the Writing poller alive.
+    runtime
         .events
         .get(request_id)
-        .cloned()
-        .map(|events| events.into_iter().collect())
-        .unwrap_or_default())
+        .map(|events| events.iter().cloned().collect())
+        .ok_or_else(|| "AI request expired or does not exist".to_string())
 }
 
 pub fn cancel_ai_request(runtime: &SharedAiRuntime, request_id: &str) -> Result<(), String> {
@@ -918,7 +738,7 @@ pub fn ai_request_citations(
     Ok(runtime
         .citations
         .get(request_id)
-        .cloned()
+        .map(|e| e.sources.clone())
         .unwrap_or_default())
 }
 
@@ -965,6 +785,35 @@ pub(super) fn validate_schema_shape(
         "object" | "array" | "string" | "boolean" | "number" | "integer"
     ) {
         return Err("structured schema uses an unsupported type".into());
+    }
+    // Only accept constraints the host also checks on returned JSON.
+    // Native schema support is optional and cannot substitute for validation.
+    for (key, value) in schema
+        .as_object()
+        .ok_or("structured schema requires an object")?
+    {
+        let supported = match key.as_str() {
+            "type" | "enum" => true,
+            "title" | "description" => value.is_string(),
+            "properties" | "required" | "additionalProperties" => kind == "object",
+            "items" | "maxItems" | "uniqueItems" => kind == "array",
+            "maxLength" => kind == "string",
+            _ => false,
+        };
+        if !supported {
+            return Err("unsupported structured schema constraint".into());
+        }
+    }
+    if schema
+        .get("enum")
+        .is_some_and(|v| v.as_array().is_none_or(Vec::is_empty))
+        || schema.get("uniqueItems").is_some_and(|v| !v.is_boolean())
+        || schema.get("required").is_some_and(|v| !v.is_array())
+        || ["maxItems", "maxLength"]
+            .iter()
+            .any(|key| schema.get(key).is_some_and(|v| !v.is_u64()))
+    {
+        return Err("invalid structured schema constraint".into());
     }
     if let Some(max) = schema.get("maxLength").and_then(serde_json::Value::as_u64) {
         if max > 4000 {
@@ -1023,6 +872,13 @@ pub(super) fn validate_schema_node(
         .get("type")
         .and_then(serde_json::Value::as_str)
         .ok_or_else(|| "structured schema requires type".to_string())?;
+    if schema
+        .get("enum")
+        .and_then(serde_json::Value::as_array)
+        .is_some_and(|options| !options.contains(value))
+    {
+        return Err("structured value is outside its declared options".into());
+    }
     let valid = match kind {
         "object" => {
             let object = value
@@ -1069,6 +925,16 @@ pub(super) fn validate_schema_node(
                     return Err("structured output array is too large".into());
                 }
             }
+            if schema
+                .get("uniqueItems")
+                .and_then(serde_json::Value::as_bool)
+                == Some(true)
+            {
+                let mut seen = HashSet::new();
+                if array.iter().any(|item| !seen.insert(item)) {
+                    return Err("structured array contains duplicate values".into());
+                }
+            }
             if let Some(items) = schema.get("items") {
                 for item in array {
                     validate_schema_node(items, item, depth + 1)?;
@@ -1078,7 +944,8 @@ pub(super) fn validate_schema_node(
         }
         "string" => value.is_string(),
         "boolean" => value.is_boolean(),
-        "number" | "integer" => value.is_number(),
+        "number" => value.is_number(),
+        "integer" => value.is_i64() || value.is_u64(),
         _ => return Err("structured schema uses an unsupported type".into()),
     };
     if !valid {
@@ -1086,7 +953,10 @@ pub(super) fn validate_schema_node(
     }
     if kind == "string" {
         if let Some(max) = schema.get("maxLength").and_then(serde_json::Value::as_u64) {
-            if value.as_str().is_some_and(|text| text.len() as u64 > max) {
+            if value
+                .as_str()
+                .is_some_and(|text| text.chars().count() as u64 > max)
+            {
                 return Err("structured output string is too long".into());
             }
         }

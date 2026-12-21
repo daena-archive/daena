@@ -22,28 +22,68 @@ fn physical_jobs_are_session_scoped_and_expire() {
     let mut manager = PhysicalJobManager::default();
     let first_session = manager.begin_session("project-a".into());
     let cancelled = Arc::new(AtomicBool::new(false));
-    manager.jobs.insert(
-        "job-a".into(),
-        PhysicalJob {
-            project_id: "project-a".into(),
-            session_id: first_session.clone(),
-            expires_at: Instant::now() - Duration::from_secs(1),
-            cancel: cancelled.clone(),
-            status: PhysicalJobStatus {
-                job_id: "job-a".into(),
-                request_id: "request-a".into(),
-                state: "running".into(),
-                stage: "Building terrain".into(),
-                completed: 0,
-                total: 1,
-                error: None,
-                error_code: None,
-                physical_identity: None,
-            },
-            result: None,
+    let job = |expires_at| PhysicalJob {
+        project_id: "project-a".into(),
+        session_id: first_session.clone(),
+        expires_at,
+        cancel: cancelled.clone(),
+        status: PhysicalJobStatus {
+            job_id: "job-a".into(),
+            request_id: "request-a".into(),
+            state: "running".into(),
+            stage: "Building terrain".into(),
+            completed: 0,
+            total: 1,
+            error: None,
+            error_code: None,
+            physical_identity: None,
+            actual_land_fraction_ppm: None,
         },
-    );
+        result: None,
+    };
+    manager
+        .jobs
+        .insert("job-a".into(), job(Instant::now() + PHYSICAL_JOB_TTL));
 
+    assert!(manager.cancel_job("project-b", "job-a", true).is_err());
+    assert!(manager.jobs.contains_key("job-a"));
+    assert_eq!(
+        manager
+            .cancel_job("project-a", "job-a", false)
+            .unwrap()
+            .state,
+        "cancelling"
+    );
+    assert!(cancelled.load(Ordering::Relaxed));
+    let products = engine_products(32);
+    let source = products.source().to_vec();
+    let measured_land = daena_physical::engine::decode_source(&source)
+        .unwrap()
+        .validation_report()
+        .unwrap()
+        .actual_land_fraction_ppm;
+    let completed = manager.jobs.get_mut("job-a").unwrap();
+    completed.status.state = "completed".into();
+    completed.result = Some(PhysicalJobResult::from_products(products).unwrap());
+    assert!(manager.finish_preview("project-b", "job-a").is_err());
+    assert!(manager.jobs["job-a"]
+        .result
+        .as_ref()
+        .unwrap()
+        .preview
+        .is_some());
+    assert!(manager.finish_preview("project-a", "job-a").unwrap() > 0);
+    let ready = manager.jobs["job-a"].result.as_ref().unwrap();
+    assert!(ready.preview.is_none());
+    assert_eq!(ready.source, source);
+    assert_eq!(ready.actual_land_fraction_ppm, measured_land);
+    manager.cancel_job("project-a", "job-a", true).unwrap();
+    assert!(manager.jobs.is_empty());
+
+    cancelled.store(false, Ordering::Relaxed);
+    manager
+        .jobs
+        .insert("job-a".into(), job(Instant::now() - Duration::from_secs(1)));
     manager.reap_expired();
     assert!(cancelled.load(Ordering::Relaxed));
     assert!(!manager.jobs.contains_key("job-a"));
@@ -55,331 +95,442 @@ fn physical_jobs_are_session_scoped_and_expire() {
 }
 
 #[test]
-fn physical_climate_products_expose_derived_fields_without_source_data() {
-    let grid = daena_physical::Grid::new(8, 4, daena_physical::DEFAULT_RADIUS_METRES).unwrap();
-    let mut elevations = vec![500; grid.sample_count()];
-    elevations[grid.index(2, 4)] = -2_000;
-    let field = daena_physical::PhysicalField {
-        grid,
-        seed: 831_429,
-        retry_index: 0,
-        target_land_fraction_ppm: 300_000,
-        sea_level_mm: 0,
-        elevations_mm: elevations,
+fn mapper_planet_limits_match_product_generation() {
+    use daena_physical::engine::{Settings, WorldPreset};
+    use daena_physical::planetary::PlanetaryConfiguration;
+    let limits: BTreeMap<String, [i64; 2]> = serde_json::from_str(include_str!(
+        "../../src/lib/maps/physical/mapper-planet-limits.json"
+    ))
+    .unwrap();
+    for (field, [min, max]) in limits {
+        for value in [min - 1, min, max, max + 1] {
+            let mut json = serde_json::to_value(PlanetaryConfiguration::earth_like()).unwrap();
+            assert!(json.get(&field).is_some(), "{field}");
+            json[&field] = value.into();
+            let valid =
+                serde_json::from_value::<PlanetaryConfiguration>(json).is_ok_and(|planet| {
+                    Settings::from_parts(
+                        0,
+                        WorldPreset::Custom,
+                        1024,
+                        planet.radius_metres,
+                        50_000,
+                        planet,
+                    )
+                    .validate_product()
+                    .is_ok()
+                });
+            assert_eq!(valid, (min..=max).contains(&value), "{field}={value}");
+        }
+    }
+}
+
+#[test]
+fn physical_preview_requires_loading_and_can_only_be_accepted_once() {
+    let root = std::env::temp_dir().join(format!("daena-mapper-{}", uuid::Uuid::new_v4()));
+    let mut core = CoreService::new();
+    core.open_directory(trusted_shell(), &root).unwrap();
+    let project_id = core.info().unwrap().root;
+    let mut manager = PhysicalJobManager::default();
+    let session_id = manager.begin_session(project_id.clone());
+    // Exercise the Mapper upper bound through native validation, generation
+    // and persistence. A mocked frontend job cannot catch narrower engine limits.
+    let settings = daena_physical::engine::Settings::from_parts(
+        831_429,
+        daena_physical::engine::WorldPreset::Custom,
+        512,
+        daena_physical::DEFAULT_RADIUS_METRES,
+        950_000,
+        daena_physical::planetary::PlanetaryConfiguration::earth_like(),
+    );
+    settings.validate_product().unwrap();
+    let products =
+        daena_physical::engine::generate(settings, &mut daena_physical::NoopProgress).unwrap();
+    let result = PhysicalJobResult::from_products(products).unwrap();
+    assert_eq!(
+        result.generation["settings"]["targetLandFractionPpm"],
+        950_000
+    );
+    assert!(
+        result.actual_land_fraction_ppm.abs_diff(950_000) < 10_000,
+        "{}",
+        result.actual_land_fraction_ppm
+    );
+    let identity = result.physical_identity.clone();
+    manager.jobs.insert(
+        "draft".into(),
+        PhysicalJob {
+            project_id: project_id.clone(),
+            session_id,
+            expires_at: Instant::now() + PHYSICAL_JOB_TTL,
+            cancel: Arc::new(AtomicBool::new(false)),
+            status: PhysicalJobStatus {
+                job_id: "draft".into(),
+                request_id: uuid::Uuid::new_v4().to_string(),
+                state: "completed".into(),
+                stage: "Ready".into(),
+                completed: 1,
+                total: 1,
+                error: None,
+                error_code: None,
+                physical_identity: Some(identity.clone()),
+                actual_land_fraction_ppm: Some(result.actual_land_fraction_ppm),
+            },
+            result: Some(result),
+        },
+    );
+    let jobs = Arc::new(Mutex::new(manager));
+    let mut accept = |request: &str| {
+        accept_reviewed_world(&mut core, &jobs, "draft", "Reviewed".into(), Some(request))
     };
-    let mut progress = daena_physical::NoopProgress;
-    let climate = daena_physical::climate::derive_current_climate(
-        &field,
-        daena_physical::climate::ClimateSettings::default_for(grid),
-        field.seed,
-        field.retry_index,
-        &mut progress,
+    let request = uuid::Uuid::new_v4().to_string();
+    assert!(accept(&request).is_err());
+    jobs.lock()
+        .unwrap()
+        .finish_preview(&project_id, "draft")
+        .unwrap();
+    let saved = accept(&request).unwrap();
+    assert_eq!(saved.physical_identity, identity);
+    assert!(accept(&uuid::Uuid::new_v4().to_string()).is_err());
+    let replay = core
+        .project(trusted_shell())
+        .unwrap()
+        .replay_accepted_physical_map(Some(&request))
+        .unwrap()
+        .unwrap();
+    assert_eq!(saved.entity.id, replay.entity.id);
+    drop(core);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+fn engine_products(resolution: u32) -> daena_physical::engine::Products {
+    let settings = daena_physical::engine::Settings::from_parts(
+        831_429,
+        daena_physical::engine::WorldPreset::Earthlike,
+        resolution,
+        daena_physical::DEFAULT_RADIUS_METRES,
+        290_000,
+        daena_physical::planetary::PlanetaryConfiguration::earth_like(),
+    );
+    daena_physical::engine::generate(settings, &mut daena_physical::NoopProgress).unwrap()
+}
+
+fn contract_shape(value: &serde_json::Value) -> serde_json::Value {
+    use serde_json::{json, Value};
+    match value {
+        Value::Object(map) => {
+            let fields = map
+                .iter()
+                .map(|(key, value)| (key.clone(), contract_shape(value)))
+                .collect::<serde_json::Map<_, _>>();
+            json!({"kind": "object", "fields": fields})
+        }
+        Value::Array(items) => json!({
+            "kind": "array",
+            "items": items.first().map_or_else(|| json!({"kind": "any"}), contract_shape),
+        }),
+        Value::Null => json!({"kind": "null"}),
+        Value::Bool(_) => json!({"kind": "boolean"}),
+        Value::Number(_) => json!({"kind": "number"}),
+        Value::String(_) => json!({"kind": "string"}),
+    }
+}
+
+#[test]
+fn physical_frontend_contract_fixture_matches_the_rust_json() {
+    let products = engine_products(64);
+    let generation = products.generation().unwrap().clone();
+
+    let mut hydrology = products.hydrology().clone();
+    if hydrology.basins.is_empty() {
+        hydrology.basins.push(daena_physical::products::Basin {
+            id: 1,
+            minimum_cell: 2,
+            minimum_elevation_mm: 3,
+            cell_count: 4,
+            spill_cell: 5,
+            spill_elevation_mm: Some(6),
+            water_level_mm: 7,
+            water_volume_m3: 8,
+            inflow_m3_per_year: 9,
+            evaporation_m3_per_year: 10,
+            outflow_m3_per_year: 11,
+            status: daena_physical::products::BasinStatus::Active,
+        });
+    }
+    if hydrology.rivers.is_empty() {
+        hydrology
+            .rivers
+            .push(daena_physical::products::RiverSegment {
+                id: 1,
+                source_cell: 2,
+                mouth_cell: 3,
+                strahler_order: 4,
+                destination: daena_physical::products::RiverDestination::Ocean,
+                spill_outlet: false,
+                coordinate_count: 0,
+            });
+    }
+    let mut hazards = products.hazards().clone();
+    if hazards.volcanic_sources.is_empty() {
+        hazards
+            .volcanic_sources
+            .push(daena_physical::products::VolcanicSource {
+                stable_id: 9,
+                cell: 0,
+                origin: daena_physical::products::VolcanicOrigin::Hotspot,
+                activity_class: daena_physical::products::VolcanicActivity::Moderate,
+                eruptions_per_model_year_nano: 1,
+            });
+    }
+
+    let mut request = daena_atlas::request::AtlasRenderRequest::spike_png(64, 32).unwrap();
+    request.level = daena_atlas::request::DetailLevel::Standard;
+    let identity = daena_atlas::spike_identity_from_source(products.source());
+    let prepared = daena_atlas::prepare_from_source(
+        products.source(),
+        &identity,
+        &request,
+        None,
+        None,
+        &mut daena_atlas::NoopProgress,
     )
     .unwrap();
-    let products = physical_climate_products(&climate);
+    let sample = prepared.sample_surface(0, 0);
+    let decoded = daena_physical::engine::decode_source(products.source()).unwrap();
+    let event_request = daena_physical::events::EventMaterializationRequest {
+        event_kind: daena_physical::events::NaturalEventKind::Earthquake,
+        interval_start_years: -100_000,
+        interval_end_years: 100_000,
+        max_events: 1,
+        hazard_seed: 1,
+    };
+    let mut event = decoded
+        .sample_events(None, &event_request, &mut daena_physical::NoopProgress)
+        .unwrap()
+        .events
+        .into_iter()
+        .next()
+        .expect("the small engine world samples at least one earthquake");
+    // The earthquake event leaves this optional field zero; set it so the
+    // fixture also pins the serialized key shape of the event wrapper.
+    event.hydrology_derivation_version = 1;
+
+    let mut fixture = serde_json::Map::new();
+    fixture.insert("generation".into(), contract_shape(&generation));
+    fixture.insert(
+        "climate".into(),
+        contract_shape(&engine_climate_products(products.climate())),
+    );
+    fixture.insert(
+        "hydrology".into(),
+        contract_shape(&engine_hydrology_products(&hydrology)),
+    );
+    fixture.insert(
+        "hazards".into(),
+        contract_shape(&engine_hazard_products(
+            &hazards,
+            products.resolution(),
+            daena_physical::DEFAULT_RADIUS_METRES as f64,
+        )),
+    );
+    fixture.insert(
+        "surfaceSample".into(),
+        contract_shape(&serde_json::to_value(sample).unwrap()),
+    );
+    fixture.insert(
+        "materializedEvent".into(),
+        contract_shape(
+            &serde_json::to_value(MaterializedPhysicalEvent {
+                entity_id: "entity".into(),
+                event,
+            })
+            .unwrap(),
+        ),
+    );
+    let fixture = serde_json::Value::Object(fixture);
+    let mut text = serde_json::to_string_pretty(&fixture).unwrap();
+    text.push('\n');
+    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("src/lib/project/physical-contract.fixture.json");
+    if std::env::var_os("DAENA_UPDATE_PHYSICAL_CONTRACT").is_some() {
+        std::fs::write(&path, text).unwrap();
+        return;
+    }
+    let expected = std::fs::read_to_string(&path)
+        .unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
     assert_eq!(
-        products["derivationVersion"],
-        daena_physical::climate::CLIMATE_DERIVATION_VERSION
+        text,
+        expected,
+        "{} is stale; regenerate it with DAENA_UPDATE_PHYSICAL_CONTRACT=1 cargo test -p daena physical_frontend_contract_fixture_matches_the_rust_json",
+        path.display()
     );
-    assert_eq!(products["width"], 8);
-    assert_eq!(products["height"], 4);
-    for key in [
-        "temperatureCentiC",
-        "temperatureNhSummerCentiC",
-        "temperatureNhWinterCentiC",
-        "moistureMmPerYear",
-        "precipitationMmPerYear",
-        "runoffMmPerYear",
-        "runoffVolumeM3PerYear",
-        "windEastMilli",
-        "windNorthMilli",
-        "windEastNhSummerMilli",
-        "windNorthNhSummerMilli",
-        "windEastNhWinterMilli",
-        "windNorthNhWinterMilli",
-        "windDivergencePpm",
-        "windDivergenceNhSummerPpm",
-        "windDivergenceNhWinterPpm",
-        "windBand",
-        "windBandNhSummer",
-        "windBandNhWinter",
-        "currentEastMilli",
-        "currentNorthMilli",
-        "humidityPpm",
-        "aridityPpm",
-        "precipitationNhSummerMm",
-        "precipitationNhWinterMm",
-        "biomeClass",
-        "stormSuitabilityPpm",
-        "stormTrackPpm",
-        "stormIntensityPpm",
-    ] {
-        assert_eq!(products[key].as_array().unwrap().len(), grid.sample_count());
-    }
-    assert_eq!(products["biomeLegend"].as_array().unwrap().len(), 10);
-    assert!(
-        products["metrics"]["precipitationVolumeM3PerYear"]
-            .as_u64()
-            .unwrap()
-            > 0
-    );
-    for key in [
-        "meanLandGrowingSeasonPpm",
-        "meanLandDrySeasonPpm",
-        "meanLandWetSeasonPpm",
-    ] {
-        assert!(products["metrics"][key].as_u64().is_some(), "{key}");
-    }
 }
 
 #[test]
-fn physical_evolution_products_expose_routing_and_before_after_fields() {
-    let settings = daena_physical::GenerationSettings {
-        width: 8,
-        height: 4,
-        radius_metres: daena_physical::DEFAULT_RADIUS_METRES,
-        target_land_fraction_ppm: 300_000,
-    };
-    let mut progress = daena_physical::NoopProgress;
-    let world = daena_physical::generate_world(settings, 831_429, 0, &mut progress).unwrap();
-    let products = physical_evolution_products(&world.evolution);
-    assert_eq!(
-        products["derivationVersion"],
-        daena_physical::evolution::EVOLUTION_DERIVATION_VERSION
-    );
-    assert_eq!(products["preset"], "mature");
-    for key in [
-        "beforeElevationsMm",
-        "elevationsMm",
-        "routingElevationMm",
-        "fillDepthMm",
-        "slopePpm",
-        "accumulationM3PerYear",
-    ] {
-        assert_eq!(
-            products[key].as_array().unwrap().len(),
-            settings.width as usize * settings.height as usize
-        );
-    }
-    assert_eq!(products["drainageMetrics"]["convergencePpm"], 1_000_000);
-    assert!(!products["edges"].as_array().unwrap().is_empty());
+fn accepted_engine_source_rebuilds_and_rejects_an_external_checkpoint_edit() {
+    let products = engine_products(32);
+    let generation = products.generation().unwrap().clone();
+    let root = std::env::temp_dir().join(format!("daena-engine-storage-{}", uuid::Uuid::new_v4()));
+    let store = ProjectStore::open_directory(&root).unwrap();
+    let accepted = store
+        .accept_physical_map(
+            "Engine storage".into(),
+            products.source().to_vec(),
+            generation.clone(),
+            Some("00000000-0000-4000-8000-0000000000e3"),
+        )
+        .unwrap();
+    let identity = accepted.physical_identity.clone();
+    let source_path = accepted.source.path.clone();
+    let original = daena_physical::engine::decode_source(products.source()).unwrap();
+    let original_hashes = original.hashes();
+    store.flush_checkpoint("engine storage test").unwrap();
+    drop(store);
+
+    std::fs::remove_dir_all(root.join(".daena")).unwrap();
+    let rebuilt = ProjectStore::open_directory(&root).unwrap();
+    let descriptor = rebuilt
+        .list_fields(accepted.entity.id.clone())
+        .unwrap()
+        .into_iter()
+        .find(|field| field.key == "map")
+        .unwrap();
+    let bytes = rebuilt.asset_bytes(accepted.source.id.clone()).unwrap();
+    let validated =
+        daena_core::maps::physical::validate_source(&bytes, &descriptor.value["generation"])
+            .unwrap();
+    assert_eq!(validated.identity, identity);
+    assert_eq!(validated.source.hashes(), original_hashes);
+    let physics = engine_static_derived(
+        &validated.source,
+        daena_physical::planetary::PlanetaryConfiguration::earth_like(),
+    )
+    .unwrap();
+    assert_eq!(physics.hashes, original_hashes);
+    assert_eq!(&physics.view, products.view());
+    assert_eq!(&physics.climate, products.climate());
+    assert_eq!(&physics.hydrology, products.hydrology());
+    assert_eq!(&physics.hazards, products.hazards());
+    assert_eq!(physics.geojson, products.derived_geojson());
+    drop(rebuilt);
+
+    let portable_source = root.join(source_path);
+    let mut edited = std::fs::read(&portable_source).unwrap();
+    let last = edited.len() - 1;
+    edited[last] ^= 1;
+    std::fs::write(&portable_source, edited).unwrap();
+    std::fs::remove_dir_all(root.join(".daena")).unwrap();
+    assert!(ProjectStore::open_directory(&root).is_err());
+    let _ = std::fs::remove_dir_all(root);
 }
 
 #[test]
-fn physical_hydrology_products_expose_current_water_and_renderer_fields() {
-    let settings = daena_physical::GenerationSettings {
-        width: 8,
-        height: 4,
-        radius_metres: daena_physical::DEFAULT_RADIUS_METRES,
-        target_land_fraction_ppm: 300_000,
-    };
-    let mut progress = daena_physical::NoopProgress;
-    let world = daena_physical::generate_world(settings, 831_429, 0, &mut progress).unwrap();
-    let products = physical_hydrology_products(&world.hydrology);
-    assert_eq!(
-        products["derivationVersion"],
-        daena_physical::hydrology::HYDROLOGY_DERIVATION_VERSION
-    );
-    for key in [
-        "waterLevelMm",
-        "lakeLevelMm",
-        "hillshadePpm",
-        "bathymetryMm",
-        "watershedId",
-        "lakeCells",
-        "iceCells",
-        "iceThicknessMm",
-        "islandId",
-    ] {
-        assert_eq!(
-            products[key].as_array().unwrap().len(),
-            settings.width as usize * settings.height as usize
-        );
+#[ignore = "wall-clock: release-only deadline sweep"]
+fn physical_command_cancellation_latency_is_under_budget() {
+    struct DeadlineSink {
+        deadline: Instant,
+        armed: bool,
+        last_phase: daena_physical::ProgressPhase,
     }
-    assert_eq!(products["metrics"]["converged"], true);
-    assert!(products["metrics"]["toleranceM3"].as_u64().unwrap() > 0);
-    assert!(products["metrics"]["watershedCount"].as_u64().unwrap() > 0);
-    assert!(products["metrics"]["islandCount"].as_u64().unwrap() > 0);
-    let geojson: serde_json::Value = serde_json::from_str(&world.derived_geojson).unwrap();
-    assert_eq!(geojson["type"], "FeatureCollection");
-    fn walk(value: &serde_json::Value) {
-        if let Some(pair) = value.as_array() {
-            if pair.len() >= 2 && pair[0].is_number() && pair[1].is_number() {
-                let lon = pair[0].as_f64().unwrap();
-                let lat = pair[1].as_f64().unwrap();
-                assert!((-180.0..=180.0).contains(&lon));
-                assert!((-90.0..=90.0).contains(&lat));
-            } else {
-                for item in pair {
-                    walk(item);
-                }
+
+    impl DeadlineSink {
+        fn new(deadline: Instant) -> Self {
+            Self {
+                deadline,
+                armed: false,
+                last_phase: daena_physical::ProgressPhase::BuildingTectonicStructure,
+            }
+        }
+
+        fn never() -> Self {
+            Self::new(Instant::now() + Duration::from_secs(86_400))
+        }
+
+        fn check(&mut self) {
+            if Instant::now() >= self.deadline {
+                self.armed = true;
             }
         }
     }
-    for feature in geojson["features"].as_array().unwrap() {
-        walk(&feature["geometry"]["coordinates"]);
-    }
-}
 
-#[test]
-fn reopened_physical_hydrology_matches_the_generated_fixture() {
-    let settings = daena_physical::GenerationSettings {
-        width: 8,
-        height: 4,
-        radius_metres: daena_physical::DEFAULT_RADIUS_METRES,
-        target_land_fraction_ppm: 300_000,
-    };
-    let mut progress = daena_physical::NoopProgress;
-    let generated = daena_physical::generate_world(settings, 831_429, 0, &mut progress).unwrap();
-    let generation = serde_json::json!({"settings": {
-        "evolutionPreset": "mature",
-        "historicalForcing": historical_forcing_products(
-            daena_physical::history::HistoricalForcingParameters::default_for(831_429, 0)
-        )
-    }});
-    let (derived_geojson, reopened) = derive_reopened_hydrology(
-        &generated.tectonics,
-        &generation,
-        generated.report.reference_water_inventory_m3,
-    )
-    .unwrap();
-    assert_eq!(derived_geojson, generated.derived_geojson);
-    assert_eq!(reopened, generated.hydrology);
-}
-
-#[test]
-fn reopened_historical_products_preserve_terrain_and_report_water_balance() {
-    let settings = daena_physical::GenerationSettings {
-        width: 8,
-        height: 4,
-        radius_metres: daena_physical::DEFAULT_RADIUS_METRES,
-        target_land_fraction_ppm: 300_000,
-    };
-    let mut progress = daena_physical::NoopProgress;
-    let generated = daena_physical::generate_world(settings, 831_429, 0, &mut progress).unwrap();
-    let before = generated.tectonics.physical_field();
-    let parameters = daena_physical::history::HistoricalForcingParameters::default_for(831_429, 0);
-    let generation = serde_json::json!({
-        "id": daena_core::maps::PHYSICAL_GENERATOR_ID,
-        "version": daena_core::maps::PHYSICAL_GENERATOR_VERSION,
-        "seed": 831_429,
-        "retryIndex": 0,
-        "settings": {
-            "width": settings.width,
-            "height": settings.height,
-            "radiusMetres": settings.radius_metres,
-            "targetLandFractionPpm": settings.target_land_fraction_ppm,
-            "referenceWaterInventoryM3": generated.report.reference_water_inventory_m3,
-            "plateCount": generated.tectonics.settings.plate_count,
-            "continentalPlateCount": generated.tectonics.settings.continental_plate_count,
-            "tectonicActivityPpm": generated.tectonics.settings.tectonic_activity_ppm,
-            "islandActivityPpm": generated.tectonics.settings.island_activity_ppm,
-            "evolutionPreset": "mature",
-            "historicalForcing": historical_forcing_products(parameters)
+    impl daena_physical::ProgressSink for DeadlineSink {
+        fn report(
+            &mut self,
+            phase: daena_physical::ProgressPhase,
+            _completed: u32,
+            _total: u32,
+        ) -> Result<(), daena_physical::PhysicalError> {
+            self.last_phase = phase;
+            self.check();
+            Ok(())
         }
-    });
-    let mut history_progress = daena_physical::NoopProgress;
-    let (historical, persisted, geojson) = derive_reopened_historical(
-        &generated.tectonics,
-        &generation,
-        generated.report.reference_water_inventory_m3,
-        parameters.period_years() / 4,
-        &mut history_progress,
-    )
-    .unwrap();
-    assert_eq!(persisted, parameters);
-    assert!(!geojson.is_empty());
-    assert_eq!(generated.tectonics.physical_field(), before);
-    assert!(historical.hydrology.metrics.converged);
-    assert!(historical.metrics.balance_error_m3 <= historical.hydrology.metrics.tolerance_m3);
-    let source = daena_physical::tectonics::encode_source_v2(&generated.tectonics).unwrap();
-    let source_hash = format!("sha256:{:x}", Sha256::digest(&source));
-    let physical_identity = daena_core::maps::physical::validate_source(&source, &generation)
-        .unwrap()
-        .identity;
-    let cache_key = historical_cache_key(
-        &physical_identity,
-        persisted,
-        historical.metrics.normalized_epoch,
+
+        fn check_cancelled(&self) -> Result<(), daena_physical::PhysicalError> {
+            if self.armed || Instant::now() >= self.deadline {
+                Err(daena_physical::PhysicalError::Cancelled)
+            } else {
+                Ok(())
+            }
+        }
+    }
+
+    fn settings(resolution: u32) -> daena_physical::engine::Settings {
+        daena_physical::engine::Settings::from_parts(
+            7,
+            daena_physical::engine::WorldPreset::Earthlike,
+            resolution,
+            daena_physical::DEFAULT_RADIUS_METRES,
+            290_000,
+            daena_physical::planetary::PlanetaryConfiguration::earth_like(),
+        )
+    }
+
+    fn sweep(resolution: u32, step_ms: u64) -> (Duration, Duration, u64, String) {
+        let settings = settings(resolution);
+        let started = Instant::now();
+        let full = daena_physical::engine::generate(settings, &mut DeadlineSink::never())
+            .expect("uncancelled generation succeeds");
+        let total = started.elapsed();
+        drop(full);
+        let mut worst = Duration::ZERO;
+        let mut worst_at_ms = 0;
+        let mut worst_phase = String::from("none");
+        let mut deadline_ms = 50;
+        while Duration::from_millis(deadline_ms) < total {
+            let started = Instant::now();
+            let mut sink = DeadlineSink::new(started + Duration::from_millis(deadline_ms));
+            let result = daena_physical::engine::generate(settings, &mut sink);
+            let elapsed = started.elapsed();
+            if matches!(result, Err(daena_physical::PhysicalError::Cancelled)) {
+                let late = elapsed.saturating_sub(Duration::from_millis(deadline_ms));
+                if late > worst {
+                    worst = late;
+                    worst_at_ms = deadline_ms;
+                    worst_phase = sink.last_phase.label().into();
+                }
+            }
+            deadline_ms += step_ms;
+        }
+        (total, worst, worst_at_ms, worst_phase)
+    }
+
+    let (total_512, worst_512, at_512, phase_512) = sweep(512, 50);
+    let (total_1024, worst_1024, at_1024, phase_1024) = sweep(1024, 50);
+    let report = format!(
+        "n=512 full {:?} worst late {:?} at {} ms ({})\nn=1024 full {:?} worst late {:?} at {} ms ({})",
+        total_512, worst_512, at_512, phase_512,
+        total_1024, worst_1024, at_1024, phase_1024
     );
-    let response = historical_response(
-        &generated.tectonics,
-        &source_hash,
-        &physical_identity,
-        cache_key,
-        historical.metrics.epoch_offset_years,
-        historical.metrics.normalized_epoch,
-        &historical,
-        persisted,
-        geojson.clone(),
-    );
-    assert_eq!(response["derivedHashes"]["canonicalSource"], source_hash);
-    assert_eq!(response["derivedHashes"]["tectonics"], source_hash);
-    assert_eq!(
-        response["hazards"]["derivationVersion"],
-        daena_physical::hazards::HAZARD_DERIVATION_VERSION
-    );
-    assert_eq!(response["hazards"]["model"], "relative-generated-v1");
-    let cache_key = response["cacheKey"].as_str().unwrap();
-    assert!(cache_key.contains(&physical_identity));
-    assert!(cache_key.contains(&format!("epoch:{}", historical.metrics.normalized_epoch)));
-    assert_eq!(response["chronology"]["contractVersion"], 1);
-    assert_eq!(response["chronology"]["kind"], "physical-offset-years");
-    assert_eq!(response["chronology"]["reference"], "accepted-source");
-    assert_eq!(
-        response["derivedHashes"]["geography"]
-            .as_str()
-            .unwrap()
-            .len(),
-        71
-    );
-    let repeated = historical_response(
-        &generated.tectonics,
-        response["sourceHash"].as_str().unwrap(),
-        response["physicalIdentity"].as_str().unwrap(),
-        response["cacheKey"].as_str().unwrap().to_string(),
-        historical.metrics.epoch_offset_years,
-        historical.metrics.normalized_epoch,
-        &historical,
-        persisted,
-        geojson,
-    );
-    assert_eq!(response["derivedHashes"], repeated["derivedHashes"]);
-    let mut cold_progress = daena_physical::NoopProgress;
-    let (cold, cold_parameters, cold_geojson) = derive_reopened_historical(
-        &generated.tectonics,
-        &generation,
-        generated.report.reference_water_inventory_m3,
-        -persisted.period_years() / 4,
-        &mut cold_progress,
-    )
-    .unwrap();
-    let cold_response = historical_response(
-        &generated.tectonics,
-        &source_hash,
-        &physical_identity,
-        historical_cache_key(
-            &physical_identity,
-            cold_parameters,
-            cold.metrics.normalized_epoch,
-        ),
-        cold.metrics.epoch_offset_years,
-        cold.metrics.normalized_epoch,
-        &cold,
-        cold_parameters,
-        cold_geojson,
-    );
-    assert_eq!(
-        response["derivedHashes"]["finalElevation"],
-        cold_response["derivedHashes"]["finalElevation"]
-    );
-    assert_eq!(
-        response["derivedHashes"]["tectonics"],
-        cold_response["derivedHashes"]["tectonics"]
+    println!("{report}");
+    assert!(
+        worst_512.as_millis() < daena_physical::CANCELLATION_LATENCY_BUDGET_MS,
+        "n=512 cancellation was {worst_512:?} late at {at_512} ms ({phase_512})"
     );
     assert!(
-        cold_response["history"]["landIceM3"].as_u64().unwrap()
-            > response["history"]["landIceM3"].as_u64().unwrap()
+        worst_1024.as_millis() < daena_physical::CANCELLATION_LATENCY_BUDGET_MS,
+        "n=1024 cancellation was {worst_1024:?} late at {at_1024} ms ({phase_1024})"
     );
 }
 
@@ -446,27 +597,129 @@ fn watcher_filters_runtime_and_editor_paths_without_reconciliation() {
 }
 
 #[test]
-fn watcher_startup_snapshot_distinguishes_initial_state_from_external_changes() {
+fn startup_checkpoint_keeps_external_conflicts_reviewable() {
     let root =
-        std::env::temp_dir().join(format!("daena-watcher-snapshot-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(root.join("entities")).unwrap();
-    std::fs::write(root.join("project.json"), b"initial").unwrap();
+        std::env::temp_dir().join(format!("daena-startup-conflict-{}", uuid::Uuid::new_v4()));
+    let shared = new_shared_core();
+    let session = current_session(&shared).unwrap();
+    let id = {
+        let mut core = session.core.lock().unwrap();
+        core.open_directory(trusted_shell(), &root).unwrap();
+        let store = core.project(trusted_shell()).unwrap();
+        let id = store
+            .create_entity(CreateEntity {
+                name: "Review".into(),
+                entity_type: None,
+            })
+            .unwrap()
+            .id;
+        store
+            .save_document(SaveDocument {
+                entity_id: id.clone(),
+                body: "Local".into(),
+                format: None,
+            })
+            .unwrap();
+        store.flush_checkpoint("baseline").unwrap();
+        id
+    };
+    let path = root.join(format!("entities/{id}/document.md"));
+    std::fs::write(&path, "External\n").unwrap();
+    tauri::async_runtime::block_on(startup_checkpoint(shared.clone())).unwrap();
+    assert_eq!(current_info(&shared).unwrap().unwrap().sync.state, "failed");
+    let mut core = session.core.lock().unwrap();
+    let project = core.project_mut(trusted_shell()).unwrap();
+    let review = project.review_checkpoint().unwrap();
+    let json = serde_json::to_value(&review).unwrap();
+    assert_eq!(json["differences"][0]["external"], "External\n");
+    project
+        .resolve_checkpoint(&review.token, daena_core::CheckpointChoice::Local)
+        .unwrap();
+    assert_eq!(std::fs::read_to_string(path).unwrap(), "Local\n");
+    assert_eq!(project.sync_summary().unwrap().state, "clean");
+    drop(core);
+    drop(session);
+    drop(shared);
+    std::fs::remove_dir_all(root).unwrap();
+}
 
-    let snapshot = portable_tree_snapshot(&root).unwrap();
-    assert_eq!(
-        portable_path_fingerprint(&root, "project.json").unwrap(),
-        snapshot.get("project.json").cloned()
-    );
+#[test]
+fn watcher_defers_changes_until_export_settles() {
+    let root = std::env::temp_dir().join(format!("daena-watcher-{}", uuid::Uuid::new_v4()));
+    let store = ProjectStore::open_directory(&root).unwrap();
+    let mut pending = PendingChanges::default();
+    pending.paths.insert("project.json".into());
+    assert!(check_pending_paths(&root, &mut pending, true).is_none());
+    assert!(!pending.paths.is_empty());
+    assert!(check_pending_paths(&root, &mut pending, false).is_none());
+    assert!(pending.paths.is_empty());
+    std::fs::write(root.join("assets/files/foreign"), b"external").unwrap();
+    pending.paths.insert("assets/files/foreign".into());
+    assert!(check_pending_paths(&root, &mut pending, true).is_none());
+    assert!(check_pending_paths(&root, &mut pending, false)
+        .unwrap()
+        .contains("assets/files/foreign"));
+    assert!(pending.paths.is_empty());
+    drop(store);
+    std::fs::remove_dir_all(root).unwrap();
+}
 
-    std::fs::write(root.join("project.json"), b"external").unwrap();
-    assert_ne!(
-        portable_path_fingerprint(&root, "project.json").unwrap(),
-        snapshot.get("project.json").cloned()
+#[test]
+fn watcher_rechecks_a_stale_clean_hint_before_consuming_paths() {
+    let root = std::env::temp_dir().join(format!("daena-watcher-{}", uuid::Uuid::new_v4()));
+    let store = ProjectStore::open_directory(&root).unwrap();
+    let stale_pending = store.sync_summary().unwrap().state == "pending";
+    let mut pending = PendingChanges::default();
+    pending.paths.insert("checkpoint.json".into());
+    store
+        .create_entity(CreateEntity {
+            name: "Chapter".into(),
+            entity_type: None,
+        })
+        .unwrap();
+    assert!(check_pending_paths(&root, &mut pending, stale_pending).is_none());
+    assert!(
+        !pending.paths.is_empty(),
+        "do not consume events during publication"
     );
-    assert_eq!(
-        portable_path_fingerprint(&root, "entities/new/entity.json").unwrap(),
-        None
-    );
+    store.flush_checkpoint("watcher catch up").unwrap();
+    assert!(check_pending_paths(&root, &mut pending, false).is_none());
+    assert!(pending.paths.is_empty());
+    drop(store);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn watcher_confirms_matching_publication_before_interrupting_editors() {
+    let root = std::env::temp_dir().join(format!("daena-watch-confirm-{}", uuid::Uuid::new_v4()));
+    let store = ProjectStore::open_directory(&root).unwrap();
+    store.flush_checkpoint("start").unwrap();
+    let path = root.join("project.json");
+    let original = std::fs::read(&path).unwrap();
+    let mut pending = PendingChanges::default();
+    let mut confirmation = None;
+    let now = std::time::Instant::now();
+    // Model the visible gap during replacement, including a transient open failure.
+    for restored in [true, false] {
+        std::fs::remove_file(&path).unwrap();
+        pending.paths.insert("project.json".into());
+        assert!(
+            settled_external_change(&mut confirmation, now, &root, &mut pending, false).is_none()
+        );
+        if restored {
+            std::fs::write(&path, &original).unwrap();
+        }
+        let event = settled_external_change(
+            &mut confirmation,
+            now + std::time::Duration::from_secs(1),
+            &root,
+            &mut pending,
+            false,
+        );
+        assert_eq!(event.is_some(), !restored);
+        assert!(pending.paths.is_empty());
+    }
+    drop(store);
     std::fs::remove_dir_all(root).unwrap();
 }
 
@@ -482,10 +735,23 @@ fn watcher_accepts_the_app_owned_checkpoint_but_flags_external_edits() {
         })
         .unwrap();
     project.flush_checkpoint("watcher test").unwrap();
-    assert!(portable_checkpoint_is_current(&root));
+    let mut pending = PendingChanges::default();
+    pending.paths.insert("checkpoint.json".into());
+    assert!(check_pending_paths(&root, &mut pending, false).is_none());
+    pending.paths.insert("project.json".into());
+    assert!(check_pending_paths(&root, &mut pending, false).is_none());
 
     std::fs::write(root.join("project.json"), b"external edit").unwrap();
-    assert!(!portable_checkpoint_is_current(&root));
+    pending.paths.insert("project.json".into());
+    assert!(check_pending_paths(&root, &mut pending, false).is_some());
+
+    // An overflow while an export is pending must still detect the missed file.
+    pending.extend((0..300).map(|i| format!("entities/{i}")).collect());
+    assert!(pending.rescan);
+    assert_eq!(pending.paths.len(), 1);
+    assert!(check_pending_paths(&root, &mut pending, true).is_none());
+    assert!(check_pending_paths(&root, &mut pending, false).is_some());
+    assert!(!pending.rescan);
 
     drop(project);
     std::fs::remove_dir_all(root).unwrap();
@@ -577,7 +843,9 @@ fn ai_test_context(runtime: ai::SharedAiRuntime) -> AiBrokerContext {
                 adapter: "openai-compatible".into(),
                 endpoint: "http://127.0.0.1:1234/v1".into(),
                 model: "test".into(),
+                context_window: 0,
                 embedding_model: String::new(),
+                automatic_index: false,
                 capabilities: vec!["text.generate".into()],
             },
         );
@@ -628,6 +896,7 @@ impl ai::AiProvider for HoldUntilCancelled {
         for _ in 0..3_000 {
             if cancelled.load(std::sync::atomic::Ordering::Relaxed) {
                 return vec![ai::AiStreamEvent {
+                    evidence: None,
                     sequence: 0,
                     request_id: request.request_id,
                     phase: "cancelled".into(),
@@ -639,6 +908,7 @@ impl ai::AiProvider for HoldUntilCancelled {
             std::thread::sleep(Duration::from_millis(2));
         }
         vec![ai::AiStreamEvent {
+            evidence: None,
             sequence: 0,
             request_id: request.request_id,
             phase: "completed".into(),
@@ -660,6 +930,7 @@ impl ai::AiProvider for CancellationProvider {
         for _ in 0..100 {
             if cancelled.load(std::sync::atomic::Ordering::Relaxed) {
                 return vec![ai::AiStreamEvent {
+                    evidence: None,
                     sequence: 0,
                     request_id: request.request_id,
                     phase: "cancelled".into(),
@@ -671,6 +942,7 @@ impl ai::AiProvider for CancellationProvider {
             std::thread::sleep(Duration::from_millis(1));
         }
         vec![ai::AiStreamEvent {
+            evidence: None,
             sequence: 0,
             request_id: request.request_id.clone(),
             phase: "completed".into(),
@@ -690,6 +962,7 @@ impl ai::AiProvider for OversizedProvider {
         _cancelled: Arc<std::sync::atomic::AtomicBool>,
     ) -> Vec<ai::AiStreamEvent> {
         vec![ai::AiStreamEvent {
+            evidence: None,
             sequence: 0,
             request_id: request.request_id,
             phase: "completed".into(),
@@ -1088,7 +1361,11 @@ fn related_retrieval_supports_two_hops_and_preserves_relationship_context() {
     let caller = daena_ai::AiCaller::authorized_plugin(
         "daena.lore",
         "project",
-        vec!["document.read".into(), "relationship.read".into()],
+        vec![
+            "document.read".into(),
+            "relationship.read".into(),
+            "entity.read".into(),
+        ],
         vec!["project:project".into()],
         1,
         "two-hop-query",
@@ -1109,6 +1386,19 @@ fn related_retrieval_supports_two_hops_and_preserves_relationship_context() {
     assert!(citations
         .iter()
         .any(|citation| citation.source_kind == "relationship"));
+
+    let mut restricted = caller;
+    restricted.capabilities.retain(|c| c != "entity.read");
+    let (context, citations) = ai::build_retrieval_context(&project, &restricted, &policy).unwrap();
+    assert!(context.contains("--lives_in-->"));
+    for name in ["John", "City A", "Country B"] {
+        assert!(!context.contains(name));
+        assert!(citations.iter().all(|citation| !citation
+            .summary
+            .as_deref()
+            .unwrap_or_default()
+            .contains(name)));
+    }
 }
 
 #[test]
@@ -1167,7 +1457,11 @@ fn relationship_citations_use_metadata_labels_without_removing_raw_context() {
     let caller = daena_ai::AiCaller::authorized_plugin(
         "daena.lore",
         "project",
-        vec!["document.read".into(), "relationship.read".into()],
+        vec![
+            "document.read".into(),
+            "relationship.read".into(),
+            "entity.read".into(),
+        ],
         vec!["project:project".into()],
         1,
         "relationship-citation-summary",
@@ -1379,6 +1673,23 @@ fn broker_writing_rewrite_policy_passes_the_capability_checks_and_cites_related_
         "completed"
     );
     let output = ai::ai_request_result(&runtime, request_id).unwrap();
+    let events = dispatch_host_rpc(
+        &plugins,
+        "daena.lore",
+        "project",
+        "ai.request.poll",
+        serde_json::json!({"requestId":request_id}),
+        ai_test_context(runtime.clone()),
+    )
+    .unwrap();
+    let evidence = &events.as_array().unwrap().last().unwrap()["evidence"];
+    assert_eq!(evidence["lexicalFallback"], true);
+    assert_eq!(evidence["hybrid"], false);
+    assert!(evidence["excerpts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|v| v == "The harbour freezes every winter."));
     assert!(output.contains("The sea was cold."), "{output}");
     assert!(output.contains("[RETRIEVED_CONTEXT]"), "{output}");
     assert!(
@@ -1464,6 +1775,7 @@ fn broker_structured_retrieval_passes_context_to_provider() {
         ai_test_context(runtime),
     )
     .unwrap();
+    assert!(result["summary"].as_str().unwrap().contains("subject"));
     assert!(result["summary"]
         .as_str()
         .unwrap()
@@ -1660,6 +1972,97 @@ fn bundled_workspace_manifests_do_not_declare_duplicate_sidebar_views() {
             "{plugin_id} must use host-owned workspace navigation"
         );
     }
+}
+
+#[test]
+fn new_project_defaults_follow_bundled_manifests() {
+    let root =
+        std::env::temp_dir().join(format!("daena-manifest-defaults-{}", uuid::Uuid::new_v4()));
+    let mut base: serde_json::Value = serde_json::from_str(include_str!(
+        "../../packages/modules/language/manifest.json"
+    ))
+    .unwrap();
+    base.as_object_mut()
+        .unwrap()
+        .remove("enabledForNewProjects");
+    base.as_object_mut().unwrap().remove("enabledByDefault");
+    for (disabled_by, expected) in [
+        (Some("enabledForNewProjects"), false),
+        (Some("enabledByDefault"), false),
+        (None, true),
+    ] {
+        let mut manifest = base.clone();
+        if let Some(key) = disabled_by {
+            manifest[key] = false.into();
+        }
+        let mut host = PluginHost::new();
+        host.register_bundled_json(&manifest.to_string()).unwrap();
+        let mut core = CoreService::new();
+        open_project_directory(&mut core, &host, &root).unwrap();
+        let project = core.project(trusted_shell()).unwrap();
+        assert_eq!(
+            project.module_states().unwrap().is_empty(),
+            disabled_by != Some("enabledForNewProjects")
+        );
+        sync_project_usage(project, &mut host).unwrap();
+        assert_eq!(
+            project.is_module_enabled("daena.language").unwrap(),
+            expected
+        );
+        drop(core);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+}
+
+#[test]
+fn bundled_module_defaults_apply_only_to_new_projects() {
+    let root = std::env::temp_dir().join(format!("daena-defaults-{}", uuid::Uuid::new_v4()));
+    let open = |expected_maps: bool, change: Option<bool>| {
+        let core = new_shared_core();
+        let host = bundled_plugin_host(core.clone()).unwrap();
+        let session = current_session(&core).unwrap();
+        let info = open_project_directory(&mut session.core.lock().unwrap(), &host, &root).unwrap();
+        let plugins = Arc::new(Mutex::new(host));
+        tauri::async_runtime::block_on(sync_project_usage_and_wait(core.clone(), plugins.clone()))
+            .unwrap();
+        let service = session.core.lock().unwrap();
+        let project = service.project(trusted_shell()).unwrap();
+        assert_eq!(
+            project.is_module_enabled("daena.maps").unwrap(),
+            expected_maps
+        );
+        assert_eq!(
+            !plugins
+                .lock()
+                .unwrap()
+                .declarations
+                .views(&info.root, "daena.maps")
+                .is_empty(),
+            expected_maps
+        );
+        if let Some(enabled) = change {
+            project
+                .set_module_enabled("daena.maps".into(), enabled)
+                .unwrap();
+        }
+        project.flush_checkpoint("verify module defaults").unwrap();
+    };
+    open(true, Some(false));
+    open(false, None);
+    std::fs::remove_dir_all(root.join(".daena")).unwrap();
+    open(false, Some(true));
+    open(true, None);
+    std::fs::remove_dir_all(&root).unwrap();
+
+    // A portable project predating Maps has no saved choice for it.
+    std::fs::create_dir(&root).unwrap();
+    daena_core::write_json(
+        &root.join("project.json"),
+        &daena_core::ProjectManifest::new("Older"),
+    )
+    .unwrap();
+    open(false, None);
+    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
@@ -1968,6 +2371,265 @@ fn host_message_script_serialises_message_and_bounds_size() {
 }
 
 #[test]
+fn embedded_mount_key_changes_with_every_mount_param() {
+    let key = |view: Option<&str>,
+               map: Option<&str>,
+               link: Option<&str>,
+               entity: Option<&str>,
+               state: Option<&str>| {
+        embedded_mount_key("daena.writing", view, map, link, entity, state)
+    };
+    let base = key(Some("editor"), None, None, Some("e1"), Some("{}"));
+    assert_eq!(
+        base,
+        key(Some("editor"), None, None, Some("e1"), Some("{}"))
+    );
+    // A different entity (or any other param) must recreate.
+    assert_ne!(
+        base,
+        key(Some("editor"), None, None, Some("e2"), Some("{}"))
+    );
+    assert_ne!(base, key(Some("other"), None, None, Some("e1"), Some("{}")));
+    assert_ne!(
+        base,
+        key(Some("editor"), Some("m"), None, Some("e1"), Some("{}"))
+    );
+    assert_ne!(
+        base,
+        key(Some("editor"), None, Some("l"), Some("e1"), Some("{}"))
+    );
+    assert_ne!(
+        base,
+        key(Some("editor"), None, None, Some("e1"), Some("{\"pane\":1}"))
+    );
+    assert_ne!(
+        base,
+        embedded_mount_key(
+            "daena.language",
+            Some("editor"),
+            None,
+            None,
+            Some("e1"),
+            Some("{}")
+        )
+    );
+    // Unambiguous: None is not an empty string, and values cannot run together.
+    assert_ne!(
+        key(None, None, None, None, None),
+        key(Some(""), None, None, None, None)
+    );
+    assert_ne!(
+        key(Some("a"), Some("b"), None, None, None),
+        key(Some("ab"), None, None, None, None)
+    );
+    assert_ne!(
+        key(None, Some("a"), None, Some("b"), None),
+        key(None, Some("a\",\"b"), None, None, None)
+    );
+}
+
+#[test]
+fn mount_reuses_only_a_live_label_with_the_same_mount_key() {
+    let key = embedded_mount_key(
+        "daena.writing",
+        Some("editor"),
+        None,
+        None,
+        Some("e1"),
+        None,
+    );
+    let other = embedded_mount_key(
+        "daena.writing",
+        Some("editor"),
+        None,
+        None,
+        Some("e2"),
+        None,
+    );
+    assert!(mount_should_reuse(true, Some(&key), &key));
+    // Different entity: recreate.
+    assert!(!mount_should_reuse(true, Some(&key), &other));
+    // No stored state for the label (not mounted, or state unknown): recreate.
+    assert!(!mount_should_reuse(true, None, &key));
+    assert!(!mount_should_reuse(true, Some(""), &key));
+    // The caller did not ask for reuse: always recreate.
+    assert!(!mount_should_reuse(false, Some(&key), &key));
+}
+
+#[test]
+fn mount_retain_list_becomes_labels_and_rejects_bad_instances() {
+    let a = "4f2a9c1b-1111-4222-8333-444444444444";
+    let b = "4f2a9c1b-1111-4222-8333-555555555555";
+    let refs = vec![
+        WebviewInstanceRef {
+            plugin_id: "daena.writing".into(),
+            instance_id: a.into(),
+        },
+        WebviewInstanceRef {
+            plugin_id: "daena.writing".into(),
+            instance_id: b.into(),
+        },
+    ];
+    let labels = retain_labels(&refs).unwrap();
+    assert_eq!(
+        labels,
+        BTreeSet::from([
+            plugin_instance_label("daena.writing", a).unwrap(),
+            plugin_instance_label("daena.writing", b).unwrap(),
+        ])
+    );
+    assert!(retain_labels(&[]).unwrap().is_empty());
+
+    // A bad instance id fails the whole list; it is never skipped.
+    for bad in ["", "NOT-HEX", "a:b", "../x", &"a".repeat(65)] {
+        let mut with_bad = refs.clone();
+        with_bad.push(WebviewInstanceRef {
+            plugin_id: "daena.writing".into(),
+            instance_id: bad.into(),
+        });
+        assert!(retain_labels(&with_bad).is_err(), "instance {bad:?}");
+    }
+    let bad_plugin = vec![WebviewInstanceRef {
+        plugin_id: "Daena Writing".into(),
+        instance_id: a.into(),
+    }];
+    assert!(retain_labels(&bad_plugin).is_err());
+    let five: Vec<_> = (0..5)
+        .map(|_| WebviewInstanceRef {
+            plugin_id: "daena.writing".into(),
+            instance_id: uuid::Uuid::new_v4().to_string(),
+        })
+        .collect();
+    let already_present = plugin_instance_label("daena.writing", &five[0].instance_id).unwrap();
+    let extra = plugin_instance_label("daena.lore", a).unwrap();
+    assert_eq!(mount_retention(&five, &already_present).unwrap().len(), 5);
+    assert!(mount_retention(&five, &extra).is_err());
+}
+
+#[test]
+fn embedded_focus_belongs_to_one_visible_document() {
+    let child = || EmbeddedPluginWebviewState {
+        bounds: PluginWebviewBounds {
+            x: 0.,
+            y: 0.,
+            width: 1.,
+            height: 1.,
+            viewport_width: 1.,
+            viewport_height: 1.,
+        },
+        ready: true,
+        hidden: false,
+        mount_key: String::new(),
+        focused: false,
+        focus_after: 0,
+        responder_at: 0,
+        focus_token: uuid::Uuid::new_v4(),
+    };
+    let mut states = BTreeMap::from([("a".to_string(), child()), ("b".to_string(), child())]);
+    let a = states["a"].focus_token;
+    let b = states["b"].focus_token;
+    let mut report = |label: &str, token, value| {
+        record_embedded_focus(
+            &mut states,
+            label,
+            format!("{token}:100:{value}").as_bytes(),
+        )
+    };
+    use EmbeddedFocusEvent::*;
+    assert_eq!(report("a", a, "focus"), Some((Focus, 100)));
+    assert_eq!(report("b", a, "pointerdown"), None);
+    assert_eq!(report("b", b, "click"), None);
+    assert_eq!(report("b", b, "pointerdown"), Some((PointerDown, 100)));
+    assert_eq!(serde_json::to_value(PointerDown).unwrap(), "pointerdown");
+    assert_eq!(report("a", a, "blur"), None);
+    assert_eq!(
+        record_embedded_focus(&mut states, "a", format!("{a}:101:blur").as_bytes()),
+        Some((Blur, 101))
+    );
+    assert!(!states["a"].focused);
+    assert!(states["b"].focused);
+    record_group_focus(&mut states, "a", 110, 115);
+    assert_eq!(
+        record_embedded_focus(&mut states, "b", format!("{b}:109:focus").as_bytes()),
+        None
+    );
+    assert_eq!(
+        record_embedded_focus(&mut states, "a", format!("{a}:110:blur").as_bytes()),
+        None
+    );
+    assert!(states["a"].focused);
+    assert!(!states["b"].focused);
+    assert_eq!(
+        record_embedded_focus(&mut states, "b", format!("{b}:112:focus").as_bytes()),
+        None
+    );
+    // A genuine click between dispatch and completion must still win.
+    assert_eq!(
+        record_embedded_focus(&mut states, "b", format!("{b}:113:pointerdown").as_bytes()),
+        Some((PointerDown, 113))
+    );
+    assert!(!group_focus_current(&states, 110));
+    record_group_focus(&mut states, "a", 110, 116);
+    assert!(states["b"].focused);
+    assert!(group_focus_current(&states, 120));
+    record_group_focus(&mut states, "main", 120, 120);
+    assert_eq!(
+        record_embedded_focus(&mut states, "a", format!("{a}:119:pointerdown").as_bytes()),
+        None
+    );
+    assert!(states.values().all(|state| !state.focused));
+    assert_eq!(
+        record_embedded_focus(&mut states, "b", format!("{b}:121:pointerdown").as_bytes()),
+        Some((PointerDown, 121))
+    );
+    states.get_mut("a").unwrap().hidden = true;
+    assert_eq!(
+        record_embedded_focus(&mut states, "a", format!("{a}:122:pointerdown").as_bytes()),
+        None
+    );
+    assert!(states["b"].focused);
+}
+
+#[test]
+fn mount_closes_every_embedded_label_that_is_not_retained() {
+    let a = plugin_instance_label("daena.writing", "4f2a9c1b-1111-4222-8333-444444444444").unwrap();
+    let b = plugin_instance_label("daena.writing", "4f2a9c1b-1111-4222-8333-555555555555").unwrap();
+    let c = plugin_instance_label("daena.writing", "4f2a9c1b-1111-4222-8333-666666666666").unwrap();
+    let lore = plugin_instance_label("daena.lore", "4f2a9c1b-1111-4222-8333-444444444444").unwrap();
+    let external = plugin_window_label("daena.maps");
+    let existing = vec![
+        ("main".to_string(), false),
+        (a.clone(), false),
+        (b.clone(), false),
+        (c.clone(), false),
+        (lore.clone(), false),
+        (external.clone(), true),
+    ];
+
+    // Nothing retained: all embedded labels but the mounting one close.
+    let mut closed = embedded_labels_to_close(&existing, &a, &BTreeSet::new());
+    closed.sort();
+    let mut expected = vec![b.clone(), c.clone(), lore.clone()];
+    expected.sort();
+    assert_eq!(closed, expected);
+
+    // Retained labels survive; the rest close.
+    let retained = BTreeSet::from([b.clone(), c.clone()]);
+    assert_eq!(
+        embedded_labels_to_close(&existing, &a, &retained),
+        vec![lore.clone()]
+    );
+
+    // The mounting label is never closed, even when it is not retained, and
+    // `main` and an external bare window are never closed.
+    let closed = embedded_labels_to_close(&existing, &lore, &retained);
+    assert_eq!(closed, vec![a.clone()]);
+    assert!(!closed.contains(&"main".to_string()));
+    assert!(!closed.contains(&external));
+    assert!(!closed.contains(&lore));
+}
+
+#[test]
 fn plugin_state_events_forward_only_for_their_owner() {
     // The owning publisher forwards its own state to the matching shell event.
     assert_eq!(
@@ -2047,7 +2709,63 @@ fn plugin_state_events_forward_only_for_their_owner() {
 }
 
 #[test]
-fn shell_shortcut_payload_keeps_only_known_tab_ids() {
+fn graph_open_requires_lore_and_uses_the_sending_instance() {
+    let instance = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+    let label = plugin_instance_label("daena.lore", instance).unwrap();
+    let publish =
+        |payload| serde_json::json!({"type":"daena.lore/open-entity@1", "payload":payload});
+    let event = publish(serde_json::json!({
+        "entityId":"person-1", "newTab":true, "pluginId":"daena.timeline", "instanceId":"spoofed"
+    }));
+    assert_eq!(
+        forwarded_shell_event("daena.lore", &event, &label),
+        Some((
+            "lore-open-entity",
+            serde_json::json!({
+                "pluginId":"daena.lore","instanceId":instance,"entityId":"person-1"
+            })
+        ))
+    );
+    assert!(forwarded_shell_event("daena.timeline", &event, &label).is_none());
+    let (_, bare) =
+        forwarded_shell_event("daena.lore", &event, &plugin_window_label("daena.lore")).unwrap();
+    assert!(bare["instanceId"].is_null());
+    for payload in [
+        serde_json::json!({"entityId":"entry"}),
+        serde_json::json!({"entityId":"entry","newTab":false}),
+        serde_json::json!({"entityId":" ","newTab":true}),
+        serde_json::json!({"entityId":"x".repeat(129),"newTab":true}),
+        serde_json::json!({"entityId":1,"newTab":true}),
+    ] {
+        assert!(forwarded_shell_event("daena.lore", &publish(payload), &label).is_none());
+    }
+}
+
+#[test]
+fn shell_shortcut_payload_keeps_only_known_tab_and_history_ids() {
+    for plugin in ["daena.lore", "daena.timeline"] {
+        let instance = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+        let origin = plugin_instance_label(plugin, instance).unwrap();
+        for shortcut in ["history-back", "history-forward"] {
+            let event = serde_json::json!({
+                "type": format!("{plugin}/shortcut@1"),
+                "payload": {"shortcut": shortcut, "instanceId": "spoofed"}
+            });
+            assert_eq!(
+                forwarded_shell_event(plugin, &event, &origin),
+                Some((
+                    "shell-shortcut",
+                    serde_json::json!({
+                        "shortcut": shortcut, "pluginId": plugin, "instanceId": instance,
+                    })
+                ))
+            );
+        }
+    }
+    assert_eq!(
+        shell_shortcut_id(&serde_json::json!({"shortcut": "quick-open"})),
+        None
+    );
     assert_eq!(
         shell_shortcut_id(&serde_json::json!({"shortcut": "tab-next"})),
         Some("tab-next")
@@ -2104,7 +2822,25 @@ fn forwarded_instance_id_comes_from_the_label_not_the_payload() {
     )
     .unwrap();
     assert_eq!(shortcut_event, "shell-shortcut");
-    assert_eq!(shortcut_body, "tab-next");
+    assert_eq!(
+        shortcut_body,
+        serde_json::json!({
+            "shortcut": "tab-next","pluginId": "daena.lore","instanceId": lore_instance,
+        })
+    );
+    let (_, bare_shortcut) = forwarded_shell_event(
+        "daena.timeline",
+        &serde_json::json!({
+            "type":"daena.timeline/shortcut@1",
+            "payload":{"shortcut":"tab-close","pluginId":"daena.writing","instanceId":lore_instance}
+        }),
+        &plugin_window_label("daena.timeline"),
+    )
+    .unwrap();
+    assert_eq!(
+        bare_shortcut,
+        serde_json::json!({"shortcut":"tab-close","pluginId":"daena.timeline","instanceId":null})
+    );
 
     let (language_event, language_body) = forwarded_shell_event(
         "daena.language",
@@ -2162,7 +2898,7 @@ fn foreign_instance_label_cannot_read_another_plugins_protocol() {
         .body(Vec::new())
         .unwrap();
     let respond = |label: &str| {
-        plugin_protocol_response(&label, &request, &core, &plugins, &transfers, &ai_runtime)
+        plugin_protocol_response(label, &request, &core, &plugins, &transfers, &ai_runtime)
     };
     let lore = plugin_instance_label("daena.lore", "4f2a9c1b-1111-4222-8333-444444444444").unwrap();
     assert_eq!(respond(&lore).status(), 403);
@@ -3045,6 +3781,123 @@ impl LanguageBridge {
 }
 
 #[test]
+fn language_entry_save_racing_first_writes_never_mix_versions() {
+    let root = std::env::temp_dir().join(format!("daena-entry-race-{}", uuid::Uuid::new_v4()));
+    let bridge = LanguageBridge::open(&root);
+    let session = bridge.bootstrap(&current_info(&bridge.core).unwrap().unwrap().root);
+    let id = create_upload_target(&bridge.core, "Original");
+    let revision = entity_revision(&bridge.core, &id);
+    let barrier = std::sync::Barrier::new(2);
+    let write = |name: &str| {
+        let payload = serde_json::json!({
+            "id":id,"name":name,"expectedRevision":revision,
+            "fields":[{"entityId":id,"namespace":"language","key":"nativeName","value":name,"expectedRevision":""}],
+            "document":{"entityId":id,"body":name,"format":"markdown","expectedRevision":""},
+        });
+        barrier.wait();
+        bridge.rpc(&session, name, "entry.save", payload)
+    };
+    let (left, right) = std::thread::scope(|scope| {
+        let left = scope.spawn(|| write("Left"));
+        let right = write("Right");
+        (left.join().unwrap(), right)
+    });
+    assert_ne!(left["ok"], right["ok"], "{left} {right}");
+    let (winner, loser) = if left["ok"] == true {
+        ("Left", right)
+    } else {
+        ("Right", left)
+    };
+    assert!(
+        loser.to_string().to_lowercase().contains("conflict"),
+        "{loser}"
+    );
+    {
+        let state = current_session(&bridge.core).unwrap();
+        let core = state.core.lock().unwrap();
+        let project = core.project(trusted_shell()).unwrap();
+        assert_eq!(project.list_entities().unwrap()[0].name, winner);
+        assert_eq!(project.list_fields(id.clone()).unwrap()[0].value, winner);
+        assert_eq!(project.list_documents(id).unwrap()[0].body, winner);
+    }
+    drop(bridge);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn language_entry_save_is_atomic_over_the_plugin_bridge() {
+    let root = std::env::temp_dir().join(format!("daena-entry-rpc-{}", uuid::Uuid::new_v4()));
+    let bridge = LanguageBridge::open(&root);
+    let session = bridge.bootstrap(&current_info(&bridge.core).unwrap().unwrap().root);
+    let id = create_upload_target(&bridge.core, "Original");
+    let original = entity_revision(&bridge.core, &id);
+    let mut payload = serde_json::json!({
+        "id": id, "name": "Renamed", "expectedRevision": original,
+        "fields": [{"entityId": id, "namespace":"language", "key":"nativeName", "value":"Local", "expectedRevision":""}],
+        "document": {"entityId":id,"body":"Notes","format":"markdown","expectedRevision":""}
+    });
+    for (label, path, value) in [
+        ("foreign", "/fields/0/namespace", "lore"),
+        ("undeclared", "/fields/0/key", "unknown"),
+        ("wrong-owner", "/document/entityId", "other"),
+        ("stale-doc", "/document/expectedRevision", "wrong"),
+        ("stale-name", "/expectedRevision", "wrong"),
+        ("stale-field", "/fields/0/expectedRevision", "wrong"),
+    ] {
+        let mut invalid = payload.clone();
+        *invalid.pointer_mut(path).unwrap() = value.into();
+        let reply = bridge.rpc(&session, label, "entry.save", invalid);
+        assert_eq!(reply["ok"], false, "{label}: {reply}");
+        assert_eq!(entity_revision(&bridge.core, &id), original, "{label}");
+    }
+    let first = bridge.rpc(&session, "first", "entry.save", payload.clone());
+    assert_eq!(first["ok"], true, "{first}");
+    let saved = &first["result"];
+    assert_eq!(saved["entity_revision"], entity_revision(&bridge.core, &id));
+    assert_eq!(saved["field_revisions"].as_array().unwrap().len(), 1);
+    payload["expectedRevision"] = saved["entity_revision"].clone();
+    payload["name"] = "Second".into();
+    payload["document"]["body"] = "Second notes".into();
+    payload["document"]["expectedRevision"] = saved["document_revision"].clone();
+    let conflict = bridge.rpc(&session, "first-write-race", "entry.save", payload.clone());
+    assert_eq!(conflict["ok"], false, "{conflict}");
+    assert_eq!(entity_revision(&bridge.core, &id), saved["entity_revision"]);
+    payload["fields"][0]["expectedRevision"] = saved["field_revisions"][0].clone();
+    payload["fields"][0]["value"] = "Second field".into();
+    let second = bridge.rpc(&session, "second", "entry.save", payload);
+    assert_eq!(second["ok"], true, "{second}");
+    {
+        let state = current_session(&bridge.core).unwrap();
+        let core = state.core.lock().unwrap();
+        let project = core.project(trusted_shell()).unwrap();
+        assert_eq!(project.list_entities().unwrap()[0].name, "Second");
+        assert_eq!(
+            project.list_fields(id.clone()).unwrap()[0].value,
+            "Second field"
+        );
+        assert_eq!(
+            project.list_documents(id.clone()).unwrap()[0].body,
+            "Second notes"
+        );
+        project.flush_checkpoint("language round trip").unwrap();
+    }
+    drop(bridge);
+    std::fs::remove_dir_all(root.join(".daena")).unwrap();
+    let rebuilt = ProjectStore::open_directory(&root).unwrap();
+    assert_eq!(rebuilt.list_entities().unwrap()[0].name, "Second");
+    assert_eq!(
+        rebuilt.list_fields(id.clone()).unwrap()[0].value,
+        "Second field"
+    );
+    assert_eq!(
+        rebuilt.list_documents(id).unwrap()[0].body,
+        "Second notes\n"
+    );
+    drop(rebuilt);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn asset_uploads_round_trip_over_the_plugin_protocol_bridge() {
     let root = std::env::temp_dir().join(format!("daena-upload-rpc-{}", uuid::Uuid::new_v4()));
     let bridge = LanguageBridge::open(&root);
@@ -3398,6 +4251,12 @@ fn writing_plugin_cannot_write_documents() {
         .unwrap_or_else(|error| {
             panic!("entity.create without a document should be granted: {error}")
         });
+    let denied_entry = host.authorize_bundled("daena.writing", &project_id, "entry.save",
+        serde_json::json!({"id":"entity","name":"Draft","expectedRevision":"rev","fields":[],"document":save})).unwrap_err();
+    assert!(
+        denied_entry.to_string().contains("capability.denied"),
+        "{denied_entry}"
+    );
     let denied_save = host
         .authorize_bundled("daena.writing", &project_id, "document.save", save)
         .unwrap_err();
@@ -3976,6 +4835,242 @@ fn broker_dispatch_project_scoped_preset_crud_rejects_entity_owner_gaps() {
     )
     .unwrap();
     assert!(after_delete.as_array().unwrap().is_empty());
+}
+
+#[test]
+fn bundled_lore_creation_uses_stored_overlay_after_clean_rebuild() {
+    let root = std::env::temp_dir().join(format!("daena-overlay-create-{}", uuid::Uuid::new_v4()));
+    let mut core = CoreService::new();
+    core.open_directory(trusted_shell(), &root).unwrap();
+    let host = ai_test_host();
+    let project = core.project(trusted_shell()).unwrap();
+    let project_id = project.info().unwrap().root;
+    project
+        .set_module_enabled("daena.writing".into(), false)
+        .unwrap();
+    let overlay = serde_json::json!({
+        "version": 1,
+        "customFields": [
+            {"key":"retired","label":"Retired","type":"boolean"},
+            {"key":"harbormaster","label":"Harbormaster","type":"text","entityTypes":["daena.lore:place"]}
+        ]
+    });
+    project
+        .set_module_schema_overlay("daena.lore".into(), Some(overlay))
+        .unwrap();
+    sync_project_usage(project, &mut host.lock().unwrap()).unwrap();
+    let mut ids = Vec::new();
+    for (name, kind, key, value) in [
+        ("Fenn", "person", "retired", serde_json::json!(false)),
+        ("Elsa", "person", "retired", serde_json::json!(true)),
+        (
+            "Sunset Pier",
+            "place",
+            "harbormaster",
+            serde_json::json!("Dawn"),
+        ),
+    ] {
+        let data = serde_json::json!({"name":name,"type":format!("daena.lore:{kind}"),"fields":[{"namespace":"lore","key":key,"value":value}]});
+        let id = uuid::Uuid::new_v4().to_string();
+        let create = |core: &mut CoreService| {
+            create_bundled_entry(
+                core,
+                &host,
+                &project_id,
+                "daena.lore",
+                data.clone(),
+                Some(&id),
+            )
+            .unwrap()
+        };
+        let entry = create(&mut core);
+        assert_eq!(create(&mut core)["id"], entry["id"]);
+        ids.push((entry["id"].as_str().unwrap().to_owned(), key, value));
+    }
+    let project = core.project(trusted_shell()).unwrap();
+    let mut raw = project
+        .module_schema_overlay("daena.lore")
+        .unwrap()
+        .unwrap();
+    raw["customFields"][0]["entityTypes"] = serde_json::json!(["daena.lore:person"]);
+    let package =
+        daena_plugin_api::parse_manifest(include_str!("../../packages/modules/lore/manifest.json"))
+            .unwrap();
+    let preview = project
+        .preview_module_schema_overlay(
+            "daena.lore",
+            &package,
+            &daena_plugin_api::parse_module_overlay(&raw).unwrap(),
+        )
+        .unwrap();
+    assert!(preview.ok && preview.requires_acknowledgement);
+    let revision = project
+        .revision_for_module_schema_overlay("daena.lore")
+        .unwrap();
+    project
+        .set_module_schema_overlay_with_request(
+            "daena.lore".into(),
+            Some(raw),
+            Some(&revision),
+            Some(&uuid::Uuid::new_v4().to_string()),
+        )
+        .unwrap();
+    project.flush_checkpoint("test overlay").unwrap();
+    drop(core);
+    drop(host);
+    std::fs::remove_dir_all(root.join(".daena")).unwrap();
+    let rebuilt = ProjectStore::open_directory(&root).unwrap();
+    let overlay = rebuilt
+        .module_schema_overlay("daena.lore")
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        overlay["customFields"][0]["entityTypes"],
+        serde_json::json!(["daena.lore:person"])
+    );
+    let mut restarted = bundled_plugin_host(new_shared_core()).unwrap();
+    sync_project_usage(&rebuilt, &mut restarted).unwrap();
+    for id in ["daena.lore", "daena.language"] {
+        assert_eq!(
+            restarted.lifecycle.state(&project_id, id).state,
+            daena_plugin_api::LifecycleState::Active
+        );
+    }
+    assert_eq!(rebuilt.list_entities().unwrap().len(), 3);
+    for (id, key, value) in ids {
+        let fields = rebuilt.list_fields(id).unwrap();
+        assert!(fields
+            .iter()
+            .any(|field| field.key == key && field.value == value));
+    }
+    drop(restarted);
+    drop(rebuilt);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn bundled_houses_mutations_use_the_stored_edge_and_default_grants() {
+    let root = std::env::temp_dir().join(format!("daena-house-edge-{}", uuid::Uuid::new_v4()));
+    let mut core = CoreService::new();
+    core.open_directory(trusted_shell(), &root).unwrap();
+    let host = ai_test_host();
+    let project = core.project(trusted_shell()).unwrap();
+    let project_id = project.info().unwrap().root;
+    sync_project_usage(project, &mut host.lock().unwrap()).unwrap();
+    let person = |name: &str| {
+        project
+            .create_entity(CreateEntity {
+                name: name.into(),
+                entity_type: Some("daena.lore:person".into()),
+            })
+            .unwrap()
+    };
+    let ari = person("Ari");
+    let bo = person("Bo");
+    let payload = serde_json::json!({"ids":[ari.id,bo.id]});
+    host.lock()
+        .unwrap()
+        .authorize_bundled("daena.houses", &project_id, "entity.getMany", payload)
+        .unwrap();
+    let data = serde_json::json!({"source_id":ari.id,"target_id":bo.id,"relationship_type":"family_parent_of","expectedRevision":ari.revision,"metadata":r#"{"kind":"biological"}"#});
+    host.lock()
+        .unwrap()
+        .authorize_bundled(
+            "daena.houses",
+            &project_id,
+            "relationship.create",
+            data.clone(),
+        )
+        .unwrap();
+    let edge = dispatch_module_rpc(
+        &mut core,
+        Some("daena.houses"),
+        None,
+        None,
+        "relationship.create",
+        data,
+        None,
+    )
+    .unwrap();
+    let mut update = serde_json::json!({"id":edge["id"],"expectedRevision":edge["revision"],"metadata":r#"{"kind":"adoptive","notes":"Spring festival"}"#});
+    update["__stored_relationship_type"] = serde_json::json!("fake");
+    assert!(mutate_bundled_relationship(
+        &mut core,
+        &host,
+        &project_id,
+        "daena.lore",
+        "relationship.update",
+        update.clone(),
+        None
+    )
+    .is_err());
+    let saved = mutate_bundled_relationship(
+        &mut core,
+        &host,
+        &project_id,
+        "daena.houses",
+        "relationship.update",
+        update,
+        None,
+    )
+    .unwrap();
+    assert!(saved["metadata"]
+        .as_str()
+        .unwrap()
+        .contains("Spring festival"));
+    core.project(trusted_shell())
+        .unwrap()
+        .flush_checkpoint("family")
+        .unwrap();
+    drop(core);
+    std::fs::remove_dir_all(root.join(".daena")).unwrap();
+    let mut core = CoreService::new();
+    core.open_directory(trusted_shell(), &root).unwrap();
+    let id = edge["id"].as_str().unwrap().to_owned();
+    let stored = core
+        .project(trusted_shell())
+        .unwrap()
+        .relationship(id.clone())
+        .unwrap();
+    assert!(stored.metadata.contains("adoptive"));
+    let delete = serde_json::json!({"id":id,"expectedRevision":stored.revision,"relationship_type":"family_parent_of"});
+    mutate_bundled_relationship(
+        &mut core,
+        &host,
+        &project_id,
+        "daena.houses",
+        "relationship.delete",
+        delete,
+        None,
+    )
+    .unwrap();
+    let project = core.project(trusted_shell()).unwrap();
+    assert!(project.relationship(id).is_err());
+    assert_eq!(project.list_entities().unwrap().len(), 2);
+    drop(core);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn lexicon_export_writes_twice_and_rejects_unsafe_destinations() {
+    let folder = std::env::temp_dir().join(format!("daena-lexicon-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir(&folder).unwrap();
+    let path = folder.join("tide.json");
+    for json in [
+        r#"{"lexemes":[]}"#,
+        r#"{"lexemes":[{"lemma":"nara"},{"lemma":"nara"}]}"#,
+    ] {
+        write_lexicon_export(&path, json).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), json);
+    }
+    assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 1);
+    assert!(write_lexicon_export(&folder.join("notes.md"), "{}").is_err());
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&path, folder.join("link.json")).unwrap();
+        assert!(write_lexicon_export(&folder.join("link.json"), "{}").is_err());
+    }
+    std::fs::remove_dir_all(folder).unwrap();
 }
 
 #[test]
@@ -5248,8 +6343,8 @@ fn close_handshake_ignores_repeated_requests_while_pending() {
     );
     assert!(close.is_pending());
     assert!(
-        close.timed_out(generation),
-        "the one armed timer still closes the window"
+        close.timeout_decision(generation, true),
+        "explicit discard still closes the window"
     );
 }
 
@@ -5260,7 +6355,7 @@ fn close_handshake_cancel_keeps_the_window_and_disarms_the_fallback() {
     close.cancel();
     assert!(!close.is_pending());
     assert!(
-        !close.timed_out(generation),
+        !close.timeout_decision(generation, true),
         "the fallback does nothing after a cancel"
     );
     assert!(!close.confirm(), "nothing is left to confirm");
@@ -5275,7 +6370,7 @@ fn close_handshake_stale_timer_cannot_close_a_later_request() {
     let later = close.request().expect("second request after the cancel");
     assert_ne!(cancelled, later);
     assert!(
-        !close.timed_out(cancelled),
+        !close.timeout_decision(cancelled, true),
         "the timer of the cancelled request is ignored"
     );
     assert!(
@@ -5289,10 +6384,10 @@ fn close_handshake_stale_timer_cannot_close_a_later_request() {
 }
 
 #[test]
-fn close_handshake_fallback_closes_when_the_shell_never_answers() {
+fn close_handshake_explicit_discard_when_the_shell_never_answers() {
     let mut close = CloseHandshake::new();
     let generation = close.request().expect("the request is pending");
-    assert!(close.timed_out(generation));
+    assert!(close.timeout_decision(generation, true));
     assert!(close.is_in_progress());
     assert!(
         !close.confirm(),
@@ -5325,7 +6420,7 @@ fn close_handshake_acknowledgement_disarms_the_fallback() {
     assert!(close.acknowledge(generation));
     assert!(close.is_acknowledged());
     assert!(
-        !close.timed_out(generation),
+        !close.timeout_decision(generation, true),
         "an acknowledged request has no fallback"
     );
     assert!(
@@ -5347,17 +6442,82 @@ fn close_handshake_stale_acknowledgement_is_ignored() {
     );
     assert!(!close.is_acknowledged());
     assert!(
-        close.timed_out(later),
+        close.timeout_decision(later, true),
         "the later request still falls back to the timer"
     );
 }
 
 #[test]
-fn close_handshake_without_acknowledgement_the_fallback_still_closes() {
+fn close_handshake_stalled_after_ack_needs_a_new_request_and_consent() {
     let mut close = CloseHandshake::new();
-    let generation = close.request().expect("the request is pending");
-    assert!(close.timed_out(generation));
-    assert!(close.is_in_progress());
+    let generation = close.request().unwrap();
+    assert!(close.acknowledge(generation));
+    assert!(close.repeated_request().is_none());
+    assert!(!close.timer_fired(generation));
+    assert_eq!(close.repeated_request(), Some(generation));
+    assert!(close.repeated_request().is_none());
+    assert!(!close.repeated_decision(generation, false));
+    assert_eq!(close.repeated_request(), Some(generation));
+    close.cancel();
+    let next = close.request().unwrap();
+    assert!(!close.repeated_decision(generation, true));
+    assert!(close.acknowledge(next));
+    assert!(!close.timer_fired(next));
+    assert_eq!(close.repeated_request(), Some(next));
+    assert!(close.repeated_decision(next, true));
+}
+
+#[test]
+fn close_handshake_timeout_requires_consent_and_rechecks_after_dialog() {
+    let mut close = CloseHandshake::new();
+    let generation = close.request().unwrap();
+    assert!(close.awaiting_shell(generation));
+    assert!(!close.timeout_decision(generation, false));
+    assert!(!close.is_in_progress());
+    let next = close.request().unwrap();
+    assert!(close.awaiting_shell(next));
+    assert!(!close.timeout_decision(generation, true));
+    assert!(close.acknowledge(next));
+    assert!(!close.timeout_decision(next, true));
+    assert!(close.is_pending());
+}
+
+#[test]
+fn close_handshake_failed_checkpoint_requires_successful_retry_for_teardown() {
+    use crate::app_close::{finish_close, CloseAction};
+    let mut attempts = 0;
+    finish_close(
+        || {
+            attempts += 1;
+            if attempts == 1 {
+                Err("disk full".into())
+            } else {
+                Ok(())
+            }
+        },
+        |_| CloseAction::Retry,
+        || panic!(),
+    )
+    .unwrap();
+    assert_eq!(attempts, 2);
+    assert_eq!(
+        finish_close(
+            || Err("denied".into()),
+            |_| CloseAction::Cancel,
+            || panic!()
+        )
+        .unwrap_err(),
+        "denied"
+    );
+    for recovery in [Ok("saved-copy".to_owned()), Err("out of space".to_owned())] {
+        let error = finish_close(
+            || Err("conflict".into()),
+            |_| CloseAction::Recovery,
+            || recovery.clone(),
+        )
+        .unwrap_err();
+        assert!(error.contains("saved-copy") || error.contains("out of space"));
+    }
 }
 
 #[test]
@@ -5382,13 +6542,16 @@ fn close_handshake_acknowledged_request_ends_in_cancel_and_the_next_one_falls_ba
     assert!(close.acknowledge(generation));
     close.cancel();
     assert!(!close.is_pending());
-    assert!(!close.timed_out(generation));
+    assert!(!close.timeout_decision(generation, true));
     let next = close.request().expect("a new request after the cancel");
     assert!(
         !close.is_acknowledged(),
         "a new request starts unacknowledged"
     );
-    assert!(close.timed_out(next), "and falls back to the timer");
+    assert!(
+        close.timeout_decision(next, true),
+        "and falls back to the timer"
+    );
 }
 
 #[test]
@@ -5428,6 +6591,37 @@ fn app_menu_shortcut_maps_tab_items_and_ignores_quit_and_close() {
 }
 
 #[test]
+fn split_shortcuts_match_the_window_menu_and_plugin_forwarder() {
+    use crate::app_menu::{
+        TAB_FOCUS_LEFT_ACCELERATOR, TAB_FOCUS_RIGHT_ACCELERATOR, TAB_MOVE_ACCELERATOR,
+    };
+    for (id, accelerator, expected) in [
+        (
+            "tab-move-to-side",
+            TAB_MOVE_ACCELERATOR,
+            "CmdOrCtrl+Backslash",
+        ),
+        (
+            "tab-focus-left",
+            TAB_FOCUS_LEFT_ACCELERATOR,
+            "CmdOrCtrl+Alt+ArrowLeft",
+        ),
+        (
+            "tab-focus-right",
+            TAB_FOCUS_RIGHT_ACCELERATOR,
+            "CmdOrCtrl+Alt+ArrowRight",
+        ),
+    ] {
+        assert_eq!(accelerator, expected);
+        assert_eq!(menu_shortcut(id), Some(id));
+        assert_eq!(
+            shell_shortcut_id(&serde_json::json!({"shortcut": id})),
+            Some(id)
+        );
+    }
+}
+
+#[test]
 fn app_menu_window_close_closes_the_main_window_when_it_exists_and_does_nothing_otherwise() {
     assert_eq!(
         window_close_action(true),
@@ -5457,4 +6651,904 @@ fn project_saves_run_while_a_close_is_pending_and_are_refused_once_confirmed() {
     );
     abandon_close();
     assert!(begin_project_command().is_ok());
+}
+
+#[test]
+fn historical_cache_key_changes_with_epoch_view_and_planetary_versions() {
+    let identity = format!("sha256:{}", "a".repeat(64));
+    let forcing = daena_physical::history::HistoricalForcingParameters::default_for_seed(7);
+    let earth = daena_physical::planetary::PlanetaryConfiguration::earth_like();
+    let first = historical_cache_key(
+        &identity,
+        forcing,
+        0,
+        earth,
+        daena_physical::engine::PRODUCT_VIEW_WIDTH,
+        daena_physical::engine::PRODUCT_VIEW_HEIGHT,
+    );
+    assert!(first.contains(&format!(
+        "engine:{}",
+        daena_physical::engine::WORLD_ENGINE_VERSION
+    )));
+    assert!(first.contains(&format!("fmt:{}", daena_physical::engine::SOURCE_VERSION)));
+    assert!(first.contains("history-v"));
+    assert!(first.contains("hazards-v"));
+    assert!(first.contains("climate-v"));
+    assert!(first.contains("hydro-v"));
+    assert_ne!(
+        first,
+        historical_cache_key(
+            &identity,
+            forcing,
+            1,
+            earth,
+            daena_physical::engine::PRODUCT_VIEW_WIDTH,
+            daena_physical::engine::PRODUCT_VIEW_HEIGHT,
+        )
+    );
+    assert_ne!(
+        first,
+        historical_cache_key(
+            &identity,
+            forcing,
+            0,
+            earth,
+            daena_physical::engine::PRODUCT_VIEW_WIDTH * 2,
+            daena_physical::engine::PRODUCT_VIEW_HEIGHT * 2,
+        )
+    );
+    let mut close = earth;
+    close.retained_heat_centi_c += 1;
+    assert_ne!(
+        first,
+        historical_cache_key(
+            &identity,
+            forcing,
+            0,
+            close,
+            daena_physical::engine::PRODUCT_VIEW_WIDTH,
+            daena_physical::engine::PRODUCT_VIEW_HEIGHT,
+        )
+    );
+    let other = daena_physical::history::HistoricalForcingParameters::default_for_seed(8);
+    assert_ne!(
+        first,
+        historical_cache_key(
+            &identity,
+            other,
+            0,
+            earth,
+            daena_physical::engine::PRODUCT_VIEW_WIDTH,
+            daena_physical::engine::PRODUCT_VIEW_HEIGHT,
+        )
+    );
+}
+
+#[test]
+fn volcanic_source_ids_serialize_as_decimal_strings_beyond_two_to_the_53() {
+    let products = engine_products(32);
+    let mut hazards = products.hazards().clone();
+    let id = u64::MAX - 1;
+    hazards
+        .volcanic_sources
+        .push(daena_physical::products::VolcanicSource {
+            stable_id: id,
+            cell: 0,
+            origin: daena_physical::products::VolcanicOrigin::Hotspot,
+            activity_class: daena_physical::products::VolcanicActivity::Dormant,
+            eruptions_per_model_year_nano: 1,
+        });
+    let json = engine_hazard_products(&hazards, products.resolution(), 6_371_000.0);
+    let value = &json["volcanicSources"].as_array().unwrap().last().unwrap()["stableId"];
+    assert_eq!(value, &serde_json::json!(id.to_string()));
+    assert_eq!(value.as_str().unwrap().parse::<u64>().unwrap(), id);
+}
+
+#[test]
+fn physical_hazard_products_place_canonical_sources_and_match_the_generation_grid() {
+    let products = engine_products(32);
+    let generation = products.generation().unwrap().clone();
+    let (resolution, radius_metres) = generation_source_grid(&generation).unwrap();
+    assert_eq!(resolution, 32);
+    let snapshot = daena_physical::engine::decode_source(products.source())
+        .unwrap()
+        .settings_snapshot();
+    assert_eq!(resolution, snapshot.resolution);
+    assert_eq!(radius_metres, snapshot.radius_m);
+
+    let mut hazards = products.hazards().clone();
+    hazards
+        .volcanic_sources
+        .push(daena_physical::products::VolcanicSource {
+            stable_id: u64::MAX - 1,
+            cell: 0,
+            origin: daena_physical::products::VolcanicOrigin::SubductionArc,
+            activity_class: daena_physical::products::VolcanicActivity::Vigorous,
+            eruptions_per_model_year_nano: 2,
+        });
+    let json = engine_hazard_products(&hazards, resolution, radius_metres);
+    let view_cells = daena_physical::engine::PRODUCT_VIEW_WIDTH as usize
+        * daena_physical::engine::PRODUCT_VIEW_HEIGHT as usize;
+    for key in [
+        "earthquakeHazardPpm",
+        "volcanicHazardPpm",
+        "earthquakeAnnualRateNano",
+        "volcanicAnnualRateNano",
+        "earthquakeRatePerMillionYearsPpm",
+        "eruptionRatePerMillionYearsPpm",
+    ] {
+        assert_eq!(json[key].as_array().unwrap().len(), view_cells);
+    }
+    let source = json["volcanicSources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|source| source["stableId"] == serde_json::json!((u64::MAX - 1).to_string()))
+        .unwrap();
+    let [longitude, latitude] =
+        daena_physical::engine::canonical_cell_center_microdegrees(resolution, radius_metres, 0)
+            .unwrap();
+    assert_eq!(source["longitudeMicro"], serde_json::json!(longitude));
+    assert_eq!(source["latitudeMicro"], serde_json::json!(latitude));
+    assert_eq!(source["origin"], "subduction-arc");
+    assert_eq!(source["activityClass"], "vigorous");
+}
+
+#[test]
+fn engine_cache_rebuilds_after_the_derived_directory_is_deleted() {
+    let products = engine_products(32);
+    let generation = products.generation().unwrap().clone();
+    let source = products.source().to_vec();
+    let validated = daena_core::maps::physical::validate_source(&source, &generation).unwrap();
+    let root = std::env::temp_dir().join(format!("daena-engine-cache-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&root).unwrap();
+    let planetary = daena_physical::planetary::PlanetaryConfiguration::earth_like();
+    let first = load_or_fill_engine_static(
+        root.to_str().unwrap(),
+        &validated.identity,
+        &validated.source,
+        planetary,
+    )
+    .unwrap();
+    let cache_root = root.join(daena_core::maps::physical::PHYSICAL_DERIVED_CACHE_RELATIVE);
+    assert!(cache_root.exists());
+    std::fs::remove_dir_all(&cache_root).unwrap();
+    let rebuilt = load_or_fill_engine_static(
+        root.to_str().unwrap(),
+        &validated.identity,
+        &validated.source,
+        planetary,
+    )
+    .unwrap();
+    assert_eq!(first, rebuilt);
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+fn largest_landmass_pair(surface: &daena_physical::engine::ToolSurface) -> (u32, u32) {
+    let mut counts = BTreeMap::<u32, Vec<u32>>::new();
+    for cell in 0..surface.cell_count() as u32 {
+        let id = surface.landmass_id(cell);
+        if id != daena_physical::engine::TOOL_SURFACE_NONE {
+            counts.entry(id).or_default().push(cell);
+        }
+    }
+    let cells = counts
+        .into_iter()
+        .max_by_key(|(_, cells)| cells.len())
+        .expect("a generated world has land")
+        .1;
+    let latitude_key =
+        |cell: &&u32| (surface.cell_lat_lon_degrees(**cell).0 * 1_000.0).round() as i64;
+    let north = *cells
+        .iter()
+        .max_by_key(latitude_key)
+        .expect("a landmass has cells");
+    let south = *cells
+        .iter()
+        .min_by_key(latitude_key)
+        .expect("a landmass has cells");
+    (south, north)
+}
+
+#[test]
+#[ignore = "writes E8 identity artifacts when DAENA_E8_ARTIFACTS is set"]
+fn e8_identity_artifacts() {
+    let Some(dir) = std::env::var_os("DAENA_E8_ARTIFACTS") else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let specs = [
+        (
+            831_429u64,
+            512u32,
+            daena_physical::engine::WorldPreset::Earthlike,
+        ),
+        (
+            831_429,
+            1024,
+            daena_physical::engine::WorldPreset::Earthlike,
+        ),
+        (4, 64, daena_physical::engine::WorldPreset::Earthlike),
+        (4, 64, daena_physical::engine::WorldPreset::Pangea),
+    ];
+    for (seed, resolution, preset) in specs {
+        let settings = daena_physical::engine::Settings::from_parts(
+            seed,
+            preset,
+            resolution,
+            daena_physical::DEFAULT_RADIUS_METRES,
+            0,
+            daena_physical::planetary::PlanetaryConfiguration::earth_like(),
+        );
+        let products =
+            daena_physical::engine::generate(settings, &mut daena_physical::NoopProgress).unwrap();
+        let label = format!("{}-{}-{}", seed, resolution, preset.as_str());
+        let write = |name: &str, value: &serde_json::Value| {
+            std::fs::write(
+                dir.join(format!("{label}.{name}.json")),
+                serde_json::to_vec(value).unwrap(),
+            )
+            .unwrap();
+        };
+        let generation = products.generation().unwrap().clone();
+        write("generation", &generation);
+        let validated =
+            daena_core::maps::physical::validate_source(products.source(), &generation).unwrap();
+        let snapshot = validated.source.settings_snapshot();
+        write("climate", &engine_climate_products(products.climate()));
+        write(
+            "hydrology",
+            &engine_hydrology_products(products.hydrology()),
+        );
+        write(
+            "hazards",
+            &engine_hazard_products(products.hazards(), snapshot.resolution, snapshot.radius_m),
+        );
+        std::fs::write(dir.join(format!("{label}.source.bin")), products.source()).unwrap();
+        if resolution != 64 {
+            continue;
+        }
+        let surface =
+            tool_surface_for_source(&validated.identity, &validated.source, &generation, 0)
+                .unwrap();
+        let find = physical_find_place_response(
+            &validated.identity,
+            &validated.source,
+            &generation,
+            0,
+            &daena_physical::find_place::FindPlaceQuery {
+                temperature_centi_c_min: Some(-10_000),
+                precipitation_mm_min: Some(0),
+                ..daena_physical::find_place::FindPlaceQuery::default()
+            },
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join(format!("{label}.find.json")),
+            serde_json::to_vec(&find).unwrap(),
+        )
+        .unwrap();
+        let epoch_find = physical_find_place_response(
+            &validated.identity,
+            &validated.source,
+            &generation,
+            -21_000,
+            &daena_physical::find_place::FindPlaceQuery {
+                temperature_centi_c_min: Some(-10_000),
+                precipitation_mm_min: Some(0),
+                ..daena_physical::find_place::FindPlaceQuery::default()
+            },
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join(format!("{label}.epoch-find.json")),
+            serde_json::to_vec(&epoch_find).unwrap(),
+        )
+        .unwrap();
+        let land = (0..surface.cell_count() as u32)
+            .filter(|cell| !surface.ocean(*cell))
+            .collect::<Vec<_>>();
+        let start = land.first().copied().unwrap();
+        let end = surface
+            .neighbors(start)
+            .into_iter()
+            .find(|cell| {
+                *cell != daena_physical::engine::TOOL_SURFACE_NONE && !surface.ocean(*cell)
+            })
+            .unwrap_or(start);
+        let start_point = surface.center_microdegrees(start);
+        let end_point = surface.center_microdegrees(end);
+        let routes = physical_routes_response(
+            &validated.identity,
+            &validated.source,
+            &generation,
+            0,
+            &daena_physical::routing::RouteSuggestQuery {
+                start_longitude_microdegrees: start_point[0],
+                start_latitude_microdegrees: start_point[1],
+                end_longitude_microdegrees: end_point[0],
+                end_latitude_microdegrees: end_point[1],
+                existing_routes: Vec::new(),
+            },
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join(format!("{label}.routes.json")),
+            serde_json::to_vec(&routes).unwrap(),
+        )
+        .unwrap();
+        let region = physical_region_response(
+            &validated.identity,
+            &validated.source,
+            &generation,
+            0,
+            start_point[0],
+            start_point[1],
+            daena_physical::region::DETECTOR_LANDMASS,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join(format!("{label}.region.json")),
+            serde_json::to_vec(&region).unwrap(),
+        )
+        .unwrap();
+    }
+}
+
+#[test]
+fn physical_tool_commands_use_canonical_cells_and_the_surface_cache() {
+    let products = engine_products(64);
+    let generation = products.generation().unwrap().clone();
+    let validated =
+        daena_core::maps::physical::validate_source(products.source(), &generation).unwrap();
+    let surface =
+        tool_surface_for_source(&validated.identity, &validated.source, &generation, 0).unwrap();
+    let cached =
+        tool_surface_for_source(&validated.identity, &validated.source, &generation, 0).unwrap();
+    assert_eq!(cached.cell_count(), surface.cell_count());
+    let cache_bytes = tool_surface_cache()
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(_, entry)| entry.heap_bytes())
+        .sum::<usize>();
+    assert!(cache_bytes <= TOOL_SURFACE_CACHE_BYTES);
+    let canonical_cells = 6 * validated.source.settings_snapshot().resolution.pow(2);
+
+    let find = physical_find_place_response(
+        &validated.identity,
+        &validated.source,
+        &generation,
+        0,
+        &daena_physical::find_place::FindPlaceQuery {
+            temperature_centi_c_min: Some(-10_000),
+            precipitation_mm_min: Some(0),
+            ..daena_physical::find_place::FindPlaceQuery::default()
+        },
+    )
+    .unwrap();
+    assert!(find.candidate_count >= 1);
+    assert!(find.candidate_count <= daena_physical::find_place::FIND_PLACE_MAX_CANDIDATES);
+    for candidate in &find.candidates {
+        assert!(!candidate.cells.is_empty());
+        assert!(candidate.cells.iter().all(|cell| *cell < canonical_cells));
+        assert!(
+            candidate.means.island_id < canonical_cells
+                || candidate.means.island_id == daena_physical::engine::TOOL_SURFACE_NONE
+        );
+    }
+
+    let (start_cell, end_cell) = largest_landmass_pair(&surface);
+    let start = surface.center_microdegrees(start_cell);
+    let end = surface.center_microdegrees(end_cell);
+    let routes = physical_routes_response(
+        &validated.identity,
+        &validated.source,
+        &generation,
+        0,
+        &daena_physical::routing::RouteSuggestQuery {
+            start_longitude_microdegrees: start[0],
+            start_latitude_microdegrees: start[1],
+            end_longitude_microdegrees: end[0],
+            end_latitude_microdegrees: end[1],
+            existing_routes: Vec::new(),
+        },
+    )
+    .unwrap();
+    assert!(routes.suggestion_count >= 1);
+    for suggestion in &routes.suggestions {
+        assert_eq!(suggestion.cells.first().copied(), Some(start_cell));
+        assert_eq!(suggestion.cells.last().copied(), Some(end_cell));
+        assert!(suggestion
+            .cells
+            .iter()
+            .all(|cell| *cell < canonical_cells && !surface.ocean(*cell)));
+    }
+
+    let click = surface
+        .center_microdegrees(cells_for_landmass(&surface, surface.landmass_id(start_cell))[0]);
+    let region = physical_region_response(
+        &validated.identity,
+        &validated.source,
+        &generation,
+        0,
+        click[0],
+        click[1],
+        daena_physical::region::DETECTOR_LANDMASS,
+    )
+    .unwrap();
+    assert_eq!(region.region_id, surface.landmass_id(start_cell));
+    assert!(region.cell_count > 0);
+    assert!(region.epoch_dependent);
+    let geometry_type = region.geometry["type"].as_str().unwrap_or_default();
+    assert!(geometry_type == "Polygon" || geometry_type == "MultiPolygon");
+}
+
+fn cells_for_landmass(surface: &daena_physical::engine::ToolSurface, id: u32) -> Vec<u32> {
+    (0..surface.cell_count() as u32)
+        .filter(|cell| surface.landmass_id(*cell) == id)
+        .collect()
+}
+
+#[test]
+fn physical_tool_commands_honor_a_non_zero_epoch() {
+    let products = engine_products(64);
+    let generation = products.generation().unwrap().clone();
+    let validated =
+        daena_core::maps::physical::validate_source(products.source(), &generation).unwrap();
+    let forcing = historical_forcing_from_generation(&generation).expect("generation forcing");
+    let epoch = forcing.period_years() / 4;
+    let reference =
+        tool_surface_for_source(&validated.identity, &validated.source, &generation, 0).unwrap();
+    let epoch_surface =
+        tool_surface_for_source(&validated.identity, &validated.source, &generation, epoch)
+            .unwrap();
+    assert!(!Arc::ptr_eq(&reference, &epoch_surface));
+    assert_eq!(epoch_surface.sea_level_mm, {
+        let solved = daena_physical::history::solve_epoch(
+            &validated.source,
+            forcing,
+            epoch,
+            &daena_physical::NoopProgress,
+        )
+        .unwrap();
+        solved.sea_level_mm
+    });
+    let land = (0..epoch_surface.cell_count() as u32)
+        .find(|cell| !epoch_surface.ocean(*cell))
+        .expect("epoch world has land");
+    let point = epoch_surface.center_microdegrees(land);
+    let find = physical_find_place_response(
+        &validated.identity,
+        &validated.source,
+        &generation,
+        epoch,
+        &daena_physical::find_place::FindPlaceQuery {
+            temperature_centi_c_min: Some(-20_000),
+            ..daena_physical::find_place::FindPlaceQuery::default()
+        },
+    )
+    .unwrap();
+    assert!(find.matched_cells > 0);
+    let region = physical_region_response(
+        &validated.identity,
+        &validated.source,
+        &generation,
+        epoch,
+        point[0],
+        point[1],
+        daena_physical::region::DETECTOR_LANDMASS,
+    )
+    .unwrap();
+    assert!(region.cell_count > 0);
+    assert_eq!(region.region_id, epoch_surface.landmass_id(land));
+}
+
+fn record_e5a_measurement(line: &str) {
+    use std::io::Write;
+    let path =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/e5a-measurements.txt");
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .expect("measurement file");
+    writeln!(file, "{line}").expect("measurement line");
+}
+
+#[test]
+#[ignore = "wall-clock: release-only E5a timing and surface size table"]
+fn e5a_release_timing_table() {
+    for resolution in [512, 1024] {
+        clear_tool_surface_cache().unwrap();
+        let products = engine_products(resolution);
+        let generation = products.generation().unwrap().clone();
+        let validated =
+            daena_core::maps::physical::validate_source(products.source(), &generation).unwrap();
+        let identity = format!("{}|e5a-{resolution}", validated.identity);
+        let forcing = historical_forcing_from_generation(&generation).unwrap();
+        let epoch = forcing.period_years() / 4;
+
+        let started = Instant::now();
+        let present =
+            tool_surface_for_source(&identity, &validated.source, &generation, 0).unwrap();
+        let present_time = started.elapsed();
+        let started = Instant::now();
+        let epoch_surface =
+            tool_surface_for_source(&identity, &validated.source, &generation, epoch).unwrap();
+        let epoch_time = started.elapsed();
+        record_e5a_measurement(&format!(
+            "n={resolution}: present surface {} bytes ({:.2} B/cell) cold {present_time:?}; epoch surface {} bytes ({:.2} B/cell) cold {epoch_time:?}; epoch sea level {} mm",
+            present.heap_bytes(),
+            present.heap_bytes() as f64 / present.cell_count() as f64,
+            epoch_surface.heap_bytes(),
+            epoch_surface.heap_bytes() as f64 / epoch_surface.cell_count() as f64,
+            epoch_surface.sea_level_mm
+        ));
+
+        let started = Instant::now();
+        let find = physical_find_place_response(
+            &identity,
+            &validated.source,
+            &generation,
+            0,
+            &daena_physical::find_place::FindPlaceQuery {
+                temperature_centi_c_min: Some(0),
+                precipitation_mm_min: Some(400),
+                coast_distance_km_max: Some(500),
+                ..daena_physical::find_place::FindPlaceQuery::default()
+            },
+        )
+        .unwrap();
+        let find_time = started.elapsed();
+
+        let (start_cell, end_cell) = largest_landmass_pair(&present);
+        let start = present.center_microdegrees(start_cell);
+        let end = present.center_microdegrees(end_cell);
+        let route_query = daena_physical::routing::RouteSuggestQuery {
+            start_longitude_microdegrees: start[0],
+            start_latitude_microdegrees: start[1],
+            end_longitude_microdegrees: end[0],
+            end_latitude_microdegrees: end[1],
+            existing_routes: Vec::new(),
+        };
+        let started = Instant::now();
+        let routes =
+            physical_routes_response(&identity, &validated.source, &generation, 0, &route_query)
+                .unwrap();
+        let route_time = started.elapsed();
+
+        let (land, _) = largest_landmass_pair(&epoch_surface);
+        let point = epoch_surface.center_microdegrees(land);
+        let started = Instant::now();
+        let region = physical_region_response(
+            &identity,
+            &validated.source,
+            &generation,
+            epoch,
+            point[0],
+            point[1],
+            daena_physical::region::DETECTOR_LANDMASS,
+        )
+        .unwrap();
+        let region_time = started.elapsed();
+        record_e5a_measurement(&format!(
+            "n={resolution}: warm find place {find_time:?} ({} candidates, {} matched); warm route {route_time:?} ({} suggestions, {} cells); warm region {region_time:?} ({} cells, {} bytes geometry)",
+            find.candidate_count,
+            find.matched_cells,
+            routes.suggestion_count,
+            routes.suggestions.first().map_or(0, |item| item.cell_count),
+            region.cell_count,
+            region.geometry.to_string().len()
+        ));
+        drop(present);
+        drop(epoch_surface);
+        clear_tool_surface_cache().unwrap();
+    }
+}
+
+#[test]
+fn physical_event_materialization_uses_engine_events_and_survives_rebuild() {
+    let root = std::env::temp_dir().join(format!("daena-engine-events-{}", uuid::Uuid::new_v4()));
+    let store = ProjectStore::open_directory(&root).unwrap();
+    let products = engine_products(64);
+    let generation = products.generation().unwrap().clone();
+    let accepted = store
+        .accept_physical_map(
+            "Engine events".into(),
+            products.source().to_vec(),
+            generation.clone(),
+            Some("00000000-0000-4000-8000-0000000000e6"),
+        )
+        .unwrap();
+    let map_id = accepted.entity.id.clone();
+    let validated =
+        daena_core::maps::physical::validate_source(products.source(), &generation).unwrap();
+    let flood_request = daena_physical::events::EventMaterializationRequest {
+        event_kind: daena_physical::events::NaturalEventKind::Flood,
+        interval_start_years: -100,
+        interval_end_years: 100,
+        max_events: 16,
+        hazard_seed: 7,
+    };
+    let floods = physical_materialize_events_response(
+        &store,
+        &map_id,
+        &flood_request,
+        Some(uuid::Uuid::new_v4().to_string()),
+    )
+    .unwrap();
+    assert!(!floods.events.is_empty());
+    assert_eq!(floods.materialization_version, 3);
+    assert_eq!(floods.model_label, "engine-lake-spill-v3");
+    let surface = tool_surface_for_source(
+        &accepted.physical_identity,
+        &validated.source,
+        &generation,
+        0,
+    )
+    .unwrap();
+    let provenance = |entity_id: &str| {
+        store
+            .list_fields(entity_id.to_string())
+            .unwrap()
+            .into_iter()
+            .find(|field| {
+                field.namespace == daena_core::maps::PHYSICAL_EVENT_NAMESPACE
+                    && field.key == "provenance"
+            })
+            .unwrap()
+            .value
+    };
+    for event in &floods.events {
+        let value = serde_json::to_value(event).unwrap();
+        let minimum_cell = event.event.sampled_center_id.unwrap();
+        let lake_id =
+            daena_physical::hydro_claim::canonical_lake_id(u32::try_from(minimum_cell).unwrap());
+        assert_eq!(
+            value["sampledCenterId"],
+            serde_json::json!(minimum_cell.to_string())
+        );
+        let locations = store.map_locations(event.entity_id.clone()).unwrap();
+        assert_eq!(locations.len(), 1);
+        match &locations[0].anchor {
+            daena_core::maps::Anchor::ProviderFeature { feature_id, .. } => {
+                assert_eq!(feature_id, &lake_id);
+                assert!(daena_physical::hydro_claim::resolve_canonical(
+                    &surface,
+                    daena_physical::hydro_claim::KIND_LAKE,
+                    feature_id
+                )
+                .is_some());
+            }
+            other => panic!("flood anchor is {other:?}"),
+        }
+        let provenance = provenance(&event.entity_id);
+        assert_eq!(provenance["cellKind"], "canonical-cube");
+        assert_eq!(provenance["sourceResolution"], 64);
+        assert_eq!(
+            provenance["sampledCenterId"],
+            serde_json::json!(minimum_cell.to_string())
+        );
+        assert_eq!(provenance["eventModel"], "engine-lake-spill-v3");
+        assert_eq!(provenance["generatorId"], daena_physical::GENERATOR_ID);
+        assert_eq!(
+            provenance["generatorVersion"],
+            u64::from(daena_physical::engine::WORLD_ENGINE_VERSION)
+        );
+        assert!(provenance.get("sourceRetryIndex").is_none());
+        assert_eq!(provenance["fillPpm"], 1_000_000);
+    }
+
+    let earthquake_request = daena_physical::events::EventMaterializationRequest {
+        event_kind: daena_physical::events::NaturalEventKind::Earthquake,
+        interval_start_years: 0,
+        interval_end_years: 1_000,
+        max_events: 8,
+        hazard_seed: 11,
+    };
+    let earthquakes = physical_materialize_events_response(
+        &store,
+        &map_id,
+        &earthquake_request,
+        Some(uuid::Uuid::new_v4().to_string()),
+    )
+    .unwrap();
+    assert!(!earthquakes.events.is_empty());
+    assert_eq!(earthquakes.model_label, "poisson-gutenberg-richter-v2");
+    let earthquake_provenance = provenance(&earthquakes.events[0].entity_id);
+    assert_eq!(earthquake_provenance["cellKind"], "canonical-cube");
+    assert_eq!(
+        earthquake_provenance["sampledCenterId"],
+        serde_json::Value::Null
+    );
+    assert_eq!(
+        earthquake_provenance["eventModel"],
+        "poisson-gutenberg-richter-v2"
+    );
+    let years = (earthquake_request.interval_end_years - earthquake_request.interval_start_years
+        + 1) as f64;
+    let sampled_mass = validated
+        .source
+        .sample_events(None, &earthquake_request, &mut daena_physical::NoopProgress)
+        .unwrap()
+        .expected_lambda;
+    assert!(
+        (sampled_mass - products.hazards().metrics.earthquake_rate_mass_nano as f64 / 1e9 * years)
+            .abs()
+            < 1e-9
+    );
+    let eruption_request = daena_physical::events::EventMaterializationRequest {
+        event_kind: daena_physical::events::NaturalEventKind::Eruption,
+        interval_start_years: 0,
+        interval_end_years: 1_000,
+        max_events: 8,
+        hazard_seed: 11,
+    };
+    let eruption_mass = validated
+        .source
+        .sample_events(None, &eruption_request, &mut daena_physical::NoopProgress)
+        .unwrap()
+        .expected_lambda;
+    assert!(
+        (eruption_mass - products.hazards().metrics.volcanic_rate_mass_nano as f64 / 1e9 * years)
+            .abs()
+            < 1e-9
+    );
+
+    let entity_count = store.list_entities().unwrap().len();
+    let first_ids = floods
+        .events
+        .iter()
+        .map(|event| event.entity_id.clone())
+        .collect::<Vec<_>>();
+    let rerun = physical_materialize_events_response(
+        &store,
+        &map_id,
+        &flood_request,
+        Some(uuid::Uuid::new_v4().to_string()),
+    )
+    .unwrap();
+    assert_eq!(
+        rerun
+            .events
+            .iter()
+            .map(|event| event.entity_id.clone())
+            .collect::<Vec<_>>(),
+        first_ids
+    );
+    assert_eq!(store.list_entities().unwrap().len(), entity_count);
+
+    let event_ids = floods
+        .events
+        .iter()
+        .chain(earthquakes.events.iter())
+        .map(|event| event.entity_id.clone())
+        .collect::<Vec<_>>();
+    store
+        .flush_checkpoint("physical event materialization test")
+        .unwrap();
+    drop(store);
+    std::fs::remove_dir_all(root.join(".daena")).unwrap();
+    let reopened = ProjectStore::open_directory(&root).unwrap();
+    let entities = reopened.list_entities().unwrap();
+    for id in &event_ids {
+        assert!(entities.iter().any(|entity| &entity.id == id));
+        assert!(reopened
+            .list_fields(id.clone())
+            .unwrap()
+            .iter()
+            .any(|field| {
+                field.namespace == daena_core::maps::PHYSICAL_EVENT_NAMESPACE
+                    && field.key == "provenance"
+            }));
+    }
+    drop(reopened);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+fn atlas_studio_get(uri: &str) -> tauri::http::Request<Vec<u8>> {
+    tauri::http::Request::builder()
+        .method("GET")
+        .uri(uri)
+        .body(Vec::new())
+        .unwrap()
+}
+
+#[test]
+fn atlas_studio_protocol_accepts_zoom_12_and_rejects_13() {
+    let token = "00000000-0000-4000-8000-0000000000ab";
+    let parsed = crate::atlas_studio::parse_studio_tile_request(&atlas_studio_get(&format!(
+        "atlas-studio://localhost/{token}/12/15/20.png?scale=1"
+    )))
+    .unwrap();
+    assert_eq!(parsed.z, 12);
+    assert_eq!(parsed.x, 15);
+    assert_eq!(parsed.y, 20);
+    let rejected = crate::atlas_studio::parse_studio_tile_request(&atlas_studio_get(&format!(
+        "atlas-studio://localhost/{token}/13/0/0.png"
+    )))
+    .unwrap_err();
+    assert_eq!(rejected.code, daena_atlas::studio::CODE_STUDIO_TILE_INVALID);
+}
+
+#[test]
+fn atlas_studio_legacy_zoom_stops_at_eight_and_terrain_styles_select_terrain() {
+    assert_eq!(
+        crate::atlas_studio::studio_render_kind("daena-atlas-imagery"),
+        "terrain"
+    );
+    assert_eq!(
+        crate::atlas_studio::studio_render_kind("daena-atlas-relief"),
+        "terrain"
+    );
+    assert_eq!(
+        crate::atlas_studio::studio_render_kind("daena-atlas-biome"),
+        "terrain"
+    );
+    assert_eq!(
+        crate::atlas_studio::studio_render_kind("daena-atlas-antique"),
+        "terrain"
+    );
+    assert!(crate::atlas_studio::studio_zoom_allowed("legacy", 8));
+    assert!(!crate::atlas_studio::studio_zoom_allowed("legacy", 9));
+    assert!(crate::atlas_studio::studio_zoom_allowed("terrain", 12));
+    assert!(!crate::atlas_studio::studio_zoom_allowed("terrain", 13));
+}
+
+#[test]
+fn atlas_studio_parses_vector_tiles_and_legacy_rejects_them() {
+    let token = "00000000-0000-4000-8000-0000000000ab";
+    let rivers = crate::atlas_studio::parse_studio_tile_request(&atlas_studio_get(&format!(
+        "atlas-studio://localhost/{token}/4/1/2.rivers.json"
+    )))
+    .unwrap();
+    assert_eq!(rivers.z, 4);
+    assert_eq!(rivers.x, 1);
+    assert_eq!(rivers.y, 2);
+    assert_eq!(
+        rivers.layer,
+        Some(daena_atlas::terrain::TerrainVectorLayer::Rivers)
+    );
+    assert_eq!(rivers.device_scale, 1);
+    assert!(!rivers.prefetch);
+    let contours = crate::atlas_studio::parse_studio_tile_request(&atlas_studio_get(&format!(
+        "atlas-studio://localhost/{token}/12/3/4.contours.json?priority=prefetch"
+    )))
+    .unwrap();
+    assert_eq!(contours.z, 12);
+    assert_eq!(contours.x, 3);
+    assert_eq!(contours.y, 4);
+    assert_eq!(
+        contours.layer,
+        Some(daena_atlas::terrain::TerrainVectorLayer::Contours)
+    );
+    let streams = crate::atlas_studio::parse_studio_tile_request(&atlas_studio_get(&format!(
+        "atlas-studio://localhost/{token}/8/5/6.streams.json"
+    )))
+    .unwrap();
+    assert_eq!(streams.z, 8);
+    assert_eq!(streams.x, 5);
+    assert_eq!(streams.y, 6);
+    assert_eq!(
+        streams.layer,
+        Some(daena_atlas::terrain::TerrainVectorLayer::Streams)
+    );
+    let ice = crate::atlas_studio::parse_studio_tile_request(&atlas_studio_get(&format!(
+        "atlas-studio://localhost/{token}/8/5/6.ice-edge.json"
+    )))
+    .unwrap();
+    assert_eq!(
+        ice.layer,
+        Some(daena_atlas::terrain::TerrainVectorLayer::IceEdge)
+    );
+    assert!(contours.prefetch);
+    let foo = crate::atlas_studio::parse_studio_tile_request(&atlas_studio_get(&format!(
+        "atlas-studio://localhost/{token}/1/0/0.foo.json"
+    )))
+    .unwrap_err();
+    assert_eq!(foo.code, daena_atlas::studio::CODE_STUDIO_TILE_INVALID);
+    let rejected = crate::atlas_studio::reject_studio_tile_for_kind("legacy", &rivers).unwrap_err();
+    assert_eq!(rejected.code, daena_atlas::studio::CODE_STUDIO_TILE_INVALID);
 }

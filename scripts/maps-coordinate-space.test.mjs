@@ -18,6 +18,7 @@ import {
   buildCreateRasterLayer,
   buildDuplicateLayer,
   calibrateImageToWorld,
+  calibrateWorldUnits,
   captureDeleteFeatures,
   createFeatureCommand,
   layersFieldValue,
@@ -181,6 +182,15 @@ const calibrate = calibrateImageToWorld(stack.document, 2);
 assert.ok(calibrate);
 stack.apply(calibrate);
 assert.equal(stack.document.descriptor.coordinateSpace.kind, "world");
+const noRaster = new CommandStack({
+  ...stack.document,
+  descriptor: { ...stack.document.descriptor, backgrounds: [], coordinateSpace: world },
+});
+noRaster.apply(calibrateWorldUnits(noRaster.document, 2.5));
+assert.match(measurementSummary(noRaster.document.descriptor.coordinateSpace), /2.5 m/);
+assert.equal(noRaster.isDirty(), true);
+noRaster.undo();
+assert.match(measurementSummary(noRaster.document.descriptor.coordinateSpace), /uncalibrated/);
 assert.deepEqual(stack.document.collection.features[0].geometry.coordinates, [0, 400]);
 assert.deepEqual(flipYExtent([0, 0, 800, 400], imageSpace), [0, 0, 800, 400]);
 stack.undo();
@@ -252,6 +262,22 @@ const physicalParsed = parseVectorLayers({
 });
 assert.deepEqual(physicalParsed[0].style, physicalBaseStyle);
 assert.equal("overlayFamily" in physicalParsed[0], false);
+const physicalWithOverlay = {
+  descriptor: { provider: { id: "daena-physical" } },
+  layers: [
+    physicalParsed[0],
+    { ...physicalParsed[0], id: "earthquake-hazard" },
+    { ...physicalParsed[0], id: "volcanic-hazard" },
+    vectorLayer,
+  ],
+  collection: { type: "FeatureCollection", features: [] },
+};
+assert.deepEqual(
+  encodeLayersField(physicalWithOverlay).layers.map((layer) => layer.id),
+  ["base", vectorLayer.id],
+  "editor-only hazard switches must not invalidate an authored overlay save",
+);
+assert.equal(physicalWithOverlay.layers.length, 4);
 assert.deepEqual(
   encodeLayersField({
     descriptor,

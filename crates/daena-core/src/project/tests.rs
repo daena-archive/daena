@@ -391,65 +391,47 @@ fn relationship_constraints_and_batch_reads() {
 
 #[test]
 fn physical_map_acceptance_is_atomic_and_request_idempotent() {
-    let settings = daena_physical::GenerationSettings {
-        width: 16,
-        height: 8,
-        radius_metres: daena_physical::DEFAULT_RADIUS_METRES,
-        target_land_fraction_ppm: 300_000,
-    };
+    let engine_settings = daena_physical::engine::Settings::from_parts(
+        831_429,
+        daena_physical::engine::WorldPreset::Earthlike,
+        32,
+        daena_physical::DEFAULT_RADIUS_METRES,
+        290_000,
+        daena_physical::planetary::PlanetaryConfiguration::earth_like(),
+    );
     let mut progress = daena_physical::NoopProgress;
-    let world = daena_physical::generate_world(settings, 831_429, 0, &mut progress).unwrap();
-    let generation = serde_json::json!({
-        "id": crate::maps::PHYSICAL_GENERATOR_ID,
-        "version": crate::maps::PHYSICAL_GENERATOR_VERSION,
-        "seed": 831429,
-        "retryIndex": 0,
-        "settings": {
-            "width": settings.width,
-            "height": settings.height,
-            "radiusMetres": settings.radius_metres,
-            "targetLandFractionPpm": settings.target_land_fraction_ppm,
-            "referenceWaterInventoryM3": world.report.reference_water_inventory_m3,
-            "plateCount": world.tectonics.settings.plate_count,
-            "continentalPlateCount": world.tectonics.settings.continental_plate_count,
-            "tectonicActivityPpm": world.tectonics.settings.tectonic_activity_ppm,
-            "islandActivityPpm": world.tectonics.settings.island_activity_ppm,
-            "evolutionPreset": "mature",
-            "hazardDerivationVersion": daena_physical::hazards::HAZARD_DERIVATION_VERSION,
-            "historicalForcing": {
-                    "version": daena_physical::history::HISTORICAL_DERIVATION_VERSION,
-                "components": [
-                    { "amplitudeCentiC": 180, "periodYears": 12000, "phaseOffsetYears": 0 },
-                    { "amplitudeCentiC": 90, "periodYears": 4100, "phaseOffsetYears": 200 },
-                    { "amplitudeCentiC": 40, "periodYears": 2300, "phaseOffsetYears": 800 }
-                ],
-                "sensitivityPpm": 1000000,
-                "landIceAmplitudePpm": 24000,
-                "iceResponseYears": 800,
-                "iceMidpointCentiC": 0,
-                "iceTransitionWidthCentiC": 400,
-                "thermalExpansionPpmPerDegreeC": 210
-            }
-        }
-    });
+    let products = daena_physical::engine::generate(engine_settings, &mut progress).unwrap();
+    let source = products.source().to_vec();
+    let generation = products.generation().unwrap().clone();
     let root = std::env::temp_dir().join(format!("daena-physical-{}", Uuid::new_v4()));
     let store = ProjectStore::open_directory(&root).unwrap();
+    let request = "00000000-0000-4000-8000-000000000001";
+    assert!(store
+        .replay_accepted_physical_map(Some(request))
+        .unwrap()
+        .is_none());
     let accepted = store
         .accept_physical_map(
             "Physical test".into(),
-            world.source.clone(),
+            source.clone(),
             generation.clone(),
             Some("00000000-0000-4000-8000-000000000001"),
         )
         .unwrap();
-    let expected_identity = crate::maps::physical::validate_source(&world.source, &generation)
+    let expected_identity = crate::maps::physical::validate_source(&source, &generation)
         .unwrap()
         .identity;
     assert_eq!(accepted.physical_identity, expected_identity);
+    let receipt = store
+        .replay_accepted_physical_map(Some(request))
+        .unwrap()
+        .unwrap();
+    assert_eq!(receipt.entity.id, accepted.entity.id);
+    assert_eq!(receipt.physical_identity, expected_identity);
     let replayed = store
         .accept_physical_map(
             "Physical test".into(),
-            world.source.clone(),
+            source.clone(),
             generation.clone(),
             Some("00000000-0000-4000-8000-000000000001"),
         )
@@ -459,7 +441,7 @@ fn physical_map_acceptance_is_atomic_and_request_idempotent() {
     assert_eq!(store.list_entities().unwrap().len(), 1);
     assert_eq!(
         store.asset_bytes(accepted.source.id.clone()).unwrap(),
-        world.source
+        source
     );
     let descriptor = store
         .list_fields(accepted.entity.id.clone())
@@ -468,7 +450,7 @@ fn physical_map_acceptance_is_atomic_and_request_idempotent() {
         .find(|field| field.key == "map")
         .unwrap();
     assert_eq!(
-        crate::maps::physical::validate_source(&world.source, &descriptor.value["generation"])
+        crate::maps::physical::validate_source(&source, &descriptor.value["generation"])
             .unwrap()
             .identity,
         accepted.physical_identity
@@ -491,7 +473,7 @@ fn physical_map_acceptance_is_atomic_and_request_idempotent() {
         .unwrap();
     assert_eq!(
         crate::maps::physical::validate_source(
-            &world.source,
+            &source,
             &presentation_descriptor.value["generation"],
         )
         .unwrap()
@@ -499,11 +481,14 @@ fn physical_map_acceptance_is_atomic_and_request_idempotent() {
         accepted.physical_identity
     );
     let mut identity_change = presentation_descriptor.clone();
-    identity_change.value["generation"]["settings"]["evolutionPreset"] = serde_json::json!("young");
+    identity_change.value["generation"]["settings"]["targetLandFractionPpm"] =
+        serde_json::json!(300_000);
+    // A changed identity field no longer matches the stored source, so the
+    // edit is rejected by source validation before the immutability check.
     assert!(matches!(
         store.set_field(identity_change),
         Err(CoreError::Validation(message))
-            if message.contains("physical identity fields are immutable")
+            if message.contains("source provenance mismatch")
     ));
     assert_eq!(
         descriptor.value["provider"]["id"],
@@ -590,7 +575,7 @@ fn physical_map_acceptance_is_atomic_and_request_idempotent() {
     assert!(matches!(
         store.accept_physical_map(
             "Different name".into(),
-            world.source.clone(),
+            source.clone(),
             generation,
             Some("00000000-0000-4000-8000-000000000001"),
         ),
@@ -603,7 +588,7 @@ fn physical_map_acceptance_is_atomic_and_request_idempotent() {
     assert_eq!(rebuilt.list_entities().unwrap().len(), 1);
     assert_eq!(
         rebuilt.asset_bytes(accepted.source.id.clone()).unwrap(),
-        world.source
+        source
     );
     let rebuilt_descriptor = rebuilt
         .list_fields(accepted.entity.id.clone())
@@ -734,6 +719,7 @@ fn external_import_commit_is_idempotent_and_survives_clean_rebuild() {
             source_target: "Mapped".into(),
         }],
         assets: vec![ValidatedImportAsset {
+            namespace: None,
             staged_asset_id: "asset-object".into(),
             owner_staged_object_id: "create-object".into(),
             source_path: "assets/map.png".into(),
@@ -1103,6 +1089,552 @@ fn previous_runtime_schema_is_reset_required() {
 }
 
 #[test]
+fn backup_copy_rejects_concurrent_changes_and_can_retry() {
+    use super::recovery::AFTER_BACKUP_COPY;
+    let (root, mut store, _) = protected_checkpoint_fixture();
+    let out = root.with_extension("output");
+    let marker = std::fs::read(root.join("checkpoint.json")).unwrap();
+    AFTER_BACKUP_COPY.with(|hook| {
+        hook.set(Some(|root, _| {
+            std::fs::write(root.join("checkpoint.json"), "newer source")?;
+            Ok(())
+        }))
+    });
+    assert!(store.portable_backup_after_checkpoint(&out).is_err());
+    assert_eq!(
+        std::fs::read(root.join("checkpoint.json")).unwrap(),
+        b"newer source"
+    );
+    std::fs::write(root.join("checkpoint.json"), marker).unwrap();
+    AFTER_BACKUP_COPY.with(|hook| {
+        hook.set(Some(|_, stage| {
+            std::fs::write(stage.join("project.json"), "broken destination")?;
+            Ok(())
+        }))
+    });
+    assert!(store.portable_backup_after_checkpoint(&out).is_err());
+    AFTER_BACKUP_COPY.with(|hook| {
+        hook.set(Some(|_, stage| {
+            std::fs::write(stage.join("index.sqlite"), "altered database")?;
+            Ok(())
+        }))
+    });
+    assert!(store.recovery_backup_to(&out).is_err());
+    AFTER_BACKUP_COPY.with(|hook| {
+        hook.set(Some(|_, stage| {
+            std::fs::write(stage.join("recovery.json"), "altered marker")?;
+            Ok(())
+        }))
+    });
+    assert!(store.recovery_backup_to(&out).is_err());
+    assert_eq!(std::fs::read_dir(&out).unwrap().count(), 0);
+    store.portable_backup_to(&out).unwrap();
+    store.recovery_backup_to(&out).unwrap();
+    assert_eq!(std::fs::read_dir(&out).unwrap().count(), 2);
+    drop(store);
+    std::fs::remove_dir_all(root).unwrap();
+    std::fs::remove_dir_all(out).unwrap();
+}
+
+#[test]
+fn recovery_retention_preserves_manual_modified_and_selected_copies() {
+    let (root, mut store, id) = protected_checkpoint_fixture();
+    let dir = root.join(".daena/backups");
+    let manual = PathBuf::from(store.recovery_backup_to(&dir).unwrap());
+    let legacy = dir.join("legacy");
+    std::fs::create_dir(&legacy).unwrap();
+    std::fs::write(legacy.join("index.sqlite"), "legacy").unwrap();
+    let modified = PathBuf::from(store.archive_current_runtime().unwrap());
+    std::fs::write(modified.join("notes"), "private").unwrap();
+    let damaged = PathBuf::from(store.archive_current_runtime().unwrap());
+    std::fs::write(damaged.join("index.sqlite"), "damaged").unwrap();
+    let copies = (0..7)
+        .map(|_| PathBuf::from(store.archive_current_runtime().unwrap()))
+        .collect::<Vec<_>>();
+    store
+        .save_document(SaveDocument {
+            entity_id: id.clone(),
+            body: "Later".into(),
+            format: None,
+        })
+        .unwrap();
+    store.flush_checkpoint("later").unwrap();
+    store.restore_recovery_backup(&copies[0]).unwrap();
+    assert_eq!(store.list_documents(id).unwrap()[0].body.trim(), "Original");
+    assert!(copies[0].exists());
+    assert!(!copies[1].exists() && !copies[2].exists());
+    assert!(copies[3..].iter().all(|c| c.exists()));
+    let latest = store.archive_current_runtime().unwrap();
+    store.prune_archives(Path::new(&latest), None, 1).unwrap();
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 6);
+    assert!(Path::new(&latest).is_dir());
+    assert!(manual.join("index.sqlite").is_file());
+    assert!(legacy.join("index.sqlite").exists());
+    assert_eq!(std::fs::read(modified.join("notes")).unwrap(), b"private");
+    assert_eq!(
+        std::fs::read(damaged.join("index.sqlite")).unwrap(),
+        b"damaged"
+    );
+    drop(store);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn recovery_copy_restores_assets_rotates_epoch_and_rebuilds_without_runtime() {
+    let (root, mut store, id) = protected_checkpoint_fixture();
+    let out = root.with_extension("copies");
+    let asset = store
+        .register_asset_bytes_with_options(
+            upload_input(&id, "source.txt", "text/plain"),
+            b"source".to_vec(),
+            None,
+            None,
+        )
+        .unwrap();
+    store.flush_checkpoint("before backup").unwrap();
+    let backup = PathBuf::from(store.recovery_backup_to(&out).unwrap());
+    let original_epoch = store.database_epoch().to_string();
+    store
+        .save_document(SaveDocument {
+            entity_id: id.clone(),
+            body: "Later".into(),
+            format: None,
+        })
+        .unwrap();
+    let latest = store.flush_checkpoint("later").unwrap();
+    std::fs::remove_file(runtime_asset_path(&root, &asset.content_hash).unwrap()).unwrap();
+    store.restore_recovery_backup(&backup).unwrap();
+    assert_ne!(store.database_epoch(), original_epoch);
+    assert!(store.content_generation().unwrap() > latest);
+    assert_eq!(
+        store
+            .trusted_checkpoint(&root)
+            .unwrap()
+            .0
+            .content_generation,
+        store.content_generation().unwrap()
+    );
+    assert_eq!(
+        store.list_documents(id.clone()).unwrap()[0].body.trim(),
+        "Original"
+    );
+    assert_eq!(store.asset_bytes(asset.id.clone()).unwrap(), b"source");
+    let archive = std::fs::read_dir(root.join(".daena/backups"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    assert!(archive.join("recovery.json").exists());
+    std::fs::rename(archive, out.join("archive")).unwrap();
+    let archive = out.join("archive");
+    let restored = canonical_files(&root);
+    drop(store);
+    std::fs::remove_dir_all(root.join(".daena")).unwrap();
+    let mut rebuilt = ProjectStore::open_directory(&root).unwrap();
+    assert_eq!(rebuilt.asset_bytes(asset.id.clone()).unwrap(), b"source");
+    assert_eq!(
+        rebuilt.list_documents(id.clone()).unwrap()[0].body.trim(),
+        "Original"
+    );
+    assert_eq!(canonical_files(&root), restored);
+    rebuilt.restore_recovery_backup(archive).unwrap();
+    assert_eq!(rebuilt.list_documents(id).unwrap()[0].body.trim(), "Later");
+    drop(rebuilt);
+    std::fs::remove_dir_all(root).unwrap();
+    std::fs::remove_dir_all(out).unwrap();
+}
+
+#[test]
+fn recovery_copy_rescues_damaged_assets_without_touching_originals() {
+    let (root, mut store, id) = protected_checkpoint_fixture();
+    let out = root.with_extension("copies");
+    let asset = store
+        .register_asset_bytes_with_options(
+            upload_input(&id, "source.txt", "text/plain"),
+            b"verified".to_vec(),
+            None,
+            None,
+        )
+        .unwrap();
+    store.flush_checkpoint("before damage").unwrap();
+    let backup = PathBuf::from(store.recovery_backup_to(&out).unwrap());
+    let runtime = runtime_asset_path(&root, &asset.content_hash).unwrap();
+    let portable = root.join(&asset.path);
+    let epoch = store.database_epoch().to_string();
+    for missing in [false, true] {
+        if missing {
+            std::fs::remove_file(&runtime).unwrap();
+            std::fs::remove_file(&portable).unwrap();
+        } else {
+            std::fs::write(&runtime, "damaged").unwrap();
+        }
+        let original = canonical_files(&root);
+        assert!(store.restore_recovery_backup(&backup).is_err());
+        let review = store.review_checkpoint().unwrap();
+        assert!(review.local_error.is_some() && review.external_error.is_some());
+        let copy = PathBuf::from(store.restore_recovery_copy(&backup).unwrap());
+        assert_ne!(copy, root);
+        assert!(!copy.join(".daena").exists());
+        let recovered = ProjectStore::open_directory(&copy).unwrap();
+        assert_ne!(recovered.database_epoch(), epoch);
+        assert_eq!(
+            recovered.asset_bytes(asset.id.clone()).unwrap(),
+            b"verified"
+        );
+        assert_eq!(
+            recovered.list_documents(id.clone()).unwrap()[0].body.trim(),
+            "Original"
+        );
+        recovered.flush_checkpoint("recovered copy").unwrap();
+        drop(recovered);
+        std::fs::remove_dir_all(copy.join(".daena")).unwrap();
+        let rebuilt = ProjectStore::open_directory(&copy).unwrap();
+        assert_eq!(rebuilt.asset_bytes(asset.id.clone()).unwrap(), b"verified");
+        drop(rebuilt);
+        std::fs::remove_dir_all(copy).unwrap();
+        assert_eq!(canonical_files(&root), original);
+        assert_eq!(store.database_epoch(), epoch);
+        if missing {
+            assert!(!runtime.exists() && !portable.exists());
+        } else {
+            assert_eq!(std::fs::read(&runtime).unwrap(), b"damaged");
+        }
+    }
+    std::fs::write(
+        backup
+            .join("assets")
+            .join(asset_digest(&asset.content_hash).unwrap()),
+        "bad",
+    )
+    .unwrap();
+    assert!(store.restore_recovery_copy(&backup).is_err());
+    drop(store);
+    std::fs::remove_dir_all(root).unwrap();
+    std::fs::remove_dir_all(out).unwrap();
+}
+
+#[test]
+fn recovery_copy_rejects_corruption_missing_assets_and_failed_publication() {
+    let (root, mut store, id) = protected_checkpoint_fixture();
+    let out = root.with_extension("copies");
+    let asset = store
+        .register_asset_bytes_with_options(
+            upload_input(&id, "source.txt", "text/plain"),
+            b"source".to_vec(),
+            None,
+            None,
+        )
+        .unwrap();
+    store.flush_checkpoint("before backup").unwrap();
+    let backup = PathBuf::from(store.recovery_backup_to(&out).unwrap());
+    let epoch = store.database_epoch().to_owned();
+    let tree = canonical_files(&root);
+    let bytes = backup
+        .join("assets")
+        .join(asset.content_hash.strip_prefix("sha256:").unwrap());
+    std::fs::write(&bytes, b"broken").unwrap();
+    assert!(store.restore_recovery_backup(&backup).is_err());
+    std::fs::remove_file(&bytes).unwrap();
+    assert!(store.restore_recovery_backup(&backup).is_err());
+    std::fs::write(&bytes, b"source").unwrap();
+    std::fs::write(backup.join("index.sqlite"), b"broken").unwrap();
+    assert!(store.restore_recovery_backup(&backup).is_err());
+    assert!(store.recovery_backup_to(root.join("assets")).is_err());
+    assert!(store.recovery_backup_to(root.join("project.json")).is_err());
+    assert_eq!(store.database_epoch(), epoch);
+    assert_eq!(canonical_files(&root), tree);
+    assert!(store.export_worker.is_some());
+    store.flush_checkpoint("still writable").unwrap();
+    std::fs::remove_file(runtime_asset_path(&root, &asset.content_hash).unwrap()).unwrap();
+    assert!(store.recovery_backup_to(&out).is_err());
+    assert_eq!(std::fs::read_dir(&out).unwrap().count(), 1);
+    drop(store);
+    std::fs::remove_dir_all(root).unwrap();
+    std::fs::remove_dir_all(out).unwrap();
+}
+
+// Run on a disposable volume with less than 8 MiB free or a read-only
+// mount. This test never fills the host drive or changes mount permissions.
+#[test]
+#[ignore = "requires DAENA_TEST_BACKUP_VOLUME and DAENA_TEST_VOLUME_ERROR"]
+fn destination_volume_backup_failures() {
+    let volume = PathBuf::from(std::env::var_os("DAENA_TEST_BACKUP_VOLUME").unwrap());
+    assert!(volume.is_dir());
+    let expected = std::env::var("DAENA_TEST_VOLUME_ERROR").unwrap();
+    let (root, mut store, id) = protected_checkpoint_fixture();
+    let asset = store
+        .register_asset_bytes_with_options(
+            upload_input(&id, "volume.bin", "application/octet-stream"),
+            vec![7; 8 * 1024 * 1024],
+            None,
+            None,
+        )
+        .unwrap();
+    store.flush_checkpoint("volume fixture").unwrap();
+    let tree = canonical_files(&root);
+    let dest = volume.join(format!("test-{}", Uuid::new_v4()));
+    for error in [
+        store.portable_backup_to(&dest).unwrap_err(),
+        store.recovery_backup_to(&dest).unwrap_err(),
+    ] {
+        eprintln!("Destination returned {error}");
+        assert!(
+            error.to_string().to_ascii_lowercase().contains(&expected),
+            "{error}"
+        );
+    }
+    if dest.try_exists().unwrap() {
+        assert_eq!(std::fs::read_dir(&dest).unwrap().count(), 0);
+        std::fs::remove_dir(&dest).unwrap();
+    }
+    assert_eq!(canonical_files(&root), tree);
+    let retry = root.with_extension("retry");
+    let portable = store.portable_backup_to(&retry).unwrap();
+    let recovery = store.recovery_backup_to(&retry).unwrap();
+    store.restore_recovery_backup(recovery).unwrap();
+    assert_eq!(
+        store.asset_bytes(asset.id.clone()).unwrap(),
+        vec![7; 8 * 1024 * 1024]
+    );
+    drop(store);
+    let copy = ProjectStore::open_directory(portable).unwrap();
+    assert_eq!(
+        copy.asset_bytes(asset.id).unwrap(),
+        vec![7; 8 * 1024 * 1024]
+    );
+    drop(copy);
+    std::fs::remove_dir_all(root).unwrap();
+    std::fs::remove_dir_all(retry).unwrap();
+}
+
+#[test]
+fn document_store_disk_full_does_not_acknowledge_and_can_retry() {
+    let (root, store, id) = protected_checkpoint_fixture();
+    let generation = store.content_generation().unwrap();
+    let pages: i64 = store
+        .connection
+        .query_row("PRAGMA page_count", [], |row| row.get(0))
+        .unwrap();
+    let previous: i64 = store
+        .connection
+        .query_row("PRAGMA max_page_count", [], |row| row.get(0))
+        .unwrap();
+    store
+        .connection
+        .pragma_update(None, "max_page_count", pages)
+        .unwrap();
+    let failure = store
+        .save_document(SaveDocument {
+            entity_id: id.clone(),
+            body: "a".repeat(512 * 1024),
+            format: None,
+        })
+        .unwrap_err();
+    assert!(
+        matches!(failure,CoreError::Database(ref error) if error.sqlite_error_code()==Some(rusqlite::ErrorCode::DiskFull)),
+        "{failure}"
+    );
+    assert_eq!(store.content_generation().unwrap(), generation);
+    assert_eq!(
+        store.list_documents(id.clone()).unwrap()[0].body.trim(),
+        "Original"
+    );
+    store
+        .connection
+        .pragma_update(None, "max_page_count", previous)
+        .unwrap();
+    store
+        .save_document(SaveDocument {
+            entity_id: id.clone(),
+            body: "Retry".into(),
+            format: None,
+        })
+        .unwrap();
+    store.flush_checkpoint("after disk full").unwrap();
+    drop(store);
+    let reopened = ProjectStore::open_directory(&root).unwrap();
+    assert_eq!(reopened.list_documents(id).unwrap()[0].body.trim(), "Retry");
+    drop(reopened);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn recovery_copy_rejects_another_project_and_unverified_legacy_database() {
+    let (root, mut store, _) = protected_checkpoint_fixture();
+    let (other, mut source, _) = protected_checkpoint_fixture();
+    let out = root.with_extension("copies");
+    let backup = PathBuf::from(source.recovery_backup_to(&out).unwrap());
+    let original = canonical_files(&root);
+    assert!(store.restore_recovery_backup(&backup).is_err());
+    std::fs::remove_file(backup.join("recovery.json")).unwrap();
+    let err = store.restore_recovery_backup(&backup).unwrap_err();
+    assert!(err.to_string().contains("Missing recovery.json"));
+    assert_eq!(canonical_files(&root), original);
+    drop(store);
+    drop(source);
+    for path in [root, other, out] {
+        std::fs::remove_dir_all(path).unwrap();
+    }
+}
+
+#[test]
+fn recovery_copy_busy_install_rolls_back_portable_files_and_keeps_writer() {
+    let (root, mut store, id) = protected_checkpoint_fixture();
+    let out = root.with_extension("copies");
+    let backup = store.recovery_backup_to(&out).unwrap();
+    store
+        .save_document(SaveDocument {
+            entity_id: id.clone(),
+            body: "Later".into(),
+            format: None,
+        })
+        .unwrap();
+    store.flush_checkpoint("latest").unwrap();
+    let epoch = store.database_epoch().to_owned();
+    let tree = canonical_files(&root);
+    // A read transaction on the destination prevents sqlite3_backup_init
+    // from installing the candidate, after portable publication has begun.
+    store
+        .connection
+        .execute_batch("BEGIN; SELECT * FROM runtime_meta;")
+        .unwrap();
+    let failure = store.restore_recovery_backup(&backup).unwrap_err();
+    store.connection.execute_batch("ROLLBACK").unwrap();
+    assert!(
+        failure.to_string().contains("in use") || failure.to_string().contains("busy"),
+        "{failure}"
+    );
+    assert_eq!(canonical_files(&root), tree);
+    assert_eq!(store.database_epoch(), epoch);
+    assert_eq!(
+        store.list_documents(id.clone()).unwrap()[0].body.trim(),
+        "Later"
+    );
+    store
+        .save_document(SaveDocument {
+            entity_id: id,
+            body: "Retry".into(),
+            format: None,
+        })
+        .unwrap();
+    store.flush_checkpoint("retry").unwrap();
+    drop(store);
+    std::fs::remove_dir_all(root).unwrap();
+    std::fs::remove_dir_all(out).unwrap();
+}
+
+#[test]
+fn portable_backup_respects_active_export_and_reclaims_only_abandoned_staging() {
+    let (root, store, _) = protected_checkpoint_fixture();
+    let out = root.with_extension("copies");
+    let active = crate::sync::SyncExporter::begin(&root, &Uuid::new_v4().to_string()).unwrap();
+    assert!(store.portable_backup_after_checkpoint(&out).is_err());
+    assert!(!out.exists());
+    drop(active);
+    drop(store);
+    let make_stage = || {
+        let id = Uuid::new_v4().to_string();
+        let stage = root.join(".daena/checkpoints").join(&id);
+        std::fs::create_dir(&stage).unwrap();
+        std::fs::write(stage.join("staging-id"), &id).unwrap();
+        stage
+    };
+    let abandoned = make_stage();
+    let retained = make_stage();
+    std::fs::create_dir(retained.join("backup")).unwrap();
+    let unknown = make_stage();
+    std::fs::write(unknown.join("staging-id"), "unknown").unwrap();
+    std::fs::write(
+        root.join(".daena/export.lock"),
+        format!("{}\nowner\nguarded", std::process::id()),
+    )
+    .unwrap();
+    let reopened = ProjectStore::open_directory(&root).unwrap();
+    assert!(!abandoned.exists());
+    assert!(retained.exists() && unknown.exists());
+    drop(reopened);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn portable_backup_pins_clean_generation_and_writers_use_full_sync() {
+    let (root, mut store, id) = protected_checkpoint_fixture();
+    let out = root.with_extension("copies");
+    let worker =
+        ProjectStore::open_checkpoint_writer(project_database_path(&root), root.clone()).unwrap();
+    for db in [&store, &worker] {
+        assert_eq!(
+            db.connection
+                .query_row("PRAGMA synchronous", [], |row| row.get::<_, i64>(0))
+                .unwrap(),
+            2
+        );
+    }
+    drop(worker);
+    store
+        .export_worker
+        .take()
+        .unwrap()
+        .stop_without_drain()
+        .unwrap();
+    store.suppress_sync.set(true);
+    store
+        .save_document(SaveDocument {
+            entity_id: id,
+            body: "Later".into(),
+            format: None,
+        })
+        .unwrap();
+    assert!(store.portable_backup_after_checkpoint(&out).is_err());
+    assert!(!out.exists());
+    let backup = store.portable_backup_to(&out).unwrap();
+    assert_eq!(canonical_files(&root), canonical_files(Path::new(&backup)));
+    assert!(store
+        .portable_backup_after_checkpoint(root.join("assets"))
+        .is_err());
+    drop(store);
+    std::fs::remove_dir_all(root).unwrap();
+    std::fs::remove_dir_all(out).unwrap();
+}
+
+#[test]
+#[ignore = "local WAL durability comparison"]
+fn document_save_synchronization_cost() {
+    let (root, mut store, id) = protected_checkpoint_fixture();
+    store
+        .export_worker
+        .take()
+        .unwrap()
+        .stop_without_drain()
+        .unwrap();
+    store.suppress_sync.set(true);
+    for mode in ["NORMAL", "FULL"] {
+        store
+            .connection
+            .pragma_update(None, "synchronous", mode)
+            .unwrap();
+        let mut times = Vec::new();
+        for n in 0..105 {
+            let input = SaveDocument {
+                entity_id: id.clone(),
+                body: format!("{mode} {n} {}", "a".repeat(4096)),
+                format: None,
+            };
+            let start = std::time::Instant::now();
+            store.save_document(input).unwrap();
+            if n >= 5 {
+                times.push(start.elapsed());
+            }
+        }
+        times.sort();
+        eprintln!("{mode} median {:?}, p95 {:?}", times[49], times[94]);
+    }
+    drop(store);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn portable_backup_flushes_pending_runtime_changes_before_serializing() {
     let root = std::env::temp_dir().join(format!("daena-portable-backup-{}", Uuid::new_v4()));
     let backup_dir = std::env::temp_dir().join(format!("daena-backup-output-{}", Uuid::new_v4()));
@@ -1133,6 +1665,97 @@ fn portable_backup_flushes_pending_runtime_changes_before_serializing() {
 }
 
 #[test]
+fn portable_backup_restore_archives_clean_target_and_fences_previous_requests() {
+    let (root, mut store, id) = protected_checkpoint_fixture();
+    let out = root.with_extension("copies");
+    let entry = store
+        .create_entity(CreateEntity {
+            name: "Blank".into(),
+            entity_type: None,
+        })
+        .unwrap();
+    let backup = store.portable_backup_to(&out).unwrap();
+    let epoch = store.database_epoch().to_string();
+    let revision = store.list_documents(id.clone()).unwrap()[0]
+        .revision
+        .clone();
+    let request = Uuid::new_v4().to_string();
+    let save = SaveEntry {
+        document: SaveDocument {
+            entity_id: entry.id.clone(),
+            body: "Later".into(),
+            format: None,
+        },
+        fields: vec![],
+    };
+    store
+        .save_entry_with_options(save.clone(), Some(""), Some(&request))
+        .unwrap();
+    let generation = store.flush_checkpoint("clean before restore").unwrap();
+    let backups = root.join(".daena/backups");
+    std::fs::remove_dir(&backups).unwrap();
+    std::fs::write(&backups, "unavailable").unwrap();
+    assert!(store.restore(backup.clone()).is_err());
+    assert_eq!(store.database_epoch(), epoch);
+    assert!(store.entry_save_receipt(&request).unwrap().is_some());
+    std::fs::remove_file(&backups).unwrap();
+    store.restore(backup).unwrap();
+    let archive = std::fs::read_dir(&backups)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    assert!(archive.join("recovery.json").exists());
+    assert_ne!(store.database_epoch(), epoch);
+    assert_ne!(
+        store.list_documents(id.clone()).unwrap()[0].revision,
+        revision
+    );
+    assert!(store.flush_checkpoint("restored").unwrap() > generation);
+    drop(store);
+    let mut store = ProjectStore::open_directory(&root).unwrap();
+    assert!(store.entry_save_receipt(&request).unwrap().is_none());
+    assert!(matches!(
+        store.save_entry_with_options(save, Some(""), Some(&request)),
+        Err(CoreError::Conflict(_))
+    ));
+    assert!(store.list_documents(entry.id.clone()).unwrap().is_empty());
+    let payload = store.export_json().unwrap();
+    let restore = Uuid::new_v4().to_string();
+    // A busy destination rejects the final copy, including its new epoch
+    // and receipt. The exact same request must still be able to commit.
+    let before = store.database_epoch().to_string();
+    store
+        .connection
+        .execute_batch("BEGIN; SELECT * FROM runtime_meta;")
+        .unwrap();
+    assert!(store
+        .restore_payload_with_request(&payload, Some(&restore))
+        .is_err());
+    store.connection.execute_batch("ROLLBACK").unwrap();
+    assert_eq!(store.database_epoch(), before);
+    assert_eq!(store.export_json().unwrap(), payload);
+    store
+        .restore_payload_with_request(&payload, Some(&restore))
+        .unwrap();
+    assert_ne!(store.database_epoch(), before);
+    let next = store.database_epoch().to_string();
+    store
+        .restore_payload_with_request(&payload, Some(&restore))
+        .unwrap();
+    assert_eq!(store.database_epoch(), next);
+    assert!(store
+        .restore_payload_with_request("{}", Some(&restore))
+        .is_err());
+    store.restore_recovery_backup(archive).unwrap();
+    assert_eq!(store.list_documents(entry.id).unwrap()[0].body, "Later");
+    drop(store);
+    std::fs::remove_dir_all(root).unwrap();
+    std::fs::remove_dir_all(out).unwrap();
+}
+
+#[test]
 fn portable_backup_restores_from_files_without_runtime_database() {
     let source_root =
         std::env::temp_dir().join(format!("daena-portable-source-{}", Uuid::new_v4()));
@@ -1141,20 +1764,42 @@ fn portable_backup_restores_from_files_without_runtime_database() {
     let output =
         std::env::temp_dir().join(format!("daena-portable-restore-output-{}", Uuid::new_v4()));
     let source = ProjectStore::open_directory(&source_root).unwrap();
-    source
+    let entity = source
         .create_entity(CreateEntity {
             name: "Portable source".into(),
             entity_type: None,
         })
         .unwrap();
+    let asset = source
+        .register_asset_bytes_with_options(
+            upload_input(&entity.id, "attachment.txt", "text/plain"),
+            b"Only in backup".to_vec(),
+            None,
+            None,
+        )
+        .unwrap();
     let backup = source.portable_backup_to(&output).unwrap();
     drop(source);
+    std::fs::remove_dir_all(source_root).unwrap();
 
     let mut target = ProjectStore::open_directory(&target_root).unwrap();
+    let file = Path::new(&backup).join(&asset.path);
+    std::fs::write(&file, "wrong data").unwrap();
+    assert!(target.restore(backup.clone()).is_err());
+    assert!(target.list_entities().unwrap().is_empty());
+    std::fs::write(&file, "Only in backup").unwrap();
     target.restore(backup).unwrap();
+    target.flush_checkpoint("restored attachments").unwrap();
     assert_eq!(target.list_entities().unwrap()[0].name, "Portable source");
+    assert_eq!(
+        target.asset_bytes(asset.id.clone()).unwrap(),
+        b"Only in backup"
+    );
     drop(target);
-    std::fs::remove_dir_all(source_root).unwrap();
+    std::fs::remove_dir_all(target_root.join(".daena")).unwrap();
+    let rebuilt = ProjectStore::open_directory(&target_root).unwrap();
+    assert_eq!(rebuilt.asset_bytes(asset.id).unwrap(), b"Only in backup");
+    drop(rebuilt);
     std::fs::remove_dir_all(target_root).unwrap();
     std::fs::remove_dir_all(output).unwrap();
 }
@@ -1612,6 +2257,21 @@ fn git_show_tree_filters_to_canonical_paths_and_reset_moves_head() {
         body.contains("formatVersion") || body.contains("format_version") || body.contains("name")
     );
 
+    // A blocked archive must fail before Git moves HEAD or changes files.
+    let backups = root.join(".daena/backups");
+    std::fs::remove_dir(&backups).unwrap();
+    std::fs::write(&backups, "occupied").unwrap();
+    let files = canonical_files(&root);
+    assert!(store.git_reset_hard(&base).is_err());
+    assert!(store
+        .git_rev_parse("HEAD")
+        .unwrap()
+        .unwrap()
+        .starts_with(&later));
+    assert_eq!(canonical_files(&root), files);
+    assert_eq!(store.sync_summary().unwrap().state, "clean");
+    std::fs::remove_file(&backups).unwrap();
+
     let reset = store.git_reset_hard(&base).unwrap();
     assert_eq!(
         reset.current_head.as_deref(),
@@ -1620,6 +2280,27 @@ fn git_show_tree_filters_to_canonical_paths_and_reset_moves_head() {
     assert!(!reset.diverged_from_upstream);
     let entities = store.list_entities().unwrap();
     assert!(entities.iter().all(|entity| entity.name != "Later entity"));
+    // Block the candidate after reset. Neither a flush nor a restart may
+    // overwrite the new checkout with the previous runtime.
+    let candidate = root.join(".daena/index.sqlite.next");
+    std::fs::create_dir(&candidate).unwrap();
+    assert!(store.git_reset_hard(&later).is_err());
+    assert!(store
+        .git_rev_parse("HEAD")
+        .unwrap()
+        .unwrap()
+        .starts_with(&later));
+    assert_eq!(store.sync_summary().unwrap().state, "failed");
+    let checkout = canonical_files(&root);
+    assert!(store.flush_checkpoint("failed import").is_err());
+    assert_eq!(canonical_files(&root), checkout);
+    assert_eq!(store.list_entities().unwrap().len(), entities.len());
+    std::fs::remove_dir(&candidate).unwrap();
+    drop(store);
+    let store = ProjectStore::open_directory(&root).unwrap();
+    assert!(store.flush_checkpoint("reopen failed import").is_err());
+    assert_eq!(canonical_files(&root), checkout);
+    drop(store);
     std::fs::remove_dir_all(root).unwrap();
 }
 
@@ -1682,6 +2363,12 @@ fn git_remote_recovery_restores_upstream_and_force_pushes_with_lease() {
         .unwrap();
     assert!(squashed.diverged_from_upstream);
     assert_ne!(squashed.current_head.as_deref(), Some(later.as_str()));
+    let backups = root.join(".daena/backups");
+    std::fs::remove_dir(&backups).unwrap();
+    std::fs::write(&backups, "occupied").unwrap();
+    assert!(store.git_restore_from_upstream().is_err());
+    assert_eq!(store.git_rev_parse("HEAD").unwrap(), squashed.current_head);
+    std::fs::remove_file(&backups).unwrap();
     let restored = store.git_restore_from_upstream().unwrap();
     assert_eq!(restored.current_head.as_deref(), Some(later.as_str()));
     assert!(store
@@ -2175,6 +2862,40 @@ fn checkpoint_export_stages_existing_assets_from_the_transaction_tree() {
 }
 
 #[test]
+fn module_defaults_are_part_of_the_initial_checkpoint_only() {
+    let root = std::env::temp_dir().join(format!("daena-module-defaults-{}", Uuid::new_v4()));
+    let defaults = [("example.one", true), ("example.two", false)];
+    let store = ProjectStore::open_directory_with_modules(&root, &[], &defaults).unwrap();
+    assert_eq!(store.sync_summary().unwrap().state, "clean");
+    let initial = canonical_files(&root);
+    let check_defaults = |project: &ProjectStore| {
+        let states = project.module_states().unwrap();
+        let actual: Vec<_> = states
+            .iter()
+            .map(|m| (m.module_id.as_str(), m.enabled))
+            .collect();
+        assert_eq!(actual, defaults);
+    };
+    check_defaults(&store);
+    drop(store);
+
+    let changed = [
+        ("example.one", false),
+        ("example.two", true),
+        ("example.three", true),
+    ];
+    for rebuild in [false, true] {
+        if rebuild {
+            std::fs::remove_dir_all(root.join(".daena")).unwrap();
+        }
+        let reopened = ProjectStore::open_directory_with_modules(&root, &[], &changed).unwrap();
+        check_defaults(&reopened);
+        assert_eq!(canonical_files(&root), initial);
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn disabled_module_survives_directory_reopen() {
     let root = std::env::temp_dir().join(format!("daena-disabled-module-{}", Uuid::new_v4()));
     let store = ProjectStore::open_directory(&root).unwrap();
@@ -2444,7 +3165,10 @@ fn module_records_are_scoped_revisioned_and_rebuild_from_checkpoint() {
 #[test]
 fn project_scoped_records_omit_owner_and_survive_entity_delete() {
     let root = std::env::temp_dir().join(format!("daena-project-records-{}", Uuid::new_v4()));
-    let scopes = [("daena.lore".to_string(), "profile-preset".to_string())];
+    let scopes = [
+        ("daena.lore".to_string(), "profile-preset".to_string()),
+        ("daena.lore".to_string(), "profile-defaults".to_string()),
+    ];
     let store = ProjectStore::open_directory_with_project_records(&root, &scopes).unwrap();
     let owner = store
         .create_entity(CreateEntity {
@@ -2464,6 +3188,24 @@ fn project_scoped_records_omit_owner_and_survive_entity_delete() {
         .unwrap();
     assert_eq!(preset.id, preset_id);
     assert!(preset.owner_entity_id.is_none());
+    let settings_id = "1124a20b-ef17-4c2d-b862-d899d4e6c94b";
+    let settings = serde_json::json!({
+        "schemaVersion": 1,
+        "defaults": {
+            "daena.lore:person": "1b2c999f-65b5-57b6-9d02-6ce2c40cc977",
+            "daena.lore:artifact": "6f753e3f-342c-583d-88dc-9cdc55cb42ef",
+            "daena.lore:traveler": preset_id
+        }
+    });
+    store
+        .create_project_module_record(
+            "daena.lore",
+            "profile-defaults",
+            Some(settings_id),
+            settings.clone(),
+            None,
+        )
+        .unwrap();
     let profile = store
         .create_module_record(
             "daena.lore",
@@ -2486,6 +3228,9 @@ fn project_scoped_records_omit_owner_and_survive_entity_delete() {
         .find(|record| record["id"] == preset_id)
         .unwrap();
     assert!(preset_row.get("ownerEntityId").is_none());
+    let preferences = records.iter().find(|row| row["id"] == settings_id).unwrap();
+    assert!(preferences.get("ownerEntityId").is_none());
+    assert_eq!(preferences["value"], settings);
     let profile_row = records
         .iter()
         .find(|record| record["id"] == profile.id)
@@ -2493,6 +3238,8 @@ fn project_scoped_records_omit_owner_and_survive_entity_delete() {
     assert_eq!(profile_row["ownerEntityId"], owner.id);
 
     std::fs::remove_dir_all(root.join(".daena")).unwrap();
+    // A manifest that only knows about presets cannot recover the new collection.
+    assert!(ProjectStore::open_directory_with_project_records(&root, &scopes[..1]).is_err());
     let rebuilt = ProjectStore::open_directory_with_project_records(&root, &scopes).unwrap();
     assert_eq!(
         rebuilt
@@ -2517,6 +3264,16 @@ fn project_scoped_records_omit_owner_and_survive_entity_delete() {
             .len(),
         1
     );
+    let defaults = rebuilt
+        .list_project_module_records(
+            "daena.lore",
+            "profile-defaults",
+            ModuleRecordListParams::default(),
+        )
+        .unwrap();
+    assert_eq!(defaults.len(), 1);
+    assert_eq!(defaults[0].id, settings_id);
+    assert_eq!(defaults[0].value, settings);
     drop(rebuilt);
     std::fs::remove_dir_all(root.join(".daena")).unwrap();
     assert!(ProjectStore::open_directory(&root).is_err());
@@ -2534,12 +3291,20 @@ fn entity_owned_profile_rows_survive_rebuild_and_reject_missing_owner() {
             entity_type: Some("daena.lore:person".into()),
         })
         .unwrap();
+    let fields = serde_json::json!([{
+        "id": "agility", "kind": "attribute", "name": "Agility", "min": 0, "max": 10,
+        "hidden": true, "bands": {"direction": "higher", "low": 3, "high": 8},
+        "value": {"type": "number", "value": 7}
+    }]);
+    let mut instance = fields.clone();
+    instance[0]["pin"] = serde_json::json!({"kind": "strength", "note": "Sure-footed"});
+    instance[0]["presetDefault"] = serde_json::json!({"type": "number", "value": 5});
     let profile = store
         .create_module_record(
             "daena.lore",
             "profile",
             &owner.id,
-            serde_json::json!({"schemaVersion": 1, "presetOrigin": "dnd", "components": []}),
+            serde_json::json!({"schemaVersion": 1, "presetOrigin": "dnd", "components": instance}),
             None,
         )
         .unwrap();
@@ -2548,7 +3313,10 @@ fn entity_owned_profile_rows_survive_rebuild_and_reject_missing_owner() {
             "daena.lore",
             "profile-change",
             &owner.id,
-            serde_json::json!({"schemaVersion": 1, "patches": []}),
+            serde_json::json!({
+                "schemaVersion": 1, "date": {"year": 1158}, "reason": "Training",
+                "patches": [{"componentId": "agility", "value": {"type": "number", "value": 9}}]
+            }),
             None,
         )
         .unwrap();
@@ -2557,7 +3325,7 @@ fn entity_owned_profile_rows_survive_rebuild_and_reject_missing_owner() {
             "daena.lore",
             "profile-preset",
             Some("ef2bce76-ca39-59f5-ab9d-28a0b665eb15"),
-            serde_json::json!({"schemaVersion": 1, "name": "Custom", "components": []}),
+            serde_json::json!({"schemaVersion": 1, "name": "Custom", "components": fields}),
             None,
         )
         .unwrap();
@@ -2576,11 +3344,21 @@ fn entity_owned_profile_rows_survive_rebuild_and_reject_missing_owner() {
         Some(owner.id.as_str())
     );
     assert_eq!(profiles[0].value["presetOrigin"], "dnd");
+    assert_eq!(profiles[0].value["components"], instance);
+    let presets = rebuilt
+        .list_project_module_records(
+            "daena.lore",
+            "profile-preset",
+            ModuleRecordListParams::default(),
+        )
+        .unwrap();
+    assert_eq!(presets[0].value["components"], fields);
     let changes = rebuilt
         .list_module_records("daena.lore", "profile-change", &owner.id, None, 10, 0)
         .unwrap();
     assert_eq!(changes.len(), 1);
     assert_eq!(changes[0].id, change.id);
+    assert_eq!(changes[0].value, change.value);
     assert_eq!(
         changes[0].owner_entity_id.as_deref(),
         Some(owner.id.as_str())
@@ -2597,6 +3375,15 @@ fn entity_owned_profile_rows_survive_rebuild_and_reject_missing_owner() {
     }
     std::fs::write(&plugin_path, serde_json::to_vec_pretty(&plugin).unwrap()).unwrap();
     std::fs::remove_dir_all(root.join(".daena")).unwrap();
+    let Err(mismatch) = ProjectStore::open_directory_with_project_records(&root, &scopes) else {
+        panic!("edited plugin file accepted against the previous checkpoint")
+    };
+    assert!(
+        mismatch.to_string().contains("checkpoint.digest"),
+        "{mismatch}"
+    );
+    // Exercise record validation independently, as on a fresh Git checkout.
+    std::fs::remove_file(root.join("checkpoint.json")).unwrap();
     let missing_profile = match ProjectStore::open_directory_with_project_records(&root, &scopes) {
         Ok(_) => panic!("profile row without an owner restored"),
         Err(error) => error,
@@ -3460,6 +4247,61 @@ fn lore_profile_change_record_survives_directory_reopen_and_checkpoint() {
 }
 
 #[test]
+fn populated_custom_field_kind_requires_resolution_before_schema_save() {
+    let store = ProjectStore::in_memory().unwrap();
+    let package = daena_plugin_api::parse_manifest(include_str!(
+        "../../../../packages/modules/lore/manifest.json"
+    ))
+    .unwrap();
+    let mut raw = serde_json::json!({"version":1,"customFields":[{"key":"loyalty","type":"number","label":"Loyalty"}]});
+    store
+        .set_module_schema_overlay("daena.lore".into(), Some(raw.clone()))
+        .unwrap();
+    for value in [0.0, 7.5] {
+        let person = store
+            .create_entity(CreateEntity {
+                name: format!("Person {value}"),
+                entity_type: Some("daena.lore:person".into()),
+            })
+            .unwrap();
+        store
+            .set_field(FieldValue {
+                entity_id: person.id,
+                namespace: "lore".into(),
+                key: "loyalty".into(),
+                value: serde_json::json!(value),
+                revision: String::new(),
+            })
+            .unwrap();
+    }
+    let preview = |raw: &serde_json::Value| {
+        store
+            .preview_module_schema_overlay(
+                "daena.lore",
+                &package,
+                &daena_plugin_api::parse_module_overlay(raw).unwrap(),
+            )
+            .unwrap()
+    };
+    raw["customFields"][0]["label"] = serde_json::json!("Fealty");
+    assert!(preview(&raw).ok);
+    raw["customFields"][0]["entityTypes"] = serde_json::json!(["daena.lore:person"]);
+    let scoped = preview(&raw);
+    assert!(scoped.ok && scoped.requires_acknowledgement);
+    assert_eq!(scoped.affected_fields[0].value_count, 2);
+    raw["customFields"][0]["entityTypes"] = serde_json::json!(["daena.lore:place"]);
+    let excluded = preview(&raw);
+    assert!(!excluded.ok);
+    assert!(excluded.errors[0].message.contains("Person 0"));
+    raw["customFields"][0]["entityTypes"] = serde_json::Value::Null;
+    raw["customFields"][0]["type"] = serde_json::json!("boolean");
+    let blocked = preview(&raw);
+    assert!(!blocked.ok);
+    assert_eq!(blocked.errors[0].id, "loyalty");
+    assert_eq!(blocked.affected_fields[0].value_count, 2);
+}
+
+#[test]
 fn schema_overlay_preview_counts_and_revision_cas_are_idempotent() {
     let root = std::env::temp_dir().join(format!("daena-overlay-preview-{}", Uuid::new_v4()));
     let store = ProjectStore::open_directory(&root).unwrap();
@@ -3919,7 +4761,16 @@ fn purge_removes_portable_entity_folder_after_checkpoint() {
             format: Some("markdown".into()),
         })
         .unwrap();
+    let asset = store
+        .register_asset_bytes_with_options(
+            upload_input(&entity.id, "purge.txt", "text/plain"),
+            b"temporary".to_vec(),
+            None,
+            None,
+        )
+        .unwrap();
     store.flush_checkpoint("before archive").unwrap();
+    assert!(root.join(&asset.path).is_file());
     store.delete_entity(entity.id.clone()).unwrap();
     store.flush_checkpoint("after archive").unwrap();
     let entity_dir = root.join(format!("entities/{}", entity.id));
@@ -3928,6 +4779,9 @@ fn purge_removes_portable_entity_folder_after_checkpoint() {
     store.purge_entity(entity.id.clone()).unwrap();
     store.flush_checkpoint("after purge").unwrap();
     assert!(!entity_dir.exists());
+    assert!(!root.join(&asset.path).exists());
+    drop(store);
+    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
@@ -4320,6 +5174,95 @@ fn saving_identical_document_content_preserves_revision() {
     let second_revision = store.list_documents(entity.id).unwrap()[0].revision.clone();
 
     assert_eq!(first_revision, second_revision);
+}
+
+#[test]
+fn save_entry_checks_first_writes_and_replays_the_committed_revisions() {
+    let root = std::env::temp_dir().join(format!("daena-save-entry-{}", Uuid::new_v4()));
+    let store = ProjectStore::open_directory(&root).unwrap();
+    let id = store
+        .create_entity(CreateEntity {
+            name: "Draft".into(),
+            entity_type: None,
+        })
+        .unwrap()
+        .id;
+    let input = SaveEntry {
+        document: SaveDocument {
+            entity_id: id.clone(),
+            body: "First".into(),
+            format: Some("markdown".into()),
+        },
+        fields: vec![FieldValue {
+            entity_id: id.clone(),
+            namespace: "lore".into(),
+            key: "summary".into(),
+            value: serde_json::json!("first field"),
+            revision: String::new(),
+        }],
+    };
+    let request = Uuid::new_v4().to_string();
+    let first = store
+        .save_entry_with_options(input.clone(), Some(""), Some(&request))
+        .unwrap();
+    assert_eq!(
+        first.document_revision,
+        store.list_documents(id.clone()).unwrap()[0].revision
+    );
+    assert_eq!(
+        first.field_revisions[0],
+        store.list_fields(id.clone()).unwrap()[0].revision
+    );
+    assert!(matches!(
+        store.save_document_with_options(input.document.clone(), Some(""), None),
+        Err(CoreError::Conflict(_))
+    ));
+    let mut next = input.clone();
+    next.document.body = "Second".into();
+    assert!(matches!(
+        store.save_entry_with_options(next.clone(), Some(&first.document_revision), None),
+        Err(CoreError::Conflict(_))
+    ));
+    assert_eq!(store.list_documents(id.clone()).unwrap()[0].body, "First");
+    next.fields[0].revision = first.field_revisions[0].clone();
+    next.fields[0].value = serde_json::json!("second field");
+    store
+        .save_entry_with_options(next.clone(), Some(&first.document_revision), None)
+        .unwrap();
+    store.flush_checkpoint("save and reopen").unwrap();
+    drop(store);
+    let store = ProjectStore::open_directory(&root).unwrap();
+    let generation = store.content_generation().unwrap();
+    let receipt = store.entry_save_receipt(&request).unwrap().unwrap();
+    assert_eq!(receipt.document_revision, first.document_revision);
+    assert_eq!(receipt.field_revisions, first.field_revisions);
+    assert!(store
+        .entry_save_receipt(&Uuid::new_v4().to_string())
+        .unwrap()
+        .is_none());
+    let replay = store
+        .save_entry_with_options(input.clone(), Some(""), Some(&request))
+        .unwrap();
+    assert_eq!(replay.document_revision, first.document_revision);
+    assert_eq!(replay.field_revisions, first.field_revisions);
+    for (payload, expected) in [(next, ""), (input, first.document_revision.as_str())] {
+        assert!(matches!(
+            store.save_entry_with_options(payload, Some(expected), Some(&request)),
+            Err(CoreError::Conflict(_))
+        ));
+    }
+    assert_eq!(store.content_generation().unwrap(), generation);
+    assert_eq!(store.list_documents(id.clone()).unwrap()[0].body, "Second");
+    drop(store);
+    std::fs::remove_dir_all(root.join(".daena")).unwrap();
+    let rebuilt = ProjectStore::open_directory(&root).unwrap();
+    assert_eq!(
+        rebuilt.list_documents(id.clone()).unwrap()[0].body,
+        "Second\n"
+    );
+    assert_eq!(rebuilt.list_fields(id).unwrap()[0].value, "second field");
+    drop(rebuilt);
+    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
@@ -4786,7 +5729,7 @@ fn wiki_page_export_is_manifest_aware_standalone_and_safe() {
         .save_document(SaveDocument {
             entity_id: person.id.clone(),
             body: format!(
-                "## Early life\n\nVisited [[The Glass Library]]({}).\n\n<script>alert('no')</script>",
+                "## Early life\n\nVisited [[The Glass Library]]({0}). The library is [[]]({0}). See [[our port]]({0}).\n\n<script>alert('no')</script>",
                 place.id
             ),
             format: Some("markdown".into()),
@@ -4806,7 +5749,7 @@ fn wiki_page_export_is_manifest_aware_standalone_and_safe() {
             source_id: person.id.clone(),
             target_id: place.id.clone(),
             relationship_type: "originates_from".into(),
-            metadata: None,
+            metadata: Some(serde_json::json!({"note":"Western port"}).to_string()),
         })
         .unwrap();
     let manifest: daena_plugin_api::PluginManifest = daena_plugin_api::parse_manifest(
@@ -4825,7 +5768,12 @@ fn wiki_page_export_is_manifest_aware_standalone_and_safe() {
     let markdown = std::fs::read_to_string(markdown_path).unwrap();
     assert!(markdown.contains("# Ada / Archivist"));
     assert!(markdown.contains("| Occupation | Royal archivist |"));
-    assert!(markdown.contains("Visited The Glass Library."));
+    assert!(
+        markdown
+            .contains("Visited The Glass Library. The library is The Glass Library. See our port."),
+        "{markdown}"
+    );
+    assert!(markdown.contains("Note: Western port"));
     assert!(markdown.contains("**Origin:** The Glass Library"));
     assert!(!markdown.contains("[[The Glass Library]]"));
 
@@ -4840,11 +5788,175 @@ fn wiki_page_export_is_manifest_aware_standalone_and_safe() {
     let html = std::fs::read_to_string(html_path).unwrap();
     assert!(html.contains("<!doctype html>"));
     assert!(html.contains("<h2>Early life</h2>"));
+    assert!(html.contains("The library is The Glass Library. See our port."));
+    assert!(html.contains("Note: Western port"));
+    for format in [WikiPageExportFormat::Markdown, WikiPageExportFormat::Html] {
+        let incoming = std::fs::read_to_string(
+            store
+                .export_wiki_page_to(&place.id, &destination, format, &manifest)
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(incoming.contains("Note: Western port"));
+    }
+    store
+        .update_entity(place.id.clone(), Some("Bayport".into()), None)
+        .unwrap();
+    let search = |query: &str| {
+        store
+            .query_entities(EntityListQuery {
+                wiki: true,
+                entity_types: vec!["daena.lore:person".into(), "daena.lore:place".into()],
+                query: Some(query.into()),
+                ..Default::default()
+            })
+            .unwrap()
+            .items
+    };
+    assert_eq!(search("Bayport").len(), 2);
+    assert!(search(&place.id[..8]).is_empty());
+    assert_eq!(search("our port")[0].id, person.id);
+    store.rebuild_search().unwrap();
+    assert_eq!(search("Bayport").len(), 2);
+    store.delete_entity(place.id.clone()).unwrap();
+    let archived = std::fs::read_to_string(
+        store
+            .export_wiki_page_to(
+                &person.id,
+                &destination,
+                WikiPageExportFormat::Markdown,
+                &manifest,
+            )
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(
+        archived.contains("The library is Bayport (archived)"),
+        "{archived}"
+    );
+    assert!(archived.contains("**Origin:** Bayport (archived)"));
+    assert!(!archived.contains(&place.id));
     assert!(html.contains("&lt;script&gt;alert(&#39;no&#39;)&lt;/script&gt;"));
     assert!(!html.contains("<script>"));
     assert!(!html.contains("https://"));
 
     std::fs::remove_dir_all(&destination).unwrap();
+}
+
+#[test]
+fn wiki_labels_connection_details_and_custom_month_survive_rebuild() {
+    let root = std::env::temp_dir().join(format!("daena-wiki-rebuild-{}", Uuid::new_v4()));
+    let store = ProjectStore::open_directory(&root).unwrap();
+    let create = |name: &str, kind: &str| {
+        store
+            .create_entity(CreateEntity {
+                name: name.into(),
+                entity_type: Some(kind.into()),
+            })
+            .unwrap()
+    };
+    let person = create("Nora", "daena.lore:person");
+    let lamp = create("Lantern", "daena.lore:artifact");
+    let calendar = create("Lunar", "daena.timeline:calendar");
+    let event = create("Dawn", "daena.timeline:event");
+    let month = serde_json::json!({"calendar":calendar.id,"year":2012,"month":12,"anchorDay":16,"precision":"month","era":"CE"});
+    assert!(is_calendar_date_object(&month));
+    store
+        .set_field(FieldValue {
+            entity_id: event.id.clone(),
+            namespace: "timeline".into(),
+            key: "startsAt".into(),
+            value: month.clone(),
+            revision: String::new(),
+        })
+        .unwrap();
+    store
+        .save_document(SaveDocument {
+            entity_id: lamp.id.clone(),
+            body: format!("Made by [[]]({}).", person.id),
+            format: Some("markdown".into()),
+        })
+        .unwrap();
+    for (kind, metadata) in [
+        (
+            "created_by",
+            serde_json::json!({"commissioned":true,"role":"forger","date":{"calendar":"gregorian","year":1190,"precision":"year"}}),
+        ),
+        (
+            "owned_by",
+            serde_json::json!({"start":"1200","end":"1250","manner":"gifted","condition":"worn"}),
+        ),
+    ] {
+        store
+            .create_relationship(RelationshipInput {
+                source_id: lamp.id.clone(),
+                target_id: person.id.clone(),
+                relationship_type: kind.into(),
+                metadata: Some(metadata.to_string()),
+            })
+            .unwrap();
+    }
+    store
+        .update_entity(person.id.clone(), Some("Elin".into()), None)
+        .unwrap();
+    store.flush_checkpoint("wiki-rebuild").unwrap();
+    drop(store);
+    let check = |store: &ProjectStore| {
+        let fields = store.list_fields(event.id.clone()).unwrap();
+        assert_eq!(
+            fields
+                .iter()
+                .find(|field| field.key == "startsAt")
+                .unwrap()
+                .value,
+            month
+        );
+        assert_eq!(
+            store
+                .query_entities(EntityListQuery {
+                    wiki: true,
+                    query: Some("Elin".into()),
+                    ..Default::default()
+                })
+                .unwrap()
+                .total,
+            2
+        );
+    };
+    let reopened = ProjectStore::open_directory(&root).unwrap();
+    check(&reopened);
+    drop(reopened);
+    std::fs::remove_dir_all(root.join(".daena")).unwrap();
+    let rebuilt = ProjectStore::open_directory(&root).unwrap();
+    check(&rebuilt);
+    let manifest = daena_plugin_api::parse_manifest(include_str!(
+        "../../../../packages/modules/lore/manifest.json"
+    ))
+    .unwrap();
+    for id in [&person.id, &lamp.id] {
+        for format in [WikiPageExportFormat::Markdown, WikiPageExportFormat::Html] {
+            let path = rebuilt
+                .export_wiki_page_to(id, root.join("exports"), format, &manifest)
+                .unwrap();
+            let text = std::fs::read_to_string(path).unwrap();
+            for detail in [
+                "Role: forger",
+                "Commissioned: Yes",
+                "Date: 1190",
+                "Starts: 1200",
+                "Ends: 1250",
+                "Manner: gifted",
+                "Condition: worn",
+            ] {
+                assert!(text.contains(detail), "missing {detail} in {text}");
+            }
+            if id == &lamp.id {
+                assert!(text.contains("Made by Elin."));
+            }
+        }
+    }
+    drop(rebuilt);
+    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
@@ -4933,7 +6045,13 @@ fn plugin_backup_restores_schema_and_migration_history() {
         package_digest: String::new(),
     };
     store.apply_migration(&migration).unwrap();
-    let _ = std::fs::remove_dir_all(directory.join("entities/external-draft"));
+    assert!(store.flush_checkpoint("malformed external draft").is_err());
+    assert_eq!(
+        std::fs::read(directory.join("entities/external-draft/entity.json")).unwrap(),
+        b"{ malformed"
+    );
+    std::fs::remove_dir_all(directory.join("entities/external-draft")).unwrap();
+    store.flush_checkpoint("after moving draft").unwrap();
     store.restore_plugin_backup(&backup).unwrap();
     assert_eq!(store.get_module_version("daena.timeline").unwrap(), 0);
     store.apply_migration(&migration).unwrap();
@@ -5386,6 +6504,254 @@ fn rebuild_initializes_clean_checkpoint_metadata() {
         .query_row("PRAGMA journal_mode", [], |row| row.get(0))
         .unwrap();
     assert_eq!(journal_mode, "wal");
+    drop(store);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+fn protected_checkpoint_fixture() -> (PathBuf, ProjectStore, String) {
+    let root = std::env::temp_dir().join(format!("daena-portable-guard-{}", Uuid::new_v4()));
+    let store = ProjectStore::open_directory(&root).unwrap();
+    let id = store
+        .create_entity(CreateEntity {
+            name: "Original".into(),
+            entity_type: None,
+        })
+        .unwrap()
+        .id;
+    store
+        .save_document(SaveDocument {
+            entity_id: id.clone(),
+            body: "Original".into(),
+            format: None,
+        })
+        .unwrap();
+    store.flush_checkpoint("baseline").unwrap();
+    (root, store, id)
+}
+
+#[test]
+fn portable_guard_keeps_external_edits_on_dirty_reopen_and_allows_retry() {
+    let (root, mut store, id) = protected_checkpoint_fixture();
+    let document = root.join(format!("entities/{id}/document.md"));
+    let original = std::fs::read(&document).unwrap();
+    let manifest = std::fs::read(root.join("checkpoint.json")).unwrap();
+    store
+        .export_worker
+        .take()
+        .unwrap()
+        .stop_without_drain()
+        .unwrap();
+    store.suppress_sync.set(true);
+    store
+        .save_document(SaveDocument {
+            entity_id: id.clone(),
+            body: "New runtime text".into(),
+            format: None,
+        })
+        .unwrap();
+    drop(store);
+    std::fs::write(&document, b"External edit\n").unwrap();
+    let store = ProjectStore::open_directory(&root).unwrap();
+    assert!(store.flush_checkpoint("dirty startup").is_err());
+    assert_eq!(std::fs::read(&document).unwrap(), b"External edit\n");
+    assert_eq!(
+        std::fs::read(root.join("checkpoint.json")).unwrap(),
+        manifest
+    );
+    assert_eq!(
+        store.list_documents(id.clone()).unwrap()[0].body,
+        "New runtime text"
+    );
+    assert_eq!(store.sync_summary().unwrap().state, "failed");
+    std::fs::write(&document, original).unwrap();
+    store
+        .flush_checkpoint("retry after preserving the external copy")
+        .unwrap();
+    assert_eq!(store.sync_summary().unwrap().state, "clean");
+    drop(store);
+    std::fs::remove_dir_all(root.join(".daena")).unwrap();
+    let rebuilt = ProjectStore::open_directory(&root).unwrap();
+    assert_eq!(
+        rebuilt.list_documents(id).unwrap()[0].body,
+        "New runtime text\n"
+    );
+    drop(rebuilt);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn portable_guard_rejects_forged_inventory_before_deleting_anything() {
+    let (root, store, _) = protected_checkpoint_fixture();
+    let keep = root.join("author-notes.txt");
+    std::fs::write(&keep, b"keep me").unwrap();
+    let path = root.join("checkpoint.json");
+    let mut forged: crate::storage::CheckpointManifest = crate::storage::read_json(&path).unwrap();
+    forged.files.insert(
+        0,
+        crate::storage::CheckpointFile {
+            path: "author-notes.txt".into(),
+            size: 7,
+            sha256: format!("sha256:{}", digest_bytes(b"keep me")),
+        },
+    );
+    crate::storage::write_json(&path, &forged).unwrap();
+    assert!(store.flush_checkpoint("untrusted removal list").is_err());
+    assert_eq!(std::fs::read(&keep).unwrap(), b"keep me");
+    drop(store);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn portable_guard_rejects_partial_tree_before_rebuilding_runtime() {
+    let (root, store, id) = protected_checkpoint_fixture();
+    drop(store);
+    std::fs::remove_dir_all(root.join(".daena")).unwrap();
+    let checkpoint = std::fs::read(root.join("checkpoint.json")).unwrap();
+    std::fs::remove_dir_all(root.join("entities").join(id)).unwrap();
+    assert!(ProjectStore::open_directory(&root).is_err());
+    assert!(!root.join(".daena/index.sqlite").exists());
+    assert_eq!(
+        std::fs::read(root.join("checkpoint.json")).unwrap(),
+        checkpoint
+    );
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn portable_guard_rejects_extra_missing_and_modified_stale_files() {
+    let (root, store, id) = protected_checkpoint_fixture();
+    let dir = root.join("entities").join(&id);
+    let doc = dir.join("document.md");
+    let original = std::fs::read(&doc).unwrap();
+    let extra = root.join("assets/files/unrelated.txt");
+    std::fs::write(&extra, b"external attachment").unwrap();
+    assert!(store.flush_checkpoint("unexpected file").is_err());
+    assert_eq!(std::fs::read(&extra).unwrap(), b"external attachment");
+    std::fs::remove_file(extra).unwrap();
+    std::fs::remove_file(&doc).unwrap();
+    assert!(store.flush_checkpoint("missing file").is_err());
+    assert!(!doc.exists());
+    std::fs::write(&doc, b"keep this edit").unwrap();
+    store.delete_entity(id.clone()).unwrap();
+    store.purge_entity(id).unwrap();
+    assert!(store.flush_checkpoint("stale changed file").is_err());
+    assert_eq!(std::fs::read(&doc).unwrap(), b"keep this edit");
+    assert!(dir.join("entity.json").is_file());
+    std::fs::write(&doc, original).unwrap();
+    store.flush_checkpoint("retry purge").unwrap();
+    assert!(!dir.exists());
+    drop(store);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn portable_guard_allows_checkout_but_never_removes_loose_assets() {
+    let (root, store, id) = protected_checkpoint_fixture();
+    drop(store);
+    std::fs::remove_dir_all(root.join(".daena")).unwrap();
+    std::fs::remove_file(root.join("checkpoint.json")).unwrap();
+    let store = ProjectStore::open_directory(&root).unwrap();
+    assert_eq!(store.list_documents(id).unwrap()[0].body, "Original\n");
+    store.flush_checkpoint("fresh checkout").unwrap();
+    // Simulate an older checkpoint that included unreferenced files.
+    let extra = root.join("assets/files/unrelated.txt");
+    std::fs::write(&extra, b"loose asset").unwrap();
+    let checkpoint = crate::storage::build_checkpoint_manifest(&root, 0).unwrap();
+    store
+        .install_checkpoint_manifest_value(&root, 0, &checkpoint)
+        .unwrap();
+    let error = store.flush_checkpoint("legacy inventory").unwrap_err();
+    assert!(error.to_string().contains("unreferenced file"), "{error}");
+    assert_eq!(std::fs::read(extra).unwrap(), b"loose asset");
+    drop(store);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn portable_guard_refuses_symlinked_roots_and_inventory() {
+    use std::os::unix::fs::symlink;
+    let (root, store, _) = protected_checkpoint_fixture();
+    for name in ["entities", "checkpoint.json"] {
+        let path = root.join(name);
+        let saved = root.join("saved");
+        std::fs::rename(&path, &saved).unwrap();
+        symlink(&saved, &path).unwrap();
+        assert!(store.flush_checkpoint("symlink").is_err());
+        assert!(path.is_symlink());
+        std::fs::remove_file(&path).unwrap();
+        std::fs::rename(saved, path).unwrap();
+    }
+    assert!(crate::storage::normalized_project_path(&root, "assets/./file").is_err());
+    store.flush_checkpoint("restored").unwrap();
+    drop(store);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn portable_guard_rolls_back_files_and_inventory_on_record_failure() {
+    let (root, store, id) = protected_checkpoint_fixture();
+    let doc = root.join(format!("entities/{id}/document.md"));
+    let before = std::fs::read(&doc).unwrap();
+    let marker = root.join("checkpoint.json");
+    let manifest = std::fs::read(&marker).unwrap();
+    store.connection.execute_batch("CREATE TRIGGER refuse_checkpoint BEFORE UPDATE OF checkpoint_digest ON runtime_meta BEGIN SELECT RAISE(ABORT, 'refuse checkpoint'); END;").unwrap();
+    store
+        .save_document(SaveDocument {
+            entity_id: id,
+            body: "After".into(),
+            format: None,
+        })
+        .unwrap();
+    let error = store.flush_checkpoint("refused").unwrap_err();
+    assert!(error.to_string().contains("refuse checkpoint"), "{error}");
+    assert_eq!(std::fs::read(&doc).unwrap(), before);
+    assert_eq!(std::fs::read(&marker).unwrap(), manifest);
+    store
+        .connection
+        .execute_batch("DROP TRIGGER refuse_checkpoint")
+        .unwrap();
+    store.flush_checkpoint("retry").unwrap();
+    assert_eq!(std::fs::read(&doc).unwrap(), b"After\n");
+    assert_eq!(
+        std::fs::read_dir(root.join(".daena/checkpoints"))
+            .unwrap()
+            .count(),
+        0
+    );
+    drop(store);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn portable_guard_preserves_late_edit_during_rollback() {
+    let (root, store, id) = protected_checkpoint_fixture();
+    let relative = format!("entities/{id}/document.md");
+    let path = root.join(&relative);
+    let marker = root.join("checkpoint.json");
+    let manifest = std::fs::read(&marker).unwrap();
+    let request = Uuid::new_v4().to_string();
+    let mut batch = crate::sync::SyncExporter::begin(&root, &request).unwrap();
+    batch.stage_bytes(&relative, b"Batch").unwrap();
+    batch
+        .stage_bytes("checkpoint.json", b"Batch marker")
+        .unwrap();
+    let error = batch
+        .commit_checked(|| {
+            assert_eq!(std::fs::read(&path)?, b"Batch");
+            std::fs::write(&path, b"Other")?;
+            Err(CoreError::Conflict(
+                "injected final validation failure".into(),
+            ))
+        })
+        .unwrap_err();
+    assert!(error.to_string().contains("Rollback incomplete"), "{error}");
+    assert_eq!(std::fs::read(&path).unwrap(), b"Other");
+    assert_eq!(std::fs::read(&marker).unwrap(), manifest);
+    let backups = root.join(".daena/checkpoints").join(request).join("backup");
+    assert!(std::fs::read_dir(backups)
+        .unwrap()
+        .any(|entry| std::fs::read(entry.unwrap().path()).unwrap() == b"Original\n"));
     drop(store);
     std::fs::remove_dir_all(root).unwrap();
 }
@@ -6393,7 +7759,7 @@ fn feature_resolution_returns_unresolved_when_geojson_lacks_feature() {
     let loc_id = Uuid::new_v4().to_string();
     store
         .set_field(FieldValue {
-            entity_id: place.id,
+            entity_id: place.id.clone(),
             namespace: crate::maps::MAP_NAMESPACE.into(),
             key: "locations".into(),
             value: serde_json::json!({
@@ -6418,6 +7784,10 @@ fn feature_resolution_returns_unresolved_when_geojson_lacks_feature() {
         .unwrap();
 
     store.flush_checkpoint("test export").unwrap();
+    let rows = store.map_location_details(place.id.clone()).unwrap();
+    assert_eq!(rows[0]["resolution"], "unresolved");
+    assert_eq!(rows[0]["mapName"], "Map without features");
+    assert_eq!(rows[0]["anchor"]["featureId"], missing_feature_id);
     let projection = store.map_location_projection(map.id).unwrap();
     assert_eq!(projection[0]["resolution"], "unresolved");
 
@@ -6773,6 +8143,498 @@ fn asset_metadata_rejects_invalid_values_and_non_image_profiles() {
     }
 }
 
+fn checkpoint_delta_edit(store: &ProjectStore, id: &str, text: &str) {
+    store
+        .save_document(SaveDocument {
+            entity_id: id.to_owned(),
+            body: text.into(),
+            format: None,
+        })
+        .unwrap();
+}
+
+fn inspector_value(id: &str, namespace: &str, key: &str, value: usize) -> FieldValue {
+    FieldValue {
+        entity_id: id.to_owned(),
+        namespace: namespace.into(),
+        key: key.into(),
+        value: serde_json::json!({"count":value}),
+        revision: String::new(),
+    }
+}
+
+#[test]
+fn checkpoint_delta_combines_first_document_and_inspector_namespaces() {
+    let (root, store, id) = protected_checkpoint_fixture();
+    let other = store
+        .create_entity(CreateEntity {
+            name: "New".into(),
+            entity_type: None,
+        })
+        .unwrap()
+        .id;
+    store
+        .connection
+        .execute_batch(
+            "INSERT INTO module_versions VALUES ('daena.lore',1);
+         INSERT INTO module_namespaces VALUES ('daena.lore','lore');",
+        )
+        .unwrap();
+    store
+        .set_field(inspector_value(&id, "lore", "sibling", 4))
+        .unwrap();
+    store.flush_checkpoint("plugin ownership").unwrap();
+    store
+        .save_entry(SaveEntry {
+            document: SaveDocument {
+                entity_id: other.clone(),
+                body: "First".into(),
+                format: None,
+            },
+            fields: vec![
+                inspector_value(&other, "lore", "rank", 1),
+                inspector_value(&other, "draft.json", "n", 2),
+            ],
+        })
+        .unwrap();
+    checkpoint_delta_edit(&store, &id, "Another");
+    for n in 1..4 {
+        store
+            .set_field(inspector_value(&id, "lore", "rank", n))
+            .unwrap();
+    }
+    assert!(store.checkpoint_delta().unwrap().is_some());
+    let generation = store.flush_checkpoint("mixed").unwrap();
+    let path = root.join(format!("entities/{id}/fields/daena.lore--lore.json"));
+    let fields: crate::storage::FieldsFile = crate::storage::read_json(&path).unwrap();
+    assert_eq!(fields["rank"]["count"], 3);
+    assert_eq!(fields["sibling"]["count"], 4);
+    assert_eq!(
+        store
+            .export_complete_snapshot(
+                &root,
+                &store.runtime_project_manifest().unwrap(),
+                &store.export_snapshot().unwrap(),
+                generation
+            )
+            .unwrap(),
+        0
+    );
+    store
+        .connection
+        .execute(
+            "DELETE FROM entity_fields WHERE entity_id=?1 AND namespace='lore'",
+            [&id],
+        )
+        .unwrap();
+    assert!(store.checkpoint_delta().unwrap().is_some());
+    let generation = store.flush_checkpoint("remove last field").unwrap();
+    assert!(!path.exists());
+    assert_eq!(
+        store.trusted_checkpoint(&root).unwrap().0,
+        crate::storage::build_checkpoint_manifest(&root, generation).unwrap()
+    );
+    drop(store);
+    std::fs::remove_dir_all(root.join(".daena")).unwrap();
+    let rebuilt = ProjectStore::open_directory(&root).unwrap();
+    assert!(rebuilt.list_fields(id).unwrap().is_empty());
+    assert_eq!(
+        rebuilt.list_documents(other.clone()).unwrap()[0].body,
+        "First\n"
+    );
+    let fields = rebuilt.list_fields(other).unwrap();
+    assert_eq!(fields.len(), 2);
+    assert!(fields
+        .iter()
+        .any(|f| f.namespace == "draft.json" && f.value["count"] == 2));
+    drop(rebuilt);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn checkpoint_delta_rolls_back_mixed_publication_and_rejects_unsafe_fields() {
+    let (root, store, id) = protected_checkpoint_fixture();
+    let files = canonical_files(&root);
+    let marker = std::fs::read(root.join("checkpoint.json")).unwrap();
+    checkpoint_delta_edit(&store, &id, "Newer");
+    store
+        .set_field(inspector_value(&id, "draft", "number", 3))
+        .unwrap();
+    assert!(store.checkpoint_delta().unwrap().is_some());
+    store
+        .connection
+        .execute_batch(
+            "CREATE TRIGGER reject_checkpoint BEFORE UPDATE OF exported_generation ON runtime_meta
+        BEGIN SELECT RAISE(ABORT,'injected checkpoint failure'); END;",
+        )
+        .unwrap();
+    assert!(store.flush_checkpoint("roll back").is_err());
+    assert_eq!(files, canonical_files(&root));
+    assert_eq!(marker, std::fs::read(root.join("checkpoint.json")).unwrap());
+    store
+        .connection
+        .execute_batch("DROP TRIGGER reject_checkpoint")
+        .unwrap();
+    store.flush_checkpoint("retry").unwrap();
+    store.trusted_checkpoint(&root).unwrap();
+    let before = canonical_files(&root);
+    let stray = root.join(format!("entities/{id}/fields/unexpected.json"));
+    std::fs::write(&stray, b"{}").unwrap();
+    let mut watch = CheckpointWatch::default();
+    assert!(watch
+        .verify(&store, &BTreeSet::from(["checkpoint.json".into()]))
+        .is_err());
+    std::fs::remove_file(stray).unwrap();
+    for bad in ["../escape", "owner--name"] {
+        store
+            .set_field(inspector_value(&id, bad, "number", 1))
+            .unwrap();
+        assert!(store.checkpoint_delta().is_err());
+        assert!(store.flush_checkpoint("invalid field").is_err());
+        assert_eq!(before, canonical_files(&root));
+        store
+            .connection
+            .execute("DELETE FROM entity_fields WHERE namespace=?1", [bad])
+            .unwrap();
+        store.flush_checkpoint("safe fields").unwrap();
+    }
+    drop(store);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn checkpoint_delta_validates_changed_layout_on_reopen() {
+    let (root, store, id) = protected_checkpoint_fixture();
+    drop(store);
+    let document = root.join(format!("entities/{id}/document.md"));
+    let moved = root.join("original.md");
+    std::fs::rename(&document, &moved).unwrap();
+    std::os::unix::fs::symlink(&moved, &document).unwrap();
+    assert!(ProjectStore::open_directory(&root).is_err());
+    assert_eq!(std::fs::read_to_string(moved).unwrap(), "Original\n");
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn checkpoint_delta_warm_startup_assets_and_watcher_use_verified_index() {
+    use super::checkpoint_index::{supported_device, PROBES, READS};
+    use crate::storage::LAYOUT_SCANS;
+    let (root, store, id) = protected_checkpoint_fixture();
+    let size = 1024 * 1024;
+    let asset = store
+        .register_asset_bytes_with_options(
+            upload_input(&id, "file.bin", "application/octet-stream"),
+            vec![3; size],
+            None,
+            None,
+        )
+        .unwrap();
+    store.flush_checkpoint("with asset").unwrap();
+    drop(store);
+    let cached = supported_device(&root).is_some();
+    #[cfg(target_os = "linux")]
+    if cached {
+        std::thread::sleep(Duration::from_millis(120));
+        ProjectStore::open_directory(&root)
+            .unwrap()
+            .flush_checkpoint("warm stable timestamps")
+            .unwrap();
+    }
+    READS.set((0, 0));
+    LAYOUT_SCANS.set(0);
+    let mut store = ProjectStore::open_directory(&root).unwrap();
+    store
+        .export_worker
+        .take()
+        .unwrap()
+        .stop_without_drain()
+        .unwrap();
+    store.suppress_sync.set(true);
+    store.flush_checkpoint("startup").unwrap();
+    let mut watch = CheckpointWatch::default();
+    let initial = BTreeSet::from(["checkpoint.json".into()]);
+    watch.verify(&store, &initial).unwrap();
+    if cached {
+        assert_eq!(READS.get(), (0, 0));
+        assert_eq!(LAYOUT_SCANS.get(), 0);
+    }
+    PROBES.set(0);
+    let known = BTreeSet::from([asset.path.clone()]);
+    watch.verify(&store, &known).unwrap();
+    if cached {
+        assert_eq!(PROBES.get(), 1);
+    }
+    for n in 0..2 {
+        checkpoint_delta_edit(&store, &id, &format!("Body {n}"));
+        store
+            .set_field(inspector_value(&id, "lore", "rank", n))
+            .unwrap();
+        store.flush_checkpoint("document and inspector").unwrap();
+        watch.verify(&store, &known).unwrap();
+    }
+    if cached {
+        assert_eq!(READS.get().1, 0);
+        #[cfg(target_os = "macos")]
+        assert_eq!(LAYOUT_SCANS.get(), 0);
+    }
+    store
+        .connection
+        .execute("UPDATE checkpoint_file_index SET data=x'00'", [])
+        .unwrap();
+    READS.set((0, 0));
+    store.flush_checkpoint("bad hints").unwrap();
+    assert_eq!(READS.get().1, size as u64 * 2);
+    let empty = root.join("assets/files");
+    std::fs::write(empty.join("extra"), b"outside").unwrap();
+    assert!(watch.verify(&store, &initial).is_err());
+    assert!(store.flush_checkpoint("extra path").is_err());
+    std::fs::remove_file(empty.join("extra")).unwrap();
+    let victim = root.join(&asset.path);
+    let replacement = root.join("replacement");
+    std::fs::write(&replacement, vec![4; size]).unwrap();
+    std::fs::rename(&replacement, &victim).unwrap();
+    assert!(watch.verify(&store, &known).is_err());
+    std::fs::write(&victim, vec![3; size]).unwrap();
+    watch.verify(&store, &known).unwrap();
+    std::fs::write(root.join("checkpoint.json"), b"{}").unwrap();
+    assert!(watch.verify(&store, &known).is_err());
+    drop(store);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn checkpoint_delta_document_save_updates_home_order_after_rebuild() {
+    let (root, store, id) = protected_checkpoint_fixture();
+    let new = store
+        .create_entity(CreateEntity {
+            name: "Newer".into(),
+            entity_type: None,
+        })
+        .unwrap();
+    store.flush_checkpoint("new entry").unwrap();
+    checkpoint_delta_edit(
+        &store,
+        &id,
+        "Alpha  Bravo   Charlie\n\n<!-- note -->\n\nSee.[^fog]\n\n[^fog]: Chart.",
+    );
+    let updated = store.get_entity(&id).unwrap().unwrap().updated_at;
+    assert!(updated > new.updated_at);
+    assert!(store.checkpoint_delta().unwrap().is_some());
+    store.flush_checkpoint("recent edit").unwrap();
+    drop(store);
+    std::fs::remove_dir_all(root.join(".daena")).unwrap();
+    let rebuilt = ProjectStore::open_directory(&root).unwrap();
+    assert_eq!(
+        rebuilt.get_entity(&id).unwrap().unwrap().updated_at,
+        updated
+    );
+    assert_eq!(
+        rebuilt.list_documents(id).unwrap()[0].body,
+        "Alpha  Bravo   Charlie\n\n<!-- note -->\n\nSee.[^fog]\n\n[^fog]: Chart.\n"
+    );
+    drop(rebuilt);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn checkpoint_delta_matches_full_render_and_rebuild_after_coalesced_saves() {
+    let (root, store, id) = protected_checkpoint_fixture();
+    let attachment = store
+        .register_asset_bytes_with_options(
+            upload_input(&id, "test.txt", "text/plain"),
+            b"asset".to_vec(),
+            None,
+            None,
+        )
+        .unwrap();
+    store.flush_checkpoint("baseline with attachment").unwrap();
+    drop(store);
+    let store = ProjectStore::open_directory(&root).unwrap();
+    assert!(store.checkpoint_delta().unwrap().is_some());
+    // A clean barrier verifies the tree without acknowledging a new generation.
+    store
+        .connection
+        .execute_batch(
+            "CREATE TRIGGER block_record BEFORE UPDATE ON runtime_meta
+         BEGIN SELECT RAISE(ABORT,'unexpected publication'); END;",
+        )
+        .unwrap();
+    store.flush_checkpoint("unchanged after reopen").unwrap();
+    store
+        .connection
+        .execute_batch("DROP TRIGGER block_record")
+        .unwrap();
+
+    for text in ["intermediate", "Final\r\ntext", "Final\ntext\n"] {
+        checkpoint_delta_edit(&store, &id, text);
+        assert!(store.checkpoint_delta().unwrap().is_some());
+    }
+    let generation = store.flush_checkpoint("coalesced document save").unwrap();
+    let (tree, _) = store.trusted_checkpoint(&root).unwrap();
+    assert_eq!(
+        tree,
+        crate::storage::build_checkpoint_manifest(&root, generation).unwrap()
+    );
+    let files = canonical_files(&root);
+    assert_eq!(
+        store
+            .export_complete_snapshot(
+                &root,
+                &store.runtime_project_manifest().unwrap(),
+                &store.export_snapshot().unwrap(),
+                generation
+            )
+            .unwrap(),
+        0
+    );
+    assert_eq!(files, canonical_files(&root));
+    drop(store);
+    std::fs::remove_dir_all(root.join(".daena")).unwrap();
+    let rebuilt = ProjectStore::open_directory(&root).unwrap();
+    assert!(rebuilt.checkpoint_delta().unwrap().is_none());
+    assert_eq!(rebuilt.list_documents(id).unwrap()[0].body, "Final\ntext\n");
+    assert_eq!(rebuilt.asset_bytes(attachment.id).unwrap(), b"asset");
+    rebuilt
+        .flush_checkpoint("first full export after rebuild")
+        .unwrap();
+    assert!(rebuilt.checkpoint_delta().unwrap().is_some());
+    drop(rebuilt);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn checkpoint_delta_tracks_multiple_entries_and_falls_back_for_untracked_edits() {
+    let (root, store, id) = protected_checkpoint_fixture();
+    let other = store
+        .create_entity(CreateEntity {
+            name: "Second".into(),
+            entity_type: None,
+        })
+        .unwrap();
+    checkpoint_delta_edit(&store, &other.id, "first write");
+    assert!(store.checkpoint_delta().unwrap().is_none());
+    store.flush_checkpoint("new entry").unwrap();
+    checkpoint_delta_edit(&store, &id, "A");
+    checkpoint_delta_edit(&store, &other.id, "B");
+    assert!(store.checkpoint_delta().unwrap().is_some());
+    store.flush_checkpoint("two documents").unwrap();
+    checkpoint_delta_edit(&store, &id, "A again");
+    store
+        .update_entity(id.clone(), Some("Renamed".into()), None)
+        .unwrap();
+    assert!(store.checkpoint_delta().unwrap().is_none());
+    store.flush_checkpoint("rename and edit").unwrap();
+    // The normal generation trigger is independent of the optimization.
+    store
+        .connection
+        .execute_batch("DROP TRIGGER checkpoint_document_edit_v2")
+        .unwrap();
+    checkpoint_delta_edit(&store, &id, "Untracked");
+    assert!(store.checkpoint_delta().unwrap().is_none());
+    store.flush_checkpoint("untracked update").unwrap();
+    assert_eq!(
+        std::fs::read_to_string(root.join(format!("entities/{id}/document.md"))).unwrap(),
+        "Untracked\n"
+    );
+    checkpoint_delta_edit(&store, &id, "Tracked again");
+    assert!(store.checkpoint_delta().unwrap().is_some());
+    store.flush_checkpoint("repaired tracking").unwrap();
+    drop(store);
+    std::fs::remove_dir_all(root.join(".daena")).unwrap();
+    let rebuilt = ProjectStore::open_directory(&root).unwrap();
+    assert_eq!(
+        rebuilt.list_documents(id.clone()).unwrap()[0].body,
+        "Tracked again\n"
+    );
+    assert_eq!(rebuilt.get_entity(&id).unwrap().unwrap().name, "Renamed");
+    assert_eq!(rebuilt.list_documents(other.id).unwrap()[0].body, "B\n");
+    drop(rebuilt);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn checkpoint_delta_keeps_a_newer_save_pending_during_publication() {
+    let (root, mut store, id) = protected_checkpoint_fixture();
+    store
+        .export_worker
+        .take()
+        .unwrap()
+        .stop_without_drain()
+        .unwrap();
+    store.suppress_sync.set(true);
+    checkpoint_delta_edit(&store, &id, "Captured");
+    let writer =
+        ProjectStore::open_checkpoint_writer(project_database_path(&root), root.clone()).unwrap();
+    let read = writer.connection.unchecked_transaction().unwrap();
+    let captured = writer.content_generation().unwrap();
+    checkpoint_delta_edit(&store, &id, "Newer");
+    let delta = writer.checkpoint_delta().unwrap().unwrap();
+    read.commit().unwrap();
+    writer.export_delta(&root, captured, delta).unwrap();
+    let path = root.join(format!("entities/{id}/document.md"));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "Captured\n");
+    assert_eq!(store.sync_summary().unwrap().state, "pending");
+    assert_eq!(
+        store
+            .trusted_checkpoint(&root)
+            .unwrap()
+            .0
+            .content_generation,
+        captured
+    );
+    assert!(store.checkpoint_delta().unwrap().is_none());
+    store.flush_checkpoint("catch up").unwrap();
+    assert_eq!(std::fs::read_to_string(path).unwrap(), "Newer\n");
+    assert_eq!(store.sync_summary().unwrap().state, "clean");
+    drop(writer);
+    drop(store);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn checkpoint_delta_verifies_same_size_asset_changes_on_clean_and_dirty_barriers() {
+    let (root, store, id) = protected_checkpoint_fixture();
+    let bytes = vec![7; 4 * 1024 * 1024];
+    let asset = store
+        .register_asset_bytes_with_options(
+            upload_input(&id, "data.bin", "application/octet-stream"),
+            bytes.clone(),
+            None,
+            None,
+        )
+        .unwrap();
+    store.flush_checkpoint("baseline").unwrap();
+    let portable = root.join(&asset.path);
+    let runtime = runtime_asset_path(&root, &asset.content_hash).unwrap();
+    for (n, path) in [&runtime, &portable, &runtime, &portable]
+        .into_iter()
+        .enumerate()
+    {
+        if n >= 2 {
+            checkpoint_delta_edit(&store, &id, &format!("edit {n}"));
+        }
+        assert!(store.checkpoint_delta().unwrap().is_some());
+        let before = std::fs::read(root.join("checkpoint.json")).unwrap();
+        let mtime = path.metadata().unwrap().modified().unwrap();
+        std::fs::write(path, vec![9; bytes.len()]).unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(mtime)
+            .unwrap();
+        assert!(store.flush_checkpoint("same length damage").is_err());
+        assert_eq!(std::fs::read(root.join("checkpoint.json")).unwrap(), before);
+        assert_eq!(std::fs::read(path).unwrap()[0], 9);
+        assert!(store.checkpoint_delta().unwrap().is_none());
+        std::fs::write(path, &bytes).unwrap();
+        store.flush_checkpoint("full retry after repair").unwrap();
+    }
+    drop(store);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 #[test]
 fn repeated_checkpoint_skips_unchanged_portable_files() {
     let root = std::env::temp_dir().join(format!("daena-checkpoint-skip-{}", Uuid::new_v4()));
@@ -6797,18 +8659,17 @@ fn repeated_checkpoint_skips_unchanged_portable_files() {
         crate::storage::read_json(&root.join(crate::storage::CHECKPOINT_MANIFEST_FILE)).unwrap();
     let fully_rehashed = crate::storage::build_checkpoint_manifest(&root, generation).unwrap();
     assert_eq!(installed, fully_rehashed);
-    assert!(
-        crate::storage::build_checkpoint_manifest_from_verified_sources(
-            &root,
-            generation,
-            &[crate::storage::CanonicalSource {
-                path: "entities/missing/entity.json".into(),
-                content_hash: "sha256:missing".into(),
-                format_version: crate::storage::PROJECT_FORMAT_VERSION,
-            }],
-        )
-        .is_err()
-    );
+    assert!(crate::storage::checkpoint_manifest_from_sources(
+        &root,
+        generation,
+        &[crate::storage::CanonicalSource {
+            path: "entities/missing/entity.json".into(),
+            content_hash: "sha256:missing".into(),
+            format_version: crate::storage::PROJECT_FORMAT_VERSION,
+        }],
+        |relative| crate::storage::normalized_project_path(&root, relative),
+    )
+    .is_err());
 
     drop(store);
     std::fs::remove_dir_all(root).unwrap();
@@ -6989,6 +8850,333 @@ fn large_snapshot_rebuild_import_benchmark() {
     assert_eq!(full_list_count, ENTITY_COUNT);
 }
 
+fn report_checkpoint_latency(label: &str, mut samples: Vec<Duration>) {
+    samples.sort_unstable();
+    let p = |percent: usize| {
+        samples[(samples.len() * percent).div_ceil(100) - 1].as_secs_f64() * 1000.0
+    };
+    eprintln!("{label}: median {:.3} ms, p95 {:.3} ms", p(50), p(95));
+}
+
+#[test]
+#[ignore = "manual writer latency, logical space and receipt cost benchmark"]
+fn checkpoint_review_space_benchmark() {
+    use std::time::Instant;
+    // File lengths include separate names for hard links. Sampling can miss
+    // transient files. This measures neither allocated blocks nor free space.
+    fn lengths(dir: &Path) -> u64 {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return 0;
+        };
+        entries
+            .flatten()
+            .filter_map(|entry| {
+                let meta = entry.metadata().ok()?;
+                Some(if meta.is_dir() {
+                    lengths(&entry.path())
+                } else {
+                    meta.len()
+                })
+            })
+            .sum()
+    }
+    fn measure<T>(root: &Path, label: &str, op: impl FnOnce() -> T) -> T {
+        let baseline = lengths(root);
+        let (stop, rx) = std::sync::mpsc::channel::<()>();
+        std::thread::scope(|scope| {
+            let sampler = scope.spawn(move || {
+                let mut peak = baseline;
+                while rx
+                    .recv_timeout(Duration::from_millis(2))
+                    .is_err_and(|e| e == std::sync::mpsc::RecvTimeoutError::Timeout)
+                {
+                    peak = peak.max(lengths(root));
+                }
+                peak.max(lengths(root))
+            });
+            let start = Instant::now();
+            let result = op();
+            let elapsed = start.elapsed();
+            drop(stop);
+            let extra = sampler.join().unwrap() - baseline;
+            eprintln!(
+                "{label}: {elapsed:?}, sampled extra {:.2} MiB",
+                extra as f64 / 1048576.0
+            );
+            result
+        })
+    }
+    fn receipts(store: &ProjectStore, state: &str) -> (usize, usize) {
+        store.connection.query_row("SELECT count(*), sum(length(request_id)+length(result)+length(fingerprint)+length(committed_at)+length(state))
+            FROM mutation_receipts WHERE state=?1 AND request_id LIKE 'daea0000-%'",[state],|row|Ok((row.get(0)?,row.get(1)?))).unwrap()
+    }
+    let (root, mut store, id) = protected_checkpoint_fixture();
+    store
+        .register_asset_bytes_with_options(
+            upload_input(&id, "large.bin", "application/octet-stream"),
+            vec![42; 32 * 1024 * 1024],
+            None,
+            None,
+        )
+        .unwrap();
+    let mut revision = store.list_documents(id.clone()).unwrap()[0]
+        .revision
+        .clone();
+    for i in 0..1000 {
+        let request = format!("daea0000-0000-4000-8000-{i:012}");
+        revision = store
+            .save_entry_with_options(
+                SaveEntry {
+                    document: SaveDocument {
+                        entity_id: id.clone(),
+                        body: format!("Edit {i}"),
+                        format: None,
+                    },
+                    fields: vec![],
+                },
+                Some(&revision),
+                Some(&request),
+            )
+            .unwrap()
+            .document_revision;
+    }
+    store.flush_checkpoint("benchmark baseline").unwrap();
+    let completed = receipts(&store, "completed");
+    let out = root.join(".daena/backups");
+    measure(&root, "recovery backup", || {
+        store.recovery_backup_to(&out).unwrap()
+    });
+    measure(&root, "portable backup", || {
+        store.portable_backup_to(&out).unwrap()
+    });
+    let payload = serde_json::to_string(&store.export_snapshot().unwrap()).unwrap();
+    measure(&root, "replace snapshot", || {
+        store.restore_payload(&payload).unwrap()
+    });
+    let invalidated = receipts(&store, "invalidated");
+    assert_eq!((completed.0, invalidated.0), (1000, 1000));
+    eprintln!(
+        "1000 receipt text lengths: {} completed, {} invalidated",
+        completed.1, invalidated.1
+    );
+    store.flush_checkpoint("after replacement").unwrap();
+    std::fs::write(
+        root.join(format!("entities/{id}/document.md")),
+        b"External edit\n",
+    )
+    .unwrap();
+    let review = measure(&root, "review", || store.review_checkpoint().unwrap());
+    measure(&root, "preserve both and apply external", || {
+        store
+            .resolve_checkpoint(&review.token, CheckpointChoice::External)
+            .unwrap()
+    });
+    store.flush_checkpoint("resolved").unwrap();
+    assert_eq!(store.list_documents(id).unwrap()[0].body, "External edit\n");
+    drop(store);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+#[ignore = "manual mixed entry checkpoint and watcher benchmark"]
+fn checkpoint_delta_batch_benchmark() {
+    use std::time::Instant;
+    let (root, mut store, id) = protected_checkpoint_fixture();
+    store
+        .export_worker
+        .take()
+        .unwrap()
+        .stop_without_drain()
+        .unwrap();
+    store.suppress_sync.set(true);
+    let mut ids = vec![id];
+    for i in 1..100 {
+        let id = store
+            .create_entity(CreateEntity {
+                name: format!("Other {i}"),
+                entity_type: None,
+            })
+            .unwrap()
+            .id;
+        checkpoint_delta_edit(&store, &id, "Initial");
+        ids.push(id);
+    }
+    for id in &ids[..8] {
+        store
+            .set_field(inspector_value(id, "profile", "rank", 0))
+            .unwrap();
+    }
+    store.flush_checkpoint("baseline").unwrap();
+    let known = BTreeSet::from([format!("entities/{}/document.md", ids[0])]);
+    let mut full = Vec::new();
+    let mut incremental = Vec::new();
+    let mut initial = Vec::new();
+    let mut event = Vec::new();
+    for n in 1..=40 {
+        for id in &ids[..8] {
+            checkpoint_delta_edit(&store, id, &format!("Batch {n}"));
+            store
+                .set_field(inspector_value(id, "profile", "rank", n))
+                .unwrap();
+        }
+        assert!(store.checkpoint_delta().unwrap().is_some());
+        let times = if n % 2 == 0 {
+            store
+                .connection
+                .execute("DELETE FROM checkpoint_base", [])
+                .unwrap();
+            &mut full
+        } else {
+            &mut incremental
+        };
+        let start = Instant::now();
+        store.flush_checkpoint("publish batch").unwrap();
+        times.push(start.elapsed());
+        if n % 2 == 1 {
+            let mut watch = CheckpointWatch::default();
+            let start = Instant::now();
+            watch
+                .verify(
+                    &ProjectStore::open_read_only(&root).unwrap(),
+                    &BTreeSet::from(["checkpoint.json".into()]),
+                )
+                .unwrap();
+            initial.push(start.elapsed());
+            let start = Instant::now();
+            watch
+                .verify(&ProjectStore::open_read_only(&root).unwrap(), &known)
+                .unwrap();
+            event.push(start.elapsed());
+        }
+    }
+    report_checkpoint_latency("8 documents + 8 inspector namespaces / 100, full", full);
+    report_checkpoint_latency(
+        "8 documents + 8 inspector namespaces / 100, incremental",
+        incremental,
+    );
+    report_checkpoint_latency("initial watcher verification", initial);
+    report_checkpoint_latency("one known watcher path", event);
+    drop(store);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+#[ignore = "manual save and checkpoint latency benchmark"]
+fn save_checkpoint_latency_benchmark() {
+    use std::time::Instant;
+
+    fn measure<T>(samples: &mut Vec<Duration>, op: impl FnOnce() -> T) -> T {
+        let start = Instant::now();
+        let result = op();
+        samples.push(start.elapsed());
+        result
+    }
+    for (entries, mib) in [(100, 0), (1, 32)] {
+        let (root, mut store, id) = protected_checkpoint_fixture();
+        for i in 1..entries {
+            let other = store
+                .create_entity(CreateEntity {
+                    name: format!("Other {i}"),
+                    entity_type: None,
+                })
+                .unwrap();
+            store
+                .save_document(SaveDocument {
+                    entity_id: other.id,
+                    body: "Other text".into(),
+                    format: None,
+                })
+                .unwrap();
+        }
+        let asset = (mib > 0).then(|| {
+            store
+                .register_asset_bytes_with_options(
+                    upload_input(&id, "large.bin", "application/octet-stream"),
+                    vec![0x5a; mib * 1024 * 1024],
+                    None,
+                    None,
+                )
+                .unwrap()
+        });
+        let manuscript = "A short line of manuscript text.\n".repeat(5120);
+        store
+            .save_document(SaveDocument {
+                entity_id: id.clone(),
+                body: manuscript.clone(),
+                format: None,
+            })
+            .unwrap();
+        store.flush_checkpoint("warm up").unwrap();
+        let mut revision = store.list_documents(id.clone()).unwrap()[0]
+            .revision
+            .clone();
+        let (mut save, mut dirty, mut clean, mut startup, mut portable, mut runtime) =
+            Default::default();
+        let handle = store.checkpoint_handle().unwrap();
+        for n in 0..20 {
+            let input = SaveEntry {
+                document: SaveDocument {
+                    entity_id: id.clone(),
+                    body: format!("{manuscript}Edit {n}"),
+                    format: None,
+                },
+                fields: vec![],
+            };
+            let request = Uuid::new_v4().to_string();
+            revision = measure(&mut save, || {
+                store
+                    .save_entry_with_options(input, Some(&revision), Some(&request))
+                    .unwrap()
+            })
+            .document_revision;
+            let g = measure(&mut dirty, || {
+                handle.flush_checkpoint("after edit").unwrap()
+            });
+            assert_eq!(
+                measure(&mut clean, || handle
+                    .flush_checkpoint("clean barrier")
+                    .unwrap()),
+                g
+            );
+            let (tree, _) = measure(&mut portable, || store.trusted_checkpoint(&root).unwrap());
+            assert_eq!(tree.content_generation, g);
+            if let Some(asset) = &asset {
+                let path = runtime_asset_path(&root, &asset.content_hash).unwrap();
+                let (hash, _) = measure(&mut runtime, || streamed_file_digest(&path).unwrap());
+                assert_eq!(hash, asset.content_hash);
+            }
+        }
+        drop(handle);
+        for _ in 0..20 {
+            drop(store);
+            store = measure(&mut startup, || {
+                let opened = ProjectStore::open_directory(&root).unwrap();
+                opened
+                    .checkpoint_handle()
+                    .unwrap()
+                    .flush_checkpoint("startup")
+                    .unwrap();
+                opened
+            });
+        }
+        assert_eq!(store.list_documents(id).unwrap()[0].revision, revision);
+        eprintln!(
+            "20 samples, {entries} entries, {mib} MiB attachment, {} byte body",
+            manuscript.len()
+        );
+        report_checkpoint_latency("entry acknowledgement", save);
+        report_checkpoint_latency("edited checkpoint", dirty);
+        report_checkpoint_latency("clean checkpoint", clean);
+        report_checkpoint_latency("open + checkpoint", startup);
+        report_checkpoint_latency("single portable verification", portable);
+        if asset.is_some() {
+            report_checkpoint_latency("single runtime asset verification", runtime);
+        }
+        drop(store);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}
+
 #[test]
 #[ignore = "manual large-asset checkpoint benchmark"]
 fn large_asset_checkpoint_hashing_benchmark() {
@@ -7037,7 +9225,7 @@ fn large_asset_checkpoint_hashing_benchmark() {
     crate::storage::build_checkpoint_manifest(&root, generation).unwrap();
     let redundant_rehash_elapsed = redundant_rehash_started.elapsed();
     eprintln!(
-        "large asset checkpoint ({ASSET_MIB} MiB): optimized export {checkpoint_elapsed:?}, eliminated manifest rehash {redundant_rehash_elapsed:?}"
+        "large asset checkpoint ({ASSET_MIB} MiB): verified export {checkpoint_elapsed:?}, standalone inventory scan {redundant_rehash_elapsed:?}"
     );
 
     drop(store);
@@ -7508,7 +9696,7 @@ fn vector_map_import_geojson_as_readonly_base() {
         "features": [{
             "type": "Feature",
             "id": "018f89ec-25fc-7816-8b47-6f80905f2869",
-            "properties": {"name": "Continent"},
+            "properties": {"name": "Pearl Gate", "code":1, "population":100, "active":true},
             "geometry": {
                 "type": "Polygon",
                 "coordinates": [[[0.0, 0.0], [2.0, 0.0], [2.0, 2.0], [0.0, 2.0], [0.0, 0.0]]]
@@ -7543,6 +9731,12 @@ fn vector_map_import_geojson_as_readonly_base() {
     )
     .unwrap();
     let stored: serde_json::Value = serde_json::from_slice(&canonical).unwrap();
+    let properties = &stored["features"][0]["properties"]["daena"];
+    assert_eq!(properties["name"], "Pearl Gate");
+    assert_eq!(
+        properties["custom"],
+        serde_json::json!({"code":1, "population":100, "active":true})
+    );
     assert_eq!(
         stored["features"][0]["properties"]["daena"]["layerId"],
         "base"
@@ -7571,7 +9765,14 @@ fn vector_map_import_geojson_as_readonly_base() {
         )
         .unwrap_err()
         .to_string()
-        .contains("polygonal"));
+        .contains("Keep only Polygon and MultiPolygon features"));
+    store.flush_checkpoint("vector import").unwrap();
+    drop(store);
+    std::fs::remove_dir_all(root.join(".daena")).unwrap();
+    let rebuilt = ProjectStore::open_directory(&root).unwrap();
+    assert_eq!(rebuilt.asset_bytes(imported.source.id).unwrap(), canonical);
+    drop(rebuilt);
+    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
@@ -8254,56 +10455,22 @@ fn physical_detach_fixture(
     FieldValue,
     String,
 ) {
-    let settings = daena_physical::GenerationSettings {
-        width: 16,
-        height: 8,
-        radius_metres: daena_physical::DEFAULT_RADIUS_METRES,
-        target_land_fraction_ppm: 300_000,
-    };
+    let engine_settings = daena_physical::engine::Settings::from_parts(
+        831_429,
+        daena_physical::engine::WorldPreset::Earthlike,
+        32,
+        daena_physical::DEFAULT_RADIUS_METRES,
+        290_000,
+        daena_physical::planetary::PlanetaryConfiguration::earth_like(),
+    );
     let mut progress = daena_physical::NoopProgress;
-    let world = daena_physical::generate_world(settings, 831_429, 0, &mut progress).unwrap();
-    let generation = serde_json::json!({
-        "id": crate::maps::PHYSICAL_GENERATOR_ID,
-        "version": crate::maps::PHYSICAL_GENERATOR_VERSION,
-        "seed": 831429,
-        "retryIndex": 0,
-        "settings": {
-            "width": settings.width,
-            "height": settings.height,
-            "radiusMetres": settings.radius_metres,
-            "targetLandFractionPpm": settings.target_land_fraction_ppm,
-            "referenceWaterInventoryM3": world.report.reference_water_inventory_m3,
-            "plateCount": world.tectonics.settings.plate_count,
-            "continentalPlateCount": world.tectonics.settings.continental_plate_count,
-            "tectonicActivityPpm": world.tectonics.settings.tectonic_activity_ppm,
-            "islandActivityPpm": world.tectonics.settings.island_activity_ppm,
-            "evolutionPreset": "mature",
-            "hazardDerivationVersion": daena_physical::hazards::HAZARD_DERIVATION_VERSION,
-            "historicalForcing": {
-                    "version": daena_physical::history::HISTORICAL_DERIVATION_VERSION,
-                "components": [
-                    { "amplitudeCentiC": 180, "periodYears": 12000, "phaseOffsetYears": 0 },
-                    { "amplitudeCentiC": 90, "periodYears": 4100, "phaseOffsetYears": 200 },
-                    { "amplitudeCentiC": 40, "periodYears": 2300, "phaseOffsetYears": 800 }
-                ],
-                "sensitivityPpm": 1000000,
-                "landIceAmplitudePpm": 24000,
-                "iceResponseYears": 800,
-                "iceMidpointCentiC": 0,
-                "iceTransitionWidthCentiC": 400,
-                "thermalExpansionPpmPerDegreeC": 210
-            }
-        }
-    });
+    let products = daena_physical::engine::generate(engine_settings, &mut progress).unwrap();
+    let source = products.source().to_vec();
+    let generation = products.generation().unwrap().clone();
     let root = std::env::temp_dir().join(format!("daena-{prefix}-{}", Uuid::new_v4()));
     let store = ProjectStore::open_directory(&root).unwrap();
     let accepted = store
-        .accept_physical_map(
-            "Physical detach test".into(),
-            world.source.clone(),
-            generation,
-            None,
-        )
+        .accept_physical_map("Physical detach test".into(), source, generation, None)
         .unwrap();
     let fields = store.list_fields(accepted.entity.id.clone()).unwrap();
     let map_field = fields
@@ -8408,6 +10575,172 @@ fn physical_detach_layers_and_features(
         .collect();
     let collection = serde_json::json!({"type": "FeatureCollection", "features": features});
     (layers_next, collection, new_layer_id)
+}
+
+#[test]
+fn regional_imagery_capture_keeps_old_overlay_after_edit_and_refreshes_on_recapture() {
+    use crate::maps::atlas::{capture_snapshot, AtlasRenderSnapshot};
+    use daena_atlas::cache::{AtlasDiskCache, CacheLookup};
+    use daena_atlas::request::{AtlasRenderRequest, TERRAIN_SELECTION_VERSION};
+
+    let (store, root, accepted, map, layers, authored) =
+        physical_detach_fixture("regional-imagery");
+    let (mut next, mut collection, layer) = physical_detach_layers_and_features(
+        &layers.value,
+        "rivers",
+        &[("road", [[1., 5.], [10., 5.]])],
+    );
+    let style = &mut next["layers"].as_array_mut().unwrap().last_mut().unwrap()["style"];
+    style["stroke"] = serde_json::json!("#ff00ff");
+    style["strokeWidth"] = serde_json::json!(3.);
+    let save = |features: &serde_json::Value,
+                map_revision: &str,
+                layers_revision: &str,
+                source_revision: &str| {
+        let bytes = serde_json::to_vec(features).unwrap();
+        let hash = format!("sha256:{:x}", Sha256::digest(&bytes));
+        store
+            .apply_map_edit(
+                accepted.entity.id.clone(),
+                map.value.clone(),
+                next.clone(),
+                bytes,
+                hash,
+                map_revision,
+                layers_revision,
+                source_revision,
+                Vec::new(),
+                None,
+            )
+            .unwrap()
+    };
+    let first = save(
+        &collection,
+        &map.revision,
+        &layers.revision,
+        &store.asset(authored).unwrap().revision,
+    );
+    let mut request = AtlasRenderRequest::spike_png(256, 128).unwrap();
+    request.schema_version = TERRAIN_SELECTION_VERSION;
+    request.offset_years = -8000;
+    request.style_id = daena_atlas::style::IMAGERY_STYLE_ID.into();
+    request.projection = daena_atlas::projection::AtlasProjection::WebMercator;
+    request.extent = daena_atlas::studio::xyz_extent(5, 16, 15).unwrap();
+    request.height_px = 256;
+    request.active_layer_ids = vec![layer.clone()];
+    let capture = || capture_snapshot(&store, &accepted.entity.id, request.clone()).unwrap();
+    let old = capture();
+    let cache = AtlasDiskCache::open(root.join(".daena/cache/atlas")).unwrap();
+    let render = |snapshot: &AtlasRenderSnapshot, cached: bool| {
+        snapshot
+            .render(
+                cached.then_some(&cache),
+                None,
+                &mut daena_atlas::NoopProgress,
+            )
+            .unwrap()
+    };
+    let before = render(&old, true);
+    assert_eq!(before.artifact_cache, CacheLookup::Miss);
+    assert_eq!(before.provenance.terrain_zoom, Some(5));
+    assert_eq!(
+        before.provenance.content_generation,
+        Some(old.content_generation)
+    );
+    // Generation alone must invalidate the cached PNG, even with identical pixels.
+    let mut newer = old.clone();
+    newer.content_generation += 1;
+    let same_pixels = render(&newer, true);
+    assert_eq!(same_pixels.artifact_cache, CacheLookup::Miss);
+    assert!(same_pixels.rgba == before.rgba);
+    assert_eq!(
+        same_pixels.provenance.content_generation,
+        Some(newer.content_generation)
+    );
+    assert_eq!(before.provenance.offset_years, -8000);
+    assert_eq!(before.provenance.active_layer_ids, [layer]);
+    let png = daena_atlas::encode::decode_png(&before.artifact).unwrap();
+    assert_eq!(png.comment, Some(before.provenance.compact_json().unwrap()));
+    assert!(png.rgba.chunks_exact(4).any(|p| p == [255, 0, 255, 255]));
+
+    // Build the live pair as Studio does, independently of export's cold path.
+    let live = crate::maps::physical::validate_source(&old.source_bytes, &map.value["generation"])
+        .unwrap();
+    let solved = daena_physical::history::solve_epoch(
+        &live.source,
+        old.forcing,
+        old.request.offset_years,
+        &daena_physical::NoopProgress,
+    )
+    .unwrap();
+    let surface = live
+        .source
+        .derive_tool_surface_epoch(
+            solved.sea_level_mm,
+            f64::from(solved.temperature_offset_centi_c) / 100.,
+            &mut daena_physical::NoopProgress,
+        )
+        .unwrap();
+    let terrain = daena_atlas::terrain::AtlasTerrain::new(
+        std::sync::Arc::new(surface),
+        live.identity.as_bytes(),
+    );
+    let vectors = daena_atlas::terrain::TerrainVectors::new(&terrain);
+    let borrowed = old
+        .render(
+            None,
+            Some((&terrain, &vectors)),
+            &mut daena_atlas::NoopProgress,
+        )
+        .unwrap();
+    assert!(borrowed.artifact == before.artifact);
+
+    collection["features"][0]["geometry"]["coordinates"] = serde_json::json!([[1., 7.], [10., 7.]]);
+    let second = save(
+        &collection,
+        &first.map.revision,
+        &first.layers.revision,
+        &first.source.revision,
+    );
+    let updated = capture();
+    assert!(updated.content_generation > old.content_generation);
+    assert_eq!(old.identity, updated.identity);
+    assert!(render(&old, false).artifact == before.artifact);
+    assert_eq!(render(&old, true).artifact_cache, CacheLookup::Hit);
+    let after = render(&updated, true);
+    assert_eq!(after.artifact_cache, CacheLookup::Miss);
+    assert_ne!(
+        before.provenance.overlay_sha256,
+        after.provenance.overlay_sha256
+    );
+    assert!(before.rgba != after.rgba);
+
+    // The project allows more features than a single print. Capture still works
+    // for inspection, but a regional print must never silently drop a part.
+    let template = collection["features"][0].clone();
+    collection["features"] = serde_json::Value::Array(
+        (0..2049)
+            .map(|_| {
+                let mut feature = template.clone();
+                feature["id"] = serde_json::json!(Uuid::new_v4().to_string());
+                feature
+            })
+            .collect(),
+    );
+    save(
+        &collection,
+        &second.map.revision,
+        &second.layers.revision,
+        &second.source.revision,
+    );
+    let oversized = capture();
+    let failure = oversized
+        .render(Some(&cache), None, &mut daena_atlas::NoopProgress)
+        .err()
+        .unwrap();
+    assert_eq!(failure.code, daena_atlas::CODE_RESOURCE_LIMIT);
+    drop(store);
+    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
@@ -8665,20 +10998,36 @@ fn physical_detach_survives_clean_checkpoint_rebuild() {
     let canonical =
         crate::maps::vector::canonicalize_committed(&detached_bytes, &known_layers).unwrap();
 
-    store
-        .apply_map_edit(
+    // A webview round trip through JavaScript Number can change the decimal
+    // representation of this u64 while retaining the same binary64 value.
+    let save_overlay = |inventory: u64| {
+        let mut submitted = map_field.value.clone();
+        submitted["generation"]["settings"]["referenceWaterInventoryM3"] =
+            serde_json::json!(inventory);
+        store.apply_map_edit(
             accepted.entity.id.clone(),
-            map_field.value.clone(),
-            layers_next,
-            detached_bytes,
-            upload_hash,
+            submitted,
+            layers_next.clone(),
+            detached_bytes.clone(),
+            upload_hash.clone(),
             &map_field.revision,
             &layers_field.revision,
             &authored_revision,
             Vec::new(),
             None,
         )
+    };
+    let exact = map_field.value["generation"]["settings"]["referenceWaterInventoryM3"]
+        .as_u64()
         .unwrap();
+    let rounded = (exact as f64).to_string().parse::<u64>().unwrap();
+    assert_ne!(rounded, exact);
+    assert!(save_overlay(1)
+        .unwrap_err()
+        .to_string()
+        .contains("referenceWaterInventoryM3"));
+    let saved = save_overlay(rounded).unwrap();
+    assert_eq!(saved.map.value["generation"], map_field.value["generation"]);
 
     store
         .flush_checkpoint("physical detach checkpoint test")
@@ -9013,6 +11362,486 @@ fn point_location_projection_and_spatial_query() {
         .unwrap();
     assert!(miss.is_empty());
 
+    drop(store);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn physical_claim_resolution_accepts_only_canonical_ids() {
+    let store = ProjectStore::in_memory().unwrap();
+    for (feature_kind, feature_id, expected) in [
+        ("physical-lake", "lake:c12", "resolved"),
+        ("physical-river", "river:c4", "resolved"),
+        ("physical-landmass", "landmass:c512", "resolved"),
+        ("physical-lake", "lake:12", "unresolved"),
+        ("physical-river", "river:4", "unresolved"),
+        ("physical-landmass", "landmass:512", "unresolved"),
+        ("physical-lake", "lake:c", "unresolved"),
+        ("physical-river", "river:c4:18", "unresolved"),
+    ] {
+        assert_eq!(
+            store.provider_feature_resolution("map-entity", Some(feature_kind), Some(feature_id)),
+            expected,
+            "{feature_kind} {feature_id}"
+        );
+    }
+}
+
+// Exit from a child without dropping the store, closing SQLite or draining
+// the exporter. All fixtures use independent disposable projects.
+#[test]
+fn durability_interruption_child() {
+    let Ok(root) = std::env::var("DAENA_TEST_DURABILITY_ROOT") else {
+        return;
+    };
+    let root = PathBuf::from(root);
+    let mut store = ProjectStore::open_directory(&root).unwrap();
+    let id = store.list_entities().unwrap()[0].id.clone();
+    let out = root.with_extension("output");
+    match std::env::var("DAENA_TEST_DURABILITY_ACTION")
+        .unwrap()
+        .as_str()
+    {
+        "restore" => {
+            store.restore_recovery_backup(out).unwrap();
+        }
+        "portable" => {
+            store.portable_backup_to(out).unwrap();
+        }
+        "recovery" => {
+            store.recovery_backup_to(out).unwrap();
+        }
+        "wal" => {
+            store
+                .export_worker
+                .take()
+                .unwrap()
+                .stop_without_drain()
+                .unwrap();
+            store.suppress_sync.set(true);
+            store
+                .connection
+                .execute_batch("PRAGMA wal_autocheckpoint=0; PRAGMA wal_checkpoint(TRUNCATE);")
+                .unwrap();
+            store
+                .save_document(SaveDocument {
+                    entity_id: id.clone(),
+                    body: "Committed".into(),
+                    format: None,
+                })
+                .unwrap();
+            store
+                .register_asset_bytes_with_options(
+                    upload_input(&id, "durable.txt", "text/plain"),
+                    b"durable bytes".to_vec(),
+                    None,
+                    None,
+                )
+                .unwrap();
+            // Force uncommitted frames to spill beyond the acknowledged WAL.
+            let wal = root.join(".daena/index.sqlite-wal");
+            let committed = wal.metadata().unwrap().len();
+            store.connection.execute_batch("PRAGMA cache_size=5; BEGIN IMMEDIATE; UPDATE documents SET body='uncommitted'; CREATE TABLE unfinished AS SELECT zeroblob(524288);").unwrap();
+            assert!(wal.metadata().unwrap().len() > committed + 512);
+            std::process::exit(73);
+        }
+        _ => panic!(),
+    }
+    panic!("interruption point not reached");
+}
+
+fn stop_during(root: &Path, action: &str, point: &str) {
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .arg("durability_interruption_child")
+        .env("DAENA_TEST_DURABILITY_ROOT", root)
+        .env("DAENA_TEST_DURABILITY_ACTION", action)
+        .env("DAENA_TEST_BACKUP_INTERRUPT", format!("{action}-{point}"))
+        .env("DAENA_TEST_INTERRUPT", format!("{point}:checkpoint.json"))
+        .status()
+        .unwrap();
+    assert_eq!(status.code(), Some(73), "{action} {point}");
+}
+
+#[test]
+fn durability_interruption_torn_wal_tail_recovers_committed_document_and_asset() {
+    let (root, store, id) = protected_checkpoint_fixture();
+    drop(store);
+    stop_during(&root, "wal", "");
+    let wal = std::fs::OpenOptions::new()
+        .write(true)
+        .open(root.join(".daena/index.sqlite-wal"))
+        .unwrap();
+    wal.set_len(wal.metadata().unwrap().len() - 512).unwrap();
+    drop(wal);
+    for rebuild in [false, true] {
+        if rebuild {
+            std::fs::remove_dir_all(root.join(".daena")).unwrap();
+        }
+        let store = ProjectStore::open_directory(&root).unwrap();
+        store.flush_checkpoint("after torn WAL").unwrap();
+        assert_eq!(
+            store.list_documents(id.clone()).unwrap()[0].body.trim(),
+            "Committed"
+        );
+        let asset = store.list_assets(id.clone()).unwrap().pop().unwrap();
+        assert_eq!(store.asset_bytes(asset.id).unwrap(), b"durable bytes");
+        store.verify_index().unwrap();
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn durability_interruption_restore_respects_commit_boundary() {
+    for point in ["installed", "acknowledged"] {
+        let (root, mut store, id) = protected_checkpoint_fixture();
+        let out = root.with_extension("output");
+        let backup = store.recovery_backup_to(&out).unwrap();
+        let stage = out.with_extension("source");
+        std::fs::rename(backup, &stage).unwrap();
+        std::fs::remove_dir(&out).unwrap();
+        std::fs::rename(stage, &out).unwrap();
+        store
+            .save_document(SaveDocument {
+                entity_id: id.clone(),
+                body: "Current".into(),
+                format: None,
+            })
+            .unwrap();
+        store.flush_checkpoint("latest").unwrap();
+        let epoch = store.database_epoch().to_owned();
+        drop(store);
+        stop_during(&root, "restore", point);
+        let store = ProjectStore::open_directory(&root).unwrap();
+        store.flush_checkpoint("recovered").unwrap();
+        store.trusted_checkpoint(&root).unwrap();
+        let committed = point == "acknowledged";
+        assert_eq!(store.database_epoch() != epoch, committed);
+        assert_eq!(
+            store.list_documents(id.clone()).unwrap()[0].body.trim(),
+            if committed { "Original" } else { "Current" }
+        );
+        assert_eq!(
+            std::fs::read_dir(root.join(".daena/backups"))
+                .unwrap()
+                .count(),
+            1
+        );
+        drop(store);
+        std::fs::remove_dir_all(root).unwrap();
+        std::fs::remove_dir_all(out).unwrap();
+    }
+}
+
+#[test]
+fn durability_interruption_publication_never_exposes_partial_backup() {
+    for action in ["portable", "recovery"] {
+        for point in ["staged", "published"] {
+            let (root, store, id) = protected_checkpoint_fixture();
+            drop(store);
+            stop_during(&root, action, point);
+            let out = root.with_extension("output");
+            let backups = std::fs::read_dir(&out)
+                .unwrap()
+                .flatten()
+                .filter(|entry| entry.file_name().to_string_lossy().starts_with("daena-"))
+                .collect::<Vec<_>>();
+            assert_eq!(backups.len(), usize::from(point == "published"));
+            let mut store = ProjectStore::open_directory(&root).unwrap();
+            if let Some(entry) = backups.first() {
+                if action == "portable" {
+                    let copy = ProjectStore::open_directory(entry.path()).unwrap();
+                    assert_eq!(copy.list_documents(id).unwrap()[0].body.trim(), "Original");
+                } else {
+                    store.restore_recovery_backup(entry.path()).unwrap();
+                }
+            }
+            store.flush_checkpoint("after termination").unwrap();
+            drop(store);
+            std::fs::remove_dir_all(root).unwrap();
+            std::fs::remove_dir_all(out).unwrap();
+        }
+    }
+}
+
+#[test]
+fn interrupted_install_child() {
+    let Ok(root) = std::env::var("DAENA_TEST_INSTALL_ROOT") else {
+        return;
+    };
+    let store = ProjectStore::open_directory(&root).unwrap();
+    store
+        .save_document(SaveDocument {
+            entity_id: std::env::var("DAENA_TEST_ENTITY").unwrap(),
+            body: "New runtime".into(),
+            format: None,
+        })
+        .unwrap();
+    store.flush_checkpoint("force interruption").unwrap();
+    panic!("did not reach interruption point");
+}
+
+fn interrupted_fixture(point: &str, marker: bool) -> (PathBuf, String) {
+    let (root, store, id) = protected_checkpoint_fixture();
+    drop(store);
+    let path = if marker {
+        "checkpoint.json".into()
+    } else {
+        format!("entities/{id}/document.md")
+    };
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .arg("interrupted_install_child")
+        .env("DAENA_TEST_INSTALL_ROOT", &root)
+        .env("DAENA_TEST_ENTITY", &id)
+        .env("DAENA_TEST_INTERRUPT", format!("{point}:{path}"))
+        .status()
+        .unwrap();
+    assert_eq!(status.code(), Some(73));
+    (root, id)
+}
+
+#[test]
+fn interrupted_install_restarts_and_rebuilds() {
+    for (point, marker) in [
+        ("displaced", false),
+        ("installed", false),
+        ("displaced", true),
+        ("installed", true),
+    ] {
+        let (root, id) = interrupted_fixture(point, marker);
+        let store = ProjectStore::open_directory(&root).unwrap();
+        store.flush_checkpoint("retry").unwrap();
+        assert_eq!(store.sync_summary().unwrap().state, "clean");
+        drop(store);
+        std::fs::remove_dir_all(root.join(".daena")).unwrap();
+        let rebuilt = ProjectStore::open_directory(&root).unwrap();
+        assert_eq!(rebuilt.list_documents(id).unwrap()[0].body, "New runtime\n");
+        drop(rebuilt);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[test]
+fn interrupted_install_never_reverts_an_acknowledged_generation() {
+    let (root, id) = interrupted_fixture("acknowledged", true);
+    let store = ProjectStore::open_directory(&root).unwrap();
+    assert_eq!(store.sync_summary().unwrap().state, "clean");
+    assert_eq!(
+        std::fs::read_to_string(root.join(format!("entities/{id}/document.md"))).unwrap(),
+        "New runtime\n"
+    );
+    assert!(store.portable_matches_runtime());
+    drop(store);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn interrupted_install_keeps_a_later_edit() {
+    let (root, id) = interrupted_fixture("installed", true);
+    let doc = root.join(format!("entities/{id}/document.md"));
+    std::fs::write(&doc, b"Newer external text").unwrap();
+    let store = ProjectStore::open_directory(&root).unwrap();
+    assert!(store.flush_checkpoint("blocked retry").is_err());
+    assert_eq!(store.list_documents(id).unwrap()[0].body, "New runtime");
+    assert_eq!(std::fs::read(&doc).unwrap(), b"Newer external text");
+    drop(store);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn checkpoint_review_resolves_dirty_project_and_preserves_both_trees() {
+    for choice in [CheckpointChoice::Local, CheckpointChoice::External] {
+        let (root, mut store, id) = protected_checkpoint_fixture();
+        let doc = root.join(format!("entities/{id}/document.md"));
+        let asset = store
+            .register_asset_bytes_with_options(
+                upload_input(&id, "draft.txt", "text/plain"),
+                b"attachment".to_vec(),
+                None,
+                None,
+            )
+            .unwrap();
+        store.flush_checkpoint("with asset").unwrap();
+        std::fs::write(&doc, b"External text\n").unwrap();
+        store
+            .save_document(SaveDocument {
+                entity_id: id.clone(),
+                body: "Local draft".into(),
+                format: None,
+            })
+            .unwrap();
+        assert!(store.flush_checkpoint("conflict").is_err());
+        let review = store.review_checkpoint().unwrap();
+        assert!(review
+            .differences
+            .iter()
+            .any(|d| d.path.ends_with("/document.md")));
+        let archive = PathBuf::from(store.resolve_checkpoint(&review.token, choice).unwrap());
+        let wanted = match choice {
+            CheckpointChoice::Local => "Local draft\n",
+            CheckpointChoice::External => "External text\n",
+        };
+        store.flush_checkpoint("resolved").unwrap();
+        assert_eq!(store.sync_summary().unwrap().state, "clean");
+        assert_eq!(std::fs::read_to_string(&doc).unwrap(), wanted);
+        drop(store);
+        for (folder, expected) in [("local", "Local draft\n"), ("external", "External text\n")] {
+            let saved = ProjectStore::open_directory(archive.join(folder)).unwrap();
+            assert_eq!(saved.list_documents(id.clone()).unwrap()[0].body, expected);
+            assert_eq!(saved.asset_bytes(asset.id.clone()).unwrap(), b"attachment");
+        }
+        std::fs::remove_dir_all(root.join(".daena")).unwrap();
+        let rebuilt = ProjectStore::open_directory(&root).unwrap();
+        assert_eq!(rebuilt.list_documents(id.clone()).unwrap()[0].body, wanted);
+        assert_eq!(
+            rebuilt.asset_bytes(asset.id.clone()).unwrap(),
+            b"attachment"
+        );
+        drop(rebuilt);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[test]
+fn checkpoint_review_refuses_stale_choices_and_untracked_removals() {
+    let (root, mut store, id) = protected_checkpoint_fixture();
+    let doc = root.join(format!("entities/{id}/document.md"));
+    std::fs::write(&doc, b"external").unwrap();
+    let first = store.review_checkpoint().unwrap();
+    std::fs::write(&doc, b"modified").unwrap();
+    assert!(store
+        .resolve_checkpoint(&first.token, CheckpointChoice::Local)
+        .is_err());
+    let review = store.review_checkpoint().unwrap();
+    store
+        .save_document(SaveDocument {
+            entity_id: id,
+            body: "later".into(),
+            format: None,
+        })
+        .unwrap();
+    assert!(store
+        .resolve_checkpoint(&review.token, CheckpointChoice::External)
+        .is_err());
+    let extra = root.join("assets/files/not-owned");
+    std::fs::write(&extra, b"extra").unwrap();
+    let review = store.review_checkpoint().unwrap();
+    assert!(review.local_error.is_some());
+    assert!(store
+        .resolve_checkpoint(&review.token, CheckpointChoice::Local)
+        .is_err());
+    assert_eq!(std::fs::read(extra).unwrap(), b"extra");
+    assert_eq!(std::fs::read(doc).unwrap(), b"modified");
+    drop(store);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn portable_recovery_identifies_missing_entries_and_leaves_no_failed_copy() {
+    let parent = std::env::temp_dir().join(format!("daena-recovery-test-{}", Uuid::new_v4()));
+    let root = parent.join("source");
+    std::fs::create_dir_all(&parent).unwrap();
+    let store = ProjectStore::open_directory(&root).unwrap();
+    let id = store
+        .create_entity(CreateEntity {
+            name: "Mira".into(),
+            entity_type: None,
+        })
+        .unwrap()
+        .id;
+    store
+        .save_document(SaveDocument {
+            entity_id: id.clone(),
+            body: "Biography".into(),
+            format: None,
+        })
+        .unwrap();
+    let survivor = store
+        .create_entity(CreateEntity {
+            name: "Survivor".into(),
+            entity_type: None,
+        })
+        .unwrap();
+    store.flush_checkpoint("recovery fixture").unwrap();
+    drop(store);
+    std::fs::remove_dir_all(root.join(".daena")).unwrap();
+    let folder = root.join("entities").join(&id);
+    let metadata = folder.join("entity.json");
+    let original = std::fs::read(&metadata).unwrap();
+    let mut unsafe_doc: serde_json::Value = serde_json::from_slice(&original).unwrap();
+    unsafe_doc["document"]["path"] = serde_json::json!("../moved.md");
+    std::fs::write(&metadata, serde_json::to_vec(&unsafe_doc).unwrap()).unwrap();
+    for _ in 0..2 {
+        assert!(ProjectStore::recover_portable_copy(&root, &[]).is_err());
+        assert_eq!(std::fs::read_dir(&parent).unwrap().count(), 1);
+    }
+    std::fs::write(&metadata, original).unwrap();
+    std::fs::remove_file(folder.join("document.md")).unwrap();
+    assert!(ProjectStore::recover_portable_copy(&root, &[]).is_err());
+    assert_eq!(std::fs::read_dir(&parent).unwrap().count(), 1);
+    std::fs::remove_dir_all(&folder).unwrap();
+    let failure = ProjectStore::open_directory(&root)
+        .err()
+        .unwrap()
+        .to_string();
+    assert!(
+        failure.contains(&format!("entities/{id}/entity.json")),
+        "{failure}"
+    );
+    assert!(failure.contains("document.md"));
+    let copy = ProjectStore::recover_portable_copy(&root, &[]).unwrap();
+    let reopened = ProjectStore::open_directory(&copy).unwrap();
+    assert!(reopened.get_entity(&survivor.id).unwrap().is_some());
+    assert!(reopened.get_entity(&id).unwrap().is_none());
+    drop(reopened);
+    std::fs::remove_dir_all(parent).unwrap();
+}
+
+#[test]
+fn checkpoint_review_recovers_damaged_inventory_only_in_a_copy() {
+    let (root, store, id) = protected_checkpoint_fixture();
+    assert!(ProjectStore::recover_portable_copy(&root, &[]).is_err());
+    drop(store);
+    std::fs::remove_dir_all(root.join(".daena")).unwrap();
+    std::fs::write(root.join("checkpoint.json"), b"broken").unwrap();
+    assert!(ProjectStore::open_directory(&root).is_err());
+    let copy = ProjectStore::recover_portable_copy(&root, &[]).unwrap();
+    assert_eq!(
+        std::fs::read(root.join("checkpoint.json")).unwrap(),
+        b"broken"
+    );
+    let rebuilt = ProjectStore::open_directory(&copy).unwrap();
+    assert_eq!(rebuilt.list_documents(id).unwrap()[0].body, "Original\n");
+    drop(rebuilt);
+    std::fs::remove_dir_all(copy).unwrap();
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn checkpoint_review_preserves_tampered_bytes_and_can_restore_a_managed_asset() {
+    let (root, mut store, id) = protected_checkpoint_fixture();
+    let asset = store
+        .register_asset_bytes_with_options(
+            upload_input(&id, "attachment.txt", "text/plain"),
+            b"original".to_vec(),
+            None,
+            None,
+        )
+        .unwrap();
+    store.flush_checkpoint("asset").unwrap();
+    std::fs::write(root.join(&asset.path), b"modified").unwrap();
+    let review = store.review_checkpoint().unwrap();
+    assert!(review.external_error.is_some());
+    assert!(store
+        .resolve_checkpoint(&review.token, CheckpointChoice::External)
+        .is_err());
+    let archive = store
+        .resolve_checkpoint(&review.token, CheckpointChoice::Local)
+        .unwrap();
+    assert_eq!(std::fs::read(root.join(&asset.path)).unwrap(), b"original");
+    assert_eq!(
+        std::fs::read(Path::new(&archive).join("external").join(&asset.path)).unwrap(),
+        b"modified"
+    );
     drop(store);
     std::fs::remove_dir_all(root).unwrap();
 }

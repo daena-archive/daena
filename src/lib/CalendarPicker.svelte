@@ -203,6 +203,10 @@ function select(id: string) {
   border-bottom: 1px solid var(--line);
   color: var(--ink-faint);
 }
+.calendar-picker-search:has(input:focus-visible) {
+  outline: 2px solid var(--accent-dark);
+  outline-offset: -2px;
+}
 .calendar-picker-search input {
   flex: 1;
   min-width: 0;

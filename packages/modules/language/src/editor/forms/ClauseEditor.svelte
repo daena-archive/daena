@@ -42,6 +42,7 @@ import type {
   YesNoQuestionsConfig,
 } from "../../grammar/types";
 import { applySystemMutation } from "../../grammar/session";
+import CheckRow from "../parts/CheckRow.svelte";
 import ChoiceCards from "../parts/ChoiceCards.svelte";
 import Field from "../parts/Field.svelte";
 import Group from "../parts/Group.svelte";
@@ -182,12 +183,16 @@ function toChecks(options: { value: string; label: string; expansion?: string }[
       class="grammar-learn"
       open={Boolean(config.numberDistinction || config.polarityDistinction || config.politenessDistinction)}>
       <summary>Advanced</summary>
-      {#each distinctions as item (item.key)}
-        <label>
-          <input type="checkbox" name="distinction" bind:checked={config[item.key]} disabled={locked} />
-          {item.label}
-        </label>
-      {/each}
+      <CheckRow
+        name="distinction"
+        legend="Imperative distinctions"
+        options={distinctions.map(({ key, label }) => ({ value: key, label }))}
+        selected={distinctions.filter(({ key }) => config[key]).map(({ key }) => key)}
+        {locked}
+        ontoggle={(value) => {
+          const item = distinctions.find(({ key }) => key === value);
+          if (item) config[item.key] = !config[item.key];
+        }} />
     </details>
   {:else if draft.systemId === "clauses.negation"}
     {@const config = draft.config as ClauseNegationConfig}
@@ -253,6 +258,9 @@ function toChecks(options: { value: string; label: string; expansion?: string }[
 <style>
 .grammar-learn {
   margin: 4px 0 8px;
+}
+.grammar-learn[open] summary {
+  margin-bottom: 8px;
 }
 .grammar-learn summary:focus-visible {
   outline: 3px solid rgba(180, 119, 63, 0.24);

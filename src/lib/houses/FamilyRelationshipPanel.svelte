@@ -374,6 +374,16 @@ async function remove() {
   display: flex;
   gap: 8px;
   align-items: center;
+  min-height: 34px;
+  cursor: pointer;
+}
+.field.check input {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  min-height: 0;
+  margin: 0;
+  cursor: pointer;
 }
 .field.check span {
   font-weight: 500;
@@ -386,7 +396,7 @@ async function remove() {
   border-radius: 8px;
   padding: 8px 10px;
 }
-input,
+input:not([type="checkbox"]),
 textarea,
 select {
   width: 100%;

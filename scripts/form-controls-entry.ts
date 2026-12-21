@@ -1,0 +1,9 @@
+export { mount, tick, unmount } from "svelte";
+export { default as TreeSurface } from "../src/lib/houses/TreeSurface.svelte";
+export { default as ClauseEditor } from "../packages/modules/language/src/editor/forms/ClauseEditor.svelte";
+export { default as ParadigmEditor } from "../packages/modules/language/src/editor/forms/ParadigmEditor.svelte";
+export { default as ImageGenerationDialog } from "../src/lib/ai/ImageGenerationDialog.svelte";
+export { default as FamilyRelationshipPanel } from "../src/lib/houses/FamilyRelationshipPanel.svelte";
+export { default as Lexicon } from "../packages/modules/language/src/panes/Lexicon.svelte";
+export { default as CalendarPicker } from "../src/lib/CalendarPicker.svelte";
+export { default as InsertAssetDialog } from "../src/lib/editor/InsertAssetDialog.svelte";

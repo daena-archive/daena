@@ -216,18 +216,24 @@ function handleCell(cellId: string, patch: Partial<Omit<ParadigmCell, "id" | "co
       if (template) applyMutation(toggleAxisValue(draft, axisId, template, { referenced: referencedIds }));
     }} />
   {#each extras as value (value.id)}
-    <label>
+    <div class="axis-value">
       <input
         type="checkbox"
         name="axisValue"
+        aria-label={`Include ${legendText} value ${value.label || value.id}`}
         checked
         disabled={locked}
         onchange={(event) => {
           event.currentTarget.checked = true;
           void applyMutation(removeAxisValue(draft, axisId, value.id, { referenced: referencedIds }));
         }} />
-      <input name="label" type="text" bind:value={value.label} disabled={locked} />
-    </label>
+      <input
+        name="label"
+        type="text"
+        aria-label={`${legendText} value label`}
+        bind:value={value.label}
+        disabled={locked} />
+    </div>
   {/each}
 {/snippet}
 
@@ -282,6 +288,30 @@ function handleCell(cellId: string, patch: Partial<Omit<ParadigmCell, "id" | "co
 {/snippet}
 
 <style>
+.axis-value {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px;
+  border: 1px solid var(--theme-warning-border, #d8c3a5);
+  border-radius: 8px;
+  background: var(--surface-muted);
+}
+.axis-value input[type="checkbox"] {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: var(--accent-dark, var(--accent));
+  cursor: pointer;
+}
+.axis-value input:disabled {
+  cursor: not-allowed;
+}
+.axis-value input[type="checkbox"]:focus-visible {
+  outline: 2px solid var(--accent-dark);
+  outline-offset: 2px;
+}
 select,
 input[type="text"] {
   box-sizing: border-box;

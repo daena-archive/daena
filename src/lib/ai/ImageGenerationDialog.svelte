@@ -720,6 +720,14 @@ header p,
   background: var(--theme-success-bg, #f5f7f4);
   cursor: pointer;
 }
+.context-list input[type="checkbox"] {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  min-height: 0;
+  margin: 0;
+  cursor: pointer;
+}
 .context-list span {
   min-width: 0;
 }
@@ -777,7 +785,7 @@ button:disabled {
   font-weight: 500;
 }
 textarea,
-input,
+input[type="number"],
 select {
   width: 100%;
   box-sizing: border-box;

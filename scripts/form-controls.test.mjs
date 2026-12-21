@@ -1,0 +1,194 @@
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import { resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+import { Window } from "happy-dom";
+import { build } from "vite";
+import { svelte } from "@sveltejs/vite-plugin-svelte";
+import { loadReviewStyles } from "./review-actions.mjs";
+
+const root = resolve(import.meta.dirname, "..");
+const outDir = resolve(root, "node_modules/.cache/form-controls");
+await build({
+  root,
+  configFile: false,
+  publicDir: false,
+  logLevel: "warn",
+  plugins: [svelte({ configFile: false })],
+  resolve: { alias: { $lib: resolve(root, "src/lib") } },
+  build: {
+    outDir,
+    lib: {
+      entry: resolve(root, "scripts/form-controls-entry.ts"),
+      formats: ["es"],
+      fileName: () => "controls.js",
+      cssFileName: "controls",
+    },
+  },
+});
+const window = new Window({ url: "http://localhost/" });
+const { document } = window;
+Object.assign(globalThis, { window, document });
+Object.defineProperty(globalThis, "localStorage", { configurable: true, value: window.localStorage });
+for (const key of Object.getOwnPropertyNames(window)) {
+  if (!(key in globalThis)) Object.defineProperty(globalThis, key, { configurable: true, get: () => window[key] });
+}
+const ui = await import(pathToFileURL(resolve(outDir, "controls.js")).href);
+const noop = () => {};
+const style = (el) => window.getComputedStyle(el);
+async function render(component, props, check) {
+  const target = document.body.appendChild(document.createElement("div"));
+  const instance = ui.mount(component, { target, props });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  await ui.tick();
+  await check(target);
+  await ui.unmount(instance);
+  target.remove();
+}
+function checkSearch(target) {
+  const input = target.querySelector('input[type="text"]');
+  input.focus();
+  assert.equal(document.activeElement, input);
+  assert.equal(style(input.parentElement).outlineStyle, "solid");
+}
+function checkBox(input) {
+  const css = style(input);
+  assert.equal(css.width, "16px");
+  assert.equal(css.height, "16px");
+  assert.equal(css.flexShrink, "0");
+  const checked = input.checked;
+  input.click();
+  assert.equal(input.checked, !checked);
+}
+const styles = await loadReviewStyles(document, resolve(outDir, "controls.css"));
+await render(ui.CalendarPicker, { calendars: [], selectedId: "", onSelect: noop }, async (target) => {
+  target.querySelector("button").click();
+  await ui.tick();
+  checkSearch(target);
+});
+await render(
+  ui.InsertAssetDialog,
+  {
+    assets: { listAssets: async () => [], listSharedAssets: async () => [] },
+    entityId: "test",
+    open: true,
+    onInsert: noop,
+    onCancel: noop,
+  },
+  checkSearch,
+);
+
+const provider = { model: "", endpoint: "" };
+await render(
+  ui.ImageGenerationDialog,
+  {
+    projectId: "test",
+    namespace: "lore",
+    entity: { name: "Test" },
+    contextChoices: [{ id: "item", label: "Name", value: "Test", defaultSelected: true }],
+    imageProvider: provider,
+    textProvider: provider,
+    onAccepted: noop,
+    onClose: noop,
+  },
+  (target) => checkBox(target.querySelector(".context-list input")),
+);
+const metadataFields = [{ key: "verified", label: "Verified", type: "boolean" }];
+await render(
+  ui.FamilyRelationshipPanel,
+  {
+    context: { module: { schemas: [{ fields: [{ relationshipType: "parent", metadataFields }] }] } },
+    relationship: { kind: "parent", type: "parent", parentKind: "biological", sourceId: "A", targetId: "B" },
+    people: new Map(),
+    onUpdated: noop,
+    onDeleted: noop,
+    onClose: noop,
+  },
+  (target) => checkBox(target.querySelector(".check input")),
+);
+const query = async () => ({ items: [], hasMore: false, total: 0 });
+await render(
+  ui.TreeSurface,
+  {
+    context: { relationships: { query }, entities: { query }, modules: { list: async () => [] } },
+    projectId: "test",
+    restoreNonce: 1,
+    initialRootId: "house",
+    initialHouseName: "House",
+    initialSession: { houseId: "house" },
+    onOpenEntity: noop,
+  },
+  (target) => {
+    const button = target.querySelector(".primary-button");
+    assert.equal(button?.textContent.trim(), "Create person", target.textContent);
+    assert.equal(style(button).borderRadius, "8px");
+    assert.equal(style(button).padding, "8px 12px");
+    assert.notEqual(style(button).backgroundColor, style(target.querySelector(".quiet-button")).backgroundColor);
+  },
+);
+// Language runs in its own webview, with theme tokens but no shell controls.
+styles.textContent = [
+  await readFile(resolve(root, "packages/modules/language/src/plugin.css"), "utf8"),
+  await readFile(resolve(outDir, "controls.css"), "utf8"),
+].join("\n");
+await render(
+  ui.Lexicon,
+  {
+    context: {},
+    active: false,
+    selectedLanguage: { id: "language" },
+    registerLeaveGuard: noop,
+    setMutationActive: noop,
+    onPendingLexemeHandled: noop,
+  },
+  (target) => {
+    target.querySelector("details").open = true;
+    checkBox(target.querySelector(".language-check input"));
+    assert.equal(style(target.querySelector('[name="tagFilter"]')).width, "100%");
+  },
+);
+for (const locked of [false, true]) {
+  const draft = { systemId: "clauses.imperatives", config: { strategies: [], numberDistinction: true } };
+  await render(ui.ClauseEditor, { draft, locked, lexemes: [] }, (target) => {
+    const checks = target.querySelectorAll('[name="distinction"]');
+    assert.equal(checks.length, 3);
+    assert.equal(style(checks[0].parentElement).display, "inline-flex");
+    assert.equal(checks[0].disabled, locked);
+    checks[0].click();
+    assert.equal(draft.config.numberDistinction, locked);
+  });
+  const value = { id: "custom", label: "Custom" };
+  const pronouns = {
+    systemId: "pronouns.personal",
+    config: { axes: [{ id: "number", label: "Number", values: [value] }], cells: [] },
+  };
+  let prompted = false;
+  await render(
+    ui.ParadigmEditor,
+    {
+      draft: pronouns,
+      locked,
+      confirm: async () => {
+        prompted = true;
+        return false;
+      },
+      referencedIds: new Set([value.id]),
+      agreements: [],
+    },
+    async (target) => {
+      const checkbox = target.querySelector('[name="axisValue"]');
+      checkbox.focus();
+      assert.equal(style(checkbox).width, "16px");
+      if (!locked) assert.equal(style(checkbox).outlineStyle, "solid");
+      assert.equal(checkbox.disabled, locked);
+      assert.equal(checkbox.checked, true);
+      assert.equal(target.querySelector('[name="label"]').disabled, locked);
+      checkbox.click();
+      await ui.tick();
+      assert.equal(prompted, !locked);
+      assert.equal(checkbox.checked, true);
+      assert.deepEqual(pronouns.config.axes[0].values, [value]);
+    },
+  );
+}
+console.log("Form controls rendered successfully");

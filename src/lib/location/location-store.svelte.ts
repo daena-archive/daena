@@ -1485,6 +1485,8 @@ export class LocationStore {
       this.applySavedRevisions(saved, fields);
       this.pendingSave = null;
       acknowledged = true;
+      // Keep saveInFlight for queue ordering, but don't show cache refreshes as writes.
+      this.isSaving = false;
       this.ctx.entrySaved(entityId);
       if (this.documentRevision === revision) {
         this.hasUnsavedChanges = false;

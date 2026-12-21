@@ -179,6 +179,12 @@ resolution or storage can delay completion beyond that scheduling budget.
 Failed saves retain the draft and use retry backoff. These timings apply
 to the shared entry path.
 
+The toolbar shows **Saved locally** when the runtime acknowledges the latest
+edits in all open panes. A newer draft stays unsaved. Open Project Status
+to see pending [checkpoint exports](#5-checkpoint-export), changes outside
+snapshots and backup progress. These can continue after a local save.
+Conflicts and failed saves, exports or backups still flag the toolbar.
+
 Direct entry navigation stays on the current entry when input arrives during
 a save or Writing cannot confirm its pending text. This includes clearing a
 date during its first save. Writing retains the revision the editor was

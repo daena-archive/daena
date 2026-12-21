@@ -3158,7 +3158,6 @@ function statusCenterItems(): StatusCenterItem[] {
       statusCenterOpen = false;
       focusShellGroup(group.id);
     };
-    const saving = store.saveInFlight !== null;
 
     items.push(
       store.documentConflict
@@ -3184,7 +3183,7 @@ function statusCenterItems(): StatusCenterItem[] {
                 void store.flushAutoSave();
               },
             }
-          : saving
+          : store.isSaving
             ? { id, label: "Saving entry", detail: store.selected.name, tone: "busy" }
             : store.hasUnsavedChanges
               ? {
@@ -3219,6 +3218,7 @@ function statusCenterItems(): StatusCenterItem[] {
         ? {
             id: "checkpoint",
             label: "Checkpoint pending",
+            popoverOnly: true,
             detail: `${sync.dirty_count} portable change${sync.dirty_count === 1 ? "" : "s"} waiting to be written.`,
             tone: "busy",
             actionLabel: "Project data",
@@ -3245,14 +3245,17 @@ function statusCenterItems(): StatusCenterItem[] {
           `${gitStatus.canonical_changes.length} project change${gitStatus.canonical_changes.length === 1 ? "" : "s"} outside snapshots.`
         : "Set up project history when you are ready to preserve milestones.",
     tone: conflicts || gitStatus?.canonical_changes.length ? "warning" : "neutral",
+    popoverOnly: !conflicts,
     actionLabel: "Open Snapshots",
     onAction: () => openStatusDestination("snapshots"),
   });
 
   if (gitStatus?.repository && $backupView.root === projectInfo.root) {
+    const { needsAttention, ...backup } = backupSummary($backupView, gitStatus.head);
     items.push({
       id: "snapshot-backup",
-      ...backupSummary($backupView, gitStatus.head),
+      ...backup,
+      popoverOnly: !needsAttention,
       actionLabel: "Review backups",
       onAction: () => openStatusDestination("snapshots"),
     });
@@ -3260,7 +3263,6 @@ function statusCenterItems(): StatusCenterItem[] {
 
   const mapStates = locations.all().flatMap((store) => Object.values(store.mapSaveStates).map((state) => state.status));
   const backgroundBusy =
-    $backupView.running ||
     projectTransitionBusy ||
     aiIndexBusy ||
     moduleSchemaBusy ||
@@ -3283,7 +3285,7 @@ function statusCenterItems(): StatusCenterItem[] {
             label: "Background work in progress",
             detail:
               projectTransitionMessage ||
-              ($backupView.running ? "Backing up snapshots…" : aiIndexBusy
+              (aiIndexBusy
                 ? "Building the semantic index…"
                 : moduleSchemaBusy
                   ? "Saving Fields & Types…"
@@ -3293,28 +3295,24 @@ function statusCenterItems(): StatusCenterItem[] {
         : {
             id: "background",
             label: "No background work",
-            detail: "Daena has no unfinished maintenance task.",
+            detail: "No other maintenance tasks are running.",
             tone: "neutral",
           },
   );
   return items;
 }
 
-function statusCenterTone(): StatusCenterTone {
-  const tones = statusCenterItems().map((item) => item.tone);
-  if (tones.includes("danger")) return "danger";
-  if (tones.includes("busy")) return "busy";
-  if (tones.includes("warning")) return "warning";
-  if (tones.includes("success")) return "success";
-  return "neutral";
-}
-
-function statusCenterSummary() {
-  const tone = statusCenterTone();
-  if (tone === "danger") return "Needs attention";
-  if (tone === "busy") return "Working…";
-  if (tone === "warning") return "Changes pending";
-  return "Project current";
+function statusCenterIndicator(items: StatusCenterItem[]): { tone: StatusCenterTone; summary: string } {
+  const visible = items.filter((item) => !item.popoverOnly);
+  if (visible.some((item) => item.tone === "danger")) return { tone: "danger", summary: "Needs attention" };
+  const entries = visible.filter((item) => item.id.startsWith("save-"));
+  if (visible.some((item) => item.tone === "warning" && !item.id.startsWith("save-")))
+    return { tone: "warning", summary: "Needs attention" };
+  if (entries.some((item) => item.tone === "busy")) return { tone: "busy", summary: "Saving…" };
+  if (entries.some((item) => item.tone === "warning")) return { tone: "warning", summary: "Unsaved changes" };
+  if (visible.some((item) => item.tone === "busy")) return { tone: "busy", summary: "Working…" };
+  if (entries.length) return { tone: "success", summary: "Saved locally" };
+  return { tone: "neutral", summary: "Project status" };
 }
 
 async function finishOpening(info?: ProjectInfo) {
@@ -6384,11 +6382,13 @@ function panelId(group: ShellTabGroup) {
     {#snippet shellTabsStrip()}{@render groupStrip(folded ? activeGroup(shellTabs) : shellTabs.groups[0])}{/snippet}
     {#snippet rightTabsStrip()}{#if shellTabs.groups[1]}{@render groupStrip(shellTabs.groups[1])}{/if}{/snippet}
     {#snippet projectStatusControl()}
+      {@const items = statusCenterItems()}
+      {@const indicator = statusCenterIndicator(items)}
       <StatusCenter
         bind:open={statusCenterOpen}
-        summary={statusCenterSummary()}
-        tone={statusCenterTone()}
-        items={statusCenterItems()}
+        summary={indicator.summary}
+        tone={indicator.tone}
+        {items}
         onOpenChange={(open) => open && void refreshProjectStatus()}
         onRefresh={refreshProjectStatus} />
     {/snippet}

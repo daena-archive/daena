@@ -138,6 +138,7 @@ export function backupSummary(view: BackupView, head?: string | null) {
   return {
     label,
     detail,
+    needsAttention: Boolean(problem),
     tone: view.running ? ("busy" as const) : problem || pending ? ("warning" as const) : ("neutral" as const),
   };
 }

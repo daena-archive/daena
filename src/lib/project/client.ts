@@ -31,6 +31,7 @@ import type {
   ExternalImportValidationSummary,
   ExternalImporterDescriptor,
   FieldValue,
+  GitBackupStatus,
   GitChange,
   GitConflictReview,
   GitLogEntry,
@@ -253,6 +254,13 @@ export const project = {
   gitRemoteRemove: (name: string) => invoke<GitRemote[]>("project_git_remote_remove", { name }),
   gitCheckDestination: (destination: GitDestination, requestId: string) =>
     invoke<GitDestinationState>("project_git_check_destination", { destination, requestId }),
+  gitBackupStatus: (projectId: string) => invoke<GitBackupStatus>("project_git_backup_status", { projectId }),
+  gitSetAutomaticBackup: (projectId: string, destination: GitDestination | null) =>
+    invoke<GitBackupStatus>("project_git_set_automatic_backup", { projectId, destination }),
+  gitRunPendingBackup: (projectId: string, requestId: string) =>
+    invoke<GitBackupStatus>("project_git_run_pending_backup", { projectId, requestId }),
+  gitBackupNow: (destination: GitDestination, requestId: string) =>
+    invoke<string>("project_git_backup_now", { destination, requestId }),
   gitPush: (destination: GitDestination, forceWithLease = false) =>
     invoke<GitStatus>("project_git_push", { destination, forceWithLease }),
   gitRestoreFromUpstream: (destination: GitDestination) =>

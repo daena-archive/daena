@@ -1,11 +1,11 @@
 # Snapshots and remote backup
 
-**B0 and B1 are complete. B2–B7 have not started.** The goal is for one author to
+**B0–B2 are complete. B3–B7 have not started.** The goal is for one author to
 inspect an older project, recover it after losing a device and safely
 continue work on another device. Collaboration is deferred.
 
-The [Git contract](../git/GIT_INTEGRATION.md) describes today's manual
-workflow. [ADR 0010](../adr/0010-snapshot-backup.md) sets the consent and
+The [Git contract](../git/GIT_INTEGRATION.md) describes local history and the available
+backup controls. [ADR 0010](../adr/0010-snapshot-backup.md) sets the consent and
 isolation boundaries. The sequence below is a delivery plan. Labels and
 implementation choices are proposals until verified against the desktop app.
 
@@ -147,8 +147,8 @@ whether the user can publish or whether an incomplete snapshot can rebuild.
 
 ### B1 regression checks
 
-- Opening or refreshing a project and editing a destination must make zero
-  remote requests, including after restart. Change the address or branch
+- With automation off, opening the project and editing a destination must make zero
+  remote requests, including after refresh and restart. Change the address or branch
   during confirmation and verify that neither destination is contacted.
 - Exercise system Git sign-in and cancellation over HTTPS and SSH in the
   desktop app. Interrupt a check, cancel a slow check and let one time out.
@@ -186,25 +186,26 @@ project must produce zero remote requests.
 
 ## B2 — Back up snapshots
 
-Offer **Back up now** and separately opt into upload after each successful
-local snapshot. Autosave never creates a commit. Keep editing and snapshot
-creation available offline. Retry pending uploads with bounded backoff while
-Daena is running and resume after reopening. Serialize remote work for the
-project. Reconcile uncertain outcomes against the actual destination before
-retrying. Pause for authentication failures, quota limits, remote rewrites,
-unrelated history and non-fast-forward rejection. Never force a push.
+[Manual backup](../git/GIT_INTEGRATION.md#manual-backup) and
+[automatic backup](../git/GIT_INTEGRATION.md#automatic-backup) share the
+same snapshot validation, history checks and confirmation at the push
+address. Keep these constraints as regression criteria for recovery and
+incoming updates.
 
-Check the outgoing history as well as the latest tree. Git can transfer
-earlier commits containing files absent from today's staging preview. Block
-automatic publication of unreviewed external history or nonportable content.
-Validate the proposed recovery point independently of the live runtime,
-including required asset bytes. If a partial snapshot cannot rebuild, keep
-it local and explain how to create a complete follow-up snapshot. Recheck
-all history that the follow-up would send.
-
-Show these facts independently in Snapshots and summarize them in the status
-center. For example, **Last snapshot backed up at 14:10 · 3 later edits on
-this device** remains accurate after another save.
+- Autosave must never create a snapshot. Keep editing and snapshot creation
+  available offline. Preserve pending work and the last confirmed backup
+  across restart. Serialize remote work, reconcile uncertain outcomes before
+  retrying with bounded backoff and never force a backup.
+- Pause on authentication failures, quota limits, remote rewrites, unrelated
+  history and non-fast-forward rejection. Never automatically publish
+  unreviewed external commits or files outside the portable layout.
+- Validate the proposed recovery point independently of the live runtime,
+  including required asset bytes. If a partial snapshot cannot rebuild, keep
+  it local, explain how to create a complete follow-up and recheck all history
+  the follow-up would send.
+- Keep these signals separate in Snapshots and the status center. For
+  example, **Last snapshot backed up at 14:10 · 3 later edits on this device**
+  remains accurate after another save.
 
 | Signal | Evidence required |
 | --- | --- |
@@ -333,9 +334,9 @@ concurrent independent authors. No collaboration service is required here.
 
 - **B1** — Decide whether provider-specific repository creation and visibility
   checks justify account integration. Start with existing repository URLs.
-- **B2** — Define supported file-size limits and how to handle large assets
-  and external object stores. Require a fresh-device restore test before
-  claiming coverage. Scheduled snapshot creation remains a separate
+- **B2 follow-up** — Keep the [backup limits](../git/GIT_INTEGRATION.md#backup-limits)
+  until larger files and any external object store pass fresh-device restore
+  tests. Scheduled snapshot creation remains a separate
   [save reliability question](save-reliability.md#open-decisions).
 - **B4** — Decide the default restore behavior and treatment of advanced
   history maintenance before enabling automatic pull. Test intentional

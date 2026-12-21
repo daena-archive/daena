@@ -191,6 +191,7 @@ import { type EntityFieldsTab, type EntityFieldsTabId } from "$lib/shell/entityF
 import { ensureProjectProfilePresets } from "$lib/lore/profileStore";
 import { canEditLoreProfile as entityTypeCanHaveProfile } from "$lib/lore/profile";
 import { notifyProfileTimelineChanged } from "$lib/lore/profileStore";
+import { backupSummary, backupView, monitorBackup, refreshBackup } from "$lib/git/backup";
 import StatusCenter, { type StatusCenterItem, type StatusCenterTone } from "$lib/shell/StatusCenter.svelte";
 import "$lib/shell/controls.css";
 import QuickOpen from "$lib/shell/QuickOpen.svelte";
@@ -749,6 +750,8 @@ const aiProvider = $derived(
 );
 let projectStatusEpoch = 0;
 let gitStatus = $state<GitStatus | null>(null);
+let backupRoot = $derived(ready ? (projectInfo?.root ?? "") : "");
+$effect(() => monitorBackup(backupRoot));
 let showProjectMenu = $state(false);
 let showExternalImport = $state(false);
 let recentProjects = $state<RecentProject[]>([]);
@@ -3087,6 +3090,7 @@ async function handleArchiveChanged() {
 function inactiveGitStatus(): GitStatus {
   return {
     repository: false,
+    head: null,
     branch: null,
     changes: [],
     canonical_changes: [],
@@ -3134,6 +3138,7 @@ async function loadProjectStatus(includeGit: boolean) {
 
 async function refreshProjectStatus() {
   await loadProjectStatus(true);
+  if (projectInfo?.root) void refreshBackup(projectInfo.root);
 }
 
 function openStatusDestination(section: ProjectSection) {
@@ -3236,15 +3241,26 @@ function statusCenterItems(): StatusCenterItem[] {
     detail: conflicts
       ? `${conflicts} unresolved Git conflict${conflicts === 1 ? "" : "s"}. Review them in Snapshots.`
       : gitStatus?.repository
-        ? `${gitStatus.canonical_changes.length} project change${gitStatus.canonical_changes.length === 1 ? "" : "s"} since the last Snapshot.`
+        ? (gitStatus.head ? "Latest snapshot · " + gitStatus.head.slice(0, 10) + ". " : "No local snapshots yet. ") +
+          `${gitStatus.canonical_changes.length} project change${gitStatus.canonical_changes.length === 1 ? "" : "s"} outside snapshots.`
         : "Set up project history when you are ready to preserve milestones.",
     tone: conflicts || gitStatus?.canonical_changes.length ? "warning" : "neutral",
     actionLabel: "Open Snapshots",
     onAction: () => openStatusDestination("snapshots"),
   });
 
+  if (gitStatus?.repository && $backupView.root === projectInfo.root) {
+    items.push({
+      id: "snapshot-backup",
+      ...backupSummary($backupView, gitStatus.head),
+      actionLabel: "Review backups",
+      onAction: () => openStatusDestination("snapshots"),
+    });
+  }
+
   const mapStates = locations.all().flatMap((store) => Object.values(store.mapSaveStates).map((state) => state.status));
   const backgroundBusy =
+    $backupView.running ||
     projectTransitionBusy ||
     aiIndexBusy ||
     moduleSchemaBusy ||
@@ -3267,7 +3283,7 @@ function statusCenterItems(): StatusCenterItem[] {
             label: "Background work in progress",
             detail:
               projectTransitionMessage ||
-              (aiIndexBusy
+              ($backupView.running ? "Backing up snapshots…" : aiIndexBusy
                 ? "Building the semantic index…"
                 : moduleSchemaBusy
                   ? "Saving Fields & Types…"

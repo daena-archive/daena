@@ -35,6 +35,16 @@ impl ProjectStore {
         paths: Option<Vec<String>>,
         review_token: Option<&str>,
     ) -> Result<GitStatus, CoreError> {
+        self.git_commit_with_backup(message, paths, review_token, None)
+    }
+
+    pub fn git_commit_with_backup(
+        &self,
+        message: String,
+        paths: Option<Vec<String>>,
+        review_token: Option<&str>,
+        backup_dir: Option<&Path>,
+    ) -> Result<GitStatus, CoreError> {
         if message.trim().is_empty() {
             return Err(CoreError::NotFound("commit message cannot be empty".into()));
         }
@@ -111,7 +121,16 @@ impl ProjectStore {
                 String::from_utf8_lossy(&add.stderr).trim().into(),
             ));
         }
-        self.commit_index(message.trim())
+        let queue = review_token
+            .and(backup_dir)
+            .and_then(|dir| self.prepare_backup_queue(dir));
+        let status = self.commit_index(message.trim())?;
+        if let Some(queue) = queue {
+            // A device settings write failure cannot undo a local snapshot.
+            // The next status read detects an unapproved HEAD and stops.
+            let _ = self.queue_backup(queue);
+        }
+        Ok(status)
     }
 
     pub(super) fn commit_index(&self, message: &str) -> Result<GitStatus, CoreError> {
@@ -755,6 +774,7 @@ impl ProjectStore {
             .collect();
         Ok(GitStatus {
             repository: true,
+            head: self.git_rev_parse("HEAD")?,
             branch: Some(String::from_utf8_lossy(&branch.stdout).trim().to_string()),
             changes,
             canonical_changes,

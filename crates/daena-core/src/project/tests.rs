@@ -2937,7 +2937,11 @@ fn git_show_tree_filters_to_canonical_paths_and_reset_moves_head() {
     std::fs::remove_dir_all(root).unwrap();
 }
 
-fn reviewed_destination(store: &ProjectStore, name: &str, recovery: bool) -> GitDestination {
+pub(super) fn reviewed_destination(
+    store: &ProjectStore,
+    name: &str,
+    recovery: bool,
+) -> GitDestination {
     GitDestination {
         project_root: store.info().unwrap().root,
         remote: store
@@ -2954,6 +2958,252 @@ fn reviewed_destination(store: &ProjectStore, name: &str, recovery: bool) -> Git
             None
         },
     }
+}
+
+pub(super) fn backup_fixture(root: &Path) -> ProjectStore {
+    let store = ProjectStore::open_directory(root.join("local")).unwrap();
+    store.git_init().unwrap();
+    let remote = root.join("backup.git");
+    for args in [
+        &["config", "user.name", "Backup test"][..],
+        &["config", "user.email", "test@daena.local"],
+        &["config", "commit.gpgsign", "false"],
+        &["init", "--bare", remote.to_str().unwrap()],
+    ] {
+        assert!(store.run_git(args).unwrap().status.success());
+    }
+    store
+        .git_remote_add("backup", remote.to_str().unwrap())
+        .unwrap();
+    store
+}
+
+fn backup_now(store: &ProjectStore) -> Result<String, CoreError> {
+    let cache = tempfile::tempdir().unwrap();
+    let job = SnapshotRead {
+        cache: cache.path(),
+        scopes: &crate::RecordScopes::default(),
+        cancelled: &std::sync::atomic::AtomicBool::new(false),
+    };
+    store.git_backup_now(&reviewed_destination(store, "backup", false), &job)
+}
+
+#[test]
+fn git_backup_retries_offline_history_and_confirms_only_committed_data() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let store = backup_fixture(root);
+    let entity = store
+        .create_entity(CreateEntity {
+            name: "First".into(),
+            entity_type: None,
+        })
+        .unwrap();
+    store.git_commit("First".into(), None).unwrap();
+    let remote = root.join("backup.git");
+    let offline = root.join("offline");
+    std::fs::rename(&remote, &offline).unwrap();
+    assert!(backup_now(&store).is_err());
+    store
+        .update_entity(entity.id.clone(), Some("Second".into()), None)
+        .unwrap();
+    store.git_commit("Second".into(), None).unwrap();
+    let head = store.git_rev_parse("HEAD").unwrap().unwrap();
+    drop(store);
+    let store = ProjectStore::open_directory(root.join("local")).unwrap();
+    store
+        .update_entity(entity.id.clone(), Some("Local draft".into()), None)
+        .unwrap();
+    std::fs::rename(&offline, &remote).unwrap();
+    assert_eq!(backup_now(&store).unwrap(), head);
+    assert_eq!(backup_now(&store).unwrap(), head);
+    assert!(store.git_upstream().unwrap().is_none());
+    assert_eq!(store.list_entities().unwrap()[0].name, "Local draft");
+    let copy = root.join("copy");
+    let branch = store.git_status().unwrap().branch.unwrap();
+    assert!(store
+        .run_git(&[
+            "clone",
+            "--no-local",
+            "--branch",
+            &branch,
+            remote.to_str().unwrap(),
+            copy.to_str().unwrap()
+        ])
+        .unwrap()
+        .status
+        .success());
+    let restored = ProjectStore::open_directory(&copy).unwrap();
+    assert_eq!(restored.git_log().unwrap().len(), 2);
+    assert_eq!(restored.git_rev_parse("HEAD").unwrap().unwrap(), head);
+    assert_eq!(restored.list_entities().unwrap()[0].name, "Second");
+    drop(restored);
+    std::fs::remove_dir_all(copy.join(".daena")).unwrap();
+    assert_eq!(
+        ProjectStore::open_directory(&copy)
+            .unwrap()
+            .list_entities()
+            .unwrap()[0]
+            .id,
+        entity.id
+    );
+}
+
+#[test]
+fn git_backup_blocks_missing_bytes_and_private_files_deleted_from_history() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = backup_fixture(temp.path());
+    let map = store
+        .import_image_map(
+            "Bay".into(),
+            crate::maps::encode_transparent_png(12, 8).unwrap(),
+            "image/png".into(),
+            "bay.png".into(),
+            None,
+        )
+        .unwrap();
+    let paths = store
+        .git_preflight()
+        .unwrap()
+        .staging_paths
+        .into_iter()
+        .filter(|path| *path != map.preview.path)
+        .collect();
+    store.git_commit("Incomplete".into(), Some(paths)).unwrap();
+    assert!(backup_now(&store)
+        .unwrap_err()
+        .to_string()
+        .contains("bay.png"));
+    let check = || {
+        store
+            .git_check_destination(&reviewed_destination(&store, "backup", false))
+            .unwrap()
+    };
+    assert_eq!(check(), GitDestinationState::Empty);
+    store.git_commit("Include attachment".into(), None).unwrap();
+    backup_now(&store).unwrap();
+    assert_eq!(check(), GitDestinationState::SameTip);
+    std::fs::write(temp.path().join("local/.daena/private-note"), b"private").unwrap();
+    for args in [
+        &["add", "-f", ".daena/private-note"][..],
+        &["commit", "-qm", "External"],
+        &["rm", "--cached", ".daena/private-note"],
+        &["commit", "-qm", "Delete from tree"],
+    ] {
+        assert!(store.run_git(args).unwrap().status.success());
+    }
+    assert!(backup_now(&store)
+        .unwrap_err()
+        .to_string()
+        .contains("earlier commits"));
+    assert_eq!(check(), GitDestinationState::BehindLocal);
+}
+
+#[test]
+fn git_backup_only_advances_the_reviewed_push_branch() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = backup_fixture(temp.path());
+    let git = |args: &[&str]| {
+        let output = store.run_git(args).unwrap();
+        assert!(
+            output.status.success(),
+            "{args:?} {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    };
+    let push = temp.path().join("push.git");
+    let push = push.to_str().unwrap();
+    let fetch = temp.path().join("backup.git");
+    git(&["init", "--bare", push]);
+    git(&["remote", "set-url", "--push", "backup", push]);
+    store.git_commit("First".into(), None).unwrap();
+    let branch = store.git_status().unwrap().branch.unwrap();
+    let target = format!("refs/heads/{branch}");
+    git(&["config", "push.followTags", "true"]);
+    git(&["tag", "--no-sign", "-a", "local", "-m", "Local tag"]);
+    let first = backup_now(&store).unwrap();
+    git(&["commit", "--allow-empty", "-qm", "Next"]);
+    let next = backup_now(&store).unwrap();
+    assert_ne!(first, next);
+    assert_eq!(
+        git(&["ls-remote", "--refs", push]),
+        format!("{next}\t{target}")
+    );
+    assert!(git(&["ls-remote", "--refs", fetch.to_str().unwrap()]).is_empty());
+    // Simulate an independent rewrite in the disposable bare repository.
+    let other = git(&[
+        "-C",
+        push,
+        "-c",
+        "user.name=Other",
+        "-c",
+        "user.email=other@daena.local",
+        "commit-tree",
+        &format!("{next}^{{tree}}"),
+        "-m",
+        "Unrelated",
+    ]);
+    git(&["-C", push, "update-ref", &target, &other, &next]);
+    assert!(backup_now(&store)
+        .unwrap_err()
+        .to_string()
+        .contains("other history"));
+    assert_eq!(
+        git(&["ls-remote", "--refs", push]),
+        format!("{other}\t{target}")
+    );
+    assert_eq!(store.git_rev_parse("HEAD").unwrap().unwrap(), next);
+}
+
+#[cfg(unix)]
+#[test]
+fn git_backup_rejection_and_missing_confirmation_preserve_the_local_tip() {
+    use std::os::unix::fs::PermissionsExt;
+    let temp = tempfile::tempdir().unwrap();
+    let store = backup_fixture(temp.path());
+    store.git_commit("Local".into(), None).unwrap();
+    let head = store.git_rev_parse("HEAD").unwrap();
+    let hooks = temp.path().join("backup.git/hooks");
+    let install = |name: &str, script: &str| {
+        let path = hooks.join(name);
+        std::fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    install("pre-receive", "exit 1");
+    assert!(backup_now(&store)
+        .unwrap_err()
+        .to_string()
+        .contains("rejected"));
+    install("pre-receive", "exit 0");
+    // Simulate a successful receive followed by an independent remote rewrite.
+    install(
+        "post-receive",
+        r#"read old new branch
+git update-ref -d "$branch" "$new""#,
+    );
+    assert!(backup_now(&store)
+        .unwrap_err()
+        .to_string()
+        .contains("unconfirmed"));
+    assert_eq!(store.git_rev_parse("HEAD").unwrap(), head);
+    // The server accepts this attempt but becomes unavailable before the
+    // separate verification request. Retrying must only read the ref.
+    install("post-receive", "mv \"$PWD\" \"$PWD.offline\"");
+    assert!(backup_now(&store)
+        .unwrap_err()
+        .to_string()
+        .contains("unconfirmed"));
+    std::fs::rename(
+        temp.path().join("backup.git.offline"),
+        temp.path().join("backup.git"),
+    )
+    .unwrap();
+    let pre_push = temp.path().join("local/.git/hooks/pre-push");
+    std::fs::write(&pre_push, "#!/bin/sh\ntouch attempted-again\nexit 1\n").unwrap();
+    std::fs::set_permissions(&pre_push, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(backup_now(&store).unwrap(), head.unwrap());
+    assert!(!temp.path().join("local/attempted-again").exists());
 }
 
 #[test]

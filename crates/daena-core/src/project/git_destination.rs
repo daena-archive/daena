@@ -1,5 +1,5 @@
 //! Local configuration never contacts a remote. Every network operation
-//! consumes the destination shown in a single manual confirmation.
+//! requires a reviewed destination or an explicitly granted backup target.
 use super::*;
 use std::io::{BufRead, BufReader, Read};
 use std::process::{Child, Stdio};
@@ -69,6 +69,12 @@ fn valid_address(value: &str) -> bool {
 
 // Git servers and helpers can echo URLs, account names and tokens. Never
 // forward their raw stderr across the command boundary.
+const OFFLINE: &str = "Git could not complete the request. Check the repository address, connection and access, then check the destination before retrying.";
+
+pub(super) fn retryable(error: &CoreError) -> bool {
+    matches!(error, CoreError::Git(message) if matches!(message.as_str(), OFFLINE | TIMED_OUT | git_backup::UNCONFIRMED))
+}
+
 fn transfer_error(stderr: &[u8]) -> CoreError {
     let detail = String::from_utf8_lossy(stderr).to_lowercase();
     let message = if detail.contains("cancel") {
@@ -77,6 +83,13 @@ fn transfer_error(stderr: &[u8]) -> CoreError {
         "SSH could not verify the host. Verify the repository host key in system Git before retrying."
     } else if detail.contains("certificate") {
         "Git could not verify the server certificate. Check the repository address and system trust settings."
+    } else if detail.contains("quota")
+        || detail.contains("too large")
+        || detail.contains("size limit")
+        || detail.contains("no space left")
+        || detail.contains("413")
+    {
+        "The destination reported a storage or file size limit. Resolve it before retrying."
     } else if detail.contains("authentication")
         || detail.contains("permission denied")
         || detail.contains("username")
@@ -95,20 +108,20 @@ fn transfer_error(stderr: &[u8]) -> CoreError {
     } else if detail.contains("rejected") {
         "The server rejected this push. Check branch permissions and repository limits."
     } else {
-        "Git could not complete the request. Check the repository address, connection and access, then check the destination before retrying."
+        OFFLINE
     };
     CoreError::Git(message.into())
 }
 
 // Keep only the requested tip. A large remote can advertise many other
 // references. Drain both pipes while Git and its transport helpers run.
-enum AdvertisedBranch {
+pub(super) enum AdvertisedBranch {
     Empty,
     Absent,
     Tip(String),
 }
 
-fn stop_check(child: &mut Child) {
+fn stop_git(child: &mut Child) {
     #[cfg(unix)]
     {
         use rustix::process::{kill_process_group, Pid, Signal};
@@ -127,13 +140,46 @@ fn stop_check(child: &mut Child) {
 }
 
 fn read_advertisement(
-    mut command: Command,
+    command: Command,
     branch: &str,
     cancelled: &AtomicBool,
     timeout: Duration,
 ) -> Result<AdvertisedBranch, CoreError> {
+    let wanted = format!("refs/heads/{branch}");
+    run_monitored_git(
+        command,
+        cancelled,
+        timeout,
+        CANCELLED,
+        TIMED_OUT,
+        move |stdout| {
+            let mut result = AdvertisedBranch::Empty;
+            for line in BufReader::new(stdout).split(b'\n') {
+                let line = line?;
+                if matches!(result, AdvertisedBranch::Empty) {
+                    result = AdvertisedBranch::Absent;
+                }
+                if let Some((hash, name)) = String::from_utf8_lossy(&line).split_once('\t') {
+                    if name == wanted {
+                        result = AdvertisedBranch::Tip(hash.to_owned());
+                    }
+                }
+            }
+            Ok(result)
+        },
+    )
+}
+
+pub(super) fn run_monitored_git<T: Send + 'static>(
+    mut command: Command,
+    cancelled: &AtomicBool,
+    timeout: Duration,
+    cancel_message: &str,
+    timeout_message: &str,
+    read: impl FnOnce(std::process::ChildStdout) -> std::io::Result<T> + Send + 'static,
+) -> Result<T, CoreError> {
     if cancelled.load(Ordering::Relaxed) {
-        return Err(CoreError::Git(CANCELLED.into()));
+        return Err(CoreError::Git(cancel_message.into()));
     }
     #[cfg(unix)]
     {
@@ -147,22 +193,7 @@ fn read_advertisement(
         .spawn()?;
     let stdout = child.stdout.take().expect("piped stdout");
     let stderr = child.stderr.take().expect("piped stderr");
-    let wanted = format!("refs/heads/{branch}");
-    let refs = std::thread::spawn(move || -> std::io::Result<AdvertisedBranch> {
-        let mut result = AdvertisedBranch::Empty;
-        for line in BufReader::new(stdout).split(b'\n') {
-            let line = line?;
-            if matches!(result, AdvertisedBranch::Empty) {
-                result = AdvertisedBranch::Absent;
-            }
-            if let Some((hash, name)) = String::from_utf8_lossy(&line).split_once('\t') {
-                if name == wanted {
-                    result = AdvertisedBranch::Tip(hash.to_owned());
-                }
-            }
-        }
-        Ok(result)
-    });
+    let response = std::thread::spawn(move || read(stdout));
     let errors = std::thread::spawn(move || -> std::io::Result<Vec<u8>> {
         let mut input = stderr;
         let mut bytes = Vec::new();
@@ -174,14 +205,19 @@ fn read_advertisement(
     loop {
         let stopped = cancelled.load(Ordering::Relaxed);
         if stopped || started.elapsed() >= timeout {
-            stop_check(&mut child);
+            stop_git(&mut child);
             return Err(CoreError::Git(
-                if stopped { CANCELLED } else { TIMED_OUT }.into(),
+                if stopped {
+                    cancel_message
+                } else {
+                    timeout_message
+                }
+                .into(),
             ));
         }
         // Do not reap Git until the helpers close their inherited pipes.
         // This keeps the process group ID reserved while cancellation is possible.
-        if refs.is_finished() && errors.is_finished() {
+        if response.is_finished() && errors.is_finished() {
             if let Some(status) = child.try_wait()? {
                 let failed =
                     |_| CoreError::Git("Could not read the Git response. Retry the check.".into());
@@ -189,7 +225,7 @@ fn read_advertisement(
                 if !status.success() {
                     return Err(transfer_error(&detail));
                 }
-                return Ok(refs.join().map_err(failed)??);
+                return Ok(response.join().map_err(failed)??);
             }
         }
         std::thread::sleep(Duration::from_millis(25));
@@ -339,7 +375,7 @@ impl ProjectStore {
         Ok(())
     }
 
-    fn transfer_command(&self, args: &[&str]) -> Result<Command, CoreError> {
+    pub(super) fn transfer_command(&self, args: &[&str]) -> Result<Command, CoreError> {
         let mut command = git_command(args);
         command
             .env("GIT_TERMINAL_PROMPT", "0")
@@ -368,6 +404,15 @@ impl ProjectStore {
         destination: &GitDestination,
         cancelled: &AtomicBool,
     ) -> Result<GitDestinationState, CoreError> {
+        let advertised = self.advertised_branch(destination, cancelled)?;
+        self.classify_branch(destination, &advertised)
+    }
+
+    pub(super) fn advertised_branch(
+        &self,
+        destination: &GitDestination,
+        cancelled: &AtomicBool,
+    ) -> Result<AdvertisedBranch, CoreError> {
         self.verify_destination(destination, false)?;
         let url = &destination.remote.push_url;
         // ls-remote normally contacts the fetch side. Use the actual push
@@ -384,7 +429,15 @@ impl ProjectStore {
         if cancelled.load(Ordering::Relaxed) {
             return Err(CoreError::Git(CANCELLED.into()));
         }
-        let tip = match &advertised {
+        Ok(advertised)
+    }
+
+    pub(super) fn classify_branch(
+        &self,
+        destination: &GitDestination,
+        advertised: &AdvertisedBranch,
+    ) -> Result<GitDestinationState, CoreError> {
+        let tip = match advertised {
             AdvertisedBranch::Empty => return Ok(GitDestinationState::Empty),
             AdvertisedBranch::Absent => return Ok(GitDestinationState::NewBranch),
             AdvertisedBranch::Tip(hash) => hash.as_str(),

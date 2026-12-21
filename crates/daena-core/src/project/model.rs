@@ -525,6 +525,7 @@ pub struct SyncSummary {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct GitStatus {
     pub repository: bool,
+    pub head: Option<String>,
     pub branch: Option<String>,
     pub changes: Vec<String>,
     #[serde(default)]

@@ -38,7 +38,7 @@ pub use project::{
     CheckpointReview, CheckpointWatch, CreateEntity, CreateEntry, CreateEntryDocument,
     CreateEntryField, CreateEntryRelationship, Document, Entity, EntityListQuery, EntityPage,
     EntitySortDirection, EntitySortField, EntityTypeCount, ExternalChangeReport, FieldValue,
-    Generation, GitChange, GitConflictChoice, GitConflictReview, GitDestination,
+    Generation, GitBackupStatus, GitChange, GitConflictChoice, GitConflictReview, GitDestination,
     GitDestinationState, GitLogEntry, GitPreflight, GitRemote, GitResetResult, GitSnapshot,
     GitStatus, GitToolInfo, GitUpstream, ImportedImageMap, MapEditApply, MapFeatureSearchResult,
     MapLinkMutation, MigrationHistoryEntry, ModuleField, ModuleNamespace, ModuleRecordListParams,

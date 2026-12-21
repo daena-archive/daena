@@ -905,6 +905,7 @@ export interface ExternalChangeReport {
   diagnostics: string[];
 }
 export interface GitStatus {
+  head: string | null;
   repository: boolean;
   branch: string | null;
   changes: string[];
@@ -966,6 +967,16 @@ export interface GitRemote {
   pushUrl: string;
   separatePushUrl: boolean;
   blockedReason: string | null;
+}
+export interface GitBackupStatus {
+  receipts: { remote: GitRemote; branch: string; hash: string; confirmedAt: number }[];
+  automatic: {
+    target: GitDestination;
+    pending: string[];
+    retryAt: number | null;
+    error: string | null;
+  } | null;
+  notice: string | null;
 }
 export interface GitDestination {
   projectRoot: string;

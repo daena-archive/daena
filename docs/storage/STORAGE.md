@@ -430,7 +430,9 @@ requested commit.
 on top of the previous commit. A successful local save can be newer than
 the latest snapshot. A push transfers committed history, including earlier
 versions. It cannot protect pending drafts, omitted changes, runtime-only
-records or local recovery archives.
+records or local recovery archives. [Automatic backup](../git/GIT_INTEGRATION.md#automatic-backup)
+requires separate consent on this device. The queue and backup confirmations
+stay outside the project.
 
 For example, selecting a document that links to a new image while omitting
 the image can leave the live project healthy and the snapshot incomplete.

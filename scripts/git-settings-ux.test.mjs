@@ -66,7 +66,8 @@ Object.assign(globalThis, { window, document });
 for (const key of Object.getOwnPropertyNames(window)) {
   if (!(key in globalThis)) Object.defineProperty(globalThis, key, { configurable: true, get: () => window[key] });
 }
-const { mount, unmount, flushSync, Panel, project } = await import(pathToFileURL(resolve(outDir, "panel.js")).href);
+const { mount, unmount, flushSync, Panel, project, monitorBackup, refreshBackup, backupView, backupSummary } =
+  await import(pathToFileURL(resolve(outDir, "panel.js")).href);
 
 const path = "entities/coast/document.md";
 const calls = [];
@@ -266,6 +267,9 @@ Object.assign(project, {
     };
   },
 });
+let device = { automatic: null, receipts: [], notice: null };
+project.gitBackupStatus = async () => structuredClone(device);
+let stopMonitoring = monitorBackup("/history");
 const app = mount(Panel, {
   target: document.body,
   props: { projectOpen: true, projectId: "/history", onError: (e) => errors.push(e), beforeWrite: async () => true },
@@ -490,13 +494,112 @@ project.gitCheckDestination = async () => "sameTip";
 await click("Check destination…");
 await click("Check destination");
 assert.match(document.body.textContent, /points to the latest local snapshot/);
+// Backup needs a usable local preview and independent confirmation of
+// the reviewed commit. A plain push or a failed retry cannot create a receipt.
+assert.doesNotMatch(document.body.textContent, /Last confirmed backup/);
+await click("Back up now…");
+finishInspection(["Missing entry"]);
+await settle();
+const backupReview = document.querySelector('[role="alertdialog"]');
+assert.ok(backupReview.querySelector(".primary-button").disabled);
+assert.match(backupReview.textContent, /complete follow-up/);
+await click("Cancel");
+let backups = 0;
+let stopBackup;
+let backupRequest;
+project.gitInspectSnapshot = async () => [];
+project.gitBackupNow = async (target, id) => {
+  assert.deepEqual(target, reviewed);
+  assert.ok(id);
+  backups++;
+  backupRequest = id;
+  return new Promise((resolve) => (stopBackup = resolve));
+};
+await click("Back up now…");
+assert.equal(backups, 0);
+await click("Back up now");
+await click("Stop backup");
+assert.equal(cancellationId, backupRequest);
+stopBackup(reviewed.head);
+await settle();
+assert.match(document.body.textContent, /may have received/);
+assert.doesNotMatch(document.body.textContent, /Last confirmed backup/);
+project.gitBackupNow = async () => "wrong-head";
+await click("Back up now…");
+await click("Back up now");
+assert.match(document.body.textContent, /Backup unconfirmed/);
+assert.doesNotMatch(document.body.textContent, /Last confirmed backup/);
+assert.ok(document.querySelector(".auto-backup input").disabled);
+project.gitBackupNow = async (target) => {
+  device.receipts = [{ remote: target.remote, branch: target.branch, hash: target.head, confirmedAt: Date.now() }];
+  return target.head;
+};
+await click("Back up now…");
+await click("Back up now");
+assert.match(document.body.textContent, /Last confirmed backup/);
+assert.ok(document.querySelector(".git-remote-list code").title === reviewed.head);
+project.gitBackupNow = async () => {
+  throw new Error("Network offline");
+};
+await click("Back up now…");
+await click("Back up now");
+assert.match(document.body.textContent, /Network offline/);
+assert.match(document.body.textContent, /Last confirmed backup/);
+console.log("Rendered verified backup, incomplete snapshot, stop and retry passed");
+let automaticCalls = 0;
+let currentView;
+const unsubscribe = backupView.subscribe((view) => (currentView = view));
+project.gitSetAutomaticBackup = async (root, target) => {
+  assert.equal(root, "/history");
+  if (target) assert.deepEqual(target, reviewed);
+  device.automatic = target ? { target, pending: [], retryAt: null, error: null } : null;
+  return structuredClone(device);
+};
+project.gitRunPendingBackup = async (root, id) => {
+  assert.ok(id);
+  assert.equal(root, "/history");
+  automaticCalls++;
+  device.automatic.error = "Offline";
+  device.automatic.retryAt = Date.now() + 60_000;
+  return structuredClone(device);
+};
+document.querySelector(".auto-backup input").click();
+await settle();
+assert.match(document.querySelector('[role="alertdialog"]').textContent, /does not pull/);
+await click("Cancel");
+assert.equal(device.automatic, null);
+document.querySelector(".auto-backup input").click();
+await settle();
+await click("Enable automatic backup");
+assert.ok(device.automatic);
+assert.equal(automaticCalls, 0);
+device.automatic.pending = ["pending"];
+device.automatic.retryAt = Date.now();
+await refreshBackup("/history");
+await new Promise((resolve) => setTimeout(resolve, 30));
+await settle();
+assert.equal(automaticCalls, 1);
+assert.match(document.body.textContent, /Next retry/);
+assert.match(backupSummary(currentView).detail, /1 snapshot pending/);
+assert.match(backupSummary(currentView).detail, /confirmed/);
+await click("Turn off automatic backup");
+assert.equal(device.automatic, null);
+stopMonitoring();
+stopMonitoring = monitorBackup("/history");
+await settle();
+assert.equal(automaticCalls, 1);
+assert.match(document.body.textContent, /Last confirmed backup/);
+unsubscribe();
+console.log("Rendered separate consent, background upload, status, opt-out and reopened confirmation passed");
 project.gitStatus = async () => ({ repository: true, branch: "", unmerged_paths: [] });
 await click("Refresh");
 assert.match(document.body.textContent, /Switch to a local branch/);
-assert.ok([...document.querySelectorAll(".git-remote-actions button")].slice(0, 2).every((button) => button.disabled));
+assert.doesNotMatch(document.body.textContent, /Last confirmed backup/);
+assert.ok([...document.querySelectorAll(".git-remote-actions button")].slice(0, 3).every((button) => button.disabled));
 assert.equal(transfers.length, 2);
 console.log("Rendered offline setup, split URLs, cancellation, manual destination check and reviewed push passed");
 await unmount(app);
+stopMonitoring();
 project.gitToolInfo = async () => ({ available: false, error: "Git missing" });
 const missingGit = mount(Panel, {
   target: document.body,

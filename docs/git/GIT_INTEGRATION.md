@@ -25,14 +25,15 @@ copies stay outside Git.
 
 **Available today.** In **Project Center → Snapshots**, authors can enable
 local history, inspect changes, [open an older project read-only](#65-open-read-only)
-and [check a destination](#71-remote-management) before manually pushing commits.
-Connecting a remote schedules no transfers. Restoring from upstream is a
-destructive recovery operation. There is no ordinary pull or automatic
-backup. Review [what a Git snapshot protects](../storage/STORAGE.md#what-a-git-snapshot-protects)
+and [check a destination](#71-remote-management) before
+[backing up a snapshot](#manual-backup).
+Connecting a remote schedules no transfers. Authors can separately enable
+[backup after each snapshot](#automatic-backup) on this device. Restoring
+from upstream is a destructive recovery operation. There is no ordinary pull. Review [what a Git snapshot protects](../storage/STORAGE.md#what-a-git-snapshot-protects)
 before relying on a remote copy.
 
 **Planned direction.** [Snapshots and remote backup](../plans/snapshots.md)
-tracks remaining setup checks and later phases for recovery and
+tracks fresh-device recovery and later phases for
 keeping one author's devices up to date. Collaboration is deferred.
 [ADR 0010](../adr/0010-snapshot-backup.md) requires separate opt-ins for
 automatic push and automatic pull. Both start off, including for existing
@@ -63,8 +64,7 @@ repositories. The sections below describe the current contract.
 
 - Embedding libgit2/gitoxide or replacing the system `git` binary.
 - Auto-commit on autosave, transfers without consent, always-on sync or
-  a collaboration protocol. Background push and pull remain out of scope
-  for the current manual workflow.
+  a collaboration protocol. Incoming changes require separate future work.
 - Automatically resolving semantic Git merge conflicts.
 - Staging noncanonical paths (anything outside the canonical allowlist).
 - Bare `git push --force` (lease-protected force only).
@@ -103,7 +103,7 @@ and filename are authoritative.
 | Preflight / staging preview | `git_preflight` / `git_staging_preview` | Commit must re-run preflight; block unmerged / noncanonical-staged / stale index. |
 | Tauri commands | `src-tauri/src/lib.rs` (`project_git_*`) | Shell-owned; never on the plugin broker catalog. |
 | Frontend client | `src/lib/project/client.ts` | Typed invoke wrappers for Git status/preflight/init/log/commit. |
-| Status center | `src/routes/+page.svelte` | Show conflict counts and open Snapshots. |
+| Status center | `src/routes/+page.svelte` | Distinguish local saves, snapshot changes and confirmed or pending backups. Open Snapshots for review. |
 | Project Center | `src/lib/GitSettingsPanel.svelte` | Review changes, resolve conflicts and manage history and remotes. |
 | Open external URLs | `tauri-plugin-opener` already initialized in `src-tauri` | Use for `https://git-scm.com/downloads`. |
 | App settings file | `src-tauri/src/settings.rs` (`settings.json`) | Git tool prefs are not required in v1; remotes live in the repo’s `.git/`. |
@@ -422,9 +422,10 @@ private repository. Public history may expose author details, deleted text
 and earlier versions of attachments. Git alone cannot establish repository
 visibility, so Daena displays **Visibility unknown**.
 
-Opening the project, refreshing Snapshots and saving an address make no
-remote requests. Destinations belong to the local Git repository. Removing
-a destination after confirmation leaves the server's copy intact.
+Without automatic backup, opening the project, refreshing Snapshots and
+saving an address make no remote requests. Destinations belong to the
+local Git repository. Removing a destination after confirmation leaves
+the server's copy intact.
 
 Use a credential-free HTTPS or SSH address, or an absolute local path.
 For private repositories, configure a system Git credential manager or an
@@ -451,8 +452,83 @@ A detached checkout needs a local branch before a check or push.
 Choose **Cancel check** or press Escape to stop a running check. Daena
 stops waiting for advertised references after one minute. After a timeout,
 interrupted connection or cancelled sign-in, resolve any access issue and
-run the check again. Daena never retries in the background. Errors describe
+run the check again. A manual check never schedules retries. Errors describe
 the next step without displaying raw messages from Git or the server.
+
+#### Manual backup
+
+Choose **Back up now…** to send committed history through the latest local
+snapshot to the same branch name at the push address. Check the destination
+and snapshot before confirming. Later edits stay on this device. This action
+leaves the configured upstream alone and never forces an update.
+
+Daena checks the latest snapshot independently of the working files,
+including linked entries and required attachment bytes. If a selection
+omitted an attachment, create a follow-up snapshot that includes it. Daena
+also checks file paths and modes across the entire reachable history,
+including merges. A shallow clone, a symbolic link or a private file outside
+the portable layout can block backup even after a later deletion. This
+check cannot detect sensitive text inside an otherwise valid project file
+or commit message. Review external commits before sending them.
+
+Daena reads the destination first. An empty repository can receive the
+first snapshot. An existing branch must match or be a known ancestor of
+the local snapshot. If other branches exist but this branch is missing,
+review the repository in Git or choose an empty one.
+
+**Last confirmed backup** shows the snapshot ID and the time the push
+address advertised it as the branch tip. A matching tip needs no upload.
+After an upload Daena checks the tip again. The confirmation persists
+on this device. It cannot guarantee that a later restore will succeed
+or that the remote branch will stay unchanged.
+
+**Stop backup** or Escape stops the operation. A timeout or interruption
+can occur after the server accepts an upload. Run **Back up now…** again
+to check before resending. The local snapshot survives a failed transfer.
+
+#### Automatic backup
+
+**Back up after each snapshot** starts off, including for existing Git
+repositories. Choose one destination in **Backup & repository** and confirm
+the branch and address. If the project already has snapshots, first use
+**Back up now…** to confirm that history at this destination. An empty
+local history can opt in before its first snapshot. Enabling this setting
+does not grant permission to pull, create commits or overwrite a branch.
+
+A successful reviewed snapshot queues its exact commit. Autosave never
+queues an upload. Editing and creating more snapshots work offline. While
+the project is open, Daena retries connection failures after 15 seconds,
+doubling the delay to a maximum of 15 minutes. Closing the panel leaves
+the queue active. Closing the project preserves it for the next open.
+A later eligible snapshot can bring earlier pending snapshots with it.
+Every attempt checks the remote first, including after a lost response.
+
+The status center and Snapshots show pending work, failures, retry timing
+and the last confirmed snapshot separately from local edits. A previous
+confirmation is historical evidence when the destination is unavailable.
+Use **Back up now…** to retry after resolving a sign-in, permission, quota
+or remote history problem. Automatic uploads pause on these failures.
+An incomplete snapshot waits for a complete follow-up. Earlier versions
+of files remain part of the history that the follow-up sends.
+
+**Turn off automatic backup** clears pending work. A transfer already
+sent may have reached the server. Local snapshots and earlier confirmations
+remain. Changing the repository, branch or effective destination invalidates
+consent. External commits, merges and history rewrites require manual
+review before re-enabling. A new clone, a rebuilt project runtime or a new
+device starts without consent. Daena stores the queue, confirmations and
+permission in local application data outside the project.
+
+#### Backup limits
+
+Both backup actions require ordinary Git blobs. Daena checks the entire
+reachable history for files larger than 100 MiB, even if later removed.
+The latest snapshot also has the [reader's](#65-open-read-only) 64 MiB
+combined text limit. Large attachments must fit in Git and in the temporary
+space used for validation. Git LFS pointers and external object stores
+cannot supply missing asset bytes. A provider may enforce stricter limits.
+Keep a [separate backup](../storage/STORAGE.md#portable-and-recovery-backups)
+until a fresh-device restore has been verified.
 
 ### 7.2 Push and pull helpers
 
@@ -462,15 +538,15 @@ and warns about missing links or an unavailable preview. A manual push
 can still send an incomplete snapshot and earlier committed history.
 Uncommitted changes stay local. Daena rechecks the project folder, branch,
 commit and effective addresses before dispatch. If they changed, refresh
-and review again. A successful push reports Git's result. Independent
-backup and recovery checks are planned for [B2 and B3](../plans/snapshots.md#b2--back-up-snapshots).
+and review again. A successful push reports Git's result and leaves the
+last confirmed backup unchanged.
 
 An ordinary push targets the same branch name and establishes an upstream
 when none is configured. The separate recovery actions below also require
 confirmation. Rewriting after a reset uses a lease against the reviewed
 upstream commit. **Restore from remote** fetches and hard-resets to the
 upstream tip, then rebuilds the live index. It can discard local changes.
-There is no routine pull, scheduled check or automatic upload.
+Automatic backup never invokes either recovery action.
 
 ### 7.3 Recovery banner rules
 
@@ -503,7 +579,7 @@ must match.
 | `git_log_page(anchor, offset)` | Read up to 50 entries from a pinned history | Full IDs, parents, title, date and author |
 | `git_inspect_snapshot` | Check a selected subset, an expanded history row or the proposed push tip | Selected paths against HEAD or a full commit ID |
 | `git_open_snapshot` | Validate a separate portable tree and return read-only data | Full commit ID and active project identity |
-| `git_cancel_snapshot(requestId)` | Stop one extraction or destination check | Leaves other requests running |
+| `git_cancel_snapshot(requestId)` | Stop one extraction, destination check or backup | Leaves other requests running |
 | `git_review_conflict(path)` / `git_resolve_conflict(path, token, choice)` | Compare, preserve and stage one reviewed file | Independent of checkpoint export |
 | `git_finish_merge(token, message)` | Recheck checkpoint, merge and staging state before committing | No selective restaging |
 | `git_show_tree(hash)` | Canonical-filtered tree | Read-only |
@@ -511,6 +587,10 @@ must match.
 | `git_reset_hard(hash)` | Verified rollback archive, reset, import and divergence hints | Refresh shell state afterward |
 | `git_remote_list` / `add` / `set_url` / `remove` | Remote CRUD | Validate URL; confirm remove in UI |
 | `git_check_destination(destination, requestId)` | Read advertised references for the reviewed push address | Manual, no fetch or push |
+| `git_backup_now(destination, requestId)` | Validate history and snapshot, check, upload if needed and verify | Return the full commit ID only after confirming the branch at the push address |
+| `git_backup_status(projectId)` | Read this device’s queue and confirmations | Revalidate the binding locally |
+| `git_set_automatic_backup(projectId, destination)` | Grant consent for one reviewed destination or revoke it with null | No transfer on enable |
+| `git_run_pending_backup(projectId, requestId)` | Reconcile and send due work | Requires a current grant and reviewed snapshot chain |
 | `git_push(destination, forceWithLease)` | Push / lease force-push | No bare `--force` |
 | `git_restore_from_upstream(destination)` | Fetch, archive, reset and import upstream | Explicit recovery only |
 
@@ -542,7 +622,8 @@ progressively disclosed:
    first changed file, uses author-facing file labels, and keeps commit hashes
    and stored paths behind technical-details disclosures.
 5. **Backup & repository** — collapsed by default at the bottom. It owns remote
-   setup, destination checks, manual pushes, the detected Git version, and **Condense history…**.
+   setup, destination checks, manual and automatic backup, Git pushes,
+   the detected Git version and **Condense history…**.
 
 Without an open project: show tool status only (version / install). Remotes,
 changes, and history require a directory-backed open project.

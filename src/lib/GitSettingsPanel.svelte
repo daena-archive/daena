@@ -31,6 +31,7 @@ import {
   snapshotMessageTitle,
   type ChangeGroup,
 } from "$lib/git/snapshot-helpers";
+import { backupSummary, backupView, refreshBackup, setAutomaticBackup } from "$lib/git/backup";
 import {
   project,
   type Entity,
@@ -123,7 +124,10 @@ let remoteName = $state("");
 let remoteUrl = $state("");
 let remoteError = $state("");
 let editingRemoteName = $state<string | null>(null);
-let checking = $state<{ id: string; stopping: boolean } | null>(null);
+let remoteRequest = $state<{ id: string; action: "backup" | "check"; stopping: boolean } | null>(null);
+let backups = $derived($backupView.root === projectId ? $backupView.status : null);
+let automatic = $derived(backups?.automatic);
+let backupBusy = $derived($backupView.root === projectId && $backupView.running);
 let destinationResult = $state<{ name: string; message: string; failed: boolean } | null>(null);
 const checkMessages: Record<GitDestinationState, string> = {
   empty: "No references advertised. The destination appears empty.",
@@ -167,13 +171,14 @@ let diffLines = $derived(
     .filter((line) => !isDiffMetadata(line))
     .map((line) => formatDiffLineForDisplay(selectedChangePath, line)),
 );
+type RemoteAction = "enable" | "check" | "backup" | "push" | "rewrite" | "restore";
 type GitConfirmation = {
   title: string;
   message: string;
   confirmLabel: string;
   run: () => Promise<boolean>;
   squash?: boolean;
-  transfer?: { destination: GitDestination; action: "check" | "push" | "rewrite" | "restore" };
+  transfer?: { destination: GitDestination; action: RemoteAction };
 };
 let confirmation = $state<GitConfirmation | null>(null);
 let confirmationBusy = $state(false);
@@ -225,7 +230,7 @@ $effect(() => {
   const onKey = (event: KeyboardEvent) => {
     if (event.key !== "Escape") return;
     event.preventDefault();
-    if (checking) cancelDestinationCheck();
+    if (remoteRequest) cancelRemoteRequest();
     else if (confirmation && !confirmationBusy) closeConfirmation();
     else if (remoteModalOpen) closeRemoteModal();
     else if (selectedCommit) closeSnapshotModal();
@@ -467,7 +472,9 @@ $effect(() => {
 
 const pushHead = $derived.by(() => {
   const transfer = confirmation?.transfer;
-  return transfer?.action === "push" || transfer?.action === "rewrite" ? transfer.destination.head : null;
+  return transfer?.action === "backup" || transfer?.action === "push" || transfer?.action === "rewrite"
+    ? transfer.destination.head
+    : null;
 });
 
 $effect(() => {
@@ -570,7 +577,7 @@ function syncSelectedGroups(groups: ChangeGroup[], previousSelected: string[]) {
 }
 
 function resetProjectState() {
-  cancelDestinationCheck();
+  cancelRemoteRequest();
   snapshotLoadToken += 1;
   diffRequestToken += 1;
   historyMessageToken += 1;
@@ -629,6 +636,7 @@ async function refresh(resetSelection = false, expectedProjectId = projectId, ex
     const nextStatus = await project.gitStatus(true);
     if (token !== refreshToken || expectedProjectId !== projectId) return;
     notifyStatus(nextStatus);
+    void refreshBackup(expectedProjectId);
     if (nextStatus.repository) {
       const [nextPreflight, nextRemotes, nextLog, nextEntities] = await Promise.all([
         nextStatus.unmerged_paths.length
@@ -864,6 +872,7 @@ async function submitRemoteModal() {
         remoteModalMode === "add" ? await project.gitRemoteAdd(name, url) : await project.gitRemoteSetUrl(name, url);
       if (root !== projectId) return;
       remotes = saved;
+      await refreshBackup(root);
       closeRemoteModal();
     } catch (cause) {
       if (root === projectId) remoteError = friendly(cause);
@@ -879,6 +888,7 @@ function removeRemote(name: string) {
     async () => {
       const completed = await withBusy("Removing remote…", async () => {
         remotes = await project.gitRemoteRemove(name);
+        await refreshBackup(projectId);
         destinationResult = null;
         return true;
       });
@@ -887,33 +897,51 @@ function removeRemote(name: string) {
   );
 }
 
-function cancelDestinationCheck() {
-  if (!checking || checking.stopping) return;
-  const id = checking.id;
-  checking.stopping = true;
+function cancelRemoteRequest() {
+  if (!remoteRequest || remoteRequest.stopping) return;
+  const id = remoteRequest.id;
+  remoteRequest.stopping = true;
   void project.gitCancelSnapshot(id).catch((cause) => {
-    if (checking?.id === id) {
-      checking.stopping = false;
+    if (remoteRequest?.id === id) {
+      remoteRequest.stopping = false;
       onError(friendly(cause));
     }
   });
 }
 
-async function checkDestination(destination: GitDestination): Promise<string> {
+async function runRemoteRequest(destination: GitDestination, action: "check" | "backup", current: () => boolean) {
   const id = crypto.randomUUID();
-  checking = { id, stopping: false };
+  remoteRequest = { id, action, stopping: false };
+  const name = destination.remote.name;
   try {
-    const result = await project.gitCheckDestination(destination, id);
-    if (!checking.stopping) return checkMessages[result];
+    if (action === "backup") {
+      const hash = await project.gitBackupNow(destination, id).finally(() => refreshBackup(destination.projectRoot));
+      if (!current() || remoteRequest.stopping) return;
+      if (hash !== destination.head) throw new Error("Backup unconfirmed. Review the destination and retry.");
+    } else {
+      const result = await project.gitCheckDestination(destination, id);
+      if (current() && !remoteRequest.stopping)
+        destinationResult = { name, message: checkMessages[result], failed: false };
+    }
   } catch (cause) {
-    if (!checking?.stopping) throw cause;
+    if (!remoteRequest?.stopping) throw cause;
   } finally {
-    if (checking?.id === id) checking = null;
+    if (remoteRequest?.id === id) {
+      if (current() && remoteRequest.stopping)
+        destinationResult = {
+          name,
+          message:
+            action === "check"
+              ? "Destination check cancelled. No snapshots were sent."
+              : "Backup stopped. The server may have received the snapshot. Back up now will check before sending it again.",
+          failed: action === "backup",
+        };
+      remoteRequest = null;
+    }
   }
-  return "Destination check cancelled. No snapshots were sent.";
 }
 
-function reviewDestination(remote: GitRemote, action: "check" | "push" | "rewrite" | "restore") {
+function reviewDestination(remote: GitRemote, action: RemoteAction) {
   const branch = status?.branch;
   if (!branch || remote.blockedReason || busy || loading) return;
   const recovery = action === "rewrite" || action === "restore" ? recoveryUpstream : null;
@@ -930,9 +958,19 @@ function reviewDestination(remote: GitRemote, action: "check" | "push" | "rewrit
       "Git will read the references advertised at the push address. This sends no snapshots and does not test write access.",
       "Check destination",
     ],
+    enable: [
+      "Back up after each snapshot?",
+      "On this device, Daena will send future eligible snapshots to this branch and retry interrupted uploads while the project is open. Unsnapshotted edits stay local. This does not pull changes.",
+      "Enable automatic backup",
+    ],
+    backup: [
+      "Back up this snapshot?",
+      "Daena will check the snapshot and its history, upload committed changes if needed, then verify the remote branch. Later edits stay on this device.",
+      "Back up now",
+    ],
     push: [
       "Push local snapshots?",
-      "Send the committed history through the latest snapshot. Changes since that snapshot stay on this device.",
+      "Send the committed history through the latest snapshot. Changes since that snapshot stay on this device. This Git push skips backup verification.",
       "Push snapshots",
     ],
     rewrite: [
@@ -957,42 +995,45 @@ function reviewDestination(remote: GitRemote, action: "check" | "push" | "rewrit
       if (!current()) return true;
       if (action === "restore" && (!(await prepareWrite()) || !current())) return false;
       destinationResult = null;
-      await withBusy(
-        action === "check"
-          ? "Checking destination…"
-          : action === "restore"
-            ? "Restoring from remote…"
-            : "Pushing snapshots…",
-        async () => {
-          try {
-            if (action === "check") {
-              const message = await checkDestination(destination);
-              if (current()) destinationResult = { name: remote.name, message, failed: false };
-              return;
-            }
-            const next =
-              action === "restore"
-                ? (await project.gitRestoreFromUpstream(destination)).status
-                : await project.gitPush(destination, action === "rewrite");
-            if (!current()) return;
-            notifyStatus(next);
-            if (recovery) recoveryUpstream = null;
-            await refresh();
-            if (projectId === destination.projectRoot)
-              destinationResult = {
-                name: remote.name,
-                message:
-                  action === "restore" ? "Restored from the upstream branch." : "Git reported a successful push.",
-                failed: false,
-              };
-          } catch (cause) {
-            if (current()) {
-              destinationResult = { name: remote.name, message: friendly(cause), failed: true };
-              if (recovery) onError(friendly(cause));
-            }
+      const label = {
+        check: "Checking destination…",
+        backup: "Backing up snapshot…",
+        enable: "Enabling automatic backup…",
+        restore: "Restoring from remote…",
+        push: "Pushing snapshots…",
+        rewrite: "Pushing snapshots…",
+      }[action];
+      await withBusy(label, async () => {
+        try {
+          if (action === "enable") {
+            await setAutomaticBackup(destination.projectRoot, destination);
+            return;
           }
-        },
-      );
+          if (action === "check" || action === "backup") {
+            await runRemoteRequest(destination, action, current);
+            return;
+          }
+          const next =
+            action === "restore"
+              ? (await project.gitRestoreFromUpstream(destination)).status
+              : await project.gitPush(destination, action === "rewrite");
+          if (!current()) return;
+          notifyStatus(next);
+          if (recovery) recoveryUpstream = null;
+          await refresh();
+          if (projectId === destination.projectRoot)
+            destinationResult = {
+              name: remote.name,
+              message: action === "restore" ? "Restored from the upstream branch." : "Git reported a successful push.",
+              failed: false,
+            };
+        } catch (cause) {
+          if (current()) {
+            destinationResult = { name: remote.name, message: friendly(cause), failed: true };
+            if (recovery) onError(friendly(cause));
+          }
+        }
+      });
       return true;
     },
   };
@@ -1100,7 +1141,7 @@ function askReset(hash: string) {
 }
 
 onDestroy(() => {
-  cancelDestinationCheck();
+  cancelRemoteRequest();
   refreshToken += 1;
   snapshotLoadToken += 1;
   diffRequestToken += 1;
@@ -1738,11 +1779,30 @@ onDestroy(() => {
             <div class="git-subsection-heading">
               <div>
                 <strong>Backup destinations</strong>
-                <small>Connect an existing Git repository. Checks and pushes run only when you request them.</small>
+                <small
+                  >Connect an existing Git repository. Automatic backup is optional and applies to this device.</small>
               </div>
               <button type="button" class="primary-button" disabled={busy} onclick={openAddRemoteModal}
                 >Connect repository</button>
             </div>
+            {#if $backupView.root === projectId && (automatic || backups?.notice || $backupView.error)}
+              {@const summary = backupSummary($backupView, log[0]?.hash)}
+              <div class="transfer-review" role="status">
+                <strong>{summary.label}</strong>
+                <span>{summary.detail}</span>
+                {#if automatic}
+                  <span>Back up after each snapshot · {automatic.target.remote.name} · {automatic.target.branch}</span>
+                  {#if automatic.error}<span>Use Back up now to review and retry.</span>{/if}
+                  <button
+                    type="button"
+                    class="quiet-button"
+                    disabled={busy}
+                    onclick={() =>
+                      void withBusy("Stopping automatic backup…", () => setAutomaticBackup(projectId, null))}
+                    >Turn off automatic backup</button>
+                {/if}
+              </div>
+            {/if}
             <p class="destination-note">
               We recommend a private repository. Public history can expose deleted text, attachments and author details.
               Daena cannot verify repository visibility.
@@ -1755,6 +1815,14 @@ onDestroy(() => {
             {:else}
               <ul class="git-remote-list">
                 {#each remotes as remote}
+                  {@const receipt = backups?.receipts.find(
+                    (item) =>
+                      item.remote.name === remote.name &&
+                      item.remote.pushUrl === remote.pushUrl &&
+                      item.remote.fetchUrl === remote.fetchUrl &&
+                      item.branch === status?.branch,
+                  )}
+                  {@const needsReview = !!log.length && receipt?.hash !== log[0].hash}
                   <li>
                     <div>
                       <strong>{remote.name} · {status.branch || "Detached HEAD"}</strong>
@@ -1764,6 +1832,35 @@ onDestroy(() => {
                           >Fetch · <bdi>{remote.fetchUrl}</bdi></small
                         >{/if}
                       {#if remote.blockedReason}<p class="git-diagnostics">{remote.blockedReason}</p>{/if}
+                      {#if receipt}
+                        <p role="status" class="destination-note">
+                          Last confirmed backup · <code title={receipt.hash}>{receipt.hash.slice(0, 10)}</code> · {new Date(
+                            receipt.confirmedAt,
+                          ).toLocaleString()}
+                          {#if receipt.hash !== log[0]?.hash}
+                            The latest snapshot is different.{:else if automatic?.error || backups?.notice}
+                            Current remote state unconfirmed.{:else}
+                            The branch matched at that check.{/if}
+                          {#if totalChangeCount}
+                            Changes since the latest snapshot stay on this device.{/if}
+                        </p>
+                      {/if}
+                      {#if !automatic && backups && status.branch && !remote.blockedReason}
+                        <label class="auto-backup">
+                          <input
+                            type="checkbox"
+                            checked={false}
+                            disabled={busy || loading || needsReview}
+                            onclick={(event) => {
+                              event.preventDefault();
+                              reviewDestination(remote, "enable");
+                            }} />
+                          Back up after each snapshot
+                        </label>
+                        {#if needsReview}<small
+                            >Use Back up now to confirm existing history before enabling automatic backup.</small
+                          >{/if}
+                      {/if}
                       {#if destinationResult?.name === remote.name}
                         <p role="status" class:git-diagnostics={destinationResult.failed} class="destination-note">
                           {destinationResult.message}
@@ -1774,12 +1871,30 @@ onDestroy(() => {
                       <button
                         type="button"
                         class="quiet-button"
-                        disabled={busy || loading || !status.branch || Boolean(remote.blockedReason)}
+                        disabled={backupBusy || busy || loading || !status.branch || Boolean(remote.blockedReason)}
                         onclick={() => reviewDestination(remote, "check")}>Check destination…</button>
                       <button
                         type="button"
                         class="primary-button compact-button"
-                        disabled={blocked || !status.branch || log.length === 0 || Boolean(remote.blockedReason)}
+                        disabled={backupBusy ||
+                          blocked ||
+                          !status.branch ||
+                          log.length === 0 ||
+                          Boolean(remote.blockedReason)}
+                        title={!status.branch
+                          ? "Switch to a branch before backing up"
+                          : log.length === 0
+                            ? "Create a snapshot before backing up"
+                            : "Verify and back up the latest snapshot"}
+                        onclick={() => reviewDestination(remote, "backup")}>Back up now…</button>
+                      <button
+                        type="button"
+                        class="quiet-button"
+                        disabled={backupBusy ||
+                          blocked ||
+                          !status.branch ||
+                          log.length === 0 ||
+                          Boolean(remote.blockedReason)}
                         title={!status.branch
                           ? "Switch to a branch before pushing"
                           : log.length === 0
@@ -1917,11 +2032,15 @@ onDestroy(() => {
           onclick={closeConfirmation}><X size={16} strokeWidth={1.8} aria-hidden="true" /></button>
       </div>
       <p id="git-confirm-description" class="dialog-body-copy" role="status">
-        {checking
-          ? checking.stopping
-            ? "Cancelling check…"
-            : "Checking destination… Complete any sign-in requested by system Git. This check stops after one minute."
-          : confirmation.message}
+        {remoteRequest?.action === "backup"
+          ? remoteRequest.stopping
+            ? "Stopping backup…"
+            : "Checking files, backing up and verifying the remote branch… Complete any sign-in requested by system Git."
+          : remoteRequest
+            ? remoteRequest.stopping
+              ? "Cancelling check…"
+              : "Checking destination… Complete any sign-in requested by system Git. This check stops after one minute."
+            : confirmation.message}
       </p>
       {#if confirmation.transfer}
         {@const transfer = confirmation.transfer}
@@ -1935,7 +2054,7 @@ onDestroy(() => {
           {#if destination.recovery && destination.recovery.branch !== destination.branch}
             <span>Local branch · {destination.branch}</span>
           {/if}
-          {#if transfer.action === "push" || transfer.action === "rewrite"}
+          {#if pushHead}
             <span
               >Latest local snapshot · {log[0]?.subject || "Untitled snapshot"} ({destination.head?.slice(
                 0,
@@ -1946,9 +2065,14 @@ onDestroy(() => {
             {:else if pushInspection?.issues.length}
               <span class="git-diagnostics" role="status">
                 <strong>{pushInspection.failed ? "Project preview unavailable." : "Incomplete snapshot."}</strong>
-                {pushInspection.issues[0]} This snapshot may not open on another device. Review it in History before pushing.
+                {pushInspection.issues[0]}
+                {transfer.action === "backup"
+                  ? "Review this snapshot in History. Create a complete follow-up snapshot or retry if the preview was unavailable."
+                  : "This snapshot may not open on another device. Review it in History before pushing."}
               </span>
             {/if}
+          {/if}
+          {#if pushHead || transfer.action === "enable"}
             <span
               >Visibility unknown. Public history can expose deleted text, attachments and author details. Check that
               this repository is private before sending private work.</span>
@@ -1966,16 +2090,19 @@ onDestroy(() => {
           id="git-confirm-cancel"
           type="button"
           class="quiet-button"
-          disabled={checking ? checking.stopping : confirmationBusy}
-          onclick={() => (checking ? cancelDestinationCheck() : closeConfirmation())}
-          >{checking ? "Cancel check" : "Cancel"}</button>
+          disabled={remoteRequest ? remoteRequest.stopping : confirmationBusy}
+          onclick={() => (remoteRequest ? cancelRemoteRequest() : closeConfirmation())}
+          >{remoteRequest?.action === "backup" ? "Stop backup" : remoteRequest ? "Cancel check" : "Cancel"}</button>
         <button
           type="button"
           class="primary-button"
           class:danger-button={!confirmation.transfer ||
             confirmation.transfer.action === "rewrite" ||
             confirmation.transfer.action === "restore"}
-          disabled={busy || confirmationBusy || Boolean(pushHead && !pushInspection)}
+          disabled={busy ||
+            confirmationBusy ||
+            Boolean(pushHead && !pushInspection) ||
+            Boolean(confirmation.transfer?.action === "backup" && pushInspection?.issues.length)}
           onclick={() => void runConfirmation()}>{confirmation.confirmLabel}</button>
       </div>
     </div>
@@ -2266,6 +2393,13 @@ onDestroy(() => {
   padding: 0;
   display: grid;
   gap: 8px;
+}
+.auto-backup {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+  font-size: 13px;
 }
 .destination-note {
   color: var(--ink-soft);

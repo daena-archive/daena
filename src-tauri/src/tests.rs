@@ -2930,6 +2930,49 @@ fn forwarded_instance_id_comes_from_the_label_not_the_payload() {
 }
 
 #[test]
+fn plugin_protocol_uses_the_document_origin_for_navigation_and_posts() {
+    for id in ["daena.timeline", "daena.lore", "daena.writing"] {
+        let canonical = format!("plugin://{id}");
+        let https = format!("https://plugin.{id}");
+        for (webview2, expected) in [(true, &https), (false, &canonical)] {
+            let origin = plugin_document_origin(&canonical, webview2);
+            assert_eq!(&origin, expected);
+            let allowed = |candidate: &str| {
+                let url = format!("{candidate}/dist/ui/index.html?project=C%3A%5CStories")
+                    .parse()
+                    .unwrap();
+                plugin_navigation_allowed(&url, &origin)
+            };
+            let post = |path: &str, candidate: &str| {
+                // Wry passes the canonical URI and the browser's original header.
+                let request = tauri::http::Request::builder()
+                    .method("POST")
+                    .uri(format!("{canonical}/{path}"))
+                    .header("Origin", candidate)
+                    .body(Vec::new())
+                    .unwrap();
+                plugin_request_origin_matches(&request, &origin)
+            };
+            assert!(allowed(expected));
+            assert!(post("__rpc", expected));
+            assert!(post("__focus", expected));
+            for foreign in [
+                if webview2 { &canonical } else { &https },
+                &format!("http://plugin.{id}"),
+                &format!("{expected}.example.org"),
+                &format!("{expected}:8443"),
+                "https://plugin.daena.language",
+                "plugin://daena.language",
+            ] {
+                assert!(!allowed(foreign), "{foreign}");
+                assert!(!post("__rpc", foreign), "{foreign}");
+                assert!(!post("__focus", foreign), "{foreign}");
+            }
+        }
+    }
+}
+
+#[test]
 fn foreign_instance_label_cannot_read_another_plugins_protocol() {
     let core: SharedCore = new_shared_core();
     let plugins: SharedPluginHost = Arc::new(Mutex::new(PluginHost::new()));
@@ -2986,15 +3029,22 @@ fn two_instance_labels_bootstrap_as_separate_protocol_sessions() {
     let instance_b = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
     let label_a = plugin_instance_label("daena.writing", instance_a).unwrap();
     let label_b = plugin_instance_label("daena.writing", instance_b).unwrap();
+    let origin = if cfg!(windows) {
+        "https://plugin.daena.writing"
+    } else {
+        "plugin://daena.writing"
+    };
     let post = |label: &str, body: serde_json::Value| {
         let request = tauri::http::Request::builder()
             .method("POST")
             .uri("plugin://daena.writing/__rpc")
+            .header("Origin", origin)
             .body(serde_json::to_vec(&body).unwrap())
             .unwrap();
         let response =
             plugin_protocol_response(label, &request, &core, &plugins, &transfers, &ai_runtime);
         assert_eq!(response.status(), 200, "{response:?}");
+        assert_eq!(response.headers()["Access-Control-Allow-Origin"], origin);
         serde_json::from_slice::<serde_json::Value>(response.body()).unwrap()
     };
     let bootstrap = |label: &str| {

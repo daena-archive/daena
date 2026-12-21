@@ -75,8 +75,8 @@ let {
   onOpenRecent: (root: string) => void;
   onRemoveRecent: (root: string) => void;
   onProjectMenuChange: (open: boolean) => void;
-  onOpenProjectCenter: () => void;
-  onOpenSettings: () => void;
+  onOpenProjectCenter: (intent: OpenIntent) => void;
+  onOpenSettings: (intent: OpenIntent) => void;
   onCloseProject: () => void;
   onOpenHome: (intent: OpenIntent) => void;
   onCreate: () => void;
@@ -130,8 +130,10 @@ function blockMiddleClickScroll(event: MouseEvent) {
 }
 
 function railMenuItems(open: (intent: OpenIntent) => void): RailMenu["items"] {
+  const current = { label: ENTITY_ACTIONS.open, action: () => open("current") };
+  if (!ready) return [current];
   return [
-    { label: ENTITY_ACTIONS.open, action: () => open("current") },
+    current,
     { label: ENTITY_ACTIONS.openInNewTab, action: () => open("new-tab") },
     { label: ENTITY_ACTIONS.openToSide, action: () => open("side") },
   ];
@@ -305,7 +307,11 @@ $effect(() => {
         class:active={projectCenterActive}
         class="rail-button muted-button"
         title="Project"
-        onclick={onOpenProjectCenter}
+        onclick={(event) => onOpenProjectCenter(railIntent(event))}
+        onauxclick={(event) => railAux(event, onOpenProjectCenter)}
+        onmousedown={blockMiddleClickScroll}
+        oncontextmenu={(event) => onRailContextMenu(event, "Project", onOpenProjectCenter)}
+        onkeydown={(event) => onRailMenuKey(event, "Project", onOpenProjectCenter)}
         onmouseenter={(e) => showTooltip(e, "Project")}
         onmouseleave={hideTooltip}
         onfocus={(e) => showTooltip(e, "Project")}
@@ -318,7 +324,11 @@ $effect(() => {
       class:active={settingsActive}
       class="rail-button muted-button"
       title="Settings"
-      onclick={onOpenSettings}
+      onclick={(event) => onOpenSettings(railIntent(event))}
+      onauxclick={(event) => railAux(event, onOpenSettings)}
+      onmousedown={blockMiddleClickScroll}
+      oncontextmenu={(event) => onRailContextMenu(event, "Settings", onOpenSettings)}
+      onkeydown={(event) => onRailMenuKey(event, "Settings", onOpenSettings)}
       onmouseenter={(e) => showTooltip(e, "Settings")}
       onmouseleave={hideTooltip}
       onfocus={(e) => showTooltip(e, "Settings")}

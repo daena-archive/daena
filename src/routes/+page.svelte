@@ -2459,6 +2459,28 @@ async function pruneUnavailableShellTabs(disabledId: string, confirmed: Location
   return !needsPruning || applied;
 }
 
+async function openAdministrationFromRail(surface: "settings" | "project", intent: OpenIntent) {
+  if (!ready || intent !== "side") {
+    return surface === "settings" ? openSettingsTab() : openProjectCenterTab();
+  }
+  // Each surface owns one tab. Keep its section and history when opening it beside another tab.
+  const state = snapshotActiveTab();
+  const existing = findTabByIdentity(state, surface);
+  if (existing) {
+    const group = activeGroup(state);
+    if (group.tabs.length > 1 && group.tabs.some((tab) => tab.id === existing.id)) {
+      await moveToSide(existing.id);
+    } else {
+      await switchToTab(existing.id);
+    }
+    return;
+  }
+  await openInNewTab(
+    (store) => (surface === "settings" ? openSettings("general", store) : openProjectCenter("overview", store)),
+    { group: "other" },
+  );
+}
+
 async function openSettingsTab(nextSection?: SettingsSection) {
   if (!ready || loc.currentShellLocation().kind === "settings") {
     await openSettings(nextSection ?? "general");
@@ -6228,13 +6250,13 @@ function panelId(group: ShellTabGroup) {
     onOpenRecent={(root) => void openRecentProject(root)}
     onRemoveRecent={removeRecentProject}
     onProjectMenuChange={(open) => (showProjectMenu = open)}
-    onOpenProjectCenter={() => void openProjectCenterTab()}
+    onOpenProjectCenter={(intent) => void openAdministrationFromRail("project", intent)}
     onCloseProject={closeProject}
     onOpenHome={openHomeWithIntent}
     onCreate={toggleCreateForm}
     onOpenWorkspace={openSidebarNavigationItem}
     onOpenTool={openSidebarNavigationItem}
-    onOpenSettings={() => void openSettingsTab()}
+    onOpenSettings={(intent) => void openAdministrationFromRail("settings", intent)}
     onCollapsedChange={updateRailCollapsed}
     bind:menuOpen={railMenuOpen} />
 

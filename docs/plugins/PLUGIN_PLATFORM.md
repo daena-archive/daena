@@ -87,8 +87,11 @@ The trusted shell continues to use privileged commands that are available only
 to the main webview. Plugin webviews receive no Tauri permissions
 (`src-tauri/capabilities/plugin.json` is an empty allow-list for `plugin:*`
 windows). They talk to the host over same-origin HTTP `POST /__rpc` on the
-application-controlled `plugin://` origin. The SDK client in
-`packages/plugin-sdk` is the only supported caller.
+application-controlled origin for their plugin. On Windows, WebView2 presents
+`plugin://<id>` as `https://plugin.<id>`. Both addresses refer to local plugin
+content. Navigation and broker requests must stay on the plugin's origin for
+the current platform. The SDK client in `packages/plugin-sdk` is the only
+supported caller.
 
 For embedded children, the host installs a focus listener before plugin code
 runs. Its same-origin `POST /__focus` carries a per-child token and a focus

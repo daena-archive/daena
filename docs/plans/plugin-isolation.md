@@ -76,7 +76,11 @@ unfinished remainder.
   over.
 - Automated isolation proof is still static and fake-broker rendering. The
   real-app check above was manual and macOS only; Windows and Linux webview
-  placement is unverified.
+  placement is unverified. In a packaged Windows build, open Timeline with a
+  dated event and World graph with linked entries. Create a manuscript, type
+  in it, switch tabs and reopen it. Verify that both visualizations render,
+  the editor accepts focus and the text survives. Repeat after opening and
+  dismissing a rail menu over each view.
 - Do not call Tauri dispatcher methods (`set_position`, `set_size`, `show`,
   `run_on_main_thread`) inside `Webview::with_webview`. In tauri-runtime-wry
   2.11.4 the runtime holds the webview's `window_id` mutex while the closure

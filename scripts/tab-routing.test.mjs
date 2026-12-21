@@ -415,6 +415,33 @@ for (const target of [
   { kind: "settings", section: "general" },
   { kind: "project", section: "extensions" },
 ]) {
+  // A rail action chooses a group for a new tab, but reuses an existing singleton.
+  for (const intent of ["current", "new-tab", "side"]) {
+    const calls = [];
+    let state = tabs.createTabsState(home("source"), "main", 1);
+    const route = shell(["openAdministrationFromRail", "openSettingsTab", "openProjectCenterTab"], {
+      loc: { currentShellLocation: () => ({ kind: "home" }) },
+      snapshotActiveTab: () => state,
+      openInNewTab: (navigate, options) => navigate(options?.group ?? "same"),
+      moveToSide: (id) => calls.push("move " + id),
+      openSettings: (section, group) => calls.push(["settings", section, group]),
+      openProjectCenter: (section, group) => calls.push(["project", section, group]),
+      switchToTab: (id) => calls.push(id),
+    });
+    await route.openAdministrationFromRail(target.kind, intent);
+    assert.deepEqual(calls.pop(), [
+      target.kind,
+      target.kind === "settings" ? "general" : "overview",
+      intent === "side" ? "other" : "same",
+    ]);
+    state = tabs.openTabToSide(state, { ...home("existing"), location: target }, 2);
+    state = tabs.activateTab(state, "source", 3);
+    await route.openAdministrationFromRail(target.kind, intent);
+    assert.deepEqual(calls.splice(0), ["existing"]);
+    state = tabs.openTab(tabs.createTabsState({ ...home("existing"), location: target }, "main", 1), home("source"), 2);
+    await route.openAdministrationFromRail(target.kind, intent);
+    assert.deepEqual(calls, [intent === "side" ? "move existing" : "existing"]);
+  }
   for (const direction of ["back", "forward"]) {
     const state = tabs.openTab(
       tabs.createTabsState({ ...home("existing"), location: target }, "main", 1),

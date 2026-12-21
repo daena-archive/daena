@@ -173,10 +173,12 @@ async function profileSetup() {
       [...pane.querySelectorAll(".preset-card")].find((b) => b.textContent.includes("D&D Character")).click(),
     );
     fits('[aria-label="Default preset for Person"]');
+    check(box('[aria-label="Default preset for Person"]').height >= 30, "short preset menu");
     check(box('[aria-label="Strength"]').width > 40, "Score too narrow");
     click("Start blank");
     click("Add field");
     const kind = get("form select");
+    check(kind.offsetHeight === box("form input").height && kind.offsetHeight >= 32, "field type menu height");
     kind.value = "proficiency";
     kind.dispatchEvent(new Event("change", { bubbles: true }));
     await wait(20);
@@ -239,6 +241,15 @@ async function profileSetup() {
   }
 }
 async function run() {
+  // WebKit can ignore min-height on a native select even when the CSS matches.
+  pane.style.width = "240px";
+  pane.innerHTML = `<select class="control-field"><option>Current version</option></select>
+    <label style="display:flex;gap:8px"><input type="checkbox" class="choice-input">
+      Back up after each snapshot, including attachments</label>`;
+  check(box("select").height >= 36, "short native select");
+  check(box("select").width === pane.clientWidth, "select width");
+  check(box("input").width === 16 && box("input").height === 16, "distorted checkbox");
+  pane.replaceChildren();
   await profileSetup();
   await profileOverview();
   pane.style.display = "flex";

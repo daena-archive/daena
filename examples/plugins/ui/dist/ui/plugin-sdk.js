@@ -247,6 +247,41 @@ function normalizeEntity(value) {
         revision: value.revision,
     };
 }
+function rowString(row, key, alias = key) {
+    const field = row[key] ?? row[alias];
+    if (typeof field !== "string")
+        throw rpcFailure("transport.protocol", `invalid broker row field: ${key}`);
+    return field;
+}
+function normalizeRecord(row) {
+    if (!isRecord(row) || !isRecord(row.value))
+        throw rpcFailure("transport.protocol", "broker returned an invalid plugin record");
+    const owner = row.ownerEntityId ?? row.owner_entity_id;
+    if (owner != null && typeof owner !== "string")
+        throw rpcFailure("transport.protocol", "invalid record owner");
+    return {
+        moduleId: rowString(row, "moduleId", "module_id"),
+        collection: rowString(row, "collection"),
+        id: rowString(row, "id"),
+        ...(owner == null ? {} : { ownerEntityId: owner }),
+        value: row.value,
+        createdAt: rowString(row, "createdAt", "created_at"),
+        updatedAt: rowString(row, "updatedAt", "updated_at"),
+        revision: rowString(row, "revision"),
+    };
+}
+function normalizeRelationship(row) {
+    if (!isRecord(row))
+        throw rpcFailure("transport.protocol", "broker returned an invalid relationship");
+    return {
+        id: rowString(row, "id"),
+        sourceId: rowString(row, "sourceId", "source_id"),
+        targetId: rowString(row, "targetId", "target_id"),
+        relationshipType: rowString(row, "relationshipType", "relationship_type"),
+        metadata: rowString(row, "metadata"),
+        revision: rowString(row, "revision"),
+    };
+}
 function normalizeEntityPage(value) {
     if (!isRecord(value) ||
         !Array.isArray(value.items) ||
@@ -341,6 +376,8 @@ export function createPluginRpcClient(transport) {
     return {
         call: (method, payload, requestId) => callTransport(transport, method, payload, requestId),
         bootstrap: () => callTransport(transport, "plugin.bootstrap", {}),
+        listDrafts: () => callTransport(transport, "draft.list", {}),
+        changeDraft: (input) => callTransport(transport, "draft.change", input),
         listEntities: async (entityType) => (await callTransport(transport, "entity.list", entityType ? { entityType } : {})).map(normalizeEntity),
         queryEntities: async (query = {}) => normalizeEntityPage(await callTransport(transport, "entity.query", query)),
         getEntity: async (id) => {
@@ -351,6 +388,13 @@ export function createPluginRpcClient(transport) {
         createEntity: async (name, entityType, options) => normalizeEntity(await callTransport(transport, "entity.create", { name, type: entityType ?? null }, options?.requestId)),
         updateEntity: async (id, name, entityType, options) => normalizeEntity(await callTransport(transport, "entity.update", { id, name: name ?? null, type: entityType ?? null, expectedRevision: options?.expectedRevision }, options?.requestId)),
         deleteEntity: (id, options) => callTransport(transport, "entity.delete", { id, expectedRevision: options?.expectedRevision }, options?.requestId),
+        listRecords: async (input) => (await callTransport(transport, "record.list", input)).map((normalizeRecord)),
+        createRecord: async (input, options) => normalizeRecord(await callTransport(transport, "record.create", input, options?.requestId)),
+        updateRecord: async (input, options) => normalizeRecord(await callTransport(transport, "record.update", input, options?.requestId)),
+        deleteRecord: async (input, options) => {
+            await callTransport(transport, "record.delete", input, options?.requestId);
+        },
+        listRelationships: async (entityId) => (await callTransport(transport, "relationship.list", { entityId })).map(normalizeRelationship),
         publishEvent: (name, version, payload) => callTransport(transport, "event.publish", { type: qualified(name, version), payload }),
         subscribeEvent: (name, version) => callTransport(transport, "event.subscribe", { type: qualified(name, version) }),
         pollEvents: (name, version) => callTransport(transport, "event.poll", { type: qualified(name, version) }),

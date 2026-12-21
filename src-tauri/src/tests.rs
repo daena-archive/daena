@@ -1975,6 +1975,91 @@ fn bundled_workspace_manifests_do_not_declare_duplicate_sidebar_views() {
 }
 
 #[test]
+fn installed_extension_requires_project_enablement_before_and_after_sync() {
+    let root = std::env::temp_dir().join(format!("daena-extension-{}", uuid::Uuid::new_v4()));
+    let mut host = PluginHost::new();
+    let mut core = CoreService::new();
+    open_project_directory(&mut core, &host, &root).unwrap();
+    let project = core.project(trusted_shell()).unwrap();
+    let project_id = project.info().unwrap().root;
+    let id = "com.example.ink-tools";
+    host.install_development_dir(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../examples/plugins/ui"),
+    )
+    .unwrap();
+    let enabled = |host: &PluginHost| {
+        effective_module_manifests(project, host)
+            .unwrap()
+            .into_iter()
+            .find(|(m, _)| m.id == id)
+            .unwrap()
+            .1
+    };
+    assert!(!enabled(&host));
+    sync_project_usage(project, &mut host).unwrap();
+    assert!(!enabled(&host));
+    assert!(project.module_states().unwrap().is_empty());
+    assert_ne!(
+        host.lifecycle.state(&project_id, id).state,
+        daena_plugin_api::LifecycleState::Active
+    );
+    project.set_module_enabled(id.into(), true).unwrap();
+    sync_project_usage(project, &mut host).unwrap();
+    assert!(enabled(&host));
+    assert_eq!(
+        host.lifecycle.state(&project_id, id).state,
+        daena_plugin_api::LifecycleState::Active
+    );
+    // A missing package cannot prevent opening a project with saved extension data.
+    sync_project_usage(project, &mut PluginHost::new()).unwrap();
+    assert!(enabled(&host));
+    drop(core);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn restored_plugin_needs_activation_after_installing_the_missing_version() {
+    let root = std::env::temp_dir().join(format!("daena-restored-{}", uuid::Uuid::new_v4()));
+    let mut host = PluginHost::new();
+    let mut core = CoreService::new();
+    open_project_directory(&mut core, &host, &root).unwrap();
+    let project = core.project(trusted_shell()).unwrap();
+    let id = "com.example.ink-tools";
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../examples/plugins/ui");
+    let manifest = daena_plugin_api::parse_manifest(
+        &std::fs::read_to_string(source.join("manifest.json")).unwrap(),
+    )
+    .unwrap();
+    project.set_module_enabled(id.into(), true).unwrap();
+    project
+        .set_module_package_version(id, Some(&manifest.version))
+        .unwrap();
+    sync_project_usage(project, &mut host).unwrap();
+    assert!(!plugin_enabled(project, &host, id).unwrap());
+    assert_eq!(
+        missing_project_plugins(project, &host).unwrap(),
+        [serde_json::json!({"id": id, "version": manifest.version})]
+    );
+    project.set_module_enabled(id.into(), false).unwrap();
+    assert_eq!(missing_project_plugins(project, &host).unwrap().len(), 1);
+    project.set_module_enabled(id.into(), true).unwrap();
+    host.install_development_dir(source).unwrap();
+    assert!(missing_project_plugins(project, &host).unwrap().is_empty());
+    assert!(!plugin_enabled(project, &host, id).unwrap());
+    let project_id = project.info().unwrap().root;
+    assert!(host.grants.is_empty(&project_id, id));
+    sync_project_usage(project, &mut host).unwrap();
+    assert!(plugin_enabled(project, &host, id).unwrap());
+    assert_eq!(
+        host.lifecycle.state(&project_id, id).state,
+        daena_plugin_api::LifecycleState::Active
+    );
+    assert!(host.grants.is_empty(&project_id, id));
+    drop(core);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn new_project_defaults_follow_bundled_manifests() {
     let root =
         std::env::temp_dir().join(format!("daena-manifest-defaults-{}", uuid::Uuid::new_v4()));
@@ -2012,6 +2097,40 @@ fn new_project_defaults_follow_bundled_manifests() {
         drop(core);
         std::fs::remove_dir_all(&root).unwrap();
     }
+}
+
+#[test]
+fn deleting_bundled_plugin_data_keeps_it_disabled_across_rebuild() {
+    let root = std::env::temp_dir().join(format!("daena-disabled-{}", uuid::Uuid::new_v4()));
+    let id = "daena.timeline";
+    for step in 0..3 {
+        if step == 2 {
+            std::fs::remove_dir_all(root.join(".daena")).unwrap();
+        }
+        let core = new_shared_core();
+        let host = bundled_plugin_host(core.clone()).unwrap();
+        let session = current_session(&core).unwrap();
+        let info = open_project_directory(&mut session.core.lock().unwrap(), &host, &root).unwrap();
+        let plugins = Arc::new(Mutex::new(host));
+        tauri::async_runtime::block_on(sync_project_usage_and_wait(core.clone(), plugins.clone()))
+            .unwrap();
+        let service = session.core.lock().unwrap();
+        let project = service.project(trusted_shell()).unwrap();
+        let mut host = plugins.lock().unwrap();
+        if step == 0 {
+            assert!(plugin_enabled(project, &host, id).unwrap());
+            assert!(project.get_module_version(id).unwrap() > 0);
+            host.deactivate_bundled(&info.root, id);
+            project.set_module_enabled(id.into(), false).unwrap();
+            project.delete_plugin_data(id, id).unwrap();
+        }
+        assert!(!plugin_enabled(project, &host, id).unwrap());
+        assert_eq!(project.get_module_version(id).unwrap(), 0);
+        assert!(host.declarations.views(&info.root, id).is_empty());
+        assert!(missing_project_plugins(project, &host).unwrap().is_empty());
+        project.flush_checkpoint("verify disabled state").unwrap();
+    }
+    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
@@ -2887,6 +3006,49 @@ fn forwarded_instance_id_comes_from_the_label_not_the_payload() {
 }
 
 #[test]
+fn plugin_protocol_uses_the_document_origin_for_navigation_and_posts() {
+    for id in ["daena.timeline", "daena.lore", "daena.writing"] {
+        let canonical = format!("plugin://{id}");
+        let https = format!("https://plugin.{id}");
+        for (webview2, expected) in [(true, &https), (false, &canonical)] {
+            let origin = plugin_document_origin(&canonical, webview2);
+            assert_eq!(&origin, expected);
+            let allowed = |candidate: &str| {
+                let url = format!("{candidate}/dist/ui/index.html?project=C%3A%5CStories")
+                    .parse()
+                    .unwrap();
+                plugin_navigation_allowed(&url, &origin)
+            };
+            let post = |path: &str, candidate: &str| {
+                // Wry passes the canonical URI and the browser's original header.
+                let request = tauri::http::Request::builder()
+                    .method("POST")
+                    .uri(format!("{canonical}/{path}"))
+                    .header("Origin", candidate)
+                    .body(Vec::new())
+                    .unwrap();
+                plugin_request_origin_matches(&request, &origin)
+            };
+            assert!(allowed(expected));
+            assert!(post("__rpc", expected));
+            assert!(post("__focus", expected));
+            for foreign in [
+                if webview2 { &canonical } else { &https },
+                &format!("http://plugin.{id}"),
+                &format!("{expected}.example.org"),
+                &format!("{expected}:8443"),
+                "https://plugin.daena.language",
+                "plugin://daena.language",
+            ] {
+                assert!(!allowed(foreign), "{foreign}");
+                assert!(!post("__rpc", foreign), "{foreign}");
+                assert!(!post("__focus", foreign), "{foreign}");
+            }
+        }
+    }
+}
+
+#[test]
 fn foreign_instance_label_cannot_read_another_plugins_protocol() {
     let core: SharedCore = new_shared_core();
     let plugins: SharedPluginHost = Arc::new(Mutex::new(PluginHost::new()));
@@ -2943,15 +3105,22 @@ fn two_instance_labels_bootstrap_as_separate_protocol_sessions() {
     let instance_b = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
     let label_a = plugin_instance_label("daena.writing", instance_a).unwrap();
     let label_b = plugin_instance_label("daena.writing", instance_b).unwrap();
+    let origin = if cfg!(windows) {
+        "https://plugin.daena.writing"
+    } else {
+        "plugin://daena.writing"
+    };
     let post = |label: &str, body: serde_json::Value| {
         let request = tauri::http::Request::builder()
             .method("POST")
             .uri("plugin://daena.writing/__rpc")
+            .header("Origin", origin)
             .body(serde_json::to_vec(&body).unwrap())
             .unwrap();
         let response =
             plugin_protocol_response(label, &request, &core, &plugins, &transfers, &ai_runtime);
         assert_eq!(response.status(), 200, "{response:?}");
+        assert_eq!(response.headers()["Access-Control-Allow-Origin"], origin);
         serde_json::from_slice::<serde_json::Value>(response.body()).unwrap()
     };
     let bootstrap = |label: &str| {
@@ -3589,6 +3758,7 @@ fn shared_asset_read_requires_the_asset_read_shared_capability() {
 
 /// A Language webview bridge over `/__rpc` for one open project: the bundled
 /// host, the binary transfer table, and the plugin protocol handler.
+#[derive(Clone)]
 struct LanguageBridge {
     core: SharedCore,
     plugins: SharedPluginHost,
@@ -3678,6 +3848,10 @@ impl LanguageBridge {
         let request = tauri::http::Request::builder()
             .method("POST")
             .uri(self.protocol_uri("/__rpc"))
+            .header(
+                "Origin",
+                plugin_document_origin(&self.protocol_uri(""), cfg!(windows)),
+            )
             .body(serde_json::to_vec(&body).unwrap())
             .unwrap();
         let response = self.respond(&request);
@@ -3778,6 +3952,52 @@ impl LanguageBridge {
         assert_eq!(listed["ok"], true, "{listed}");
         listed["result"].as_array().unwrap().len()
     }
+}
+
+#[test]
+fn plugin_reloads_racing_broker_calls_preserve_the_other_view() {
+    let root = std::env::temp_dir().join(format!("daena-reload-{}", uuid::Uuid::new_v4()));
+    let mut view = LanguageBridge::open(&root);
+    let mut sibling = view.clone();
+    for bridge in [&mut view, &mut sibling] {
+        bridge.label =
+            plugin_instance_label(bridge.plugin_id, &uuid::Uuid::new_v4().to_string()).unwrap();
+    }
+    let project = current_info(&view.core).unwrap().unwrap().root;
+    let stable = sibling.bootstrap(&project);
+    let mut live = view.bootstrap(&project);
+    let version = |bridge: &LanguageBridge, session: &str, id: &str| {
+        bridge.rpc(session, id, "app.version", serde_json::json!({}))
+    };
+    for round in 0..32 {
+        let start = std::sync::Barrier::new(3);
+        let (next, racing, other) = std::thread::scope(|scope| {
+            let current = scope.spawn(|| {
+                start.wait();
+                version(&view, &live, "during")
+            });
+            let unaffected = scope.spawn(|| {
+                start.wait();
+                version(&sibling, &stable, &format!("sibling-{round}"))
+            });
+            start.wait();
+            let next = view.bootstrap(&project);
+            (next, current.join().unwrap(), unaffected.join().unwrap())
+        });
+        // A call already authorized may finish. Once bootstrap has returned,
+        // only the replacement and the independent sibling can issue calls.
+        assert!(
+            racing["ok"] == true || racing["error"]["code"] == "session.revoked",
+            "{racing}"
+        );
+        assert_eq!(other["ok"], true, "{other}");
+        let stale = version(&view, &live, "after");
+        assert_eq!(stale["error"]["code"], "session.revoked", "{stale}");
+        live = next;
+        assert_eq!(version(&view, &live, "ready")["ok"], true);
+    }
+    drop((view, sibling));
+    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]

@@ -58,10 +58,19 @@ Module records are portable content inside `plugins/<plugin-id>.json`
 Entity-owned records also have `ownerEntityId`, a UUID naming an entity in the
 same checkpoint, and deleting that entity deletes those records. Lore
 `profile` and `profile-change` rows use that path. Project-scoped records
-omit `ownerEntityId` and survive entity deletion. An absent owner is
-accepted only for collections declared with `ownerScope: project` in
-the module manifest. Sentinel owners, nil UUIDs and empty owner strings
-are invalid.
+omit `ownerEntityId` and survive entity deletion. For bundled modules and
+installed selections, only collections declared with `ownerScope: project`
+in the applicable manifest can omit the owner. Sentinel owners, nil UUIDs
+and empty owner strings are invalid.
+
+If the selected package version is missing, or a disabled extension has
+no selection after uninstall, recovery preserves the records without
+interpreting them using a different release. All rows in each such
+collection must agree on whether they have an owner. Every supplied
+owner must still identify an entity in the checkpoint. This preserves
+project-scoped data such as Continuity Tracker issues on a new computer.
+It grants no access and does not supply a runtime schema. See the
+[extension data contract](../plugins/PLUGIN_PLATFORM.md#9-data-ownership-schemas-and-migrations).
 
 Lore stores templates in `profile-preset` and [per-type preferences](../lore/LORE_PROFILES.md#project-defaults)
 in one optional `profile-defaults` record. Both collections are
@@ -169,6 +178,12 @@ Under continuous typing the timer budget is five seconds, including up to
 resolution or storage can delay completion beyond that scheduling budget.
 Failed saves retain the draft and use retry backoff. These timings apply
 to the shared entry path.
+
+The toolbar shows **Saved locally** when the runtime acknowledges the latest
+edits in all open panes. A newer draft stays unsaved. Open Project Status
+to see pending [checkpoint exports](#5-checkpoint-export), changes outside
+snapshots and backup progress. These can continue after a local save.
+Conflicts and failed saves, exports or backups still flag the toolbar.
 
 Direct entry navigation stays on the current entry when input arrives during
 a save or Writing cannot confirm its pending text. This includes clearing a
@@ -344,6 +359,11 @@ asks both editor groups and native views to finish pending edits. It allows
 revision-checked saves to SQLite while portable export is blocked. An
 unconfirmed save or a new draft stops the operation.
 
+If Git reports unresolved project paths, [resolve the conflicts in
+Snapshots](../git/GIT_INTEGRATION.md#45-resolving-conflicts) or Git first.
+This prevents importing conflict markers as prose or overwriting a file
+being merged. Staging a resolution leaves the live project unchanged.
+
 The review compares the local snapshot with disk, including added and
 missing paths. Small text files show side-by-side content. Attachments and
 larger files show sizes and hashes. Cancel leaves the saved local drafts
@@ -410,6 +430,26 @@ fails, Daena keeps the previous runtime and reports a failed checkpoint.
 Review the files before exporting. The checkout may already be at the
 requested commit.
 
+### What a Git snapshot protects
+
+[Snapshots](../git/GIT_INTEGRATION.md) record the selected portable changes
+on top of the previous commit. A successful local save can be newer than
+the latest snapshot. A push transfers committed history, including earlier
+versions. It cannot protect pending drafts, omitted changes, runtime-only
+records or local recovery archives. [Automatic backup](../git/GIT_INTEGRATION.md#automatic-backup)
+requires separate consent on this device. The queue and backup confirmations
+stay outside the project.
+
+For example, selecting a document that links to a new image while omitting
+the image can leave the live project healthy and the snapshot incomplete.
+The clean checkpoint guarantee applies to the verified portable tree.
+Assess a historical commit independently using only its own records and
+asset bytes. Keep the original until a restored copy has been verified.
+
+The [remote backup plan](../plans/snapshots.md) requires a fresh-device
+recovery check. The existing backup options below remain available
+independently of Git.
+
 ### Portable and recovery backups
 
 Use a **portable backup** to move a project. Daena pins a clean generation,
@@ -459,6 +499,24 @@ Restore updates portable files, advances the generation and invalidates
 old revisions and request receipts. Metadata held only in `project.json`
 stays with the open project. Keep archives outside the project too if
 they must survive deleting `.daena/`.
+
+### Extension backups
+
+In **Project → Data & recovery → Extension backups**, choose the extension,
+event and time, then **Restore as new project**. Daena writes a verified
+portable folder beside the original. **Open recovered project** switches
+to that copy. The copy contains the entire project's saved content at
+that point, including extension records, migrations and package selections.
+It uses the current project settings. Installed code, local grants, drafts
+and the original backup history do not travel with it.
+
+These are local restore points. The open database indexes JSON snapshots
+in `.daena/backups/plugins/`. Daena checks the selected snapshot against its
+recorded digest and verifies the copied attachments from `.daena/assets/`
+before publishing. Damaged or missing files prevent recovery. Keep a
+separate portable or recovery backup before moving or rebuilding a project.
+Deleting `.daena/` removes this local history. Older temporary deletion
+exports without an index entry cannot be verified by this flow.
 
 ### Recovery retention
 

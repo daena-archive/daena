@@ -60,16 +60,19 @@ onMount(() => {
     </p>
   {/if}
   <footer>
-    <button class="quiet-button" onclick={() => choose(null)}>{$ui("Cancel")}</button>
+    <button type="button" class="quiet-button" onclick={() => choose(null)}>{$ui("Cancel")}</button>
     {#if selection}
-      <button class="quiet-button" onclick={() => (selection = null)}>{$ui("Back")}</button>
-      <button class="primary-button" onclick={() => choose(selection)}>{$ui("Save both and apply")}</button>
+      <button type="button" class="quiet-button" onclick={() => (selection = null)}>{$ui("Back")}</button>
+      <button type="button" class="primary-button" onclick={() => choose(selection)}>{$ui("Save both and apply")}</button>
     {:else}
       {#if review.differences.length}
-        <button class="quiet-button" disabled={!!review.externalError} onclick={() => (selection = "external")}
-          >{$ui("Use portable files")}</button>
+        <button
+          type="button"
+          class="quiet-button"
+          disabled={!!review.externalError}
+          onclick={() => (selection = "external")}>{$ui("Use portable files")}</button>
       {/if}
-      <button class="primary-button" disabled={!!review.localError} onclick={() => (selection = "local")}
+      <button type="button" class="primary-button" disabled={!!review.localError} onclick={() => (selection = "local")}
         >{$ui("Keep local")}</button>
     {/if}
   </footer>

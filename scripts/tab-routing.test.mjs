@@ -418,6 +418,33 @@ for (const target of [
   { kind: "settings", section: "general" },
   { kind: "project", section: "extensions" },
 ]) {
+  // A rail action chooses a group for a new tab, but reuses an existing singleton.
+  for (const intent of ["current", "new-tab", "side"]) {
+    const calls = [];
+    let state = tabs.createTabsState(home("source"), "main", 1);
+    const route = shell(["openAdministrationFromRail", "openSettingsTab", "openProjectCenterTab"], {
+      loc: { currentShellLocation: () => ({ kind: "home" }) },
+      snapshotActiveTab: () => state,
+      openInNewTab: (navigate, options) => navigate(options?.group ?? "same"),
+      moveToSide: (id) => calls.push("move " + id),
+      openSettings: (section, group) => calls.push(["settings", section, group]),
+      openProjectCenter: (section, group) => calls.push(["project", section, group]),
+      switchToTab: (id) => calls.push(id),
+    });
+    await route.openAdministrationFromRail(target.kind, intent);
+    assert.deepEqual(calls.pop(), [
+      target.kind,
+      target.kind === "settings" ? "general" : "overview",
+      intent === "side" ? "other" : "same",
+    ]);
+    state = tabs.openTabToSide(state, { ...home("existing"), location: target }, 2);
+    state = tabs.activateTab(state, "source", 3);
+    await route.openAdministrationFromRail(target.kind, intent);
+    assert.deepEqual(calls.splice(0), ["existing"]);
+    state = tabs.openTab(tabs.createTabsState({ ...home("existing"), location: target }, "main", 1), home("source"), 2);
+    await route.openAdministrationFromRail(target.kind, intent);
+    assert.deepEqual(calls, [intent === "side" ? "move existing" : "existing"]);
+  }
   for (const direction of ["back", "forward"]) {
     const state = tabs.openTab(
       tabs.createTabsState({ ...home("existing"), location: target }, "main", 1),
@@ -445,11 +472,11 @@ for (const target of [
 }
 
 {
-  const left = { selected: { name: "Left" }, saveInFlight: null, mapSaveStates: {} };
+  const left = { selected: { name: "Left" }, isSaving: false, mapSaveStates: {} };
   let retries = 0;
   const right = { ...left, selected: { name: "Right" }, saveError: "disk full", flushAutoSave: () => retries++ };
   let focused = "left";
-  const route = shell(["statusCenterSummary", "statusCenterTone", "statusCenterItems"], {
+  const route = shell(["statusCenterIndicator", "statusCenterItems"], {
     loc: left,
     locations: { all: () => [left, right], get: (id) => (id === "left" ? left : right) },
     shellTabs: {
@@ -458,8 +485,11 @@ for (const target of [
         { id: "right", activeTabId: "b" },
       ],
     },
-    projectInfo: { sync: {} },
+    projectInfo: { root: "/project", sync: { state: "clean" } },
+    $backupView: { root: "/project", running: false },
+    backupSummary: (view) => ({ tone: view.running ? "busy" : "warning", needsAttention: !!view.error }),
     projectTransitionBusy: false,
+    projectTransitionMessage: "",
     aiIndexBusy: false,
     moduleSchemaBusy: false,
     gitStatus: null,
@@ -467,7 +497,8 @@ for (const target of [
     focusShellGroup: (id) => (focused = id),
     statusCenterOpen: true,
   });
-  assert.equal(route.statusCenterSummary(), "Needs attention");
+  const indicator = () => route.statusCenterIndicator(route.statusCenterItems());
+  assert.equal(indicator().summary, "Needs attention");
   const item = route.statusCenterItems().find((item) => item.actionLabel === "Retry");
   assert.match(item.detail, /Right.*disk full/);
   item.onAction();
@@ -477,15 +508,46 @@ for (const target of [
   right.hasPendingWritingDraft = true;
   focused = "left";
   const draft = route.statusCenterItems().find((item) => item.id === "save-b");
-  assert.equal(route.statusCenterSummary(), "Needs attention");
+  assert.equal(indicator().summary, "Needs attention");
   assert.match(draft.detail, /Right.*Writing draft/);
   draft.onAction();
   assert.equal(focused, "right");
   assert.equal(retries, 2);
   right.hasPendingWritingDraft = false;
-  assert.equal(route.statusCenterSummary(), "Project current");
+  route.projectInfo.sync = { state: "pending", dirty_count: 2 };
+  route.gitStatus = { repository: true, canonical_changes: ["document.md"], unmerged_paths: [] };
+  const row = (id) => route.statusCenterItems().find((item) => item.id === id);
+  assert.equal(row("checkpoint").tone, "busy");
+  assert.equal(row("snapshot").tone, "warning");
+  assert.match(row("snapshot").detail, /1 project change outside snapshots/);
+  assert.equal(indicator().tone, "success");
+  right.hasUnsavedChanges = true;
+  assert.equal(indicator().summary, "Unsaved changes");
+  right.isSaving = true;
+  assert.equal(indicator().summary, "Saving…");
+  assert.equal(row("save-b").label, "Saving entry");
+  right.isSaving = false;
+  right.hasUnsavedChanges = false;
+  right.saveInFlight = Promise.resolve(true);
+  assert.equal(indicator().summary, "Saved locally");
+  assert.equal(row("save-b").label, "Entry saved");
+  route.$backupView.running = true;
+  assert.equal(row("snapshot-backup").tone, "busy");
+  assert.equal(indicator().tone, "success");
+  route.$backupView.running = false;
+  route.$backupView.error = "Backup failed";
+  assert.equal(indicator().summary, "Needs attention");
+  route.$backupView.error = "";
+  route.gitStatus.unmerged_paths = ["document.md"];
+  assert.equal(indicator().summary, "Needs attention");
+  route.gitStatus.unmerged_paths = [];
+  route.projectInfo.sync.export_error = "Cannot write checkpoint";
+  assert.equal(indicator().tone, "danger");
+  route.projectInfo.sync.export_error = null;
+  right.mapSaveStates = { map: { status: "saving" } };
+  assert.equal(indicator().tone, "busy");
   right.mapSaveStates = { map: { status: "conflict" } };
-  assert.equal(route.statusCenterSummary(), "Needs attention");
+  assert.equal(indicator().summary, "Needs attention");
 }
 
 {

@@ -44,8 +44,13 @@ Some locations have their own controls.
   the current tab in place.
 - **World graph.** Click a node to inspect its connections. Use ⌘-click,
   Ctrl-click on Windows or Linux, or middle-click to open its Library entry.
-- **Settings and Project Center.** Each has one tab. Back and Forward also
-  reuse that tab when it is already open, preserving the source tab's history.
+- **Settings and Project Center.** Right-click **Settings** or **Project** on
+  the rail, or focus the button and press Shift+F10. **Open** and **Open in
+  new tab** both reuse the destination's single tab. **Open to the side**
+  opens it in the other group, moving an existing tab there if another tab
+  can stay behind. Before a project is open, Settings offers only **Open**.
+  Back and Forward also reuse an existing tab, preserving the source tab's
+  history.
 
 An explicit new-tab request for an entry normally reuses an existing tab
 with the same entry and view. Requesting the current tab's own entry opens

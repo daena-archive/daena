@@ -1188,45 +1188,37 @@ pub(super) fn json_response_with_origin(
         .unwrap()
 }
 
-/// Navigation allowlist for sandboxed plugin webviews. A plugin document may
-/// only navigate within its own `plugin://<id>` origin; every other scheme,
-/// host, or external URL is rejected by the native webview.
-pub(super) fn plugin_navigation_allowed(
-    url: &tauri::Url,
-    policy: &daena_plugin_host::runtime::PluginWebviewPolicy,
-) -> bool {
-    match url.host_str() {
-        Some(host) => {
-            url.scheme() == policy.protocol
-                && format!("{}://{host}", policy.protocol) == policy.origin
-        }
-        None => false,
+/// With use_https_scheme(true), Wry navigates WebView2 to https://plugin.<id>.
+/// It restores plugin://<id> on the request URI, but not on the Origin header.
+/// Use the same document origin for navigation, POSTs and broker responses.
+pub(super) fn plugin_document_origin(canonical: &str, webview2: bool) -> String {
+    if webview2 {
+        format!("https://{}", canonical.replacen("://", ".", 1))
+    } else {
+        canonical.to_owned()
     }
 }
 
-/// The request Origin must match the plugin's own `plugin://<id>` origin for
-/// bridge POSTs. Some webviews omit the `Origin` header for custom-scheme
-/// fetches, so a missing header is tolerated — the webview-label binding and
-/// session validation still tie the caller to the plugin. A present but
-/// mismatched Origin is always rejected. GET asset requests never carry an
-/// Origin and stay allowed.
+pub(super) fn plugin_navigation_allowed(url: &tauri::Url, expected: &str) -> bool {
+    url.username().is_empty()
+        && url.password().is_none()
+        && url.port().is_none()
+        && url
+            .host_str()
+            .is_some_and(|host| format!("{}://{host}", url.scheme()) == expected)
+}
+
+/// Some custom-scheme webviews omit Origin. The webview label and session
+/// still bind those requests to the plugin. Reject any mismatched POST origin.
 pub(super) fn plugin_request_origin_matches(
     request: &tauri::http::Request<Vec<u8>>,
-    plugin_id: &str,
+    expected: &str,
 ) -> bool {
     if request.method() != tauri::http::Method::POST {
         return true;
     }
-    let expected = format!(
-        "{}://{plugin_id}",
-        daena_plugin_host::runtime::plugin_protocol(plugin_id)
-    );
-    match request
-        .headers()
-        .get("Origin")
-        .and_then(|value| value.to_str().ok())
-    {
-        Some(origin) => origin.eq_ignore_ascii_case(&expected),
+    match request.headers().get("Origin") {
+        Some(origin) => origin.as_bytes().eq_ignore_ascii_case(expected.as_bytes()),
         None => true,
     }
 }
@@ -1258,11 +1250,9 @@ pub(super) fn plugin_protocol_response(
             403,
         );
     }
-    let plugin_origin = format!(
-        "{}://{plugin_id}",
-        daena_plugin_host::runtime::plugin_protocol(plugin_id)
-    );
-    if !plugin_request_origin_matches(request, plugin_id) {
+    let protocol = daena_plugin_host::runtime::plugin_protocol(plugin_id);
+    let plugin_origin = plugin_document_origin(&format!("{protocol}://{plugin_id}"), cfg!(windows));
+    if !plugin_request_origin_matches(request, &plugin_origin) {
         return json_response_with_origin(
             serde_json::json!({"error": "plugin protocol document origin mismatch"}),
             403,
@@ -1340,7 +1330,8 @@ pub(super) fn plugin_protocol_response(
                             host_api: entry.manifest.host_api.clone(),
                             granted_capabilities: session.grants.iter().cloned().collect(),
                             optional_features: vec![
-                                daena_plugin_api::APPEARANCE_FEATURE.to_string()
+                                daena_plugin_api::APPEARANCE_FEATURE.to_string(),
+                                "drafts@1".to_string(),
                             ],
                             appearance: current_plugin_appearance(),
                             package_digest: entry.digest,
@@ -1430,6 +1421,24 @@ pub(super) fn plugin_protocol_response(
                 } else if request.method == "appearance.get" {
                     serde_json::to_value(current_plugin_appearance())
                         .map_err(|error| error.to_string())?
+                } else if matches!(request.method.as_str(), "draft.list" | "draft.change") {
+                    // Keep the project bound until the recovery operation finishes.
+                    let core_session = current_session(core)?;
+                    let core = core_session.core.lock().map_err(|_| "core lock poisoned")?;
+                    let project = core
+                        .project(AuthorityContext::plugin())
+                        .map_err(|e| e.to_string())?;
+                    if project
+                        .info()
+                        .is_none_or(|info| info.root != session.project_id)
+                    {
+                        return Err("Draft session is no longer active".into());
+                    }
+                    plugins
+                        .lock()
+                        .map_err(|_| "plugin host lock poisoned")?
+                        .draft_rpc(webview_label, &request, project.database_epoch())
+                        .map_err(|e| e.to_string())?
                 } else if request.method == "schema.list" {
                     // Core before plugin host, matching module_list_manifests.
                     let core_session = current_session(core)?;

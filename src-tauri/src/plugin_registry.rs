@@ -3,10 +3,11 @@ use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use daena_plugin_host::package::{CatalogMetadata, MAX_METADATA_BYTES};
 use daena_plugin_host::{
-    advertised_digest_matches, review_package, verify_archive_bytes, ArchiveLimits,
-    DiscoveryCatalog, TrustSnapshot, VerificationPolicy, CATALOG_FILE, MAX_CATALOG_BYTES,
-    MAX_TRUST_SNAPSHOT_BYTES, TRUST_SNAPSHOT_FILE,
+    review_package, verify_archive_bytes, ArchiveLimits, DiscoveryCatalog, TrustSnapshot,
+    VerificationPolicy, CATALOG_FILE, MAX_CATALOG_BYTES, MAX_TRUST_SNAPSHOT_BYTES,
+    TRUST_SNAPSHOT_FILE,
 };
 use reqwest::header::LOCATION;
 use reqwest::Url;
@@ -15,6 +16,8 @@ use tauri::Manager;
 pub const DEFAULT_TRUST_URL: &str = "https://daena-archive.github.io/plugin-registry/trust.json";
 pub const DEFAULT_CATALOG_URL: &str =
     "https://daena-archive.github.io/plugin-registry/catalog.json";
+const DEFAULT_METADATA_URL: &str =
+    "https://daena-archive.github.io/plugin-registry/catalog-metadata.json";
 const MAX_FETCH_REDIRECTS: usize = 5;
 
 fn plugins_root(app: &tauri::AppHandle) -> Result<PathBuf, String> {
@@ -181,45 +184,86 @@ fn fetch_https(
     Err("could not download registry resource".into())
 }
 
-fn refresh_registry(install_root: &Path) -> Result<serde_json::Value, String> {
-    let trust_url = validate_registry_https_url(DEFAULT_TRUST_URL)?;
-    let catalog_url = validate_registry_https_url(DEFAULT_CATALOG_URL)?;
-    let trust_bytes = fetch_https(&trust_url, MAX_TRUST_SNAPSHOT_BYTES, |redirect| {
-        validate_registry_https_url(redirect.as_str()).map(|_| ())
-    })?;
-    let snapshot = TrustSnapshot::from_bytes(&trust_bytes).map_err(|error| error.to_string())?;
-    snapshot
-        .store(install_root.join(TRUST_SNAPSHOT_FILE))
-        .map_err(|error| error.to_string())?;
-    match fetch_https(&catalog_url, MAX_CATALOG_BYTES, |redirect| {
-        validate_registry_https_url(redirect.as_str()).map(|_| ())
-    }) {
-        Ok(catalog_bytes) => {
-            let catalog =
-                DiscoveryCatalog::from_bytes(&catalog_bytes).map_err(|error| error.to_string())?;
-            catalog
-                .store(install_root.join(CATALOG_FILE))
-                .map_err(|error| error.to_string())?;
-            serde_json::to_value(serde_json::json!({
-                "ok": true,
-                "catalog": catalog,
-                "trustLoaded": true,
-                "error": null,
-            }))
-            .map_err(|error| error.to_string())
-        }
-        Err(error) => {
-            let catalog = DiscoveryCatalog::load_from_install_root(install_root)
-                .map_err(|load_error| load_error.to_string())?;
-            serde_json::to_value(serde_json::json!({
-                "ok": true,
-                "catalog": catalog,
-                "trustLoaded": true,
-                "error": error,
-            }))
-            .map_err(|error| error.to_string())
-        }
+fn registry_view(
+    root: &Path,
+    cached: bool,
+    error: Option<String>,
+) -> Result<serde_json::Value, String> {
+    let catalog = DiscoveryCatalog::load_from_install_root(root).map_err(|e| e.to_string())?;
+    let saved_at = std::fs::metadata(root.join(CATALOG_FILE))
+        .and_then(|file| file.modified())
+        .ok()
+        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|elapsed| elapsed.as_secs());
+    Ok(serde_json::json!({
+        "ok": true,
+        "catalog": catalog.desktop_view(CatalogMetadata::load(root).as_ref()),
+        "trustLoaded": root.join(TRUST_SNAPSHOT_FILE).is_file(),
+        "cached": cached && root.join(CATALOG_FILE).is_file(),
+        "savedAt": saved_at,
+        "error": error,
+    }))
+}
+
+// Local snapshots have serde defaults for older profiles. An incomplete
+// network response must never turn into an empty registry or erase pins.
+fn require_snapshot_fields(bytes: &[u8], fields: &[&str]) -> Result<(), String> {
+    let doc: serde_json::Value = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
+    if doc.get("schemaVersion").is_none() || fields.iter().any(|field| doc.get(field).is_none()) {
+        return Err("Registry response is missing required fields.".into());
     }
+    Ok(())
+}
+
+fn refresh_registry_with(
+    root: &Path,
+    fetch: impl Fn(&str, u64) -> Result<Vec<u8>, String>,
+) -> Result<serde_json::Value, String> {
+    // Commit trust independently. An unavailable or malformed catalog must not
+    // prevent a revocation from taking effect, even for cached listings.
+    let refresh = || -> Result<(), String> {
+        let bytes = fetch(DEFAULT_TRUST_URL, MAX_TRUST_SNAPSHOT_BYTES)?;
+        require_snapshot_fields(&bytes, &["publishers", "revocations"])?;
+        TrustSnapshot::from_bytes(&bytes)
+            .and_then(|trust| trust.store(root.join(TRUST_SNAPSHOT_FILE)))
+            .map_err(|e| e.to_string())?;
+        let bytes = fetch(DEFAULT_CATALOG_URL, MAX_CATALOG_BYTES)?;
+        require_snapshot_fields(&bytes, &["plugins"])?;
+        let catalog = DiscoveryCatalog::from_bytes(&bytes).map_err(|e| e.to_string())?;
+        let mut ids = std::collections::BTreeSet::new();
+        let mut urls = std::collections::BTreeSet::new();
+        for listing in &catalog.plugins {
+            validate_artifact_url(&listing.artifact_url)?;
+            if listing.digest.is_none()
+                || !ids.insert(&listing.id)
+                || !urls.insert(&listing.artifact_url)
+            {
+                return Err(
+                    "Catalog entries require a digest, unique ID and unique release asset.".into(),
+                );
+            }
+        }
+        catalog
+            .store(root.join(CATALOG_FILE))
+            .map_err(|e| e.to_string())?;
+        // Optional enrichment can be missing on older mirrors. Exact matches
+        // from the previous snapshot remain useful when this fetch fails.
+        if let Ok(bytes) = fetch(DEFAULT_METADATA_URL, MAX_METADATA_BYTES) {
+            let _ = CatalogMetadata::store(root, &bytes);
+        }
+        Ok(())
+    };
+    let error = refresh().err();
+    registry_view(root, error.is_some(), error)
+}
+
+fn refresh_registry(install_root: &Path) -> Result<serde_json::Value, String> {
+    refresh_registry_with(install_root, |url, limit| {
+        let url = validate_registry_https_url(url)?;
+        fetch_https(&url, limit, |redirect| {
+            validate_registry_https_url(redirect.as_str()).map(|_| ())
+        })
+    })
 }
 
 #[tauri::command]
@@ -234,16 +278,7 @@ pub(super) async fn plugin_refresh_registry(
 
 #[tauri::command]
 pub(super) fn plugin_registry_catalog(app: tauri::AppHandle) -> Result<serde_json::Value, String> {
-    let install_root = plugins_root(&app)?;
-    let catalog = DiscoveryCatalog::load_from_install_root(&install_root)
-        .map_err(|error| error.to_string())?;
-    let trust_loaded = install_root.join(TRUST_SNAPSHOT_FILE).is_file();
-    serde_json::to_value(serde_json::json!({
-        "catalog": catalog,
-        "trustLoaded": trust_loaded,
-        "error": null,
-    }))
-    .map_err(|error| error.to_string())
+    registry_view(&plugins_root(&app)?, true, None)
 }
 
 #[tauri::command]
@@ -295,16 +330,12 @@ pub(super) async fn plugin_prepare_catalog_package(
             ArchiveLimits::default().max_compressed_bytes,
             validate_artifact_redirect_url,
         )?;
-        let policy = VerificationPolicy::from_install_root(&install_root, true)
-            .map_err(|error| error.to_string())?;
-        let verified = verify_archive_bytes(&bytes, ArchiveLimits::default(), &policy)
-            .map_err(|error| error.to_string())?;
-        advertised_digest_matches(listed.digest.as_deref(), &verified.digest)
-            .map_err(|error| error.to_string())?;
+        let review = listed
+            .review_download(&install_root, &bytes)
+            .map_err(|e| e.to_string())?;
         std::fs::create_dir_all(&install_root).map_err(|error| error.to_string())?;
         let archive = install_root.join(format!(".download-{}.daenaplugin", uuid::Uuid::new_v4()));
         std::fs::write(&archive, &bytes).map_err(|error| error.to_string())?;
-        let review = review_package(&verified, &policy.trust);
         serde_json::to_value(serde_json::json!({
             "archive": archive,
             "review": review,
@@ -329,7 +360,10 @@ pub(super) fn cleanup_registry_download(install_root: &Path, archive: &Path) {
     let Some(name) = archive.file_name().and_then(|value| value.to_str()) else {
         return;
     };
-    if name.starts_with(".download-") && archive.starts_with(install_root) {
+    if name.starts_with(".download-")
+        && name.ends_with(".daenaplugin")
+        && archive.parent() == Some(install_root)
+    {
         let _ = std::fs::remove_file(archive);
     }
 }
@@ -337,6 +371,75 @@ pub(super) fn cleanup_registry_download(install_root: &Path, archive: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn refresh_joins_exact_metadata_and_applies_revocations_even_if_discovery_fails() {
+        let root = std::env::temp_dir().join(format!("daena-refresh-{}", uuid::Uuid::new_v4()));
+        let digest = "a".repeat(64);
+        let listing = serde_json::json!({
+            "id":"org.test.demo","publisher":"org.test","name":"Demo","version":"1.0.0",
+            "digest":digest,"artifactUrl":"https://github.com/org/demo/releases/download/v1.0.0/app.daenaplugin"
+        });
+        let catalog = serde_json::json!({"schemaVersion":1,"plugins":[listing]});
+        let metadata = serde_json::json!({"schemaVersion":1,"generatedAt":100,"plugins":[{
+            "id":"org.test.demo","version":"1.0.0","digest":digest,"hostApi":">=1.0.0 <2.0.0",
+            "observedAt":100,"downloads":23,"downloadsAsOf":100,"releaseNotes":"New notes"
+        }]});
+        let refresh =
+            |trust: serde_json::Value, catalog: &serde_json::Value, details: &serde_json::Value| {
+                refresh_registry_with(&root, |url, _| {
+                    let value = match url {
+                        DEFAULT_TRUST_URL => &trust,
+                        DEFAULT_CATALOG_URL => catalog,
+                        DEFAULT_METADATA_URL if !details.is_null() => details,
+                        _ => return Err("offline".into()),
+                    };
+                    Ok(serde_json::to_vec(value).unwrap())
+                })
+                .unwrap()
+            };
+        let trust = serde_json::json!(TrustSnapshot::default());
+        let bare = refresh(trust.clone(), &catalog, &serde_json::Value::Null);
+        assert!(bare["error"].is_null());
+        assert!(bare["catalog"]["plugins"][0].get("downloads").is_none());
+        let mut wrong = metadata.clone();
+        wrong["plugins"][0]["digest"] = "b".repeat(64).into();
+        let unmatched = refresh(trust.clone(), &catalog, &wrong);
+        assert!(unmatched["catalog"]["plugins"][0]
+            .get("compatible")
+            .is_none());
+        let mut future = metadata.clone();
+        future["plugins"][0]["hostApi"] = ">=9.0.0".into();
+        assert_eq!(
+            refresh(trust.clone(), &catalog, &future)["catalog"]["plugins"][0]["compatible"],
+            false
+        );
+        let fresh = refresh(trust, &catalog, &metadata);
+        assert!(fresh["savedAt"].is_number());
+        assert_eq!(fresh["cached"], false);
+        let row = &fresh["catalog"]["plugins"][0];
+        assert_eq!(row["downloads"], 23);
+        assert_eq!(row["compatible"], true);
+        assert_eq!(row["releaseNotes"], "New notes");
+        // The persisted document still parses as a strict v1 catalog.
+        assert_eq!(
+            serde_json::json!(DiscoveryCatalog::load_from_install_root(&root).unwrap()),
+            catalog
+        );
+        let revoked = serde_json::json!({"schemaVersion":1,"publishers":{},"revocations":{"digests":[digest]}});
+        let stale = refresh(revoked, &serde_json::json!({"schemaVersion":1}), &metadata);
+        assert!(stale["error"].is_string());
+        assert_eq!(stale["cached"], true);
+        assert_eq!(stale["savedAt"], fresh["savedAt"]);
+        assert_eq!(stale["catalog"], fresh["catalog"]);
+        let bad_trust = refresh(serde_json::json!({}), &catalog, &metadata);
+        assert!(bad_trust["error"].is_string());
+        assert_eq!(bad_trust["catalog"], fresh["catalog"]);
+        assert!(TrustSnapshot::load(root.join(TRUST_SNAPSHOT_FILE))
+            .unwrap()
+            .digest_revoked(&digest));
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn registry_urls_must_be_https_public_hosts() {
@@ -380,6 +483,11 @@ mod tests {
         let keep = root.join("keep.daenaplugin");
         std::fs::write(&download, b"x").unwrap();
         std::fs::write(&keep, b"y").unwrap();
+        let nested = root.join("local/.download-other.daenaplugin");
+        std::fs::create_dir_all(nested.parent().unwrap()).unwrap();
+        std::fs::write(&nested, b"keep").unwrap();
+        cleanup_registry_download(&root, &nested);
+        assert!(nested.exists());
         cleanup_registry_download(&root, &download);
         cleanup_registry_download(&root, &keep);
         assert!(!download.exists());

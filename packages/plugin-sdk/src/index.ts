@@ -18,6 +18,12 @@ import type {
   AssetUploadBeginPayload,
   EntityPageRecord,
   EntityQueryPayload,
+  DraftChangePayload,
+  RecordCreatePayload,
+  RecordDeletePayload,
+  RecordListPayload,
+  RecordUpdatePayload,
+  RelationshipRecord,
 } from "./generated.js";
 import { CATALOG_ICON_IDS, TYPE_COLOR_PRESET_IDS } from "./generated.js";
 import { applyPluginAppearance, validateThemePack } from "./theme.js";
@@ -56,6 +62,26 @@ export interface BrowserPluginRpcTransportOptions {
   maxResponseBytes?: number;
 }
 
+/** The host supplies metadata. The collection schema defines the value. */
+export interface PluginRecord<T = unknown> {
+  moduleId: string;
+  collection: string;
+  id: string;
+  ownerEntityId?: string;
+  value: T;
+  createdAt: string;
+  updatedAt: string;
+  revision: string;
+}
+
+type RequestOptions = Pick<MutationOptions, "requestId">;
+
+export interface PluginDraft<T = unknown> {
+  id: string;
+  revision: string;
+  value: T;
+}
+
 export interface PluginRpcClient {
   call<T>(method: string, payload: unknown, requestId?: string): Promise<T>;
   bootstrap(): Promise<PluginBootstrap>;
@@ -66,6 +92,15 @@ export interface PluginRpcClient {
   createEntity(name: string, entityType?: string, options?: MutationOptions): Promise<EntityRecord>;
   updateEntity(id: string, name?: string, entityType?: string | null, options?: MutationOptions): Promise<EntityRecord>;
   deleteEntity(id: string, options?: MutationOptions): Promise<void>;
+  /** Requires the drafts@1 bootstrap feature. Recovery copies are local to this project and package. */
+  listDrafts<T = unknown>(): Promise<PluginDraft<T>[]>;
+  /** Use an empty revision to create, the returned revision to replace and null to discard. */
+  changeDraft<T>(input: DraftChangePayload & { value: T | null }): Promise<PluginDraft<T> | null>;
+  listRecords<T = unknown>(input: RecordListPayload): Promise<PluginRecord<T>[]>;
+  createRecord<T>(input: RecordCreatePayload & { value: T }, options?: RequestOptions): Promise<PluginRecord<T>>;
+  updateRecord<T>(input: RecordUpdatePayload & { value: T }, options?: RequestOptions): Promise<PluginRecord<T>>;
+  deleteRecord(input: RecordDeletePayload, options?: RequestOptions): Promise<void>;
+  listRelationships(entityId: string): Promise<RelationshipRecord[]>;
   publishEvent(name: string, version: number, payload: unknown): Promise<void>;
   subscribeEvent(name: string, version: number): Promise<void>;
   pollEvents<T = unknown>(name: string, version: number): Promise<T[]>;
@@ -392,6 +427,41 @@ function normalizeEntity(value: unknown): EntityRecord {
   };
 }
 
+function rowString(row: Record<string, unknown>, key: string, alias = key): string {
+  const field = row[key] ?? row[alias];
+  if (typeof field !== "string") throw rpcFailure("transport.protocol", `invalid broker row field: ${key}`);
+  return field;
+}
+
+function normalizeRecord<T>(row: unknown): PluginRecord<T> {
+  if (!isRecord(row) || !isRecord(row.value))
+    throw rpcFailure("transport.protocol", "broker returned an invalid plugin record");
+  const owner = row.ownerEntityId ?? row.owner_entity_id;
+  if (owner != null && typeof owner !== "string") throw rpcFailure("transport.protocol", "invalid record owner");
+  return {
+    moduleId: rowString(row, "moduleId", "module_id"),
+    collection: rowString(row, "collection"),
+    id: rowString(row, "id"),
+    ...(owner == null ? {} : { ownerEntityId: owner }),
+    value: row.value as T,
+    createdAt: rowString(row, "createdAt", "created_at"),
+    updatedAt: rowString(row, "updatedAt", "updated_at"),
+    revision: rowString(row, "revision"),
+  };
+}
+
+function normalizeRelationship(row: unknown): RelationshipRecord {
+  if (!isRecord(row)) throw rpcFailure("transport.protocol", "broker returned an invalid relationship");
+  return {
+    id: rowString(row, "id"),
+    sourceId: rowString(row, "sourceId", "source_id"),
+    targetId: rowString(row, "targetId", "target_id"),
+    relationshipType: rowString(row, "relationshipType", "relationship_type"),
+    metadata: rowString(row, "metadata"),
+    revision: rowString(row, "revision"),
+  };
+}
+
 function normalizeEntityPage(value: unknown): EntityPageRecord {
   if (
     !isRecord(value) ||
@@ -494,6 +564,8 @@ export function createPluginRpcClient(transport: PluginRpcTransport): PluginRpcC
     call: <T>(method: string, payload: unknown, requestId?: string) =>
       callTransport<T>(transport, method, payload, requestId),
     bootstrap: () => callTransport<PluginBootstrap>(transport, "plugin.bootstrap", {}),
+    listDrafts: () => callTransport(transport, "draft.list", {}),
+    changeDraft: (input) => callTransport(transport, "draft.change", input),
     listEntities: async (entityType?: string) =>
       (await callTransport<unknown[]>(transport, "entity.list", entityType ? { entityType } : {})).map(normalizeEntity),
     queryEntities: async (query: EntityQueryPayload = {}) =>
@@ -529,6 +601,17 @@ export function createPluginRpcClient(transport: PluginRpcTransport): PluginRpcC
         { id, expectedRevision: options?.expectedRevision },
         options?.requestId,
       ),
+    listRecords: async <T>(input: RecordListPayload) =>
+      (await callTransport<unknown[]>(transport, "record.list", input)).map(normalizeRecord<T>),
+    createRecord: async <T>(input: RecordCreatePayload & { value: T }, options?: RequestOptions) =>
+      normalizeRecord<T>(await callTransport(transport, "record.create", input, options?.requestId)),
+    updateRecord: async <T>(input: RecordUpdatePayload & { value: T }, options?: RequestOptions) =>
+      normalizeRecord<T>(await callTransport(transport, "record.update", input, options?.requestId)),
+    deleteRecord: async (input, options) => {
+      await callTransport(transport, "record.delete", input, options?.requestId);
+    },
+    listRelationships: async (entityId) =>
+      (await callTransport<unknown[]>(transport, "relationship.list", { entityId })).map(normalizeRelationship),
     publishEvent: (name, version, payload) =>
       callTransport<void>(transport, "event.publish", { type: qualified(name, version), payload }),
     subscribeEvent: (name, version) =>

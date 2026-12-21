@@ -87,8 +87,11 @@ The trusted shell continues to use privileged commands that are available only
 to the main webview. Plugin webviews receive no Tauri permissions
 (`src-tauri/capabilities/plugin.json` is an empty allow-list for `plugin:*`
 windows). They talk to the host over same-origin HTTP `POST /__rpc` on the
-application-controlled `plugin://` origin. The SDK client in
-`packages/plugin-sdk` is the only supported caller.
+application-controlled origin for their plugin. On Windows, WebView2 presents
+`plugin://<id>` as `https://plugin.<id>`. Both addresses refer to local plugin
+content. Navigation and broker requests must stay on the plugin's origin for
+the current platform. The SDK client in `packages/plugin-sdk` is the only
+supported caller.
 
 For embedded children, the host installs a focus listener before plugin code
 runs. Its same-origin `POST /__focus` carries a per-child token and a focus
@@ -130,8 +133,8 @@ session.
 ### 4. Capabilities and resource scopes
 
 Capabilities are host-defined identifiers with documented payload and resource
-scopes. A manifest requests capabilities; it does not grant them. Installation
-records the user's grants, and the Rust broker enforces them.
+scopes. A manifest requests capabilities. Enabling an extension records
+the user's grants for that project, and the Rust broker enforces them.
 
 The initial capability vocabulary is:
 
@@ -154,8 +157,8 @@ The initial capability vocabulary is:
 | `text.transfer`                      | Hand UTF-8 text too large for one event to the app in chunks. The app decides whether to save it.                       |
 | `search.query`                       | Query the core search service.                                                                                          |
 | `schema.overlay`                     | Contribute a project-owned schema overlay for the caller's namespaces.                                                  |
-| `record.read:self`                   | Read plugin-owned record collections in caller namespaces.                                                              |
-| `record.write:self`                  | Create, update, and delete plugin-owned records in caller namespaces.                                                   |
+| `record.read:self`                   | List the caller’s records and manage its local [recovery copies](#local-recovery-copies).                               |
+| `record.write:self`                  | Create, update and delete records in those collections.                                                                 |
 | `ai.text.generate`                   | Request brokered unstructured text inference. Does not imply data or network grants.                                    |
 | `ai.text.generate-structured`        | Request brokered structured text inference. Does not imply data or network grants.                                      |
 | `event.publish:<type>`               | Publish a declared event type.                                                                                          |
@@ -292,28 +295,35 @@ not accepted.
 
 The installer performs these steps before any code executes:
 
-1. Copy the package into a staging directory owned by Daena Archive.
+1. Read a local file or fetch a listed artifact within the compressed size limit.
 2. Enforce compressed/uncompressed size, file-count, and path-length limits.
 3. Reject absolute paths, `..`, duplicate normalized paths, symlinks, hard
    links, device files, and case-colliding paths.
 4. Validate the manifest and all referenced files and schemas.
 5. Calculate and record the package digest.
-6. Verify a signature when present and display publisher trust status.
-7. Resolve host API and plugin dependencies.
-8. Show requested capabilities and changes from the previously installed
-   version.
-9. Install atomically into an app-owned, versioned directory.
-10. Activate only after the project-specific enable action succeeds.
+6. Verify the signature and display publisher trust status. Catalog
+   downloads require a registered key and a matching package digest, ID,
+   publisher and version. Only local files can be unsigned.
+7. Check compatibility with the host API.
+8. Show the verified identity, trust status, package contents and requested
+   access in the [installation review](#12-user-experience-and-administration).
+9. Recheck the package against the approved review. Stage and install
+   atomically into an app-owned, versioned directory.
+10. Resolve dependencies and activate only after project-specific enablement
+    or update approval.
 
-The first release supports local packages signed or unsigned. Unsigned packages
-are clearly marked and require an explicit install confirmation. A future
-registry adds publisher verification and revocation, but the runtime does not
-depend on a marketplace.
+Local packages may be signed or unsigned. Unsigned packages require explicit
+confirmation. The host checks signatures against available publisher keys
+and revocations from the [registry snapshot](PLUGIN_REGISTRY.md).
+Local installation works without a registry connection.
 
-Installed packages are global to the application profile. Enablement,
-capability grants, data versions, and failure state are per project. Multiple
-versions may be retained for rollback, but exactly one version of a plugin is
-active in a project.
+Installed packages are global to the application profile. A project with
+no prior selection requires explicit enablement of installed code. Only
+bundled modules may default to enabled. Enablement, selected package version,
+capability grants, data versions and failure state are per project. Multiple
+versions may be retained for rollback. At most one version of a plugin is
+active in a project. Installing a newer archive does not migrate projects
+or switch an enabled project's selection on restart.
 
 Uninstall removes installed code only after no project actively uses that
 version. Plugin-owned project data is preserved by default and can be deleted
@@ -423,6 +433,30 @@ For example, the [Maps manifest](../../packages/modules/maps/manifest.json)
 sets `enabledForNewProjects` to `true` and keeps `enabledByDefault` at
 `false` so an older project without Maps stays that way.
 
+#### Local recovery copies
+
+Host API 1.2.0 adds the optional webview feature `drafts@1`. A sandboxed
+extension with `record.read:self` may keep unfinished edits on this device.
+This works after losing `record.write:self` so a denied save can be retried.
+Project mutations still require their usual write grants. The host checks
+the current session and grants on every call. A copy is accessible only
+with the grants held when it was written, except for `record.write:self`.
+
+The profile separates copies by project path and database epoch, extension
+ID and exact package digest. A different build, moved project or rebuilt
+database cannot resume the previous copy. Copies persist across webview
+teardown and restart. They are excluded from project checkpoints, backups
+and exports. Confirmed extension data deletion removes local copies for
+that project path and extension across builds.
+
+`draft.list` returns the accessible copies, newest first. `draft.change`
+creates, replaces or discards one copy with a revision check. Each scope
+holds up to eight copies with IDs of 1–128 UTF-8 bytes and JSON values up
+to 16 KiB each. Errors leave the previous copy intact. Acknowledgement
+means the local copy was replaced, without committing any project data.
+Views must surface failed writes. Shutdown never waits for extension code.
+See [author guidance](PLUGIN_SDK.md#recovering-unfinished-edits).
+
 ### 9. Data ownership, schemas, and migrations
 
 The core continues to own the database, entity graph, documents, relationships,
@@ -468,10 +502,12 @@ Migrations execute in one SQLite transaction after a host-owned backup is
 successfully created. The migration history records plugin ID, package digest,
 migration ID, from/to data versions, operation checksum, and timestamp.
 
-Disabling or uninstalling code does not delete plugin data. Export/import
-preserves unknown plugin namespaces, manifests needed to identify their owner,
-module state, grants, and migration history. Imported projects do not
-automatically install or execute missing plugins.
+Disabling or uninstalling code does not delete plugin data. Portable
+checkpoints preserve plugin IDs, namespaces, version selections, records,
+module state and migration history. [Checkpoint recovery](../storage/STORAGE.md)
+can preserve records even when the selected package is missing. Local
+permission grants do not travel with the checkpoint. Opening it never
+downloads missing code or substitutes a different installed release.
 
 ### 10. API and compatibility policy
 
@@ -493,9 +529,13 @@ remain available for at least one host major release, with diagnostics during
 development and packaging. Revision conflicts are typed broker failures rather
 than best-effort overwrites; request IDs are retained for retryable mutations.
 
-Stored data version is independent of package and host API versions. Downgrades
-are allowed only when the target package declares compatibility with the
-current stored data version; otherwise rollback requires restoring the backup.
+Stored data version is independent of package and host API versions. Desktop
+rollback requires a matching pre-upgrade backup, an unchanged stored data
+version and a retained package that supports that version without migration.
+It switches code and keeps only grants declared by the target. It never
+restores a whole-project snapshot over subsequent edits. If the data version
+changed, use [Extension backups](../storage/STORAGE.md#extension-backups)
+to recover the pre-upgrade project separately.
 
 ### 11. Concurrency and resource limits
 
@@ -520,22 +560,63 @@ could otherwise be duplicated.
 
 ### 12. User experience and administration
 
-The application provides a plugin administration surface showing:
+In **Project → Extensions**, **Install from file** is always available
+offline. **Installed** searches by name, publisher or ID and filters by
+project state and origin. Included extensions are managed by Daena. A
+profile installation can be enabled independently in each project.
 
-- installed and project-enabled plugins;
-- version, publisher, signature, and package digest;
-- compatibility and dependency state;
-- requested and granted capabilities with plain-language descriptions;
-- owned namespaces and provided/consumed services;
-- update capability changes and migration requirements;
-- runtime health, last failure, and retry action; and
-- disable, rollback, uninstall-code, and separately confirmed delete-data
-  actions.
+If a project selects an extension that is absent from this profile,
+**Missing extensions** shows its ID and required version. Install from
+a file offline or review a matching compatible release from the saved
+catalog. If another version is installed, the extension row explains
+which version is needed. Neither case changes the project's saved data.
 
-Capability changes on upgrade require renewed consent. Non-sensitive additive
-changes such as new views do not. A plugin cannot draw or phrase the host-owned
-permission dialog. Theme-pack selection lives in Settings Appearance; a plugin
-cannot draw or auto-apply that choice.
+Each extension’s switch controls the current project. Turning it on opens
+a permission review. Shared edits, reading project content and access to
+the extension’s own data appear in separate groups. Each permission can
+be selected individually and the counts update before you save.
+
+**Manage** shows requested and granted permissions, retained versions,
+signatures, package digests, dependencies, host API range, namespaces,
+services, events and migrations. Failures appear on the extension row.
+**Retry** is available after quarantine. Uninstalling a version preserves
+project data. The separate data deletion action requires a disabled
+extension and its exact ID, creates a backup and leaves code installed
+and disabled, including bundled extensions that normally start enabled.
+Find that backup under **Project → Data & recovery → Extension backups**,
+even if the extension has since been uninstalled.
+
+When removing a version, Daena identifies any other project still using
+it. Open that project and disable the extension first. If a recorded folder
+is missing after a move or deletion, **Forget locations and uninstall**
+removes the listed usage records for that version. Reconnect offline drives
+before deciding. Daena rechecks the locations when you confirm and stops
+if a project has returned or another project now uses the version.
+
+**Discover** uses the [registry catalog](PLUGIN_REGISTRY.md). The desktop
+and file flows share a Daena-owned review that defaults to **Cancel**.
+Cancel keeps the local file or discards the temporary download. The
+review uses the verified manifest even when a listing supplies a display
+name. A registered signing key identifies the publisher but cannot
+establish that the code is safe. For an unrecognized key the review
+explains that the signer cannot be confirmed. For local files this applies
+only to unregistered publishers. A registered publisher must sign with a
+matching key. See [verification rules](PLUGIN_REGISTRY.md#5-keys-and-revocation-use-the-host-snapshot-model).
+Unsigned files require
+**Install unsigned extension**. Invalid or revoked packages cannot proceed.
+A changed digest or trust status requires another review.
+
+The review explains isolation, access to unpublished information, and
+which writes can change shared project data or the extension’s own data.
+Data-only packages list their contributions. Theme packs become available
+at installation and apply only after selection in Appearance.
+
+**Updates** compares the enabled version with the newest locally installed
+candidate. Review added and removed permissions, available release notes,
+migrations and rollback limits before changing versions. Expanded grants
+require renewed consent. A plugin cannot draw or phrase these dialogs.
+See [upgrade and removal](PLUGIN_SDK.md#12-upgrade-rollback-and-removal)
+for version retention and recovery after migrations.
 
 ### 13. Theme packs
 
@@ -727,6 +808,7 @@ catalog. Its core entity and content methods include:
 entity.list  entity.query  entity.get  entity.create  entity.update  entity.delete
 document.list  document.save  entry.save
 field.read  field.list  field.set
+draft.list  draft.change
 relationship.list  relationship.create  relationship.delete
 asset.list  asset.register  asset.read.begin  asset.shared.read.begin  asset.shared.list
 asset.replace.begin  asset.replace.commit  asset.transfer.cancel
@@ -848,10 +930,10 @@ rule:
 - `schemas/fixtures/manifest/` holds the shared manifest fixtures indexed
   in `index.json`. Both validators must agree with the
   indexed `expected` outcomes, enforced by
-  `crates/daena-plugin-api/tests/fixture_battery.rs`, `npm run
-check:manifest-fixtures`, and the dual-validator conformance test
-  (`npm run test:plugin-conformance`, which also runs 42 broker checks and
-  lifecycle install/enable/upgrade/rollback/uninstall against the test host).
+  `crates/daena-plugin-api/tests/fixture_battery.rs`,
+  `deno task check:manifest-fixtures` and `deno task test:plugin-conformance`.
+  The latter also exercises project records, relationship reads and the
+  install, enable, upgrade, rollback and removal lifecycle in the test host.
 - Intentionally non-mutual rules (e.g. TS rejects duplicate capabilities and
   unknown migration-item keys; Rust rejects duplicate command exposure) remain
   outside the battery as non-contract-critical.

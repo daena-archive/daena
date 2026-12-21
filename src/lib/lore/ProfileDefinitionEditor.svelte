@@ -431,6 +431,7 @@ h4 {
 input,
 select,
 button {
+  --control-min-height: 32px;
   font: inherit;
   box-sizing: border-box;
   border: 1px solid var(--line-strong);

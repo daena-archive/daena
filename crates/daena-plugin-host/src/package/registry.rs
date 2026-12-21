@@ -1,6 +1,10 @@
-use super::{write_atomic_bytes, PackageError};
+use super::{
+    review_package, verify_archive_bytes, write_atomic_bytes, ArchiveLimits, PackageError,
+    PackageReview, TrustStatus, VerificationPolicy,
+};
 use crate::package::trust::CATALOG_FILE;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
@@ -17,6 +21,41 @@ pub struct CatalogPlugin {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub digest: Option<String>,
     pub artifact_url: String,
+}
+
+impl CatalogPlugin {
+    /// Registry downloads require a pinned signature even when the local file
+    /// workflow would allow explicit consent to an unsigned package.
+    pub fn review_download(
+        &self,
+        root: &Path,
+        bytes: &[u8],
+    ) -> Result<PackageReview, PackageError> {
+        let digest = self
+            .digest
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| PackageError("Catalog entry is missing a package digest.".into()))?;
+        let mut policy = VerificationPolicy::from_install_root(root, false)?;
+        policy.require_signature = true;
+        let verified = verify_archive_bytes(bytes, ArchiveLimits::default(), &policy)?;
+        let review = review_package(&verified, &policy.trust);
+        if review.trust_status != TrustStatus::TrustedPublisher {
+            return Err(PackageError(
+                "Refresh the registry to verify the publisher’s signing key.".into(),
+            ));
+        }
+        if self.id != review.plugin_id
+            || self.publisher != review.publisher
+            || self.version != review.version
+        {
+            return Err(PackageError(
+                "The downloaded package does not match the catalog listing.".into(),
+            ));
+        }
+        advertised_digest_matches(Some(digest), &review.digest)?;
+        Ok(review)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -123,4 +162,92 @@ pub fn advertised_digest_matches(
 
 fn is_hex_digest(value: &str) -> bool {
     value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+// Kept separate because older desktops reject additional catalog fields.
+pub const METADATA_FILE: &str = "catalog-metadata.json";
+pub const MAX_METADATA_BYTES: u64 = 4 * 1024 * 1024;
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CatalogMetadata {
+    schema_version: u32,
+    generated_at: u64,
+    plugins: Vec<ReleaseMetadata>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ReleaseMetadata {
+    id: String,
+    version: String,
+    digest: String,
+    host_api: String,
+    observed_at: u64,
+    downloads: Option<u64>,
+    downloads_as_of: Option<u64>,
+    release_notes: Option<String>,
+}
+
+impl CatalogMetadata {
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, PackageError> {
+        if bytes.len() as u64 > MAX_METADATA_BYTES {
+            return Err(PackageError("release metadata exceeds size limit".into()));
+        }
+        let metadata: Self = serde_json::from_slice(bytes)
+            .map_err(|error| PackageError(format!("invalid release metadata: {error}")))?;
+        if metadata.schema_version != 1 {
+            return Err(PackageError("unsupported release metadata schema".into()));
+        }
+        Ok(metadata)
+    }
+
+    pub fn load(root: &Path) -> Option<Self> {
+        let path = root.join(METADATA_FILE);
+        if fs::metadata(&path).ok()?.len() > MAX_METADATA_BYTES {
+            return None;
+        }
+        Self::from_bytes(&fs::read(path).ok()?).ok()
+    }
+
+    pub fn store(root: &Path, bytes: &[u8]) -> Result<(), PackageError> {
+        Self::from_bytes(bytes)?;
+        write_atomic_bytes(&root.join(METADATA_FILE), bytes)
+    }
+}
+
+impl DiscoveryCatalog {
+    /// Join only an exact release, including its digest, even across a Pages rollout.
+    pub fn desktop_view(&self, metadata: Option<&CatalogMetadata>) -> serde_json::Value {
+        let mut view = serde_json::json!(self);
+        let Some(metadata) = metadata else {
+            return view;
+        };
+        let by_id = metadata
+            .plugins
+            .iter()
+            .map(|m| (&m.id, m))
+            .collect::<BTreeMap<_, _>>();
+        for (i, entry) in self.plugins.iter().enumerate() {
+            let Some(details) = by_id.get(&entry.id) else {
+                continue;
+            };
+            if details.version != entry.version || Some(&details.digest) != entry.digest.as_ref() {
+                continue;
+            }
+            let row = &mut view["plugins"][i];
+            row["compatible"] =
+                super::host_api_compatible(&details.host_api, super::HOST_API_VERSION).into();
+            row["hostApi"] = details.host_api.clone().into();
+            row["observedAt"] = details.observed_at.into();
+            row["releaseNotes"] = details.release_notes.clone().into();
+            if let (Some(count), Some(at)) = (details.downloads, details.downloads_as_of) {
+                if count <= 9_007_199_254_740_991 {
+                    row["downloads"] = count.into();
+                    row["downloadsAsOf"] = at.into();
+                }
+            }
+        }
+        view
+    }
 }

@@ -18,7 +18,10 @@ use zip::ZipArchive;
 mod registry;
 mod trust;
 
-pub use registry::{advertised_digest_matches, CatalogPlugin, DiscoveryCatalog, MAX_CATALOG_BYTES};
+pub use registry::{
+    advertised_digest_matches, CatalogMetadata, CatalogPlugin, DiscoveryCatalog, MAX_CATALOG_BYTES,
+    MAX_METADATA_BYTES, METADATA_FILE,
+};
 pub use trust::{
     review_manifest, review_package, PackageReview, PublisherIdentity, PublisherKey,
     RevocationList, RevokedKey, RevokedPackage, TrustSnapshot, TrustStatus, CATALOG_FILE,
@@ -27,8 +30,8 @@ pub use trust::{
 
 const SIGNATURE_FILE: &str = "signature.json";
 /// Host API version packages are checked against. Minor bumps add surface
-/// (1.1.0: the `accent-text` theme token); see ADR 0007.
-const HOST_API_VERSION: &str = "1.1.0";
+/// (1.1.0 added accent-text and 1.2.0 adds optional webview recovery drafts).
+const HOST_API_VERSION: &str = "1.2.0";
 pub const MAX_PLUGIN_ICON_SVG_BYTES: usize = 32 * 1024;
 /// Package-owned text, indexed by normalized display language and source string.
 pub type PluginCatalogs = BTreeMap<String, BTreeMap<String, String>>;
@@ -179,6 +182,8 @@ pub struct InstalledVersion {
 
 #[derive(Debug, Clone, Default)]
 pub struct VerificationPolicy {
+    /// When installing from a desktop review, bind consent to the verified package and trust state.
+    pub reviewed: Option<PackageReview>,
     pub require_signature: bool,
     pub allow_unsigned: bool,
     pub trust: TrustSnapshot,
@@ -510,7 +515,7 @@ pub fn verify_archive_bytes(
         &manifest.publisher,
         &manifest.id,
         &manifest.version,
-        &policy.trust,
+        policy,
     )?;
     if !signed && !policy.allow_unsigned {
         return Err(PackageError(
@@ -520,14 +525,22 @@ pub fn verify_archive_bytes(
     if policy.require_signature && !signed {
         return Err(PackageError("package signature is required".into()));
     }
-    Ok(VerifiedPackage {
+    let verified = VerifiedPackage {
         translations: package_catalogs(&files)?,
         manifest,
         digest,
         signature,
         signed,
         files,
-    })
+    };
+    if let Some(reviewed) = &policy.reviewed {
+        if review_package(&verified, &policy.trust) != *reviewed {
+            return Err(PackageError(
+                "The package or publisher trust changed. Review it again before installing.".into(),
+            ));
+        }
+    }
+    Ok(verified)
 }
 
 fn verify_and_extract(
@@ -628,7 +641,7 @@ fn verify_installed(
         &manifest.publisher,
         &manifest.id,
         &manifest.version,
-        &policy.trust,
+        policy,
     )?;
     if !signed && !policy.allow_unsigned {
         return Err(PackageError(
@@ -964,8 +977,9 @@ fn verify_signature(
     publisher: &str,
     plugin_id: &str,
     version: &str,
-    trust: &TrustSnapshot,
+    policy: &VerificationPolicy,
 ) -> Result<bool, PackageError> {
+    let trust = &policy.trust;
     if trust.digest_revoked(digest) {
         return Err(PackageError("package digest is revoked".into()));
     }
@@ -998,13 +1012,17 @@ fn verify_signature(
     let key: [u8; 32] = key
         .try_into()
         .map_err(|_| PackageError("invalid Ed25519 public key length".into()))?;
-    if trust.pins_publishers() && !trust.key_is_pinned(publisher, signature) {
+    // A local file can have a valid signature without a registered identity.
+    // Pins for an unrelated publisher must not change its review or restart.
+    if !trust.key_is_pinned(publisher, signature) {
         if trust.pinned_identity(publisher).is_some() {
             return Err(PackageError(
                 "signature key is not trusted for publisher".into(),
             ));
         }
-        return Err(PackageError("publisher is not trusted".into()));
+        if policy.require_signature && trust.pins_publishers() {
+            return Err(PackageError("publisher is not trusted".into()));
+        }
     }
     let verifying = VerifyingKey::from_bytes(&key)
         .map_err(|e| PackageError(format!("invalid public key: {e}")))?;
@@ -1147,7 +1165,13 @@ pub fn plan_rollback(
         return Err(PackageError("rollback target is incompatible".into()));
     }
     let migrations = select_migrations(target, current_data_version)?;
-    if migrations.to != current_data_version {
+    let supported = target
+        .migrations
+        .iter()
+        .map(|step| step.to)
+        .max()
+        .unwrap_or(0);
+    if migrations.to != current_data_version || current_data_version > supported {
         return Err(PackageError(
             "rollback target cannot preserve stored data".into(),
         ));
@@ -1156,7 +1180,7 @@ pub fn plan_rollback(
         plugin_id: plugin_id.into(),
         from_version: active.version.clone(),
         to_version: previous.version.clone(),
-        requires_backup_restore: true,
+        requires_backup_restore: false,
     })
 }
 

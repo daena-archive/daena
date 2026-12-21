@@ -118,7 +118,7 @@ pub(super) async fn project_recover_portable_copy(
         super::broker::project_record_collections(&host)
     };
     tauri::async_runtime::spawn_blocking(move || {
-        ProjectStore::recover_portable_copy(std::path::Path::new(&path), &records)
+        ProjectStore::recover_portable_copy_with_scopes(std::path::Path::new(&path), &records)
             .map(|copy| copy.to_string_lossy().into_owned())
             .map_err(|e| e.to_string())
     })
@@ -171,6 +171,42 @@ pub(super) async fn project_git_status(
     .await
 }
 
+// Conflict review must be available when the checkout itself blocks export.
+#[tauri::command]
+pub(super) async fn project_git_review_conflict(
+    state: tauri::State<'_, SharedCore>,
+    path: String,
+) -> Result<daena_core::GitConflictReview, String> {
+    with_read_project(state, move |project| project.git_review_conflict(&path)).await
+}
+
+#[tauri::command]
+pub(super) async fn project_git_resolve_conflict(
+    state: tauri::State<'_, SharedCore>,
+    path: String,
+    token: String,
+    choice: daena_core::GitConflictChoice,
+) -> Result<(), String> {
+    with_core(state, move |core| {
+        core.project_mut(trusted_shell())?
+            .git_resolve_conflict(&path, &token, choice)
+    })
+    .await
+}
+
+#[tauri::command]
+pub(super) async fn project_git_finish_merge(
+    state: tauri::State<'_, SharedCore>,
+    token: String,
+    message: String,
+) -> Result<GitStatus, String> {
+    with_core(state, move |core| {
+        core.project(trusted_shell())?
+            .git_finish_merge(&token, &message)
+    })
+    .await
+}
+
 #[tauri::command]
 pub(super) async fn project_git_preflight(
     state: tauri::State<'_, SharedCore>,
@@ -205,19 +241,173 @@ pub(super) async fn project_git_init(
 #[tauri::command]
 pub(super) async fn project_git_log(
     state: tauri::State<'_, SharedCore>,
+    anchor: Option<String>,
+    offset: Option<u32>,
 ) -> Result<Vec<GitLogEntry>, String> {
-    with_read_project(state, daena_core::ProjectStore::git_log).await
+    with_read_project(state, move |project| {
+        project.git_log_page(anchor.as_deref(), offset.unwrap_or_default())
+    })
+    .await
+}
+
+static SNAPSHOT_READS: Mutex<BTreeMap<String, Arc<AtomicBool>>> = Mutex::new(BTreeMap::new());
+
+struct SnapshotJob(String);
+
+fn start_snapshot_job(request_id: String) -> Result<(SnapshotJob, Arc<AtomicBool>), String> {
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let job = {
+        let mut reads = SNAPSHOT_READS
+            .lock()
+            .map_err(|_| "snapshot jobs unavailable")?;
+        if reads.contains_key(&request_id) {
+            return Err("Duplicate snapshot request".into());
+        }
+        reads.insert(request_id.clone(), cancelled.clone());
+        SnapshotJob(request_id)
+    };
+    Ok((job, cancelled))
+}
+
+pub(super) fn cancel_snapshot_jobs() {
+    if let Ok(reads) = SNAPSHOT_READS.lock() {
+        for flag in reads.values() {
+            flag.store(true, Ordering::Relaxed);
+        }
+    }
+}
+
+impl Drop for SnapshotJob {
+    fn drop(&mut self) {
+        if let Ok(mut reads) = SNAPSHOT_READS.lock() {
+            reads.remove(&self.0);
+        }
+    }
+}
+
+#[tauri::command]
+pub(super) fn project_git_cancel_snapshot(request_id: String) {
+    if let Ok(reads) = SNAPSHOT_READS.lock() {
+        if let Some(cancelled) = reads.get(&request_id) {
+            cancelled.store(true, Ordering::Relaxed);
+        }
+    }
+}
+
+async fn with_snapshot_read<T: Send + 'static>(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, SharedCore>,
+    plugins: tauri::State<'_, SharedPluginHost>,
+    project_id: String,
+    request_id: String,
+    read: impl FnOnce(&ProjectStore, &daena_core::SnapshotRead<'_>) -> Result<T, CoreError>
+        + Send
+        + 'static,
+) -> Result<T, String> {
+    let cache = app
+        .path()
+        .app_cache_dir()
+        .map_err(|e| e.to_string())?
+        .join("snapshot-readers");
+    let (job, cancelled) = start_snapshot_job(request_id)?;
+    let records = {
+        let host = plugins
+            .lock()
+            .map_err(|_| "plugin host lock poisoned".to_owned())?;
+        super::broker::project_record_collections(&host)
+    };
+    with_read_project(state, move |project| {
+        let _job = job;
+        if project.info().is_none_or(|info| info.root != project_id) {
+            return Err(CoreError::Conflict("The active project changed.".into()));
+        }
+        read(
+            project,
+            &daena_core::SnapshotRead {
+                cache: &cache,
+                scopes: &records,
+                cancelled: &cancelled,
+            },
+        )
+    })
+    .await
+}
+
+#[tauri::command]
+pub(super) async fn project_git_open_snapshot(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, SharedCore>,
+    plugins: tauri::State<'_, SharedPluginHost>,
+    project_id: String,
+    request_id: String,
+    hash: String,
+) -> Result<daena_core::GitSnapshot, String> {
+    with_snapshot_read(
+        app,
+        state,
+        plugins,
+        project_id,
+        request_id,
+        move |project, job| project.git_open_snapshot(&hash, job),
+    )
+    .await
+}
+
+#[tauri::command]
+pub(super) async fn project_git_snapshot_map_asset(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, SharedCore>,
+    plugins: tauri::State<'_, SharedPluginHost>,
+    project_id: String,
+    request_id: String,
+    hash: String,
+    map_id: String,
+    asset_id: String,
+) -> Result<String, String> {
+    with_snapshot_read(
+        app,
+        state,
+        plugins,
+        project_id,
+        request_id,
+        move |project, job| project.git_snapshot_map_asset(&hash, &map_id, &asset_id, job),
+    )
+    .await
+}
+
+#[tauri::command]
+pub(super) async fn project_git_inspect_snapshot(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, SharedCore>,
+    plugins: tauri::State<'_, SharedPluginHost>,
+    project_id: String,
+    request_id: String,
+    hash: Option<String>,
+    paths: Vec<String>,
+) -> Result<Vec<String>, String> {
+    with_snapshot_read(
+        app,
+        state,
+        plugins,
+        project_id,
+        request_id,
+        move |project, job| project.git_inspect_snapshot(hash.as_deref(), &paths, job),
+    )
+    .await
 }
 
 #[tauri::command]
 pub(super) async fn project_git_commit(
+    app: tauri::AppHandle,
     state: tauri::State<'_, SharedCore>,
     message: String,
     paths: Option<Vec<String>>,
+    review_token: String,
 ) -> Result<GitStatus, String> {
     flush_project_checkpoint(state.clone(), "git commit").await?;
+    let dir = backup_dir(&app).ok();
     with_read_project(state, move |project| {
-        project.git_commit_after_checkpoint(message, paths)
+        project.git_commit_with_backup(message, paths, Some(&review_token), dir.as_deref())
     })
     .await
 }
@@ -338,16 +528,124 @@ pub(super) async fn project_git_remote_remove(
     .await
 }
 
+// Daena has one active project. Never queue a second transfer with a
+// confirmation that may be stale by the time the first transfer finishes.
+fn begin_remote_operation() -> Result<std::sync::MutexGuard<'static, ()>, CoreError> {
+    static REMOTE: Mutex<()> = Mutex::new(());
+    REMOTE.try_lock().map_err(|_| CoreError::Conflict("Another remote operation is running. Wait for it to finish, then review the destination again.".into()))
+}
+
+fn backup_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+    app.path()
+        .app_local_data_dir()
+        .map(|dir| dir.join("snapshot-backups"))
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub(super) async fn project_git_backup_status(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, SharedCore>,
+    project_id: String,
+) -> Result<daena_core::GitBackupStatus, String> {
+    let dir = backup_dir(&app)?;
+    with_read_project(state, move |project| {
+        if project.info().is_none_or(|info| info.root != project_id) {
+            return Err(CoreError::Conflict("The active project changed.".into()));
+        }
+        project.git_backup_status(&dir)
+    })
+    .await
+}
+
+#[tauri::command]
+pub(super) async fn project_git_set_automatic_backup(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, SharedCore>,
+    project_id: String,
+    destination: Option<daena_core::GitDestination>,
+) -> Result<daena_core::GitBackupStatus, String> {
+    let dir = backup_dir(&app)?;
+    with_read_project(state, move |project| {
+        if project.info().is_none_or(|info| info.root != project_id) {
+            return Err(CoreError::Conflict("The active project changed.".into()));
+        }
+        project.git_set_automatic_backup(&dir, destination)
+    })
+    .await
+}
+
+#[tauri::command]
+pub(super) async fn project_git_run_pending_backup(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, SharedCore>,
+    plugins: tauri::State<'_, SharedPluginHost>,
+    project_id: String,
+    request_id: String,
+) -> Result<daena_core::GitBackupStatus, String> {
+    let dir = backup_dir(&app)?;
+    with_snapshot_read(
+        app,
+        state,
+        plugins,
+        project_id,
+        request_id,
+        move |project, job| {
+            let _remote = begin_remote_operation()?;
+            project.git_run_pending_backup(&dir, job)
+        },
+    )
+    .await
+}
+
+#[tauri::command]
+pub(super) async fn project_git_backup_now(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, SharedCore>,
+    plugins: tauri::State<'_, SharedPluginHost>,
+    destination: daena_core::GitDestination,
+    request_id: String,
+) -> Result<String, String> {
+    let dir = backup_dir(&app)?;
+    with_snapshot_read(
+        app,
+        state,
+        plugins,
+        destination.project_root.clone(),
+        request_id,
+        move |project, job| {
+            let _remote = begin_remote_operation()?;
+            project.git_backup_manual(&dir, &destination, job)
+        },
+    )
+    .await
+}
+
+#[tauri::command]
+pub(super) async fn project_git_check_destination(
+    state: tauri::State<'_, SharedCore>,
+    destination: daena_core::GitDestination,
+    request_id: String,
+) -> Result<daena_core::GitDestinationState, String> {
+    let (job, cancelled) = start_snapshot_job(request_id)?;
+    with_read_project(state, move |project| {
+        let _job = job;
+        let _remote = begin_remote_operation()?;
+        project.git_check_destination_cancellable(&destination, &cancelled)
+    })
+    .await
+}
+
 #[tauri::command]
 pub(super) async fn project_git_push(
     state: tauri::State<'_, SharedCore>,
-    remote: String,
-    branch: Option<String>,
+    destination: daena_core::GitDestination,
     force_with_lease: bool,
 ) -> Result<GitStatus, String> {
     with_core(state, move |core| {
+        let _remote = begin_remote_operation()?;
         core.project(trusted_shell())?
-            .git_push(&remote, branch.as_deref(), force_with_lease)
+            .git_push(&destination, force_with_lease)
     })
     .await
 }
@@ -355,10 +653,12 @@ pub(super) async fn project_git_push(
 #[tauri::command]
 pub(super) async fn project_git_restore_from_upstream(
     state: tauri::State<'_, SharedCore>,
+    destination: daena_core::GitDestination,
 ) -> Result<GitResetResult, String> {
-    with_core(state, |core| {
+    with_core(state, move |core| {
+        let _remote = begin_remote_operation()?;
         core.project_mut(trusted_shell())?
-            .git_restore_from_upstream()
+            .git_restore_from_upstream(&destination)
     })
     .await
 }
@@ -1463,6 +1763,25 @@ pub(super) async fn project_recovery_backup(
     with_core(state, move |core| {
         core.project_mut(trusted_shell())?
             .recovery_backup_to(directory)
+    })
+    .await
+}
+
+#[tauri::command]
+pub(super) async fn project_plugin_backups(
+    state: tauri::State<'_, SharedCore>,
+) -> Result<Vec<daena_core::PluginBackup>, String> {
+    with_read_project(state, ProjectStore::plugin_backups).await
+}
+
+#[tauri::command]
+pub(super) async fn project_restore_plugin_backup_copy(
+    state: tauri::State<'_, SharedCore>,
+    backup_id: String,
+) -> Result<String, String> {
+    with_core(state, move |core| {
+        core.project(trusted_shell())?
+            .restore_plugin_backup_copy(&backup_id)
     })
     .await
 }

@@ -431,6 +431,7 @@ button {
 select,
 button,
 input[type="number"] {
+  --control-min-height: 32px;
   padding: 7px 9px;
   background: var(--surface);
   border: 1px solid var(--theme-neutral-border, #cdd7d2);

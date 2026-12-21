@@ -102,8 +102,9 @@ label {
 input,
 select,
 button {
+  --control-min-height: 32px;
   min-width: 0;
-  min-height: 32px;
+  min-height: var(--control-min-height);
   padding: 0 8px;
   border: 1px solid var(--line-strong);
   background: var(--surface);

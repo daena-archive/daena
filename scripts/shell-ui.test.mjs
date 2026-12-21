@@ -55,6 +55,14 @@ for (const component of ["AppSidebar", "GlobalToolbar", "LocationView", "QuickOp
 }
 
 const locationView = components.get("src/lib/location/LocationView.svelte");
+const filters = locationView.slice(
+  locationView.indexOf('class="filter-popover"'),
+  locationView.indexOf("{#snippet collectionItems()"),
+);
+const choices = filters.match(/<input\b[^>]*type="(?:radio|checkbox)"[^>]*>/g);
+assert.equal(choices.length, 5);
+for (const input of choices) assert.match(input, /class="choice-input"/);
+assert.doesNotMatch(locationView, /\.collection-search\s+input\s*\{/, "search styles must exclude filter choices");
 assert.match(locationView, /WikiView\s+refreshEpoch=\{loc.collectionRefreshEpoch\}/);
 assert.match(locationView, /projectionSandboxOpen\("lore"\)\s*\?\s*loc.collectionRefreshEpoch/);
 assert.equal(locationView.match(/@render mapCreationOptions\(\)/g)?.length, 2);

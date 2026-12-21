@@ -3488,15 +3488,23 @@ onMount(() => {
     {#if conflict}
       <p class="error" role="alert">
         {$ui("This map changed elsewhere. Export a recovery copy of your draft, keep editing or reload the saved map.")}
-        <button type="button" disabled={busy} onclick={() => void reloadSavedMap()}>{$ui("Reload saved map")}</button>
-        <button type="button" onclick={() => void exportDraft()}>{$ui("Export draft")}</button>
-        <button type="button" onclick={() => applyEditorEvent({ type: "keep-editing" })}>{$ui("Keep editing")}</button>
+        <span class="recovery-actions">
+          <button type="button" class="quiet-button" disabled={busy} onclick={() => void reloadSavedMap()}
+            >{$ui("Reload saved map")}</button>
+          <button type="button" class="quiet-button" onclick={() => void exportDraft()}>{$ui("Export draft")}</button>
+          <button type="button" class="quiet-button" onclick={() => applyEditorEvent({ type: "keep-editing" })}
+            >{$ui("Keep editing")}</button>
+        </span>
       </p>
     {/if}
     {#if diagnostic && (!conflict || editorState.status === "error")}
       <p class="error" role="alert" data-code={diagnosticCode}>
         {$nativeErrorText(diagnostic)}
-        {#if loadFailed}<button type="button" onclick={() => void load()}>{$ui("Retry opening map")}</button>{/if}
+        {#if loadFailed}
+          <span class="recovery-actions">
+            <button type="button" class="primary-button" onclick={() => void load()}>{$ui("Retry opening map")}</button>
+          </span>
+        {/if}
       </p>
     {/if}
     {#if pinsFailed && !loadFailed}
@@ -6047,6 +6055,7 @@ onMount(() => {
 .detail-grid input[type="number"],
 .detail-grid input[type="text"],
 .detail-grid select {
+  --control-min-height: 30px;
   width: 100%;
   padding: 7px 8px;
   border: 1px solid var(--line, #e4e1d8);
@@ -6144,6 +6153,7 @@ onMount(() => {
 }
 .event-control select,
 .event-control input {
+  --control-min-height: 30px;
   width: 100%;
   padding: 7px 8px;
   border: 1px solid var(--line, #e4e1d8);
@@ -6209,6 +6219,7 @@ onMount(() => {
 }
 .field input,
 .field select {
+  --control-min-height: 32px;
   width: 100%;
   padding: 8px 9px;
   border: 1px solid var(--line, #e4e1d8);
@@ -6353,6 +6364,7 @@ onMount(() => {
 }
 .drawing-bar input,
 .drawing-bar select {
+  --control-min-height: 28px;
   width: 150px;
   padding: 5px 7px;
   font: inherit;
@@ -6500,6 +6512,12 @@ onMount(() => {
 }
 .navigation-notice button:hover {
   border-color: var(--accent);
+}
+.recovery-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
 }
 .hint,
 .error {

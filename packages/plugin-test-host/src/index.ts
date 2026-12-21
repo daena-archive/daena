@@ -3,11 +3,15 @@ import {
   assertValidPluginManifest,
   BUILTIN_THEME_TOKENS,
   createPluginRpcClient,
+  type DraftChangePayload,
+  type PluginDraft,
   type EntityRecord,
   type PluginManifest,
   type PluginRpcClient,
   type PluginRpcError,
   type PluginRpcTransport,
+  type RecordListPayload,
+  type CommandSchema,
 } from "@daena-archive/plugin-sdk";
 
 export interface FakePluginHostOptions {
@@ -29,6 +33,33 @@ function failure(code: string, message: string, retryable = false, details?: unk
   return { code, message, retryable, details };
 }
 
+interface ProjectRow {
+  module_id: string;
+  collection: string;
+  id: string;
+  value: Record<string, unknown>;
+  created_at: string;
+  updated_at: string;
+  revision: string;
+}
+
+function validateRecordValue(schema: CommandSchema, value: unknown): asserts value is Record<string, unknown> {
+  if (!value || typeof value !== "object" || Array.isArray(value))
+    throw failure("record.invalid", "record value must be an object");
+  for (const key of schema.required ?? []) {
+    if (!Object.hasOwn(value, key)) throw failure("record.invalid", `missing record field: ${key}`);
+  }
+  for (const [key, field] of Object.entries(value)) {
+    const properties = schema.properties ?? {};
+    if (!Object.hasOwn(properties, key)) {
+      if (schema.additionalProperties === false) throw failure("record.invalid", `unknown record field: ${key}`);
+      continue;
+    }
+    const kind = Array.isArray(field) ? "array" : field === null ? "null" : typeof field;
+    if (kind !== properties[key].type) throw failure("record.invalid", `wrong type for record field: ${key}`);
+  }
+}
+
 /**
  * A deterministic broker double. It deliberately exposes no host filesystem,
  * Tauri object, or caller-selected plugin identity.
@@ -40,6 +71,7 @@ export class FakePluginHost implements PluginRpcTransport {
   readonly calls: Array<{ method: string; payload: unknown; requestId?: string }> = [];
   private readonly grants: Set<string>;
   private readonly entities = new Map<string, EntityRecord>();
+  private readonly records = new Map<string, ProjectRow>();
   private readonly relationships = new Map<
     string,
     {
@@ -51,7 +83,8 @@ export class FakePluginHost implements PluginRpcTransport {
       revision: string;
     }
   >();
-  private readonly committedRequests = new Map<string, { method: string; result: unknown }>();
+  private readonly committedRequests = new Map<string, { method: string; result: unknown; payload?: string }>();
+  private readonly drafts = new Map<string, PluginDraft>();
   private readonly queues = new Map<string, unknown[]>();
   private readonly subscriptions = new Set<string>();
   private readonly services = new Map<string, ServiceHandler>();
@@ -125,6 +158,8 @@ export class FakePluginHost implements PluginRpcTransport {
     const replay = requestId ? this.committedRequests.get(requestId) : undefined;
     if (replay) {
       if (replay.method !== method) throw failure("request-id-reuse", "request ID was already used for another method");
+      if (replay.payload !== undefined && replay.payload !== JSON.stringify(payload))
+        throw failure("request-id-reuse", "retry the same record change or choose a new request ID");
       return structuredClone(replay.result);
     }
     try {
@@ -155,6 +190,29 @@ export class FakePluginHost implements PluginRpcTransport {
           case "entity.delete":
             this.require("entity.delete");
             return this.remove(payload);
+          case "draft.list":
+            this.require("record.read:self");
+            return structuredClone([...this.drafts.values()].reverse());
+          case "draft.change": {
+            this.require("record.read:self");
+            const { id, value, expectedRevision } = payload as DraftChangePayload;
+            const draft = this.drafts.get(id);
+            if ((draft?.revision ?? "") !== expectedRevision || (!draft && value === null))
+              throw failure("revision-conflict", "recovery copy changed");
+            const bytes = (text: string) => new TextEncoder().encode(text).length;
+            if (!id || bytes(id) > 128 || bytes(JSON.stringify(value)) > 16384 || (!draft && this.drafts.size >= 8))
+              throw failure("payload.invalid", "draft recovery limits exceeded");
+            this.drafts.delete(id);
+            if (value === null) return null;
+            const row = { id, value: structuredClone(value), revision: String(this.nextRevision++) };
+            this.drafts.set(id, row);
+            return structuredClone(row);
+          }
+          case "record.list":
+          case "record.create":
+          case "record.update":
+          case "record.delete":
+            return this.projectRecord(method, payload);
           case "relationship.list":
             this.require("relationship.read");
             return this.listRelationships(payload);
@@ -204,12 +262,19 @@ export class FakePluginHost implements PluginRpcTransport {
           "entity.create",
           "entity.update",
           "entity.delete",
+          "record.create",
+          "record.update",
+          "record.delete",
           "relationship.create",
           "relationship.update",
           "relationship.delete",
         ].includes(method)
       ) {
-        this.committedRequests.set(requestId, { method, result: structuredClone(result) });
+        this.committedRequests.set(requestId, {
+          method,
+          result: structuredClone(result),
+          payload: method.startsWith("record.") ? JSON.stringify(payload) : undefined,
+        });
       }
       return result;
     } catch (error) {
@@ -227,7 +292,7 @@ export class FakePluginHost implements PluginRpcTransport {
       version: this.manifest.version,
       hostApi: this.manifest.hostApi,
       grantedCapabilities: [...this.grants].sort(),
-      optionalFeatures: [APPEARANCE_FEATURE],
+      optionalFeatures: [APPEARANCE_FEATURE, "drafts@1"],
       appearance: {
         preference: "system" as const,
         resolved: "light" as const,
@@ -435,6 +500,67 @@ export class FakePluginHost implements PluginRpcTransport {
     const prefix = type.slice(0, colon);
     const dependency = this.manifest.dependencies?.[prefix];
     return Boolean(dependency && dependency.required);
+  }
+
+  private projectRecord(method: string, payload: unknown) {
+    const capability = method === "record.list" ? "record.read:self" : "record.write:self";
+    if (!this.grants.has(capability) || !this.manifest.capabilities.includes(capability))
+      throw failure("capability.denied", `capability is not granted: ${capability}`);
+    const input = payload as RecordListPayload & { id?: string; expectedRevision?: string; value?: unknown };
+    const collection = this.manifest.records?.find((item) => item.id === input?.collection);
+    if (!collection) throw failure("record.undeclared", "record collection is not declared by the manifest");
+    if (collection.ownerScope !== "project")
+      throw failure("unsupported", "FakePluginHost supports only project-scoped records");
+    if (input.ownerEntityId != null) throw failure("payload.invalid", "omit ownerEntityId for project records");
+    if (method === "record.list") {
+      const { offset = 0, limit = 50, status, tag } = input;
+      if (input.query || (input.sort && input.sort !== "name"))
+        throw failure("unsupported", "Use the desktop host for record search and custom ordering");
+      const start = Math.max(0, offset ?? 0);
+      const rows = [...this.records.values()]
+        .filter(
+          (row) =>
+            row.collection === collection.id &&
+            (!status || row.value.status === status) &&
+            (!tag || (Array.isArray(row.value.tags) && row.value.tags.includes(tag))),
+        )
+        .sort(
+          (a, b) =>
+            String(a.value.name ?? "").localeCompare(String(b.value.name ?? ""), "en", { sensitivity: "base" }) ||
+            a.id.localeCompare(b.id),
+        );
+      return structuredClone(rows.slice(start, start + Math.max(1, Math.min(100, limit ?? 50))));
+    }
+    const id = input.id ?? (method === "record.create" ? crypto.randomUUID() : "");
+    if (!/^[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}$/i.test(id))
+      throw failure("payload.invalid", "record id must be a UUID");
+    const existing = this.records.get(id);
+    if (method === "record.create") {
+      if (existing) throw failure("record.conflict", "record already exists");
+    } else {
+      if (existing?.collection !== collection.id) throw failure("record.missing", "record not found");
+      if (!input.expectedRevision) throw failure("revision-required", "expectedRevision is required");
+      if (input.expectedRevision !== existing.revision) throw failure("revision-conflict", "record has changed");
+      if (method === "record.delete") {
+        this.records.delete(id);
+        return null;
+      }
+    }
+    validateRecordValue(collection.schema, input.value);
+    if (new TextEncoder().encode(JSON.stringify(input.value)).length > 64 * 1024)
+      throw failure("record.invalid", "module record exceeds 64 KiB");
+    const now = new Date().toISOString();
+    const row = {
+      module_id: this.manifest.id,
+      collection: collection.id,
+      id,
+      value: structuredClone(input.value),
+      created_at: existing?.created_at ?? now,
+      updated_at: now,
+      revision: this.revision(),
+    };
+    this.records.set(id, row);
+    return structuredClone(row);
   }
 
   private relationshipConstraints(relationshipType: string) {
@@ -745,6 +871,7 @@ export interface PluginLifecycleSnapshot {
 
 /** In-memory lifecycle host for end-to-end author-tool tests. */
 export class FakePluginLifecycleHost {
+  private readonly upgrades = new Map<string, Map<string, string>>();
   private readonly versions = new Map<string, Map<string, PluginManifest>>();
   private readonly selected = new Map<string, string>();
   private readonly enabled = new Set<string>();
@@ -756,7 +883,6 @@ export class FakePluginLifecycleHost {
     if (versions.has(manifest.version)) throw new Error("plugin version is already installed");
     versions.set(manifest.version, structuredClone(manifest));
     this.versions.set(manifest.id, versions);
-    this.data.add(manifest.id);
     if (!this.selected.has(manifest.id)) this.selected.set(manifest.id, manifest.version);
   }
 
@@ -764,6 +890,7 @@ export class FakePluginLifecycleHost {
     const versions = this.requireVersions(pluginId);
     if (!this.selected.has(pluginId)) this.selected.set(pluginId, [...versions.keys()].sort(compareVersions).at(-1)!);
     this.enabled.add(pluginId);
+    this.data.add(pluginId);
   }
 
   disable(pluginId: string): void {
@@ -775,6 +902,11 @@ export class FakePluginLifecycleHost {
     const versions = this.requireVersions(pluginId);
     if (!versions.has(version)) throw new Error("target plugin version is not installed");
     if (!this.enabled.has(pluginId)) throw new Error("plugin must be enabled before upgrade");
+    const previous = this.selected.get(pluginId)!;
+    if (previous === version) throw new Error("target plugin version is already selected");
+    const history = this.upgrades.get(pluginId) ?? new Map<string, string>();
+    history.set(version, previous);
+    this.upgrades.set(pluginId, history);
     this.selected.set(pluginId, version);
   }
 
@@ -782,6 +914,10 @@ export class FakePluginLifecycleHost {
     const versions = this.requireVersions(pluginId);
     if (!versions.has(version)) throw new Error("rollback target is not installed");
     if (!this.enabled.has(pluginId)) throw new Error("plugin must be enabled before rollback");
+    const current = this.selected.get(pluginId)!;
+    if (this.upgrades.get(pluginId)?.get(current) !== version) throw new Error("no matching pre-upgrade backup");
+    const dataVersion = (v: string) => versions.get(v)!.migrations.at(-1)?.to ?? 0;
+    if (dataVersion(current) !== dataVersion(version)) throw new Error("restore the pre-upgrade backup separately");
     this.selected.set(pluginId, version);
   }
 
@@ -790,6 +926,7 @@ export class FakePluginLifecycleHost {
     if (this.selected.get(pluginId) === version && this.enabled.has(pluginId))
       throw new Error("cannot uninstall the selected enabled version");
     if (!versions.delete(version)) throw new Error("plugin version is not installed");
+    if (this.selected.get(pluginId) === version) this.selected.delete(pluginId);
     if (versions.size === 0) {
       this.versions.delete(pluginId);
       this.selected.delete(pluginId);
@@ -801,6 +938,7 @@ export class FakePluginLifecycleHost {
     this.requireVersions(pluginId);
     if (this.enabled.has(pluginId)) throw new Error("disable plugin before deleting project data");
     this.data.delete(pluginId);
+    this.upgrades.delete(pluginId);
   }
 
   snapshot(pluginId: string): PluginLifecycleSnapshot {

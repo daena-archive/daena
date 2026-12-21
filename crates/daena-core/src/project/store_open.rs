@@ -29,7 +29,7 @@ impl ProjectStore {
             suppress_sync: Cell::new(true),
             _session_lock: None,
             export_worker: None,
-            project_record_collections: std::collections::BTreeSet::new(),
+            project_record_collections: crate::RecordScopes::default(),
         })
     }
 
@@ -72,12 +72,16 @@ impl ProjectStore {
         path: impl AsRef<Path>,
         project_records: &[(String, String)],
     ) -> Result<Self, CoreError> {
-        Self::open_directory_with_modules(path, project_records, &[])
+        Self::open_directory_with_modules(
+            path,
+            crate::RecordScopes::from_project_records(project_records),
+            &[],
+        )
     }
 
     pub(crate) fn open_directory_with_modules(
         path: impl AsRef<Path>,
-        project_records: &[(String, String)],
+        project_records: crate::RecordScopes,
         new_project_modules: &[(&str, bool)],
     ) -> Result<Self, CoreError> {
         let root = path.as_ref();
@@ -182,7 +186,6 @@ impl ProjectStore {
             std::fs::write(&gitignore, gitignore_content)
                 .map_err(|error| CoreError::NotFound(error.to_string()))?;
         }
-        let project_records = project_records.iter().cloned().collect();
         if index_path.is_file() {
             let mut store = Self::open_database(
                 &index_path,
@@ -338,7 +341,7 @@ impl ProjectStore {
             suppress_sync: Cell::new(false),
             _session_lock: session_lock,
             export_worker: None,
-            project_record_collections: std::collections::BTreeSet::new(),
+            project_record_collections: crate::RecordScopes::default(),
         };
         if !existing_database {
             store.initialize(true)?;
@@ -675,7 +678,7 @@ impl ProjectStore {
             ));
         }
         let canonical = crate::storage::FilesystemRepository::open(&root)?
-            .scan_with_project_records(&self.project_record_collections)?;
+            .scan_with_record_scopes(&self.project_record_collections)?;
         let payload = serde_json::to_string(&canonical.snapshot)
             .map_err(|error| CoreError::Serialization(error.to_string()))?;
         let next_path = root.join(".daena/index.sqlite.next");

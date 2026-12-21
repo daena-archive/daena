@@ -89,6 +89,12 @@ jobs:
             suffix: macos-aarch64
             archive: zip
 
+          - label: Linux x86_64
+            runner: ubuntu-22.04
+            bundle: appimage
+            suffix: linux-x86_64
+            archive: tar.gz
+
     runs-on: ${{ matrix.runner }}
 
     steps:
@@ -109,6 +115,15 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: ". -> target"
+
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev \
+            libxdo-dev libssl-dev libdbus-1-dev pkg-config \
+            libfuse2 patchelf xdg-utils
 
       - name: Install frontend dependencies
         shell: bash
@@ -180,6 +195,26 @@ jobs:
             /usr/bin/zip -9 "../dist/$asset" ./*
           )
 
+      - name: Package Linux release
+        if: runner.os == 'Linux'
+        shell: bash
+        env:
+          TAG: ${{ needs.prepare.outputs.tag }}
+          SUFFIX: ${{ matrix.suffix }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          images=(target/release/bundle/appimage/*.AppImage)
+          if [[ ${#images[@]} -ne 1 || ! -s "${images[0]}" ]]; then
+            echo "::error::Expected one non-empty AppImage."
+            exit 1
+          fi
+
+          mkdir -p package dist
+          install -m 755 "${images[0]}" package/Daena.AppImage
+          cp LICENSE package/
+          tar -czf "dist/daena-${TAG}-${SUFFIX}.tar.gz" -C package .
+
       - name: Upload packaged release
         uses: actions/upload-artifact@v4
         with:
@@ -214,21 +249,24 @@ jobs:
 
       - name: Verify release payload
         shell: bash
+        env:
+          TAG: ${{ needs.prepare.outputs.tag }}
         run: |
           set -euo pipefail
 
-          expected=2
-          actual="$(find release-files -maxdepth 1 -type f | wc -l)"
-
-          if [[ "$actual" -eq 0 ]]; then
-            echo "::error::No release files found."
-            find release-files -maxdepth 1 -type f -print
+          expected=(windows-x86_64.zip macos-aarch64.zip linux-x86_64.tar.gz)
+          for suffix in "${expected[@]}"; do
+            asset="release-files/daena-${TAG}-${suffix}"
+            if [[ ! -s "$asset" ]]; then
+              echo "::error::Missing or empty release archive: $asset"
+              exit 1
+            fi
+          done
+          files=(release-files/*)
+          if [[ ${#files[@]} -ne ${#expected[@]} ]]; then
+            echo "::error::Unexpected release files found."
+            printf '%s\n' "${files[@]}"
             exit 1
-          fi
-
-          if [[ "$actual" -ne "$expected" ]]; then
-            echo "::warning::Expected $expected release files, found $actual."
-            find release-files -maxdepth 1 -type f -print
           fi
 
       - name: Generate release notes and SHA-256 checksums
@@ -257,6 +295,10 @@ jobs:
           **Windows**
 
           Windows may display a **Microsoft Defender SmartScreen** warning because the application is not yet code-signed. Click **More info**, then **Run anyway** to launch Daena Archive.
+
+          **Linux x86_64**
+
+          Extract the archive ending in `-linux-x86_64.tar.gz`. Open a terminal in the extracted folder and run `./Daena.AppImage`. If you get a permission error, run `chmod +x Daena.AppImage` and try again.
           EOF
 
       - name: Publish release atomically

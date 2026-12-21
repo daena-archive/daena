@@ -492,6 +492,7 @@ label {
 }
 input,
 select {
+  --control-min-height: 32px;
   width: 100%;
   box-sizing: border-box;
   padding: 7px 8px;

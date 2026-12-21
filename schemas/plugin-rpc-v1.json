@@ -442,6 +442,31 @@
       ],
       "type": "object"
     },
+    "DraftChangePayload": {
+      "additionalProperties": false,
+      "properties": {
+        "expectedRevision": {
+          "description": "Empty only when creating a new recovery copy.",
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "value": {
+          "description": "JSON null discards the matching revision."
+        }
+      },
+      "required": [
+        "expectedRevision",
+        "id",
+        "value"
+      ],
+      "type": "object"
+    },
+    "DraftListPayload": {
+      "additionalProperties": false,
+      "type": "object"
+    },
     "EntityCreateDocument": {
       "additionalProperties": false,
       "properties": {
@@ -2076,6 +2101,38 @@
           "if": {
             "properties": {
               "method": {
+                "const": "draft.list"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "payload": {
+                "$ref": "#/$defs/DraftListPayload"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "method": {
+                "const": "draft.change"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "payload": {
+                "$ref": "#/$defs/DraftChangePayload"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "method": {
                 "const": "record.list"
               }
             }
@@ -2985,6 +3042,8 @@
             "field.read",
             "field.list",
             "field.set",
+            "draft.list",
+            "draft.change",
             "record.list",
             "record.create",
             "record.update",
@@ -3269,6 +3328,19 @@
         "entityId",
         "expectedRevision"
       ]
+    },
+    "draft.change": {
+      "payload": "DraftChangePayload",
+      "requestId": "envelope",
+      "requiredPayload": [
+        "expectedRevision",
+        "id",
+        "value"
+      ]
+    },
+    "draft.list": {
+      "payload": "DraftListPayload",
+      "requestId": "envelope"
     },
     "entity.create": {
       "expectedRevision": false,

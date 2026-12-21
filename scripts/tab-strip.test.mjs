@@ -39,7 +39,7 @@ Object.assign(globalThis, { window, document });
 for (const key of Object.getOwnPropertyNames(window)) {
   if (!(key in globalThis)) Object.defineProperty(globalThis, key, { configurable: true, get: () => window[key] });
 }
-const { mount, unmount, flushSync, tick, TabStrip, SplitStrips, TAB_GROUP_LIMIT } = await import(
+const { mount, unmount, flushSync, tick, AppSidebar, TabStrip, SplitStrips, TAB_GROUP_LIMIT } = await import(
   pathToFileURL(resolve(outDir, "strip.js")).href
 );
 const calls = [];
@@ -221,5 +221,42 @@ for (const folded of [true, false]) {
 flushSync(() => buttons()[0].click());
 assert.deepEqual(split.status(), { active: 0, owner: 0 }, "activation without pointerdown claims its group");
 await unmount(split);
+
+// The two administration destinations share the rail's pointer and keyboard menu.
+for (const ready of [true, false]) {
+  const sidebar = mount(AppSidebar, {
+    target: document.body,
+    props: {
+      ready,
+      collapsed: true,
+      workspaces: [],
+      tools: [],
+      recentProjects: [],
+      onOpenProjectCenter: record("Project"),
+      onOpenSettings: record("Settings"),
+    },
+  });
+  flushSync();
+  for (const title of ready ? ["Project", "Settings"] : ["Settings"]) {
+    const button = document.querySelector('button[title="' + title + '"]');
+    const context = new window.MouseEvent("contextmenu", { bubbles: true, cancelable: true, button: 2 });
+    flushSync(() => button.dispatchEvent(context));
+    assert.ok(context.defaultPrevented);
+    assert.equal(popup().getAttribute("aria-label"), "Actions for " + title);
+    assert.equal(popup().querySelectorAll('[role="menuitem"]').length, ready ? 3 : 1);
+    flushSync(() => action(ready ? "Open to the side" : "Open").click());
+    assert.deepEqual(calls.splice(0), [[title, ready ? "side" : "current"]]);
+    assert.ok(!popup());
+    assert.equal(document.activeElement, button);
+    if (ready) {
+      flushSync(() =>
+        button.dispatchEvent(new window.KeyboardEvent("keydown", { key: "F10", shiftKey: true, bubbles: true })),
+      );
+      flushSync(() => action("Open in new tab").click());
+      assert.deepEqual(calls.splice(0), [[title, "new-tab"]]);
+    }
+  }
+  await unmount(sidebar);
+}
 await window.happyDOM.close();
 console.log("tab strip menu and focus checks passed");

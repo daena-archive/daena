@@ -1,21 +1,21 @@
 // Runtime plugin management commands.
 use super::*;
-use crate::plugin_registry::cleanup_registry_download;
 
 #[tauri::command]
 pub(super) fn plugin_install_package(
     app: tauri::AppHandle,
     plugins: tauri::State<'_, SharedPluginHost>,
     archive: String,
-    allow_unsigned: bool,
+    review: daena_plugin_host::PackageReview,
 ) -> Result<serde_json::Value, String> {
     let install_root = app
         .path()
         .app_data_dir()
         .map_err(|error| error.to_string())?
         .join("plugins");
-    let policy = VerificationPolicy::from_install_root(&install_root, allow_unsigned)
+    let mut policy = VerificationPolicy::from_install_root(&install_root, !review.signed)
         .map_err(|error| error.to_string())?;
+    policy.reviewed = Some(review);
     let archive_path = std::path::PathBuf::from(&archive);
     let install_result = plugins
         .lock()
@@ -26,7 +26,6 @@ pub(super) fn plugin_install_package(
             ArchiveLimits::default(),
             policy.clone(),
         );
-    cleanup_registry_download(&install_root, &archive_path);
     let package = install_result.map_err(|error| error.to_string())?;
     let review = review_manifest(
         &package.manifest,
@@ -51,6 +50,7 @@ pub(super) fn plugin_install_package(
 
 #[tauri::command]
 pub(super) async fn plugin_upgrade(
+    app: tauri::AppHandle,
     state: tauri::State<'_, SharedCore>,
     plugins: tauri::State<'_, SharedPluginHost>,
     plugin_id: String,
@@ -68,6 +68,11 @@ pub(super) async fn plugin_upgrade(
             let host = plugins
                 .lock()
                 .map_err(|_| CoreError::Conflict("plugin host lock poisoned".into()))?;
+            if !plugin_enabled(project, &host, &plugin_id)? {
+                return Err(CoreError::Validation(
+                    "Enable the extension before updating it.".into(),
+                ));
+            }
             let old_version = host.selected_project_version(&project_id, &plugin_id);
             let old_grants = host.grants.get(&project_id, &plugin_id);
             let target = host.packages.get(&plugin_id, &version).ok_or_else(|| {
@@ -179,6 +184,7 @@ pub(super) async fn plugin_upgrade(
             let _ = host.activate_bundled(&project_id, &plugin_id);
             return Err(CoreError::Validation(error.to_string()));
         }
+        close_plugin_webview(&app, &plugin_id);
         project.set_module_package_version(&plugin_id, Some(&version))?;
         project.set_module_enabled(plugin_id, true)?;
         let host = plugins
@@ -192,6 +198,7 @@ pub(super) async fn plugin_upgrade(
 
 #[tauri::command]
 pub(super) async fn plugin_rollback(
+    app: tauri::AppHandle,
     state: tauri::State<'_, SharedCore>,
     plugins: tauri::State<'_, SharedPluginHost>,
     plugin_id: String,
@@ -205,11 +212,14 @@ pub(super) async fn plugin_rollback(
             .map(|info| info.root)
             .ok_or(CoreError::ProjectNotOpen)?;
         let current = project.get_module_version(&plugin_id)? as u32;
-        let current_version = plugins
-            .lock()
-            .map_err(|_| CoreError::Conflict("plugin host lock poisoned".into()))?
-            .selected_project_version(&project_id, &plugin_id)
-            .ok_or_else(|| CoreError::Validation("plugin has no selected version".into()))?;
+        let current_version = {
+            let host = plugins.lock().map_err(|_| CoreError::Conflict("plugin host lock poisoned".into()))?;
+            if !plugin_enabled(project, &host, &plugin_id)? {
+                return Err(CoreError::Validation("Enable the extension before rolling back.".into()));
+            }
+            host.selected_project_version(&project_id, &plugin_id)
+                .ok_or_else(|| CoreError::Validation("plugin has no selected version".into()))?
+        };
         if current_version == version {
             return Err(CoreError::Validation(
                 "rollback target is already selected".into(),
@@ -220,35 +230,19 @@ pub(super) async fn plugin_rollback(
             .ok_or_else(|| {
                 CoreError::Validation("no pre-upgrade backup exists for rollback".into())
             })?;
-        let safety_backup = project.create_plugin_backup(
-            &plugin_id,
-            Some(&current_version),
-            Some(&version),
-            i64::from(current),
-        )?;
-        let result = plugins
+        // The backup is a whole-project snapshot. Restoring it here would silently
+        // discard unrelated edits made after the upgrade.
+        if backup.data_version != i64::from(current) {
+            return Err(CoreError::Validation(
+                "This update migrated project data. To recover the old version, restore the pre-upgrade backup in a separate project.".into(),
+            ));
+        }
+        plugins
             .lock()
             .map_err(|_| CoreError::Conflict("plugin host lock poisoned".into()))?
-            .rollback_plugin(
-                &project_id,
-                &plugin_id,
-                &version,
-                backup.data_version as u32,
-            );
-        if let Err(error) = result {
-            let _ = project.restore_plugin_backup(&safety_backup);
-            return Err(CoreError::Validation(error.to_string()));
-        }
-        if let Err(error) = project.restore_plugin_backup(&backup) {
-            let _ = project.restore_plugin_backup(&safety_backup);
-            let mut host = plugins.lock().map_err(|lock_error| {
-                CoreError::Conflict(format!("plugin host lock poisoned: {lock_error}"))
-            })?;
-            host.select_project_version(&project_id, &plugin_id, &current_version)
-                .map_err(|restore| CoreError::Validation(restore.to_string()))?;
-            let _ = host.activate_bundled(&project_id, &plugin_id);
-            return Err(error);
-        }
+            .rollback_plugin(&project_id, &plugin_id, &version, current)
+            .map_err(|error| CoreError::Validation(error.to_string()))?;
+        close_plugin_webview(&app, &plugin_id);
         project.set_module_package_version(&plugin_id, Some(&version))?;
         project.set_module_enabled(plugin_id, true)?;
         let host = plugins
@@ -261,15 +255,34 @@ pub(super) async fn plugin_rollback(
 }
 
 #[tauri::command]
+pub(super) async fn plugin_review_uninstall(
+    plugins: tauri::State<'_, SharedPluginHost>,
+    plugin_id: String,
+    version: String,
+) -> Result<Vec<String>, String> {
+    let plugins = plugins.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        plugins
+            .lock()
+            .map_err(|_| "plugin host lock poisoned".to_string())?
+            .review_uninstall(&plugin_id, &version)
+            .map_err(|error| error.to_string())
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
 pub(super) async fn plugin_uninstall_code(
     state: tauri::State<'_, SharedCore>,
     plugins: tauri::State<'_, SharedPluginHost>,
     plugin_id: String,
     version: String,
+    missing_projects: Vec<String>,
 ) -> Result<(), String> {
     let plugins = plugins.inner().clone();
     with_core(state, move |core| {
-        let mut detached_project: Option<(String, String)> = None;
+        let mut detached = false;
         if core.info().is_some() {
             let project = core.project(trusted_shell())?;
             if project.module_package_version(&plugin_id)?.as_deref() == Some(version.as_str()) {
@@ -291,27 +304,19 @@ pub(super) async fn plugin_uninstall_code(
                     let _ = project.set_module_package_version(&plugin_id, Some(&version));
                     return Err(CoreError::Conflict(error.to_string()));
                 }
-                detached_project = Some((project_id, version.clone()));
+                detached = true;
             }
         }
         let uninstall_result = plugins
             .lock()
             .map_err(|_| CoreError::Conflict("plugin host lock poisoned".into()))?
-            .uninstall_code(&plugin_id, &version)
+            .uninstall_reviewed_code(&plugin_id, &version, &missing_projects)
             .map_err(|error| CoreError::Validation(error.to_string()));
         if let Err(error) = uninstall_result {
-            if let Some((project_id, selected_version)) = detached_project {
+            if detached {
+                // A disabled selection is portable project state, not active usage.
                 let project = core.project(trusted_shell())?;
-                let _ = project.set_module_package_version(&plugin_id, Some(&selected_version));
-                let restore_result = plugins
-                    .lock()
-                    .map_err(|_| CoreError::Conflict("plugin host lock poisoned".into()))?
-                    .select_project_version(&project_id, &plugin_id, &selected_version);
-                if let Err(restore_error) = restore_result {
-                    return Err(CoreError::Conflict(format!(
-                        "{error}; failed to restore project plugin selection: {restore_error}"
-                    )));
-                }
+                project.set_module_package_version(&plugin_id, Some(&version))?;
             }
             return Err(error);
         }
@@ -322,6 +327,7 @@ pub(super) async fn plugin_uninstall_code(
 
 #[tauri::command]
 pub(super) async fn plugin_delete_data(
+    app: tauri::AppHandle,
     state: tauri::State<'_, SharedCore>,
     plugins: tauri::State<'_, SharedPluginHost>,
     plugin_id: String,
@@ -345,16 +351,36 @@ pub(super) async fn plugin_delete_data(
                 .map_err(|_| CoreError::Conflict("plugin host lock poisoned".into()))?;
             host.deactivate_bundled(&project_id, &plugin_id);
         }
+        close_plugin_webview(&app, &plugin_id);
         project.set_module_enabled(plugin_id.clone(), false)?;
         let backup = project.delete_plugin_data(&plugin_id, &confirmation)?;
-        plugins
+        let mut host = plugins
             .lock()
-            .map_err(|_| CoreError::Conflict("plugin host lock poisoned".into()))?
-            .clear_project_usage(&project_id, &plugin_id)
+            .map_err(|_| CoreError::Conflict("plugin host lock poisoned".into()))?;
+        host.clear_project_drafts(&project_id, &plugin_id)
+            .map_err(|error| CoreError::Conflict(error.to_string()))?;
+        host.clear_project_usage(&project_id, &plugin_id)
             .map_err(|error| CoreError::Conflict(error.to_string()))?;
         Ok(backup)
     })
     .await
+}
+
+// A portable selection alone cannot supply a manifest or an activation target.
+// Report these separately from installed packages and bundled modules.
+pub(super) fn missing_project_plugins(
+    project: &ProjectStore,
+    host: &PluginHost,
+) -> Result<Vec<serde_json::Value>, CoreError> {
+    Ok(project
+        .module_states()?
+        .into_iter()
+        .filter(|state| host.catalog.get(&state.module_id).is_none())
+        .filter_map(|state| {
+            let version = state.package_version?;
+            Some(serde_json::json!({ "id": state.module_id, "version": version }))
+        })
+        .collect())
 }
 
 #[tauri::command]
@@ -382,17 +408,16 @@ pub(super) async fn plugin_admin_view(
         }
         let mut plugins_view = Vec::with_capacity(plugin_ids.len());
         for id in plugin_ids {
-            let entry = project_id
-                .as_deref()
-                .and_then(|project_id| host.runtime_entry(project_id, &id))
-                .or_else(|| host.catalog.get(&id).cloned())
-                .ok_or_else(|| CoreError::Validation("plugin catalog entry disappeared".into()))?;
-            let manifest = &entry.manifest;
             let selected_version = project_id.as_deref().and_then(|project_id| {
                 project
                     .and_then(|project| project.module_package_version(&id).ok().flatten())
                     .or_else(|| host.selected_project_version(project_id, &id))
             });
+            let entry = selected_version.as_deref()
+                .and_then(|version| host.version_entry(&id, version))
+                .or_else(|| host.catalog.get(&id).cloned())
+                .ok_or_else(|| CoreError::Validation("plugin catalog entry disappeared".into()))?;
+            let manifest = &entry.manifest;
             let empty_project = "";
             let project_for_scope = project_id.as_deref().unwrap_or(empty_project);
             let lifecycle = host.lifecycle.state(project_for_scope, &id);
@@ -402,6 +427,10 @@ pub(super) async fn plugin_admin_view(
             } else {
                 Vec::new()
             };
+            let data_version = project
+                .map(|project| project.get_module_version(&id))
+                .transpose()?
+                .unwrap_or(0);
             let mut versions = Vec::new();
             let active_candidate = host
                 .packages
@@ -440,11 +469,17 @@ pub(super) async fn plugin_admin_view(
                         .get("version")
                         .and_then(|value| value.as_str())
                         .unwrap_or_default();
-                    if candidate != selected {
+                    if matches!(
+                        (semver::Version::parse(candidate), semver::Version::parse(selected)),
+                        (Ok(previous), Ok(current)) if previous < current
+                    ) {
                         let backup =
                             project.latest_plugin_backup(&id, Some(candidate), Some(selected))?;
-                        version["rollbackAvailable"] =
-                            serde_json::Value::Bool(backup.is_some());
+                        if let Some(backup) = backup {
+                            let migrated = backup.data_version != data_version;
+                            version["rollbackAvailable"] = serde_json::Value::Bool(!migrated);
+                            version["rollbackBlockedByMigration"] = serde_json::Value::Bool(migrated);
+                        }
                     }
                 }
             }
@@ -471,7 +506,7 @@ pub(super) async fn plugin_admin_view(
             object.insert(
                 "enabled".into(),
                 serde_json::Value::Bool(
-                    project.is_some_and(|project| project.is_module_enabled(&id).unwrap_or(false)),
+                    project.map(|project| plugin_enabled(project, &host, &id)).transpose()?.unwrap_or(false),
                 ),
             );
             object.insert(
@@ -482,12 +517,7 @@ pub(super) async fn plugin_admin_view(
             );
             object.insert(
                 "dataVersion".into(),
-                serde_json::Value::Number(
-                    project
-                        .and_then(|project| project.get_module_version(&id).ok())
-                        .unwrap_or(0)
-                        .into(),
-                ),
+                serde_json::Value::Number(data_version.into()),
             );
             object.insert(
                 "lifecycle".into(),
@@ -520,7 +550,11 @@ pub(super) async fn plugin_admin_view(
             );
             plugins_view.push(view);
         }
-        Ok(serde_json::json!({ "plugins": plugins_view }))
+        let missing = project
+            .map(|project| missing_project_plugins(project, &host))
+            .transpose()?
+            .unwrap_or_default();
+        Ok(serde_json::json!({ "plugins": plugins_view, "missing": missing }))
     })
     .await
 }
@@ -586,10 +620,10 @@ pub(super) async fn plugin_retry(
             .info()
             .map(|info| info.root)
             .ok_or(CoreError::ProjectNotOpen)?;
-        let enabled = project.is_module_enabled(&plugin_id)?;
         let mut host = plugins
             .lock()
             .map_err(|_| CoreError::Conflict("plugin host lock poisoned".into()))?;
+        let enabled = plugin_enabled(project, &host, &plugin_id)?;
         host.retry_plugin(&project_id, &plugin_id);
         if enabled {
             host.activate_bundled(&project_id, &plugin_id)

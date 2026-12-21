@@ -34,6 +34,12 @@
       "namespace": "maps",
       "entityTypes": [
         {
+          "id": "canvas",
+          "name": "Map canvas",
+          "icon": { "kind": "catalog", "id": "map" },
+          "iconColor": { "kind": "preset", "id": "ocean" }
+        },
+        {
           "id": "world-map",
           "name": "World map",
           "icon": { "kind": "catalog", "id": "map" },
@@ -47,6 +53,7 @@
         }
       ],
       "fields": [
+        { "key": "canvasLayout", "label": "Canvas layout", "type": "text", "entityTypes": ["canvas"] },
         { "key": "map", "label": "Map descriptor", "type": "text", "entityTypes": ["world-map"] },
         { "key": "locations", "label": "Location references", "type": "text", "shared": true },
         {

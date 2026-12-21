@@ -15,6 +15,7 @@ import {
   type ProjectInfo,
   type GitStatus,
   type PluginAdminEntry,
+  type MissingProjectPlugin,
   type PluginCatalogEntry,
   type AiSettings,
   type ConnectionActions,
@@ -66,7 +67,8 @@ import { type CalendarDefinition } from "../../../packages/modules/timeline/src/
 import HostView from "$lib/plugins/HostView.svelte";
 import SandboxView from "$lib/plugins/SandboxView.svelte";
 import { type WebviewInstanceRef, type WebviewMountPlan } from "$lib/plugins/webview-pool";
-import { capabilityLabel, installedAtLabel, shortDigest } from "$lib/plugins/labels";
+import ExtensionsPanel from "$lib/plugins/ExtensionsPanel.svelte";
+import type { ExtensionActions } from "$lib/plugins/extensions";
 import MapCanvas from "$lib/maps/canvas/MapCanvas.svelte";
 import NativeVectorMapEditor from "$lib/maps/native-vector/NativeVectorMapEditor.svelte";
 import PhysicalMapEditor from "$lib/maps/physical/PhysicalMapEditor.svelte";
@@ -123,8 +125,6 @@ import {
   PanelRight,
   LayoutGrid,
   Plus,
-  Puzzle,
-  ShieldCheck,
   X,
   Search,
   ChevronDown,
@@ -144,7 +144,7 @@ import type { ProjectThemePack, ThemePackRef, ThemePreference } from "$lib/theme
 import { updatedDateLabel } from "$lib/date";
 import { fieldInputValue, suggestionConfidenceLabel, suggestionConfidenceTone } from "$lib/fields/values";
 
-import type { AiProviderSettings, InstalledVersionInfo, SchemaOverlayPreviewResult } from "$lib/project/types";
+import type { AiProviderSettings, SchemaOverlayPreviewResult } from "$lib/project/types";
 import type { RelationshipFieldGroup } from "$lib/modules/contributed-fields";
 
 // The store owns the live location. Project data and callbacks come from the shell so
@@ -193,10 +193,13 @@ interface Props {
   aiIndexBusy: boolean;
   aiIndexMessage: string;
   adminPlugins: PluginAdminEntry[] | null;
+  missingPlugins: MissingProjectPlugin[];
   adminBusy: boolean;
   pluginActionId: string | null;
   installing: boolean;
-  installSummary: { id: string; version: string; signed: boolean; digest: string } | null;
+  extensionNotice: { message: string; error?: boolean } | null;
+  catalogSavedAt: number | null;
+  catalogSource: "none" | "saved" | "fresh";
   registryCatalog: PluginCatalogEntry[];
   registryBusy: boolean;
   registryError: string;
@@ -316,19 +319,7 @@ interface Props {
     rebuildAiIndex: () => Promise<void>;
     cancelAiIndex: () => Promise<void>;
   };
-  extensionActions: {
-    installFromPicker: () => Promise<void>;
-    refreshPluginRegistry: () => Promise<void>;
-    installFromCatalog: (entry: PluginCatalogEntry) => Promise<void>;
-    previewUpgrade: (plugin: PluginAdminEntry, version: string) => Promise<void>;
-    selectedUninstallableVersion: (plugin: PluginAdminEntry) => InstalledVersionInfo | null;
-    confirmRollback: (plugin: PluginAdminEntry, version: string) => Promise<void>;
-    confirmUninstall: (plugin: PluginAdminEntry, version: string) => Promise<void>;
-    retryPlugin: (plugin: PluginAdminEntry) => Promise<void>;
-    openDeleteData: (plugin: PluginAdminEntry) => Promise<void>;
-    togglePluginEnabled: (plugin: PluginAdminEntry) => Promise<void>;
-    reviewPluginCapabilities: (plugin: PluginAdminEntry) => Promise<void>;
-  };
+  extensionActions: ExtensionActions;
   administration: {
     closeAdministrationTab: () => void;
     beforeVisibleSettingsNavigate: (next: SettingsSection | null) => Promise<boolean>;
@@ -353,11 +344,13 @@ interface Props {
     seedExample: () => Promise<void>;
     rebuildSearchIndex: () => Promise<void>;
     importPortableCheckpoint: () => Promise<void>;
+    flushSnapshotDrafts: () => Promise<boolean>;
     createPortableBackup: () => Promise<string>;
     exportMarkdownProject: () => Promise<void>;
     createRecoveryBackup: () => Promise<string>;
     restoreRecoveryBackup: (path: string) => Promise<boolean>;
     restoreRecoveryCopy: (path: string) => Promise<string>;
+    openRecoveredProject: (path: string) => Promise<void>;
   };
   entityActions: {
     openEntityEditDialog: (target?: Entity | null) => Promise<void>;
@@ -443,10 +436,13 @@ let {
   aiIndexBusy,
   aiIndexMessage,
   adminPlugins,
+  missingPlugins,
   adminBusy,
   pluginActionId,
   installing,
-  installSummary,
+  extensionNotice,
+  catalogSource,
+  catalogSavedAt,
   registryCatalog,
   registryBusy,
   registryError,
@@ -791,6 +787,7 @@ function observePanel(panel: HTMLElement) {
       }}
       diagnostics={projectDiagnostics}
       snapshotChangeCount={gitStatus?.canonical_changes.length ?? 0}
+      snapshotConflictCount={gitStatus?.unmerged_paths.length ?? 0}
       snapshotRepository={gitStatus?.repository ?? false}
       snapshotBranch={gitStatus?.branch ?? null}
       {archivedCount}
@@ -802,6 +799,8 @@ function observePanel(panel: HTMLElement) {
       onRecoveryBackup={administration.createRecoveryBackup}
       onRestoreRecoveryBackup={administration.restoreRecoveryBackup}
       onRestoreRecoveryCopy={administration.restoreRecoveryCopy}
+      onOpenRecoveredProject={administration.openRecoveredProject}
+      {adminPlugins}
       onImportCheckpoint={administration.importPortableCheckpoint}
       onRebuildIndex={administration.rebuildSearchIndex}
       onSeedExample={administration.seedExample}
@@ -813,288 +812,19 @@ function observePanel(panel: HTMLElement) {
       projectThemeError={projectInfo.themePackError}
       onProjectThemePackChange={(next) => void administration.updateProjectThemePack(next)}>
       {#snippet extensions()}
-        <div class="panel-hero">
-          <div class="hero-icon">
-            <Puzzle size={18} strokeWidth={1.8} aria-hidden="true" />
-          </div>
-          <div class="hero-copy">
-            <span class="kicker">{$ui("EXTENSIONS")}</span>
-            <strong>{$ui("Extensions")}</strong>
-            <p>
-              {$ui("Add and manage the tools that power this project. Installs, updates, and rollbacks are verified and reversible.")}
-            </p>
-          </div>
-          <div class="hero-stats">
-            <span class="stat-pill"
-              ><Puzzle size={16} strokeWidth={1.8} aria-hidden="true" />
-              {$ui("{0} installed", adminPlugins ? adminPlugins.length : 0)}</span>
-            <span class="stat-pill"
-              ><ShieldCheck size={16} strokeWidth={1.8} aria-hidden="true" />
-              {$ui("{0} enabled", adminPlugins ? adminPlugins.filter((p) => p.enabled).length : 0)}</span>
-          </div>
-        </div>
-        <div class="plugins-toolbar">
-          <button
-            type="button"
-            class="primary-button"
-            disabled={installing || adminBusy}
-            onclick={() => void extensionActions.installFromPicker()}
-            >{installing ? $ui("Installing…") : $ui("Install extension…")}</button>
-          <button
-            type="button"
-            class="quiet-button"
-            disabled={registryBusy || installing}
-            onclick={() => void extensionActions.refreshPluginRegistry()}
-            >{registryBusy ? $ui("Refreshing catalog…") : $ui("Refresh catalog")}</button>
-          <span class="muted-note">{adminBusy ? $ui("Refreshing…") : ""}</span>
-        </div>
-        {#if registryError}
-          <p class="plugin-muted">
-            {$ui("Catalog unavailable. Local install still works. {0}", $nativeErrorText(registryError))}
-          </p>
-        {/if}
-        {#if registryCatalog.length > 0}
-          <div class="plugins-list">
-            {#each registryCatalog as entry (entry.id + entry.version)}
-              <article class="plugin-card">
-                <header class="plugin-card-head">
-                  <div class="plugin-card-title">
-                    <strong>{$manifestText(entry.id, "module", entry.id, entry.name)}</strong><span class="plugin-id">{entry.id}</span>
-                  </div>
-                </header>
-                <div class="plugin-card-meta">
-                  <span>{$ui("v{0} · {1}", entry.version, entry.publisher)}</span>
-                </div>
-                <button
-                  type="button"
-                  class="quiet-button"
-                  disabled={installing}
-                  onclick={() => void extensionActions.installFromCatalog(entry)}>{$ui("Install from catalog")}</button>
-              </article>
-            {/each}
-          </div>
-        {/if}
-        {#if installSummary}
-          <div class="plugins-note">
-            {$ui(
-              "Installed {0} {1}{2}{3}.",
-              installSummary.id,
-              installSummary.version,
-              installSummary.signed ? $ui(" (signed)") : $ui(" (unsigned)"),
-              installSummary.digest ? ` · ${shortDigest(installSummary.digest)}` : "",
-            )}
-          </div>
-        {/if}
-        <div class="plugins-list">
-          {#if adminPlugins === null}
-            <p class="search-state">{$ui("Loading extensions…")}</p>
-          {:else if adminPlugins.length === 0}
-            <p class="search-state">{$ui("No extensions installed. Choose an extension package to get started.")}</p>
-          {:else}
-            {#each adminPlugins as plugin (plugin.id)}
-              <article class="plugin-card">
-                <header class="plugin-card-head">
-                  <div class="plugin-card-title">
-                    <strong>{$manifestText(plugin.id, "module", plugin.id, plugin.name)}</strong><span class="plugin-id">{plugin.id}</span>
-                  </div>
-                  <div class="plugin-badges">
-                    <span class:badge-off={!plugin.enabled} class="plugin-badge"
-                      >{plugin.enabled ? $ui("Enabled") : $ui("Disabled")}</span>
-                    <span
-                      class="plugin-badge"
-                      title={plugin.distribution.management === "app"
-                        ? $ui("This extension is included with Daena and managed by the application.")
-                        : $ui("This extension was installed separately from the application.")}
-                      >{plugin.distribution.origin === "bundled" ? $ui("Included with Daena") : $ui("Installed")}</span>
-                    {#if plugin.stability === "beta"}<span
-                        class="plugin-badge beta"
-                        title={$ui("Beta release: this plugin is useful but may be unstable")}>{$ui("Beta · unstable")}</span
-                      >{:else if plugin.stability === "experimental"}<span
-                        class="plugin-badge experimental"
-                        title={$ui("Experimental release: behavior may change")}>{$ui("Experimental")}</span
-                      >{/if}
-                    {#if plugin.lifecycle.failures > 0}<span
-                        class="plugin-badge danger"
-                        title={plugin.lifecycle.lastError ? $nativeErrorText(plugin.lifecycle.lastError) : ""}
-                        >{$ui("{0} failure{1}", plugin.lifecycle.failures, plugin.lifecycle.failures === 1 ? "" : $ui("s"))}</span
-                      >{/if}
-                  </div>
-                </header>
-                <div class="plugin-card-meta">
-                  <span>{$ui("v{0} · {1}", plugin.selectedVersion ?? plugin.version, plugin.publisher)}</span>
-                </div>
-                {#if !plugin.dependencyState.resolved}
-                  <p class="plugin-warning">
-                    {$ui(
-                      "Dependency problem: {0}",
-                      plugin.dependencyState.error
-                        ? $nativeErrorText(plugin.dependencyState.error)
-                        : $ui("could not resolve dependencies"),
-                    )}
-                  </p>
-                {:else if plugin.dependencyState.order.length > 0}
-                  <p class="plugin-muted">{$ui("Loads after: {0}", plugin.dependencyState.order.join(" → "))}</p>
-                {/if}
-                {#if plugin.lifecycle.lastError}
-                  <p class="plugin-error" title={$nativeErrorText(plugin.lifecycle.lastError)}>
-                    {$ui("Last failure: {0}", $nativeErrorText(plugin.lifecycle.lastError))}
-                  </p>
-                {/if}
-                <div class="plugin-actions">
-                  <button
-                    type="button"
-                    class:on={plugin.enabled}
-                    class="plugin-toggle"
-                    onclick={() => void extensionActions.togglePluginEnabled(plugin)}
-                    disabled={adminBusy || pluginActionId !== null}
-                    >{pluginActionId === plugin.id
-                      ? $ui("Working…")
-                      : plugin.enabled
-                        ? $ui("Disable")
-                        : $ui("Enable")}</button>
-                  {#if plugin.enabled}<button
-                      type="button"
-                      class="quiet-button"
-                      onclick={() => void extensionActions.reviewPluginCapabilities(plugin)}
-                      disabled={adminBusy || pluginActionId !== null}>{$ui("Review capabilities")}</button
-                    >{/if}
-                  {#if extensionActions.selectedUninstallableVersion(plugin)}
-                    <button
-                      class="quiet-button"
-                      onclick={() =>
-                        extensionActions.confirmUninstall(
-                          plugin,
-                          extensionActions.selectedUninstallableVersion(plugin)!.version,
-                        )}
-                      disabled={adminBusy || plugin.enabled}
-                      title={plugin.enabled
-                        ? $ui("Disable the extension before uninstalling its selected code.")
-                        : $ui("Remove the selected extension code while preserving project data.")}
-                      >{plugin.enabled ? $ui("Disable to uninstall") : $ui("Uninstall code")}</button>
-                  {/if}
-                  {#if plugin.lifecycle.state === "quarantined"}<button
-                      class="quiet-button"
-                      onclick={() => extensionActions.retryPlugin(plugin)}
-                      disabled={adminBusy}>{$messages.inspector.retry}</button
-                    >{/if}
-                  <button
-                    class="quiet-button"
-                    onclick={() => extensionActions.openDeleteData(plugin)}
-                    disabled={adminBusy}>{$ui("Delete project data…")}</button>
-                </div>
-                {#if plugin.installedVersions.length > 0}
-                  <div class="version-list">
-                    {#each plugin.installedVersions as version (version.version)}
-                      <div class="version-row">
-                        <div class="version-copy">
-                          <span class="version-name">
-                            {$ui("v{0}", version.version)}
-                            {#if version.isActiveCandidate}<span class="version-tag latest">{$ui("Latest")}</span>{/if}
-                            {#if version.isSelected}<span class="version-tag selected">{$ui("Selected")}</span>{/if}
-                            {#if version.bundled}<span class="version-tag bundled">{$ui("Bundled")}</span>{/if}
-                            {#if version.signed}<span class="version-tag signed">{$ui("Signed")}</span
-                              >{:else if !version.bundled}<span class="version-tag unsigned">{$ui("Unsigned")}</span>{/if}
-                          </span>
-                          <span class="version-detail"
-                            >{version.publisher}{version.installedAt
-                              ? $ui(" · installed {0}", installedAtLabel(version.installedAt))
-                              : ""}{version.digest ? ` · ${shortDigest(version.digest)}` : ""}</span>
-                        </div>
-                        <div class="version-actions">
-                          {#if version.isActiveCandidate && !version.isSelected}
-                            <button
-                              class="quiet-button"
-                              onclick={() => extensionActions.previewUpgrade(plugin, version.version)}
-                              disabled={adminBusy}>{$ui("Update to v{0}", version.version)}</button>
-                          {/if}
-                          {#if version.rollbackAvailable}
-                            <button
-                              class="quiet-button"
-                              onclick={() => extensionActions.confirmRollback(plugin, version.version)}
-                              disabled={adminBusy}>{$ui("Rollback")}</button>
-                          {/if}
-                          {#if !version.isSelected && plugin.distribution.canUninstall}
-                            <button
-                              class="quiet-button"
-                              onclick={() => extensionActions.confirmUninstall(plugin, version.version)}
-                              disabled={adminBusy}>{$ui("Uninstall code")}</button>
-                          {/if}
-                        </div>
-                      </div>
-                    {/each}
-                  </div>
-                {/if}
-                <details class="plugin-details">
-                  <summary>{$ui("Capabilities, namespaces, services & migrations")}</summary>
-                  <p class="plugin-muted">{$ui("Kind: {0}", plugin.kind)}</p>
-                  <p class="plugin-muted">{$ui("Compatibility: Host API {0}", plugin.hostApi)}</p>
-                  <p class="plugin-muted">{$ui("Data format {0}", plugin.dataVersion)}</p>
-                  <div class="plugin-details-grid">
-                    <section class="plugin-detail-section">
-                      <h4>{$ui("Capabilities")}</h4>
-                      <ul class="plugin-detail-list">
-                        {#each plugin.capabilities as capability}
-                          {@const granted = plugin.grantedCapabilities.includes(capability)}
-                          <li class:granted class="capability-row">
-                            <span class="capability-name">{capabilityLabel(capability)}</span><span class="cap-mark"
-                              >{granted ? "✓" : "—"}</span>
-                          </li>
-                        {/each}
-                      </ul>
-                    </section>
-                    <section class="plugin-detail-section">
-                      <h4>{$ui("Namespaces")}</h4>
-                      <ul class="plugin-detail-list">
-                        {#each plugin.namespaces as namespace}<li>{namespace}</li>{/each}
-                      </ul>
-                    </section>
-                    <section class="plugin-detail-section">
-                      <h4>{$ui("Services")}</h4>
-                      <ul class="plugin-detail-list">
-                        {#each plugin.services.provides as service}<li class="provides">
-                            {$ui("provides")} <code>{service.name}@{service.major}</code>
-                          </li>{/each}
-                        {#each plugin.services.consumes as service}<li class="consumes">
-                            {$ui("consumes")} <code>{service.name}@{service.major}</code>
-                          </li>{/each}
-                        {#if plugin.services.provides.length === 0 && plugin.services.consumes.length === 0}<li
-                            class="muted-item">
-                            {$ui("none")}
-                          </li>{/if}
-                      </ul>
-                    </section>
-                    <section class="plugin-detail-section">
-                      <h4>{$ui("Events")}</h4>
-                      <ul class="plugin-detail-list">
-                        {#each plugin.events.publishes as event}<li class="provides">
-                            {$ui("publishes")} <code>{event.name}@{event.version}</code>
-                          </li>{/each}
-                        {#each plugin.events.subscribes as event}<li class="consumes">
-                            {$ui("subscribes")} <code>{event.name}@{event.version}</code>
-                          </li>{/each}
-                        {#if plugin.events.publishes.length === 0 && plugin.events.subscribes.length === 0}<li
-                            class="muted-item">
-                            {$ui("none")}
-                          </li>{/if}
-                      </ul>
-                    </section>
-                    <section class="plugin-detail-section">
-                      <h4>{$ui("Migrations")}</h4>
-                      <ul class="plugin-detail-list">
-                        {#each plugin.migrations as migration}<li class="migration">
-                            <code>{migration.from} → {migration.to}</code>{migration.recovery === "backup"
-                              ? $ui(" · backs up")
-                              : ""}
-                          </li>{/each}
-                        {#if plugin.migrations.length === 0}<li class="muted-item">{$ui("no data migrations")}</li>{/if}
-                      </ul>
-                    </section>
-                  </div>
-                </details>
-              </article>
-            {/each}
-          {/if}
-        </div>
+        <ExtensionsPanel
+          {adminPlugins}
+          {missingPlugins}
+          {adminBusy}
+          {pluginActionId}
+          {installing}
+          {extensionNotice}
+          {registryCatalog}
+          {registryBusy}
+          {registryError}
+          {catalogSource}
+          {catalogSavedAt}
+          actions={extensionActions} />
       {/snippet}
       {#snippet fields()}
         <SchemaSettingsPanel
@@ -1156,7 +886,8 @@ function observePanel(panel: HTMLElement) {
           aiInstruction={instructionFor(aiPromptTemplates, "git-message")}
           onError={(message) => (error = message)}
           onStatusChange={(status) => (gitStatus = status)}
-          beforeWrite={loc.flushAutoSave} />
+          onReviewPortable={administration.importPortableCheckpoint}
+          beforeWrite={administration.flushSnapshotDrafts} />
       {/snippet}
     </ProjectCenter>
   {:else if !ready}
@@ -1557,6 +1288,7 @@ function observePanel(panel: HTMLElement) {
                 <div class="filter-row">
                   <label
                     ><input
+                      class="choice-input"
                       type="radio"
                       name={`${panelId}-sortField`}
                       value="name"
@@ -1564,6 +1296,7 @@ function observePanel(panel: HTMLElement) {
                       onchange={() => (loc.collectionQuery.sortField = "name")} /> {$messages.workspace.name}</label
                   ><label
                     ><input
+                      class="choice-input"
                       type="radio"
                       name={`${panelId}-sortField`}
                       value="created_at"
@@ -1571,6 +1304,7 @@ function observePanel(panel: HTMLElement) {
                       onchange={() => (loc.collectionQuery.sortField = "created_at")} /> {$messages.workspace.created}</label
                   ><label
                     ><input
+                      class="choice-input"
                       type="radio"
                       name={`${panelId}-sortField`}
                       value="updated_at"
@@ -1591,6 +1325,7 @@ function observePanel(panel: HTMLElement) {
                 <div class="filter-row">
                   {#each [25, 50, 100] as size}<label
                       ><input
+                        class="choice-input"
                         type="radio"
                         name={`${panelId}-pageSize`}
                         value={size}
@@ -1608,6 +1343,7 @@ function observePanel(panel: HTMLElement) {
                 <div class="filter-type-list">
                   {#each workspace.sectionEntityTypes() as type}<label
                       ><input
+                        class="choice-input"
                         type="checkbox"
                         checked={!loc.collectionQuery.excludedTypes.includes(type)}
                         onchange={() => toggleTypeFilter(type)} />
@@ -4154,7 +3890,7 @@ function observePanel(panel: HTMLElement) {
   cursor: pointer;
 }
 .collection-item.search-match,
-.collection-search:focus-within {
+.collection-search:has(> input:focus) {
   outline: 2px solid var(--accent);
   outline-offset: 1px;
 }
@@ -4177,7 +3913,7 @@ function observePanel(panel: HTMLElement) {
   font-size: 17px;
   line-height: 1;
 }
-.collection-search input {
+.collection-search > input {
   min-width: 0;
   flex: 1;
   border: 0;
@@ -4213,6 +3949,9 @@ function observePanel(panel: HTMLElement) {
   z-index: 100;
   display: grid;
   gap: 10px;
+  max-height: min(420px, 50vh);
+  overflow-y: auto;
+  scroll-padding-block: 8px;
   padding: 12px;
   border: 1px solid var(--theme-warning-border, #ebe7de);
   border-radius: 9px;
@@ -4221,9 +3960,10 @@ function observePanel(panel: HTMLElement) {
 }
 .filter-section {
   display: grid;
+  min-width: 0;
   gap: 6px;
   margin: 0;
-  padding: 0;
+  padding: 4px 0 0;
   border: 0;
 }
 .filter-section legend {
@@ -4236,14 +3976,16 @@ function observePanel(panel: HTMLElement) {
 .filter-row {
   display: flex;
   flex-wrap: wrap;
-  gap: 4px 10px;
+  gap: 6px 10px;
   align-items: center;
 }
 .filter-row label,
 .filter-type-list label {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 7px;
+  min-height: 20px;
+  overflow-wrap: anywhere;
   color: var(--ink);
   font-size: 11px;
   cursor: pointer;
@@ -4473,13 +4215,6 @@ function observePanel(panel: HTMLElement) {
   text-transform: uppercase;
   white-space: nowrap;
 }
-.plugins-list .search-state {
-  margin: 0;
-  padding: 28px 16px;
-  color: var(--ink-faint);
-  font-size: 11px;
-  text-align: center;
-}
 .primary-button:active {
   transform: translateY(1px);
 }
@@ -4496,7 +4231,7 @@ function observePanel(panel: HTMLElement) {
     border-color 0.16s ease,
     box-shadow 0.16s ease;
 }
-.collection-search:focus-within {
+.collection-search:has(> input:focus) {
   border-color: var(--accent-soft);
   box-shadow: 0 0 0 3px rgba(180, 119, 63, 0.1);
 }
@@ -4775,408 +4510,8 @@ function observePanel(panel: HTMLElement) {
   background: var(--warning-line);
 }
 
-.plugins-toolbar {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 0 0 12px;
-}
 .muted-note {
   color: var(--ink-faint);
   font-size: 10px;
-}
-.plugins-note {
-  margin: 0 0 10px;
-  padding: 9px 12px;
-  border: 1px solid var(--theme-success-border, #d9e6db);
-  border-radius: 8px;
-  background: var(--theme-success-bg, #f2f8f3);
-  color: var(--theme-success-text, #3f6b4c);
-  font-size: 11px;
-}
-.plugins-list {
-  min-height: 200px;
-  max-height: min(620px, calc(100vh - 260px));
-  overflow-y: auto;
-  padding: 4px 0 8px;
-}
-.panel-hero {
-  display: grid;
-  grid-template-columns: 40px 1fr;
-  gap: 14px;
-  padding: 16px 16px 14px;
-  border: 1px solid var(--line);
-  border-radius: 14px;
-  background: var(--surface);
-}
-.panel-hero .hero-icon {
-  width: 40px;
-  height: 40px;
-  display: grid;
-  place-items: center;
-  border-radius: 11px;
-  background: var(--accent-dark);
-  color: var(--on-accent);
-}
-.hero-copy .kicker {
-  color: var(--accent);
-  font:
-    700 10px/1 Inter,
-    ui-sans-serif,
-    system-ui,
-    sans-serif;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-}
-.hero-copy strong {
-  display: block;
-  margin-top: 3px;
-  color: var(--ink);
-  font: 600 16px/1.15 var(--font-display, Georgia, serif);
-}
-.hero-copy p {
-  margin: 6px 0 0;
-  max-width: 640px;
-  color: var(--ink-soft);
-  font:
-    400 12.5px/1.5 Inter,
-    ui-sans-serif,
-    system-ui,
-    sans-serif;
-}
-.hero-stats {
-  grid-column: 2;
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  margin-top: 2px;
-}
-.stat-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 5px 9px;
-  border-radius: 999px;
-  background: var(--surface-warm);
-  border: 1px solid var(--line-soft);
-  color: var(--ink-muted);
-  font:
-    600 11px Inter,
-    ui-sans-serif,
-    system-ui,
-    sans-serif;
-}
-.plugin-card {
-  padding: 18px;
-  border: 1px solid var(--line);
-  border-radius: 14px;
-  background: var(--surface);
-  box-shadow:
-    0 1px 0 rgba(48, 44, 38, 0.03),
-    0 8px 24px rgba(48, 44, 38, 0.04);
-  transition:
-    border-color 0.14s ease,
-    box-shadow 0.14s ease,
-    transform 0.14s ease;
-}
-.plugin-card:hover {
-  border-color: var(--theme-warning-border, #e0d6c4);
-  box-shadow: 0 8px 24px rgba(48, 44, 38, 0.08);
-  transform: translateY(-1px);
-}
-.plugin-card + .plugin-card {
-  margin-top: 14px;
-}
-.plugin-card-head {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 12px;
-}
-.plugin-card-title {
-  min-width: 0;
-}
-.plugin-card-title strong {
-  display: block;
-  font: 500 17px/1.2 var(--font-display);
-}
-.plugin-id {
-  display: block;
-  margin-top: 3px;
-  color: var(--ink-faint);
-  font-size: 10px;
-}
-.plugin-badges {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-  gap: 5px;
-}
-.plugin-badge {
-  padding: 3px 7px;
-  border-radius: 5px;
-  background: var(--theme-warning-bg, #f0ece5);
-  color: var(--ink-soft);
-  font-size: 9px;
-  font-weight: 800;
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
-}
-.plugin-badge.badge-off {
-  background: var(--theme-warning-bg, #efe9dd);
-  color: var(--ink-faint);
-}
-.plugin-badge.beta {
-  background: var(--theme-warning-bg, #f7ead3);
-  color: var(--theme-warning-text, #936525);
-}
-.plugin-badge.experimental {
-  background: var(--theme-danger-bg, #f5e0da);
-  color: var(--theme-danger-text, #a1482f);
-}
-.plugin-badge.danger {
-  background: var(--theme-danger-bg, #f5e0da);
-  color: var(--theme-danger-text, #a1482f);
-}
-.plugin-card-meta {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px 13px;
-  margin-top: 10px;
-  color: var(--ink-faint);
-  font-size: 10px;
-}
-.plugin-warning {
-  margin: 10px 0 0;
-  padding: 8px 10px;
-  border: 1px solid var(--theme-warning-border, #ecd9bb);
-  border-radius: 7px;
-  background: var(--theme-warning-bg, #fcf5ea);
-  color: var(--warning);
-  font-size: 11px;
-  line-height: 1.45;
-}
-.plugin-error {
-  margin: 8px 0 0;
-  color: var(--theme-danger-text, #a1482f);
-  font-size: 11px;
-  line-height: 1.45;
-}
-.plugin-muted {
-  margin: 8px 0 0;
-  color: var(--ink-faint);
-  font-size: 10px;
-}
-.plugin-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 4px;
-  margin-top: 11px;
-}
-.plugin-actions .quiet-button {
-  padding: 7px 10px;
-  font-size: 11px;
-}
-.plugin-toggle {
-  padding: 8px 16px;
-  border: 1px solid var(--accent);
-  border-radius: 8px;
-  background: var(--accent);
-  color: var(--on-bright-accent);
-  font-size: 11px;
-  font-weight: 700;
-  cursor: pointer;
-  box-shadow: 0 4px 10px rgba(180, 119, 63, 0.18);
-  transition:
-    background 0.16s ease,
-    transform 0.16s ease;
-}
-.plugin-toggle:hover {
-  background: #a86b37;
-}
-.plugin-toggle.on {
-  background: var(--surface);
-  border-color: var(--theme-warning-border, #d8c3a5);
-  color: var(--ink-soft);
-  box-shadow: none;
-}
-.plugin-toggle.on:hover {
-  background: var(--surface-muted);
-  color: var(--ink);
-}
-.plugin-toggle:disabled {
-  opacity: 0.55;
-  cursor: wait;
-}
-.plugin-toggle:active {
-  transform: translateY(1px);
-}
-.version-list {
-  margin-top: 12px;
-  border: 1px solid var(--line);
-  border-radius: 9px;
-  overflow: hidden;
-}
-.version-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 9px 11px;
-  background: var(--surface);
-}
-.version-row + .version-row {
-  border-top: 1px solid var(--line);
-}
-.version-copy {
-  min-width: 0;
-}
-.version-name {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 5px;
-  color: var(--ink);
-  font-size: 12px;
-  font-weight: 700;
-}
-.version-detail {
-  display: block;
-  margin-top: 3px;
-  color: var(--ink-faint);
-  font-size: 10px;
-}
-.version-tag {
-  padding: 2px 6px;
-  border-radius: 4px;
-  background: var(--theme-warning-bg, #f0ece5);
-  color: var(--ink-soft);
-  font-size: 8px;
-  font-weight: 800;
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
-}
-.version-tag.latest {
-  background: var(--theme-success-bg, #e4efdf);
-  color: var(--theme-success-text, #3f6b4c);
-}
-.version-tag.selected {
-  background: var(--accent-dark);
-  color: var(--on-accent);
-}
-.version-tag.bundled {
-  background: var(--theme-info-bg, #e8e4ee);
-  color: var(--theme-info-text, #6a5b8a);
-}
-.version-tag.signed {
-  background: var(--theme-success-bg, #e4efdf);
-  color: var(--theme-success-text, #3f6b4c);
-}
-.version-tag.unsigned {
-  background: var(--theme-danger-bg, #f5e0da);
-  color: var(--theme-danger-text, #a1482f);
-}
-.version-actions {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-  gap: 3px;
-}
-.version-actions .quiet-button {
-  padding: 6px 8px;
-  font-size: 10px;
-}
-.plugin-details {
-  margin-top: 12px;
-}
-.plugin-details summary {
-  color: var(--ink-soft);
-  font-size: 11px;
-  font-weight: 700;
-  cursor: pointer;
-}
-.plugin-details-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
-  gap: 10px;
-  margin-top: 11px;
-}
-.plugin-detail-section {
-  padding: 11px 12px;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  background: var(--canvas);
-}
-.plugin-detail-section h4 {
-  margin: 0 0 7px;
-  color: var(--ink-soft);
-  font-size: 9px;
-  letter-spacing: 0.1em;
-  text-transform: uppercase;
-}
-.plugin-detail-list {
-  display: grid;
-  gap: 4px;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-.plugin-detail-list li {
-  color: var(--ink-soft);
-  font-size: 11px;
-  line-height: 1.35;
-}
-.plugin-detail-list li.capability-row {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
-  min-width: 0;
-}
-.capability-name {
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-.plugin-detail-list li.granted {
-  color: var(--ink);
-}
-.plugin-detail-list li.provides {
-  color: var(--theme-success-text, #3f6b4c);
-}
-.plugin-detail-list li.consumes {
-  color: var(--warning);
-}
-.plugin-detail-list li.muted-item {
-  color: var(--ink-faint);
-}
-.plugin-detail-list code {
-  color: var(--accent-dark);
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 0.95em;
-}
-.cap-mark {
-  flex: 0 0 auto;
-  margin-left: auto;
-  color: var(--ink-faint);
-}
-li.granted .cap-mark {
-  color: var(--theme-success-text, #6fa276);
-}
-
-@container workbench (max-width: 600px) {
-  .version-row {
-    align-items: flex-start;
-    flex-direction: column;
-  }
-  .version-actions {
-    justify-content: flex-start;
-  }
-  .plugin-card-head {
-    flex-direction: column;
-  }
-  .plugin-badges {
-    justify-content: flex-start;
-  }
 }
 </style>

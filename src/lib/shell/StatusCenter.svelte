@@ -8,6 +8,7 @@ export type StatusCenterItem = {
   label: string;
   detail: string;
   tone: StatusCenterTone;
+  popoverOnly?: boolean;
   actionLabel?: string;
   onAction?: () => void;
 };

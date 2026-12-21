@@ -58,9 +58,8 @@ export function changeKind(status: string): "added" | "modified" | "deleted" {
   return code === "A" ? "added" : code === "D" ? "deleted" : "modified";
 }
 
-export function groupSnapshotChanges(changes: GitChange[], entityList: Entity[], translate = localizeUi): SnapshotChangeGroup[] {
+export function groupSnapshotChanges(changes: GitChange[], translate = localizeUi): SnapshotChangeGroup[] {
   const groups = new Map<string, GitChange[]>();
-  const entityNames = new Map(entityList.map((entity) => [entity.id, entity.name]));
   for (const change of changes) {
     const entityId = change.path.startsWith("entities/") ? change.path.split("/")[1] : null;
     const id = entityId ? `entity:${entityId}` : change.path.startsWith("plugins/") ? "Plugins" : change.path.startsWith("assets/") ? "Assets" : "Project";
@@ -68,15 +67,22 @@ export function groupSnapshotChanges(changes: GitChange[], entityList: Entity[],
     bucket.push(change);
     groups.set(id, bucket);
   }
-  return [...groups.entries()].map(([id, changes]) => {
+  return [...groups.entries()].map(([id, groupedChanges]) => {
     const entityId = id.startsWith("entity:") ? id.slice("entity:".length) : null;
-    const name = entityId ? entityNames.get(entityId) : undefined;
-    const identity = changes.find((change) => change.path.endsWith("/entity.json"));
+    const name = entityId ? groupedChanges.find((change) => change.entity_name)?.entity_name ?? null : null;
     return {
       id,
-      label: entityId ? (name ?? translate("Deleted entity ({0})", shortId(entityId))) : translate(id),
-      changes,
-      kind: !entityId ? "other" : name === undefined ? "deleted" : identity ? changeKind(identity.status) : "modified",
+      label: entityId ? (name ?? translate("Entry ({0})", shortId(entityId))) : translate(id),
+      changes: groupedChanges,
+      kind: groupedChanges.every((change) => changeStatus(change.status) === "D")
+        ? "deleted"
+        : groupedChanges.some((change) => change.path.endsWith("/entity.json") && changeStatus(change.status) === "A")
+          ? "added"
+          : groupedChanges.some((change) => change.path.endsWith("/entity.json") && changeStatus(change.status) === "D")
+            ? "deleted"
+            : id === "Project" || id === "Plugins" || id === "Assets"
+              ? "other"
+              : "modified",
     };
   });
 }
@@ -133,7 +139,7 @@ export function shortId(id: string) {
   return id.length > 8 ? id.slice(0, 8) : id;
 }
 
-export function snapshotDateLabel(value: string, locale: string) {
+export function snapshotDateLabel(value: string, locale?: string) {
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return value;
   return date.toLocaleString(locale, {

@@ -1913,6 +1913,758 @@ fn recovery_copy_is_markdown_and_stays_outside_canonical_sources() {
 }
 
 #[test]
+fn git_history_pages_keep_the_original_tip_and_deleted_entry_names() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = ProjectStore::open_directory(temp.path()).unwrap();
+    store.git_init().unwrap();
+    let git = |args: &[&str]| {
+        let result = store.run_git(args).unwrap();
+        assert!(
+            result.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        String::from_utf8(result.stdout).unwrap().trim().to_owned()
+    };
+    git(&["config", "user.name", "Page test"]);
+    git(&["config", "user.email", "tests@daena.local"]);
+    git(&["config", "commit.gpgsign", "false"]);
+    let entity = store
+        .create_entity(CreateEntity {
+            name: "Earlier name".into(),
+            entity_type: None,
+        })
+        .unwrap();
+    store.git_commit("First version".into(), None).unwrap();
+    let root = git(&["rev-parse", "HEAD"]);
+    let path = format!("entities/{}/entity.json", entity.id);
+    let initial = store.git_show_changes(&root).unwrap();
+    assert!(initial
+        .iter()
+        .any(|c| c.status == "A" && c.entity_name.as_deref() == Some("Earlier name")));
+    git(&["rm", "--", &path]);
+    git(&["commit", "-qm", "Removed"]);
+    let deleted = git(&["rev-parse", "HEAD"]);
+    let changes = store.git_show_changes(&deleted).unwrap();
+    assert_eq!(changes[0].entity_name.as_deref(), Some("Earlier name"));
+    assert!(store
+        .git_show_diff(&deleted, &path)
+        .unwrap()
+        .contains("Earlier name"));
+    let tree = git(&["rev-parse", "HEAD^{tree}"]);
+    let mut tip = deleted;
+    for n in 0..49 {
+        tip = git(&[
+            "commit-tree",
+            &tree,
+            "-p",
+            &tip,
+            "-m",
+            &format!("Entry {n}"),
+        ]);
+    }
+    git(&["update-ref", "HEAD", &tip]);
+    let page = store.git_log().unwrap();
+    assert_eq!(page.len(), 50);
+    assert_eq!(page[0].hash, tip);
+    assert_eq!(page[49].subject, "Removed");
+    git(&["commit", "--allow-empty", "-qm", "Arrived later"]);
+    let tail = store.git_log_page(Some(&tip), 50).unwrap();
+    assert_eq!(tail.len(), 1);
+    assert_eq!(tail[0].hash, root);
+    assert!(store.git_log_page(Some("--all"), 50).is_err());
+    let merge = git(&[
+        "commit-tree",
+        &tree,
+        "-p",
+        &tip,
+        "-p",
+        &root,
+        "-m",
+        "No file changes",
+    ]);
+    assert!(store.git_show_changes(&merge).unwrap().is_empty());
+}
+
+#[test]
+#[ignore = "large disposable Git tree and full portable rebuild"]
+fn git_snapshot_large_tree_and_portable_rebuild() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let store = ProjectStore::open_directory(root).unwrap();
+    store.git_init().unwrap();
+    let git = |args: &[&str]| {
+        let output = store.run_git(args).unwrap();
+        assert!(
+            output.status.success(),
+            "{args:?} {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    };
+    git(&["config", "user.name", "Test"]);
+    git(&["config", "user.email", "test@daena.local"]);
+    git(&["config", "commit.gpgsign", "false"]);
+    let entity = store
+        .create_entity(CreateEntity {
+            name: "Template".into(),
+            entity_type: None,
+        })
+        .unwrap();
+    store
+        .save_document(SaveDocument {
+            entity_id: entity.id.clone(),
+            body: "History ".repeat(1024),
+            format: Some("markdown".into()),
+        })
+        .unwrap();
+    let mut snapshot = store.export_snapshot().unwrap();
+    for n in 1..1000 {
+        let id = Uuid::new_v4().to_string();
+        snapshot.entities.push(Entity {
+            id: id.clone(),
+            name: format!("Chapter {n}"),
+            ..entity.clone()
+        });
+        snapshot.documents.push(Document {
+            id: Uuid::new_v4().to_string(),
+            entity_id: id,
+            ..snapshot.documents[0].clone()
+        });
+    }
+    store
+        .import_snapshot_with_mode_and_sync_with_request_and_search(
+            &snapshot, true, true, None, false,
+        )
+        .unwrap();
+    store.flush_checkpoint("large tree").unwrap();
+    git(&["add", "--all"]);
+    git(&["commit", "-qm", "Long history"]);
+    let hash = git(&["rev-parse", "HEAD"]);
+    let cache = tempfile::tempdir().unwrap();
+    let job = SnapshotRead {
+        cache: cache.path(),
+        scopes: &crate::RecordScopes::default(),
+        cancelled: &std::sync::atomic::AtomicBool::new(false),
+    };
+    let past = store.git_open_snapshot(&hash, &job).unwrap();
+    assert_eq!(past.snapshot.entities.len(), 1000);
+    assert_eq!(past.snapshot.documents.len(), 1000);
+    assert!(past
+        .snapshot
+        .entities
+        .iter()
+        .any(|e| e.name == "Chapter 999"));
+    drop(store);
+    std::fs::remove_dir_all(root.join(".daena")).unwrap();
+    let rebuilt = ProjectStore::open_directory(root).unwrap();
+    assert_eq!(rebuilt.list_entities().unwrap().len(), 1000);
+    assert_eq!(rebuilt.export_snapshot().unwrap().documents.len(), 1000);
+    assert_eq!(std::fs::read_dir(cache.path()).unwrap().count(), 0);
+}
+
+#[test]
+fn git_snapshot_review_detects_concurrent_editor_and_external_edits() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = ProjectStore::open_directory(temp.path()).unwrap();
+    store.git_init().unwrap();
+    let make = |name: &str| {
+        store
+            .create_entity(CreateEntity {
+                name: name.into(),
+                entity_type: None,
+            })
+            .unwrap()
+    };
+    let a = make("Left");
+    let b = make("Right");
+    let old = store.git_staging_preview().unwrap();
+    store
+        .update_entity(a.id, Some("New draft".into()), None)
+        .unwrap();
+    let external = temp.path().join(format!("entities/{}/entity.json", b.id));
+    std::fs::write(&external, "External edit").unwrap();
+    assert!(store.flush_checkpoint("save both editors").is_err());
+    assert!(store
+        .git_commit_reviewed("Stale".into(), None, Some(&old.review_token))
+        .is_err());
+    assert_eq!(std::fs::read_to_string(external).unwrap(), "External edit");
+    assert!(store.git_staged_paths().unwrap().is_empty());
+    assert!(store.git_log().unwrap().is_empty());
+}
+
+#[test]
+fn git_snapshot_inspection_uses_exact_selection_and_historical_map_assets() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = ProjectStore::open_directory(temp.path()).unwrap();
+    store.git_init().unwrap();
+    for (key, value) in [
+        ("user.name", "Test"),
+        ("user.email", "test@daena.local"),
+        ("commit.gpgsign", "false"),
+    ] {
+        assert!(store
+            .run_git(&["config", key, value])
+            .unwrap()
+            .status
+            .success());
+    }
+    let cache = tempfile::tempdir().unwrap();
+    let job = SnapshotRead {
+        cache: cache.path(),
+        scopes: &crate::RecordScopes::default(),
+        cancelled: &std::sync::atomic::AtomicBool::new(false),
+    };
+    let create = |name: &str| {
+        store
+            .create_entity(CreateEntity {
+                name: name.into(),
+                entity_type: None,
+            })
+            .unwrap()
+    };
+    let coast = create("Coast");
+    store.git_commit("Baseline".into(), None).unwrap();
+    let town = create("Harbor");
+    let unrelated = create("Other");
+    let map = store
+        .import_image_map(
+            "Bay".into(),
+            crate::maps::encode_transparent_png(12, 8).unwrap(),
+            "image/png".into(),
+            "bay.png".into(),
+            None,
+        )
+        .unwrap();
+    let chart = store.import_image_map(
+        "Chart".into(),
+        br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 320"><rect width="640" height="320"/></svg>"#.to_vec(),
+        "image/svg+xml".into(),
+        "chart.svg".into(),
+        None,
+    ).unwrap();
+    let board = store.save_map_canvas(serde_json::from_value(serde_json::json!({
+        "canvasId": Uuid::new_v4(), "name": "Atlas", "expectedRevision": null, "newMaps": [],
+        "layout": { "schemaVersion": 1, "frames": [
+            {"id": Uuid::new_v4(), "mapId": chart.entity.id, "x": -320, "y": 8, "width": 320, "height": 160},
+            {"id": Uuid::new_v4(), "mapId": map.entity.id, "x": 0, "y": 8, "width": 240, "height": 160}
+        ] }
+    })).unwrap(), None).unwrap();
+    let save = |body: String| {
+        store
+            .save_document(SaveDocument {
+                entity_id: coast.id.clone(),
+                body,
+                format: Some("markdown".into()),
+            })
+            .unwrap()
+    };
+    save(format!(
+        "Walk to [[]]({}) or [Harbor](daena://entity/{}). \x60[[]]({})\x60",
+        town.id,
+        town.id,
+        Uuid::new_v4()
+    ));
+    let mut selected = store.git_preflight().unwrap().staging_paths;
+    selected.retain(|p| !p.contains(&unrelated.id));
+    let inspect = |paths: &[String]| store.git_inspect_snapshot(None, paths, &job);
+    assert_eq!(inspect(&selected).unwrap(), Vec::<String>::new());
+    let without_town: Vec<_> = selected
+        .iter()
+        .filter(|p| !p.contains(&town.id))
+        .cloned()
+        .collect();
+    let missing = inspect(&without_town).unwrap();
+    assert_eq!(missing.len(), 1);
+    assert!(missing[0].contains(&town.id));
+    assert!(missing[0].contains("Coast"));
+    let without_asset: Vec<_> = selected
+        .iter()
+        .filter(|p| **p != map.preview.path)
+        .cloned()
+        .collect();
+    assert!(inspect(&without_asset)
+        .unwrap_err()
+        .to_string()
+        .contains("bay.png"));
+    assert!(inspect(&["assets/../project.json".into()]).is_err());
+    assert!(store.git_staged_paths().unwrap().is_empty());
+    store
+        .git_commit("Partial".into(), Some(without_town))
+        .unwrap();
+    let partial = store.git_log().unwrap()[0].hash.clone();
+    assert_eq!(
+        store
+            .git_inspect_snapshot(Some(&partial), &[], &job)
+            .unwrap(),
+        missing
+    );
+    let relation = store
+        .create_relationship(RelationshipInput {
+            source_id: coast.id.clone(),
+            target_id: town.id.clone(),
+            relationship_type: "near".into(),
+            metadata: None,
+        })
+        .unwrap();
+    store.git_commit("Complete".into(), None).unwrap();
+    let hash = store.git_log().unwrap()[0].hash.clone();
+    store.delete_relationship(relation.id.clone()).unwrap();
+    save("changed".into());
+    store.delete_entity(town.id.clone()).unwrap();
+    let reader = ProjectStore::open_read_only(temp.path()).unwrap();
+    let past = reader.git_open_snapshot(&hash, &job).unwrap();
+    assert_eq!(past.snapshot.relationships[0].id, relation.id);
+    assert!(past.snapshot.documents[0].body.contains("Harbor"));
+    assert!(past
+        .snapshot
+        .entities
+        .iter()
+        .any(|e| e.name == "Harbor" && !e.deleted));
+    assert!(past.images[&map.preview.path].starts_with("data:image/png;base64,"));
+    assert!(past.maps[&map.source.id].contains("FeatureCollection"));
+    let layout = past
+        .snapshot
+        .fields
+        .iter()
+        .find(|f| f.entity_id == board.entity_id && f.key == "canvasLayout")
+        .unwrap();
+    assert_eq!(layout.value["frames"][0]["mapId"], chart.entity.id);
+    assert_eq!(layout.value["frames"][1]["mapId"], map.entity.id);
+    assert!(reader
+        .git_snapshot_map_asset(&hash, &chart.entity.id, &chart.preview.id, &job)
+        .unwrap()
+        .starts_with("data:image/svg+xml;base64,"));
+    let read = |id: &str| reader.git_snapshot_map_asset(&hash, &map.entity.id, id, &job);
+    assert_eq!(
+        read(&map.preview.id).unwrap(),
+        past.images[&map.preview.path]
+    );
+    assert_eq!(read(&map.source.id).unwrap(), past.maps[&map.source.id]);
+    assert!(reader
+        .git_snapshot_map_asset(&hash, &town.id, &map.source.id, &job)
+        .is_err());
+    assert!(reader
+        .update_entity(coast.id, Some("Rejected".into()), None)
+        .is_err());
+    assert_eq!(std::fs::read_dir(cache.path()).unwrap().count(), 0);
+}
+
+#[test]
+fn git_snapshot_physical_relief_uses_only_the_pinned_source() {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    use daena_physical::engine;
+    let temp = tempfile::tempdir().unwrap();
+    let store = ProjectStore::open_directory(temp.path()).unwrap();
+    store.git_init().unwrap();
+    for (key, value) in [
+        ("user.name", "Test"),
+        ("user.email", "test@daena.local"),
+        ("commit.gpgsign", "false"),
+    ] {
+        assert!(store
+            .run_git(&["config", key, value])
+            .unwrap()
+            .status
+            .success());
+    }
+    let settings = engine::Settings::from_parts(
+        831_429,
+        engine::WorldPreset::Earthlike,
+        32,
+        daena_physical::DEFAULT_RADIUS_METRES,
+        290_000,
+        daena_physical::planetary::PlanetaryConfiguration::earth_like(),
+    );
+    let products = engine::generate(settings, &mut daena_physical::NoopProgress).unwrap();
+    let world = store
+        .accept_physical_map(
+            "Saved world".into(),
+            products.source().to_vec(),
+            products.generation().unwrap().clone(),
+            None,
+        )
+        .unwrap();
+    store.git_commit("World".into(), None).unwrap();
+    let hash = store.git_log().unwrap()[0].hash.clone();
+    let cache = tempfile::tempdir().unwrap();
+    let job = SnapshotRead {
+        cache: cache.path(),
+        scopes: &crate::RecordScopes::default(),
+        cancelled: &std::sync::atomic::AtomicBool::new(false),
+    };
+    let reader = ProjectStore::open_read_only(temp.path()).unwrap();
+    let past = reader.git_open_snapshot(&hash, &job).unwrap();
+    let map = past
+        .snapshot
+        .fields
+        .iter()
+        .find(|f| f.key == "map")
+        .unwrap();
+    assert!(past
+        .maps
+        .contains_key(map.value["authoredSourceAssetId"].as_str().unwrap()));
+    assert!(!past.images.contains_key(&world.source.path));
+    std::fs::write(temp.path().join(&world.source.path), b"changed").unwrap();
+    let read = |commit: &str| {
+        reader.git_snapshot_map_asset(commit, &world.entity.id, &world.source.id, &job)
+    };
+    assert!(read("HEAD").is_err());
+    let image = read(&hash).unwrap();
+    let bytes = STANDARD
+        .decode(image.strip_prefix("data:image/png;base64,").unwrap())
+        .unwrap();
+    let mut png = png::Decoder::new(std::io::Cursor::new(bytes))
+        .read_info()
+        .unwrap();
+    let mut rgb = vec![0; png.output_buffer_size()];
+    let frame = png.next_frame(&mut rgb).unwrap();
+    assert_eq!(
+        (frame.width, frame.height),
+        (engine::PRODUCT_VIEW_WIDTH, engine::PRODUCT_VIEW_HEIGHT)
+    );
+    assert!(rgb.chunks_exact(3).any(|pixel| pixel[2] > pixel[0]));
+    assert!(rgb.chunks_exact(3).any(|pixel| pixel[0] > pixel[2]));
+    job.cancelled
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    assert!(read(&hash).is_err());
+    assert_eq!(
+        std::fs::read(temp.path().join(&world.source.path)).unwrap(),
+        b"changed"
+    );
+}
+
+#[test]
+fn git_snapshot_reader_is_pinned_and_leaves_live_and_staged_edits_alone() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let store = ProjectStore::open_directory(root).unwrap();
+    store.git_init().unwrap();
+    let git = |args: &[&str]| {
+        let output = store.run_git(args).unwrap();
+        assert!(
+            output.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        output.stdout
+    };
+    git(&["config", "user.name", "History Reader"]);
+    git(&["config", "user.email", "tests@daena.local"]);
+    git(&["config", "commit.gpgsign", "false"]);
+    assert!(store.git_log().unwrap().is_empty());
+    let entity = store
+        .create_entity(CreateEntity {
+            name: "Original Coast".into(),
+            entity_type: None,
+        })
+        .unwrap();
+    let bytes = b"\x89PNG\r\n\x1a\nimage preview";
+    let asset = store
+        .register_asset_bytes_with_options(
+            upload_input(&entity.id, "coast.png", "image/png"),
+            bytes.to_vec(),
+            Some(&entity.revision),
+            None,
+        )
+        .unwrap();
+    let save = |body: &str| {
+        store
+            .save_document(SaveDocument {
+                entity_id: entity.id.clone(),
+                body: body.into(),
+                format: Some("markdown".into()),
+            })
+            .unwrap()
+    };
+    save("At the shore\n");
+    store.git_commit("Original".into(), None).unwrap();
+    let original = store.git_log().unwrap().remove(0);
+    assert_eq!(original.author, "History Reader");
+    assert!(original.parents.is_empty());
+    assert!(original.hash.len() >= 40);
+    store
+        .update_entity(entity.id.clone(), Some("New Coast".into()), None)
+        .unwrap();
+    save("Later chapter\n");
+    let old = store.git_preflight().unwrap();
+    save("Unreviewed change\n");
+    store.flush_checkpoint("latest").unwrap();
+    assert!(matches!(
+        store.git_commit_reviewed("Stale".into(), None, Some(&old.review_token)),
+        Err(CoreError::Conflict(_))
+    ));
+    assert!(store.git_staged_paths().unwrap().is_empty());
+    store.git_commit("Renamed".into(), None).unwrap();
+    assert_eq!(store.git_log().unwrap()[0].parents, [original.hash.clone()]);
+    let new = store
+        .create_entity(CreateEntity {
+            name: "Untracked".into(),
+            entity_type: None,
+        })
+        .unwrap();
+    let new_path = format!("entities/{}/entity.json", new.id);
+    store.flush_checkpoint("new").unwrap();
+    assert!(store
+        .git_worktree_diff(&[new_path.clone()])
+        .unwrap()
+        .contains("Untracked"));
+    git(&["add", "--", &new_path]);
+    let document = format!("entities/{}/document.md", entity.id);
+    std::fs::write(root.join(&document), "External edit\n").unwrap();
+    assert!(store.git_staging_preview().is_err());
+    let state = || {
+        (
+            git(&["symbolic-ref", "HEAD"]),
+            git(&["show-ref"]),
+            git(&["ls-files", "--stage"]),
+            canonical_files(root),
+            store.content_generation().unwrap(),
+            store.database_epoch().to_owned(),
+        )
+    };
+    let before = state();
+    let reader = ProjectStore::open_read_only(root).unwrap();
+    let scopes = crate::RecordScopes::default();
+    let cache = tempfile::tempdir().unwrap();
+    let job = SnapshotRead {
+        cache: cache.path(),
+        scopes: &scopes,
+        cancelled: &std::sync::atomic::AtomicBool::new(false),
+    };
+    let past = reader.git_open_snapshot(&original.hash, &job).unwrap();
+    assert_eq!(past.snapshot.entities.len(), 1);
+    assert_eq!(past.snapshot.entities[0].name, "Original Coast");
+    assert_eq!(past.snapshot.documents[0].body, "At the shore\n");
+    assert_eq!(past.snapshot.assets[0].content_hash, asset.content_hash);
+    assert!(past.images[&asset.path].starts_with("data:image/png;base64,"));
+    assert!(reader.git_open_snapshot("HEAD", &job).is_err());
+    assert!(reader.git_open_snapshot(&"a".repeat(40), &job).is_err());
+    assert_eq!(before, state());
+    // Construct a tree with a missing blob even when Git packs its objects.
+    let missing = "f".repeat(original.hash.len());
+    git(&[
+        "update-index",
+        "--add",
+        "--cacheinfo",
+        &format!("100644,{missing},assets/missing"),
+    ]);
+    let tree = String::from_utf8(git(&["write-tree", "--missing-ok"])).unwrap();
+    let hash = String::from_utf8(git(&["commit-tree", tree.trim(), "-m", "Offline"])).unwrap();
+    let failure = reader.git_open_snapshot(hash.trim(), &job).err().unwrap();
+    assert!(
+        failure.to_string().contains("Missing snapshot file"),
+        "{failure}"
+    );
+    git(&["update-index", "--force-remove", "assets/missing"]);
+    assert_eq!(std::fs::read_dir(cache.path()).unwrap().count(), 0);
+    // A partial commit must not borrow the missing attachment from the
+    // current working tree or runtime, even if both copies are intact.
+    git(&["rm", "--cached", "--", &asset.path]);
+    git(&["commit", "-qm", "Incomplete"]);
+    let partial = store.git_log().unwrap().remove(0);
+    assert!(reader.git_open_snapshot(&partial.hash, &job).is_err());
+    let oid = store
+        .git_rev_parse(&format!("{}:{}", original.hash, asset.path))
+        .unwrap()
+        .unwrap();
+    git(&[
+        "update-index",
+        "--add",
+        "--cacheinfo",
+        &format!("120000,{oid},assets/link"),
+    ]);
+    git(&["commit", "-qm", "Link"]);
+    let link = store.git_log().unwrap().remove(0);
+    assert!(reader
+        .git_open_snapshot(&link.hash, &job)
+        .err()
+        .unwrap()
+        .to_string()
+        .contains("unsupported Git entry"));
+}
+
+#[test]
+fn git_conflict_review_survives_blocked_export_and_rebuilds_from_merge() {
+    for (choice, expected) in [
+        (GitConflictChoice::Current, "Current\n"),
+        (GitConflictChoice::Incoming, "Incoming\n"),
+        (GitConflictChoice::Working, "Manual edit\n"),
+    ] {
+        let root = std::env::temp_dir().join(format!("daena-git-conflict-{}", Uuid::new_v4()));
+        let mut store = ProjectStore::open_directory(&root).unwrap();
+        let git = |args: &[&str]| {
+            let output = store.run_git(args).unwrap();
+            assert!(
+                output.status.success(),
+                "{args:?}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            String::from_utf8(output.stdout).unwrap()
+        };
+        store.git_init().unwrap();
+        git(&["config", "core.autocrlf", "false"]);
+        git(&["config", "user.name", "Daena tests"]);
+        git(&["config", "user.email", "tests@daena.local"]);
+        git(&["config", "commit.gpgsign", "false"]);
+        let entity = store
+            .create_entity(CreateEntity {
+                name: "Coast".into(),
+                entity_type: None,
+            })
+            .unwrap();
+        let path = format!("entities/{}/document.md", entity.id);
+        let file = root.join(&path);
+        store
+            .save_document(SaveDocument {
+                entity_id: entity.id.clone(),
+                body: "Base\n".into(),
+                format: Some("markdown".into()),
+            })
+            .unwrap();
+        store.git_commit("First snapshot".into(), None).unwrap();
+        let branch = store.git_status().unwrap().branch.unwrap();
+        git(&["checkout", "-qb", "other-side"]);
+        // Also exercise a cleanly merged file, while keeping a separate
+        // no-diff merge case when the current branch wins.
+        if matches!(choice, GitConflictChoice::Incoming) {
+            let ignore = root.join(".gitignore");
+            let original = std::fs::read_to_string(&ignore).unwrap();
+            std::fs::write(ignore, format!("{original}\n*.scratch\n")).unwrap();
+        }
+        std::fs::write(&file, "Incoming\n").unwrap();
+        git(&["commit", "-qam", "Incoming"]);
+        git(&["checkout", "-q", &branch]);
+        store
+            .save_document(SaveDocument {
+                entity_id: entity.id.clone(),
+                body: "Current\n".into(),
+                format: Some("markdown".into()),
+            })
+            .unwrap();
+        store.git_commit("Current".into(), None).unwrap();
+        assert!(!store
+            .run_git(&["merge", "other-side"])
+            .unwrap()
+            .status
+            .success());
+        assert!(store.git_staging_preview().is_err());
+        assert!(store
+            .review_checkpoint()
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("Snapshots"));
+        assert!(store
+            .git_status()
+            .unwrap()
+            .changes
+            .contains(&format!("UU {path}")));
+        assert!(store.git_log().unwrap().len() >= 2);
+        assert_eq!(store.git_status().unwrap().unmerged_paths, [path.as_str()]);
+        assert!(store
+            .git_review_conflict("entities/../project.json")
+            .is_err());
+        assert!(store.git_review_conflict(".daena/index.sqlite").is_err());
+        let review = store.git_review_conflict(&path).unwrap();
+        assert_eq!(review.current, "Current\n");
+        assert_eq!(review.incoming, "Incoming\n");
+        assert!(review.working.contains("<<<<<<<"));
+        assert!(store
+            .git_resolve_conflict(&path, &review.token, GitConflictChoice::Working)
+            .is_err());
+        std::fs::write(&file, "Manual edit\n").unwrap();
+        assert!(store
+            .git_resolve_conflict(&path, &review.token, GitConflictChoice::Current)
+            .is_err());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "Manual edit\n");
+        let review = store.git_review_conflict(&path).unwrap();
+        store
+            .git_resolve_conflict(&path, &review.token, choice)
+            .unwrap();
+        assert!(store.git_status().unwrap().unmerged_paths.is_empty());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), expected);
+        let copies = std::fs::read_dir(root.join(".daena/conflicts"))
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        assert_eq!(
+            std::fs::read_to_string(copies.join("working")).unwrap(),
+            "Manual edit\n"
+        );
+        assert_eq!(
+            store.list_documents(entity.id.clone()).unwrap()[0].body,
+            "Current\n"
+        );
+        if !matches!(choice, GitConflictChoice::Current) {
+            assert!(store.git_preflight().is_err());
+            let review = store.review_checkpoint().unwrap();
+            store
+                .resolve_checkpoint(&review.token, CheckpointChoice::External)
+                .unwrap();
+        }
+        let preview = store.git_preflight().unwrap();
+        assert!(!preview.ready);
+        assert!(preview.diagnostics.is_empty(), "{:?}", preview.diagnostics);
+        if matches!(choice, GitConflictChoice::Incoming) {
+            assert!(preview.staged_paths.iter().any(|path| path == ".gitignore"));
+        }
+        let token = preview.merge_token.unwrap();
+        assert!(store.git_commit("Partial".into(), None).is_err());
+        assert!(store.git_finish_merge("stale", "Merge").is_err());
+        std::fs::write(root.join("notes.txt"), "private").unwrap();
+        assert!(store
+            .run_git(&["add", "notes.txt"])
+            .unwrap()
+            .status
+            .success());
+        assert!(store.git_finish_merge(&token, "Merge").is_err());
+        let blocked = store.git_preflight().unwrap();
+        assert!(blocked
+            .diagnostics
+            .iter()
+            .any(|d| d.contains("noncanonical-staged")));
+        assert!(store
+            .git_finish_merge(&blocked.merge_token.unwrap(), "Merge")
+            .is_err());
+        assert!(store
+            .run_git(&["restore", "--staged", "notes.txt"])
+            .unwrap()
+            .status
+            .success());
+        store.git_finish_merge(&token, "Merge").unwrap();
+        assert!(store.git_rev_parse("HEAD^2").unwrap().is_some());
+        let head = store.git_log().unwrap()[0].hash.clone();
+        if matches!(choice, GitConflictChoice::Incoming) {
+            assert!(store
+                .git_show_file(&head, ".gitignore")
+                .unwrap()
+                .contains("*.scratch"));
+        }
+        if !matches!(choice, GitConflictChoice::Current) {
+            assert!(store
+                .git_show_changes(&head)
+                .unwrap()
+                .iter()
+                .any(|c| c.path == path));
+            assert!(store
+                .git_show_diff(&head, &path)
+                .unwrap()
+                .contains(&format!("+{expected}")));
+        }
+        assert!(store.git_preflight().unwrap().ready);
+        drop(store);
+        std::fs::remove_dir_all(root.join(".daena")).unwrap();
+        let store = ProjectStore::open_directory(&root).unwrap();
+        assert_eq!(store.list_documents(entity.id).unwrap()[0].body, expected);
+        drop(store);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[test]
 fn git_preflight_lists_only_canonical_paths_and_rejects_staged_unrelated_files() {
     let root = std::env::temp_dir().join(format!("daena-git-preview-{}", Uuid::new_v4()));
     let store = ProjectStore::open_directory(&root).unwrap();
@@ -2304,6 +3056,427 @@ fn git_show_tree_filters_to_canonical_paths_and_reset_moves_head() {
     std::fs::remove_dir_all(root).unwrap();
 }
 
+pub(super) fn reviewed_destination(
+    store: &ProjectStore,
+    name: &str,
+    recovery: bool,
+) -> GitDestination {
+    GitDestination {
+        project_root: store.info().unwrap().root,
+        remote: store
+            .git_remote_list()
+            .unwrap()
+            .into_iter()
+            .find(|r| r.name == name)
+            .unwrap(),
+        branch: store.git_status().unwrap().branch.unwrap(),
+        head: store.git_rev_parse("HEAD").unwrap(),
+        recovery: if recovery {
+            store.git_upstream().unwrap()
+        } else {
+            None
+        },
+    }
+}
+
+pub(super) fn backup_fixture(root: &Path) -> ProjectStore {
+    let store = ProjectStore::open_directory(root.join("local")).unwrap();
+    store.git_init().unwrap();
+    let remote = root.join("backup.git");
+    for args in [
+        &["config", "user.name", "Backup test"][..],
+        &["config", "user.email", "test@daena.local"],
+        &["config", "commit.gpgsign", "false"],
+        &["init", "--bare", remote.to_str().unwrap()],
+    ] {
+        assert!(store.run_git(args).unwrap().status.success());
+    }
+    store
+        .git_remote_add("backup", remote.to_str().unwrap())
+        .unwrap();
+    store
+}
+
+fn backup_now(store: &ProjectStore) -> Result<String, CoreError> {
+    let cache = tempfile::tempdir().unwrap();
+    let job = SnapshotRead {
+        cache: cache.path(),
+        scopes: &crate::RecordScopes::default(),
+        cancelled: &std::sync::atomic::AtomicBool::new(false),
+    };
+    store.git_backup_now(&reviewed_destination(store, "backup", false), &job)
+}
+
+#[test]
+fn git_backup_retries_offline_history_and_confirms_only_committed_data() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let store = backup_fixture(root);
+    let entity = store
+        .create_entity(CreateEntity {
+            name: "First".into(),
+            entity_type: None,
+        })
+        .unwrap();
+    store.git_commit("First".into(), None).unwrap();
+    let remote = root.join("backup.git");
+    let offline = root.join("offline");
+    std::fs::rename(&remote, &offline).unwrap();
+    assert!(backup_now(&store).is_err());
+    store
+        .update_entity(entity.id.clone(), Some("Second".into()), None)
+        .unwrap();
+    store.git_commit("Second".into(), None).unwrap();
+    let head = store.git_rev_parse("HEAD").unwrap().unwrap();
+    drop(store);
+    let store = ProjectStore::open_directory(root.join("local")).unwrap();
+    store
+        .update_entity(entity.id.clone(), Some("Local draft".into()), None)
+        .unwrap();
+    std::fs::rename(&offline, &remote).unwrap();
+    assert_eq!(backup_now(&store).unwrap(), head);
+    assert_eq!(backup_now(&store).unwrap(), head);
+    assert!(store.git_upstream().unwrap().is_none());
+    assert_eq!(store.list_entities().unwrap()[0].name, "Local draft");
+    let copy = root.join("copy");
+    let branch = store.git_status().unwrap().branch.unwrap();
+    assert!(store
+        .run_git(&[
+            "clone",
+            "--no-local",
+            "--branch",
+            &branch,
+            remote.to_str().unwrap(),
+            copy.to_str().unwrap()
+        ])
+        .unwrap()
+        .status
+        .success());
+    let restored = ProjectStore::open_directory(&copy).unwrap();
+    assert_eq!(restored.git_log().unwrap().len(), 2);
+    assert_eq!(restored.git_rev_parse("HEAD").unwrap().unwrap(), head);
+    assert_eq!(restored.list_entities().unwrap()[0].name, "Second");
+    drop(restored);
+    std::fs::remove_dir_all(copy.join(".daena")).unwrap();
+    assert_eq!(
+        ProjectStore::open_directory(&copy)
+            .unwrap()
+            .list_entities()
+            .unwrap()[0]
+            .id,
+        entity.id
+    );
+}
+
+#[test]
+fn git_backup_blocks_missing_bytes_and_private_files_deleted_from_history() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = backup_fixture(temp.path());
+    let map = store
+        .import_image_map(
+            "Bay".into(),
+            crate::maps::encode_transparent_png(12, 8).unwrap(),
+            "image/png".into(),
+            "bay.png".into(),
+            None,
+        )
+        .unwrap();
+    let paths = store
+        .git_preflight()
+        .unwrap()
+        .staging_paths
+        .into_iter()
+        .filter(|path| *path != map.preview.path)
+        .collect();
+    store.git_commit("Incomplete".into(), Some(paths)).unwrap();
+    assert!(backup_now(&store)
+        .unwrap_err()
+        .to_string()
+        .contains("bay.png"));
+    let check = || {
+        store
+            .git_check_destination(&reviewed_destination(&store, "backup", false))
+            .unwrap()
+    };
+    assert_eq!(check(), GitDestinationState::Empty);
+    store.git_commit("Include attachment".into(), None).unwrap();
+    backup_now(&store).unwrap();
+    assert_eq!(check(), GitDestinationState::SameTip);
+    std::fs::write(temp.path().join("local/.daena/private-note"), b"private").unwrap();
+    for args in [
+        &["add", "-f", ".daena/private-note"][..],
+        &["commit", "-qm", "External"],
+        &["rm", "--cached", ".daena/private-note"],
+        &["commit", "-qm", "Delete from tree"],
+    ] {
+        assert!(store.run_git(args).unwrap().status.success());
+    }
+    assert!(backup_now(&store)
+        .unwrap_err()
+        .to_string()
+        .contains("earlier commits"));
+    assert_eq!(check(), GitDestinationState::BehindLocal);
+}
+
+#[test]
+fn git_backup_only_advances_the_reviewed_push_branch() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = backup_fixture(temp.path());
+    let git = |args: &[&str]| {
+        let output = store.run_git(args).unwrap();
+        assert!(
+            output.status.success(),
+            "{args:?} {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    };
+    let push = temp.path().join("push.git");
+    let push = push.to_str().unwrap();
+    let fetch = temp.path().join("backup.git");
+    git(&["init", "--bare", push]);
+    git(&["remote", "set-url", "--push", "backup", push]);
+    store.git_commit("First".into(), None).unwrap();
+    let branch = store.git_status().unwrap().branch.unwrap();
+    let target = format!("refs/heads/{branch}");
+    git(&["config", "push.followTags", "true"]);
+    git(&["tag", "--no-sign", "-a", "local", "-m", "Local tag"]);
+    let first = backup_now(&store).unwrap();
+    git(&["commit", "--allow-empty", "-qm", "Next"]);
+    let next = backup_now(&store).unwrap();
+    assert_ne!(first, next);
+    assert_eq!(
+        git(&["ls-remote", "--refs", push]),
+        format!("{next}\t{target}")
+    );
+    assert!(git(&["ls-remote", "--refs", fetch.to_str().unwrap()]).is_empty());
+    // Simulate an independent rewrite in the disposable bare repository.
+    let other = git(&[
+        "-C",
+        push,
+        "-c",
+        "user.name=Other",
+        "-c",
+        "user.email=other@daena.local",
+        "commit-tree",
+        &format!("{next}^{{tree}}"),
+        "-m",
+        "Unrelated",
+    ]);
+    git(&["-C", push, "update-ref", &target, &other, &next]);
+    assert!(backup_now(&store)
+        .unwrap_err()
+        .to_string()
+        .contains("other history"));
+    assert_eq!(
+        git(&["ls-remote", "--refs", push]),
+        format!("{other}\t{target}")
+    );
+    assert_eq!(store.git_rev_parse("HEAD").unwrap().unwrap(), next);
+}
+
+#[cfg(unix)]
+#[test]
+fn git_backup_rejection_and_missing_confirmation_preserve_the_local_tip() {
+    use std::os::unix::fs::PermissionsExt;
+    let temp = tempfile::tempdir().unwrap();
+    let store = backup_fixture(temp.path());
+    store.git_commit("Local".into(), None).unwrap();
+    let head = store.git_rev_parse("HEAD").unwrap();
+    let hooks = temp.path().join("backup.git/hooks");
+    let install = |name: &str, script: &str| {
+        let path = hooks.join(name);
+        std::fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    install("pre-receive", "exit 1");
+    assert!(backup_now(&store)
+        .unwrap_err()
+        .to_string()
+        .contains("rejected"));
+    install("pre-receive", "exit 0");
+    // Simulate a successful receive followed by an independent remote rewrite.
+    install(
+        "post-receive",
+        r#"read old new branch
+git update-ref -d "$branch" "$new""#,
+    );
+    assert!(backup_now(&store)
+        .unwrap_err()
+        .to_string()
+        .contains("unconfirmed"));
+    assert_eq!(store.git_rev_parse("HEAD").unwrap(), head);
+    // The server accepts this attempt but becomes unavailable before the
+    // separate verification request. Retrying must only read the ref.
+    install("post-receive", "mv \"$PWD\" \"$PWD.offline\"");
+    assert!(backup_now(&store)
+        .unwrap_err()
+        .to_string()
+        .contains("unconfirmed"));
+    std::fs::rename(
+        temp.path().join("backup.git.offline"),
+        temp.path().join("backup.git"),
+    )
+    .unwrap();
+    let pre_push = temp.path().join("local/.git/hooks/pre-push");
+    std::fs::write(&pre_push, "#!/bin/sh\ntouch attempted-again\nexit 1\n").unwrap();
+    std::fs::set_permissions(&pre_push, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(backup_now(&store).unwrap(), head.unwrap());
+    assert!(!temp.path().join("local/attempted-again").exists());
+}
+
+#[test]
+fn git_remote_manual_check_and_push_use_only_the_reviewed_destination() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = ProjectStore::open_directory(temp.path()).unwrap();
+    store.git_init().unwrap();
+    let git = |args: &[&str]| {
+        let output = store.run_git(args).unwrap();
+        assert!(
+            output.status.success(),
+            "{args:?} {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+    git(&["config", "user.email", "test@daena.local"]);
+    git(&["config", "user.name", "Backup test"]);
+    git(&["config", "commit.gpgsign", "false"]);
+    let parent = tempfile::tempdir().unwrap();
+    let fetch = parent.path().join("fetch repo.git");
+    let push = parent.path().join("backup repo.git");
+    let fetch = fetch.to_str().unwrap();
+    let push = push.to_str().unwrap();
+    git(&["init", "--bare", fetch]);
+    git(&["init", "--bare", push]);
+    store.git_remote_add("origin", fetch).unwrap();
+    store.git_remote_add("backup", fetch).unwrap();
+    git(&["remote", "set-url", "--push", "backup", push]);
+    let empty = reviewed_destination(&store, "backup", false);
+    assert!(empty.remote.separate_push_url);
+    assert_eq!(empty.remote.fetch_url, fetch);
+    assert_eq!(empty.remote.push_url, push);
+    assert_eq!(
+        store.git_check_destination(&empty).unwrap(),
+        GitDestinationState::Empty
+    );
+    store.git_commit("Local".into(), None).unwrap();
+    assert!(store.git_push(&empty, false).is_err());
+    let review = reviewed_destination(&store, "backup", false);
+    git(&["remote", "set-url", "--push", "backup", fetch]);
+    assert!(store.git_push(&review, false).is_err());
+    assert!(store.git_check_destination(&review).is_err());
+    git(&["remote", "set-url", "--push", "backup", push]);
+    git(&["switch", "-c", "another"]);
+    assert!(store.git_push(&review, false).is_err());
+    git(&["switch", &review.branch]);
+    assert_eq!(
+        store.git_check_destination(&review).unwrap(),
+        GitDestinationState::Empty
+    );
+    store.git_push(&review, false).unwrap();
+    assert_eq!(
+        store.git_check_destination(&review).unwrap(),
+        GitDestinationState::SameTip
+    );
+    let origin = reviewed_destination(&store, "origin", false);
+    assert_eq!(
+        store.git_check_destination(&origin).unwrap(),
+        GitDestinationState::Empty
+    );
+    git(&["switch", "-c", "new-branch"]);
+    assert_eq!(
+        store
+            .git_check_destination(&reviewed_destination(&store, "backup", false))
+            .unwrap(),
+        GitDestinationState::NewBranch
+    );
+    git(&["switch", &review.branch]);
+    git(&["commit", "--allow-empty", "-qm", "local change"]);
+    assert_eq!(
+        store
+            .git_check_destination(&reviewed_destination(&store, "backup", false))
+            .unwrap(),
+        GitDestinationState::BehindLocal
+    );
+    let independent = store
+        .run_git(&["commit-tree", "HEAD^{tree}", "-m", "Other project"])
+        .unwrap();
+    assert!(independent.status.success());
+    let oid = String::from_utf8(independent.stdout).unwrap();
+    git(&[
+        "push",
+        "origin",
+        &format!("{}:refs/heads/{}", oid.trim(), review.branch),
+    ]);
+    let other = reviewed_destination(&store, "origin", false);
+    assert_eq!(
+        store.git_check_destination(&other).unwrap(),
+        GitDestinationState::DifferentHistory
+    );
+    assert!(store.git_push(&other, false).is_err());
+    assert_eq!(store.git_rev_parse("HEAD").unwrap(), other.head);
+    let absent = parent.path().join("unreachable.git");
+    store
+        .git_remote_add("offline", absent.to_str().unwrap())
+        .unwrap();
+    let error = store
+        .git_check_destination(&reviewed_destination(&store, "offline", false))
+        .unwrap_err()
+        .to_string();
+    assert!(!error.contains("unreachable.git"));
+    assert!(error.contains("connection"));
+    git(&["switch", "--detach"]);
+    assert!(store
+        .git_check_destination(&reviewed_destination(&store, "backup", false))
+        .is_err());
+}
+
+#[test]
+fn git_remote_credentials_and_ambiguous_targets_never_reach_the_shell() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = ProjectStore::open_directory(temp.path()).unwrap();
+    store.git_init().unwrap();
+    for address in [
+        "https://secret@example.com/x",
+        "https://user:secret@example.com/x",
+        "ssh://git:secret@example.com/x",
+        "https://example.com/x?token=secret",
+        "https://example.com/x#secret",
+        "secret",
+    ] {
+        let error = store
+            .git_remote_add("origin", address)
+            .unwrap_err()
+            .to_string();
+        assert!(!error.contains("secret"));
+    }
+    assert!(store.git_remote_list().unwrap().is_empty());
+    assert!(store
+        .git_remote_add("--mirror", "git@example.com:user/project.git")
+        .is_err());
+    let safe = "git@example.com:user/project.git";
+    store.git_remote_add("origin", safe).unwrap();
+    let secret = "https://secret@example.com/x";
+    assert!(store
+        .run_git(&["remote", "set-url", "--push", "origin", secret])
+        .unwrap()
+        .status
+        .success());
+    let remote = reviewed_destination(&store, "origin", false);
+    assert!(remote.remote.blocked_reason.is_some());
+    assert!(!serde_json::to_string(&remote).unwrap().contains("secret"));
+    assert!(store.git_check_destination(&remote).is_err());
+    assert!(store
+        .run_git(&["remote", "set-url", "--push", "--add", "origin", safe])
+        .unwrap()
+        .status
+        .success());
+    let remote = reviewed_destination(&store, "origin", false);
+    assert!(remote.remote.blocked_reason.is_some());
+    assert!(remote.remote.push_url.is_empty());
+    assert!(store.git_check_destination(&remote).is_err());
+}
+
 #[test]
 fn git_remote_recovery_restores_upstream_and_force_pushes_with_lease() {
     let root = std::env::temp_dir().join(format!("daena-git-recovery-{}", Uuid::new_v4()));
@@ -2338,7 +3511,9 @@ fn git_remote_recovery_restores_upstream_and_force_pushes_with_lease() {
     store
         .git_remote_add("origin", &remote.to_string_lossy())
         .unwrap();
-    store.git_push("origin", Some(&branch), false).unwrap();
+    store
+        .git_push(&reviewed_destination(&store, "origin", false), false)
+        .unwrap();
     let configured_upstream = store.git_upstream().unwrap().unwrap();
     assert_eq!(configured_upstream.remote, "origin");
     assert_eq!(configured_upstream.branch, branch);
@@ -2366,10 +3541,14 @@ fn git_remote_recovery_restores_upstream_and_force_pushes_with_lease() {
     let backups = root.join(".daena/backups");
     std::fs::remove_dir(&backups).unwrap();
     std::fs::write(&backups, "occupied").unwrap();
-    assert!(store.git_restore_from_upstream().is_err());
+    assert!(store
+        .git_restore_from_upstream(&reviewed_destination(&store, "origin", true))
+        .is_err());
     assert_eq!(store.git_rev_parse("HEAD").unwrap(), squashed.current_head);
     std::fs::remove_file(&backups).unwrap();
-    let restored = store.git_restore_from_upstream().unwrap();
+    let restored = store
+        .git_restore_from_upstream(&reviewed_destination(&store, "origin", true))
+        .unwrap();
     assert_eq!(restored.current_head.as_deref(), Some(later.as_str()));
     assert!(store
         .list_entities()
@@ -2379,7 +3558,9 @@ fn git_remote_recovery_restores_upstream_and_force_pushes_with_lease() {
 
     let reset = store.git_reset_hard(&base).unwrap();
     assert!(reset.diverged_from_upstream);
-    let pushed = store.git_push("origin", Some(&branch), true).unwrap();
+    let pushed = store
+        .git_push(&reviewed_destination(&store, "origin", true), true)
+        .unwrap();
     assert_eq!(pushed.branch.as_deref(), Some(branch.as_str()));
     let remote_head = String::from_utf8(run_git(&remote, &["rev-parse", "HEAD"]).stdout)
         .unwrap()
@@ -2865,7 +4046,8 @@ fn checkpoint_export_stages_existing_assets_from_the_transaction_tree() {
 fn module_defaults_are_part_of_the_initial_checkpoint_only() {
     let root = std::env::temp_dir().join(format!("daena-module-defaults-{}", Uuid::new_v4()));
     let defaults = [("example.one", true), ("example.two", false)];
-    let store = ProjectStore::open_directory_with_modules(&root, &[], &defaults).unwrap();
+    let store =
+        ProjectStore::open_directory_with_modules(&root, Default::default(), &defaults).unwrap();
     assert_eq!(store.sync_summary().unwrap().state, "clean");
     let initial = canonical_files(&root);
     let check_defaults = |project: &ProjectStore| {
@@ -2888,7 +4070,8 @@ fn module_defaults_are_part_of_the_initial_checkpoint_only() {
         if rebuild {
             std::fs::remove_dir_all(root.join(".daena")).unwrap();
         }
-        let reopened = ProjectStore::open_directory_with_modules(&root, &[], &changed).unwrap();
+        let reopened =
+            ProjectStore::open_directory_with_modules(&root, Default::default(), &changed).unwrap();
         check_defaults(&reopened);
         assert_eq!(canonical_files(&root), initial);
     }
@@ -3159,6 +4342,110 @@ fn module_records_are_scoped_revisioned_and_rebuild_from_checkpoint() {
         2
     );
     drop(rebuilt);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn portable_plugin_records_follow_the_selected_manifest_or_remain_opaque() {
+    let root = std::env::temp_dir().join(format!("daena-portable-records-{}", Uuid::new_v4()));
+    let id = "org.example.tracker";
+    let mut manifest = daena_plugin_api::parse_manifest(include_str!(
+        "../../../../packages/modules/lore/manifest.json"
+    ))
+    .unwrap();
+    manifest.id = id.into();
+    manifest.version = "1.0.0".into();
+    let mut installed = crate::RecordScopes::default();
+    installed.register(&manifest, false);
+    manifest.version = "2.0.0".into();
+    manifest.records.clear();
+    installed.register(&manifest, false);
+    let mut newer_only = crate::RecordScopes::default();
+    newer_only.register(&manifest, false);
+
+    let open = |scopes| ProjectStore::open_directory_with_modules(&root, scopes, &[]);
+    let store = open(installed.clone()).unwrap();
+    store.set_module_enabled(id.into(), true).unwrap();
+    store.set_module_package_version(id, Some("1.0.0")).unwrap();
+    let record = store
+        .create_project_module_record(
+            id,
+            "profile-preset",
+            None,
+            serde_json::json!({"note":"Keep this issue"}),
+            None,
+        )
+        .unwrap();
+    store.flush_checkpoint("portable-records").unwrap();
+    drop(store);
+    let path = root.join(format!("plugins/{id}.json"));
+    let saved = std::fs::read(&path).unwrap();
+    for scopes in [Default::default(), newer_only, installed.clone()] {
+        std::fs::remove_dir_all(root.join(".daena")).unwrap();
+        let rebuilt = open(scopes).unwrap();
+        let records = rebuilt
+            .list_project_module_records(id, "profile-preset", Default::default())
+            .unwrap();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].id, record.id);
+        assert_eq!(records[0].value, record.value);
+        assert_eq!(
+            rebuilt.module_package_version(id).unwrap().as_deref(),
+            Some("1.0.0")
+        );
+        rebuilt.flush_checkpoint("round-trip").unwrap();
+        drop(rebuilt);
+        assert_eq!(std::fs::read(&path).unwrap(), saved);
+    }
+    let store = open(installed.clone()).unwrap();
+    store.set_module_enabled(id.into(), false).unwrap();
+    store.set_module_package_version(id, None).unwrap();
+    store.flush_checkpoint("uninstalled").unwrap();
+    drop(store);
+    std::fs::remove_dir_all(root.join(".daena")).unwrap();
+    let detached = open(Default::default()).unwrap();
+    assert!(!detached.is_module_enabled(id).unwrap());
+    assert_eq!(
+        detached
+            .list_project_module_records(id, "profile-preset", Default::default())
+            .unwrap()[0]
+            .id,
+        record.id
+    );
+    drop(detached);
+
+    // A checkout without an inventory must still validate actual references
+    // and enforce any matching installed package's ownership declarations.
+    std::fs::remove_dir_all(root.join(".daena")).unwrap();
+    std::fs::remove_file(root.join("checkpoint.json")).unwrap();
+    let mut state: serde_json::Value = serde_json::from_slice(&saved).unwrap();
+    state["selectedPackageVersion"] = "2.0.0".into();
+    std::fs::write(&path, serde_json::to_vec(&state).unwrap()).unwrap();
+    assert!(open(installed)
+        .err()
+        .unwrap()
+        .to_string()
+        .contains("plugin.record.owner"));
+    state["records"][0]["ownerEntityId"] = Uuid::new_v4().to_string().into();
+    std::fs::write(&path, serde_json::to_vec(&state).unwrap()).unwrap();
+    assert!(open(Default::default())
+        .err()
+        .unwrap()
+        .to_string()
+        .contains("plugin.record.owner"));
+    let mut owned = state["records"][0].clone();
+    owned["id"] = Uuid::new_v4().to_string().into();
+    state["records"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("ownerEntityId");
+    state["records"].as_array_mut().unwrap().push(owned);
+    std::fs::write(&path, serde_json::to_vec(&state).unwrap()).unwrap();
+    assert!(open(Default::default())
+        .err()
+        .unwrap()
+        .to_string()
+        .contains("mixed record ownership"));
     std::fs::remove_dir_all(root).unwrap();
 }
 
@@ -6007,6 +7294,183 @@ fn applying_migration_creates_backup_and_records_version() {
     assert!(history["applied_at"]
         .as_str()
         .is_some_and(|value| !value.is_empty()));
+}
+
+#[test]
+fn plugin_backup_copy_restores_pre_migration_and_deleted_content_after_move() {
+    let (root, mut store, id) = protected_checkpoint_fixture();
+    let plugin = "org.example.tracker";
+    let migration = crate::migrations::Migration {
+        id: "tracker-v1".into(),
+        module_id: plugin.into(),
+        from: 0,
+        to: 1,
+        operations: vec![crate::migrations::Operation::CreateNamespace {
+            namespace: "tracker".into(),
+        }],
+        recovery: "backup".into(),
+        package_digest: String::new(),
+    };
+    store.set_module_enabled(plugin.into(), true).unwrap();
+    store
+        .set_module_package_version(plugin, Some("1.0.0"))
+        .unwrap();
+    let issue = store
+        .create_project_module_record(
+            plugin,
+            "issues",
+            None,
+            serde_json::json!({"note":"Bridge"}),
+            None,
+        )
+        .unwrap();
+    let before = store
+        .create_plugin_backup(plugin, Some("1.0.0"), Some("2.0.0"), 0)
+        .unwrap();
+    store.apply_migration(&migration).unwrap();
+    store
+        .set_module_package_version(plugin, Some("2.0.0"))
+        .unwrap();
+    let mut input = upload_input(&id, "bridge.txt", "text/plain");
+    input.namespace = "tracker".into();
+    let asset = store
+        .register_asset_bytes_with_options(input, b"Bridge".to_vec(), None, None)
+        .unwrap();
+    store.set_module_enabled(plugin.into(), false).unwrap();
+    let request = Uuid::new_v4().to_string();
+    let deleted = store
+        .delete_plugin_data_with_request(plugin, plugin, Some(&request))
+        .unwrap();
+    assert_eq!(
+        store
+            .delete_plugin_data_with_request(plugin, plugin, Some(&request))
+            .unwrap(),
+        deleted
+    );
+    store
+        .save_document(SaveDocument {
+            entity_id: id.clone(),
+            body: "Later work".into(),
+            format: None,
+        })
+        .unwrap();
+    store.flush_checkpoint("after deletion").unwrap();
+    drop(store);
+    let moved = root.with_extension("moved");
+    std::fs::rename(root, &moved).unwrap();
+    let store = ProjectStore::open_directory(&moved).unwrap();
+    let backups = store.plugin_backups().unwrap();
+    assert_eq!(backups.len(), 2);
+    assert_eq!(backups[1].id, before.id);
+    assert_eq!(backups[0].path, deleted);
+    assert!(backups[0].to_package_version.is_none());
+    assert!(store.asset_bytes(asset.id.clone()).is_err());
+    let current = canonical_files(&moved);
+    for (backup, version, data_version) in [(&backups[1], "1.0.0", 0), (&backups[0], "2.0.0", 1)] {
+        let copy = PathBuf::from(store.restore_plugin_backup_copy(&backup.id).unwrap());
+        assert!(!copy.join(".daena").exists());
+        let files = canonical_files(&copy);
+        for _ in 0..2 {
+            let recovered = ProjectStore::open_directory(&copy).unwrap();
+            assert_eq!(
+                recovered.module_package_version(plugin).unwrap().as_deref(),
+                Some(version)
+            );
+            assert_eq!(recovered.get_module_version(plugin).unwrap(), data_version);
+            assert_eq!(
+                recovered.list_documents(id.clone()).unwrap()[0].body.trim(),
+                "Original"
+            );
+            let records = recovered
+                .list_project_module_records(plugin, "issues", Default::default())
+                .unwrap();
+            assert_eq!(records[0].id, issue.id);
+            assert_eq!(records[0].value, issue.value);
+            assert!(recovered.plugin_backups().unwrap().is_empty());
+            assert!(recovered.restore_plugin_backup_copy(&backup.id).is_err());
+            if data_version == 1 {
+                assert_eq!(recovered.asset_bytes(asset.id.clone()).unwrap(), b"Bridge");
+            }
+            recovered.flush_checkpoint("verify copy").unwrap();
+            drop(recovered);
+            assert_eq!(canonical_files(&copy), files);
+            std::fs::remove_dir_all(copy.join(".daena")).unwrap();
+        }
+        std::fs::remove_dir_all(copy).unwrap();
+    }
+    assert_eq!(canonical_files(&moved), current);
+    assert_eq!(
+        store.list_documents(id).unwrap()[0].body.trim(),
+        "Later work"
+    );
+    assert!(store.module_package_version(plugin).unwrap().is_none());
+    drop(store);
+    std::fs::remove_dir_all(moved).unwrap();
+}
+
+#[test]
+fn plugin_backup_copy_rejects_unverified_files_without_publishing() {
+    let parent = std::env::temp_dir().join(format!("daena-backup-reject-{}", Uuid::new_v4()));
+    let root = parent.join("source");
+    let store = ProjectStore::open_directory(&root).unwrap();
+    let id = store
+        .create_entity(CreateEntity {
+            name: "Test".into(),
+            entity_type: None,
+        })
+        .unwrap()
+        .id;
+    let asset = store
+        .register_asset_bytes_with_options(
+            upload_input(&id, "a.txt", "text/plain"),
+            b"original".to_vec(),
+            None,
+            None,
+        )
+        .unwrap();
+    store.flush_checkpoint("fixture").unwrap();
+    let backup = store
+        .create_plugin_backup("org.example.tracker", Some("1.0.0"), Some("2.0.0"), 0)
+        .unwrap();
+    let path = PathBuf::from(&backup.path);
+    let original = std::fs::read(&path).unwrap();
+    let current = canonical_files(&root);
+    assert!(store.restore_plugin_backup_copy(&backup.path).is_err());
+    std::fs::write(&path, b"{}").unwrap();
+    assert!(store
+        .restore_plugin_backup_copy(&backup.id)
+        .unwrap_err()
+        .to_string()
+        .contains("damaged"));
+    std::fs::remove_file(&path).unwrap();
+    assert!(store.restore_plugin_backup_copy(&backup.id).is_err());
+    #[cfg(unix)]
+    {
+        let other = root.join("elsewhere.json");
+        std::fs::write(&other, &original).unwrap();
+        std::os::unix::fs::symlink(&other, &path).unwrap();
+        assert!(store.restore_plugin_backup_copy(&backup.id).is_err());
+        std::fs::remove_file(&path).unwrap();
+        std::fs::remove_file(other).unwrap();
+    }
+    std::fs::write(&path, original).unwrap();
+    let source = runtime_asset_path(&root, &asset.content_hash).unwrap();
+    std::fs::write(&source, b"tampered").unwrap();
+    assert!(store.restore_plugin_backup_copy(&backup.id).is_err());
+    assert!(store
+        .delete_plugin_data("org.example.tracker", "org.example.tracker")
+        .is_err());
+    assert_eq!(store.plugin_backups().unwrap().len(), 1);
+    std::fs::remove_file(&source).unwrap();
+    assert!(store
+        .restore_plugin_backup_copy(&backup.id)
+        .unwrap_err()
+        .to_string()
+        .contains("Missing attachment"));
+    assert_eq!(std::fs::read_dir(&parent).unwrap().count(), 1);
+    assert_eq!(canonical_files(&root), current);
+    drop(store);
+    std::fs::remove_dir_all(parent).unwrap();
 }
 
 #[test]

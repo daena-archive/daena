@@ -26,6 +26,8 @@ import { project } from "$lib/project/client";
 import type { ProjectSection } from "$lib/modules/workspace";
 import { confirmDialog } from "$lib/dialogs.svelte";
 import { setSchemaEditorDiscardPrompt } from "$lib/schemaEditorGuard";
+import ExtensionBackups from "$lib/plugins/ExtensionBackups.svelte";
+import type { PluginAdminEntry } from "$lib/project/types";
 import ArchivedDocumentsPanel from "$lib/ArchivedDocumentsPanel.svelte";
 
 type ProjectSummary = {
@@ -41,6 +43,7 @@ let {
   summary,
   diagnostics = [],
   snapshotChangeCount = 0,
+  snapshotConflictCount = 0,
   snapshotRepository = false,
   snapshotBranch = null,
   archivedCount = 0,
@@ -56,6 +59,8 @@ let {
   onRecoveryBackup,
   onRestoreRecoveryBackup,
   onRestoreRecoveryCopy,
+  onOpenRecoveredProject,
+  adminPlugins,
   onImportCheckpoint,
   onRebuildIndex,
   onSeedExample,
@@ -71,6 +76,7 @@ let {
   summary: ProjectSummary;
   diagnostics?: string[];
   snapshotChangeCount?: number;
+  snapshotConflictCount?: number;
   snapshotRepository?: boolean;
   snapshotBranch?: string | null;
   archivedCount?: number;
@@ -86,6 +92,8 @@ let {
   onRecoveryBackup: () => Promise<string>;
   onRestoreRecoveryBackup: (path: string) => Promise<boolean>;
   onRestoreRecoveryCopy: (path: string) => Promise<string>;
+  onOpenRecoveredProject: (path: string) => Promise<void>;
+  adminPlugins: PluginAdminEntry[] | null;
   onImportCheckpoint: () => Promise<void>;
   onRebuildIndex: () => Promise<void>;
   onSeedExample: () => Promise<void>;
@@ -234,25 +242,57 @@ async function seedExampleProject() {
 
   <div class="project-layout">
     <nav class="project-nav" aria-label={$ui("Project sections")}>
-      <button class:active={section === "overview"} onclick={() => void goToSection("overview")}>
-        <Boxes size={14} strokeWidth={1.8} aria-hidden="true" /> {$ui("Overview")} </button>
-      <button class:active={section === "data"} onclick={() => void goToSection("data")}>
-        <DatabaseBackup size={14} strokeWidth={1.8} aria-hidden="true" /> {$ui("Data & recovery")} </button>
-      <button class:active={section === "extensions"} onclick={() => void goToSection("extensions")}>
-        <Puzzle size={14} strokeWidth={1.8} aria-hidden="true" /> {$ui("Extensions")} </button>
-      <button class:active={section === "fields"} onclick={() => void goToSection("fields")}>
-        <SlidersHorizontal size={14} strokeWidth={1.8} aria-hidden="true" /> {$ui("Fields & Types")} </button>
-      <button class:active={section === "ai"} onclick={() => void goToSection("ai")}>
-        <Sparkles size={14} strokeWidth={1.8} aria-hidden="true" /> {$ui("AI")} </button>
-      <button class:active={section === "snapshots"} onclick={() => void goToSection("snapshots")}>
-        <GitBranch size={14} strokeWidth={1.8} aria-hidden="true" /> {$ui("Snapshots")} {#if snapshotChangeCount > 0}<span class="nav-count">{snapshotChangeCount}</span>{/if}
+      <button
+        aria-current={section === "overview" ? "page" : undefined}
+        class:active={section === "overview"}
+        onclick={() => void goToSection("overview")}>
+        <Boxes size={14} strokeWidth={1.8} aria-hidden="true" /> {$ui("Overview")}
       </button>
-      <button class:active={section === "archive"} onclick={() => void goToSection("archive")}>
-        <Archive size={14} strokeWidth={1.8} aria-hidden="true" /> {$ui("Archive")} {#if archivedCount > 0}<span class="nav-count">{archivedCount}</span>{/if}
+      <button
+        aria-current={section === "data" ? "page" : undefined}
+        class:active={section === "data"}
+        onclick={() => void goToSection("data")}>
+        <DatabaseBackup size={14} strokeWidth={1.8} aria-hidden="true" /> {$ui("Data & recovery")}
+      </button>
+      <button
+        aria-current={section === "extensions" ? "page" : undefined}
+        class:active={section === "extensions"}
+        onclick={() => void goToSection("extensions")}>
+        <Puzzle size={14} strokeWidth={1.8} aria-hidden="true" /> {$ui("Extensions")}
+      </button>
+      <button
+        aria-current={section === "fields" ? "page" : undefined}
+        class:active={section === "fields"}
+        onclick={() => void goToSection("fields")}>
+        <SlidersHorizontal size={14} strokeWidth={1.8} aria-hidden="true" /> {$ui("Fields & Types")}
+      </button>
+      <button
+        aria-current={section === "ai" ? "page" : undefined}
+        class:active={section === "ai"}
+        onclick={() => void goToSection("ai")}>
+        <Sparkles size={14} strokeWidth={1.8} aria-hidden="true" /> {$ui("AI")}
+      </button>
+      <button
+        aria-current={section === "snapshots" ? "page" : undefined}
+        class:active={section === "snapshots"}
+        onclick={() => void goToSection("snapshots")}>
+        <GitBranch size={14} strokeWidth={1.8} aria-hidden="true" /> {$ui("Snapshots")}
+        {#if snapshotConflictCount || snapshotChangeCount}<span class="nav-count">{snapshotConflictCount || snapshotChangeCount}</span>{/if}
+      </button>
+      <button
+        aria-current={section === "archive" ? "page" : undefined}
+        class:active={section === "archive"}
+        onclick={() => void goToSection("archive")}>
+        <Archive size={14} strokeWidth={1.8} aria-hidden="true" /> {$ui("Archive")}
+        {#if archivedCount > 0}<span class="nav-count">{archivedCount}</span>{/if}
       </button>
       <div class="nav-separator"></div>
-      <button class:active={section === "advanced"} onclick={() => void goToSection("advanced")}>
-        <Wrench size={14} strokeWidth={1.8} aria-hidden="true" /> {$ui("Advanced")} </button>
+      <button
+        aria-current={section === "advanced" ? "page" : undefined}
+        class:active={section === "advanced"}
+        onclick={() => void goToSection("advanced")}>
+        <Wrench size={14} strokeWidth={1.8} aria-hidden="true" /> {$ui("Advanced")}
+      </button>
     </nav>
 
     <div class="project-panel">
@@ -282,7 +322,9 @@ async function seedExampleProject() {
           <button type="button" onclick={() => void goToSection("snapshots")}>
             <span class="status-icon"><GitBranch size={17} /></span>
             <span
-              ><strong>{$ui("{0} snapshot-ready changes", snapshotChangeCount)}</strong><small>
+              ><strong>{snapshotConflictCount
+                  ? $ui(snapshotConflictCount === 1 ? "{0} snapshot conflict" : "{0} snapshot conflicts", snapshotConflictCount)
+                  : $ui("{0} snapshot-ready changes", snapshotChangeCount)}</strong><small>
                 {snapshotRepository ? snapshotBranch || $ui("Detached history") : $ui("Set up Snapshots for this project")}
               </small></span>
           </button>
@@ -379,6 +421,9 @@ async function seedExampleProject() {
               ><Wrench size={14} /> {$ui("Create recovery backup")}</button>
           </div>
         </section>
+        {#key summary.root}
+          <ExtensionBackups {adminPlugins} {onOpenRecoveredProject} disabled={actionBusy} />
+        {/key}
         <section class="operation-card">
           <div>
             <strong>{$ui("Restore a recovery backup")}</strong>
@@ -574,6 +619,10 @@ async function seedExampleProject() {
   font-weight: 600;
   text-align: left;
   cursor: pointer;
+}
+.project-nav button:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 1px;
 }
 .project-nav button:hover {
   background: var(--surface-muted);
@@ -911,6 +960,42 @@ summary:focus-visible {
   }
   .project-header p {
     display: none;
+  }
+}
+@media (max-height: 600px) {
+  @container workbench (max-width: 900px) {
+    .project-header {
+      padding: 8px 12px;
+      margin-bottom: 10px;
+    }
+    .project-layout {
+      gap: 10px;
+    }
+    .project-nav {
+      display: flex;
+      overflow-x: auto;
+    }
+    .project-nav button {
+      flex: none;
+      width: auto;
+      white-space: nowrap;
+    }
+  }
+}
+@container workbench (max-width: 440px) {
+  .project-center,
+  .project-panel {
+    padding: 10px;
+  }
+  .project-nav button {
+    padding: 8px 4px;
+    overflow-wrap: anywhere;
+  }
+  .project-nav button :global(svg) {
+    display: none;
+  }
+  .project-header {
+    flex-wrap: wrap;
   }
 }
 </style>

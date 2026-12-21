@@ -503,8 +503,9 @@ onMount(() => {
 }
 .asset-dialog-field input[type="text"],
 .asset-dialog-field select {
+  --control-min-height: 38px;
   width: 100%;
-  min-height: 38px;
+  min-height: var(--control-min-height);
   padding: 8px 10px;
   border: 1px solid var(--line);
   border-radius: 7px;

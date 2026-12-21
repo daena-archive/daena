@@ -468,7 +468,20 @@
   inset: 0 0 0 var(--rail-collapsed-width, 56px);
 }
 
-@media (max-width: 760px) {
+@media (max-width: 760px) and (max-height: 600px) {
+  .rail-collapse-toggle {
+    display: none;
+  }
+  .rail-collapsed .rail-scroll {
+    scrollbar-gutter: auto;
+  }
+  .rail-collapsed .rail-button,
+  .rail-collapsed .rail-create-button {
+    flex-shrink: 0;
+  }
+}
+
+@media (max-width: 760px) and (height > 600px) {
   .rail {
     position: static;
     display: flex;

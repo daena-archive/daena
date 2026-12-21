@@ -1732,6 +1732,12 @@
     "publisher": {
       "$ref": "#/$defs/identifier"
     },
+    "records": {
+      "items": {
+        "$ref": "#/$defs/RecordCollection"
+      },
+      "type": "array"
+    },
     "schemas": {
       "items": {
         "$ref": "#/$defs/SchemaContribution"

@@ -23,6 +23,7 @@ use std::time::{Duration, Instant, SystemTime};
 pub const IMPORT_SOURCE_BYTE_LIMIT: usize = 256 * 1024;
 pub const IMPORT_BROKER_BYTE_LIMIT: usize = IMPORT_SOURCE_BYTE_LIMIT.div_ceil(3) * 4 + 64 * 1024;
 
+mod drafts;
 pub mod package;
 pub mod runtime;
 pub use package::{
@@ -2185,9 +2186,7 @@ impl PluginHost {
         .map_err(|e| HostError(format!("upgrade plan for {project_id}: {e}")))
     }
 
-    /// Switch runtime selection to a retained, already verified version. Data
-    /// rollback remains backup-driven; callers must restore the plan's backup
-    /// before reactivating when the target cannot preserve the stored version.
+    /// Switch only the code and its grants. Incompatible data requires separate recovery.
     pub fn rollback_plugin(
         &mut self,
         project_id: &str,
@@ -2226,35 +2225,82 @@ impl PluginHost {
             &target_manifest,
         )
         .map_err(|e| HostError(e.to_string()))?;
-        let previous_selection = self
-            .project_versions
-            .get(&(project_id.into(), plugin_id.into()))
-            .cloned();
-        self.deactivate_bundled(project_id, plugin_id);
-        self.select_project_version(project_id, plugin_id, target_version)?;
-        if let Err(error) = self.activate_bundled(project_id, plugin_id) {
-            if let Some(previous) = previous_selection {
-                self.project_versions
-                    .insert((project_id.into(), plugin_id.into()), previous);
-            } else {
-                self.project_versions
-                    .remove(&(project_id.into(), plugin_id.into()));
-            }
-            let _ = self.activate_bundled(project_id, plugin_id);
+        let old_grants = self.grants.get(project_id, plugin_id);
+        let retained = old_grants
+            .iter()
+            .filter(|grant| {
+                target_manifest
+                    .capabilities
+                    .iter()
+                    .any(|cap| capability_matches(cap, grant))
+            })
+            .cloned()
+            .collect();
+        let switch = self
+            .select_project_version(project_id, plugin_id, target_version)
+            .and_then(|()| self.grant_capabilities(project_id, plugin_id, retained))
+            .and_then(|()| self.activate_bundled(project_id, plugin_id));
+        if let Err(error) = switch {
+            self.select_project_version(project_id, plugin_id, &active.manifest.version)?;
+            self.grant_capabilities(project_id, plugin_id, old_grants)?;
+            self.activate_bundled(project_id, plugin_id)?;
             return Err(error);
         }
         Ok(plan)
     }
 
+    /// Only absent locations can be forgotten. Closed projects, inaccessible
+    /// paths and running extensions still protect their installed version.
+    pub fn review_uninstall(
+        &self,
+        plugin_id: &str,
+        version: &str,
+    ) -> Result<Vec<String>, HostError> {
+        let mut missing = Vec::new();
+        for ((root, id), selected) in &self.project_usage {
+            if id != plugin_id || selected != version {
+                continue;
+            }
+            let path = Path::new(root);
+            if path.is_absolute()
+                && self.lifecycle.state(root, id).state != LifecycleState::Active
+                && matches!(fs::symlink_metadata(path), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+            {
+                missing.push(root.clone());
+            } else {
+                return Err(HostError(format!(
+                    "Cannot uninstall v{version}. Open the project at {root} and disable this extension first."
+                )));
+            }
+        }
+        Ok(missing)
+    }
+
     pub fn uninstall_code(&mut self, plugin_id: &str, version: &str) -> Result<(), HostError> {
-        if self.project_uses_version(plugin_id, version) {
+        self.uninstall_reviewed_code(plugin_id, version, &[])
+    }
+
+    pub fn uninstall_reviewed_code(
+        &mut self,
+        plugin_id: &str,
+        version: &str,
+        missing_projects: &[String],
+    ) -> Result<(), HostError> {
+        // A drive may have reconnected or another project started using this
+        // version while the confirmation was open.
+        if self.review_uninstall(plugin_id, version)? != missing_projects {
             return Err(HostError(
-                "cannot uninstall code while that version is selected in a project".into(),
+                "Project locations changed. Review the uninstall again.".into(),
             ));
         }
         self.packages
             .remove_version(plugin_id, version)
             .map_err(|e| HostError(e.to_string()))?;
+        for root in missing_projects {
+            let key = (root.clone(), plugin_id.to_owned());
+            self.project_usage.remove(&key);
+            self.project_versions.remove(&key);
+        }
         if let Some(active) = self.packages.active_candidate(plugin_id).cloned() {
             let manifest = parse_manifest(
                 &fs::read_to_string(active.root.join("manifest.json")).map_err(io_error)?,
@@ -2355,7 +2401,12 @@ impl PluginHost {
 
     pub fn runtime_entry(&self, project_id: &str, plugin_id: &str) -> Option<CatalogEntry> {
         let selected = self.selected_project_version(project_id, plugin_id)?;
-        if let Some(package) = self.packages.get(plugin_id, &selected) {
+        self.version_entry(plugin_id, &selected)
+    }
+
+    /// Read the selected manifest for permission review without activating the package.
+    pub fn version_entry(&self, plugin_id: &str, version: &str) -> Option<CatalogEntry> {
+        if let Some(package) = self.packages.get(plugin_id, version) {
             let manifest =
                 parse_manifest(&fs::read_to_string(package.root.join("manifest.json")).ok()?)
                     .ok()?;
@@ -2366,7 +2417,12 @@ impl PluginHost {
                 embedded_wasm: None,
             });
         }
-        self.catalog.get(plugin_id).cloned()
+        self.catalog
+            .get(plugin_id)
+            .filter(|entry| {
+                entry.package_root.as_os_str().is_empty() || entry.manifest.version == version
+            })
+            .cloned()
     }
 
     /// Return a host-rendered view only when the plugin is active and its

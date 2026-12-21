@@ -537,6 +537,38 @@ impl DecodedSource {
         &self.elevation_mm
     }
 
+    /// Sample the accepted terrain without rebuilding climate or hydrology.
+    /// As in the product view, the first row is at the south pole.
+    pub fn reference_elevation_view(
+        &self,
+        progress: &dyn ProgressSink,
+    ) -> Result<Vec<i32>, PhysicalError> {
+        let grid = self.cube_grid()?;
+        let mut view = vec![0; (PRODUCT_VIEW_WIDTH * PRODUCT_VIEW_HEIGHT) as usize];
+        view.par_chunks_mut(PRODUCT_VIEW_WIDTH as usize)
+            .enumerate()
+            .try_for_each(|(row, line)| {
+                progress.check_cancelled()?;
+                for (col, pixel) in line.iter_mut().enumerate() {
+                    let point = view_cell_direction(
+                        row as u32,
+                        col as u32,
+                        PRODUCT_VIEW_WIDTH,
+                        PRODUCT_VIEW_HEIGHT,
+                    );
+                    let (cells, weights) = grid.bilinear_stencil(point);
+                    *pixel = cells
+                        .into_iter()
+                        .zip(weights)
+                        .map(|(id, weight)| f64::from(self.elevation_mm[id as usize]) * weight)
+                        .sum::<f64>()
+                        .round() as i32;
+                }
+                Ok(())
+            })?;
+        Ok(view)
+    }
+
     /// Resolved seed stored in the source.
     pub fn seed(&self) -> u64 {
         self.settings.seed

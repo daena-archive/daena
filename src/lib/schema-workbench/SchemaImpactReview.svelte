@@ -138,9 +138,9 @@ const canConfirm = $derived(preview.ok && preview.unresolvedTypeRemovals.length 
     {/if}
 
     <div class="impact-actions">
-      <button type="button" class="quiet" disabled={busy} onclick={onCancel}
+      <button type="button" class="quiet-button" disabled={busy} onclick={onCancel}
         ><X size={14} strokeWidth={1.8} aria-hidden="true" /> {$ui("Cancel")}</button>
-      <button type="button" class="primary" disabled={busy || !canConfirm} onclick={onConfirm}>
+      <button type="button" class="primary-button" disabled={busy || !canConfirm} onclick={onConfirm}>
         {#if busy}{$ui("Saving…")}{:else}{$ui("Confirm save")}{/if}
       </button>
     </div>
@@ -238,7 +238,11 @@ const canConfirm = $derived(preview.ok && preview.unresolvedTypeRemovals.length 
 }
 
 .impact-actions {
+  --surface: var(--color-panel, #171a21);
+  --ink: var(--color-fg, #e8eaef);
+  --line-strong: var(--color-border, #505969);
   display: flex;
+  flex-wrap: wrap;
   justify-content: flex-end;
   gap: 0.5rem;
   margin-top: 0.25rem;

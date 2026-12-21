@@ -115,7 +115,7 @@ const cardAriaLabel = $derived.by(() => {
     tabindex={cardTabIndex}
     role="button"
     aria-label={cardAriaLabel}
-    aria-roledescription="person"
+    aria-roledescription={$ui("person")}
     aria-current={data.isRoot ? "true" : undefined}
     onkeydown={onCardKeydown}>
     <Handle id="north" type="target" position={Position.Top} isConnectable={false} />

@@ -42,6 +42,14 @@ mod conflicts;
 pub use conflicts::{CheckpointChoice, CheckpointReview};
 mod fields;
 mod fs_util;
+mod git_backup;
+mod git_backup_state;
+pub use git_backup_state::GitBackupStatus;
+mod git_conflicts;
+mod git_destination;
+mod git_snapshot;
+pub use git_conflicts::{GitConflictChoice, GitConflictReview};
+pub use git_snapshot::{cleanup_snapshot_cache, GitSnapshot, SnapshotRead};
 mod markdown;
 mod model;
 mod module_records;
@@ -75,17 +83,18 @@ pub use self::model::{
     AssetFileReplaceInput, AssetInput, AssetMetadataUpdate, AssetReplaceInput, AttachedMapRaster,
     CreateEntity, CreateEntry, CreateEntryDocument, CreateEntryField, CreateEntryRelationship,
     Document, Entity, EntityListQuery, EntityPage, EntitySortDirection, EntitySortField,
-    EntityTypeCount, ExternalChangeReport, FieldValue, Generation, GitChange, GitLogEntry,
-    GitPreflight, GitRemote, GitResetResult, GitStatus, GitToolInfo, GitUpstream, ImportedImageMap,
-    MapEditApply, MapFeatureSearchResult, MapLinkMutation, MigrationHistoryEntry, ModuleField,
-    ModuleNamespace, ModuleRecord, ModuleRecordListParams, ModuleState, PluginBackup, ProjectInfo,
-    ProjectSnapshot, RasterLayerChange, RasterLayerUpdate, Relationship, RelationshipInput,
-    RelationshipPage, RelationshipQuery, RelationshipQueryDirection, RelationshipUpdate,
-    SaveDocument, SaveEntry, SavedEntry, SearchPassage, SyncSummary, VectorLayerDelete,
-    VectorSourceReplace, WikiPageExportFormat, ASSET_REFERENCE_SCOPE_ENTITY,
-    ASSET_REFERENCE_SCOPE_PROJECT, ASSET_ROLE_ATTACHMENT, ASSET_ROLE_PROFILE,
-    DEFAULT_ENTITY_QUERY_LIMIT, DEFAULT_RELATIONSHIP_QUERY_LIMIT, MAX_ENTITY_GET_MANY,
-    MAX_ENTITY_QUERY_LIMIT, MAX_RELATIONSHIP_QUERY_ENTITIES, MAX_RELATIONSHIP_QUERY_LIMIT,
+    EntityTypeCount, ExternalChangeReport, FieldValue, Generation, GitChange, GitDestination,
+    GitDestinationState, GitLogEntry, GitPreflight, GitRemote, GitResetResult, GitStatus,
+    GitToolInfo, GitUpstream, ImportedImageMap, MapEditApply, MapFeatureSearchResult,
+    MapLinkMutation, MigrationHistoryEntry, ModuleField, ModuleNamespace, ModuleRecord,
+    ModuleRecordListParams, ModuleState, PluginBackup, ProjectInfo, ProjectSnapshot,
+    RasterLayerChange, RasterLayerUpdate, Relationship, RelationshipInput, RelationshipPage,
+    RelationshipQuery, RelationshipQueryDirection, RelationshipUpdate, SaveDocument, SaveEntry,
+    SavedEntry, SearchPassage, SyncSummary, VectorLayerDelete, VectorSourceReplace,
+    WikiPageExportFormat, ASSET_REFERENCE_SCOPE_ENTITY, ASSET_REFERENCE_SCOPE_PROJECT,
+    ASSET_ROLE_ATTACHMENT, ASSET_ROLE_PROFILE, DEFAULT_ENTITY_QUERY_LIMIT,
+    DEFAULT_RELATIONSHIP_QUERY_LIMIT, MAX_ENTITY_GET_MANY, MAX_ENTITY_QUERY_LIMIT,
+    MAX_RELATIONSHIP_QUERY_ENTITIES, MAX_RELATIONSHIP_QUERY_LIMIT,
 };
 use self::module_records::*;
 use self::projection::*;
@@ -116,7 +125,7 @@ pub struct ProjectStore {
     suppress_sync: Cell<bool>,
     _session_lock: Option<crate::sync::ProjectSessionLock>,
     export_worker: Option<ExportWorker>,
-    project_record_collections: std::collections::BTreeSet<(String, String)>,
+    project_record_collections: crate::RecordScopes,
 }
 
 #[cfg(windows)]

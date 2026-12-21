@@ -818,36 +818,36 @@ img,
   align-items: start;
   gap: 8px;
 }
-.style-row select,
+select,
+input[type="number"],
 .style-row input {
   box-sizing: border-box;
   height: 2.25rem;
-  min-width: 10rem;
-  border: 1px solid var(--theme-neutral-border-strong, #405047);
-  border-radius: 6px;
-  padding: 0 10px;
-  background: #0f1a16;
-  color: #edf2ec;
-  font: 12px system-ui;
-}
-.style-row label {
-  flex: 1 1 12rem;
   min-width: 0;
-}
-.output-row label {
-  flex: 1 1 12rem;
-  min-width: 0;
-}
-.output-row select,
-.output-row input[type="number"] {
-  box-sizing: border-box;
-  height: 2.25rem;
   border: 1px solid var(--theme-neutral-border-strong, #405047);
   border-radius: 6px;
   padding: 0 8px;
   background: #0f1a16;
   color: #edf2ec;
   font: 12px system-ui;
+}
+select:focus-visible,
+input:focus-visible {
+  outline: 2px solid #d5ab6c;
+  outline-offset: 2px;
+}
+select:disabled {
+  opacity: 0.6;
+}
+.style-row select,
+.style-row input {
+  min-width: min(10rem, 100%);
+  padding: 0 10px;
+}
+.style-row label,
+.output-row label {
+  flex: 1 1 12rem;
+  min-width: 0;
 }
 .output-row small {
   color: var(--theme-neutral-text-muted, #aebdb1);
@@ -858,7 +858,6 @@ label {
 }
 label select,
 label input[type="number"] {
-  min-width: 0;
   width: 100%;
 }
 .actions {

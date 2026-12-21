@@ -956,7 +956,22 @@ impl ProjectStore {
                 operation: "confirm plugin data deletion",
             });
         }
-        let backup = self.backup()?;
+        // Keep deletion backups in the same project-local inventory as updates.
+        // A missing target version distinguishes deletion from installation.
+        let backup = if self.root.is_some() {
+            // Preserve the pre-deletion checkpoint barrier previously provided
+            // by backup(). Never proceed past damaged assets or external edits.
+            self.flush_checkpoint("before extension data deletion")?;
+            self.create_plugin_backup(
+                plugin_id,
+                self.module_package_version(plugin_id)?.as_deref(),
+                None,
+                self.get_module_version(plugin_id)?,
+            )?
+            .path
+        } else {
+            self.backup()?
+        };
         let request_id = self.request_id(request_id)?;
         let result = serde_json::to_value(&backup)?;
         let transaction = self.begin_mutation(
@@ -984,12 +999,16 @@ impl ProjectStore {
             "DELETE FROM module_namespaces WHERE module_id=?1",
             params![plugin_id],
         )?;
+        // The portable checkpoint enumerates module_versions. Keep a version-zero
+        // entry so a rebuild also preserves the explicit opt-out for bundled code.
         transaction.execute(
-            "DELETE FROM module_versions WHERE module_id=?1",
+            "INSERT INTO module_versions(module_id,version) VALUES (?1,0)
+             ON CONFLICT(module_id) DO UPDATE SET version=0",
             params![plugin_id],
         )?;
         transaction.execute(
-            "DELETE FROM module_state WHERE module_id=?1",
+            "INSERT INTO module_state(module_id,enabled) VALUES (?1,0)
+             ON CONFLICT(module_id) DO UPDATE SET enabled=0",
             params![plugin_id],
         )?;
         transaction.execute(
@@ -1374,6 +1393,11 @@ impl ProjectStore {
     }
 
     pub fn is_module_enabled(&self, module_id: &str) -> Result<bool, CoreError> {
+        self.is_module_enabled_or(module_id, true)
+    }
+
+    /// The host supplies the default because only it knows how a package was distributed.
+    pub fn is_module_enabled_or(&self, module_id: &str, default: bool) -> Result<bool, CoreError> {
         Ok(self
             .connection
             .query_row(
@@ -1382,7 +1406,7 @@ impl ProjectStore {
                 |row| row.get::<_, i64>(0),
             )
             .optional()?
-            .unwrap_or(1)
+            .unwrap_or(i64::from(default))
             != 0)
     }
 

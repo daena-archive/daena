@@ -284,6 +284,18 @@ pub const RPC_METHOD_CATALOG: &[RpcMethodDef] = &[
         capability: RpcCapability::FieldWrite,
     },
     RpcMethodDef {
+        name: "draft.list",
+        payload_schema: "DraftListPayload",
+        requires_revision: false,
+        capability: RpcCapability::Static(&["record.read:self"]),
+    },
+    RpcMethodDef {
+        name: "draft.change",
+        payload_schema: "DraftChangePayload",
+        requires_revision: true,
+        capability: RpcCapability::Static(&["record.read:self"]),
+    },
+    RpcMethodDef {
         name: "record.list",
         payload_schema: "RecordListPayload",
         requires_revision: false,
@@ -681,6 +693,8 @@ pub fn validate_rpc_payload(method: &str, payload: &Value) -> Result<(), Contrac
             &["entityId", "namespace", "key", "value", "expectedRevision"],
             &[],
         ),
+        "draft.list" => (&[], &[]),
+        "draft.change" => (&["id", "expectedRevision", "value"], &[]),
         "record.list" => (
             &["collection"],
             &[
@@ -856,7 +870,7 @@ mod tests {
             assert!(!entry.payload_schema.is_empty());
             assert!(!entry.name.is_empty());
         }
-        assert_eq!(RPC_METHOD_CATALOG.len(), 69);
+        assert_eq!(RPC_METHOD_CATALOG.len(), 71);
         let revision_methods = RPC_METHOD_CATALOG
             .iter()
             .filter(|entry| entry.requires_revision)
@@ -870,6 +884,7 @@ mod tests {
                 "entity.delete",
                 "document.save",
                 "field.set",
+                "draft.change",
                 "record.update",
                 "record.delete",
                 "relationship.create",

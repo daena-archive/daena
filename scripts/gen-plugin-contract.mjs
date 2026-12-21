@@ -198,6 +198,8 @@ const MANIFEST_DEF_ORDER = [
   "Services",
   "Events",
   "ImporterContribution",
+  "RecordOwnerScope",
+  "RecordCollection",
   "ThemePackTokens",
   "ThemePack",
 ];

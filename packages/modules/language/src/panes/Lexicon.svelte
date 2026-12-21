@@ -1160,8 +1160,17 @@ async function handleSubmit(event: SubmitEvent) {
   align-items: end;
 }
 .language-filters .language-check {
-  padding: 2px 0 0;
+  min-height: var(--language-control-height, 34px);
   white-space: nowrap;
+  cursor: pointer;
+}
+.language-check input {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: var(--accent-dark, var(--accent));
+  cursor: pointer;
 }
 .language-filter-actions {
   display: flex;
@@ -1172,7 +1181,7 @@ async function handleSubmit(event: SubmitEvent) {
   flex-wrap: wrap;
 }
 .language-search,
-.language-filters input,
+.language-filters input:not([type="checkbox"]),
 .language-filters select,
 .language-field input,
 .language-field textarea,

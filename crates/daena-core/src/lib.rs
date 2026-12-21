@@ -32,21 +32,23 @@ pub use external_import::{
 };
 pub use migrations::{FieldDefinition, Migration, Operation};
 pub use project::{
-    set_checkpoint_export_status_listener, AcceptedPhysicalMap, AcceptedVectorMap, Asset,
-    AssetBytesInput, AssetFileInput, AssetFileReplaceInput, AssetInput, AssetMetadataUpdate,
-    AssetReplaceInput, AttachedMapRaster, CheckpointChoice, CheckpointHandle, CheckpointReview,
-    CheckpointWatch, CreateEntity, CreateEntry, CreateEntryDocument, CreateEntryField,
-    CreateEntryRelationship, Document, Entity, EntityListQuery, EntityPage, EntitySortDirection,
-    EntitySortField, EntityTypeCount, ExternalChangeReport, FieldValue, Generation, GitChange,
-    GitLogEntry, GitPreflight, GitRemote, GitResetResult, GitStatus, GitToolInfo, GitUpstream,
-    ImportedImageMap, MapEditApply, MapFeatureSearchResult, MapLinkMutation, MigrationHistoryEntry,
-    ModuleField, ModuleNamespace, ModuleRecordListParams, ModuleState, PluginBackup, ProjectInfo,
-    ProjectSnapshot, ProjectStore, RasterLayerChange, RasterLayerUpdate, Relationship,
-    RelationshipInput, RelationshipPage, RelationshipQuery, RelationshipQueryDirection,
-    RelationshipUpdate, SaveDocument, SaveEntry, SavedEntry, SearchPassage, SyncSummary,
-    VectorLayerDelete, VectorSourceReplace, WikiPageExportFormat, ASSET_REFERENCE_SCOPE_PROJECT,
-    DEFAULT_ENTITY_QUERY_LIMIT, DEFAULT_RELATIONSHIP_QUERY_LIMIT, MAX_ENTITY_GET_MANY,
-    MAX_ENTITY_QUERY_LIMIT, MAX_RELATIONSHIP_QUERY_ENTITIES, MAX_RELATIONSHIP_QUERY_LIMIT,
+    cleanup_snapshot_cache, set_checkpoint_export_status_listener, AcceptedPhysicalMap,
+    AcceptedVectorMap, Asset, AssetBytesInput, AssetFileInput, AssetFileReplaceInput, AssetInput,
+    AssetMetadataUpdate, AssetReplaceInput, AttachedMapRaster, CheckpointChoice, CheckpointHandle,
+    CheckpointReview, CheckpointWatch, CreateEntity, CreateEntry, CreateEntryDocument,
+    CreateEntryField, CreateEntryRelationship, Document, Entity, EntityListQuery, EntityPage,
+    EntitySortDirection, EntitySortField, EntityTypeCount, ExternalChangeReport, FieldValue,
+    Generation, GitBackupStatus, GitChange, GitConflictChoice, GitConflictReview, GitDestination,
+    GitDestinationState, GitLogEntry, GitPreflight, GitRemote, GitResetResult, GitSnapshot,
+    GitStatus, GitToolInfo, GitUpstream, ImportedImageMap, MapEditApply, MapFeatureSearchResult,
+    MapLinkMutation, MigrationHistoryEntry, ModuleField, ModuleNamespace, ModuleRecordListParams,
+    ModuleState, PluginBackup, ProjectInfo, ProjectSnapshot, ProjectStore, RasterLayerChange,
+    RasterLayerUpdate, Relationship, RelationshipInput, RelationshipPage, RelationshipQuery,
+    RelationshipQueryDirection, RelationshipUpdate, SaveDocument, SaveEntry, SavedEntry,
+    SearchPassage, SnapshotRead, SyncSummary, VectorLayerDelete, VectorSourceReplace,
+    WikiPageExportFormat, ASSET_REFERENCE_SCOPE_PROJECT, DEFAULT_ENTITY_QUERY_LIMIT,
+    DEFAULT_RELATIONSHIP_QUERY_LIMIT, MAX_ENTITY_GET_MANY, MAX_ENTITY_QUERY_LIMIT,
+    MAX_RELATIONSHIP_QUERY_ENTITIES, MAX_RELATIONSHIP_QUERY_LIMIT,
 };
 pub use storage::{
     build_checkpoint_manifest, canonical_json_bytes, canonical_markdown, canonical_markdown_bytes,
@@ -54,7 +56,7 @@ pub use storage::{
     write_canonical_project, write_checkpoint_manifest, write_json, AssetsFile, CanonicalAsset,
     CanonicalMigration, CanonicalProject, CanonicalRelationship, CheckpointFile,
     CheckpointManifest, EntityDocumentRef, EntityFile, FieldsFile, FilesystemRepository,
-    PluginStateFile, ProjectManifest, ProjectThemePack, RelationshipsFile,
+    PluginStateFile, ProjectManifest, ProjectThemePack, RecordScopes, RelationshipsFile,
     CHECKPOINT_MANIFEST_FILE, CORE_PLUGIN_ID, PROJECT_FORMAT_VERSION,
 };
 
@@ -121,6 +123,21 @@ impl CoreService {
         context: AuthorityContext,
         path: impl AsRef<std::path::Path>,
         project_records: &[(String, String)],
+        new_project_modules: &[(&str, bool)],
+    ) -> Result<ProjectInfo, CoreError> {
+        self.open_directory_without_flush_with_record_scopes(
+            context,
+            path,
+            RecordScopes::from_project_records(project_records),
+            new_project_modules,
+        )
+    }
+
+    pub fn open_directory_without_flush_with_record_scopes(
+        &mut self,
+        context: AuthorityContext,
+        path: impl AsRef<std::path::Path>,
+        project_records: RecordScopes,
         new_project_modules: &[(&str, bool)],
     ) -> Result<ProjectInfo, CoreError> {
         self.require_trusted_shell(context, "open project directory")?;

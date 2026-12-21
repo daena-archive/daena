@@ -698,6 +698,28 @@ for (const type of ["daena.lore:character", "language"]) {
   failing.store.destroy();
 }
 
+// A slow cache refresh keeps the queue occupied without extending the visible save.
+{
+  const refresh = deferred();
+  const fixture = createFixture();
+  await openEntry(fixture);
+  const { store, project } = fixture;
+  project.getEntity = () => refresh.promise;
+  store.updateDocumentBody("committed");
+  const save = store.saveDocument();
+  await tick();
+  assert.ok(store.saveInFlight);
+  assert.equal(store.isSaving, false);
+  assert.equal(store.hasUnsavedChanges, false);
+  assert.ok(store.savedAt);
+  store.updateDocumentBody("new draft");
+  refresh.resolve(null);
+  await save;
+  assert.equal(store.hasUnsavedChanges, true);
+  assert.equal(store.savedAt, "");
+  store.destroy();
+}
+
 // ---- Save queue: one in flight, one queued --------------------------------------------------------------------
 {
   const gates = [deferred(), deferred()];

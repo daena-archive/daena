@@ -1,6 +1,16 @@
 // Built-in Git operations over portable files.
 use super::*;
 
+impl GitPreflight {
+    fn block_reason(&self) -> String {
+        if self.merge_token.is_some() && self.diagnostics.is_empty() {
+            "Finish the pending merge first.".into()
+        } else {
+            self.diagnostics.join("; ")
+        }
+    }
+}
+
 impl ProjectStore {
     pub fn git_commit(
         &self,
@@ -16,6 +26,25 @@ impl ProjectStore {
         message: String,
         paths: Option<Vec<String>>,
     ) -> Result<GitStatus, CoreError> {
+        self.git_commit_reviewed(message, paths, None)
+    }
+
+    pub fn git_commit_reviewed(
+        &self,
+        message: String,
+        paths: Option<Vec<String>>,
+        review_token: Option<&str>,
+    ) -> Result<GitStatus, CoreError> {
+        self.git_commit_with_backup(message, paths, review_token, None)
+    }
+
+    pub fn git_commit_with_backup(
+        &self,
+        message: String,
+        paths: Option<Vec<String>>,
+        review_token: Option<&str>,
+        backup_dir: Option<&Path>,
+    ) -> Result<GitStatus, CoreError> {
         if message.trim().is_empty() {
             return Err(CoreError::NotFound("commit message cannot be empty".into()));
         }
@@ -23,8 +52,11 @@ impl ProjectStore {
         if !preflight.ready {
             return Err(CoreError::Conflict(format!(
                 "cannot commit while canonical diagnostics remain: {}",
-                preflight.diagnostics.join("; ")
+                preflight.block_reason()
             )));
+        }
+        if review_token.is_some_and(|token| token != preflight.review_token) {
+            return Err(CoreError::Conflict("Project files changed since the preview. Review the refreshed changes before creating a snapshot.".into()));
         }
         if preflight.staging_paths.is_empty() {
             return Err(CoreError::Git(
@@ -61,8 +93,8 @@ impl ProjectStore {
         // cannot accidentally include canonical paths staged before the UI
         // preview. `git reset` without a worktree target preserves all edits.
         let mut reset_args = vec![
+            "--literal-pathspecs".to_string(),
             "reset".to_string(),
-            "--mixed".to_string(),
             "HEAD".to_string(),
             "--".to_string(),
         ];
@@ -75,7 +107,12 @@ impl ProjectStore {
             ));
         }
 
-        let mut add_args = vec!["add".to_string(), "--all".to_string(), "--".to_string()];
+        let mut add_args = vec![
+            "--literal-pathspecs".to_string(),
+            "add".to_string(),
+            "--all".to_string(),
+            "--".to_string(),
+        ];
         add_args.extend(selected);
         let add_args = add_args.iter().map(String::as_str).collect::<Vec<_>>();
         let add = self.run_git(&add_args)?;
@@ -84,10 +121,29 @@ impl ProjectStore {
                 String::from_utf8_lossy(&add.stderr).trim().into(),
             ));
         }
-        let commit = self.run_git(&["commit", "-m", message.trim()])?;
+        let queue = review_token
+            .and(backup_dir)
+            .and_then(|dir| self.prepare_backup_queue(dir));
+        let status = self.commit_index(message.trim())?;
+        if let Some(queue) = queue {
+            // A device settings write failure cannot undo a local snapshot.
+            // The next status read detects an unapproved HEAD and stops.
+            let _ = self.queue_backup(queue);
+        }
+        Ok(status)
+    }
+
+    pub(super) fn commit_index(&self, message: &str) -> Result<GitStatus, CoreError> {
+        let commit = self.run_git(&["commit", "-m", message])?;
         if !commit.status.success() {
             return Err(CoreError::Git(
-                String::from_utf8_lossy(&commit.stderr).trim().into(),
+                String::from_utf8_lossy(if commit.stderr.is_empty() {
+                    &commit.stdout
+                } else {
+                    &commit.stderr
+                })
+                .trim()
+                .into(),
             ));
         }
         self.git_status()
@@ -105,31 +161,58 @@ impl ProjectStore {
     }
 
     pub fn git_log(&self) -> Result<Vec<GitLogEntry>, CoreError> {
-        if !self.git_status()?.repository {
+        self.git_log_page(None, 0)
+    }
+
+    pub fn git_log_page(
+        &self,
+        anchor: Option<&str>,
+        offset: u32,
+    ) -> Result<Vec<GitLogEntry>, CoreError> {
+        if !self.git_repository_is_project_root_cached(false)? {
             return Ok(Vec::new());
         }
+        let tip = match anchor {
+            Some(hash) => {
+                git_snapshot::full_oid(hash)?;
+                hash
+            }
+            None => {
+                if !self
+                    .run_git(&["rev-parse", "--verify", "--quiet", "HEAD"])?
+                    .status
+                    .success()
+                {
+                    return Ok(Vec::new());
+                }
+                "HEAD"
+            }
+        };
         let output = self.run_git(&[
             "log",
             "-50",
-            "--date=iso-strict",
-            "--pretty=format:%h%x09%ad%x09%s",
+            &format!("--skip={offset}"),
+            "-z",
+            "--pretty=format:%H%x00%aI%x00%an%x00%P%x00%s",
+            tip,
+            "--",
         ])?;
         if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            if stderr.contains("does not have any commits yet") {
-                return Ok(Vec::new());
-            }
-            return Err(CoreError::NotFound(stderr.trim().into()));
+            return Err(CoreError::Git(
+                String::from_utf8_lossy(&output.stderr).trim().into(),
+            ));
         }
-        Ok(String::from_utf8_lossy(&output.stdout)
-            .lines()
-            .filter_map(|line| {
-                let mut parts = line.splitn(3, '\t');
-                Some(GitLogEntry {
-                    hash: parts.next()?.into(),
-                    date: parts.next()?.into(),
-                    subject: parts.next()?.into(),
-                })
+        let log = String::from_utf8_lossy(&output.stdout);
+        Ok(log
+            .split('\0')
+            .collect::<Vec<_>>()
+            .chunks_exact(5)
+            .map(|fields| GitLogEntry {
+                hash: fields[0].into(),
+                date: fields[1].into(),
+                author: fields[2].into(),
+                parents: fields[3].split_whitespace().map(str::to_owned).collect(),
+                subject: fields[4].into(),
             })
             .collect())
     }
@@ -140,62 +223,33 @@ impl ProjectStore {
     }
 
     pub fn git_preflight_after_checkpoint(&self) -> Result<GitPreflight, CoreError> {
-        let status = self.git_status()?;
-        if !status.repository {
+        if !self.git_repository_is_project_root_cached(false)? {
             return Ok(GitPreflight {
+                review_token: String::new(),
+                file_status: BTreeMap::new(),
                 ready: false,
                 diagnostics: vec!["project is not a git repository".into()],
                 canonical_paths: Vec::new(),
                 asset_paths: Vec::new(),
                 staging_paths: Vec::new(),
                 staged_paths: Vec::new(),
+                merge_token: None,
                 unmerged_paths: Vec::new(),
             });
         }
 
+        let merge_token = self.git_merge_token()?;
         let entries = self.git_status_entries()?;
-        let mut diagnostics = Vec::new();
-        let unmerged_paths = entries
+        let unmerged_paths = Self::unmerged_paths(&entries);
+        let mut diagnostics = unmerged_paths
             .iter()
-            .filter(|(index_status, worktree_status, _)| {
-                matches!(
-                    (*index_status, *worktree_status),
-                    (b'D' | b'U', b'D') | (b'A' | b'D' | b'U', b'U') | (b'U' | b'A', b'A')
-                )
-            })
-            .map(|(_, _, path)| path.clone())
+            .map(|path| format!("git.unmerged: {path}"))
             .collect::<Vec<_>>();
-        if !unmerged_paths.is_empty() {
-            diagnostics.extend(
-                unmerged_paths
-                    .iter()
-                    .map(|path| format!("git.unmerged: {path}")),
-            );
-        }
-
-        let report = if unmerged_paths.is_empty() {
-            ExternalChangeReport {
-                changed: false,
-                paths: Vec::new(),
-                diagnostics: Vec::new(),
-            }
-        } else {
-            ExternalChangeReport {
-                changed: false,
-                paths: unmerged_paths.clone(),
-                diagnostics: Vec::new(),
-            }
-        };
-        diagnostics.extend(report.diagnostics);
         let sync = self.sync_summary()?;
         if sync.state != "clean" {
             diagnostics.push(format!("index.state: {}", sync.state));
         }
 
-        // The flush may have created or replaced portable paths. Re-read Git
-        // state before constructing the staging preview so queued exports are
-        // visible to the caller.
-        let entries = self.git_status_entries()?;
         let staged_paths = self.git_staged_paths()?;
 
         let noncanonical_staged = staged_paths
@@ -230,8 +284,54 @@ impl ProjectStore {
         let staging_paths = canonical_paths.clone();
         canonical_paths.shrink_to_fit();
 
+        // A merge must preserve the complete reviewed index, including the
+        // auto-merged files. Never run selective reset/add against that index.
+        if merge_token.is_some() && self.git_merge_token()? != merge_token {
+            return Err(CoreError::Conflict(
+                "The merge changed. Refresh Snapshots.".into(),
+            ));
+        }
+        if merge_token.is_some()
+            && entries
+                .iter()
+                .any(|(_, worktree, path)| *worktree != b' ' && Self::is_canonical_git_path(path))
+        {
+            diagnostics.push("Stage any remaining project changes in Git, then refresh.".into());
+        }
+        let ready = diagnostics.is_empty() && merge_token.is_none();
+        let mut file_status = BTreeMap::new();
+        let mut review_token = String::new();
+        if ready && !staging_paths.is_empty() {
+            let root = self.project_root()?;
+            let added: BTreeSet<_> = entries
+                .iter()
+                .filter(|(x, _, _)| matches!(x, b'A' | b'?' | b'R' | b'C'))
+                .map(|(_, _, path)| path)
+                .collect();
+            let mut fingerprint = Sha256::new();
+            fingerprint.update(serde_json::to_vec(&(
+                &self.database_epoch,
+                self.git_rev_parse("HEAD")?,
+            ))?);
+            for path in &staging_paths {
+                let digest = crate::sync::hash_path(root, path)?;
+                let kind = if digest.is_none() {
+                    "Deleted"
+                } else if added.contains(path) {
+                    "Added"
+                } else {
+                    "Modified"
+                };
+                file_status.insert(path.clone(), kind.to_owned());
+                fingerprint.update(serde_json::to_vec(&(path, digest))?);
+            }
+            review_token = format!("{:x}", fingerprint.finalize());
+        }
         Ok(GitPreflight {
-            ready: diagnostics.is_empty(),
+            review_token,
+            file_status,
+            ready,
+            merge_token,
             diagnostics,
             canonical_paths,
             asset_paths,
@@ -239,129 +339,6 @@ impl ProjectStore {
             staged_paths,
             unmerged_paths,
         })
-    }
-
-    pub fn git_push(
-        &self,
-        remote: &str,
-        branch: Option<&str>,
-        force_with_lease: bool,
-    ) -> Result<GitStatus, CoreError> {
-        if !self.git_status()?.repository {
-            return Err(CoreError::Git("project is not a git repository".into()));
-        }
-        Self::validate_remote_name(remote)?;
-        let branch = match branch {
-            Some(branch) if !branch.trim().is_empty() => branch.trim().to_string(),
-            _ => {
-                let status = self.git_status()?;
-                status
-                    .branch
-                    .filter(|value| !value.is_empty())
-                    .ok_or_else(|| CoreError::Git("current branch is required for push".into()))?
-            }
-        };
-        let mut args = vec!["push".to_string()];
-        if force_with_lease {
-            args.push("--force-with-lease".into());
-        } else if self.git_upstream()?.is_none() {
-            // The first ordinary push should establish the upstream that the
-            // restore/recovery workflow relies on. Never rewrite an existing
-            // upstream when pushing to an additional remote.
-            args.push("--set-upstream".into());
-        }
-        args.push(remote.trim().into());
-        args.push(branch);
-        let args = args.iter().map(String::as_str).collect::<Vec<_>>();
-        let output = self.run_git(&args)?;
-        if !output.status.success() {
-            return Err(CoreError::Git(
-                String::from_utf8_lossy(&output.stderr).trim().into(),
-            ));
-        }
-        self.git_status()
-    }
-
-    pub fn git_remote_add(&self, name: &str, url: &str) -> Result<Vec<GitRemote>, CoreError> {
-        if !self.git_status()?.repository {
-            return Err(CoreError::Git("project is not a git repository".into()));
-        }
-        Self::validate_remote_name(name)?;
-        Self::validate_remote_url(url)?;
-        let output = self.run_git(&["remote", "add", name.trim(), url.trim()])?;
-        if !output.status.success() {
-            return Err(CoreError::Git(
-                String::from_utf8_lossy(&output.stderr).trim().into(),
-            ));
-        }
-        self.git_remote_list()
-    }
-
-    pub fn git_remote_list(&self) -> Result<Vec<GitRemote>, CoreError> {
-        if !self.git_status()?.repository {
-            return Ok(Vec::new());
-        }
-        let output = self.run_git(&["remote", "-v"])?;
-        if !output.status.success() {
-            return Err(CoreError::Git(
-                String::from_utf8_lossy(&output.stderr).trim().into(),
-            ));
-        }
-        let mut remotes = BTreeMap::<String, GitRemote>::new();
-        for line in String::from_utf8_lossy(&output.stdout).lines() {
-            let mut parts = line.split_whitespace();
-            let Some(name) = parts.next() else { continue };
-            let Some(url) = parts.next() else { continue };
-            let mode = parts.next().unwrap_or("(fetch)");
-            let entry = remotes.entry(name.to_string()).or_insert(GitRemote {
-                name: name.to_string(),
-                fetch_url: String::new(),
-                push_url: String::new(),
-            });
-            if mode.contains("push") {
-                entry.push_url = url.to_string();
-            } else {
-                entry.fetch_url = url.to_string();
-            }
-        }
-        for remote in remotes.values_mut() {
-            if remote.push_url.is_empty() {
-                remote.push_url = remote.fetch_url.clone();
-            }
-            if remote.fetch_url.is_empty() {
-                remote.fetch_url = remote.push_url.clone();
-            }
-        }
-        Ok(remotes.into_values().collect())
-    }
-
-    pub fn git_remote_remove(&self, name: &str) -> Result<Vec<GitRemote>, CoreError> {
-        if !self.git_status()?.repository {
-            return Err(CoreError::Git("project is not a git repository".into()));
-        }
-        Self::validate_remote_name(name)?;
-        let output = self.run_git(&["remote", "remove", name.trim()])?;
-        if !output.status.success() {
-            return Err(CoreError::Git(
-                String::from_utf8_lossy(&output.stderr).trim().into(),
-            ));
-        }
-        self.git_remote_list()
-    }
-
-    pub fn git_remote_set_url(&self, name: &str, url: &str) -> Result<Vec<GitRemote>, CoreError> {
-        if !self.git_status()?.repository {
-            return Err(CoreError::Git("project is not a git repository".into()));
-        }
-        Self::validate_remote_name(name)?;
-        Self::validate_remote_url(url)?;
-        let output = self.run_git(&["remote", "set-url", name.trim(), url.trim()])?;
-        if !output.status.success() {
-            return Err(CoreError::Git(
-                String::from_utf8_lossy(&output.stderr).trim().into(),
-            ));
-        }
-        self.git_remote_list()
     }
 
     pub(crate) fn git_repository_is_project_root_cached(
@@ -433,7 +410,7 @@ impl ProjectStore {
         if !preflight.ready {
             return Err(CoreError::Conflict(format!(
                 "cannot reset while canonical diagnostics remain: {}",
-                preflight.diagnostics.join("; ")
+                preflight.block_reason()
             )));
         }
         let hash = hash.trim();
@@ -470,7 +447,10 @@ impl ProjectStore {
         })
     }
 
-    pub fn git_restore_from_upstream(&mut self) -> Result<GitResetResult, CoreError> {
+    pub fn git_restore_from_upstream(
+        &mut self,
+        destination: &GitDestination,
+    ) -> Result<GitResetResult, CoreError> {
         if !self.git_status()?.repository {
             return Err(CoreError::Git("project is not a git repository".into()));
         }
@@ -478,17 +458,31 @@ impl ProjectStore {
         if !preflight.ready {
             return Err(CoreError::Conflict(format!(
                 "cannot restore upstream while canonical diagnostics remain: {}",
-                preflight.diagnostics.join("; ")
+                preflight.block_reason()
             )));
         }
-        let upstream = self
-            .git_upstream()?
-            .ok_or_else(|| CoreError::Git("no upstream branch is configured for restore".into()))?;
+        self.verify_destination(destination, true)?;
+        let upstream = destination
+            .recovery
+            .as_ref()
+            .ok_or_else(|| CoreError::Git("Review the upstream before restoring.".into()))?;
         let previous_head = self.git_rev_parse("HEAD")?;
-        let fetch = self.run_git(&["fetch", &upstream.remote, &upstream.branch])?;
-        if !fetch.status.success() {
-            return Err(CoreError::Git(
-                String::from_utf8_lossy(&fetch.stderr).trim().into(),
+        self.git_transfer(&["fetch", "--", &upstream.remote, &upstream.branch])?;
+        // Fetch updates the tracking tip. Recheck the destination and local
+        // HEAD before applying anything to this live project.
+        self.verify_destination(
+            &GitDestination {
+                recovery: None,
+                ..destination.clone()
+            },
+            false,
+        )?;
+        let current = self.git_upstream()?;
+        if !current
+            .is_some_and(|now| now.remote == upstream.remote && now.branch == upstream.branch)
+        {
+            return Err(CoreError::Conflict(
+                "The upstream changed. Review it before restoring.".into(),
             ));
         }
         let upstream_ref = format!("{}/{}", upstream.remote, upstream.branch);
@@ -515,51 +509,49 @@ impl ProjectStore {
     }
 
     pub fn git_show_changes(&self, hash: &str) -> Result<Vec<GitChange>, CoreError> {
-        if !self.git_status()?.repository {
+        if !self.git_repository_is_project_root_cached(false)? {
             return Err(CoreError::Git("project is not a git repository".into()));
         }
-        let hash = hash.trim();
-        if hash.is_empty() {
-            return Err(CoreError::Validation("commit hash cannot be empty".into()));
-        }
+        git_snapshot::full_oid(hash)?;
         let output = self.run_git(&[
             "diff-tree",
+            "--diff-merges=first-parent",
             "--root",
             "--no-commit-id",
             "--name-status",
+            "-z",
             "-r",
             "--find-renames",
             hash,
+            "--",
         ])?;
         if !output.status.success() {
             return Err(CoreError::Git(
                 String::from_utf8_lossy(&output.stderr).trim().into(),
             ));
         }
-        Ok(String::from_utf8_lossy(&output.stdout)
-            .lines()
-            .filter_map(|line| {
-                let mut parts = line.split('\t');
-                let status = parts.next()?.trim();
-                let first_path = parts.next()?.trim();
-                let path = if status.starts_with('R') || status.starts_with('C') {
-                    parts.next().unwrap_or(first_path).trim()
-                } else {
-                    first_path
-                };
-                if status.is_empty() || path.is_empty() || !Self::is_canonical_git_path(path) {
-                    return None;
-                }
-                Some(GitChange {
+        let data = String::from_utf8_lossy(&output.stdout);
+        let mut parts = data.split_terminator('\0');
+        let mut changes = Vec::new();
+        while let Some(status) = parts.next() {
+            if status.starts_with(['R', 'C']) {
+                parts.next();
+            }
+            let Some(path) = parts.next() else { break };
+            if Self::is_canonical_git_path(path) {
+                changes.push(GitChange {
                     status: status.into(),
                     path: path.into(),
-                })
-            })
-            .collect())
+                    entity_name: None,
+                });
+            }
+        }
+        self.name_snapshot_changes(hash, &mut changes)?;
+        Ok(changes)
     }
 
     pub fn git_show_diff(&self, hash: &str, path: &str) -> Result<String, CoreError> {
-        if !self.git_status()?.repository {
+        if !self.git_repository_is_project_root_cached(false)? {
             return Err(CoreError::Git("project is not a git repository".into()));
         }
         let hash = hash.trim();
@@ -575,7 +567,11 @@ impl ProjectStore {
             ));
         }
         let output = self.run_git(&[
+            "--literal-pathspecs",
             "diff-tree",
+            "--diff-merges=first-parent",
+            "--no-ext-diff",
+            "--no-textconv",
             "--root",
             "-p",
             "--no-commit-id",
@@ -592,7 +588,7 @@ impl ProjectStore {
     }
 
     pub fn git_show_file(&self, hash: &str, path: &str) -> Result<String, CoreError> {
-        if !self.git_status()?.repository {
+        if !self.git_repository_is_project_root_cached(false)? {
             return Err(CoreError::Git("project is not a git repository".into()));
         }
         let hash = hash.trim();
@@ -633,7 +629,7 @@ impl ProjectStore {
     }
 
     pub fn git_show_message(&self, hash: &str) -> Result<String, CoreError> {
-        if !self.git_status()?.repository {
+        if !self.git_repository_is_project_root_cached(false)? {
             return Err(CoreError::Git("project is not a git repository".into()));
         }
         let hash = hash.trim();
@@ -650,7 +646,7 @@ impl ProjectStore {
     }
 
     pub fn git_show_tree(&self, hash: &str) -> Result<Vec<String>, CoreError> {
-        if !self.git_status()?.repository {
+        if !self.git_repository_is_project_root_cached(false)? {
             return Err(CoreError::Git("project is not a git repository".into()));
         }
         let hash = hash.trim();
@@ -672,7 +668,7 @@ impl ProjectStore {
     }
 
     pub(crate) fn git_staged_paths(&self) -> Result<Vec<String>, CoreError> {
-        let output = self.run_git(&["diff", "--cached", "--name-only", "-z"])?;
+        let output = self.run_git(&["diff", "--cached", "--no-renames", "--name-only", "-z"])?;
         if !output.status.success() {
             return Err(CoreError::Git(
                 String::from_utf8_lossy(&output.stderr).trim().to_string(),
@@ -700,6 +696,19 @@ impl ProjectStore {
     /// until the snapshots UI re-probes.
     pub fn git_status(&self) -> Result<GitStatus, CoreError> {
         self.git_status_with_probe(false)
+    }
+
+    fn unmerged_paths(entries: &[(u8, u8, String)]) -> Vec<String> {
+        entries
+            .iter()
+            .filter(|(x, y, _)| {
+                matches!(
+                    (*x, *y),
+                    (b'U', _) | (_, b'U') | (b'A', b'A') | (b'D', b'D')
+                )
+            })
+            .map(|(_, _, path)| path.clone())
+            .collect()
     }
 
     pub(crate) fn git_status_entries(&self) -> Result<Vec<(u8, u8, String)>, CoreError> {
@@ -765,10 +774,12 @@ impl ProjectStore {
             .collect();
         Ok(GitStatus {
             repository: true,
+            head: self.git_rev_parse("HEAD")?,
             branch: Some(String::from_utf8_lossy(&branch.stdout).trim().to_string()),
             changes,
             canonical_changes,
             staged_canonical_changes,
+            unmerged_paths: Self::unmerged_paths(&entries),
         })
     }
 
@@ -785,7 +796,7 @@ impl ProjectStore {
         if !preflight.ready {
             return Err(CoreError::Conflict(format!(
                 "cannot squash while canonical diagnostics remain: {}",
-                preflight.diagnostics.join("; ")
+                preflight.block_reason()
             )));
         }
         if !preflight.staging_paths.is_empty() {
@@ -928,50 +939,86 @@ impl ProjectStore {
                 "snapshot diffs are limited to canonical paths".into(),
             ));
         }
-        let head = self.run_git(&["rev-parse", "--verify", "HEAD"])?;
-        if !head.status.success() {
-            let mut combined = String::new();
-            for path in paths {
-                let output = self.run_git(&[
-                    "diff",
-                    "--no-index",
-                    "--no-color",
-                    "--no-ext-diff",
-                    "--unified=3",
-                    "/dev/null",
-                    path,
-                ])?;
-                if !output.status.success() && output.status.code() != Some(1) {
-                    return Err(CoreError::Git(
-                        String::from_utf8_lossy(&output.stderr).trim().into(),
-                    ));
-                }
-                combined.push_str(&String::from_utf8_lossy(&output.stdout));
-            }
-            return Ok(combined);
+        let root = self.project_root()?;
+        for path in paths {
+            crate::normalized_project_path(root, path)?;
         }
-        let mut args = vec![
-            "diff".to_string(),
-            "HEAD".to_string(),
-            "--no-color".to_string(),
-            "--no-ext-diff".to_string(),
-            "--unified=3".to_string(),
-            "--".to_string(),
+        let mut combined = String::new();
+        let mut diff = vec![
+            "--literal-pathspecs",
+            "diff",
+            "HEAD",
+            "--no-color",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--unified=3",
+            "--",
         ];
-        args.extend(paths.iter().cloned());
-        let args = args.iter().map(String::as_str).collect::<Vec<_>>();
-        let output = self.run_git(&args)?;
-        if !output.status.success() {
-            return Err(CoreError::Git(
-                String::from_utf8_lossy(&output.stderr).trim().into(),
-            ));
+        let head = self.run_git(&["rev-parse", "--verify", "--quiet", "HEAD"])?;
+        let mut untracked = BTreeSet::new();
+        if head.status.success() {
+            let mut args = vec![
+                "--literal-pathspecs",
+                "ls-files",
+                "--others",
+                "--exclude-standard",
+                "-z",
+                "--",
+            ];
+            args.extend(paths.iter().map(String::as_str));
+            let files = self.run_git(&args)?;
+            if !files.status.success() {
+                return Err(CoreError::Git(
+                    String::from_utf8_lossy(&files.stderr).trim().into(),
+                ));
+            }
+            untracked.extend(
+                files
+                    .stdout
+                    .split(|b| *b == 0)
+                    .map(|p| String::from_utf8_lossy(p).into_owned()),
+            );
         }
-        Ok(String::from_utf8_lossy(&output.stdout).into())
+        let options = diff.len();
+        for path in paths {
+            if head.status.success() && !untracked.contains(path) {
+                diff.push(path);
+                continue;
+            }
+            let output = self.run_git(&[
+                "diff",
+                "--no-index",
+                "--no-color",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--unified=3",
+                "--",
+                "/dev/null",
+                path,
+            ])?;
+            if !output.status.success() && output.status.code() != Some(1) {
+                return Err(CoreError::Git(
+                    String::from_utf8_lossy(&output.stderr).trim().into(),
+                ));
+            }
+            combined.push_str(&String::from_utf8_lossy(&output.stdout));
+        }
+        if diff.len() > options {
+            let output = self.run_git(&diff)?;
+            if !output.status.success() {
+                return Err(CoreError::Git(
+                    String::from_utf8_lossy(&output.stderr).trim().into(),
+                ));
+            }
+            combined.push_str(&String::from_utf8_lossy(&output.stdout));
+        }
+        Ok(combined)
     }
 
     pub(crate) fn run_git(&self, args: &[&str]) -> Result<std::process::Output, CoreError> {
         let root = self.project_root()?;
         git_command(args)
+            .env("GIT_NO_LAZY_FETCH", "1")
             .current_dir(root)
             .output()
             .map_err(|error| CoreError::NotFound(format!("git is unavailable: {error}")))
@@ -996,41 +1043,5 @@ impl ProjectStore {
 
     pub(crate) fn is_asset_git_path(path: &str) -> bool {
         path.starts_with("assets/")
-    }
-
-    pub(crate) fn validate_remote_url(url: &str) -> Result<(), CoreError> {
-        let url = url.trim();
-        if url.is_empty() {
-            return Err(CoreError::Validation("remote URL cannot be empty".into()));
-        }
-        let ok = url.starts_with("https://")
-            || url.starts_with("http://")
-            || url.starts_with("ssh://")
-            || url.starts_with("git://")
-            || url.starts_with("git@")
-            || url.starts_with("file://")
-            || Path::new(url).is_absolute();
-        if !ok {
-            return Err(CoreError::Validation(format!(
-                "unsupported remote URL: {url}"
-            )));
-        }
-        Ok(())
-    }
-
-    pub(crate) fn validate_remote_name(name: &str) -> Result<(), CoreError> {
-        let name = name.trim();
-        if name.is_empty() {
-            return Err(CoreError::Validation("remote name cannot be empty".into()));
-        }
-        if !name
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
-        {
-            return Err(CoreError::Validation(format!(
-                "invalid remote name: {name}"
-            )));
-        }
-        Ok(())
     }
 }

@@ -4583,6 +4583,7 @@ onDestroy(() => {
 }
 .atlas-sidebar select,
 .atlas-sidebar input[type="number"] {
+  --control-min-height: 32px;
   min-width: 0;
   border: 1px solid var(--theme-neutral-border-strong, #405047);
   border-radius: 7px;

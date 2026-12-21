@@ -357,7 +357,8 @@ function inputValue(key: string): string | number | boolean {
 }
 .host-view-form input,
 .host-view-form select {
-  min-height: 34px;
+  --control-min-height: 34px;
+  min-height: var(--control-min-height);
   padding: 7px 9px;
   border: 1px solid var(--line);
   border-radius: 7px;

@@ -2,10 +2,8 @@ const app = document.querySelector("#app");
 
 if (!app) throw new Error("Ink Tools mount point is missing");
 
-const pluginId = document.body.dataset.plugin;
-const projectId = new URLSearchParams(window.location.search).get("project");
 const { createBrowserPluginRpcTransport, createPluginRpcClient } = await import("./plugin-sdk.js");
-const client = createPluginRpcClient(createBrowserPluginRpcTransport({ pluginId, projectId }));
+const client = createPluginRpcClient(createBrowserPluginRpcTransport());
 
 app.innerHTML = `
   <div class="shell">
@@ -93,7 +91,7 @@ app.innerHTML = `
         <button class="secondary-action" type="submit">Keep note</button>
       </form>
       <ul id="note-list" class="note-list" aria-live="polite"></ul>
-      <p id="interaction-status" class="interaction-status" role="status">This local demo state stays inside the plugin view.</p>
+      <p id="interaction-status" class="interaction-status" role="status">Saved scratch notes are entries in this project.</p>
     </section>
   </div>
 `;
@@ -119,15 +117,14 @@ function updateNoteCount() {
   if (noteCount) noteCount.textContent = `${count} ${count === 1 ? "note" : "notes"}`;
 }
 
-function addNote(text, saved = false) {
+function addNote(text) {
   if (!noteList || !text.trim()) return;
   const item = document.createElement("li");
   item.className = "note-item";
-  item.innerHTML = `<span class="note-pin">•</span><span></span><small>${saved ? "saved" : "draft"}</small>`;
+  item.innerHTML = `<span class="note-pin">•</span><span></span><small>saved</small>`;
   item.querySelector("span:nth-child(2)").textContent = text.trim();
   noteList.prepend(item);
   updateNoteCount();
-  if (interactionStatus && !saved) interactionStatus.textContent = "Note kept in this sandbox view.";
 }
 
 noteForm?.addEventListener("submit", (event) => {
@@ -135,11 +132,14 @@ noteForm?.addEventListener("submit", (event) => {
   void saveNote();
 });
 
+let pending;
 async function saveNote() {
-  if (!(noteInput instanceof HTMLInputElement) || !noteInput.value.trim()) return;
+  if (!(noteInput instanceof HTMLInputElement) || noteInput.disabled || !noteInput.value.trim()) return;
   const text = noteInput.value.trim();
   const motif = document.querySelector("[data-motif].selected")?.getAttribute("data-motif") ?? "amber";
   const button = noteForm?.querySelector("button");
+  if (pending?.text !== text || pending.motif !== motif) pending = { text, motif, requestId: crypto.randomUUID() };
+  noteInput.disabled = true;
   if (button instanceof HTMLButtonElement) button.disabled = true;
   if (interactionStatus) interactionStatus.textContent = "Saving note to the project…";
   try {
@@ -150,20 +150,18 @@ async function saveNote() {
         { namespace: "ink-tools", key: "body", value: text },
         { namespace: "ink-tools", key: "motif", value: motif },
       ],
-    });
-    addNote(text, true);
+    }, pending.requestId);
+    pending = undefined;
+    addNote(text);
     noteInput.value = "";
     if (interactionStatus) interactionStatus.textContent = "Saved to the Ink Tools project namespace.";
   } catch (cause) {
-    if (interactionStatus) interactionStatus.textContent = `Could not save: ${cause instanceof Error ? cause.message : String(cause)}`;
+    if (interactionStatus) interactionStatus.textContent = `Save failed. Keep this view open and retry. ${cause instanceof Error ? cause.message : String(cause)}`;
   } finally {
+    noteInput.disabled = false;
     if (button instanceof HTMLButtonElement) button.disabled = false;
     noteInput.focus();
   }
-}
-
-function entityType(entity) {
-  return entity.entity_type ?? entity.entityType ?? "entry";
 }
 
 function renderProjectEntities(entities) {
@@ -183,21 +181,23 @@ function renderProjectEntities(entities) {
     const name = document.createElement("strong");
     name.textContent = entity.name ?? "Untitled entry";
     const type = document.createElement("span");
-    type.textContent = entityType(entity);
+    type.textContent = entity.entityType ?? "entry";
     item.append(name, type);
     projectEntities.append(item);
   }
 }
 
 async function loadProjectData() {
-  const entities = await client.call("entity.list", {});
-  const scratchNotes = entities.filter((entity) => entityType(entity) === "scratch-note");
-  const storedNotes = await Promise.all(scratchNotes.slice(-12).map(async (entity) => {
+  const [entries, scratchNotes] = await Promise.all([
+    client.queryEntities({ excludedEntityTypes: ["scratch-note"], limit: 6 }),
+    client.queryEntities({ entityTypes: ["scratch-note"], sortField: "updatedAt", sortDirection: "desc", limit: 12 }),
+  ]);
+  const storedNotes = await Promise.all(scratchNotes.items.map(async (entity) => {
     const fields = await client.call("field.list", { entityId: entity.id, namespace: "ink-tools" });
     return fields.find((field) => field.key === "body")?.value;
   }));
-  for (const note of storedNotes.filter((value) => typeof value === "string")) addNote(note, true);
-  renderProjectEntities(entities.filter((entity) => entityType(entity) !== "scratch-note"));
+  for (const note of storedNotes.reverse()) if (typeof note === "string") addNote(note);
+  renderProjectEntities(entries.items);
   setRuntimeStatus("Broker connected");
 }
 
@@ -228,5 +228,3 @@ document.querySelectorAll("[data-motif]").forEach((button) => {
     if (label && motif) label.textContent = `${motifNames[motif] ?? "New"} — a quiet direction for this draft.`;
   });
 });
-
-// The host injects the broker transport; no Tauri API or local path is used.

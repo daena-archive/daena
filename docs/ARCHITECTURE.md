@@ -54,13 +54,14 @@ The current product direction includes:
 - optional runtime plugins that use the same public contracts as bundled
   modules;
 - deterministic, file-based project data that remains usable outside Daena;
-- explicit user-controlled Git snapshots around portable project files; and
+- optional Git snapshots with read-only history and opt-in remote backup, and
 - provider-neutral AI assistance that never becomes a second data model
   or mutation authority.
 
-Collaboration, cloud synchronization, public publishing, mobile targets, and
-unrestricted native extensions are separate future products, not hidden
-assumptions in the core architecture.
+The [Snapshots plan](./plans/snapshots.md) prioritizes recovery from a
+remote backup before bringing updates to a second device. Collaboration,
+hosted synchronization services, public publishing, mobile targets and
+unrestricted native extensions remain separate future decisions.
 
 ## Non-negotiable principles
 
@@ -78,8 +79,11 @@ assumptions in the core architecture.
 5. **Plugins are isolated.** Third-party code never enters the main webview and
    never receives ambient Tauri, filesystem, shell, process, or network access.
 6. **Users control destructive or external actions.** Git commits, resets,
-   pushes, imports, plugin grants, and destructive data operations require
-   explicit host UI actions.
+   manual transfers, imports, plugin grants and destructive data operations
+   require explicit host UI actions. [ADR 0010](./adr/0010-snapshot-backup.md)
+   allows automatic uploads only with separate, revocable consent for one
+   project, repository, destination and branch on this device. That consent
+   never authorizes a pull, a history rewrite or a commit on autosave.
 7. **Clean checkpoints must rebuild.** Derived projections are disposable, and
    a clean portable checkpoint must reconstruct the project. Dirty runtime
    database state is not disposable and must never be silently discarded.
@@ -215,8 +219,8 @@ recovery, checkpoint, and synchronization contract.
 - search and disposable projections;
 - module/plugin project state, migrations, backups, and recovery;
 - typed `CoreError` results and authority-aware operations; and
-- explicit Git helpers for portable preflight, snapshots, commits, resets,
-  remotes, and lease-protected pushes.
+- Git helpers for portable preflight, snapshot history, remote backup,
+  hard reset and lease-protected recovery.
 
 `src-tauri` is the trusted application adapter. It resolves platform paths,
 assembles services, serializes command inputs/outputs, owns host dialogs and
@@ -320,17 +324,27 @@ cannot offer that earlier beta. Build metadata alone never triggers an
 update. Changing channels clears the previous result. **View release**
 opens the matching release page for manual download.
 
-Git is an optional, user-controlled snapshot tool around portable files. The
-Rust core flushes committed runtime changes, validates the resulting portable
-checkpoint, rejects unresolved conflicts, and presents exact staging paths
-before a commit. The Settings → Git surface supports selective portable
-commits, history browsing, read-only snapshot previews, explicit hard reset,
-remotes, and lease-protected remote recovery. `.daena/` and SQLite files are
-never staged by built-in Git helpers. Git subprocesses spawn headlessly (no
-console window on Windows) and off the app’s main thread, and background
-status refreshes may serve a cached absent-repository answer; the
-Settings → Git surface re-probes repository detection whenever it opens. See
-[`GIT_INTEGRATION.md`](./git/GIT_INTEGRATION.md) for the binding contracts.
+**Project Center → Snapshots** provides optional Git history for portable
+files. Before committing, the Rust core flushes saved changes, validates
+the checkpoint, rejects unresolved conflicts and presents the exact staging
+paths. Authors can commit a selection, resolve files in an existing merge,
+compare versions or [open a snapshot read-only](./git/GIT_INTEGRATION.md#65-open-read-only).
+The reader validates historical files in isolation. Hard reset and
+[remote recovery](./git/GIT_INTEGRATION.md#72-push-and-pull-helpers) require
+separate confirmation. Built-in Git helpers never stage `.daena/` or SQLite.
+
+[Manual backup](./git/GIT_INTEGRATION.md#manual-backup) and
+[automatic backup](./git/GIT_INTEGRATION.md#automatic-backup) validate
+the latest committed project and check reachable history before upload.
+Daena records confirmation only when the push destination reports the
+reviewed commit as the branch tip. Consent, pending uploads and confirmations
+stay in device-local application data. Project Status distinguishes those
+results from local saves and changes outside snapshots.
+
+Git runs off the main thread and without a console window on Windows.
+Background status refreshes can reuse a previous finding that the project
+has no repository. Opening Snapshots repeats the check. See the
+[Git contract](./git/GIT_INTEGRATION.md) for the full behavior.
 
 Maps are normal shared entities, not a parallel identity table. Provider source
 files remain opaque native assets; map locations, roles, dates, relationships,

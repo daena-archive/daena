@@ -167,7 +167,7 @@ impl ProjectStore {
                 return Err(CoreError::Conflict("Backup inventory changed".into()));
             }
             storage::FilesystemRepository::open(out)?
-                .scan_with_project_records(&self.project_record_collections)?;
+                .scan_with_record_scopes(&self.project_record_collections)?;
             storage::validate_checkpoint(out, &tree)?;
             if self.trusted_checkpoint(root)?.1 != marker
                 || self.content_generation()? != tree.content_generation
@@ -378,6 +378,32 @@ impl ProjectStore {
         })
     }
 
+    /// Recover project content without touching the live database, checkpoint,
+    /// grants or drafts. Extension snapshots contain content, not project settings.
+    pub fn restore_plugin_backup_copy(&self, id: &str) -> Result<String, CoreError> {
+        let root = self.project_root()?.canonicalize()?;
+        let parent = root
+            .parent()
+            .ok_or_else(|| CoreError::Validation("Cannot recover a filesystem root".into()))?;
+        let snapshot = self.verified_plugin_snapshot(id)?;
+        let manifest = self.runtime_project_manifest()?;
+        let runtime = normalized_project_path(&root, ".daena")?;
+        for asset in &snapshot.assets {
+            let path = normalized_project_path(&runtime, &asset_path(&asset.content_hash)?)?;
+            if !path.is_file() {
+                return Err(CoreError::CorruptStorage(format!(
+                    "Missing attachment for this extension backup: {}",
+                    asset.filename
+                )));
+            }
+        }
+        // The portable scan checks copied bytes against the recorded hashes
+        // and sizes before the staged directory becomes visible.
+        publish(&root, parent, "recovered", |out, _| {
+            self.write_portable_copy(out, &runtime, &manifest, &snapshot, 0)
+        })
+    }
+
     fn restore_verified(&mut self, artifact: &Path) -> Result<(), CoreError> {
         let root = self.project_root()?.to_owned();
         let (previous, marker) = self.trusted_checkpoint(&root)?;
@@ -426,7 +452,7 @@ impl ProjectStore {
             },
             |digest| {
                 storage::FilesystemRepository::open(&root)?
-                    .scan_with_project_records(&self.project_record_collections)?;
+                    .scan_with_record_scopes(&self.project_record_collections)?;
                 candidate.record_checkpoint(generation, digest, true)?;
                 candidate.verify_index()?;
                 copy_database(&candidate.connection, &mut self.connection)

@@ -669,6 +669,7 @@ onMount(() => {
           <input
             bind:this={searchInput}
             type="text"
+            aria-label={activeTab === "mine" ? $ui("Search this entry") : $ui("Search shared files")}
             placeholder={activeTab === "mine" ? $ui("Search this entry…") : $ui("Search shared files…")}
             bind:value={query} />
           {#if query}<button type="button" class="clear" onclick={() => (query = "")}><X size={12} /></button>{/if}
@@ -1118,8 +1119,14 @@ header h2 {
   border-radius: 8px;
   background: var(--canvas);
 }
+.search-row:has(input:focus-visible) {
+  border-color: var(--accent-dark);
+  outline: 2px solid var(--accent-dark);
+  outline-offset: 1px;
+}
 .search-row input {
   flex: 1;
+  min-width: 0;
   border: 0;
   background: transparent;
   outline: 0;

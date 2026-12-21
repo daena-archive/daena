@@ -19,7 +19,7 @@
     ]
   }],
   "templates": [],
-  "views": [{ "id": "ink-tools", "title": "Ink Tools" }],
+  "views": [{ "id": "ink-tools", "title": "Ink Tools", "renderer": { "type": "sandboxed" } }],
   "commands": [],
   "services": { "provides": [], "consumes": [] },
   "events": { "publishes": [], "subscribes": [] },

@@ -1,167 +1,133 @@
-# Daena Archive Development Guide
+# Daena Archive development guide
 
-Daena uses Rust, Tauri 2, Svelte 5, TypeScript, Vite, and Deno.
-
-For plugin development, please refer to the [definitive plugin guide](./docs/plugins/PLUGIN_SDK.md).
+Daena uses Tauri 2 and Rust for the desktop host, with SvelteKit, Svelte 5,
+TypeScript, and Vite for the UI. For standalone plugins, start with the
+[plugin authoring guide](docs/plugins/PLUGIN_SDK.md#2-install-the-authoring-tools).
 
 ## Prerequisites
 
-* **Deno 2.x** (`deno --version`, tested 2.9.5) — JS/TS runtime, tasks, and `deno task check`
-* **Rust 1.85+** (`rustc --version`, tested 1.98) with `cargo`, `clippy`, `rustfmt` — `rustup component add clippy rustfmt` (pin via `rust-toolchain.toml` if present)
-* **Node 22+** (optional) — only if running `node scripts/...` directly; `deno task` is canonical
-* **Tauri CLI 2** — `cargo install tauri-cli` for `deno task tauri ...`
-* **System deps for Tauri 2** — see [Tauri prerequisites](https://tauri.app/start/prerequisites/)
-* **Linux** — install the D-Bus development headers (`libdbus-1-dev` on Debian or Ubuntu) and `pkg-config` for the credential backend. Saving remote API keys requires a running desktop Secret Service.
-* **Docker** (optional) — only for Windows cross-compile
+- Install **Deno 2.x**, **stable Rust** with Cargo, and the [Tauri system dependencies](https://tauri.app/start/prerequisites/) for your platform. The project includes the Tauri CLI.
+- Use **Node.js 22 or newer** with npm for checks and plugin tooling. Choose a release that supports `--experimental-strip-types`.
+- On Linux, install `pkg-config` and D-Bus development headers (`libdbus-1-dev` on Debian and Ubuntu). Saving AI keys requires a running desktop Secret Service.
 
 ## Setup
 
-From the repository root, install the JavaScript dependencies:
+From the repository root, install dependencies and start the desktop app.
 
-```bash
+```sh
 deno install --node-modules-dir=auto
+deno task --node-modules-dir=auto tauri dev
 ```
 
-The repository uses a root Cargo workspace (`Cargo.toml`). Rust commands can run
-across the entire workspace or focus on individual crates using `-p <crate>`.
+Tauri starts Vite automatically. Use the desktop app to test storage, native
+dialogs, Git, map exports, and plugin webviews.
 
-## Run Daena
+| Goal | Command |
+| --- | --- |
+| Run the UI in a browser without native APIs | `deno task dev` |
+| Build the frontend | `deno task build` |
+| Build the desktop app for this platform | `deno task --node-modules-dir=auto tauri build` |
+| List tasks and optional Make shortcuts | `deno task` or `make help` |
 
-Run the frontend in a browser (no native APIs):
+## Where to work
 
-```bash
-deno task dev
-```
+Read the [architecture](docs/ARCHITECTURE.md) for shared boundaries,
+[ADRs](docs/adr/README.md) for decisions, and [plans](docs/plans/) for open work.
 
-Run the full desktop application through Tauri (required for filesystem, Git, maps, plugins):
-
-```bash
-deno task tauri dev
-```
-
-Build the desktop application for the current platform:
-
-```bash
-deno task tauri build
-```
-
-Use the Tauri desktop app when testing filesystem access, project storage,
-dialogs, Git, maps, plugins, or other native behavior. Browser development does
-not reproduce those boundaries.
+| Area | Source | Guide |
+| --- | --- | --- |
+| Desktop host and app shell | `src-tauri/`, `src/routes/`, `src/lib/` | [UI](docs/ui/UI_UX.md) · [Tabs](docs/ui/TABS.md) |
+| Project data and Git | `crates/daena-core/` | [Storage](docs/storage/STORAGE.md) · [Snapshots](docs/git/GIT_INTEGRATION.md) · [Import](docs/import/EXTERNAL_IMPORT_SYSTEM.md) |
+| Maps and Atlas | `src/lib/maps/`, `crates/daena-worldgen/`, `crates/daena-physical/`, `crates/daena-atlas/` | [Maps](docs/maps/MAPS.md) |
+| AI services | `crates/daena-ai/` | [Providers](docs/ai/AI_INTEGRATION.md) · [Images](docs/ai/AI_IMAGE_GENERATION.md) |
+| Bundled modules | `packages/modules/` | [Profiles](docs/lore/LORE_PROFILES.md) · [Houses](docs/houses/HOUSES.md) · [Language](docs/language/LANGUAGE_MODULE.md) |
+| Extensions | `crates/daena-plugin-api/`, `crates/daena-plugin-host/`, `packages/plugin-*/`, `schemas/` | [Platform](docs/plugins/PLUGIN_PLATFORM.md) · [SDK](docs/plugins/PLUGIN_SDK.md) |
 
 ## Checks
 
-Run all checks (type, contracts, plugins, maps):
+Start with the affected feature. [package.json](package.json) defines the
+frontend tasks. Run Rust commands from the [workspace root](Cargo.toml).
+Use `--offline` with cached dependencies or omit it on the first run.
 
-```bash
-deno task check
-deno task test
+```sh
+deno task check                 # SvelteKit sync, type checks, plugin contract
+deno task format:check          # Prettier
+deno task test:markdown         # Editor and Markdown round trips
+deno task check:maps:atlas      # Atlas only
+cargo test -p daena-core --locked --offline checkpoint
 ```
 
-Individual groups:
+For broader coverage, `deno task test` runs `test:unit`, `test:plugins`, and
+`test:maps`. Run `deno task test:app-update` separately for update handling.
+For a workspace-wide Rust pass, install Clippy and rustfmt with
+`rustup component add clippy rustfmt`, then run the following checks.
 
-```bash
-deno task check        # svelte-kit sync + svelte-check + plugin contract
-deno task format:check # prettier --check
-deno task build        # vite build
-
-# JS unit / integration
-deno task test         # unit + plugins + maps
-deno task test:unit    # shell, theme, ai-stream, external-import, language, markdown, timeline, writing-tabs, git-ui
-deno task test:plugins # plugin-contract, manifest-fixtures, isolation, conformance, declarative, cli, transport
-deno task test:maps    # native-vector, physical, atlas
-
-# Focused
-deno task test:markdown
-deno task test:split-layout:macos # WebKit layout checks on macOS with Swift
-deno task check:writing-tabs
-deno task check:timeline-calendar
-deno task check:maps:native-vector
-deno task check:maps:physical
-deno task check:maps:atlas
-```
-
-Run `deno task` to list every available task.
-
-### Plugin and SDK checks
-
-```bash
-deno task build:plugin-sdk
-deno task build:plugin-examples
-deno task check:plugin-contract
-deno task check:plugin-isolation
-deno task check:manifest-fixtures
-deno task test:plugin-conformance
-deno task test:plugin-declarative
-deno task test:plugin-cli
-deno task test:plugin-transport
-```
-
-## Rust Checks
-
-Run tests across the workspace with the cached dependency set:
-
-```bash
+```sh
+cargo fmt --all -- --check
+cargo check --workspace --locked --offline
+cargo clippy --workspace --locked --offline --all-targets -- -D warnings
 cargo test --workspace --locked --offline
 ```
 
-To test a specific crate:
+### Storage and recovery
 
-```bash
-cargo test -p daena-core --locked --offline
-cargo test -p daena-ai --locked --offline
-cargo test -p daena-atlas --locked --offline
-cargo test -p daena-plugin-api --locked --offline
-cargo test -p daena-plugin-host --locked --offline
-cargo test -p daena-physical --locked --offline
-cargo test -p daena --locked --offline
-```
+`.daena/index.sqlite` and `.daena/assets/` hold live project data. Markdown,
+JSON, and asset files form a portable checkpoint that can lag behind autosave.
+For storage changes, save and reopen a disposable project. Validate a clean
+checkpoint, then remove `.daena/` **only from a disposable copy**. Reopen the
+copy and compare records and attachments. Test external edits and malformed
+paths where relevant. See the [recovery rules](docs/storage/STORAGE.md).
+
+### Shared controls
+
+Use [shell controls](src/lib/shell/controls.css) in the main window.
+Apply `primary-button`, `quiet-button`, or `danger-button` to buttons,
+`control-field` to fields and selects, and `choice-input` to checkboxes
+and radios. Keep layout local. Plugin webviews load their own stylesheets.
+
+Run `deno task check:ui-controls` and verify rendered states and keyboard
+focus in both themes. For split panes, `deno task test:split-layout:macos`
+uses Swift and WebKit on macOS.
 
 ### AI providers
 
-Use the focused checks below for provider changes. The transport tests
-open temporary loopback listeners. They need no provider account.
+Transport tests use temporary loopback listeners and need no provider account.
 
-```bash
-rtk cargo test -p daena --lib --locked --offline ai::
-rtk cargo test -p daena --lib --locked --offline settings::
-rtk cargo test -p daena --lib --locked --offline broker_ai
-rtk deno task test:ai-settings
-rtk deno task test:ai-stream
+```sh
+cargo test -p daena --lib --locked --offline ai::
+cargo test -p daena --lib --locked --offline settings::
+cargo test -p daena --lib --locked --offline broker_ai
+deno task test:ai-settings
+deno task test:ai-stream
 ```
 
-The [native credential test](docs/plans/ai.md#ai-6-checks-before-release)
-runs separately in a desktop session. Use the [AI-7 and AI-8 release checks](docs/plans/ai.md#saved-providers-and-anthropic-support)
-for native prompts, provider switching and live requests.
+Run the [AI-6 credential check](docs/plans/ai.md#ai-6-checks-before-release)
+in a desktop session. [AI-7 and AI-8](docs/plans/ai.md#saved-providers-and-anthropic-support)
+cover native prompts, provider switching, and live requests before release.
 
-### Lint and formatting
+## Extension development
 
-Run lint and format checks (strict — warnings deny):
+Rebuild the SDK, test host, browser examples, and Wasm fixture together.
+If a bundled view uses changed SDK code, rebuild it before testing with
+its UI task, such as `deno task build:writing-ui`.
 
-```bash
-cargo clippy --workspace --locked --offline --all-targets -- -D warnings
-cargo check --workspace --locked --offline
-cargo fmt -- --check
-```
-
-## Plugin Development
-
-Plugin authors should start with the [definitive plugin guide](./docs/plugins/PLUGIN_SDK.md).
-The checked-in CLI wrapper can be inspected with:
-
-```bash
+```sh
+deno task build:plugin-examples
 node scripts/plugin-cli.mjs --help
+deno task test:plugins
 ```
 
-The guide covers scaffolding, manifest validation, packaging, installation,
-capabilities, migrations, and the plugin test host.
+The suite checks generated contracts, isolation, [examples](examples/plugins/README.md),
+and npm packages in a temporary author project. Verify installation, consent,
+and updates in **Project → Extensions** on desktop. The [registry repository](https://github.com/daena-archive/plugin-registry)
+owns the catalog compiler and its tests.
 
-## Cross-Compile for Windows
+## Cross-compile for Windows
 
-The repository includes a Docker workflow for building the Windows installer
-without installing Windows targets on the host:
+For an x86_64 Windows installer, the optional [Docker image](Dockerfile.windows)
+includes the Rust target and `cargo-xwin`.
 
-```bash
+```sh
 docker build -f Dockerfile.windows -t daena-windows-builder .
 docker run --rm \
   -v "$PWD:/app" \
@@ -171,20 +137,5 @@ docker run --rm \
   daena-windows-builder \
   deno task --node-modules-dir=auto tauri build \
     --runner cargo-xwin \
-    --target x86_64-pc-windows-msvc
+    --target x86_64-pc-windows-msvc --bundles nsis
 ```
-
-## Project Documentation
-
-- [Architecture](docs/ARCHITECTURE.md)
-- [Storage and recovery](./docs/storage/STORAGE.md)
-- [AI integration](./docs/ai/AI_INTEGRATION.md)
-- [Language module](./docs/language/LANGUAGE_MODULE.md)
-- [Plugin SDK](./docs/plugins/PLUGIN_SDK.md)
-- [Plugin platform](docs/plugins/PLUGIN_PLATFORM.md)
-- [Maps, physical worlds, and Atlas](./docs/maps/MAPS.md)
-- [Git integration](./docs/git/GIT_INTEGRATION.md)
-
-## License
-
-Daena Archive is available under the [Apache License 2.0](LICENSE).

@@ -120,6 +120,41 @@ fn pinned_policy(key: &SigningKey, key_id: &str) -> VerificationPolicy {
 }
 
 #[test]
+fn review_identifies_theme_data_without_executable_code() {
+    let manifest = parse_manifest(include_str!(
+        "../../../../examples/plugins/theme/manifest.json"
+    ))
+    .unwrap();
+    let review = review_manifest(&manifest, "digest", None, false, &TrustSnapshot::default());
+    assert_eq!(review.name, "Parchment");
+    assert_eq!(review.themes, ["Parchment"]);
+    assert!(!review.has_code);
+    assert!(review.content.is_empty());
+}
+
+#[test]
+fn install_requires_the_reviewed_package() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("review.daenaplugin");
+    let mut policy = VerificationPolicy::with_unsigned_consent();
+    let verify = |policy: &VerificationPolicy| {
+        verify_archive_bytes(&fs::read(&path).unwrap(), ArchiveLimits::default(), policy)
+    };
+    archive(&path, &manifest("1.0.0"), &[("dist/index.html", b"ok")]);
+    let review = review_package(&verify(&policy).unwrap(), &policy.trust);
+    assert_eq!(review.name, "Test");
+    assert!(review.has_code);
+    policy.reviewed = Some(review);
+    verify(&policy).unwrap();
+    archive(
+        &path,
+        &manifest("1.0.0"),
+        &[("dist/index.html", b"changed")],
+    );
+    assert!(verify(&policy).unwrap_err().0.contains("Review it again"));
+}
+
+#[test]
 fn passive_plugin_svg_profile_accepts_geometry_and_rejects_active_content() {
     validate_icon_svg(
         br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M4 4h16v16H4z"/></svg>"#,
@@ -284,6 +319,7 @@ fn archive_entry_limit_is_checked_before_extraction() {
 
 #[test]
 fn host_api_ranges_follow_semver_zero_major_rules() {
+    assert!(host_api_compatible(">=1.2.0 <2.0.0", HOST_API_VERSION));
     assert!(host_api_compatible("^0.1.0", "0.1.9"));
     assert!(!host_api_compatible("^0.1.0", "0.2.0"));
     assert!(!host_api_compatible("not-a-range", "1.0.0"));
@@ -310,6 +346,115 @@ fn signature_metadata_is_part_of_the_canonical_digest() {
     ];
     assert_ne!(first, archive_digest(&changed).unwrap());
 }
+#[test]
+fn rollback_keeps_compatible_data_and_drops_new_grants() {
+    let dir = tempdir().unwrap();
+    let mut host = crate::PluginHost::new();
+    let id = "com.example.test";
+    let project = "story";
+    for version in ["1.0.0", "1.1.0"] {
+        let path = dir.path().join(format!("{version}.daenaplugin"));
+        let mut json = manifest(version);
+        if version == "1.1.0" {
+            json = json.replace(
+                r#""capabilities":[]"#,
+                r#""capabilities":["relationship.read"]"#,
+            );
+        }
+        archive(&path, &json, &[("dist/index.html", b"ok")]);
+        host.install_package(
+            path,
+            dir.path().join("installed"),
+            ArchiveLimits::default(),
+            VerificationPolicy::with_unsigned_consent(),
+        )
+        .unwrap();
+    }
+    // Review of the disabled project's old selection must not request the latest grants.
+    assert!(host
+        .version_entry(id, "1.0.0")
+        .unwrap()
+        .manifest
+        .capabilities
+        .is_empty());
+    assert!(host.version_entry(id, "0.9.0").is_none());
+    host.select_project_version(project, id, "1.1.0").unwrap();
+    host.grant_capabilities(project, id, ["relationship.read".to_owned()].into())
+        .unwrap();
+    assert!(host.rollback_plugin(project, id, "1.0.0", 1).is_err());
+    assert_eq!(
+        host.selected_project_version(project, id).as_deref(),
+        Some("1.1.0")
+    );
+    assert!(!host.grants.is_empty(project, id));
+    let plan = host.rollback_plugin(project, id, "1.0.0", 0).unwrap();
+    assert!(!plan.requires_backup_restore);
+    assert_eq!(
+        host.selected_project_version(project, id).as_deref(),
+        Some("1.0.0")
+    );
+    assert!(host.grants.is_empty(project, id));
+}
+
+#[test]
+fn uninstall_rechecks_missing_projects_and_only_forgets_the_reviewed_version() {
+    let dir = tempdir().unwrap();
+    let packages = dir.path().join("installed");
+    let state = dir.path().join("plugin-state.json");
+    let id = "com.example.test";
+    let version = "1.0.0";
+    let path = dir.path().join("test.daenaplugin");
+    archive(&path, &manifest(version), &[("dist/index.html", b"ok")]);
+    let load = || {
+        let mut host = crate::PluginHost::new();
+        host.load_installed_packages(
+            &packages,
+            &state,
+            ArchiveLimits::default(),
+            VerificationPolicy::with_unsigned_consent(),
+        )
+        .unwrap();
+        host
+    };
+    let mut host = load();
+    host.install_package(
+        path,
+        &packages,
+        ArchiveLimits::default(),
+        VerificationPolicy::with_unsigned_consent(),
+    )
+    .unwrap();
+    let old = dir.path().join("original");
+    let moved = dir.path().join("renamed");
+    let root = old.to_str().unwrap();
+    fs::create_dir(&old).unwrap();
+    host.record_project_usage(root, id, version).unwrap();
+    host.record_project_usage(root, "another.plugin", version)
+        .unwrap();
+    fs::rename(&old, &moved).unwrap();
+    let mut host = load();
+    let review = host.review_uninstall(id, version).unwrap();
+    assert_eq!(review, [root]);
+    assert!(host.uninstall_code(id, version).is_err());
+    assert!(load().project_uses_version(id, version));
+    // A second project or a reconnected location must still block removal.
+    let current = moved.to_str().unwrap();
+    host.record_project_usage(current, id, version).unwrap();
+    assert!(host.uninstall_reviewed_code(id, version, &review).is_err());
+    host.clear_project_usage(current, id).unwrap();
+    fs::create_dir(&old).unwrap();
+    assert!(host.uninstall_reviewed_code(id, version, &review).is_err());
+    fs::remove_dir(&old).unwrap();
+    host.lifecycle.force_active(root, id);
+    assert!(host.uninstall_reviewed_code(id, version, &review).is_err());
+    let mut host = load();
+    host.uninstall_reviewed_code(id, version, &review).unwrap();
+    let host = load();
+    assert!(host.packages.get(id, version).is_none());
+    assert!(!host.project_uses_version(id, version));
+    assert!(host.project_uses_version("another.plugin", version));
+}
+
 #[test]
 fn installs_atomically_and_retains_versions() {
     let dir = tempdir().unwrap();
@@ -642,6 +787,83 @@ fn trust_snapshot_unknown_schema_and_unknown_publisher_fail_closed() {
 }
 
 #[test]
+fn signed_local_package_survives_unrelated_pins_but_never_matches_a_catalog_download() {
+    let dir = tempdir().unwrap();
+    let root = dir.path().join("installed");
+    let archive = dir.path().join("local.daenaplugin");
+    signed_archive_for_publisher(
+        &archive,
+        "1.0.0",
+        &[("dist/index.html", b"ok")],
+        &signing_key(5),
+        Some("local"),
+        "com.other",
+    );
+    let limits = ArchiveLimits::default();
+    let bytes = fs::read(&archive).unwrap();
+    let local = VerificationPolicy::from_install_root(&root, false).unwrap();
+    let before = verify_archive_bytes(&bytes, limits, &local).unwrap();
+    let review = review_package(&before, &local.trust);
+    assert_eq!(review.trust_status, TrustStatus::Signed);
+    let mut catalog = PackageCatalog::default();
+    catalog
+        .install(
+            &archive,
+            &root,
+            limits,
+            VerificationPolicy {
+                reviewed: Some(review.clone()),
+                ..local
+            },
+        )
+        .unwrap();
+    let state = dir.path().join("state.json");
+    catalog.persist(&state).unwrap();
+    let mut trust = pinned_policy(&signing_key(9), "other").trust;
+    trust.store(&root.join(TRUST_SNAPSHOT_FILE)).unwrap();
+    let after = VerificationPolicy::from_install_root(&root, false).unwrap();
+    let verified = verify_archive_bytes(&bytes, limits, &after).unwrap();
+    assert_eq!(review_package(&verified, &after.trust), review);
+    let listing = CatalogPlugin {
+        id: review.plugin_id.clone(),
+        publisher: review.publisher.clone(),
+        name: review.name.clone(),
+        version: review.version.clone(),
+        digest: Some(review.digest.clone()),
+        artifact_url: "https://example.org/local".into(),
+    };
+    assert!(listing.review_download(&root, &bytes).is_err());
+    let mut restarted = PackageCatalog::load(&state).unwrap();
+    assert!(restarted
+        .rediscover(&root, limits, &after)
+        .unwrap()
+        .is_empty());
+    assert_eq!(
+        restarted
+            .get(&review.plugin_id, &review.version)
+            .unwrap()
+            .digest,
+        review.digest
+    );
+
+    trust
+        .publishers
+        .insert("com.other".into(), trust.publishers["com.example"].clone());
+    let mismatched = VerificationPolicy { trust, ..after };
+    assert!(verify_archive_bytes(&bytes, limits, &mismatched)
+        .unwrap_err()
+        .0
+        .contains("key is not trusted"));
+    assert_eq!(
+        restarted
+            .rediscover(&root, limits, &mismatched)
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[test]
 fn key_revocation_matches_public_key_even_without_key_id() {
     let dir = tempdir().unwrap();
     let key = signing_key(6);
@@ -833,6 +1055,70 @@ fn advertised_catalog_digest_is_fetch_integrity_only() {
     let error =
         advertised_digest_matches(Some("00".repeat(32).as_str()), &verified.digest).unwrap_err();
     assert!(error.0.contains("catalog digest"));
+}
+
+#[test]
+fn catalog_review_requires_current_pins_and_exact_listing() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    let key = signing_key(12);
+    let path = root.join("plugin.daenaplugin");
+    signed_archive(
+        &path,
+        "1.0.0",
+        &[("dist/index.html", b"ok")],
+        &key,
+        Some("test"),
+    );
+    let bytes = fs::read(&path).unwrap();
+    let mut policy = pinned_policy(&key, "test");
+    let verified = verify_archive_bytes(&bytes, ArchiveLimits::default(), &policy).unwrap();
+    let listing = CatalogPlugin {
+        id: verified.manifest.id.clone(),
+        publisher: verified.manifest.publisher.clone(),
+        name: "Catalog display name".into(),
+        version: verified.manifest.version.clone(),
+        artifact_url: "https://github.com/example/demo/releases/download/v1.0.0/demo.daenaplugin"
+            .into(),
+        digest: Some(verified.digest.clone()),
+    };
+    assert!(listing.review_download(root, &bytes).is_err());
+    let snapshot = root.join(TRUST_SNAPSHOT_FILE);
+    policy.trust.store(&snapshot).unwrap();
+    let review = listing.review_download(root, &bytes).unwrap();
+    assert_eq!(review.name, verified.manifest.name);
+    assert_eq!(review.trust_status, TrustStatus::TrustedPublisher);
+    for other in [
+        CatalogPlugin {
+            id: "com.example.other".into(),
+            ..listing.clone()
+        },
+        CatalogPlugin {
+            publisher: "com.other".into(),
+            ..listing.clone()
+        },
+        CatalogPlugin {
+            version: "1.0.1".into(),
+            ..listing.clone()
+        },
+        CatalogPlugin {
+            digest: None,
+            ..listing.clone()
+        },
+        CatalogPlugin {
+            digest: Some("a".repeat(64)),
+            ..listing.clone()
+        },
+    ] {
+        assert!(other.review_download(root, &bytes).is_err());
+    }
+    policy.trust.revocations.digests.push(verified.digest);
+    policy.trust.store(&snapshot).unwrap();
+    assert!(listing
+        .review_download(root, &bytes)
+        .unwrap_err()
+        .0
+        .contains("revoked"));
 }
 
 #[test]

@@ -88,15 +88,24 @@ function trapFocus(event: KeyboardEvent) {
     <p> {$ui("Daena will copy {0} generated features from {1} into a new authored layer and hide {2}. The copy will no longer follow epoch changes or physical re-derivation. The accepted physical world will not be changed.", count, epoch, sourceLayerName)} </p>
     {#if hasSelectionChoice}
       <label
-        ><input bind:this={selectedRadio} type="radio" name="detach-scope" value="selected" bind:group={scope} /> {$ui("Selected features ({0})", selectedFeatureCount)}</label>
+        ><input
+          class="choice-input"
+          bind:this={selectedRadio}
+          type="radio"
+          name="detach-scope"
+          value="selected"
+          bind:group={scope} />
+        {$ui("Selected features ({0})", selectedFeatureCount)}</label>
       <label
-        ><input type="radio" name="detach-scope" value="layer" bind:group={scope} /> {$ui("Entire layer ({0})", totalSourceLayerFeatureCount)}</label>
+        ><input class="choice-input" type="radio" name="detach-scope" value="layer" bind:group={scope} /> {$ui("Entire layer ({0})", totalSourceLayerFeatureCount)}</label>
     {:else}<p>{$ui("Entire layer ({0})", totalSourceLayerFeatureCount)}</p>{/if}
     {#if error}<p class="error" role="alert">{$nativeErrorText(error)}</p>{/if}
     <div class="actions">
-      <button type="button" disabled={busy} onclick={oncancel}>{$ui("Cancel")}</button><button
+      <button type="button" class="quiet-button" disabled={busy} onclick={oncancel}>{$ui("Cancel")}</button>
+      <button
         bind:this={confirmButton}
         type="button"
+        class="primary-button"
         disabled={busy}
         onclick={() => onconfirm(scope)}>{$ui("Detach snapshot")}</button>
     </div>
@@ -134,7 +143,11 @@ label {
   align-items: center;
 }
 .actions {
+  --surface: #20374b;
+  --line-strong: #527088;
+  --ink: #f7f0e5;
   display: flex;
+  flex-wrap: wrap;
   justify-content: end;
   gap: 0.6rem;
 }

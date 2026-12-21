@@ -77,8 +77,8 @@ let {
   onOpenRecent: (root: string) => void;
   onRemoveRecent: (root: string) => void;
   onProjectMenuChange: (open: boolean) => void;
-  onOpenProjectCenter: () => void;
-  onOpenSettings: () => void;
+  onOpenProjectCenter: (intent: OpenIntent) => void;
+  onOpenSettings: (intent: OpenIntent) => void;
   onCloseProject: () => void;
   onOpenHome: (intent: OpenIntent) => void;
   onCreate: () => void;
@@ -132,8 +132,10 @@ function blockMiddleClickScroll(event: MouseEvent) {
 }
 
 function railMenuItems(open: (intent: OpenIntent) => void): RailMenu["items"] {
+  const current = { label: ENTITY_ACTIONS.open, action: () => open("current") };
+  if (!ready) return [current];
   return [
-    { label: ENTITY_ACTIONS.open, action: () => open("current") },
+    current,
     { label: ENTITY_ACTIONS.openInNewTab, action: () => open("new-tab") },
     { label: ENTITY_ACTIONS.openToSide, action: () => open("side") },
   ];
@@ -309,7 +311,11 @@ $effect(() => {
         class:active={projectCenterActive}
         class="rail-button muted-button"
         title={$messages.workspace.project}
-        onclick={onOpenProjectCenter}
+        onclick={(event) => onOpenProjectCenter(railIntent(event))}
+        onauxclick={(event) => railAux(event, onOpenProjectCenter)}
+        onmousedown={blockMiddleClickScroll}
+        oncontextmenu={(event) => onRailContextMenu(event, $messages.workspace.project, onOpenProjectCenter)}
+        onkeydown={(event) => onRailMenuKey(event, $messages.workspace.project, onOpenProjectCenter)}
         onmouseenter={(e) => showTooltip(e, $messages.workspace.project)}
         onmouseleave={hideTooltip}
         onfocus={(e) => showTooltip(e, $messages.workspace.project)}
@@ -322,7 +328,11 @@ $effect(() => {
       class:active={settingsActive}
       class="rail-button muted-button"
       title={$messages.common.settings}
-      onclick={onOpenSettings}
+      onclick={(event) => onOpenSettings(railIntent(event))}
+      onauxclick={(event) => railAux(event, onOpenSettings)}
+      onmousedown={blockMiddleClickScroll}
+      oncontextmenu={(event) => onRailContextMenu(event, $messages.common.settings, onOpenSettings)}
+      onkeydown={(event) => onRailMenuKey(event, $messages.common.settings, onOpenSettings)}
       onmouseenter={(e) => showTooltip(e, $messages.common.settings)}
       onmouseleave={hideTooltip}
       onfocus={(e) => showTooltip(e, $messages.common.settings)}

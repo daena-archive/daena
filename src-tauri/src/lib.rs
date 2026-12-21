@@ -139,6 +139,7 @@ pub(crate) fn begin_project_command() -> Result<ProjectCommandGuard, String> {
 }
 
 fn wait_for_project_commands() {
+    cancel_snapshot_jobs();
     while PROJECT_COMMANDS_IN_FLIGHT.load(Ordering::Acquire) > 0 {
         thread::sleep(Duration::from_millis(5));
     }
@@ -742,6 +743,9 @@ pub fn run() {
                 .path()
                 .app_data_dir()
                 .map_err(|error| error.to_string())?;
+            if let Ok(cache) = app.path().app_cache_dir() {
+                let _ = daena_core::cleanup_snapshot_cache(&cache.join("snapshot-readers"));
+            }
             let settings_store = SettingsStore::new(&app_data);
             if let Ok(settings) = settings_store.load() {
                 if let Some(state) = PLUGIN_APPEARANCE.get() {
@@ -897,6 +901,7 @@ pub fn run() {
             plugin_upgrade,
             plugin_upgrade_plan,
             plugin_rollback,
+            plugin_review_uninstall,
             plugin_uninstall_code,
             plugin_delete_data,
             plugin_admin_view,
@@ -926,10 +931,17 @@ pub fn run() {
             external_import_jobs::project_external_import_commit,
             project_save_recovery_copy,
             project_git_status,
+            project_git_review_conflict,
+            project_git_resolve_conflict,
+            project_git_finish_merge,
             project_git_preflight,
             project_git_staging_preview,
             project_git_init,
             project_git_log,
+            project_git_open_snapshot,
+            project_git_snapshot_map_asset,
+            project_git_inspect_snapshot,
+            project_git_cancel_snapshot,
             project_git_commit,
             project_git_super_squash,
             project_git_show_tree,
@@ -943,6 +955,11 @@ pub fn run() {
             project_git_remote_add,
             project_git_remote_set_url,
             project_git_remote_remove,
+            project_git_check_destination,
+            project_git_backup_now,
+            project_git_backup_status,
+            project_git_set_automatic_backup,
+            project_git_run_pending_backup,
             project_git_push,
             project_git_restore_from_upstream,
             project_open_memory,
@@ -1045,6 +1062,8 @@ pub fn run() {
             project_recovery_backup,
             project_restore_recovery_backup,
             project_restore_recovery_copy,
+            project_plugin_backups,
+            project_restore_plugin_backup_copy,
             project_restore,
             project_restore_payload,
             project_rebuild_search,

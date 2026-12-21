@@ -1,15 +1,65 @@
 import { localizeUi } from "../i18n/ui.ts";
+
+// Keep project-wide writes separate from changes to an extension's own data.
+const scopes = {
+  change: ["entity.write", "entity.delete", "document.write", "relationship.write"],
+  read: ["entity.read", "document.read", "relationship.read", "field.read:shared", "asset.read:shared", "search.query"],
+  own: [
+    "record.read:self",
+    "record.write:self",
+    "field.read:self",
+    "field.write:self",
+    "asset.read:self",
+    "asset.write:self",
+    "asset.register",
+    "schema.overlay",
+  ],
+  ai: ["ai.text.generate", "ai.text.generate-structured"],
+  clipboard: ["clipboard.read", "clipboard.write"],
+  network: ["network:"],
+  connect: [
+    "event.publish:",
+    "event.subscribe:",
+    "host.surface:",
+    "service.provide:",
+    "service.call:",
+    "text.transfer",
+  ],
+  other: [],
+} satisfies Record<string, string[]>;
+
+export type PermissionScope = keyof typeof scopes;
+
+export function groupPermissions(capabilities: string[]) {
+  const order = Object.keys(scopes) as PermissionScope[];
+  const grouped = new Map<PermissionScope, string[]>();
+  for (const capability of capabilities) {
+    const scope =
+      order.find((key) =>
+        scopes[key].some((pattern) =>
+          pattern.endsWith(":") ? capability.startsWith(pattern) : capability === pattern,
+        ),
+      ) ?? "other";
+    const group = grouped.get(scope) ?? [];
+    group.push(capability);
+    grouped.set(scope, group);
+  }
+  return order.flatMap((scope) => {
+    const items = grouped.get(scope);
+    return items ? [{ scope, items }] : [];
+  });
+}
 const CAPABILITY_LABELS: Record<string, string> = {
-  "entity.read": "Read entities",
-  "entity.write": "Create and edit entities",
-  "entity.delete": "Delete entities",
+  "entity.read": "Read entries throughout this project",
+  "entity.write": "Create or edit project entries",
+  "entity.delete": "Archive project entries after confirmation",
   "document.read": "Read documents",
-  "document.write": "Save and edit documents",
-  "field.read:self": "Read fields in own namespace",
+  "document.write": "Create or change project documents",
+  "field.read:self": "Read its own fields",
   "field.read:shared": "Read fields other plugins share",
-  "field.write:self": "Write fields in own namespace",
-  "record.read:self": "Read own records",
-  "record.write:self": "Create and edit own records",
+  "field.write:self": "Change its own fields",
+  "record.read:self": "Read its own records",
+  "record.write:self": "Create, edit or delete its own records",
   "relationship.read": "Read relationships",
   "relationship.write": "Create and delete relationships",
   "asset.read:self": "Read assets in own namespace",
@@ -17,7 +67,7 @@ const CAPABILITY_LABELS: Record<string, string> = {
   "asset.write:self": "Update assets in own namespace",
   "asset.register": "Register assets",
   "text.transfer": "Hand large text to the app",
-  "search.query": "Search the whole world",
+  "search.query": "Search the whole project",
   "schema.overlay": "Customize types and fields",
   "ai.text.generate": "Request text assistance",
   "ai.text.generate-structured": "Request structured text assistance",
@@ -26,29 +76,36 @@ const CAPABILITY_LABELS: Record<string, string> = {
 };
 
 const CAPABILITY_DESCRIPTIONS: Record<string, string> = {
-  "entity.read": "See names, types, and identity of entries in this project.",
-  "entity.write": "Create and rename entries. Does not include deleting them.",
-  "entity.delete": "Archive entries after you confirm in the host UI.",
-  "document.read": "Read prose attached to entries this plugin can see.",
-  "document.write": "Create or change prose documents.",
-  "field.read:self": "Read structured fields this plugin owns.",
-  "field.read:shared": "Read fields another plugin has marked as shared.",
-  "field.write:self": "Write structured fields this plugin owns.",
-  "record.read:self": "Read record collections this plugin owns.",
-  "record.write:self": "Create, update, and delete records this plugin owns.",
+  "host.surface:daena.language/workspace@1": "Open the built-in language workspace.",
+  "host.surface:daena.maps/editor@1": "Open the built-in map editor.",
+  "host.surface:daena.writing/workspace@1": "Open the built-in writing workspace.",
+  "service.call:daena.maps/navigation": "Ask Maps to navigate to a location.",
+  "service.provide:daena.maps/navigation@1": "Handle map navigation requests from other extensions.",
+  "service.provide:daena.timeline.resolve-date@1": "Look up calendar dates for other extensions.",
+  "event.subscribe:daena.core/entity-changed@1": "Receive a notification when a project entry changes.",
+  "entity.read": "See names, types and IDs of entries across this project, including unpublished details.",
+  "entity.write": "Create or edit shared project entries without deleting them.",
+  "entity.delete": "Archive entries after you confirm in Daena.",
+  "document.read": "Read documents attached to entries this extension can see.",
+  "document.write": "Create or edit shared project documents, including unpublished prose.",
+  "field.read:self": "Read values in fields added by this extension.",
+  "field.read:shared": "Read fields other extensions have shared.",
+  "field.write:self": "Change values in fields added by this extension.",
+  "record.read:self": "Read its records and keep local recovery copies of unfinished edits on this device.",
+  "record.write:self": "Create, edit or delete this extension’s own records.",
   "relationship.read": "See links between entries.",
-  "relationship.write": "Create and remove links using registered relationship types.",
-  "asset.read:self": "Read metadata for files this plugin owns. Bytes are fetched separately.",
-  "asset.read:shared": "Read project-visible files other plugins have shared.",
-  "asset.write:self": "Replace or update files this plugin owns.",
-  "asset.register": "Add a plugin-supplied file into this plugin’s namespace.",
+  "relationship.write": "Create or remove links between project entries.",
+  "asset.read:self": "Read file details for this extension’s assets.",
+  "asset.read:shared": "Read project files shared by other extensions.",
+  "asset.write:self": "Replace this extension’s files or edit their details.",
+  "asset.register": "Add files to this extension’s own assets.",
   "text.transfer": "Send text too large for one message to the app, which decides whether to save it.",
-  "search.query": "Run searches across the open project.",
-  "schema.overlay": "Let authors customize this plugin’s types, fields, and templates.",
-  "ai.text.generate": "Ask the host to generate unstructured text. Does not grant data or network access.",
-  "ai.text.generate-structured": "Ask the host to generate structured text. Does not grant data or network access.",
-  "clipboard.read": "Read clipboard contents through the host.",
-  "clipboard.write": "Write clipboard contents through the host.",
+  "search.query": "Search across the whole project.",
+  "schema.overlay": "Let you customize this extension’s types, fields and templates.",
+  "ai.text.generate": "Ask Daena to generate prose without direct network access.",
+  "ai.text.generate-structured": "Ask Daena for structured AI results without direct network access.",
+  "clipboard.read": "Read text you’ve copied, including text from other apps.",
+  "clipboard.write": "Replace the current contents of your clipboard.",
 };
 
 function prefixedLabel(capability: string, prefix: string, format: (rest: string) => string) {
@@ -75,29 +132,13 @@ export function capabilityDescription(capability: string) {
   const exact = CAPABILITY_DESCRIPTIONS[capability];
   if (exact) return localizeUi(exact);
   return (
-    prefixedLabel(
-      capability,
-      "event.publish:",
-      (type) => localizeUi("Send {0} notifications to other plugins in this session.", type),
-    ) ??
-    prefixedLabel(
-      capability,
-      "event.subscribe:",
-      (type) => localizeUi("Receive {0} notifications from the host or other plugins.", type),
-    ) ??
-    prefixedLabel(
-      capability,
-      "host.surface:",
-      (surface) => localizeUi("Open the host-owned {0} surface. The plugin cannot implement this surface itself.", surface),
-    ) ??
-    prefixedLabel(capability, "service.provide:", (name) => localizeUi("Register as the provider for {0} in this project.", name)) ??
-    prefixedLabel(capability, "service.call:", (name) => localizeUi("Call the {0} service through the host broker.", name)) ??
-    prefixedLabel(
-      capability,
-      "network:",
-      (origin) => localizeUi("Send brokered HTTPS requests only to {0}. No other network access is included.", origin),
-    ) ??
-    localizeUi("This plugin requested this capability.")
+    prefixedLabel(capability, "event.publish:", () => localizeUi("Send notifications to other extensions in this session.")) ??
+    prefixedLabel(capability, "event.subscribe:", () => localizeUi("Receive notifications from Daena or other extensions.")) ??
+    prefixedLabel(capability, "host.surface:", () => localizeUi("Open a built-in Daena workspace.")) ??
+    prefixedLabel(capability, "service.provide:", () => localizeUi("Offer a service to other extensions in this project.")) ??
+    prefixedLabel(capability, "service.call:", () => localizeUi("Use a service provided by another extension through Daena.")) ??
+    prefixedLabel(capability, "network:", (origin) => localizeUi("Ask Daena to send HTTPS requests to {0}.", origin)) ??
+    capabilityLabel(capability)
   );
 }
 

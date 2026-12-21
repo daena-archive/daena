@@ -32,11 +32,16 @@ import type {
   ExternalImportValidationSummary,
   ExternalImporterDescriptor,
   FieldValue,
+  GitBackupStatus,
   GitChange,
+  GitConflictReview,
   GitLogEntry,
   GitPreflight,
+  GitDestination,
+  GitDestinationState,
   GitRemote,
   GitResetResult,
+  GitSnapshot,
   GitStatus,
   GitToolInfo,
   HostViewData,
@@ -75,6 +80,7 @@ import type {
   PhysicalJobStatus,
   PluginAdminView,
   PluginUpgradePlan,
+  PluginBackup,
   ProjectInfo,
   ProjectThemePack,
   ProjectModuleManifest,
@@ -220,11 +226,22 @@ export const project = {
     invoke<string>("project_save_recovery_copy", { entityId, body }),
   gitStatus: (reprobe = false) => invoke<GitStatus>("project_git_status", { reprobe }),
   gitPreflight: () => invoke<GitPreflight>("project_git_preflight"),
+  gitReviewConflict: (path: string) => invoke<GitConflictReview>("project_git_review_conflict", { path }),
+  gitResolveConflict: (path: string, token: string, choice: "current" | "incoming" | "working") =>
+    invoke<void>("project_git_resolve_conflict", { path, token, choice }),
+  gitFinishMerge: (token: string, message: string) => invoke<GitStatus>("project_git_finish_merge", { token, message }),
   gitStagingPreview: () => invoke<GitPreflight>("project_git_staging_preview"),
   gitInit: () => invoke<GitStatus>("project_git_init"),
-  gitLog: () => invoke<GitLogEntry[]>("project_git_log"),
-  gitCommit: (message: string, paths?: string[]) =>
-    invoke<GitStatus>("project_git_commit", { message, paths: paths ?? null }),
+  gitLog: (anchor?: string, offset = 0) => invoke<GitLogEntry[]>("project_git_log", { anchor: anchor ?? null, offset }),
+  gitOpenSnapshot: (hash: string, projectId: string, requestId: string) =>
+    invoke<GitSnapshot>("project_git_open_snapshot", { hash, projectId, requestId }),
+  gitSnapshotMapAsset: (hash: string, projectId: string, requestId: string, mapId: string, assetId: string) =>
+    invoke<string>("project_git_snapshot_map_asset", { hash, projectId, requestId, mapId, assetId }),
+  gitInspectSnapshot: (projectId: string, requestId: string, hash: string | null, paths: string[]) =>
+    invoke<string[]>("project_git_inspect_snapshot", { projectId, requestId, hash, paths }),
+  gitCancelSnapshot: (requestId: string) => invoke<void>("project_git_cancel_snapshot", { requestId }),
+  gitCommit: (message: string, paths: string[], reviewToken: string) =>
+    invoke<GitStatus>("project_git_commit", { message, paths, reviewToken }),
   gitSuperSquash: (message: string) => invoke<GitResetResult>("project_git_super_squash", { message }),
   gitToolInfo: () => invoke<GitToolInfo>("git_tool_info"),
   gitShowTree: (hash: string) => invoke<string[]>("project_git_show_tree", { hash }),
@@ -238,9 +255,19 @@ export const project = {
   gitRemoteAdd: (name: string, url: string) => invoke<GitRemote[]>("project_git_remote_add", { name, url }),
   gitRemoteSetUrl: (name: string, url: string) => invoke<GitRemote[]>("project_git_remote_set_url", { name, url }),
   gitRemoteRemove: (name: string) => invoke<GitRemote[]>("project_git_remote_remove", { name }),
-  gitPush: (remote: string, branch?: string | null, forceWithLease = false) =>
-    invoke<GitStatus>("project_git_push", { remote, branch: branch ?? null, forceWithLease }),
-  gitRestoreFromUpstream: () => invoke<GitResetResult>("project_git_restore_from_upstream"),
+  gitCheckDestination: (destination: GitDestination, requestId: string) =>
+    invoke<GitDestinationState>("project_git_check_destination", { destination, requestId }),
+  gitBackupStatus: (projectId: string) => invoke<GitBackupStatus>("project_git_backup_status", { projectId }),
+  gitSetAutomaticBackup: (projectId: string, destination: GitDestination | null) =>
+    invoke<GitBackupStatus>("project_git_set_automatic_backup", { projectId, destination }),
+  gitRunPendingBackup: (projectId: string, requestId: string) =>
+    invoke<GitBackupStatus>("project_git_run_pending_backup", { projectId, requestId }),
+  gitBackupNow: (destination: GitDestination, requestId: string) =>
+    invoke<string>("project_git_backup_now", { destination, requestId }),
+  gitPush: (destination: GitDestination, forceWithLease = false) =>
+    invoke<GitStatus>("project_git_push", { destination, forceWithLease }),
+  gitRestoreFromUpstream: (destination: GitDestination) =>
+    invoke<GitResetResult>("project_git_restore_from_upstream", { destination }),
   openExternalUrl: (url: string) => invoke<void>("open_external_url", { url }),
   listEntities: () => invoke<Entity[]>("project_list_entities"),
   replaceRecordStringField: (
@@ -739,6 +766,8 @@ export const project = {
   exportMarkdown: (destination: string) => invoke<string>("project_export_markdown", { destination }),
   exportWikiPage: (entityId: string, destination: string, format: WikiPageExportFormat, manifestId: string) =>
     invoke<string>("project_export_wiki_page", { entityId, destination, format, manifestId }),
+  pluginBackups: () => invoke<PluginBackup[]>("project_plugin_backups"),
+  restorePluginBackupCopy: (backupId: string) => invoke<string>("project_restore_plugin_backup_copy", { backupId }),
   recoveryBackup: () => invoke<string>("project_recovery_backup"),
   restoreRecoveryCopy: (path: string) => invoke<string>("project_restore_recovery_copy", { path }),
   restoreRecoveryBackup: (path: string) => invoke<string | null>("project_restore_recovery_backup", { path }),
@@ -828,8 +857,8 @@ export const project = {
   hostViewInvokeCommand: (pluginId: string, viewId: string, commandId: string, payload?: Record<string, unknown>) =>
     invoke<string>("plugin_host_invoke_command", { pluginId, viewId, commandId, payload: payload ?? {} }),
   closePluginWebview: (pluginId: string) => invoke<void>("plugin_close_webview", { pluginId }),
-  installPlugin: (archive: string, allowUnsigned = false) =>
-    invoke<InstalledPluginVersion>("plugin_install_package", { archive, allowUnsigned }),
+  installPlugin: (archive: string, review: PluginPackageReview) =>
+    invoke<InstalledPluginVersion>("plugin_install_package", { archive, review }),
   reviewPlugin: (archive: string) => invoke<PluginPackageReview>("plugin_review_package", { archive }),
   refreshPluginRegistry: () => invoke<PluginRegistryView>("plugin_refresh_registry"),
   pluginRegistryCatalog: () => invoke<PluginRegistryView>("plugin_registry_catalog"),
@@ -841,8 +870,10 @@ export const project = {
   pluginUpgradePlan: (pluginId: string, version: string) =>
     invoke<PluginUpgradePlan>("plugin_upgrade_plan", { pluginId, version }),
   rollbackPlugin: (pluginId: string, version: string) => invoke<void>("plugin_rollback", { pluginId, version }),
-  uninstallPluginCode: (pluginId: string, version: string) =>
-    invoke<void>("plugin_uninstall_code", { pluginId, version }),
+  reviewUninstall: (pluginId: string, version: string) =>
+    invoke<string[]>("plugin_review_uninstall", { pluginId, version }),
+  uninstallPluginCode: (pluginId: string, version: string, missingProjects: string[]) =>
+    invoke<void>("plugin_uninstall_code", { pluginId, version, missingProjects }),
   deletePluginData: (pluginId: string, confirmation: string) =>
     invoke<string>("plugin_delete_data", { pluginId, confirmation }),
   retryPlugin: (pluginId: string) => invoke<void>("plugin_retry", { pluginId }),

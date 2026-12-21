@@ -321,6 +321,14 @@ export interface ImporterContribution {
     sourceKinds: string[];
     version: string;
 }
+export type RecordOwnerScope = "package" | "effective-schema" | "project";
+export interface RecordCollection {
+    id: string;
+    ownerEntityTypes?: string[];
+    ownerScope?: RecordOwnerScope;
+    schema: CommandSchema;
+    uniquePerOwner?: boolean;
+}
 export interface ThemePackTokens {
     dark: Record<string, string>;
     light: Record<string, string>;
@@ -347,6 +355,7 @@ export interface PluginManifest {
     name: string;
     namespaces: string[];
     publisher: string;
+    records?: RecordCollection[];
     schemas: SchemaContribution[];
     services: Services;
     stability?: PluginStability;
@@ -584,6 +593,12 @@ export interface DocumentSavePayload {
     expectedRevision: string;
     format?: string | null;
 }
+export interface DraftChangePayload {
+    expectedRevision: string;
+    id: string;
+    value: unknown;
+}
+export type DraftListPayload = Record<string, unknown>;
 export interface EntityCreatePayload {
     document?: EntityCreateDocument | null;
     fields?: EntityCreateField[];
@@ -841,6 +856,8 @@ export interface BrokerMethodPayloads {
     "asset.upload.commit": AssetUploadCommitPayload;
     "document.list": DocumentListPayload;
     "document.save": DocumentSavePayload;
+    "draft.change": DraftChangePayload;
+    "draft.list": DraftListPayload;
     "entity.create": EntityCreatePayload;
     "entity.delete": EntityDeletePayload;
     "entity.get": EntityGetPayload;

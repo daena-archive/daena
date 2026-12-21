@@ -1,8 +1,13 @@
 {
   "name": "@daena-archive/plugin-test-host",
-  "version": "0.1.0",
+  "version": "0.3.0",
   "description": "In-memory broker and conformance helpers for Daena Archive plugins",
   "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/daena-archive/daena.git",
+    "directory": "packages/plugin-test-host"
+  },
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
@@ -10,6 +15,6 @@
     ".": { "types": "./dist/index.d.ts", "import": "./dist/index.js" }
   },
   "files": ["dist", "src", "README.md"],
-  "dependencies": { "@daena-archive/plugin-sdk": "0.1.0" },
+  "dependencies": { "@daena-archive/plugin-sdk": "0.3.0" },
   "scripts": { "build": "tsc -p tsconfig.json", "test": "node ../../scripts/plugin-conformance.mjs" }
 }

@@ -905,27 +905,54 @@ export interface ExternalChangeReport {
   diagnostics: string[];
 }
 export interface GitStatus {
+  head: string | null;
   repository: boolean;
   branch: string | null;
   changes: string[];
   canonical_changes: string[];
   staged_canonical_changes: string[];
+  unmerged_paths: string[];
+}
+export interface GitConflictReview {
+  token: string;
+  current: string;
+  incoming: string;
+  working: string;
 }
 export interface GitPreflight {
+  review_token: string;
+  file_status: Record<string, string>;
   ready: boolean;
   diagnostics: string[];
   canonical_paths: string[];
   asset_paths: string[];
   staging_paths: string[];
   staged_paths: string[];
+  merge_token: string | null;
   unmerged_paths: string[];
 }
+export interface GitSnapshot {
+  name: string;
+  snapshot: {
+    entities: Entity[];
+    documents: Document[];
+    fields: FieldValue[];
+    relationships: Relationship[];
+    assets: Asset[];
+    module_records: { module_id: string; collection: string; id: string; owner_entity_id?: string; value: unknown }[];
+  };
+  images: Record<string, string>;
+  maps: Record<string, string>;
+}
 export interface GitLogEntry {
+  author: string;
+  parents: string[];
   hash: string;
   date: string;
   subject: string;
 }
 export interface GitChange {
+  entity_name: string | null;
   status: string;
   path: string;
 }
@@ -938,7 +965,27 @@ export interface GitRemote {
   name: string;
   fetchUrl: string;
   pushUrl: string;
+  separatePushUrl: boolean;
+  blockedReason: string | null;
 }
+export interface GitBackupStatus {
+  receipts: { remote: GitRemote; branch: string; hash: string; confirmedAt: number }[];
+  automatic: {
+    target: GitDestination;
+    pending: string[];
+    retryAt: number | null;
+    error: string | null;
+  } | null;
+  notice: string | null;
+}
+export interface GitDestination {
+  projectRoot: string;
+  remote: GitRemote;
+  branch: string;
+  head: string | null;
+  recovery: GitUpstream | null;
+}
+export type GitDestinationState = "empty" | "newBranch" | "sameTip" | "behindLocal" | "differentHistory";
 export interface GitUpstream {
   remote: string;
   branch: string;
@@ -968,6 +1015,10 @@ export interface InstalledPluginVersion {
 }
 export type PluginTrustStatus = "unsigned" | "signed" | "trusted-publisher";
 export interface PluginPackageReview {
+  name: string;
+  hasCode: boolean;
+  themes: string[];
+  content: string[];
   pluginId: string;
   version: string;
   publisher: string;
@@ -985,6 +1036,13 @@ export interface PluginCatalogEntry {
   version: string;
   digest?: string | null;
   artifactUrl: string;
+  // Joined by ID, version and digest from the optional companion document.
+  hostApi?: string;
+  observedAt?: number;
+  downloadsAsOf?: number;
+  downloads?: number | null;
+  compatible?: boolean | null;
+  releaseNotes?: string | null;
 }
 export interface PluginDiscoveryCatalog {
   schemaVersion: number;
@@ -993,6 +1051,8 @@ export interface PluginDiscoveryCatalog {
 export interface PluginRegistryView {
   catalog: PluginDiscoveryCatalog;
   trustLoaded: boolean;
+  savedAt?: number | null;
+  cached?: boolean;
   error: string | null;
   ok?: boolean;
 }
@@ -1016,6 +1076,7 @@ export interface InstalledVersionInfo {
   isActiveCandidate: boolean;
   bundled: boolean;
   rollbackAvailable: boolean;
+  rollbackBlockedByMigration?: boolean;
 }
 export interface DependencyState {
   resolved: boolean;
@@ -1027,6 +1088,15 @@ export interface PluginDistribution {
   management: "app" | "user";
   canUninstall: boolean;
 }
+export interface PluginBackup {
+  id: string;
+  module_id: string;
+  from_package_version: string | null;
+  to_package_version: string | null;
+  data_version: number;
+  created_at: string;
+}
+
 export interface PluginAdminEntry extends ProjectModuleManifest {
   enabled: boolean;
   selectedVersion: string | null;
@@ -1038,8 +1108,13 @@ export interface PluginAdminEntry extends ProjectModuleManifest {
   dependencyState: DependencyState;
   distribution: PluginDistribution;
 }
+export interface MissingProjectPlugin {
+  id: string;
+  version: string;
+}
 export interface PluginAdminView {
   plugins: PluginAdminEntry[];
+  missing: MissingProjectPlugin[];
 }
 export interface RecentProjectSetting {
   name: string;

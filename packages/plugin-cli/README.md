@@ -1,6 +1,12 @@
 # `@daena-archive/plugin-cli`
 
-The complete plugin authoring, validation, packaging, installation, upgrade,
-rollback, and removal guide is [`docs/plugins/PLUGIN_SDK.md`](../../docs/plugins/PLUGIN_SDK.md).
+```sh
+npm install --save-dev @daena-archive/plugin-cli@0.3.0
+```
 
-This package provides the `daena-plugin` command documented there.
+Run `npx daena-plugin --help` for available commands. Start in an empty
+author project with `npx daena-plugin init extension --id com.example.notes`.
+The generated view reads entries in Daena. Package only the `extension/`
+directory and store signing keys and archives outside it.
+
+See the [Daena extension author guide](https://github.com/daena-archive/daena/blob/main/docs/plugins/PLUGIN_SDK.md#3-create-a-plugin).

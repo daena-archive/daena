@@ -259,6 +259,7 @@ button:disabled {
 select,
 .apply,
 .pager button {
+  --control-min-height: 32px;
   min-width: 0;
   padding: 7px 9px;
   border: 1px solid var(--line);
@@ -280,6 +281,9 @@ select,
 select {
   width: 100%;
   color: var(--ink);
+}
+.actions select {
+  --control-min-height: 30px;
 }
 .batch {
   border: 1px solid var(--line);

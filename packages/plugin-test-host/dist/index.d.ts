@@ -26,8 +26,10 @@ export declare class FakePluginHost implements PluginRpcTransport {
     }>;
     private readonly grants;
     private readonly entities;
+    private readonly records;
     private readonly relationships;
     private readonly committedRequests;
+    private readonly drafts;
     private readonly queues;
     private readonly subscriptions;
     private readonly services;
@@ -67,6 +69,7 @@ export declare class FakePluginHost implements PluginRpcTransport {
     private get;
     private getMany;
     private entityTypeAllowed;
+    private projectRecord;
     private relationshipConstraints;
     private listRelationships;
     private queryRelationships;
@@ -99,6 +102,7 @@ export interface PluginLifecycleSnapshot {
 }
 /** In-memory lifecycle host for end-to-end author-tool tests. */
 export declare class FakePluginLifecycleHost {
+    private readonly upgrades;
     private readonly versions;
     private readonly selected;
     private readonly enabled;

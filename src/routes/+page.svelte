@@ -6,6 +6,7 @@ import { displayLanguage, menuCatalogs, messages } from "$lib/i18n";
 import { loreFieldLabel, loreTypeLabel } from "$lib/i18n/lore-labels";
 import { remoteTarget } from "$lib/ai/remote";
 import { onMount, tick, untrack } from "svelte";
+import { MediaQuery } from "svelte/reactivity";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { appVersion, appVersionSyncFallback } from "$lib/appVersion";
@@ -25,6 +26,7 @@ import {
   type ProjectInfo,
   type GitStatus,
   type PluginAdminEntry,
+  type MissingProjectPlugin,
   type PluginCatalogEntry,
   type PluginPackageReview,
   type PluginUpgradePlan,
@@ -160,7 +162,9 @@ import {
   type WebviewInstanceRef,
   type WebviewPool,
 } from "$lib/plugins/webview-pool";
-import { capabilityDescription, capabilityLabel, shortDigest } from "$lib/plugins/labels";
+import ExtensionDialog from "$lib/plugins/ExtensionDialog.svelte";
+import ExtensionPermissions from "$lib/plugins/ExtensionPermissions.svelte";
+import { installationGuidance } from "$lib/plugins/extensions";
 import { LocationGroups, type NewTabOptions } from "$lib/location/location-groups";
 import { isHistoryShortcut } from "../../packages/modules/history-shortcuts";
 import {
@@ -192,6 +196,7 @@ import { type EntityFieldsTab, type EntityFieldsTabId } from "$lib/shell/entityF
 import { ensureProjectProfilePresets } from "$lib/lore/profileStore";
 import { canEditLoreProfile as entityTypeCanHaveProfile } from "$lib/lore/profile";
 import { notifyProfileTimelineChanged } from "$lib/lore/profileStore";
+import { backupSummary, backupView, monitorBackup, refreshBackup } from "$lib/git/backup";
 import StatusCenter, { type StatusCenterItem, type StatusCenterTone } from "$lib/shell/StatusCenter.svelte";
 import "$lib/shell/controls.css";
 import QuickOpen from "$lib/shell/QuickOpen.svelte";
@@ -458,7 +463,9 @@ function createLocation(groupId: string): LocationStore {
     clearGlobalQuery: () => {
       globalQuery = "";
     },
-    refreshAdmin: () => refreshAdmin(),
+    refreshAdmin: async () => {
+      await refreshAdmin();
+    },
     pluginNavigationItemByKey: (key) => pluginNavigationItemByKey(key),
     appendEntityToCache: (entity) => {
       entities = [...entities, entity];
@@ -556,6 +563,9 @@ $effect(() => {
   document.documentElement.lang = $displayLanguage;
   void project.pluginLanguageSync($displayLanguage, menuCatalogs[$displayLanguage], Object.fromEntries(modules.map(({ id, name }) => [id, { source: name, title: $manifestText(id, "module", id, name) }]))).catch(() => {});
 });
+// At desktop zoom a stacked navigation bar can consume the entire viewport.
+// Keep the user's rail preference intact when zoom returns to normal.
+const compactWindow = new MediaQuery("(max-width: 760px) and (max-height: 600px)");
 let railCollapsed = $state(localStorage.getItem("daena:rail-collapsed") === "true");
 
 let name = $state("");
@@ -718,12 +728,16 @@ let aiIndexMessageTimer: number | null = null;
 let aiStatusRequest = 0;
 let providerGeneration = 0;
 let adminPlugins = $state<PluginAdminEntry[] | null>(null);
+let missingPlugins = $state<MissingProjectPlugin[]>([]);
 let adminBusy = $state(false);
 let pluginActionId = $state<string | null>(null);
 let installing = $state(false);
-let installConsent = $state<{ path: string; message: string } | null>(null);
-let installReview = $state<{ path: string; review: PluginPackageReview } | null>(null);
-let installSummary = $state<{ id: string; version: string; signed: boolean; digest: string } | null>(null);
+let installReview = $state<{ path: string; review: PluginPackageReview; downloaded: boolean } | null>(null);
+let extensionNotice = $state<{ message: string; error?: boolean } | null>(null);
+let extensionTrigger = $state.raw<HTMLButtonElement | null>(null);
+let extensionDialogError = $state("");
+let catalogSavedAt = $state<number | null>(null);
+let catalogSource = $state<"none" | "saved" | "fresh">("none");
 let registryCatalog = $state<PluginCatalogEntry[]>([]);
 let registryBusy = $state(false);
 let registryError = $state("");
@@ -734,6 +748,7 @@ let confirmAction = $state<{
   message: string;
   confirmLabel: string;
   run: (granted: string[]) => Promise<void>;
+  missingProjects?: string[];
   capabilities?: string[];
   selectedCapabilities?: string[];
 } | null>(null);
@@ -748,6 +763,8 @@ const aiProvider = $derived(
 );
 let projectStatusEpoch = 0;
 let gitStatus = $state<GitStatus | null>(null);
+let backupRoot = $derived(ready ? (projectInfo?.root ?? "") : "");
+$effect(() => monitorBackup(backupRoot));
 let showProjectMenu = $state(false);
 let showExternalImport = $state(false);
 let recentProjects = $state<RecentProject[]>([]);
@@ -795,7 +812,6 @@ $effect(() => {
     upgradePreview !== null ||
     confirmAction !== null ||
     deleteTarget !== null ||
-    installConsent !== null ||
     installReview !== null ||
     loc.metadataDialog !== null ||
     loc.assetDialog !== null ||
@@ -820,24 +836,8 @@ $effect(() => {
     } else if (entityEditDialog) {
       event.preventDefault();
       if (!entityEditDialog.busy) closeEntityEditDialog();
-    } else if (deleteBackupPath) {
-      event.preventDefault();
-      deleteBackupPath = "";
-    } else if (deleteTarget) {
-      event.preventDefault();
-      deleteTarget = null;
-    } else if (upgradePreview) {
-      event.preventDefault();
-      upgradePreview = null;
-    } else if (installReview) {
-      event.preventDefault();
-      void cancelInstallReview();
-    } else if (installConsent) {
-      event.preventDefault();
-      installConsent = null;
-    } else if (confirmAction) {
-      event.preventDefault();
-      confirmAction = null;
+    } else if (deleteBackupPath || deleteTarget || upgradePreview || installReview || confirmAction) {
+      return; // The native dialog owns Escape, including its busy state.
     } else if (loc.aiRewriteOpen) {
       event.preventDefault();
       loc.closeAiRewrite();
@@ -1413,7 +1413,6 @@ const modalOverlayOpen = $derived(
     confirmAction !== null ||
     deleteTarget !== null ||
     deleteBackupPath !== "" ||
-    installConsent !== null ||
     installReview !== null ||
     showExternalImport ||
     entityEditDialog !== null ||
@@ -2517,6 +2516,28 @@ async function pruneUnavailableShellTabs(disabledId: string, confirmed: Location
   return !needsPruning || applied;
 }
 
+async function openAdministrationFromRail(surface: "settings" | "project", intent: OpenIntent) {
+  if (!ready || intent !== "side") {
+    return surface === "settings" ? openSettingsTab() : openProjectCenterTab();
+  }
+  // Each surface owns one tab. Keep its section and history when opening it beside another tab.
+  const state = snapshotActiveTab();
+  const existing = findTabByIdentity(state, surface);
+  if (existing) {
+    const group = activeGroup(state);
+    if (group.tabs.length > 1 && group.tabs.some((tab) => tab.id === existing.id)) {
+      await moveToSide(existing.id);
+    } else {
+      await switchToTab(existing.id);
+    }
+    return;
+  }
+  await openInNewTab(
+    (store) => (surface === "settings" ? openSettings("general", store) : openProjectCenter("overview", store)),
+    { group: "other" },
+  );
+}
+
 async function openSettingsTab(nextSection?: SettingsSection) {
   if (!ready || loc.currentShellLocation().kind === "settings") {
     await openSettings(nextSection ?? "general");
@@ -3113,10 +3134,12 @@ async function handleArchiveChanged() {
 function inactiveGitStatus(): GitStatus {
   return {
     repository: false,
+    head: null,
     branch: null,
     changes: [],
     canonical_changes: [],
     staged_canonical_changes: [],
+    unmerged_paths: [],
   };
 }
 
@@ -3159,6 +3182,7 @@ async function loadProjectStatus(includeGit: boolean) {
 
 async function refreshProjectStatus() {
   await loadProjectStatus(true);
+  if (projectInfo?.root) void refreshBackup(projectInfo.root);
 }
 
 function openStatusDestination(section: ProjectSection) {
@@ -3178,7 +3202,6 @@ function statusCenterItems(): StatusCenterItem[] {
       statusCenterOpen = false;
       focusShellGroup(group.id);
     };
-    const saving = store.saveInFlight !== null;
 
     items.push(
       store.documentConflict
@@ -3204,7 +3227,7 @@ function statusCenterItems(): StatusCenterItem[] {
                 void store.flushAutoSave();
               },
             }
-          : saving
+          : store.isSaving
             ? { id, label: $ui("Saving entry"), detail: store.selected.name, tone: "busy" }
             : store.hasUnsavedChanges
               ? {
@@ -3239,6 +3262,7 @@ function statusCenterItems(): StatusCenterItem[] {
         ? {
             id: "checkpoint",
             label: $ui("Checkpoint pending"),
+            popoverOnly: true,
             detail: $ui("{0} portable change{1} waiting to be written.", sync.dirty_count, sync.dirty_count === 1 ? "" : $ui("s")),
             tone: "busy",
             actionLabel: $ui("Project data"),
@@ -3254,16 +3278,43 @@ function statusCenterItems(): StatusCenterItem[] {
           },
   );
 
+  const conflicts = gitStatus?.unmerged_paths.length ?? 0;
   items.push({
     id: "snapshot",
-    label: gitStatus?.repository ? $ui("Snapshots ready") : $ui("Snapshots not configured"),
-    detail: gitStatus?.repository
-      ? $ui("{0} project change{1} since the last Snapshot.", gitStatus.canonical_changes.length, gitStatus.canonical_changes.length === 1 ? "" : $ui("s"))
-      : $ui("Set up project history when you are ready to preserve milestones."),
-    tone: gitStatus?.canonical_changes.length ? "warning" : "neutral",
+    label: conflicts
+      ? $ui("Snapshot conflicts")
+      : gitStatus?.repository
+        ? $ui("Snapshots ready")
+        : $ui("Snapshots not configured"),
+    detail: conflicts
+      ? $ui("{0} unresolved Git conflict{1}. Review them in Snapshots.", conflicts, conflicts === 1 ? "" : $ui("s"))
+      : gitStatus?.repository
+        ? `${
+            gitStatus.head
+              ? $ui("Latest snapshot · {0}.", gitStatus.head.slice(0, 10))
+              : $ui("No local snapshots yet.")
+          } ${$ui(
+            "{0} project change{1} outside snapshots.",
+            gitStatus.canonical_changes.length,
+            gitStatus.canonical_changes.length === 1 ? "" : $ui("s"),
+          )}`
+        : $ui("Set up project history when you are ready to preserve milestones."),
+    tone: conflicts || gitStatus?.canonical_changes.length ? "warning" : "neutral",
+    popoverOnly: !conflicts,
     actionLabel: $ui("Open Snapshots"),
     onAction: () => openStatusDestination("snapshots"),
   });
+
+  if (gitStatus?.repository && $backupView.root === projectInfo.root) {
+    const { needsAttention, ...backup } = backupSummary($backupView, gitStatus.head);
+    items.push({
+      id: "snapshot-backup",
+      ...backup,
+      popoverOnly: !needsAttention,
+      actionLabel: "Review backups",
+      onAction: () => openStatusDestination("snapshots"),
+    });
+  }
 
   const mapStates = locations.all().flatMap((store) => Object.values(store.mapSaveStates).map((state) => state.status));
   const backgroundBusy =
@@ -3299,28 +3350,24 @@ function statusCenterItems(): StatusCenterItem[] {
         : {
             id: "background",
             label: $ui("No background work"),
-            detail: $ui("Daena has no unfinished maintenance task."),
+            detail: $ui("No other maintenance tasks are running."),
             tone: "neutral",
           },
   );
   return items;
 }
 
-function statusCenterTone(): StatusCenterTone {
-  const tones = statusCenterItems().map((item) => item.tone);
-  if (tones.includes("danger")) return "danger";
-  if (tones.includes("busy")) return "busy";
-  if (tones.includes("warning")) return "warning";
-  if (tones.includes("success")) return "success";
-  return "neutral";
-}
-
-function statusCenterSummary() {
-  const tone = statusCenterTone();
-  if (tone === "danger") return $ui("Needs attention");
-  if (tone === "busy") return $ui("Working…");
-  if (tone === "warning") return $ui("Changes pending");
-  return $ui("Project current");
+function statusCenterIndicator(items: StatusCenterItem[]): { tone: StatusCenterTone; summary: string } {
+  const visible = items.filter((item) => !item.popoverOnly);
+  if (visible.some((item) => item.tone === "danger")) return { tone: "danger", summary: $ui("Needs attention") };
+  const entries = visible.filter((item) => item.id.startsWith("save-"));
+  if (visible.some((item) => item.tone === "warning" && !item.id.startsWith("save-")))
+    return { tone: "warning", summary: $ui("Needs attention") };
+  if (entries.some((item) => item.tone === "busy")) return { tone: "busy", summary: $ui("Saving…") };
+  if (entries.some((item) => item.tone === "warning")) return { tone: "warning", summary: $ui("Unsaved changes") };
+  if (visible.some((item) => item.tone === "busy")) return { tone: "busy", summary: $ui("Working…") };
+  if (entries.length) return { tone: "success", summary: $ui("Saved locally") };
+  return { tone: "neutral", summary: $ui("Project status") };
 }
 
 async function finishOpening(info?: ProjectInfo) {
@@ -4742,10 +4789,14 @@ async function toggleModule(id: ModuleId) {
   const installed = modules.find((module) => module.id === id);
   if (!installed) return;
   if (!installed.enabled) {
+    extensionTrigger = null;
     askConfirm(
-      $ui("Grant plugin capabilities"),
-      $ui("Choose which of {0}'s requested capabilities to grant. This dialog is owned by Daena; the plugin cannot change its wording.", $manifestText(installed.id, "module", installed.id, installed.name)),
-      $ui("Enable plugin"),
+      $ui("Enable {0}?", $manifestText(installed.id, "module", installed.id, installed.name)),
+      $ui(
+        "Choose what {0} can do in this project. Some features may need permissions you leave unchecked.",
+        $manifestText(installed.id, "module", installed.id, installed.name),
+      ),
+      $ui("Enable extension"),
       async (granted) => {
         await project.enableModule(id, granted);
         modules = await project.listModuleManifests();
@@ -4782,17 +4833,28 @@ async function refreshAdmin() {
     const view = await project.adminView();
     adminPlugins = view.plugins;
     installedLocalizations = view.plugins.filter((plugin) => plugin.localization);
+    missingPlugins = view.missing;
     themePacks = collectInstalledThemePacks(view.plugins);
     applyCurrentAppearance();
     try {
       const registry = await project.pluginRegistryCatalog();
       registryCatalog = registry.catalog?.plugins ?? [];
+      catalogSavedAt = registry.savedAt ?? null;
+      catalogSource = registry.cached ? "saved" : "none";
       registryError = registry.error ?? "";
-    } catch {
+    } catch (cause) {
       registryCatalog = [];
+      catalogSavedAt = null;
+      catalogSource = "none";
+      registryError = friendlyError(cause);
     }
+    return view.plugins;
   } catch (cause) {
-    error = friendlyError(cause);
+    if (loc.showSettings && loc.settingsSurface === "project" && loc.projectSection === "extensions") {
+      extensionNotice = { message: friendlyError(cause), error: true };
+    } else {
+      error = friendlyError(cause);
+    }
   } finally {
     adminBusy = false;
   }
@@ -4814,7 +4876,8 @@ async function openSettings(nextSection: SettingsSection = "general", loc: Locat
   loc.showSettings = true;
   loc.settingsSurface = "application";
   loc.settingsSection = nextSection;
-  installSummary = null;
+  extensionTrigger = null;
+  extensionNotice = null;
   deleteBackupPath = "";
   showProjectMenu = false;
 }
@@ -4831,7 +4894,8 @@ async function openProjectCenter(nextSection: ProjectSection = "overview", loc: 
   loc.showSettings = true;
   loc.settingsSurface = "project";
   loc.projectSection = nextSection;
-  installSummary = null;
+  extensionTrigger = null;
+  extensionNotice = null;
   deleteBackupPath = "";
   showProjectMenu = false;
   if (nextSection === "extensions") {
@@ -5093,22 +5157,14 @@ $effect(() => {
 });
 async function installFromPicker() {
   try {
-    const selection = await project.pickPluginPackage();
-    const source = typeof selection === "string" ? selection : null;
-    if (source) await reviewThenInstall(source);
+    const source = await project.pickPluginPackage();
+    if (typeof source !== "string" || !source) return;
+    installing = true;
+    extensionNotice = null;
+    const review = await project.reviewPlugin(source);
+    installReview = { path: source, review, downloaded: false };
   } catch (cause) {
-    error = friendlyError(cause);
-  }
-}
-async function reviewThenInstall(path: string) {
-  installing = true;
-  installConsent = null;
-  installSummary = null;
-  try {
-    const review = await project.reviewPlugin(path);
-    installReview = { path, review };
-  } catch (cause) {
-    error = friendlyError(cause);
+    extensionNotice = { message: friendlyError(cause), error: true };
   } finally {
     installing = false;
   }
@@ -5117,9 +5173,12 @@ async function refreshPluginRegistry() {
   registryBusy = true;
   try {
     const view = await project.refreshPluginRegistry();
-    registryCatalog = view.catalog?.plugins ?? [];
+    registryCatalog = view.catalog.plugins;
+    catalogSavedAt = view.savedAt ?? null;
+    catalogSource = view.error ? (view.cached ? "saved" : "none") : "fresh";
     registryError = view.error ?? "";
   } catch (cause) {
+    if (catalogSource === "fresh") catalogSource = "saved";
     registryError = friendlyError(cause);
   } finally {
     registryBusy = false;
@@ -5127,83 +5186,76 @@ async function refreshPluginRegistry() {
 }
 async function installFromCatalog(entry: PluginCatalogEntry) {
   installing = true;
-  installSummary = null;
+  extensionNotice = null;
   try {
     const prepared = await project.prepareCatalogPlugin(entry.artifactUrl);
-    installReview = { path: prepared.archive, review: prepared.review };
+    installReview = { path: prepared.archive, review: prepared.review, downloaded: true };
   } catch (cause) {
-    error = friendlyError(cause);
+    extensionNotice = { message: friendlyError(cause), error: true };
   } finally {
     installing = false;
   }
 }
-async function cancelInstallReview() {
+async function closeInstallReview() {
   const current = installReview;
   installReview = null;
-  if (!current) return;
-  try {
-    await project.discardPreparedPlugin(current.path);
-  } catch {
-    /* local picker paths are left in place */
+  if (current?.downloaded) {
+    try {
+      await project.discardPreparedPlugin(current.path);
+    } catch (cause) {
+      extensionNotice = { message: friendlyError(cause), error: true };
+    }
   }
 }
 async function confirmReviewedInstall() {
-  if (!installReview) return;
+  if (!installReview || installing) return;
   const { path, review } = installReview;
-  installReview = null;
-  await installPackage(path, !review.signed);
-}
-async function installPackage(path: string, allowUnsigned = false) {
   installing = true;
-  installConsent = null;
-  installSummary = null;
   try {
-    const installed = await project.installPlugin(path, allowUnsigned);
-    installSummary = {
-      id: installed.id,
-      version: installed.version,
-      signed: installed.signed,
-      digest: installed.digest,
-    };
-    await refreshAdmin();
+    const installed = await project.installPlugin(path, review);
+    const plugins = await refreshAdmin();
     modules = await project.listModuleManifests();
+    if (!plugins) return; // Keep the refresh error instead of suggesting an action from stale project state.
+    const plugin = plugins.find((p) => p.id === installed.id);
+    const message = `Installed ${review.name} v${installed.version} in your profile.`;
+    extensionNotice = { message: plugin ? `${message} ${installationGuidance(plugin, review)}` : message };
   } catch (cause) {
-    const message = friendlyError(cause);
-    if (!allowUnsigned && rawErrorMessage(cause).toLowerCase().includes("unsigned")) {
-      installConsent = { path, message };
-    } else {
-      error = message;
-    }
+    extensionNotice = { message: friendlyError(cause), error: true };
   } finally {
     installing = false;
+    await closeInstallReview();
   }
 }
-async function installWithConsent() {
-  if (!installConsent) return;
-  const path = installConsent.path;
-  installConsent = null;
-  await installPackage(path, true);
-}
 async function previewUpgrade(plugin: PluginAdminEntry, version: string) {
+  pluginActionId = plugin.id;
   try {
     const plan = await project.pluginUpgradePlan(plugin.id, version);
+    extensionDialogError = "";
     upgradePreview = { entry: plugin, version, plan };
   } catch (cause) {
-    error = friendlyError(cause);
+    extensionNotice = { message: friendlyError(cause), error: true };
+  } finally {
+    pluginActionId = null;
   }
 }
 async function confirmUpgrade() {
   const preview = upgradePreview;
-  if (!preview) return;
+  if (!preview || upgradeBusy) return;
   upgradeBusy = true;
   try {
-    await project.upgradePlugin(preview.entry.id, preview.version, true);
-    upgradePreview = null;
+    await project.upgradePlugin(preview.entry.id, preview.version, preview.plan.consent.requiresRenewal);
     await refreshAdmin();
+    upgradePreview = null;
     modules = await project.listModuleManifests();
-    error = $ui("Upgraded {0} to {1}.", $manifestText(preview.entry.id, "module", preview.entry.id, preview.entry.name), preview.version);
+    extensionNotice = {
+      message: $ui(
+        "Upgraded {0} to {1}.",
+        $manifestText(preview.entry.id, "module", preview.entry.id, preview.entry.name),
+        preview.version,
+      ),
+    };
   } catch (cause) {
-    error = friendlyError(cause);
+    extensionDialogError = friendlyError(cause);
   } finally {
     upgradeBusy = false;
   }
@@ -5216,6 +5268,7 @@ function askConfirm(
   capabilities?: string[],
   selectedCapabilities?: string[],
 ) {
+  extensionDialogError = "";
   confirmAction = {
     title,
     message,
@@ -5232,68 +5285,92 @@ function toggleConfirmCapability(capability: string) {
   else selected.add(capability);
   confirmAction = { ...confirmAction, selectedCapabilities: [...selected] };
 }
-function selectedUninstallableVersion(plugin: PluginAdminEntry) {
-  if (!plugin.distribution.canUninstall) return null;
-  return plugin.installedVersions.find((version) => version.isSelected) ?? null;
-}
 async function runConfirm() {
   const action = confirmAction;
-  if (!action) return;
+  if (!action || confirmBusy) return;
   confirmBusy = true;
   try {
     await action.run(action.selectedCapabilities ?? []);
     confirmAction = null;
   } catch (cause) {
-    error = friendlyError(cause);
+    extensionDialogError = friendlyError(cause);
   } finally {
     confirmBusy = false;
   }
 }
 async function confirmRollback(plugin: PluginAdminEntry, version: string) {
   askConfirm(
-    $ui("Roll back plugin"),
-    $ui("Restore {0} to version {1}? The pre-upgrade backup will be restored and the previous version reactivated.", $manifestText(plugin.id, "module", plugin.id, plugin.name), version),
+    $ui("Roll back {0}?", $manifestText(plugin.id, "module", plugin.id, plugin.name)),
+    $ui(
+      "Restore {0} to version {1}? This changes the code used by this project. Rollback is blocked if the update migrated project data.",
+      $manifestText(plugin.id, "module", plugin.id, plugin.name),
+      version,
+    ),
     $ui("Roll back"),
     async () => {
       await project.rollbackPlugin(plugin.id, version);
       await refreshAdmin();
       modules = await project.listModuleManifests();
-      error = $ui("Rolled {0} back to {1}.", $manifestText(plugin.id, "module", plugin.id, plugin.name), version);
+      extensionNotice = {
+        message: $ui(
+          "Rolled {0} back to {1}.",
+          $manifestText(plugin.id, "module", plugin.id, plugin.name),
+          version,
+        ),
+      };
     },
   );
 }
 async function confirmUninstall(plugin: PluginAdminEntry, version: string) {
-  askConfirm(
-    $ui("Uninstall code"),
-    $ui("Remove {0} {1} from the plugin library? It will still be listed if another version is installed.", $manifestText(plugin.id, "module", plugin.id, plugin.name), version),
-    $ui("Uninstall"),
-    async () => {
-      await project.uninstallPluginCode(plugin.id, version);
-      await refreshAdmin();
-      modules = await project.listModuleManifests();
-      error = $ui("Uninstalled {0} {1}.", $manifestText(plugin.id, "module", plugin.id, plugin.name), version);
-    },
-  );
+  pluginActionId = plugin.id;
+  try {
+    const missingProjects = await project.reviewUninstall(plugin.id, version);
+    extensionDialogError = "";
+    confirmAction = {
+      title: $ui("Uninstall {0} {1}?", $manifestText(plugin.id, "module", plugin.id, plugin.name), version),
+      message: $ui("This removes the code from your profile. Project data and other versions are kept."),
+      missingProjects,
+      confirmLabel: missingProjects.length ? $ui("Forget locations and uninstall") : $ui("Uninstall"),
+      run: async () => {
+        await project.uninstallPluginCode(plugin.id, version, missingProjects);
+        await refreshAdmin();
+        modules = await project.listModuleManifests();
+        extensionNotice = {
+          message: $ui("Uninstalled {0} {1}.", $manifestText(plugin.id, "module", plugin.id, plugin.name), version),
+        };
+      },
+    };
+  } catch (cause) {
+    extensionNotice = { message: friendlyError(cause), error: true };
+  } finally {
+    pluginActionId = null;
+  }
 }
 async function retryPlugin(plugin: PluginAdminEntry) {
+  pluginActionId = plugin.id;
   try {
     await project.retryPlugin(plugin.id);
     modules = await project.listModuleManifests();
     await reconcileModules();
     await refreshAdmin();
-    error = $ui("Retried {0}.", $manifestText(plugin.id, "module", plugin.id, plugin.name));
+    extensionNotice = {
+      message: $ui("Retried {0}.", $manifestText(plugin.id, "module", plugin.id, plugin.name)),
+    };
   } catch (cause) {
-    error = friendlyError(cause);
+    extensionNotice = { message: friendlyError(cause), error: true };
+  } finally {
+    pluginActionId = null;
   }
 }
 async function openDeleteData(plugin: PluginAdminEntry) {
   deleteInput = "";
   deleteBackupPath = "";
+  extensionDialogError = "";
   deleteTarget = plugin;
 }
 async function confirmDeleteData() {
   const target = deleteTarget;
-  if (!target || deleteInput.trim() !== target.id) return;
+  if (!target || deleteBusy || deleteInput.trim() !== target.id) return;
   deleteBusy = true;
   try {
     deleteBackupPath = await project.deletePluginData(target.id, deleteInput.trim());
@@ -5301,7 +5378,7 @@ async function confirmDeleteData() {
     await refreshAdmin();
     modules = await project.listModuleManifests();
   } catch (cause) {
-    error = friendlyError(cause);
+    extensionDialogError = friendlyError(cause);
   } finally {
     deleteBusy = false;
   }
@@ -5309,9 +5386,12 @@ async function confirmDeleteData() {
 async function togglePluginEnabled(plugin: PluginAdminEntry) {
   if (!plugin.enabled) {
     askConfirm(
-      $ui("Grant plugin capabilities"),
-      $ui("Choose which of {0}'s requested capabilities to grant. This dialog is owned by Daena; the plugin cannot change its wording.", $manifestText(plugin.id, "module", plugin.id, plugin.name)),
-      $ui("Enable plugin"),
+      $ui("Enable {0}?", $manifestText(plugin.id, "module", plugin.id, plugin.name)),
+      $ui(
+        "Choose what {0} can do in this project. Some features may need permissions you leave unchecked.",
+        $manifestText(plugin.id, "module", plugin.id, plugin.name),
+      ),
+      $ui("Enable extension"),
       async (granted) => {
         pluginActionId = plugin.id;
         try {
@@ -5319,6 +5399,7 @@ async function togglePluginEnabled(plugin: PluginAdminEntry) {
           modules = await project.listModuleManifests();
           await reconcileModules();
           await refreshAdmin();
+          extensionNotice = { message: `Enabled ${plugin.name} in this project.` };
         } finally {
           pluginActionId = null;
         }
@@ -5331,23 +5412,28 @@ async function togglePluginEnabled(plugin: PluginAdminEntry) {
   try {
     if (!(await disableModule(plugin.id))) return;
     await refreshAdmin();
+    extensionNotice = { message: `Disabled ${plugin.name}. Project data is kept.` };
   } catch (cause) {
-    error = friendlyError(cause);
+    extensionNotice = { message: friendlyError(cause), error: true };
   } finally {
     pluginActionId = null;
   }
 }
 async function reviewPluginCapabilities(plugin: PluginAdminEntry) {
   askConfirm(
-    $ui("Review plugin capabilities"),
-    $ui("Choose which of {0}'s requested capabilities to grant. This dialog is owned by Daena; the plugin cannot change its wording.", $manifestText(plugin.id, "module", plugin.id, plugin.name)),
-    $ui("Update capabilities"),
+    $ui("Permissions for {0}", $manifestText(plugin.id, "module", plugin.id, plugin.name)),
+    $ui(
+      "Choose what {0} can do in this project. Some features may need permissions you leave unchecked.",
+      $manifestText(plugin.id, "module", plugin.id, plugin.name),
+    ),
+    $ui("Save permissions"),
     async (granted) => {
       pluginActionId = plugin.id;
       try {
         await project.enableModule(plugin.id, granted);
         await refreshAdmin();
         modules = await project.listModuleManifests();
+        extensionNotice = { message: `Updated permissions for ${plugin.name}.` };
       } finally {
         pluginActionId = null;
       }
@@ -5384,6 +5470,7 @@ function resetProjectSessionState() {
   projectStatusEpoch += 1;
   modules = [];
   adminPlugins = null;
+  missingPlugins = [];
   loc.hostView = null;
   loc.sandboxView = null;
   gitStatus = null;
@@ -6074,11 +6161,13 @@ function locationActions(loc: LocationStore) {
       cancelAiIndex,
     },
     extensionActions: {
+      rememberTrigger: (button: HTMLButtonElement) => {
+        extensionTrigger = button;
+      },
       installFromPicker,
       refreshPluginRegistry,
       installFromCatalog,
       previewUpgrade,
-      selectedUninstallableVersion,
       confirmRollback,
       confirmUninstall,
       retryPlugin,
@@ -6102,11 +6191,13 @@ function locationActions(loc: LocationStore) {
       seedExample,
       rebuildSearchIndex,
       importPortableCheckpoint,
+      flushSnapshotDrafts: () => locations.flushDrafts(),
       createPortableBackup,
       exportMarkdownProject,
       createRecoveryBackup,
       restoreRecoveryBackup,
       restoreRecoveryCopy: project.restoreRecoveryCopy,
+      openRecoveredProject: openRecentProject,
     },
     entityActions: {
       openEntityEditDialog: (target: Entity | null = loc.selected) => openEntityEditDialog(target, loc),
@@ -6276,7 +6367,7 @@ function panelId(group: ShellTabGroup) {
   <AppSidebar
     {ready}
     isMac={isMac()}
-    collapsed={railCollapsed}
+    collapsed={railCollapsed || compactWindow.current}
     projectMenuOpen={showProjectMenu}
     projectName={projectInfo?.name ?? $messages.workspace.localProject}
     {recentProjects}
@@ -6303,13 +6394,13 @@ function panelId(group: ShellTabGroup) {
     onOpenRecent={(root) => void openRecentProject(root)}
     onRemoveRecent={removeRecentProject}
     onProjectMenuChange={(open) => (showProjectMenu = open)}
-    onOpenProjectCenter={() => void openProjectCenterTab()}
+    onOpenProjectCenter={(intent) => void openAdministrationFromRail("project", intent)}
     onCloseProject={closeProject}
     onOpenHome={openHomeWithIntent}
     onCreate={toggleCreateForm}
     onOpenWorkspace={openSidebarNavigationItem}
     onOpenTool={openSidebarNavigationItem}
-    onOpenSettings={() => void openSettingsTab()}
+    onOpenSettings={(intent) => void openAdministrationFromRail("settings", intent)}
     onCollapsedChange={updateRailCollapsed}
     bind:menuOpen={railMenuOpen} />
 
@@ -6395,11 +6486,13 @@ function panelId(group: ShellTabGroup) {
     {#snippet shellTabsStrip()}{@render groupStrip(folded ? activeGroup(shellTabs) : shellTabs.groups[0])}{/snippet}
     {#snippet rightTabsStrip()}{#if shellTabs.groups[1]}{@render groupStrip(shellTabs.groups[1])}{/if}{/snippet}
     {#snippet projectStatusControl()}
+      {@const items = statusCenterItems()}
+      {@const indicator = statusCenterIndicator(items)}
       <StatusCenter
         bind:open={statusCenterOpen}
-        summary={statusCenterSummary()}
-        tone={statusCenterTone()}
-        items={statusCenterItems()}
+        summary={indicator.summary}
+        tone={indicator.tone}
+        {items}
         onOpenChange={(open) => open && void refreshProjectStatus()}
         onRefresh={refreshProjectStatus} />
     {/snippet}
@@ -6609,176 +6702,152 @@ function panelId(group: ShellTabGroup) {
       </div>{/if}
     {#if installReview}
       {@const review = installReview.review}
-      <div class="modal-backdrop">
-        <div class="dialog" role="dialog" aria-modal="true">
-          <div class="new-form-heading">
-            <div>
-              <span class="panel-kicker">{$ui("REVIEW PACKAGE")}</span><strong
-                >{$ui("Install {0} {1}?", review.pluginId, review.version)}</strong>
-            </div>
-            <button type="button" class="new-form-close" onclick={() => void cancelInstallReview()}
-              ><X size={16} strokeWidth={1.8} aria-hidden="true" /></button>
-          </div>
-          <p class="dialog-body-copy"> {$ui("Publisher")} <code>{review.publisher}</code>
-            {#if review.keyId} {$ui("· key")} <code>{review.keyId}</code>{/if} {$ui("· {0} · digest", review.signed ? review.trustStatus : "unsigned")} <code>{shortDigest(review.digest)}</code>
-          </p>
-          {#each review.disclosures as disclosure}
-            <p class="plugin-warning">{disclosure}</p>
-          {/each}
-          {#if review.capabilities.length > 0}
-            <h4 class="plugin-subhead">{$ui("Requested capabilities")}</h4>
-            <p class="dialog-body-copy">{review.capabilities.join(", ")}</p>
+      <ExtensionDialog
+        trigger={extensionTrigger}
+        title={$ui("Do you trust the publisher of {0}?", $manifestText(review.pluginId, "module", review.pluginId, review.name))}
+        intro={$ui("{0} · Version {1}", review.publisher, review.version)}
+        busy={installing}
+        cancel={closeInstallReview}
+        confirm={confirmReviewedInstall}
+        confirmLabel={review.signed ? $ui("Install extension") : $ui("Install unsigned extension")}>
+        <p class="warning">
+          <strong>{$ui("Only install extensions from publishers you trust.")}</strong>
+          {#if review.trustStatus === "trusted-publisher"}
+            {$ui("Daena verified the signature with the publisher’s registered key. This does not guarantee safety.")}
+          {:else if review.signed}
+            {$ui("The signature is valid, but Daena doesn’t recognize the key and cannot confirm who signed this package.")}
           {:else}
-            <p class="dialog-body-copy capability-empty">{$ui("No capabilities requested.")}</p>
+            {$ui("This package is unsigned. Daena cannot verify the publisher.")}
           {/if}
-          <p class="dialog-body-copy"> {$ui("Listing or signature never grants capabilities. Enablement is still per project.")} </p>
-          <div class="new-form-actions">
-            <button type="button" class="quiet-button" onclick={() => void cancelInstallReview()}>{$ui("Cancel")}</button>
-            <button
-              type="button"
-              class="primary-button"
-              onclick={() => void confirmReviewedInstall()}
-              disabled={installing}
-              >{installing ? $ui("Installing…") : review.signed ? $ui("Install") : $ui("Install unsigned")}</button>
-          </div>
-        </div>
-      </div>
+        </p>
+        {#if review.hasCode}
+          <p>
+            {$ui("Daena runs extension code in isolation. It has no direct access to your files, system commands or the internet. Daena checks requests against the permissions you grant for each project.")}
+          </p>
+        {:else}
+          <p>{$ui("This package contains data only. It has no executable extension code.")}</p>
+        {/if}
+        {#if review.content.length}
+          <p>{$ui("Enabling it in a project adds {0}.", new Intl.ListFormat($displayLanguage).format(review.content))}</p>
+        {/if}
+        {#if review.themes.length}
+          <p>{$ui("Available themes · {0}. Choose a theme in Appearance to apply it.", review.themes.join(", "))}</p>
+        {/if}
+        {#if review.capabilities.length}
+          <h3>{$ui("Requested access if enabled")}</h3>
+          <ExtensionPermissions capabilities={review.capabilities} />
+          <p>
+            {review.capabilities.some((c) => /write|delete/.test(c))
+              ? $ui("A bug or misuse of this access could expose private information on screen or change or erase data.")
+              : $ui("A bug or misuse of this access could expose private information on screen.")}
+          </p>
+        {:else}<p>{$ui("No project permissions requested.")}</p>{/if}
+        <p>{$ui("Installation adds this version to your profile. You choose separately whether to use it in this project.")}</p>
+        <details>
+          <summary>{$ui("Package identity and digest")}</summary>
+          <p>{review.pluginId}</p>
+          {#if review.keyId}<p>{$ui("Signing key · {0}", review.keyId)}</p>{/if}
+          <code>{review.digest}</code>
+        </details>
+      </ExtensionDialog>
     {/if}
     {#if upgradePreview}
       {@const preview = upgradePreview}
-      <div class="modal-backdrop">
-        <div class="dialog upgrade-dialog" role="dialog" aria-modal="true">
-          <div class="new-form-heading">
-            <div>
-              <span class="panel-kicker">{$ui("UPDATE PLUGIN")}</span><strong
-                >{$ui("Update {0} to v{1}", $manifestText(preview.entry.id, "module", preview.entry.id, preview.entry.name), preview.version)}</strong>
-            </div>
-            <button type="button" class="new-form-close" onclick={() => (upgradePreview = null)}
-              ><X size={16} strokeWidth={1.8} aria-hidden="true" /></button>
-          </div>
-          <p class="dialog-body-copy"> {$ui("From")} <code>v{preview.plan.fromVersion ?? preview.entry.version}</code> {$ui("to")} <code>v{preview.plan.toVersion}</code>{preview.plan.target.signed ? $ui(", signed by") : $ui(", unsigned — ")}{preview
-              .plan.target.publisher}.
+      {@const plan = preview.plan}
+      {@const listing = registryCatalog.find((e) => e.id === preview.entry.id && e.version === preview.version)}
+      <ExtensionDialog
+        trigger={extensionTrigger}
+        title={$ui("Update {0}?", $manifestText(preview.entry.id, "module", preview.entry.id, preview.entry.name))}
+        intro={$ui(
+          "{0} → {1} · {2} · {3}",
+          plan.fromVersion,
+          plan.toVersion,
+          plan.target.publisher,
+          plan.target.signed ? $ui("Signed") : $ui("Unsigned"),
+        )}
+        cancel={() => (upgradePreview = null)}
+        confirm={confirmUpgrade}
+        busy={upgradeBusy}
+        error={extensionDialogError}
+        confirmLabel={plan.consent.requiresRenewal ? $ui("Grant permissions and update") : $ui("Update extension")}>
+        <h3>{$ui("Release notes")}</h3>
+        <p>{listing?.releaseNotes || $ui("No release notes available.")}</p>
+        {#if plan.consent.added.length}
+          <h3>{$ui("New permissions")}</h3>
+          <ExtensionPermissions capabilities={plan.consent.added} />
+        {/if}
+        {#if plan.consent.removed.length}
+          <h3>{$ui("Removed permissions")}</h3>
+          <ExtensionPermissions capabilities={plan.consent.removed} />
+        {/if}
+        {#if !plan.consent.added.length && !plan.consent.removed.length}<p>{$ui("No permission changes.")}</p>{/if}
+        <h3>{$ui("Project data and rollback")}</h3>
+        {#if plan.migrations.migrationIds.length}
+          <p>{$ui("Data format {0} → {1}", plan.migrations.from, plan.migrations.to)}</p>
+          <ul>
+            {#each plan.migrations.migrationIds as id}<li>{id}</li>{/each}
+          </ul>
+          <p class="warning">{$ui("Daena backs up your data first. After migration, you cannot roll back the code alone.")}</p>
+        {:else}
+          <p>
+            {$ui("No migrations required. Keep the previous version installed to allow rollback. Rollback cannot undo edits.")}
           </p>
-          {#if preview.plan.consent.requiresRenewal}
-            <p class="plugin-warning"> {$ui("This update requests new capabilities. Your consent is required before they are granted.")} </p>
-          {/if}
-          {#if preview.plan.consent.added.length > 0}
-            <h4 class="plugin-subhead">{$ui("New capabilities")}</h4>
-            <ul class="plugin-detail-list">
-              {#each preview.plan.consent.added as capability}<li class="provides">
-                  {capabilityLabel(capability)}
-                </li>{/each}
-            </ul>
-          {/if}
-          {#if preview.plan.consent.removed.length > 0}
-            <h4 class="plugin-subhead">{$ui("Removed capabilities")}</h4>
-            <ul class="plugin-detail-list">
-              {#each preview.plan.consent.removed as capability}<li class="consumes">
-                  {capabilityLabel(capability)}
-                </li>{/each}
-            </ul>
-          {/if}
-          <h4 class="plugin-subhead">{$ui("Data migrations")}</h4>
-          {#if preview.plan.migrations.migrationIds.length > 0}
-            <p class="dialog-body-copy"> {$ui("Data will migrate from")} <code>v{preview.plan.migrations.from}</code> {$ui("to")} <code>v{preview.plan.migrations.to}</code>{preview.plan.migrations.requiresBackup
-                ? $ui(". A backup is created before migrating.")
-                : "."}
-            </p>
-            <ul class="plugin-detail-list">
-              {#each preview.plan.migrations.migrationIds as id}<li>{id}</li>{/each}
-            </ul>
-          {:else}
-            <p class="dialog-body-copy">{$ui("No data migrations required.")}</p>
-          {/if}
-          <div class="new-form-actions">
-            <button type="button" class="quiet-button" onclick={() => (upgradePreview = null)}>{$ui("Cancel")}</button><button
-              type="button"
-              class="primary-button"
-              onclick={confirmUpgrade}
-              disabled={upgradeBusy}>{upgradeBusy ? $ui("Updating…") : $ui("Confirm update")}</button>
-          </div>
-        </div>
-      </div>
+        {/if}
+      </ExtensionDialog>
     {/if}
     {#if confirmAction}
-      <div class="modal-backdrop plugin-confirm-modal">
-        <div class="dialog" role="alertdialog" aria-modal="true">
-          <div class="new-form-heading">
-            <div><span class="panel-kicker">{$ui("CONFIRM ACTION")}</span><strong>{confirmAction.title}</strong></div>
-            <button type="button" class="new-form-close" onclick={() => (confirmAction = null)}
-              ><X size={16} strokeWidth={1.8} aria-hidden="true" /></button>
-          </div>
-          <p class="dialog-body-copy">{confirmAction.message}</p>
-          {#if confirmAction.capabilities}
-            {#if confirmAction.capabilities.length > 0}
-              <div class="capability-list" role="group" aria-label={$ui("Requested capabilities")}>
-                {#each confirmAction.capabilities as capability}
-                  <label class="capability-item">
-                    <input
-                      type="checkbox"
-                      checked={confirmAction.selectedCapabilities?.includes(capability)}
-                      onchange={() => toggleConfirmCapability(capability)} />
-                    <span>
-                      <strong>{capabilityLabel(capability)}</strong>
-                      <small>{capabilityDescription(capability)}</small>
-                    </span>
-                  </label>
-                {/each}
-              </div>
-            {:else}
-              <p class="dialog-body-copy capability-empty">{$ui("No capabilities requested.")}</p>
-            {/if}
-          {/if}
-          <div class="new-form-actions">
-            <button type="button" class="quiet-button" onclick={() => (confirmAction = null)}>{$ui("Cancel")}</button><button
-              type="button"
-              class="primary-button"
-              onclick={runConfirm}
-              disabled={confirmBusy}>{confirmBusy ? $ui("Working…") : confirmAction.confirmLabel}</button>
-          </div>
-        </div>
-      </div>
+      <ExtensionDialog
+        trigger={extensionTrigger}
+        title={confirmAction.title}
+        intro={confirmAction.message}
+        cancel={() => (confirmAction = null)}
+        confirm={runConfirm}
+        busy={confirmBusy}
+        error={extensionDialogError}
+        confirmLabel={confirmAction.confirmLabel}
+        danger={!!confirmAction.missingProjects}>
+        {#if confirmAction.missingProjects?.length}
+          <h3>{$ui("Missing project locations")}</h3>
+          <p>
+            {$ui("These projects used this version. If a drive is disconnected, cancel and reconnect it first. If you moved or deleted the projects, you can forget these locations. You may need to reinstall this version later.")}
+          </p>
+          <ul>
+            {#each confirmAction.missingProjects as path}<li><code>{path}</code></li>{/each}
+          </ul>
+        {/if}
+        {#if confirmAction.capabilities}
+          <ExtensionPermissions
+            capabilities={confirmAction.capabilities}
+            granted={confirmAction.selectedCapabilities}
+            busy={confirmBusy}
+            toggle={toggleConfirmCapability} />
+        {/if}
+      </ExtensionDialog>
     {/if}
     {#if deleteTarget}
-      <div class="modal-backdrop">
-        <div class="dialog" role="alertdialog" aria-modal="true">
-          <div class="new-form-heading">
-            <div>
-              <span class="panel-kicker">{$ui("DELETE PROJECT DATA")}</span><strong>{$ui("Delete {0} data?", deleteTarget.name)}</strong>
-            </div>
-            <button type="button" class="new-form-close" onclick={() => (deleteTarget = null)}
-              ><X size={16} strokeWidth={1.8} aria-hidden="true" /></button>
-          </div>
-          <p class="dialog-body-copy"> {$ui("All entities, documents, fields, relationships, and assets owned by")} <code>{deleteTarget.id}</code> {$ui("in this project will be deleted. A backup is kept on disk.")} </p>
-          <p class="dialog-body-copy">{$ui("Type")} <code>{deleteTarget.id}</code> {$ui("to confirm.")}</p>
-          <input aria-label={$ui("Delete confirmation")} bind:value={deleteInput} placeholder={deleteTarget.id} />
-          <div class="new-form-actions">
-            <button type="button" class="quiet-button" onclick={() => (deleteTarget = null)}>{$ui("Cancel")}</button><button
-              type="button"
-              class="primary-button danger-button"
-              onclick={confirmDeleteData}
-              disabled={deleteBusy || deleteInput.trim() !== deleteTarget.id}
-              >{deleteBusy ? $ui("Deleting…") : $ui("Delete project data")}</button>
-          </div>
-        </div>
-      </div>
+      <ExtensionDialog
+        trigger={extensionTrigger}
+        title={$ui("Delete {0} data?", $manifestText(deleteTarget.id, "module", deleteTarget.id, deleteTarget.name))}
+        intro={$ui("Daena creates a backup, then deletes this extension’s fields, records, assets and settings in this project. Local drafts are also deleted and are excluded from the backup. The extension stays installed.")}
+        cancel={() => (deleteTarget = null)}
+        confirm={confirmDeleteData}
+        busy={deleteBusy}
+        error={extensionDialogError}
+        disabled={deleteInput.trim() !== deleteTarget.id}
+        danger
+        confirmLabel={$ui("Delete project data")}>
+        <label for="delete-extension-id">{$ui("Type {0} to confirm.", deleteTarget.id)}</label>
+        <input id="delete-extension-id" type="text" bind:value={deleteInput} disabled={deleteBusy} />
+      </ExtensionDialog>
     {/if}
     {#if deleteBackupPath}
-      <div class="modal-backdrop">
-        <div class="dialog" role="alertdialog" aria-modal="true">
-          <div class="new-form-heading">
-            <div><span class="panel-kicker">{$ui("DATA DELETED")}</span><strong>{$ui("Extension data deleted")}</strong></div>
-            <button type="button" class="new-form-close" onclick={() => (deleteBackupPath = "")}
-              ><X size={16} strokeWidth={1.8} aria-hidden="true" /></button>
-          </div>
-          <p class="dialog-body-copy">{$ui("A backup was kept at:")}</p>
-          <code class="backup-path">{deleteBackupPath}</code>
-          <div class="new-form-actions">
-            <button type="button" class="primary-button" onclick={() => (deleteBackupPath = "")}
-              >{$messages.inspector.done}</button>
-          </div>
-        </div>
-      </div>
+      <ExtensionDialog
+        trigger={extensionTrigger}
+        title={$ui("Extension data deleted")}
+        intro={$ui("To recover this project as it was before deletion, go to Project → Data & recovery → Extension backups. The backup stays in this project.")}
+        cancel={() => (deleteBackupPath = "")}>
+        <code>{deleteBackupPath}</code>
+      </ExtensionDialog>
     {/if}
     <div
       class="group-content"
@@ -6830,10 +6899,13 @@ function panelId(group: ShellTabGroup) {
             {aiIndexBusy}
             {aiIndexMessage}
             {adminPlugins}
+            {missingPlugins}
             {adminBusy}
             {pluginActionId}
             {installing}
-            {installSummary}
+            {extensionNotice}
+            {catalogSource}
+            {catalogSavedAt}
             {registryCatalog}
             {registryBusy}
             {registryError}
@@ -7037,11 +7109,6 @@ function panelId(group: ShellTabGroup) {
   color: var(--ink);
   font-family: Inter, ui-sans-serif, system-ui, sans-serif;
 }
-:global(button),
-:global(input),
-:global(select) {
-  font: inherit;
-}
 .studio-shell {
   /* The outer shell includes the rail. Each location measures its own available width. */
   container: workbench / inline-size;
@@ -7227,9 +7294,6 @@ function panelId(group: ShellTabGroup) {
   flex-direction: column;
   overflow: hidden;
 }
-.dialog .new-form-heading + .dialog-body-copy {
-  margin-top: 4px;
-}
 .chronology-warning {
   margin: 0;
   color: var(--theme-warning-text, #55351f);
@@ -7323,7 +7387,7 @@ function panelId(group: ShellTabGroup) {
   font-size: 11px;
   font-weight: 650;
 }
-@media (max-width: 760px) {
+@media (max-width: 760px) and (height > 600px) {
   .studio-shell {
     display: block;
   }
@@ -7379,18 +7443,6 @@ function panelId(group: ShellTabGroup) {
     system-ui,
     sans-serif;
 }
-.new-form-heading {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 10px;
-  margin-bottom: 13px;
-}
-.new-form-heading strong {
-  display: block;
-  margin-top: 5px;
-  font: 500 19px var(--font-display);
-}
 .new-form-close {
   border: 0;
   background: transparent;
@@ -7398,15 +7450,6 @@ function panelId(group: ShellTabGroup) {
   font-size: 20px;
   line-height: 1;
   cursor: pointer;
-}
-.new-form-actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: 7px;
-  margin-top: 14px;
-}
-.new-form-actions .quiet-button {
-  padding: 9px 10px;
 }
 .modal-backdrop {
   position: fixed;
@@ -7418,9 +7461,6 @@ function panelId(group: ShellTabGroup) {
   background: rgba(37, 37, 31, 0.28);
   backdrop-filter: blur(4px);
 }
-.plugin-confirm-modal {
-  z-index: 30;
-}
 .dialog {
   width: min(440px, 100%);
   margin: 0;
@@ -7429,12 +7469,6 @@ function panelId(group: ShellTabGroup) {
   border-radius: 14px;
   background: var(--surface);
   box-shadow: 0 22px 70px rgba(37, 37, 31, 0.2);
-}
-.dialog .new-form-heading {
-  margin-bottom: 18px;
-}
-.dialog .new-form-heading strong {
-  font-size: 23px;
 }
 .dialog .new-form-close {
   width: 30px;
@@ -7447,42 +7481,6 @@ function panelId(group: ShellTabGroup) {
   background: var(--theme-warning-bg, #ebe6dd);
   color: var(--ink);
 }
-.capability-list {
-  display: grid;
-  gap: 6px;
-  max-height: min(240px, 35vh);
-  margin: 2px 0 12px;
-  padding: 10px;
-  overflow-y: auto;
-  border: 1px solid var(--line-strong);
-  border-radius: 8px;
-  background: var(--canvas);
-  color: var(--ink-soft);
-}
-.capability-item {
-  display: grid;
-  grid-template-columns: auto 1fr;
-  gap: 8px;
-  align-items: start;
-  padding: 6px 8px;
-  border-bottom: 1px solid rgba(217, 205, 189, 0.65);
-  font-size: 11px;
-  line-height: 1.4;
-}
-.capability-item small {
-  display: block;
-  color: var(--ink-muted);
-  font-weight: 400;
-}
-.capability-item:last-child {
-  border-bottom: 0;
-}
-.capability-empty {
-  margin-top: -2px;
-}
-.dialog .new-form-actions {
-  margin-top: 20px;
-}
 :global(html) {
   background: var(--canvas);
 }
@@ -7492,17 +7490,6 @@ function panelId(group: ShellTabGroup) {
 }
 :global(body.modal-open) {
   overflow: hidden;
-}
-:global(button),
-:global(input),
-:global(select) {
-  -webkit-tap-highlight-color: transparent;
-}
-:global(button:focus-visible),
-:global(input:focus-visible),
-:global(select:focus-visible) {
-  outline: 3px solid rgba(180, 119, 63, 0.28);
-  outline-offset: 2px;
 }
 .primary-button:active {
   transform: translateY(1px);
@@ -7843,7 +7830,7 @@ function panelId(group: ShellTabGroup) {
   display: none;
 }
 
-@media (max-width: 760px) {
+@media (max-width: 760px) and (height > 600px) {
   .mobile-create-button {
     position: fixed;
     right: 18px;
@@ -7865,6 +7852,8 @@ function panelId(group: ShellTabGroup) {
   .mobile-create-button:hover {
     background: #e1bc82;
   }
+}
+@media (max-width: 760px) {
   .create-dialog {
     max-height: calc(100vh - 24px);
   }
@@ -7909,65 +7898,5 @@ function panelId(group: ShellTabGroup) {
   .create-template-card {
     min-height: 106px;
   }
-}
-.plugin-warning {
-  margin: 10px 0 0;
-  padding: 8px 10px;
-  border: 1px solid var(--theme-warning-border, #ecd9bb);
-  border-radius: 7px;
-  background: var(--theme-warning-bg, #fcf5ea);
-  color: var(--warning);
-  font-size: 11px;
-  line-height: 1.45;
-}
-.plugin-detail-list {
-  display: grid;
-  gap: 4px;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-.plugin-detail-list li {
-  color: var(--ink-soft);
-  font-size: 11px;
-  line-height: 1.35;
-}
-.plugin-detail-list li.provides {
-  color: var(--theme-success-text, #3f6b4c);
-}
-.plugin-detail-list li.consumes {
-  color: var(--warning);
-}
-.dialog-body-copy code,
-.backup-path {
-  color: var(--accent-dark);
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 0.95em;
-}
-.dialog-body-copy {
-  margin: 0 0 12px;
-  color: var(--ink-soft);
-  font-size: 12px;
-  line-height: 1.55;
-}
-.plugin-subhead {
-  margin: 14px 0 7px;
-  color: var(--ink-soft);
-  font-size: 10px;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-}
-.backup-path {
-  display: block;
-  margin: 4px 0 2px;
-  overflow-wrap: anywhere;
-  font-size: 11px;
-}
-.danger-button {
-  background: #a1482f;
-  box-shadow: none;
-}
-.danger-button:hover {
-  background: #8f3f28;
 }
 </style>

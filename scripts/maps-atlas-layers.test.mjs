@@ -8,6 +8,7 @@ import { pathToFileURL } from "node:url";
 import { Window } from "happy-dom";
 import { build } from "vite";
 import { svelte } from "@sveltejs/vite-plugin-svelte";
+import { checkReviewActions, loadControlStyles } from "./control-styles.mjs";
 
 import { visibleTile, studioTileLoader, prefetchTiles } from "../src/lib/maps/atlas/tile-requests.ts";
 import TileState from "ol/TileState.js";
@@ -224,11 +225,17 @@ await build({
   build: {
     outDir,
     minify: false,
-    lib: { entry: resolve(root, "scripts/maps-atlas-entry.ts"), formats: ["es"], fileName: () => "atlas.js" },
+    lib: {
+      entry: resolve(root, "scripts/maps-atlas-entry.ts"),
+      formats: ["es"],
+      fileName: () => "atlas.js",
+      cssFileName: "atlas",
+    },
   },
 });
 const window = new Window();
 const { document } = window;
+await loadControlStyles(document, resolve(outDir, "atlas.css"), "dark");
 Object.assign(globalThis, { window, document });
 Object.defineProperty(globalThis, "localStorage", { configurable: true, value: window.localStorage });
 for (const key of Object.getOwnPropertyNames(window)) {
@@ -246,6 +253,7 @@ const {
   DialogHost,
   saveDiscardDialog,
   MapEditor,
+  DetachPhysicalLayerDialog,
   NativeVectorSession,
 } = await import(pathToFileURL(resolve(outDir, "atlas.js")).href);
 mockIPC(() => 1);
@@ -329,6 +337,38 @@ const attach = async (Component, props) => {
   await settle();
   return { target, component };
 };
+for (const selectedFeatureCount of [0, 1]) {
+  const dialog = await attach(DetachPhysicalLayerDialog, {
+    sourceLayerName: "Rivers",
+    epochOffsetYears: 0,
+    selectedFeatureCount,
+    totalSourceLayerFeatureCount: 3,
+    initialScope: "layer",
+    onconfirm: () => {},
+    oncancel: () => {},
+  });
+  checkReviewActions(dialog.target, "Cancel", "Detach snapshot");
+  if (selectedFeatureCount) {
+    const choices = dialog.target.querySelectorAll('input[type="radio"]');
+    assert.equal(choices.length, 2);
+    assert.equal(document.activeElement, choices[0]);
+    assert.equal(window.getComputedStyle(choices[0]).width, "16px");
+    assert.equal(choices[1].checked, true);
+  } else {
+    assert.equal(document.activeElement.textContent.trim(), "Detach snapshot");
+  }
+  assert.equal(window.getComputedStyle(document.activeElement).outlineStyle, "solid");
+  await unmount(dialog.component);
+}
+function checkExportField(target, label) {
+  const field = target.querySelector(`[aria-label="${label}"]`);
+  const reference = window.getComputedStyle(target.querySelector('[aria-label="Export format"]'));
+  const style = window.getComputedStyle(field);
+  assert.equal(style.borderRadius, "6px", label);
+  for (const property of ["backgroundColor", "color", "height", "padding"]) {
+    assert.equal(style[property], reference[property], `${label} ${property}`);
+  }
+}
 const choose = async (select, id) => {
   select.value = id;
   select.dispatchEvent(new window.Event("change", { bubbles: true }));
@@ -552,6 +592,8 @@ for (const expected of [[overlay, "contours", "ocean-currents", "rivers", "sea-t
   const save = [...panel.target.querySelectorAll("button")].find((button) => button.textContent.trim() === "Save");
   assert.ok(!save.disabled);
   const exportSeason = panel.target.querySelector('[aria-label="Export season"]');
+  checkExportField(panel.target, "Export season");
+  checkExportField(panel.target, "Export preset");
   assert.equal(exportSeason.value, "4");
   await choose(exportSeason, "10");
   assert.ok(save.disabled);
@@ -566,6 +608,7 @@ for (const expected of [[overlay, "contours", "ocean-currents", "rivers", "sea-t
   assert.ok(!save.disabled);
   await unmount(panel.component);
   const [style, presetChooser] = left.target.querySelectorAll(".style-field select");
+  for (const menu of [style, presetChooser]) assert.equal(window.getComputedStyle(menu).height, "32px");
   const interpolates = () => left.map.getLayers().item(0).getSource().getInterpolate();
   assert.equal(interpolates(), true);
   await choose(style, rain.styleId);
@@ -1063,6 +1106,8 @@ await unmount(right.component);
   assert.match(target.querySelector(".view-summary").textContent, /Year 283/);
   const panel = await attach(Panel, { mapId: "calendar", seed: api.exportView() });
   const time = panel.target.querySelector('[aria-label="Time mode"]');
+  checkExportField(panel.target, "Time mode");
+  checkExportField(panel.target, "Authored year");
   assert.ok(!panel.target.querySelector(".epoch"));
   await choose(time, "physical-offset-year");
   assert.equal(panel.target.querySelector(".epoch .year").value, "-417");
@@ -1689,6 +1734,7 @@ await unmount(fromMapper.component);
   project.listMapPins = async () => {
     throw new Error("Could not read pins");
   };
+  checkReviewActions(offline.target, "Retry opening map");
   await click(offline.target, "Retry opening map");
   await render();
   assert.doesNotMatch(offline.target.textContent, /Rebind location/);
@@ -1807,6 +1853,7 @@ await unmount(fromMapper.component);
     recovery = JSON.parse(new TextDecoder().decode(bytes));
     return "draft.json";
   };
+  checkReviewActions(failed.target, "Export draft", "Reload saved map", "Keep editing");
   await click(failed.target, "Export draft");
   assert.match(recovery.geojson, /River port/);
   await click(failed.target, "Reload saved map");

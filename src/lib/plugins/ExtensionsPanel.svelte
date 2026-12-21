@@ -26,7 +26,14 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import type { PluginAdminEntry, PluginCatalogEntry } from "$lib/project/types";
 import ExtensionPermissions from "./ExtensionPermissions.svelte";
 import { installedAtLabel } from "./labels";
-import { matchesExtension, releaseLinks, sortedCatalog, updateCandidate, type ExtensionActions } from "./extensions";
+import {
+  matchesExtension,
+  missingVersionNotice,
+  releaseLinks,
+  sortedCatalog,
+  updateCandidate,
+  type ExtensionActions,
+} from "./extensions";
 
 let {
   adminPlugins,
@@ -178,8 +185,7 @@ async function openLink(url: string) {
         {@const dependencies = plugin.dependencyState.order.filter((id) => id !== plugin.id)}
         {@const update = updateCandidate(plugin)}
         {@const bundled = plugin.distribution.origin === "bundled"}
-        {@const missingSelection =
-          !bundled && plugin.selectedVersion && !plugin.installedVersions.some((v) => v.version === plugin.selectedVersion)}
+        {@const missingSelection = missingVersionNotice(plugin)}
         {@const Icon = bundled ? (bundledIcons[plugin.id] ?? Package) : Puzzle}
         <article aria-label={plugin.name}>
           <div class="row installed">
@@ -226,10 +232,7 @@ async function openLink(url: string) {
             </div>
           </div>
           {#if missingSelection}
-            <p class="note warning" id="missing-{plugin.id}">
-              This project uses v{plugin.selectedVersion}, which is missing from this profile. Its data is preserved.
-              Install that version from Discover or from a file to use it here.
-            </p>
+            <p class="note warning" id="missing-{plugin.id}">{missingSelection}</p>
           {/if}
           {#if !plugin.dependencyState.resolved}
             <p class="warning">Dependency problem. {plugin.dependencyState.error}</p>

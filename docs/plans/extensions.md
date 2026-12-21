@@ -466,9 +466,12 @@ and restarting, the pre-deletion copy restored 1.2.0, the issue and a
 byte-identical attachment. The source stayed deleted. Repeat on the
 remaining desktop platforms.
 
-**Installation feedback.** When the selected package is absent, the switch
-is disabled but the installation notice suggests enabling it. Show the
-required version in both places and check installation in either order.
+**Installation feedback.** In two fresh offline macOS profiles, the project
+required Tracker 1.1.0. Installing 1.2.0 first named 1.1.0 in both the
+notice and the disabled switch’s description. Installing 1.1.0 then
+allowed enablement. With 1.1.0 enabled first, installing 1.2.0 kept 1.1.0
+active and offered an update for review. Both orders preserved the issue
+and its links. Repeat on Windows and Linux.
 
 ### E8 automated coverage
 

@@ -158,6 +158,7 @@ import {
 } from "$lib/plugins/webview-pool";
 import ExtensionDialog from "$lib/plugins/ExtensionDialog.svelte";
 import ExtensionPermissions from "$lib/plugins/ExtensionPermissions.svelte";
+import { installationGuidance } from "$lib/plugins/extensions";
 import { LocationGroups, type NewTabOptions } from "$lib/location/location-groups";
 import { isHistoryShortcut } from "../../packages/modules/history-shortcuts";
 import {
@@ -454,7 +455,9 @@ function createLocation(groupId: string): LocationStore {
     clearGlobalQuery: () => {
       globalQuery = "";
     },
-    refreshAdmin: () => refreshAdmin(),
+    refreshAdmin: async () => {
+      await refreshAdmin();
+    },
     pluginNavigationItemByKey: (key) => pluginNavigationItemByKey(key),
     appendEntityToCache: (entity) => {
       entities = [...entities, entity];
@@ -4755,6 +4758,7 @@ async function refreshAdmin() {
       catalogSource = "none";
       registryError = friendlyError(cause);
     }
+    return view.plugins;
   } catch (cause) {
     if (loc.showSettings && loc.settingsSurface === "project" && loc.projectSection === "extensions") {
       extensionNotice = { message: friendlyError(cause), error: true };
@@ -5110,15 +5114,12 @@ async function confirmReviewedInstall() {
   installing = true;
   try {
     const installed = await project.installPlugin(path, review);
-    await refreshAdmin();
+    const plugins = await refreshAdmin();
     modules = await project.listModuleManifests();
-    const plugin = adminPlugins?.find((p) => p.id === installed.id);
-    const next = plugin?.enabled
-      ? "The project keeps its selected version. Review newer versions in Updates."
-      : review.themes.length && !review.hasCode && !review.content.length
-        ? "Choose the theme in Appearance."
-        : "Enable it from Installed to use it in this project.";
-    extensionNotice = { message: `Installed ${review.name} ${installed.version} in your profile. ${next}` };
+    if (!plugins) return; // Keep the refresh error instead of suggesting an action from stale project state.
+    const plugin = plugins.find((p) => p.id === installed.id);
+    const message = `Installed ${review.name} v${installed.version} in your profile.`;
+    extensionNotice = { message: plugin ? `${message} ${installationGuidance(plugin, review)}` : message };
   } catch (cause) {
     extensionNotice = { message: friendlyError(cause), error: true };
   } finally {

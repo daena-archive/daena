@@ -57,7 +57,7 @@ assert.deepEqual(
 );
 console.log("plugin capability labels and permission grouping checks passed");
 
-const { matchesExtension, releaseLinks, sortedCatalog, updateCandidate } =
+const { installationGuidance, matchesExtension, missingVersionNotice, releaseLinks, sortedCatalog, updateCandidate } =
   await import("../src/lib/plugins/extensions.ts");
 const packageUrl = "https://github.com/example/notes/releases/download/v1.0/notes.daenaplugin";
 assert.deepEqual(releaseLinks(packageUrl), {
@@ -101,3 +101,28 @@ assert.equal(updateCandidate(plugin)?.version, "1.1.0");
 assert.equal(updateCandidate({ ...plugin, enabled: false }), undefined);
 assert.equal(updateCandidate({ ...plugin, selectedVersion: null }), undefined);
 console.log("extension filtering, discovery and update checks passed");
+
+const review = { hasCode: true, themes: [], content: [] };
+const theme = { hasCode: false, themes: ["Night"], content: [] };
+const [required, newer] = plugin.installedVersions;
+const disabled = { ...plugin, enabled: false };
+const missing = { ...disabled, version: newer.version, installedVersions: [newer] };
+const warning = missingVersionNotice(missing);
+assert.match(warning, /requires v1\.0\.0/);
+assert.match(warning, /Install that version/);
+assert.doesNotMatch(warning, /enable|Updates/i);
+assert.equal(installationGuidance(missing, review), warning);
+assert.equal(installationGuidance(missing, theme), warning);
+assert.equal(updateCandidate({ ...missing, enabled: true }), undefined);
+for (const installedVersions of [[required], [required, newer], [newer, required]]) {
+  const available = { ...disabled, installedVersions };
+  assert.equal(missingVersionNotice(available), null);
+  assert.match(installationGuidance(available, review), /Enable v1\.0\.0/);
+}
+assert.match(installationGuidance(plugin, review), /uses v1\.0\.0.*Review v1\.1\.0 in Updates/);
+assert.doesNotMatch(installationGuidance({ ...plugin, installedVersions: [required] }, review), /Updates/);
+const fresh = { ...missing, selectedVersion: null };
+assert.match(installationGuidance(fresh, review), /Enable v1\.1\.0/);
+assert.match(installationGuidance(fresh, theme), /Appearance/);
+assert.equal(missingVersionNotice({ ...missing, distribution: { origin: "bundled" } }), null);
+console.log("extension installation feedback checks passed");

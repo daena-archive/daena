@@ -1,4 +1,4 @@
-import type { PluginAdminEntry, PluginCatalogEntry } from "../project/types";
+import type { PluginAdminEntry, PluginCatalogEntry, PluginPackageReview } from "../project/types";
 
 export interface ExtensionActions {
   rememberTrigger: (button: HTMLButtonElement) => void;
@@ -23,8 +23,35 @@ export function matchesExtension(plugin: PluginAdminEntry, query: string, state:
   );
 }
 
+function missingSelection(plugin: PluginAdminEntry) {
+  const version = plugin.selectedVersion;
+  return (
+    version &&
+    plugin.distribution.origin === "installed" &&
+    !plugin.installedVersions.some((v) => v.version === version)
+  );
+}
+
+export function missingVersionNotice(plugin: PluginAdminEntry) {
+  if (!missingSelection(plugin)) return null;
+  return `This project requires v${plugin.selectedVersion}. Install that version from a file or from Discover if available. Your project data is preserved.`;
+}
+
+export function installationGuidance(plugin: PluginAdminEntry, review: PluginPackageReview) {
+  const missing = missingVersionNotice(plugin);
+  if (missing) return missing;
+  if (plugin.enabled) {
+    const update = updateCandidate(plugin);
+    return update
+      ? `This project still uses v${plugin.selectedVersion}. Review v${update.version} in Updates.`
+      : `This project uses v${plugin.selectedVersion ?? plugin.version}.`;
+  }
+  if (review.themes.length && !review.hasCode && !review.content.length) return "Choose the theme in Appearance.";
+  return `Enable v${plugin.selectedVersion ?? plugin.version} from Installed to use it in this project.`;
+}
+
 export function updateCandidate(plugin: PluginAdminEntry) {
-  return plugin.enabled && plugin.selectedVersion
+  return plugin.enabled && plugin.selectedVersion && !missingSelection(plugin)
     ? plugin.installedVersions.find((v) => v.isActiveCandidate && !v.isSelected && !v.bundled)
     : undefined;
 }

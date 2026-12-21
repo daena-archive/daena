@@ -1,5 +1,9 @@
 # `@daena-archive/plugin-sdk`
 
+```sh
+npm install @daena-archive/plugin-sdk@0.2.0
+```
+
 Create a client with `createPluginRpcClient(createBrowserPluginRpcTransport())`
 inside a Daena plugin webview. Use `queryEntities` for paged entry reads and
 `listRecords`, `createRecord`, `updateRecord` and `deleteRecord` for declared

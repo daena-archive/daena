@@ -1,5 +1,9 @@
 # `@daena-archive/plugin-test-host`
 
+```sh
+npm install --save-dev @daena-archive/plugin-test-host@0.2.0
+```
+
 Use `new FakePluginHost({ manifest, grants }).client()` for broker tests.
 Clients from one host share in-memory state, including project records.
 Use `FakePluginLifecycleHost` for version selection and removal checks.

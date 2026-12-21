@@ -43,6 +43,17 @@ try {
     consumer,
   );
 
+  // Installing local tarballs can mask an outdated dependency if npm also
+  // resolves a second SDK from the registry. Check the published metadata.
+  const installed = (name) =>
+    JSON.parse(readFileSync(join(consumer, "node_modules/@daena-archive", name, "package.json"), "utf8"));
+  const sdk = installed("plugin-sdk");
+  for (const name of ["plugin-cli", "plugin-test-host"]) {
+    const tool = installed(name);
+    assert.equal(tool.version, sdk.version, name + " release version");
+    assert.equal(tool.dependencies[sdk.name], sdk.version, name + " SDK pin");
+  }
+
   const cli = join(consumer, "node_modules/@daena-archive/plugin-cli/bin/daena-plugin.mjs");
   assert.match(run(process.execPath, [cli, "--help"], consumer), /daena-plugin sign/);
   const pluginDir = join(consumer, "my-plugin");

@@ -35,10 +35,28 @@ host capabilities are the only authority.
 
 ## 2. Install the authoring tools
 
-The following exercise uses a checkout with [development dependencies](../../README.DEV.md#setup),
-Node 22 or newer and npm. Start in the Daena repository. Pack all three
-tools from the same checkout so the CLI schema, client and test host agree.
-This works before an npm release.
+Use Node.js 22 or newer and npm. Start in a new directory outside your
+extension package. Install the SDK for your code and the CLI and fake host
+as development tools. The three packages use the same SDK version.
+Set the author project to ES modules so Node can import the generated
+browser SDK during tests.
+
+```sh
+mkdir daena-author
+cd daena-author
+npm init -y
+npm pkg set type=module
+npm install --save-exact @daena-archive/plugin-sdk@0.2.0
+npm install --save-dev --save-exact @daena-archive/plugin-cli@0.2.0 @daena-archive/plugin-test-host@0.2.0
+npx daena-plugin --help
+```
+
+Keep `package-lock.json` with your source and run `npm ci` to reproduce
+the install. The [Continuity Tracker source](https://github.com/daena-archive/continuity-tracker)
+shows how to bundle the SDK into a sandboxed view.
+
+To test unreleased changes, follow the [development setup](../../README.DEV.md#setup)
+and pack all three tools from the same Daena checkout instead.
 
 ```sh
 deno task build:plugin-sdk
@@ -47,13 +65,13 @@ mkdir "$workspace/tools" "$workspace/author"
 npm pack -w @daena-archive/plugin-sdk -w @daena-archive/plugin-test-host -w @daena-archive/plugin-cli --pack-destination "$workspace/tools"
 cd "$workspace/author"
 npm init -y
+npm pkg set type=module
 npm install ../tools/*.tgz
 npx daena-plugin --help
 ```
 
-Keep this temporary workspace for the exercise. For ongoing work, create
-a permanent author project and keep the tarballs available to its lockfile.
-In the Daena checkout, `node scripts/plugin-cli.mjs` runs the same CLI.
+Keep those tarballs available to the temporary lockfile. Inside the Daena
+checkout, `node scripts/plugin-cli.mjs` runs the same CLI.
 
 ## 3. Create a plugin
 

@@ -1,5 +1,9 @@
 # `@daena-archive/plugin-cli`
 
+```sh
+npm install --save-dev @daena-archive/plugin-cli@0.2.0
+```
+
 Run `npx daena-plugin --help` for available commands. Start in an empty
 author project with `npx daena-plugin init extension --id com.example.notes`.
 The generated view reads entries in Daena. Package only the `extension/`

@@ -147,8 +147,9 @@ cargo fmt -- --check
 ## Extension development
 
 Start with the [author guide](./docs/plugins/PLUGIN_SDK.md#2-install-the-authoring-tools)
-to install packed dependencies outside this checkout. For changes here,
-rebuild the SDK, test host, example browser modules and Wasm fixture together.
+to install the released npm packages or test local tarballs outside this
+checkout. For changes here, rebuild the SDK, test host, example browser
+modules and Wasm fixture together.
 
 ```bash
 deno task build:plugin-examples

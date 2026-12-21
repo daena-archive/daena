@@ -5,7 +5,7 @@ for a writer to discover it, understand its access, use it across editing
 sessions and remove it without losing work. E1 has macOS results and open
 checks. E2 has local tooling and desktop evidence. E3–E5 have macOS
 results from the live GitHub registry. Keep the remaining platform,
-recovery, npm distribution and registry operations checks open.
+recovery and registry operations checks open.
 
 The [platform contract](../plugins/PLUGIN_PLATFORM.md), [SDK guide](../plugins/PLUGIN_SDK.md),
 [registry design](../plugins/PLUGIN_REGISTRY.md) and
@@ -152,12 +152,11 @@ owns the compiler and its output tests. The [operations checklist](plugin-regist
 tracks remaining publication and policy checks. Cross-platform lifecycle
 checks remain in E1.
 
-**npm distribution.** The public 0.1.0 tarballs predate the record and
-relationship SDK helpers, CLI signing and scaffolding changes, and test
-host record support used by the reference workspace. The CLI and test host
-both pin the SDK version. Release the three packages together with matching
-pins, then verify a clean consumer can build, sign and test the tracker
-without vendored tarballs. Keep the source checkout instructions until then.
+**npm distribution.** The [author guide](../plugins/PLUGIN_SDK.md#2-install-the-authoring-tools)
+uses version `0.2.0` of the SDK, CLI and test host. The CLI and test host pin
+that SDK version so record and relationship helpers, signing, scaffolding
+and test behavior agree. For future releases, check the three npm tarballs
+together, then reproduce the tracker’s build from a clean registry install.
 
 ## E3 — Make Extensions accessible and understandable
 
@@ -328,9 +327,11 @@ gaps and fix blocking issues before declaring the flow ready.
 
 The [registration PR](https://github.com/daena-archive/plugin-registry/pull/1)
 registered `com.github.daena-archive.continuity` under the GitHub organization’s
-publisher key. The extension was built outside Daena from a clean npm install
-using the repository’s vendored tarballs. Both public assets matched the
-locally signed archives. The second release needed no registration change.
+publisher key. Both public assets matched the locally signed archives.
+The second release needed no registration change. The original release tags
+used vendored tools. A clean build with the published `0.2.0` packages
+reproduced the manifest and all UI files byte for byte for both versions.
+The tracker now uses the npm lockfile and requires no local tarballs.
 
 - **Discover and install.** A clean Tauri profile fetched
   [v1.0.0](https://github.com/daena-archive/continuity-tracker/releases/tag/v1.0.0)

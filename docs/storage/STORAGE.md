@@ -469,6 +469,24 @@ old revisions and request receipts. Metadata held only in `project.json`
 stays with the open project. Keep archives outside the project too if
 they must survive deleting `.daena/`.
 
+### Extension backups
+
+In **Project → Data & recovery → Extension backups**, choose the extension,
+event and time, then **Restore as new project**. Daena writes a verified
+portable folder beside the original. **Open recovered project** switches
+to that copy. The copy contains the entire project's saved content at
+that point, including extension records, migrations and package selections.
+It uses the current project settings. Installed code, local grants, drafts
+and the original backup history do not travel with it.
+
+These are local restore points. The open database indexes JSON snapshots
+in `.daena/backups/plugins/`. Daena checks the selected snapshot against its
+recorded digest and verifies the copied attachments from `.daena/assets/`
+before publishing. Damaged or missing files prevent recovery. Keep a
+separate portable or recovery backup before moving or rebuilding a project.
+Deleting `.daena/` removes this local history. Older temporary deletion
+exports without an index entry cannot be verified by this flow.
+
 ### Recovery retention
 
 After a successful replacement, Daena rotates only its own verified

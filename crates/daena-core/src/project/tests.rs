@@ -6116,6 +6116,183 @@ fn applying_migration_creates_backup_and_records_version() {
 }
 
 #[test]
+fn plugin_backup_copy_restores_pre_migration_and_deleted_content_after_move() {
+    let (root, mut store, id) = protected_checkpoint_fixture();
+    let plugin = "org.example.tracker";
+    let migration = crate::migrations::Migration {
+        id: "tracker-v1".into(),
+        module_id: plugin.into(),
+        from: 0,
+        to: 1,
+        operations: vec![crate::migrations::Operation::CreateNamespace {
+            namespace: "tracker".into(),
+        }],
+        recovery: "backup".into(),
+        package_digest: String::new(),
+    };
+    store.set_module_enabled(plugin.into(), true).unwrap();
+    store
+        .set_module_package_version(plugin, Some("1.0.0"))
+        .unwrap();
+    let issue = store
+        .create_project_module_record(
+            plugin,
+            "issues",
+            None,
+            serde_json::json!({"note":"Bridge"}),
+            None,
+        )
+        .unwrap();
+    let before = store
+        .create_plugin_backup(plugin, Some("1.0.0"), Some("2.0.0"), 0)
+        .unwrap();
+    store.apply_migration(&migration).unwrap();
+    store
+        .set_module_package_version(plugin, Some("2.0.0"))
+        .unwrap();
+    let mut input = upload_input(&id, "bridge.txt", "text/plain");
+    input.namespace = "tracker".into();
+    let asset = store
+        .register_asset_bytes_with_options(input, b"Bridge".to_vec(), None, None)
+        .unwrap();
+    store.set_module_enabled(plugin.into(), false).unwrap();
+    let request = Uuid::new_v4().to_string();
+    let deleted = store
+        .delete_plugin_data_with_request(plugin, plugin, Some(&request))
+        .unwrap();
+    assert_eq!(
+        store
+            .delete_plugin_data_with_request(plugin, plugin, Some(&request))
+            .unwrap(),
+        deleted
+    );
+    store
+        .save_document(SaveDocument {
+            entity_id: id.clone(),
+            body: "Later work".into(),
+            format: None,
+        })
+        .unwrap();
+    store.flush_checkpoint("after deletion").unwrap();
+    drop(store);
+    let moved = root.with_extension("moved");
+    std::fs::rename(root, &moved).unwrap();
+    let store = ProjectStore::open_directory(&moved).unwrap();
+    let backups = store.plugin_backups().unwrap();
+    assert_eq!(backups.len(), 2);
+    assert_eq!(backups[1].id, before.id);
+    assert_eq!(backups[0].path, deleted);
+    assert!(backups[0].to_package_version.is_none());
+    assert!(store.asset_bytes(asset.id.clone()).is_err());
+    let current = canonical_files(&moved);
+    for (backup, version, data_version) in [(&backups[1], "1.0.0", 0), (&backups[0], "2.0.0", 1)] {
+        let copy = PathBuf::from(store.restore_plugin_backup_copy(&backup.id).unwrap());
+        assert!(!copy.join(".daena").exists());
+        let files = canonical_files(&copy);
+        for _ in 0..2 {
+            let recovered = ProjectStore::open_directory(&copy).unwrap();
+            assert_eq!(
+                recovered.module_package_version(plugin).unwrap().as_deref(),
+                Some(version)
+            );
+            assert_eq!(recovered.get_module_version(plugin).unwrap(), data_version);
+            assert_eq!(
+                recovered.list_documents(id.clone()).unwrap()[0].body.trim(),
+                "Original"
+            );
+            let records = recovered
+                .list_project_module_records(plugin, "issues", Default::default())
+                .unwrap();
+            assert_eq!(records[0].id, issue.id);
+            assert_eq!(records[0].value, issue.value);
+            assert!(recovered.plugin_backups().unwrap().is_empty());
+            assert!(recovered.restore_plugin_backup_copy(&backup.id).is_err());
+            if data_version == 1 {
+                assert_eq!(recovered.asset_bytes(asset.id.clone()).unwrap(), b"Bridge");
+            }
+            recovered.flush_checkpoint("verify copy").unwrap();
+            drop(recovered);
+            assert_eq!(canonical_files(&copy), files);
+            std::fs::remove_dir_all(copy.join(".daena")).unwrap();
+        }
+        std::fs::remove_dir_all(copy).unwrap();
+    }
+    assert_eq!(canonical_files(&moved), current);
+    assert_eq!(
+        store.list_documents(id).unwrap()[0].body.trim(),
+        "Later work"
+    );
+    assert!(store.module_package_version(plugin).unwrap().is_none());
+    drop(store);
+    std::fs::remove_dir_all(moved).unwrap();
+}
+
+#[test]
+fn plugin_backup_copy_rejects_unverified_files_without_publishing() {
+    let parent = std::env::temp_dir().join(format!("daena-backup-reject-{}", Uuid::new_v4()));
+    let root = parent.join("source");
+    let store = ProjectStore::open_directory(&root).unwrap();
+    let id = store
+        .create_entity(CreateEntity {
+            name: "Test".into(),
+            entity_type: None,
+        })
+        .unwrap()
+        .id;
+    let asset = store
+        .register_asset_bytes_with_options(
+            upload_input(&id, "a.txt", "text/plain"),
+            b"original".to_vec(),
+            None,
+            None,
+        )
+        .unwrap();
+    store.flush_checkpoint("fixture").unwrap();
+    let backup = store
+        .create_plugin_backup("org.example.tracker", Some("1.0.0"), Some("2.0.0"), 0)
+        .unwrap();
+    let path = PathBuf::from(&backup.path);
+    let original = std::fs::read(&path).unwrap();
+    let current = canonical_files(&root);
+    assert!(store.restore_plugin_backup_copy(&backup.path).is_err());
+    std::fs::write(&path, b"{}").unwrap();
+    assert!(store
+        .restore_plugin_backup_copy(&backup.id)
+        .unwrap_err()
+        .to_string()
+        .contains("damaged"));
+    std::fs::remove_file(&path).unwrap();
+    assert!(store.restore_plugin_backup_copy(&backup.id).is_err());
+    #[cfg(unix)]
+    {
+        let other = root.join("elsewhere.json");
+        std::fs::write(&other, &original).unwrap();
+        std::os::unix::fs::symlink(&other, &path).unwrap();
+        assert!(store.restore_plugin_backup_copy(&backup.id).is_err());
+        std::fs::remove_file(&path).unwrap();
+        std::fs::remove_file(other).unwrap();
+    }
+    std::fs::write(&path, original).unwrap();
+    let source = runtime_asset_path(&root, &asset.content_hash).unwrap();
+    std::fs::write(&source, b"tampered").unwrap();
+    assert!(store.restore_plugin_backup_copy(&backup.id).is_err());
+    assert!(store
+        .delete_plugin_data("org.example.tracker", "org.example.tracker")
+        .is_err());
+    assert_eq!(store.plugin_backups().unwrap().len(), 1);
+    std::fs::remove_file(&source).unwrap();
+    assert!(store
+        .restore_plugin_backup_copy(&backup.id)
+        .unwrap_err()
+        .to_string()
+        .contains("Missing attachment"));
+    assert_eq!(std::fs::read_dir(&parent).unwrap().count(), 1);
+    assert_eq!(canonical_files(&root), current);
+    drop(store);
+    std::fs::remove_dir_all(parent).unwrap();
+}
+
+#[test]
 fn plugin_backup_restores_schema_and_migration_history() {
     let directory = std::env::temp_dir().join(format!("daena-plugin-backup-{}", Uuid::new_v4()));
     let mut store = ProjectStore::open_directory(&directory).unwrap();

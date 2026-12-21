@@ -349,8 +349,8 @@ The tracker now uses the npm lockfile and requires no local tarballs.
   access was restored.
 - **Recovery.** A portable copy rebuilt without `.daena/`. Restoring the
   pre-update backup through the desktop command recovered 1.0.0 and its
-  issue. Neither copy inherited grants. See E8 for the missing user
-  interface. A separate local migration fixture advanced the data version
+  issue. Neither copy inherited grants. E8 covers recovery through the
+  desktop interface. A separate local migration fixture advanced the data version
   and blocked unsafe rollback. Restoring its pre-migration backup recovered
   1.1.0. Incorrect deletion confirmation failed. Confirmed deletion removed
   the tracker records and the backup restored them in another copy.
@@ -458,12 +458,13 @@ platform. Record results separately for macOS, Windows and Linux.
   workflow currently builds Windows x64 and macOS arm64. Confirm Linux
   distribution plans before closing its checks.
 
-**Recovery gap.** Updates and data deletion create whole-project JSON
-snapshots under `.daena/backups/plugins/`. The visible recovery flow accepts
-folders with `recovery.json`, a database and assets. Provide a verified
-separate-project restore for automatic extension backups. Test migration
-and deletion with attachments, reject damaged backups and confirm later
-edits in the original project survive.
+**Extension backup recovery.** On macOS, [Extension backups](../storage/STORAGE.md#extension-backups)
+rejected an altered snapshot and opened an earlier copy without changing
+the later note in the source. Recovery before a data migration restored
+1.1.0 and both issue links without grants. After deleting Tracker data
+and restarting, the pre-deletion copy restored 1.2.0, the issue and a
+byte-identical attachment. The source stayed deleted. Repeat on the
+remaining desktop platforms.
 
 **Installation feedback.** When the selected package is absent, the switch
 is disabled but the installation notice suggests enabling it. Show the

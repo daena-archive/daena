@@ -971,6 +971,8 @@ pub fn run() {
             project_recovery_backup,
             project_restore_recovery_backup,
             project_restore_recovery_copy,
+            project_plugin_backups,
+            project_restore_plugin_backup_copy,
             project_restore,
             project_restore_payload,
             project_rebuild_search,

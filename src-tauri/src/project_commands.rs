@@ -1468,6 +1468,25 @@ pub(super) async fn project_recovery_backup(
 }
 
 #[tauri::command]
+pub(super) async fn project_plugin_backups(
+    state: tauri::State<'_, SharedCore>,
+) -> Result<Vec<daena_core::PluginBackup>, String> {
+    with_read_project(state, ProjectStore::plugin_backups).await
+}
+
+#[tauri::command]
+pub(super) async fn project_restore_plugin_backup_copy(
+    state: tauri::State<'_, SharedCore>,
+    backup_id: String,
+) -> Result<String, String> {
+    with_core(state, move |core| {
+        core.project(trusted_shell())?
+            .restore_plugin_backup_copy(&backup_id)
+    })
+    .await
+}
+
+#[tauri::command]
 pub(super) async fn project_restore_recovery_copy(
     state: tauri::State<'_, SharedCore>,
     path: String,

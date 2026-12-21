@@ -956,7 +956,22 @@ impl ProjectStore {
                 operation: "confirm plugin data deletion",
             });
         }
-        let backup = self.backup()?;
+        // Keep deletion backups in the same project-local inventory as updates.
+        // A missing target version distinguishes deletion from installation.
+        let backup = if self.root.is_some() {
+            // Preserve the pre-deletion checkpoint barrier previously provided
+            // by backup(). Never proceed past damaged assets or external edits.
+            self.flush_checkpoint("before extension data deletion")?;
+            self.create_plugin_backup(
+                plugin_id,
+                self.module_package_version(plugin_id)?.as_deref(),
+                None,
+                self.get_module_version(plugin_id)?,
+            )?
+            .path
+        } else {
+            self.backup()?
+        };
         let request_id = self.request_id(request_id)?;
         let result = serde_json::to_value(&backup)?;
         let transaction = self.begin_mutation(

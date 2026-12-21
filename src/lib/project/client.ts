@@ -74,6 +74,7 @@ import type {
   PhysicalJobStatus,
   PluginAdminView,
   PluginUpgradePlan,
+  PluginBackup,
   ProjectInfo,
   ProjectThemePack,
   ProjectModuleManifest,
@@ -738,6 +739,8 @@ export const project = {
   exportMarkdown: (destination: string) => invoke<string>("project_export_markdown", { destination }),
   exportWikiPage: (entityId: string, destination: string, format: WikiPageExportFormat, manifestId: string) =>
     invoke<string>("project_export_wiki_page", { entityId, destination, format, manifestId }),
+  pluginBackups: () => invoke<PluginBackup[]>("project_plugin_backups"),
+  restorePluginBackupCopy: (backupId: string) => invoke<string>("project_restore_plugin_backup_copy", { backupId }),
   recoveryBackup: () => invoke<string>("project_recovery_backup"),
   restoreRecoveryCopy: (path: string) => invoke<string>("project_restore_recovery_copy", { path }),
   restoreRecoveryBackup: (path: string) => invoke<string | null>("project_restore_recovery_backup", { path }),

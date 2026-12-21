@@ -1,6 +1,33 @@
 // Backup, restore, and snapshot import and export operations.
 use super::*;
 
+fn plugin_backup_path(module_id: &str, created_at: &str, backup_id: &str) -> String {
+    let safe_module = module_id
+        .chars()
+        .map(|character| {
+            if character.is_ascii_alphanumeric() || matches!(character, '.' | '-' | '_') {
+                character
+            } else {
+                '_'
+            }
+        })
+        .collect::<String>();
+    format!(".daena/backups/plugins/plugin-{safe_module}-{created_at}-{backup_id}.json")
+}
+
+fn plugin_backup_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<PluginBackup> {
+    Ok(PluginBackup {
+        id: row.get(0)?,
+        module_id: row.get(1)?,
+        from_package_version: row.get(2)?,
+        to_package_version: row.get(3)?,
+        data_version: row.get(4)?,
+        path: row.get(5)?,
+        content_hash: row.get(6)?,
+        created_at: row.get(7)?,
+    })
+}
+
 impl ProjectStore {
     pub fn export_json(&self) -> Result<String, CoreError> {
         self.export_json_inner()
@@ -501,18 +528,7 @@ impl ProjectStore {
         let root = self.project_root()?.to_path_buf();
         let created_at = chrono_like_now();
         let backup_id = Uuid::new_v4().to_string();
-        let safe_module = module_id
-            .chars()
-            .map(|character| {
-                if character.is_ascii_alphanumeric() || matches!(character, '.' | '-' | '_') {
-                    character
-                } else {
-                    '_'
-                }
-            })
-            .collect::<String>();
-        let relative_path =
-            format!(".daena/backups/plugins/plugin-{safe_module}-{created_at}-{backup_id}.json");
+        let relative_path = plugin_backup_path(module_id, &created_at, &backup_id);
         let path = root.join(&relative_path);
         let payload = self.export_json()?;
         let content_hash = digest_bytes(payload.as_bytes());
@@ -562,18 +578,7 @@ impl ProjectStore {
         let payload = self.export_json_inner()?.into_bytes();
         let created_at = chrono_like_now();
         let backup_id = Uuid::new_v4().to_string();
-        let safe_module = module_id
-            .chars()
-            .map(|character| {
-                if character.is_ascii_alphanumeric() || matches!(character, '.' | '-' | '_') {
-                    character
-                } else {
-                    '_'
-                }
-            })
-            .collect::<String>();
-        let relative_path =
-            format!(".daena/backups/plugins/plugin-{safe_module}-{created_at}-{backup_id}.json");
+        let relative_path = plugin_backup_path(module_id, &created_at, &backup_id);
         let backup = PluginBackup {
             id: backup_id,
             module_id: module_id.into(),
@@ -611,6 +616,50 @@ impl ProjectStore {
         Ok(())
     }
 
+    pub fn plugin_backups(&self) -> Result<Vec<PluginBackup>, CoreError> {
+        let mut query = self.connection.prepare(
+            "SELECT id,module_id,from_package_version,to_package_version,data_version,path,content_hash,created_at
+             FROM plugin_backups ORDER BY created_at DESC, id DESC",
+        )?;
+        let rows = query.query_map([], plugin_backup_row)?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    pub(super) fn verified_plugin_snapshot(&self, id: &str) -> Result<ProjectSnapshot, CoreError> {
+        let backup = self.connection.query_row(
+            "SELECT id,module_id,from_package_version,to_package_version,data_version,path,content_hash,created_at
+             FROM plugin_backups WHERE id=?1",
+            params![id], plugin_backup_row,
+        ).optional()?.ok_or_else(|| CoreError::NotFound("No such extension backup in this project".into()))?;
+        // Projects can move. Resolve a host-generated filename relative to
+        // the open project instead of using the historical absolute path.
+        if Uuid::parse_str(&backup.id).is_err() || backup.created_at.parse::<u64>().is_err() {
+            return Err(CoreError::Validation(
+                "Invalid extension backup identity".into(),
+            ));
+        }
+        let relative = plugin_backup_path(&backup.module_id, &backup.created_at, &backup.id);
+        let path = crate::storage::normalized_project_path(self.project_root()?, &relative)?;
+        if !path.is_file() {
+            return Err(CoreError::NotFound(
+                "The extension backup file is missing from this project".into(),
+            ));
+        }
+        let bytes = std::fs::read(path)?;
+        if digest_bytes(&bytes) != backup.content_hash {
+            return Err(CoreError::Validation(
+                "The extension backup has changed or is damaged".into(),
+            ));
+        }
+        let snapshot: ProjectSnapshot = serde_json::from_slice(&bytes)?;
+        if snapshot.format_version != current_snapshot_version() {
+            return Err(CoreError::Validation(
+                "Unsupported extension backup version".into(),
+            ));
+        }
+        Ok(snapshot)
+    }
+
     pub fn latest_plugin_backup(
         &self,
         module_id: &str,
@@ -621,18 +670,7 @@ impl ProjectStore {
             .query_row(
                 "SELECT id,module_id,from_package_version,to_package_version,data_version,path,content_hash,created_at FROM plugin_backups WHERE module_id=?1 AND from_package_version IS ?2 AND to_package_version IS ?3 ORDER BY created_at DESC LIMIT 1",
                 params![module_id, from_package_version, to_package_version],
-                |row| {
-                    Ok(PluginBackup {
-                        id: row.get(0)?,
-                        module_id: row.get(1)?,
-                        from_package_version: row.get(2)?,
-                        to_package_version: row.get(3)?,
-                        data_version: row.get(4)?,
-                        path: row.get(5)?,
-                        content_hash: row.get(6)?,
-                        created_at: row.get(7)?,
-                    })
-                },
+                plugin_backup_row,
             )
             .optional()
             .map_err(CoreError::from)

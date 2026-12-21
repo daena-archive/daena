@@ -6058,6 +6058,7 @@ function locationActions(loc: LocationStore) {
       createRecoveryBackup,
       restoreRecoveryBackup,
       restoreRecoveryCopy: project.restoreRecoveryCopy,
+      openRecoveredProject: openRecentProject,
     },
     entityActions: {
       openEntityEditDialog: (target: Entity | null = loc.selected) => openEntityEditDialog(target, loc),
@@ -6690,7 +6691,7 @@ function panelId(group: ShellTabGroup) {
       <ExtensionDialog
         trigger={extensionTrigger}
         title="Extension data deleted"
-        intro="Daena saved a backup here."
+        intro="To recover this project as it was before deletion, go to Project → Data & recovery → Extension backups. The backup stays in this project."
         cancel={() => (deleteBackupPath = "")}>
         <code>{deleteBackupPath}</code>
       </ExtensionDialog>

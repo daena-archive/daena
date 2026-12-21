@@ -343,6 +343,7 @@ interface Props {
     createRecoveryBackup: () => Promise<string>;
     restoreRecoveryBackup: (path: string) => Promise<boolean>;
     restoreRecoveryCopy: (path: string) => Promise<string>;
+    openRecoveredProject: (path: string) => Promise<void>;
   };
   entityActions: {
     openEntityEditDialog: (target?: Entity | null) => Promise<void>;
@@ -789,6 +790,8 @@ function observePanel(panel: HTMLElement) {
       onRecoveryBackup={administration.createRecoveryBackup}
       onRestoreRecoveryBackup={administration.restoreRecoveryBackup}
       onRestoreRecoveryCopy={administration.restoreRecoveryCopy}
+      onOpenRecoveredProject={administration.openRecoveredProject}
+      {adminPlugins}
       onImportCheckpoint={administration.importPortableCheckpoint}
       onRebuildIndex={administration.rebuildSearchIndex}
       onSeedExample={administration.seedExample}

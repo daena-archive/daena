@@ -534,7 +534,8 @@ rollback requires a matching pre-upgrade backup, an unchanged stored data
 version and a retained package that supports that version without migration.
 It switches code and keeps only grants declared by the target. It never
 restores a whole-project snapshot over subsequent edits. If the data version
-changed, recover the pre-upgrade backup separately.
+changed, use [Extension backups](../storage/STORAGE.md#extension-backups)
+to recover the pre-upgrade project separately.
 
 ### 11. Concurrency and resource limits
 
@@ -575,6 +576,8 @@ services, events and migrations. Failures appear on the extension row.
 **Retry** is available after quarantine. Uninstalling a version preserves
 project data. The separate data deletion action requires a disabled
 extension and its exact ID, creates a backup and leaves code installed.
+Find that backup under **Project → Data & recovery → Extension backups**,
+even if the extension has since been uninstalled.
 
 **Discover** uses the [registry catalog](PLUGIN_REGISTRY.md). The desktop
 and file flows share a Daena-owned review that defaults to **Cancel**.

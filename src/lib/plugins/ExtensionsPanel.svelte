@@ -294,7 +294,7 @@ async function openLink(url: string) {
                   <div class="identity">
                     <strong>{v.version}{v.isSelected ? " · Selected" : ""}</strong>
                     {#if v.rollbackBlockedByMigration}
-                      <p>Data migrated. Recover this version from the pre-update backup in a separate project.</p>
+                      <p>Data migrated. Go to Data &amp; recovery → Extension backups to restore a separate project.</p>
                     {/if}
                     {#if !v.bundled}
                       <p>{v.signed ? "Signed" : "Unsigned"} · {installedAtLabel(v.installedAt)}</p>
@@ -325,7 +325,7 @@ async function openLink(url: string) {
               {/each}
               <div class="removal">
                 <h4>Project data</h4>
-                <p>Deleting this extension’s data keeps the extension installed. Daena makes a backup first.</p>
+                <p>Deleting this extension’s data keeps the extension installed. Find the backup in Data &amp; recovery → Extension backups.</p>
                 {#if plugin.enabled}<p>Disable the extension before deleting its data.</p>
                 {:else}
                   <button

@@ -1041,6 +1041,15 @@ export interface PluginDistribution {
   management: "app" | "user";
   canUninstall: boolean;
 }
+export interface PluginBackup {
+  id: string;
+  module_id: string;
+  from_package_version: string | null;
+  to_package_version: string | null;
+  data_version: number;
+  created_at: string;
+}
+
 export interface PluginAdminEntry extends ProjectModuleManifest {
   enabled: boolean;
   selectedVersion: string | null;

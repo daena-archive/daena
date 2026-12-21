@@ -753,7 +753,8 @@ before updating or rolling back.
   added access for this project. Cancel to keep the current version.
 - **Installed → Manage → Roll back** switches to retained compatible code and drops grants it
   no longer requests. Current edits are preserved. If the update migrated
-  project data, recover the pre-upgrade backup in a separate project.
+  project data, use [Extension backups](../storage/STORAGE.md#extension-backups)
+  to recover the pre-upgrade backup in a separate project.
   That backup covers the whole project and predates later edits.
 - **Manage → Uninstall** removes one version from the profile. Disable the
   extension first to remove this project’s selected version. Another

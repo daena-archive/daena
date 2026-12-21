@@ -24,6 +24,8 @@ import { project } from "$lib/project/client";
 import type { ProjectSection } from "$lib/modules/workspace";
 import { confirmDialog } from "$lib/dialogs.svelte";
 import { setSchemaEditorDiscardPrompt } from "$lib/schemaEditorGuard";
+import ExtensionBackups from "$lib/plugins/ExtensionBackups.svelte";
+import type { PluginAdminEntry } from "$lib/project/types";
 import ArchivedDocumentsPanel from "$lib/ArchivedDocumentsPanel.svelte";
 
 type ProjectSummary = {
@@ -54,6 +56,8 @@ let {
   onRecoveryBackup,
   onRestoreRecoveryBackup,
   onRestoreRecoveryCopy,
+  onOpenRecoveredProject,
+  adminPlugins,
   onImportCheckpoint,
   onRebuildIndex,
   onSeedExample,
@@ -84,6 +88,8 @@ let {
   onRecoveryBackup: () => Promise<string>;
   onRestoreRecoveryBackup: (path: string) => Promise<boolean>;
   onRestoreRecoveryCopy: (path: string) => Promise<string>;
+  onOpenRecoveredProject: (path: string) => Promise<void>;
+  adminPlugins: PluginAdminEntry[] | null;
   onImportCheckpoint: () => Promise<void>;
   onRebuildIndex: () => Promise<void>;
   onSeedExample: () => Promise<void>;
@@ -411,6 +417,9 @@ async function seedExampleProject() {
               ><Wrench size={14} /> Create recovery backup</button>
           </div>
         </section>
+        {#key summary.root}
+          <ExtensionBackups {adminPlugins} {onOpenRecoveredProject} disabled={actionBusy} />
+        {/key}
         <section class="operation-card">
           <div>
             <strong>Restore a recovery backup</strong>

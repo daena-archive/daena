@@ -13,6 +13,7 @@ import {
 } from "@lucide/svelte";
 import { listen } from "@tauri-apps/api/event";
 import { onDestroy, untrack } from "svelte";
+import GitConflictReview from "$lib/git/GitConflictReview.svelte";
 import { formatDiffLineForDisplay } from "$lib/git/diff-display";
 import {
   buildChangeGroups,
@@ -50,6 +51,7 @@ let {
   onError,
   onBusyMessage,
   beforeWrite,
+  onReviewPortable,
   onStatusChange,
 }: {
   projectOpen: boolean;
@@ -58,6 +60,7 @@ let {
   aiInstruction?: string;
   onError: (message: string) => void;
   onBusyMessage?: (message: string) => void;
+  onReviewPortable: () => Promise<void>;
   beforeWrite?: () => Promise<boolean>;
   onStatusChange?: (status: GitStatus | null) => void;
 } = $props();
@@ -81,6 +84,10 @@ let historyMessageLoading = $state<string | null>(null);
 let busy = $state(false);
 let loading = $state(false);
 let loadError = $state("");
+let previewError = $state("");
+let mergeMessage = $state("Merge project changes");
+let conflicts = $derived(status?.unmerged_paths ?? []);
+let blocked = $derived(busy || loading || !preflight?.ready);
 let remoteModalOpen = $state(false);
 let remoteModalMode = $state<RemoteModalMode>("add");
 let remoteName = $state("");
@@ -215,7 +222,9 @@ async function withBusy<T>(label: string, run: () => Promise<T>) {
 async function prepareWrite() {
   if (!beforeWrite) return true;
   try {
-    return await beforeWrite();
+    if (await beforeWrite()) return true;
+    onError("Save pending edits in both editor groups before continuing.");
+    return false;
   } catch (cause) {
     onError(friendly(cause));
     return false;
@@ -475,6 +484,7 @@ function resetProjectState() {
   selectedGroupIds = [];
   selectionProjectId = null;
   commitMessage = "";
+  mergeMessage = "Merge project changes";
   messageExpanded = true;
   changesExpanded = true;
   repositoryExpanded = false;
@@ -496,6 +506,8 @@ async function refresh(resetSelection = false, expectedProjectId = projectId, ex
   const token = ++refreshToken;
   loading = true;
   loadError = "";
+  previewError = "";
+  preflight = null;
   try {
     const nextTool = await project.gitToolInfo();
     if (token !== refreshToken || expectedProjectId !== projectId) return;
@@ -507,7 +519,12 @@ async function refresh(resetSelection = false, expectedProjectId = projectId, ex
     notifyStatus(nextStatus);
     if (nextStatus.repository) {
       const [nextPreflight, nextRemotes, nextLog, nextEntities] = await Promise.all([
-        project.gitStagingPreview(),
+        nextStatus.unmerged_paths.length
+          ? null
+          : project.gitStagingPreview().catch((cause) => {
+              if (token === refreshToken && expectedProjectId === projectId) previewError = friendly(cause);
+              return null;
+            }),
         project.gitRemoteList(),
         project.gitLog(),
         project.listEntities(),
@@ -517,7 +534,7 @@ async function refresh(resetSelection = false, expectedProjectId = projectId, ex
       remotes = nextRemotes;
       log = nextLog;
       entities = nextEntities;
-      const groups = buildChangeGroups(nextPreflight.staging_paths, nextEntities);
+      const groups = buildChangeGroups(nextPreflight?.staging_paths ?? [], nextEntities);
       if (resetSelection || selectionProjectId !== expectedProjectId) {
         selectedGroupIds = groups.map((group) => group.id);
         selectionProjectId = expectedProjectId;
@@ -547,6 +564,35 @@ $effect(() => {
   untrack(resetProjectState);
   void refresh(true, expectedProjectId, expectedOpen);
 });
+
+function askResolve(path: string, token: string, choice: "current" | "incoming" | "working") {
+  askConfirmation(
+    `Use the ${choice} version?`,
+    `Replace and stage ${path}. Daena saves all three versions in .daena/conflicts/ first. This leaves your live project unchanged until portable file review.`,
+    "Save copies and stage",
+    async () => {
+      await withBusy("Staging resolution…", () => project.gitResolveConflict(path, token, choice));
+      await refresh(true);
+      return true;
+    },
+  );
+}
+
+async function reviewPortable() {
+  const root = projectId;
+  const token = refreshToken;
+  await onReviewPortable();
+  if (token === refreshToken && root === projectId) await refresh(true);
+}
+
+async function finishMerge(token: string) {
+  if (!(await prepareWrite())) return;
+  await withBusy("Finishing merge…", async () => {
+    notifyStatus(await project.gitFinishMerge(token, mergeMessage.trim()));
+    mergeMessage = "Merge project changes";
+  });
+  await refresh(true);
+}
 
 function generateMessage() {
   const selected = changeGroups.filter((group) => selectedGroupIds.includes(group.id));
@@ -591,8 +637,8 @@ async function commitSelected() {
     notifyStatus(await project.gitCommit(formatSnapshotMessage(commitMessage), selectedPaths));
     commitMessage = "";
     messageExpanded = true;
-    await refresh();
   });
+  await refresh();
 }
 
 function askSuperSquash() {
@@ -798,6 +844,7 @@ function restoreFromRemote() {
     "This discards the local hard-reset state and rebuilds the project index from the upstream remote.",
     "Restore from remote",
     async () => {
+      if (!(await prepareWrite())) return false;
       const completed = await withBusy("Restoring from remote…", async () => {
         const result = await project.gitRestoreFromUpstream();
         notifyStatus(result.status);
@@ -910,16 +957,26 @@ onDestroy(() => {
         <span class="panel-kicker">REPOSITORY</span>
         <strong>{status.branch || "Detached HEAD"}</strong>
         <small
-          >{totalChangeCount === 0 ? "No snapshot-ready changes" : `${totalChangeCount} snapshot-ready changes`}</small>
+          >{conflicts.length
+            ? "Resolve conflicts before continuing"
+            : preflight?.merge_token
+              ? "Merge in progress"
+              : previewError || loadError
+                ? "Review required"
+                : !preflight
+                  ? "Checking project files"
+                  : totalChangeCount === 0
+                    ? "No snapshot-ready changes"
+                    : `${totalChangeCount} snapshot-ready changes`}</small>
       </div>
       <div class:git-overview-warn={!preflight?.ready || totalChangeCount > 0} class="git-overview-stat">
-        <strong>{totalChangeCount}</strong>
-        <small>{totalChangeCount === 1 ? "snapshot-ready change" : "snapshot-ready changes"}</small>
+        <strong>{conflicts.length || (preflight ? totalChangeCount : "–")}</strong>
+        <small>{conflicts.length ? (conflicts.length === 1 ? "conflict" : "conflicts") : "project changes"}</small>
       </div>
       <button type="button" class="quiet-button" disabled={busy || loading} onclick={() => void refresh()}
         >{loading ? "Refreshing…" : "Refresh"}</button>
     </section>
-    {#if recoveryUpstream}
+    {#if recoveryUpstream && preflight?.ready}
       <section class="git-recovery elevated" role="status">
         <strong>Remote history diverged after restore</strong>
         <p>
@@ -936,134 +993,185 @@ onDestroy(() => {
       </section>
     {/if}
 
-    <section class="git-block git-create-block elevated">
-      <div class="block-heading">
-        <div class="heading-left">
-          <span class="heading-icon"><FileText size={14} strokeWidth={1.8} aria-hidden="true" /></span>
-          <h3>Create snapshot</h3>
+    {#if conflicts.length}
+      <section class="git-block elevated">
+        <h3>Resolve snapshot conflicts</h3>
+        {#key status}
+          <GitConflictReview paths={conflicts} {entities} disabled={busy || loading} resolve={askResolve} />
+        {/key}
+      </section>
+    {:else if previewError}
+      <section class="git-block elevated">
+        <h3>Review project files before continuing</h3>
+        <p class="git-section-copy" role="alert">{previewError}</p>
+        <p class="git-section-copy">
+          If you resolved conflicts on disk, choose Use portable files to load the merged version. Keep local replaces
+          the files on disk with your saved project. Return to Snapshots afterward to finish the merge.
+        </p>
+        <div>
+          <button class="primary-button" disabled={busy || loading} onclick={() => void reviewPortable()}
+            >Review portable files</button>
         </div>
-        <span class="block-hint">Canonical files only</span>
-      </div>
-      <p class="git-section-copy">Choose what to preserve, add a short message, then create the snapshot.</p>
-      {#if preflight && !preflight.ready}
-        <div class="git-diagnostics" role="alert">
-          <strong>Snapshot blocked</strong>
-          <ul>
-            {#each preflight.diagnostics as diagnostic}
-              <li>{diagnostic}</li>
-            {/each}
+      </section>
+    {:else if preflight?.merge_token}
+      {@const merge = preflight}
+      <section class="git-block elevated">
+        <h3>Finish merge</h3>
+        <p class="git-section-copy">
+          Create one snapshot with both branches as parents. This includes all staged changes, including files Git
+          merged automatically.
+        </p>
+        {#if merge.diagnostics.length}
+          <div class="git-diagnostics" role="alert">{merge.diagnostics.join(" ")}</div>
+        {/if}
+        {#if merge.staged_paths.length}
+          <ul class="merge-paths">
+            {#each merge.staged_paths as path}<li>{path}</li>{/each}
           </ul>
-        </div>
-      {/if}
-      {#if changeGroups.length === 0}
-        <p class="settings-empty">Working tree has no canonical changes to commit.</p>
-      {:else}
-        <div class="git-disclosure">
+        {:else}
+          <p class="git-section-copy">The merged files match the current branch. The snapshot will record the merge.</p>
+        {/if}
+        <label class="create-input-field">
+          <span>Merge message</span>
+          <input bind:value={mergeMessage} disabled={busy} />
+        </label>
+        <div>
           <button
-            type="button"
-            class="git-disclosure-toggle"
-            aria-expanded={changesExpanded}
-            onclick={() => (changesExpanded = !changesExpanded)}>
-            <span class="git-disclosure-copy">
-              <strong>Changes</strong>
-              <small>{selectedFileCount} of {totalChangeCount} files selected</small>
-            </span>
-            <span class="git-disclosure-chevron" aria-hidden="true">
-              {#if changesExpanded}<ChevronDown size={16} strokeWidth={1.8} />{:else}<ChevronRight
-                  size={16}
-                  strokeWidth={1.8} />{/if}
-            </span>
-          </button>
-          {#if changesExpanded}
-            <div class="git-disclosure-body">
-              <div class="git-change-toolbar">
-                <small>Selection is limited to canonical project files.</small>
-                <div class="git-actions">
-                  <button type="button" class="quiet-button" onclick={selectAllGroups}>Select all</button>
-                  <button type="button" class="quiet-button" onclick={clearGroups}>Select none</button>
-                </div>
-              </div>
-              <ul class="git-change-list">
-                {#each changeGroups as group}
-                  <li class:selected={groupIsSelected(group.id)}>
-                    <label>
-                      <input
-                        type="checkbox"
-                        checked={groupIsSelected(group.id)}
-                        onchange={() => toggleGroup(group.id)} />
-                      <span>
-                        <strong>{group.title}</strong>
-                        <small>{group.subtitle}</small>
-                      </span>
-                    </label>
-                  </li>
-                {/each}
-              </ul>
-            </div>
-          {/if}
+            class="primary-button"
+            disabled={busy || loading || !mergeMessage.trim() || !!merge.diagnostics.length}
+            onclick={() => void finishMerge(merge.merge_token!)}>Finish merge and create snapshot</button>
         </div>
-        <div class="git-commit-card">
-          <button
-            type="button"
-            class="git-message-toggle"
-            aria-expanded={messageExpanded}
-            onclick={toggleMessageEditor}>
-            <span class="git-disclosure-copy">
-              <span>Snapshot message</span>
-              <strong>{commitMessageTitle || "Add a message"}</strong>
-              <small
-                >{commitMessageTitle
-                  ? commitMessageBody
-                    ? "Title and notes"
-                    : "Title only"
-                  : "A short title is required"}</small>
-            </span>
-            <span class="git-disclosure-chevron" aria-hidden="true">
-              {#if messageExpanded}<ChevronDown size={16} strokeWidth={1.8} />{:else}<ChevronRight
-                  size={16}
-                  strokeWidth={1.8} />{/if}
-            </span>
-          </button>
-          {#if messageExpanded}
-            <label class="create-input-field git-message-field" for="git-commit-message">
-              <span>Title on the first line; optional notes below</span>
-              <textarea
-                id="git-commit-message"
-                rows="4"
-                bind:value={commitMessage}
-                placeholder="Describe this snapshot"
-                disabled={busy || aiMessageBusy}></textarea>
-            </label>
-            <div class="git-message-actions">
-              <button type="button" class="quiet-button" disabled={busy || aiMessageBusy} onclick={generateMessage}
-                >Suggest message</button>
-              {#if aiEnabled && (aiMessageBusy || !commitMessage.trim())}
-                <button
-                  type="button"
-                  class="quiet-button git-ai-action"
-                  disabled={busy || (!aiMessageBusy && (!preflight?.ready || selectedPaths.length === 0))}
-                  onclick={() => void (aiMessageBusy ? cancelAiMessage() : generateAiMessage())}>
-                  {#if aiMessageBusy}<X size={14} strokeWidth={1.8} aria-hidden="true" /> Cancel AI{:else}<Sparkles
-                      size={14}
-                      strokeWidth={1.8}
-                      aria-hidden="true" /> Write with AI{/if}
-                </button>
-              {/if}
-            </div>
-          {/if}
-          <div class="git-commit-footer">
-            <span class:ready={!snapshotBlockReason} role="status">
-              {snapshotBlockReason || `${selectedFileCount} ${selectedFileCount === 1 ? "file" : "files"} ready`}
-            </span>
+      </section>
+    {:else if preflight}
+      <section class="git-block git-create-block elevated">
+        <div class="block-heading">
+          <div class="heading-left">
+            <span class="heading-icon"><FileText size={14} strokeWidth={1.8} aria-hidden="true" /></span>
+            <h3>Create snapshot</h3>
+          </div>
+          <span class="block-hint">Canonical files only</span>
+        </div>
+        <p class="git-section-copy">Choose what to preserve, add a short message, then create the snapshot.</p>
+        {#if preflight && !preflight.ready}
+          <div class="git-diagnostics" role="alert">
+            <strong>Snapshot blocked</strong>
+            <ul>
+              {#each preflight.diagnostics as diagnostic}
+                <li>{diagnostic}</li>
+              {/each}
+            </ul>
+          </div>
+        {/if}
+        {#if changeGroups.length === 0}
+          <p class="settings-empty">Working tree has no canonical changes to commit.</p>
+        {:else}
+          <div class="git-disclosure">
             <button
               type="button"
-              class="primary-button"
-              disabled={busy || Boolean(snapshotBlockReason)}
-              onclick={() => void commitSelected()}>Create snapshot</button>
+              class="git-disclosure-toggle"
+              aria-expanded={changesExpanded}
+              onclick={() => (changesExpanded = !changesExpanded)}>
+              <span class="git-disclosure-copy">
+                <strong>Changes</strong>
+                <small>{selectedFileCount} of {totalChangeCount} files selected</small>
+              </span>
+              <span class="git-disclosure-chevron" aria-hidden="true">
+                {#if changesExpanded}<ChevronDown size={16} strokeWidth={1.8} />{:else}<ChevronRight
+                    size={16}
+                    strokeWidth={1.8} />{/if}
+              </span>
+            </button>
+            {#if changesExpanded}
+              <div class="git-disclosure-body">
+                <div class="git-change-toolbar">
+                  <small>Selection is limited to canonical project files.</small>
+                  <div class="git-actions">
+                    <button type="button" class="quiet-button" onclick={selectAllGroups}>Select all</button>
+                    <button type="button" class="quiet-button" onclick={clearGroups}>Select none</button>
+                  </div>
+                </div>
+                <ul class="git-change-list">
+                  {#each changeGroups as group}
+                    <li class:selected={groupIsSelected(group.id)}>
+                      <label>
+                        <input
+                          type="checkbox"
+                          checked={groupIsSelected(group.id)}
+                          onchange={() => toggleGroup(group.id)} />
+                        <span>
+                          <strong>{group.title}</strong>
+                          <small>{group.subtitle}</small>
+                        </span>
+                      </label>
+                    </li>
+                  {/each}
+                </ul>
+              </div>
+            {/if}
           </div>
-        </div>
-      {/if}
-    </section>
+          <div class="git-commit-card">
+            <button
+              type="button"
+              class="git-message-toggle"
+              aria-expanded={messageExpanded}
+              onclick={toggleMessageEditor}>
+              <span class="git-disclosure-copy">
+                <span>Snapshot message</span>
+                <strong>{commitMessageTitle || "Add a message"}</strong>
+                <small
+                  >{commitMessageTitle
+                    ? commitMessageBody
+                      ? "Title and notes"
+                      : "Title only"
+                    : "A short title is required"}</small>
+              </span>
+              <span class="git-disclosure-chevron" aria-hidden="true">
+                {#if messageExpanded}<ChevronDown size={16} strokeWidth={1.8} />{:else}<ChevronRight
+                    size={16}
+                    strokeWidth={1.8} />{/if}
+              </span>
+            </button>
+            {#if messageExpanded}
+              <label class="create-input-field git-message-field" for="git-commit-message">
+                <span>Title on the first line; optional notes below</span>
+                <textarea
+                  id="git-commit-message"
+                  rows="4"
+                  bind:value={commitMessage}
+                  placeholder="Describe this snapshot"
+                  disabled={busy || aiMessageBusy}></textarea>
+              </label>
+              <div class="git-message-actions">
+                <button type="button" class="quiet-button" disabled={busy || aiMessageBusy} onclick={generateMessage}
+                  >Suggest message</button>
+                {#if aiEnabled && (aiMessageBusy || !commitMessage.trim())}
+                  <button
+                    type="button"
+                    class="quiet-button git-ai-action"
+                    disabled={busy || (!aiMessageBusy && (!preflight?.ready || selectedPaths.length === 0))}
+                    onclick={() => void (aiMessageBusy ? cancelAiMessage() : generateAiMessage())}>
+                    {#if aiMessageBusy}<X size={14} strokeWidth={1.8} aria-hidden="true" /> Cancel AI{:else}<Sparkles
+                        size={14}
+                        strokeWidth={1.8}
+                        aria-hidden="true" /> Write with AI{/if}
+                  </button>
+                {/if}
+              </div>
+            {/if}
+            <div class="git-commit-footer">
+              <span class:ready={!snapshotBlockReason} role="status">
+                {snapshotBlockReason || `${selectedFileCount} ${selectedFileCount === 1 ? "file" : "files"} ready`}
+              </span>
+              <button
+                type="button"
+                class="primary-button"
+                disabled={busy || Boolean(snapshotBlockReason)}
+                onclick={() => void commitSelected()}>Create snapshot</button>
+            </div>
+          </div>
+        {/if}
+      </section>
+    {/if}
 
     <section class="git-block elevated">
       <div class="block-heading">
@@ -1113,7 +1221,7 @@ onDestroy(() => {
                       class="quiet-button"
                       disabled={busy}
                       onclick={() => void selectCommit(entry.hash)}>Review changes</button>
-                    <button type="button" class="danger-button" disabled={busy} onclick={() => askReset(entry.hash)}
+                    <button type="button" class="danger-button" disabled={blocked} onclick={() => askReset(entry.hash)}
                       >Restore this snapshot…</button>
                   </div>
                 </div>
@@ -1162,7 +1270,7 @@ onDestroy(() => {
                 <strong>{snapshotChanges.length} changed {snapshotChanges.length === 1 ? "file" : "files"}</strong>
                 <span>The first change is selected automatically.</span>
               </div>
-              <button type="button" class="danger-button" disabled={busy} onclick={() => askReset(selectedCommit!)}
+              <button type="button" class="danger-button" disabled={blocked} onclick={() => askReset(selectedCommit!)}
                 >Restore this snapshot…</button>
             </div>
             {#if snapshotChanges.length === 0}
@@ -1292,7 +1400,7 @@ onDestroy(() => {
                       <button
                         type="button"
                         class="primary-button compact-button"
-                        disabled={busy || loading || !status.branch || log.length === 0}
+                        disabled={blocked || !status.branch || log.length === 0}
                         title={!status.branch
                           ? "Switch to a branch before pushing"
                           : log.length === 0
@@ -1445,7 +1553,15 @@ onDestroy(() => {
 {/if}
 
 <style>
+.merge-paths {
+  margin: 0;
+  max-height: 30vh;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  font-size: 12px;
+}
 .git-settings {
+  grid-template-columns: minmax(0, 1fr);
   display: grid;
   gap: 16px;
 }

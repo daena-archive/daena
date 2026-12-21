@@ -531,6 +531,8 @@ pub struct GitStatus {
     pub canonical_changes: Vec<String>,
     #[serde(default)]
     pub staged_canonical_changes: Vec<String>,
+    #[serde(default)]
+    pub unmerged_paths: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -554,6 +556,8 @@ pub struct GitPreflight {
     pub asset_paths: Vec<String>,
     pub staging_paths: Vec<String>,
     pub staged_paths: Vec<String>,
+    #[serde(default)]
+    pub merge_token: Option<String>,
     pub unmerged_paths: Vec<String>,
 }
 

@@ -1913,6 +1913,186 @@ fn recovery_copy_is_markdown_and_stays_outside_canonical_sources() {
 }
 
 #[test]
+fn git_conflict_review_survives_blocked_export_and_rebuilds_from_merge() {
+    for (choice, expected) in [
+        (GitConflictChoice::Current, "Current\n"),
+        (GitConflictChoice::Incoming, "Incoming\n"),
+        (GitConflictChoice::Working, "Manual edit\n"),
+    ] {
+        let root = std::env::temp_dir().join(format!("daena-git-conflict-{}", Uuid::new_v4()));
+        let mut store = ProjectStore::open_directory(&root).unwrap();
+        let git = |args: &[&str]| {
+            let output = store.run_git(args).unwrap();
+            assert!(
+                output.status.success(),
+                "{args:?}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            String::from_utf8(output.stdout).unwrap()
+        };
+        store.git_init().unwrap();
+        git(&["config", "core.autocrlf", "false"]);
+        git(&["config", "user.name", "Daena tests"]);
+        git(&["config", "user.email", "tests@daena.local"]);
+        git(&["config", "commit.gpgsign", "false"]);
+        let entity = store
+            .create_entity(CreateEntity {
+                name: "Coast".into(),
+                entity_type: None,
+            })
+            .unwrap();
+        let path = format!("entities/{}/document.md", entity.id);
+        let file = root.join(&path);
+        store
+            .save_document(SaveDocument {
+                entity_id: entity.id.clone(),
+                body: "Base\n".into(),
+                format: Some("markdown".into()),
+            })
+            .unwrap();
+        store.git_commit("First snapshot".into(), None).unwrap();
+        let branch = store.git_status().unwrap().branch.unwrap();
+        git(&["checkout", "-qb", "other-side"]);
+        // Also exercise a cleanly merged file, while keeping a separate
+        // no-diff merge case when the current branch wins.
+        if matches!(choice, GitConflictChoice::Incoming) {
+            let ignore = root.join(".gitignore");
+            let original = std::fs::read_to_string(&ignore).unwrap();
+            std::fs::write(ignore, format!("{original}\n*.scratch\n")).unwrap();
+        }
+        std::fs::write(&file, "Incoming\n").unwrap();
+        git(&["commit", "-qam", "Incoming"]);
+        git(&["checkout", "-q", &branch]);
+        store
+            .save_document(SaveDocument {
+                entity_id: entity.id.clone(),
+                body: "Current\n".into(),
+                format: Some("markdown".into()),
+            })
+            .unwrap();
+        store.git_commit("Current".into(), None).unwrap();
+        assert!(!store
+            .run_git(&["merge", "other-side"])
+            .unwrap()
+            .status
+            .success());
+        assert!(store.git_staging_preview().is_err());
+        assert!(store
+            .review_checkpoint()
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("Snapshots"));
+        assert!(store
+            .git_status()
+            .unwrap()
+            .changes
+            .contains(&format!("UU {path}")));
+        assert!(store.git_log().unwrap().len() >= 2);
+        assert_eq!(store.git_status().unwrap().unmerged_paths, [path.as_str()]);
+        assert!(store
+            .git_review_conflict("entities/../project.json")
+            .is_err());
+        assert!(store.git_review_conflict(".daena/index.sqlite").is_err());
+        let review = store.git_review_conflict(&path).unwrap();
+        assert_eq!(review.current, "Current\n");
+        assert_eq!(review.incoming, "Incoming\n");
+        assert!(review.working.contains("<<<<<<<"));
+        assert!(store
+            .git_resolve_conflict(&path, &review.token, GitConflictChoice::Working)
+            .is_err());
+        std::fs::write(&file, "Manual edit\n").unwrap();
+        assert!(store
+            .git_resolve_conflict(&path, &review.token, GitConflictChoice::Current)
+            .is_err());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "Manual edit\n");
+        let review = store.git_review_conflict(&path).unwrap();
+        store
+            .git_resolve_conflict(&path, &review.token, choice)
+            .unwrap();
+        assert!(store.git_status().unwrap().unmerged_paths.is_empty());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), expected);
+        let copies = std::fs::read_dir(root.join(".daena/conflicts"))
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        assert_eq!(
+            std::fs::read_to_string(copies.join("working")).unwrap(),
+            "Manual edit\n"
+        );
+        assert_eq!(
+            store.list_documents(entity.id.clone()).unwrap()[0].body,
+            "Current\n"
+        );
+        if !matches!(choice, GitConflictChoice::Current) {
+            assert!(store.git_preflight().is_err());
+            let review = store.review_checkpoint().unwrap();
+            store
+                .resolve_checkpoint(&review.token, CheckpointChoice::External)
+                .unwrap();
+        }
+        let preview = store.git_preflight().unwrap();
+        assert!(!preview.ready);
+        assert!(preview.diagnostics.is_empty(), "{:?}", preview.diagnostics);
+        if matches!(choice, GitConflictChoice::Incoming) {
+            assert!(preview.staged_paths.iter().any(|path| path == ".gitignore"));
+        }
+        let token = preview.merge_token.unwrap();
+        assert!(store.git_commit("Partial".into(), None).is_err());
+        assert!(store.git_finish_merge("stale", "Merge").is_err());
+        std::fs::write(root.join("notes.txt"), "private").unwrap();
+        assert!(store
+            .run_git(&["add", "notes.txt"])
+            .unwrap()
+            .status
+            .success());
+        assert!(store.git_finish_merge(&token, "Merge").is_err());
+        let blocked = store.git_preflight().unwrap();
+        assert!(blocked
+            .diagnostics
+            .iter()
+            .any(|d| d.contains("noncanonical-staged")));
+        assert!(store
+            .git_finish_merge(&blocked.merge_token.unwrap(), "Merge")
+            .is_err());
+        assert!(store
+            .run_git(&["restore", "--staged", "notes.txt"])
+            .unwrap()
+            .status
+            .success());
+        store.git_finish_merge(&token, "Merge").unwrap();
+        assert!(store.git_rev_parse("HEAD^2").unwrap().is_some());
+        let head = store.git_log().unwrap()[0].hash.clone();
+        if matches!(choice, GitConflictChoice::Incoming) {
+            assert!(store
+                .git_show_file(&head, ".gitignore")
+                .unwrap()
+                .contains("*.scratch"));
+        }
+        if !matches!(choice, GitConflictChoice::Current) {
+            assert!(store
+                .git_show_changes(&head)
+                .unwrap()
+                .iter()
+                .any(|c| c.path == path));
+            assert!(store
+                .git_show_diff(&head, &path)
+                .unwrap()
+                .contains(&format!("+{expected}")));
+        }
+        assert!(store.git_preflight().unwrap().ready);
+        drop(store);
+        std::fs::remove_dir_all(root.join(".daena")).unwrap();
+        let store = ProjectStore::open_directory(&root).unwrap();
+        assert_eq!(store.list_documents(entity.id).unwrap()[0].body, expected);
+        drop(store);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[test]
 fn git_preflight_lists_only_canonical_paths_and_rejects_staged_unrelated_files() {
     let root = std::env::temp_dir().join(format!("daena-git-preview-{}", Uuid::new_v4()));
     let store = ProjectStore::open_directory(&root).unwrap();

@@ -353,6 +353,11 @@ asks both editor groups and native views to finish pending edits. It allows
 revision-checked saves to SQLite while portable export is blocked. An
 unconfirmed save or a new draft stops the operation.
 
+If Git reports unresolved project paths, [resolve the conflicts in
+Snapshots](../git/GIT_INTEGRATION.md#45-resolving-conflicts) or Git first.
+This prevents importing conflict markers as prose or overwriting a file
+being merged. Staging a resolution leaves the live project unchanged.
+
 The review compares the local snapshot with disk, including added and
 missing paths. Small text files show side-by-side content. Attachments and
 larger files show sizes and hashes. Cancel leaves the saved local drafts

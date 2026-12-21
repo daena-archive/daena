@@ -323,13 +323,14 @@ opens the matching release page for manual download.
 Git is an optional, user-controlled snapshot tool around portable files. The
 Rust core flushes committed runtime changes, validates the resulting portable
 checkpoint, rejects unresolved conflicts, and presents exact staging paths
-before a commit. The Settings → Git surface supports selective portable
-commits, history browsing, read-only snapshot previews, explicit hard reset,
+before a commit. Project Center → Snapshots supports selective
+commits, explicit file choices in an existing Git merge, history browsing,
+read-only snapshot previews, explicit hard reset,
 remotes, and lease-protected remote recovery. `.daena/` and SQLite files are
 never staged by built-in Git helpers. Git subprocesses spawn headlessly (no
 console window on Windows) and off the app’s main thread, and background
 status refreshes may serve a cached absent-repository answer; the
-Settings → Git surface re-probes repository detection whenever it opens. See
+Snapshots surface re-probes repository detection whenever it opens. See
 [`GIT_INTEGRATION.md`](./git/GIT_INTEGRATION.md) for the binding contracts.
 
 Maps are normal shared entities, not a parallel identity table. Provider source

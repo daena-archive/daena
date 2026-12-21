@@ -32,6 +32,7 @@ import type {
   ExternalImporterDescriptor,
   FieldValue,
   GitChange,
+  GitConflictReview,
   GitLogEntry,
   GitPreflight,
   GitRemote,
@@ -220,6 +221,10 @@ export const project = {
     invoke<string>("project_save_recovery_copy", { entityId, body }),
   gitStatus: (reprobe = false) => invoke<GitStatus>("project_git_status", { reprobe }),
   gitPreflight: () => invoke<GitPreflight>("project_git_preflight"),
+  gitReviewConflict: (path: string) => invoke<GitConflictReview>("project_git_review_conflict", { path }),
+  gitResolveConflict: (path: string, token: string, choice: "current" | "incoming" | "working") =>
+    invoke<void>("project_git_resolve_conflict", { path, token, choice }),
+  gitFinishMerge: (token: string, message: string) => invoke<GitStatus>("project_git_finish_merge", { token, message }),
   gitStagingPreview: () => invoke<GitPreflight>("project_git_staging_preview"),
   gitInit: () => invoke<GitStatus>("project_git_init"),
   gitLog: () => invoke<GitLogEntry[]>("project_git_log"),

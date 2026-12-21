@@ -171,6 +171,42 @@ pub(super) async fn project_git_status(
     .await
 }
 
+// Conflict review must be available when the checkout itself blocks export.
+#[tauri::command]
+pub(super) async fn project_git_review_conflict(
+    state: tauri::State<'_, SharedCore>,
+    path: String,
+) -> Result<daena_core::GitConflictReview, String> {
+    with_read_project(state, move |project| project.git_review_conflict(&path)).await
+}
+
+#[tauri::command]
+pub(super) async fn project_git_resolve_conflict(
+    state: tauri::State<'_, SharedCore>,
+    path: String,
+    token: String,
+    choice: daena_core::GitConflictChoice,
+) -> Result<(), String> {
+    with_core(state, move |core| {
+        core.project_mut(trusted_shell())?
+            .git_resolve_conflict(&path, &token, choice)
+    })
+    .await
+}
+
+#[tauri::command]
+pub(super) async fn project_git_finish_merge(
+    state: tauri::State<'_, SharedCore>,
+    token: String,
+    message: String,
+) -> Result<GitStatus, String> {
+    with_core(state, move |core| {
+        core.project(trusted_shell())?
+            .git_finish_merge(&token, &message)
+    })
+    .await
+}
+
 #[tauri::command]
 pub(super) async fn project_git_preflight(
     state: tauri::State<'_, SharedCore>,

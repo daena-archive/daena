@@ -910,6 +910,13 @@ export interface GitStatus {
   changes: string[];
   canonical_changes: string[];
   staged_canonical_changes: string[];
+  unmerged_paths: string[];
+}
+export interface GitConflictReview {
+  token: string;
+  current: string;
+  incoming: string;
+  working: string;
 }
 export interface GitPreflight {
   ready: boolean;
@@ -918,6 +925,7 @@ export interface GitPreflight {
   asset_paths: string[];
   staging_paths: string[];
   staged_paths: string[];
+  merge_token: string | null;
   unmerged_paths: string[];
 }
 export interface GitLogEntry {

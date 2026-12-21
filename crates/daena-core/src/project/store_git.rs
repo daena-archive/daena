@@ -1,6 +1,16 @@
 // Built-in Git operations over portable files.
 use super::*;
 
+impl GitPreflight {
+    fn block_reason(&self) -> String {
+        if self.merge_token.is_some() && self.diagnostics.is_empty() {
+            "Finish the pending merge first.".into()
+        } else {
+            self.diagnostics.join("; ")
+        }
+    }
+}
+
 impl ProjectStore {
     pub fn git_commit(
         &self,
@@ -23,7 +33,7 @@ impl ProjectStore {
         if !preflight.ready {
             return Err(CoreError::Conflict(format!(
                 "cannot commit while canonical diagnostics remain: {}",
-                preflight.diagnostics.join("; ")
+                preflight.block_reason()
             )));
         }
         if preflight.staging_paths.is_empty() {
@@ -61,8 +71,8 @@ impl ProjectStore {
         // cannot accidentally include canonical paths staged before the UI
         // preview. `git reset` without a worktree target preserves all edits.
         let mut reset_args = vec![
+            "--literal-pathspecs".to_string(),
             "reset".to_string(),
-            "--mixed".to_string(),
             "HEAD".to_string(),
             "--".to_string(),
         ];
@@ -75,7 +85,12 @@ impl ProjectStore {
             ));
         }
 
-        let mut add_args = vec!["add".to_string(), "--all".to_string(), "--".to_string()];
+        let mut add_args = vec![
+            "--literal-pathspecs".to_string(),
+            "add".to_string(),
+            "--all".to_string(),
+            "--".to_string(),
+        ];
         add_args.extend(selected);
         let add_args = add_args.iter().map(String::as_str).collect::<Vec<_>>();
         let add = self.run_git(&add_args)?;
@@ -84,10 +99,20 @@ impl ProjectStore {
                 String::from_utf8_lossy(&add.stderr).trim().into(),
             ));
         }
-        let commit = self.run_git(&["commit", "-m", message.trim()])?;
+        self.commit_index(message.trim())
+    }
+
+    pub(super) fn commit_index(&self, message: &str) -> Result<GitStatus, CoreError> {
+        let commit = self.run_git(&["commit", "-m", message])?;
         if !commit.status.success() {
             return Err(CoreError::Git(
-                String::from_utf8_lossy(&commit.stderr).trim().into(),
+                String::from_utf8_lossy(if commit.stderr.is_empty() {
+                    &commit.stdout
+                } else {
+                    &commit.stderr
+                })
+                .trim()
+                .into(),
             ));
         }
         self.git_status()
@@ -140,8 +165,7 @@ impl ProjectStore {
     }
 
     pub fn git_preflight_after_checkpoint(&self) -> Result<GitPreflight, CoreError> {
-        let status = self.git_status()?;
-        if !status.repository {
+        if !self.git_repository_is_project_root_cached(false)? {
             return Ok(GitPreflight {
                 ready: false,
                 diagnostics: vec!["project is not a git repository".into()],
@@ -149,53 +173,23 @@ impl ProjectStore {
                 asset_paths: Vec::new(),
                 staging_paths: Vec::new(),
                 staged_paths: Vec::new(),
+                merge_token: None,
                 unmerged_paths: Vec::new(),
             });
         }
 
+        let merge_token = self.git_merge_token()?;
         let entries = self.git_status_entries()?;
-        let mut diagnostics = Vec::new();
-        let unmerged_paths = entries
+        let unmerged_paths = Self::unmerged_paths(&entries);
+        let mut diagnostics = unmerged_paths
             .iter()
-            .filter(|(index_status, worktree_status, _)| {
-                matches!(
-                    (*index_status, *worktree_status),
-                    (b'D' | b'U', b'D') | (b'A' | b'D' | b'U', b'U') | (b'U' | b'A', b'A')
-                )
-            })
-            .map(|(_, _, path)| path.clone())
+            .map(|path| format!("git.unmerged: {path}"))
             .collect::<Vec<_>>();
-        if !unmerged_paths.is_empty() {
-            diagnostics.extend(
-                unmerged_paths
-                    .iter()
-                    .map(|path| format!("git.unmerged: {path}")),
-            );
-        }
-
-        let report = if unmerged_paths.is_empty() {
-            ExternalChangeReport {
-                changed: false,
-                paths: Vec::new(),
-                diagnostics: Vec::new(),
-            }
-        } else {
-            ExternalChangeReport {
-                changed: false,
-                paths: unmerged_paths.clone(),
-                diagnostics: Vec::new(),
-            }
-        };
-        diagnostics.extend(report.diagnostics);
         let sync = self.sync_summary()?;
         if sync.state != "clean" {
             diagnostics.push(format!("index.state: {}", sync.state));
         }
 
-        // The flush may have created or replaced portable paths. Re-read Git
-        // state before constructing the staging preview so queued exports are
-        // visible to the caller.
-        let entries = self.git_status_entries()?;
         let staged_paths = self.git_staged_paths()?;
 
         let noncanonical_staged = staged_paths
@@ -230,8 +224,23 @@ impl ProjectStore {
         let staging_paths = canonical_paths.clone();
         canonical_paths.shrink_to_fit();
 
+        // A merge must preserve the complete reviewed index, including the
+        // auto-merged files. Never run selective reset/add against that index.
+        if merge_token.is_some() && self.git_merge_token()? != merge_token {
+            return Err(CoreError::Conflict(
+                "The merge changed. Refresh Snapshots.".into(),
+            ));
+        }
+        if merge_token.is_some()
+            && entries
+                .iter()
+                .any(|(_, worktree, path)| *worktree != b' ' && Self::is_canonical_git_path(path))
+        {
+            diagnostics.push("Stage any remaining project changes in Git, then refresh.".into());
+        }
         Ok(GitPreflight {
-            ready: diagnostics.is_empty(),
+            ready: diagnostics.is_empty() && merge_token.is_none(),
+            merge_token,
             diagnostics,
             canonical_paths,
             asset_paths,
@@ -433,7 +442,7 @@ impl ProjectStore {
         if !preflight.ready {
             return Err(CoreError::Conflict(format!(
                 "cannot reset while canonical diagnostics remain: {}",
-                preflight.diagnostics.join("; ")
+                preflight.block_reason()
             )));
         }
         let hash = hash.trim();
@@ -478,7 +487,7 @@ impl ProjectStore {
         if !preflight.ready {
             return Err(CoreError::Conflict(format!(
                 "cannot restore upstream while canonical diagnostics remain: {}",
-                preflight.diagnostics.join("; ")
+                preflight.block_reason()
             )));
         }
         let upstream = self
@@ -524,6 +533,7 @@ impl ProjectStore {
         }
         let output = self.run_git(&[
             "diff-tree",
+            "--diff-merges=first-parent",
             "--root",
             "--no-commit-id",
             "--name-status",
@@ -576,6 +586,7 @@ impl ProjectStore {
         }
         let output = self.run_git(&[
             "diff-tree",
+            "--diff-merges=first-parent",
             "--root",
             "-p",
             "--no-commit-id",
@@ -672,7 +683,7 @@ impl ProjectStore {
     }
 
     pub(crate) fn git_staged_paths(&self) -> Result<Vec<String>, CoreError> {
-        let output = self.run_git(&["diff", "--cached", "--name-only", "-z"])?;
+        let output = self.run_git(&["diff", "--cached", "--no-renames", "--name-only", "-z"])?;
         if !output.status.success() {
             return Err(CoreError::Git(
                 String::from_utf8_lossy(&output.stderr).trim().to_string(),
@@ -700,6 +711,19 @@ impl ProjectStore {
     /// until the snapshots UI re-probes.
     pub fn git_status(&self) -> Result<GitStatus, CoreError> {
         self.git_status_with_probe(false)
+    }
+
+    fn unmerged_paths(entries: &[(u8, u8, String)]) -> Vec<String> {
+        entries
+            .iter()
+            .filter(|(x, y, _)| {
+                matches!(
+                    (*x, *y),
+                    (b'U', _) | (_, b'U') | (b'A', b'A') | (b'D', b'D')
+                )
+            })
+            .map(|(_, _, path)| path.clone())
+            .collect()
     }
 
     pub(crate) fn git_status_entries(&self) -> Result<Vec<(u8, u8, String)>, CoreError> {
@@ -769,6 +793,7 @@ impl ProjectStore {
             changes,
             canonical_changes,
             staged_canonical_changes,
+            unmerged_paths: Self::unmerged_paths(&entries),
         })
     }
 
@@ -785,7 +810,7 @@ impl ProjectStore {
         if !preflight.ready {
             return Err(CoreError::Conflict(format!(
                 "cannot squash while canonical diagnostics remain: {}",
-                preflight.diagnostics.join("; ")
+                preflight.block_reason()
             )));
         }
         if !preflight.staging_paths.is_empty() {

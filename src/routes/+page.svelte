@@ -3088,6 +3088,7 @@ function inactiveGitStatus(): GitStatus {
     changes: [],
     canonical_changes: [],
     staged_canonical_changes: [],
+    unmerged_paths: [],
   };
 }
 
@@ -3225,13 +3226,16 @@ function statusCenterItems(): StatusCenterItem[] {
           },
   );
 
+  const conflicts = gitStatus?.unmerged_paths.length ?? 0;
   items.push({
     id: "snapshot",
-    label: gitStatus?.repository ? "Snapshots ready" : "Snapshots not configured",
-    detail: gitStatus?.repository
-      ? `${gitStatus.canonical_changes.length} project change${gitStatus.canonical_changes.length === 1 ? "" : "s"} since the last Snapshot.`
-      : "Set up project history when you are ready to preserve milestones.",
-    tone: gitStatus?.canonical_changes.length ? "warning" : "neutral",
+    label: conflicts ? "Snapshot conflicts" : gitStatus?.repository ? "Snapshots ready" : "Snapshots not configured",
+    detail: conflicts
+      ? `${conflicts} unresolved Git conflict${conflicts === 1 ? "" : "s"}. Review them in Snapshots.`
+      : gitStatus?.repository
+        ? `${gitStatus.canonical_changes.length} project change${gitStatus.canonical_changes.length === 1 ? "" : "s"} since the last Snapshot.`
+        : "Set up project history when you are ready to preserve milestones.",
+    tone: conflicts || gitStatus?.canonical_changes.length ? "warning" : "neutral",
     actionLabel: "Open Snapshots",
     onAction: () => openStatusDestination("snapshots"),
   });
@@ -6054,6 +6058,7 @@ function locationActions(loc: LocationStore) {
       seedExample,
       rebuildSearchIndex,
       importPortableCheckpoint,
+      flushSnapshotDrafts: () => locations.flushDrafts(),
       createPortableBackup,
       exportMarkdownProject,
       createRecoveryBackup,

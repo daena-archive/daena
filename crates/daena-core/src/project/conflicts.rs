@@ -196,6 +196,19 @@ impl ProjectStore {
 
     pub fn review_checkpoint(&self) -> Result<CheckpointReview, CoreError> {
         let root = self.project_root()?;
+        // A conflicted Markdown file can parse as a valid document. Never
+        // import its markers or overwrite work in progress via Keep local.
+        if root.join(".git").try_exists()?
+            && self
+                .git_status_reprobe()?
+                .unmerged_paths
+                .iter()
+                .any(|path| Self::is_canonical_git_path(path))
+        {
+            return Err(CoreError::Conflict(
+                "Resolve the project file conflicts in Snapshots or Git before reviewing portable files.".into(),
+            ));
+        }
         let batch = crate::sync::SyncExporter::begin(root, &Uuid::new_v4().to_string())?;
         let stage = batch.staging_root();
         let generation = self.content_generation()?;

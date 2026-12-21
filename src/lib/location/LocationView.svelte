@@ -338,6 +338,7 @@ interface Props {
     seedExample: () => Promise<void>;
     rebuildSearchIndex: () => Promise<void>;
     importPortableCheckpoint: () => Promise<void>;
+    flushSnapshotDrafts: () => Promise<boolean>;
     createPortableBackup: () => Promise<string>;
     exportMarkdownProject: () => Promise<void>;
     createRecoveryBackup: () => Promise<string>;
@@ -779,6 +780,7 @@ function observePanel(panel: HTMLElement) {
       }}
       diagnostics={projectDiagnostics}
       snapshotChangeCount={gitStatus?.canonical_changes.length ?? 0}
+      snapshotConflictCount={gitStatus?.unmerged_paths.length ?? 0}
       snapshotRepository={gitStatus?.repository ?? false}
       snapshotBranch={gitStatus?.branch ?? null}
       {archivedCount}
@@ -876,7 +878,8 @@ function observePanel(panel: HTMLElement) {
           aiInstruction={instructionFor(aiPromptTemplates, "git-message")}
           onError={(message) => (error = message)}
           onStatusChange={(status) => (gitStatus = status)}
-          beforeWrite={loc.flushAutoSave} />
+          onReviewPortable={administration.importPortableCheckpoint}
+          beforeWrite={administration.flushSnapshotDrafts} />
       {/snippet}
     </ProjectCenter>
   {:else if !ready}

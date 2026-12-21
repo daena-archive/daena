@@ -42,6 +42,8 @@ mod conflicts;
 pub use conflicts::{CheckpointChoice, CheckpointReview};
 mod fields;
 mod fs_util;
+mod git_conflicts;
+pub use git_conflicts::{GitConflictChoice, GitConflictReview};
 mod markdown;
 mod model;
 mod module_records;

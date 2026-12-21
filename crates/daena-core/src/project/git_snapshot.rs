@@ -159,6 +159,42 @@ fn invalid() -> CoreError {
     CoreError::Git("This snapshot contains an invalid or unsupported Git entry.".into())
 }
 
+fn relief_png(bytes: &[u8], job: &SnapshotRead<'_>) -> Result<Vec<u8>, CoreError> {
+    use daena_atlas::style::{hypsometric, load_style, RELIEF_STYLE_ID};
+    use daena_physical::engine::{
+        decode_source_with_progress, PRODUCT_VIEW_HEIGHT, PRODUCT_VIEW_WIDTH,
+    };
+
+    let mut progress = daena_physical::CancellationProgress {
+        cancelled: job.cancelled,
+        on_progress: &|_, _, _| {},
+    };
+    let source = decode_source_with_progress(bytes, &mut progress)
+        .map_err(|error| CoreError::Validation(error.to_string()))?;
+    let heights = source
+        .reference_elevation_view(&progress)
+        .map_err(|error| CoreError::Validation(error.to_string()))?;
+    let (style, _) = load_style(RELIEF_STYLE_ID).map_err(|_| invalid())?;
+    let mut rgb = Vec::with_capacity(heights.len() * 3);
+    // SVG and PNG are north-up, the physical product grid starts in the south.
+    for line in heights.chunks_exact(PRODUCT_VIEW_WIDTH as usize).rev() {
+        job.check()?;
+        for &height in line {
+            rgb.extend(hypsometric(&style, height, 0));
+        }
+    }
+    let mut bytes = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut bytes, PRODUCT_VIEW_WIDTH, PRODUCT_VIEW_HEIGHT);
+        encoder.set_color(png::ColorType::Rgb);
+        encoder
+            .write_header()
+            .and_then(|mut writer| writer.write_image_data(&rgb))
+            .map_err(|_| invalid())?;
+    }
+    Ok(bytes)
+}
+
 pub(super) fn full_oid(hash: &str) -> Result<(), CoreError> {
     if !matches!(hash.len(), 40 | 64) || !hash.bytes().all(|c| c.is_ascii_hexdigit()) {
         return Err(CoreError::Validation(
@@ -207,10 +243,10 @@ impl BlobReader {
 }
 
 impl ProjectStore {
-    fn read_snapshot_blobs(
+    fn read_snapshot_blobs<T>(
         &self,
-        read: impl FnOnce(&mut BlobReader) -> Result<(), CoreError>,
-    ) -> Result<(), CoreError> {
+        read: impl FnOnce(&mut BlobReader) -> Result<T, CoreError>,
+    ) -> Result<T, CoreError> {
         let mut batch = git_command(&["cat-file", "--batch"])
             .env("GIT_NO_LAZY_FETCH", "1")
             .env("GIT_NO_REPLACE_OBJECTS", "1")
@@ -229,11 +265,103 @@ impl ProjectStore {
             let _ = batch.kill();
         }
         let status = batch.wait()?;
-        result?;
+        let value = result?;
         if !status.success() {
             return Err(invalid());
         }
-        Ok(())
+        Ok(value)
+    }
+
+    /// Load one map asset omitted from the initial preview budget. Resolve
+    /// both the owning manifest and the bytes in the same immutable tree.
+    /// No caller-supplied path or raw physical source crosses the boundary.
+    pub fn git_snapshot_map_asset(
+        &self,
+        hash: &str,
+        map_id: &str,
+        asset_id: &str,
+        job: &SnapshotRead<'_>,
+    ) -> Result<String, CoreError> {
+        use crate::maps;
+        job.check()?;
+        full_oid(hash)?;
+        let id = Uuid::parse_str(map_id).map_err(|_| invalid())?;
+        if !self.git_repository_is_project_root_cached(false)? {
+            return Err(invalid());
+        }
+        let manifest = format!("entities/{id}/assets.json");
+        let tree = self.run_git(&[
+            "--no-replace-objects",
+            "ls-tree",
+            "-r",
+            "-z",
+            hash,
+            "--",
+            &manifest,
+            "assets/",
+        ])?;
+        if !tree.status.success() {
+            return Err(invalid());
+        }
+        let (mime, bytes) = self.read_snapshot_blobs(|batch| {
+            let mut read = |path: &str, limit: u64| {
+                job.check()?;
+                let oid = tree
+                    .stdout
+                    .split(|&b| b == 0)
+                    .find_map(|record| {
+                        let (header, name) = std::str::from_utf8(record).ok()?.split_once('\t')?;
+                        (name == path)
+                            .then_some(header)?
+                            .strip_prefix("100644 blob ")
+                    })
+                    .ok_or_else(invalid)?;
+                full_oid(oid)?;
+                let size = batch
+                    .size(oid)?
+                    .filter(|n| *n <= limit)
+                    .ok_or_else(invalid)?;
+                let mut bytes = Vec::with_capacity(size as usize);
+                copy_file(&mut batch.output, &mut bytes, size, job)?;
+                batch.end()?;
+                Ok::<_, CoreError>(bytes)
+            };
+            let file: crate::storage::AssetsFile =
+                serde_json::from_slice(&read(&manifest, 64 * 1024 * 1024)?)
+                    .map_err(|_| invalid())?;
+            let asset = file
+                .assets
+                .into_iter()
+                .find(|a| a.id == asset_id && a.namespace == maps::MAP_NAMESPACE)
+                .ok_or_else(invalid)?;
+            if !Self::is_asset_git_path(&asset.path) {
+                return Err(invalid());
+            }
+            let limit = match asset.mime_type.as_str() {
+                maps::PHYSICAL_MIME => maps::PHYSICAL_MAX_SOURCE_BYTES,
+                maps::VECTOR_MIME => maps::VECTOR_MAX_BYTES,
+                "image/png" | "image/jpeg" | "image/svg+xml" => maps::IMAGE_MAX_ENCODED_BYTES,
+                _ => return Err(invalid()),
+            };
+            let bytes = read(&asset.path, limit as u64)?;
+            if asset.size != bytes.len() as i64
+                || asset.content_hash != format!("sha256:{:x}", Sha256::digest(&bytes))
+            {
+                return Err(invalid());
+            }
+            Ok((asset.mime_type, bytes))
+        })?;
+        job.check()?;
+        let (mime, bytes) = match mime.as_str() {
+            maps::VECTOR_MIME => return String::from_utf8(bytes).map_err(|_| invalid()),
+            maps::PHYSICAL_MIME => ("image/png", relief_png(&bytes, job)?),
+            mime => {
+                maps::validate_image_source(&bytes, mime)?;
+                (mime, bytes)
+            }
+        };
+        job.check()?;
+        Ok(format!("data:{mime};base64,{}", STANDARD.encode(bytes)))
     }
 
     pub(super) fn name_snapshot_changes(

@@ -865,6 +865,7 @@ pub fn run() {
             project_git_init,
             project_git_log,
             project_git_open_snapshot,
+            project_git_snapshot_map_asset,
             project_git_inspect_snapshot,
             project_git_cancel_snapshot,
             project_git_commit,

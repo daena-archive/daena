@@ -354,6 +354,28 @@ pub(super) async fn project_git_open_snapshot(
 }
 
 #[tauri::command]
+pub(super) async fn project_git_snapshot_map_asset(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, SharedCore>,
+    plugins: tauri::State<'_, SharedPluginHost>,
+    project_id: String,
+    request_id: String,
+    hash: String,
+    map_id: String,
+    asset_id: String,
+) -> Result<String, String> {
+    with_snapshot_read(
+        app,
+        state,
+        plugins,
+        project_id,
+        request_id,
+        move |project, job| project.git_snapshot_map_asset(&hash, &map_id, &asset_id, job),
+    )
+    .await
+}
+
+#[tauri::command]
 pub(super) async fn project_git_inspect_snapshot(
     app: tauri::AppHandle,
     state: tauri::State<'_, SharedCore>,

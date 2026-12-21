@@ -2930,6 +2930,7 @@ onDestroy(() => {
 }
 .primary-button,
 .quiet-button,
+:global(.snapshot-reader .quiet-button),
 .danger-button {
   border: 0;
   border-radius: 8px;
@@ -2966,7 +2967,8 @@ onDestroy(() => {
   outline: 3px solid rgba(180, 119, 63, 0.32);
   outline-offset: 2px;
 }
-.quiet-button {
+.quiet-button,
+:global(.snapshot-reader .quiet-button) {
   border: 1px solid var(--theme-warning-border, #ded8cd);
   background: var(--surface);
   color: var(--ink-soft);
@@ -2978,18 +2980,21 @@ onDestroy(() => {
     color 0.16s ease,
     transform 0.16s ease;
 }
-.quiet-button:hover {
+.quiet-button:hover,
+:global(.snapshot-reader .quiet-button:enabled:hover) {
   border-color: var(--theme-warning-border, #cbbda9);
   background: var(--theme-warning-bg, #f7f3eb);
   color: var(--ink);
   box-shadow: 0 3px 8px rgba(48, 45, 38, 0.08);
   transform: translateY(-1px);
 }
-.quiet-button:active {
+.quiet-button:active,
+:global(.snapshot-reader .quiet-button:enabled:active) {
   box-shadow: 0 1px 2px rgba(48, 45, 38, 0.05);
   transform: translateY(1px);
 }
-.quiet-button:focus-visible {
+.quiet-button:focus-visible,
+:global(.snapshot-reader .quiet-button:focus-visible) {
   outline: 3px solid rgba(180, 119, 63, 0.24);
   outline-offset: 2px;
 }
@@ -3000,6 +3005,7 @@ onDestroy(() => {
 }
 .primary-button:disabled,
 .quiet-button:disabled,
+:global(.snapshot-reader .quiet-button:disabled),
 .danger-button:disabled {
   opacity: 0.55;
   cursor: default;

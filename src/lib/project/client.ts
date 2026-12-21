@@ -234,6 +234,8 @@ export const project = {
   gitLog: (anchor?: string, offset = 0) => invoke<GitLogEntry[]>("project_git_log", { anchor: anchor ?? null, offset }),
   gitOpenSnapshot: (hash: string, projectId: string, requestId: string) =>
     invoke<GitSnapshot>("project_git_open_snapshot", { hash, projectId, requestId }),
+  gitSnapshotMapAsset: (hash: string, projectId: string, requestId: string, mapId: string, assetId: string) =>
+    invoke<string>("project_git_snapshot_map_asset", { hash, projectId, requestId, mapId, assetId }),
   gitInspectSnapshot: (projectId: string, requestId: string, hash: string | null, paths: string[]) =>
     invoke<string[]>("project_git_inspect_snapshot", { projectId, requestId, hash, paths }),
   gitCancelSnapshot: (requestId: string) => invoke<void>("project_git_cancel_snapshot", { requestId }),

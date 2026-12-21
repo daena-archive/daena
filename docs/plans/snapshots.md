@@ -134,8 +134,13 @@ cannot open as a project, explain why and retain safe change review.
   cancellation, project switching and restart. Verify a locked reader,
   a live project and an unmarked folder survive cleanup of an abandoned
   extraction.
-- Exercise a saved map image and vector geometry, including zoom and
-  layer visibility. Retain a record fallback for unsupported formats.
+- Exercise the [map reader](../git/GIT_INTEGRATION.md#65-open-read-only)
+  with vector drawings, image backgrounds, raster layers, a multi-frame
+  canvas and a physical world with saved drawings. Check zoom, layer
+  visibility, frame navigation and keyboard focus. Change the working
+  assets and verify that delayed reads still use the selected commit.
+  Switch entries during a terrain read and check cancellation. Preserve
+  access to stored data for missing assets and unsupported formats.
   Run the dedicated large-tree check with
   `rtk cargo test -p daena-core --locked --offline git_snapshot_large_tree -- --ignored`.
   It reads 1,000 entries and their documents and checks recovery from the

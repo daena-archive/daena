@@ -1,7 +1,9 @@
 <script lang="ts">
 import SnapshotMap from "./SnapshotMap.svelte";
+import SnapshotCanvas from "./SnapshotCanvas.svelte";
+import type { ReadMapAsset } from "./snapshot-map";
 import { onMount, tick } from "svelte";
-import { BookOpen, LockKeyhole, Search } from "@lucide/svelte";
+import { ArrowLeft, BookOpen, LockKeyhole, Search } from "@lucide/svelte";
 import { project, type GitLogEntry, type GitSnapshot } from "$lib/project/client";
 import { friendly, snapshotDateLabel } from "./snapshot-helpers";
 
@@ -23,11 +25,14 @@ let result = $state.raw<GitSnapshot | null>(null);
 let error = $state("");
 let query = $state("");
 let selected = $state("");
+let parentCanvas = $state("");
 const data = $derived(result?.snapshot);
 const entries = $derived([...(data?.entities ?? [])].sort((a, b) => a.name.localeCompare(b.name)));
 const byId = $derived(new Map(entries.map((item) => [item.id, item])));
 const documents = $derived(new Map(data?.documents.map((doc) => [doc.entity_id, doc.body])));
 const current = $derived(byId.get(selected));
+const isMap = $derived(current?.entity_type === "daena.maps:world-map");
+const isCanvas = $derived(current?.entity_type === "daena.maps:canvas");
 const term = $derived(query.trim().toLocaleLowerCase());
 const matches = $derived(
   entries.filter(
@@ -62,7 +67,20 @@ function documentParts(body: string) {
   return parts;
 }
 
-async function navigate(id: string) {
+const readMapAsset: ReadMapAsset = async (mapId, assetId, signal) => {
+  signal.throwIfAborted();
+  const requestId = crypto.randomUUID();
+  const cancel = () => void project.gitCancelSnapshot(requestId).catch(() => {});
+  signal.addEventListener("abort", cancel);
+  try {
+    return await project.gitSnapshotMapAsset(entry.hash, projectId, requestId, mapId, assetId);
+  } finally {
+    signal.removeEventListener("abort", cancel);
+  }
+};
+
+async function navigate(id: string, fromCanvas = "") {
+  parentCanvas = fromCanvas;
   selected = id;
   await tick();
   if (!content) return;
@@ -93,6 +111,7 @@ onMount(() => {
 </script>
 
 <dialog
+  class="snapshot-reader"
   bind:this={dialog}
   aria-labelledby="reader-title"
   oncancel={(event) => {
@@ -105,7 +124,7 @@ onMount(() => {
       <h2 id="reader-title">{entry.subject || "Untitled snapshot"}</h2>
       <small>{snapshotDateLabel(entry.date)} · {entry.author}</small>
     </div>
-    <button class="quiet-button" onclick={close}>Return to live project</button>
+    <button class="quiet-button" onclick={close}><ArrowLeft size={15} />Return to live project</button>
   </header>
   {#if error}
     <div role="alert" class="notice">
@@ -136,11 +155,26 @@ onMount(() => {
       </aside>
       <article bind:this={content} tabindex="-1">
         {#if current}
-          <span class="eyebrow">{current.entity_type ?? "Entry"}{current.deleted ? " · Archived" : ""}</span>
+          <span class="eyebrow"
+            >{isMap ? "Map" : isCanvas ? "Map canvas" : (current.entity_type ?? "Entry")}{current.deleted
+              ? " · Archived"
+              : ""}</span>
           <h2>{current.name}</h2>
-          {#if current.entity_type === "daena.maps:world-map"}
+          {#if parentCanvas}
+            <button class="quiet-button back" onclick={() => void navigate(parentCanvas)}
+              ><ArrowLeft size={14} />Back to {byId.get(parentCanvas)?.name}</button>
+          {/if}
+          {#if isMap || isCanvas}
             {#key selected}
-              <SnapshotMap {result} {fields} {files} />
+              {#if isMap}
+                <SnapshotMap {result} id={selected} read={readMapAsset} />
+              {:else}
+                <SnapshotCanvas
+                  {result}
+                  read={readMapAsset}
+                  layout={fields.find((f) => f.namespace === "maps" && f.key === "canvasLayout")?.value}
+                  open={(id) => void navigate(id, selected)} />
+              {/if}
             {/key}
           {/if}
           {#if documents.has(selected)}
@@ -151,14 +185,24 @@ onMount(() => {
                   >{:else}{part.label}{/if}{/each}
             </div>
           {/if}
-          {#if fields.length}
-            <h3>Fields</h3>
+          {#snippet fieldList(items: typeof fields)}
             <dl>
-              {#each fields as field}
+              {#each items as field}
                 <dt>{field.namespace} · {field.key}</dt>
                 <dd>{typeof field.value === "string" ? field.value : JSON.stringify(field.value, null, 2)}</dd>
               {/each}
             </dl>
+          {/snippet}
+          {@const stored = fields.filter((f) => (isMap || isCanvas) && f.namespace === "maps")}
+          {@const other = fields.filter((f) => !stored.includes(f))}
+          {#if other.length}
+            <h3>Fields</h3>
+            {@render fieldList(other)}
+          {/if}
+          {#if stored.length}
+            {#key selected}
+              <details class="stored"><summary>View stored data</summary>{@render fieldList(stored)}</details>
+            {/key}
           {/if}
           {#if links.length}
             <h3>Relationships</h3>
@@ -250,6 +294,23 @@ header {
 header > button {
   flex-shrink: 0;
 }
+dialog :global(.quiet-button) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  font-family: inherit;
+  font-weight: 600;
+  min-height: var(--control-min-height, 34px);
+  overflow-wrap: anywhere;
+}
+.back {
+  margin-bottom: 12px;
+}
+dialog :global(button:focus-visible) {
+  outline: 3px solid var(--focus-ring, var(--accent-dark));
+  outline-offset: 2px;
+}
 header h2 {
   margin: 4px 0;
   font-size: 18px;
@@ -315,6 +376,7 @@ nav button {
   border: none;
   background: none;
   color: inherit;
+  font-family: inherit;
   border-radius: 6px;
   font-size: 13px;
   cursor: pointer;
@@ -386,6 +448,9 @@ img {
 }
 summary {
   cursor: pointer;
+}
+.stored {
+  margin-top: 16px;
 }
 @media (max-width: 680px) {
   header {

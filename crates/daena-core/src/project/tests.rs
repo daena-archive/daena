@@ -2136,6 +2136,20 @@ fn git_snapshot_inspection_uses_exact_selection_and_historical_map_assets() {
             None,
         )
         .unwrap();
+    let chart = store.import_image_map(
+        "Chart".into(),
+        br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 320"><rect width="640" height="320"/></svg>"#.to_vec(),
+        "image/svg+xml".into(),
+        "chart.svg".into(),
+        None,
+    ).unwrap();
+    let board = store.save_map_canvas(serde_json::from_value(serde_json::json!({
+        "canvasId": Uuid::new_v4(), "name": "Atlas", "expectedRevision": null, "newMaps": [],
+        "layout": { "schemaVersion": 1, "frames": [
+            {"id": Uuid::new_v4(), "mapId": chart.entity.id, "x": -320, "y": 8, "width": 320, "height": 160},
+            {"id": Uuid::new_v4(), "mapId": map.entity.id, "x": 0, "y": 8, "width": 240, "height": 160}
+        ] }
+    })).unwrap(), None).unwrap();
     let save = |body: String| {
         store
             .save_document(SaveDocument {
@@ -2209,10 +2223,115 @@ fn git_snapshot_inspection_uses_exact_selection_and_historical_map_assets() {
         .any(|e| e.name == "Harbor" && !e.deleted));
     assert!(past.images[&map.preview.path].starts_with("data:image/png;base64,"));
     assert!(past.maps[&map.source.id].contains("FeatureCollection"));
+    let layout = past
+        .snapshot
+        .fields
+        .iter()
+        .find(|f| f.entity_id == board.entity_id && f.key == "canvasLayout")
+        .unwrap();
+    assert_eq!(layout.value["frames"][0]["mapId"], chart.entity.id);
+    assert_eq!(layout.value["frames"][1]["mapId"], map.entity.id);
+    assert!(reader
+        .git_snapshot_map_asset(&hash, &chart.entity.id, &chart.preview.id, &job)
+        .unwrap()
+        .starts_with("data:image/svg+xml;base64,"));
+    let read = |id: &str| reader.git_snapshot_map_asset(&hash, &map.entity.id, id, &job);
+    assert_eq!(
+        read(&map.preview.id).unwrap(),
+        past.images[&map.preview.path]
+    );
+    assert_eq!(read(&map.source.id).unwrap(), past.maps[&map.source.id]);
+    assert!(reader
+        .git_snapshot_map_asset(&hash, &town.id, &map.source.id, &job)
+        .is_err());
     assert!(reader
         .update_entity(coast.id, Some("Rejected".into()), None)
         .is_err());
     assert_eq!(std::fs::read_dir(cache.path()).unwrap().count(), 0);
+}
+
+#[test]
+fn git_snapshot_physical_relief_uses_only_the_pinned_source() {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    use daena_physical::engine;
+    let temp = tempfile::tempdir().unwrap();
+    let store = ProjectStore::open_directory(temp.path()).unwrap();
+    store.git_init().unwrap();
+    for (key, value) in [
+        ("user.name", "Test"),
+        ("user.email", "test@daena.local"),
+        ("commit.gpgsign", "false"),
+    ] {
+        assert!(store
+            .run_git(&["config", key, value])
+            .unwrap()
+            .status
+            .success());
+    }
+    let settings = engine::Settings::from_parts(
+        831_429,
+        engine::WorldPreset::Earthlike,
+        32,
+        daena_physical::DEFAULT_RADIUS_METRES,
+        290_000,
+        daena_physical::planetary::PlanetaryConfiguration::earth_like(),
+    );
+    let products = engine::generate(settings, &mut daena_physical::NoopProgress).unwrap();
+    let world = store
+        .accept_physical_map(
+            "Saved world".into(),
+            products.source().to_vec(),
+            products.generation().unwrap().clone(),
+            None,
+        )
+        .unwrap();
+    store.git_commit("World".into(), None).unwrap();
+    let hash = store.git_log().unwrap()[0].hash.clone();
+    let cache = tempfile::tempdir().unwrap();
+    let job = SnapshotRead {
+        cache: cache.path(),
+        scopes: &crate::RecordScopes::default(),
+        cancelled: &std::sync::atomic::AtomicBool::new(false),
+    };
+    let reader = ProjectStore::open_read_only(temp.path()).unwrap();
+    let past = reader.git_open_snapshot(&hash, &job).unwrap();
+    let map = past
+        .snapshot
+        .fields
+        .iter()
+        .find(|f| f.key == "map")
+        .unwrap();
+    assert!(past
+        .maps
+        .contains_key(map.value["authoredSourceAssetId"].as_str().unwrap()));
+    assert!(!past.images.contains_key(&world.source.path));
+    std::fs::write(temp.path().join(&world.source.path), b"changed").unwrap();
+    let read = |commit: &str| {
+        reader.git_snapshot_map_asset(commit, &world.entity.id, &world.source.id, &job)
+    };
+    assert!(read("HEAD").is_err());
+    let image = read(&hash).unwrap();
+    let bytes = STANDARD
+        .decode(image.strip_prefix("data:image/png;base64,").unwrap())
+        .unwrap();
+    let mut png = png::Decoder::new(std::io::Cursor::new(bytes))
+        .read_info()
+        .unwrap();
+    let mut rgb = vec![0; png.output_buffer_size()];
+    let frame = png.next_frame(&mut rgb).unwrap();
+    assert_eq!(
+        (frame.width, frame.height),
+        (engine::PRODUCT_VIEW_WIDTH, engine::PRODUCT_VIEW_HEIGHT)
+    );
+    assert!(rgb.chunks_exact(3).any(|pixel| pixel[2] > pixel[0]));
+    assert!(rgb.chunks_exact(3).any(|pixel| pixel[0] > pixel[2]));
+    job.cancelled
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    assert!(read(&hash).is_err());
+    assert_eq!(
+        std::fs::read(temp.path().join(&world.source.path)).unwrap(),
+        b"changed"
+    );
 }
 
 #[test]

@@ -57,11 +57,33 @@ await build({
   resolve: { alias: { $lib: resolve(root, "src/lib") } },
   build: {
     outDir,
-    lib: { entry: resolve(root, "scripts/git-settings-entry.ts"), formats: ["es"], fileName: () => "panel.js" },
+    lib: {
+      entry: resolve(root, "scripts/git-settings-entry.ts"),
+      formats: ["es"],
+      fileName: () => "panel.js",
+      cssFileName: "panel",
+    },
   },
 });
 const window = new Window();
 const { document } = window;
+const styles = document.createElement("style");
+styles.textContent = await readFile(resolve(outDir, "panel.css"), "utf8");
+document.head.append(styles);
+function checkReaderButtons() {
+  const buttons = document.querySelectorAll("dialog .quiet-button");
+  assert.ok(buttons.length >= 4);
+  for (const button of buttons) {
+    const style = window.getComputedStyle(button);
+    assert.equal(style.display, "inline-flex", button.textContent);
+    assert.equal(style.borderRadius, "8px", button.textContent);
+    assert.equal(style.cursor, button.disabled ? "default" : "pointer", button.textContent);
+  }
+  const zoom = document.querySelector("dialog button[aria-label='Zoom in']");
+  zoom.focus();
+  assert.ok(document.activeElement === zoom);
+  assert.match(styles.textContent, /\.snapshot-reader \.quiet-button:focus-visible/);
+}
 Object.assign(globalThis, { window, document });
 for (const key of Object.getOwnPropertyNames(window)) {
   if (!(key in globalThis)) Object.defineProperty(globalThis, key, { configurable: true, get: () => window[key] });
@@ -177,6 +199,19 @@ let rejectSubset = true;
 let loadingRequest;
 let cancelled;
 let lateRead;
+let lateTerrain;
+const mapReads = [];
+const png =
+  "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M/wHwAF/gL+Xw5jlQAAAABJRU5ErkJggg==";
+const mapAsset = (entity_id, id) => ({
+  entity_id,
+  id,
+  namespace: "maps",
+  path: "assets/maps/" + id,
+  filename: id,
+  size: 1,
+});
+const mapField = (entity_id, key, value) => ({ entity_id, namespace: "maps", key, value });
 Object.assign(project, {
   gitStatus: async () => ({ repository: enabled, unmerged_paths: [], branch: "main" }),
   gitInit: async () => {
@@ -210,6 +245,11 @@ Object.assign(project, {
     return [];
   },
   gitCancelSnapshot: async (id) => (cancelled = id),
+  gitSnapshotMapAsset: async (hash, root, request, map, asset) => {
+    mapReads.push({ hash, root, request, map, asset });
+    if (asset === "terrain") return lateTerrain ?? png;
+    throw new Error("Unavailable source");
+  },
   gitOpenSnapshot: async (hash, root, requestId) => {
     assert.equal(root, "/history");
     if (lateRead) {
@@ -223,11 +263,75 @@ Object.assign(project, {
       snapshot: {
         entities: [
           { id: "coast", name: "Original coast", entity_type: "daena.maps:world-map" },
+          { id: "board", name: "Island board", entity_type: "daena.maps:canvas" },
+          { id: "island", name: "Island drawing", entity_type: "daena.maps:world-map" },
+          { id: "planet", name: "Earlier Earth", entity_type: "daena.maps:world-map" },
+          { id: "broken", name: "Older world", entity_type: "daena.maps:world-map" },
           { id: "town", name: "Old town" },
         ],
         documents: [{ entity_id: "coast", body: "<img src=x> Tide pools and [[]](town)" }],
         fields: [
           { entity_id: "town", key: "Harbor", namespace: "town", value: "North" },
+          mapField("board", "canvasLayout", {
+            schemaVersion: 1,
+            frames: [
+              { id: "frame1", mapId: "island", x: -320, y: 40, width: 320, height: 200 },
+              { id: "frame2", mapId: "coast", x: 0, y: 40, width: 320, height: 200 },
+              { id: "frame3", mapId: "lost", x: 0, y: 240, width: 320, height: 200 },
+            ],
+          }),
+          mapField("island", "map", {
+            schemaVersion: 1,
+            provider: { id: "daena-openlayers" },
+            sourceAssetId: "island-source",
+            coordinateSpace: {
+              kind: "world",
+              origin: "bottom-left",
+              units: { id: "unit", label: "Units" },
+              extent: [0, 0, 100, 50],
+            },
+          }),
+          mapField("island", "layers", {
+            layers: [
+              {
+                id: "paint",
+                kind: "raster",
+                name: "Paint",
+                defaultVisible: true,
+                rasterAssetId: "painted",
+                opacity: 0.7,
+                order: 0,
+              },
+              {
+                id: "cities",
+                kind: "vector",
+                name: "Cities",
+                defaultVisible: true,
+                style: { fill: "#128044" },
+                order: 1,
+              },
+            ],
+          }),
+          mapField("planet", "map", {
+            schemaVersion: 1,
+            provider: { id: "daena-physical" },
+            sourceAssetId: "terrain",
+            authoredSourceAssetId: "overlay",
+          }),
+          mapField("planet", "layers", {
+            layers: [
+              { id: "ocean", kind: "vector", name: "Ocean" },
+              { id: "currents", kind: "vector", name: "Currents", defaultVisible: false },
+              { id: "humidity", kind: "vector", name: "Humidity", defaultVisible: false },
+              { id: "ports", kind: "vector", name: "Ports" },
+            ],
+          }),
+          mapField("broken", "map", {
+            schemaVersion: 1,
+            provider: { id: "daena-physical" },
+            sourceAssetId: "missing",
+            authoredSourceAssetId: "gone",
+          }),
           {
             entity_id: "coast",
             namespace: "maps",
@@ -236,6 +340,7 @@ Object.assign(project, {
               schemaVersion: 1,
               provider: { id: "daena-openlayers" },
               sourceAssetId: "source",
+              backgrounds: [{ assetId: "photo", visible: true, opacity: 0.8, extent: [10, 5, 90, 45] }],
               coordinateSpace: { kind: "image", origin: "top-left", units: "pixels", extent: [0, 0, 100, 50] },
             },
           },
@@ -247,11 +352,56 @@ Object.assign(project, {
           },
         ],
         relationships: [{ source_id: "town", target_id: "coast", relationship_type: "near" }],
-        assets: [],
+        assets: [
+          mapAsset("coast", "photo"),
+          mapAsset("coast", "source"),
+          mapAsset("island", "island-source"),
+          mapAsset("island", "painted"),
+          mapAsset("planet", "terrain"),
+          mapAsset("planet", "overlay"),
+          mapAsset("broken", "missing"),
+        ],
         module_records: [],
       },
-      images: {},
+      images: { "assets/maps/photo": png, "assets/maps/painted": png },
       maps: {
+        "island-source": JSON.stringify({
+          type: "FeatureCollection",
+          features: [
+            {
+              id: "cape",
+              geometry: {
+                type: "Polygon",
+                coordinates: [
+                  [
+                    [0, 0],
+                    [100, 0],
+                    [50, 50],
+                    [0, 0],
+                  ],
+                ],
+              },
+              properties: { daena: { layerId: "base" } },
+            },
+            {
+              id: "town",
+              geometry: { type: "Point", coordinates: [50, 12] },
+              properties: {
+                daena: { name: "Town", layerId: "cities", style: { stroke: "url(https://example.invalid/paint)" } },
+              },
+            },
+          ],
+        }),
+        overlay: JSON.stringify({
+          type: "FeatureCollection",
+          features: [
+            {
+              id: "dock",
+              geometry: { type: "Point", coordinates: [-90, 45] },
+              properties: { daena: { name: "Dock", layerId: "ports" } },
+            },
+          ],
+        }),
         source: JSON.stringify({
           type: "FeatureCollection",
           features: [
@@ -330,7 +480,14 @@ assert.match(document.querySelector("dialog").textContent, /Historic world/);
 await typeIn("dialog input", "pools");
 assert.equal(document.querySelectorAll("dialog nav button").length, 2);
 await click("Original coast");
-assert.equal(document.querySelector("dialog img"), null);
+checkReaderButtons();
+assert.equal(document.querySelector("dialog .prose img"), null);
+assert.equal(document.querySelector("dialog svg image").getAttribute("href"), png);
+assert.equal(document.querySelector("dialog svg image").getAttribute("x"), "100");
+assert.equal(document.querySelector("dialog svg image").getAttribute("height"), "400");
+assert.equal(document.querySelector("dialog .stored").open, false);
+assert.equal(document.querySelector("dialog .stored summary").textContent, "View stored data");
+assert.match(document.querySelector("dialog .stored").textContent, /sourceAssetId/);
 assert.equal(document.querySelector("dialog svg circle[cx='500']").getAttribute("cy"), "120");
 document.querySelector("dialog button[aria-label='Zoom in']").click();
 await settle();
@@ -340,6 +497,60 @@ await settle();
 assert.equal(document.querySelector("dialog svg circle[cx='500']"), null);
 assert.match(document.querySelector("dialog article").textContent, /Tide pools/);
 await click("Old town");
+assert.match(document.querySelector("dialog article").textContent, /North/);
+await typeIn("dialog input", "");
+await click("Island board");
+checkReaderButtons();
+const frames = document.querySelectorAll("dialog button.frame");
+assert.equal(frames.length, 3);
+assert.equal(frames[0].style.left, "0%");
+assert.equal(frames[1].style.left, "50%");
+assert.equal(frames[2].disabled, true);
+assert.equal(frames[0].querySelector("svg image").getAttribute("href"), png);
+assert.ok(frames[0].querySelector("svg path"));
+assert.ok(frames[1].querySelector("svg circle"));
+frames[0].click();
+await settle();
+const town = document.querySelector("dialog svg circle[cx='500']");
+assert.equal(town.getAttribute("cy"), "380");
+assert.equal(town.parentElement.getAttribute("fill"), "#128044");
+assert.doesNotMatch(town.parentElement.getAttribute("stroke"), /url/);
+assert.equal(document.querySelector("dialog svg text").textContent, "Town");
+await click("Back to Island board");
+assert.equal(document.querySelectorAll("dialog button.frame").length, 3);
+assert.equal(mapReads.length, 0);
+await click("Earlier Earth");
+assert.equal(mapReads.length, 1);
+assert.deepEqual(mapReads[0], {
+  hash: history[50].hash,
+  root: "/history",
+  request: mapReads[0].request,
+  map: "planet",
+  asset: "terrain",
+});
+assert.equal(document.querySelector("dialog svg image").getAttribute("href"), png);
+assert.equal(document.querySelector("dialog svg circle[cx='250']").getAttribute("cy"), "125");
+assert.deepEqual(
+  [...document.querySelectorAll("dialog .toolbar label")].map((label) => label.textContent.trim()),
+  ["Ports"],
+);
+assert.match(document.querySelector("dialog .stored").textContent, /Currents/);
+assert.equal(window.getComputedStyle(document.querySelector("dialog .toolbar label")).borderRadius, "8px");
+document.querySelector("dialog .toolbar input").click();
+await settle();
+assert.ok(!document.querySelector("dialog article svg circle"));
+assert.ok(document.querySelector("dialog svg image"));
+await click("Older world");
+assert.match(document.querySelector("dialog article").textContent, /Terrain is unavailable/);
+assert.equal(document.querySelector("dialog svg image"), null);
+let finishTerrain;
+lateTerrain = new Promise((resolve) => (finishTerrain = resolve));
+await click("Earlier Earth");
+await click("Old town");
+assert.equal(cancelled, mapReads.at(-1).request);
+finishTerrain(png);
+await settle();
+assert.equal(document.querySelector("dialog article svg"), null);
 assert.match(document.querySelector("dialog article").textContent, /North/);
 await click("Return to live project");
 assert.equal(document.querySelector(".history-search").value, "flood");

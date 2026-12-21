@@ -411,13 +411,28 @@ project. For a partial or incompatible snapshot, use **Review changes**
 to inspect the available differences.
 
 Documents display Markdown as text with internal entry links. Module
-records display as data. For supported authored maps, zoom, scroll and
-toggle layers against the saved image and geometry. This simplified
-preview uses the reader’s own styling. Unsupported maps remain available
-as fields and attachments. PNG, JPEG, WebP and map geometry previews
-share a 16 MiB source budget per snapshot. Other attachments retain their
-names, sizes and hashes. The reader accepts regular non-executable project
-files with at most 64 MiB of non-asset content in total.
+records display as data. Choose a [map](../maps/MAPS.md#product-model) to
+zoom, scroll and toggle its saved layers. Changes to the view last only
+while reading that entry. **View stored data** reveals the map fields.
+**Review changes** continues to show file differences.
+
+- Authored maps show saved drawings, labels, visible image backgrounds
+  and raster layers. Map images can include validated passive SVG.
+- A [canvas](../maps/MAPS.md#map-canvases) shows the saved frame positions
+  and sizes. Select a frame or its name to inspect the full map and use
+  the back button to return to the board. Each frame previews up to 500
+  features. A partial preview can still open as an individual map.
+- A [physical world](../maps/MAPS.md#physical-worlds) shows a north-up
+  relief image of the accepted terrain with its saved drawings. The reader
+  omits simulation controls and derived overlays such as winds and rivers.
+
+The reader accepts regular non-executable files with up to 64 MiB of
+non-asset content. Initial PNG, JPEG, WebP and geometry previews share a
+16 MiB source budget. When needed, the reader loads individual map assets
+from the same commit, checking ownership, size and content hash. A board
+loads up to 64 MiB of additional sources across its thumbnails. Missing
+or unsupported previews leave the stored fields and attachment details
+available. The reader never substitutes live assets.
 
 ---
 
@@ -588,6 +603,7 @@ must match.
 | `git_log_page(anchor, offset)` | Read up to 50 entries from a pinned history | Full IDs, parents, title, date and author |
 | `git_inspect_snapshot` | Check a selected subset, an expanded history row or the proposed push tip | Selected paths against HEAD or a full commit ID |
 | `git_open_snapshot` | Validate a separate portable tree and return read-only data | Full commit ID and active project identity |
+| `git_snapshot_map_asset` | Read one saved drawing or image, or render terrain as PNG | Same commit and project, owning map ID and asset ID |
 | `git_cancel_snapshot(requestId)` | Stop one extraction, destination check or backup | Leaves other requests running |
 | `git_review_conflict(path)` / `git_resolve_conflict(path, token, choice)` | Compare, preserve and stage one reviewed file | Independent of checkpoint export |
 | `git_finish_merge(token, message)` | Recheck checkpoint, merge and staging state before committing | No selective restaging |

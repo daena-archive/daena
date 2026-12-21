@@ -6,6 +6,7 @@ const catalogs: Record<DisplayLanguage, Readonly<Record<string, string>>> = { en
 export type UiMessageKey = keyof typeof japanese;
 
 export function uiMessage(language: DisplayLanguage, source: string, context?: string): string {
+  if (typeof source !== "string") return "";
   const catalog = catalogs[language];
   if (context) {
     const key = `${context}.${source}`;

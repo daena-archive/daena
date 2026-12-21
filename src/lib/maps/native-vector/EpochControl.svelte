@@ -1,4 +1,5 @@
 <script lang="ts">
+import { displayLanguage } from "$lib/i18n";
 import { ui } from "$lib/i18n/ui";
 import { RotateCcw } from "@lucide/svelte";
 import { EPOCH_MAX, EPOCH_MIN, EPOCH_STEP, clampEpoch, parseEpochYears } from "./epoch-utils";
@@ -22,8 +23,8 @@ const label = $derived(
   year === 0
     ? $ui("Reference epoch")
     : year < 0
-      ? $ui(Math.abs(year) === 1 ? "{0} year before epoch" : "{0} years before epoch", Math.abs(year).toLocaleString("en-US"))
-      : $ui(Math.abs(year) === 1 ? "{0} year after epoch" : "{0} years after epoch", Math.abs(year).toLocaleString("en-US")),
+      ? $ui(Math.abs(year) === 1 ? "{0} year before epoch" : "{0} years before epoch", Math.abs(year).toLocaleString($displayLanguage))
+      : $ui(Math.abs(year) === 1 ? "{0} year after epoch" : "{0} years after epoch", Math.abs(year).toLocaleString($displayLanguage)),
 );
 
 function commit(next: number) {

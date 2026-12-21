@@ -7,8 +7,78 @@ import { parse } from "svelte/compiler";
 const root = fileURLToPath(new URL("../", import.meta.url));
 const copy = JSON.parse(readFileSync(join(root, "src/lib/i18n/ui-ja.json"), "utf8"));
 const messages = [];
-const attrs = /^(?:title|placeholder|alt|aria-label|aria-description|description|subtitle|hint|label|message|caption|tooltip|heading|[\w]+(?:Label|Placeholder|Message|Description|Hint))$/;
+const attrs = /^(?:title|placeholder|alt|aria-label|aria-description|aria-roledescription|aria-valuetext|description|subtitle|hint|label|message|caption|tooltip|heading|emptyText|confirmText|cancelText|helpText|[\w]+(?:Label|Placeholder|Message|Description|Hint))$/;
+const allowEmptyPluralSuffix = new Set(["s", "es", "y", "ies"]);
 const hasWords = (value) => /[a-zA-Z]{2}/.test(value);
+
+function decodeSingleQuoted(literal) {
+  return literal.slice(1, -1).replace(/\\(['\\nrt])/g, (_, ch) => {
+    if (ch === "n") return "\n";
+    if (ch === "r") return "\r";
+    if (ch === "t") return "\t";
+    return ch;
+  });
+}
+
+function readBalancedArgs(src, openIndex) {
+  let depth = 0;
+  let quote = null;
+  for (let i = openIndex; i < src.length; i++) {
+    const ch = src[i];
+    if (quote) {
+      if (ch === "\\") i++;
+      else if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") quote = ch;
+    else if (ch === "(") depth++;
+    else if (ch === ")") {
+      depth--;
+      if (depth === 0) return src.slice(openIndex + 1, i);
+    }
+  }
+  return "";
+}
+
+function firstArgStringLiterals(args) {
+  const literals = [];
+  let depth = 0;
+  let quote = null;
+  let firstArg = args;
+  for (let i = 0; i < args.length; i++) {
+    const ch = args[i];
+    if (quote) {
+      if (ch === "\\") i++;
+      else if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") quote = ch;
+    else if (ch === "(" || ch === "[" || ch === "{") depth++;
+    else if (ch === ")" || ch === "]" || ch === "}") depth--;
+    else if (ch === "," && depth === 0) {
+      firstArg = args.slice(0, i);
+      break;
+    }
+  }
+  const trimmed = firstArg.trim();
+  const singleLiteral = /^("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')$/.exec(trimmed);
+  if (singleLiteral) {
+    literals.push(singleLiteral[1][0] === '"' ? JSON.parse(singleLiteral[1]) : decodeSingleQuoted(singleLiteral[1]));
+    return literals;
+  }
+  if (trimmed.includes("?") && trimmed.includes(":")) {
+    for (const match of trimmed.matchAll(/[?:]\s*("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')/g)) {
+      const token = match[1];
+      literals.push(token[0] === '"' ? JSON.parse(token) : decodeSingleQuoted(token));
+    }
+  }
+  return literals;
+}
+
+function hasValidTranslation(value, source) {
+  if (typeof value !== "string") return false;
+  return allowEmptyPluralSuffix.has(source) ? true : value.trim().length > 0;
+}
 
 function checkMarkup(node, file) {
   if (!node || typeof node !== "object") return;
@@ -43,9 +113,13 @@ function checkDirectory(dir) {
       const src = readFileSync(path, "utf8");
       const file = relative(root, path);
       if (path.endsWith(".svelte")) checkMarkup(parse(src, { modern: true }).fragment, file);
-      for (const match of src.matchAll(/(?:\$ui|localizeUi|\$pluginText|translatePluginText|formatText)\(\s*("(?:\\.|[^"\\])*")/g)) {
-        const source = JSON.parse(match[1]);
-        if (!Object.hasOwn(copy, source)) messages.push([file, "missing translation", source]);
+      for (const match of src.matchAll(/(?:\$ui|localizeUi|\$pluginText|translatePluginText|formatText)\(/g)) {
+        const args = readBalancedArgs(src, match.index + match[0].length - 1);
+        for (const source of firstArgStringLiterals(args)) {
+          if (!Object.hasOwn(copy, source) || !hasValidTranslation(copy[source], source)) {
+            messages.push([file, "missing translation", source]);
+          }
+        }
       }
     }
   }
@@ -59,9 +133,16 @@ for (const dir of readdirSync(join(root, "packages/modules"), { withFileTypes: t
   if (!files.includes("manifest.json")) continue;
   const manifest = JSON.parse(readFileSync(join(root, "packages/modules", dir.name, "manifest.json"), "utf8"));
   const labels = [manifest.name, ...manifest.commands.map(command => command.title)];
-  for (const view of manifest.views) labels.push(view.title);
-  for (const template of manifest.templates) labels.push(template.name, template.description);
-  for (const schema of manifest.schemas) {
+  for (const view of manifest.views ?? []) {
+    labels.push(view.title);
+    for (const component of view.components ?? []) {
+      labels.push(component.label, component.title, component.placeholder, component.description, component.emptyText);
+    }
+  }
+  for (const template of manifest.templates ?? []) labels.push(template.name, template.description);
+  for (const theme of manifest.themes ?? []) labels.push(theme.name);
+  for (const importer of manifest.importers ?? []) labels.push(importer.name, importer.description);
+  for (const schema of manifest.schemas ?? []) {
     for (const type of schema.entityTypes) labels.push(type.name);
     for (const field of schema.fields) {
       labels.push(field.timeline?.label, field.timeline?.group);

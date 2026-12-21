@@ -1,7 +1,22 @@
+import { get } from "svelte/store";
+import { displayLanguage } from "$lib/i18n";
+import { localizeUi } from "$lib/i18n/ui";
 import type { StagedObject } from "$lib/project/client";
 
+const COUNT_TEMPLATES: Record<string, [string, string]> = {
+  attachment: ["{0} attachment", "{0} attachments"],
+  field: ["{0} field", "{0} fields"],
+  relationship: ["{0} relationship", "{0} relationships"],
+  "unsupported item": ["{0} unsupported item", "{0} unsupported items"],
+  "missing reference": ["{0} missing reference", "{0} missing references"],
+  "acknowledged warning": ["{0} acknowledged warning", "{0} acknowledged warnings"],
+};
+
 export function importCount(count: number, label: string): string {
-  return count.toLocaleString() + " " + label + (count === 1 ? "" : "s");
+  const formatted = count.toLocaleString(get(displayLanguage));
+  const pair = Object.hasOwn(COUNT_TEMPLATES, label) ? COUNT_TEMPLATES[label] : null;
+  if (pair) return localizeUi(count === 1 ? pair[0] : pair[1], formatted);
+  return formatted + " " + label + (count === 1 ? "" : "s");
 }
 
 export function displayError(cause: unknown): string {

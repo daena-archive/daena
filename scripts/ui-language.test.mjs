@@ -66,7 +66,11 @@ setPackageLocalizations([]);
 assert.equal(get(manifestText)(notes.id, "field", "color", "Color"), "Color", "uninstalled plugin");
 assert.equal(profileComponentCopy("dnd", "attribute-strength", "Strength"), "筋力");
 assert.equal(profileComponentCopy("dnd", "attribute-strength", "Renamed"), "Renamed");
+const { presetCopy } = await import("../src/lib/i18n/profile-copy.ts");
+assert.equal(presetCopy("scifi", "name", "Sci-Fi"), "SF");
+assert.equal(profileComponentCopy("scifi", "resource-population", "Population"), "人口");
 assert.equal(formatUi("ja", "Close {0}", "$& {0}"), "$& {0}を閉じる");
+assert.equal(formatUi("ja", undefined), "");
 
 assert.equal(loreTypeLabel(japanese.loreTypes, "daena.lore:person", "Person"), "人物");
 assert.equal(loreTypeLabel(japanese.loreTypes, "other:person", "Person"), "Person");
@@ -105,7 +109,13 @@ assert.equal(
   "アップデートがあります（0.2.0、プレビュー版）",
 );
 
-const { formatNativeError, nativeErrorText } = await import("../src/lib/i18n/native-errors.ts");
+const { compileNativeCatalog, formatNativeError, nativeErrorText } = await import("../src/lib/i18n/native-errors.ts");
+const reorderedCatalog = compileNativeCatalog({
+  "Second {1} before {0}": "{0} の後に {1}",
+  "Only second {1} here": "2番目は {1}",
+});
+assert.equal(reorderedCatalog("Second beta before alpha"), "alpha の後に beta");
+assert.equal(reorderedCatalog("Only second gamma here"), "2番目は gamma");
 const { friendlyError, rawErrorMessage } = await import("../src/lib/shell/errors.ts");
 const codedPath = "/projects/あお {0}/project.json [project.name] name cannot be empty";
 assert.equal(
@@ -181,6 +191,10 @@ assert.equal(linguistics("Clear search"), translatePluginText("Clear search"));
 assert.equal(
   translatePluginText("Displayed on the {calendar} calendar", { calendar: "Haru {1}" }),
   "表示する暦：Haru {1}",
+);
+assert.equal(
+  translatePluginText("Hello {toString} {constructor}", {}),
+  "Hello {toString} {constructor}",
 );
 window.__DAENA_DISPLAY_LANGUAGE__ = "en";
 window.dispatchEvent(new Event("daena:language"));

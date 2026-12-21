@@ -159,11 +159,32 @@ pub(crate) fn build_macos_menu(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
 }
 
 #[cfg(target_os = "macos")]
+static LAST_MENU_CATALOG: std::sync::Mutex<
+    Option<Option<std::collections::BTreeMap<String, String>>>,
+> = std::sync::Mutex::new(None);
+
+#[cfg(target_os = "macos")]
 pub(crate) fn sync_language(
     app: &AppHandle,
     catalog: Option<&std::collections::HashMap<String, String>>,
 ) -> tauri::Result<()> {
+    let snapshot: Option<std::collections::BTreeMap<String, String>> = catalog.map(|items| {
+        items
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect()
+    });
+    if LAST_MENU_CATALOG
+        .lock()
+        .ok()
+        .is_some_and(|guard| guard.as_ref() == Some(&snapshot))
+    {
+        return Ok(());
+    }
     app.set_menu(localized_menu(app, catalog)?)?;
+    if let Ok(mut guard) = LAST_MENU_CATALOG.lock() {
+        *guard = Some(snapshot);
+    }
     Ok(())
 }
 

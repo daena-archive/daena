@@ -4,32 +4,38 @@ import japanese from "./native-errors.ja.json" with { type: "json" };
 
 // CoreError and Tauri return display strings. Match only complete messages that Daena
 // owns. Values captured from a path, revision, OS error, or provider stay opaque.
-function compileNativeCatalog(literals: Readonly<Record<string, string>>) {
+export function compileNativeCatalog(literals: Readonly<Record<string, string>>) {
   const templates = Object.entries(literals)
-    .filter(([source]) => source.includes("{0}"))
+    .filter(([source]) => /\{\d+\}/.test(source))
     .map(([source, translation]) => ({
       parts: source.split(/\{\d+\}/),
+      order: [...source.matchAll(/\{(\d+)\}/g)].map((match) => Number(match[1])),
       translation,
     }))
     .sort((a, b) => b.parts.join("").length - a.parts.join("").length);
 
   return function translateMessage(message: string): string | undefined {
     if (Object.hasOwn(literals, message)) return literals[message];
-    for (const { parts, translation } of templates) {
+    for (const { parts, order, translation } of templates) {
       const last = parts.length - 1;
       if (!message.startsWith(parts[0]) || !message.endsWith(parts[last])) continue;
       // Walk literal separators once. Captured paths and diagnostics may be long
       // and can contain repeated punctuation, so avoid regex backtracking.
       let start = parts[0].length;
-      const values: string[] = [];
+      const valuesByIndex: Record<number, string> = {};
+      let capturedCount = 0;
       for (let i = 1; i <= last; i++) {
         const end = i === last ? message.length - parts[i].length : message.indexOf(parts[i], start + 1);
         if (end <= start) break;
-        values.push(message.slice(start, end));
+        valuesByIndex[order[i - 1]] = message.slice(start, end);
+        capturedCount += 1;
         start = end + parts[i].length;
       }
-      if (values.length === last) {
-        return translation.replace(/\{(\d+)\}/g, (_, i: string) => values[Number(i)]);
+      if (capturedCount === order.length) {
+        return translation.replace(/\{(\d+)\}/g, (token, i: string) => {
+          const index = Number(i);
+          return Object.hasOwn(valuesByIndex, index) ? valuesByIndex[index] : token;
+        });
       }
     }
   };

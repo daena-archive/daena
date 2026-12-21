@@ -2295,7 +2295,7 @@ function removeCustomTemplate(id: string) {
           <AlertTriangle size={13} strokeWidth={1.8} aria-hidden="true" />
           <strong>{$ui("Preview failed")}</strong>
           <span>{$nativeErrorText(previewError)}</span>
-        {:else if message.startsWith("Could")}
+        {:else if message && messageIsError}
           <span class="save-message error" role="alert">{$nativeErrorText(message)}</span>
         {:else if fieldFormDirty}
           <strong>{$ui("Unsaved field edits")}</strong>

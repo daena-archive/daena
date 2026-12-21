@@ -379,6 +379,16 @@ fn plugin_language_script() -> String {
     )
 }
 
+fn valid_language_tag(tag: &str) -> bool {
+    let mut parts = tag.split('-');
+    let first = parts.next().unwrap_or_default();
+    (2..=3).contains(&first.len())
+        && first.bytes().all(|b| b.is_ascii_alphabetic())
+        && parts.all(|part| {
+            (1..=8).contains(&part.len()) && part.bytes().all(|b| b.is_ascii_alphanumeric())
+        })
+}
+
 #[tauri::command]
 fn plugin_language_sync(
     app: tauri::AppHandle,
@@ -392,28 +402,62 @@ fn plugin_language_sync(
     if webview.label() != "main" {
         return Err("only the main window may change the display language".into());
     }
-    #[cfg(target_os = "macos")]
-    app_menu::sync_language(&app, menu.as_ref()).map_err(|e| e.to_string())?;
-    let previous = {
-        let mut titles = PLUGIN_TITLES.lock().map_err(|_| "language lock poisoned".to_string())?;
-        std::mem::replace(&mut *titles, window_titles.clone())
-    };
-    for (id, localized) in window_titles {
-        if let Some(window) = app.get_webview_window(&plugin_window_label(&id)) {
-            let current = window.title().map_err(|error| error.to_string())?;
-            if current == localized.source || previous.get(&id).is_some_and(|old| old.title == current) {
-                window.set_title(&localized.title).map_err(|error| error.to_string())?;
-            }
-        }
+    if !valid_language_tag(&language) {
+        return Err("invalid display language".into());
     }
-    *PLUGIN_LANGUAGE.lock().map_err(|_| "language lock poisoned".to_string())? = language;
+    *PLUGIN_LANGUAGE
+        .lock()
+        .map_err(|_| "language lock poisoned".to_string())? = language;
     let script = plugin_language_script();
     for (label, webview) in app.webviews() {
         if label.starts_with("plugin:") {
             let _ = webview.eval(&script);
         }
     }
-    Ok(())
+    let mut errors: Vec<String> = Vec::new();
+    #[cfg(target_os = "macos")]
+    if let Err(error) = app_menu::sync_language(&app, menu.as_ref()) {
+        errors.push(error.to_string());
+    }
+    let previous = {
+        let mut titles = PLUGIN_TITLES
+            .lock()
+            .map_err(|_| "language lock poisoned".to_string())?;
+        std::mem::replace(&mut *titles, window_titles.clone())
+    };
+    for (id, localized) in &window_titles {
+        if let Some(window) = app.get_webview_window(&plugin_window_label(id)) {
+            match window.title() {
+                Ok(current) => {
+                    if current == localized.source
+                        || previous.get(id).is_some_and(|old| old.title == current)
+                    {
+                        if let Err(error) = window.set_title(&localized.title) {
+                            errors.push(error.to_string());
+                        }
+                    }
+                }
+                Err(error) => errors.push(error.to_string()),
+            }
+        }
+    }
+    for (id, old) in &previous {
+        if window_titles.contains_key(id) {
+            continue;
+        }
+        if let Some(window) = app.get_webview_window(&plugin_window_label(id)) {
+            if window.title().ok().as_deref() == Some(old.title.as_str()) {
+                if let Err(error) = window.set_title(&old.source) {
+                    errors.push(error.to_string());
+                }
+            }
+        }
+    }
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors.join("; "))
+    }
 }
 
 fn plugin_webview_init_script(catalogs: Option<&daena_plugin_host::package::PluginCatalogs>) -> String {

@@ -343,7 +343,7 @@ async function seedExampleProject() {
             <button type="button" onclick={() => void goToSection("archive")}>
               <span class="status-icon"><Archive size={17} /></span>
               <span
-                ><strong>{$ui("{0} archived entr{1}", archivedCount, archivedCount === 1 ? $ui("y") : $ui("ies"))}</strong><small
+                ><strong>{$ui(archivedCount === 1 ? "{0} archived entry" : "{0} archived entries", archivedCount)}</strong><small
                   >{$ui("Restore or permanently delete archived work")}</small
                 ></span>
             </button>

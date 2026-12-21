@@ -559,9 +559,19 @@ $effect(() => setPackageLocalizations(modules.length ? modules : installedLocali
 let globalQuery = $state("");
 let quickOpenOpen = $state(false);
 let quickOpenSearchLoading = $state(false);
+let lastLanguageSyncKey = "";
 $effect(() => {
   document.documentElement.lang = $displayLanguage;
-  void project.pluginLanguageSync($displayLanguage, menuCatalogs[$displayLanguage], Object.fromEntries(modules.map(({ id, name }) => [id, { source: name, title: $manifestText(id, "module", id, name) }]))).catch(() => {});
+  const menu = menuCatalogs[$displayLanguage];
+  const windowTitles = Object.fromEntries(
+    modules.map(({ id, name }) => [id, { source: name, title: $manifestText(id, "module", id, name) }]),
+  );
+  const key = JSON.stringify([$displayLanguage, menu, windowTitles]);
+  if (key === lastLanguageSyncKey) return;
+  lastLanguageSyncKey = key;
+  void project.pluginLanguageSync($displayLanguage, menu, windowTitles).catch(() => {
+    if (lastLanguageSyncKey === key) lastLanguageSyncKey = "";
+  });
 });
 // At desktop zoom a stacked navigation bar can consume the entire viewport.
 // Keep the user's rail preference intact when zoom returns to normal.
@@ -3311,7 +3321,7 @@ function statusCenterItems(): StatusCenterItem[] {
       id: "snapshot-backup",
       ...backup,
       popoverOnly: !needsAttention,
-      actionLabel: "Review backups",
+      actionLabel: $ui("Review backups"),
       onAction: () => openStatusDestination("snapshots"),
     });
   }
@@ -5217,7 +5227,7 @@ async function confirmReviewedInstall() {
     modules = await project.listModuleManifests();
     if (!plugins) return; // Keep the refresh error instead of suggesting an action from stale project state.
     const plugin = plugins.find((p) => p.id === installed.id);
-    const message = `Installed ${review.name} v${installed.version} in your profile.`;
+    const message = $ui("Installed {0} v{1} in your profile.", review.name, installed.version);
     extensionNotice = { message: plugin ? `${message} ${installationGuidance(plugin, review)}` : message };
   } catch (cause) {
     extensionNotice = { message: friendlyError(cause), error: true };
@@ -5399,7 +5409,9 @@ async function togglePluginEnabled(plugin: PluginAdminEntry) {
           modules = await project.listModuleManifests();
           await reconcileModules();
           await refreshAdmin();
-          extensionNotice = { message: `Enabled ${plugin.name} in this project.` };
+          extensionNotice = {
+            message: $ui("Enabled {0} in this project.", $manifestText(plugin.id, "module", plugin.id, plugin.name)),
+          };
         } finally {
           pluginActionId = null;
         }
@@ -5412,7 +5424,9 @@ async function togglePluginEnabled(plugin: PluginAdminEntry) {
   try {
     if (!(await disableModule(plugin.id))) return;
     await refreshAdmin();
-    extensionNotice = { message: `Disabled ${plugin.name}. Project data is kept.` };
+    extensionNotice = {
+      message: $ui("Disabled {0}. Project data is kept.", $manifestText(plugin.id, "module", plugin.id, plugin.name)),
+    };
   } catch (cause) {
     extensionNotice = { message: friendlyError(cause), error: true };
   } finally {
@@ -5433,7 +5447,9 @@ async function reviewPluginCapabilities(plugin: PluginAdminEntry) {
         await project.enableModule(plugin.id, granted);
         await refreshAdmin();
         modules = await project.listModuleManifests();
-        extensionNotice = { message: `Updated permissions for ${plugin.name}.` };
+        extensionNotice = {
+          message: $ui("Updated permissions for {0}.", $manifestText(plugin.id, "module", plugin.id, plugin.name)),
+        };
       } finally {
         pluginActionId = null;
       }
@@ -5916,12 +5932,19 @@ async function fetchCurrentSchema() {
 function adoptSchemaRevision(revision: string) {
   moduleSchemaContentRevision = revision;
   moduleSchemaConflict = false;
-  moduleSchemaMessage = "Draft kept on the current revision. Save to reapply.";
+  moduleSchemaMessage = $ui("Draft kept on the current revision. Save to reapply.");
 }
 
 // Only the shell owns navigation, project-wide settings and the webview pool.
 // Keep callbacks stable and pass changing values as reactive props.
 function locationActions(loc: LocationStore) {
+  function fieldLabel(definition: FieldDefinition) {
+    const owner = definition.relationshipType && manifestOwningRelationshipType(definition.relationshipType, modules);
+    const moduleId = owner ? owner.id : manifestForWorkspaceSection(loc.section)?.id;
+    return moduleId === "daena.lore" && namespaceForField(definition, loc) === "lore"
+      ? loreFieldLabel($messages.loreFields, definition.key, definition.label)
+      : $manifestText(moduleId, "field", definition.key, definition.label);
+  }
   function selectedCalendarId(key: string): string {
     return calendarIdForStoredDate(loc.dateForField(key), loc.dateCalendarByField[key]);
   }
@@ -6119,6 +6142,7 @@ function locationActions(loc: LocationStore) {
       backlinkRelationships,
       relationshipSourceName,
       definitionForRelationship,
+      fieldLabel,
       relationshipOtherId,
       relationshipTargetName,
       relationshipMetadataSummary,
@@ -6882,6 +6906,7 @@ function panelId(group: ShellTabGroup) {
             {moduleSchemaPackage}
             {moduleSchemaBusy}
             {moduleSchemaMessage}
+            {moduleSchemaMessageIsError}
             {moduleSchemaRevision}
             {moduleSchemaContentRevision}
             {moduleSchemaConflict}

@@ -4,6 +4,7 @@ import { uiMessage } from "../../../packages/modules/ui-catalogs.ts";
 
 /** Format only application-owned copy. Interpolated names and documents are opaque. */
 export function formatUi(language: DisplayLanguage, source: string, ...values: unknown[]): string {
+  if (typeof source !== "string") return "";
   const message = uiMessage(language, source);
   return message.replace(/\{(\d+)\}/g, (token, index) => index < values.length ? String(values[index] ?? "") : token);
 }

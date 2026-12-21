@@ -2393,10 +2393,16 @@ impl PluginHost {
     }
 
     pub fn translations_for(&self, manifest: &PluginManifest) -> Option<&package::PluginCatalogs> {
-        self.packages.get(&manifest.id, &manifest.version)
+        self.packages
+            .get(&manifest.id, &manifest.version)
             .map(|package| package.translations.as_ref())
-            .or_else(|| self.catalog.development_translations.get(&manifest.id))
             .filter(|catalogs| !catalogs.is_empty())
+            .or_else(|| {
+                self.catalog
+                    .development_translations
+                    .get(&manifest.id)
+                    .filter(|catalogs| !catalogs.is_empty())
+            })
     }
 
     pub fn runtime_entry(&self, project_id: &str, plugin_id: &str) -> Option<CatalogEntry> {

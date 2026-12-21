@@ -1723,10 +1723,11 @@ async function materializePhysicalEvents() {
     );
     eventNotice = result.events.length
       ? $ui(
-          "Committed {0} {1} event{2} · model {3} · {4}.",
+          result.events.length === 1
+            ? "Committed {0} {1} event · model {2} · {3}."
+            : "Committed {0} {1} events · model {2} · {3}.",
           result.events.length,
           eventKind,
-          result.events.length === 1 ? "" : $ui("s"),
           result.modelLabel,
           eventKind === "flood"
             ? formatEpoch(floodEpochYears)

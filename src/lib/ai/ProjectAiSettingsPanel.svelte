@@ -183,12 +183,13 @@ function statusCopy() {
       </button>
     </div>
     {#if remote && enabled}
+      {@const remoteAccessCopy = $ui("Allow {0} at {1} to receive this project's instructions, selections, snapshot changes and retrieved text.", provider.name || provider.id, "\u0000").split("\u0000")}
       <div class="sub-operation">
         <div class="split-heading">
           <div>
             <strong>{$ui("Remote access")}</strong>
             <p>
-              {$ui("Allow {0} at", provider.name || provider.id)} <bdi>{provider.endpoint}</bdi> {$ui("to receive this project's instructions, selections, snapshot changes and retrieved text.")}
+              {remoteAccessCopy[0]}<bdi>{provider.endpoint}</bdi>{remoteAccessCopy[1] ?? ""}
               {$ui("The selected model is {0}.", provider.model || $ui("not yet set"))}
               {#if !messages}{$ui("Building the semantic index sends eligible passages for embedding.")}{/if}
               {$ui("This permission excludes images. Approving another address for the same provider replaces this grant.")}

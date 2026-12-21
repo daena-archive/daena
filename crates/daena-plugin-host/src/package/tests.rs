@@ -1265,3 +1265,51 @@ fn package_translation_files_validate_before_install() {
     assert!(result.unwrap_err().0.contains("invalid translation catalog"));
     assert!(!root.join("com.example.test/1.0.0").exists());
 }
+
+#[test]
+fn development_catalogs_enforce_bounded_size() {
+    let dir = tempdir().unwrap();
+    let locales = dir.path().join("locales");
+    fs::create_dir_all(&locales).unwrap();
+    let oversized = format!(r#"{{"Big":"{}"}}"#, "x".repeat(MAX_CATALOG_TEXT_BYTES));
+    fs::write(locales.join("ja.json"), oversized).unwrap();
+    let err = development_catalogs(dir.path()).unwrap_err();
+    assert!(err.0.contains("exceed 1 MiB"), "{err}");
+}
+
+#[test]
+fn package_catalogs_reject_duplicate_and_invalid_locale_tags() {
+    let dup = vec![
+        ("locales/ja.json".into(), br#"{"Test":"a"}"#.to_vec()),
+        ("locales/JA.json".into(), br#"{"Test":"b"}"#.to_vec()),
+    ];
+    let err = package_catalogs(&dup).unwrap_err();
+    assert!(err.0.contains("duplicate translation locale"), "{err}");
+
+    let bad_tag = vec![("locales/toolong.json".into(), br#"{"Test":"a"}"#.to_vec())];
+    let err = package_catalogs(&bad_tag).unwrap_err();
+    assert!(err.0.contains("invalid translation locale"), "{err}");
+}
+
+#[test]
+fn translations_for_falls_back_to_development_catalog_when_package_empty() {
+    let dir = tempdir().unwrap();
+    let archive_path = dir.path().join("empty-locales.daenaplugin");
+    archive(&archive_path, &manifest("1.0.0"), &[("dist/index.html", b"ok")]);
+    let mut host = crate::PluginHost::new();
+    host.install_package(
+        archive_path,
+        dir.path().join("installed"),
+        ArchiveLimits::default(),
+        VerificationPolicy::with_unsigned_consent(),
+    )
+    .unwrap();
+    let parsed = parse_manifest(&manifest("1.0.0")).unwrap();
+    assert!(host.translations_for(&parsed).is_none());
+    host.catalog.development_translations.insert(
+        parsed.id.clone(),
+        BTreeMap::from([("ja".into(), BTreeMap::from([("Test".into(), "開発訳".into())]))]),
+    );
+    let catalogs = host.translations_for(&parsed).expect("development catalog fallback");
+    assert_eq!(catalogs["ja"]["Test"], "開発訳");
+}

@@ -2,6 +2,7 @@ import { resolve } from "node:path";
 import { build } from "vite";
 import { svelte, vitePreprocess } from "@sveltejs/vite-plugin-svelte";
 import { finalizePluginBundle } from "./minify-plugin-bundle.mjs";
+import { pluginUiCatalogPlugin } from "./plugin-ui-catalog-plugin.mjs";
 
 const root = resolve(import.meta.dirname, "..");
 const outDir = process.env.WRITING_UI_OUT ?? resolve(root, "src-tauri/plugin-assets/writing");
@@ -11,7 +12,22 @@ await build({
   root,
   publicDir: false,
   logLevel: "warn",
-  plugins: [svelte({ configFile: false, preprocess: vitePreprocess() })],
+  plugins: [
+    pluginUiCatalogPlugin({
+      roots: [
+        "packages/modules/writing/src",
+        "packages/modules/plugin-i18n.ts",
+        "packages/modules/ui-catalogs.ts",
+        "src/lib/editor",
+        "src/lib/entity-lifecycle",
+        "src/lib/markdown",
+        "src/lib/ai",
+        "src/lib/i18n/ui.ts",
+      ],
+      manifestDirs: ["packages/modules/writing"],
+    }),
+    svelte({ configFile: false, preprocess: vitePreprocess() }),
+  ],
   resolve: {
     alias: {
       $lib: resolve(root, "src/lib"),

@@ -979,8 +979,8 @@ function handleEdit() {
                   {cutoff}
                   presets={profilePresets}
                   asOfLabel={cutoff
-                    ? "Profile · " + formatCalendarDate(cutoff) + " · " + cutoff.calendar
-                    : "Profile · Latest"} />
+                    ? $ui("Profile · {0} · {1}", formatCalendarDate(cutoff), cutoff.calendar)
+                    : $ui("Profile · Latest")} />
               {/if}
               {#if visibleFields.length === 0 && groupedWikiRelationships.length === 0 && !profile && !profileError}<p
                   class="card-empty"> {$ui("No structured details yet.")} </p>{/if}

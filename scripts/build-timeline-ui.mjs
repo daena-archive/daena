@@ -1,6 +1,7 @@
 import { resolve } from "node:path";
 import { build } from "vite";
 import { finalizePluginBundle } from "./minify-plugin-bundle.mjs";
+import { allModuleManifestDirs, pluginUiCatalogPlugin } from "./plugin-ui-catalog-plugin.mjs";
 
 const root = resolve(import.meta.dirname, "..");
 const outDir = process.env.TIMELINE_UI_OUT ?? resolve(root, "src-tauri/plugin-assets/timeline");
@@ -10,6 +11,19 @@ await build({
   root,
   publicDir: false,
   logLevel: "warn",
+  plugins: [
+    pluginUiCatalogPlugin({
+      roots: [
+        "packages/modules/timeline/src",
+        "packages/modules/plugin-i18n.ts",
+        "packages/modules/projection-labels.ts",
+        "packages/modules/manifest-copy.ts",
+        "packages/modules/ui-catalogs.ts",
+      ],
+      manifestDirs: allModuleManifestDirs(),
+      extraKeys: ["Uncategorized"],
+    }),
+  ],
   resolve: {
     extensionAlias: {
       ".js": [".ts", ".js"],

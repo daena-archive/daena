@@ -56,7 +56,12 @@ function hint() {
   if (arming) return $ui("Click the start, then the end. Ocean is blocked.");
   if (result && !result.suggestions.length) return $ui("Try two points on connected land.");
   if (result)
-    return $ui("{0} suggestion{1}. Accept adds a road to the draft.", result.suggestionCount, result.suggestionCount === 1 ? "" : $ui("s"));
+    return $ui(
+      result.suggestionCount === 1
+        ? "{0} suggestion. Accept adds a road to the draft."
+        : "{0} suggestions. Accept adds a road to the draft.",
+      result.suggestionCount,
+    );
   return $ui("Two clicks on land. Suggestions stay disposable until you accept one.");
 }
 

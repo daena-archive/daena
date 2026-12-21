@@ -1635,7 +1635,7 @@ function formatTemperature(centiC: number) {
 }
 
 function riverUnits(milli: number) {
-  return (milli / 1000).toLocaleString("en-US", { maximumFractionDigits: 3 });
+  return (milli / 1000).toLocaleString($displayLanguage, { maximumFractionDigits: 3 });
 }
 
 function flowReading(e: number, n: number, precision: number) {

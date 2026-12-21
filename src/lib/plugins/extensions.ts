@@ -1,3 +1,4 @@
+import { localizeUi } from "../i18n/ui.ts";
 import type { PluginAdminEntry, PluginCatalogEntry, PluginPackageReview } from "../project/types";
 
 export interface ExtensionActions {
@@ -34,7 +35,10 @@ function missingSelection(plugin: PluginAdminEntry) {
 
 export function missingVersionNotice(plugin: PluginAdminEntry) {
   if (!missingSelection(plugin)) return null;
-  return `This project requires v${plugin.selectedVersion}. Install that version from a file or from Discover if available. Your project data is preserved.`;
+  return localizeUi(
+    "This project requires v{0}. Install that version from a file or from Discover if available. Your project data is preserved.",
+    plugin.selectedVersion,
+  );
 }
 
 export function installationGuidance(plugin: PluginAdminEntry, review: PluginPackageReview) {
@@ -43,11 +47,20 @@ export function installationGuidance(plugin: PluginAdminEntry, review: PluginPac
   if (plugin.enabled) {
     const update = updateCandidate(plugin);
     return update
-      ? `This project still uses v${plugin.selectedVersion}. Review v${update.version} in Updates.`
-      : `This project uses v${plugin.selectedVersion ?? plugin.version}.`;
+      ? localizeUi(
+          "This project still uses v{0}. Review v{1} in Updates.",
+          plugin.selectedVersion,
+          update.version,
+        )
+      : localizeUi("This project uses v{0}.", plugin.selectedVersion ?? plugin.version);
   }
-  if (review.themes.length && !review.hasCode && !review.content.length) return "Choose the theme in Appearance.";
-  return `Enable v${plugin.selectedVersion ?? plugin.version} from Installed to use it in this project.`;
+  if (review.themes.length && !review.hasCode && !review.content.length) {
+    return localizeUi("Choose the theme in Appearance.");
+  }
+  return localizeUi(
+    "Enable v{0} from Installed to use it in this project.",
+    plugin.selectedVersion ?? plugin.version,
+  );
 }
 
 export function updateCandidate(plugin: PluginAdminEntry) {

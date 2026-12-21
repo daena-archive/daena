@@ -176,6 +176,7 @@ interface Props {
   } | null;
   moduleSchemaBusy: boolean;
   moduleSchemaMessage: string;
+  moduleSchemaMessageIsError?: boolean;
   moduleSchemaRevision: number;
   moduleSchemaContentRevision: string;
   moduleSchemaConflict: boolean;
@@ -267,6 +268,7 @@ interface Props {
     backlinkRelationships: () => Relationship[];
     relationshipSourceName: (relationship: Relationship) => string;
     definitionForRelationship: (relationship: Relationship) => FieldDefinition | null;
+    fieldLabel: (definition: FieldDefinition) => string;
     relationshipOtherId: (definition: FieldDefinition, relationship: Relationship) => string;
     relationshipTargetName: (relationship: Relationship, definition?: FieldDefinition) => string;
     relationshipMetadataSummary: (relationship: Relationship, definition: FieldDefinition | null) => string;
@@ -419,6 +421,7 @@ let {
   moduleSchemaPackage,
   moduleSchemaBusy,
   moduleSchemaMessage,
+  moduleSchemaMessageIsError = false,
   moduleSchemaRevision,
   moduleSchemaContentRevision,
   moduleSchemaConflict,
@@ -840,6 +843,7 @@ function observePanel(panel: HTMLElement) {
           contentRevision={moduleSchemaContentRevision}
           busy={moduleSchemaBusy}
           message={moduleSchemaMessage}
+          messageIsError={moduleSchemaMessageIsError}
           conflict={moduleSchemaConflict}
           entityCountForType={schema.schemaEntityCountForType}
           onReassignEntities={schema.reassignSchemaEntities}
@@ -2223,7 +2227,7 @@ function observePanel(panel: HTMLElement) {
                   {#if inspector.eraRelationshipDefinition()}
                     {@const eraField = inspector.eraRelationshipDefinition()!}
                     <div class="property-field">
-                      <span>{eraField.label}</span>
+                      <span>{inspector.fieldLabel(eraField)}</span>
                       <RelationshipPicker
                         field={eraField}
                         search={inspector.searchEntitiesPaged(eraField)}
@@ -2238,7 +2242,7 @@ function observePanel(panel: HTMLElement) {
                   {/each}
                   {#each inspector.chronologyDateDefinitions() as definition}
                     <InspectorDateField
-                      label={definition.label}
+                      label={inspector.fieldLabel(definition)}
                       fieldKey={definition.key}
                       value={loc.fields[definition.key]}
                       editorOpen={Boolean(loc.dateEditorOpen[definition.key])}
@@ -2258,7 +2262,7 @@ function observePanel(panel: HTMLElement) {
                 <section class="inspector-section inspector-section-plain">
                   <h3>{$messages.inspector.properties}</h3>
                   {#each inspector.propertyDefinitions() as definition}{#if definition.type === "date"}<InspectorDateField
-                        label={definition.label}
+                        label={inspector.fieldLabel(definition)}
                         fieldKey={definition.key}
                         value={loc.fields[definition.key]}
                         editorOpen={Boolean(loc.dateEditorOpen[definition.key])}
@@ -2272,23 +2276,23 @@ function observePanel(panel: HTMLElement) {
                         onSelectCalendar={(id) => loc.setDateCalendar(definition.key, id)}
                         onOpen={() => loc.openDateEditor(definition.key)} />{:else}<div class="property-field">
                         <span
-                          >{definition.label}{#if definition.required}<b>*</b>{/if}</span
+                          >{inspector.fieldLabel(definition)}{#if definition.required}<b>*</b>{/if}</span
                         >{#if definition.type === "boolean"}<input
                             type="checkbox"
-                            aria-label={definition.label}
+                            aria-label={inspector.fieldLabel(definition)}
                             checked={fieldInputValue(definition, loc.fields[definition.key]) === true}
                             onchange={(event) =>
                               loc.updateField(definition, event)} />{:else if definition.type === "number"}<input
                             type="number"
-                            aria-label={definition.label}
+                            aria-label={inspector.fieldLabel(definition)}
                             value={fieldInputValue(definition, loc.fields[definition.key])}
-                            placeholder={$messages.inspector.addField(definition.label)}
+                            placeholder={$messages.inspector.addField(inspector.fieldLabel(definition))}
                             onchange={(event) =>
                               loc.updateField(
                                 definition,
                                 event,
                               )} />{:else if definition.type === "enum" && definition.options?.length}<select
-                            aria-label={definition.label}
+                            aria-label={inspector.fieldLabel(definition)}
                             multiple={definition.multiple ?? false}
                             value={definition.multiple
                               ? Array.isArray(loc.fields[definition.key])
@@ -2299,10 +2303,10 @@ function observePanel(panel: HTMLElement) {
                             >{#each definition.options ?? [] as option}<option value={option}>{$manifestText(workspace.activeManifest()?.id, "option", definition.key + "/" + option, option)}</option
                               >{/each}</select
                           >{:else if (definition as any).type === "oneof"}<select
-                            aria-label={definition.label}
+                            aria-label={inspector.fieldLabel(definition)}
                             value={String(loc.fields[definition.key] ?? "")}
                             onchange={(event) => loc.updateField(definition, event)}
-                            ><option value="">{$messages.inspector.chooseField(definition.label)}</option
+                            ><option value="">{$messages.inspector.chooseField(inspector.fieldLabel(definition))}</option
                             >{#each definition.options ?? [] as option}<option value={option}>{$manifestText(workspace.activeManifest()?.id, "option", definition.key + "/" + option, option)}</option>{/each}
                             {#each (definition as any).oneOf ?? [] as variant}
                               {#each variant.options ?? [] as opt}<option value={opt}>{$manifestText(workspace.activeManifest()?.id, "variant", definition.key, variant.label)}: {$manifestText(workspace.activeManifest()?.id, "option", definition.key + "/" + opt, opt)}</option
@@ -2311,7 +2315,7 @@ function observePanel(panel: HTMLElement) {
                           >{:else}<input
                             type="text"
                             value={fieldInputValue(definition, loc.fields[definition.key])}
-                            placeholder={$messages.inspector.addField(definition.label)}
+                            placeholder={$messages.inspector.addField(inspector.fieldLabel(definition))}
                             oninput={(event) => loc.updateField(definition, event)} />{/if}
                       </div>{/if}{/each}
                 </section>
@@ -2356,7 +2360,7 @@ function observePanel(panel: HTMLElement) {
               </p>{:else}{#snippet inspectorRelationshipField(definition: FieldDefinition)}<section
                   class="inspector-section inspector-section-plain relationship-field-section">
                   <div class="section-title">
-                    <h3>{definition.label}</h3>
+                    <h3>{inspector.fieldLabel(definition)}</h3>
                     <span>{inspector.selectedRelationshipIds(definition).length}</span>
                   </div>
                   <RelationshipPicker
@@ -2371,7 +2375,7 @@ function observePanel(panel: HTMLElement) {
                       : undefined} />
                   {#if loc.relationshipsForDefinition(definition).length > 0}<div
                       class="relationship-detail-list"
-                      aria-label={$ui("{0} details", definition.label)}>
+                      aria-label={$ui("{0} details", inspector.fieldLabel(definition))}>
                       {#each loc.relationshipsForDefinition(definition) as relationship (relationship.id)}
                         {@const relDefinition = inspector.definitionForRelationship(relationship) ?? definition}
                         {@const summary = inspector.relationshipMetadataSummary(relationship, relDefinition)}
@@ -2395,7 +2399,7 @@ function observePanel(panel: HTMLElement) {
                               <button
                                 class="quiet-button relationship-details-button"
                                 type="button"
-                                aria-label={$ui("Edit details for {0} to {1}", definition.label, inspector.relationshipTargetName(relationship, definition))}
+                                aria-label={$ui("Edit details for {0} to {1}", inspector.fieldLabel(definition), inspector.relationshipTargetName(relationship, definition))}
                                 onclick={(event) => {
                                   event.currentTarget.focus();
                                   inspector.openRelationshipMetadata(relationship);
@@ -2404,7 +2408,7 @@ function observePanel(panel: HTMLElement) {
                             <button
                               class="quiet-button relationship-remove-button"
                               type="button"
-                              aria-label={$ui("Remove {0} from {1}", inspector.relationshipTargetName(relationship, definition), definition.label)}
+                              aria-label={$ui("Remove {0} from {1}", inspector.relationshipTargetName(relationship, definition), inspector.fieldLabel(definition))}
                               onclick={() => void inspector.confirmRemoveRelationship(definition, relationship)}
                               ><X size={16} strokeWidth={1.8} aria-hidden="true" /></button>
                           </div>

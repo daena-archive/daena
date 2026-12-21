@@ -112,7 +112,7 @@ function handleKeydown(event: KeyboardEvent) {
       {/if}
 
       {#if filtered.length === 0}
-        <p class="ipa-empty" role="status">{$pluginText("No IPA symbols match “")}{query}”.</p>
+        <p class="ipa-empty" role="status">{$pluginText("No IPA symbols match “{query}”.", { query })}</p>
       {:else}
         {#each IPA_SECTIONS as section (section)}
           {@const sectionEntries = entries(section)}

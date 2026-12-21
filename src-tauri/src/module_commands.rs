@@ -138,10 +138,13 @@ fn manifest_for_display(
     let mut value = serde_json::to_value(manifest)
         .map_err(|error| CoreError::Validation(error.to_string()))?;
     if let Some(catalogs) = host.translations_for(manifest) {
-        let entry = project_id.and_then(|id| host.runtime_entry(id, &manifest.id))
+        if let Some(entry) = project_id
+            .and_then(|id| host.runtime_entry(id, &manifest.id))
             .or_else(|| host.catalog.get(&manifest.id).cloned())
-            .ok_or_else(|| CoreError::Validation("plugin catalog entry disappeared".into()))?;
-        value["localization"] = serde_json::json!({ "source": entry.manifest, "catalogs": catalogs });
+        {
+            value["localization"] =
+                serde_json::json!({ "source": entry.manifest, "catalogs": catalogs });
+        }
     }
     Ok(value)
 }
@@ -156,7 +159,7 @@ pub(super) fn enabled_schema_manifests(
         .into_iter()
         .filter(|(_, enabled)| *enabled)
         .map(|(manifest, _)| {
-            if matches!(requesting_plugin, "daena.timeline" | "daena.lore") {
+            if requesting_plugin.starts_with("daena.") {
                 return manifest_for_display(&manifest, host, project_id.as_deref());
             }
             serde_json::to_value(manifest).map_err(|error| CoreError::Validation(error.to_string()))

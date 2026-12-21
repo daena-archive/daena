@@ -796,9 +796,13 @@ const HAZARD_CHIPS = $derived([
 
 {#snippet matches()}
   {#if result}
-    <p class="section-note"> {$ui("{0} region{1} · {2} matching cells", result.candidateCount, result.candidateCount === 1 ? "" : $ui("s"), result.matchedCells.toLocaleString(
-        "en-US",
-      ))} </p>
+    <p class="section-note"> {$ui(
+      result.candidateCount === 1
+        ? "{0} region · {1} matching cells"
+        : "{0} regions · {1} matching cells",
+      result.candidateCount,
+      result.matchedCells.toLocaleString($displayLanguage),
+    )} </p>
     {#if compared.length === 2}
       <div class="find-compare">
         {#each compared as candidate (candidate.id)}

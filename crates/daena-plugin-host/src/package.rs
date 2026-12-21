@@ -55,13 +55,17 @@ fn package_catalogs(files: &PackageFiles) -> Result<PluginCatalogs, PackageError
         };
         let mut parts = tag.split('-');
         let first = parts.next().unwrap_or_default();
-        let valid_tag = (2..=8).contains(&first.len())
+        let valid_tag = (2..=3).contains(&first.len())
             && first.bytes().all(|b| b.is_ascii_alphabetic())
             && parts.all(|part| {
                 (1..=8).contains(&part.len()) && part.bytes().all(|b| b.is_ascii_alphanumeric())
             });
         if !valid_tag {
             return Err(PackageError(format!("invalid translation locale: {path}")));
+        }
+        let normalized = tag.to_ascii_lowercase();
+        if catalogs.contains_key(&normalized) {
+            return Err(PackageError(format!("duplicate translation locale: {path}")));
         }
         total += bytes.len();
         if total > MAX_CATALOG_TEXT_BYTES {
@@ -70,7 +74,7 @@ fn package_catalogs(files: &PackageFiles) -> Result<PluginCatalogs, PackageError
         let utf8 = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
         let messages = serde_json::from_slice::<BTreeMap<String, String>>(utf8)
             .map_err(|err| PackageError(format!("invalid translation catalog {path}: {err}")))?;
-        catalogs.insert(tag.to_ascii_lowercase(), messages);
+        catalogs.insert(normalized, messages);
     }
     Ok(catalogs)
 }
@@ -84,16 +88,21 @@ pub(super) fn development_catalogs(root: &Path) -> Result<PluginCatalogs, Packag
     let mut paths = Vec::new();
     super::collect_files(root, &directory, &mut paths).map_err(|err| PackageError(err.0))?;
     let mut files = Vec::new();
-    let mut size = 0;
+    let mut remaining = MAX_CATALOG_TEXT_BYTES;
     for (name, path) in paths {
         if catalog_locale(&name).is_none() {
             continue;
         }
-        size += fs::metadata(&path).map_err(io_error)?.len();
-        if size > MAX_CATALOG_TEXT_BYTES as u64 {
+        let file = fs::File::open(&path).map_err(io_error)?;
+        let mut bytes = Vec::new();
+        file.take((remaining + 1) as u64)
+            .read_to_end(&mut bytes)
+            .map_err(io_error)?;
+        if bytes.len() > remaining {
             return Err(PackageError("plugin translations exceed 1 MiB".into()));
         }
-        files.push((name, fs::read(path).map_err(io_error)?));
+        remaining -= bytes.len();
+        files.push((name, bytes));
     }
     package_catalogs(&files)
 }

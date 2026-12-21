@@ -1,4 +1,6 @@
-import { writable } from "svelte/store";
+import { get, writable } from "svelte/store";
+import { displayLanguage } from "$lib/i18n";
+import { localizeUi } from "$lib/i18n/ui";
 import { project, type GitBackupStatus, type GitDestination } from "$lib/project/client";
 import { friendly } from "./snapshot-helpers";
 
@@ -89,6 +91,7 @@ export async function setAutomaticBackup(root: string, target: GitDestination | 
 }
 
 export function backupSummary(view: BackupView, head?: string | null) {
+  const language = get(displayLanguage);
   const grant = view.status?.automatic;
   const receipt = view.status?.receipts
     .filter(
@@ -101,37 +104,42 @@ export function backupSummary(view: BackupView, head?: string | null) {
     .at(-1);
   const pending = grant?.pending.length ?? 0;
   const retry =
-    grant?.error && grant.retryAt ? "Next retry at " + new Date(grant.retryAt).toLocaleTimeString() + "." : "";
+    grant?.error && grant.retryAt
+      ? localizeUi("Next retry at {0}.", new Date(grant.retryAt).toLocaleTimeString(language))
+      : "";
   const problem = view.error || grant?.error || view.status?.notice;
   const label = view.running
-    ? "Backing up snapshots"
+    ? localizeUi("Backing up snapshots")
     : problem && !retry
-      ? "Backup needs attention"
+      ? localizeUi("Backup needs attention")
       : pending
-        ? "Backup pending"
+        ? localizeUi("Backup pending")
         : receipt
-          ? "Last confirmed backup"
+          ? localizeUi("Last confirmed backup")
           : grant
-            ? "Automatic backup on"
-            : "Automatic backup off";
+            ? localizeUi("Automatic backup on")
+            : localizeUi("Automatic backup off");
   const detail = [
     pending
-      ? pending + " snapshot" + (pending === 1 ? "" : "s") + " pending for " + grant?.target.remote.name + "."
+      ? localizeUi(
+          pending === 1 ? "{0} snapshot pending for {1}." : "{0} snapshots pending for {1}.",
+          pending,
+          grant?.target.remote.name ?? "",
+        )
       : "",
     problem,
     retry,
-    receipt && head && receipt.hash !== head ? "The latest snapshot is different." : "",
-    receipt && problem ? "Current remote state unconfirmed." : "",
+    receipt && head && receipt.hash !== head ? localizeUi("The latest snapshot is different.") : "",
+    receipt && problem ? localizeUi("Current remote state unconfirmed.") : "",
     receipt
-      ? receipt.remote.name +
-        " · " +
-        receipt.branch +
-        " · " +
-        receipt.hash.slice(0, 10) +
-        " confirmed " +
-        new Date(receipt.confirmedAt).toLocaleString() +
-        "."
-      : "No backup confirmed on this device.",
+      ? localizeUi(
+          "{0} · {1} · {2} confirmed {3}.",
+          receipt.remote.name,
+          receipt.branch,
+          receipt.hash.slice(0, 10),
+          new Date(receipt.confirmedAt).toLocaleString(language),
+        )
+      : localizeUi("No backup confirmed on this device."),
   ]
     .filter(Boolean)
     .join(" ");

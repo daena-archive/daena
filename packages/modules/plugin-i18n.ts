@@ -7,7 +7,11 @@ export { displayLanguage };
 export function createPluginTranslator(context?: string) {
   const pluginText = derived(displayLanguage, (language) => (english: string, values?: Record<string, string | number>) => {
     const text = uiMessage(language, english, context);
-    return values ? text.replace(/\{(\w+)\}/g, (placeholder, key: string) => String(values[key] ?? placeholder)) : text;
+    return values
+      ? text.replace(/\{(\w+)\}/g, (placeholder, key: string) =>
+          Object.hasOwn(values, key) ? String(values[key] ?? placeholder) : placeholder,
+        )
+      : text;
   });
 
   function translatePluginText(english: UiMessageKey, values?: Record<string, string | number>): string {

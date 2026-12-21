@@ -3,8 +3,8 @@
 The goal is for an independent developer to publish a useful extension and
 for a writer to discover it, understand its access, use it across editing
 sessions and remove it without losing work. E1 has macOS results and open
-checks. E2 has local tooling and desktop evidence. E3–E5, including screen
-design, warning copy and ranking policy, remain proposed.
+checks. E2 has local tooling and desktop evidence. E3 has a desktop
+implementation with fixture-based discovery checks. E4–E5 remain proposed.
 
 The [platform contract](../plugins/PLUGIN_PLATFORM.md), [SDK guide](../plugins/PLUGIN_SDK.md),
 [registry design](../plugins/PLUGIN_REGISTRY.md) and
@@ -155,8 +155,9 @@ cross-platform lifecycle checks in E1.
 
 ## E3 — Make Extensions accessible and understandable
 
-Review the rendered screen with the E1 scenarios before changing it. Use
-fixtures for discovery and updates until E4 supplies live data.
+The [administration contract](../plugins/PLUGIN_PLATFORM.md#12-user-experience-and-administration)
+defines the desktop behavior. Keep using discovery and update fixtures
+until E4 supplies live release metadata.
 
 | Surface   | What the user should be able to do                                                                                                                                                                             |
 | --------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -213,6 +214,23 @@ focus containment and return, Escape, announced status changes, contrast,
 non-color cues, long names, narrow windows and 200% zoom. Confirm cancellation
 leaves local files intact and discards temporary downloads. Run affected
 frontend tests, type checks and `rtk deno task build`.
+
+### E3 desktop evidence and remaining checks
+
+- In an isolated macOS profile, the Crossing Notes file workflow covered
+  cancellation, installation, project grants, version comparison, approval
+  of new permissions, disablement and removal of both versions. Continuity
+  Tracker covered cancelling an upgrade and the unsigned-file warning.
+- The native accessibility tree exposed dialog titles and named actions.
+  Keyboard checks covered Cancel, Tab, Escape and focus return, including
+  when the triggering version disappeared. The review left local archives
+  intact and removed the temporary catalog fixture after cancellation.
+- A saved catalog fixture exercised download and name sorting, unknown
+  counts, incompatible and installed versions, release notes and a long
+  unbroken name. A 200% panel zoom check covered narrow layout and focus.
+- Keep full-window zoom, spoken screen reader announcements and other
+  desktop platforms open for accessibility testing. Recheck discovery,
+  registered-key review and updates against a published release in E4.
 
 ## E4 — Publish a useful GitHub registry
 

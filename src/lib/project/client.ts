@@ -827,8 +827,8 @@ export const project = {
   hostViewInvokeCommand: (pluginId: string, viewId: string, commandId: string, payload?: Record<string, unknown>) =>
     invoke<string>("plugin_host_invoke_command", { pluginId, viewId, commandId, payload: payload ?? {} }),
   closePluginWebview: (pluginId: string) => invoke<void>("plugin_close_webview", { pluginId }),
-  installPlugin: (archive: string, allowUnsigned = false) =>
-    invoke<InstalledPluginVersion>("plugin_install_package", { archive, allowUnsigned }),
+  installPlugin: (archive: string, review: PluginPackageReview) =>
+    invoke<InstalledPluginVersion>("plugin_install_package", { archive, review }),
   reviewPlugin: (archive: string) => invoke<PluginPackageReview>("plugin_review_package", { archive }),
   refreshPluginRegistry: () => invoke<PluginRegistryView>("plugin_refresh_registry"),
   pluginRegistryCatalog: () => invoke<PluginRegistryView>("plugin_registry_catalog"),

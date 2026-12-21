@@ -110,6 +110,8 @@ pub struct InstalledVersion {
 
 #[derive(Debug, Clone, Default)]
 pub struct VerificationPolicy {
+    /// When installing from a desktop review, bind consent to the verified package and trust state.
+    pub reviewed: Option<PackageReview>,
     pub require_signature: bool,
     pub allow_unsigned: bool,
     pub trust: TrustSnapshot,
@@ -449,13 +451,21 @@ pub fn verify_archive_bytes(
     if policy.require_signature && !signed {
         return Err(PackageError("package signature is required".into()));
     }
-    Ok(VerifiedPackage {
+    let verified = VerifiedPackage {
         manifest,
         digest,
         signature,
         signed,
         files,
-    })
+    };
+    if let Some(reviewed) = &policy.reviewed {
+        if review_package(&verified, &policy.trust) != *reviewed {
+            return Err(PackageError(
+                "The package or publisher trust changed. Review it again before installing.".into(),
+            ));
+        }
+    }
+    Ok(verified)
 }
 
 fn verify_and_extract(

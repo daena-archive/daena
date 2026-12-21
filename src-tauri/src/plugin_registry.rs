@@ -215,6 +215,7 @@ fn refresh_registry(install_root: &Path) -> Result<serde_json::Value, String> {
                 "ok": true,
                 "catalog": catalog,
                 "trustLoaded": true,
+                "cached": install_root.join(CATALOG_FILE).is_file(),
                 "error": error,
             }))
             .map_err(|error| error.to_string())
@@ -241,6 +242,7 @@ pub(super) fn plugin_registry_catalog(app: tauri::AppHandle) -> Result<serde_jso
     serde_json::to_value(serde_json::json!({
         "catalog": catalog,
         "trustLoaded": trust_loaded,
+        "cached": install_root.join(CATALOG_FILE).is_file(),
         "error": null,
     }))
     .map_err(|error| error.to_string())
@@ -299,6 +301,12 @@ pub(super) async fn plugin_prepare_catalog_package(
             .map_err(|error| error.to_string())?;
         let verified = verify_archive_bytes(&bytes, ArchiveLimits::default(), &policy)
             .map_err(|error| error.to_string())?;
+        if listed.id != verified.manifest.id
+            || listed.publisher != verified.manifest.publisher
+            || listed.version != verified.manifest.version
+        {
+            return Err("The downloaded package does not match the catalog listing.".into());
+        }
         advertised_digest_matches(listed.digest.as_deref(), &verified.digest)
             .map_err(|error| error.to_string())?;
         std::fs::create_dir_all(&install_root).map_err(|error| error.to_string())?;
@@ -329,7 +337,10 @@ pub(super) fn cleanup_registry_download(install_root: &Path, archive: &Path) {
     let Some(name) = archive.file_name().and_then(|value| value.to_str()) else {
         return;
     };
-    if name.starts_with(".download-") && archive.starts_with(install_root) {
+    if name.starts_with(".download-")
+        && name.ends_with(".daenaplugin")
+        && archive.parent() == Some(install_root)
+    {
         let _ = std::fs::remove_file(archive);
     }
 }
@@ -380,6 +391,11 @@ mod tests {
         let keep = root.join("keep.daenaplugin");
         std::fs::write(&download, b"x").unwrap();
         std::fs::write(&keep, b"y").unwrap();
+        let nested = root.join("local/.download-other.daenaplugin");
+        std::fs::create_dir_all(nested.parent().unwrap()).unwrap();
+        std::fs::write(&nested, b"keep").unwrap();
+        cleanup_registry_download(&root, &nested);
+        assert!(nested.exists());
         cleanup_registry_download(&root, &download);
         cleanup_registry_download(&root, &keep);
         assert!(!download.exists());

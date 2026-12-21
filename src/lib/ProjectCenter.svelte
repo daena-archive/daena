@@ -234,31 +234,55 @@ async function seedExampleProject() {
 
   <div class="project-layout">
     <nav class="project-nav" aria-label="Project sections">
-      <button class:active={section === "overview"} onclick={() => void goToSection("overview")}>
+      <button
+        aria-current={section === "overview" ? "page" : undefined}
+        class:active={section === "overview"}
+        onclick={() => void goToSection("overview")}>
         <Boxes size={14} strokeWidth={1.8} aria-hidden="true" /> Overview
       </button>
-      <button class:active={section === "data"} onclick={() => void goToSection("data")}>
+      <button
+        aria-current={section === "data" ? "page" : undefined}
+        class:active={section === "data"}
+        onclick={() => void goToSection("data")}>
         <DatabaseBackup size={14} strokeWidth={1.8} aria-hidden="true" /> Data &amp; recovery
       </button>
-      <button class:active={section === "extensions"} onclick={() => void goToSection("extensions")}>
+      <button
+        aria-current={section === "extensions" ? "page" : undefined}
+        class:active={section === "extensions"}
+        onclick={() => void goToSection("extensions")}>
         <Puzzle size={14} strokeWidth={1.8} aria-hidden="true" /> Extensions
       </button>
-      <button class:active={section === "fields"} onclick={() => void goToSection("fields")}>
+      <button
+        aria-current={section === "fields" ? "page" : undefined}
+        class:active={section === "fields"}
+        onclick={() => void goToSection("fields")}>
         <SlidersHorizontal size={14} strokeWidth={1.8} aria-hidden="true" /> Fields &amp; Types
       </button>
-      <button class:active={section === "ai"} onclick={() => void goToSection("ai")}>
+      <button
+        aria-current={section === "ai" ? "page" : undefined}
+        class:active={section === "ai"}
+        onclick={() => void goToSection("ai")}>
         <Sparkles size={14} strokeWidth={1.8} aria-hidden="true" /> AI
       </button>
-      <button class:active={section === "snapshots"} onclick={() => void goToSection("snapshots")}>
+      <button
+        aria-current={section === "snapshots" ? "page" : undefined}
+        class:active={section === "snapshots"}
+        onclick={() => void goToSection("snapshots")}>
         <GitBranch size={14} strokeWidth={1.8} aria-hidden="true" /> Snapshots
         {#if snapshotChangeCount > 0}<span class="nav-count">{snapshotChangeCount}</span>{/if}
       </button>
-      <button class:active={section === "archive"} onclick={() => void goToSection("archive")}>
+      <button
+        aria-current={section === "archive" ? "page" : undefined}
+        class:active={section === "archive"}
+        onclick={() => void goToSection("archive")}>
         <Archive size={14} strokeWidth={1.8} aria-hidden="true" /> Archive
         {#if archivedCount > 0}<span class="nav-count">{archivedCount}</span>{/if}
       </button>
       <div class="nav-separator"></div>
-      <button class:active={section === "advanced"} onclick={() => void goToSection("advanced")}>
+      <button
+        aria-current={section === "advanced" ? "page" : undefined}
+        class:active={section === "advanced"}
+        onclick={() => void goToSection("advanced")}>
         <Wrench size={14} strokeWidth={1.8} aria-hidden="true" /> Advanced
       </button>
     </nav>
@@ -584,6 +608,10 @@ async function seedExampleProject() {
   font-weight: 600;
   text-align: left;
   cursor: pointer;
+}
+.project-nav button:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 1px;
 }
 .project-nav button:hover {
   background: var(--surface-muted);
@@ -921,6 +949,22 @@ summary:focus-visible {
   }
   .project-header p {
     display: none;
+  }
+}
+@container workbench (max-width: 440px) {
+  .project-center,
+  .project-panel {
+    padding: 10px;
+  }
+  .project-nav button {
+    padding: 8px 4px;
+    overflow-wrap: anywhere;
+  }
+  .project-nav button :global(svg) {
+    display: none;
+  }
+  .project-header {
+    flex-wrap: wrap;
   }
 }
 </style>

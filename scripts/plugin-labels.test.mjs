@@ -1,12 +1,12 @@
 #!/usr/bin/env node
 
 import assert from "node:assert/strict";
-import { capabilityDescription, capabilityLabel } from "../src/lib/plugins/labels.ts";
+import { capabilityDescription, capabilityLabel, groupPermissions } from "../src/lib/plugins/labels.ts";
 
-assert.equal(capabilityLabel("entity.read"), "Read entities");
+assert.equal(capabilityLabel("entity.read"), "Read entries throughout this project");
 assert.equal(capabilityLabel("schema.overlay"), "Customize types and fields");
 assert.equal(capabilityLabel("ai.text.generate-structured"), "Request structured text assistance");
-assert.equal(capabilityLabel("record.write:self"), "Create and edit own records");
+assert.equal(capabilityLabel("record.write:self"), "Create, edit or delete its own records");
 assert.equal(
   capabilityLabel("service.call:daena.timeline.resolve-date"),
   "Call the daena.timeline.resolve-date service",
@@ -18,9 +18,86 @@ assert.equal(
 );
 assert.equal(capabilityLabel("network:https://example.com"), "Make HTTPS requests to https://example.com");
 assert.equal(capabilityLabel("clipboard.write"), "Write to the clipboard");
+assert.match(capabilityDescription("entity.read"), /unpublished/);
+assert.match(capabilityDescription("document.write"), /shared project/);
+assert.match(capabilityDescription("record.write:self"), /delete .*own records/);
 assert.equal(capabilityDescription("entity.delete").includes("confirm"), true);
 assert.equal(capabilityDescription("ai.text.generate").includes("network"), true);
 assert.notEqual(capabilityLabel("unknown.capability"), "");
 assert.equal(capabilityLabel("unknown.capability"), "unknown.capability");
 
-console.log("plugin capability labels checks passed");
+assert.deepEqual(groupPermissions([]), []);
+assert.deepEqual(groupPermissions(["record.read:self", "entity.read", "record.write:self"]), [
+  { scope: "read", items: ["entity.read"] },
+  { scope: "own", items: ["record.read:self", "record.write:self"] },
+]);
+assert.deepEqual(
+  groupPermissions([
+    "event.publish:example/updated@1",
+    "field.read:shared",
+    "document.write",
+    "clipboard.read",
+    "unrecognized",
+    "network:https://example.com",
+    "relationship.write",
+    "field.write:self",
+    "ai.text.generate",
+    "service.call:example/calendar@1",
+  ]),
+  [
+    { scope: "change", items: ["document.write", "relationship.write"] },
+    { scope: "read", items: ["field.read:shared"] },
+    { scope: "own", items: ["field.write:self"] },
+    { scope: "ai", items: ["ai.text.generate"] },
+    { scope: "clipboard", items: ["clipboard.read"] },
+    { scope: "network", items: ["network:https://example.com"] },
+    { scope: "connect", items: ["event.publish:example/updated@1", "service.call:example/calendar@1"] },
+    { scope: "other", items: ["unrecognized"] },
+  ],
+);
+console.log("plugin capability labels and permission grouping checks passed");
+
+const { matchesExtension, releaseLinks, sortedCatalog, updateCandidate } =
+  await import("../src/lib/plugins/extensions.ts");
+const packageUrl = "https://github.com/example/notes/releases/download/v1.0/notes.daenaplugin";
+assert.deepEqual(releaseLinks(packageUrl), {
+  source: "https://github.com/example/notes",
+  release: "https://github.com/example/notes/releases/tag/v1.0",
+});
+assert.equal(releaseLinks(packageUrl.replace("github.com", "github.com.example.org")), null);
+assert.equal(releaseLinks("file:///local"), null);
+const entries = [
+  { id: "a", name: "Apple", downloads: null },
+  { id: "d", name: "Notes", downloads: 25 },
+  { id: "b", name: "Berry", downloads: 0 },
+  { id: "c", name: "Notes", downloads: 25 },
+];
+assert.deepEqual(
+  sortedCatalog(entries, "downloads").map((e) => e.id),
+  ["c", "d", "b", "a"],
+);
+assert.deepEqual(
+  sortedCatalog(entries, "name").map((e) => e.id),
+  ["a", "b", "c", "d"],
+);
+assert.equal(entries[0].id, "a");
+const plugin = {
+  name: "Continuity Tracker",
+  id: "com.example.continuity",
+  publisher: "Example Studio",
+  distribution: { origin: "installed" },
+  enabled: true,
+  selectedVersion: "1.0.0",
+  installedVersions: [
+    { version: "1.0.0", isSelected: true },
+    { version: "1.1.0", isSelected: false, isActiveCandidate: true },
+  ],
+};
+assert.ok(matchesExtension(plugin, "  TRACK ", "enabled", "installed"));
+assert.ok(matchesExtension(plugin, "studio", "", ""));
+assert.ok(!matchesExtension(plugin, "", "disabled", ""));
+assert.ok(!matchesExtension(plugin, "", "", "bundled"));
+assert.equal(updateCandidate(plugin)?.version, "1.1.0");
+assert.equal(updateCandidate({ ...plugin, enabled: false }), undefined);
+assert.equal(updateCandidate({ ...plugin, selectedVersion: null }), undefined);
+console.log("extension filtering, discovery and update checks passed");

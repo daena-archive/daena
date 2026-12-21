@@ -221,6 +221,10 @@ pub enum TrustStatus {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PackageReview {
+    pub name: String,
+    pub has_code: bool,
+    pub themes: Vec<String>,
+    pub content: Vec<String>,
     pub plugin_id: String,
     pub version: String,
     pub publisher: String,
@@ -269,7 +273,23 @@ pub fn review_manifest(
             disclosures.push("publisher key is pinned in the local trust snapshot".into())
         }
     }
+    let content = [
+        ("entry types and fields", manifest.schemas.len()),
+        ("templates", manifest.templates.len()),
+        ("record collections", manifest.records.len()),
+        ("views", manifest.views.len()),
+        ("commands", manifest.commands.len()),
+        ("importers", manifest.importers.len()),
+    ]
+    .into_iter()
+    .filter(|(_, count)| *count > 0)
+    .map(|(label, _)| label.to_string())
+    .collect();
     PackageReview {
+        name: manifest.name.clone(),
+        has_code: manifest.entrypoints.ui.is_some() || manifest.entrypoints.wasm.is_some(),
+        themes: manifest.themes.iter().map(|theme| theme.name.clone()).collect(),
+        content,
         plugin_id: manifest.id.clone(),
         version: manifest.version.clone(),
         publisher: manifest.publisher.clone(),

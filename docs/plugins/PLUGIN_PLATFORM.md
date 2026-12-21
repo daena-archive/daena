@@ -130,8 +130,8 @@ session.
 ### 4. Capabilities and resource scopes
 
 Capabilities are host-defined identifiers with documented payload and resource
-scopes. A manifest requests capabilities; it does not grant them. Installation
-records the user's grants, and the Rust broker enforces them.
+scopes. A manifest requests capabilities. Enabling an extension records
+the user's grants for that project, and the Rust broker enforces them.
 
 The initial capability vocabulary is:
 
@@ -292,18 +292,20 @@ not accepted.
 
 The installer performs these steps before any code executes:
 
-1. Copy the package into a staging directory owned by Daena Archive.
+1. Read a local file or fetch a listed artifact within the compressed size limit.
 2. Enforce compressed/uncompressed size, file-count, and path-length limits.
 3. Reject absolute paths, `..`, duplicate normalized paths, symlinks, hard
    links, device files, and case-colliding paths.
 4. Validate the manifest and all referenced files and schemas.
 5. Calculate and record the package digest.
 6. Verify a signature when present and display publisher trust status.
-7. Resolve host API and plugin dependencies.
-8. Show requested capabilities and changes from the previously installed
-   version.
-9. Install atomically into an app-owned, versioned directory.
-10. Activate only after the project-specific enable action succeeds.
+7. Check compatibility with the host API.
+8. Show the verified identity, trust status, package contents and requested
+   access in the [installation review](#12-user-experience-and-administration).
+9. Recheck the package against the approved review. Stage and install
+   atomically into an app-owned, versioned directory.
+10. Resolve dependencies and activate only after project-specific enablement
+    or update approval.
 
 Local packages may be signed or unsigned. Unsigned packages require explicit
 confirmation. The host checks signatures against available publisher keys
@@ -526,22 +528,44 @@ could otherwise be duplicated.
 
 ### 12. User experience and administration
 
-**Project → Extensions** provides the following controls and information.
+In **Project → Extensions**, **Install from file** is always available
+offline. **Installed** searches by name, publisher or ID and filters by
+project state and origin. Included extensions are managed by Daena. A
+profile installation can be enabled independently in each project.
 
-- installed and project-enabled plugins;
-- version, publisher, signature, and package digest;
-- compatibility and dependency state;
-- requested and granted capabilities with plain-language descriptions;
-- owned namespaces and provided/consumed services;
-- update capability changes and migration requirements;
-- runtime health, last failure, and retry action; and
-- disable, rollback, uninstall-code, and separately confirmed delete-data
-  actions.
+Each extension’s switch controls the current project. Turning it on opens
+a permission review. Shared edits, reading project content and access to
+the extension’s own data appear in separate groups. Each permission can
+be selected individually and the counts update before you save.
 
-Capability changes on upgrade require renewed consent. Non-sensitive additive
-changes such as new views do not. A plugin cannot draw or phrase the host-owned
-permission dialog. Theme-pack selection lives in Settings Appearance; a plugin
-cannot draw or auto-apply that choice.
+**Manage** shows requested and granted permissions, retained versions,
+signatures, package digests, dependencies, host API range, namespaces,
+services, events and migrations. Failures appear on the extension row.
+**Retry** is available after quarantine. Uninstalling a version preserves
+project data. The separate data deletion action requires a disabled
+extension and its exact ID, creates a backup and leaves code installed.
+
+**Discover** uses the [registry catalog](PLUGIN_REGISTRY.md). The desktop
+and file flows share a Daena-owned review that defaults to **Cancel**.
+Cancel keeps the local file or discards the temporary download. The
+review uses the verified manifest even when a listing supplies a display
+name. A registered signing key identifies the publisher but cannot
+establish that the code is safe. For an unrecognized key the review
+explains that the signer cannot be confirmed. Unsigned files require
+**Install unsigned extension**. Invalid or revoked packages cannot proceed.
+A changed digest or trust status requires another review.
+
+The review explains isolation, access to unpublished information, and
+which writes can change shared project data or the extension’s own data.
+Data-only packages list their contributions. Theme packs become available
+at installation and apply only after selection in Appearance.
+
+**Updates** compares the enabled version with the newest locally installed
+candidate. Review added and removed permissions, available release notes,
+migrations and rollback limits before changing versions. Expanded grants
+require renewed consent. A plugin cannot draw or phrase these dialogs.
+See [upgrade and removal](PLUGIN_SDK.md#12-upgrade-rollback-and-removal)
+for version retention and recovery after migrations.
 
 ### 13. Theme packs
 

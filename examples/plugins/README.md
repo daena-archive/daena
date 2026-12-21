@@ -11,7 +11,7 @@ node scripts/plugin-cli.mjs validate ink-tools.daenaplugin
 deno task test:plugin-cli
 ```
 
-Use **Project → Extensions → Install extension…** in a disposable project.
+Use **Project → Extensions → Install from file** in a disposable project.
 Review the unsigned local package before consenting, then enable its views
 and review the requested permissions. Substitute another example directory
 and archive name to try the other packages.

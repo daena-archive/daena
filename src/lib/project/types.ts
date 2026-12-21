@@ -968,6 +968,10 @@ export interface InstalledPluginVersion {
 }
 export type PluginTrustStatus = "unsigned" | "signed" | "trusted-publisher";
 export interface PluginPackageReview {
+  name: string;
+  hasCode: boolean;
+  themes: string[];
+  content: string[];
   pluginId: string;
   version: string;
   publisher: string;
@@ -985,6 +989,10 @@ export interface PluginCatalogEntry {
   version: string;
   digest?: string | null;
   artifactUrl: string;
+  // Optional discovery metadata. The v1 catalog supplies none of these.
+  downloads?: number | null;
+  compatible?: boolean | null;
+  releaseNotes?: string;
 }
 export interface PluginDiscoveryCatalog {
   schemaVersion: number;
@@ -993,6 +1001,7 @@ export interface PluginDiscoveryCatalog {
 export interface PluginRegistryView {
   catalog: PluginDiscoveryCatalog;
   trustLoaded: boolean;
+  cached?: boolean;
   error: string | null;
   ok?: boolean;
 }
@@ -1016,6 +1025,7 @@ export interface InstalledVersionInfo {
   isActiveCandidate: boolean;
   bundled: boolean;
   rollbackAvailable: boolean;
+  rollbackBlockedByMigration?: boolean;
 }
 export interface DependencyState {
   resolved: boolean;

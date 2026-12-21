@@ -120,6 +120,37 @@ fn pinned_policy(key: &SigningKey, key_id: &str) -> VerificationPolicy {
 }
 
 #[test]
+fn review_identifies_theme_data_without_executable_code() {
+    let manifest = parse_manifest(include_str!(
+        "../../../../examples/plugins/theme/manifest.json"
+    ))
+    .unwrap();
+    let review = review_manifest(&manifest, "digest", None, false, &TrustSnapshot::default());
+    assert_eq!(review.name, "Parchment");
+    assert_eq!(review.themes, ["Parchment"]);
+    assert!(!review.has_code);
+    assert!(review.content.is_empty());
+}
+
+#[test]
+fn install_requires_the_reviewed_package() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("review.daenaplugin");
+    let mut policy = VerificationPolicy::with_unsigned_consent();
+    let verify = |policy: &VerificationPolicy| {
+        verify_archive_bytes(&fs::read(&path).unwrap(), ArchiveLimits::default(), policy)
+    };
+    archive(&path, &manifest("1.0.0"), &[("dist/index.html", b"ok")]);
+    let review = review_package(&verify(&policy).unwrap(), &policy.trust);
+    assert_eq!(review.name, "Test");
+    assert!(review.has_code);
+    policy.reviewed = Some(review);
+    verify(&policy).unwrap();
+    archive(&path, &manifest("1.0.0"), &[("dist/index.html", b"changed")]);
+    assert!(verify(&policy).unwrap_err().0.contains("Review it again"));
+}
+
+#[test]
 fn passive_plugin_svg_profile_accepts_geometry_and_rejects_active_content() {
     validate_icon_svg(
         br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M4 4h16v16H4z"/></svg>"#,

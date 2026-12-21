@@ -54,7 +54,7 @@ or signature checks, and never replaces user consent.
 | Compiled trust snapshot | Generated `trust.json` on Pages | Exact `TrustSnapshot` schema the host already loads                   |
 | Discovery catalog       | Generated `catalog.json` on Pages    | Names, versions, artifact URLs, digests as advertised metadata        |
 
-The host fetches the catalog on **Refresh catalog**. Installation always
+The host fetches the catalog on **Discover → Refresh catalog**. Installation always
 downloads package bytes and runs `verify_archive_bytes` with the compiled
 snapshot. Catalog fields are not inputs to verification.
 
@@ -271,9 +271,21 @@ On **Refresh catalog**, the desktop host performs these steps.
 5. On install from the catalog, the artifact URL must already be listed in the
    local `catalog.json`. Fetch it over HTTPS from GitHub (including
    `githubusercontent.com` redirects for Release assets), require the
-   `.daenaplugin` extension, compare the catalog digest if present, and call
-   the same installer used for a local file, with
-   `VerificationPolicy::from_install_root`.
+   `.daenaplugin` extension and compare the digest if present. The verified
+   ID, publisher and version must match the listing. Show the same
+   [installation review](PLUGIN_PLATFORM.md#12-user-experience-and-administration)
+   used for local files. Discard the temporary download on cancellation or
+   after installation.
+
+Discover distinguishes a saved catalog from a successful empty refresh
+and keeps file installation available when the registry is unreachable.
+For GitHub release assets it links to the source repository and release
+tag. The current v1 catalog has no download counts, release notes or
+compatibility metadata. Unknown counts sort after known counts, with name
+and ID as tie breakers. Counts include updates and repeated downloads.
+Daena checks the host API against the downloaded manifest before review.
+The [registry roadmap](../plans/extensions.md#e4--publish-a-useful-github-registry)
+covers publication of richer metadata.
 
 If fetch fails, keep the last good snapshot and local install. An empty or
 missing snapshot is today’s default: signatures still verify cryptographically,

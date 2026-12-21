@@ -1,21 +1,21 @@
 // Runtime plugin management commands.
 use super::*;
-use crate::plugin_registry::cleanup_registry_download;
 
 #[tauri::command]
 pub(super) fn plugin_install_package(
     app: tauri::AppHandle,
     plugins: tauri::State<'_, SharedPluginHost>,
     archive: String,
-    allow_unsigned: bool,
+    review: daena_plugin_host::PackageReview,
 ) -> Result<serde_json::Value, String> {
     let install_root = app
         .path()
         .app_data_dir()
         .map_err(|error| error.to_string())?
         .join("plugins");
-    let policy = VerificationPolicy::from_install_root(&install_root, allow_unsigned)
+    let mut policy = VerificationPolicy::from_install_root(&install_root, !review.signed)
         .map_err(|error| error.to_string())?;
+    policy.reviewed = Some(review);
     let archive_path = std::path::PathBuf::from(&archive);
     let install_result = plugins
         .lock()
@@ -26,7 +26,6 @@ pub(super) fn plugin_install_package(
             ArchiveLimits::default(),
             policy.clone(),
         );
-    cleanup_registry_download(&install_root, &archive_path);
     let package = install_result.map_err(|error| error.to_string())?;
     let review = review_manifest(
         &package.manifest,
@@ -398,6 +397,10 @@ pub(super) async fn plugin_admin_view(
             } else {
                 Vec::new()
             };
+            let data_version = project
+                .map(|project| project.get_module_version(&id))
+                .transpose()?
+                .unwrap_or(0);
             let mut versions = Vec::new();
             let active_candidate = host
                 .packages
@@ -436,11 +439,17 @@ pub(super) async fn plugin_admin_view(
                         .get("version")
                         .and_then(|value| value.as_str())
                         .unwrap_or_default();
-                    if candidate != selected {
+                    if matches!(
+                        (semver::Version::parse(candidate), semver::Version::parse(selected)),
+                        (Ok(previous), Ok(current)) if previous < current
+                    ) {
                         let backup =
                             project.latest_plugin_backup(&id, Some(candidate), Some(selected))?;
-                        version["rollbackAvailable"] =
-                            serde_json::Value::Bool(backup.is_some());
+                        if let Some(backup) = backup {
+                            let migrated = backup.data_version != data_version;
+                            version["rollbackAvailable"] = serde_json::Value::Bool(!migrated);
+                            version["rollbackBlockedByMigration"] = serde_json::Value::Bool(migrated);
+                        }
                     }
                 }
             }
@@ -475,12 +484,7 @@ pub(super) async fn plugin_admin_view(
             );
             object.insert(
                 "dataVersion".into(),
-                serde_json::Value::Number(
-                    project
-                        .and_then(|project| project.get_module_version(&id).ok())
-                        .unwrap_or(0)
-                        .into(),
-                ),
+                serde_json::Value::Number(data_version.into()),
             );
             object.insert(
                 "lifecycle".into(),

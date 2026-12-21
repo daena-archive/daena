@@ -649,13 +649,16 @@ in a `publishers/<id>/publisher.json` PR against the identity index (see
 To install it in Daena Archive:
 
 1. Open **Project → Extensions**.
-2. Select **Install extension…** and choose the `.daenaplugin` file.
-   **Refresh catalog** can fetch an empty list. Publisher registration
-   alone does not list a release.
-3. Review the publisher, digest, trust status, requested capabilities, and
-   unsigned-package warning if applicable.
-4. Confirm installation, then use the plugin's **Enable** action for the
-   current project. Open **Crossing Notes** from the sidebar.
+2. Select **Install from file** and choose the `.daenaplugin` file.
+   This works offline. **Discover → Refresh catalog** can return an empty
+   list. Registering a publisher alone does not list a release.
+3. Check the publisher, signing key status and requested access. Expand
+   **Package identity and digest** to compare the package with the release.
+   Cancel once and reopen the file. Only continue if you trust its source.
+4. Choose **Install extension** for signed code or **Install unsigned
+   extension** for an unsigned test build. In **Installed**, find
+   **Crossing Notes**, turn on its switch and select permissions for this
+   project. Open **Crossing Notes** from the sidebar.
 5. If the view is blank, check `views[].renderer.type`, the UI entrypoint
    and its relative imports. If access fails, review the grants in this
    project and refresh. A valid signature from an unregistered test key
@@ -693,18 +696,21 @@ webview destruction.
 In **Project → Extensions**, enable the extension in the current project
 before updating or rolling back.
 
-- **Update** previews capability changes and migration requirements before
-  consent and activation.
-- **Rollback** switches to retained compatible code and drops grants it
+- **Updates → Review update** compares the project version with the newest
+  installed candidate. Review new and removed permissions, data migrations
+  and rollback limits. Approving **Grant permissions and update** grants the
+  added access for this project. Cancel to keep the current version.
+- **Installed → Manage → Roll back** switches to retained compatible code and drops grants it
   no longer requests. Current edits are preserved. If the update migrated
   project data, recover the pre-upgrade backup in a separate project.
   That backup covers the whole project and predates later edits.
-- **Uninstall code** removes a retained package version. If it is selected by
-  the current project, disable the plugin first; uninstall then detaches that
-  code version while preserving plugin-owned project data. Code selected by
-  another project remains protected until that project is detached.
-- **Delete project data** is separate, explicit, and destructive; disabling or
-  uninstalling code preserves plugin-owned project data by default.
+- **Manage → Uninstall** removes one version from the profile. Disable the
+  extension first to remove this project’s selected version. Another
+  project’s selection can block removal. Disabling and uninstalling keep data.
+- **Manage → Delete project data…** requires disabling the extension and
+  typing its ID. Daena backs up the project first, removes the extension’s
+  fields, records, assets and settings in this project and keeps the code.
+  If you want to remove both data and code, delete the data first.
 - **Retry** is available for a quarantined plugin after repeated failures.
 
 Upgrades may add optional APIs in a host minor release. A plugin's declared

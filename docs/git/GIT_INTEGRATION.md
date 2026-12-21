@@ -25,14 +25,14 @@ copies stay outside Git.
 
 **Available today.** In **Project Center → Snapshots**, authors can enable
 local history, inspect changes, [open an older project read-only](#65-open-read-only)
-and manually push commits to a remote.
+and [check a destination](#71-remote-management) before manually pushing commits.
 Connecting a remote schedules no transfers. Restoring from upstream is a
 destructive recovery operation. There is no ordinary pull or automatic
 backup. Review [what a Git snapshot protects](../storage/STORAGE.md#what-a-git-snapshot-protects)
 before relying on a remote copy.
 
 **Planned direction.** [Snapshots and remote backup](../plans/snapshots.md)
-tracks outstanding local browsing work and later phases for recovery and
+tracks remaining setup checks and later phases for recovery and
 keeping one author's devices up to date. Collaboration is deferred.
 [ADR 0010](../adr/0010-snapshot-backup.md) requires separate opt-ins for
 automatic push and automatic pull. Both start off, including for existing
@@ -163,7 +163,7 @@ Status center → Project Center → Snapshots
                  ├─ Resolve conflicts and finish merge when needed
                  ├─ Create snapshot (changes → message → commit)
                  ├─ Snapshot history (expand → review → restore)
-                 └─ Sync & repository (remotes / push / maintenance)
+                 └─ Backup & repository (remotes / push / maintenance)
 ```
 
 ---
@@ -416,30 +416,61 @@ files with at most 64 MiB of non-asset content in total.
 
 ### 7.1 Remote management
 
-Project Center → Snapshots must support:
+In **Project Center → Snapshots → Backup & repository**, choose **Connect
+repository** to save the address of an existing Git repository. Prefer a
+private repository. Public history may expose author details, deleted text
+and earlier versions of attachments. Git alone cannot establish repository
+visibility, so Daena displays **Visibility unknown**.
 
-| Action | Behavior |
-| --- | --- |
-| List | `git remote -v` → structured name + fetch/push URLs |
-| Add | `git remote add <name> <url>` after basic URL validation |
-| Edit URL | `git remote set-url <name> <url>` |
-| Remove | `git remote remove <name>` after confirm |
+Opening the project, refreshing Snapshots and saving an address make no
+remote requests. Destinations belong to the local Git repository. Removing
+a destination after confirmation leaves the server's copy intact.
 
-Remotes are repository state under `.git/`, not app-profile `settings.json`, and
-not canonical project files.
+Use a credential-free HTTPS or SSH address, or an absolute local path.
+For private repositories, configure a system Git credential manager or an
+SSH agent. Complete any sign-in requested by Git. Daena does not collect
+passwords or wait for input in a terminal.
+Daena rejects embedded HTTP credentials, passwords, query parameters
+and fragments in repository URLs. If an existing address fails validation,
+Daena hides it and blocks transfers. Fix it using **Edit URL** or Git.
+A remote with multiple addresses for one direction must be separated into
+individual destinations in Git before use.
+
+The list shows the effective push address and any different fetch address.
+For example, a repository might fetch over HTTPS and push over SSH. An
+explicit Git push URL survives edits to the fetch URL. Check both after
+an edit.
+
+**Check destination…** asks before reading advertised references at the
+push address. It reports whether the destination appears empty, the branch
+is absent, the tips match, the remote tip is a known ancestor, or the
+relationship cannot be confirmed locally. The check does not fetch missing
+commits, change the checkout, test write access or verify recoverability.
+A detached checkout needs a local branch before a check or push.
+
+Choose **Cancel check** or press Escape to stop a running check. Daena
+stops waiting for advertised references after one minute. After a timeout,
+interrupted connection or cancelled sign-in, resolve any access issue and
+run the check again. Daena never retries in the background. Errors describe
+the next step without displaying raw messages from Git or the server.
 
 ### 7.2 Push and pull helpers
 
-Push is manual. Fetch is currently part of explicit upstream recovery.
-**Restore from remote** discards local state and must never serve as a
-routine update action.
+**Push…** asks for confirmation each time. Review the destination, branch
+and latest local snapshot. The confirmation checks that snapshot locally
+and warns about missing links or an unavailable preview. A manual push
+can still send an incomplete snapshot and earlier committed history.
+Uncommitted changes stay local. Daena rechecks the project folder, branch,
+commit and effective addresses before dispatch. If they changed, refresh
+and review again. A successful push reports Git's result. Independent
+backup and recovery checks are planned for [B2 and B3](../plans/snapshots.md#b2--back-up-snapshots).
 
-- Default push: `git push <remote> <branch>` when the user asks.
-- Force path after reset: `git push --force-with-lease <remote> <branch>` only,
-  with UI copy that the remote history will be rewritten if the lease allows.
-- Restore-from-remote (regret): dedicated helper that fetches and hard-resets to
-  the upstream tip (or equivalent), then rebuilds the Daena index. Label the
-  button clearly as restoring discarded local history from the remote.
+An ordinary push targets the same branch name and establishes an upstream
+when none is configured. The separate recovery actions below also require
+confirmation. Rewriting after a reset uses a lease against the reviewed
+upstream commit. **Restore from remote** fetches and hard-resets to the
+upstream tip, then rebuilds the live index. It can discard local changes.
+There is no routine pull, scheduled check or automatic upload.
 
 ### 7.3 Recovery banner rules
 
@@ -470,17 +501,18 @@ must match.
 | `git_status(reprobe?)` / `git_init` / `git_preflight` / `git_log` | Existing; `git_status` may serve a cached absent-repository probe unless `reprobe` is set (§3, decision 11) | The Snapshots surface always passes `reprobe`; background refreshes must not; log length may increase |
 | `git_commit(message, paths, reviewToken)` | Repeat preflight and compare reviewed content before staging | The shell sends the selected paths |
 | `git_log_page(anchor, offset)` | Read up to 50 entries from a pinned history | Full IDs, parents, title, date and author |
-| `git_inspect_snapshot` | Check a selected subset or an expanded history row | Selected paths against HEAD or a full commit ID |
+| `git_inspect_snapshot` | Check a selected subset, an expanded history row or the proposed push tip | Selected paths against HEAD or a full commit ID |
 | `git_open_snapshot` | Validate a separate portable tree and return read-only data | Full commit ID and active project identity |
-| `git_cancel_snapshot` | Stop extraction for one request | Independent of other inspections and readers |
+| `git_cancel_snapshot(requestId)` | Stop one extraction or destination check | Leaves other requests running |
 | `git_review_conflict(path)` / `git_resolve_conflict(path, token, choice)` | Compare, preserve and stage one reviewed file | Independent of checkpoint export |
 | `git_finish_merge(token, message)` | Recheck checkpoint, merge and staging state before committing | No selective restaging |
 | `git_show_tree(hash)` | Canonical-filtered tree | Read-only |
 | `git_show_file(hash, path)` | Canonical + size/binary guard | Read-only |
 | `git_reset_hard(hash)` | Verified rollback archive, reset, import and divergence hints | Refresh shell state afterward |
 | `git_remote_list` / `add` / `set_url` / `remove` | Remote CRUD | Validate URL; confirm remove in UI |
-| `git_push(remote, branch, forceWithLease)` | Push / lease force-push | No bare `--force` |
-| `git_restore_from_upstream` | Fetch, archive, reset and import upstream | Explicit recovery only |
+| `git_check_destination(destination, requestId)` | Read advertised references for the reviewed push address | Manual, no fetch or push |
+| `git_push(destination, forceWithLease)` | Push / lease force-push | No bare `--force` |
+| `git_restore_from_upstream(destination)` | Fetch, archive, reset and import upstream | Explicit recovery only |
 
 Wire each through `src-tauri/src/lib.rs` `generate_handler!` and
 `src/lib/project/client.ts`.
@@ -509,8 +541,8 @@ progressively disclosed:
    and the destructive **Restore this snapshot…** action. Snapshot review automatically selects the
    first changed file, uses author-facing file labels, and keeps commit hashes
    and stored paths behind technical-details disclosures.
-5. **Sync & repository** — collapsed by default at the bottom. It owns remote
-   add/edit/remove, Push, the detected Git version, and **Condense history…**.
+5. **Backup & repository** — collapsed by default at the bottom. It owns remote
+   setup, destination checks, manual pushes, the detected Git version, and **Condense history…**.
 
 Without an open project: show tool status only (version / install). Remotes,
 changes, and history require a directory-backed open project.

@@ -35,6 +35,8 @@ import type {
   GitConflictReview,
   GitLogEntry,
   GitPreflight,
+  GitDestination,
+  GitDestinationState,
   GitRemote,
   GitResetResult,
   GitSnapshot,
@@ -249,9 +251,12 @@ export const project = {
   gitRemoteAdd: (name: string, url: string) => invoke<GitRemote[]>("project_git_remote_add", { name, url }),
   gitRemoteSetUrl: (name: string, url: string) => invoke<GitRemote[]>("project_git_remote_set_url", { name, url }),
   gitRemoteRemove: (name: string) => invoke<GitRemote[]>("project_git_remote_remove", { name }),
-  gitPush: (remote: string, branch?: string | null, forceWithLease = false) =>
-    invoke<GitStatus>("project_git_push", { remote, branch: branch ?? null, forceWithLease }),
-  gitRestoreFromUpstream: () => invoke<GitResetResult>("project_git_restore_from_upstream"),
+  gitCheckDestination: (destination: GitDestination, requestId: string) =>
+    invoke<GitDestinationState>("project_git_check_destination", { destination, requestId }),
+  gitPush: (destination: GitDestination, forceWithLease = false) =>
+    invoke<GitStatus>("project_git_push", { destination, forceWithLease }),
+  gitRestoreFromUpstream: (destination: GitDestination) =>
+    invoke<GitResetResult>("project_git_restore_from_upstream", { destination }),
   openExternalUrl: (url: string) => invoke<void>("open_external_url", { url }),
   listEntities: () => invoke<Entity[]>("project_list_entities"),
   replaceRecordStringField: (

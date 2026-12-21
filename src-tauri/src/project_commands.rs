@@ -254,6 +254,29 @@ static SNAPSHOT_READS: Mutex<BTreeMap<String, Arc<AtomicBool>>> = Mutex::new(BTr
 
 struct SnapshotJob(String);
 
+fn start_snapshot_job(request_id: String) -> Result<(SnapshotJob, Arc<AtomicBool>), String> {
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let job = {
+        let mut reads = SNAPSHOT_READS
+            .lock()
+            .map_err(|_| "snapshot jobs unavailable")?;
+        if reads.contains_key(&request_id) {
+            return Err("Duplicate snapshot request".into());
+        }
+        reads.insert(request_id.clone(), cancelled.clone());
+        SnapshotJob(request_id)
+    };
+    Ok((job, cancelled))
+}
+
+pub(super) fn cancel_snapshot_jobs() {
+    if let Ok(reads) = SNAPSHOT_READS.lock() {
+        for flag in reads.values() {
+            flag.store(true, Ordering::Relaxed);
+        }
+    }
+}
+
 impl Drop for SnapshotJob {
     fn drop(&mut self) {
         if let Ok(mut reads) = SNAPSHOT_READS.lock() {
@@ -286,17 +309,7 @@ async fn with_snapshot_read<T: Send + 'static>(
         .app_cache_dir()
         .map_err(|e| e.to_string())?
         .join("snapshot-readers");
-    let cancelled = Arc::new(AtomicBool::new(false));
-    let job = {
-        let mut reads = SNAPSHOT_READS
-            .lock()
-            .map_err(|_| "snapshot jobs unavailable")?;
-        if reads.contains_key(&request_id) {
-            return Err("Duplicate snapshot request".into());
-        }
-        reads.insert(request_id.clone(), cancelled.clone());
-        SnapshotJob(request_id)
-    };
+    let (job, cancelled) = start_snapshot_job(request_id)?;
     let records = {
         let host = plugins
             .lock()
@@ -492,15 +505,28 @@ pub(super) async fn project_git_remote_remove(
 }
 
 #[tauri::command]
+pub(super) async fn project_git_check_destination(
+    state: tauri::State<'_, SharedCore>,
+    destination: daena_core::GitDestination,
+    request_id: String,
+) -> Result<daena_core::GitDestinationState, String> {
+    let (job, cancelled) = start_snapshot_job(request_id)?;
+    with_read_project(state, move |project| {
+        let _job = job;
+        project.git_check_destination_cancellable(&destination, &cancelled)
+    })
+    .await
+}
+
+#[tauri::command]
 pub(super) async fn project_git_push(
     state: tauri::State<'_, SharedCore>,
-    remote: String,
-    branch: Option<String>,
+    destination: daena_core::GitDestination,
     force_with_lease: bool,
 ) -> Result<GitStatus, String> {
     with_core(state, move |core| {
         core.project(trusted_shell())?
-            .git_push(&remote, branch.as_deref(), force_with_lease)
+            .git_push(&destination, force_with_lease)
     })
     .await
 }
@@ -508,10 +534,11 @@ pub(super) async fn project_git_push(
 #[tauri::command]
 pub(super) async fn project_git_restore_from_upstream(
     state: tauri::State<'_, SharedCore>,
+    destination: daena_core::GitDestination,
 ) -> Result<GitResetResult, String> {
-    with_core(state, |core| {
+    with_core(state, move |core| {
         core.project_mut(trusted_shell())?
-            .git_restore_from_upstream()
+            .git_restore_from_upstream(&destination)
     })
     .await
 }

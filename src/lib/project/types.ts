@@ -964,7 +964,17 @@ export interface GitRemote {
   name: string;
   fetchUrl: string;
   pushUrl: string;
+  separatePushUrl: boolean;
+  blockedReason: string | null;
 }
+export interface GitDestination {
+  projectRoot: string;
+  remote: GitRemote;
+  branch: string;
+  head: string | null;
+  recovery: GitUpstream | null;
+}
+export type GitDestinationState = "empty" | "newBranch" | "sameTip" | "behindLocal" | "differentHistory";
 export interface GitUpstream {
   remote: string;
   branch: string;

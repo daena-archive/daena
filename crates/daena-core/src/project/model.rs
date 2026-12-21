@@ -580,6 +580,29 @@ pub struct GitRemote {
     pub name: String,
     pub fetch_url: String,
     pub push_url: String,
+    pub separate_push_url: bool,
+    pub blocked_reason: Option<String>,
+}
+
+/// One manual operation, never a standing permission to contact a remote.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GitDestination {
+    pub project_root: String,
+    pub remote: GitRemote,
+    pub branch: String,
+    pub head: Option<String>,
+    pub recovery: Option<GitUpstream>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum GitDestinationState {
+    Empty,
+    NewBranch,
+    SameTip,
+    BehindLocal,
+    DifferentHistory,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

@@ -131,6 +131,7 @@ pub(crate) fn begin_project_command() -> Result<ProjectCommandGuard, String> {
 }
 
 fn wait_for_project_commands() {
+    cancel_snapshot_jobs();
     while PROJECT_COMMANDS_IN_FLIGHT.load(Ordering::Acquire) > 0 {
         thread::sleep(Duration::from_millis(5));
     }
@@ -879,6 +880,7 @@ pub fn run() {
             project_git_remote_add,
             project_git_remote_set_url,
             project_git_remote_remove,
+            project_git_check_destination,
             project_git_push,
             project_git_restore_from_upstream,
             project_open_memory,

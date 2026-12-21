@@ -2937,6 +2937,177 @@ fn git_show_tree_filters_to_canonical_paths_and_reset_moves_head() {
     std::fs::remove_dir_all(root).unwrap();
 }
 
+fn reviewed_destination(store: &ProjectStore, name: &str, recovery: bool) -> GitDestination {
+    GitDestination {
+        project_root: store.info().unwrap().root,
+        remote: store
+            .git_remote_list()
+            .unwrap()
+            .into_iter()
+            .find(|r| r.name == name)
+            .unwrap(),
+        branch: store.git_status().unwrap().branch.unwrap(),
+        head: store.git_rev_parse("HEAD").unwrap(),
+        recovery: if recovery {
+            store.git_upstream().unwrap()
+        } else {
+            None
+        },
+    }
+}
+
+#[test]
+fn git_remote_manual_check_and_push_use_only_the_reviewed_destination() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = ProjectStore::open_directory(temp.path()).unwrap();
+    store.git_init().unwrap();
+    let git = |args: &[&str]| {
+        let output = store.run_git(args).unwrap();
+        assert!(
+            output.status.success(),
+            "{args:?} {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+    git(&["config", "user.email", "test@daena.local"]);
+    git(&["config", "user.name", "Backup test"]);
+    git(&["config", "commit.gpgsign", "false"]);
+    let parent = tempfile::tempdir().unwrap();
+    let fetch = parent.path().join("fetch repo.git");
+    let push = parent.path().join("backup repo.git");
+    let fetch = fetch.to_str().unwrap();
+    let push = push.to_str().unwrap();
+    git(&["init", "--bare", fetch]);
+    git(&["init", "--bare", push]);
+    store.git_remote_add("origin", fetch).unwrap();
+    store.git_remote_add("backup", fetch).unwrap();
+    git(&["remote", "set-url", "--push", "backup", push]);
+    let empty = reviewed_destination(&store, "backup", false);
+    assert!(empty.remote.separate_push_url);
+    assert_eq!(empty.remote.fetch_url, fetch);
+    assert_eq!(empty.remote.push_url, push);
+    assert_eq!(
+        store.git_check_destination(&empty).unwrap(),
+        GitDestinationState::Empty
+    );
+    store.git_commit("Local".into(), None).unwrap();
+    assert!(store.git_push(&empty, false).is_err());
+    let review = reviewed_destination(&store, "backup", false);
+    git(&["remote", "set-url", "--push", "backup", fetch]);
+    assert!(store.git_push(&review, false).is_err());
+    assert!(store.git_check_destination(&review).is_err());
+    git(&["remote", "set-url", "--push", "backup", push]);
+    git(&["switch", "-c", "another"]);
+    assert!(store.git_push(&review, false).is_err());
+    git(&["switch", &review.branch]);
+    assert_eq!(
+        store.git_check_destination(&review).unwrap(),
+        GitDestinationState::Empty
+    );
+    store.git_push(&review, false).unwrap();
+    assert_eq!(
+        store.git_check_destination(&review).unwrap(),
+        GitDestinationState::SameTip
+    );
+    let origin = reviewed_destination(&store, "origin", false);
+    assert_eq!(
+        store.git_check_destination(&origin).unwrap(),
+        GitDestinationState::Empty
+    );
+    git(&["switch", "-c", "new-branch"]);
+    assert_eq!(
+        store
+            .git_check_destination(&reviewed_destination(&store, "backup", false))
+            .unwrap(),
+        GitDestinationState::NewBranch
+    );
+    git(&["switch", &review.branch]);
+    git(&["commit", "--allow-empty", "-qm", "local change"]);
+    assert_eq!(
+        store
+            .git_check_destination(&reviewed_destination(&store, "backup", false))
+            .unwrap(),
+        GitDestinationState::BehindLocal
+    );
+    let independent = store
+        .run_git(&["commit-tree", "HEAD^{tree}", "-m", "Other project"])
+        .unwrap();
+    assert!(independent.status.success());
+    let oid = String::from_utf8(independent.stdout).unwrap();
+    git(&[
+        "push",
+        "origin",
+        &format!("{}:refs/heads/{}", oid.trim(), review.branch),
+    ]);
+    let other = reviewed_destination(&store, "origin", false);
+    assert_eq!(
+        store.git_check_destination(&other).unwrap(),
+        GitDestinationState::DifferentHistory
+    );
+    assert!(store.git_push(&other, false).is_err());
+    assert_eq!(store.git_rev_parse("HEAD").unwrap(), other.head);
+    let absent = parent.path().join("unreachable.git");
+    store
+        .git_remote_add("offline", absent.to_str().unwrap())
+        .unwrap();
+    let error = store
+        .git_check_destination(&reviewed_destination(&store, "offline", false))
+        .unwrap_err()
+        .to_string();
+    assert!(!error.contains("unreachable.git"));
+    assert!(error.contains("connection"));
+    git(&["switch", "--detach"]);
+    assert!(store
+        .git_check_destination(&reviewed_destination(&store, "backup", false))
+        .is_err());
+}
+
+#[test]
+fn git_remote_credentials_and_ambiguous_targets_never_reach_the_shell() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = ProjectStore::open_directory(temp.path()).unwrap();
+    store.git_init().unwrap();
+    for address in [
+        "https://secret@example.com/x",
+        "https://user:secret@example.com/x",
+        "ssh://git:secret@example.com/x",
+        "https://example.com/x?token=secret",
+        "https://example.com/x#secret",
+        "secret",
+    ] {
+        let error = store
+            .git_remote_add("origin", address)
+            .unwrap_err()
+            .to_string();
+        assert!(!error.contains("secret"));
+    }
+    assert!(store.git_remote_list().unwrap().is_empty());
+    assert!(store
+        .git_remote_add("--mirror", "git@example.com:user/project.git")
+        .is_err());
+    let safe = "git@example.com:user/project.git";
+    store.git_remote_add("origin", safe).unwrap();
+    let secret = "https://secret@example.com/x";
+    assert!(store
+        .run_git(&["remote", "set-url", "--push", "origin", secret])
+        .unwrap()
+        .status
+        .success());
+    let remote = reviewed_destination(&store, "origin", false);
+    assert!(remote.remote.blocked_reason.is_some());
+    assert!(!serde_json::to_string(&remote).unwrap().contains("secret"));
+    assert!(store.git_check_destination(&remote).is_err());
+    assert!(store
+        .run_git(&["remote", "set-url", "--push", "--add", "origin", safe])
+        .unwrap()
+        .status
+        .success());
+    let remote = reviewed_destination(&store, "origin", false);
+    assert!(remote.remote.blocked_reason.is_some());
+    assert!(remote.remote.push_url.is_empty());
+    assert!(store.git_check_destination(&remote).is_err());
+}
+
 #[test]
 fn git_remote_recovery_restores_upstream_and_force_pushes_with_lease() {
     let root = std::env::temp_dir().join(format!("daena-git-recovery-{}", Uuid::new_v4()));
@@ -2971,7 +3142,9 @@ fn git_remote_recovery_restores_upstream_and_force_pushes_with_lease() {
     store
         .git_remote_add("origin", &remote.to_string_lossy())
         .unwrap();
-    store.git_push("origin", Some(&branch), false).unwrap();
+    store
+        .git_push(&reviewed_destination(&store, "origin", false), false)
+        .unwrap();
     let configured_upstream = store.git_upstream().unwrap().unwrap();
     assert_eq!(configured_upstream.remote, "origin");
     assert_eq!(configured_upstream.branch, branch);
@@ -2999,10 +3172,14 @@ fn git_remote_recovery_restores_upstream_and_force_pushes_with_lease() {
     let backups = root.join(".daena/backups");
     std::fs::remove_dir(&backups).unwrap();
     std::fs::write(&backups, "occupied").unwrap();
-    assert!(store.git_restore_from_upstream().is_err());
+    assert!(store
+        .git_restore_from_upstream(&reviewed_destination(&store, "origin", true))
+        .is_err());
     assert_eq!(store.git_rev_parse("HEAD").unwrap(), squashed.current_head);
     std::fs::remove_file(&backups).unwrap();
-    let restored = store.git_restore_from_upstream().unwrap();
+    let restored = store
+        .git_restore_from_upstream(&reviewed_destination(&store, "origin", true))
+        .unwrap();
     assert_eq!(restored.current_head.as_deref(), Some(later.as_str()));
     assert!(store
         .list_entities()
@@ -3012,7 +3189,9 @@ fn git_remote_recovery_restores_upstream_and_force_pushes_with_lease() {
 
     let reset = store.git_reset_hard(&base).unwrap();
     assert!(reset.diverged_from_upstream);
-    let pushed = store.git_push("origin", Some(&branch), true).unwrap();
+    let pushed = store
+        .git_push(&reviewed_destination(&store, "origin", true), true)
+        .unwrap();
     assert_eq!(pushed.branch.as_deref(), Some(branch.as_str()));
     let remote_head = String::from_utf8(run_git(&remote, &["rev-parse", "HEAD"]).stdout)
         .unwrap()

@@ -1,6 +1,6 @@
 # Snapshots and remote backup
 
-**B0 is complete. B1–B7 have not started.** The goal is for one author to
+**B0 and B1 are complete. B2–B7 have not started.** The goal is for one author to
 inspect an older project, recover it after losing a device and safely
 continue work on another device. Collaboration is deferred.
 
@@ -139,12 +139,27 @@ cannot open as a project, explain why and retain safe change review.
 
 ## B1 — Connect a backup destination
 
-Support an existing private or public repository. Recommend private storage,
-warn that public history can expose deleted text, assets and author details,
-and label visibility unknown when it cannot be verified. Show the destination,
-branch and any difference between fetch and push URLs. Require explicit
-confirmation before the first transfer. Use system Git authentication and
-show actionable errors without retaining credentials in project files or logs.
+[Manual setup and review](../git/GIT_INTEGRATION.md#71-remote-management)
+cover existing private or public repositories, visibility warnings, separate
+fetch and push addresses, an explicit destination check and confirmation
+before each transfer. A check reads advertised references. It cannot tell
+whether the user can publish or whether an incomplete snapshot can rebuild.
+
+### B1 regression checks
+
+- Opening or refreshing a project and editing a destination must make zero
+  remote requests, including after restart. Change the address or branch
+  during confirmation and verify that neither destination is contacted.
+- Exercise system Git sign-in and cancellation over HTTPS and SSH in the
+  desktop app. Interrupt a check, cancel a slow check and let one time out.
+  Retry manually. Confirm actionable errors and no credentials in project
+  files or logs.
+- Test missing Git, unreachable remotes, empty repositories, unrelated
+  histories, detached HEAD and multiple remotes. Verify that checks use
+  the push address when it differs from the fetch address. Confirm that a
+  push review warns about incomplete snapshots and unavailable previews.
+
+### Automation consent for B2 and B4
 
 Keep **Enable Snapshots**, **Back up after each snapshot** and **Pull updates
 automatically** separate. Ship each automation control with its working
@@ -164,11 +179,10 @@ and verify its outcome before retrying. A changed destination or branch,
 new clone or restored device requires fresh consent. Do not infer permission
 from upstream configuration or an earlier manual action.
 
-**Verify** all four combinations with a recording remote, including upgrades
-from existing repositories, restart, opt-out while offline and URL changes.
-Test missing Git, authentication cancellation, unreachable remotes, empty
-repositories, unrelated histories, detached HEAD and multiple remotes.
-Opening a local-only project must produce zero remote requests.
+**Verify** the two push settings in B2 and all four combinations in B4
+with a recording remote. Include upgrades from existing repositories,
+restart, opt-out while offline and URL changes. Opening a local-only
+project must produce zero remote requests.
 
 ## B2 — Back up snapshots
 

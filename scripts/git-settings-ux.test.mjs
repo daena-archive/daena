@@ -11,7 +11,7 @@ const source = await readFile(new URL("../src/lib/GitSettingsPanel.svelte", impo
 
 const createSnapshot = source.indexOf("<h3>Create snapshot</h3>");
 const snapshotHistory = source.indexOf("<h3>Snapshot history</h3>");
-const repositoryTools = source.indexOf("<strong>Sync & repository</strong>");
+const repositoryTools = source.indexOf("<strong>Backup & repository</strong>");
 
 assert.ok(createSnapshot >= 0, "the primary Create snapshot workflow is present");
 assert.ok(snapshotHistory > createSnapshot, "snapshot history follows snapshot creation");
@@ -371,6 +371,141 @@ assert.ok(
 );
 await click("Review changes");
 assert.match(document.querySelector(".git-snapshot-dialog").textContent, /Deleted text/);
+document.querySelector("#git-snapshot-close").click();
+await settle();
+
+// Opening the panel and editing local Git configuration must be offline.
+const transfers = [];
+const destination = {
+  name: "origin",
+  fetchUrl: "https://example.org/reading.git",
+  pushUrl: "git@example.org:backup.git",
+  separatePushUrl: true,
+  blockedReason: null,
+};
+const reviewed = {
+  projectRoot: "/history",
+  remote: destination,
+  branch: "main",
+  head: history[0].hash,
+  recovery: null,
+};
+let savedRemote = null;
+Object.assign(project, {
+  gitRemoteList: async () => (savedRemote ? [savedRemote] : []),
+  gitRemoteAdd: async (name, url) => {
+    assert.equal(name, "origin");
+    assert.equal(url, destination.fetchUrl);
+    savedRemote = destination;
+    return [savedRemote];
+  },
+  gitCheckDestination: async (target) => {
+    transfers.push(["check", target]);
+    return "empty";
+  },
+  gitPush: async (target, force) => {
+    transfers.push(["push", target, force]);
+    return project.gitStatus();
+  },
+});
+document.querySelector(".git-repository-block .git-section-toggle").click();
+await settle();
+await click("Connect repository");
+assert.match(document.body.textContent, /system Git for sign-in/);
+await typeIn("#git-remote-url", destination.fetchUrl);
+await click("Save destination");
+assert.match(document.body.textContent, /Visibility unknown/);
+assert.match(document.body.textContent, /private repository/);
+await click("Edit URL");
+assert.match(document.body.textContent, /only the fetch address/);
+await click("Cancel");
+await click("Refresh");
+await click("Check destination…");
+assert.equal(document.activeElement.id, "git-confirm-cancel");
+await click("Cancel");
+await click("Push…");
+const review = document.querySelector('[role="alertdialog"]');
+assert.ok(review.textContent.includes(destination.pushUrl));
+assert.ok(review.textContent.includes(destination.fetchUrl));
+assert.match(review.textContent, /origin · main/);
+assert.match(review.textContent, /deleted text/);
+assert.match(review.textContent, /Project preview unavailable/);
+assert.match(review.textContent, /Missing attachment map.png/);
+await click("Cancel");
+assert.deepEqual(transfers, []);
+await click("Check destination…");
+await click("Check destination");
+assert.match(document.body.textContent, /appears empty/);
+assert.deepEqual(transfers, [["check", reviewed]]);
+let finishInspection;
+project.gitInspectSnapshot = async (root, _id, hash, paths) => {
+  assert.equal(root, reviewed.projectRoot);
+  assert.equal(hash, reviewed.head);
+  assert.deepEqual(paths, []);
+  return new Promise((resolve) => (finishInspection = resolve));
+};
+await click("Push…");
+const pushReview = document.querySelector('[role="alertdialog"]');
+assert.ok(pushReview.querySelector(".primary-button").disabled);
+finishInspection(["Missing linked entry in Old town"]);
+await settle();
+assert.match(pushReview.textContent, /Incomplete snapshot/);
+assert.match(pushReview.textContent, /Missing linked entry in Old town/);
+await click("Push snapshots");
+assert.deepEqual(transfers, [
+  ["check", reviewed],
+  ["push", reviewed, false],
+]);
+assert.match(document.body.textContent, /successful push/);
+// Cancelling an active check is distinct from dismissing the review. A
+// late success from the transport must not replace the cancellation notice.
+let checkRequest;
+let completeCheck;
+let cancellationId;
+project.gitCheckDestination = async (target, id) => {
+  assert.deepEqual(target, reviewed);
+  checkRequest = id;
+  return new Promise((resolve) => (completeCheck = resolve));
+};
+project.gitCancelSnapshot = async (id) => {
+  cancellationId = id;
+};
+await click("Check destination…");
+await click("Check destination");
+assert.ok(checkRequest);
+assert.match(document.querySelector('[role="alertdialog"]').textContent, /one minute/);
+await click("Cancel check");
+assert.equal(cancellationId, checkRequest);
+completeCheck("sameTip");
+await settle();
+assert.match(document.body.textContent, /Destination check cancelled/);
+assert.doesNotMatch(document.body.textContent, /points to the latest local snapshot/);
+project.gitCheckDestination = async () => {
+  throw new Error("Git sign-in was cancelled.");
+};
+await click("Check destination…");
+await click("Check destination");
+assert.match(document.body.textContent, /Git sign-in was cancelled/);
+project.gitCheckDestination = async () => "sameTip";
+await click("Check destination…");
+await click("Check destination");
+assert.match(document.body.textContent, /points to the latest local snapshot/);
+project.gitStatus = async () => ({ repository: true, branch: "", unmerged_paths: [] });
+await click("Refresh");
+assert.match(document.body.textContent, /Switch to a local branch/);
+assert.ok([...document.querySelectorAll(".git-remote-actions button")].slice(0, 2).every((button) => button.disabled));
+assert.equal(transfers.length, 2);
+console.log("Rendered offline setup, split URLs, cancellation, manual destination check and reviewed push passed");
 await unmount(app);
+project.gitToolInfo = async () => ({ available: false, error: "Git missing" });
+const missingGit = mount(Panel, {
+  target: document.body,
+  props: { projectOpen: true, projectId: "/history", onError: (err) => errors.push(err) },
+});
+await settle();
+assert.match(document.body.textContent, /Git not available/);
+assert.equal(document.querySelector(".git-remote-actions"), null);
+assert.equal(transfers.length, 2);
+await unmount(missingGit);
 await window.happyDOM.close();
 console.log("Rendered selection, stale retry, pinned history, deletion, isolated reading and return passed");

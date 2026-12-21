@@ -322,129 +322,6 @@ impl ProjectStore {
         })
     }
 
-    pub fn git_push(
-        &self,
-        remote: &str,
-        branch: Option<&str>,
-        force_with_lease: bool,
-    ) -> Result<GitStatus, CoreError> {
-        if !self.git_status()?.repository {
-            return Err(CoreError::Git("project is not a git repository".into()));
-        }
-        Self::validate_remote_name(remote)?;
-        let branch = match branch {
-            Some(branch) if !branch.trim().is_empty() => branch.trim().to_string(),
-            _ => {
-                let status = self.git_status()?;
-                status
-                    .branch
-                    .filter(|value| !value.is_empty())
-                    .ok_or_else(|| CoreError::Git("current branch is required for push".into()))?
-            }
-        };
-        let mut args = vec!["push".to_string()];
-        if force_with_lease {
-            args.push("--force-with-lease".into());
-        } else if self.git_upstream()?.is_none() {
-            // The first ordinary push should establish the upstream that the
-            // restore/recovery workflow relies on. Never rewrite an existing
-            // upstream when pushing to an additional remote.
-            args.push("--set-upstream".into());
-        }
-        args.push(remote.trim().into());
-        args.push(branch);
-        let args = args.iter().map(String::as_str).collect::<Vec<_>>();
-        let output = self.run_git(&args)?;
-        if !output.status.success() {
-            return Err(CoreError::Git(
-                String::from_utf8_lossy(&output.stderr).trim().into(),
-            ));
-        }
-        self.git_status()
-    }
-
-    pub fn git_remote_add(&self, name: &str, url: &str) -> Result<Vec<GitRemote>, CoreError> {
-        if !self.git_status()?.repository {
-            return Err(CoreError::Git("project is not a git repository".into()));
-        }
-        Self::validate_remote_name(name)?;
-        Self::validate_remote_url(url)?;
-        let output = self.run_git(&["remote", "add", name.trim(), url.trim()])?;
-        if !output.status.success() {
-            return Err(CoreError::Git(
-                String::from_utf8_lossy(&output.stderr).trim().into(),
-            ));
-        }
-        self.git_remote_list()
-    }
-
-    pub fn git_remote_list(&self) -> Result<Vec<GitRemote>, CoreError> {
-        if !self.git_status()?.repository {
-            return Ok(Vec::new());
-        }
-        let output = self.run_git(&["remote", "-v"])?;
-        if !output.status.success() {
-            return Err(CoreError::Git(
-                String::from_utf8_lossy(&output.stderr).trim().into(),
-            ));
-        }
-        let mut remotes = BTreeMap::<String, GitRemote>::new();
-        for line in String::from_utf8_lossy(&output.stdout).lines() {
-            let mut parts = line.split_whitespace();
-            let Some(name) = parts.next() else { continue };
-            let Some(url) = parts.next() else { continue };
-            let mode = parts.next().unwrap_or("(fetch)");
-            let entry = remotes.entry(name.to_string()).or_insert(GitRemote {
-                name: name.to_string(),
-                fetch_url: String::new(),
-                push_url: String::new(),
-            });
-            if mode.contains("push") {
-                entry.push_url = url.to_string();
-            } else {
-                entry.fetch_url = url.to_string();
-            }
-        }
-        for remote in remotes.values_mut() {
-            if remote.push_url.is_empty() {
-                remote.push_url = remote.fetch_url.clone();
-            }
-            if remote.fetch_url.is_empty() {
-                remote.fetch_url = remote.push_url.clone();
-            }
-        }
-        Ok(remotes.into_values().collect())
-    }
-
-    pub fn git_remote_remove(&self, name: &str) -> Result<Vec<GitRemote>, CoreError> {
-        if !self.git_status()?.repository {
-            return Err(CoreError::Git("project is not a git repository".into()));
-        }
-        Self::validate_remote_name(name)?;
-        let output = self.run_git(&["remote", "remove", name.trim()])?;
-        if !output.status.success() {
-            return Err(CoreError::Git(
-                String::from_utf8_lossy(&output.stderr).trim().into(),
-            ));
-        }
-        self.git_remote_list()
-    }
-
-    pub fn git_remote_set_url(&self, name: &str, url: &str) -> Result<Vec<GitRemote>, CoreError> {
-        if !self.git_status()?.repository {
-            return Err(CoreError::Git("project is not a git repository".into()));
-        }
-        Self::validate_remote_name(name)?;
-        Self::validate_remote_url(url)?;
-        let output = self.run_git(&["remote", "set-url", name.trim(), url.trim()])?;
-        if !output.status.success() {
-            return Err(CoreError::Git(
-                String::from_utf8_lossy(&output.stderr).trim().into(),
-            ));
-        }
-        self.git_remote_list()
-    }
-
     pub(crate) fn git_repository_is_project_root_cached(
         &self,
         force: bool,
@@ -551,7 +428,10 @@ impl ProjectStore {
         })
     }
 
-    pub fn git_restore_from_upstream(&mut self) -> Result<GitResetResult, CoreError> {
+    pub fn git_restore_from_upstream(
+        &mut self,
+        destination: &GitDestination,
+    ) -> Result<GitResetResult, CoreError> {
         if !self.git_status()?.repository {
             return Err(CoreError::Git("project is not a git repository".into()));
         }
@@ -562,14 +442,28 @@ impl ProjectStore {
                 preflight.block_reason()
             )));
         }
-        let upstream = self
-            .git_upstream()?
-            .ok_or_else(|| CoreError::Git("no upstream branch is configured for restore".into()))?;
+        self.verify_destination(destination, true)?;
+        let upstream = destination
+            .recovery
+            .as_ref()
+            .ok_or_else(|| CoreError::Git("Review the upstream before restoring.".into()))?;
         let previous_head = self.git_rev_parse("HEAD")?;
-        let fetch = self.run_git(&["fetch", &upstream.remote, &upstream.branch])?;
-        if !fetch.status.success() {
-            return Err(CoreError::Git(
-                String::from_utf8_lossy(&fetch.stderr).trim().into(),
+        self.git_transfer(&["fetch", "--", &upstream.remote, &upstream.branch])?;
+        // Fetch updates the tracking tip. Recheck the destination and local
+        // HEAD before applying anything to this live project.
+        self.verify_destination(
+            &GitDestination {
+                recovery: None,
+                ..destination.clone()
+            },
+            false,
+        )?;
+        let current = self.git_upstream()?;
+        if !current
+            .is_some_and(|now| now.remote == upstream.remote && now.branch == upstream.branch)
+        {
+            return Err(CoreError::Conflict(
+                "The upstream changed. Review it before restoring.".into(),
             ));
         }
         let upstream_ref = format!("{}/{}", upstream.remote, upstream.branch);
@@ -1129,41 +1023,5 @@ impl ProjectStore {
 
     pub(crate) fn is_asset_git_path(path: &str) -> bool {
         path.starts_with("assets/")
-    }
-
-    pub(crate) fn validate_remote_url(url: &str) -> Result<(), CoreError> {
-        let url = url.trim();
-        if url.is_empty() {
-            return Err(CoreError::Validation("remote URL cannot be empty".into()));
-        }
-        let ok = url.starts_with("https://")
-            || url.starts_with("http://")
-            || url.starts_with("ssh://")
-            || url.starts_with("git://")
-            || url.starts_with("git@")
-            || url.starts_with("file://")
-            || Path::new(url).is_absolute();
-        if !ok {
-            return Err(CoreError::Validation(format!(
-                "unsupported remote URL: {url}"
-            )));
-        }
-        Ok(())
-    }
-
-    pub(crate) fn validate_remote_name(name: &str) -> Result<(), CoreError> {
-        let name = name.trim();
-        if name.is_empty() {
-            return Err(CoreError::Validation("remote name cannot be empty".into()));
-        }
-        if !name
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
-        {
-            return Err(CoreError::Validation(format!(
-                "invalid remote name: {name}"
-            )));
-        }
-        Ok(())
     }
 }

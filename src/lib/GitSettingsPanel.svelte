@@ -37,6 +37,8 @@ import {
   type GitChange,
   type GitLogEntry,
   type GitPreflight,
+  type GitDestination,
+  type GitDestinationState,
   type GitRemote,
   type GitStatus,
   type GitToolInfo,
@@ -83,6 +85,7 @@ type Inspection = { issues: string[]; failed: boolean };
 let inspected = $state<Record<string, Inspection>>({});
 let inspecting = $state("");
 let subset = $state<Inspection | null>(null);
+let pushInspection = $state<Inspection | null>(null);
 let acceptIncomplete = $state(false);
 let returnFocus: HTMLElement | null = null;
 let previewPath = $state("");
@@ -118,7 +121,18 @@ let remoteModalOpen = $state(false);
 let remoteModalMode = $state<RemoteModalMode>("add");
 let remoteName = $state("");
 let remoteUrl = $state("");
+let remoteError = $state("");
 let editingRemoteName = $state<string | null>(null);
+let checking = $state<{ id: string; stopping: boolean } | null>(null);
+let destinationResult = $state<{ name: string; message: string; failed: boolean } | null>(null);
+const checkMessages: Record<GitDestinationState, string> = {
+  empty: "No references advertised. The destination appears empty.",
+  newBranch: "This branch does not exist there. Pushing would create it alongside existing history.",
+  sameTip: "The destination branch points to the latest local snapshot.",
+  behindLocal: "The destination branch is behind this device.",
+  differentHistory:
+    "The destination has history this device cannot confirm as an ancestor. Review it in Git before pushing.",
+};
 let selectedCommit = $state<string | null>(null);
 let selectedCommitMessage = $state("");
 let snapshotChanges = $state<GitChange[]>([]);
@@ -159,6 +173,7 @@ type GitConfirmation = {
   confirmLabel: string;
   run: () => Promise<boolean>;
   squash?: boolean;
+  transfer?: { destination: GitDestination; action: "check" | "push" | "rewrite" | "restore" };
 };
 let confirmation = $state<GitConfirmation | null>(null);
 let confirmationBusy = $state(false);
@@ -193,20 +208,11 @@ function trapModalFocus(event: KeyboardEvent, dialog: HTMLElement | null) {
 }
 
 $effect(() => {
-  if (!remoteModalOpen) return;
-  const frame = window.requestAnimationFrame(() => {
-    const nameInput = document.getElementById("git-remote-name");
-    const urlInput = document.getElementById("git-remote-url");
-    if (nameInput) nameInput.focus();
-    else urlInput?.focus();
-  });
-  return () => window.cancelAnimationFrame(frame);
+  remoteDialog?.querySelector<HTMLInputElement>("input")?.focus();
 });
 
 $effect(() => {
-  if (!confirmation) return;
-  const frame = window.requestAnimationFrame(() => document.getElementById("git-confirm-cancel")?.focus());
-  return () => window.cancelAnimationFrame(frame);
+  confirmationDialog?.querySelector<HTMLButtonElement>("#git-confirm-cancel")?.focus();
 });
 
 $effect(() => {
@@ -219,7 +225,8 @@ $effect(() => {
   const onKey = (event: KeyboardEvent) => {
     if (event.key !== "Escape") return;
     event.preventDefault();
-    if (confirmation && !confirmationBusy) closeConfirmation();
+    if (checking) cancelDestinationCheck();
+    else if (confirmation && !confirmationBusy) closeConfirmation();
     else if (remoteModalOpen) closeRemoteModal();
     else if (selectedCommit) closeSnapshotModal();
   };
@@ -458,6 +465,16 @@ $effect(() => {
     });
 });
 
+const pushHead = $derived.by(() => {
+  const transfer = confirmation?.transfer;
+  return transfer?.action === "push" || transfer?.action === "rewrite" ? transfer.destination.head : null;
+});
+
+$effect(() => {
+  pushInspection = null;
+  if (pushHead) return inspect(pushHead, [], (result) => (pushInspection = result));
+});
+
 let snapshotBlockReason = $derived(
   !preflight?.ready
     ? "Resolve the snapshot diagnostics before continuing."
@@ -537,7 +554,7 @@ function closeConfirmation() {
 
 async function runConfirmation() {
   const action = confirmation;
-  if (!action) return;
+  if (!action || confirmationBusy) return;
   confirmationBusy = true;
   try {
     const completed = await action.run();
@@ -553,6 +570,7 @@ function syncSelectedGroups(groups: ChangeGroup[], previousSelected: string[]) {
 }
 
 function resetProjectState() {
+  cancelDestinationCheck();
   snapshotLoadToken += 1;
   diffRequestToken += 1;
   historyMessageToken += 1;
@@ -586,12 +604,14 @@ function resetProjectState() {
   changeDiff = "";
   snapshotChanges = [];
   expandedSnapshotGroups = [];
-  remoteModalOpen = false;
+  closeRemoteModal();
+  destinationResult = null;
   confirmation = null;
 }
 
 async function refresh(resetSelection = false, expectedProjectId = projectId, expectedOpen = projectOpen) {
   const token = ++refreshToken;
+  destinationResult = null;
   previewToken++;
   previewPath = "";
   previewText = "";
@@ -825,25 +845,29 @@ function openEditRemoteModal(remote: GitRemote) {
 
 function closeRemoteModal() {
   remoteModalOpen = false;
+  remoteError = "";
   editingRemoteName = null;
   remoteName = "";
   remoteUrl = "";
 }
 
 async function submitRemoteModal() {
-  if (!remoteUrl.trim()) return;
-  if (remoteModalMode === "add") {
-    if (!remoteName.trim()) return;
-    await withBusy("Adding remote…", async () => {
-      remotes = await project.gitRemoteAdd(remoteName.trim(), remoteUrl.trim());
+  const name = editingRemoteName ?? remoteName.trim();
+  const url = remoteUrl.trim();
+  if (busy || !url || !name) return;
+  const root = projectId;
+  destinationResult = null;
+  remoteError = "";
+  await withBusy("Saving destination…", async () => {
+    try {
+      const saved =
+        remoteModalMode === "add" ? await project.gitRemoteAdd(name, url) : await project.gitRemoteSetUrl(name, url);
+      if (root !== projectId) return;
+      remotes = saved;
       closeRemoteModal();
-    });
-    return;
-  }
-  if (!editingRemoteName) return;
-  await withBusy("Updating remote…", async () => {
-    remotes = await project.gitRemoteSetUrl(editingRemoteName!, remoteUrl.trim());
-    closeRemoteModal();
+    } catch (cause) {
+      if (root === projectId) remoteError = friendly(cause);
+    }
   });
 }
 
@@ -855,6 +879,7 @@ function removeRemote(name: string) {
     async () => {
       const completed = await withBusy("Removing remote…", async () => {
         remotes = await project.gitRemoteRemove(name);
+        destinationResult = null;
         return true;
       });
       return completed === true;
@@ -862,13 +887,124 @@ function removeRemote(name: string) {
   );
 }
 
-async function pushRemote(remote: GitRemote) {
-  const branch = status?.branch?.trim();
-  if (!branch) return;
-  await withBusy(`Pushing ${branch} to ${remote.name}…`, async () => {
-    notifyStatus(await project.gitPush(remote.name, branch, false));
-    await refresh();
+function cancelDestinationCheck() {
+  if (!checking || checking.stopping) return;
+  const id = checking.id;
+  checking.stopping = true;
+  void project.gitCancelSnapshot(id).catch((cause) => {
+    if (checking?.id === id) {
+      checking.stopping = false;
+      onError(friendly(cause));
+    }
   });
+}
+
+async function checkDestination(destination: GitDestination): Promise<string> {
+  const id = crypto.randomUUID();
+  checking = { id, stopping: false };
+  try {
+    const result = await project.gitCheckDestination(destination, id);
+    if (!checking.stopping) return checkMessages[result];
+  } catch (cause) {
+    if (!checking?.stopping) throw cause;
+  } finally {
+    if (checking?.id === id) checking = null;
+  }
+  return "Destination check cancelled. No snapshots were sent.";
+}
+
+function reviewDestination(remote: GitRemote, action: "check" | "push" | "rewrite" | "restore") {
+  const branch = status?.branch;
+  if (!branch || remote.blockedReason || busy || loading) return;
+  const recovery = action === "rewrite" || action === "restore" ? recoveryUpstream : null;
+  const destination: GitDestination = {
+    projectRoot: projectId,
+    branch,
+    head: log[0]?.hash ?? null,
+    remote: $state.snapshot(remote),
+    recovery: $state.snapshot(recovery),
+  };
+  const copy = {
+    check: [
+      "Check this destination?",
+      "Git will read the references advertised at the push address. This sends no snapshots and does not test write access.",
+      "Check destination",
+    ],
+    push: [
+      "Push local snapshots?",
+      "Send the committed history through the latest snapshot. Changes since that snapshot stay on this device.",
+      "Push snapshots",
+    ],
+    rewrite: [
+      "Rewrite the remote history?",
+      "This replaces the remote branch with local history if the remote tip still matches the recovery point.",
+      "Force-push with lease",
+    ],
+    restore: [
+      "Restore from the remote?",
+      "This discards the local hard-reset state and rebuilds the project index from the upstream remote.",
+      "Restore from remote",
+    ],
+  }[action];
+  const token = refreshToken;
+  confirmation = {
+    title: copy[0],
+    message: copy[1],
+    confirmLabel: copy[2],
+    transfer: { destination, action },
+    run: async () => {
+      const current = () => token === refreshToken && projectId === destination.projectRoot;
+      if (!current()) return true;
+      if (action === "restore" && (!(await prepareWrite()) || !current())) return false;
+      destinationResult = null;
+      await withBusy(
+        action === "check"
+          ? "Checking destination…"
+          : action === "restore"
+            ? "Restoring from remote…"
+            : "Pushing snapshots…",
+        async () => {
+          try {
+            if (action === "check") {
+              const message = await checkDestination(destination);
+              if (current()) destinationResult = { name: remote.name, message, failed: false };
+              return;
+            }
+            const next =
+              action === "restore"
+                ? (await project.gitRestoreFromUpstream(destination)).status
+                : await project.gitPush(destination, action === "rewrite");
+            if (!current()) return;
+            notifyStatus(next);
+            if (recovery) recoveryUpstream = null;
+            await refresh();
+            if (projectId === destination.projectRoot)
+              destinationResult = {
+                name: remote.name,
+                message:
+                  action === "restore" ? "Restored from the upstream branch." : "Git reported a successful push.",
+                failed: false,
+              };
+          } catch (cause) {
+            if (current()) {
+              destinationResult = { name: remote.name, message: friendly(cause), failed: true };
+              if (recovery) onError(friendly(cause));
+            }
+          }
+        },
+      );
+      return true;
+    },
+  };
+}
+
+function reviewRecovery(action: "rewrite" | "restore") {
+  const remote = remotes.find((item) => item.name === recoveryUpstream?.remote);
+  if (!remote || remote.blockedReason) {
+    onError(remote?.blockedReason ?? "Refresh Snapshots and check the upstream destination.");
+    return;
+  }
+  reviewDestination(remote, action);
 }
 
 async function openDownload() {
@@ -963,45 +1099,8 @@ function askReset(hash: string) {
   );
 }
 
-function forcePushRecovery() {
-  if (!recoveryUpstream) return;
-  const upstream = recoveryUpstream;
-  askConfirmation(
-    "Rewrite the remote history?",
-    `Force-push local history to ${upstream.remote}/${upstream.branch} with lease. This may rewrite the remote history, but the lease protects newer remote work.`,
-    "Force-push with lease",
-    async () => {
-      const completed = await withBusy("Force-pushing with lease…", async () => {
-        notifyStatus(await project.gitPush(upstream.remote, upstream.branch, true));
-        recoveryUpstream = null;
-        await refresh();
-        return true;
-      });
-      return completed === true;
-    },
-  );
-}
-
-function restoreFromRemote() {
-  askConfirmation(
-    "Restore from the remote?",
-    "This discards the local hard-reset state and rebuilds the project index from the upstream remote.",
-    "Restore from remote",
-    async () => {
-      if (!(await prepareWrite())) return false;
-      const completed = await withBusy("Restoring from remote…", async () => {
-        const result = await project.gitRestoreFromUpstream();
-        notifyStatus(result.status);
-        recoveryUpstream = null;
-        await refresh();
-        return true;
-      });
-      return completed === true;
-    },
-  );
-}
-
 onDestroy(() => {
+  cancelDestinationCheck();
   refreshToken += 1;
   snapshotLoadToken += 1;
   diffRequestToken += 1;
@@ -1022,7 +1121,8 @@ onDestroy(() => {
     </div>
     <div class="hero-stats" aria-label="Snapshot summary">
       <span class="stat-pill"
-        ><GitBranch size={12} strokeWidth={1.8} aria-hidden="true" /> {status?.branch || "No repo"}</span>
+        ><GitBranch size={12} strokeWidth={1.8} aria-hidden="true" />
+        {status?.branch || (status?.repository ? "Detached HEAD" : "No repo")}</span>
       <span class="stat-pill"
         ><History size={12} strokeWidth={1.8} aria-hidden="true" /> {log.length}{hasOlder ? "+" : ""} snapshots</span>
       <span class="stat-pill"><Cable size={12} strokeWidth={1.8} aria-hidden="true" /> {remotes.length} remotes</span>
@@ -1131,9 +1231,9 @@ onDestroy(() => {
           tip.
         </p>
         <div class="git-actions">
-          <button type="button" class="danger-button" disabled={busy} onclick={() => void forcePushRecovery()}
+          <button type="button" class="danger-button" disabled={busy} onclick={() => reviewRecovery("rewrite")}
             >Force-push with lease</button>
-          <button type="button" class="primary-button" disabled={busy} onclick={() => void restoreFromRemote()}
+          <button type="button" class="primary-button" disabled={busy} onclick={() => reviewRecovery("restore")}
             >Restore from remote</button>
         </div>
       </section>
@@ -1622,7 +1722,7 @@ onDestroy(() => {
         <span class="heading-left">
           <span class="heading-icon"><Cable size={14} strokeWidth={1.8} aria-hidden="true" /></span>
           <span>
-            <strong>Sync & repository</strong>
+            <strong>Backup & repository</strong>
             <small>{remotes.length} {remotes.length === 1 ? "remote" : "remotes"} · {tool?.version}</small>
           </span>
         </span>
@@ -1637,12 +1737,19 @@ onDestroy(() => {
           <div class="git-repository-group">
             <div class="git-subsection-heading">
               <div>
-                <strong>Remotes</strong>
-                <small>Push snapshots or connect another repository.</small>
+                <strong>Backup destinations</strong>
+                <small>Connect an existing Git repository. Checks and pushes run only when you request them.</small>
               </div>
               <button type="button" class="primary-button" disabled={busy} onclick={openAddRemoteModal}
-                >Add remote</button>
+                >Connect repository</button>
             </div>
+            <p class="destination-note">
+              We recommend a private repository. Public history can expose deleted text, attachments and author details.
+              Daena cannot verify repository visibility.
+            </p>
+            {#if !status.branch}<p class="destination-note">
+                Switch to a local branch in Git before checking or pushing.
+              </p>{/if}
             {#if remotes.length === 0}
               <p class="settings-empty">No remotes configured. Local snapshots still work without one.</p>
             {:else}
@@ -1650,21 +1757,35 @@ onDestroy(() => {
                 {#each remotes as remote}
                   <li>
                     <div>
-                      <strong>{remote.name}</strong>
-                      <small>{remote.fetchUrl}</small>
-                      {#if remote.pushUrl !== remote.fetchUrl}<small>Push: {remote.pushUrl}</small>{/if}
+                      <strong>{remote.name} · {status.branch || "Detached HEAD"}</strong>
+                      <small>Visibility unknown</small>
+                      {#if remote.pushUrl}<small>Push · <bdi>{remote.pushUrl}</bdi></small>{/if}
+                      {#if remote.fetchUrl && remote.pushUrl !== remote.fetchUrl}<small
+                          >Fetch · <bdi>{remote.fetchUrl}</bdi></small
+                        >{/if}
+                      {#if remote.blockedReason}<p class="git-diagnostics">{remote.blockedReason}</p>{/if}
+                      {#if destinationResult?.name === remote.name}
+                        <p role="status" class:git-diagnostics={destinationResult.failed} class="destination-note">
+                          {destinationResult.message}
+                        </p>
+                      {/if}
                     </div>
                     <div class="git-remote-actions">
                       <button
                         type="button"
+                        class="quiet-button"
+                        disabled={busy || loading || !status.branch || Boolean(remote.blockedReason)}
+                        onclick={() => reviewDestination(remote, "check")}>Check destination…</button>
+                      <button
+                        type="button"
                         class="primary-button compact-button"
-                        disabled={blocked || !status.branch || log.length === 0}
+                        disabled={blocked || !status.branch || log.length === 0 || Boolean(remote.blockedReason)}
                         title={!status.branch
                           ? "Switch to a branch before pushing"
                           : log.length === 0
                             ? "Create a snapshot before pushing"
                             : `Push ${status.branch} to ${remote.name}`}
-                        onclick={() => void pushRemote(remote)}>Push</button>
+                        onclick={() => reviewDestination(remote, "push")}>Push…</button>
                       <button
                         type="button"
                         class="quiet-button"
@@ -1717,9 +1838,9 @@ onDestroy(() => {
       onkeydown={(event) => trapModalFocus(event, remoteDialog)}>
       <div class="new-form-heading">
         <div>
-          <span class="panel-kicker">SNAPSHOT REMOTE</span>
+          <span class="panel-kicker">BACKUP DESTINATION</span>
           <strong id="git-remote-title"
-            >{remoteModalMode === "add" ? "Add remote" : `Edit ${editingRemoteName}`}</strong>
+            >{remoteModalMode === "add" ? "Connect repository" : `Edit ${editingRemoteName}`}</strong>
         </div>
         <button type="button" class="new-form-close" aria-label="Close remote dialog" onclick={closeRemoteModal}
           ><X size={16} strokeWidth={1.8} aria-hidden="true" /></button>
@@ -1736,19 +1857,28 @@ onDestroy(() => {
             </label>
           {:else}
             <p class="dialog-body-copy">
-              Remote name stays <code>{editingRemoteName}</code>. Update the fetch/push URL below.
+              Update the repository URL for <code>{editingRemoteName}</code>.
+              {#if remotes.find((item) => item.name === editingRemoteName)?.separatePushUrl}
+                This changes only the fetch address. The explicit push address stays configured in Git.
+              {/if}
             </p>
           {/if}
           <label class="create-input-field" for="git-remote-url">
-            <span>URL</span>
+            <span>Repository URL</span>
             <input
               id="git-remote-url"
               type="text"
               inputmode="url"
-              autocomplete="url"
+              autocomplete="off"
+              spellcheck="false"
               bind:value={remoteUrl}
-              placeholder="https://…" />
+              placeholder="https://example.com/author/project.git" />
           </label>
+          {#if remoteError}<p class="git-diagnostics" role="alert">{remoteError}</p>{/if}
+          <p class="destination-note">
+            Use an existing repository. Keep passwords and tokens out of the URL. Daena uses system Git for sign-in.
+            Saving this address contacts no server.
+          </p>
         </div>
         <div class="new-form-actions">
           <button type="button" class="quiet-button" onclick={closeRemoteModal}>Cancel</button>
@@ -1756,7 +1886,7 @@ onDestroy(() => {
             type="submit"
             class="primary-button"
             disabled={busy || !remoteUrl.trim() || (remoteModalMode === "add" && !remoteName.trim())}
-            >{remoteModalMode === "add" ? "Add remote" : "Save URL"}</button>
+            >{remoteModalMode === "add" ? "Save destination" : "Save URL"}</button>
         </div>
       </form>
     </div>
@@ -1786,7 +1916,45 @@ onDestroy(() => {
           disabled={confirmationBusy}
           onclick={closeConfirmation}><X size={16} strokeWidth={1.8} aria-hidden="true" /></button>
       </div>
-      <p id="git-confirm-description" class="dialog-body-copy">{confirmation.message}</p>
+      <p id="git-confirm-description" class="dialog-body-copy" role="status">
+        {checking
+          ? checking.stopping
+            ? "Cancelling check…"
+            : "Checking destination… Complete any sign-in requested by system Git. This check stops after one minute."
+          : confirmation.message}
+      </p>
+      {#if confirmation.transfer}
+        {@const transfer = confirmation.transfer}
+        {@const destination = transfer.destination}
+        <div class="transfer-review">
+          <strong>{destination.remote.name} · {destination.recovery?.branch ?? destination.branch}</strong>
+          <span>Push · <bdi>{destination.remote.pushUrl}</bdi></span>
+          {#if destination.remote.fetchUrl !== destination.remote.pushUrl}
+            <span>Fetch · <bdi>{destination.remote.fetchUrl}</bdi></span>
+          {/if}
+          {#if destination.recovery && destination.recovery.branch !== destination.branch}
+            <span>Local branch · {destination.branch}</span>
+          {/if}
+          {#if transfer.action === "push" || transfer.action === "rewrite"}
+            <span
+              >Latest local snapshot · {log[0]?.subject || "Untitled snapshot"} ({destination.head?.slice(
+                0,
+                10,
+              )})</span>
+            {#if pushHead && !pushInspection}
+              <span role="status">Checking local snapshot files…</span>
+            {:else if pushInspection?.issues.length}
+              <span class="git-diagnostics" role="status">
+                <strong>{pushInspection.failed ? "Project preview unavailable." : "Incomplete snapshot."}</strong>
+                {pushInspection.issues[0]} This snapshot may not open on another device. Review it in History before pushing.
+              </span>
+            {/if}
+            <span
+              >Visibility unknown. Public history can expose deleted text, attachments and author details. Check that
+              this repository is private before sending private work.</span>
+          {/if}
+        </div>
+      {/if}
       {#if confirmation.squash}
         <label class="create-input-field squash-message-field" for="squash-message">
           <span>Snapshot message <small>(optional)</small></span>
@@ -1798,12 +1966,16 @@ onDestroy(() => {
           id="git-confirm-cancel"
           type="button"
           class="quiet-button"
-          disabled={confirmationBusy}
-          onclick={closeConfirmation}>Cancel</button>
+          disabled={checking ? checking.stopping : confirmationBusy}
+          onclick={() => (checking ? cancelDestinationCheck() : closeConfirmation())}
+          >{checking ? "Cancel check" : "Cancel"}</button>
         <button
           type="button"
-          class="primary-button danger-button"
-          disabled={busy || confirmationBusy}
+          class="primary-button"
+          class:danger-button={!confirmation.transfer ||
+            confirmation.transfer.action === "rewrite" ||
+            confirmation.transfer.action === "restore"}
+          disabled={busy || confirmationBusy || Boolean(pushHead && !pushInspection)}
           onclick={() => void runConfirmation()}>{confirmation.confirmLabel}</button>
       </div>
     </div>
@@ -2095,8 +2267,27 @@ onDestroy(() => {
   display: grid;
   gap: 8px;
 }
+.destination-note {
+  color: var(--ink-soft);
+  font-size: 12px;
+  line-height: 1.55;
+  margin: 6px 0 12px;
+  overflow-wrap: anywhere;
+}
+.transfer-review {
+  display: grid;
+  gap: 6px;
+  padding: 12px;
+  background: var(--canvas);
+  border-radius: 8px;
+  font-size: 13px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
 .git-remote-list li {
   display: flex;
+  flex-wrap: wrap;
+  overflow-wrap: anywhere;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
@@ -2728,6 +2919,8 @@ onDestroy(() => {
   background: rgb(30 28 22 / 45%);
 }
 .dialog {
+  max-height: calc(100vh - 48px);
+  overflow: auto;
   width: min(520px, 100%);
   padding: 18px;
   border-radius: 12px;

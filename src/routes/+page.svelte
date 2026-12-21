@@ -5189,7 +5189,7 @@ async function runConfirm() {
 async function confirmRollback(plugin: PluginAdminEntry, version: string) {
   askConfirm(
     "Roll back plugin",
-    `Restore ${plugin.name} to version ${version}? The pre-upgrade backup will be restored and the previous version reactivated.`,
+    `Restore ${plugin.name} to version ${version}? Your current work will be kept. Rollback is blocked if the update migrated project data.`,
     "Roll back",
     async () => {
       await project.rollbackPlugin(plugin.id, version);

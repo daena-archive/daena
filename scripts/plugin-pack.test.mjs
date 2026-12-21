@@ -46,6 +46,24 @@ try {
   const cli = join(consumer, "node_modules/@daena-archive/plugin-cli/bin/daena-plugin.mjs");
   const pluginDir = join(consumer, "my-plugin");
   run(process.execPath, [cli, "init", pluginDir, "--id", "com.example.outside"], consumer);
+  // External authors must be able to package project-scoped collections with the shipped schema.
+  const manifestPath = join(pluginDir, "manifest.json");
+  const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
+  manifest.capabilities.push("record.read:self", "record.write:self");
+  manifest.records = [
+    {
+      id: "issues",
+      ownerScope: "project",
+      schema: {
+        type: "object",
+        properties: { note: { type: "string" } },
+        required: ["note"],
+        additionalProperties: false,
+      },
+    },
+  ];
+  writeFileSync(manifestPath, JSON.stringify(manifest));
+  run(process.execPath, [cli, "package", pluginDir, "--output", join(consumer, "issues.daenaplugin")], consumer);
   const validated = JSON.parse(run(process.execPath, [cli, "validate", pluginDir], consumer));
   assert.equal(validated.ok, true);
   assert.equal(validated.id, "com.example.outside");

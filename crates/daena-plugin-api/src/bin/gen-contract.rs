@@ -157,6 +157,7 @@ fn manifest_schema() -> Value {
             "namespaces": {"type": "array", "items": ref_to("namespace"), "uniqueItems": true},
             "schemas": {"type": "array", "items": ref_to("SchemaContribution")},
             "templates": {"type": "array", "items": ref_to("EntityTemplate")},
+            "records": {"type": "array", "items": ref_to("RecordCollection")},
             "themes": {"type": "array", "items": ref_to("ThemePack")},
             "importers": {"type": "array", "items": ref_to("ImporterContribution")},
             "views": {"type": "array", "items": ref_to("View")},

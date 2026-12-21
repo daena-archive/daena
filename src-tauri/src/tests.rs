@@ -1975,6 +1975,49 @@ fn bundled_workspace_manifests_do_not_declare_duplicate_sidebar_views() {
 }
 
 #[test]
+fn installed_extension_requires_project_enablement_before_and_after_sync() {
+    let root = std::env::temp_dir().join(format!("daena-extension-{}", uuid::Uuid::new_v4()));
+    let mut host = PluginHost::new();
+    let mut core = CoreService::new();
+    open_project_directory(&mut core, &host, &root).unwrap();
+    let project = core.project(trusted_shell()).unwrap();
+    let project_id = project.info().unwrap().root;
+    let id = "com.example.ink-tools";
+    host.install_development_dir(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../examples/plugins/ui"),
+    )
+    .unwrap();
+    let enabled = |host: &PluginHost| {
+        effective_module_manifests(project, host)
+            .unwrap()
+            .into_iter()
+            .find(|(m, _)| m.id == id)
+            .unwrap()
+            .1
+    };
+    assert!(!enabled(&host));
+    sync_project_usage(project, &mut host).unwrap();
+    assert!(!enabled(&host));
+    assert!(project.module_states().unwrap().is_empty());
+    assert_ne!(
+        host.lifecycle.state(&project_id, id).state,
+        daena_plugin_api::LifecycleState::Active
+    );
+    project.set_module_enabled(id.into(), true).unwrap();
+    sync_project_usage(project, &mut host).unwrap();
+    assert!(enabled(&host));
+    assert_eq!(
+        host.lifecycle.state(&project_id, id).state,
+        daena_plugin_api::LifecycleState::Active
+    );
+    // A missing package cannot prevent opening a project with saved extension data.
+    sync_project_usage(project, &mut PluginHost::new()).unwrap();
+    assert!(enabled(&host));
+    drop(core);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn new_project_defaults_follow_bundled_manifests() {
     let root =
         std::env::temp_dir().join(format!("daena-manifest-defaults-{}", uuid::Uuid::new_v4()));

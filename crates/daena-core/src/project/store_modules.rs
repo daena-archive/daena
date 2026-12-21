@@ -1374,6 +1374,11 @@ impl ProjectStore {
     }
 
     pub fn is_module_enabled(&self, module_id: &str) -> Result<bool, CoreError> {
+        self.is_module_enabled_or(module_id, true)
+    }
+
+    /// The host supplies the default because only it knows how a package was distributed.
+    pub fn is_module_enabled_or(&self, module_id: &str, default: bool) -> Result<bool, CoreError> {
         Ok(self
             .connection
             .query_row(
@@ -1382,7 +1387,7 @@ impl ProjectStore {
                 |row| row.get::<_, i64>(0),
             )
             .optional()?
-            .unwrap_or(1)
+            .unwrap_or(i64::from(default))
             != 0)
     }
 

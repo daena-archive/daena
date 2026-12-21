@@ -511,6 +511,26 @@ pub(super) fn plugin_webview_identity(
     Ok(label.to_string())
 }
 
+fn enabled_by_default(host: &PluginHost, id: &str) -> bool {
+    host.catalog.get(id).is_some_and(|entry| {
+        entry.package_root.as_os_str().is_empty()
+            && entry.manifest.enabled_by_default.unwrap_or(true)
+    })
+}
+
+pub(super) fn plugin_enabled(
+    project: &ProjectStore,
+    host: &PluginHost,
+    id: &str,
+) -> Result<bool, CoreError> {
+    if let Some(version) = project.module_package_version(id)? {
+        if host.version_entry(id, &version).is_none() {
+            return Ok(false);
+        }
+    }
+    project.is_module_enabled_or(id, enabled_by_default(host, id))
+}
+
 pub(super) fn sync_project_usage(
     project: &ProjectStore,
     host: &mut PluginHost,
@@ -526,25 +546,34 @@ pub(super) fn sync_project_usage(
         .into_iter()
         .map(|module| (module.module_id, (module.enabled, module.package_version)))
         .collect::<BTreeMap<_, _>>();
-    let mut module_ids = states.keys().cloned().collect::<BTreeSet<_>>();
-    module_ids.extend(host.catalog.list().map(|entry| entry.manifest.id.clone()));
-
+    // Projects may retain data for uninstalled extensions. Only synchronize
+    // runtimes actually available in this profile.
+    let module_ids = host
+        .catalog
+        .list()
+        .map(|entry| entry.manifest.id.clone())
+        .collect::<Vec<_>>();
     for module_id in module_ids {
         let (enabled, package_version) = if let Some(state) = states.get(&module_id).cloned() {
             state
         } else {
-            let enabled = host
-                .catalog
-                .get(&module_id)
-                .and_then(|entry| entry.manifest.enabled_by_default)
-                .unwrap_or(true);
-            if !enabled {
+            let enabled = enabled_by_default(host, &module_id);
+            // Installing an archive must not write a disabled row into unrelated projects.
+            if !enabled
+                && host
+                    .catalog
+                    .get(&module_id)
+                    .is_some_and(|e| e.package_root.as_os_str().is_empty())
+            {
                 project.set_module_enabled(module_id.clone(), false)?;
             }
             (enabled, None)
         };
         if enabled {
             if let Some(version) = package_version {
+                if host.version_entry(&module_id, &version).is_none() {
+                    continue;
+                }
                 host.record_project_usage(&project_id, &module_id, &version)
                     .map_err(|error| CoreError::Conflict(error.to_string()))?;
             }
@@ -575,12 +604,9 @@ pub(super) fn relationship_metadata_schemas_for_project(
     let mut merged: BTreeMap<String, BTreeMap<String, MetadataFieldDefinition>> = BTreeMap::new();
     for module_id in entries {
         let enabled = if project_id.is_some() {
-            project.is_module_enabled(&module_id)?
+            plugin_enabled(project, host, &module_id)?
         } else {
-            host.catalog
-                .get(&module_id)
-                .and_then(|entry| entry.manifest.enabled_by_default)
-                .unwrap_or(true)
+            enabled_by_default(host, &module_id)
         };
         if !enabled {
             continue;
@@ -650,12 +676,9 @@ pub(super) fn relationship_constraints_for_project(
     let mut merged: BTreeMap<String, daena_plugin_api::RelationshipConstraints> = BTreeMap::new();
     for module_id in entries {
         let enabled = if project_id.is_some() {
-            project.is_module_enabled(&module_id)?
+            plugin_enabled(project, host, &module_id)?
         } else {
-            host.catalog
-                .get(&module_id)
-                .and_then(|entry| entry.manifest.enabled_by_default)
-                .unwrap_or(true)
+            enabled_by_default(host, &module_id)
         };
         if !enabled {
             continue;
@@ -739,6 +762,8 @@ pub(super) async fn sync_project_usage_and_wait(
                 .map_err(|_| "plugin host lock poisoned".to_string())?;
             host.catalog
                 .list()
+                // Installed packages migrate only on explicit enable or upgrade.
+                .filter(|entry| entry.package_root.as_os_str().is_empty())
                 .map(|entry| (entry.manifest.clone(), entry.digest.clone()))
                 .collect::<Vec<_>>()
         };

@@ -17,7 +17,7 @@
   "namespaces": [],
   "schemas": [],
   "templates": [],
-  "views": [{ "id": "date-lens", "title": "Date Lens" }],
+  "views": [{ "id": "date-lens", "title": "Date Lens", "renderer": { "type": "sandboxed" } }],
   "commands": [],
   "services": {
     "provides": [],

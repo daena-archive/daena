@@ -377,6 +377,18 @@ the only write authority.
 
 ## 7. Build a sandboxed plugin
 
+Set `kind` to `sandboxed`, point `entrypoints.ui` at the HTML file and
+declare the renderer on each view that should load it. A view defaults to
+declarative rendering even in a sandboxed package.
+
+```json
+{
+  "id": "tracker",
+  "title": "Continuity Tracker",
+  "renderer": { "type": "sandboxed" }
+}
+```
+
 UI assets are static files served in a separate host-created webview. Use the
 host-provided broker transport with the framework-neutral SDK:
 
@@ -388,6 +400,26 @@ const client = createPluginRpcClient(transport);
 const bootstrap = await client.bootstrap();
 const entries = await client.listEntities("forecast");
 ```
+
+For a continuity issue that links several entries, declare an `issues`
+collection in the manifest's `records` array with `ownerScope: "project"`
+and a `schema` for the issue value. Request `record.read:self` and
+`record.write:self` for the plugin's own records. Request `entity.read`
+separately to look up names across the project.
+
+```ts
+const issues = await client.call("record.list", {
+  collection: "issues",
+  limit: 20,
+  offset: 0,
+});
+```
+
+Omit `ownerEntityId` on project records. Keep linked entry IDs in the value
+so deleting an entry leaves the issue intact. Pass the record's revision as
+`expectedRevision` on `record.update`. Keep the collection declaration
+available when rebuilding from a [portable checkpoint](../storage/STORAGE.md)
+so Daena can validate records without an entity owner.
 
 Mutable broker calls are revision-aware. Use the revision returned by a read
 and pass it back on the mutation; the SDK transport supplies a request ID for
@@ -407,13 +439,15 @@ typed `revision-conflict` error. Do not retry a mutation with a newly observed
 revision unless the user or plugin has explicitly decided how to merge the
 change.
 
-`createBrowserPluginRpcTransport` reads the host-assigned plugin ID from the
-webview document and the current project ID from its URL, then performs the
-session bootstrap against the same-origin `/__rpc` endpoint. It adds a unique
+`createBrowserPluginRpcTransport()` reads the plugin ID from the HTML
+body's `data-plugin` attribute. Set it to the manifest ID or pass that ID
+as `pluginId` when creating the transport. The transport reads the current
+project ID from the webview URL and bootstraps the session at the
+same-origin `/__rpc` endpoint. It adds a unique
 request ID, serializes the versioned envelope, correlates the response, bounds
 payloads, and turns broker failures into `PluginRpcException`. Tests may inject
-`pluginId`, `projectId`, `endpoint`, and `fetch`; production plugins should not
-replace the transport with a caller-selected identity or a Tauri command.
+`pluginId`, `projectId`, `endpoint`, and `fetch`. The host verifies the
+identity of the calling webview.
 
 The bootstrap response contains the host-assigned plugin ID, session, project,
 version, API range, grants, optional features, and appearance (preference,
@@ -563,7 +597,7 @@ in a `publishers/<id>/publisher.json` PR against the identity index (see
 
 To install it in Daena Archive:
 
-1. Open the **Plugins** panel.
+1. Open **Project → Extensions**.
 2. Select **Install extension…** and choose the `.daenaplugin` file, or
    **Refresh catalog** and install a listed package. Both paths review the
    same bytes.
@@ -572,9 +606,10 @@ To install it in Daena Archive:
 4. Confirm installation, then use the plugin's **Enable** action for the
    current project.
 
-Installing a package does not automatically enable it in every project.
-Installed code is global to the application profile; enablement, grants,
-stored data versions, health, and failure state are project-scoped.
+Installation adds code to the application profile. A newly installed
+extension starts disabled in projects that have never enabled it. Each
+project keeps its own selected version, enablement, grants, stored data
+version, health and failure state.
 
 A registry, if present, is only a way to obtain the same `.daenaplugin` bytes.
 The host digest hashes archive names and file bytes, with `signature.json`
@@ -588,13 +623,16 @@ grant capabilities. Phase 9 (GitHub identity index, not a Daena server) is
 
 ## 12. Upgrade, rollback, and removal
 
-Install the newer `.daenaplugin` version with the same immutable plugin ID. In
-the Plugins panel:
+Install the newer `.daenaplugin` version with the same immutable plugin ID.
+In **Project → Extensions**, enable the extension in the current project
+before updating or rolling back.
 
 - **Update** previews capability changes and migration requirements before
   consent and activation.
-- **Rollback** restores the selected previous code version and the pre-upgrade
-  project backup when required.
+- **Rollback** switches to retained compatible code and drops grants it
+  no longer requests. Current edits are preserved. If the update migrated
+  project data, recover the pre-upgrade backup in a separate project.
+  That backup covers the whole project and predates later edits.
 - **Uninstall code** removes a retained package version. If it is selected by
   the current project, disable the plugin first; uninstall then detaches that
   code version while preserving plugin-owned project data. Code selected by

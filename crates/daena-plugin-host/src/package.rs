@@ -1073,7 +1073,13 @@ pub fn plan_rollback(
         return Err(PackageError("rollback target is incompatible".into()));
     }
     let migrations = select_migrations(target, current_data_version)?;
-    if migrations.to != current_data_version {
+    let supported = target
+        .migrations
+        .iter()
+        .map(|step| step.to)
+        .max()
+        .unwrap_or(0);
+    if migrations.to != current_data_version || current_data_version > supported {
         return Err(PackageError(
             "rollback target cannot preserve stored data".into(),
         ));
@@ -1082,7 +1088,7 @@ pub fn plan_rollback(
         plugin_id: plugin_id.into(),
         from_version: active.version.clone(),
         to_version: previous.version.clone(),
-        requires_backup_restore: true,
+        requires_backup_restore: false,
     })
 }
 

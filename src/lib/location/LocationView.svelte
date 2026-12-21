@@ -984,13 +984,13 @@ function observePanel(panel: HTMLElement) {
                               : ""}{version.digest ? ` · ${shortDigest(version.digest)}` : ""}</span>
                         </div>
                         <div class="version-actions">
-                          {#if version.isActiveCandidate && !version.isSelected}
+                          {#if plugin.enabled && version.isActiveCandidate && !version.isSelected}
                             <button
                               class="quiet-button"
                               onclick={() => extensionActions.previewUpgrade(plugin, version.version)}
                               disabled={adminBusy}>Update to v{version.version}</button>
                           {/if}
-                          {#if version.rollbackAvailable}
+                          {#if plugin.enabled && version.rollbackAvailable}
                             <button
                               class="quiet-button"
                               onclick={() => extensionActions.confirmRollback(plugin, version.version)}

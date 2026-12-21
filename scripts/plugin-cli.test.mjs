@@ -17,6 +17,11 @@ try {
   execFileSync("node", [cli, "init", init, "--id", "com.example.cli-fixture"], { encoding: "utf8" });
   const initialized = JSON.parse(readFileSync(join(init, "manifest.json"), "utf8"));
   assert.equal(initialized.id, "com.example.cli-fixture");
+  assert.equal(initialized.views[0].renderer.type, "sandboxed");
+  for (const example of ["ui", "timeline-consumer"]) {
+    const manifest = JSON.parse(readFileSync(join(workspace, "examples/plugins", example, "manifest.json"), "utf8"));
+    assert.equal(manifest.views[0].renderer.type, "sandboxed");
+  }
   execFileSync("node", [cli, "validate", fixture], { stdio: "pipe" });
   const archive = join(temporary, "fixture.daenaplugin");
   execFileSync("node", [cli, "package", fixture, "--output", archive], { stdio: "pipe" });

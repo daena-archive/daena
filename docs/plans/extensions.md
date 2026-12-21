@@ -1,0 +1,293 @@
+# Extensions roadmap
+
+The goal is for an independent developer to publish a useful extension and
+for a writer to discover it, understand its access, use it across editing
+sessions and remove it without losing work. E1 has macOS results and open
+checks. The E2–E5 work, including screen design, warning copy and ranking
+policy, is still proposed.
+
+The [platform contract](../plugins/PLUGIN_PLATFORM.md), [SDK guide](../plugins/PLUGIN_SDK.md),
+[registry design](../plugins/PLUGIN_REGISTRY.md) and
+[authorization boundary](../adr/0001-plugin-platform-boundary.md) govern current
+behavior. Keep the [bundled webview](plugin-isolation.md) and
+[Writing](writing-isolation.md) checks open independently. Record accepted
+behavior in the relevant domain document as each phase ships.
+
+## E1 — Verify the lifecycle and fix blockers
+
+Start with local packages and disposable projects. This phase can proceed
+without a populated registry. Keep the [existing examples](../../examples/plugins/README.md)
+as focused demonstrations. Ink Tools already saves scratch notes. The
+reference extension should test what happens when a writer relies on other
+parts of Daena and returns to unfinished work.
+
+### Reference extension — Continuity Tracker
+
+The standalone reference workspace is `../continuity-tracker` relative to
+the Daena repository. It uses packed SDK and CLI dependencies and has its
+own build and tests. The two archives in its `dist/` directory use a local,
+unregistered test key. Neither release is published.
+
+A writer notices that Mara crosses a bridge in a chapter set after its
+destruction. They want to keep writing now and resolve the contradiction
+during revision.
+
+1. Open the tracker from the workspace, find Mara and the bridge by name,
+   distinguish similarly named entries and link both to one issue. Record
+   the conflicting passages as a short note and mark it **Open**.
+2. Return after restarting Daena. Filter open issues by linked entry, edit
+   the note, mark it **Resolved** and reopen it if the story changes.
+3. Rename the bridge in Lore. The tracker should show the new name. If the
+   entry disappears, retain the note and offer to relink or remove the
+   reference. Never silently attach it to another entry with the same name.
+4. Try editing the same issue in two views. Keep the draft on a conflicting
+   save and let the writer compare or reload before retrying. A failed save
+   must remain visible when navigating away.
+
+Build a small sandboxed view outside the monorepo using the public SDK and
+CLI. Store issue text, status and stable entity IDs in extension-owned
+project records. Start with `entity.read`, `record.read:self` and
+`record.write:self`. Explain that entity access covers the project even
+when the user links only two entries. Keep edits to source entries out of
+scope. If the public SDK cannot support a step, record the missing operation,
+the impact on the writer and a reproducible test. Avoid private shell APIs.
+
+Use a second release to add a relationship view that explains how linked
+entries are connected. Request `relationship.read` only then. Test declining
+the update and continuing with the old version. Use a separate migration
+fixture to exercise incompatible data and backup recovery.
+
+### Verification and fixes
+
+| Exercise                                      | Required outcome                                                                                                                                         |
+| --------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Build, package, sign and review               | A clean external workspace produces an installable archive. Cancel leaves no installed version. An unsigned local file requires explicit consent.        |
+| Enable in project A, switch to B and restart  | Code is installed for the profile. Grants, issues and enablement stay with A. B shows none of A's data.                                                  |
+| Deny permissions, disable or interrupt a save | Explain the consequence and recovery action. Preserve drafts where possible and never report a failed save as successful.                                |
+| Update, roll back and recover                 | Show new access and migration requirements before consent. Restore a compatible version or explain why rollback is blocked. Verify recovery from backup. |
+| Remove and reinstall                          | Respect use by other projects. Uninstall preserves issues. Deleting project data requires separate confirmation and backup.                              |
+| Work offline                                  | Local installation and previously enabled extensions work without GitHub.                                                                                |
+
+Prioritize lost or misdirected edits, permission or project isolation errors,
+crashes and blocked workflows. For each confirmed defect, capture the steps,
+expected outcome and a regression test. Run focused Rust host/API and SDK
+checks first, then `rtk deno task test:plugins` for cross-package coverage.
+Exercise the actual Tauri app and plugin webview. Record platform, result
+and outstanding checks against the [release requirements](../plugins/PLUGIN_PLATFORM.md#test-and-release-requirements).
+E1 exits when no known substantial lifecycle defect remains and the scenarios
+above have evidence. Keep untested platforms explicit.
+
+### Desktop evidence and remaining checks
+
+The following checks used disposable projects in a separate macOS Tauri
+profile. The normal Extensions screen, native file picker and sidebar covered
+installation, enablement, updates and rollback. Additional checks used
+desktop commands and live plugin webviews to control grants, concurrent
+edits and recovery.
+
+- **Package and open a view.** The CLI now accepts project record
+  declarations and generates a sandboxed renderer for UI views. The pack
+  and CLI tests cover both omissions. Cancelling review left no installation.
+  The host refused an unsigned archive without consent. Installing the signed
+  1.0.0 archive left the tracker disabled until enabled in project A.
+- **Switch projects and restart.** Project B stayed disabled without A's
+  grants. A retained its selection and issues after restart. The desktop
+  regression test checks default enablement before and after project sync.
+  With the manifest installed, rebuilding from a clean checkpoint without
+  `.daena/` recovered the issues without transferring local grants.
+- **Edit and recover.** Two entries named Mara remained distinguishable.
+  Refresh showed renames and missing links without changing the note.
+  Relinking, filtering, resolving and reopening worked. A competing save
+  showed the saved version alongside the draft. Removing write access left
+  the failed draft editable and retry succeeded after access was restored.
+- **Change versions.** Declining the 1.1.0 update kept 1.0.0 active.
+  Accepting it showed relationships between linked entries. After editing
+  both an issue and unrelated project content, rolling back preserved both
+  edits and removed the extra grant. The host regression test checks grant
+  removal and rejects incompatible data. A separate migration fixture
+  advanced data from 0 to 1, blocked rollback and allowed recovery of the
+  original issue and version from backup in a separate project.
+- **Remove code or data.** Another project's use blocked uninstall.
+  Disabling, uninstalling and reinstalling preserved issues. Incorrect
+  deletion confirmation was refused. Confirmed deletion created a backup
+  and removed the tracker records.
+
+**E1 remains open** for the following checks.
+
+- Revoke `record.write:self`, edit, save, then close the tracker tab and
+  reopen it. The tracker blocks switching issues with a dirty draft, but
+  the SDK has no way to tell the shell to warn before destroying the view.
+  In-memory edits can be lost. Provide a way to warn on user navigation or
+  recover the draft within the same project. Verify isolation across projects
+  and respect forced shutdown and permission revocation.
+- Interrupt a save in flight and reopen the project. Check for a single
+  committed change or a visible failure with a recoverable draft. Repeat
+  install and restart with networking disabled. Local packages worked
+  without registry access, but the machine was online.
+- Repeat the desktop scenarios on Windows and Linux, including the native
+  picker, webview teardown and backup recovery.
+
+## E2 — Bring author tooling and documentation into agreement
+
+Use the E1 findings to review the JavaScript and TypeScript SDK, CLI, test
+host, examples and packaging scripts against Rust-owned contracts. Regenerate
+derived artifacts from their source. Preserve supported public identifiers.
+Use **Extensions** for the screen and retain exact plugin names in APIs,
+commands and file formats.
+
+- Teach the reference workflow from a clean directory through testing,
+  signing, local review, publishing, updates and removal. Include recovery
+  guidance for the errors observed in E1.
+- Reconcile the [developer guide](../../README.DEV.md), SDK, platform,
+  examples and registry contribution instructions. Distinguish deployed
+  registry features from proposed discovery. Check package contents and links.
+- Choose one maintained registry compiler or enforce parity with shared
+  fixtures across both repositories. A test against a local copy alone
+  cannot establish what the publishing workflow emits.
+
+**Exit check.** Follow the guide with packed SDK and CLI dependencies outside
+the workspace. Build the examples and run contract, packaging, type and
+build checks. Verify the documented steps in Daena.
+
+## E3 — Make Extensions accessible and understandable
+
+Review the rendered screen with the E1 scenarios before changing it. Use
+fixtures for discovery and updates until E4 supplies live data.
+
+| Surface   | What the user should be able to do                                                                                                                                                                             |
+| --------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Installed | Search and filter by state and origin. Distinguish included code, profile installation and enablement in this project. Keep **Install from file** available offline.                                           |
+| Discover  | Browse community extensions, sort by downloads or name, check compatibility, see source and release links and identify already installed versions. Distinguish empty, loading, cached and unavailable results. |
+| Updates   | Compare versions, read release notes, review permission changes and migrations, then choose when to update. Explain rollback limits before proceeding.                                                         |
+| Manage    | Inspect permissions, versions, dependencies and failures. Offer retry where possible. Separate uninstalling code from deleting this project's data and explain what each preserves.                            |
+
+### Third-party installation warning
+
+Daena owns the review dialog for both file and catalog installs. Display it
+before installing third-party code, including signed packages. Use verified
+package details for identity, version, signature status, digest and requested
+access. Keep the warning visible without expanding technical details.
+For the first release of the reference extension signed with a registered
+publisher key, the dialog could read as follows.
+
+> **Do you trust the publisher of Continuity Tracker?**
+>
+> Only install this extension if you trust its publisher. Daena verified
+> that the package was signed with the publisher's registered key. This
+> does not guarantee that the code is safe.
+>
+> Daena runs extension code in isolation. It has no direct access to your
+> files, system commands or the internet. Daena checks requests against the
+> permissions you grant for each project.
+>
+> If enabled, Continuity Tracker can read entries throughout this project,
+> including unpublished details. It can change or delete its own issue notes.
+> A bug or deliberate misuse of these permissions could expose private
+> details on screen or erase your notes.
+>
+> Installing adds the extension to Daena. You choose separately whether to
+> enable it in this project.
+
+Show the publisher next to the title. Describe the actual access requested
+by each package in plain language, including writes to shared project data
+when applicable. Distinguish a known publisher key from an unrecognized
+signing key. For an unknown key, explain that Daena cannot confirm who
+signed the package. For an unsigned file, explicitly say Daena cannot verify the
+publisher and label the action **Install unsigned extension**. Reject revoked
+or invalid packages. For data-only packages, describe the content and when
+it takes effect, including the separate choice to apply a theme.
+
+Default focus to **Cancel**. Use **Install extension** for signed code.
+Keep project permission approval separate. On updates, highlight changed
+access and require renewed consent when grants expand. Neither popularity
+nor a catalog listing may suppress review.
+
+**Exit check.** Complete discovery, review, cancellation, installation,
+enablement, update and removal by keyboard in the desktop app. Check screen
+reader names for dialogs, close controls and repeated actions, visible focus,
+focus containment and return, Escape, announced status changes, contrast,
+non-color cues, long names, narrow windows and 200% zoom. Confirm cancellation
+leaves local files intact and discards temporary downloads. Run affected
+frontend tests, type checks and `rtk deno task build`.
+
+## E4 — Publish a useful GitHub registry
+
+The [registry repository](https://github.com/daena-archive/plugin-registry)
+already publishes [trust.json](https://daena-archive.github.io/plugin-registry/trust.json)
+and [catalog.json](https://daena-archive.github.io/plugin-registry/catalog.json).
+The existing compiler emits an empty plugin list even with a registered
+publisher. An empty catalog remains valid. See the
+[registry operations checklist](plugin-registry.md).
+
+1. **Registration.** Review a PR for each new extension, publisher or change
+   of ownership details. Verify repository control, publisher keys and unique
+   allowed IDs. Support one source repository and release feed per extension
+   so one publisher can maintain multiple repositories. Specify migration
+   from the current publisher-level `sourceRepo` before changing the schema.
+2. **Discovery.** Run GitHub Actions after merge, on a schedule and on demand.
+   Discover stable releases from registered repositories without requiring a
+   PR for each version. Resolve the exact tagged release and asset links.
+   Check the signed package against the registered publisher, extension ID,
+   version, key and revocations. Generate the Daena package digest using the
+   host's rules. Omit ineligible releases and explain failures to maintainers.
+3. **Publication.** Publish trust and discovery through Pages. Keep version 1
+   readable by existing clients, which reject unknown fields. Publish richer
+   metadata through a versioned companion file keyed by extension ID and
+   version, or agree on a versioned catalog migration before rollout.
+4. **Desktop.** Show compatible releases, verify downloaded bytes against the
+   listing and current trust policy, then use E3 review. Keep the last valid
+   catalog on refresh failure and indicate its age. A discovery failure must
+   not delay revocations or block local installation.
+
+### Ranking community extensions
+
+Use **Most downloaded** as the proposed default in Discover. GitHub exposes
+[`download_count` for each release asset](https://docs.github.com/en/rest/releases/assets#get-a-release-asset).
+It records downloads, including retries, updates and automated downloads.
+A user can cancel after download or install a local copy without downloading
+from GitHub. These counts cannot establish successful installations, unique
+users or active usage.
+
+- During registry refresh, paginate [published releases](https://docs.github.com/en/rest/releases/releases#list-releases)
+  and their assets. Sum counts for eligible signed `.daenaplugin` assets
+  across stable versions of each listed extension, once per repository and
+  asset ID. Exclude unrelated files, other extensions in the same repository,
+  prereleases and revoked releases. Cache verification results for unchanged
+  assets so the collector avoids repeatedly downloading packages itself.
+- Recompute totals from cumulative counters each run. Never add a new
+  snapshot to the previous total. Removed assets can reduce totals. Publish
+  the count and observation time as optional discovery metadata. On incomplete
+  results, retain the last complete value with its timestamp or show unknown.
+- Sort descending, then by name and ID, with unknown counts last. Offer
+  alphabetical sorting. Label the number **GitHub downloads** and explain
+  that it includes updates. Keep ranking independent of trust and permissions.
+
+**Exit check.** Use fixtures covering two extensions in one repository,
+multiple versions, repeated refreshes, pagination, equal counts, missing
+counts, rate limits, revocation and an empty registry. Verify a known total
+and order, old-client compatibility, cached browsing and a real signed
+release through the desktop review flow.
+
+## E5 — Prove the complete publishing and installation flow
+
+Publish the reference extension from a standalone repository through the
+normal registration PR and a tagged GitHub Release. From a clean Daena
+profile, discover it, check its ranking and links, cancel once, then install
+and use it in two disposable projects. Repeat E1 with saved issues. Publish
+the second version without a registry PR and verify discovery, declined and
+accepted permission changes, recovery and removal. Record remaining platform
+gaps and fix blocking issues before declaring the flow ready.
+
+## Deferred decisions
+
+- **Successful install counts.** If required, first define whether to count
+  first installs, reinstalls, updates or active profiles. A static GitHub
+  registry receives no completion signal. A separate opt-in reporting
+  service could accept post-success events, aggregate them and publish totals
+  to Pages. Decide consent, minimization, retention, duplicate handling and
+  abuse controls first. Test offline operation and opt-out, exclude failed
+  and cancelled installs, and label partial coverage. E4 sends no install
+  reports.
+- **Accounts, reviews, ratings, payments and automatic installation.**
+  Revisit only with concrete demand, moderation capacity and an explicit
+  consent model. None is required for E5.

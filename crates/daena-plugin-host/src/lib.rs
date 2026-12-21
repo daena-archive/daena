@@ -2181,9 +2181,7 @@ impl PluginHost {
         .map_err(|e| HostError(format!("upgrade plan for {project_id}: {e}")))
     }
 
-    /// Switch runtime selection to a retained, already verified version. Data
-    /// rollback remains backup-driven; callers must restore the plan's backup
-    /// before reactivating when the target cannot preserve the stored version.
+    /// Switch only the code and its grants. Incompatible data requires separate recovery.
     pub fn rollback_plugin(
         &mut self,
         project_id: &str,
@@ -2221,21 +2219,25 @@ impl PluginHost {
             &target_manifest,
         )
         .map_err(|e| HostError(e.to_string()))?;
-        let previous_selection = self
-            .project_versions
-            .get(&(project_id.into(), plugin_id.into()))
-            .cloned();
-        self.deactivate_bundled(project_id, plugin_id);
-        self.select_project_version(project_id, plugin_id, target_version)?;
-        if let Err(error) = self.activate_bundled(project_id, plugin_id) {
-            if let Some(previous) = previous_selection {
-                self.project_versions
-                    .insert((project_id.into(), plugin_id.into()), previous);
-            } else {
-                self.project_versions
-                    .remove(&(project_id.into(), plugin_id.into()));
-            }
-            let _ = self.activate_bundled(project_id, plugin_id);
+        let old_grants = self.grants.get(project_id, plugin_id);
+        let retained = old_grants
+            .iter()
+            .filter(|grant| {
+                target_manifest
+                    .capabilities
+                    .iter()
+                    .any(|cap| capability_matches(cap, grant))
+            })
+            .cloned()
+            .collect();
+        let switch = self
+            .select_project_version(project_id, plugin_id, target_version)
+            .and_then(|()| self.grant_capabilities(project_id, plugin_id, retained))
+            .and_then(|()| self.activate_bundled(project_id, plugin_id));
+        if let Err(error) = switch {
+            self.select_project_version(project_id, plugin_id, &active.manifest.version)?;
+            self.grant_capabilities(project_id, plugin_id, old_grants)?;
+            self.activate_bundled(project_id, plugin_id)?;
             return Err(error);
         }
         Ok(plan)
@@ -2343,7 +2345,12 @@ impl PluginHost {
 
     pub fn runtime_entry(&self, project_id: &str, plugin_id: &str) -> Option<CatalogEntry> {
         let selected = self.selected_project_version(project_id, plugin_id)?;
-        if let Some(package) = self.packages.get(plugin_id, &selected) {
+        self.version_entry(plugin_id, &selected)
+    }
+
+    /// Read the selected manifest for permission review without activating the package.
+    pub fn version_entry(&self, plugin_id: &str, version: &str) -> Option<CatalogEntry> {
+        if let Some(package) = self.packages.get(plugin_id, version) {
             let manifest =
                 parse_manifest(&fs::read_to_string(package.root.join("manifest.json")).ok()?)
                     .ok()?;
@@ -2354,7 +2361,12 @@ impl PluginHost {
                 embedded_wasm: None,
             });
         }
-        self.catalog.get(plugin_id).cloned()
+        self.catalog
+            .get(plugin_id)
+            .filter(|entry| {
+                entry.package_root.as_os_str().is_empty() || entry.manifest.version == version
+            })
+            .cloned()
     }
 
     /// Return a host-rendered view only when the plugin is active and its

@@ -310,10 +310,13 @@ are clearly marked and require an explicit install confirmation. A future
 registry adds publisher verification and revocation, but the runtime does not
 depend on a marketplace.
 
-Installed packages are global to the application profile. Enablement,
-capability grants, data versions, and failure state are per project. Multiple
-versions may be retained for rollback, but exactly one version of a plugin is
-active in a project.
+Installed packages are global to the application profile. A project with
+no prior selection requires explicit enablement of installed code. Only
+bundled modules may default to enabled. Enablement, selected package version,
+capability grants, data versions and failure state are per project. Multiple
+versions may be retained for rollback. At most one version of a plugin is
+active in a project. Installing a newer archive does not migrate projects
+or switch an enabled project's selection on restart.
 
 Uninstall removes installed code only after no project actively uses that
 version. Plugin-owned project data is preserved by default and can be deleted
@@ -493,9 +496,12 @@ remain available for at least one host major release, with diagnostics during
 development and packaging. Revision conflicts are typed broker failures rather
 than best-effort overwrites; request IDs are retained for retryable mutations.
 
-Stored data version is independent of package and host API versions. Downgrades
-are allowed only when the target package declares compatibility with the
-current stored data version; otherwise rollback requires restoring the backup.
+Stored data version is independent of package and host API versions. Desktop
+rollback requires a matching pre-upgrade backup, an unchanged stored data
+version and a retained package that supports that version without migration.
+It switches code and keeps only grants declared by the target. It never
+restores a whole-project snapshot over subsequent edits. If the data version
+changed, recover the pre-upgrade backup separately.
 
 ### 11. Concurrency and resource limits
 

@@ -311,6 +311,56 @@ fn signature_metadata_is_part_of_the_canonical_digest() {
     assert_ne!(first, archive_digest(&changed).unwrap());
 }
 #[test]
+fn rollback_keeps_compatible_data_and_drops_new_grants() {
+    let dir = tempdir().unwrap();
+    let mut host = crate::PluginHost::new();
+    let id = "com.example.test";
+    let project = "story";
+    for version in ["1.0.0", "1.1.0"] {
+        let path = dir.path().join(format!("{version}.daenaplugin"));
+        let mut json = manifest(version);
+        if version == "1.1.0" {
+            json = json.replace(
+                r#""capabilities":[]"#,
+                r#""capabilities":["relationship.read"]"#,
+            );
+        }
+        archive(&path, &json, &[("dist/index.html", b"ok")]);
+        host.install_package(
+            path,
+            dir.path().join("installed"),
+            ArchiveLimits::default(),
+            VerificationPolicy::with_unsigned_consent(),
+        )
+        .unwrap();
+    }
+    // Review of the disabled project's old selection must not request the latest grants.
+    assert!(host
+        .version_entry(id, "1.0.0")
+        .unwrap()
+        .manifest
+        .capabilities
+        .is_empty());
+    assert!(host.version_entry(id, "0.9.0").is_none());
+    host.select_project_version(project, id, "1.1.0").unwrap();
+    host.grant_capabilities(project, id, ["relationship.read".to_owned()].into())
+        .unwrap();
+    assert!(host.rollback_plugin(project, id, "1.0.0", 1).is_err());
+    assert_eq!(
+        host.selected_project_version(project, id).as_deref(),
+        Some("1.1.0")
+    );
+    assert!(!host.grants.is_empty(project, id));
+    let plan = host.rollback_plugin(project, id, "1.0.0", 0).unwrap();
+    assert!(!plan.requires_backup_restore);
+    assert_eq!(
+        host.selected_project_version(project, id).as_deref(),
+        Some("1.0.0")
+    );
+    assert!(host.grants.is_empty(project, id));
+}
+
+#[test]
 fn installs_atomically_and_retains_versions() {
     let dir = tempdir().unwrap();
     let mut catalog = PackageCatalog::default();

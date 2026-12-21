@@ -320,7 +320,7 @@ function initDirectory(directory, args) {
     namespaces: [],
     schemas: [],
     templates: [],
-    views: [{ id: "main", title: name }],
+    views: [{ id: "main", title: name, renderer: { type: "sandboxed" } }],
     commands: [],
     services: { provides: [], consumes: [] },
     events: { publishes: [], subscribes: [] },

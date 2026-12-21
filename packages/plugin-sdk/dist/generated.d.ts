@@ -321,6 +321,14 @@ export interface ImporterContribution {
     sourceKinds: string[];
     version: string;
 }
+export type RecordOwnerScope = "package" | "effective-schema" | "project";
+export interface RecordCollection {
+    id: string;
+    ownerEntityTypes?: string[];
+    ownerScope?: RecordOwnerScope;
+    schema: CommandSchema;
+    uniquePerOwner?: boolean;
+}
 export interface ThemePackTokens {
     dark: Record<string, string>;
     light: Record<string, string>;
@@ -347,6 +355,7 @@ export interface PluginManifest {
     name: string;
     namespaces: string[];
     publisher: string;
+    records?: RecordCollection[];
     schemas: SchemaContribution[];
     services: Services;
     stability?: PluginStability;

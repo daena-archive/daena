@@ -124,7 +124,7 @@ pub(crate) fn effective_module_manifests(
                 merge_module_manifest(&entry.manifest, &overlay).map_err(CoreError::Validation)?;
         }
         unpacked.push(manifest);
-        enabled.push(project.is_module_enabled(&id)?);
+        enabled.push(plugin_enabled(project, host, &id)?);
     }
     expand_profile_change_targets(&mut unpacked);
     Ok(unpacked.into_iter().zip(enabled).collect())
@@ -217,23 +217,25 @@ pub(super) async fn module_schema_editor_load(
             .info()
             .map(|info| info.root)
             .ok_or(CoreError::ProjectNotOpen)?;
-        let package = {
+        let (package, enabled) = {
             let host = plugins
                 .lock()
                 .map_err(|_| CoreError::Conflict("plugin host lock poisoned".into()))?;
-            host.runtime_entry(&project_id, &module_id)
+            let package = host
+                .runtime_entry(&project_id, &module_id)
                 .or_else(|| host.catalog.get(&module_id).cloned())
                 .map(|entry| entry.manifest.clone())
                 .ok_or_else(|| {
                     CoreError::Validation(format!("plugin is unavailable: {module_id}"))
-                })?
+                })?;
+            (package, plugin_enabled(project, &host, &module_id)?)
         };
         if !supports_schema_overlay(&package) {
             return Err(CoreError::Validation(format!(
                 "schema overlays are not supported for {module_id}"
             )));
         }
-        if !project.is_module_enabled(&module_id)? {
+        if !enabled {
             return Err(CoreError::Validation(format!(
                 "plugin is disabled: {module_id}"
             )));
@@ -395,7 +397,13 @@ pub(super) async fn module_enable(
             .info()
             .map(|info| info.root)
             .ok_or(CoreError::ProjectNotOpen)?;
-        if project.is_module_enabled(&id)? {
+        let already_enabled = {
+            let host = plugins
+                .lock()
+                .map_err(|_| CoreError::Conflict("plugin host lock poisoned".into()))?;
+            plugin_enabled(project, &host, &id)?
+        };
+        if already_enabled {
             let granted_capabilities = granted_capabilities.ok_or(CoreError::Unauthorized {
                 operation: "explicit plugin capability review",
             })?;
@@ -481,6 +489,9 @@ pub(super) async fn module_enable(
         }
         host.record_project_usage(&project_id, &id, &manifest.version)
             .map_err(|error| CoreError::Conflict(error.to_string()))?;
+        if host.packages.get(&id, &manifest.version).is_some() {
+            project.set_module_package_version(&id, Some(&manifest.version))?;
+        }
         project.set_module_enabled(id, true)?;
         apply_relationship_runtime_schemas(project, &host)?;
         Ok(())

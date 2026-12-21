@@ -154,8 +154,8 @@ The initial capability vocabulary is:
 | `text.transfer`                      | Hand UTF-8 text too large for one event to the app in chunks. The app decides whether to save it.                       |
 | `search.query`                       | Query the core search service.                                                                                          |
 | `schema.overlay`                     | Contribute a project-owned schema overlay for the caller's namespaces.                                                  |
-| `record.read:self`                   | Read plugin-owned record collections in caller namespaces.                                                              |
-| `record.write:self`                  | Create, update, and delete plugin-owned records in caller namespaces.                                                   |
+| `record.read:self`                   | List records in collections declared by the caller, including project-scoped collections.                               |
+| `record.write:self`                  | Create, update and delete records in those collections.                                                                 |
 | `ai.text.generate`                   | Request brokered unstructured text inference. Does not imply data or network grants.                                    |
 | `ai.text.generate-structured`        | Request brokered structured text inference. Does not imply data or network grants.                                      |
 | `event.publish:<type>`               | Publish a declared event type.                                                                                          |
@@ -305,10 +305,10 @@ The installer performs these steps before any code executes:
 9. Install atomically into an app-owned, versioned directory.
 10. Activate only after the project-specific enable action succeeds.
 
-The first release supports local packages signed or unsigned. Unsigned packages
-are clearly marked and require an explicit install confirmation. A future
-registry adds publisher verification and revocation, but the runtime does not
-depend on a marketplace.
+Local packages may be signed or unsigned. Unsigned packages require explicit
+confirmation. The host checks signatures against available publisher keys
+and revocations from the [registry snapshot](PLUGIN_REGISTRY.md).
+Local installation works without a registry connection.
 
 Installed packages are global to the application profile. A project with
 no prior selection requires explicit enablement of installed code. Only
@@ -526,7 +526,7 @@ could otherwise be duplicated.
 
 ### 12. User experience and administration
 
-The application provides a plugin administration surface showing:
+**Project → Extensions** provides the following controls and information.
 
 - installed and project-enabled plugins;
 - version, publisher, signature, and package digest;
@@ -854,10 +854,10 @@ rule:
 - `schemas/fixtures/manifest/` holds the shared manifest fixtures indexed
   in `index.json`. Both validators must agree with the
   indexed `expected` outcomes, enforced by
-  `crates/daena-plugin-api/tests/fixture_battery.rs`, `npm run
-check:manifest-fixtures`, and the dual-validator conformance test
-  (`npm run test:plugin-conformance`, which also runs 42 broker checks and
-  lifecycle install/enable/upgrade/rollback/uninstall against the test host).
+  `crates/daena-plugin-api/tests/fixture_battery.rs`,
+  `deno task check:manifest-fixtures` and `deno task test:plugin-conformance`.
+  The latter also exercises project records, relationship reads and the
+  install, enable, upgrade, rollback and removal lifecycle in the test host.
 - Intentionally non-mutual rules (e.g. TS rejects duplicate capabilities and
   unknown migration-item keys; Rust rejects duplicate command exposure) remain
   outside the battery as non-contract-critical.

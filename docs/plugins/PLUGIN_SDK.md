@@ -1,8 +1,8 @@
 # Daena Archive plugins: the definitive authoring guide
 
 This is the canonical guide for creating, testing, packaging, installing, and
-maintaining Daena Archive plugins. The short package READMEs and the Plugins
-panel are entry points only; use this document for the complete contract.
+maintaining Daena Archive plugins. Manage installed packages in **Project → Extensions**. Public package names,
+CLI commands and file formats retain the word `plugin`.
 
 The public platform is provided by:
 
@@ -35,85 +35,63 @@ host capabilities are the only authority.
 
 ## 2. Install the authoring tools
 
-Inside this repository, use the checked-in CLI wrapper:
+The following exercise uses a checkout with [development dependencies](../../README.DEV.md#setup),
+Node 22 or newer and npm. Start in the Daena repository. Pack all three
+tools from the same checkout so the CLI schema, client and test host agree.
+This works before an npm release.
 
 ```sh
-node scripts/plugin-cli.mjs --help
-```
-
-To author a plugin outside this repository, install the published packages:
-
-```sh
-npm install @daena-archive/plugin-sdk
-npm install --save-dev @daena-archive/plugin-cli @daena-archive/plugin-test-host
+deno task build:plugin-sdk
+workspace=$(mktemp -d)
+mkdir "$workspace/tools" "$workspace/author"
+npm pack -w @daena-archive/plugin-sdk -w @daena-archive/plugin-test-host -w @daena-archive/plugin-cli --pack-destination "$workspace/tools"
+cd "$workspace/author"
+npm init -y
+npm install ../tools/*.tgz
 npx daena-plugin --help
 ```
 
-To pack unpublished local tarballs from a Daena Archive checkout:
-
-```sh
-npm run build:plugin-sdk
-npm pack -w @daena-archive/plugin-sdk
-npm pack -w @daena-archive/plugin-cli
-npm pack -w @daena-archive/plugin-test-host
-```
-
-Install the resulting `.tgz` files in the plugin project.
-
-The repository's build and verification commands are:
-
-```sh
-npm run build:plugin-sdk
-npm run build:plugin-examples
-npm run test:plugin-cli
-npm run test:plugin-conformance
-npm run test:plugin-transport
-npm run check
-```
+Keep this temporary workspace for the exercise. For ongoing work, create
+a permanent author project and keep the tarballs available to its lockfile.
+In the Daena checkout, `node scripts/plugin-cli.mjs` runs the same CLI.
 
 ## 3. Create a plugin
 
-Scaffold a valid package:
+From the new author directory, build a read-only first release.
 
 ```sh
-node scripts/plugin-cli.mjs init my-plugin \
-  --id com.example.my-plugin \
-  --name "My Plugin"
+npx daena-plugin init extension --id com.example.crossing --name "Crossing Notes"
+npx daena-plugin validate extension
+npx daena-plugin migration validate extension
 ```
 
-The generated layout is:
+`extension/manifest.json` declares a sandboxed view and `entity.read`.
+`extension/dist/ui/` contains the HTML, JavaScript and local SDK modules.
+The starter reads up to ten entries, displays types and short IDs so two
+entries called Mara are distinguishable, and offers **Refresh entries**.
+The host supplies the project and session when you open it in Daena.
+An ordinary browser tab has no project connection.
 
-```text
-my-plugin/
-├── manifest.json
-└── dist/
-    └── ui/
-        ├── index.html
-        └── index.js
-```
+Keep tests, source dependencies, keys and archives outside `extension/`.
+The CLI includes every file under that directory. If you use a bundler,
+emit a self-contained static UI there. A webview cannot resolve bare npm
+imports. Keep the HTML body's `data-plugin` equal to the manifest ID.
 
-The same command is available as `npx daena-plugin init` in an external
-project. Replace the generated UI with your built static bundle, then update
-the manifest with the contributions and capabilities the plugin actually
-needs.
+[Package and install](#11-package-and-install) version `0.1.0` before
+adding the [continuity issue collection](#project-records-for-continuity-issues).
+Use your own publisher and plugin ID before distributing a build.
 
 ## 4. Use an existing plugin
 
-An existing plugin is any directory with a root `manifest.json` and all files
-referenced by `entrypoints.ui` or `entrypoints.wasm`. It does not need to live
-inside the Daena Archive monorepo.
+Point `validate` and `migration validate` at the directory containing
+`manifest.json` and the built files named by its entrypoints. If a build
+script stages those files temporarily, validate the resulting archive too.
+The [examples](../../examples/plugins/README.md) include both declarative
+and sandboxed packages. The [Continuity Tracker](../plans/extensions.md#reference-extension--continuity-tracker)
+is a separate reference workspace with two releases.
 
-Validate it before packaging:
-
-```sh
-node scripts/plugin-cli.mjs validate path/to/my-plugin
-node scripts/plugin-cli.mjs migration validate path/to/my-plugin
-```
-
-The validator checks the manifest contract, declared ownership, migrations,
-entrypoint files, package-relative paths, archive limits, and unsafe package
-tree entries. The Rust host repeats security-sensitive validation before
-installation.
+The CLI checks manifest shape, ownership, migrations, entrypoints and
+package paths. Daena performs its own checks on the bytes before installation.
 
 ## 5. The manifest
 
@@ -285,9 +263,8 @@ User-facing manifest views appear in the host sidebar after the plugin is
 enabled. Host-rendered views use the shared host renderer; sandboxed views use
 an isolated child webview embedded in the workspace. The child webview keeps
 its own plugin origin, CSP, initialization policy, and broker session; plugin
-JavaScript still never runs in the host DOM. The plugin library remains the
-management surface for installation, consent, upgrades, rollback, and
-disablement. Built-in Lore, Timeline, and Writing navigation is also host-owned,
+JavaScript still never runs in the host DOM. Use **Project → Extensions**
+for installation, consent, upgrades, rollback and disablement. Built-in Lore, Timeline, and Writing navigation is also host-owned,
 so it is not duplicated by empty module manifests. The Writing Studio content
 pane for manuscripts and reference pages is a sandboxed view of this kind (the
 `daena.writing` webview): it edits text in its own origin and hands it to the
@@ -356,6 +333,7 @@ the broker permits the operation.
 | `document.read` / `document.write`                | Read or create/update entity documents.                                                                     |
 | `field.read:self` / `field.write:self`            | Read or write fields in owned namespaces.                                                                   |
 | `field.read:shared`                               | Read fields explicitly shared by another plugin.                                                            |
+| `record.read:self` / `record.write:self`          | List or change records in collections declared by this plugin.                                              |
 | `relationship.read` / `relationship.write`        | Read or create relationships.                                                                               |
 | `asset.read:self`                                 | Read metadata for plugin-owned assets.                                                                      |
 | `asset.read:shared`                               | Read project-visible assets (`referenceScope = project`) owned by another entity/namespace when authorized. |
@@ -383,14 +361,15 @@ declarative rendering even in a sandboxed package.
 
 ```json
 {
-  "id": "tracker",
-  "title": "Continuity Tracker",
+  "id": "main",
+  "title": "Crossing Notes",
   "renderer": { "type": "sandboxed" }
 }
 ```
 
-UI assets are static files served in a separate host-created webview. Use the
-host-provided broker transport with the framework-neutral SDK:
+UI assets are static files served in a separate host-created webview. The
+starter already imports `./plugin-sdk.js` and creates a client. If you use
+a bundler, the equivalent setup uses the npm import.
 
 ```ts
 import { createBrowserPluginRpcTransport, createPluginRpcClient } from "@daena-archive/plugin-sdk";
@@ -398,46 +377,109 @@ import { createBrowserPluginRpcTransport, createPluginRpcClient } from "@daena-a
 const transport = createBrowserPluginRpcTransport();
 const client = createPluginRpcClient(transport);
 const bootstrap = await client.bootstrap();
-const entries = await client.listEntities("forecast");
+const page = await client.queryEntities({ limit: 10 });
 ```
 
-For a continuity issue that links several entries, declare an `issues`
-collection in the manifest's `records` array with `ownerScope: "project"`
-and a `schema` for the issue value. Request `record.read:self` and
-`record.write:self` for the plugin's own records. Request `entity.read`
-separately to look up names across the project.
+### Project records for continuity issues
 
-```ts
-const issues = await client.call("record.list", {
-  collection: "issues",
-  limit: 20,
-  offset: 0,
-});
+For the second release, change `version` to `0.2.0`. Replace `capabilities`
+and add `records` at the root of `extension/manifest.json`. Keep the other
+fields. The issue belongs to the project and can link several entries.
+
+```json
+{
+  "capabilities": ["entity.read", "record.read:self", "record.write:self", "relationship.read"],
+  "records": [
+    {
+      "id": "issues",
+      "ownerScope": "project",
+      "schema": {
+        "type": "object",
+        "properties": { "name": { "type": "string" }, "links": { "type": "array" } },
+        "required": ["name", "links"],
+        "additionalProperties": false
+      }
+    }
+  ]
+}
 ```
 
-Omit `ownerEntityId` on project records. Keep linked entry IDs in the value
-so deleting an entry leaves the issue intact. Pass the record's revision as
-`expectedRevision` on `record.update`. Keep the collection declaration
-available when rebuilding from a [portable checkpoint](../storage/STORAGE.md)
-so Daena can validate records without an entity owner.
+Only include `relationship.read` if you display connections. `entity.read`
+covers entries throughout this project, even if the user selects only two.
+The two `:self` grants cover the extension's own collections.
 
-Mutable broker calls are revision-aware. Use the revision returned by a read
-and pass it back on the mutation; the SDK transport supplies a request ID for
-retry-safe operations.
+Use full entry IDs in `links` and omit `ownerEntityId`. Rename and deletion
+leave the issue intact. Refresh names by ID, show missing links and ask
+before relinking. Keep the manifest available when rebuilding from a
+[portable checkpoint](../storage/STORAGE.md) so the host can validate the
+collection's project scope.
+
+Add these helpers to `extension/dist/ui/index.js`. Retain the input and request
+ID while a save is pending. A retry of that same save must reuse **both**
+IDs and the same payload. A new edit needs a new request ID.
+
+```js
+function prepareIssue(name, selectedEntries) {
+  const value = { name, links: selectedEntries.map((entry) => entry.id) };
+  const input = { collection: "issues", id: crypto.randomUUID(), value };
+  const options = { requestId: crypto.randomUUID() };
+  return () => client.createRecord(input, options);
+}
+
+function reviseIssue(issue, name, requestId) {
+  return client.updateRecord(
+    {
+      collection: issue.collection,
+      id: issue.id,
+      expectedRevision: issue.revision,
+      value: { ...issue.value, name },
+    },
+    { requestId },
+  );
+}
+```
+
+For example, when the writer selects Mara and the bridge, call
+`const save = prepareIssue("Check the crossing", [mara, bridge])` with the
+two selected entry objects. Call `await save()` on submit. If the outcome
+is uncertain, call the same function again. Keep the returned record for
+the next edit. Use `reviseIssue(issue, newName, crypto.randomUUID())` when
+the writer changes the issue name.
+
+Read pages with `client.listRecords({ collection: "issues", limit: 20, offset: 0 })`.
+Advance by the number returned until a short page. The host defaults to 50
+and caps pages at 100 records. Each project value must fit in 64 KiB.
+Use smaller pages if the entire response exceeds the 256 KiB bridge limit.
+Pass `collection`, `id` and `expectedRevision` to `client.deleteRecord`.
+
+`client.listRelationships(entryId)` returns `sourceId`, `targetId` and
+`relationshipType` on each row. Keep edges whose endpoints are both linked
+and deduplicate by relationship ID. The raw `client.call` interface remains
+available for existing callers.
+
+### Revisions and transport
+
+Use the revision returned by a read and pass it back on the mutation.
+The transport supplies a request ID if you omit one. A revision identifies
+the version you edited. A request ID identifies one attempted change.
+
+Extensions that also request `entity.write` can change source entries.
+The tracker only edits its own records. This separate example assumes an
+extension that owns a `forecast` entry type.
 
 ```ts
 const [entry] = await client.listEntities("forecast");
-const updated = await client.updateEntity(entry.id, "Evening forecast", "forecast", {
-  expectedRevision: entry.revision,
-});
+if (entry) {
+  await client.updateEntity(entry.id, "Evening forecast", "forecast", {
+    expectedRevision: entry.revision,
+  });
+}
 ```
 
-Entity updates change the entry name/type; document and namespaced field
-mutations use the corresponding `document.save` and `field.set` broker
-payloads, each with that record's own revision. Stale revisions fail with a
-typed `revision-conflict` error. Do not retry a mutation with a newly observed
-revision unless the user or plugin has explicitly decided how to merge the
-change.
+Entity updates change the entry name or type. Use `document.save` and
+`field.set` for documents and fields, each with its own revision. On a
+stale revision, keep the draft visible and load the saved version alongside
+it. Decide how to merge the changes before retrying with a new revision.
 
 `createBrowserPluginRpcTransport()` reads the plugin ID from the HTML
 body's `data-plugin` attribute. Set it to the manifest ID or pass that ID
@@ -464,16 +506,16 @@ not require a grant. Wasm and service sessions have no document: poll
 CSS; they still cannot reach the host DOM.
 
 The client exposes typed convenience methods for entity list/create/update/
-delete, appearance, event publish/subscribe/poll, and service calls. Use
+delete, record operations, relationships, appearance, events and services. Use
 `client.call` only for a method explicitly documented by the RPC contract.
 
-Wasm entrypoints must be compiled binary Wasm and export the host-required
-`run` function. They must not import WASI, environment, filesystem, network,
-clock, randomness, or process APIs. The example fixture can be regenerated
-with:
+Use compiled binary Wasm with no ambient imports. The minimal
+[Wasm fixture](../../examples/plugins/wasm-service/) exports `run() -> i32`
+and returns zero. For JSON requests use the service ABI in section 8.
+Regenerate the example from the Daena checkout.
 
 ```sh
-npm run build:plugin-examples
+deno task build:plugin-examples
 ```
 
 ## 8. Events and services
@@ -494,7 +536,7 @@ provider-unavailable error when the provider is missing. Date Lens
 ([`examples/plugins/timeline-consumer`](../../examples/plugins/timeline-consumer))
 is an optional consumer of Timeline's `daena.timeline.resolve-date@1` service.
 
-WASM providers use the synchronous `daena.service.sync.v1` ABI. A provider exports
+JSON service providers use the synchronous `daena.service.sync.v1` ABI. A provider exports
 `memory`, `alloc(i32) -> i32`, and `handle_json(i32, i32) -> i64`; the host writes
 UTF-8 JSON into allocated memory and decodes the returned `(len << 32) | ptr`
 value as UTF-8 JSON. Requests and responses are bounded by the broker payload
@@ -510,6 +552,13 @@ cannot submit arbitrary migration JSON.
 ```ts
 import { createMigrationOperation, migration, validateMigrationChain } from "@daena-archive/plugin-sdk";
 
+const migrationV1 = migration({
+  id: "weather-v1",
+  from: 0,
+  to: 1,
+  operations: [createMigrationOperation("create-namespace", "weather")],
+});
+
 const migrationV2 = migration({
   id: "weather-v2",
   from: 1,
@@ -522,7 +571,7 @@ const migrationV2 = migration({
   ],
 });
 
-const errors = validateMigrationChain([migrationV2], ["weather"]);
+const errors = validateMigrationChain([migrationV1, migrationV2], ["weather"]);
 ```
 
 The first migration normally goes from `0` to `1`. Each next migration must
@@ -533,56 +582,57 @@ plugin data.
 Validate the chain from the CLI:
 
 ```sh
-node scripts/plugin-cli.mjs migration validate path/to/my-plugin
+npx daena-plugin migration validate extension
 ```
 
 ## 10. Test with the fake host
 
-Use the test host for deterministic broker and lifecycle tests:
+Save this as `issues.test.mjs` beside `extension/` after adding the collection
+in section 7. Run `node --test issues.test.mjs` from the author directory.
 
-```ts
+```js
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import test from "node:test";
 import { FakePluginHost } from "@daena-archive/plugin-test-host";
 
-const host = new FakePluginHost({
-  manifest,
-  projectId: "test-project",
-  grants: ["entity.read"],
+const manifest = JSON.parse(readFileSync(new URL("./extension/manifest.json", import.meta.url), "utf8"));
+
+test("a second editor cannot overwrite a newer issue", async () => {
+  const host = new FakePluginHost({ manifest, grants: manifest.capabilities });
+  const a = host.client();
+  const b = host.client();
+  const collection = "issues";
+  const value = { name: "Bridge still standing?", links: [] };
+  const saved = await a.createRecord({ collection, value });
+  const edit = { collection, id: saved.id, expectedRevision: saved.revision, value };
+  await b.updateRecord({ ...edit, value: { ...value, name: "Check chapter six" } });
+  await assert.rejects(a.updateRecord(edit), { code: "revision-conflict" });
+  const reader = new FakePluginHost({ manifest, grants: ["record.read:self"] });
+  await assert.rejects(reader.client().createRecord({ collection, value }), { code: "capability.denied" });
 });
-
-const client = host.client();
-const bootstrap = await client.bootstrap();
-const entities = await client.listEntities();
 ```
 
-The fake host assigns identity, enforces grants, rejects unknown methods,
-supports event/service test doubles, and can revoke sessions. The exported
-`FakePluginLifecycleHost` covers install, enable, upgrade, rollback,
-uninstall-code, and separate data deletion. It is a contract test double, not
-a replacement for packaged Tauri/webview tests.
-
-Run the repository conformance suite:
-
-```sh
-npm run test:plugin-conformance
-```
-
-This exercises the public examples plus bundled Lore, Timeline, and Writing
-manifests.
+Use clients from the same fake host to share state. Separate hosts start
+empty. The fake supports project records, basic name ordering, paging,
+status and tag filters, revision checks and mutation retries. Exercise
+entity-owned collections, full-text search and custom ordering in Daena.
+The fake can also seed entities, register services, test events and revoke
+sessions. `FakePluginLifecycleHost` models selection and data-version checks.
+Verify backup restoration, actual grants, persistence and webview teardown
+in a disposable desktop project.
 
 ## 11. Package and install
 
-Package an existing plugin directory:
+Run these commands from the author directory for the read-only starter.
+Generate a disposable test key once. Keep it outside the package and
+source repository. Each `sign` updates the archive in place.
 
 ```sh
-node scripts/plugin-cli.mjs validate path/to/my-plugin
-node scripts/plugin-cli.mjs migration validate path/to/my-plugin
-node scripts/plugin-cli.mjs package path/to/my-plugin \
-  --output ./my-plugin.daenaplugin
-node scripts/plugin-cli.mjs keygen --output ./daena-plugin-ed25519.json \
-  --key-id 2026-09
-node scripts/plugin-cli.mjs sign ./my-plugin.daenaplugin \
-  --key ./daena-plugin-ed25519.json
-node scripts/plugin-cli.mjs validate ./my-plugin.daenaplugin
+npx daena-plugin package extension --output crossing-0.1.0.daenaplugin
+npx daena-plugin keygen --output ../local.ed25519.json
+npx daena-plugin sign crossing-0.1.0.daenaplugin --key ../local.ed25519.json
+npx daena-plugin validate crossing-0.1.0.daenaplugin
 ```
 
 The package CLI performs author-time checks. The Rust host independently
@@ -590,7 +640,8 @@ checks archive paths, file limits, collisions, symlinks, manifest references,
 digests, signatures, compatibility, and unsigned-package consent before any
 plugin code executes.
 
-Keep the signing key offline. Put only the printed verifying key and `keyId`
+For publication, use a separate publisher signing key kept offline. Put
+only the printed verifying key and `keyId`
 in a `publishers/<id>/publisher.json` PR against the identity index (see
 [`PLUGIN_REGISTRY.md`](./PLUGIN_REGISTRY.md)). Then attach the signed
 `.daenaplugin` to a GitHub Release on `sourceRepo`.
@@ -598,13 +649,17 @@ in a `publishers/<id>/publisher.json` PR against the identity index (see
 To install it in Daena Archive:
 
 1. Open **Project → Extensions**.
-2. Select **Install extension…** and choose the `.daenaplugin` file, or
-   **Refresh catalog** and install a listed package. Both paths review the
-   same bytes.
+2. Select **Install extension…** and choose the `.daenaplugin` file.
+   **Refresh catalog** can fetch an empty list. Publisher registration
+   alone does not list a release.
 3. Review the publisher, digest, trust status, requested capabilities, and
    unsigned-package warning if applicable.
 4. Confirm installation, then use the plugin's **Enable** action for the
-   current project.
+   current project. Open **Crossing Notes** from the sidebar.
+5. If the view is blank, check `views[].renderer.type`, the UI entrypoint
+   and its relative imports. If access fails, review the grants in this
+   project and refresh. A valid signature from an unregistered test key
+   does not establish a publisher identity.
 
 Installation adds code to the application profile. A newly installed
 extension starts disabled in projects that have never enabled it. Each
@@ -618,12 +673,23 @@ Verification then uses that digest, optional `signature.json` (Ed25519,
 optional `keyId` for rotation), and the host trust snapshot
 (`plugins/trust.json`): pinned publisher keys plus revocations. Unsigned
 packages still install only with explicit consent. Publisher signatures never
-grant capabilities. Phase 9 (GitHub identity index, not a Daena server) is
-[`PLUGIN_REGISTRY.md`](./PLUGIN_REGISTRY.md).
+grant capabilities. See [registry policy](./PLUGIN_REGISTRY.md) for
+registration, key rotation and revocation.
 
 ## 12. Upgrade, rollback, and removal
 
-Install the newer `.daenaplugin` version with the same immutable plugin ID.
+After testing the first version, add the issue collection and UI, run the
+test in section 10 and repeat validation, packaging and signing with
+`crossing-0.2.0.daenaplugin`. Keep the plugin ID, publisher and key.
+Install that file while 0.1.0 is enabled. Decline the update once and
+check that the original view still works. Then accept it and test the
+new permissions.
+
+When a save fails, leave the view open. Compare conflicting edits or restore
+write access and retry. Copy the draft before closing the view, disabling
+the extension or changing versions. An in-memory draft cannot survive
+webview destruction.
+
 In **Project → Extensions**, enable the extension in the current project
 before updating or rolling back.
 
@@ -662,7 +728,7 @@ Before publishing a plugin, verify:
 - migrations are contiguous and tested against backup/rollback behavior;
 - `validate`, migration validation, package creation, and archive validation
   all pass; and
-- the packaged `.daenaplugin` is tested through the application's Plugins panel.
+- the packaged `.daenaplugin` is tested through **Project → Extensions**.
 
 ## 14. Canonical references
 
@@ -685,14 +751,14 @@ machine-readable or architectural contract it summarizes:
 - [`schemas/capability-registry-v1.json`](../../schemas/capability-registry-v1.json)
 - [`schemas/theme-tokens-v1.json`](../../schemas/theme-tokens-v1.json)
   — the JSON Schemas are generated from the Rust types by
-  `npm run gen:plugin-contract`; do not hand-edit them.
+  `deno task gen:plugin-contract`; do not hand-edit them.
 - [`adr/0007-plugin-theme-packs.md`](../adr/0007-plugin-theme-packs.md)
 - [`packages/plugin-sdk/src/generated.ts`](../../packages/plugin-sdk/src/generated.ts)
   — the TypeScript contract types, generated from the schemas.
 - [`packages/plugin-sdk/src/index.ts`](../../packages/plugin-sdk/src/index.ts) —
   `validatePluginManifest`, the TypeScript rule validator kept in parity with
   the Rust validator by the dual-validator conformance test
-  (`npm run test:plugin-conformance`).
+  (`deno task test:plugin-conformance`).
 - [`schemas/fixtures/manifest/`](../../schemas/fixtures/manifest/) — the shared
   fixture battery the conformance and structural checks run against.
 - [`PLUGIN_PLATFORM.md`](./PLUGIN_PLATFORM.md)

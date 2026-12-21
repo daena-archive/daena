@@ -1,4 +1,4 @@
-import type { EntityRecord, Event, Migration, MigrationAuthoringOptions, MigrationOperation, PluginManifest, PluginRpcError, PluginAppearance, PluginBootstrap, Service, MutationOptions, AiRequestStartPayload, AiRequestIdPayload, AssetMetadataUpdatePayload, AssetDeletePayload, AssetUploadBeginPayload, EntityPageRecord, EntityQueryPayload } from "./generated.js";
+import type { EntityRecord, Event, Migration, MigrationAuthoringOptions, MigrationOperation, PluginManifest, PluginRpcError, PluginAppearance, PluginBootstrap, Service, MutationOptions, AiRequestStartPayload, AiRequestIdPayload, AssetMetadataUpdatePayload, AssetDeletePayload, AssetUploadBeginPayload, EntityPageRecord, EntityQueryPayload, RecordCreatePayload, RecordDeletePayload, RecordListPayload, RecordUpdatePayload, RelationshipRecord } from "./generated.js";
 export * from "./generated.js";
 export type { MetadataFieldDefinition } from "./generated.js";
 export * from "./maps.js";
@@ -21,6 +21,18 @@ export interface BrowserPluginRpcTransportOptions {
     /** Matches the host bridge limit and bounds responses before JSON parsing. */
     maxResponseBytes?: number;
 }
+/** The host supplies metadata. The collection schema defines the value. */
+export interface PluginRecord<T = unknown> {
+    moduleId: string;
+    collection: string;
+    id: string;
+    ownerEntityId?: string;
+    value: T;
+    createdAt: string;
+    updatedAt: string;
+    revision: string;
+}
+type RequestOptions = Pick<MutationOptions, "requestId">;
 export interface PluginRpcClient {
     call<T>(method: string, payload: unknown, requestId?: string): Promise<T>;
     bootstrap(): Promise<PluginBootstrap>;
@@ -31,6 +43,15 @@ export interface PluginRpcClient {
     createEntity(name: string, entityType?: string, options?: MutationOptions): Promise<EntityRecord>;
     updateEntity(id: string, name?: string, entityType?: string | null, options?: MutationOptions): Promise<EntityRecord>;
     deleteEntity(id: string, options?: MutationOptions): Promise<void>;
+    listRecords<T = unknown>(input: RecordListPayload): Promise<PluginRecord<T>[]>;
+    createRecord<T>(input: RecordCreatePayload & {
+        value: T;
+    }, options?: RequestOptions): Promise<PluginRecord<T>>;
+    updateRecord<T>(input: RecordUpdatePayload & {
+        value: T;
+    }, options?: RequestOptions): Promise<PluginRecord<T>>;
+    deleteRecord(input: RecordDeletePayload, options?: RequestOptions): Promise<void>;
+    listRelationships(entityId: string): Promise<RelationshipRecord[]>;
     publishEvent(name: string, version: number, payload: unknown): Promise<void>;
     subscribeEvent(name: string, version: number): Promise<void>;
     pollEvents<T = unknown>(name: string, version: number): Promise<T[]>;

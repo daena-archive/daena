@@ -6,12 +6,36 @@ const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 // Overridable so a drift check can regenerate into a temp directory.
 const outDir = process.env.DAENA_FIXTURES_OUT_DIR ?? join(root, "schemas", "fixtures", "manifest");
 const lore = JSON.parse(readFileSync(join(root, "packages/modules/lore/manifest.json"), "utf8"));
+const issues = {
+  id: "issues",
+  ownerScope: "project",
+  schema: {
+    type: "object",
+    properties: { name: { type: "string" }, links: { type: "array" } },
+    required: ["name", "links"],
+  },
+};
 
 const fixtures = [
   {
     rule: "valid",
     expected: "accepted",
     mutate: (m) => m,
+  },
+  {
+    rule: "project-collection",
+    expected: "accepted",
+    mutate: (m) => ({ ...m, records: [issues] }),
+  },
+  {
+    rule: "project-collection-with-owner",
+    expected: "rejected",
+    mutate: (m) => ({ ...m, records: [{ ...issues, ownerEntityTypes: ["person"] }] }),
+  },
+  {
+    rule: "project-collection-unique-per-owner",
+    expected: "rejected",
+    mutate: (m) => ({ ...m, records: [{ ...issues, uniquePerOwner: true }] }),
   },
   {
     rule: "new-project-default-null",

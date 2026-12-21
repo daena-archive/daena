@@ -3,8 +3,8 @@
 The goal is for an independent developer to publish a useful extension and
 for a writer to discover it, understand its access, use it across editing
 sessions and remove it without losing work. E1 has macOS results and open
-checks. The E2–E5 work, including screen design, warning copy and ranking
-policy, is still proposed.
+checks. E2 has local tooling and desktop evidence. E3–E5, including screen
+design, warning copy and ranking policy, remain proposed.
 
 The [platform contract](../plugins/PLUGIN_PLATFORM.md), [SDK guide](../plugins/PLUGIN_SDK.md),
 [registry design](../plugins/PLUGIN_REGISTRY.md) and
@@ -129,25 +129,29 @@ edits and recovery.
 
 ## E2 — Bring author tooling and documentation into agreement
 
-Use the E1 findings to review the JavaScript and TypeScript SDK, CLI, test
-host, examples and packaging scripts against Rust-owned contracts. Regenerate
-derived artifacts from their source. Preserve supported public identifiers.
-Use **Extensions** for the screen and retain exact plugin names in APIs,
-commands and file formats.
+The [author guide](../plugins/PLUGIN_SDK.md#2-install-the-authoring-tools)
+covers a clean external setup, the read-only starter, project records,
+conflicting saves, signing, installation, publication, updates and removal.
+The [developer guide](../../README.DEV.md#extension-development) and
+[examples](../../examples/plugins/README.md) cover regeneration and checks
+inside the checkout. Retain public plugin identifiers and use **Extensions**
+for the management screen.
 
-- Teach the reference workflow from a clean directory through testing,
-  signing, local review, publishing, updates and removal. Include recovery
-  guidance for the errors observed in E1.
-- Reconcile the [developer guide](../../README.DEV.md), SDK, platform,
-  examples and registry contribution instructions. Distinguish deployed
-  registry features from proposed discovery. Check package contents and links.
-- Choose one maintained registry compiler or enforce parity with shared
-  fixtures across both repositories. A test against a local copy alone
-  cannot establish what the publishing workflow emits.
+**Local acceptance.** The packed SDK, CLI and test host worked in an
+external project. The generated starter refreshed entries with identical
+names in a macOS Tauri webview. The second release wrote and revised a
+project issue and displayed the linked relationship. Declining new grants
+kept the previous version active. Compatible rollback removed the added
+grants, and disabling allowed code removal. The example archives, contract
+fixtures, plugin suite, type checks and frontend build passed.
 
-**Exit check.** Follow the guide with packed SDK and CLI dependencies outside
-the workspace. Build the examples and run contract, packaging, type and
-build checks. Verify the documented steps in Daena.
+**Registry handoff.** The [registry repository](../plugins/PLUGIN_REGISTRY.md#registry-repository-layout)
+owns the compiler and its output tests. The local workflow checks include a
+registered publisher and assert the emitted trust and catalog files. After
+the registry changes land, verify both GitHub workflows and Pages publication
+using the [operations checklist](plugin-registry.md). Local tests cannot
+establish deployed behavior. Keep live release discovery in E4 and
+cross-platform lifecycle checks in E1.
 
 ## E3 — Make Extensions accessible and understandable
 

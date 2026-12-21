@@ -1,12 +1,10 @@
 import { createBrowserPluginRpcTransport, createPluginRpcClient } from "./plugin-sdk.js";
 
-const pluginId = document.body.dataset.plugin;
-const projectId = new URLSearchParams(window.location.search).get("project");
 const status = document.querySelector("#status");
 const form = document.querySelector("#form");
 const dateInput = document.querySelector("#date");
 const result = document.querySelector("#result");
-const client = createPluginRpcClient(createBrowserPluginRpcTransport({ pluginId, projectId }));
+const client = createPluginRpcClient(createBrowserPluginRpcTransport());
 
 status.textContent = "Ready. Timeline may be optional; a missing provider returns provider-unavailable.";
 

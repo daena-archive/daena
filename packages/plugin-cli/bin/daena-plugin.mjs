@@ -13,7 +13,8 @@ import {
   writeFileSync,
 } from "node:fs";
 import { createHash, createPrivateKey, generateKeyPairSync, sign as signMessage } from "node:crypto";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, resolve, sep } from "node:path";
+import { copyBrowserSdk } from "./browser-sdk.mjs";
 import Ajv2020 from "ajv/dist/2020.js";
 import * as sdk from "@daena-archive/plugin-sdk";
 import { createZipArchive, readZipArchive } from "./zip.mjs";
@@ -45,8 +46,8 @@ function shapeErrors(manifest) {
   return (validateShape.errors ?? []).map((error) => `schema:${error.instancePath || "/"} ${error.message}`);
 }
 
-function usage() {
-  console.error(`Usage:
+function usage(print = console.error) {
+  print(`Usage:
 daena-plugin validate <directory|archive>
 daena-plugin package <directory> [--output file]
 daena-plugin keygen [--output file] [--key-id id]
@@ -214,6 +215,8 @@ function inspectPackageTree(directory) {
         files += 1;
         bytes += metadata.size;
         filesForArchive.push({ name: relative, path: target });
+        if (folded.endsWith(".ed25519.json"))
+          throw new Error(`move the signing key outside the package directory: ${relative}`);
       } else throw new Error(`unsupported package entry: ${relative}`);
     }
   }
@@ -232,7 +235,7 @@ function validateDirectory(input) {
   const errors = [...shapeErrors(manifest), ...sdk.validatePluginManifest(manifest)];
   for (const entrypoint of [manifest.entrypoints?.ui, manifest.entrypoints?.wasm].filter(Boolean)) {
     const target = resolve(directory, entrypoint);
-    if (!target.startsWith(`${directory}/`) || !existsSync(target) || !statSync(target).isFile())
+    if (!target.startsWith(directory + sep) || !existsSync(target) || !statSync(target).isFile())
       errors.push(`missing entrypoint: ${entrypoint}`);
   }
   if (errors.length) throw new Error(errors.join("; "));
@@ -279,13 +282,17 @@ function validateArchive(input) {
 
 function parseFlag(args, flag, fallback) {
   const index = args.indexOf(flag);
-  return index === -1 ? fallback : args[index + 1];
+  if (index === -1) return fallback;
+  const value = args[index + 1];
+  if (!value || value.startsWith("--")) throw new Error(`${flag} requires a value`);
+  return value;
 }
 
 function packageDirectory(input, output) {
   const { directory, manifest } = validateDirectory(input);
   const target = resolve(output ?? `${manifest.id.replaceAll(".", "-")}-${manifest.version}${PLUGIN_ARCHIVE_EXT}`);
-  if (target.startsWith(`${directory}/`)) throw new Error("output archive must not be inside the package directory");
+  if (target.startsWith(directory + sep)) throw new Error("output archive must not be inside the package directory");
+  if (!isPluginArchive(target)) throw new Error("output archive must end in .daenaplugin");
   mkdirSync(dirname(target), { recursive: true });
   const temporary = `${target}.tmp-${process.pid}`;
   try {
@@ -299,13 +306,13 @@ function packageDirectory(input, output) {
 }
 
 function initDirectory(directory, args) {
+  if (!directory || directory.startsWith("--")) throw new Error("init requires a directory and --id");
   const id = parseFlag(args, "--id");
   if (!id) throw new Error("init requires --id");
   if (!sdk.isPluginIdentifier(id)) throw new Error("--id must be a lowercase reverse-domain identifier");
   const name = parseFlag(args, "--name", id.split(".").at(-1));
   const target = resolve(directory);
   if (existsSync(target) && readdirSync(target).length) throw new Error("init target is not empty");
-  mkdirSync(join(target, "dist", "ui"), { recursive: true });
   const manifest = {
     manifestVersion: 1,
     id,
@@ -327,14 +334,61 @@ function initDirectory(directory, args) {
     migrations: [],
   };
   sdk.assertValidPluginManifest(manifest);
+  const ui = join(target, "dist", "ui");
+  copyBrowserSdk(ui);
+  const title = name.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
   writeFileSync(join(target, "manifest.json"), `${JSON.stringify(manifest, null, 2)}\n`);
   writeFileSync(
-    join(target, "dist", "ui", "index.html"),
-    `<!doctype html><html><body><main>${name}</main><script type="module" src="./index.js"></script></body></html>\n`,
+    join(ui, "index.html"),
+    `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>${title}</title>
+</head>
+<body data-plugin="${id}">
+  <main>
+    <h1>${title}</h1>
+    <p role="status">Opening this project…</p>
+    <button type="button">Refresh entries</button>
+    <ul></ul>
+  </main>
+  <script type="module" src="./index.js"></script>
+</body>
+</html>
+`,
   );
   writeFileSync(
-    join(target, "dist", "ui", "index.js"),
-    `// Connect this bundle to the host-provided broker transport.\n`,
+    join(ui, "index.js"),
+    `import { createBrowserPluginRpcTransport, createPluginRpcClient } from "./plugin-sdk.js";
+
+const client = createPluginRpcClient(createBrowserPluginRpcTransport());
+const status = document.querySelector('[role="status"]');
+const refresh = document.querySelector("button");
+const list = document.querySelector("ul");
+
+async function loadEntries() {
+  refresh.disabled = true;
+  list.replaceChildren();
+  try {
+    const page = await client.queryEntities({ limit: 10 });
+    status.textContent = page.total ? "Showing " + page.items.length + " of " + page.total + " entries." : "No entries yet.";
+    for (const entry of page.items) {
+      const item = document.createElement("li");
+      item.textContent = [entry.name, entry.entityType, entry.id.slice(0, 8)].filter(Boolean).join(" · ");
+      list.append(item);
+    }
+  } catch (error) {
+    status.textContent = "Check entry access in Project → Extensions and refresh. " + error.message;
+  } finally {
+    refresh.disabled = false;
+  }
+}
+
+refresh.addEventListener("click", loadEntries);
+void loadEntries();
+`,
   );
   return target;
 }
@@ -342,7 +396,9 @@ function initDirectory(directory, args) {
 try {
   const args = process.argv.slice(2);
   const command = args.shift();
-  if (!command) {
+  if (command === "--help" || command === "-h" || command === "help") {
+    usage(console.log);
+  } else if (!command) {
     usage();
     process.exitCode = 1;
   } else if (command === "validate") {
@@ -357,6 +413,7 @@ try {
       ),
     );
   } else if (command === "package") {
+    if (!args[0] || args[0].startsWith("--")) throw new Error("package requires a directory");
     const result = packageDirectory(args[0], parseFlag(args, "--output"));
     console.log(
       JSON.stringify(
@@ -366,6 +423,7 @@ try {
       ),
     );
   } else if (command === "migration" && args[0] === "validate") {
+    if (!args[1]) throw new Error("migration validate requires a directory");
     const { manifest } = validateDirectory(args[1]);
     const errors = sdk.validateMigrationChain(manifest.migrations, manifest.namespaces);
     if (errors.length) throw new Error(errors.join("; "));

@@ -8,7 +8,7 @@ For plugin development, please refer to the [definitive plugin guide](./docs/plu
 
 * **Deno 2.x** (`deno --version`, tested 2.9.5) — JS/TS runtime, tasks, and `deno task check`
 * **Rust 1.85+** (`rustc --version`, tested 1.98) with `cargo`, `clippy`, `rustfmt` — `rustup component add clippy rustfmt` (pin via `rust-toolchain.toml` if present)
-* **Node 22+** (optional) — only if running `node scripts/...` directly; `deno task` is canonical
+* **Node 22+ and npm** — needed for extension authoring, package checks and running Node scripts directly
 * **Tauri CLI 2** — `cargo install tauri-cli` for `deno task tauri ...`
 * **System deps for Tauri 2** — see [Tauri prerequisites](https://tauri.app/start/prerequisites/)
 * **Linux** — install the D-Bus development headers (`libdbus-1-dev` on Debian or Ubuntu) and `pkg-config` for the credential backend. Saving remote API keys requires a running desktop Secret Service.
@@ -144,17 +144,25 @@ cargo check --workspace --locked --offline
 cargo fmt -- --check
 ```
 
-## Plugin Development
+## Extension development
 
-Plugin authors should start with the [definitive plugin guide](./docs/plugins/PLUGIN_SDK.md).
-The checked-in CLI wrapper can be inspected with:
+Start with the [author guide](./docs/plugins/PLUGIN_SDK.md#2-install-the-authoring-tools)
+to install packed dependencies outside this checkout. For changes here,
+rebuild the SDK, test host, example browser modules and Wasm fixture together.
 
 ```bash
+deno task build:plugin-examples
 node scripts/plugin-cli.mjs --help
+deno task test:plugins
 ```
 
-The guide covers scaffolding, manifest validation, packaging, installation,
-capabilities, migrations, and the plugin test host.
+If a bundled view imports changed SDK code, run its `build:<name>-ui` task
+and repeat the checks. The suite compares generated contracts, exercises
+the [examples](examples/plugins/README.md) and tests the npm tarballs in a
+temporary author project. Verify installation, consent and updates in
+**Project → Extensions** in the desktop app. The
+[registry repository](https://github.com/daena-archive/plugin-registry)
+owns its compiler and snapshot tests.
 
 ## Cross-Compile for Windows
 

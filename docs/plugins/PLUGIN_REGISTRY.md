@@ -9,6 +9,13 @@ Local `.daenaplugin` installation does not depend on GitHub. The default fetch
 URLs are `https://daena-archive.github.io/plugin-registry/trust.json` and
 `catalog.json`.
 
+The registry repository's [compiler](https://github.com/daena-archive/plugin-registry/blob/main/scripts/compile.mjs)
+is the single source for both snapshots. It currently emits publisher keys
+and revocations in `trust.json` and an **empty** `plugins` array in
+`catalog.json`, even with registered publishers. Share signed releases
+directly for installation in **Project → Extensions**. Automated release
+discovery and download ranking are [proposed in E4](../plans/extensions.md#e4--publish-a-useful-github-registry).
+
 Standing policy is [ADR 0001](../adr/0001-plugin-platform-boundary.md): a registry
 or publisher signature may inform installation trust and cannot become an
 authorization dependency.
@@ -44,20 +51,20 @@ or signature checks, and never replaces user consent.
 | Artifact                | Where                                | Role                                                                  |
 | ----------------------- | ------------------------------------ | --------------------------------------------------------------------- |
 | Identity index          | Registry git repo, PR-gated          | Publisher ids, keys, revocations, allowed plugin ids, source repo URL |
-| Compiled trust snapshot | Generated `trust.json` (Pages + git) | Exact `TrustSnapshot` schema the host already loads                   |
+| Compiled trust snapshot | Generated `trust.json` on Pages | Exact `TrustSnapshot` schema the host already loads                   |
 | Discovery catalog       | Generated `catalog.json` on Pages    | Names, versions, artifact URLs, digests as advertised metadata        |
 
-The host may fetch the catalog to show a browse UI. Installation always
+The host fetches the catalog on **Refresh catalog**. Installation always
 downloads package bytes and runs `verify_archive_bytes` with the compiled
 snapshot. Catalog fields are not inputs to verification.
 
 ### 3. Releases stay on the publisher repo
 
-Register identity once. Do not require a central PR for every plugin version.
+Register the publisher and allowed plugin IDs by pull request. New versions
+of an existing ID can ship on the registered repository.
 The publisher cuts a GitHub Release whose asset is the `.daenaplugin` and
-whose metadata can include the package digest. Registry CI may crawl
-registered release feeds to refresh `catalog.json`. A failed or stale crawl
-degrades discovery, not verification.
+whose metadata can include the package digest. Release crawling remains planned. Until then, attaching an asset does
+not change the catalog.
 
 ### 4. Publisher ids are immutable reverse-domain names
 
@@ -66,8 +73,8 @@ Later PRs may rotate keys, add plugin ids, or revoke; they may not rename or
 reassign the publisher id.
 
 A registered plugin id must be the publisher id or a suffix of it
-(`publisher` or `publisher.*`). That prevents two publishers from claiming the
-same package identity in the index. CI enforces it. The host does not yet
+(`publisher` or `publisher.*`). CI checks this prefix. Maintainers must also
+check overlapping claims across publishers during review. The host does not yet
 require that prefix in `validate_manifest`; package identity remains the
 signed manifest. Do not treat the allow-list as a capability grant.
 
@@ -86,9 +93,8 @@ listing does not forbid local unsigned install.
 
 The app fetches HTTPS resources from the Pages origin as it would from any
 other host. Compromise or downtime of Pages must not grant extra authority and
-must not block local packages. Prefer fetching `trust.json` from a tagged
-release or a commit-pinned URL when the host implements refresh; a floating
-`main` Pages URL is convenience.
+must not block local packages. The current host uses the Pages URLs above.
+Tagged or commit-pinned snapshots remain an option for a future release.
 
 Protect `main`, require reviews, and disable force-push. Git history is the
 transparency log for identity and revocation.
@@ -98,8 +104,8 @@ transparency log for identity and revocation.
 Registry maintainers review PRs for identity, keys, and source repo
 ownership. They do not review plugin capabilities as an authorization step;
 the host still computes `review_manifest` (publisher, digest, signature, trust
-status, capabilities) from verified bytes. When marketplace install ships, show
-that disclosure before writing the version store. Enablement still requires
+status, capabilities) from verified bytes. The host presents
+that disclosure before installation. Enablement still requires
 project-scoped grants.
 
 A plugin cannot draw or phrase that disclosure.
@@ -116,12 +122,25 @@ Authoring uses `@daena-archive/plugin-cli`, not a Daena server:
   digest rules as the host. The private key never leaves the author's
   machine.
 
-Unsigned local install with consent stays allowed. Registry CI omits
-unsigned releases from `catalog.json`.
+Unsigned local install with consent stays allowed. The proposed catalog
+workflow would omit unsigned releases.
 
 ## Registry repository layout
 
-Proposed paths in the identity-index repo:
+Before opening a registration PR, run these commands from the
+[registry checkout](https://github.com/daena-archive/plugin-registry) using Node 22 or newer.
+
+```sh
+node scripts/compile.test.mjs
+node scripts/compile.mjs --check
+node scripts/compile.mjs
+```
+
+The tests exercise the same compiler used by Pages, including the files it
+writes for a sample publisher. Inspect the generated snapshots locally.
+Keep signing keys and generated `dist/` files out of the PR.
+
+The identity index uses these paths.
 
 ```text
 publishers/<publisher-id>/publisher.json
@@ -242,12 +261,13 @@ ids are not reassigned; contact is a revocation and a new id.
 
 ## Host behavior
 
-When registry refresh exists:
+On **Refresh catalog**, the desktop host performs these steps.
 
 1. Fetch `trust.json` over HTTPS.
-2. Parse with `TrustSnapshot::load` (size limit, schema 1, fail closed).
+2. Parse with `TrustSnapshot::from_bytes` (size limit, schema 1, fail closed).
 3. Replace `plugins/trust.json` atomically.
-4. Optionally fetch `catalog.json` for the Plugins panel browse list.
+4. Fetch and validate `catalog.json` for **Extensions**. If the download fails,
+   fall back to the cached catalog. Trust can update independently.
 5. On install from the catalog, the artifact URL must already be listed in the
    local `catalog.json`. Fetch it over HTTPS from GitHub (including
    `githubusercontent.com` redirects for Release assets), require the
@@ -265,7 +285,8 @@ plugin code, does not grant capabilities, and must not use a plugin webview.
 
 ## Discovery catalog
 
-`catalog.json` is generated, not hand-edited:
+The host accepts a generated catalog like this illustrative example. The
+current compiler supplies an empty list.
 
 ```json
 {
@@ -289,15 +310,15 @@ bytes and fails closed on mismatch. It is not a trust input. Signature and
 `TrustSnapshot` still decide signed/trusted/revoked. Catalog `digest` must
 never skip verify.
 
-CI may omit a plugin from the catalog when the release is missing, unsigned,
-or not signed by a current key. Omission is not revocation; revocation lives
+E4 proposes omitting releases that are missing, unsigned or signed with
+an unregistered key. Omission is not revocation; revocation lives
 in `trust.json`.
 
 ## Transparency
 
 - Every identity and revocation change is a reviewed git commit.
 - Pages publishes the compiled snapshot from `main` (or a release tag).
-- The Plugins panel shows publisher, digest, signed/unsigned, and trust
+- **Extensions** shows publisher, digest, signed/unsigned and trust
   status from `review_manifest`.
 - The registry does not attest code quality, security of plugin logic, or
   fitness for a project.

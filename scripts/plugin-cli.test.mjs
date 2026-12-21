@@ -11,13 +11,34 @@ const workspace = resolve(import.meta.dirname, "..");
 const cli = join(workspace, "scripts/plugin-cli.mjs");
 const temporary = mkdtempSync(join(tmpdir(), "daena-plugin-cli-"));
 try {
+  assert.match(execFileSync("node", [cli, "--help"], { encoding: "utf8" }), /daena-plugin init/);
+  assert.throws(
+    () => execFileSync("node", [cli, "init", "--id", "com.example.bad"], { stdio: "pipe" }),
+    /requires a directory/,
+  );
   const fixture = join(temporary, "fixture");
   cpSync(join(workspace, "examples/plugins/declarative"), fixture, { recursive: true });
   const init = join(temporary, "initialized");
-  execFileSync("node", [cli, "init", init, "--id", "com.example.cli-fixture"], { encoding: "utf8" });
+  execFileSync("node", [cli, "init", init, "--id", "com.example.cli-fixture", "--name", "Books & <Ink>"], {
+    encoding: "utf8",
+  });
   const initialized = JSON.parse(readFileSync(join(init, "manifest.json"), "utf8"));
   assert.equal(initialized.id, "com.example.cli-fixture");
   assert.equal(initialized.views[0].renderer.type, "sandboxed");
+  const html = readFileSync(join(init, initialized.entrypoints.ui), "utf8");
+  assert.match(html, /data-plugin="com.example.cli-fixture"/);
+  assert.match(html, /Books &amp; &lt;Ink&gt;/);
+  const starter = join(temporary, "starter.daenaplugin");
+  assert.throws(() => execFileSync("node", [cli, "package", init, "--output"], { stdio: "pipe" }), /requires a value/);
+  assert.throws(
+    () => execFileSync("node", [cli, "package", init, "--output", join(init, "out.daenaplugin")], { stdio: "pipe" }),
+    /inside/,
+  );
+  writeFileSync(join(init, "publisher.ed25519.json"), "{}");
+  assert.throws(
+    () => execFileSync("node", [cli, "package", init, "--output", starter], { stdio: "pipe" }),
+    /signing key/,
+  );
   for (const example of ["ui", "timeline-consumer"]) {
     const manifest = JSON.parse(readFileSync(join(workspace, "examples/plugins", example, "manifest.json"), "utf8"));
     assert.equal(manifest.views[0].renderer.type, "sandboxed");
@@ -36,7 +57,23 @@ try {
   const migrations = execFileSync("node", [cli, "migration", "validate", fixture], { encoding: "utf8" });
   assert.equal(JSON.parse(migrations).dataVersion, 1);
   for (const example of ["declarative", "ui", "wasm-service", "theme", "timeline-consumer"]) {
-    execFileSync("node", [cli, "validate", join(workspace, "examples/plugins", example)], { stdio: "pipe" });
+    const output = join(temporary, example + ".daenaplugin");
+    execFileSync("node", [cli, "package", join(workspace, "examples/plugins", example), "--output", output], {
+      stdio: "pipe",
+    });
+    execFileSync("node", [cli, "validate", output], { stdio: "pipe" });
+    if (example === "ui" || example === "timeline-consumer") {
+      const files = readZipArchive(readFileSync(output));
+      for (const name of ["plugin-sdk", "generated", "theme", "maps"]) {
+        const file = files.find((entry) => entry.name === "dist/ui/" + name + ".js");
+        const source = name === "plugin-sdk" ? "index" : name;
+        assert.deepEqual(
+          file?.data,
+          readFileSync(join(workspace, "packages/plugin-sdk/dist", source + ".js")),
+          "Rebuild the example runtime with deno task build:plugin-examples",
+        );
+      }
+    }
   }
   const unsafeArchive = join(temporary, "unsafe.daenaplugin");
   writeFileSync(

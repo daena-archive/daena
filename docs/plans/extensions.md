@@ -454,9 +454,9 @@ platform. Record results separately for macOS, Windows and Linux.
   filters, switch and Manage controls. The test bundle enabled zoom shortcuts.
   VoiceOver read the trust dialog and actions. Check remaining status and
   error announcements and repeat with the shipping configuration.
-- **Windows and Linux.** Packaged checks remain open on both. The release
-  workflow currently builds Windows x64 and macOS arm64. Confirm Linux
-  distribution plans before closing its checks.
+- **Windows and Linux.** Packaged checks remain open on both. Repeat the
+  checks with the Windows x64 installer and the Linux x86_64 AppImage from
+  the [release workflow](../../.github/workflows/release.yml).
 
 **Extension backup recovery.** On macOS, [Extension backups](../storage/STORAGE.md#extension-backups)
 rejected an altered snapshot and opened an earlier copy without changing

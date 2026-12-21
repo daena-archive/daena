@@ -46,8 +46,8 @@ mkdir daena-author
 cd daena-author
 npm init -y
 npm pkg set type=module
-npm install --save-exact @daena-archive/plugin-sdk@0.2.0
-npm install --save-dev --save-exact @daena-archive/plugin-cli@0.2.0 @daena-archive/plugin-test-host@0.2.0
+npm install --save-exact @daena-archive/plugin-sdk@0.3.0
+npm install --save-dev --save-exact @daena-archive/plugin-cli@0.3.0 @daena-archive/plugin-test-host@0.3.0
 npx daena-plugin --help
 ```
 
@@ -703,8 +703,9 @@ registration, key rotation and revocation.
 ### Recovering unfinished edits
 
 Check `(await client.bootstrap()).optionalFeatures.includes("drafts@1")`
-before offering recovery. With SDK 0.2.0, use the public `client.call`
-transport. The workspace SDK also has `listDrafts` and `changeDraft` helpers.
+before offering recovery. SDK 0.3.0 provides `listDrafts` and `changeDraft`.
+The 0.3.0 test host keeps drafts in memory. With SDK 0.2.0, use the
+public `client.call` transport shown below.
 The [host limits and scope](PLUGIN_PLATFORM.md#local-recovery-copies)
 apply even when several views are open.
 

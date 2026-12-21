@@ -1,7 +1,7 @@
 # `@daena-archive/plugin-test-host`
 
 ```sh
-npm install --save-dev @daena-archive/plugin-test-host@0.2.0
+npm install --save-dev @daena-archive/plugin-test-host@0.3.0
 ```
 
 Use `new FakePluginHost({ manifest, grants }).client()` for broker tests.

@@ -1,7 +1,7 @@
 # `@daena-archive/plugin-cli`
 
 ```sh
-npm install --save-dev @daena-archive/plugin-cli@0.2.0
+npm install --save-dev @daena-archive/plugin-cli@0.3.0
 ```
 
 Run `npx daena-plugin --help` for available commands. Start in an empty

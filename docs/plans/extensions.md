@@ -145,7 +145,7 @@ tracks remaining publication and policy checks. Cross-platform lifecycle
 checks remain in E1.
 
 **npm distribution.** The [author guide](../plugins/PLUGIN_SDK.md#2-install-the-authoring-tools)
-uses version `0.2.0` of the SDK, CLI and test host. The CLI and test host pin
+uses version `0.3.0` of the SDK, CLI and test host. The CLI and test host pin
 that SDK version so record and relationship helpers, signing, scaffolding
 and test behavior agree. For future releases, check the three npm tarballs
 together, then reproduce the tracker’s build from a clean registry install.

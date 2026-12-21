@@ -1,7 +1,7 @@
 # `@daena-archive/plugin-sdk`
 
 ```sh
-npm install @daena-archive/plugin-sdk@0.2.0
+npm install @daena-archive/plugin-sdk@0.3.0
 ```
 
 Create a client with `createPluginRpcClient(createBrowserPluginRpcTransport())`

@@ -1,6 +1,6 @@
 {
   "name": "@daena-archive/plugin-cli",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Validate, package, sign, and author Daena Archive plugins",
   "license": "Apache-2.0",
   "repository": {
@@ -15,7 +15,7 @@
     "prepack": "node scripts/prepack.mjs"
   },
   "dependencies": {
-    "@daena-archive/plugin-sdk": "0.2.0",
+    "@daena-archive/plugin-sdk": "0.3.0",
     "ajv": "^8.20.0"
   }
 }

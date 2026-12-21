@@ -106,6 +106,16 @@ impl ProjectStore {
         root: &Path,
         records: &[(String, String)],
     ) -> Result<PathBuf, CoreError> {
+        Self::recover_portable_copy_with_scopes(
+            root,
+            &crate::RecordScopes::from_project_records(records),
+        )
+    }
+
+    pub fn recover_portable_copy_with_scopes(
+        root: &Path,
+        records: &crate::RecordScopes,
+    ) -> Result<PathBuf, CoreError> {
         if normalized_project_path(root, ".daena/index.sqlite")?.try_exists()?
             || !normalized_project_path(root, MARKER)?.is_file()
         {
@@ -124,8 +134,7 @@ impl ProjectStore {
         fs::create_dir(&stage)?;
         let publish = || -> Result<(), CoreError> {
             copy_inventory_contents(root, &stage, &tree)?;
-            storage::FilesystemRepository::open(&stage)?
-                .scan_with_project_records(&records.iter().cloned().collect())?;
+            storage::FilesystemRepository::open(&stage)?.scan_with_record_scopes(records)?;
             storage::validate_checkpoint(root, &tree)?;
             storage::write_checkpoint_manifest(&stage, &tree)?;
             fs::rename(&stage, &dir)?;
@@ -180,7 +189,7 @@ impl ProjectStore {
         }
         let saved = storage::build_checkpoint_manifest(dir, generation)?;
         storage::FilesystemRepository::open(dir)?
-            .scan_with_project_records(&self.project_record_collections)?;
+            .scan_with_record_scopes(&self.project_record_collections)?;
         storage::validate_checkpoint(dir, &saved)?;
         storage::write_checkpoint_manifest(dir, &saved)
     }
@@ -220,7 +229,7 @@ impl ProjectStore {
         let marker = crate::sync::hash_path(root, MARKER)?;
         let token = self.review_token(&disk, &marker)?;
         let external_error = storage::FilesystemRepository::open(root)?
-            .scan_with_project_records(&self.project_record_collections)
+            .scan_with_record_scopes(&self.project_record_collections)
             .and_then(|project| {
                 let assets = project
                     .snapshot

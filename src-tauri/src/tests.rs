@@ -2018,6 +2018,40 @@ fn installed_extension_requires_project_enablement_before_and_after_sync() {
 }
 
 #[test]
+fn restored_plugin_needs_activation_after_installing_the_missing_version() {
+    let root = std::env::temp_dir().join(format!("daena-restored-{}", uuid::Uuid::new_v4()));
+    let mut host = PluginHost::new();
+    let mut core = CoreService::new();
+    open_project_directory(&mut core, &host, &root).unwrap();
+    let project = core.project(trusted_shell()).unwrap();
+    let id = "com.example.ink-tools";
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../examples/plugins/ui");
+    let manifest = daena_plugin_api::parse_manifest(
+        &std::fs::read_to_string(source.join("manifest.json")).unwrap(),
+    )
+    .unwrap();
+    project.set_module_enabled(id.into(), true).unwrap();
+    project
+        .set_module_package_version(id, Some(&manifest.version))
+        .unwrap();
+    sync_project_usage(project, &mut host).unwrap();
+    assert!(!plugin_enabled(project, &host, id).unwrap());
+    host.install_development_dir(source).unwrap();
+    assert!(!plugin_enabled(project, &host, id).unwrap());
+    let project_id = project.info().unwrap().root;
+    assert!(host.grants.is_empty(&project_id, id));
+    sync_project_usage(project, &mut host).unwrap();
+    assert!(plugin_enabled(project, &host, id).unwrap());
+    assert_eq!(
+        host.lifecycle.state(&project_id, id).state,
+        daena_plugin_api::LifecycleState::Active
+    );
+    assert!(host.grants.is_empty(&project_id, id));
+    drop(core);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn new_project_defaults_follow_bundled_manifests() {
     let root =
         std::env::temp_dir().join(format!("daena-manifest-defaults-{}", uuid::Uuid::new_v4()));
@@ -3681,6 +3715,7 @@ fn shared_asset_read_requires_the_asset_read_shared_capability() {
 
 /// A Language webview bridge over `/__rpc` for one open project: the bundled
 /// host, the binary transfer table, and the plugin protocol handler.
+#[derive(Clone)]
 struct LanguageBridge {
     core: SharedCore,
     plugins: SharedPluginHost,
@@ -3770,6 +3805,10 @@ impl LanguageBridge {
         let request = tauri::http::Request::builder()
             .method("POST")
             .uri(self.protocol_uri("/__rpc"))
+            .header(
+                "Origin",
+                plugin_document_origin(&self.protocol_uri(""), cfg!(windows)),
+            )
             .body(serde_json::to_vec(&body).unwrap())
             .unwrap();
         let response = self.respond(&request);
@@ -3870,6 +3909,52 @@ impl LanguageBridge {
         assert_eq!(listed["ok"], true, "{listed}");
         listed["result"].as_array().unwrap().len()
     }
+}
+
+#[test]
+fn plugin_reloads_racing_broker_calls_preserve_the_other_view() {
+    let root = std::env::temp_dir().join(format!("daena-reload-{}", uuid::Uuid::new_v4()));
+    let mut view = LanguageBridge::open(&root);
+    let mut sibling = view.clone();
+    for bridge in [&mut view, &mut sibling] {
+        bridge.label =
+            plugin_instance_label(bridge.plugin_id, &uuid::Uuid::new_v4().to_string()).unwrap();
+    }
+    let project = current_info(&view.core).unwrap().unwrap().root;
+    let stable = sibling.bootstrap(&project);
+    let mut live = view.bootstrap(&project);
+    let version = |bridge: &LanguageBridge, session: &str, id: &str| {
+        bridge.rpc(session, id, "app.version", serde_json::json!({}))
+    };
+    for round in 0..32 {
+        let start = std::sync::Barrier::new(3);
+        let (next, racing, other) = std::thread::scope(|scope| {
+            let current = scope.spawn(|| {
+                start.wait();
+                version(&view, &live, "during")
+            });
+            let unaffected = scope.spawn(|| {
+                start.wait();
+                version(&sibling, &stable, &format!("sibling-{round}"))
+            });
+            start.wait();
+            let next = view.bootstrap(&project);
+            (next, current.join().unwrap(), unaffected.join().unwrap())
+        });
+        // A call already authorized may finish. Once bootstrap has returned,
+        // only the replacement and the independent sibling can issue calls.
+        assert!(
+            racing["ok"] == true || racing["error"]["code"] == "session.revoked",
+            "{racing}"
+        );
+        assert_eq!(other["ok"], true, "{other}");
+        let stale = version(&view, &live, "after");
+        assert_eq!(stale["error"]["code"], "session.revoked", "{stale}");
+        live = next;
+        assert_eq!(version(&view, &live, "ready")["ok"], true);
+    }
+    drop((view, sibling));
+    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]

@@ -2865,7 +2865,8 @@ fn checkpoint_export_stages_existing_assets_from_the_transaction_tree() {
 fn module_defaults_are_part_of_the_initial_checkpoint_only() {
     let root = std::env::temp_dir().join(format!("daena-module-defaults-{}", Uuid::new_v4()));
     let defaults = [("example.one", true), ("example.two", false)];
-    let store = ProjectStore::open_directory_with_modules(&root, &[], &defaults).unwrap();
+    let store =
+        ProjectStore::open_directory_with_modules(&root, Default::default(), &defaults).unwrap();
     assert_eq!(store.sync_summary().unwrap().state, "clean");
     let initial = canonical_files(&root);
     let check_defaults = |project: &ProjectStore| {
@@ -2888,7 +2889,8 @@ fn module_defaults_are_part_of_the_initial_checkpoint_only() {
         if rebuild {
             std::fs::remove_dir_all(root.join(".daena")).unwrap();
         }
-        let reopened = ProjectStore::open_directory_with_modules(&root, &[], &changed).unwrap();
+        let reopened =
+            ProjectStore::open_directory_with_modules(&root, Default::default(), &changed).unwrap();
         check_defaults(&reopened);
         assert_eq!(canonical_files(&root), initial);
     }
@@ -3159,6 +3161,110 @@ fn module_records_are_scoped_revisioned_and_rebuild_from_checkpoint() {
         2
     );
     drop(rebuilt);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn portable_plugin_records_follow_the_selected_manifest_or_remain_opaque() {
+    let root = std::env::temp_dir().join(format!("daena-portable-records-{}", Uuid::new_v4()));
+    let id = "org.example.tracker";
+    let mut manifest = daena_plugin_api::parse_manifest(include_str!(
+        "../../../../packages/modules/lore/manifest.json"
+    ))
+    .unwrap();
+    manifest.id = id.into();
+    manifest.version = "1.0.0".into();
+    let mut installed = crate::RecordScopes::default();
+    installed.register(&manifest, false);
+    manifest.version = "2.0.0".into();
+    manifest.records.clear();
+    installed.register(&manifest, false);
+    let mut newer_only = crate::RecordScopes::default();
+    newer_only.register(&manifest, false);
+
+    let open = |scopes| ProjectStore::open_directory_with_modules(&root, scopes, &[]);
+    let store = open(installed.clone()).unwrap();
+    store.set_module_enabled(id.into(), true).unwrap();
+    store.set_module_package_version(id, Some("1.0.0")).unwrap();
+    let record = store
+        .create_project_module_record(
+            id,
+            "profile-preset",
+            None,
+            serde_json::json!({"note":"Keep this issue"}),
+            None,
+        )
+        .unwrap();
+    store.flush_checkpoint("portable-records").unwrap();
+    drop(store);
+    let path = root.join(format!("plugins/{id}.json"));
+    let saved = std::fs::read(&path).unwrap();
+    for scopes in [Default::default(), newer_only, installed.clone()] {
+        std::fs::remove_dir_all(root.join(".daena")).unwrap();
+        let rebuilt = open(scopes).unwrap();
+        let records = rebuilt
+            .list_project_module_records(id, "profile-preset", Default::default())
+            .unwrap();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].id, record.id);
+        assert_eq!(records[0].value, record.value);
+        assert_eq!(
+            rebuilt.module_package_version(id).unwrap().as_deref(),
+            Some("1.0.0")
+        );
+        rebuilt.flush_checkpoint("round-trip").unwrap();
+        drop(rebuilt);
+        assert_eq!(std::fs::read(&path).unwrap(), saved);
+    }
+    let store = open(installed.clone()).unwrap();
+    store.set_module_enabled(id.into(), false).unwrap();
+    store.set_module_package_version(id, None).unwrap();
+    store.flush_checkpoint("uninstalled").unwrap();
+    drop(store);
+    std::fs::remove_dir_all(root.join(".daena")).unwrap();
+    let detached = open(Default::default()).unwrap();
+    assert!(!detached.is_module_enabled(id).unwrap());
+    assert_eq!(
+        detached
+            .list_project_module_records(id, "profile-preset", Default::default())
+            .unwrap()[0]
+            .id,
+        record.id
+    );
+    drop(detached);
+
+    // A checkout without an inventory must still validate actual references
+    // and enforce any matching installed package's ownership declarations.
+    std::fs::remove_dir_all(root.join(".daena")).unwrap();
+    std::fs::remove_file(root.join("checkpoint.json")).unwrap();
+    let mut state: serde_json::Value = serde_json::from_slice(&saved).unwrap();
+    state["selectedPackageVersion"] = "2.0.0".into();
+    std::fs::write(&path, serde_json::to_vec(&state).unwrap()).unwrap();
+    assert!(open(installed)
+        .err()
+        .unwrap()
+        .to_string()
+        .contains("plugin.record.owner"));
+    state["records"][0]["ownerEntityId"] = Uuid::new_v4().to_string().into();
+    std::fs::write(&path, serde_json::to_vec(&state).unwrap()).unwrap();
+    assert!(open(Default::default())
+        .err()
+        .unwrap()
+        .to_string()
+        .contains("plugin.record.owner"));
+    let mut owned = state["records"][0].clone();
+    owned["id"] = Uuid::new_v4().to_string().into();
+    state["records"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("ownerEntityId");
+    state["records"].as_array_mut().unwrap().push(owned);
+    std::fs::write(&path, serde_json::to_vec(&state).unwrap()).unwrap();
+    assert!(open(Default::default())
+        .err()
+        .unwrap()
+        .to_string()
+        .contains("mixed record ownership"));
     std::fs::remove_dir_all(root).unwrap();
 }
 

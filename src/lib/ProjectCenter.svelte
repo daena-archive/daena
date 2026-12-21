@@ -951,6 +951,26 @@ summary:focus-visible {
     display: none;
   }
 }
+@media (max-height: 600px) {
+  @container workbench (max-width: 900px) {
+    .project-header {
+      padding: 8px 12px;
+      margin-bottom: 10px;
+    }
+    .project-layout {
+      gap: 10px;
+    }
+    .project-nav {
+      display: flex;
+      overflow-x: auto;
+    }
+    .project-nav button {
+      flex: none;
+      width: auto;
+      white-space: nowrap;
+    }
+  }
+}
 @container workbench (max-width: 440px) {
   .project-center,
   .project-panel {

@@ -3433,17 +3433,16 @@ fn ai_request_eviction_drops_oldest_by_insertion_order() {
 #[test]
 fn service_dispatch_enforces_in_flight_cap() {
     let mut registry = ServiceRegistry::new(256 * 1024);
-    let barrier = std::sync::Arc::new(std::sync::Barrier::new(
-        MAX_IN_FLIGHT_CALLS_PER_PROVIDER + 1,
-    ));
-    let barrier_clone = barrier.clone();
+    let (started, ready) = std::sync::mpsc::channel();
     registry
         .register(
             "com.provider",
             "service.test",
             1,
             std::sync::Arc::new(move |_| {
-                barrier_clone.wait();
+                let (release, wait) = std::sync::mpsc::channel();
+                started.send(release).unwrap();
+                wait.recv_timeout(Duration::from_secs(5)).unwrap();
                 Ok(serde_json::json!({"ok": true}))
             }),
         )
@@ -3463,7 +3462,11 @@ fn service_dispatch_enforces_in_flight_cap() {
         }));
     }
 
-    std::thread::sleep(Duration::from_millis(50));
+    // Hold every slot until the extra call has been rejected. A fixed delay
+    // can race worker startup on busy release runners.
+    let slots: Vec<_> = (0..MAX_IN_FLIGHT_CALLS_PER_PROVIDER)
+        .map(|_| ready.recv_timeout(Duration::from_secs(5)).unwrap())
+        .collect();
 
     let overflow_result = registry.call(
         "consumer",
@@ -3475,7 +3478,9 @@ fn service_dispatch_enforces_in_flight_cap() {
     assert!(overflow_result.is_err());
     assert!(overflow_result.unwrap_err().0.contains("capacity"));
 
-    barrier.wait();
+    for slot in slots {
+        slot.send(()).unwrap();
+    }
     for handle in handles {
         assert!(handle.join().unwrap().is_ok());
     }

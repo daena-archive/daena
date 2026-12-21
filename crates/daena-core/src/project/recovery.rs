@@ -167,7 +167,7 @@ impl ProjectStore {
                 return Err(CoreError::Conflict("Backup inventory changed".into()));
             }
             storage::FilesystemRepository::open(out)?
-                .scan_with_project_records(&self.project_record_collections)?;
+                .scan_with_record_scopes(&self.project_record_collections)?;
             storage::validate_checkpoint(out, &tree)?;
             if self.trusted_checkpoint(root)?.1 != marker
                 || self.content_generation()? != tree.content_generation
@@ -426,7 +426,7 @@ impl ProjectStore {
             },
             |digest| {
                 storage::FilesystemRepository::open(&root)?
-                    .scan_with_project_records(&self.project_record_collections)?;
+                    .scan_with_record_scopes(&self.project_record_collections)?;
                 candidate.record_checkpoint(generation, digest, true)?;
                 candidate.verify_index()?;
                 copy_database(&candidate.connection, &mut self.connection)

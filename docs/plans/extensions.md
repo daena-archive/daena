@@ -25,7 +25,7 @@ parts of Daena and returns to unfinished work.
 ### Reference extension — Continuity Tracker
 
 The [standalone reference workspace](https://github.com/daena-archive/continuity-tracker)
-is `../continuity-tracker` relative to Daena. It uses version `0.2.0` of the
+is `../continuity-tracker` relative to Daena. It uses version `0.3.0` of the
 SDK, CLI and test host from npm and has its own build and tests. E1 used an example
 publisher and a local key. The [published versions](#e5--prove-the-complete-publishing-and-installation-flow)
 use a separate registered identity and cannot access the example ID’s records.
@@ -225,8 +225,8 @@ frontend tests, type checks and `rtk deno task build`.
 - A saved catalog fixture exercised download and name sorting, unknown
   counts, incompatible and installed versions, release notes and a long
   unbroken name. A 200% panel zoom check covered narrow layout and focus.
-- Keep full-window zoom, spoken screen reader announcements and other
-  desktop platforms open for accessibility testing. E5 covers discovery,
+- See [E8](#e8--qualify-the-desktop-release) for full-window zoom, spoken
+  announcements and remaining platform checks. E5 covers discovery,
   registered-key review and updates against published releases.
 
 ## E4 — Publish a useful GitHub registry
@@ -348,8 +348,9 @@ The tracker now uses the npm lockfile and requires no local tarballs.
   left the failed edit recoverable in the open view. Retry succeeded when
   access was restored.
 - **Recovery.** A portable copy rebuilt without `.daena/`. Restoring the
-  pre-update backup recovered 1.0.0 and its issue. Neither copy inherited
-  grants. A separate local migration fixture advanced the data version
+  pre-update backup through the desktop command recovered 1.0.0 and its
+  issue. Neither copy inherited grants. See E8 for the missing user
+  interface. A separate local migration fixture advanced the data version
   and blocked unsafe rollback. Restoring its pre-migration backup recovered
   1.1.0. Incorrect deletion confirmation failed. Confirmed deletion removed
   the tracker records and the backup restored them in another copy.
@@ -383,10 +384,12 @@ Never require a response from extension code before forced shutdown.
 ### E6 desktop evidence and remaining checks
 
 The [recovery contract](../plugins/PLUGIN_PLATFORM.md#local-recovery-copies)
-is opt-in for extension authors. Continuity Tracker 1.2.0 is a development
-build using the public SDK 0.2.0 transport. Its published predecessors
-still hold drafts in memory. Wait for confirmation of the local copy
-before leaving. Recovery requires the same project database and package.
+is opt-in for extension authors. [Continuity Tracker 1.2.0](https://github.com/daena-archive/continuity-tracker/releases/tag/v1.2.0)
+uses the [published SDK 0.2.0 transport](../plugins/PLUGIN_SDK.md#recovering-unfinished-edits).
+The current source uses the 0.3.0 draft helpers. Earlier Tracker releases
+keep drafts in memory, as does 1.2.0 on hosts without `drafts@1`.
+Wait for confirmation of the local copy before leaving. Recovery requires
+the same project database and package.
 
 - **macOS desktop.** A temporary signed build in an isolated Tauri profile
   retained a denied edit across webview destruction, project close and app
@@ -435,6 +438,59 @@ platform. Record results separately for macOS, Windows and Linux.
 - Audit the [platform release requirements](../plugins/PLUGIN_PLATFORM.md#test-and-release-requirements),
   including fuzz and concurrency coverage. Keep multi-publisher sorting
   fixtures and check live ranking when a second publisher registers.
+
+### E8 packaged checks
+
+- **macOS on Apple silicon.** With outbound networking blocked, a clean
+  profile rebuilt a checkpoint without the selected package. The native
+  picker installed the newer build first. Reinstalling 1.1.0 and enabling
+  it restored the issue, links and relationship. After upgrading to the
+  local SDK 0.3.0 build, a denied save survived closing the view and
+  restarting the app. Restoring write access and retrying left one issue
+  and no pending draft. Discard, rollback and re-upgrade preserved the
+  saved edit. A separate project restored from a recovery folder inherited
+  no grants and shared no drafts.
+- **Accessibility.** At 200% full-window zoom, keyboard focus reached the
+  filters, switch and Manage controls. The test bundle enabled zoom shortcuts.
+  VoiceOver read the trust dialog and actions. Check remaining status and
+  error announcements and repeat with the shipping configuration.
+- **Windows and Linux.** Packaged checks remain open on both. The release
+  workflow currently builds Windows x64 and macOS arm64. Confirm Linux
+  distribution plans before closing its checks.
+
+**Recovery gap.** Updates and data deletion create whole-project JSON
+snapshots under `.daena/backups/plugins/`. The visible recovery flow accepts
+folders with `recovery.json`, a database and assets. Provide a verified
+separate-project restore for automatic extension backups. Test migration
+and deletion with attachments, reject damaged backups and confirm later
+edits in the original project survive.
+
+**Installation feedback.** When the selected package is absent, the switch
+is disabled but the installation notice suggests enabling it. Show the
+required version in both places and check installation in either order.
+
+### E8 automated coverage
+
+The API and host suites replay the checked-in manifest, RPC and archive
+corpora, including the bundled Maps canvas schema. Corpus replay catches
+regressions on known inputs. Record fresh fuzz runs for all three targets
+separately, including the revision and run budget.
+
+The desktop protocol test races 32 successive Language webview reloads
+against requests from two views. An already authorized call can finish.
+After each reload the prior session must be revoked, the replacement must
+work and the sibling must remain active. The service capacity test waits
+for all provider slots to fill before checking rejection of the next call.
+Also exercise sustained disablement, project close and shutdown under load.
+
+The release audit remains open. The suites exercise manifest validation,
+package trust, grants, namespaces, dependency resolution, event backpressure,
+service deadlines, WASM limits, migrations and rollback. Before sign-off,
+map each capability to Rust allow and deny cases, check archive limits,
+links and collisions, and verify post-commit event ordering and cleanup
+after process failure. Round-trip projects with installed, missing, disabled
+and newer extensions. Keep these checks separate from SDK conformance and
+the catalog fixtures for tied, zero and unknown download counts.
 
 ## Deferred decisions
 

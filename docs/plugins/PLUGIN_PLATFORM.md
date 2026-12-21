@@ -502,10 +502,12 @@ Migrations execute in one SQLite transaction after a host-owned backup is
 successfully created. The migration history records plugin ID, package digest,
 migration ID, from/to data versions, operation checksum, and timestamp.
 
-Disabling or uninstalling code does not delete plugin data. Export/import
-preserves unknown plugin namespaces, manifests needed to identify their owner,
-module state, grants, and migration history. Imported projects do not
-automatically install or execute missing plugins.
+Disabling or uninstalling code does not delete plugin data. Portable
+checkpoints preserve plugin IDs, namespaces, version selections, records,
+module state and migration history. [Checkpoint recovery](../storage/STORAGE.md)
+can preserve records even when the selected package is missing. Local
+permission grants do not travel with the checkpoint. Opening it never
+downloads missing code or substitutes a different installed release.
 
 ### 10. API and compatibility policy
 

@@ -545,6 +545,14 @@ impl FilesystemRepository {
         &self,
         project_records: &std::collections::BTreeSet<(String, String)>,
     ) -> Result<CanonicalProject, CoreError> {
+        let records = RecordScopes::from_project_records(project_records);
+        self.scan_with_record_scopes(&records)
+    }
+
+    pub(crate) fn scan_with_record_scopes(
+        &self,
+        project_records: &RecordScopes,
+    ) -> Result<CanonicalProject, CoreError> {
         read_canonical_project_with_project_records(&self.root, project_records)
     }
 
@@ -1259,13 +1267,104 @@ pub(crate) fn write_canonical_plugin(
     Ok(())
 }
 
+/// Host-provided ownership declarations for portable records. An empty set
+/// for an installed package means that all of its records need owners.
+#[derive(Clone, Debug, Default)]
+pub struct RecordScopes {
+    fixed: BTreeMap<String, BTreeSet<String>>,
+    packages: BTreeMap<String, BTreeMap<String, BTreeSet<String>>>,
+}
+
+impl RecordScopes {
+    pub(crate) fn from_project_records<'a>(
+        records: impl IntoIterator<Item = &'a (String, String)>,
+    ) -> Self {
+        let mut scopes = Self::default();
+        for (id, collection) in records {
+            scopes
+                .fixed
+                .entry(id.clone())
+                .or_default()
+                .insert(collection.clone());
+        }
+        scopes
+    }
+
+    pub fn register(&mut self, manifest: &daena_plugin_api::PluginManifest, bundled: bool) {
+        let collections = manifest
+            .records
+            .iter()
+            .filter(|r| r.owner_scope == daena_plugin_api::RecordOwnerScope::Project)
+            .map(|r| r.id.clone())
+            .collect();
+        if bundled {
+            self.fixed.insert(manifest.id.clone(), collections);
+        } else {
+            self.packages
+                .entry(manifest.id.clone())
+                .or_default()
+                .insert(manifest.version.clone(), collections);
+        }
+    }
+
+    fn validate_owners(
+        &self,
+        path: &Path,
+        state: &PluginStateFile,
+        entities: &BTreeSet<String>,
+    ) -> Result<(), CoreError> {
+        // Never use a different release to interpret preserved records.
+        // Uninstall clears the selection after the plugin is disabled.
+        let empty = BTreeSet::new();
+        let collections = match (
+            self.fixed.get(&state.plugin_id),
+            state.selected_package_version.as_deref(),
+        ) {
+            (Some(fixed), _) => Some(fixed),
+            (None, Some(v)) if daena_plugin_api::is_semver(v) => self
+                .packages
+                .get(&state.plugin_id)
+                .and_then(|versions| versions.get(v)),
+            (None, None) if !state.enabled => None,
+            _ => Some(&empty),
+        };
+        let mut observed = BTreeMap::new();
+        let invalid = |reason| codec_error(path, "plugin.record.owner", reason);
+        for record in &state.records {
+            let project_scoped = record.owner_entity_id.is_none();
+            if let Some(names) = collections {
+                if names.contains(&record.collection) != project_scoped {
+                    return Err(invalid(if project_scoped {
+                        "record owner entity is missing"
+                    } else {
+                        "project-scoped record must omit ownerEntityId"
+                    }));
+                }
+            } else if observed
+                .insert(&record.collection, project_scoped)
+                .is_some_and(|previous| previous != project_scoped)
+            {
+                return Err(invalid("mixed record ownership within a collection"));
+            }
+            if record
+                .owner_entity_id
+                .as_ref()
+                .is_some_and(|owner| !entities.contains(owner))
+            {
+                return Err(invalid("record owner entity is missing"));
+            }
+        }
+        Ok(())
+    }
+}
+
 pub fn read_canonical_project(root: &Path) -> Result<CanonicalProject, CoreError> {
-    read_canonical_project_with_project_records(root, &std::collections::BTreeSet::new())
+    read_canonical_project_with_project_records(root, &RecordScopes::default())
 }
 
 pub fn read_canonical_project_with_project_records(
     root: &Path,
-    project_records: &std::collections::BTreeSet<(String, String)>,
+    project_records: &RecordScopes,
 ) -> Result<CanonicalProject, CoreError> {
     let manifest_path = root.join("project.json");
     let manifest: ProjectManifest = read_json(&manifest_path)?;
@@ -1623,6 +1722,7 @@ pub fn read_canonical_project_with_project_records(
                     namespace,
                 });
             }
+            project_records.validate_owners(&path, &state, &entity_ids)?;
             modules.push(ModuleState {
                 module_id: plugin_id.into(),
                 enabled: state.enabled,
@@ -1631,32 +1731,6 @@ pub fn read_canonical_project_with_project_records(
                 schema_overlay: state.schema_overlay,
             });
             for record in state.records {
-                let project_scoped =
-                    project_records.contains(&(plugin_id.to_string(), record.collection.clone()));
-                match &record.owner_entity_id {
-                    Some(_owner) if project_scoped => {
-                        return Err(codec_error(
-                            &path,
-                            "plugin.record.owner",
-                            "project-scoped record must omit ownerEntityId",
-                        ));
-                    }
-                    Some(owner) if !entity_ids.contains(owner) => {
-                        return Err(codec_error(
-                            &path,
-                            "plugin.record.owner",
-                            "record owner entity is missing",
-                        ));
-                    }
-                    None if !project_scoped => {
-                        return Err(codec_error(
-                            &path,
-                            "plugin.record.owner",
-                            "record owner entity is missing",
-                        ));
-                    }
-                    _ => {}
-                }
                 module_records.push(ModuleRecord {
                     module_id: plugin_id.into(),
                     collection: record.collection,

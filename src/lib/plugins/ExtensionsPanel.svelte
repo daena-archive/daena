@@ -178,6 +178,8 @@ async function openLink(url: string) {
         {@const dependencies = plugin.dependencyState.order.filter((id) => id !== plugin.id)}
         {@const update = updateCandidate(plugin)}
         {@const bundled = plugin.distribution.origin === "bundled"}
+        {@const missingSelection =
+          !bundled && plugin.selectedVersion && !plugin.installedVersions.some((v) => v.version === plugin.selectedVersion)}
         {@const Icon = bundled ? (bundledIcons[plugin.id] ?? Package) : Puzzle}
         <article aria-label={plugin.name}>
           <div class="row installed">
@@ -186,7 +188,7 @@ async function openLink(url: string) {
               <div class="copy">
                 <div class="line">
                   <h3>{plugin.name}</h3>
-                  <span class="version-label">v{plugin.selectedVersion ?? plugin.version}</span>
+                  <span class="version-label">v{missingSelection ? plugin.version : (plugin.selectedVersion ?? plugin.version)}</span>
                   {#if plugin.stability && plugin.stability !== "stable"}<span class="badge">{plugin.stability}</span
                     >{/if}
                 </div>
@@ -207,9 +209,10 @@ async function openLink(url: string) {
                 class="power"
                 role="switch"
                 aria-checked={plugin.enabled}
-                aria-disabled={busy}
+                aria-disabled={busy || !!missingSelection}
+                aria-describedby={missingSelection ? `missing-${plugin.id}` : undefined}
                 aria-label={`${plugin.name} enabled in this project`}
-                onclick={(event) => switchExtension(plugin, event.currentTarget)}>
+                onclick={(event) => !missingSelection && switchExtension(plugin, event.currentTarget)}>
                 <span class="track" aria-hidden="true"></span>
                 {plugin.enabled ? "Enabled" : "Disabled"}
               </button>
@@ -222,6 +225,12 @@ async function openLink(url: string) {
               </button>
             </div>
           </div>
+          {#if missingSelection}
+            <p class="note warning" id="missing-{plugin.id}">
+              This project uses v{plugin.selectedVersion}, which is missing from this profile. Its data is preserved.
+              Install that version from Discover or from a file to use it here.
+            </p>
+          {/if}
           {#if !plugin.dependencyState.resolved}
             <p class="warning">Dependency problem. {plugin.dependencyState.error}</p>
           {/if}

@@ -215,7 +215,7 @@ let {
   display: none;
 }
 
-@media (max-width: 760px) {
+@media (max-width: 760px) and (height > 600px) {
   .topbar {
     position: relative;
     align-items: stretch;

@@ -524,7 +524,18 @@ pub(super) fn plugin_enabled(
     id: &str,
 ) -> Result<bool, CoreError> {
     if let Some(version) = project.module_package_version(id)? {
-        if host.version_entry(id, &version).is_none() {
+        let Some(entry) = host.version_entry(id, &version) else {
+            return Ok(false);
+        };
+        // A portable project can request a version that was absent at open.
+        // Installing it adds code to the profile, but does not activate it.
+        // Keep the normal enable/consent path until the host has synchronized.
+        if !entry.package_root.as_os_str().is_empty()
+            && project.info().is_some_and(|info| {
+                host.lifecycle.state(&info.root, id).state
+                    == daena_plugin_api::LifecycleState::Discovered
+            })
+        {
             return Ok(false);
         }
     }

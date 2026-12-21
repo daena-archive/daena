@@ -118,7 +118,7 @@ pub(super) async fn project_recover_portable_copy(
         super::broker::project_record_collections(&host)
     };
     tauri::async_runtime::spawn_blocking(move || {
-        ProjectStore::recover_portable_copy(std::path::Path::new(&path), &records)
+        ProjectStore::recover_portable_copy_with_scopes(std::path::Path::new(&path), &records)
             .map(|copy| copy.to_string_lossy().into_owned())
             .map_err(|e| e.to_string())
     })

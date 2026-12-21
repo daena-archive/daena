@@ -1,6 +1,7 @@
 <script lang="ts">
 import { remoteTarget } from "$lib/ai/remote";
 import { onMount, tick, untrack } from "svelte";
+import { MediaQuery } from "svelte/reactivity";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { appVersion, appVersionSyncFallback } from "$lib/appVersion";
@@ -545,6 +546,9 @@ let modules = $state<InstalledModule[]>([]);
 let globalQuery = $state("");
 let quickOpenOpen = $state(false);
 let quickOpenSearchLoading = $state(false);
+// At desktop zoom a stacked navigation bar can consume the entire viewport.
+// Keep the user's rail preference intact when zoom returns to normal.
+const compactWindow = new MediaQuery("(max-width: 760px) and (max-height: 600px)");
 let railCollapsed = $state(localStorage.getItem("daena:rail-collapsed") === "true");
 
 let name = $state("");
@@ -6223,7 +6227,7 @@ function panelId(group: ShellTabGroup) {
   <AppSidebar
     {ready}
     isMac={isMac()}
-    collapsed={railCollapsed}
+    collapsed={railCollapsed || compactWindow.current}
     projectMenuOpen={showProjectMenu}
     projectName={projectInfo?.name ?? "Local project"}
     {recentProjects}
@@ -7232,7 +7236,7 @@ function panelId(group: ShellTabGroup) {
   font-size: 11px;
   font-weight: 650;
 }
-@media (max-width: 760px) {
+@media (max-width: 760px) and (height > 600px) {
   .studio-shell {
     display: block;
   }
@@ -7686,7 +7690,7 @@ function panelId(group: ShellTabGroup) {
   display: none;
 }
 
-@media (max-width: 760px) {
+@media (max-width: 760px) and (height > 600px) {
   .mobile-create-button {
     position: fixed;
     right: 18px;
@@ -7708,6 +7712,8 @@ function panelId(group: ShellTabGroup) {
   .mobile-create-button:hover {
     background: #e1bc82;
   }
+}
+@media (max-width: 760px) {
   .create-dialog {
     max-height: calc(100vh - 24px);
   }

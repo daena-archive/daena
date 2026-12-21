@@ -58,10 +58,19 @@ Module records are portable content inside `plugins/<plugin-id>.json`
 Entity-owned records also have `ownerEntityId`, a UUID naming an entity in the
 same checkpoint, and deleting that entity deletes those records. Lore
 `profile` and `profile-change` rows use that path. Project-scoped records
-omit `ownerEntityId` and survive entity deletion. An absent owner is
-accepted only for collections declared with `ownerScope: project` in
-the module manifest. Sentinel owners, nil UUIDs and empty owner strings
-are invalid.
+omit `ownerEntityId` and survive entity deletion. For bundled modules and
+installed selections, only collections declared with `ownerScope: project`
+in the applicable manifest can omit the owner. Sentinel owners, nil UUIDs
+and empty owner strings are invalid.
+
+If the selected package version is missing, or a disabled extension has
+no selection after uninstall, recovery preserves the records without
+interpreting them using a different release. All rows in each such
+collection must agree on whether they have an owner. Every supplied
+owner must still identify an entity in the checkpoint. This preserves
+project-scoped data such as Continuity Tracker issues on a new computer.
+It grants no access and does not supply a runtime schema. See the
+[extension data contract](../plugins/PLUGIN_PLATFORM.md#9-data-ownership-schemas-and-migrations).
 
 Lore stores templates in `profile-preset` and [per-type preferences](../lore/LORE_PROFILES.md#project-defaults)
 in one optional `profile-defaults` record. Both collections are

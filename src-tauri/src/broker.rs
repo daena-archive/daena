@@ -102,27 +102,37 @@ pub(super) fn open_project_directory(
             Some((manifest.id.as_str(), manifest.enabled_for_new_projects?))
         })
         .collect::<Vec<_>>();
-    core.open_directory_without_flush_with_modules(
+    core.open_directory_without_flush_with_record_scopes(
         trusted_shell(),
         path,
-        &project_record_collections(host),
+        project_record_collections(host),
         &overrides,
     )
 }
 
-pub(super) fn project_record_collections(host: &PluginHost) -> Vec<(String, String)> {
-    host.catalog
-        .list()
-        .flat_map(|entry| {
-            let module_id = entry.manifest.id.clone();
-            entry
-                .manifest
-                .records
-                .iter()
-                .filter(|record| record.owner_scope == daena_plugin_api::RecordOwnerScope::Project)
-                .map(move |record| (module_id.clone(), record.id.clone()))
-        })
-        .collect()
+pub(super) fn project_record_collections(host: &PluginHost) -> daena_core::RecordScopes {
+    let mut scopes = daena_core::RecordScopes::default();
+    for entry in host.catalog.list() {
+        scopes.register(&entry.manifest, entry.package_root.as_os_str().is_empty());
+    }
+    // A project may still select an older release after a newer install.
+    for id in host.packages.plugin_ids() {
+        for package in host.packages.list(id) {
+            if host
+                .catalog
+                .get(id)
+                .is_some_and(|entry| entry.manifest.version == package.version)
+            {
+                continue;
+            }
+            if let Some(entry) = host.version_entry(id, &package.version).filter(|entry| {
+                entry.manifest.id == *id && entry.manifest.version == package.version
+            }) {
+                scopes.register(&entry.manifest, false);
+            }
+        }
+    }
+    scopes
 }
 
 fn live_record_owner_types(

@@ -54,7 +54,7 @@ pub use storage::{
     write_canonical_project, write_checkpoint_manifest, write_json, AssetsFile, CanonicalAsset,
     CanonicalMigration, CanonicalProject, CanonicalRelationship, CheckpointFile,
     CheckpointManifest, EntityDocumentRef, EntityFile, FieldsFile, FilesystemRepository,
-    PluginStateFile, ProjectManifest, ProjectThemePack, RelationshipsFile,
+    PluginStateFile, ProjectManifest, ProjectThemePack, RecordScopes, RelationshipsFile,
     CHECKPOINT_MANIFEST_FILE, CORE_PLUGIN_ID, PROJECT_FORMAT_VERSION,
 };
 
@@ -121,6 +121,21 @@ impl CoreService {
         context: AuthorityContext,
         path: impl AsRef<std::path::Path>,
         project_records: &[(String, String)],
+        new_project_modules: &[(&str, bool)],
+    ) -> Result<ProjectInfo, CoreError> {
+        self.open_directory_without_flush_with_record_scopes(
+            context,
+            path,
+            RecordScopes::from_project_records(project_records),
+            new_project_modules,
+        )
+    }
+
+    pub fn open_directory_without_flush_with_record_scopes(
+        &mut self,
+        context: AuthorityContext,
+        path: impl AsRef<std::path::Path>,
+        project_records: RecordScopes,
         new_project_modules: &[(&str, bool)],
     ) -> Result<ProjectInfo, CoreError> {
         self.require_trusted_shell(context, "open project directory")?;

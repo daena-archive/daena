@@ -677,7 +677,7 @@ impl ProjectStore {
                 None
             };
             let canonical = crate::storage::FilesystemRepository::open(path_ref)?
-                .scan_with_project_records(&self.project_record_collections)?;
+                .scan_with_record_scopes(&self.project_record_collections)?;
             // The source folder owns these bytes. The target may never have
             // seen any of the attachments from this portable backup.
             if let Some(root) = self.root.as_deref() {

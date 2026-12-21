@@ -91,7 +91,14 @@ await render(
     onAccepted: noop,
     onClose: noop,
   },
-  (target) => checkBox(target.querySelector(".context-list input")),
+  async (target) => {
+    checkBox(target.querySelector(".context-list input"));
+    target.querySelector(".advanced-toggle").click();
+    await ui.tick();
+    const menus = target.querySelectorAll(".control-grid select");
+    assert.equal(menus.length, 4);
+    for (const menu of menus) assert.equal(style(menu).height, "32px");
+  },
 );
 const metadataFields = [
   { key: "verified", label: "Verified", type: "boolean" },

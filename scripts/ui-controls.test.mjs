@@ -60,10 +60,19 @@ for (const theme of ["light", "dark"]) {
 
   // The scoped rules come first to exercise specificity independent of load order.
   const scoped = document.createElement("style");
-  scoped.textContent = ".toolbar .quiet-button { padding: 2px; min-height: 22px; }";
+  scoped.textContent = `
+    .toolbar .quiet-button { padding: 2px; min-height: 22px; }
+    .toolbar { --control-min-height: 28px; }
+    .toolbar .custom { height: 32px; }
+  `;
   document.head.prepend(scoped);
-  document.body.innerHTML = `<div class="toolbar"><button class="quiet-button"></button></div>
+  document.body.innerHTML = `<div class="toolbar"><button class="quiet-button"></button>
+    <select></select><select class="custom"></select><select multiple></select><select size="3"></select></div>
     <button aria-label="Pan"></button><input type="range"><input type="color"><input type="file">`;
+  const [menu, custom, multiple, rows] = document.querySelectorAll("select");
+  assert.equal(window.getComputedStyle(menu).height, "28px");
+  assert.equal(window.getComputedStyle(custom).height, "32px");
+  for (const list of [multiple, rows]) assert.notEqual(window.getComputedStyle(list).height, "28px");
   const compact = window.getComputedStyle(document.querySelector(".quiet-button"));
   assert.equal(compact.padding, "2px");
   assert.equal(compact.minHeight, "22px");

@@ -165,6 +165,7 @@ header p {
 input,
 button,
 select {
+  --control-min-height: 34px;
   font: inherit;
   color: var(--ink);
   border: 1px solid var(--line);

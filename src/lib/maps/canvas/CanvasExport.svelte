@@ -324,6 +324,7 @@ section {
 button,
 select,
 input:not([type="checkbox"]) {
+  --control-min-height: 34px;
   font: inherit;
   font-weight: 400;
   color: inherit;

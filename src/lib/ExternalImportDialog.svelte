@@ -1248,7 +1248,8 @@ onMount(() => {
 .source-step select,
 .mapping-card select,
 .decision-card select {
-  min-height: 39px;
+  --control-min-height: 39px;
+  min-height: var(--control-min-height);
   width: 100%;
   padding: 7px 10px;
   border: 1px solid var(--line);

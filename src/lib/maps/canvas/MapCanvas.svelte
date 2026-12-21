@@ -1206,6 +1206,7 @@ button.frame-row[aria-pressed="true"] {
 select,
 input,
 button {
+  --control-min-height: 30px;
   max-width: 180px;
   font: inherit;
   color: inherit;

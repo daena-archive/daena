@@ -608,6 +608,7 @@ for (const expected of [[overlay, "contours", "ocean-currents", "rivers", "sea-t
   assert.ok(!save.disabled);
   await unmount(panel.component);
   const [style, presetChooser] = left.target.querySelectorAll(".style-field select");
+  for (const menu of [style, presetChooser]) assert.equal(window.getComputedStyle(menu).height, "32px");
   const interpolates = () => left.map.getLayers().item(0).getSource().getInterpolate();
   assert.equal(interpolates(), true);
   await choose(style, rain.styleId);

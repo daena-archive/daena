@@ -530,6 +530,7 @@ details[open] summary {
   font-size: 10px;
 }
 .overlays select {
+  --control-min-height: 28px;
   width: 100%;
   min-width: 0;
   border: 1px solid #61776a;

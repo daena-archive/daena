@@ -200,6 +200,7 @@ label {
 input,
 select,
 button {
+  --control-min-height: 34px;
   border: 1px solid var(--line);
   border-radius: 8px;
   background: var(--surface);

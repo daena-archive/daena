@@ -32,11 +32,12 @@ label {
   color: var(--ink-soft);
 }
 select {
+  --control-min-height: 32px;
   background: var(--surface);
   color: var(--ink);
   border: 1px solid var(--line-strong);
   border-radius: 7px;
-  min-height: 32px;
+  min-height: var(--control-min-height);
   min-width: 0;
   max-width: 100%;
   padding: 0 8px;

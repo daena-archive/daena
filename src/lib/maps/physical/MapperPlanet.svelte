@@ -200,6 +200,7 @@ fieldset label {
 input,
 select,
 .confirm button {
+  --control-min-height: 34px;
   box-sizing: border-box;
   min-width: 0;
   width: 100%;

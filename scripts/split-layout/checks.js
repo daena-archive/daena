@@ -173,10 +173,12 @@ async function profileSetup() {
       [...pane.querySelectorAll(".preset-card")].find((b) => b.textContent.includes("D&D Character")).click(),
     );
     fits('[aria-label="Default preset for Person"]');
+    check(box('[aria-label="Default preset for Person"]').height >= 30, "short preset menu");
     check(box('[aria-label="Strength"]').width > 40, "Score too narrow");
     click("Start blank");
     click("Add field");
     const kind = get("form select");
+    check(kind.offsetHeight === box("form input").height && kind.offsetHeight >= 32, "field type menu height");
     kind.value = "proficiency";
     kind.dispatchEvent(new Event("change", { bubbles: true }));
     await wait(20);

@@ -86,8 +86,9 @@ textarea {
   resize: vertical;
 }
 
-/* macOS WebKit uses its native menu height even with a larger min-height. */
-select.control-field:not([multiple], [size]) {
+/* WebKit ignores min-height on native menus. Match the local control size,
+   leaving explicit component heights and multi-row list boxes alone. */
+:where(select:not([multiple], [size])) {
   height: var(--control-min-height, 36px);
 }
 
@@ -122,7 +123,7 @@ input.choice-input {
     min-width: var(--touch-target-min);
   }
 
-  select.control-field:not([multiple], [size]) {
+  :where(select:not([multiple], [size])) {
     height: var(--touch-target-min, 44px);
   }
 }

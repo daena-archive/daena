@@ -1012,6 +1012,7 @@ details.block[open] summary {
 .biome-field select,
 .detail-grid input,
 .detail-grid select {
+  --control-min-height: 28px;
   width: 100%;
   min-width: 0;
   padding: 6px 8px;

@@ -1281,6 +1281,7 @@ function observePanel(panel: HTMLElement) {
                 <div class="filter-row">
                   <label
                     ><input
+                      class="choice-input"
                       type="radio"
                       name={`${panelId}-sortField`}
                       value="name"
@@ -1288,6 +1289,7 @@ function observePanel(panel: HTMLElement) {
                       onchange={() => (loc.collectionQuery.sortField = "name")} /> Name</label
                   ><label
                     ><input
+                      class="choice-input"
                       type="radio"
                       name={`${panelId}-sortField`}
                       value="created_at"
@@ -1295,6 +1297,7 @@ function observePanel(panel: HTMLElement) {
                       onchange={() => (loc.collectionQuery.sortField = "created_at")} /> Created</label
                   ><label
                     ><input
+                      class="choice-input"
                       type="radio"
                       name={`${panelId}-sortField`}
                       value="updated_at"
@@ -1313,6 +1316,7 @@ function observePanel(panel: HTMLElement) {
                 <div class="filter-row">
                   {#each [25, 50, 100] as size}<label
                       ><input
+                        class="choice-input"
                         type="radio"
                         name={`${panelId}-pageSize`}
                         value={size}
@@ -1330,6 +1334,7 @@ function observePanel(panel: HTMLElement) {
                 <div class="filter-type-list">
                   {#each workspace.sectionEntityTypes() as type}<label
                       ><input
+                        class="choice-input"
                         type="checkbox"
                         checked={!loc.collectionQuery.excludedTypes.includes(type)}
                         onchange={() => toggleTypeFilter(type)} />
@@ -3848,7 +3853,7 @@ function observePanel(panel: HTMLElement) {
   cursor: pointer;
 }
 .collection-item.search-match,
-.collection-search:focus-within {
+.collection-search:has(> input:focus) {
   outline: 2px solid var(--accent);
   outline-offset: 1px;
 }
@@ -3871,7 +3876,7 @@ function observePanel(panel: HTMLElement) {
   font-size: 17px;
   line-height: 1;
 }
-.collection-search input {
+.collection-search > input {
   min-width: 0;
   flex: 1;
   border: 0;
@@ -3907,6 +3912,9 @@ function observePanel(panel: HTMLElement) {
   z-index: 100;
   display: grid;
   gap: 10px;
+  max-height: min(420px, 50vh);
+  overflow-y: auto;
+  scroll-padding-block: 8px;
   padding: 12px;
   border: 1px solid var(--theme-warning-border, #ebe7de);
   border-radius: 9px;
@@ -3915,9 +3923,10 @@ function observePanel(panel: HTMLElement) {
 }
 .filter-section {
   display: grid;
+  min-width: 0;
   gap: 6px;
   margin: 0;
-  padding: 0;
+  padding: 4px 0 0;
   border: 0;
 }
 .filter-section legend {
@@ -3930,14 +3939,16 @@ function observePanel(panel: HTMLElement) {
 .filter-row {
   display: flex;
   flex-wrap: wrap;
-  gap: 4px 10px;
+  gap: 6px 10px;
   align-items: center;
 }
 .filter-row label,
 .filter-type-list label {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 7px;
+  min-height: 20px;
+  overflow-wrap: anywhere;
   color: var(--ink);
   font-size: 11px;
   cursor: pointer;
@@ -4183,7 +4194,7 @@ function observePanel(panel: HTMLElement) {
     border-color 0.16s ease,
     box-shadow 0.16s ease;
 }
-.collection-search:focus-within {
+.collection-search:has(> input:focus) {
   border-color: var(--accent-soft);
   box-shadow: 0 0 0 3px rgba(180, 119, 63, 0.1);
 }

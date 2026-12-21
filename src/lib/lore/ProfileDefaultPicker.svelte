@@ -132,12 +132,13 @@ strong {
 }
 button,
 select {
+  --control-min-height: 30px;
   min-width: 0;
   max-width: 100%;
   background: var(--surface);
   border: 1px solid var(--line-strong);
   border-radius: 7px;
-  min-height: 30px;
+  min-height: var(--control-min-height);
   color: var(--ink);
   font: inherit;
   padding: 4px 8px;

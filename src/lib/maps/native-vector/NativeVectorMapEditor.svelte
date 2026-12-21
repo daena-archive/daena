@@ -6060,6 +6060,7 @@ onMount(() => {
 .detail-grid input[type="number"],
 .detail-grid input[type="text"],
 .detail-grid select {
+  --control-min-height: 30px;
   width: 100%;
   padding: 7px 8px;
   border: 1px solid var(--line, #e4e1d8);
@@ -6157,6 +6158,7 @@ onMount(() => {
 }
 .event-control select,
 .event-control input {
+  --control-min-height: 30px;
   width: 100%;
   padding: 7px 8px;
   border: 1px solid var(--line, #e4e1d8);
@@ -6222,6 +6224,7 @@ onMount(() => {
 }
 .field input,
 .field select {
+  --control-min-height: 32px;
   width: 100%;
   padding: 8px 9px;
   border: 1px solid var(--line, #e4e1d8);
@@ -6366,6 +6369,7 @@ onMount(() => {
 }
 .drawing-bar input,
 .drawing-bar select {
+  --control-min-height: 28px;
   width: 150px;
   padding: 5px 7px;
   font: inherit;

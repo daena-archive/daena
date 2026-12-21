@@ -348,12 +348,13 @@ h4 span {
 }
 button,
 select {
+  --control-min-height: 30px;
   font: inherit;
   color: inherit;
   background: var(--surface);
   border: 1px solid var(--line-strong);
   cursor: pointer;
-  min-height: 30px;
+  min-height: var(--control-min-height);
   border-radius: 7px;
   padding: 5px 8px;
   max-width: 100%;

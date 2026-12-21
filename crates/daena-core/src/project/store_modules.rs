@@ -999,12 +999,16 @@ impl ProjectStore {
             "DELETE FROM module_namespaces WHERE module_id=?1",
             params![plugin_id],
         )?;
+        // The portable checkpoint enumerates module_versions. Keep a version-zero
+        // entry so a rebuild also preserves the explicit opt-out for bundled code.
         transaction.execute(
-            "DELETE FROM module_versions WHERE module_id=?1",
+            "INSERT INTO module_versions(module_id,version) VALUES (?1,0)
+             ON CONFLICT(module_id) DO UPDATE SET version=0",
             params![plugin_id],
         )?;
         transaction.execute(
-            "DELETE FROM module_state WHERE module_id=?1",
+            "INSERT INTO module_state(module_id,enabled) VALUES (?1,0)
+             ON CONFLICT(module_id) DO UPDATE SET enabled=0",
             params![plugin_id],
         )?;
         transaction.execute(

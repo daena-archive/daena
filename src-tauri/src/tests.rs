@@ -2036,7 +2036,15 @@ fn restored_plugin_needs_activation_after_installing_the_missing_version() {
         .unwrap();
     sync_project_usage(project, &mut host).unwrap();
     assert!(!plugin_enabled(project, &host, id).unwrap());
+    assert_eq!(
+        missing_project_plugins(project, &host).unwrap(),
+        [serde_json::json!({"id": id, "version": manifest.version})]
+    );
+    project.set_module_enabled(id.into(), false).unwrap();
+    assert_eq!(missing_project_plugins(project, &host).unwrap().len(), 1);
+    project.set_module_enabled(id.into(), true).unwrap();
     host.install_development_dir(source).unwrap();
+    assert!(missing_project_plugins(project, &host).unwrap().is_empty());
     assert!(!plugin_enabled(project, &host, id).unwrap());
     let project_id = project.info().unwrap().root;
     assert!(host.grants.is_empty(&project_id, id));
@@ -2089,6 +2097,40 @@ fn new_project_defaults_follow_bundled_manifests() {
         drop(core);
         std::fs::remove_dir_all(&root).unwrap();
     }
+}
+
+#[test]
+fn deleting_bundled_plugin_data_keeps_it_disabled_across_rebuild() {
+    let root = std::env::temp_dir().join(format!("daena-disabled-{}", uuid::Uuid::new_v4()));
+    let id = "daena.timeline";
+    for step in 0..3 {
+        if step == 2 {
+            std::fs::remove_dir_all(root.join(".daena")).unwrap();
+        }
+        let core = new_shared_core();
+        let host = bundled_plugin_host(core.clone()).unwrap();
+        let session = current_session(&core).unwrap();
+        let info = open_project_directory(&mut session.core.lock().unwrap(), &host, &root).unwrap();
+        let plugins = Arc::new(Mutex::new(host));
+        tauri::async_runtime::block_on(sync_project_usage_and_wait(core.clone(), plugins.clone()))
+            .unwrap();
+        let service = session.core.lock().unwrap();
+        let project = service.project(trusted_shell()).unwrap();
+        let mut host = plugins.lock().unwrap();
+        if step == 0 {
+            assert!(plugin_enabled(project, &host, id).unwrap());
+            assert!(project.get_module_version(id).unwrap() > 0);
+            host.deactivate_bundled(&info.root, id);
+            project.set_module_enabled(id.into(), false).unwrap();
+            project.delete_plugin_data(id, id).unwrap();
+        }
+        assert!(!plugin_enabled(project, &host, id).unwrap());
+        assert_eq!(project.get_module_version(id).unwrap(), 0);
+        assert!(host.declarations.views(&info.root, id).is_empty());
+        assert!(missing_project_plugins(project, &host).unwrap().is_empty());
+        project.flush_checkpoint("verify disabled state").unwrap();
+    }
+    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]

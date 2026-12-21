@@ -565,6 +565,12 @@ offline. **Installed** searches by name, publisher or ID and filters by
 project state and origin. Included extensions are managed by Daena. A
 profile installation can be enabled independently in each project.
 
+If a project selects an extension that is absent from this profile,
+**Missing extensions** shows its ID and required version. Install from
+a file offline or review a matching compatible release from the saved
+catalog. If another version is installed, the extension row explains
+which version is needed. Neither case changes the project's saved data.
+
 Each extension’s switch controls the current project. Turning it on opens
 a permission review. Shared edits, reading project content and access to
 the extension’s own data appear in separate groups. Each permission can
@@ -575,9 +581,17 @@ signatures, package digests, dependencies, host API range, namespaces,
 services, events and migrations. Failures appear on the extension row.
 **Retry** is available after quarantine. Uninstalling a version preserves
 project data. The separate data deletion action requires a disabled
-extension and its exact ID, creates a backup and leaves code installed.
+extension and its exact ID, creates a backup and leaves code installed
+and disabled, including bundled extensions that normally start enabled.
 Find that backup under **Project → Data & recovery → Extension backups**,
 even if the extension has since been uninstalled.
+
+When removing a version, Daena identifies any other project still using
+it. Open that project and disable the extension first. If a recorded folder
+is missing after a move or deletion, **Forget locations and uninstall**
+removes the listed usage records for that version. Reconnect offline drives
+before deciding. Daena rechecks the locations when you confirm and stops
+if a project has returned or another project now uses the version.
 
 **Discover** uses the [registry catalog](PLUGIN_REGISTRY.md). The desktop
 and file flows share a Daena-owned review that defaults to **Cancel**.

@@ -23,7 +23,7 @@ import {
   Trash2,
 } from "@lucide/svelte";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import type { PluginAdminEntry, PluginCatalogEntry } from "$lib/project/types";
+import type { MissingProjectPlugin, PluginAdminEntry, PluginCatalogEntry } from "$lib/project/types";
 import ExtensionPermissions from "./ExtensionPermissions.svelte";
 import { installedAtLabel } from "./labels";
 import {
@@ -37,6 +37,7 @@ import {
 
 let {
   adminPlugins,
+  missingPlugins,
   adminBusy,
   pluginActionId,
   installing,
@@ -49,6 +50,7 @@ let {
   actions,
 }: {
   adminPlugins: PluginAdminEntry[] | null;
+  missingPlugins: MissingProjectPlugin[];
   adminBusy: boolean;
   pluginActionId: string | null;
   installing: boolean;
@@ -147,6 +149,39 @@ async function openLink(url: string) {
     {/if}
   </div>
   {#if section === "Installed"}
+    {#if adminPlugins && missingPlugins.length}
+      <section class="missing" aria-label="Missing extensions">
+        <h3>Missing extensions</h3>
+        <p>This project uses versions that aren’t installed in your profile. Your project data is preserved.</p>
+        {#each missingPlugins as missing (missing.id)}
+          {@const listing = registryCatalog.find((entry) => entry.id === missing.id)}
+          {@const name = listing?.name || missing.id}
+          <div class="row">
+            <div class="copy">
+              <strong>{name} · v{missing.version}</strong>
+              {#if listing?.name}<p>{missing.id}</p>{/if}
+            </div>
+            <div class="actions">
+              {#if listing && listing.version === missing.version && listing.compatible !== false}
+                <button
+                  class="primary"
+                  aria-label={`Review ${name} ${missing.version} from Discover`}
+                  disabled={busy || registryBusy}
+                  onclick={() => actions.installFromCatalog(listing)}>
+                  <ShieldCheck size={15} aria-hidden="true" /> Review v{missing.version}
+                </button>
+              {/if}
+              <button
+                aria-label={`Install ${name} ${missing.version} from file`}
+                disabled={busy}
+                onclick={actions.installFromPicker}>
+                <FileUp size={15} aria-hidden="true" /> Install from file
+              </button>
+            </div>
+          </div>
+        {/each}
+      </section>
+    {/if}
     <p>Extensions are installed for your profile. Turn them on or off for this project.</p>
     <div class="filters">
       <label class="search">
@@ -328,7 +363,10 @@ async function openLink(url: string) {
               {/each}
               <div class="removal">
                 <h4>Project data</h4>
-                <p>Deleting this extension’s data keeps the extension installed. Find the backup in Data &amp; recovery → Extension backups.</p>
+                <p>
+                  Deleting data leaves the extension installed and disabled. Find the backup in Data &amp; recovery →
+                  Extension backups.
+                </p>
                 {#if plugin.enabled}<p>Disable the extension before deleting its data.</p>
                 {:else}
                   <button
@@ -593,6 +631,18 @@ button[aria-disabled="true"] {
   background: var(--accent-bg);
   color: var(--ink);
   font-size: 12px;
+}
+.missing {
+  margin-bottom: 16px;
+  padding: 14px 16px;
+  background: var(--surface-subtle);
+  border: 1px solid var(--line-strong);
+  border-radius: 12px;
+}
+.missing .row {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
 }
 .filters {
   display: grid;

@@ -21,6 +21,7 @@ import {
   type ProjectInfo,
   type GitStatus,
   type PluginAdminEntry,
+  type MissingProjectPlugin,
   type PluginCatalogEntry,
   type PluginPackageReview,
   type PluginUpgradePlan,
@@ -713,6 +714,7 @@ let aiIndexMessageTimer: number | null = null;
 let aiStatusRequest = 0;
 let providerGeneration = 0;
 let adminPlugins = $state<PluginAdminEntry[] | null>(null);
+let missingPlugins = $state<MissingProjectPlugin[]>([]);
 let adminBusy = $state(false);
 let pluginActionId = $state<string | null>(null);
 let installing = $state(false);
@@ -732,6 +734,7 @@ let confirmAction = $state<{
   message: string;
   confirmLabel: string;
   run: (granted: string[]) => Promise<void>;
+  missingProjects?: string[];
   capabilities?: string[];
   selectedCapabilities?: string[];
 } | null>(null);
@@ -4748,6 +4751,7 @@ async function refreshAdmin() {
   try {
     const view = await project.adminView();
     adminPlugins = view.plugins;
+    missingPlugins = view.missing;
     themePacks = collectInstalledThemePacks(view.plugins);
     applyCurrentAppearance();
     try {
@@ -5211,17 +5215,27 @@ async function confirmRollback(plugin: PluginAdminEntry, version: string) {
   );
 }
 async function confirmUninstall(plugin: PluginAdminEntry, version: string) {
-  askConfirm(
-    `Uninstall ${plugin.name} ${version}?`,
-    `This removes the code from your profile. Project data and other versions are kept. Projects that use this version may need it reinstalled.`,
-    "Uninstall",
-    async () => {
-      await project.uninstallPluginCode(plugin.id, version);
-      await refreshAdmin();
-      modules = await project.listModuleManifests();
-      extensionNotice = { message: `Uninstalled ${plugin.name} ${version}.` };
-    },
-  );
+  pluginActionId = plugin.id;
+  try {
+    const missingProjects = await project.reviewUninstall(plugin.id, version);
+    extensionDialogError = "";
+    confirmAction = {
+      title: `Uninstall ${plugin.name} ${version}?`,
+      message: "This removes the code from your profile. Project data and other versions are kept.",
+      missingProjects,
+      confirmLabel: missingProjects.length ? "Forget locations and uninstall" : "Uninstall",
+      run: async () => {
+        await project.uninstallPluginCode(plugin.id, version, missingProjects);
+        await refreshAdmin();
+        modules = await project.listModuleManifests();
+        extensionNotice = { message: `Uninstalled ${plugin.name} ${version}.` };
+      },
+    };
+  } catch (cause) {
+    extensionNotice = { message: friendlyError(cause), error: true };
+  } finally {
+    pluginActionId = null;
+  }
 }
 async function retryPlugin(plugin: PluginAdminEntry) {
   pluginActionId = plugin.id;
@@ -5339,6 +5353,7 @@ function resetProjectSessionState() {
   projectStatusEpoch += 1;
   modules = [];
   adminPlugins = null;
+  missingPlugins = [];
   loc.hostView = null;
   loc.sandboxView = null;
   gitStatus = null;
@@ -6667,7 +6682,17 @@ function panelId(group: ShellTabGroup) {
         busy={confirmBusy}
         error={extensionDialogError}
         confirmLabel={confirmAction.confirmLabel}
-        danger={confirmAction.confirmLabel === "Uninstall"}>
+        danger={!!confirmAction.missingProjects}>
+        {#if confirmAction.missingProjects?.length}
+          <h3>Missing project locations</h3>
+          <p>
+            These projects used this version. If a drive is disconnected, cancel and reconnect it first. If you moved
+            or deleted the projects, you can forget these locations. You may need to reinstall this version later.
+          </p>
+          <ul>
+            {#each confirmAction.missingProjects as path}<li><code>{path}</code></li>{/each}
+          </ul>
+        {/if}
         {#if confirmAction.capabilities}
           <ExtensionPermissions
             capabilities={confirmAction.capabilities}
@@ -6752,6 +6777,7 @@ function panelId(group: ShellTabGroup) {
             {aiIndexBusy}
             {aiIndexMessage}
             {adminPlugins}
+            {missingPlugins}
             {adminBusy}
             {pluginActionId}
             {installing}

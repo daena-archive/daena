@@ -473,6 +473,25 @@ allowed enablement. With 1.1.0 enabled first, installing 1.2.0 kept 1.1.0
 active and offered an update for review. Both orders preserved the issue
 and its links. Repeat on Windows and Linux.
 
+**Project moves and missing packages.** Offline macOS checks covered the
+[extension management rules](../plugins/PLUGIN_PLATFORM.md#12-user-experience-and-administration).
+Repeat these checks on Windows and Linux.
+
+- **Uninstall after a move (P1).** Renaming the project and disabling
+  Tracker allowed removal of 1.1.0 after confirming the missing location.
+  Cancel kept the package and its usage record. Restoring the folder
+  during confirmation blocked removal, as did a closed project still
+  using 1.1.0. Removing 1.1.0 kept 1.2.0 and the saved issue.
+- **Bundled extension deletion (P1).** After deleting Timeline data,
+  Timeline stayed disabled immediately, after restart and in a portable
+  copy rebuilt without `.daena/`. Its migrations did not run again.
+- **Missing extensions (P2).** With no Tracker package installed, the
+  project showed its ID and required version. A saved 1.2.0 listing
+  offered no substitute for 1.1.0. An exact 1.1.0 listing offered review.
+  Cancelling local review returned focus to the file action. Installing
+  the signed file cleared the notice. After read access was granted,
+  Tracker displayed the original note and relationship.
+
 ### E8 automated coverage
 
 The API and host suites replay the checked-in manifest, RPC and archive

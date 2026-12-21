@@ -2244,15 +2244,58 @@ impl PluginHost {
         Ok(plan)
     }
 
+    /// Only absent locations can be forgotten. Closed projects, inaccessible
+    /// paths and running extensions still protect their installed version.
+    pub fn review_uninstall(
+        &self,
+        plugin_id: &str,
+        version: &str,
+    ) -> Result<Vec<String>, HostError> {
+        let mut missing = Vec::new();
+        for ((root, id), selected) in &self.project_usage {
+            if id != plugin_id || selected != version {
+                continue;
+            }
+            let path = Path::new(root);
+            if path.is_absolute()
+                && self.lifecycle.state(root, id).state != LifecycleState::Active
+                && matches!(fs::symlink_metadata(path), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+            {
+                missing.push(root.clone());
+            } else {
+                return Err(HostError(format!(
+                    "Cannot uninstall v{version}. Open the project at {root} and disable this extension first."
+                )));
+            }
+        }
+        Ok(missing)
+    }
+
     pub fn uninstall_code(&mut self, plugin_id: &str, version: &str) -> Result<(), HostError> {
-        if self.project_uses_version(plugin_id, version) {
+        self.uninstall_reviewed_code(plugin_id, version, &[])
+    }
+
+    pub fn uninstall_reviewed_code(
+        &mut self,
+        plugin_id: &str,
+        version: &str,
+        missing_projects: &[String],
+    ) -> Result<(), HostError> {
+        // A drive may have reconnected or another project started using this
+        // version while the confirmation was open.
+        if self.review_uninstall(plugin_id, version)? != missing_projects {
             return Err(HostError(
-                "cannot uninstall code while that version is selected in a project".into(),
+                "Project locations changed. Review the uninstall again.".into(),
             ));
         }
         self.packages
             .remove_version(plugin_id, version)
             .map_err(|e| HostError(e.to_string()))?;
+        for root in missing_projects {
+            let key = (root.clone(), plugin_id.to_owned());
+            self.project_usage.remove(&key);
+            self.project_versions.remove(&key);
+        }
         if let Some(active) = self.packages.active_candidate(plugin_id).cloned() {
             let manifest = parse_manifest(
                 &fs::read_to_string(active.root.join("manifest.json")).map_err(io_error)?,

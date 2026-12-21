@@ -1069,8 +1069,13 @@ export interface PluginAdminEntry extends ProjectModuleManifest {
   dependencyState: DependencyState;
   distribution: PluginDistribution;
 }
+export interface MissingProjectPlugin {
+  id: string;
+  version: string;
+}
 export interface PluginAdminView {
   plugins: PluginAdminEntry[];
+  missing: MissingProjectPlugin[];
 }
 export interface RecentProjectSetting {
   name: string;

@@ -11,6 +11,7 @@ import {
   type ProjectInfo,
   type GitStatus,
   type PluginAdminEntry,
+  type MissingProjectPlugin,
   type PluginCatalogEntry,
   type AiSettings,
   type ConnectionActions,
@@ -188,6 +189,7 @@ interface Props {
   aiIndexBusy: boolean;
   aiIndexMessage: string;
   adminPlugins: PluginAdminEntry[] | null;
+  missingPlugins: MissingProjectPlugin[];
   adminBusy: boolean;
   pluginActionId: string | null;
   installing: boolean;
@@ -430,6 +432,7 @@ let {
   aiIndexBusy,
   aiIndexMessage,
   adminPlugins,
+  missingPlugins,
   adminBusy,
   pluginActionId,
   installing,
@@ -807,6 +810,7 @@ function observePanel(panel: HTMLElement) {
       {#snippet extensions()}
         <ExtensionsPanel
           {adminPlugins}
+          {missingPlugins}
           {adminBusy}
           {pluginActionId}
           {installing}

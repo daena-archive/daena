@@ -255,15 +255,34 @@ pub(super) async fn plugin_rollback(
 }
 
 #[tauri::command]
+pub(super) async fn plugin_review_uninstall(
+    plugins: tauri::State<'_, SharedPluginHost>,
+    plugin_id: String,
+    version: String,
+) -> Result<Vec<String>, String> {
+    let plugins = plugins.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        plugins
+            .lock()
+            .map_err(|_| "plugin host lock poisoned".to_string())?
+            .review_uninstall(&plugin_id, &version)
+            .map_err(|error| error.to_string())
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
 pub(super) async fn plugin_uninstall_code(
     state: tauri::State<'_, SharedCore>,
     plugins: tauri::State<'_, SharedPluginHost>,
     plugin_id: String,
     version: String,
+    missing_projects: Vec<String>,
 ) -> Result<(), String> {
     let plugins = plugins.inner().clone();
     with_core(state, move |core| {
-        let mut detached_project: Option<(String, String)> = None;
+        let mut detached = false;
         if core.info().is_some() {
             let project = core.project(trusted_shell())?;
             if project.module_package_version(&plugin_id)?.as_deref() == Some(version.as_str()) {
@@ -285,27 +304,19 @@ pub(super) async fn plugin_uninstall_code(
                     let _ = project.set_module_package_version(&plugin_id, Some(&version));
                     return Err(CoreError::Conflict(error.to_string()));
                 }
-                detached_project = Some((project_id, version.clone()));
+                detached = true;
             }
         }
         let uninstall_result = plugins
             .lock()
             .map_err(|_| CoreError::Conflict("plugin host lock poisoned".into()))?
-            .uninstall_code(&plugin_id, &version)
+            .uninstall_reviewed_code(&plugin_id, &version, &missing_projects)
             .map_err(|error| CoreError::Validation(error.to_string()));
         if let Err(error) = uninstall_result {
-            if let Some((project_id, selected_version)) = detached_project {
+            if detached {
+                // A disabled selection is portable project state, not active usage.
                 let project = core.project(trusted_shell())?;
-                let _ = project.set_module_package_version(&plugin_id, Some(&selected_version));
-                let restore_result = plugins
-                    .lock()
-                    .map_err(|_| CoreError::Conflict("plugin host lock poisoned".into()))?
-                    .select_project_version(&project_id, &plugin_id, &selected_version);
-                if let Err(restore_error) = restore_result {
-                    return Err(CoreError::Conflict(format!(
-                        "{error}; failed to restore project plugin selection: {restore_error}"
-                    )));
-                }
+                project.set_module_package_version(&plugin_id, Some(&version))?;
             }
             return Err(error);
         }
@@ -353,6 +364,23 @@ pub(super) async fn plugin_delete_data(
         Ok(backup)
     })
     .await
+}
+
+// A portable selection alone cannot supply a manifest or an activation target.
+// Report these separately from installed packages and bundled modules.
+pub(super) fn missing_project_plugins(
+    project: &ProjectStore,
+    host: &PluginHost,
+) -> Result<Vec<serde_json::Value>, CoreError> {
+    Ok(project
+        .module_states()?
+        .into_iter()
+        .filter(|state| host.catalog.get(&state.module_id).is_none())
+        .filter_map(|state| {
+            let version = state.package_version?;
+            Some(serde_json::json!({ "id": state.module_id, "version": version }))
+        })
+        .collect())
 }
 
 #[tauri::command]
@@ -519,7 +547,11 @@ pub(super) async fn plugin_admin_view(
             );
             plugins_view.push(view);
         }
-        Ok(serde_json::json!({ "plugins": plugins_view }))
+        let missing = project
+            .map(|project| missing_project_plugins(project, &host))
+            .transpose()?
+            .unwrap_or_default();
+        Ok(serde_json::json!({ "plugins": plugins_view, "missing": missing }))
     })
     .await
 }

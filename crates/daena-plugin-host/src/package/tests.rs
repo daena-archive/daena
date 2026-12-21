@@ -397,6 +397,65 @@ fn rollback_keeps_compatible_data_and_drops_new_grants() {
 }
 
 #[test]
+fn uninstall_rechecks_missing_projects_and_only_forgets_the_reviewed_version() {
+    let dir = tempdir().unwrap();
+    let packages = dir.path().join("installed");
+    let state = dir.path().join("plugin-state.json");
+    let id = "com.example.test";
+    let version = "1.0.0";
+    let path = dir.path().join("test.daenaplugin");
+    archive(&path, &manifest(version), &[("dist/index.html", b"ok")]);
+    let load = || {
+        let mut host = crate::PluginHost::new();
+        host.load_installed_packages(
+            &packages,
+            &state,
+            ArchiveLimits::default(),
+            VerificationPolicy::with_unsigned_consent(),
+        )
+        .unwrap();
+        host
+    };
+    let mut host = load();
+    host.install_package(
+        path,
+        &packages,
+        ArchiveLimits::default(),
+        VerificationPolicy::with_unsigned_consent(),
+    )
+    .unwrap();
+    let old = dir.path().join("original");
+    let moved = dir.path().join("renamed");
+    let root = old.to_str().unwrap();
+    fs::create_dir(&old).unwrap();
+    host.record_project_usage(root, id, version).unwrap();
+    host.record_project_usage(root, "another.plugin", version)
+        .unwrap();
+    fs::rename(&old, &moved).unwrap();
+    let mut host = load();
+    let review = host.review_uninstall(id, version).unwrap();
+    assert_eq!(review, [root]);
+    assert!(host.uninstall_code(id, version).is_err());
+    assert!(load().project_uses_version(id, version));
+    // A second project or a reconnected location must still block removal.
+    let current = moved.to_str().unwrap();
+    host.record_project_usage(current, id, version).unwrap();
+    assert!(host.uninstall_reviewed_code(id, version, &review).is_err());
+    host.clear_project_usage(current, id).unwrap();
+    fs::create_dir(&old).unwrap();
+    assert!(host.uninstall_reviewed_code(id, version, &review).is_err());
+    fs::remove_dir(&old).unwrap();
+    host.lifecycle.force_active(root, id);
+    assert!(host.uninstall_reviewed_code(id, version, &review).is_err());
+    let mut host = load();
+    host.uninstall_reviewed_code(id, version, &review).unwrap();
+    let host = load();
+    assert!(host.packages.get(id, version).is_none());
+    assert!(!host.project_uses_version(id, version));
+    assert!(host.project_uses_version("another.plugin", version));
+}
+
+#[test]
 fn installs_atomically_and_retains_versions() {
     let dir = tempdir().unwrap();
     let mut catalog = PackageCatalog::default();

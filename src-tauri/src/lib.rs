@@ -823,6 +823,7 @@ pub fn run() {
             plugin_upgrade,
             plugin_upgrade_plan,
             plugin_rollback,
+            plugin_review_uninstall,
             plugin_uninstall_code,
             plugin_delete_data,
             plugin_admin_view,

@@ -848,8 +848,10 @@ export const project = {
   pluginUpgradePlan: (pluginId: string, version: string) =>
     invoke<PluginUpgradePlan>("plugin_upgrade_plan", { pluginId, version }),
   rollbackPlugin: (pluginId: string, version: string) => invoke<void>("plugin_rollback", { pluginId, version }),
-  uninstallPluginCode: (pluginId: string, version: string) =>
-    invoke<void>("plugin_uninstall_code", { pluginId, version }),
+  reviewUninstall: (pluginId: string, version: string) =>
+    invoke<string[]>("plugin_review_uninstall", { pluginId, version }),
+  uninstallPluginCode: (pluginId: string, version: string, missingProjects: string[]) =>
+    invoke<void>("plugin_uninstall_code", { pluginId, version, missingProjects }),
   deletePluginData: (pluginId: string, confirmation: string) =>
     invoke<string>("plugin_delete_data", { pluginId, confirmation }),
   retryPlugin: (pluginId: string) => invoke<void>("plugin_retry", { pluginId }),

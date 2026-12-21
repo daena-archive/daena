@@ -38,6 +38,7 @@ let {
   registryBusy,
   registryError,
   catalogSource,
+  catalogSavedAt,
   actions,
 }: {
   adminPlugins: PluginAdminEntry[] | null;
@@ -48,6 +49,7 @@ let {
   registryCatalog: PluginCatalogEntry[];
   registryBusy: boolean;
   registryError: string;
+  catalogSavedAt: number | null;
   catalogSource: "none" | "saved" | "fresh";
   actions: ExtensionActions;
 } = $props();
@@ -350,6 +352,9 @@ async function openLink(url: string) {
         </p>
       {:else if catalogSource === "saved"}<p>Showing the saved catalog. Refresh to check for changes.</p>
       {:else if catalogSource === "none" && !adminBusy}<p>Refresh the catalog to browse extensions from GitHub.</p>{/if}
+      {#if catalogSavedAt && !registryBusy}
+        <p>Catalog saved {installedAtLabel(catalogSavedAt)}</p>
+      {/if}
       {#if !entries.length && catalogSource !== "none" && !registryBusy}<p>
           No community extensions are listed yet.
         </p>{/if}
@@ -381,8 +386,13 @@ async function openLink(url: string) {
                 ? "Compatibility checked during review"
                 : entry.compatible
                   ? "Compatible"
-                  : "Incompatible"}
+                  : `Requires host API ${entry.hostApi ?? "unknown"}`}
             </p>
+            {#if entry.downloadsAsOf}
+              <p>Downloads counted {installedAtLabel(entry.downloadsAsOf)}</p>
+            {:else if entry.observedAt}
+              <p>Release last seen {installedAtLabel(entry.observedAt)}</p>
+            {/if}
           </div>
           {#if present}<strong>Installed · {entry.version}</strong>
           {:else if entry.compatible !== false}
@@ -397,6 +407,12 @@ async function openLink(url: string) {
         {#if installed && !present}<p>
             Installed versions · {installed.installedVersions.map((v) => v.version).join(", ")}
           </p>{/if}
+        {#if entry.releaseNotes}
+          <details>
+            <summary>Release notes for {entry.version}</summary>
+            <p class="notes">{entry.releaseNotes}</p>
+          </details>
+        {/if}
         {#if links}
           <div class="line">
             <button

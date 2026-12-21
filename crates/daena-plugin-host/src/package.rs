@@ -18,7 +18,10 @@ use zip::ZipArchive;
 mod registry;
 mod trust;
 
-pub use registry::{advertised_digest_matches, CatalogPlugin, DiscoveryCatalog, MAX_CATALOG_BYTES};
+pub use registry::{
+    advertised_digest_matches, CatalogMetadata, CatalogPlugin, DiscoveryCatalog, MAX_CATALOG_BYTES,
+    MAX_METADATA_BYTES, METADATA_FILE,
+};
 pub use trust::{
     review_manifest, review_package, PackageReview, PublisherIdentity, PublisherKey,
     RevocationList, RevokedKey, RevokedPackage, TrustSnapshot, TrustStatus, CATALOG_FILE,

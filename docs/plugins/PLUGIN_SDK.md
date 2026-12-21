@@ -644,14 +644,17 @@ For publication, use a separate publisher signing key kept offline. Put
 only the printed verifying key and `keyId`
 in a `publishers/<id>/publisher.json` PR against the identity index (see
 [`PLUGIN_REGISTRY.md`](./PLUGIN_REGISTRY.md)). Then attach the signed
-`.daenaplugin` to a GitHub Release on `sourceRepo`.
+`.daenaplugin` to a stable GitHub Release on the registered `sourceRepo`.
+For version `0.1.0` use a matching tag such as `v0.1.0`. See the
+[release rules](PLUGIN_REGISTRY.md#3-releases-stay-on-the-publisher-repo).
 
 To install it in Daena Archive:
 
 1. Open **Project → Extensions**.
 2. Select **Install from file** and choose the `.daenaplugin` file.
-   This works offline. **Discover → Refresh catalog** can return an empty
-   list. Registering a publisher alone does not list a release.
+   This works offline. For a published listing, choose **Discover →
+   Refresh catalog** and **Review** beside the version. A publisher
+   registration alone does not list an extension.
 3. Check the publisher, signing key status and requested access. Expand
    **Package identity and digest** to compare the package with the release.
    Cancel once and reopen the file. Only continue if you trust its source.

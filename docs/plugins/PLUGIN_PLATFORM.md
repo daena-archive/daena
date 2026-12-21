@@ -298,7 +298,9 @@ The installer performs these steps before any code executes:
    links, device files, and case-colliding paths.
 4. Validate the manifest and all referenced files and schemas.
 5. Calculate and record the package digest.
-6. Verify a signature when present and display publisher trust status.
+6. Verify the signature and display publisher trust status. Catalog
+   downloads require a registered key and a matching package digest, ID,
+   publisher and version. Only local files can be unsigned.
 7. Check compatibility with the host API.
 8. Show the verified identity, trust status, package contents and requested
    access in the [installation review](#12-user-experience-and-administration).

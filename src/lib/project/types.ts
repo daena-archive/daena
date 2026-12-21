@@ -989,10 +989,13 @@ export interface PluginCatalogEntry {
   version: string;
   digest?: string | null;
   artifactUrl: string;
-  // Optional discovery metadata. The v1 catalog supplies none of these.
+  // Joined by ID, version and digest from the optional companion document.
+  hostApi?: string;
+  observedAt?: number;
+  downloadsAsOf?: number;
   downloads?: number | null;
   compatible?: boolean | null;
-  releaseNotes?: string;
+  releaseNotes?: string | null;
 }
 export interface PluginDiscoveryCatalog {
   schemaVersion: number;
@@ -1001,6 +1004,7 @@ export interface PluginDiscoveryCatalog {
 export interface PluginRegistryView {
   catalog: PluginDiscoveryCatalog;
   trustLoaded: boolean;
+  savedAt?: number | null;
   cached?: boolean;
   error: string | null;
   ok?: boolean;

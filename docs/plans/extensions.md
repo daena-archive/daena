@@ -4,7 +4,8 @@ The goal is for an independent developer to publish a useful extension and
 for a writer to discover it, understand its access, use it across editing
 sessions and remove it without losing work. E1 has macOS results and open
 checks. E2 has local tooling and desktop evidence. E3 has a desktop
-implementation with fixture-based discovery checks. E4–E5 remain proposed.
+implementation with fixture-based discovery checks. E4 has local registry and
+desktop checks. Live publication remains open. E5 follows that rollout.
 
 The [platform contract](../plugins/PLUGIN_PLATFORM.md), [SDK guide](../plugins/PLUGIN_SDK.md),
 [registry design](../plugins/PLUGIN_REGISTRY.md) and
@@ -235,11 +236,10 @@ frontend tests, type checks and `rtk deno task build`.
 ## E4 — Publish a useful GitHub registry
 
 The [registry repository](https://github.com/daena-archive/plugin-registry)
-already publishes [trust.json](https://daena-archive.github.io/plugin-registry/trust.json)
-and [catalog.json](https://daena-archive.github.io/plugin-registry/catalog.json).
-The existing compiler emits an empty plugin list even with a registered
-publisher. An empty catalog remains valid. See the
-[registry operations checklist](plugin-registry.md).
+contains the collector and Pages workflows. The [registry contract](../plugins/PLUGIN_REGISTRY.md)
+defines registration, release tags, signed downloads, snapshots and ranking.
+The [operations checklist](plugin-registry.md) covers live publication.
+An empty catalog remains valid when no release qualifies.
 
 1. **Registration.** Review a PR for each new extension, publisher or change
    of ownership details. Verify repository control, publisher keys and unique
@@ -263,7 +263,7 @@ publisher. An empty catalog remains valid. See the
 
 ### Ranking community extensions
 
-Use **Most downloaded** as the proposed default in Discover. GitHub exposes
+Discover defaults to **Most downloaded**. GitHub exposes
 [`download_count` for each release asset](https://docs.github.com/en/rest/releases/assets#get-a-release-asset).
 It records downloads, including retries, updates and automated downloads.
 A user can cancel after download or install a local copy without downloading
@@ -289,6 +289,25 @@ multiple versions, repeated refreshes, pagination, equal counts, missing
 counts, rate limits, revocation and an empty registry. Verify a known total
 and order, old-client compatibility, cached browsing and a real signed
 release through the desktop review flow.
+
+### Verification and remaining rollout
+
+Local fixtures exercise both registration formats, shared repositories,
+pagination, updates to cumulative counts, ties, missing data, rate limits,
+revocations and an empty index. A strict v1 reader accepted the generated
+catalog. A failed catalog refresh preserved the saved timestamp and listings
+while applying the new trust snapshot.
+
+In an isolated macOS desktop build, simulated GitHub responses supplied
+real CLI-signed archives. Discover ranked Continuity Tracker first with
+23 fixture downloads (8 + 15), then Crossing Notes with 4. Release notes
+opened, the registered-key warning appeared for Crossing Notes and
+cancellation discarded the temporary download.
+
+**Still open.** Verify the deployed workflows and the three Pages files.
+Repeat browsing, review and updates with a live signed GitHub Release.
+Keep the reference extension’s public registration and two-project install
+in E5. A simulated release cannot verify repository control or Pages delivery.
 
 ## E5 — Prove the complete publishing and installation flow
 

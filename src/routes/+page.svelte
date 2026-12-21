@@ -713,6 +713,7 @@ let installReview = $state<{ path: string; review: PluginPackageReview; download
 let extensionNotice = $state<{ message: string; error?: boolean } | null>(null);
 let extensionTrigger = $state.raw<HTMLButtonElement | null>(null);
 let extensionDialogError = $state("");
+let catalogSavedAt = $state<number | null>(null);
 let catalogSource = $state<"none" | "saved" | "fresh">("none");
 let registryCatalog = $state<PluginCatalogEntry[]>([]);
 let registryBusy = $state(false);
@@ -4719,10 +4720,12 @@ async function refreshAdmin() {
     try {
       const registry = await project.pluginRegistryCatalog();
       registryCatalog = registry.catalog?.plugins ?? [];
+      catalogSavedAt = registry.savedAt ?? null;
       catalogSource = registry.cached ? "saved" : "none";
       registryError = registry.error ?? "";
     } catch (cause) {
       registryCatalog = [];
+      catalogSavedAt = null;
       catalogSource = "none";
       registryError = friendlyError(cause);
     }
@@ -5042,6 +5045,7 @@ async function refreshPluginRegistry() {
   try {
     const view = await project.refreshPluginRegistry();
     registryCatalog = view.catalog.plugins;
+    catalogSavedAt = view.savedAt ?? null;
     catalogSource = view.error ? (view.cached ? "saved" : "none") : "fresh";
     registryError = view.error ?? "";
   } catch (cause) {
@@ -6720,6 +6724,7 @@ function panelId(group: ShellTabGroup) {
             {installing}
             {extensionNotice}
             {catalogSource}
+            {catalogSavedAt}
             {registryCatalog}
             {registryBusy}
             {registryError}

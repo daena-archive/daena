@@ -913,6 +913,70 @@ fn advertised_catalog_digest_is_fetch_integrity_only() {
 }
 
 #[test]
+fn catalog_review_requires_current_pins_and_exact_listing() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    let key = signing_key(12);
+    let path = root.join("plugin.daenaplugin");
+    signed_archive(
+        &path,
+        "1.0.0",
+        &[("dist/index.html", b"ok")],
+        &key,
+        Some("test"),
+    );
+    let bytes = fs::read(&path).unwrap();
+    let mut policy = pinned_policy(&key, "test");
+    let verified = verify_archive_bytes(&bytes, ArchiveLimits::default(), &policy).unwrap();
+    let listing = CatalogPlugin {
+        id: verified.manifest.id.clone(),
+        publisher: verified.manifest.publisher.clone(),
+        name: "Catalog display name".into(),
+        version: verified.manifest.version.clone(),
+        artifact_url: "https://github.com/example/demo/releases/download/v1.0.0/demo.daenaplugin"
+            .into(),
+        digest: Some(verified.digest.clone()),
+    };
+    assert!(listing.review_download(root, &bytes).is_err());
+    let snapshot = root.join(TRUST_SNAPSHOT_FILE);
+    policy.trust.store(&snapshot).unwrap();
+    let review = listing.review_download(root, &bytes).unwrap();
+    assert_eq!(review.name, verified.manifest.name);
+    assert_eq!(review.trust_status, TrustStatus::TrustedPublisher);
+    for other in [
+        CatalogPlugin {
+            id: "com.example.other".into(),
+            ..listing.clone()
+        },
+        CatalogPlugin {
+            publisher: "com.other".into(),
+            ..listing.clone()
+        },
+        CatalogPlugin {
+            version: "1.0.1".into(),
+            ..listing.clone()
+        },
+        CatalogPlugin {
+            digest: None,
+            ..listing.clone()
+        },
+        CatalogPlugin {
+            digest: Some("a".repeat(64)),
+            ..listing.clone()
+        },
+    ] {
+        assert!(other.review_download(root, &bytes).is_err());
+    }
+    policy.trust.revocations.digests.push(verified.digest);
+    policy.trust.store(&snapshot).unwrap();
+    assert!(listing
+        .review_download(root, &bytes)
+        .unwrap_err()
+        .0
+        .contains("revoked"));
+}
+
+#[test]
 fn trust_snapshot_store_is_atomic_and_revokes_after_refresh() {
     let dir = tempdir().unwrap();
     let key = signing_key(11);

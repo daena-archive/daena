@@ -192,6 +192,7 @@ interface Props {
   pluginActionId: string | null;
   installing: boolean;
   extensionNotice: { message: string; error?: boolean } | null;
+  catalogSavedAt: number | null;
   catalogSource: "none" | "saved" | "fresh";
   registryCatalog: PluginCatalogEntry[];
   registryBusy: boolean;
@@ -432,6 +433,7 @@ let {
   installing,
   extensionNotice,
   catalogSource,
+  catalogSavedAt,
   registryCatalog,
   registryBusy,
   registryError,
@@ -808,6 +810,7 @@ function observePanel(panel: HTMLElement) {
           {registryBusy}
           {registryError}
           {catalogSource}
+          {catalogSavedAt}
           actions={extensionActions} />
       {/snippet}
       {#snippet fields()}

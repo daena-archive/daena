@@ -1,24 +1,26 @@
 # Snapshots and remote backup
 
-**B0–B2 are complete. B3–B7 have not started.** The goal is for one author to
-inspect an older project, recover it after losing a device and safely
-continue work on another device. Collaboration is deferred.
+**B0–B2 are complete.** Authors can browse local history, connect an
+existing Git repository and back up committed snapshots manually or
+automatically. [B3](#b3--recover-on-a-new-device) is next. It must show
+that one author can recover a usable project on a new device from the
+remote alone. B2 confirms which snapshot reached the remote branch.
 
-The [Git contract](../git/GIT_INTEGRATION.md) describes local history and the available
-backup controls. [ADR 0010](../adr/0010-snapshot-backup.md) sets the consent and
-isolation boundaries. The sequence below is a delivery plan. Labels and
-implementation choices are proposals until verified against the desktop app.
+| Phase | Status | Author outcome | Depends on |
+| --- | --- | --- | --- |
+| [B0](#b0--local-snapshot-experience) | Complete | Review selected changes, search history and open a snapshot read-only | Existing Snapshots |
+| [B1](#b1--connect-a-backup-destination) | Complete | Connect a repository and check its push address and branch | B0 |
+| [B2](#b2--back-up-snapshots) | Complete | Verify a manual backup or opt into uploads with offline retry | B1 |
+| [B3](#b3--recover-on-a-new-device) | Next | Recover a usable project from the remote alone | B1, B2 and the B0 reader |
+| [B4](#b4--bring-updates-to-another-device) | Planned | Pull manually or opt into safe updates | B3 and verified rollback |
+| [B5](#b5--reconcile-offline-work) | Planned | Reconcile unsnapshotted edits and divergent histories inside Daena | B4 |
+| [B6](#b6--resolve-structured-changes) | Planned | Resolve complex project data with domain-specific controls | B5 and stable format rules |
+| [B7](#b7--collaboration) | Deferred | Collaboration requires a separate product decision | No backup phase depends on B7 |
 
-| Phase | Author outcome | Depends on |
-| --- | --- | --- |
-| [B0](#b0--local-snapshot-experience) | Create, find, compare and explore a snapshot locally | Existing Snapshots |
-| [B1](#b1--connect-a-backup-destination) | Connect a repository and check what would be sent | B0 |
-| [B2](#b2--back-up-snapshots) | Push manually or opt into backup after a snapshot | B1 |
-| [B3](#b3--recover-on-a-new-device) | Recover a usable project from the remote alone | B1, B2 and the B0 reader |
-| [B4](#b4--bring-updates-to-another-device) | Pull manually or opt into safe updates | B3 and verified rollback |
-| [B5](#b5--reconcile-offline-work) | Reconcile unsnapshotted edits and divergent histories inside Daena | B4 |
-| [B6](#b6--resolve-structured-changes) | Resolve complex project data with domain-specific controls | B5 and stable format rules |
-| [B7](#b7--collaboration) | Deferred to a separate product decision | No backup phase depends on B7 |
+The [Git contract](../git/GIT_INTEGRATION.md#what-snapshots-supports-today)
+describes current controls. [ADR 0010](../adr/0010-snapshot-backup.md)
+sets the consent and isolation boundaries. Retain B0–B2 scenarios as
+regression checks. B3–B7 describe future work and proposed interfaces.
 
 ## Delivery boundaries
 
@@ -37,8 +39,9 @@ delay, reject or interrupt transfers.
 
 ## B0 — Local snapshot experience
 
-Start with the current **Project Center → Snapshots** and the status center.
-This phase must work offline with no remote. Keep the existing recovery and
+Local history works offline without a remote. From **Project Status**,
+choose **Open Snapshots** to reach **Project Center → Snapshots**.
+Keep the existing recovery and
 [conflict flows](../git/GIT_INTEGRATION.md#45-resolving-conflicts) reachable.
 
 The [Git contract](../git/GIT_INTEGRATION.md#43-selective-commit) describes
@@ -68,11 +71,12 @@ Keep first-time setup, new-file diffs, historical names and paging beyond
 - Finish pending saves across both editor groups and native views. Recheck
   the checkpoint and selected contents. If an edit arrived after review,
   show what changed and ask for review again. Keep the local result visible
-  independently of any future upload result.
+  independently of the upload result.
 - Explain when a selection omits a dependency such as an attachment. A
   selective commit can leave a tree that cannot reconstruct a project.
   Warn before creating it and distinguish that state in history. Carry the
-  distinction into backup when checking what would be sent in B1.
+  warning into manual push review and block backup until the latest
+  snapshot is complete.
 
 ### B0.3 — History and individual snapshot detail
 
@@ -142,7 +146,7 @@ cannot open as a project, explain why and retain safe change review.
 [Manual setup and review](../git/GIT_INTEGRATION.md#71-remote-management)
 cover existing private or public repositories, visibility warnings, separate
 fetch and push addresses, an explicit destination check and confirmation
-before each transfer. A check reads advertised references. It cannot tell
+before each manual transfer. A check reads advertised references. It cannot tell
 whether the user can publish or whether an incomplete snapshot can rebuild.
 
 ### B1 regression checks
@@ -161,9 +165,10 @@ whether the user can publish or whether an incomplete snapshot can rebuild.
 
 ### Automation consent for B2 and B4
 
-Keep **Enable Snapshots**, **Back up after each snapshot** and **Pull updates
-automatically** separate. Ship each automation control with its working
-phase. Manual commands stay available with automation off.
+**Enable snapshots** and **Back up after each snapshot** are separate
+controls today. Only the first two rows are available. B4 proposes a
+separate **Pull updates automatically** setting. Manual commands stay
+available with automation off.
 
 | Automatic push | Automatic pull | Permitted background work once implemented |
 | --- | --- | --- |
@@ -189,8 +194,9 @@ project must produce zero remote requests.
 [Manual backup](../git/GIT_INTEGRATION.md#manual-backup) and
 [automatic backup](../git/GIT_INTEGRATION.md#automatic-backup) share the
 same snapshot validation, history checks and confirmation at the push
-address. Keep these constraints as regression criteria for recovery and
-incoming updates.
+address. Existing history requires a confirmed manual backup before opt-in.
+Authors can opt in before the first snapshot in a new repository. Keep the following
+constraints as regression criteria for recovery and incoming updates.
 
 - Autosave must never create a snapshot. Keep editing and snapshot creation
   available offline. Preserve pending work and the last confirmed backup
@@ -203,9 +209,9 @@ incoming updates.
   including required asset bytes. If a partial snapshot cannot rebuild, keep
   it local, explain how to create a complete follow-up and recheck all history
   the follow-up would send.
-- Keep these signals separate in Snapshots and the status center. For
-  example, **Last snapshot backed up at 14:10 · 3 later edits on this device**
-  remains accurate after another save.
+- Keep the following signals distinct in Snapshots and
+  [Project Status](../git/GIT_INTEGRATION.md#92-project-status). A later
+  local save must leave the last confirmed snapshot and time unchanged.
 
 | Signal | Evidence required |
 | --- | --- |
@@ -332,8 +338,9 @@ concurrent independent authors. No collaboration service is required here.
 
 ### Decisions to settle before implementation
 
-- **B1** — Decide whether provider-specific repository creation and visibility
-  checks justify account integration. Start with existing repository URLs.
+- **B1 follow-up** — Existing repository URLs are supported. Decide whether
+  creating repositories and checking visibility through a provider justify
+  account integration. Keep visibility labeled unknown without evidence.
 - **B2 follow-up** — Keep the [backup limits](../git/GIT_INTEGRATION.md#backup-limits)
   until larger files and any external object store pass fresh-device restore
   tests. Scheduled snapshot creation remains a separate

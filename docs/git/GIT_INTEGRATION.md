@@ -3,9 +3,9 @@
 ## Status, authority, and purpose
 
 This document is the contract for built-in Git in Daena Archive. It governs
-system-git probing, Project Center → Snapshots UX,
-canonical preflight and selective staging, commit messages, history and snapshot
-browsing, hard-reset restore, remotes, and post-reset remote recovery.
+system Git detection, Project Center → Snapshots, portable file checks,
+selective staging, commit messages, read-only history, manual and automatic
+backup, hard reset and post-reset recovery.
 
 It supplements, and does not override, these authorities:
 
@@ -23,21 +23,23 @@ storage rule wins. The live project and its portable checkpoint follow the
 [storage contract](../storage/STORAGE.md). Runtime data and local conflict
 copies stay outside Git.
 
-**Available today.** In **Project Center → Snapshots**, authors can enable
-local history, inspect changes, [open an older project read-only](#65-open-read-only)
-and [check a destination](#71-remote-management) before
-[backing up a snapshot](#manual-backup).
-Connecting a remote schedules no transfers. Authors can separately enable
-[backup after each snapshot](#automatic-backup) on this device. Restoring
-from upstream is a destructive recovery operation. There is no ordinary pull. Review [what a Git snapshot protects](../storage/STORAGE.md#what-a-git-snapshot-protects)
-before relying on a remote copy.
+### What Snapshots supports today
 
-**Planned direction.** [Snapshots and remote backup](../plans/snapshots.md)
-tracks fresh-device recovery and later phases for
-keeping one author's devices up to date. Collaboration is deferred.
-[ADR 0010](../adr/0010-snapshot-backup.md) requires separate opt-ins for
-automatic push and automatic pull. Both start off, including for existing
-repositories. The sections below describe the current contract.
+| Goal | Action in Project Center → Snapshots | Result |
+| --- | --- | --- |
+| Keep local history | [Create a snapshot](#43-selective-commit) | Git records the selected changes. Later edits and omitted files stay local. |
+| Inspect an earlier version | Expand [Snapshot history](#61-history) and choose [Open read-only](#65-open-read-only) | Explore the saved project without moving the branch or replacing drafts. |
+| Check a repository | [Connect repository](#71-remote-management), then choose **Check destination…** | Saving the address stays local. The check reads advertised references at the push address. |
+| Back up once | [Back up now…](#manual-backup) | Validate the snapshot and history, upload if necessary and confirm the remote branch tip. |
+| Back up future snapshots | [Back up after each snapshot](#automatic-backup) | This device retries eligible pending uploads while the project is open. |
+
+See [what a Git snapshot protects](../storage/STORAGE.md#what-a-git-snapshot-protects)
+and [how to read Project Status](#92-project-status). Restoring from upstream
+is a destructive recovery action for an existing project. The
+[delivery plan](../plans/snapshots.md#b3--recover-on-a-new-device) covers
+fresh-device recovery and later incoming updates. Collaboration is deferred.
+[ADR 0010](../adr/0010-snapshot-backup.md) requires separate consent for
+any future automatic pull.
 
 ---
 
@@ -55,7 +57,9 @@ repositories. The sections below describe the current contract.
   chosen snapshot.
 - Allow restoring an earlier snapshot via **hard reset**, with explicit danger
   warnings about losing later commits and uncommitted work.
-- Allow adding and managing remotes.
+- Allow adding and managing remotes. Keep local snapshots usable offline.
+- Verify backup delivery and keep automatic uploads off until the author
+  opts in for the reviewed destination on this device.
 - After a hard reset that diverges from an upstream remote, offer a clear
   recovery choice: force-push-with-lease to rewrite the remote, or restore from
   remote (regret path).
@@ -156,14 +160,19 @@ revised.
     positively: every status call re-probes, so an externally removed `.git/`
     self-heals. Only the "not a repository" answer may be stale, and only
     until the Git surface re-probes.
+12. **Backup requires consent and confirmation.** A local save, a commit
+    and a configured remote do not authorize an upload. Manual confirmation
+    covers one attempt. Automatic uploads require [consent on this device](#automatic-backup).
+    Report backup success only after the reviewed branch at the push
+    address advertises the validated commit.
 
 ```text
-Status center → Project Center → Snapshots
+Project Status → Project Center → Snapshots
                  ├─ Repository overview + remote recovery when needed
                  ├─ Resolve conflicts and finish merge when needed
                  ├─ Create snapshot (changes → message → commit)
                  ├─ Snapshot history (expand → review → restore)
-                 └─ Backup & repository (remotes / push / maintenance)
+                 └─ Backup & repository (destinations / backup / push / maintenance)
 ```
 
 ---
@@ -628,17 +637,25 @@ progressively disclosed:
 Without an open project: show tool status only (version / install). Remotes,
 changes, and history require a directory-backed open project.
 
-### 9.2 Rail Git
+<a id="92-rail-git"></a>
 
-Keep a compact flyout:
+### 9.2 Project Status
 
-- initialized or not;
-- branch / dirty summary;
-- Init when needed;
-- primary CTA: **Open Snapshots**.
+The toolbar can show [Saved locally](../storage/STORAGE.md#editor-saves)
+while a checkpoint or upload is pending. Open **Project Status** to see
+the latest local snapshot ID, the number of project changes outside
+snapshots, pending uploads and the last confirmed backup. Conflicts and
+failed saves, exports or backups also flag the toolbar.
 
-Keep detailed snapshot creation and review in the Snapshots surface so
-one place owns staging, messaging, history, and repository sync.
+For example, suppose a backup was confirmed at 14:10 and you edited a
+chapter at 14:15. Once the edit is saved locally, the confirmation still
+refers to the 14:10 snapshot. Create a new snapshot to include the edit,
+then use **Back up now…** or let automatic backup handle it.
+
+Choose **Open Snapshots** to enable local history, review changes or
+resolve a conflict. **Review backups** opens Snapshots for destination
+checks, manual retry and automatic backup settings. The branch and
+destination appear under **Backup & repository**.
 
 ### 9.3 Autosave
 

@@ -54,8 +54,34 @@ See [`README.DEV.md`](README.DEV.md) for full prerequisites.
 - **Make Daena match your world** — Customize types, fields, templates, and relationship metadata per project with live impact previews.
 - **Find your way around** — Search with Quick Open, arrange [workspace tabs](docs/ui/TABS.md) side by side, and navigate each tab’s history independently. Workspace guides, light and dark themes, and Project Center are also available.
 - **Optional AI assistance** — Review editable suggestions and their sources. Choose a local text server such as LM Studio or Ollama, an OpenAI-compatible service, or Anthropic Messages. Image generation uses local ComfyUI.
-- **Keep your work under your control** — Stay offline with portable files, backups, optional Git snapshots, update channels, and rebuildable indexes.
+- **Keep your work under your control** — Stay offline with portable files, backups, [optional Git snapshots](#snapshots-and-backup), update channels, and rebuildable indexes.
 - **Add more through plugins** — Extend with permission-scoped plugins without changing your core project. See [`docs/plugins/PLUGIN_SDK.md`](./docs/plugins/PLUGIN_SDK.md) and [`docs/plugins/PLUGIN_PLATFORM.md`](docs/plugins/PLUGIN_PLATFORM.md).
+
+## Snapshots and backup
+
+With Git installed, open **Project Center → Snapshots** and choose **Enable
+snapshots** if prompted. Review the changes, select what to include, add a
+message and choose **Create snapshot**. Local history works offline. Expand
+a snapshot to compare changes or [open it read-only](docs/git/GIT_INTEGRATION.md#65-open-read-only)
+without disturbing your current draft.
+
+To keep a second copy, open **Backup & repository** and choose
+**Connect repository**. Enter the address of an existing Git repository.
+We recommend a private one. Public history can expose earlier drafts,
+deleted files and author details.
+**Check destination…** reads the remote branch without sending snapshots.
+Choose **Back up now…** to upload committed history and verify the result.
+
+**Back up after each snapshot** is a separate opt-in on this device. If
+you already have snapshots, confirm the current history with **Back up now…**
+first. Open **Project Status** to see the last confirmed backup and any
+pending uploads. Autosave keeps edits on this device. Include them in a
+new snapshot to back them up.
+
+Backup is one-way. Daena does not yet pull updates from another device
+or restore a new project from a remote. Review the
+[backup limits](docs/git/GIT_INTEGRATION.md#backup-limits) and keep a
+[separate recovery copy](docs/storage/STORAGE.md#portable-and-recovery-backups).
 
 ## Set up AI assistance
 

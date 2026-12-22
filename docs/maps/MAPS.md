@@ -792,6 +792,21 @@ Annual winds reflect both the direction and duration of seasonal winds.
 Opposing winds can produce a weak annual average even where individual
 seasons have strong winds.
 
+Each seasonal upper-ocean current estimates a steady balance between
+wind stress, rotation and drag in connected water. Land and grounded ice
+block flow. Floating ice shields the water from wind and can drift with
+the current. Heat carried through a channel can reach the local thermal
+storage limit before the water reaches its speed limit. Inspect still
+reports water velocity. A seasonal current does not predict individual
+eddies or how a boat will travel.
+
+The engine checks transport in each basin for the published climate.
+If the solve reaches its work limit without converging, generation or
+reconstruction fails with `physical.numeric.non-convergent`. No partial
+world is accepted. During terrain generation, erosion keeps V2’s short
+estimate of annual wetness. The engine discards these intermediate
+currents and solves again on the finished terrain.
+
 A calendar year uses the map’s calendar binding and the validity dates of
 linked names. A name valid from 12 BCE through 7 CE appears in both
 boundary years. Outside that interval the name no longer overrides the

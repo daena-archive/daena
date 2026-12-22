@@ -11,6 +11,9 @@ The next physics questions can be investigated independently.
 
 - **Climate.** [Resolve freeze and thaw timing](world-engine-realism.md#improving-freeze-and-thaw-integration)
   before interpreting regional ice expansion on Shattered worlds.
+- **Circulation.** [Verify ocean performance on desktop and replace flow arrows with streamlines](world-engine-circulation.md#delivery-order).
+  Test atmospheric and upper-ocean dynamics within the existing time and
+  memory limits before changing the physical grids.
 - **Planetary diversity.** Start with [weathering and soil](world-engine-realism.md#c1-weathering-and-soil).
   Establish how much water and mobile material a slope can hold before
   using it to predict runoff or deposits.

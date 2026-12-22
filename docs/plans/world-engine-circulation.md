@@ -1,0 +1,402 @@
+# World engine circulation and streamlines
+
+Authors should see where winds turn around pressure systems and where
+currents follow coasts, separate and recirculate. A steady trade wind or
+a quiet basin should remain possible. Derive every turn from the planet
+and its physical state. Never add noise, decorative vortices or curvature
+to reach a visual target.
+
+This is an implementation plan. The [current Maps contract](../maps/MAPS.md#layers-and-inspection)
+still describes arrows. Replace the standalone wind and current arrows
+with streamlines. Keep the same layers, visibility defaults, saved choices,
+season controls and point measurements. Phase A describes the implemented
+ocean balance and remaining release checks. Later phases are proposals.
+
+## Delivery order
+
+| Phase | First deliverable | Dependency for adoption |
+| --- | --- | --- |
+| [A. Ocean convergence](#phase-a-ocean-convergence) | A trustworthy, affordable basin solution under fixed forcing | Reproduce the existing result and measure the full product baseline first |
+| [B. Atmospheric circulation](#phase-b-atmospheric-circulation) | Pressure-driven regional winds with realistic seasonal means | Test on fixed terrain independently, then drive the verified A solver |
+| [C. Upper-ocean dynamics](#phase-c-upper-ocean-dynamics) | Currents with memory, separation and physically generated eddies where resolved | Compare against A with identical forcing, then couple to B |
+| [D. Resolution, time and streamlines](#phase-d-resolution-time-and-streamlines) | Continuous direction and speed overlays, then the least expensive adequate physical resolution | D1 can ship on today's fields. Run D2 experiments during A–C. Decide D3 after B and C |
+
+Start A and D1 on the same reference worlds. Use D1 to compare every
+solver at fixed scale. Keep the [freeze and thaw investigation](world-engine-realism.md#improving-freeze-and-thaw-integration)
+open. Hold ice fixed when isolating circulation, then repeat the coupled
+checks before attributing regional ice changes to currents. Preserve
+[Atlas compatibility and desktop priorities](atlas-redesign.md#atlas-and-studio-priorities).
+
+## Performance gates
+
+Apply the [Maps limits](../maps/MAPS.md#source-and-budgets) and
+[world engine release checks](world-engine.md#release-checks) to each
+candidate and to all adopted phases together. No phase gets a fresh
+allowance. A small increase must fit inside the existing limits.
+
+| Measurement | Gate |
+| --- | --- |
+| Full release generation at Standard 512 and Detailed 1024, including physical product adapters | Under 8 s at each resolution |
+| Peak working memory | At most 1.5 GiB (1,610,612,736 bytes). Measure generation, epoch preparation and rendering, including concurrent live views |
+| Cancellation and epoch changes | Cancel within 100 ms. Target 1.5 s for a 512 epoch |
+| Accepted source and derived products | 32 MiB source, 4 MiB derived GeoJSON. Keep the existing feature, coastline and [cache limits](../adr/0004-physical-world-authority-and-determinism.md) |
+| [Atlas rendering](atlas-redesign.md#performance-and-memory) | Target 15 ms per vector tile, 50 ms standard raster, 55 ms median and 85 ms worst double-resolution raster |
+
+- [ ] **Establish the baseline.** Build the unchanged release and candidate
+  with identical settings on the same machine. Record revision, hardware,
+  OS, worker count and build options. Alternate at least five fresh-process
+  runs per matched case, excluding compilation. Record median and worst wall
+  time, maximum process resident memory, peak live allocations and retained
+  memory after release. Measure warm reuse separately. Include allocation
+  overlap during worker batches, packing, scene replacement and cancellation.
+- [ ] **Detect cumulative regressions.** Compare each case to both the
+  original baseline and the preceding accepted phase. The proposed target
+  is at most 5% cumulative growth in each of median generation time and
+  peak working memory. Repeat measurements above 5% to establish variance
+  and explain the benefit.
+  Address any repeatable increase above 10% in either metric before adoption,
+  even with spare budget. A hard limit breach blocks adoption at any delta.
+  If the baseline already exceeds a limit, isolate and fix that overrun.
+- [ ] **Find the cost.** Time climate passes during erosion, final spin-up,
+  monthly solves, transport, product conversion, rebuild, epoch and first
+  visible tiles separately. Measure cold and warm navigation with one and
+  two panes on macOS and Windows. Include the known
+  [epoch memory risk](world-engine.md#epoch-response-and-resource-limits).
+  Verify that opening a map has not absorbed work removed from generation.
+- [ ] **Screen expensive prototypes early.** Calculate remaining seconds
+  and bytes per matched case from the measured baseline, crediting only
+  the work and live buffers the candidate actually replaces. Measure one
+  representative orbit, multiply by the required spin-up and erosion passes,
+  then verify the estimate in a complete run. Stop scaling a prototype that
+  cannot fit. Retain a slower reference solver only in focused experiments.
+- [ ] **Recover headroom.** First remove redundant solves, reuse bounded
+  scratch space and share immutable geometry. Then compare fewer concurrent
+  months, reduced state and a coarser grid against the same accuracy tests.
+  Keep the last validated model if a candidate fails. Never choose physics,
+  iteration counts or resolution by elapsed time, free memory or worker count.
+
+## Phase A. Ocean convergence
+
+The former 32 passes preserved cell volume even when the basin circulation
+was still changing. Refinement strengthens currents and can change regional
+headings. Long straight stretches can persist under steady winds. The
+[current model](../maps/MAPS.md#layers-and-inspection) still has no evolving
+ocean momentum.
+
+- [x] **A1. Reproduce and isolate.** The release study freezes the final
+  predictor wind, ice, wet edges, rotation and drag in all twelve sectors
+  of the four 256 reference worlds below. Replay the original alternating
+  updates at 32, 128, 512, 1,024, 2,048 and 4,096 passes against 8,192.
+  Also compare Shattered at 128 and Water World and Archipelago at 512
+  against 16,384 passes with seed 831429 and the product's orbital
+  eccentricity. A narrow channel on Shattered can still reverse after the
+  basin average appears stable. Broad seas stress the acceleration step.
+  Check closed pools, a shallow bottleneck, coast barriers, cube seams,
+  a rectangular gyre and grounded ice separately.
+- [x] **A2. Define convergence.** Compare differences of streamfunction
+  across faces so a constant offset cancels. For each connected basin,
+  require the L2 norms of transport change over 16 sweeps and of the
+  constrained update residual to be at most 0.001 and 0.0001 of the
+  transport norm respectively, with an absolute floor of 10⁻⁸ m³/s
+  added in quadrature. Require each face to respect its transport limit
+  and change by at most 0.5% of that limit in the block. Two isolated
+  pools with known solutions test both a capped and a nearly still flow.
+  Test volume closure independently.
+- [x] **A3. Compare algorithms.** Start each sector from rest. A previous
+  month's solution can lock a narrow channel at a different limit. Share
+  basin geometry and coefficients, allow boundary currents to develop
+  under ordinary relaxation, then accelerate only with constrained updates.
+  Extrapolate separately in basins with aligned changes. Reduce acceleration
+  when the residual triples in the first two accelerated blocks. Restart
+  from rest if still unsettled at 640 sweeps, or 2,048 with reduced
+  acceleration. Use only ordinary relaxation for the rest of the solve.
+  Reapplying acceleration can lock a narrow channel into the wrong flow
+  direction even after the changes look small.
+  Poll cancellation each block. Stop with an explicit numeric error after
+  8,192 total sweeps, including the first attempt.
+- [x] **A4. Validate the coupled result.** The same water transport drives
+  velocity, relative wind evaporation, floating ice drift and the input to
+  conservative heat limiting. Test western intensification, reversed and
+  calm winds, impermeable barriers, balanced exchanges and storage limits.
+  Compare rainfall, ice, drift and coastal temperatures on unchanged beds
+  and after regeneration. Rebuild each generated world from its accepted
+  elevations and require identical hashes.
+
+**Terrain compatibility.** Keep the original 32 alternating sweeps in
+the temporary erosion passes. These supply annual water estimates and
+can be far from a settled circulation on broad seas. Changing the erosion
+grid also moves coastlines. Verify identical millimetre elevations against
+the pre-A engine, then solve the published climate on the finished bed.
+Revisit the erosion approximation with the matched-terrain checks in B.
+
+**Numerical acceptance.** Require less than 1% relative RMS transport
+error in every active basin against the refined cold start and after
+2,048 additional ordinary sweeps. Use 10⁻⁸ m³/s absolute error for
+near-zero reference norms. Refine the reference again if the final
+doubling changes transport by 0.5% or more. Check the signed transport at
+the strongest reference face to within 1% and inspect local changes in
+shallow or narrow openings. The largest basin error across the 84
+reference sectors was 0.892%. The largest local speed difference in
+the channel checks was below 0.033 m/s. These comparisons calibrate
+the stopping rule on the reference worlds. Keep checking peak boundary
+currents and narrow straits separately when changing the solver.
+
+**Cost carried forward.** Rebuild the pre-A release at `a2bdb9d5` for
+B–D comparisons. On Apple M4 Pro with 12 workers and seed 831429,
+Earthlike and Shattered at 512 and 1024 and Archipelago at 512 all
+improved in median generation time. Water World at 512 needs longer
+damped solves in its broad ocean. Its median grew by 88 ms (8.0% in
+ten paired runs), above the 5% target. Keep it in the performance
+matrix and investigate further savings in broad basins. The largest
+increase in peak process resident memory across these generation cases
+was 3.13%. A single 1024 Earthlike epoch reached 1.38 GiB, so
+concurrent views still need a separate memory check.
+
+- [ ] **Release checks.** Complete the [performance gates](#performance-gates)
+  for live and retained allocations, concurrent desktop views and both
+  platforms. Review compatibility before distributing changed V2 worlds.
+  More complete circulation changes climate and downstream generation
+  hashes.
+
+## Phase B. Atmospheric circulation
+
+The current wind belts give both velocity components the same latitude
+profile within a belt. The thermal correction changes direction locally,
+but the model does not evolve pressure systems. Start from the existing
+seasonal heating and land distribution. Retain the belts as a control and
+test them as an initial state.
+
+- [ ] **B1. Build the smallest useful rotating atmosphere.** Compare a
+  single active layer with a two-layer prototype if vertical shear matters.
+  Evolve column mass and horizontal momentum on the sphere. Derive pressure
+  gradients from mass and thermal structure. Include planetary rotation,
+  transport of momentum, surface drag, terrain blocking and differential
+  heating. Account for each source and loss of energy. Avoid applying the
+  old thermal wind correction a second time.
+- [ ] **B2. Resolve time inside a season.** Choose stable substeps from
+  grid spacing, wave and flow speeds and rotation. Test a bounded implicit
+  treatment of fast terms if explicit steps dominate. Use actual sector
+  durations, integrate through the year boundary and compare spin-up from
+  rest and from the belt solution. Compare halved timesteps at equal elapsed
+  time. For unsteady states compare seasonal statistics over repeated orbits.
+- [ ] **B3. Establish causes.** Start with a resting uniform atmosphere,
+  then isolate a pressure anomaly, a heated continent, a mountain range and
+  an ocean planet. Check flow around highs and lows in both hemispheres,
+  equatorial crossing, drag, windward uplift and lee shelter. Vary rotation,
+  tilt, year length, radius, gravity and surface pressure separately. Use
+  reversed and zero rotation as solver controls without expanding author inputs.
+- [ ] **B4. Connect consumers.** Publish tangent velocity means and derive
+  ocean stress from the resolved winds. Compare mean stress with stress
+  computed from mean wind. Use consistent steering for maritime heat, ice
+  drift, evaporation, rainfall and storm tracks. Audit the existing poleward
+  moisture correction and zonal mixing for duplicate transport. Compare
+  cheaper erosion passes against final-field forcing on matched terrain.
+- [ ] **B5. Choose the least costly adequate model.** Compare a pressure
+  balance with drag, a time-evolving single layer and, only where justified,
+  two layers. Use identical heating and terrain. Measure cross-mountain
+  transport, seasonal wind reversal, pressure gradients and rotational flow.
+  A diagnostic balance can improve regional means if transient dynamics
+  exceed the budget. Keep transient weather claims out of that result.
+
+**Exit.** Demonstrate that moving a thermal contrast or mountain moves the
+regional response, while uniform forcing creates no persistent grid-aligned
+vortices. Bound mass drift, track energy input and dissipation, and verify
+seasonal reversal and transport under refinement. Recheck the
+[rainfall comparisons](world-engine-realism.md#rainfall-and-seasonal-circulation)
+and [storm shear questions](world-engine.md#d2-additional-hazard-fields)
+before replacing the wind used by downstream products.
+
+## Phase C. Upper-ocean dynamics
+
+Use A as the large-scale reference. The new question is whether a current
+can carry momentum away from a coast, become unstable and shed a rotating
+body of water. An eddy should draw energy from resolved flow or density
+contrasts and decay through identifiable losses.
+
+- [ ] **C1. Isolate momentum.** Start with an active upper layer over a
+  resting interior. Evolve layer thickness and horizontal momentum across
+  connected wet faces. Include free-surface or interface pressure, Coriolis
+  acceleration, wind stress, nonlinear momentum transport, drag and mixing.
+  Keep layer thickness positive, respect sill depth and retain the fine
+  coastline and grounded-ice barriers. Keep mean sea level and accepted
+  geography fixed during this experiment.
+- [ ] **C2. Test instability.** Compare a wind-driven basin, a boundary
+  current leaving a headland, a jet with shear and a quiescent control.
+  Measure separation location, cross-stream velocity, rotation, eddy energy,
+  heat carried across the jet and decay after stress stops. Move the headland,
+  weaken the shear and rotate the fixture across cube seams. Repeat at finer
+  spacing and shorter steps to distinguish a physical instability from a
+  grid artifact. Do not prescribe eddy positions or counts.
+- [ ] **C3. Evaluate a second active layer only if needed.** Compare vertical
+  shear and density-driven instabilities with the single-layer result at
+  equal forcing. Account for heat exchanged across the interface. Keep the
+  planet's uniform salinity until [regional salt budgets](world-engine-realism.md#c3-regional-salinity)
+  are verified. Defer the extra layer if it adds cost without a reproducible
+  improvement in regional transport.
+- [ ] **C4. Couple conservatively.** First replay identical monthly stresses
+  through A and C. Then feed B into C and return ocean heat and ice changes
+  to the atmosphere on a bounded schedule. Accumulate volume and heat fluxes
+  during substeps, including correlations lost by averaging velocities.
+  Reconcile wind work, friction, ice shielding, freezing and melting. Replace
+  overlapping heat redistribution only after checking the regional budget.
+- [ ] **C5. Decide how often to couple.** Compare one-way forcing, a
+  predictor followed by one correction, and a more frequent reference
+  exchange over the same elapsed time. Measure changes in strait transport,
+  coastal heat convergence, evaporation and ice-edge position. Keep the
+  fewest exchanges that reproduce the reference response within the error
+  seen when halving the reference timestep. Retest at extreme year lengths.
+
+**Exit.** Verify stable basin volume, balanced heat and ice exchanges,
+impermeable barriers and plausible boundary currents across presets.
+Require repeatable separation and recirculation in adequately resolved
+forced cases, and decay without sustained forcing. If eddies remain below
+the affordable resolution, keep the verified large-scale circulation and
+record the unresolved scales. Do not draw invented small currents.
+
+## Phase D. Resolution, time and streamlines
+
+### D1. Replace arrows
+
+- [ ] **Define one reading.** A streamline follows the selected velocity
+  field at a fixed epoch and season. It is neither a travel route nor an
+  object's path through changing weather. Use repeated tapered marks along
+  the line for direction and a legible stroke-width scale for local speed.
+  Distinguish air and water even when both layers are on. Explain the scales
+  in legends, retain exact speed and bearing in Inspect, and avoid using
+  line length or density as a speed cue.
+- [ ] **Trace shared geometry.** Sample the same vectors as Inspect through
+  `daena-physical`. In `daena-atlas` integrate both ways in the local tangent
+  plane with a midpoint step, transport directions across faces and project
+  the result. Bound step length by field spacing and projected error. Stop
+  at missing readings, calm flow, a closed loop or a bounded trace length.
+  Start with the existing visibility cutoffs of 0.1 m/s for wind and
+  0.001 m/s for water. Check the whole water stroke against connected open
+  sea and visible ice, including thin islands, narrow isthmuses and bends.
+  Preserve measurements under ice.
+- [ ] **Make tiles agree.** Use deterministic world-aligned starting points,
+  stable spacing priorities and a bounded margin for neighboring traces.
+  Clip after tracing. Preserve direction-mark spacing across tile boundaries,
+  world wrap, poles and regional crops. Compare adjacent tiles requested
+  in opposite orders with a single continuous render. Bound samples, vertices
+  and cache bytes per scale. Key derived geometry by physical identity,
+  epoch, sector, layer, projection, scale and renderer revision. Cancel stale
+  work and skip hidden layers. Keep geometry out of accepted world data.
+- [ ] **Cover every existing surface.** Replace wind arrows in
+  [physical preview](../maps/MAPS.md#previewing-and-creating-a-world)
+  and editor views using their existing annual and solstice selections.
+  Replace wind and upper-ocean arrows in Studio and
+  [static prints](../maps/MAPS.md#static-atlas-rendering), including
+  compatible wind rendering. Share the tracing rules across Rust and the
+  frontend raster path with common fixtures. Preserve existing layer IDs,
+  older presets, empty selections, projection and export provenance. Update
+  help, hidden-layer reasons, legends, accessibility text and rendered tests.
+  Leave river symbols and authored drawings alone.
+- [ ] **Verify visually and numerically.** Test constant flow, circular
+  flow, opposing winds, stagnation and a coastal jet. Compare line tangents
+  against projected point readings before and after simplification.
+  Check for false joins, edge gaps, duplicate strokes, reversed direction,
+  aliasing and labels obscured at both display scales. Compare Tauri views
+  and independently opened PNG, SVG and PDF exports at matched locations.
+  Preserve vector paths where supported. Run the
+  [Atlas desktop checks](atlas-redesign.md#desktop-verification).
+
+**Exit.** Authors can read direction and relative speed at world and
+regional scales. Panning, print size and tile order leave the physical
+answers unchanged. The display-only change preserves generation hashes,
+adds no generation work and meets the rendering targets. Update Maps and
+the [Atlas ocean checks](atlas-redesign.md#8e-oceans) when this ships.
+
+### D2. Choose the physical grids
+
+- [ ] Compare the existing 64 cells per face edge with 128 and 256 for
+  atmosphere and ocean separately. Try 512 for ocean research only after
+  estimating the cost. Vary terrain resolution independently. Report ground
+  spacing and the smallest reliably resolved circulation scale for each
+  planet size. Compare transport across grids using area and shared-face
+  weights. Prevent coarse transfers from reopening a blocked channel.
+- [ ] Budget memory before allocating. Six faces at 256 need 36 MiB for
+  twelve months of two `f32` components. At 512 that single field needs
+  144 MiB before ice, pressure, fluxes or worker scratch. A 128 grid already
+  has 98,304 cells. Audit 16-bit indices and sentinels in climate seam
+  neighborhoods and the seasonal current and ice storage before increasing
+  the grid. Test dense wet and fully frozen worlds for overflow.
+- [ ] Keep only necessary time levels live, accumulate means online and
+  compare packed outputs against uncompressed readings near calms, poles
+  and coasts. Check quantization, saturation, precision and reconstruction.
+  Evaluate a finer transient solve with conservative restriction to the
+  published grid. Reject it if the benefit disappears from both visible
+  fields and transported quantities.
+
+**Exit.** Choose the cheapest deterministic configuration that preserves
+the verified response across resolutions and fits the cumulative budgets.
+Keep terrain choices at 512 and 1024. Zoom and hardware cannot select a
+different physical solution.
+
+### D3. Preserve the meaning of time
+
+- [ ] Publish twelve orbital sector means and duration-weighted annual
+  vectors in a common frame. Check unequal sector durations, opposite winds
+  that cancel, both solstices and continuity across the year boundary.
+  Distinguish mean flow from mean speed and integrated heat transport.
+  A smooth annual field is valid even when individual states contain eddies.
+- [ ] **Deferred decision.** Compare a deterministic within-season sample
+  against its sector mean only after transient states are physically useful.
+  A snapshot needs a reproducible sample time, bounded reconstruction,
+  matching inspection and export, and a compatibility decision for presets.
+  Keep it separate from the calendar, geological epoch and authored history.
+  Leave it out if it requires unbounded replay or additional durable fields
+  beyond the current contract.
+
+Real-time weather, daily forecasts, a general-purpose fluid simulation and
+deep-ocean circulation remain [outside the physical-world roadmap](PHYSICAL_WORLD_ROADMAP.md#5-not-in-this-roadmap).
+
+## Verification and release
+
+- [ ] **Process checks.** Start with fixed terrain at 256 on Earthlike
+  seeds 5 and 7, Shattered 7 and Frozen 7. Add ocean-only, dry, island,
+  enclosed and connected controls. Compare local bearing changes, curvature,
+  vorticity, persistent gyres and transports by latitude, coast distance and
+  season. Count each moving neighbor pair once, excluding blocked edges and
+  subthreshold flow. Use these diagnostics to find artifacts, never as a
+  quota for turns. Compare Earth observations at matching scales and averaging
+  intervals only for Earthlike settings.
+- [ ] **Refinement checks for B and C.** At fixed geometry compare one,
+  two and four substeps per stable base interval, then refine space with
+  time error controlled. Track area-weighted seasonal means, extremes and
+  integrated fluxes across the same physical sections. Require shrinking
+  errors on controlled fixtures. For unstable cases compare distributions
+  over matched intervals and repeat with a longer sample. Set tolerances
+  from the reference uncertainty before comparing cheaper candidates.
+  Reject a model that reverses the measured regional response outside it.
+- [ ] **Product checks.** Regenerate both production resolutions with
+  contrasting presets and seed 831429. Include high tilt, short and long
+  days and years, eccentric orbits and different radii. Use the
+  [Atlas comparison matrix](atlas-redesign.md#performance-and-memory)
+  for zooms, epochs and display scales. Check changed coastlines, rain,
+  ice, runoff, rivers, biomes and hazards against matched controls.
+- [ ] **Identity and cancellation.** Follow [world identity and ownership](world-engine.md#world-identity-and-ownership).
+  Verify generation against reconstruction from accepted elevation, across
+  worker counts, cache states and reloads. Check epoch zero, direct seeks
+  and playback in both directions. Cancel during solves, packing and tile
+  generation. Leave the prior map and authored content intact. Review source
+  compatibility before distributing changed physics. Never silently reuse
+  stale derivatives or rewrite accepted hashes to hide a mismatch.
+- [ ] **Focused entry points.** Run the checks below alongside fresh-process
+  peak memory measurements. The 512 and 1024 timing tests alone cannot
+  establish the memory or desktop results.
+
+```sh
+rtk cargo test -p daena-worldgen --locked --offline wind_curl_drives_a_reversible_gyre
+rtk cargo test -p daena-worldgen --locked --offline --release ocean_transport_refinement -- --ignored --nocapture
+rtk cargo test -p daena-physical --locked --offline --release generation_meets_the_time_budget -- --ignored --nocapture --test-threads=1
+rtk cargo test -p daena-atlas --locked --offline --release cartography_profile -- --ignored --nocapture
+rtk deno task check:maps:physical
+rtk deno task check:maps:atlas
+rtk deno task check
+rtk deno task build
+```
+
+For each phase record the chosen approximation, affected author-visible
+behavior, limits and unresolved checks in the relevant domain document or
+plan. Keep benchmark logs with the test results. Mark the phase complete
+only after its physical, performance and applicable desktop checks pass.

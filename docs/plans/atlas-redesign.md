@@ -217,6 +217,11 @@ height and the underlying biome separately near a treeline.
 
 ### 8d. Seasons
 
+Follow [circulation phase D1](world-engine-circulation.md#d1-replace-arrows)
+to replace wind and upper-ocean arrows with streamlines across views and
+prints. Verify the existing seasonal and ocean checks with both renderings
+during the transition.
+
 Season and epoch answer different questions. Changing orbital month can
 alter snow cover, dormancy, winds and sea ice at the same epoch. It keeps
 the annual vegetation distribution, glacier extent and orbital mean river

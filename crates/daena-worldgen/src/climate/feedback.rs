@@ -141,8 +141,19 @@ fn feedback_study() {
                         .enumerate()
                         .map(|(i, l)| l.ice_cover(ice[start + i]))
                         .collect();
-                    let (flow, _) =
-                        basin.month(&coast, &geo, winds, &pack, &areas, dt, &mut velocity);
+                    let (flow, _) = basin
+                        .month(
+                            &coast,
+                            &geo,
+                            winds,
+                            &pack,
+                            &areas,
+                            dt,
+                            &mut velocity,
+                            ocean::Transport::Published,
+                            &|| false,
+                        )
+                        .unwrap();
                     if k == 0 {
                         assert_eq!(velocity, spin.ocean_current_ms[start..start + n]);
                     }

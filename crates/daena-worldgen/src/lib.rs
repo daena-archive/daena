@@ -385,6 +385,8 @@ pub enum WorldError {
     InvalidSettings(String),
     /// [`Progress::cancelled`] returned true.
     Cancelled,
+    /// Wind-driven currents did not reach a stable transport balance.
+    OceanNonConvergent,
     /// A grid or field invariant failed.
     Internal(String),
 }
@@ -394,6 +396,7 @@ impl std::fmt::Display for WorldError {
         match self {
             Self::InvalidSettings(msg) => write!(f, "invalid settings: {msg}"),
             Self::Cancelled => write!(f, "cancelled"),
+            Self::OceanNonConvergent => write!(f, "upper-ocean transport did not converge"),
             Self::Internal(msg) => write!(f, "internal error: {msg}"),
         }
     }
@@ -999,6 +1002,43 @@ impl World {
             })
             .unwrap_or(0.0);
         (temperature as f32, precipitation as f32)
+    }
+
+    /// Sample several months at one position, sharing fine-cell terrain
+    /// corrections. Keep the single-month chart path at face boundaries.
+    pub fn climate_months_at_point<const N: usize>(
+        &self,
+        lat_deg: f64,
+        lon_deg: f64,
+        months: [usize; N],
+    ) -> [(f32, f32); N] {
+        let p = direction_from_lat_lon(lat_deg, lon_deg);
+        let (face, fx, fy) = self.grid.face_coords(p);
+        let Some((cells, weights)) = self.grid.interior_quad(face, fx, fy) else {
+            return months.map(|m| self.climate_month_at_point(lat_deg, lon_deg, m));
+        };
+        let mut totals = [(0., 0.); N];
+        let mut sum = 0.;
+        for (cell, weight) in cells.into_iter().zip(weights) {
+            if weight == 0. {
+                continue;
+            }
+            let readings = climate::months_at(
+                &self.grid,
+                &self.climate_field,
+                &self.elevation_m,
+                &self.ocean,
+                &self.settings.planet,
+                cell as usize,
+                months,
+            );
+            for (total, (t, rain)) in totals.iter_mut().zip(readings) {
+                total.0 += f64::from(t) * weight;
+                total.1 += f64::from(rain) * weight;
+            }
+            sum += weight;
+        }
+        totals.map(|(t, rain)| ((t / sum) as f32, (rain / sum) as f32))
     }
 
     /// Bilinear equirectangular elevation view, width by height, row-major.

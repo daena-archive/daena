@@ -199,6 +199,10 @@ geography or adjusting albedo.
 
 ### Rainfall and seasonal circulation
 
+Use the [circulation plan](world-engine-circulation.md#delivery-order) for
+wind and current dynamics. Repeat these rainfall checks as the forcing
+changes, keeping rainfall rates and orbital totals distinct.
+
 - [ ] **Separate rates from totals.** Test the same 2 mm per 24 hours on
   circular orbits lasting a quarter, one and two reference years. Then use
   an eccentric orbit where the shortest month has less total rain but a

@@ -6,21 +6,23 @@ a quiet basin should remain possible. Derive every turn from the planet
 and its physical state. Never add noise, decorative vortices or curvature
 to reach a visual target.
 
-The [Maps contract](../maps/MAPS.md#layers-and-inspection) describes
-streamlines on the existing layers. Keep visibility defaults, saved choices,
-season controls and point measurements. Retain the seasonal ocean and
-atmosphere from A and B. Preserve C as test-only research and defer
-all remaining work on it. D1 uses the existing fields. Keep the remaining
-desktop release checks separate from decisions about D2 and D3.
+**Circulation development is closed for this iteration.** Keep the Phase A
+ocean solver, Phase B winds and D1 streamlines. The
+[Maps contract](../maps/MAPS.md#layers-and-inspection) defines what
+authors see. Keep visibility defaults, saved choices, season controls
+and point measurements. The remaining work is [release verification](#verification-and-release).
+It does not require a new solver, finer grids or additional time selections.
 
 ## Delivery order
 
-| Phase | First deliverable | Dependency for adoption |
+| Phase | Decision | What remains |
 | --- | --- | --- |
-| [A. Ocean convergence](#phase-a-ocean-convergence) | A trustworthy, affordable basin solution under fixed forcing | Reproduce the existing result and measure the full product baseline first |
-| [B. Atmospheric circulation](#phase-b-atmospheric-circulation) | Pressure-driven regional winds with realistic seasonal means | Test on fixed terrain independently, then drive the verified A solver |
-| [C. Upper-ocean dynamics](#phase-c-upper-ocean-dynamics) | Retain the isolated momentum and heat transport experiments | Deferred. Revisit only if a cheaper model can resolve a regional transport benefit within the cumulative budgets |
-| [D. Resolution, time and streamlines](#phase-d-resolution-time-and-streamlines) | Continuous direction and speed overlays from A and B | Evaluate D2 after inspecting D1. Preserve existing time selections and defer transient samples |
+| [A. Ocean convergence](#phase-a-ocean-convergence) | Keep the converged seasonal basin solution | Check convergence on the outstanding fixtures, compatibility and resource use |
+| [B. Atmospheric circulation](#phase-b-atmospheric-circulation) | Keep the pressure and drag balance that drives A | Verify regional rainfall, biomes and storm tracks. Keep the evolving atmosphere experimental |
+| [C. Upper-ocean dynamics](#phase-c-upper-ocean-dynamics) | Preserve the momentum and heat transport experiments in tests | Defer further work until a cheaper model can demonstrate a regional transport benefit within budget |
+| [D1. Replace arrows](#d1-replace-arrows) | Keep streamlines over the A and B fields | Finish visual, export and desktop checks |
+| [D2. Choose the physical grids](#d2-choose-the-physical-grids) | Keep 64 cells per face edge for both fields at both production terrain resolutions | Defer finer grids pending evidence of a physical benefit and enough memory |
+| [D3. Preserve the meaning of time](#d3-preserve-the-meaning-of-time) | Keep twelve orbital sector means and duration-weighted annual vectors | Retain averaging checks. Defer snapshots until validated transient states exist |
 
 Compare arrows and streamlines on the same reference worlds at fixed
 scale before changing resolution. Keep the [freeze and thaw investigation](world-engine-realism.md#improving-freeze-and-thaw-integration)
@@ -459,6 +461,21 @@ adds no generation work and meets the rendering targets. Keep the
 
 ### D2. Choose the physical grids
 
+**Decision.** Keep the atmosphere and ocean at 64 cells per face edge for
+both Standard 512 and Detailed 1024 terrain. Doubling the climate grid to
+128 quadruples its cell count to 98,304, beyond the current 16-bit seasonal
+index limit. The two-world Detailed check on macOS left about 79 MiB of
+the 1.5 GiB working limit during an epoch change, including WebKit. That
+margin must also cover variation across worlds and platforms.
+
+**Deferred research.** The [C2 headland experiment](#what-the-first-layer-resolves)
+supports a local return current at 128. The tracer tests still show strong
+sensitivity to grid spacing and adjustment time. If coastal transport becomes
+a priority, start with an ocean-only comparison on fixed terrain. Require a repeatable
+improvement in separation, channel flow or heat transport under refinement
+and apply the [performance gates](#performance-gates) before changing either
+production grid. More curved lines alone do not justify the cost.
+
 - [ ] Compare the existing 64 cells per face edge with 128 and 256 for
   atmosphere and ocean separately. Try 512 for ocean research only after
   estimating the cost. Vary terrain resolution independently. Report ground
@@ -467,9 +484,9 @@ adds no generation work and meets the rendering targets. Keep the
   weights. Prevent coarse transfers from reopening a blocked channel.
 - [ ] Budget memory before allocating. Six faces at 256 need 36 MiB for
   twelve months of two `f32` components. At 512 that single field needs
-  144 MiB before ice, pressure, fluxes or worker scratch. A 128 grid already
-  has 98,304 cells. Audit 16-bit indices and sentinels in climate seam
-  neighborhoods and the seasonal current and ice storage before increasing
+  144 MiB before ice, pressure, fluxes or worker scratch. Audit and widen
+  16-bit indices and sentinels where needed in climate seam neighborhoods,
+  ocean connectivity and seasonal current and ice storage before increasing
   the grid. Test dense wet and fully frozen worlds for overflow.
 - [ ] Keep only necessary time levels live, accumulate means online and
   compare packed outputs against uncompressed readings near calms, poles
@@ -478,20 +495,31 @@ adds no generation work and meets the rendering targets. Keep the
   published grid. Reject it if the benefit disappears from both visible
   fields and transported quantities.
 
-**Exit.** Choose the cheapest deterministic configuration that preserves
-the verified response across resolutions and fits the cumulative budgets.
+**If research resumes.** Choose the cheapest deterministic configuration
+that preserves the verified response across resolutions and fits the
+cumulative budgets.
 Keep terrain choices at 512 and 1024. Zoom and hardware cannot select a
 different physical solution.
 
 ### D3. Preserve the meaning of time
 
-- [ ] Publish twelve orbital sector means and duration-weighted annual
-  vectors in a common frame. Check unequal sector durations, opposite winds
-  that cancel, both solstices and continuity across the year boundary.
-  Distinguish mean flow from mean speed and integrated heat transport.
-  A smooth annual field is valid even when individual states contain eddies.
-- [ ] **Deferred decision.** Compare a deterministic within-season sample
-  against its sector mean only after transient states are physically useful.
+**Decision.** Retain the existing twelve orbital sector means. Annual wind
+and current readings average vector components in a common frame, weighted
+by sector duration. Recombining the twelve published readings reproduced
+the annual vectors to floating-point precision on an Earthlike world with
+a circular orbit and a Shattered world with an eccentric orbit. This check
+verifies the published averages. Flow within a sector remains unresolved.
+
+- [ ] **Release checks.** Repeat the weighted comparison for both fields
+  with unequal sector durations. Check opposing flows that cancel, both
+  solstices and continuity across the year boundary. Distinguish mean flow
+  from mean speed and integrated heat transport. Strong opposing seasonal
+  flows can produce a weak, smooth annual field.
+- [ ] **Deferred snapshots.** A and B provide seasonal balances. Revisit a
+  within-season view only when a validated evolving atmosphere or
+  [upper-ocean model](#phase-c-upper-ocean-dynamics) resolves useful
+  transient motion within budget. Compare a deterministic sample against
+  its sector mean.
   A snapshot needs a reproducible sample time, bounded reconstruction,
   matching inspection and export, and a compatibility decision for presets.
   Keep it separate from the calendar, geological epoch and authored history.
@@ -502,6 +530,10 @@ Real-time weather, daily forecasts, a general-purpose fluid simulation and
 deep-ocean circulation remain [outside the physical-world roadmap](PHYSICAL_WORLD_ROADMAP.md#5-not-in-this-roadmap).
 
 ## Verification and release
+
+Keep the following checks open alongside the [performance gates](#performance-gates)
+and [D1 desktop checks](#d1-replace-arrows). Apply the experimental checks
+in B, C, D2 and D3 only if the corresponding research resumes.
 
 - [ ] **Existing Atlas failures.** The pre-streamline renderer reproduces
   two failures during world generation. Check convergence of the seasonal
@@ -548,9 +580,6 @@ deep-ocean circulation remain [outside the physical-world roadmap](PHYSICAL_WORL
 ```sh
 rtk cargo test -p daena-worldgen --locked --offline wind_curl_drives_a_reversible_gyre
 rtk cargo test -p daena-worldgen --locked --offline --release ocean_transport_refinement -- --ignored --nocapture
-rtk cargo test -p daena-worldgen --locked --offline --release atmospheric_orbit_study -- --ignored --nocapture
-rtk cargo test -p daena-worldgen --locked --offline --release climate::ocean::dynamics
-rtk cargo test -p daena-worldgen --locked --offline --release upper_ocean_ -- --ignored --nocapture --test-threads=1
 rtk cargo test -p daena-physical --locked --offline --release generation_meets_the_time_budget -- --ignored --nocapture --test-threads=1
 rtk cargo test -p daena-atlas --locked --offline streamline -- flow_lines wind_lines cartography_cancel_and_cache_rebuild_for_vector_documents
 rtk proxy env ATLAS_FLOW=1 cargo test -p daena-atlas --locked --offline --release cartography_profile -- --ignored --nocapture
@@ -568,6 +597,15 @@ large freed buffers across epoch changes. This applies throughout the app.
 Compare with the variable unset in separate test processes. Measure the
 test executable separately from Cargo and record peak RSS, live heap and
 physical footprint separately. On Windows omit the allocator setting.
+
+The following studies remain available for deferred atmosphere and ocean
+research. Run them when evaluating a new evolving layer.
+
+```sh
+rtk cargo test -p daena-worldgen --locked --offline --release atmospheric_orbit_study -- --ignored --nocapture
+rtk cargo test -p daena-worldgen --locked --offline --release climate::ocean::dynamics
+rtk cargo test -p daena-worldgen --locked --offline --release upper_ocean_ -- --ignored --nocapture --test-threads=1
+```
 
 For each phase record the chosen approximation, affected author-visible
 behavior, limits and unresolved checks in the relevant domain document or

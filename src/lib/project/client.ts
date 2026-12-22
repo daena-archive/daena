@@ -832,7 +832,7 @@ export const project = {
   /** Hides or shows the mounted plugin webview, e.g. under a shell overlay. */
   setPluginWebviewVisible: (pluginId: string, instanceId: string, visible: boolean) =>
     invoke<void>("plugin_set_webview_visible", { pluginId, instanceId, visible }),
-  /** Hides the instance, cancels its AI requests and keeps it alive. The shell does this when a pooled view leaves the screen. */
+  /** Hides the instance and keeps it alive. Writing keeps active AI requests. The shell does this when a pooled view leaves the screen. */
   suspendPluginWebview: (pluginId: string, instanceId: string) =>
     invoke<void>("plugin_suspend_webview", { pluginId, instanceId }),
   resizePluginWebview: (

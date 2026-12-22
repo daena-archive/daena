@@ -228,7 +228,7 @@ assert.match(client, /invoke<void>\("plugin_suspend_webview", \{ pluginId, insta
 assert.match(webview, /reuse: bool,\s*retain: Vec<WebviewInstanceRef>,/, "the mount takes reuse and retain");
 assert.match(webview, /Result<MountOutcome, String>/, "the mount reports reused or created");
 const suspend = between(webview, "pub(super) fn plugin_suspend_webview(", "\n}\n");
-assert.match(suspend, /cancel_plugin_webview_ai\(&app, &label\)/, "suspend cancels the label's AI requests");
+assert.match(suspend, /if cancel_ai_on_suspend\(&plugin_id\) \{\s*cancel_plugin_webview_ai\(&app, &label\)/);
 assert.match(suspend, /hide_embedded_webview/, "suspend hides the webview");
 assert.doesNotMatch(suspend, /\.close\(\)/, "suspend never closes");
 const hide = between(webview, "fn hide_embedded_webview(", "\n}\n");

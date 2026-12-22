@@ -938,7 +938,11 @@ assert.deepEqual(entityIdsInMarkdown("[bad](daena://entity/%E0%A4%A)"), [], "a m
     assert.ok(dialog.includes(title), `the dialog keeps the shell's "${title}" title`);
   }
   assert.match(dialog, /AiProposalPreview/, "the shared proposal preview");
-  assert.match(dialog, /event\.key !== "Escape"[\s\S]*?if \(!busy\) close\(\);/, "Escape closes unless a request runs");
+  assert.match(
+    dialog,
+    /event\.key !== "Escape"[\s\S]*?if \(busy \|\| accepting\) return;/,
+    "Escape respects active work",
+  );
   assert.match(
     dialog,
     /onDestroy\(\(\) => \{\s*abortStart = true;\s*active\?\.dispose\(\);/,
@@ -1534,7 +1538,7 @@ assert.deepEqual(entityIdsInMarkdown("[bad](daena://entity/%E0%A4%A)"), [], "a m
   assert.match(keep, /shellEditable = message\.editable;/);
   assert.match(keep, /sync\.change\(source\.entityId, source\.token, source\.markdown\);\s*void sync\.publishNow\(\);/);
   assert.match(keep, /const seq = \+\+loadSeq;/, "a load still in flight cannot replace the kept editor");
-  // An AI run the hide cancelled keeps its dialog, which shows the cancellation; the dialog follows the new token.
+  // The active request and review follow the new token on return.
   assert.match(keep, /if \(aiDialog\) aiDialog\.token = message\.token;/);
   assert.match(keep, /if \(aiSnapshot\) aiSnapshot\.token = message\.token;/);
   const hold = part("function holdEditor(", "async function refreshTitle(");

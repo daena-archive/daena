@@ -3236,6 +3236,27 @@ for (const section of ["language", "lore"]) {
     assert.equal(store.aiFieldEvidence.omitted, 2);
     return { ...f, definitions };
   }
+  {
+    const { store, project } = await reviewFields();
+    for (const [error, expected] of [
+      ["RemoteContextDenied", /Allow remote provider/],
+      ["InvalidProviderResponse", /invalid response/],
+      ["OutputValidationFailed", /format/],
+    ]) {
+      project.aiPollText = async () => [{ requestId: "request", sequence: 1, phase: "failed", error }];
+      await store.fillAiFields();
+      assert.equal(store.aiFieldFillOpen, true);
+      assert.match(store.aiFieldError, expected);
+      assert.deepEqual(Object.keys(store.aiFieldSuggestions), []);
+    }
+    for (const output of ["{}", '{"suggestions":{}}']) {
+      project.aiPollText = async () => [{ requestId: "request", sequence: 1, phase: "completed", output }];
+      await store.fillAiFields();
+      assert.equal(store.aiFieldFillOpen, true);
+      assert.equal(Boolean(store.aiFieldError), output === "{}");
+    }
+    store.destroy();
+  }
   for (const change of [
     "concurrent field",
     "options",
@@ -3375,7 +3396,7 @@ for (const section of ["language", "lore"]) {
       if (outcome === "closed" || outcome === "stale") {
         assert.equal(inserts, 0, mode + " " + outcome);
         assert.equal(store.documentBody, "body a");
-        if (outcome === "stale") assert.ok(calls.some(([name]) => name === "setError"));
+        if (outcome === "stale") assert.match(store.aiReviewError, /entry or project changed/);
       } else {
         assert.equal(inserts, 1);
         assert.equal(store.aiRewriteOpen, false);
@@ -3385,6 +3406,53 @@ for (const section of ["language", "lore"]) {
       }
       store.destroy();
     }
+  }
+
+  {
+    const fixture = createFixture();
+    const { store, state, project } = fixture;
+    state.projectInfo = { root: "/project", aiEnabled: true };
+    await openEntry(fixture);
+    store.aiRewriteOpen = true;
+    store.aiMode = "generate";
+    fixture.ctx.listenAiStream = async () => () => {};
+    project.aiPollText = async (requestId) => [
+      { requestId, sequence: 0, phase: "usage", output: JSON.stringify({ totalTokens: 42 }) },
+      { requestId, sequence: 1, phase: "completed", output: "Draft" },
+    ];
+    await store.startAiRewrite();
+    store.aiPreviewOutput = "My edited draft";
+    store.dismissAiRewrite();
+    assert.equal(store.aiRewriteOpen, true);
+    assert.match(store.aiReviewError, /Choose Discard/);
+    for (const phase of ["cancelled", "failed"]) {
+      project.aiPollText = async (requestId) => [{ requestId, sequence: 1, phase, error: "RemoteContextDenied" }];
+      await store.startAiRewrite();
+      assert.equal(store.aiPreviewOutput, "My edited draft");
+      assert.equal(store.aiUsage.totalTokens, 42);
+      assert.ok(store.aiReviewing);
+      if (phase === "failed") assert.match(store.aiReviewError, /Project → AI → Allow remote provider/);
+    }
+    const lateStart = deferred();
+    const starting = deferred();
+    project.aiGenerateText = () => {
+      starting.resolve();
+      return lateStart.promise;
+    };
+    const cancelled = [];
+    project.aiCancelText = async (id) => cancelled.push(id);
+    const pending = store.startAiRewrite();
+    await starting.promise;
+    await store.cancelAiRewrite();
+    lateStart.resolve("late");
+    await pending;
+    assert.deepEqual(cancelled, ["late"]);
+    assert.equal(store.aiPreviewOutput, "My edited draft");
+    store.aiPreviewOutput = "Intro\n\n- bullet";
+    await store.acceptAiRewrite();
+    assert.match(store.aiReviewError, /block-level Markdown/);
+    assert.equal(store.aiPreviewOutput, "Intro\n\n- bullet");
+    store.destroy();
   }
 
   // closeAiRewrite while listenAiStream is still pending sets the start-cancelled flag.

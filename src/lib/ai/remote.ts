@@ -17,7 +17,14 @@ export function hasRemoteConsent(
 }
 
 export function providerError(error: string) {
+  // The plugin broker can prefix a provider error with the failed RPC.
+  if (/\bRemoteContextDenied\b/.test(error))
+    return "Remote access is not allowed for this project. Go to Project → AI → Allow remote provider, then retry.";
   switch (error) {
+    case "OutputValidationFailed":
+      return "The provider returned suggestions in an unsupported format. Check the model’s structured output settings and retry.";
+    case "InvalidProviderResponse":
+      return "The provider returned an invalid response. Check the model and retry.";
     case "AuthenticationFailed":
       return "Authentication failed. Check the key and provider permissions.";
     case "RateLimited":

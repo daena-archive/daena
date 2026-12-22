@@ -200,6 +200,21 @@ export function overlayFromTemplates(templates: PromptTemplate[]): PromptOverlay
   return { templates: records };
 }
 
+type NamedPrompt = Pick<PromptTemplate, "id" | "label">;
+
+export function promptNameConflict(templates: readonly NamedPrompt[], label: string, exceptId?: string) {
+  const normalized = label.trim().toLowerCase();
+  return templates.some((item) => item.id !== exceptId && item.label.trim().toLowerCase() === normalized);
+}
+
+/** Older projects may already have more than one command with the same name. */
+export function promptDisplayName(templates: readonly NamedPrompt[], item: NamedPrompt) {
+  const matches = templates.filter((other) => other.label.trim().toLowerCase() === item.label.trim().toLowerCase());
+  return matches.length > 1
+    ? item.label + " (" + (matches.findIndex((other) => other.id === item.id) + 1) + ")"
+    : item.label;
+}
+
 export function instructionFor(templates: PromptTemplate[], id: string): string {
   return templates.find((template) => template.id === id && template.enabled !== false)?.instruction ?? "";
 }

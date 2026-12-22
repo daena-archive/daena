@@ -18,6 +18,7 @@ import {
   eraEnd,
   eventYear,
   formatAxisDate,
+  formatMinorTick,
   singlePointWindow,
   groupForEvent,
   layerLabel,
@@ -957,7 +958,7 @@ export function mountTimeline(element: HTMLElement, source: TimelineProjectionSo
                 margin: { item: { horizontal: 8, vertical: 6 }, axis: 12 },
                 tooltip: { followMouse: true },
                 format: {
-                  minorLabels: (value, scale) => formatAxisDate(value, selectedCalendar, scale),
+                  minorLabels: (value, scale) => formatMinorTick(value, selectedCalendar, scale),
                   majorLabels: (value, scale) => formatAxisDate(value, selectedCalendar, scale),
                 },
               };

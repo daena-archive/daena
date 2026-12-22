@@ -3,6 +3,8 @@ import { Bot, Plus, Sparkles, Trash2 } from "@lucide/svelte";
 import ImageProviderSettingsCard from "$lib/ai/ImageProviderSettingsCard.svelte";
 import {
   mergePromptTemplates,
+  promptNameConflict,
+  promptDisplayName,
   overlayFromTemplates,
   type PromptKind,
   type PromptTemplate,
@@ -84,6 +86,23 @@ let customLabel = $state("");
 let customInstruction = $state("");
 
 const remote = $derived(provider.endpoint.trim().toLowerCase().startsWith("https://"));
+const indexProblem = $derived(
+  !provider.capabilities.includes("text.embed")
+    ? "Enable Embeddings to build the semantic index."
+    : !provider.model.trim() || !provider.endpoint.trim()
+      ? "Choose a provider and model to build the semantic index."
+      : remote && !remoteConsent
+        ? "Allow remote provider access to build the semantic index."
+        : "",
+);
+let renameError = $state("");
+const duplicateName = "This name is already in use. Choose a different name.";
+const duplicateCustom = $derived(
+  promptNameConflict(
+    templates.filter((item) => item.kind === "editor"),
+    customLabel,
+  ),
+);
 const selectedTemplate = $derived(templates.find((template) => template.id === selectedTemplateId) ?? templates[0]);
 const statusReady = $derived(Boolean(aiStatus?.available && aiStatus?.modelAvailable && aiStatus?.credentialAvailable));
 const templateGroups = $derived(
@@ -112,11 +131,25 @@ function updateSelected(patch: Partial<PromptTemplate>) {
   );
 }
 
+function renameSelected(input: HTMLInputElement) {
+  if (!selectedTemplate) return;
+  const label = input.value.trim();
+  const group = templates.filter((item) => item.kind === selectedTemplate.kind);
+  renameError = !label
+    ? "Enter a name. Your previous name was kept."
+    : promptNameConflict(group, label, selectedTemplate.id)
+      ? duplicateName
+      : "";
+  input.value = renameError ? selectedTemplate.label : label;
+  if (!renameError && label !== selectedTemplate.label) updateSelected({ label });
+}
+
 function restoreSelected() {
   if (!selectedTemplate?.bundled) return;
   const restored = mergePromptTemplates({
     templates: overlayFromTemplates(templates).templates?.filter((item) => item.id !== selectedTemplate.id),
   });
+  renameError = "";
   onTemplatesChange(restored);
   selectedTemplateId = selectedTemplate.id;
 }
@@ -124,6 +157,7 @@ function restoreSelected() {
 function removeSelected() {
   if (!selectedTemplate || selectedTemplate.bundled) return;
   const next = templates.filter((template) => template.id !== selectedTemplate.id);
+  renameError = "";
   onTemplatesChange(next);
   selectedTemplateId = next[0]?.id ?? "rewrite";
 }
@@ -131,12 +165,13 @@ function removeSelected() {
 function addCustom() {
   const label = customLabel.trim();
   const instruction = customInstruction.trim();
-  if (!label || !instruction) return;
+  if (!label || !instruction || duplicateCustom) return;
   const id = `custom-${crypto.randomUUID().slice(0, 8)}`;
   onTemplatesChange([
     ...templates,
     { id, label, instruction, kind: "editor" as PromptKind, requiresSelection: false, enabled: true, bundled: false },
   ]);
+  renameError = "";
   selectedTemplateId = id;
   customLabel = "";
   customInstruction = "";
@@ -306,17 +341,14 @@ function statusCopy() {
           <input
             type="checkbox"
             checked={automatic}
-            disabled={!automatic &&
-              (!provider.capabilities.includes("text.embed") ||
-                !provider.model.trim() ||
-                !provider.endpoint.trim() ||
-                (remote && !remoteConsent))}
+            disabled={!automatic && !!indexProblem}
             onchange={(event) => onProviderChange("automaticIndex", event.currentTarget.checked)} />
           Update automatically after saves
         </label>
         {#if remote}
           <p>Automatic updates send changed text to this provider and may incur charges. Remote consent is required.</p>
         {/if}
+        {#if indexProblem}<p>{indexProblem}</p>{/if}
         <p role="status">
           {aiIndexStatus?.message ?? aiIndexStatus?.state ?? "Status not checked"}{aiIndexMessage
             ? ` · ${aiIndexMessage}`
@@ -325,7 +357,7 @@ function statusCopy() {
       </div>
       <div class="action-row">
         <button type="button" class="quiet-button" onclick={onAiIndexRefresh}>Refresh</button>
-        <button type="button" class="primary-button" disabled={updating} onclick={onAiIndexRebuild}
+        <button type="button" class="primary-button" disabled={updating || !!indexProblem} onclick={onAiIndexRebuild}
           >{updating ? "Building index…" : needsRetry ? "Retry indexing" : "Build semantic index"}</button>
         {#if updating}<button type="button" class="quiet-button" onclick={onAiIndexCancel}>Cancel</button>{/if}
       </div>
@@ -347,8 +379,11 @@ function statusCopy() {
             <button
               type="button"
               class:active={template.id === selectedTemplateId}
-              onclick={() => (selectedTemplateId = template.id)}>
-              <span>{template.label}</span>
+              onclick={() => {
+                selectedTemplateId = template.id;
+                renameError = "";
+              }}>
+              <span>{promptDisplayName(group.items, template)}</span>
               {#if template.enabled === false}<small>off</small>{/if}
             </button>
           {/each}
@@ -358,10 +393,9 @@ function statusCopy() {
         <div class="template-editor">
           <label class="field"
             >Name
-            <input
-              value={selectedTemplate.label}
-              oninput={(event) => updateSelected({ label: event.currentTarget.value })} />
+            <input value={selectedTemplate.label} onchange={(event) => renameSelected(event.currentTarget)} />
           </label>
+          {#if renameError}<p role="alert">{renameError}</p>{/if}
           <label class="field"
             >Instruction
             <textarea
@@ -402,6 +436,7 @@ function statusCopy() {
       <div class="field-row">
         <label class="field">Name <input bind:value={customLabel} placeholder="House voice" /></label>
       </div>
+      {#if duplicateCustom}<p role="alert">{duplicateName}</p>{/if}
       <label class="field"
         >Instruction <textarea rows="3" bind:value={customInstruction} placeholder="Write in this project's voice."
         ></textarea
@@ -409,7 +444,7 @@ function statusCopy() {
       <button
         type="button"
         class="quiet-button"
-        disabled={!customLabel.trim() || !customInstruction.trim()}
+        disabled={!customLabel.trim() || !customInstruction.trim() || duplicateCustom}
         onclick={addCustom}><Plus size={14} /> Add template</button>
     </div>
   </section>

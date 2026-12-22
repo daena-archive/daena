@@ -827,7 +827,7 @@ $effect(() => {
       return; // The native dialog owns Escape, including its busy state.
     } else if (loc.aiRewriteOpen) {
       event.preventDefault();
-      loc.closeAiRewrite();
+      loc.dismissAiRewrite();
     } else if (loc.metadataDialog) {
       event.preventDefault();
       loc.metadataDialog = null;

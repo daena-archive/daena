@@ -909,9 +909,12 @@ fn hide_embedded_webview(app: &tauri::AppHandle, webview: &tauri::Webview) -> ta
     webview.hide()
 }
 
-/// Keeps a pooled instance alive but out of play: its AI requests are
-/// cancelled and it is hidden (focus moves to `main` first). Nothing closes
-/// and its session stays valid. A webview that is not mounted is not an error.
+// Writing retains the editor and review dialog across tab switches. Closing or
+// evicting the instance still cancels its requests through session teardown.
+pub(super) fn cancel_ai_on_suspend(plugin_id: &str) -> bool {
+    plugin_id != "daena.writing"
+}
+
 #[tauri::command]
 pub(super) fn plugin_suspend_webview(
     app: tauri::AppHandle,
@@ -922,7 +925,9 @@ pub(super) fn plugin_suspend_webview(
     let Some(webview) = app.get_webview(&label) else {
         return Ok(());
     };
-    cancel_plugin_webview_ai(&app, &label);
+    if cancel_ai_on_suspend(&plugin_id) {
+        cancel_plugin_webview_ai(&app, &label);
+    }
     hide_embedded_webview(&app, &webview).map_err(|error| error.to_string())
 }
 

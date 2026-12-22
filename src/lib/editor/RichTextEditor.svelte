@@ -1,6 +1,8 @@
 <script lang="ts">
+import { aiActionRequest, promptDisplayName } from "../ai/promptTemplates.ts";
 import { Editor, Mark, getMarkRange } from "@tiptap/core";
-import { PluginKey } from "@tiptap/pm/state";
+import { DOMParser as ProseMirrorParser } from "@tiptap/pm/model";
+import { PluginKey, Selection } from "@tiptap/pm/state";
 import type { Transaction } from "@tiptap/pm/state";
 import Code from "@tiptap/extension-code";
 import Blockquote from "@tiptap/extension-blockquote";
@@ -485,14 +487,20 @@ function editorAiTemplates() {
 }
 
 function requestAi(action: string) {
-  const template = editorAiTemplates().find((item) => item.id === action);
+  const templates = editorAiTemplates();
+  const template = templates.find((item) => item.id === action);
   if (!editor || (template?.requiresSelection && !selectionText.trim())) return;
   const { from, to } = editor.state.selection;
-  aiRequestRange = { from, to };
+  // Select All can end outside the last paragraph. Resolve an inline insertion point.
+  const generate = aiActionRequest(templates, action, selectionMarkdown, selectionText, "")?.mode === "generate";
+  const start = generate ? Selection.near(editor.state.doc.resolve(to), -1).to : from;
+  aiRequestRange = { from: start, to: generate ? start : to };
   aiRequestText = selectionText;
   aiMenuOpen = false;
-  const beforeCursor = editor.state.doc.textBetween(0, from, "\n").slice(-8000);
-  const afterCursor = editor.state.doc.textBetween(to, editor.state.doc.content.size, "\n").slice(0, 8000);
+  const beforeCursor = editor.state.doc.textBetween(0, start, "\n").slice(-8000);
+  const afterCursor = editor.state.doc
+    .textBetween(aiRequestRange.to, editor.state.doc.content.size, "\n")
+    .slice(0, 8000);
   const cursorContext = `${beforeCursor}\n[CURSOR]\n${afterCursor}`.trim();
   onAiRequest(
     action,
@@ -502,10 +510,16 @@ function requestAi(action: string) {
   );
 }
 
-function aiMarkdownToInsertHtml(value: string) {
-  let html = sanitizeHtml(markdownToHtml(value));
-  if (html.startsWith("<p>") && html.endsWith("</p>") && html.indexOf("<p>", 3) === -1) html = html.slice(3, -4);
-  return html;
+function aiContent(editor: Editor, value: string) {
+  // Markdown trims boundary spaces. Keep them outside the parsed inline marks.
+  const wrapper = document.createElement("div");
+  wrapper.innerHTML = hydrateEntityReferences(sanitizeHtml(markdownToHtml(value.trim()))).trim();
+  const first = wrapper.firstElementChild;
+  const last = wrapper.lastElementChild;
+  (first?.tagName === "P" ? first : wrapper).prepend(value.slice(0, value.length - value.trimStart().length));
+  (last?.tagName === "P" ? last : wrapper).append(value.slice(value.trimEnd().length));
+  if (first?.tagName === "P" && first === last) wrapper.replaceChildren(...Array.from(first.childNodes));
+  return ProseMirrorParser.fromSchema(editor.schema).parseSlice(wrapper, { preserveWhitespace: "full" }).content;
 }
 
 function resolvedAiRange() {
@@ -526,7 +540,7 @@ export function insertAiTextAtRequest(value: string): string | null {
   if (!editor || !range) return null;
   try {
     editor.setEditable(true);
-    const inserted = editor.chain().focus().insertContentAt(range, aiMarkdownToInsertHtml(value)).run();
+    const inserted = editor.chain().focus().insertContentAt(range, aiContent(editor, value)).run();
     clearAiRequest();
     if (!inserted) return null;
     emitChange();
@@ -550,7 +564,7 @@ export function replaceAiTextWithMarkdown(value: string): string | null {
   if (editor.state.doc.textBetween(from, to, "\n") !== aiRequestText) return null;
   try {
     editor.setEditable(true);
-    const ok = editor.chain().focus().insertContentAt({ from, to }, aiMarkdownToInsertHtml(value)).run();
+    const ok = editor.chain().focus().insertContentAt({ from, to }, aiContent(editor, value)).run();
     if (!ok) return null;
     clearAiRequest();
     currentMarkdown = markdownFromEditorHtml(editorHtml(editor));
@@ -2353,7 +2367,7 @@ $: inTable = editorState?.isActive("table") ?? false;
                   role="menuitem"
                   disabled={template.requiresSelection && !selectionText.trim()}
                   onmousedown={(event) => event.preventDefault()}
-                  onclick={() => requestAi(template.id)}>{template.label}</button>
+                  onclick={() => requestAi(template.id)}>{promptDisplayName(editorAiTemplates(), template)}</button>
               {/each}
             </div>
           {/if}

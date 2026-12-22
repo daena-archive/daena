@@ -135,6 +135,7 @@ import RichTextEditor from "$lib/editor/RichTextEditor.svelte";
 import MarkdownArticle from "$lib/markdown/MarkdownArticle.svelte";
 import { hasRemoteConsent } from "$lib/ai/remote";
 import AiEvidenceInspector from "$lib/ai/AiEvidenceInspector.svelte";
+import { validateAiProposal } from "$lib/ai/proposal";
 import AiProposalPreview from "$lib/ai/AiProposalPreview.svelte";
 import type { ProjectThemePack, ThemePackRef, ThemePreference } from "$lib/theme";
 import { updatedDateLabel } from "$lib/date";
@@ -1933,7 +1934,7 @@ function observePanel(panel: HTMLElement) {
                       aria-labelledby={`${panelId}-ai-rewrite-title`}
                       tabindex="-1"
                       onkeydown={(event) => {
-                        if (event.key === "Escape" && !loc.aiBusy) loc.closeAiRewrite();
+                        if (event.key === "Escape" && !event.defaultPrevented) loc.dismissAiRewrite();
                       }}>
                       <div class="ai-rewrite-heading">
                         <div>
@@ -1980,14 +1981,15 @@ function observePanel(panel: HTMLElement) {
                             evidence={loc.aiEvidence}
                             reader={loc.ctx.project} />{/if}
                       {/if}
-                      {#if loc.aiUsage}<p class="muted-note">
+                      {#if loc.aiReviewError}<p role="alert">{loc.aiReviewError}</p>{/if}
+                      {#if !loc.aiBusy && loc.aiUsage}<p class="muted-note">
                           Provider usage: {loc.aiUsage.inputTokens} input + {loc.aiUsage.outputTokens} output tokens.
                         </p>{/if}
                       {#if !loc.aiBusy && loc.aiReviewing}<div class="ai-rewrite-actions">
                           <button
                             class="primary-button"
                             type="button"
-                            disabled={loc.aiTextAccepting || !loc.aiPreviewOutput.trim()}
+                            disabled={loc.aiTextAccepting || !!validateAiProposal(loc.aiPreviewOutput)}
                             onclick={() => void loc.acceptAiRewrite()}>Accept proposal</button>
                           <button
                             class="quiet-button ai-retry-button"
@@ -2127,8 +2129,9 @@ function observePanel(panel: HTMLElement) {
               {#if !loc.aiFieldFillBusy && loc.aiFieldEvidence && Object.keys(loc.aiFieldSuggestions).length}
                 <AiEvidenceInspector evidence={loc.aiFieldEvidence} reader={loc.ctx.project} />
               {/if}
-              {#if loc.aiFieldFillBusy}<p>
-                  Using this entry and related project context.
+              {#if loc.aiFieldFillBusy}<p>Using this entry and related project context.</p>{:else if loc.aiFieldError}<p
+                  role="alert">
+                  {loc.aiFieldError}
                 </p>{:else if Object.keys(loc.aiFieldSuggestions).length === 0}<p>
                   No suggestions are available.
                 </p>{:else}{#each Object.entries(loc.aiFieldSuggestions) as [key, suggestion]}{@const definition =
@@ -2169,12 +2172,7 @@ function observePanel(panel: HTMLElement) {
                     disabled={loc.aiFieldAccepting}
                     class="quiet-button"
                     type="button"
-                    onclick={() => void loc.fillAiFields()}>Retry</button
-                  ><button
-                    disabled={loc.aiFieldAccepting}
-                    class="quiet-button"
-                    type="button"
-                    onclick={loc.closeAiFieldFill}>Close</button>
+                    onclick={() => void loc.fillAiFields()}>Retry</button>
                 </div>{/if}
             </section>{/if}
         {/snippet}

@@ -6,7 +6,9 @@ import { sourceLocation, inspectSources, type SourceStatus, type EvidenceReader 
 let {
   evidence,
   reader,
+  refreshToken,
 }: {
+  refreshToken?: string;
   evidence: AiEvidence;
   reader: EvidenceReader;
 } = $props();
@@ -34,9 +36,14 @@ async function refresh(snapshot: AiEvidence) {
   }
 }
 $effect(() => {
-  const snapshot = evidence;
+  void evidence;
   selected = null;
   statuses = [];
+});
+$effect(() => {
+  // Returning to a pooled Writing tab need not fire a window focus event.
+  void refreshToken;
+  const snapshot = evidence;
   untrack(() => void refresh(snapshot));
   return () => {
     revision++;
@@ -82,9 +89,9 @@ const stale = $derived(statuses.filter((s) => s.status === "Changed" || s.status
             >Next</button>
         </div>
         <strong
-          >{index + 1} / {evidence.sources.length} · {status.name} · {status.status}{fragment.line
-            ? " · Line " + fragment.line
-            : ""}</strong>
+          >{index + 1} / {evidence.sources.length} · {status.name} · {checking
+            ? "Checking…"
+            : status.status}{fragment.line ? " · Line " + fragment.line : ""}</strong>
         <p>{source.canonicalPath}</p>
         {#if status.status === "Changed"}<p>
             Current version shown below. The cited excerpt belongs to an older revision.
@@ -101,7 +108,8 @@ const stale = $derived(statuses.filter((s) => s.status === "Changed" || s.status
             <li>
               <div class="tools">
                 <strong>{status?.name || source.canonicalPath || "Source"} · {source.sourceKind}</strong>
-                <span class:stale={status && status.status !== "Current"}>{status?.status ?? "Checking…"}</span>
+                <span class:stale={status && status.status !== "Current"}
+                  >{checking ? "Checking…" : (status?.status ?? "Checking…")}</span>
               </div>
               {#if source.summary}<p>{source.summary}</p>{/if}
               {#if evidence.excerpts[i]}<pre>{evidence.excerpts[i]}</pre>{/if}

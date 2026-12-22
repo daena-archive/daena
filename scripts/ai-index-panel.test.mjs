@@ -87,7 +87,7 @@ for (const state of ["indexing", "failed", "partially_stale"]) {
     assert.deepEqual(changes, [["automaticIndex", true]]);
   } else {
     assert.match(target.textContent, /Harbour \(document\)/);
-    assert.equal(button("Build semantic index").disabled, false);
+    assert.equal(button("Build semantic index").disabled, !allowed);
   }
   await unmount(panel);
   target.remove();
@@ -189,6 +189,41 @@ await choose("openai");
 await click(target, "Save provider");
 assert.deepEqual(saved, openai);
 await unmount(settings);
+
+{
+  const templates = [
+    { id: "harbor", label: "Harbor voice", instruction: "Copper moon", kind: "editor", enabled: true },
+    { id: "ferry", label: "Ferry voice", instruction: "Golden ferry", kind: "editor", enabled: true },
+  ];
+  const savedTemplates = [];
+  const settings = mount(Panel, { target, props: {
+    provider: { ...local, model: "chat", capabilities: [] }, enabled: true, aiSettings, actions, aiModels: [],
+    templates, imageProvider: { enabled: false, endpoint: "", model: "" },
+    onTemplatesChange: (next) => savedTemplates.push(next),
+  } });
+  await settle();
+  const button = (text) => [...target.querySelectorAll("button")].find((el) => el.textContent.trim() === text);
+  assert.equal(button("Build semantic index").disabled, true);
+  assert.match(target.textContent, /Enable Embeddings/);
+  const input = async (selector, value) => {
+    const element = target.querySelector(selector);
+    element.value = value;
+    for (const event of ["input", "change"]) element.dispatchEvent(new window.Event(event, { bubbles: true }));
+    await settle();
+  };
+  await input(".template-editor input", "  ");
+  assert.match(target.textContent, /Enter a name/);
+  assert.equal(target.querySelector(".template-editor input").value, "Harbor voice");
+  await input(".template-editor input", " ferry VOICE ");
+  assert.match(target.textContent, /already in use/);
+  await input(".add-custom input", "Harbor voice");
+  await input(".add-custom textarea", "Another instruction");
+  assert.equal(button("Add template").disabled, true);
+  assert.equal(savedTemplates.length, 0);
+  await input(".template-editor input", " Pier voice ");
+  assert.deepEqual(savedTemplates, [[{ ...templates[0], label: "Pier voice" }, templates[1]]]);
+  await unmount(settings);
+}
 
 const panel = mount(Panel, { target, props: {
   provider: { ...openai, model: "chat", capabilities: [] }, enabled: false,

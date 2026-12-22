@@ -5,7 +5,7 @@ import WebKit
 class ResultHandler: NSObject, WKScriptMessageHandler {
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
         if message.name == "timeline" {
-            view.setFrameSize(NSSize(width: 480, height: 869))
+            view.setFrameSize(NSSize(width: CGFloat(message.body as! Int), height: 869))
             return
         }
         let result = message.body as! String

@@ -238,6 +238,22 @@ export function singlePointWindow(events: readonly TimelineEvent[]) {
   return { start: new Date(center - halfSpan), end: new Date(center + halfSpan) };
 }
 
+// Keep the varying digits visible inside the fixed-width minor tick cells.
+export function formatMinorTick(value: unknown, definition: CalendarDefinition | null, scale?: string) {
+  const date = asJsDate(value);
+  if (!date) return "";
+  const pad = (n: number) => String(n).padStart(2, "0");
+  if (precisionForScale(scale) === "day") {
+    const parts = calendarDateToParts(calendarFromJsDate(date, "day"), definition);
+    if (parts?.month && parts.day) return pad(parts.month) + "-" + pad(parts.day);
+  }
+  if (scale === "hour" || scale === "minute") return pad(date.getUTCHours()) + ":" + pad(date.getUTCMinutes());
+  if (scale === "second") return pad(date.getUTCMinutes()) + ":" + pad(date.getUTCSeconds());
+  if (scale === "millisecond")
+    return pad(date.getUTCSeconds()) + "." + String(date.getUTCMilliseconds()).padStart(3, "0");
+  return formatAxisDate(value, definition, scale);
+}
+
 export function formatAxisDate(value: unknown, definition: CalendarDefinition | null, scale?: string) {
   const date = asJsDate(value);
   if (!date) return "";

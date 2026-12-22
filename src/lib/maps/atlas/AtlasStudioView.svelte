@@ -99,6 +99,7 @@ import {
   coastVectorStyle,
   ORBITAL_MONTHS,
   contourVectorStyle,
+  flowVectorStyle,
   lakeVectorStyle,
   riverVectorStyle,
   streamVectorStyle,
@@ -269,7 +270,7 @@ const TERRAIN_GUIDE = [
   },
   {
     term: "Ocean currents",
-    help: "Pale arrows show upper-ocean flow over open water. Longer arrows mean faster currents. The annual view averages directions and speeds as vectors. Small seas may be unresolved on the climate grid.",
+    help: "Pale streamlines narrow in the direction of flow. Wider strokes mean faster currents, with mid-width at 0.05 m/s. Ice hides the lines. Inspect still reports resolved currents. Annual vectors can cancel.",
   },
   {
     term: "Drainage",
@@ -289,7 +290,7 @@ const TERRAIN_GUIDE = [
   },
   {
     term: "Wind",
-    help: "Arrows point downwind. Longer arrows indicate faster flow. The annual view averages vectors by month duration. Opposing winds can cancel.",
+    help: "Gold streamlines taper downwind. Wider strokes mean stronger winds, with mid-width at 6 m/s. Annual vectors are weighted by month duration. Opposing winds can cancel.",
   },
   {
     term: "Monthly extremes",
@@ -703,7 +704,8 @@ function terrainHint(id: string) {
     if (level < 11) return "Minor tributaries at zoom 11";
   }
   if (id === "ice-edge") return "Only where ice cover crosses 50%";
-  if (id === "ocean-currents") return "Arrows need open water and flow ≥ 0.001 m/s";
+  if (id === "ocean-currents") return "Streamlines need open water and flow ≥ 0.001 m/s";
+  if (id === "wind") return "Streamlines need wind ≥ 0.1 m/s";
 }
 const studioLayerBook = $derived.by(() => {
   const terrain = Boolean(terrainStyle);
@@ -969,6 +971,10 @@ async function openSession() {
       namedWaterSource = null;
       routeLayer = null;
       routeSource = null;
+      // The first session changes the sidebar and viewport together.
+      // Measure the settled layout before OpenLayers chooses its first tiles.
+      await tick();
+      if (!mounted || reopenPending) return;
       updateZoomLimit();
       const overview = overviewZoom();
       const center: MapPoint = resume?.camera?.center ?? [0, 20];
@@ -1026,8 +1032,8 @@ function syncTerrainStyles() {
   riverLayer?.setStyle(riverVectorStyle(relief, zoomForResolution, riverLabel));
   streamLayer?.setStyle(streamVectorStyle(relief, zoomForResolution));
   iceLayer?.setStyle(new Style({ stroke: new Stroke({ color: "#1a9bbd", width: 1.5 }) }));
-  currentLayer?.setStyle(new Style({ stroke: new Stroke({ color: "#d3f6ff", width: 1.8 }) }));
-  windLayer?.setStyle(new Style({ stroke: new Stroke({ color: "#edae4c", width: 1.6 }) }));
+  currentLayer?.setStyle(flowVectorStyle("#d3f6ff"));
+  windLayer?.setStyle(flowVectorStyle("#edae4c"));
   coastLayer?.setStyle(coastVectorStyle());
   lakeLayer?.setStyle(lakeVectorStyle());
   contourLayer?.setStyle(contourVectorStyle(zoomForResolution));
@@ -1412,7 +1418,7 @@ function mountMap(status: AtlasStudioSessionStatus, initial?: { center: [number,
   const location = takePreviewLocation?.(mapId);
   if (!pendingFocus && location) pendingFocus = { point: location, center: true };
   if (!pendingFocus && resume?.inspection) pendingFocus = { point: resume.inspection, center: false };
-  watchRenderCompletion(status);
+  watchRenderCompletion(status, () => map?.updateSize());
   // OpenLayers can resize before our ResizeObserver runs. Use its previous
   // viewport so opening a panel keeps the selected point on the map without
   // pulling the user back to a point they deliberately panned away from.
@@ -3121,6 +3127,14 @@ async function applyPreset(id: string) {
 
 onMount(() => {
   mounted = true;
+  // WebKit can suspend the very first animation frame while the window
+  // is occluded. Resume that render without replacing a valid session.
+  const resumeRender = () => {
+    if (document.hidden || !loading || !map || !session) return;
+    map.updateSize();
+    map.renderSync();
+  };
+  document.addEventListener("visibilitychange", resumeRender);
   void listen<AtlasStudioProgress>(ATLAS_STUDIO_PROGRESS_EVENT, (event) => {
     if (!mounted || !loading || event.payload.mapEntityId !== mapId) return;
     if (!opening && event.payload.sessionToken !== session?.sessionToken) return;
@@ -3176,14 +3190,7 @@ onMount(() => {
     exportView: () => currentViewExport(),
   });
   void openSession();
-});
-
-$effect(() => {
-  const container = host;
-  const status = session;
-  if (!container || !status || map) return;
-  mountMap(status);
-  queueMicrotask(() => map?.updateSize());
+  return () => document.removeEventListener("visibilitychange", resumeRender);
 });
 
 $effect(() => {

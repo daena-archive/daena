@@ -6,12 +6,12 @@ a quiet basin should remain possible. Derive every turn from the planet
 and its physical state. Never add noise, decorative vortices or curvature
 to reach a visual target.
 
-This is an implementation plan. The [current Maps contract](../maps/MAPS.md#layers-and-inspection)
-still describes arrows. Replace the standalone wind and current arrows
-with streamlines. Keep the same layers, visibility defaults, saved choices,
-season controls and point measurements. Keep the seasonal ocean and
+The [Maps contract](../maps/MAPS.md#layers-and-inspection) describes
+streamlines on the existing layers. Keep visibility defaults, saved choices,
+season controls and point measurements. Retain the seasonal ocean and
 atmosphere from A and B. Preserve C as test-only research and defer
-all remaining work on it. The next priority is D1 on the existing fields.
+all remaining work on it. D1 uses the existing fields. Keep the remaining
+desktop release checks separate from decisions about D2 and D3.
 
 ## Delivery order
 
@@ -367,14 +367,14 @@ comparisons until the single layer meets these checks.
 
 ### D1. Replace arrows
 
-- [ ] **Define one reading.** A streamline follows the selected velocity
+- [x] **Define one reading.** A streamline follows the selected velocity
   field at a fixed epoch and season. It is neither a travel route nor an
   object's path through changing weather. Use repeated tapered marks along
   the line for direction and a legible stroke-width scale for local speed.
   Distinguish air and water even when both layers are on. Explain the scales
   in legends, retain exact speed and bearing in Inspect, and avoid using
   line length or density as a speed cue.
-- [ ] **Trace shared geometry.** Sample the same vectors as Inspect through
+- [x] **Trace shared geometry.** Sample the same vectors as Inspect through
   `daena-physical`. In `daena-atlas` integrate both ways in the local tangent
   plane with a midpoint step, transport directions across faces and project
   the result. Bound step length by field spacing and projected error. Stop
@@ -383,7 +383,7 @@ comparisons until the single layer meets these checks.
   0.001 m/s for water. Check the whole water stroke against connected open
   sea and visible ice, including thin islands, narrow isthmuses and bends.
   Preserve measurements under ice.
-- [ ] **Make tiles agree.** Use deterministic world-aligned starting points,
+- [x] **Make tiles agree.** Use deterministic world-aligned starting points,
   stable spacing priorities and a bounded margin for neighboring traces.
   Clip after tracing. Preserve direction-mark spacing across tile boundaries,
   world wrap, poles and regional crops. Compare adjacent tiles requested
@@ -391,7 +391,7 @@ comparisons until the single layer meets these checks.
   and cache bytes per scale. Key derived geometry by physical identity,
   epoch, sector, layer, projection, scale and renderer revision. Cancel stale
   work and skip hidden layers. Keep geometry out of accepted world data.
-- [ ] **Cover every existing surface.** Replace wind arrows in
+- [x] **Cover every existing surface.** Replace wind arrows in
   [physical preview](../maps/MAPS.md#previewing-and-creating-a-world)
   and editor views using their existing annual and solstice selections.
   Replace wind and upper-ocean arrows in Studio and
@@ -410,11 +410,52 @@ comparisons until the single layer meets these checks.
   Preserve vector paths where supported. Run the
   [Atlas desktop checks](atlas-redesign.md#desktop-verification).
 
+**Current scope.** Studio and terrain prints share the same projected
+paths. Compatible wind rendering uses the same tracer on its annual
+raster. Preview and editor use their own sampled wind grid with the
+same midpoint, direction and speed rules. The shared fixture checks
+opposing directions, the taper and the calm cutoff. Each trace extends
+at most 52 pixels in each direction. The 76-pixel margin covers tracing,
+spacing and removal of short fragments. No geometry is saved in worlds.
+
+Water strokes check the terrain and ice at pixel centres covered by the
+line, including the round ends of direction marks, at both 1× and 2×.
+At overview scales the centreline also samples at half a terrain cell
+or less to catch small islands. These are finite samples. Narrower
+features can still fall between them.
+
+**Verification so far.** Compare narrow crops with continuous paths at
+both poles and across the date line in both projections. The geometry
+test checks the ordered segments and their widths. The release profile
+compares concurrently rendered annual and solstice tiles with serial
+renders of the same shared terrain. Keep the export cancellation and
+cache rebuild check enabled for both motion layers.
+
+The native protocol test pans two different worlds across the date line
+at 1× and 2×, changes season and epoch in one pane and closes it with
+every vector slot occupied. The other pane must keep serving the same
+tiles. The release profile also cancels an admitted current tile. Host
+measurements exclude WebViews. Measure the desktop process group separately.
+
+**Desktop release checks.** The macOS check covers two live worlds at
+each production resolution with both motion layers enabled, including an
+epoch change in one pane. Sample the combined physical footprint of the
+host and its WebKit helpers at the same instant. Keep peak process RSS
+separate, since shared pages can appear in more than one process.
+Repeat the [Atlas desktop checks](atlas-redesign.md#desktop-verification)
+on Windows with WebViews included. Restore an occluded window while
+its first frame is pending and check that it reaches Ready without Refresh.
+Check fractional zoom around thin islands, polar crops and ice edges crossing
+the date line at both display scales. Compare the [performance matrix](atlas-redesign.md#performance-and-memory)
+with the native host profile, including open-ocean sites and large prints.
+Keep the existing grids and seasonal means until a refinement earns its cost.
+
 **Exit.** Authors can read direction and relative speed at world and
 regional scales. Panning, print size and tile order leave the physical
 answers unchanged. The display-only change preserves generation hashes,
-adds no generation work and meets the rendering targets. Update Maps and
-the [Atlas ocean checks](atlas-redesign.md#8e-oceans) when this ships.
+adds no generation work and meets the rendering targets. Keep the
+[Maps layer contract](../maps/MAPS.md#layers-and-inspection) and the
+[Atlas ocean checks](atlas-redesign.md#8e-oceans) aligned.
 
 ### D2. Choose the physical grids
 
@@ -462,6 +503,15 @@ deep-ocean circulation remain [outside the physical-world roadmap](PHYSICAL_WORL
 
 ## Verification and release
 
+- [ ] **Existing Atlas failures.** The pre-streamline renderer reproduces
+  two failures during world generation. Check convergence of the seasonal
+  A solver on Water World seed 7 at 64 and the 32-resolution solstice
+  fixtures, including the custom rotation and tilt. Water World seed 7
+  completes at 512 and 1024. Keep these separate from the deferred C
+  experiment. Also investigate the stream ascent, vegetation contrast,
+  interior ice and raster reference checks on the current terrain.
+  Compare the actual fields and images before changing any reference.
+  Verify all six cases with the Atlas release library tests.
 - [ ] **Process checks.** Start with fixed terrain at 256 on Earthlike
   seeds 5 and 7, Shattered 7 and Frozen 7. Add ocean-only, dry, island,
   enclosed and connected controls. Compare local bearing changes, curvature,
@@ -502,12 +552,22 @@ rtk cargo test -p daena-worldgen --locked --offline --release atmospheric_orbit_
 rtk cargo test -p daena-worldgen --locked --offline --release climate::ocean::dynamics
 rtk cargo test -p daena-worldgen --locked --offline --release upper_ocean_ -- --ignored --nocapture --test-threads=1
 rtk cargo test -p daena-physical --locked --offline --release generation_meets_the_time_budget -- --ignored --nocapture --test-threads=1
-rtk cargo test -p daena-atlas --locked --offline --release cartography_profile -- --ignored --nocapture
+rtk cargo test -p daena-atlas --locked --offline streamline -- flow_lines wind_lines cartography_cancel_and_cache_rebuild_for_vector_documents
+rtk proxy env ATLAS_FLOW=1 cargo test -p daena-atlas --locked --offline --release cartography_profile -- --ignored --nocapture
+rtk cargo test -p daena --locked --offline --lib independent_flow_panes
+rtk proxy env ATLAS_N=1024 MallocLargeCache=0 cargo test -p daena --locked --offline --lib --release circulation_pane_profile -- --ignored --nocapture --test-threads=1
 rtk deno task check:maps:physical
 rtk deno task check:maps:atlas
 rtk deno task check
 rtk deno task build
 ```
+
+Repeat the pane profile with `ATLAS_N=512`. On macOS the bundled app
+sets `MallocLargeCache=0` through Launch Services to limit retention of
+large freed buffers across epoch changes. This applies throughout the app.
+Compare with the variable unset in separate test processes. Measure the
+test executable separately from Cargo and record peak RSS, live heap and
+physical footprint separately. On Windows omit the allocator setting.
 
 For each phase record the chosen approximation, affected author-visible
 behavior, limits and unresolved checks in the relevant domain document or

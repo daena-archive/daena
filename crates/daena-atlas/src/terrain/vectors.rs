@@ -165,6 +165,9 @@ pub(super) struct RiverChannel {
 
 #[derive(Clone)]
 pub(super) enum Props {
+    Flow {
+        width_tenths: u8,
+    },
     Empty,
     River {
         id: String,
@@ -215,8 +218,8 @@ pub(super) fn draw_tile(
 ) -> Result<Vec<Drawn>, AtlasError> {
     validate_tile(z, x, y)?;
     let drawn = match layer {
-        TerrainVectorLayer::Wind => flow_arrows(terrain, z, x, y, false),
-        TerrainVectorLayer::Currents => flow_arrows(terrain, z, x, y, true),
+        TerrainVectorLayer::Wind => flow_lines(terrain, z, x, y, false),
+        TerrainVectorLayer::Currents => flow_lines(terrain, z, x, y, true),
         TerrainVectorLayer::IceEdge => ice_edge(terrain, z, x, y),
         TerrainVectorLayer::Coastline => coastline(terrain, z, x, y),
         TerrainVectorLayer::Lakes => lakes(terrain, z, x, y),
@@ -376,87 +379,164 @@ fn coastline(terrain: &AtlasTerrain, z: u32, x: u32, y: u32) -> Vec<Drawn> {
     )
 }
 
-// A world-aligned lattice keeps whole arrows within a tile. Mercator
-// preserves angles, with north pointing towards decreasing pixel y.
-fn flow_arrows(terrain: &AtlasTerrain, z: u32, x: u32, y: u32, ocean: bool) -> Vec<Drawn> {
-    let mut arrows = Vec::with_capacity(16);
-    let world = mercator_world_px(z);
-    for row in 0..4 {
-        for col in 0..4 {
-            // Offset the grids so both can be enabled at once.
-            let offset = if ocean { 16 } else { 32 };
-            let gx = f64::from(x) * TILE_PX + f64::from(offset + 64 * col);
-            let gy = f64::from(y) * TILE_PX + f64::from(offset + 64 * row);
-            if terrain.projection == AtlasProjection::Equirectangular && gy >= world * 0.5 {
-                continue;
-            }
-            let latitude = terrain.projection.latitude(gy, world);
-            let p = direction_from_lon_lat(mercator_longitude(gx, world), latitude);
-            let [east, north] = if ocean {
-                let Some(flow) = terrain.surface().ocean_current_ms(p, terrain.month) else {
-                    continue;
-                };
-                flow
-            } else {
-                terrain.surface().wind_ms(p, terrain.month)
-            };
-            let speed = east.hypot(north);
-            let (threshold, span, scale) = if ocean {
-                (0.001, 9., 0.05)
-            } else {
-                (0.1, 15., 6.)
-            };
-            if speed < threshold {
-                continue;
-            }
-            let half = 5. + span * speed / (speed + scale);
-            let north = north * terrain.projection.north_scale(latitude);
-            let projected = east.hypot(north).max(1e-12);
-            let (dx, dy) = (east / projected, -north / projected);
-            let point = |along: f64, across: f64| {
-                px_to_lonlat(
-                    terrain.projection,
-                    z,
-                    gx + along * dx - across * dy,
-                    gy + along * dy + across * dx,
-                )
-            };
-            if ocean {
-                // A wet climate cell can include an island, a closed
-                // basin or a thin isthmus. Check the drawn shaft and both
-                // wings against the same detailed mask as the raster.
-                let open = |along, across| {
-                    let [lon, lat] = point(along, across).map(f64::to_radians);
-                    let (_, cover, ice) = terrain.sample_pixel(
-                        direction_from_lon_lat(lon, lat),
-                        ground_metres_per_pixel(z, lat, terrain.radius_m()),
-                    );
-                    cover == TerrainCover::Ocean && !ice
-                };
-                let steps = half.ceil() as i32;
-                if !(-steps..=steps).all(|i| open(half * f64::from(i) / f64::from(steps), 0.))
-                    || !(1..=6).all(|i| {
-                        let t = f64::from(i) / 6.;
-                        open(half - 5. * t, 3. * t) && open(half - 5. * t, -3. * t)
-                    })
+/// Check the swept disc of a round stroke, including the cap beyond
+/// the last vertex. Sample the same pixel centres as both Studio rasters.
+/// The previous step already checked the disc at the shared endpoint.
+fn open_stroke(
+    a: [f64; 2],
+    b: [f64; 2],
+    radius: f64,
+    previous_radius: f64,
+    samples_per_pixel: f64,
+    mut open: impl FnMut([f64; 2]) -> bool,
+) -> bool {
+    let dx = b[0] - a[0];
+    let dy = b[1] - a[1];
+    // A whole terrain cell can disappear between display samples at
+    // overview zoom. Follow the centre at half-cell intervals as well.
+    let n = (dx.hypot(dy) * samples_per_pixel - 1e-8).ceil().max(1.) as usize;
+    for i in usize::from(previous_radius > 0.)..=n {
+        let t = i as f64 / n as f64;
+        if !open([a[0] + t * dx, a[1] + t * dy]) {
+            return false;
+        }
+    }
+    for scale in [1., 2.] {
+        let range = |i: usize| {
+            let lo = (a[i].min(b[i]) - radius) * scale - 0.5;
+            let hi = (a[i].max(b[i]) + radius) * scale - 0.5;
+            lo.ceil() as i32..=hi.floor() as i32
+        };
+        for y in range(1) {
+            for x in range(0) {
+                let p = [(f64::from(x) + 0.5) / scale, (f64::from(y) + 0.5) / scale];
+                if (p[0] - a[0]).powi(2) + (p[1] - a[1]).powi(2) <= previous_radius.powi(2)
+                    && previous_radius > 0.
                 {
                     continue;
                 }
+                if point_segment_distance(p, a, b) <= radius && !open(p) {
+                    return false;
+                }
             }
-            let ring = round_ring(&[
-                point(-half, 0.),
-                point(half, 0.),
-                point(half - 5., 3.),
-                point(half, 0.),
-                point(half - 5., -3.),
-            ]);
-            arrows.push(Drawn {
-                ring,
-                props: Props::Empty,
-            });
         }
     }
-    arrows
+    true
+}
+
+/// Use the same cover and seasonal ice decision as the raster. In deep
+/// water we can rule out land before evaluating the terrain octaves.
+fn open_water(
+    terrain: &AtlasTerrain,
+    direction: [f64; 3],
+    ground: f64,
+    row: &mut super::RowDetail,
+) -> bool {
+    if ground < terrain.cell_size_m {
+        let p = super::unit(direction);
+        let point = super::CubePoint::from(p);
+        let (cells, weights) = terrain.surface.bilinear_stencil(point);
+        if cells.iter().all(|&i| terrain.ocean[i as usize] != 0)
+            && terrain.ocean[terrain.surface.cell_at_direction(p) as usize] != 0
+        {
+            // The first three octaves subtract a weighted average of
+            // values in the same interval (span 2). Each later octave
+            // is bounded by 1 + |RIDGED_NOISE_MEAN| < 2. The weights
+            // 1, 1/2, ... sum to less than 2. Ocean has no land micro-
+            // relief, and river carving and the ocean pull only lower it.
+            let (height, amplitude) = terrain.base_fields(p, point);
+            if height + 4. * amplitude < terrain.sea_m {
+                return super::imagery::pack_ice(terrain, p, point, ground, cells, weights).extent
+                    < 0.5;
+            }
+        }
+    }
+    let sample = terrain.row_fields(direction, ground, row);
+    sample.cover == TerrainCover::Ocean && sample.ice.extent < 0.5
+}
+
+fn trace_flow(
+    terrain: &AtlasTerrain,
+    z: u32,
+    rect: [f64; 4],
+    ocean: bool,
+    emit: impl FnMut(&[[f64; 2]], u8),
+) {
+    use crate::flow::{self, Field, Point};
+    let world = mercator_world_px(z);
+    let projection = terrain.projection;
+    let field = if ocean { Field::Current } else { Field::Wind };
+    let velocity = |lon, lat| {
+        let p = direction_from_lon_lat(lon, lat);
+        if ocean {
+            terrain.surface().ocean_current_ms(p, terrain.month)
+        } else {
+            Some(terrain.surface().wind_ms(p, terrain.month))
+        }
+    };
+    // Nearby samples often use the same coarse relief stencil. Reuse
+    // the raster's scratch for each path, never across terrain identities.
+    let clearance = || {
+        let mut row = super::RowDetail::default();
+        let mut previous = None;
+        let samples = (2. * ground_metres_per_pixel(z, 0., terrain.radius_m())
+            / terrain.surface().cell_size_m())
+        .clamp(1., 64.);
+        move |a: Point, b: Point, radius: f64| {
+            if !ocean {
+                return true;
+            }
+            let open = |[gx, gy]: Point| {
+                let lat = projection.latitude(gy, world);
+                let p =
+                    direction_from_lon_lat(mercator_longitude(gx.rem_euclid(world), world), lat);
+                open_water(
+                    terrain,
+                    p,
+                    ground_metres_per_pixel(z, lat, terrain.radius_m()),
+                    &mut row,
+                )
+            };
+            let prior = previous.filter(|&(end, _)| end == a).map_or(0., |(_, r)| r);
+            let clear = open_stroke(a, b, radius, prior, samples, open);
+            previous = clear.then_some((b, radius));
+            clear
+        }
+    };
+    flow::trace(projection, world, rect, field, velocity, clearance, emit);
+}
+
+fn flow_lines(terrain: &AtlasTerrain, z: u32, x: u32, y: u32, ocean: bool) -> Vec<Drawn> {
+    let world = mercator_world_px(z);
+    let left = f64::from(x) * TILE_PX;
+    let top = f64::from(y) * TILE_PX;
+    let rect = [left, top, left + TILE_PX, top + TILE_PX];
+    let projection = terrain.projection;
+    let mut lines = Vec::new();
+    trace_flow(terrain, z, rect, ocean, |points, width_tenths| {
+        for clipped in clip_polyline(points, rect) {
+            // Preserve +180 on the eastern edge. Wrapping it to -180
+            // would draw a line across the entire map in GeoJSON.
+            let ring = round_ring(
+                &clipped
+                    .iter()
+                    .map(|&[gx, gy]| {
+                        [
+                            360. * gx / world - 180.,
+                            projection.latitude(gy, world).to_degrees(),
+                        ]
+                    })
+                    .collect::<Vec<_>>(),
+            );
+            if ring.len() >= 2 {
+                lines.push(Drawn {
+                    ring,
+                    props: Props::Flow { width_tenths },
+                });
+            }
+        }
+    });
+    lines
 }
 
 fn ice_edge(terrain: &AtlasTerrain, z: u32, x: u32, y: u32) -> Vec<Drawn> {
@@ -1677,6 +1757,11 @@ fn encode_collection(features: &[Drawn]) -> Vec<u8> {
         out.push_str("{\"type\":\"Feature\",\"properties\":");
         match &feature.props {
             Props::Empty => out.push_str("{}"),
+            Props::Flow { width_tenths } => {
+                out.push_str(r#"{"width_tenths":"#);
+                out.push_str(&width_tenths.to_string());
+                out.push('}');
+            }
             Props::River { id, order, channel } => {
                 out.push_str("{\"id\":");
                 push_json_string(&mut out, id);
@@ -1990,87 +2075,153 @@ mod tests {
     }
 
     #[test]
-    fn wind_arrows_follow_the_projected_monthly_velocity() {
+    fn flow_lines_meet_across_tile_seams() {
+        check_edge_joins(TerrainVectorLayer::Wind);
+        check_edge_joins(TerrainVectorLayer::Currents);
+    }
+
+    #[test]
+    fn streamline_mask_matches_raster_across_depths_seasons_and_cube_faces() {
         for month in [
             None,
             Some(4.try_into().unwrap()),
             Some(10.try_into().unwrap()),
         ] {
             let terrain = fixture().for_month(month);
-            let arrows = flow_arrows(&terrain, 3, 7, 3, false);
-            assert!(!arrows.is_empty());
-            for arrow in arrows {
-                let [[a, b], [c, d], ..] = arrow.ring[..] else {
-                    panic!("missing shaft")
-                };
-                let [x, y] = lonlat_to_px(AtlasProjection::WebMercator, a, b, 3, 7);
-                let [u, v] = lonlat_to_px(AtlasProjection::WebMercator, c, d, 3, 7);
-                let [lon, lat] =
-                    px_to_lonlat(AtlasProjection::WebMercator, 3, (x + u) / 2., (y + v) / 2.);
-                let [east, north] = terrain.surface().wind_ms(
-                    direction_from_lon_lat(lon.to_radians(), lat.to_radians()),
-                    month,
-                );
-                let cos =
-                    ((u - x) * east - (v - y) * north) / ((u - x).hypot(v - y) * east.hypot(north));
-                assert!(cos > 0.99999, "wind at {lon},{lat}");
+            let mut row = super::super::RowDetail::default();
+            let mut open = 0;
+            let mut blocked = 0;
+            for z in [0, 5, 12] {
+                for lat in (-90..=90).step_by(3) {
+                    let lat = f64::from(lat).to_radians();
+                    let ground = ground_metres_per_pixel(z, lat, terrain.radius_m());
+                    for lon in (-180..=180).step_by(3) {
+                        let p = direction_from_lon_lat(f64::from(lon).to_radians(), lat);
+                        let (_, cover, ice) = terrain.sample_pixel(p, ground);
+                        let actual = open_water(&terrain, p, ground, &mut row);
+                        assert_eq!(actual, cover == TerrainCover::Ocean && !ice, "{p:?} z={z}");
+                        if actual {
+                            open += 1;
+                        } else {
+                            blocked += 1;
+                        }
+                    }
+                }
+            }
+            assert!(open > 0 && blocked > 0);
+        }
+    }
+
+    #[test]
+    fn streamline_water_mask_checks_round_caps_both_scales_and_subpixel_land() {
+        let clear = |blocked| open_stroke([0., 0.], [2., 0.], 2.4, 0., 8., |p| p != blocked);
+        assert!(!clear([3.5, 1.5])); // scale 1, beyond the last vertex
+        assert!(!clear([4.25, -0.25])); // scale 2, near the tip
+        assert!(!clear([0.375, 0.])); // narrower than a display pixel
+        assert!(clear([4.25, 1.25])); // outside the disc
+
+        // A wider mark still has to check the ring outside the last cap.
+        assert!(!open_stroke([2., 0.], [4., 0.], 2.4, 0.8, 1., |p| p != [0.5, -0.5]));
+    }
+
+    #[test]
+    fn streamline_crops_match_continuous_geometry_at_poles_and_wrap() {
+        use AtlasProjection::{Equirectangular, WebMercator};
+        for projection in [WebMercator, Equirectangular] {
+            let mut terrain = fixture().for_month(Some(4.try_into().unwrap()));
+            terrain.projection = projection;
+            let height = if projection == WebMercator {
+                1024.
+            } else {
+                512.
+            };
+            for ocean in [false, true] {
+                let mut total = 0;
+                for top in [0., height * 0.5 - 55., height - 110.] {
+                    let whole = [907., top, 1141., top + 110.];
+                    let render = |window, crop, shift: f64| {
+                        let mut segments = Vec::new();
+                        trace_flow(&terrain, 2, window, ocean, |points, width| {
+                            for pair in points.windows(2) {
+                                let shift_x = |p: [f64; 2]| [p[0] + shift, p[1]];
+                                if let Some((a, b)) =
+                                    clip_segment(shift_x(pair[0]), shift_x(pair[1]), crop)
+                                {
+                                    let key = |p: [f64; 2]| p.map(|x| (x * 1e6).round() as i64);
+                                    if key(a) != key(b) {
+                                        segments.push((key(a), key(b), width));
+                                    }
+                                }
+                            }
+                        });
+                        segments
+                    };
+                    // Request the eastern crop first, at its wrapped address.
+                    for (x, shift) in [(1024., 1024.), (987., 0.)] {
+                        let crop = [x, top, x + 37., top + 110.];
+                        let window = [x - shift, top, x - shift + 37., top + 110.];
+                        let actual = render(window, crop, shift);
+                        let expected = render(whole, crop, 0.);
+                        assert_eq!(actual, expected, "{projection:?} ocean={ocean} at {crop:?}");
+                        total += actual.len();
+                    }
+                }
+                assert!(total > 0, "empty {projection:?} ocean={ocean}");
             }
         }
     }
 
     #[test]
-    fn current_arrows_follow_open_water_and_projected_flow() {
+    fn streamlines_follow_inspected_flow_and_stop_at_land_and_ice() {
         for month in [
             None,
             Some(4.try_into().unwrap()),
             Some(10.try_into().unwrap()),
         ] {
             let terrain = fixture().for_month(month);
-            let mut count = 0;
-            for x in [0, 7] {
-                for arrow in flow_arrows(&terrain, 3, x, 3, true) {
-                    for &[lon, lat] in &arrow.ring {
-                        let sample = terrain.inspect_sample(
-                            (lon * 1e6).round() as i32,
-                            (lat * 1e6).round() as i32,
-                            3,
-                        );
-                        assert_eq!(sample.surface, "ocean");
+            for ocean in [false, true] {
+                let mut count = 0;
+                for x in [0, 7] {
+                    for line in flow_lines(&terrain, 3, x, 3, ocean) {
+                        assert!(matches!(
+                            line.props,
+                            Props::Flow {
+                                width_tenths: 6..=48
+                            }
+                        ));
+                        for pair in line.ring.windows(2) {
+                            let [[a, b], [c, d]] = [pair[0], pair[1]];
+                            assert!((a - c).abs() < 1.);
+                            let [px, py] = lonlat_to_px(terrain.projection, a, b, 3, x);
+                            let [qx, qy] = lonlat_to_px(terrain.projection, c, d, 3, x);
+                            let (dx, dy) = (qx - px, qy - py);
+                            let len = dx.hypot(dy);
+                            assert!(len < 2.001);
+                            if len < 0.25 {
+                                continue;
+                            }
+                            let [lon, lat] =
+                                px_to_lonlat(terrain.projection, 3, (px + qx) / 2., (py + qy) / 2.)
+                                    .map(f64::to_radians);
+                            let p = direction_from_lon_lat(lon, lat);
+                            let [east, north] = if ocean {
+                                let (_, cover, ice) = terrain.sample_pixel(
+                                    p,
+                                    ground_metres_per_pixel(3, lat, terrain.radius_m()),
+                                );
+                                assert!(cover == TerrainCover::Ocean && !ice);
+                                terrain.surface().ocean_current_ms(p, month).unwrap()
+                            } else {
+                                terrain.surface().wind_ms(p, month)
+                            };
+                            let cos = (dx * east - dy * north) / (len * east.hypot(north));
+                            assert!(cos > 0.98, "alignment {cos} at {lon},{lat}");
+                            count += 1;
+                        }
                     }
-                    let [ax, ay] = lonlat_to_px(
-                        AtlasProjection::WebMercator,
-                        arrow.ring[0][0],
-                        arrow.ring[0][1],
-                        3,
-                        x,
-                    );
-                    let [bx, by] = lonlat_to_px(
-                        AtlasProjection::WebMercator,
-                        arrow.ring[1][0],
-                        arrow.ring[1][1],
-                        3,
-                        x,
-                    );
-                    let [lon, lat] = px_to_lonlat(
-                        AtlasProjection::WebMercator,
-                        3,
-                        (ax + bx) / 2.,
-                        (ay + by) / 2.,
-                    );
-                    let [u, v] = terrain
-                        .surface()
-                        .ocean_current_ms(
-                            direction_from_lon_lat(lon.to_radians(), lat.to_radians()),
-                            month,
-                        )
-                        .unwrap();
-                    let alignment =
-                        ((bx - ax) * u - (by - ay) * v) / ((bx - ax).hypot(by - ay) * u.hypot(v));
-                    assert!(alignment > 0.99999);
-                    count += 1;
                 }
+                assert!(count > 0);
             }
-            assert!(count > 0);
         }
     }
 

@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
 import { compile } from "svelte/compiler";
+import { traceWind } from "../src/lib/maps/physical/wind-lines.ts";
 
 import {
   classifyPhysicalWater,
@@ -38,7 +39,7 @@ assert.equal(
 
 // Cover both sides of a frozen coast and a visible inland basin on the same grid.
 let pixels;
-const arrows = [];
+const segments = [];
 let start;
 
 globalThis.document = {
@@ -49,7 +50,8 @@ globalThis.document = {
         start = [x, y];
       },
       lineTo(x, y) {
-        arrows.push({ from: start, to: [x, y] });
+        segments.push({ from: start, to: [x, y], width: this.lineWidth });
+        start = [x, y];
       },
       stroke() {},
       createImageData: (w, h) => ({ data: new Uint8ClampedArray(w * h * 4) }),
@@ -97,20 +99,37 @@ paintPhysicalSurface(sampled, { climateOverlay: "biome", climateBiomeClass: biom
 for (let x = 0; x < width; x++)
   assert.deepEqual(colour(x), fills[biomes[x]], "biome legend covers sea, ice and inland water");
 
-// North blows east, south blows west. Inspect the arrow shafts in screen coordinates.
-const winds = { ...surface, width: 48, height: 24 };
-const east = Array.from({ length: 48 * 24 }, (_, i) => (i < 48 * 12 ? -1000 : 1000));
+// The same reference stroke is checked in the Rust projection tests.
+const fixture = new URL("../crates/daena-atlas/tests/fixtures/streamlines.json", import.meta.url);
+for (const { eastMilli, runs } of JSON.parse(readFileSync(fixture, "utf8"))) {
+  const result = [];
+  traceWind(
+    1024,
+    512,
+    () => [eastMilli, 0],
+    (line, width) => {
+      const [x, y] = line[0];
+      const end = line.at(-1)[0];
+      if (y === 12 && Math.min(x, end) >= 104 && Math.max(x, end) <= 176) result.push([x, end, width]);
+    },
+  );
+  assert.deepEqual(result, runs);
+}
+
+// North blows east, south blows west. Inspect the streamlines in screen coordinates.
+const winds = { ...surface, width: 256, height: 128 };
+const east = Array.from({ length: 256 * 128 }, (_, i) => (i < 256 * 64 ? -1000 : 1000));
 for (const options of [
   { windsVisible: true, climateWindEastMilli: east },
   { climateOverlay: "wind-nh-summer", climateWindEastNhSummerMilli: east },
   { climateOverlay: "wind-nh-winter", climateWindEastNhWinterMilli: east },
 ]) {
-  arrows.length = 0;
+  segments.length = 0;
   paintPhysicalSurface(winds, options);
-  assert(arrows.length > 0);
-  for (let j = 0; j < arrows.length; j += 3) {
-    const { from, to } = arrows[j];
-    assert.equal(to[0] > from[0], from[1] < 12, "wind arrows agree with the sampled hemisphere");
+  assert(segments.length > 0);
+  for (let j = 0; j < segments.length; j++) {
+    const { from, to } = segments[j];
+    assert.equal(to[0] > from[0], from[1] < 64, "wind segments agree with the sampled hemisphere");
   }
 }
 delete globalThis.document;
@@ -132,7 +151,7 @@ assert.match(editor, /resolution === "1024" \? 1024 : 512/);
 assert.doesNotMatch(editor, /retryIndex|evolutionPreset|tectonicStyle/);
 const raster = readFileSync(resolve(root, "src/lib/maps/physical/raster.ts"), "utf8");
 assert.match(raster, /const fillWind = isWindOverlay/);
-assert.match(raster, /const arrowWind = windArrowMode/);
+assert.match(raster, /const lineWind = windLineMode/);
 assert.match(raster, /function sampleWind/);
 assert.doesNotMatch(raster, /sampleCurrent|currentsVisible|humidityTint/);
 assert.match(raster, /function precipitationTint/);

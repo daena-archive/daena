@@ -18,7 +18,6 @@ use crate::style::AtlasStyle;
 const PAPER_CELL_MICRO: i64 = 100_000;
 
 const FRAME_PX: u32 = 8;
-const FLOW_ARROW_MIN_MILLI: f32 = 80.0;
 
 #[derive(Debug, Clone)]
 pub struct OverlayDebug<'a> {
@@ -113,106 +112,76 @@ pub(crate) fn wind_tint(east_milli: i32, north_milli: i32) -> [u8; 3] {
     ]
 }
 
-fn arrow_step(size: u32) -> u32 {
-    (size / 16).max(4).min(size.max(1))
-}
-
-pub(crate) fn draw_wind_arrows(
+// The compatible renderer still receives the historical annual raster.
+// Trace in the same projected world coordinates used for terrain tiles.
+fn draw_wind_lines(
     buffer: &mut [u8],
     view: ProjectedView,
     grid: Grid,
     east: &[i32],
     north: &[i32],
 ) {
-    draw_flow_arrows(buffer, view, grid, east, north, wind_tint);
-}
-
-fn draw_flow_arrows(
-    buffer: &mut [u8],
-    view: ProjectedView,
-    grid: Grid,
-    east: &[i32],
-    north: &[i32],
-    tint: fn(i32, i32) -> [u8; 3],
-) {
+    use tiny_skia::{LineCap, LineJoin, Paint, PathBuilder, PixmapMut, Stroke, Transform};
     if east.len() != grid.sample_count() || north.len() != grid.sample_count() {
         return;
     }
-    if view.width == 0 || view.height == 0 {
+    let Some(mut image) = PixmapMut::from_bytes(buffer, view.width, view.height) else {
+        return;
+    };
+    // Bound work by the smaller scale even for unlocked aspect ratios.
+    // A whole number of lattice repeats keeps the date line seamless.
+    let dx = view.extent.lon_span_micro() as f64 / 360e6;
+    let y = |lat| view.projection.y_fraction(f64::from(lat) / 1e6);
+    let dy = y(view.extent.south_lat_micro) - y(view.extent.north_lat_micro);
+    if dy <= 0. {
         return;
     }
-    let step_x = arrow_step(view.width);
-    let step_y = arrow_step(view.height);
-    let mut y = step_y / 2;
-    while y < view.height {
-        let mut x = step_x / 2;
-        while x < view.width {
-            let jitter = x
-                .wrapping_mul(0x9e37_79b9)
-                .wrapping_add(y.wrapping_mul(0x85eb_ca6b));
-            let ox = ((jitter % 7) as i32) - 3;
-            let oy = (((jitter / 7) % 7) as i32) - 3;
-            let px = (x as i32 + ox).clamp(0, view.width.saturating_sub(1) as i32) as u32;
-            let py = (y as i32 + oy).clamp(0, view.height.saturating_sub(1) as i32) as u32;
-            let (lon, lat) = view.pixel_center(px, py);
-            let east_milli = crate::detail::sample_cell_field_mm(grid, east, lon, lat);
-            let north_milli = crate::detail::sample_cell_field_mm(grid, north, lon, lat);
-            let speed = (east_milli as f32).hypot(north_milli as f32);
-            if speed >= FLOW_ARROW_MIN_MILLI {
-                let length = 8.0 + (speed / 450.0).min(10.0);
-                let angle = (-north_milli as f32).atan2(east_milli as f32);
-                let ax = px as i32;
-                let ay = py as i32;
-                let dx = (angle.cos() * length).round() as i32;
-                let dy = (angle.sin() * length).round() as i32;
-                let rgb = tint(east_milli, north_milli);
-                let alpha = 480_000 + ((speed / 2_000.0).min(1.0) * 440_000.0) as u32;
-                draw_segment(
-                    buffer,
-                    view.width,
-                    view.height,
-                    ax - dx,
-                    ay - dy,
-                    ax + dx,
-                    ay + dy,
-                    rgb,
-                    alpha,
-                );
-                let left = angle - 0.45;
-                let right = angle + 0.45;
-                draw_segment(
-                    buffer,
-                    view.width,
-                    view.height,
-                    ax + dx,
-                    ay + dy,
-                    ax + dx - (left.cos() * 4.5).round() as i32,
-                    ay + dy - (left.sin() * 4.5).round() as i32,
-                    rgb,
-                    alpha,
-                );
-                draw_segment(
-                    buffer,
-                    view.width,
-                    view.height,
-                    ax + dx,
-                    ay + dy,
-                    ax + dx - (right.cos() * 4.5).round() as i32,
-                    ay + dy - (right.sin() * 4.5).round() as i32,
-                    rgb,
-                    alpha,
-                );
+    let span = (f64::from(view.width) / dx).min(f64::from(view.height) / dy);
+    let world = (span / 128.).round().max(1.) * 128.;
+    let left = world * (0.5 + f64::from(view.extent.west_lon_micro) / 360e6);
+    let top = y(view.extent.north_lat_micro) * world;
+    let bottom = top + dy * world;
+    let sx = f64::from(view.width) / (dx * world);
+    let sy = f64::from(view.height) / (dy * world);
+    let sample = |lon: f64, lat: f64| {
+        let x = (lon.to_degrees() * 1e6).round() as i32;
+        let y = (lat.to_degrees() * 1e6).round() as i32;
+        [east, north].map(|data| crate::detail::sample_cell_field_mm(grid, data, x, y))
+    };
+    crate::flow::trace(
+        view.projection,
+        world,
+        [left, top, left + dx * world, bottom],
+        crate::flow::Field::Wind,
+        |lon, lat| Some(sample(lon, lat).map(|v| f64::from(v) / 1000.)),
+        || |_, _, _| true,
+        |points, width| {
+            let [x, y] = points[points.len() / 2];
+            let lon = (x.rem_euclid(world) / world - 0.5) * std::f64::consts::TAU;
+            let [u, v] = sample(lon, view.projection.latitude(y, world));
+            let [r, g, b] = wind_tint(u, v);
+            let mut paint = Paint::default();
+            paint.set_color_rgba8(r, g, b, 225);
+            let mut path = PathBuilder::new();
+            for (i, &[x, y]) in points.iter().enumerate() {
+                let (x, y) = (((x - left) * sx) as f32, ((y - top) * sy) as f32);
+                if i == 0 {
+                    path.move_to(x, y);
+                } else {
+                    path.line_to(x, y);
+                }
             }
-            x = x.saturating_add(step_x);
-            if step_x == 0 {
-                break;
+            if let Some(path) = path.finish() {
+                let stroke = Stroke {
+                    width: f32::from(width) / 10.,
+                    line_cap: LineCap::Round,
+                    line_join: LineJoin::Round,
+                    ..Stroke::default()
+                };
+                image.stroke_path(&path, &paint, &stroke, Transform::identity(), None);
             }
-        }
-        y = y.saturating_add(step_y);
-        if step_y == 0 {
-            break;
-        }
-    }
+        },
+    );
 }
 
 #[must_use]
@@ -501,7 +470,7 @@ pub fn composite_overlays(
     }
     if request.layer_enabled("winds") {
         if let Some((east, north)) = winds {
-            draw_wind_arrows(buffer, view, hydrology.grid, east, north);
+            draw_wind_lines(buffer, view, hydrology.grid, east, north);
         }
     }
     if request.layer_enabled("graticule") {
@@ -1136,7 +1105,7 @@ mod tests {
     }
 
     #[test]
-    fn wind_arrows_paint_zoomed_views() {
+    fn wind_lines_paint_zoomed_views() {
         let grid = daena_physical::Grid::new(8, 4, 6_371_000).unwrap();
         let east = vec![-1_200; grid.sample_count()];
         let north = vec![0; grid.sample_count()];
@@ -1152,20 +1121,23 @@ mod tests {
             height: 48,
         };
         let mut buffer = vec![0_u8; 64 * 48 * 4];
-        draw_wind_arrows(&mut buffer, view, grid, &east, &north);
+        draw_wind_lines(&mut buffer, view, grid, &east, &north);
         let painted = buffer
             .chunks(4)
             .filter(|px| px[0] | px[1] | px[2] != 0)
             .count();
         assert!(
             painted > 20,
-            "zoomed view should still receive arrows: {painted}"
+            "zoomed view should still receive streamlines: {painted}"
         );
         let blueish = buffer
             .chunks(4)
             .filter(|px| px[2] > px[0] && px[2] > 40)
             .count();
-        assert!(blueish > 10, "easterly arrows should be blue: {blueish}");
+        assert!(
+            blueish > 10,
+            "easterly streamlines should be blue: {blueish}"
+        );
     }
 
     #[test]

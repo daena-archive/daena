@@ -348,7 +348,7 @@ assert.match(query(".drawer").textContent, /Grassland/);
 await wait(() => document.activeElement === query('[aria-label="Close panel"]'));
 click("Layers");
 assert.match(query(".drawer").textContent, /No inland water is visible/);
-for (const name of ["Annual wind arrows", "Earthquake hazard", "Volcanic hazard", "Volcanoes"]) {
+for (const name of ["Annual wind streamlines", "Earthquake hazard", "Volcanic hazard", "Volcanoes"]) {
   field(name).click();
   flushSync();
   assert(field(name).checked, name + " " + query(".physical-statusbar").textContent);
@@ -373,7 +373,7 @@ edit("Season", "summer");
 await ready();
 assert.match(query(".readout").textContent, /Northern summer temperature 22.4 °C/);
 click("Details");
-assert.match(query(".drawer").textContent, /Annual wind arrows · 1.3 m.s/);
+assert.match(query(".drawer").textContent, /Annual wind streamlines · 1.3 m.s/);
 click("Details");
 assert.deepEqual(geoView.getCenter(), [24, 38]);
 assert.equal(geoView.getZoom(), zoom);

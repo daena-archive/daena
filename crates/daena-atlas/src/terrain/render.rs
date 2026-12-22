@@ -10,14 +10,14 @@ use crate::projection::AtlasProjection;
 impl AtlasProjection {
     // Both grids use the circumference as the horizontal pixel span.
     // The equirectangular grid extends from y = 0 to half that span.
-    pub(super) fn latitude(self, y: f64, world: f64) -> f64 {
+    pub(crate) fn latitude(self, y: f64, world: f64) -> f64 {
         match self {
             Self::WebMercator => mercator_latitude(y, world),
             Self::Equirectangular => (0.25 - (y / world).clamp(0., 0.5)) * std::f64::consts::TAU,
         }
     }
 
-    pub(super) fn y_fraction(self, lat_deg: f64) -> f64 {
+    pub(crate) fn y_fraction(self, lat_deg: f64) -> f64 {
         self.unclipped_y_fraction(lat_deg).clamp(0., 1.)
     }
 
@@ -37,7 +37,7 @@ impl AtlasProjection {
         }
     }
 
-    pub(super) fn north_scale(self, lat: f64) -> f64 {
+    pub(crate) fn north_scale(self, lat: f64) -> f64 {
         if self == Self::Equirectangular {
             lat.cos().max(0.)
         } else {

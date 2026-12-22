@@ -218,9 +218,8 @@ height and the underlying biome separately near a treeline.
 ### 8d. Seasons
 
 Follow [circulation phase D1](world-engine-circulation.md#d1-replace-arrows)
-to replace wind and upper-ocean arrows with streamlines across views and
-prints. Verify the existing seasonal and ocean checks with both renderings
-during the transition.
+for the remaining streamline checks across views and prints. Compare
+the new paths with the former arrows at matching seasons and scales.
 
 Season and epoch answer different questions. Changing orbital month can
 alter snow cover, dormancy, winds and sea ice at the same epoch. It keeps
@@ -232,8 +231,8 @@ flow, including cancellation of opposing seasonal winds.
 ### 8e. Oceans
 
 Compare shelf widths, island flanks, trenches and deep basins at the same
-sea level. Current arrows must stay within connected open water. Hiding an
-arrow under ice leaves the underlying measurement available where the
+sea level. Current streamlines must stay within connected open water.
+Hiding a line under ice leaves the underlying measurement available where the
 model resolves it. Check that estimated liquid temperatures respect each
 planet’s freezing point. When sea temperature replaces depth colours, the
 legend must remain readable over both shelves and trenches.

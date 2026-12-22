@@ -375,8 +375,10 @@ different seed with all other settings unchanged. Neither creates a map.
   preserves a manually chosen position and zoom.
 - **View** switches between terrain and [climate views](#climate-biomes-and-storms).
   Temperature, rainfall and wind offer annual values and both solstices.
-  Seasonal rainfall is the total for the solstice month. Wind arrows
+  Seasonal rainfall is the total for the solstice month. Wind streamlines
   follow the selected season in Wind and show the annual flow on other views.
+  The repeated marks taper downwind. Wider lines between marks indicate
+  stronger winds. The middle of the width scale corresponds to 6 m/s.
   **Layers** also controls inland water, ice on terrain and hazards.
   **Legend** explains the active colours and symbols. Storm formation and
   tracks are scaled to each world’s own peak. Compare annual storm counts
@@ -691,7 +693,18 @@ style and layers, inspect a point and open export with the current view.
 Panes keep independent selections. Moving the view or switching sessions
 must prevent obsolete requests from painting over the current map.
 If the queue fills, Studio retries visible tiles up to three times.
-Moving the map stops advance loading. Closing a view ends its retries.
+Moving the map stops advance loading. Closing a view ends its retries and
+releases queued tile requests even when all render slots are busy.
+
+Studio opens directly from the world and its saved overlays. The first
+switch to **Physical map** prepares the editor's separate background.
+If that fails, Studio stays open with the current draft. Select **Physical
+map** again to retry.
+
+Changing season reuses the current terrain. With two Detailed maps open,
+Studio can release the changing pane's previous epoch before preparing
+a new one to limit peak memory. If preparation fails after that point,
+retry the change to restore the view. The other map stays available.
 
 A session captures a world and epoch. Studio can refresh saved names and
 overlays when that world and epoch still match. A change to the underlying
@@ -766,7 +779,7 @@ Layers distinguishes zoom limits from missing features at this epoch.
 The first zoom for rivers depends on the largest river order present.
 A world with only small tributaries may have no visible rivers until
 zoom 11. Zooming in cannot reveal an ocean on a dry world. A frozen ocean
-can still have currents even when there is no open water for arrows.
+can still have currents even when there is no open water for streamlines.
 Wind, currents, the ice edge and the graticule start hidden. Switching
 off an overlay leaves the underlying measurements available in Inspect.
 
@@ -781,8 +794,14 @@ value. Grey indicates unavailable data. Zero is a valid measurement.
 | Streams and lakes | Small streams illustrate local runoff and relief and carry no claims. Teal marks lake outlets and cyan marks local glacier melt inputs. An overflowing lake can drain to a closed basin. Inspection distinguishes the local water body or salt flat from the final drainage destination. |
 | Climate | Runoff is mean depth per 24 hours over one orbit. Precipitation shows land totals per orbit or regional totals for the selected month. Freeze and aridity describe the full orbit. |
 | Ocean and ice | Depth is relative to sea level at the selected epoch. Estimated sea temperature accounts for the planet’s freezing point. The ice edge marks 50% cover. Sea ice thickness is volume per ocean area, including open water. |
-| Motion | Arrows point downwind or along upper-ocean flow. Longer arrows indicate faster movement. Currents under ice can be inspected even where arrows are hidden. |
+| Motion | Gold streamlines show wind and pale blue streamlines show upper-ocean currents. Repeated marks taper in the direction of flow. Wider strokes between marks indicate higher local speed. The middle widths correspond to 6 m/s for wind and 0.05 m/s for water. |
 | Hazards | Storm formation and passage use separate annual maxima for this world. Earthquake and volcanic colours show a share of the full hazard index. These scales do not predict event probabilities. |
+
+Each streamline follows the field at the selected epoch and season. It
+does not predict where a moving object will travel. Line length and spacing
+serve legibility. Wind below 0.1 m/s and currents below 0.001 m/s are
+omitted. Water lines stop at land and visible ice. Inspect retains the
+speed and bearing of resolved currents even under ice.
 
 Studio opens on an annual view. Each of the 12 orbital months covers 30°
 of solar longitude. Their durations can differ. Months 4 and 10 centre on

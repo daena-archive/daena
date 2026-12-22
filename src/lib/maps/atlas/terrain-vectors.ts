@@ -50,6 +50,16 @@ const lakeStroke = new Stroke({ color: "#3a6f96", width: 1 });
 const contourStroke = new Stroke({ color: "rgba(110, 80, 50, 0.55)", width: 0.7 });
 const indexStroke = new Stroke({ color: "rgba(110, 80, 50, 0.55)", width: 1.25 });
 
+// Width includes the direction taper from the shared Studio/print tracer.
+// Cache only the finite set of widths, independent of tile and season.
+export function flowVectorStyle(color: string): (feature: FeatureLike) => Style {
+  const styles = Array.from(
+    { length: 49 },
+    (_, i) => new Style({ stroke: new Stroke({ color, width: i / 10, lineCap: "round", lineJoin: "round" }) }),
+  );
+  return (feature) => styles[Number(feature.get("width_tenths"))] ?? styles[16];
+}
+
 export function coastVectorStyle(): Style {
   return new Style({ stroke: coastStroke });
 }

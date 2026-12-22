@@ -2611,7 +2611,11 @@ function showAiIndexMessage(message: string) {
 function capturesProvider(root: string) {
   const { id, endpoint } = aiProvider;
   const generation = providerGeneration;
-  return () => generation === providerGeneration && projectInfo?.root === root && aiProvider.id === id && aiProvider.endpoint === endpoint;
+  return () =>
+    generation === providerGeneration &&
+    projectInfo?.root === root &&
+    aiProvider.id === id &&
+    aiProvider.endpoint === endpoint;
 }
 async function setProjectAiEnabled(enabled: boolean) {
   if (!projectInfo) return;
@@ -2667,9 +2671,16 @@ async function connectAiProvider() {
     aiStatus = result.status;
     aiModels = result.models;
     aiStructuredModels = result.structuredModels;
-    if (aiProvider.adapter === "anthropic-compatible" && !result.status.error &&
-        aiProvider.capabilities.includes("text.generate.structured") && !aiStructuredModels.includes(model.trim())) {
-      updateAiSetting("capabilities", aiProvider.capabilities.filter((c) => c !== "text.generate.structured"));
+    if (
+      aiProvider.adapter === "anthropic-compatible" &&
+      !result.status.error &&
+      aiProvider.capabilities.includes("text.generate.structured") &&
+      !aiStructuredModels.includes(model.trim())
+    ) {
+      updateAiSetting(
+        "capabilities",
+        aiProvider.capabilities.filter((c) => c !== "text.generate.structured"),
+      );
     }
     if (aiModels.length === 0) {
       aiModelsMessage = result.status.error ?? "No models were returned.";
@@ -6702,8 +6713,8 @@ function panelId(group: ShellTabGroup) {
         {#if confirmAction.missingProjects?.length}
           <h3>Missing project locations</h3>
           <p>
-            These projects used this version. If a drive is disconnected, cancel and reconnect it first. If you moved
-            or deleted the projects, you can forget these locations. You may need to reinstall this version later.
+            These projects used this version. If a drive is disconnected, cancel and reconnect it first. If you moved or
+            deleted the projects, you can forget these locations. You may need to reinstall this version later.
           </p>
           <ul>
             {#each confirmAction.missingProjects as path}<li><code>{path}</code></li>{/each}

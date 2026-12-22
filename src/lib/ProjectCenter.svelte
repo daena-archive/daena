@@ -277,7 +277,9 @@ async function seedExampleProject() {
         class:active={section === "snapshots"}
         onclick={() => void goToSection("snapshots")}>
         <GitBranch size={14} strokeWidth={1.8} aria-hidden="true" /> Snapshots
-        {#if snapshotConflictCount || snapshotChangeCount}<span class="nav-count">{snapshotConflictCount || snapshotChangeCount}</span>{/if}
+        {#if snapshotConflictCount || snapshotChangeCount}<span class="nav-count"
+            >{snapshotConflictCount || snapshotChangeCount}</span
+          >{/if}
       </button>
       <button
         aria-current={section === "archive" ? "page" : undefined}
@@ -322,9 +324,11 @@ async function seedExampleProject() {
           <button type="button" onclick={() => void goToSection("snapshots")}>
             <span class="status-icon"><GitBranch size={17} /></span>
             <span
-              ><strong>{snapshotConflictCount
+              ><strong
+                >{snapshotConflictCount
                   ? `${snapshotConflictCount} snapshot conflict${snapshotConflictCount === 1 ? "" : "s"}`
-                  : `${snapshotChangeCount} snapshot-ready changes`}</strong><small>
+                  : `${snapshotChangeCount} snapshot-ready changes`}</strong
+              ><small>
                 {snapshotRepository ? snapshotBranch || "Detached history" : "Set up Snapshots for this project"}
               </small></span>
           </button>

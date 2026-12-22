@@ -56,14 +56,19 @@ fn ocean_transport_refinement() {
         // have slow transport modes even on the native climate grid.
         (Preset::WaterWorld, 7, 64),
         (Preset::WaterWorld, 831_429, 32),
+        // The warm end of the temperature-offset regression has an
+        // almost constant transport drift before a face reaches its limit.
+        (Preset::Earthlike, 1, 64),
     ] {
         let mut settings = WorldSettings {
             seed,
             resolution,
             ..preset.settings()
         };
-        let slow_ocean = preset == Preset::WaterWorld && resolution <= 64;
-        if slow_ocean && resolution == 32 {
+        let slow_ocean = resolution <= 64;
+        if preset == Preset::Earthlike && seed == 1 {
+            settings.planet.temperature_offset_c = 10.;
+        } else if slow_ocean && resolution == 32 {
             settings.planet.star_mass = 0.5;
             settings.planet.rotation_hours = 12.;
             settings.planet.axial_tilt_deg = 85.;
@@ -174,6 +179,14 @@ fn ocean_transport_refinement() {
 }
 
 #[test]
+fn stiff_open_channels_delay_acceleration() {
+    assert_eq!(warmup_blocks(64, &[0., 1., 100.]), 12);
+    assert_eq!(warmup_blocks(64, &[0., 1., 6400.]), 20);
+    assert_eq!(warmup_blocks(64, &[64., 0.01, 0.]), 20);
+    assert_eq!(warmup_blocks(32, &[0., 1., 6400.]), 3);
+}
+
+#[test]
 fn slow_retry_rejects_small_but_persistent_transport_drift() {
     let drift = Change {
         flow: 1.,
@@ -195,7 +208,7 @@ fn tail_requires_aligned_decaying_updates() {
             dot,
             ..Change::default()
         }
-        .tail_factor()
+        .tail_factor(false)
     };
     assert_eq!(factor(16., 9., 12.), 3.);
     assert_eq!(factor(16., 9., -12.), 0.);
@@ -203,6 +216,22 @@ fn tail_requires_aligned_decaying_updates() {
     assert_eq!(factor(9., 16., 12.), 0.);
     assert_eq!(factor(1., 0.9999_f64.powi(2), 0.9999), 0.);
     assert_eq!(factor(0., 0., 0.), 0.);
+}
+
+#[test]
+fn late_drift_step_is_bounded_and_requires_decay() {
+    let drift = |ratio: f64| Change {
+        old: 1.,
+        norm: ratio.powi(2),
+        dot: ratio,
+        ..Change::default()
+    };
+    let slow = drift(0.999997);
+    assert_eq!(slow.tail_factor(false), 0.);
+    assert_eq!(slow.tail_factor(true), 4.);
+    assert_eq!(drift(1.).tail_factor(true), 0.);
+    assert_eq!(drift(1.000001).tail_factor(true), 0.);
+    assert_eq!(drift(-0.999997).tail_factor(true), 0.);
 }
 
 // Each isolated 2×2 pool has one free interior corner and a single
@@ -261,7 +290,7 @@ fn tail_respects_independent_basin_limits_in_both_directions() {
                 ..Change::default()
             };
         }
-        b.advance_tail(&mut psi, &dx, &mut stats);
+        b.advance_tail(&mut psi, &dx, &mut stats, false);
         assert_eq!(psi, expected);
     }
 }

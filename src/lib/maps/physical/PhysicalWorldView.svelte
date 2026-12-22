@@ -357,7 +357,8 @@ $effect(() => {
             </p>{/if}
           {#if display.view === "wind" || display.windsVisible}
             <p>
-              {display.view === "wind" ? "Streamlines" : "Annual streamlines"} taper downwind. Wider strokes show stronger winds, with mid-width at 6 m/s.
+              {display.view === "wind" ? "Streamlines" : "Annual streamlines"} taper downwind. Wider strokes show stronger
+              winds, with mid-width at 6 m/s.
             </p>
             <p><i style:background="#48a8e8"></i>Westward <i style:background="#e89c30"></i>Eastward</p>
             <p><i style:background="#40c4a8"></i>Northward <i style:background="#c460a8"></i>Southward</p>

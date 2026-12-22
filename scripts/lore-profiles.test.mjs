@@ -846,7 +846,9 @@ assert.equal(renamed.components.length, tradeGuild.components.length);
 
 const dndSeed = BUNDLED_PROFILE_PRESET_SEEDS.find((preset) => preset.id === DND_PRESET_ID);
 const fantasySeed = BUNDLED_PROFILE_PRESET_SEEDS.find((preset) => preset.id === FANTASY_PRESET_ID);
-const scifiSeed = BUNDLED_PROFILE_PRESET_SEEDS.find((preset) => preset.document?.genre === "Sci-Fi" || preset.genre === "Sci-Fi");
+const scifiSeed = BUNDLED_PROFILE_PRESET_SEEDS.find(
+  (preset) => preset.document?.genre === "Sci-Fi" || preset.genre === "Sci-Fi",
+);
 const cultureSeed = BUNDLED_PROFILE_PRESET_SEEDS.find((preset) => preset.name === "Culture");
 const hiddenDnd = { ...bundledPresetDocument(dndSeed), hidden: true };
 const localPreset = {
@@ -859,7 +861,11 @@ const localPreset = {
 const managerGroups = groupManagerProfilePresets([
   { id: "local", revision: "1", document: localPreset },
   { id: cultureSeed.id, revision: "1", document: bundledPresetDocument(cultureSeed) },
-  { id: CUSTOM_PRESET_ID, revision: "1", document: bundledPresetDocument(BUNDLED_PROFILE_PRESET_SEEDS.find((preset) => preset.id === CUSTOM_PRESET_ID)) },
+  {
+    id: CUSTOM_PRESET_ID,
+    revision: "1",
+    document: bundledPresetDocument(BUNDLED_PROFILE_PRESET_SEEDS.find((preset) => preset.id === CUSTOM_PRESET_ID)),
+  },
   { id: FANTASY_PRESET_ID, revision: "1", document: bundledPresetDocument(fantasySeed) },
   { id: scifiSeed.id, revision: "1", document: bundledPresetDocument(scifiSeed) },
   { id: DND_PRESET_ID, revision: "1", document: hiddenDnd },
@@ -906,10 +912,11 @@ assert.equal(editedTemplate.components.find((component) => component.id === "att
 assert.equal(editedTemplate.components.find((component) => component.id === "attribute-strength").value.value, 10);
 assert.equal(editedTemplate.components.find((component) => component.id === "tag-omen").value.value, null);
 assert.throws(
-  () => applyPresetFields(played, {
-    name: played.name,
-    components: [{ id: "attribute-strength", kind: "attribute", name: "Strength", min: 12, max: 15 }],
-  }),
+  () =>
+    applyPresetFields(played, {
+      name: played.name,
+      components: [{ id: "attribute-strength", kind: "attribute", name: "Strength", min: 12, max: 15 }],
+    }),
   /Strength is below min/,
 );
 const locationSeed = BUNDLED_PROFILE_PRESET_SEEDS.find((preset) => preset.name === "D&D Location");

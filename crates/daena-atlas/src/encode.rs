@@ -92,7 +92,7 @@ pub fn encode_canvas_sheet(
     if pixels == 0
         || pixels > 3508 * 2480
         || rgba.len() as u64 != pixels * 4
-        || rgba.chunks_exact(4).any(|px| px[3] != 255)
+        || rgba.as_chunks::<4>().0.iter().any(|px| px[3] != 255)
     {
         return Err(AtlasError::invalid(
             "Expected an opaque canvas page up to 3508 × 2480 pixels",

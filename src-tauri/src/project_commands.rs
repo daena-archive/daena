@@ -354,6 +354,10 @@ pub(super) async fn project_git_open_snapshot(
 }
 
 #[tauri::command]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Tauri injects three handles alongside the five snapshot asset request fields"
+)]
 pub(super) async fn project_git_snapshot_map_asset(
     app: tauri::AppHandle,
     state: tauri::State<'_, SharedCore>,

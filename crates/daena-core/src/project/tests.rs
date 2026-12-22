@@ -2323,8 +2323,9 @@ fn git_snapshot_physical_relief_uses_only_the_pinned_source() {
         (frame.width, frame.height),
         (engine::PRODUCT_VIEW_WIDTH, engine::PRODUCT_VIEW_HEIGHT)
     );
-    assert!(rgb.chunks_exact(3).any(|pixel| pixel[2] > pixel[0]));
-    assert!(rgb.chunks_exact(3).any(|pixel| pixel[0] > pixel[2]));
+    let (pixels, _) = rgb.as_chunks::<3>();
+    assert!(pixels.iter().any(|pixel| pixel[2] > pixel[0]));
+    assert!(pixels.iter().any(|pixel| pixel[0] > pixel[2]));
     job.cancelled
         .store(true, std::sync::atomic::Ordering::Relaxed);
     assert!(read(&hash).is_err());
@@ -2396,7 +2397,10 @@ fn git_snapshot_reader_is_pinned_and_leaves_live_and_staged_edits_alone() {
     ));
     assert!(store.git_staged_paths().unwrap().is_empty());
     store.git_commit("Renamed".into(), None).unwrap();
-    assert_eq!(store.git_log().unwrap()[0].parents, [original.hash.clone()]);
+    assert_eq!(
+        store.git_log().unwrap()[0].parents,
+        std::slice::from_ref(&original.hash)
+    );
     let new = store
         .create_entity(CreateEntity {
             name: "Untracked".into(),
@@ -2406,7 +2410,7 @@ fn git_snapshot_reader_is_pinned_and_leaves_live_and_staged_edits_alone() {
     let new_path = format!("entities/{}/entity.json", new.id);
     store.flush_checkpoint("new").unwrap();
     assert!(store
-        .git_worktree_diff(&[new_path.clone()])
+        .git_worktree_diff(std::slice::from_ref(&new_path))
         .unwrap()
         .contains("Untracked"));
     git(&["add", "--", &new_path]);
@@ -12125,7 +12129,7 @@ fn regional_imagery_capture_keeps_old_overlay_after_edit_and_refreshes_on_recapt
     assert_eq!(before.provenance.active_layer_ids, [layer]);
     let png = daena_atlas::encode::decode_png(&before.artifact).unwrap();
     assert_eq!(png.comment, Some(before.provenance.compact_json().unwrap()));
-    assert!(png.rgba.chunks_exact(4).any(|p| p == [255, 0, 255, 255]));
+    assert!(png.rgba.as_chunks::<4>().0.contains(&[255, 0, 255, 255]));
 
     // Build the live pair as Studio does, independently of export's cold path.
     let live = crate::maps::physical::validate_source(&old.source_bytes, &map.value["generation"])

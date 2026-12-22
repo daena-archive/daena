@@ -737,17 +737,26 @@ mod tests {
     fn poisson_mean_tracks_the_eruption_rate_mass() {
         let world = earthlike_64();
         let base = request(NaturalEventKind::Eruption, 0, 0, 1, MAX_EVENTS);
-        let lambda = sample_world_events(world, &base).unwrap().expected_lambda;
-        assert!(
-            lambda > 0.5 && lambda < f64::from(MAX_EVENTS) / 2.0,
-            "{lambda}"
-        );
+        // Compare the one-year ensemble with the physical rates before quantization.
+        let sources = &world.hazards.volcanic_sources;
+        let lambda: f64 = sources.iter().map(|s| f64::from(s.eruptions_per_yr)).sum();
+        let expected = sample_world_events(world, &base).unwrap().expected_lambda;
+        let rounding_bound = sources.len() as f64 * 0.5 / RATE_NANO as f64;
+        assert!((expected - lambda).abs() <= rounding_bound);
+        assert!(lambda > 0.5, "{lambda}");
         let ensemble = 200u64;
         let total = (0..ensemble)
             .map(|seed| {
                 let mut seeded = base.clone();
                 seeded.hazard_seed = seed + 11;
-                sample_world_events(world, &seeded).unwrap().events.len() as u64
+                let count = sample_world_events(world, &seeded).unwrap().events.len();
+                // Censoring even one draw could bias the measured mean.
+                assert!(
+                    count < MAX_EVENTS as usize,
+                    "event cap reached at seed {}",
+                    seeded.hazard_seed
+                );
+                count as u64
             })
             .sum::<u64>();
         let mean = total as f64 / ensemble as f64;
@@ -1086,10 +1095,9 @@ mod tests {
         );
         let products = crate::engine::generate(settings, &mut NoopProgress).unwrap();
         let mut source = products.source().to_vec();
-        let schedule_count = u32::from_le_bytes(source[64..68].try_into().unwrap()) as usize;
-        let base = 68 + schedule_count * 16;
-        // Climate hash. Decoding does not check it; a present derive does.
-        source[base + 152] ^= 0x01;
+        let header_bytes = u16::from_le_bytes(source[10..12].try_into().unwrap()) as usize;
+        // The final four hashes cover climate, hydrology, biomes and hazards.
+        source[header_bytes - 4 * size_of::<u64>()] ^= 0x01;
         let decoded = crate::engine::decode_source(&source).unwrap();
         let epoch_zero = crate::history::EpochSolve {
             normalized_epoch: 0,
@@ -1109,6 +1117,7 @@ mod tests {
             )
             .unwrap_err();
         assert_eq!(error.code(), crate::CODE_SOURCE_INVALID);
+        assert!(error.to_string().contains("climateHash"), "{error}");
     }
 
     #[test]

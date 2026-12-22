@@ -9,6 +9,7 @@ const DAMPED_SWEEPS: usize = 2560;
 // A persistent slow mode can move very little in 16 sweeps even when
 // substantial transport is still developing across a broad ocean.
 const SLOW_RETRY_SWEEPS: usize = 768;
+const TAIL_INTERVAL: usize = 4;
 
 // Most corners have exactly four neighbours. Store these rows inline so
 // the monthly sweeps need no indirect lookup for their coefficients.
@@ -127,16 +128,45 @@ impl Change {
         ((self.dot - self.norm) / curvature).clamp(0., 12.)
     }
 
-    fn tail_factor(&self) -> f64 {
+    fn tail_factor(&self, late: bool) -> f64 {
         // Only sum the geometric tail if successive ordinary updates
         // are almost parallel and decay measurably. For b ≈ r a the
         // remaining displacement is b r/(1-r), r = (a·b)/(a·a).
-        // Reject growth, turns and nearly constant drift.
-        if self.dot > 0.999_999_999 * (self.old * self.norm).sqrt() && self.dot < 0.999 * self.old {
+        // Near-unit decay makes the infinite sum ill-conditioned. If
+        // the direction is steady, advance only as far as the four
+        // ordinary blocks between attempts. Reject growth and turns.
+        if self.dot <= 0.999_999_999 * (self.old * self.norm).sqrt() || self.norm >= self.old {
+            0.
+        } else if self.dot < 0.999 * self.old {
             self.dot / (self.old - self.dot)
+        } else if late {
+            TAIL_INTERVAL as f64
         } else {
             0.
         }
+    }
+}
+
+// Very shallow channels can put the diagonal weights several orders
+// of magnitude apart. Accelerating too early can then lock a jet on the
+// wrong side of a constraint. Calibrate against ordinary sweeps, ignoring
+// grounded corners whose inverse is zero.
+fn warmup_blocks(resolution: u32, inverse: &[f64]) -> usize {
+    if resolution != 64 {
+        return 3;
+    }
+    let mut smallest = f64::INFINITY;
+    let mut largest = 0_f64;
+    for &v in inverse {
+        if v > 0. {
+            smallest = smallest.min(v);
+            largest = largest.max(v);
+        }
+    }
+    if largest > 4096. * smallest {
+        FAST_SWEEPS / (2 * BLOCK)
+    } else {
+        12
     }
 }
 
@@ -144,9 +174,9 @@ impl Basin {
     // Advance all corners in a basin together, stopping at the first
     // face to reach its limit. Clipping individual corners on this long
     // step can lock a strait onto the wrong branch of the solution.
-    fn advance_tail(&self, psi: &mut [f64], dx: &[f64], stats: &mut [Change]) {
+    fn advance_tail(&self, psi: &mut [f64], dx: &[f64], stats: &mut [Change], late: bool) {
         for s in &mut *stats {
-            s.factor = s.tail_factor();
+            s.factor = s.tail_factor(late);
         }
         if stats.iter().all(|s| s.factor == 0.) {
             return;
@@ -278,7 +308,7 @@ impl Basin {
         // immediately. First let the jets develop from rest with the
         // original alternating update. Calibrated against cold refinement
         // at the two climate resolutions used during generation.
-        let warmup = if self.resolution == 64 { 12 } else { 3 };
+        let warmup = warmup_blocks(self.resolution, inverse);
         let mut warm_residual = 0.;
         let mut accelerated = self.relaxation;
         let mut restart_at = FAST_SWEEPS / BLOCK;
@@ -308,7 +338,7 @@ impl Basin {
             let slow = block >= restart_at + SLOW_RETRY_SWEEPS / BLOCK;
             let boost =
                 block >= warmup + 4 && (block - warmup).is_multiple_of(2) && block < restart_at;
-            let tail = slow && block.is_multiple_of(4);
+            let tail = slow && block.is_multiple_of(TAIL_INTERVAL);
             stats.fill(Change::default());
             // Retain the last displacement every block. Only a block
             // that can extrapolate needs the two-vector comparison.
@@ -383,7 +413,10 @@ impl Basin {
             } else if tail {
                 // Leave four ordinary blocks between attempts. Only an
                 // ordinary block can pass the convergence checks above.
-                self.advance_tail(&mut psi, &dx, &mut stats);
+                // Keep nearly constant drift on the ordinary trajectory
+                // until only a quarter of the sweep budget remains.
+                let late = block >= 3 * (max_sweeps / BLOCK) / 4;
+                self.advance_tail(&mut psi, &dx, &mut stats, late);
             }
             last.copy_from_slice(&psi);
         }

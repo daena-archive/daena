@@ -413,7 +413,7 @@ mod tests {
         let first = snapshot(&store, dir, "One");
         fs::rename(remote, offline).unwrap();
         let failed = run(&store, dir).automatic.unwrap();
-        assert_eq!(failed.pending, [first.clone()]);
+        assert_eq!(failed.pending, std::slice::from_ref(&first));
         assert_eq!(failed.attempts, 1);
         assert!(failed.retry_at.unwrap() > now());
         assert_eq!(run(&store, dir).automatic.unwrap().attempts, 1);

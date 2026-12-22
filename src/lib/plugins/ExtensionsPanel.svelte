@@ -229,7 +229,8 @@ async function openLink(url: string) {
               <div class="copy">
                 <div class="line">
                   <h3>{plugin.name}</h3>
-                  <span class="version-label">v{missingSelection ? plugin.version : (plugin.selectedVersion ?? plugin.version)}</span>
+                  <span class="version-label"
+                    >v{missingSelection ? plugin.version : (plugin.selectedVersion ?? plugin.version)}</span>
                   {#if plugin.stability && plugin.stability !== "stable"}<span class="badge">{plugin.stability}</span
                     >{/if}
                 </div>

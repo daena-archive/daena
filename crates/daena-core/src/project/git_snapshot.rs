@@ -177,7 +177,8 @@ fn relief_png(bytes: &[u8], job: &SnapshotRead<'_>) -> Result<Vec<u8>, CoreError
     let (style, _) = load_style(RELIEF_STYLE_ID).map_err(|_| invalid())?;
     let mut rgb = Vec::with_capacity(heights.len() * 3);
     // SVG and PNG are north-up, the physical product grid starts in the south.
-    for line in heights.chunks_exact(PRODUCT_VIEW_WIDTH as usize).rev() {
+    let (rows, _) = heights.as_chunks::<{ PRODUCT_VIEW_WIDTH as usize }>();
+    for line in rows.iter().rev() {
         job.check()?;
         for &height in line {
             rgb.extend(hypsometric(&style, height, 0));
@@ -235,7 +236,7 @@ impl BlobReader {
     fn end(&mut self) -> Result<(), CoreError> {
         let mut end = [0];
         self.output.read_exact(&mut end)?;
-        if end != [b'\n'] {
+        if end[0] != b'\n' {
             return Err(invalid());
         }
         Ok(())

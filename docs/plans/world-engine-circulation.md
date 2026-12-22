@@ -95,7 +95,9 @@ ocean momentum.
   eccentricity. On Water World, compare all twelve sectors against 65,536
   ordinary sweeps for seed 7 at 64 and seed 831429 at 32. The latter uses
   the Atlas solstice fixture with 85° tilt, a 12-hour day, half a solar
-  mass, a circular orbit and fresh water.
+  mass, a circular orbit and fresh water. Use the same 65,536-sweep
+  reference for Earthlike seed 1 at 64 with a +10 °C offset. Its slow
+  current can drift almost uniformly until a channel reaches its limit.
   A narrow channel on Shattered can still reverse after the
   basin average appears stable. Broad seas stress the acceleration step.
   Check closed pools, a shallow bottleneck, coast barriers, cube seams,
@@ -115,6 +117,10 @@ ocean momentum.
   month's solution can lock a narrow channel at a different limit. Share
   basin geometry and coefficients, allow boundary currents to develop
   under ordinary relaxation, then accelerate only with constrained updates.
+  On grids with 64 cells per face edge, compare the largest and smallest
+  active diagonal weights, excluding grounded corners. If their ratio
+  exceeds 4,096, use 320 ordinary sweeps instead of 192 before acceleration.
+  This calibration uses the same total work limit and convergence tests.
   Extrapolate separately in basins with aligned changes. Reduce acceleration
   by 5% of the boost above ordinary relaxation when the residual triples
   in the first two accelerated blocks. Restart
@@ -124,7 +130,10 @@ ocean momentum.
   limit to 0.00005 because small block changes can hide substantial
   remaining drift. Every four blocks, if successive changes are nearly
   parallel and decay geometrically, extrapolate the remaining change
-  together for all corners in a basin. Stop at the first face to reach
+  together for all corners in a basin. If the decay is too small to
+  estimate the remaining change reliably, wait until the last quarter
+  of the sweep budget and advance by at most four blocks of aligned,
+  decreasing drift. Stop either advance at the first face to reach
   its transport limit. Advancing corners independently can lock a narrow
   channel in the wrong direction. Require an ordinary block to pass all
   convergence checks after any such advance.
@@ -151,11 +160,16 @@ error in every active basin against the refined cold start and after
 near-zero reference norms. Refine the reference again if the final
 doubling changes transport by 0.5% or more. Check the signed transport at
 the strongest reference face to within 1% and inspect local changes in
-shallow or narrow openings. The largest basin error across the 108
-reference sectors with Phase B forcing was 0.6813%. The largest local speed
-difference in the channel checks was below 0.028 m/s. These comparisons calibrate
-the stopping rule on the reference worlds. Keep checking peak boundary
-currents and narrow straits separately when changing the solver.
+shallow or narrow openings. Across 120 reference sectors with Phase B
+forcing, the largest basin error was 0.6813% and the largest error at
+the strongest reference face was 0.8042%.
+
+- [ ] **Check local channel flow.** On Earthlike seed 1 at 64 with a
+  +10 °C offset, month 6 had a local speed difference of 0.167 m/s
+  despite a basin error of only 0.402%. The other 119 sectors stayed
+  below 0.028 m/s. Compare the signed flow at the affected opening with
+  the 65,536-sweep reference and check for a reversal or a change in
+  heat transport before relying on the basin average there.
 
 **Cost carried forward.** Keep the pre-A release at `a2bdb9d5` as the
 cumulative baseline and `a05dc852` as the Phase A comparison. Retain
@@ -172,8 +186,9 @@ memory check.
 - [ ] **Release checks.** Complete the [performance gates](#performance-gates)
   for live and retained allocations, concurrent desktop views and both
   platforms. Review compatibility before distributing changed V2 worlds.
-  More complete circulation changes climate and downstream generation
-  hashes.
+  The longer warmup changes the climate hash for Earthlike seed 1 at
+  64 with the default temperature offset. Include this case when checking
+  older sources and downstream products. Keep hash validation intact.
 
 ## Phase B. Atmospheric circulation
 

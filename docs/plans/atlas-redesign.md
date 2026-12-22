@@ -13,6 +13,7 @@ shared terrain cannot reproduce the author’s intent.
 | When | Work | How to decide |
 | --- | --- | --- |
 | Now | [Desktop checks](#desktop-verification) and [resource checks](#performance-and-memory) | Verify rapid navigation, save and cancellation. Investigate slow stream tiles and memory retained across epochs. |
+| After beta | [8f. Uphill tributaries](#8f-uphill-tributaries-after-beta) | Use visual checks and beta feedback to prioritize conspicuous climbs. Keep the current routing for beta. |
 | Before removing compatibility | [Phase 6](#6-compatibility-and-retirement) and [stored constraints](#open-questions) | Account for every saved choice, feature identity, link and constraint, including unsupported combinations. |
 | After phase 6 | [Phase 7](#7-physical-editor) | Move the editor only when the same location produces the same physical answers and authors can recover their edits. |
 | When physical data is available | [World-dependent features](#work-that-depends-on-the-world-engine) | Revisit each visual estimate when the engine can supply the missing measurement. |
@@ -132,9 +133,68 @@ constraint until its behavior is supported or an explicit migration exists.
 - [ ] At zoom 12 on standard-resolution worlds, decide whether lowlands,
   plateaus and mountains need more varied detail. Check that extra relief
   respects local elevation ranges and preserves mean elevation.
-- [ ] Revisit the cap on tributary density and investigate uphill segments
-  near depressions. Compare wet plains, dry ground receiving upstream flow
-  and steep terrain as infiltration and substrate data improve.
+- [ ] Revisit the cap on tributary density. Compare wet plains, dry ground
+  receiving upstream flow and steep terrain as infiltration and substrate
+  data improve.
+
+### 8f. Uphill tributaries after beta
+
+**Defer changes until after beta.** Small illustrative streams can appear
+to climb out of hollows. Most rises are under a metre, but a few cross
+substantial relief. Their visibility in ordinary use remains unverified.
+Keep the existing [stream tile performance work](#performance-and-memory)
+active independently.
+
+The world engine sets the downstream destination. Atlas samples finer
+terrain between crossings and can encounter a depression with no downhill
+path to an allowed outlet. Neighbouring depressions can share an escape
+route, but drawing that route leaves the intervening ridge intact. In the
+sample, every uphill step started where no level or descending path to an
+outlet existed on the local grid. A different approach to the depression
+may still avoid the climb. None of these cases had a higher downstream
+cell centre in the physical world.
+
+**Extent.** At the present epoch, the survey sampled 4,096 eligible land
+cells per world. Seed 831429 covered Earthlike and Shattered at 512 and
+1024 and Archipelago at 512. Earthlike at 512 also used seeds 5 and 7.
+Of 361,647 links visible at zoom 12, 27,268 (7.54%) rose between routing
+points. This affected 6,780 of 22,704 cells with visible streams (29.86%).
+The median rise was 0.8 m. The 2,166 links (0.60%) that rose more than
+10 m accounted for 60% of total ascent. The largest rise was 404 m.
+At zoom 8, 8.04% of visible links climbed. These measurements precede
+line smoothing. Sampling the same endpoints on the finer zoom 12 terrain
+raised the uphill share to 10.82%.
+
+- [ ] **Visual review.** In Studio, compare Imagery and Elevation at
+  zooms 8, 10 and 12. Follow each stream downstream from the zoom where
+  it first appears. The seed 7 branch appears at zoom 10. Toggle streams and
+  hillshade, inspect heights along the drawn line and compare a matching
+  [regional print](#5a-regional-imagery-png). Record obvious ridge
+  crossings, broken joins and differences between scales. Compare the
+  following sites with a wet plain and a dry cell carrying upstream flow.
+  Coordinates locate the cell centre. Rises are between routing points.
+
+  | World | Seed | Cell | Latitude, longitude | Rise |
+  | --- | --- | --- | --- | --- |
+  | Earthlike 512 | 7 | 1021227 | 35.354° N, 82.354° W | 404 m at an inflow |
+  | Shattered 512 | 831429 | 22232 | 37.150° S, 6.943° W | 268 m inside the cell |
+  | Earthlike 1024 | 831429 | 1460300 | 37.882° S, 170.376° W | 164 m at an outlet |
+
+- [ ] **Evaluate remedies.** Investigate steering streams around deep
+  pits earlier, locally adjusting derived relief or carving a shallow
+  channel where a small cut would suffice. Avoid deep artificial trenches.
+  Wider neighbour searches helped little once the intervening terrain
+  was checked. Finer sampling cost more and gave mixed results. Removing
+  bends barely changed ascent at equal sampling intervals. Minimizing
+  ascent independently reduced large visible climbs but split shared
+  escape routes and increased total ascent across the full grid.
+- [ ] **Verify any candidate.** Repeat the survey with matching runoff and
+  detail placement. Measure large climbs, total ascent and branch density
+  on both the full network and visible links. Sample the drawn paths at
+  equal distances. Preserve shared crossings, [drainage destinations](#8f-tributaries-and-lake-outlets),
+  terrain classes and accepted elevations. Check tile seams, zoom
+  continuity and the [time and memory limits](#performance-and-memory)
+  with cold and warm caches before adopting a change.
 
 ## Work that depends on the world engine
 
